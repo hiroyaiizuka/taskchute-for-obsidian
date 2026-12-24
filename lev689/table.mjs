@@ -79,6 +79,11 @@ print(
   ["version", "phone", "outcomes", "note hidden ms", "other screens seen", "timers left", "errors"],
   found.filter((f) => f.scene === "phone").map((f) => [f.where, yes(f.phone), sum(f.outcomes), f.during.noteHiddenMs, sum(f.during.otherFronts), f.timersLeft.length, f.errors.join(" ")]),
 )
+console.log("## Typing in a file open beside the AI terminals\n")
+print(
+  ["version", "arrived / sent", "all there", "typed to an AI", "keyboard still there", "runs", "errors"],
+  found.filter((f) => f.scene === "pane-file").map((f) => [f.where, `${f.arrived} / ${f.sent}`, yes(f.same), f.typedToAi, yes(f.focused), f.runs.join("+"), f.errors.length]),
+)
 const reloads = new Map()
 for (const f of found.filter((f) => f.scene === "reload")) {
   const key = `${f.where} ${f.after}`

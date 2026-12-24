@@ -13,7 +13,7 @@ env:
   V3112: 264d1fef8c00cc48c8ae1e950265eecf2fbfba13
   BETA14: 1433be69e1e098ca05e6de7ff4a77caaa8ba5a45
   BASE: e5458af8a822ca17a0e35e53b253e02ec57709d4
-  V320: 1402ab3b3ff121c898a810871ccd543a813b58cc
+  V320: 7c4cb0f4a0734394153175de0c49c9bc76da51a2
 jobs:
   ubuntu:
     name: ${{ matrix.piece }} ${{ matrix.group }} ${{ matrix.obsidian }}
@@ -22,20 +22,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Run 6: the plugin turned off and on 60 to 200 ms after the check, before and after the fix.
+        # Run 7: after the review. The plugin turned off and on while the AI is still being got ready.
         include:
-          - { piece: main-reverted, group: reload-1, obsidian: "1.16.2" }
-          - { piece: main-reverted, group: reload-2, obsidian: "1.16.2" }
-          - { piece: main-reverted, group: reload-3, obsidian: "1.16.2" }
           - { piece: main, group: reload-1, obsidian: "1.16.2" }
           - { piece: main, group: reload-2, obsidian: "1.16.2" }
           - { piece: main, group: reload-3, obsidian: "1.16.2" }
-          - { piece: fix320-reverted, group: reload-1, obsidian: "1.16.2" }
-          - { piece: fix320-reverted, group: reload-2, obsidian: "1.16.2" }
-          - { piece: fix320-reverted, group: reload-3, obsidian: "1.16.2" }
           - { piece: fix320, group: reload-1, obsidian: "1.16.2" }
           - { piece: fix320, group: reload-2, obsidian: "1.16.2" }
           - { piece: fix320, group: reload-3, obsidian: "1.16.2" }
+          # The tests of the fix on the code without it: red is right here.
+          - { piece: main-reverted, group: product, obsidian: "1.13.7" }
           # The tests that ship with the fix, those there were, and the typing itself.
           - { piece: main, group: product, obsidian: "1.13.7" }
           - { piece: main, group: product, obsidian: "1.16.2" }

@@ -132,10 +132,10 @@ index db515df7..94e0fa0b 100644
        if (!candidate || candidate === sourceView || visited.has(candidate)) {
          continue
 diff --git a/src/features/core/views/TaskChuteView.ts b/src/features/core/views/TaskChuteView.ts
-index 12d24809..d0773ac8 100644
+index aacb3a25..736da087 100644
 --- a/src/features/core/views/TaskChuteView.ts
 +++ b/src/features/core/views/TaskChuteView.ts
-@@ -1084,6 +1084,8 @@ export class TaskChuteView
+@@ -1088,6 +1088,8 @@ export class TaskChuteView
      prepared?: PreparedAiRun,
      reservation?: AiTaskStartReservation,
    ): Promise<AiRunRecord | null> {
@@ -144,7 +144,16 @@ index 12d24809..d0773ac8 100644
      const file = inst.task.file
      if (!file) {
        this.notifyAiRunError(new Error(inst.task.path))
-@@ -1409,7 +1411,7 @@ export class TaskChuteView
+@@ -1199,6 +1201,8 @@ export class TaskChuteView
+           if (!prepared) return { kind: 'failed' }
+         }
+       }
++      // A timer saved now would have the next copy of the plugin take the task for started.
++      if (this.plugin.aiTaskLifecycleActive === false) return { kind: 'failed' }
+       this.notifyAiRunArgs(prepared, trigger)
+       return { kind: 'ready', prepared }
+     } catch (error) {
+@@ -1413,7 +1417,7 @@ export class TaskChuteView
        }
  
        const manager = this.plugin.aiTaskManager
@@ -166,10 +175,10 @@ index a112f3e3..74425b82 100644
        if (leaf.view && leaf.view.onunload) {
          leaf.view.onunload()
 diff --git a/src/types/index.ts b/src/types/index.ts
-index 9b4aa41a..46a4ad00 100644
+index 5837e634..4d27008e 100644
 --- a/src/types/index.ts
 +++ b/src/types/index.ts
-@@ -198,6 +198,7 @@ export type TaskChutePluginLike = Pick<
+@@ -201,6 +201,7 @@ export type TaskChutePluginLike = Pick<
    | "routineAliasService"
    | "dayStateService"
    | "aiTaskManager"
@@ -645,7 +654,7 @@ index ac19a1b5..48eb411f 100644
    await expect.poll(async () => (await aiRuns(page)).map((run) => run.taskPath)).toEqual([DUE])
    await page.waitForTimeout(1_000)
 diff --git a/tests/features/ai-task/task-chute-view-ai-coupling.test.ts b/tests/features/ai-task/task-chute-view-ai-coupling.test.ts
-index d3330f75..2becb85e 100644
+index d3330f75..89cc8c3d 100644
 --- a/tests/features/ai-task/task-chute-view-ai-coupling.test.ts
 +++ b/tests/features/ai-task/task-chute-view-ai-coupling.test.ts
 @@ -28,9 +28,14 @@ import {
@@ -663,7 +672,7 @@ index d3330f75..2becb85e 100644
  import type { AiRunRecord } from '@/features/ai-task/types'
  import type { TaskChutePluginLike, TaskInstance } from '@/types'
  import { Device, TASK_ID, taskFile, type Window } from './aiRunTurnsHarness'
-@@ -3298,6 +3303,99 @@ describe('TaskChuteView with a real AI manager', () => {
+@@ -3298,6 +3303,120 @@ describe('TaskChuteView with a real AI manager', () => {
      })
    })
  
@@ -742,6 +751,27 @@ index d3330f75..2becb85e 100644
 +      expect(window.children).toHaveLength(1)
 +      expect(window.manager.getRuns().map(({ status }) => status)).toEqual(['running'])
 +      expect(timers).toHaveLength(1)
++    })
++
++    // The next copy would find a timer saved now, and take the task for started today.
++    test.each([
++      ['at its time', ({ view }: ReturnType<typeof load>) => view.runDueAmbientAiTasks([ORIGINAL], dueAt)],
++      ['with ▶', ({ view, inst }: ReturnType<typeof load>) => view.startInstance(inst)],
++    ])('while the CLI is looked for %s: no timer is saved and nothing is said', async (_how, start) => {
++      const old = load()
++      const prepareRun = window.manager.prepareRun.bind(window.manager)
++      jest.spyOn(window.manager, 'prepareRun').mockImplementationOnce(async (...args) => {
++        const prepared = await prepareRun(...args)
++        old.off()
++        return prepared
++      })
++
++      await start(old)
++
++      expect(old.execution.startInstance).not.toHaveBeenCalled()
++      expect(old.inst.state).toBe('idle')
++      expect(Notice).not.toHaveBeenCalled()
++      expect(window.children).toHaveLength(0)
 +    })
 +
 +    test('while ■ saves the timer: the AI still stops', async () => {

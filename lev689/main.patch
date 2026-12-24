@@ -135,7 +135,7 @@ index 27907e7f..2fc3717b 100644
        if (!candidate || candidate === sourceView || visited.has(candidate)) {
          continue
 diff --git a/src/features/ai-task/ui/AiRunPaneController.ts b/src/features/ai-task/ui/AiRunPaneController.ts
-index 9232a354..19369ca1 100644
+index 9232a354..2f119b00 100644
 --- a/src/features/ai-task/ui/AiRunPaneController.ts
 +++ b/src/features/ai-task/ui/AiRunPaneController.ts
 @@ -509,7 +509,7 @@ export class AiRunPaneController {
@@ -156,24 +156,25 @@ index 9232a354..19369ca1 100644
      })
      const unregisterManagedSubscription = this.host.registerManagedDisposer(() => {
        this.unsubscribe?.()
-@@ -944,6 +944,16 @@ export class AiRunPaneController {
+@@ -944,6 +944,17 @@ export class AiRunPaneController {
      this.setSidebarMode('history')
    }
  
 +  /** openRun for a run that started at its time (LEV-689): nobody asked for the keyboard to move. */
 +  openStartedRun(runId: string): void {
-+    // A terminal being typed in stays up; the run has its row in the sidebar.
++    // A terminal or a follow-up being typed in stays up; the run has its row in the sidebar.
 +    const activeElement = this.root?.ownerDocument.activeElement ?? null
++    if (activeElement === this.composerInput) return
 +    for (const { terminalHost, lastStatus } of this.runViews.values()) {
 +      if (ACTIVE_STATUSES.has(lastStatus) && terminalHost?.contains(activeElement)) return
 +    }
-+    this.leaveKeyboard(() => this.openRun(runId))
++    this.leaveKeyboard(() => this.openRun(runId), true)
 +  }
 +
    /** Reveal the pane, expand it, focus the run's panel, and select the run */
    openRun(runId: string): void {
      if (!this.runViews.has(runId)) {
-@@ -2044,13 +2054,10 @@ export class AiRunPaneController {
+@@ -2044,13 +2055,10 @@ export class AiRunPaneController {
     */
    private closeRun(runId: string): void {
      const parentRunId = this.host.manager.getRun(runId)?.parentRunId
@@ -191,7 +192,7 @@ index 9232a354..19369ca1 100644
        this.closeRunView(runId)
        // A closed task has no workspace to come back to.
        if (!this.runViews.has(runId)) this.taskWorkspaceStates.delete(runId)
-@@ -2062,9 +2069,7 @@ export class AiRunPaneController {
+@@ -2062,9 +2070,7 @@ export class AiRunPaneController {
        ) {
          this.closeRun(parentRunId)
        }
@@ -202,14 +203,15 @@ index 9232a354..19369ca1 100644
    }
  
    /**
-@@ -2087,6 +2092,17 @@ export class AiRunPaneController {
+@@ -2087,14 +2093,26 @@ export class AiRunPaneController {
      if (!this.isCollapsed()) this.ensureVisibleTerminalViews()
    }
  
-+  /** Terminals that `change` brings up leave the keyboard where it is when it is outside this pane. */
-+  private leaveKeyboard(change: () => void): void {
+-  /** Whether the keyboard is in something outside this pane (a note, say). */
++  /** Terminals that `change` brings up leave the keyboard where it is: always, or as keyboardIsElsewhere has it. */
++  private leaveKeyboard(change: () => void, always = false): void {
 +    const held = this.holdTerminalFocus
-+    this.holdTerminalFocus = held || this.keyboardIsElsewhere()
++    this.holdTerminalFocus = held || always || this.keyboardIsElsewhere()
 +    try {
 +      change()
 +    } finally {
@@ -217,11 +219,21 @@ index 9232a354..19369ca1 100644
 +    }
 +  }
 +
-   /** Whether the keyboard is in something outside this pane (a note, say). */
++  /** Whether the keyboard is in something outside this pane (a note, say), or in a file or a search in it. */
    private keyboardIsElsewhere(): boolean {
      const doc = this.root?.ownerDocument
+     const activeElement = doc?.activeElement ?? null
+     return (
+       activeElement !== null &&
+       activeElement !== doc?.body &&
+-      this.root?.contains(activeElement) !== true
++      (this.root?.contains(activeElement) !== true ||
++        activeElement.closest('.ai-run-pane__file-editor, .ai-session-history__search') !== null)
+     )
+   }
+ 
 diff --git a/src/features/core/views/TaskChuteView.ts b/src/features/core/views/TaskChuteView.ts
-index 859b5ab2..4424367f 100644
+index 859b5ab2..f22c6acd 100644
 --- a/src/features/core/views/TaskChuteView.ts
 +++ b/src/features/core/views/TaskChuteView.ts
 @@ -1068,6 +1068,8 @@ export class TaskChuteView
@@ -233,7 +245,16 @@ index 859b5ab2..4424367f 100644
      const file = inst.task.file
      if (!file) {
        this.notifyAiRunError(new Error(inst.task.path))
-@@ -1412,7 +1414,7 @@ export class TaskChuteView
+@@ -1198,6 +1200,8 @@ export class TaskChuteView
+           if (!prepared) return { kind: 'failed' }
+         }
+       }
++      // A timer saved now would have the next copy of the plugin take the task for started.
++      if (this.plugin.aiTaskLifecycleActive === false) return { kind: 'failed' }
+       this.notifyAiRunArgs(prepared, trigger)
+       return { kind: 'ready', prepared }
+     } catch (error) {
+@@ -1412,7 +1416,7 @@ export class TaskChuteView
        }
  
        const manager = this.plugin.aiTaskManager
@@ -242,7 +263,7 @@ index 859b5ab2..4424367f 100644
  
        const alreadySatisfied = pathInstances.some(
          (instance) => instance.state !== 'idle',
-@@ -1485,7 +1487,7 @@ export class TaskChuteView
+@@ -1485,7 +1489,7 @@ export class TaskChuteView
      // and select the exact newly-started terminal. Calling in start order
      // intentionally leaves the final run selected when one tick starts many.
      for (const run of uniqueRuns.values()) {
@@ -423,10 +444,10 @@ index 00000000..8edc2dab
 +}
 diff --git a/tests/e2e/specs/ai-pane/keep-typing-while-ai-task-starts.spec.ts b/tests/e2e/specs/ai-pane/keep-typing-while-ai-task-starts.spec.ts
 new file mode 100644
-index 00000000..de3c29c9
+index 00000000..9ae76cb6
 --- /dev/null
 +++ b/tests/e2e/specs/ai-pane/keep-typing-while-ai-task-starts.spec.ts
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,209 @@
 +import type { Page } from "@playwright/test"
 +import { expect, test } from "../../fixtures"
 +import { TASK_FOLDER, aiRuns, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
@@ -599,6 +620,41 @@ index 00000000..de3c29c9
 +    expect(claude.typedTo(1)).toBe(typed)
 +    expect(claude.starts()).toBe(2)
 +    expect(await started(page)).toEqual([DUE_BEFORE, DUE])
++  })
++
++  test("every key typed in a file open beside the AI terminals is in the file", async ({ obsidian, home }) => {
++    const { page } = obsidian
++    const claude = writeCountedClaude(home!)
++    await enableAiTasks(page, claude.cli, "terminal")
++    await createNotes(page, { "Notes/List.md": "" })
++    await openTaskChute(page)
++    await addDue(page, DUE_BEFORE)
++    await check(page)
++    await expect.poll(() => claude.starts()).toBe(1)
++    await page.locator(".ai-run-pane__sidebar-files").click()
++    await page.locator(".ai-run-pane__file", { hasText: "Notes" }).click()
++    await page.locator(".ai-run-pane__file", { hasText: "List.md" }).click()
++    await page.locator(".ai-run-pane__file-edit").click()
++    const file = page.locator(".ai-run-pane__file-editor .cm-content")
++    await file.click()
++
++    let typed = ""
++    const type = async (word: string) => {
++      await page.keyboard.type(word, { delay: 40 })
++      typed += word
++    }
++    await type("before ")
++    await addDue(page, DUE)
++    await check(page)
++    for (let i = 0; i < 100 && (await started(page)).length === 1; i++) await type(`${i} `)
++    await expect(page.locator(".ai-run-pane__tab", { hasText: "Morning summary" })).toBeVisible()
++    for (let i = 0; i < 10; i++) await type(`after${i} `)
++
++    expect(await started(page)).toEqual([DUE_BEFORE, DUE])
++    await expect.poll(() => file.textContent()).toBe(typed)
++    await expect(file).toBeFocused()
++    await expect.poll(() => claude.starts()).toBe(2)
++    expect([claude.typedTo(1), claude.typedTo(2)]).toEqual(["", ""])
 +  })
 +})
 diff --git a/tests/e2e/specs/ai-pane/leave-nothing-after-background-start.spec.ts b/tests/e2e/specs/ai-pane/leave-nothing-after-background-start.spec.ts
@@ -832,10 +888,10 @@ index 00000000..a065c383
 +  }
 +})
 diff --git a/tests/features/ai-task/ai-run-pane-split.test.ts b/tests/features/ai-task/ai-run-pane-split.test.ts
-index 1607fd31..2c95662c 100644
+index 1607fd31..f1812e50 100644
 --- a/tests/features/ai-task/ai-run-pane-split.test.ts
 +++ b/tests/features/ai-task/ai-run-pane-split.test.ts
-@@ -831,6 +831,84 @@ describe('AiRunPaneController split panels', () => {
+@@ -831,6 +831,123 @@ describe('AiRunPaneController split panels', () => {
      })
    })
  
@@ -908,6 +964,45 @@ index 1607fd31..2c95662c 100644
 +      })
 +    })
 +
++    test.each([
++      ['a field of the pane', () => container.querySelector<HTMLElement>('.ai-session-history__search')?.focus()],
++      ['nothing', () => note.blur()],
++    ])('leaves the keyboard in %s', (_where, focus) => {
++      manager.emit(createRun({ id: 'run-a' }))
++      manager.emit(createRun({ id: 'run-b', taskPath: 'TASKS/b.md' }))
++      focus()
++      const keyboard = document.activeElement
++      expect(keyboard).not.toBe(note)
++
++      controller.openStartedRun('run-b')
++
++      expect(panelTab(panels()[0])?.getAttribute('data-run-id')).toBe('run-b')
++      expect(adapters.flatMap(({ focus }) => focus.mock.calls)).toEqual([])
++      expect(document.activeElement).toBe(keyboard)
++    })
++
++    test('leaves the keyboard in a field of the pane when it is the first in it', () => {
++      container.querySelector<HTMLElement>('.ai-session-history__search')?.focus()
++
++      manager.emit(createRun({ id: 'run-a' }))
++
++      expect(adapters).toHaveLength(1)
++      expect(adapters[0].focus).not.toHaveBeenCalled()
++    })
++
++    test('leaves the follow-up being written to another run where it is', () => {
++      manager.emit(createRun({ id: 'run-a', mode: 'headless', status: 'succeeded', sessionId: 'session-a' }))
++      const followUp = container.querySelector<HTMLInputElement>('.ai-run-pane__composer-input')
++      followUp?.focus()
++      expect(document.activeElement).toBe(followUp)
++      manager.emit(createRun({ id: 'run-b', taskPath: 'TASKS/b.md' }))
++
++      controller.openStartedRun('run-b')
++
++      expect(panelTab(panels()[0])?.getAttribute('data-run-id')).toBe('run-a')
++      expect(followUp?.disabled).toBe(false)
++    })
++
 +    test('takes the keyboard when the person started it', () => {
 +      manager.emit(createRun({ id: 'run-a' }))
 +
@@ -921,7 +1016,7 @@ index 1607fd31..2c95662c 100644
      test('closing a secondary panel selected run returns the keyboard focus to the primary terminal', () => {
        controller.mount(container)
 diff --git a/tests/features/ai-task/task-chute-view-ai-coupling.test.ts b/tests/features/ai-task/task-chute-view-ai-coupling.test.ts
-index 842f860a..851d841a 100644
+index 842f860a..f4e0596b 100644
 --- a/tests/features/ai-task/task-chute-view-ai-coupling.test.ts
 +++ b/tests/features/ai-task/task-chute-view-ai-coupling.test.ts
 @@ -28,9 +28,14 @@ import {
@@ -967,7 +1062,7 @@ index 842f860a..851d841a 100644
        'ai-run-ambient-a',
        'ai-run-ambient-b',
      ])
-@@ -3391,6 +3396,99 @@ describe('TaskChuteView with a real AI manager', () => {
+@@ -3391,6 +3396,120 @@ describe('TaskChuteView with a real AI manager', () => {
      })
    })
  
@@ -1046,6 +1141,27 @@ index 842f860a..851d841a 100644
 +      expect(window.children).toHaveLength(1)
 +      expect(window.manager.getRuns().map(({ status }) => status)).toEqual(['running'])
 +      expect(timers).toHaveLength(1)
++    })
++
++    // The next copy would find a timer saved now, and take the task for started today.
++    test.each([
++      ['at its time', ({ view }: ReturnType<typeof load>) => view.runDueAmbientAiTasks([ORIGINAL], dueAt)],
++      ['with ▶', ({ view, inst }: ReturnType<typeof load>) => view.startInstance(inst)],
++    ])('while the CLI is looked for %s: no timer is saved and nothing is said', async (_how, start) => {
++      const old = load()
++      const prepareRun = window.manager.prepareRun.bind(window.manager)
++      jest.spyOn(window.manager, 'prepareRun').mockImplementationOnce(async (...args) => {
++        const prepared = await prepareRun(...args)
++        old.off()
++        return prepared
++      })
++
++      await start(old)
++
++      expect(old.execution.startInstance).not.toHaveBeenCalled()
++      expect(old.inst.state).toBe('idle')
++      expect(Notice).not.toHaveBeenCalled()
++      expect(window.children).toHaveLength(0)
 +    })
 +
 +    test('while ■ saves the timer: the AI still stops', async () => {

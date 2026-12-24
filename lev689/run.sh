@@ -55,7 +55,7 @@ case "$GROUP" in
   typing) grep=(--grep 'scene (owner|ime)( |$)') ;;
   tabs) grep=(--grep 'scene (wide|tabs)( |$)') ;;
   busy) grep=(--grep 'scene busy( |$)') ;;
-  list) grep=(--grep 'scene (taskchute-tab|taskchute-split|chat-typing)( |$)') ;;
+  list) grep=(--grep 'scene (taskchute-tab|taskchute-split|chat-typing|pane-file)( |$)') ;;
   callers) grep=(--grep 'scene (callers|phone)( |$)') ;;
   pictures) grep=(--grep 'pictures( |$)') ;;
   repeat) grep=(--grep 'scene repeat-') ;;

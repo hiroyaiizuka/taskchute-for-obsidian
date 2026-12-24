@@ -658,7 +658,7 @@ test("scene callers", async ({ obsidian, home }) => {
 })
 
 /** The plugin is turned off and on again (an update does that) this long after the check that starts the AI. */
-for (const after of [60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200]) {
+for (const after of [80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180]) {
   for (const round of [1, 2, 3]) {
     const name = `reload-${after}-${round}`
     test(`scene ${name}`, async ({ obsidian, home }) => {
@@ -761,6 +761,63 @@ test("scene chat-typing", async ({ obsidian, home }) => {
   expect(result).toMatchObject({ inTheChat: true, chat: "Inbox review", focused: true })
   expect(result.runs.map((run) => run.taskPath)).toEqual([first, DUE])
   await expect.poll(() => ai.starts()).toBe(2)
+})
+
+/** Writing in a file open beside the AI terminals as an AI task starts at its time. */
+test("scene pane-file", async ({ obsidian, home }) => {
+  test.skip(HAS_CHAT, "3.2.0 opens no files there")
+  test.setTimeout(120_000)
+  const { page, errors } = obsidian
+  const log = path.join(home!, "typed-to-ai.log")
+  const cli = writeNodeCli(path.join(home!, "bin"), "claude", [
+    `if (process.argv.includes("--version")) { console.log("2.9.0"); process.exit(0) }`,
+    `if (process.stdin.isTTY) process.stdin.setRawMode(true)`,
+    `process.stdin.on("data", (keys) => require("node:fs").appendFileSync(${JSON.stringify(log)}, keys))`,
+    `console.log("Fake AI ready")`,
+    `setTimeout(() => {}, 600000)`,
+  ].join("\n"))
+  await (enableAiTasks as (page: Page, cli: string, mode: string) => Promise<void>)(page, cli, "terminal")
+  const today = await todayKey(page)
+  const first = `${TASK_FOLDER}/Inbox review.md`
+  await createNotes(page, { "Notes/List.md": "" })
+  await openTaskChute(page)
+  await createNotes(page, { [first]: dueNote(today, "00:00", "tc-task-lev689-first") })
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+  await expect(page.locator(".ai-run-pane .xterm")).toBeVisible()
+  await page.locator(".ai-run-pane__sidebar-files").click()
+  await page.locator(".ai-run-pane__file", { hasText: "Notes" }).click()
+  await page.locator(".ai-run-pane__file", { hasText: "List.md" }).click()
+  await page.locator(".ai-run-pane__file-edit").click()
+  const file = page.locator(".ai-run-pane__file-editor .cm-content")
+  await file.click()
+
+  let typed = ""
+  const type = async (word: string) => {
+    await page.keyboard.type(word, { delay: 40 })
+    typed += word
+  }
+  await type("before ")
+  await createNotes(page, { [DUE]: dueNote(today, "00:00") })
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+  let during = 0
+  for (; during < 100 && (await aiRuns(page)).length < 2; during++) await type(`${during} `)
+  for (let i = 0; i < 10; i++) await type(`after${i} `)
+  await sleep(1_000)
+
+  const inTheFile = (await file.textContent()) ?? ""
+  const result = {
+    sent: typed.length,
+    arrived: inTheFile.length,
+    same: inTheFile === typed,
+    typedToAi: fs.existsSync(log) ? fs.readFileSync(log, "utf8").length : 0,
+    focused: await file.evaluate((el) => el === document.activeElement),
+    runs: (await aiRuns(page)).map((run) => run.status),
+    errors: [...errors],
+  }
+  errors.splice(0)
+  save("pane-file", result)
+  console.log(JSON.stringify({ piece: PIECE, scene: "pane-file", ...result }))
+  expect(result.runs).toEqual(["running", "running"])
 })
 
 /** A timer changed from another screen in the phone layout, which has no row of tabs. */
