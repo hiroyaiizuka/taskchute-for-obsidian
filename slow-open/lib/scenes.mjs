@@ -103,7 +103,7 @@ export function conversationsOf(host, vault) {
     }
   }
   const rich = {
-    name: 'rich',
+    name: 'rich', env: { CLAUDE_CODE_ENABLE_TODO_TOOLS: '1' }, // 計画の道具は、この版では頼まないと出ない
     scenes: [
       { key: '品書きを直す前に、決まりを書きます。', prompt: [text(longText), text('\n\n<taskchute-context>\nこれは使用者に見せない伝言です。\n</taskchute-context>')], steps: [{ think: '決まりは3つ。まず品書きを読む。', say: '分かりました。決まりどおりに進めます。' }] },
       { key: '計画の書類を添えます。', prompt: [text('計画の書類を添えます。読んでください。'), { type: 'resource', resource: { uri: `file://${path.join(vault, 'notes/plan.md')}`, text: '# 冬の計画\n\n- 温かい品を足す\n- 看板を直す\n', mimeType: 'text/markdown' } }], steps: [{ tools: [t.read('menu.md')] }, { say: '計画と品書きを読みました。' }] },
@@ -136,7 +136,7 @@ export function conversationsOf(host, vault) {
       simple('調べる係に頼んで、値段を聞いてください。',
         host === 'claude'
           ? { say: '係に頼みます。', tools: [t.use('Agent', { description: '値段を調べる', prompt: helper, subagent_type: 'general-purpose', run_in_background: false })] }
-          : { say: '係に頼みます。', tools: [t.call('js', `const names = Object.keys(tools); const spawn = names.find((n) => /spawn_agent$/.test(n)); if (!spawn) { text("係を呼ぶ道具が無い: " + names.join(",")) } else { const a = await tools[spawn](${JSON.stringify({ message: helper, task_name: 'price_helper' })}); text(JSON.stringify(a)); const wait = names.find((n) => /(wait_agent|wait)$/.test(n)); if (wait) text(JSON.stringify(await tools[wait]({ timeout_ms: 20000 }))) }`)] },
+          : { say: '係に頼みます。', tools: [t.call('js', `const names = Object.keys(tools); const spawn = names.find((n) => /spawn_agent$/.test(n)); if (!spawn) { text("係を呼ぶ道具が無い: " + names.join(",")) } else { let a; for (const input of [${JSON.stringify({ message: helper, task_name: 'price_helper' })}, ${JSON.stringify({ message: helper })}]) { try { a = await tools[spawn](input); break } catch (e) { text(spawn + ': ' + String(e)) } } text(JSON.stringify(a)); const wait = names.find((n) => /(wait_agent|wait)$/.test(n)); if (wait) text(JSON.stringify(await tools[wait]({ timeout_ms: 20000 }))) }`)] },
         { say: '係によると、焼き菓子は 260円です。' }),
     ],
     extra: [{ key: helper, steps: [{ think: '品書きを読む。', tools: [t.read('menu.md')] }, { say: '係の答え: 焼き菓子は 260円です。' }] }],

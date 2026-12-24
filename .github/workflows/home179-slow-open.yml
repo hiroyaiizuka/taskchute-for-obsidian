@@ -3,7 +3,7 @@ name: Home179 how long a past conversation takes to open
 on:
   push:
     branches: [ci/home179-obsidian]
-    paths: [slow-open/run.mjs]
+    paths: [slow-open/run.mjs, .github/workflows/home179-slow-open.yml]
 permissions:
   contents: read
 jobs:
@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15-intel]
+        os: [ubuntu-latest]
         host: [claude, codex]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
@@ -39,4 +39,6 @@ jobs:
             ${{ runner.temp }}/slow-open/home-files.txt
             ${{ runner.temp }}/slow-open/tools-offered.json
             ${{ runner.temp }}/slow-open/golden
+          # The records are in .claude and .codex, which are left out as hidden files otherwise.
+          include-hidden-files: true
           retention-days: 14

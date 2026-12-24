@@ -66,6 +66,7 @@ const via = `http://127.0.0.1:${proxy.port}`
 fs.writeFileSync(path.join(codexHome, 'config.toml'), [
   'model_provider = "probe"', 'cli_auth_credentials_store = "file"', 'check_for_update_on_startup = false',
   'model_context_window = 100000000', 'model_auto_compact_token_limit = 90000000', 'model_reasoning_summary = "auto"',
+  '[features]', 'multi_agent = true',
   '[analytics]', 'enabled = false', '[feedback]', 'enabled = false',
   '[model_providers.probe]', 'name = "probe"', `base_url = "${base}/v1"`, 'env_key = "PROBE_DUMMY"', 'wire_api = "responses"',
   'requires_openai_auth = false', 'supports_websockets = false', 'request_max_retries = 0', 'stream_max_retries = 0', 'stream_idle_timeout_ms = 200000', ''].join('\n'))

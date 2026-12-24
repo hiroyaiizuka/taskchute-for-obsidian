@@ -69,6 +69,8 @@ function anthropic(req, res, body, scenes, entry) {
   return res.end()
 }
 
+/** 道具は `tools` か、入力の中の知らせに入って来る。 */
+const codexTools = (body) => flatten([...(body.tools ?? []), ...(Array.isArray(body.input) ? body.input.flatMap((i) => (Array.isArray(i.tools) ? i.tools : [])) : [])])
 /** Codex の道具。`exec`（コードを書いて道具を呼ぶ形）と、道具を直接呼ぶ形の両方。 */
 function codexCall(t, offers, id) {
   const direct = { shell: 'exec_command', patch: 'apply_patch', plan: 'update_plan', image: 'view_image' }[t.kind]
@@ -83,7 +85,7 @@ function codexCall(t, offers, id) {
 }
 
 function openai(req, res, body, scenes, entry) {
-  const tools = flatten(body.tools)
+  const tools = codexTools(body)
   const offers = (name) => tools.some((t) => t.name === name)
   const input = typeof body.input === 'string' ? [{ type: 'message', role: 'user', content: [{ text: body.input }] }] : (body.input ?? [])
   const turns = input.map((item) => ({ texts: item.role === 'user' && Array.isArray(item.content) ? item.content.flatMap((c) => (typeof c.text === 'string' ? [c.text] : [])) : [], ids: typeof item.call_id === 'string' && item.type.endsWith('_call') ? [item.call_id] : [] }))
@@ -134,7 +136,7 @@ export async function startFakeApi({ scenes, state, keepTools }) {
       } catch (e) { entry.unreadable = String(e.message) }
       res.on('error', () => undefined)
       const isModel = req.method === 'POST' && (path.endsWith('/v1/messages') || path.endsWith('/responses'))
-      if (isModel) keepTools(flatten(body.tools), entry)
+      if (isModel) keepTools(codexTools(body), entry)
       try {
         if (req.method === 'POST' && path.endsWith('/v1/messages')) anthropic(req, res, body, scenes(), entry)
         else if (req.method === 'POST' && path.endsWith('/responses')) openai(req, res, body, scenes(), entry)
