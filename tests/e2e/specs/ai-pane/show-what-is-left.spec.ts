@@ -2,7 +2,7 @@ import type { QuotaPool } from "@agentclientprotocol/sdk/unstable"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { enableAiTasks } from "../../helpers/aiTask"
-import { botView, makeBot, makePatrolDue } from "../../helpers/bots"
+import { botView, makeBot, makePatrolDue, runNow } from "../../helpers/bots"
 import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
 
 // What is left of the AI's plan is shown where the AI is used, once it is low.
@@ -31,7 +31,7 @@ test("little left is told over the message box and beside the Bot, with the AI's
   const overBox = page.locator(".ai-chat__quota .ai-quota")
   await expect(botView(page).locator(".ai-quota")).toHaveCount(0)
 
-  await botView(page).locator('[data-job="patrol"] .bot-row__run').click()
+  await runNow(page)
   await expect(besideBot).toContainText("12% left · resets")
   await expect(besideBot.locator('[data-ai-icon="claude"] svg')).toBeVisible()
 

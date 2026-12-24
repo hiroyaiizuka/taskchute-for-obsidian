@@ -10,6 +10,8 @@ import { PLUGIN_ID, TASK_FOLDER, openTaskChute, readRunningTaskPaths, rowState, 
 const PROJECTS = "Projects"
 
 async function setUp(page: Page): Promise<void> {
+  // Wide enough for all four columns.
+  await page.setViewportSize({ width: 1440, height: 900 })
   await seed(page)
   await openScreen(page)
 }
@@ -264,6 +266,7 @@ test("a card put back can be returned with its timer or what was written about i
 
 test("the round button opens the comments on the project, and today's", async ({ obsidian }) => {
   const { page, vaultDir } = obsidian
+  await page.setViewportSize({ width: 1440, height: 900 })
   await seed(page)
   const projectNote = path.join(vaultDir, PROJECTS, "Course site.md")
   fs.appendFileSync(projectNote, "\n## Log\n- [[2026-01-05]]\n    - 💬 18:10 Opens on 1/31\n")
@@ -411,6 +414,33 @@ test("a link in the note opens from the card", async ({ obsidian }) => {
   await page.locator(".task-card-dialog a.internal-link").click()
   await expect(page.locator(".task-card-dialog")).toHaveCount(0)
   await expect.poll(() => page.evaluate(() => (window.app.workspace as unknown as { getActiveFile(): { path: string } | null }).getActiveFile()?.path)).toBe("Goals/Open the school.md")
+})
+
+test("in a narrow pane the columns scroll, also under a card that is held at the edge", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  await setUp(page)
+  await page.setViewportSize({ width: 900, height: 800 })
+  const board = page.locator(".project-screen__board")
+  const { left, right } = await board.evaluate((el) => el.getBoundingClientRect())
+  expect(right - left).toBeLessThan(960)
+  const columns = page.locator(".project-screen__column")
+  await expect(columns).toHaveCount(4)
+  for (const box of await columns.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON() as DOMRect))) {
+    expect(box.width).toBeGreaterThanOrEqual(240)
+  }
+
+  const from = (await card(page, "Write the outline").boundingBox())!
+  const middle = from.y + from.height / 2
+  await page.mouse.move(from.x + 40, middle)
+  await page.mouse.down()
+  await page.mouse.move(right - 10, middle, { steps: 10 })
+  await expect.poll(() => board.evaluate((el) => el.scrollWidth - el.clientWidth - el.scrollLeft)).toBeLessThan(2)
+  await expect(page.locator('.project-screen__column[data-column="done"]')).toHaveClass(/is-drop-target/)
+  const running = (await page.locator('.project-screen__column[data-column="running"]').boundingBox())!
+  await page.mouse.move(running.x + running.width / 2, middle, { steps: 5 })
+  await page.mouse.up()
+  await expect.poll(() => readRunningTaskPaths(vaultDir)).toEqual([`${TASK_FOLDER}/Write the outline.md`])
+  await page.screenshot({ path: test.info().outputPath("narrow.png") })
 })
 
 test("on a phone a card moves by its grip, held with a finger", async ({ obsidian }) => {

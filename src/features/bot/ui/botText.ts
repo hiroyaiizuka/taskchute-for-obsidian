@@ -1,20 +1,8 @@
 import { getCurrentLocale, t } from '@/i18n'
 import { parseTime } from '@/utils/date'
 import { nextTime, type JobSchedule } from '../botSchedule'
-import type { BotRun, BotRunKind } from '../botTypes'
-
-export function jobName(job: BotRunKind): string {
-  switch (job) {
-    case 'patrol':
-      return t('bot.job.patrol', 'Patrol')
-    case 'meeting':
-      return t('bot.job.meeting', 'Weekly planning')
-    case 'memory':
-      return t('bot.job.memory', 'Nightly memory tidy-up')
-    case 'answer':
-      return t('bot.job.answer', 'Your answer')
-  }
-}
+import { jobNameOf } from '../botJobs'
+import type { BotJob, BotRun } from '../botTypes'
 
 /** "Weekdays 8, 12, 16, 20:00", "Monday 9:00", "Every day 23:00". */
 export function scheduleText({ days, times }: Pick<JobSchedule, 'days' | 'times'>): string {
@@ -71,7 +59,9 @@ export function stateText(schedule: JobSchedule): string {
 }
 
 /** A job's row: when it runs, and when next. */
-export function jobText(schedule: JobSchedule, now: Date): string {
+export function jobText(schedule: Pick<BotJob, 'on' | 'days' | 'times' | 'problem'>, now: Date): string {
+  if (schedule.problem === 'times') return t('bot.schedule.unreadable', 'Its days or times cannot be read')
+  if (schedule.problem === 'sameId') return t('bot.schedule.sameId', 'There is another note with the same ID')
   const next = schedule.on ? nextTime(schedule, now) : null
   const state = next ? t('bot.schedule.next', 'next {time}', { time: dayAndClock(next, now) }) : t('bot.schedule.off', 'Off')
   return `${scheduleText(schedule)} · ${state}`
@@ -79,7 +69,7 @@ export function jobText(schedule: JobSchedule, now: Date): string {
 
 /** What came of a run, for its row. */
 export function runText(run: BotRun, now: Date): string {
-  const head = `${dayAndClock(new Date(run.startedAt), now)} ${jobName(run.kind)}`
+  const head = `${dayAndClock(new Date(run.startedAt), now)} ${run.name ?? jobNameOf(run.kind)}`
   return [head, ...runResult(run)].join(' · ')
 }
 
@@ -95,7 +85,6 @@ function runResult(run: BotRun): string[] {
       return [t('bot.run.closed', 'Did not run, Obsidian was closed')]
     case 'done':
       return [
-        ...(run.kind === 'patrol' ? [t('bot.run.checked', '7 things checked')] : []),
         ...(run.cards > 0 ? [t('bot.run.cards', 'waiting for you {count}', { count: run.cards })] : []),
         ...(run.suggestions > 0 ? [t('bot.run.suggestions', 'suggestions {count}', { count: run.suggestions })] : []),
         ...(run.kind === 'answer' && run.text ? [run.text] : []),

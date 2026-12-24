@@ -19,7 +19,7 @@ import { readLookAround, readMemory, readTakenAnswers } from './botReply'
 import { lastTime } from './botSchedule'
 import { runsOfDay } from './botRuns'
 import { findTarget } from './botScope'
-import { BOT_JOBS, targetOf, type Bot, type BotItem, type BotJob, type BotRunKind } from './botTypes'
+import { targetOf, type Bot, type BotItem, type BotJob, type BotRun } from './botTypes'
 
 const HANDLED_STORAGE_KEY = 'taskchute-plus.bot-handled.v1'
 const TICK_MS = 60_000
@@ -116,7 +116,7 @@ export class BotRunner {
   /** What passed while the Bots worked elsewhere, or not at all, is not made up for. */
   private beginFromNow(): void {
     const now = new Date()
-    for (const bot of this.store.bots) for (const job of BOT_JOBS) this.setHandled(bot, job, now)
+    for (const bot of this.store.bots) for (const job of bot.jobs) this.setHandled(bot, job, now)
     this.isResting = false
   }
 
@@ -134,10 +134,9 @@ export class BotRunner {
   }
 
   /** Runs a job now. A Bot does one thing at a time; what comes meanwhile waits for the next look. */
-  async run(bot: Bot, kind: BotRunKind): Promise<void> {
-    await this.work(bot, kind, () =>
-      kind === 'answer' ? this.takeAnswers(bot) : kind === 'memory' ? this.tidyUp(bot) : this.lookAround(bot, kind),
-    )
+  async run(bot: Bot, job: BotJob | 'answer'): Promise<void> {
+    if (job === 'answer') await this.work(bot, { kind: 'answer' }, () => this.takeAnswers(bot))
+    else await this.work(bot, { kind: job.id || job.name, name: job.name }, () => (job.kind === 'memory' ? this.tidyUp(bot, job) : this.lookAround(bot, job)))
   }
 
   /** Projects and tasks are read from what Obsidian knows of the notes, which takes a moment after it opens. */
@@ -182,8 +181,10 @@ export class BotRunner {
       if (this.host !== 'here' || !isAiTaskSettingEnabled(this.plugin)) this.isResting = true
       if (!this.canRun) return
       if (this.isResting) this.beginFromNow()
-      for (const bot of this.store.bots) {
-        if (!bot.archived) await this.runDue(bot)
+      for (const { id } of this.store.bots.filter((bot) => !bot.archived)) {
+        await this.store.settleJobs(id)
+        const bot = this.store.bot(id)
+        if (bot) await this.runDue(bot)
       }
     } finally {
       this.isTicking = false
@@ -193,8 +194,9 @@ export class BotRunner {
   private async runDue(bot: Bot): Promise<void> {
     if (this.isAtWork(bot)) return
     const now = new Date()
-    for (const job of BOT_JOBS) {
-      const at = bot.schedule[job].on ? lastTime(bot.schedule[job], now) : null
+    for (const job of bot.jobs) {
+      if (job.problem !== null || job.id === '') continue
+      const at = job.on ? lastTime(job, now) : null
       const handled = this.handled(bot, job)
       // A job that was just made, or turned on, begins with its next time.
       if (!at || handled === null) {
@@ -204,11 +206,11 @@ export class BotRunner {
       if (at.getTime() <= handled) continue
       this.setHandled(bot, job, at)
       if (now.getTime() - at.getTime() > LATE_MS) {
-        await this.store.addRun(bot, { kind: job, status: 'skipped', skipped: 'closed' }, at)
+        await this.store.addRun(bot, { kind: job.id, name: job.name, status: 'skipped', skipped: 'closed' }, at)
         continue
       }
       if (this.isOutOfQuota(now)) {
-        await this.store.addRun(bot, { kind: job, status: 'skipped', skipped: 'quota' }, at)
+        await this.store.addRun(bot, { kind: job.id, name: job.name, status: 'skipped', skipped: 'quota' }, at)
         continue
       }
       // Not waited for: the other Bots have their times too.
@@ -230,17 +232,17 @@ export class BotRunner {
     )
   }
 
-  private async work(bot: Bot, kind: BotRunKind, doIt: () => Promise<Outcome>): Promise<void> {
+  private async work(bot: Bot, what: Pick<BotRun, 'kind'> & Partial<Pick<BotRun, 'name'>>, doIt: () => Promise<Outcome>): Promise<void> {
     if (this.isAtWork(bot) || !this.canRun) return
     this.atWork.add(bot.id)
     try {
       await this.readChosen()
       if (!this.canRun) return
       if (runsOfDay(this.store.runs(bot.id), new Date()) >= RUNS_PER_DAY) {
-        await this.store.addRun(bot, { kind, status: 'skipped', skipped: 'limit' })
+        await this.store.addRun(bot, { ...what, status: 'skipped', skipped: 'limit' })
         return
       }
-      const runId = await this.store.addRun(bot, { kind, status: 'running', skipped: null })
+      const runId = await this.store.addRun(bot, { ...what, status: 'running', skipped: null })
       try {
         const { text = '', ...counts } = await doIt()
         await this.store.endRun(bot, runId, { status: 'done', text, ...counts })
@@ -258,18 +260,19 @@ export class BotRunner {
     }
   }
 
-  private async lookAround(bot: Bot, job: Exclude<BotJob, 'memory'>): Promise<Outcome> {
+  private async lookAround(bot: Bot, job: BotJob): Promise<Outcome> {
     const now = new Date()
     const digest = await readBotDigest(this.plugin, this.logs, bot, now)
     const known = { items: this.store.items(bot.id), suggestions: this.store.suggestions(bot.id) }
     const answer = await this.ask(
       bot,
-      lookAroundPrompt({ job, notes: await this.notesOf(bot), digest: digest.text, items: known.items.slice(0, 40), suggestions: known.suggestions.slice(0, 40) }),
+      lookAroundPrompt({ prompt: job.prompt, notes: await this.notesOf(bot), digest: digest.text, items: known.items.slice(0, 40), suggestions: known.suggestions.slice(0, 40) }),
     )
     // What the user answered while it was at work counts too.
     await this.store.reload()
     if (!this.store.bot(bot.id)) return {}
     const found = readLookAround(answer, {
+      job: job.id || job.name,
       targets: digest.targets,
       items: this.store.items(bot.id),
       suggestions: this.store.suggestions(bot.id),
@@ -278,7 +281,7 @@ export class BotRunner {
     if (!found) throw new Error('The answer was not in the right shape')
     for (const card of found.cards) await this.store.addItem({ bot: bot.id, ...card })
     for (const suggestion of found.suggestions) await this.store.addSuggestion(bot, suggestion)
-    return { cards: found.cards.length, suggestions: found.suggestions.length }
+    return { cards: found.cards.length, suggestions: found.suggestions.length, text: found.report }
   }
 
   /** Gives the Bot what the user answered; a task goes to the day the answer says. */
@@ -340,14 +343,14 @@ export class BotRunner {
     })
   }
 
-  private async tidyUp(bot: Bot): Promise<Outcome> {
+  private async tidyUp(bot: Bot, job: BotJob): Promise<Outcome> {
     const now = new Date()
     const notes = await this.notesOf(bot)
     const digest = await readBotDigest(this.plugin, this.logs, bot, now)
     const closed = this.store
       .items(bot.id)
       .filter((item) => (item.status === 'done' || item.status === 'canceled') && now.getTime() - item.changedAt < 7 * DAY_MS)
-    const memory = readMemory(await this.ask(bot, memoryPrompt({ notes, digest: digest.text, items: closed })))
+    const memory = readMemory(await this.ask(bot, memoryPrompt({ prompt: job.prompt, notes, digest: digest.text, items: closed })))
     if (memory === null) throw new Error('The answer was not in the right shape')
     const room = this.store.bot(bot.id)?.room
     if (!room) return {}
@@ -382,12 +385,12 @@ export class BotRunner {
 
   /** Null for a job that is new, or was given other times since: it begins with its next one. */
   private handled(bot: Bot, job: BotJob): number | null {
-    const handled = this.handledTimes()[`${bot.id}:${job}`]
-    return handled && handled.times === timesOf(bot, job) ? handled.at : null
+    const handled = this.handledTimes()[`${bot.id}:${job.id}`]
+    return handled && handled.times === timesOf(job) ? handled.at : null
   }
 
   private setHandled(bot: Bot, job: BotJob, at: Date): void {
-    this.plugin.app.saveLocalStorage(HANDLED_STORAGE_KEY, { ...this.handledTimes(), [`${bot.id}:${job}`]: { at: at.getTime(), times: timesOf(bot, job) } })
+    this.plugin.app.saveLocalStorage(HANDLED_STORAGE_KEY, { ...this.handledTimes(), [`${bot.id}:${job.id}`]: { at: at.getTime(), times: timesOf(job) } })
   }
 
   private handledTimes(): Record<string, { at: number; times: string } | undefined> {
@@ -396,8 +399,7 @@ export class BotRunner {
   }
 }
 
-function timesOf(bot: Bot, job: BotJob): string {
-  const { days, times } = bot.schedule[job]
+function timesOf({ days, times }: BotJob): string {
   return `${days.join()} ${times.join()}`
 }
 
