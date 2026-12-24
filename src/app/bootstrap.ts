@@ -14,7 +14,7 @@ import { GoalsView } from "@/features/goal/ui/GoalsView"
 import { resumeChatTask } from "@/features/goal/resumeSessionTask"
 import { stopTaskOfRun } from "@/features/goal/sessionTaskEnd"
 import { openCreateProject } from "@/features/project/createProjectFromDialog"
-import { projectDisplayName } from "@/features/project/instructions/openProjectInstructionsEditor"
+import { openProjectInstructionsEditor, projectDisplayName } from "@/features/project/instructions/openProjectInstructionsEditor"
 import { listOpenProjects } from "@/features/project/openProjects"
 import { chatScreenChanged } from "@/features/ai-task/chat/chatScreen"
 import { chatThreadStoreOf } from "@/features/ai-task/chat/ChatThreadStore"
@@ -279,6 +279,10 @@ export async function bootstrapPlugin(
           const file = plugin.app.vault.getFileByPath(path)
           if (file) void plugin.app.workspace.getLeaf("tab").openFile(file)
           else new Notice(t("aiChat.noteGone", "This note no longer exists."))
+        },
+        editProject: (path) => {
+          const file = plugin.app.vault.getFileByPath(path)
+          if (file) void openProjectInstructionsEditor(plugin, file)
         },
         bots: () => plugin.bots?.chats,
         sharedChats: () => plugin.sharedChats,

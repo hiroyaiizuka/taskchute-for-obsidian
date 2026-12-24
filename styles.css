@@ -12518,12 +12518,22 @@ button.goals-view__to-tree:hover {
   text-align: center;
 }
 
-.ai-chat__start > button.ai-chat__instructions {
+.ai-chat__passed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0 var(--size-2-2);
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+
+.ai-chat__passed > button {
   gap: var(--size-2-2);
   height: auto;
   padding: var(--size-2-1) var(--size-2-2);
   color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
+  font-size: inherit;
 }
 
 /* The bar over a chat */

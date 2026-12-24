@@ -1390,6 +1390,7 @@ export const ja = {
     pathPrompt: {
       heading: "ゴールの道筋",
       introTask: "このタスクは、下のゴールに向けたものです。いちばん上のゴールから、このタスクのゴールまで順に並べています。作業中は常に意識し、詳しく知りたいときはゴールのノートを読んでください。",
+      introProject: "このプロジェクトは、下のゴールに向けたものです。いちばん上のゴールから、このプロジェクトのゴールまで順に並べています。作業中は常に意識し、詳しく知りたいときはゴールのノートを読んでください。",
       introGoal: "取り組むゴールは下のいちばん最後のものです。その上のゴールは、このゴールが役立つ先で、いちばん上のゴールから順に並べています。作業中は常に意識し、詳しく知りたいときはゴールのノートを読んでください。",
       purpose: "目的：{value}",
       successLine: "達成ライン：{value}",
@@ -1794,7 +1795,9 @@ export const ja = {
     createProject: "新しいプロジェクトを作る",
     emptyScreen: "この画面の会話はまだありません。",
     waiting: "返事待ち",
-    instructionsPassed: "指示を渡した",
+    passed: "渡したもの",
+    noInstructions: "まだ指示がありません",
+    writeInstructions: "作る",
     closeStops: "「{name}」の AI はまだ動いています。閉じると AI が止まります。",
     closeStopsTimer: "「{name}」の AI はまだ動いています。閉じると AI が止まり、計測も止まります。",
     refresh: "更新",
