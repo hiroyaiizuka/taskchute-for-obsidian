@@ -183,7 +183,7 @@ describe('messages to a past chat are each in one place, in their order, whateve
     'a new chat is started': () => pane.pick('Claude'),
   }
   const ends = ['goes well, after', 'goes well, before', 'goes badly, after', 'goes badly, before', 'does not end, with'] as const
-  const cases = Object.keys(moments).flatMap((moment) => ends.flatMap((end) => Object.keys(actions).flatMap((action) => ['one'].map((sent) => [moment, end, action, sent] as const))))
+  const cases = Object.keys(moments).flatMap((moment) => ends.flatMap((end) => Object.keys(actions).flatMap((action) => ['one', 'one two'].map((sent) => [moment, end, action, sent] as const))))
 
   test.each(cases)('%s; that %s this: %s (sent: %s)', async (moment, end, action, texts) => {
     const { name, begin } = moments[moment]

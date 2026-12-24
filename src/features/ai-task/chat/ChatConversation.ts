@@ -253,6 +253,13 @@ export class ChatConversation {
     void this.run(next)
   }
 
+  /** AI goes away: what still waits is said in the chat, which is what is kept of it. */
+  keepQueued(): void {
+    const waiting = this.queue_
+    this.queue_ = []
+    for (const draft of waiting) this.show(draft)
+  }
+
   /** Stops the reply that is being written; the conversation goes on. */
   stopReply(): void {
     if (this.phase_.kind === 'working') this.client?.cancelTurn()

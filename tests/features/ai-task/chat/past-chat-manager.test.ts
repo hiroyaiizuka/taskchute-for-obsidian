@@ -28,10 +28,13 @@ function pastChats() {
     ...memory,
     agents,
     sendOnly,
-    /** AI is turned off and on. */
-    turnOffAndOn: () => {
-      manager.dispose()
-      return device.openWindow().manager
+    more: (runId: string, text: string) => manager.getConversation(runId)?.send({ text, attachments: [] }),
+    leave: {
+      'AI is turned off and on': () => {
+        manager.dispose()
+        return device.openWindow().manager
+      },
+      'Obsidian is reloaded': () => window.reload().manager,
     },
     view: async (id: string) =>
       manager.viewConversation({ host: 'claude', sessionId: id, cwd: '/vault' }, await manager.readPastChat({ host: 'claude', id, cwd: '/vault', path: pathOf(id) })),
@@ -70,11 +73,27 @@ describe('the manager and past chats', () => {
     expect(agents).toHaveLength(1)
   })
 
-  test('keeps a message whose agent had not started when AI was turned off', async () => {
-    const { view, sendOnly, turnOffAndOn } = pastChats()
-    await view(IDS[0])
-    const runId = await sendOnly(IDS[0], 'go on')
-    const manager = turnOffAndOn()
-    expect(said(manager.getConversation(runId))).toContain('go on')
+  describe.each(['AI is turned off and on', 'Obsidian is reloaded'] as const)('when %s', (how) => {
+    test('keeps the messages whose agent had not started', async () => {
+      const { view, sendOnly, leave, more } = pastChats()
+      await view(IDS[0])
+      const runId = await sendOnly(IDS[0], 'go on')
+      more(runId, 'and on')
+      expect(said(leave[how]().getConversation(runId))).toEqual(['go on', 'and on'])
+    })
+
+    test('keeps what waited behind a reply', async () => {
+      const { agents, view, sendOnly, leave, more } = pastChats()
+      await view(IDS[0])
+      const runId = await sendOnly(IDS[0], 'go on')
+      more(runId, 'second')
+      more(runId, 'third')
+      await flush()
+      expect(agents[0].prompts).toHaveLength(1)
+      agents[0].say('Half')
+      const kept = said(leave[how]().getConversation(runId))
+      expect(kept?.filter((text) => text !== 'Half')).toEqual(['go on', 'second', 'third'])
+      expect([-1, 1]).toContain(kept?.indexOf('Half'))
+    })
   })
 })
