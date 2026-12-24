@@ -62,7 +62,7 @@ export function openUrlBeside(
       await workspace.revealLeaf(front)
       // Going back to a tab of this very group would hide the page.
       if (from?.parent !== leaf.parent) goBack()
-      else if ([from, ...shown].includes(currentLeaf(workspace))) workspace.setActiveLeaf(front, { focus: false })
+      else if ([from, ...shown].some((tab) => tab === currentLeaf(workspace))) workspace.setActiveLeaf(front, { focus: false })
     } catch (error) {
       goBack()
       shown.delete(leaf)
