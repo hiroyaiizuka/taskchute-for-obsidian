@@ -16,8 +16,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { side: both, sha: e696a88897706b783de22aa8f20cfe49dea255bc, gap: 0, part: a }
-          - { side: both, sha: e696a88897706b783de22aa8f20cfe49dea255bc, gap: 0, part: b }
+          - { side: merged, sha: 1402ab3b3ff121c898a810871ccd543a813b58cc, gap: 0, part: a }
+          - { side: merged, sha: 1402ab3b3ff121c898a810871ccd543a813b58cc, gap: 0, part: b }
     env:
       SIDE: ${{ matrix.side }}
       SUBJECT: ${{ matrix.sha }}
@@ -56,7 +56,6 @@ jobs:
           export HOME USERPROFILE="$HOME" LANG=C.UTF-8
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
-          git apply --verbose ../scene/macstop/pr462.patch
           git diff --stat
           npm ci --no-fund --no-audit --ignore-scripts
           perl -pi -e 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
