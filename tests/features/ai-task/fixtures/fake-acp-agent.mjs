@@ -35,6 +35,8 @@ const modelOption = (currentValue) => [
   { type: 'select', id: 'model', name: 'Model', currentValue, options: [{ value: 'a', name: 'A' }, { value: 'b', name: 'B' }] },
 ]
 
+const quotaPools = (usedPercent) => [{ poolId: 'plan', state: 'available', meters: [{ meterId: 'weekly', window: 'P7D', usedPercent }] }]
+
 async function prompt(id, text) {
   const finish = (stopReason) => {
     turn = null
@@ -63,6 +65,9 @@ async function prompt(id, text) {
       say(answer.result.outcome.outcome)
       finish('cancelled')
     }
+  } else if (text === 'quota') {
+    send({ method: 'quota/status_update', params: { pools: quotaPools(90) } })
+    finish('end_turn')
   } else if (text === 'what happened') {
     say(said.join(', '))
     finish('end_turn')
@@ -83,6 +88,7 @@ const handlers = {
       loadSession: true,
       sessionCapabilities: { close: {} },
       ...(process.env.FAKE_AUTH ? { auth: { status: {} } } : {}),
+      ...(process.env.FAKE_QUOTA ? { quota: {} } : {}),
     },
     authMethods: [
       { id: 'browser', name: 'Sign in' },
@@ -101,6 +107,7 @@ const handlers = {
     say('said before')
     return { configOptions: modelOption('b') }
   },
+  'quota/status': () => (process.env.FAKE_QUOTA === '1' ? { pools: quotaPools(40) } : { limits: [] }),
   'session/set_config_option': ({ value }) => ({ configOptions: modelOption(value) }),
 }
 

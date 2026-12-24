@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import type { SessionUpdate } from "@agentclientprotocol/sdk"
+import type { QuotaPool } from "@agentclientprotocol/sdk/unstable"
 import { writeNodeCli } from "./aiTask"
 
 // A stand-in for an AI's CLI and, for Claude Code, the adapter that speaks ACP
@@ -33,6 +34,8 @@ export interface FakeAgentOptions {
   past?: Readonly<Record<string, readonly SessionUpdate[]>>
   /** The models it offers, the first one chosen. */
   models?: readonly string[]
+  /** What is left of the plan, told once a conversation is open, as Claude Code does. It cannot say so when left out. */
+  quota?: readonly QuotaPool[]
   /** Takes messages in the middle of a turn, and goes on with an "until-stopped" one then. */
   steers?: boolean
   /** What `claude --version` says. */
@@ -77,7 +80,7 @@ export const writes = (file: string, text: string): FakeStep[] => [
 const AGENT_SOURCE = String.raw`
 const fs = require("node:fs")
 const path = require("node:path")
-const { turns, answersTo, signedIn, steers, log, sessions, projects, models } = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
+const { turns, answersTo, signedIn, steers, log, sessions, projects, models, quota } = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
 const record = (entry) => fs.appendFileSync(log, JSON.stringify(entry) + "\n")
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n")
 record({
@@ -95,6 +98,7 @@ if (process.argv.includes("login")) {
   const waiting = new Map()
   let nextId = 1
   let stopTurn = null
+  let isOpen = false
   let steerTurn = null
   const file = (id) => path.join(sessions, id + ".json")
   const history = (id) => (fs.existsSync(file(id)) ? JSON.parse(fs.readFileSync(file(id), "utf8")) : [])
@@ -166,12 +170,14 @@ if (process.argv.includes("login")) {
     if (method === "initialize") return {
       protocolVersion: 1,
       agentInfo: { name: "fake-agent", version: "0.119.0" },
-      agentCapabilities: { loadSession: true, promptCapabilities: { image: true, embeddedContext: true }, sessionCapabilities: { close: {} }, auth: { status: {} } },
+      agentCapabilities: { loadSession: true, promptCapabilities: { image: true, embeddedContext: true }, sessionCapabilities: { close: {} }, auth: { status: {} }, ...(quota ? { quota: {} } : {}) },
       ...(steers ? { _meta: { steering: { supported: true } } } : {}),
       authMethods: [{ id: "claude-login", name: "Log in with Claude", type: "terminal", args: ["login"] }],
     }
     if (method === "auth/status") return { state: signedIn ? "authenticated" : "unauthenticated" }
+    if (method === "quota/status") return { pools: isOpen ? quota : [] }
     if (method === "session/new" || method === "session/load") {
+      isOpen = true
       const sessionId = params.sessionId || require("node:crypto").randomUUID()
       for (const item of history(sessionId)) send({ method: "session/update", params: { sessionId, update: item } })
       setTimeout(() => send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "available_commands_update", availableCommands: commands } } }), 0)
@@ -235,6 +241,7 @@ export function writeFakeAgent(home: string, options: FakeAgentOptions = {}): Fa
       signedIn: options.signedIn ?? true,
       steers: options.steers ?? false,
       models: options.models ?? ["opus", "sonnet"],
+      quota: options.quota,
       version: options.version ?? "2.9.0",
       log,
       sessions,
