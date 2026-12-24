@@ -73,6 +73,21 @@ test("a task's prompt opens a chat that is talked in, stopped, and gone on with"
   expect(agent.received().filter(({ method }) => method === "session/new")).toHaveLength(1)
 })
 
+test("a waiting message reaches the AI while it works", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const agent = writeFakeAgent(home!, { steers: true, turns: [[reply("Adding up."), "until-stopped", reply("Compared with last week too.")]] })
+  await startTask(page, agent.cli)
+  await expect(replies(page)).toHaveText("Adding up.", { timeout: 20_000 })
+  await say(page, "Compare with last week")
+  await page.locator(".ai-chat__queued").getByRole("button", { name: "Send now" }).click()
+  await expect(replies(page).last()).toHaveText("Compared with last week too.")
+  await expect(page.locator(".ai-chat__queued")).toHaveCount(0)
+  await expect(page.locator(".ai-chat__user-text").last()).toHaveText("Compare with last week")
+  await expect(page.locator(".ai-chat__working")).toHaveCount(0)
+  expect(agent.received().filter(({ method }) => method === "session/cancel")).toEqual([])
+  expect(agent.messages()).toEqual(["Draft it."])
+})
+
 test("a waiting message can be taken back while a reply is written, and a reply loads nothing", async ({ obsidian, home }) => {
   const { page } = obsidian
   const pieces = Array.from({ length: 200 }, (_, index) => [reply(`${index} `), { waitMs: 30 }]).flat()
