@@ -21,8 +21,10 @@ const EXPECTED = {
   "fault-columns": { [MOUSE]: ["columns in a 1100px list"], [FINGER]: ["columns in a 1100px list"] },
   // The badges follow the name instead of sitting at the end of its column.
   "fault-badges": { [MOUSE]: ["columns in a 575px list", "badgesEnd"], [FINGER]: ["columns in a 575px list", "badgesEnd"] },
-  // A finger gets one line at 480px.
-  "fault-finger": { [FINGER]: ["overlaps in a 480px list"] },
+  // The badges that do not fit are drawn over the clock.
+  "fault-clip": { [MOUSE]: ["overlaps in a 480px list", "time over badge"], [FINGER]: ["overlaps in a 521px list", "time over badge"] },
+  // A finger gets one line at 480px, where the badges do not fit.
+  "fault-finger": { [FINGER]: ["cut badges in a 480px list"] },
 }
 const expected = EXPECTED[piece]
 if (!expected) throw new Error(`unknown piece: ${piece}`)

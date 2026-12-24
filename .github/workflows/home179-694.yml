@@ -10,7 +10,7 @@ permissions:
 env:
   # The release branch, and the fix.
   BASE: 1402ab3b3ff121c898a810871ccd543a813b58cc
-  FIXED: 8223f8f2e45b23eeec219efd230fdf87a2a9899e
+  FIXED: 6d24e4a76b68af2fe805ab64c01bfb14bf284dd5
 jobs:
   obsidian:
     name: ${{ matrix.job }} ${{ matrix.piece }}
@@ -24,9 +24,12 @@ jobs:
           - { job: spec, piece: after }
           - { job: spec, piece: fault-columns }
           - { job: spec, piece: fault-badges }
+          - { job: spec, piece: fault-clip }
           - { job: spec, piece: fault-finger }
           - { job: pictures, piece: before }
           - { job: pictures, piece: after }
+          - { job: pictures, piece: upto900 }
+          - { job: draw, piece: both }
           - { job: today, piece: after }
     env:
       JOB: ${{ matrix.job }}
@@ -69,6 +72,8 @@ jobs:
           grep -F '"--use-mock-keychain"' tests/e2e/obsidian/launch.ts
           case "$PIECE" in
             before) git restore --source="$BASE" -- src styles.css ;;
+            # Not decided yet: the badges at the end of the name's column up to 900px.
+            upto900) node "$GITHUB_WORKSPACE/scene/lev694/proposal.mjs" styles.css tests/e2e/helpers/taskRows.ts ;;
             fault-*) node "$GITHUB_WORKSPACE/scene/lev694/fault.mjs" "${PIECE#fault-}" styles.css ;;
           esac
           git diff --stat
@@ -80,6 +85,19 @@ jobs:
             pictures)
               cp "$GITHUB_WORKSPACE/scene/lev694/specs/today/lev694-pictures.spec.ts" tests/e2e/specs/today/
               files=(specs/today/lev694-pictures.spec.ts) ;;
+            draw)
+              export LEV694_BUILDS="$RUNNER_TEMP/builds"
+              for build in before after; do
+                if [ "$build" = before ]; then git restore --source="$BASE" -- src styles.css; else git restore -- src styles.css; fi
+                npm run build
+                mkdir -p "$LEV694_BUILDS/$build"
+                cp main.js manifest.json styles.css "$LEV694_BUILDS/$build/"
+              done
+              test -z "$(git status --porcelain -- src styles.css)"
+              if cmp -s "$LEV694_BUILDS/before/main.js" "$LEV694_BUILDS/after/main.js"; then echo "the two builds are the same"; exit 1; fi
+              export TASKCHUTE_E2E_PLUGIN_DIR="$LEV694_BUILDS/after"
+              cp "$GITHUB_WORKSPACE/scene/lev694/specs/today/lev694-draw-time.spec.ts" tests/e2e/specs/today/
+              files=(specs/today/lev694-draw-time.spec.ts) ;;
           esac
           status=0
           xvfb-run -a --server-args="-screen 0 1600x1200x24" npm run test:e2e -- "${files[@]}" --reporter=list,json 2>&1 | tee "$LEV694_OUT/run.log" || status=$?
@@ -141,7 +159,8 @@ jobs:
           status=0
           for engine in webkit chromium; do
             ENGINE="$engine" CHECK=1 node "$scene/final.cjs" "$PWD" styles.css "$scene/rows-after.json" "$out/before.css" "$scene/rows-before.json" mixed,typical,en 1100,900,840,760,700,640,575,430 | tee "$out/$engine.txt" || status=1
-            ENGINE="$engine" node "$scene/final.cjs" "$PWD" styles.css "$scene/rows-after.json" "$out/before.css" "$scene/rows-before.json" mixed 540,521,520,480,441,390 | tee "$out/$engine-known-limits.txt"
+            ENGINE="$engine" CHECK=overlaps node "$scene/final.cjs" "$PWD" styles.css "$scene/rows-after.json" "$out/before.css" "$scene/rows-before.json" mixed,en 549,548,540,530,521,520,488,480,470,460,450,441 | tee "$out/$engine-tight.txt" || status=1
+            ENGINE="$engine" node "$scene/final.cjs" "$PWD" styles.css "$scene/rows-after.json" "$out/before.css" "$scene/rows-before.json" mixed 460,390 | tee "$out/$engine-known-limits.txt"
           done
           exit "$status"
       - uses: actions/upload-artifact@v7

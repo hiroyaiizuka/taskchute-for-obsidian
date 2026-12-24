@@ -15,7 +15,11 @@ const read = ([widths, columns]) => widths.map((w) => {
   for (const r of document.querySelectorAll('.task-item')) {
     const at = {}, boxes = []
     for (const [name, sel] of Object.entries(columns)) {
-      const e = r.querySelector(sel), b = e?.getBoundingClientRect()
+      const e = r.querySelector(sel)
+      let b = e?.getBoundingClientRect()
+      const box = name === 'badges' && b ? r.querySelector('.task-name-container') : null, style = box && getComputedStyle(box)
+      // What the end of the name's box cuts off is not there; the last pixels before the cut are for a focus ring.
+      if (box && style.overflowX !== 'visible' && b.right > box.getBoundingClientRect().right - parseFloat(style.paddingRight)) b = new DOMRect(b.left, b.top, Math.max(0, box.getBoundingClientRect().right - parseFloat(style.paddingRight) - b.left), b.height)
       if (!b || !b.width) continue
       at[name] = { x: +(b.left - L.left).toFixed(1), y: +(b.top - r.getBoundingClientRect().top).toFixed(1), w: +b.width.toFixed(1), h: +b.height.toFixed(1) }
       if (name !== 'project') boxes.push([name, b, e])
