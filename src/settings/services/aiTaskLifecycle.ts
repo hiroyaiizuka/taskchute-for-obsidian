@@ -147,18 +147,17 @@ async function runsInTerminals(manager: AiTaskManager): Promise<boolean> {
 /**
  * The whole toggle: persist, then bring the runtime in line, dropping out at
  * every point where a newer toggle or a replaced plugin instance has won.
- * False when AI stays on, for what runs in a terminal.
  */
 export async function handleAiTaskEnabledToggle(
   plugin: PluginWithSettings,
   guard: AiTaskToggleGuard,
   enabled: boolean,
-): Promise<boolean> {
+): Promise<void> {
   const request = guard.begin(plugin, enabled)
   const { aiTaskManager } = plugin
   if (!enabled && aiTaskManager && runningTerminals(aiTaskManager).length > 0) {
     const isBusy = await runsInTerminals(aiTaskManager)
-    if (!guard.isNewest(plugin, request)) return true
+    if (!guard.isNewest(plugin, request)) return
     if (isBusy) {
       const confirmed = await showConfirmModal(plugin.app, {
         title: t("settings.aiTask.disableConfirm", "Stop the terminals and turn AI off?"),
@@ -169,8 +168,7 @@ export async function handleAiTaskEnabledToggle(
         confirmText: t("settings.aiTask.disableConfirmButton", "Stop and turn off"),
         cancelText: t("common.cancel", "Cancel"),
       })
-      if (!confirmed) return false
-      if (!guard.isNewest(plugin, request)) return true
+      if (!confirmed || !guard.isNewest(plugin, request)) return
     }
   }
   plugin.settings.aiTaskEnabled = enabled
@@ -178,9 +176,8 @@ export async function handleAiTaskEnabledToggle(
   // Settings tabs belong to one Plugin instance. A hot reload can replace that
   // instance while saveSettings is pending; the old callback must never
   // dispose or re-adopt the new owner's manager.
-  if (!guard.isCurrent(plugin, request)) return true
+  if (!guard.isCurrent(plugin, request)) return
   const applied = await applyAiTaskEnabledChange(plugin, guard, request)
-  if (!applied || !guard.isCurrent(plugin, request)) return true
+  if (!applied || !guard.isCurrent(plugin, request)) return
   notifyAiTaskSettingsChanged(plugin.app)
-  return true
 }
