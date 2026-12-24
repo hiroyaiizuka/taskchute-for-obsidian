@@ -102,7 +102,7 @@ test("Change or remove recipe opens the popover's edit dialog with the recipe's 
   await expect(dialog(page).locator(".recipe-step-input")).toHaveCount(2)
   await expect(dialog(page).locator(".modal-button-container button")).toHaveText(["Remove recipe", "Cancel", "Save"])
 
-  await dialog(page).locator(".recipe-add-step-button").first().click()
+  await dialog(page).locator(".taskchute-add-row").first().click()
   await dialog(page).locator(".recipe-step-input").nth(2).fill("Block time on the calendar")
   await dialog(page).getByRole("button", { name: "Save" }).click()
   await expect
