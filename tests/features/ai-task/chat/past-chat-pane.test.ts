@@ -86,6 +86,13 @@ class RealPane extends ChatPane {
     await settle()
   }
 
+  async stop(name: Name): Promise<void> {
+    const run = this.runOf(name)
+    if (run === undefined) throw new Error(`No AI runs in ${name}`)
+    this.manager?.stopRun(run)
+    await settle(400)
+  }
+
   runOf(name: Name): string | undefined {
     return this.manager?.getRuns().find(({ sessionId }) => sessionId === chats[name].id)?.id
   }
@@ -226,6 +233,137 @@ describe('messages to a past chat are each in one place, in their order, whateve
     const isOver = !end.startsWith('goes well') || action.includes('off')
     expect(pane.given).toEqual(isOver ? sent.slice(0, pane.given.length) : sent.filter((text) => !waiting.includes(text)))
   })
+
+  /** How the chat is over, and whether what its AI never got is in the input at once. */
+  const overs: Record<string, { isWritten?: true; end(name: Name): Promise<void> }> = {
+    'AI was turned off and on': {
+      async end(name) {
+        await pane.turnOff()
+        await pane.turnOn()
+        await pane.openRun(pane.runOf(name) ?? '')
+      },
+    },
+    'it was stopped': { end: (name) => pane.stop(name) },
+    'it was stopped, and another tab was opened': {
+      isWritten: true,
+      async end(name) {
+        await pane.stop(name)
+        await pane.openPast('B')
+        await pane.press(name)
+      },
+    },
+    'it was stopped under another tab': {
+      isWritten: true,
+      async end(name) {
+        await pane.openPast('B')
+        await pane.stop(name)
+        await pane.press(name)
+      },
+    },
+    'it was stopped, and AI was turned off and on': {
+      isWritten: true,
+      async end(name) {
+        await pane.stop(name)
+        await pane.turnOff()
+        await pane.turnOn()
+        await pane.openPast(name)
+      },
+    },
+  }
+  const goings = Object.keys(moments).flatMap((moment) =>
+    (['goes well', 'goes badly', 'does not end'] as const)
+      // Without a run there is nothing to end; a second message is still in the input then.
+      .filter((end) => end === 'goes well' || moment !== 'its run is being started')
+      .flatMap((end) => Object.keys(overs).flatMap((over) => (moment === 'its run is being started' ? ['one'] : ['one', 'one two']).map((sent) => [moment, end, over, sent] as const))),
+  )
+
+  test.each(goings)('%s; that %s; %s, and it is gone on with (sent: %s)', async (moment, end, over, texts) => {
+    const { name, begin } = moments[moment]
+    const sent = texts.split(' ')
+    const { well, badly } = await begin()
+    for (const text of sent) await pane.send(text)
+    if (end === 'goes well') await well()
+    if (end === 'goes badly') await badly()
+    await settle(200)
+    const before = pane.given
+    const kept = sent.filter((text) => !before.includes(text))
+    const found = (): string[] => pane.words.filter((text) => kept.includes(text))
+
+    await overs[over].end(name)
+    await settle(100)
+    // Its tab is named after its file once it is read again.
+    expect(pane.screen).toMatch(/^chat (?!B$)/u)
+    expect(found()).toEqual(kept)
+    if (!overs[over].isWritten) {
+      expect(pane.input.value).toBe('')
+      await pane.send('three')
+      await well()
+      await settle(200)
+      for (const agent of pane.agents) agent.finish()
+      await settle(100)
+      expect(pane.words.filter((text) => text === 'three')).toHaveLength(1)
+    }
+    // They are to be sent again, or not, by the user.
+    expect(found()).toEqual(kept)
+    expect(pane.input.value).toBe(kept.join('\n'))
+    expect(pane.given).toEqual(overs[over].isWritten ? before : [...before, 'three'])
+  })
+})
+
+describe('what the AI of a chat that was cut off never got', () => {
+  const shown = (): string[] => pane.words.filter((text) => ['one', 'two', 'three'].includes(text))
+  beforeEach(async () => {
+    const load = pane.waits.hold('load')
+    await pane.openPast('Closed')
+    await pane.send('one')
+    await pane.send('two')
+    await pane.turnOff()
+    await pane.turnOn()
+    await load()
+    await pane.openRun(pane.runOf('Closed') ?? '')
+  })
+
+  test('stays where it is while it cannot be gone on with', async () => {
+    pane.taskOutcome = null
+    await pane.send('three')
+    await settle(100)
+    expect(shown()).toEqual(['one', 'two', 'three'])
+    expect(pane.input.value).toBe('three')
+    expect(pane.given).toEqual([])
+  })
+
+  test('is in the input when the chat is opened again, and that is said, when it was gone on with under another tab', async () => {
+    const start = pane.waits.hold('task')
+    await pane.send('three')
+    await pane.openPast('B')
+    await start()
+    await settle(100)
+    expect(jest.mocked(Notice).mock.calls).toEqual([[expect.stringContaining('was not sent. It is still there')]])
+    await pane.openRun(pane.runOf('Closed') ?? '')
+    await settle(100)
+    expect(shown()).toEqual(['three', 'one', 'two'])
+    expect(pane.input.value).toBe('one\ntwo')
+    expect(pane.given).toEqual(['three'])
+  })
+})
+
+test('a chat that is stopped, gone on with and left at once loses nothing when it does not start', async () => {
+  await pane.openPast('B')
+  await pane.send('hello')
+  const load = pane.waits.hold('load')
+  await pane.openPast('Closed')
+  await pane.send('one')
+  const start = pane.waits.hold('task')
+  const [b, closed] = pane.tabs
+  pane.manager?.stopRun(pane.runOf('Closed') ?? '')
+  await Promise.all([pane.send('three'), pane.press(b)])
+  pane.taskOutcome = null
+  await start()
+  await load()
+  await pane.press(closed)
+  await settle(100)
+  expect(pane.input.value.split('\n').sort()).toEqual(['one', 'three'])
+  expect(pane.given).toEqual(['hello'])
 })
 
 test('a message that is sent when the AI runs already, but its start is not over, does not go before the one it is started with', async () => {

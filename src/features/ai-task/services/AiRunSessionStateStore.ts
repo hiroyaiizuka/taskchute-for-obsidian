@@ -15,6 +15,7 @@ import {
   type AiRunTurns,
   type AiStreamEvent,
 } from '../types'
+import type { ChatDraft } from '../chat/ChatConversation'
 import { EARLIER_RUN_ID_LIMIT, entriesForLastEvents } from './aiRunTurns'
 import { CLI_ENDED_AT } from './cliExit'
 import { stableTimeoutSource } from '@/utils/stableTimer'
@@ -286,6 +287,14 @@ function normalizeTurns(value: unknown): AiRunTurns | undefined {
   }
 }
 
+/** Its images are too big to be kept here. */
+function normalizeUndelivered(value: unknown): ChatDraft | undefined {
+  const { text, attachments } = (value ?? {}) as Partial<ChatDraft>
+  const listed: ChatDraft['attachments'] = Array.isArray(attachments) ? attachments : []
+  const notes = listed.filter((each) => each?.kind === 'note' && typeof each.path === 'string' && typeof each.name === 'string')
+  return typeof text === 'string' && (text || notes.length > 0) ? { text, attachments: notes } : undefined
+}
+
 function normalizeRecord(value: unknown): AiRunRecord | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const source = value as Record<string, unknown>
@@ -334,6 +343,7 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
 
   const turns = mode === 'headless' ? normalizeTurns(source.turns) : undefined
   if (turns) record.turns = turns
+  record.undelivered = normalizeUndelivered(source.undelivered)
   assignString('taskId')
   assignString('cwd')
   assignString('recipePath')

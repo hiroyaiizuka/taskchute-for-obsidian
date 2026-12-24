@@ -75,6 +75,18 @@ describe('ChatConversation', () => {
     expect(clients[0].lastPrompt).toBe('second')
   })
 
+  test('what the agent never got is told once when the chat is over, with what goes along', async () => {
+    const { chat } = await started()
+    const image = { kind: 'image', name: 'x.png', mimeType: 'image/png', data: 'AA' } as const
+    const note = { kind: 'note', path: 'Notes/a.md', name: 'a' } as const
+    chat.send({ text: 'second', attachments: [image] })
+    chat.send({ text: 'third', attachments: [note] })
+    chat.end()
+    expect(chat.takeUndelivered()).toEqual({ text: 'second\nthird', attachments: [image, note] })
+    expect(chat.takeUndelivered()).toBeUndefined()
+    expect(chat.queue).toEqual([])
+  })
+
   test('notes and images go along as the agent takes them', async () => {
     const { chat, clients } = await started()
     clients[0].finish()
@@ -367,6 +379,14 @@ describe('ChatConversation', () => {
     await chat.recheckSignIn()
     await flush()
     expect(clients[1].lastPrompt).toBe('first')
+  })
+
+  test('a message that was refused for the sign-in is not one the agent has', async () => {
+    const { chat, clients } = await started()
+    clients[0].fail(new AcpAuthRequiredError('expired', []))
+    await flush()
+    chat.end()
+    expect(chat.takeUndelivered()?.text).toBe('first')
   })
 
   test('an error of one turn is shown and the conversation goes on', async () => {

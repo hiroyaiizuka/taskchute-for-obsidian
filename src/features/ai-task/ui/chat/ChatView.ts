@@ -2,7 +2,7 @@ import { ItemView, Menu, Notice, type App, type WorkspaceLeaf } from 'obsidian'
 import { getCurrentLocale, t } from '@/i18n'
 import { VIEW_TYPE_AI_CHAT, type TaskChuteSettings } from '@/types'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
-import type { ChatConversation, ChatDraft } from '@/features/ai-task/chat/ChatConversation'
+import { joinDrafts, type ChatConversation, type ChatDraft } from '@/features/ai-task/chat/ChatConversation'
 import { chatName } from '@/features/ai-task/chat/chatName'
 import { CurrentChatScreen } from '@/features/ai-task/chat/chatScreen'
 import { threadKey, type ChatOrigin } from '@/features/ai-task/chat/ChatThreadStore'
@@ -872,8 +872,10 @@ export class ChatView extends ItemView {
 
   /** What was being written stays with its tab. */
   private leaveChat(): void {
-    const draft = this.screen?.composer.draft
-    if (this.chatTab && draft && (draft.text !== '' || draft.attachments.length > 0)) this.chatTab.draft = draft
+    // One that was stopped is let go of, with what still waited in it.
+    const isGone = this.shown?.kind === 'run' && !this.manager?.getRun(this.shown.runId)
+    const draft = joinDrafts([isGone ? this.conversation?.takeUndelivered() : null, this.screen?.composer.draft])
+    if (this.chatTab && draft) this.chatTab.draft = draft
     this.unwatchConversation?.()
     this.unwatchConversation = null
     if (this.screen) {
@@ -1095,12 +1097,13 @@ export class ChatView extends ItemView {
         Object.assign(tab, { runId: next, item: undefined })
         const pane = this.paneOf(tab)
         if (tab === pane.chatTab) pane.fill(tab, { kind: 'run', runId: next, record: manager.getRun(next) }, started)
+        pane.giveBack(tab, conversation.takeUndelivered())
       }
     } catch (error) {
       notifyFailure(error)
     }
     const pane = this.paneOf(tab)
-    if (tab.resuming === resuming) pane.giveBack(tab)
+    if (tab.resuming === resuming) pane.giveBack(tab, draft)
     pane.draw()
     pane.drawTabs()
   }
@@ -1112,17 +1115,11 @@ export class ChatView extends ItemView {
   }
 
   /** The message that was not sent is in its own chat again. */
-  private giveBack(tab: ChatTab): void {
-    if (!tab.resuming) return
-    const { draft } = tab.resuming
-    tab.resuming = undefined
+  private giveBack(tab: ChatTab, draft: ChatDraft | undefined): void {
+    if (!draft) return
+    if (tab.resuming?.draft === draft) tab.resuming = undefined
     if (tab === this.chatTab) this.screen?.composer.restore(draft)
-    else {
-      tab.draft = {
-        text: [draft.text, tab.draft?.text].filter(Boolean).join('\n'),
-        attachments: [...draft.attachments, ...(tab.draft?.attachments ?? [])],
-      }
-    }
+    else tab.draft = joinDrafts([draft, tab.draft])
     if (this.selectedTab() === tab.id) {
       this.screen?.composer.focus()
       return
@@ -1161,10 +1158,12 @@ export class ChatView extends ItemView {
     this.forgetTabs()
     this.manager = this.host.manager()
     // AI was turned off: what was on its way is not sent any more.
-    for (const tab of this.closed) if (tab.resuming?.manager !== this.manager) this.giveBack(tab)
+    for (const tab of this.closed) if (tab.resuming && tab.resuming.manager !== this.manager) this.giveBack(tab, tab.resuming.draft)
     this.followTerminals()
     this.unwatchManager =
-      this.manager?.onChange((_record, change) => {
+      this.manager?.onChange((record, change) => {
+        const tab = change === 'persisted' && record.status === 'stopped' ? this.chatTabOf(record.id) : undefined
+        if (tab && tab !== this.chatTab) this.giveBack(tab, this.manager?.getConversation(record.id)?.takeUndelivered())
         this.scheduleList(change === 'persisted')
         this.scheduleDraw()
       }) ?? null

@@ -1756,7 +1756,7 @@ export class AiTaskManager {
         cwd: internal.cwd ?? '',
         sessionId: internal.record.sessionId,
       })
-      internal.chat.showEvents(internal.record.events)
+      internal.chat.showEvents(internal.record.events, internal.record.undelivered)
     }
     return internal.chat
   }
@@ -3458,9 +3458,9 @@ export class AiTaskManager {
   private leaveChats(): void {
     this.isLeaving = true
     this.closeViewedConversation()
-    for (const { chat } of this.runs.values()) {
+    for (const { chat, record } of this.runs.values()) {
       chat?.end()
-      chat?.keepQueued()
+      if (chat) record.undelivered = chat.keepQueued()
     }
   }
 
@@ -3468,7 +3468,7 @@ export class AiTaskManager {
   dispose(): void {
     for (const conversation of [...this.asking]) conversation.end()
     if (this.disposed) return
-    for (const { chat } of this.runs.values()) chat?.keepQueued()
+    for (const { chat, record } of this.runs.values()) if (chat) record.undelivered = chat.keepQueued()
     this.disposed = true
     this.viewed?.end()
     if (this.renameRef) this.deps.app.vault.offref?.(this.renameRef)
