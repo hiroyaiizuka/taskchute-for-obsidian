@@ -1,0 +1,189 @@
+name: Home179 LEV-579 and LEV-690 terminals
+# Ctrl+C in a terminal, and a terminal that is opened again, before and after the fix.
+# Throwaway vaults and homes, and a fake AI only: no secrets, no real AI.
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [.github/workflows/home179-579.yml, lev579/**]
+permissions:
+  contents: read
+env:
+  # What the fix is for: 3.2.0 with the tabs for terminals.
+  BASE: 7e49d6aac7621a476ea1ff05a6801b814b3f8160
+  TZ: Asia/Tokyo
+jobs:
+  obsidian-linux:
+    name: Obsidian Linux ${{ matrix.shell }} ${{ matrix.piece }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [bash, zsh, fish]
+        piece: [base, fixed]
+    env:
+      PIECE: ${{ matrix.piece }}
+      TERMINAL_SHELL: ${{ matrix.shell }}
+      TASKCHUTE_E2E_OBSIDIAN_VERSION: "1.13.7"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.BASE }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display, libraries and shells
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64 zsh fish vim
+      - name: Run
+        run: bash scene/lev579/run.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev579-obsidian-linux-${{ matrix.shell }}-${{ matrix.piece }}
+          path: |
+            out/**
+            subject/e2e-results/output/**/error-context.md
+          retention-days: 14
+          if-no-files-found: warn
+
+  obsidian-macos:
+    name: Obsidian macOS ${{ matrix.shell }} ${{ matrix.piece }}
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [bash, zsh]
+        piece: [base, fixed]
+    env:
+      PIECE: ${{ matrix.piece }}
+      TERMINAL_SHELL: ${{ matrix.shell }}
+      TASKCHUTE_E2E_OBSIDIAN_VERSION: "1.13.7"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.BASE }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install Obsidian
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir installer
+          cd installer
+          gh release download "v$TASKCHUTE_E2E_OBSIDIAN_VERSION" --repo obsidianmd/obsidian-releases --pattern "Obsidian-$TASKCHUTE_E2E_OBSIDIAN_VERSION.dmg"
+          hdiutil attach -nobrowse -mountpoint "$PWD/image" "Obsidian-$TASKCHUTE_E2E_OBSIDIAN_VERSION.dmg"
+          cp -R "image/Obsidian.app" /Applications/
+      - name: Run
+        run: bash scene/lev579/run.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev579-obsidian-macos-${{ matrix.shell }}-${{ matrix.piece }}
+          path: |
+            out/**
+            subject/e2e-results/output/**/error-context.md
+          retention-days: 14
+          if-no-files-found: warn
+
+  # Without Obsidian: each key and each way to close, for every shell.
+  shells:
+    name: Shells ${{ matrix.system }}
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        # /bin/sh is dash on Ubuntu, bash 3.2 on macOS.
+        system: [ubuntu-latest, macos-15]
+    env:
+      JEST: "yes"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.BASE }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install shells
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq zsh fish
+      - name: Run
+        run: bash scene/lev579/pty.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev579-shells-${{ matrix.system }}
+          path: out/**
+          retention-days: 14
+          if-no-files-found: warn
+
+  # /bin/sh is bash 5 on Fedora.
+  shells-fedora:
+    name: Shells Fedora
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+      options: --init
+    timeout-minutes: 25
+    steps:
+      - name: Install what the scene needs
+        run: dnf install -y -q git diffutils findutils tar gzip procps-ng util-linux util-linux-script zsh fish dash python3
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.BASE }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Run
+        run: bash scene/lev579/pty.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev579-shells-fedora
+          path: out/**
+          retention-days: 14
+          if-no-files-found: warn
