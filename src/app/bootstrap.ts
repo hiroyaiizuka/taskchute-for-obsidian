@@ -311,7 +311,7 @@ export async function bootstrapPlugin(
   // Before the views that Obsidian brings back.
   const bots = new BotService(plugin)
   plugin.bots = bots
-  plugin.registerView(VIEW_TYPE_BOT, (leaf) => new BotView(leaf, plugin, bots, (chatLeaf, room) => new ChatView(chatLeaf, chatHost, room)))
+  plugin.registerView(VIEW_TYPE_BOT, (leaf) => new BotView(leaf, plugin, bots, (chatLeaf, bot) => new ChatView(chatLeaf, chatHost, bot)))
   plugin.app.workspace.onLayoutReady(() => {
     if (!unloaded) plugin.register(bots.start())
   })

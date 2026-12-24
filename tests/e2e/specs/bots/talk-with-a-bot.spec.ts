@@ -30,7 +30,6 @@ test("the schedule is changed in a chat, once the user says so on the card", asy
 
   await botView(page).getByRole("button", { name: "Change", exact: true }).click()
   await expect(chat(page).locator('[data-kind="user"]')).toHaveText("I want to change the schedule")
-  await expect(chat(page).locator(".ai-chat__name")).toHaveText("Course site")
   await expect(chat(page).locator(".ai-chat__reply")).toHaveText("This is how it is now. What shall I change?")
   const told = JSON.stringify(agent.received().find(({ method }) => method === "session/prompt")?.params)
   expect(told).toContain("Add the FAQ")
@@ -197,7 +196,7 @@ test("after Obsidian reloads, only a chat that still owed an answer says it was 
   await expect(cutOff.getByRole("button")).toHaveText(["Continue"])
 })
 
-test("the chat and what waits are side by side, and are tabs where it is narrow", async ({ obsidian, home }) => {
+test("the chat and what waits are side by side, and where it is narrow the rest is a drawer", async ({ obsidian, home }) => {
   const { page } = obsidian
   const card = { rule: "stalled", target: "T1", question: "Shall we add the FAQ this week?", reason: "It was put off three times", options: ["Do it this week", "Move it to next week", "Drop it"] }
   const agent = writeFakeAgent(home!, { turns: [[reply(JSON.stringify({ cards: [card], suggestions: [] }))]] })
@@ -217,17 +216,90 @@ test("the chat and what waits are side by side, and are tabs where it is narrow"
   const side = botView(page).locator(".bot-view__side")
   await page.evaluate(() => (window.app.workspace as unknown as { leftSplit: { collapse(): void } }).leftSplit.collapse())
   await page.setViewportSize({ width: 1280, height: 768 })
-  await expect(botView(page).locator('[data-tab="chat"]')).toHaveCount(0)
   await expect.poll(() => inside(side, botView(page).locator(".bot-card button"))).toBe(true)
   await expect.poll(() => inside(chat(page), pickers.locator("button"))).toBe(true)
 
+  // The column is closed for the chat, and says that something waits.
+  await chat(page).getByRole("button", { name: "Close the right column" }).click()
+  await expect(side).toBeHidden()
+  const open = chat(page).getByRole("button", { name: "Open the right column" })
+  await expect(open).toHaveText("1")
+  await open.click()
+  await expect(side).toBeVisible()
+
+  // The border between the two is dragged, and stays there.
+  const width = async (): Promise<number> => (await side.boundingBox())!.width
+  const before = await width()
+  const border = (await botView(page).locator(".bot-view__columns > .taskchute-resize-handle").boundingBox())!
+  await page.mouse.move(border.x, border.y + 200)
+  await page.mouse.down()
+  await page.mouse.move(border.x + 60, border.y + 200, { steps: 4 })
+  await page.mouse.up()
+  expect(Math.abs(before - 60 - (await width()))).toBeLessThan(3)
+
+  // Without room for both, the chat is first and the rest is in a drawer.
   await page.setViewportSize({ width: 800, height: 768 })
-  await botView(page).locator('[data-tab="chat"]').click()
-  await expect(botView(page).locator(".bot-card")).toHaveCount(0)
+  await expect(side).toBeHidden()
   await expect.poll(() => inside(chat(page), pickers.locator("button"))).toBe(true)
-  await botView(page).locator('[data-tab="home"]').click()
-  await expect(chat(page)).toBeHidden()
+  await open.click()
   await expect.poll(() => inside(side, botView(page).locator(".bot-card button"))).toBe(true)
+  await side.getByRole("button", { name: "Close", exact: true }).click()
+  await expect(side).toBeHidden()
+  await expect(chat(page).locator("textarea")).toBeVisible()
+})
+
+test("the chats with a Bot are tabs: a new one, back to the first, closed and opened again", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const agent = writeFakeAgent(home!, { turns: [[reply("Hello.")]] })
+  await enableAiTasks(page, agent.cli)
+  await makeBot(page)
+  const tabs = chat(page).locator(".ai-chat__tab")
+  const input = chat(page).locator("textarea")
+  await expect(tabs).toHaveText(["New chat"])
+  await startChat(page)
+  await input.fill("How are things?")
+  await input.press("Enter")
+  await expect(chat(page).locator(".ai-chat__reply")).toHaveText("Hello.")
+  await expect(tabs).toHaveText(["How are things?"])
+
+  // Each chat has an AI of its own.
+  writeFakeAgent(home!, { turns: [[reply("Let me see."), "until-stopped"]] })
+  await input.fill("Half written")
+  await chat(page).getByRole("button", { name: "New chat", exact: true }).click()
+  await expect(tabs).toHaveText(["How are things?", "New chat"])
+  await expect(input).toHaveValue("")
+  await input.fill("Look around")
+  await input.press("Enter")
+  await expect(tabs.last().locator(".ai-chat__state")).toHaveClass(/is-working/)
+  await tabs.first().getByRole("tab").click()
+  await expect(input).toHaveValue("Half written")
+  await expect(chat(page).locator('[data-kind="user"]')).toHaveText("How are things?")
+
+  // Its AI is at work: that is asked first, and stops with the tab.
+  await tabs.last().hover()
+  await tabs.last().getByRole("button", { name: "Close" }).click()
+  const modal = page.locator(".modal", { hasText: "Look around" })
+  await modal.getByRole("button", { name: "Cancel" }).click()
+  await expect(tabs).toHaveCount(2)
+  await tabs.last().hover()
+  await tabs.last().getByRole("button", { name: "Close" }).click()
+  await modal.getByRole("button", { name: "Stop and close" }).click()
+  await expect(tabs).toHaveText(["How are things?"])
+  const live = () =>
+    page.evaluate((id) => {
+      const manager = (window.app.plugins.plugins[id] as { aiTaskManager: { getRuns(): { status: string }[] } }).aiTaskManager
+      return manager.getRuns().filter(({ status }) => status === "running" || status === "starting").length
+    }, PLUGIN_ID)
+  await expect.poll(live).toBe(1)
+
+  // Nothing is going on in this one: closed at once, and there again from the past ones.
+  await tabs.first().getByRole("button", { name: "Close" }).click()
+  await expect(tabs).toHaveText(["New chat"])
+  await expect.poll(live).toBe(0)
+  await chat(page).getByRole("button", { name: "Past chats" }).click()
+  await page.locator(".suggestion-item", { hasText: "How are things?" }).click()
+  await expect(tabs).toHaveText(["How are things?"])
+  await expect(chat(page).locator(".ai-chat__reply")).toHaveText("Hello.")
 })
 
 test("no agent starts before the user wants to talk, and the chats on the right are left alone", async ({ obsidian, home }) => {

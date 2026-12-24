@@ -1,7 +1,7 @@
 import { ItemView, Menu, Notice, type TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_BOT } from '@/types'
-import type { ChatView } from '@/features/ai-task/ui/chat/ChatView'
+import type { ChatView, OnlyBot } from '@/features/ai-task/ui/chat/ChatView'
 import { chatScreenChanged, type ChatScope } from '@/features/ai-task/chat/chatScreen'
 import { iconButton, textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { openMenuAt } from '@/features/ai-task/ui/chat/chatPicker'
@@ -12,6 +12,7 @@ import { projectDisplayName } from '@/features/project/instructions/openProjectI
 import { listOpenProjects } from '@/features/project/openProjects'
 import { ProjectView } from '@/features/project/ui/ProjectView'
 import { createNameModal } from '@/ui/components/NameModal'
+import { createResizeHandle } from '@/ui/components/resizeHandle'
 import { showUndoNotice } from '@/ui/components/undoNotice'
 import { createIconSpan } from '@/ui/icons'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
@@ -32,11 +33,16 @@ const NOTES_SETTLE_MS = 300
 /** "Next today 16:00" goes by the clock. */
 const CLOCK_MS = 60_000
 
-/** From this width on, the chat and what the Bot does are side by side. */
+/** From this width on, the chat and what the Bot does are side by side; below it, that is a drawer over the chat. */
 const WIDE = 680
+const SIDE_CLOSED_STORAGE_KEY = 'taskchute-plus.bot-side-closed.v1'
+const WIDTHS_STORAGE_KEY = 'taskchute-plus.bot-widths.v1'
+const WIDTHS = { list: { min: 160, max: 420, usual: 245 }, side: { min: 280, max: 720, usual: 400 } }
+/** What the columns beside a border leave to the middle. */
+const MIN_CHAT = 320
 
-/** The chat is one of the tabs only where there is no room for it beside the others. */
-type BotTab = 'chat' | 'home' | 'memo'
+type BotTab = 'home' | 'memo'
+type Column = keyof typeof WIDTHS
 
 interface BotViewState {
   bot?: string
@@ -58,8 +64,10 @@ export class BotView extends ItemView {
   private memo: BotMemo | null = null
   private project: ProjectView | null = null
   private chat: ChatView | null = null
-  /** Under the name of the Bot: what is beside the chat, or in place of it. */
+  /** What is beside the chat, or in a drawer over it. */
   private sideEl: HTMLElement | null = null
+  private sideButton: HTMLElement | null = null
+  private isDrawerOpen = false
   /** What the right side was built for. */
   private built = ''
   private goals: TopGoals | null = null
@@ -71,7 +79,7 @@ export class BotView extends ItemView {
     private readonly plugin: BotPlugin,
     private readonly service: BotService,
     /** The chat with the Bot of a folder, as a part of this screen. */
-    private readonly createChat: (leaf: WorkspaceLeaf, room: string) => ChatView,
+    private readonly createChat: (leaf: WorkspaceLeaf, bot: OnlyBot) => ChatView,
   ) {
     super(leaf)
   }
@@ -108,15 +116,17 @@ export class BotView extends ItemView {
     heading.createEl('h2', { cls: 'bot-view__title', text: t('bot.title', 'Bot') })
     this.bodyEl = this.contentEl.createDiv({ cls: 'bot-view__body' })
     this.listEl = this.bodyEl.createDiv({ cls: 'bot-view__list' })
+    this.resizeHandle(this.bodyEl, 'list')
     this.mainEl = this.bodyEl.createDiv({ cls: 'bot-view__main' })
+    for (const column of ['list', 'side'] as const) this.setWidth(column, this.savedWidths()[column])
     this.bodyEl.toggleClass('is-list-closed', this.app.loadLocalStorage(COLLAPSED_STORAGE_KEY) === true)
     const resizing = new ResizeObserver(() => {
       const { clientWidth } = this.mainEl
       // Zero while another tab is in front of this one.
       if (clientWidth === 0 || clientWidth >= WIDE === this.isWide) return
       this.isWide = !this.isWide
-      const bot = this.projectPath === null ? this.shownBot() : undefined
-      if (bot && this.sideEl) this.buildSide(bot)
+      this.isDrawerOpen = false
+      this.showSide()
     })
     resizing.observe(this.mainEl)
     this.register(() => resizing.disconnect())
@@ -428,6 +438,7 @@ export class BotView extends ItemView {
     void this.memo?.update()
     const badge = this.mainEl.querySelector<HTMLElement>('.bot-view__open-list .bot-badge')
     if (badge) drawBadge(badge, this.service.store.waiting())
+    this.drawWaiting()
   }
 
   private leaveMain(): void {
@@ -435,6 +446,8 @@ export class BotView extends ItemView {
     this.memo = null
     this.home = null
     this.sideEl = null
+    this.sideButton = null
+    this.isDrawerOpen = false
     const { project, chat } = this
     this.chat = null
     if (chat) {
@@ -486,17 +499,93 @@ export class BotView extends ItemView {
     const head = this.mainEl.createDiv({ cls: 'bot-view__bot' })
     this.openListButton(head)
     head.createEl('h2', { cls: 'bot-view__bot-name', text: `🤖 ${bot.name}`, attr: { title: bot.name } })
+    iconButton(head, 'more-horizontal', t('bot.more', 'More'), (button) => {
+      // Its name may have been changed since.
+      const current = this.service.store.bots.find(({ id }) => id === bot.id)
+      if (current) openMenuAt(this.botMenu(current), button)
+    })
     const columns = this.mainEl.createDiv({ cls: 'bot-view__columns' })
     if (this.service.chats.canOpen) {
-      const chat = this.createChat(this.leaf, bot.room)
+      const chat = this.createChat(this.leaf, { id: bot.id, room: bot.room, drawEnd: (el) => this.drawSideButton(el) })
       this.chat = chat
       this.mainEl.addClass('is-bot')
       columns.appendChild(chat.containerEl)
+      columns.createDiv({ cls: 'bot-view__shade' }).addEventListener('click', () => this.toggleSide())
+      this.resizeHandle(columns, 'side')
       chat.load()
       void chat.onOpen()
     }
     this.sideEl = columns.createDiv({ cls: 'bot-view__side' })
+    this.sideEl.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || !this.isDrawerOpen) return
+      event.stopPropagation()
+      this.toggleSide()
+      this.sideButton?.focus()
+    })
+    this.showSide()
     this.buildSide(bot)
+  }
+
+  // --- the columns ---
+
+  /** At the end of the row of chats: closes the column on the right, and brings it back. */
+  private drawSideButton(el: HTMLElement): void {
+    this.sideButton = iconButton(el, 'panel-right', '', () => this.toggleSide())
+    this.sideButton.createSpan({ cls: 'bot-badge' })
+  }
+
+  private get isSideOpen(): boolean {
+    if (!this.chat) return true
+    return this.isWide ? this.app.loadLocalStorage(SIDE_CLOSED_STORAGE_KEY) !== true : this.isDrawerOpen
+  }
+
+  private toggleSide(): void {
+    if (this.isWide) this.app.saveLocalStorage(SIDE_CLOSED_STORAGE_KEY, this.isSideOpen || null)
+    else this.isDrawerOpen = !this.isDrawerOpen
+    this.showSide()
+  }
+
+  private showSide(): void {
+    const isOpen = this.isSideOpen
+    this.mainEl.toggleClass('is-wide', this.isWide)
+    this.mainEl.toggleClass('is-side-open', isOpen)
+    this.sideButton?.setAttr('aria-label', isOpen ? t('bot.closeSide', 'Close the right column') : t('bot.openSide', 'Open the right column'))
+    this.sideButton?.setAttr('aria-expanded', String(isOpen))
+    this.drawWaiting()
+  }
+
+  /** What waits for the user is still seen while the column is closed. */
+  private drawWaiting(): void {
+    const badge = this.sideButton?.querySelector<HTMLElement>('.bot-badge')
+    const bot = this.shownBot()
+    if (badge && bot) drawBadge(badge, this.isSideOpen ? 0 : this.service.store.waiting(bot.id))
+  }
+
+  private resizeHandle(parent: HTMLElement, column: Column): void {
+    const elOf = (): HTMLElement | null => (column === 'list' ? this.listEl : this.sideEl)
+    createResizeHandle(parent, {
+      label: t('bot.resize', 'Change the width'),
+      isBefore: column === 'side',
+      width: () => elOf()?.offsetWidth ?? 0,
+      onResize: (width) => {
+        // The middle keeps its room.
+        const middle = column === 'list' ? this.mainEl : this.chat?.containerEl
+        const most = (elOf()?.offsetWidth ?? 0) + (middle?.offsetWidth ?? 0) - MIN_CHAT
+        this.setWidth(column, Math.min(width, Math.max(most, WIDTHS[column].min)))
+      },
+      onEnd: () => this.app.saveLocalStorage(WIDTHS_STORAGE_KEY, { ...this.savedWidths(), [column]: elOf()?.offsetWidth }),
+    })
+  }
+
+  private setWidth(column: Column, width: number): void {
+    const { min, max } = WIDTHS[column]
+    this.contentEl.style.setProperty(`--bot-${column}-width`, `${Math.min(max, Math.max(min, Math.round(width)))}px`)
+  }
+
+  private savedWidths(): Record<Column, number> {
+    const saved = (this.app.loadLocalStorage(WIDTHS_STORAGE_KEY) ?? {}) as Partial<Record<Column, unknown>>
+    const widthOf = (column: Column): number => (typeof saved[column] === 'number' ? saved[column] : WIDTHS[column].usual)
+    return { list: widthOf('list'), side: widthOf('side') }
   }
 
   /** The tabs, and the one chosen. The chat stays as it is. */
@@ -507,17 +596,14 @@ export class BotView extends ItemView {
     this.memo = null
     this.home = null
     side.empty()
-    const tabs: BotTab[] = this.chat && !this.isWide ? ['chat', 'home', 'memo'] : ['home', 'memo']
-    const shown = tabs.includes(this.tab) ? this.tab : 'home'
-    this.mainEl.toggleClass('is-wide', this.isWide && this.chat !== null)
-    this.mainEl.toggleClass('is-chat', shown === 'chat')
-    const tabsEl = side.createDiv({
+    const top = side.createDiv({ cls: 'bot-view__side-top' })
+    const tabsEl = top.createDiv({
       cls: 'ai-board-view-switch project-screen__tabs bot-view__tabs',
       attr: { role: 'group', 'aria-label': t('projectScreen.tabs.label', 'What to show') },
     })
-    const names: Record<BotTab, string> = { chat: t('bot.tab.chat', 'Chat'), home: t('bot.tab.home', 'Home'), memo: t('bot.tab.memo', 'Notes') }
-    for (const tab of tabs) {
-      const isActive = tab === shown
+    const names: Record<BotTab, string> = { home: t('bot.tab.home', 'Home'), memo: t('bot.tab.memo', 'Notes') }
+    for (const tab of ['home', 'memo'] as const) {
+      const isActive = tab === this.tab
       const button = tabsEl.createEl('button', {
         cls: `ai-board-view-switch__segment${isActive ? ' is-active' : ''}`,
         attr: { type: 'button', 'data-tab': tab, 'aria-pressed': String(isActive) },
@@ -525,7 +611,8 @@ export class BotView extends ItemView {
       })
       button.addEventListener('click', () => this.showTab(tab))
     }
-    if (shown === 'chat') return
+    iconButton(top, 'x', t('common.close', 'Close'), () => this.toggleSide()).addClass('bot-view__close-side')
+    const shown = this.tab
     const content = side.createDiv({ cls: `bot-view__content is-${shown}` })
     if (shown === 'memo') {
       this.memo = new BotMemo(content, bot, this.service.store, (path) => void this.openNote(path))
@@ -551,7 +638,7 @@ export class BotView extends ItemView {
   }
 
   private talk(bot: Bot, send: string): void {
-    if (!this.isWide) this.showTab('chat')
+    if (this.isDrawerOpen) this.toggleSide()
     this.chat?.openNew({ bot: bot.room, send })
   }
 

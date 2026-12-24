@@ -1,0 +1,42 @@
+import { NEW_CHAT, OpenChatTabs } from '@/features/ai-task/chat/openChatTabs'
+
+function storage() {
+  const saved = new Map<string, unknown>()
+  return {
+    loadLocalStorage: (key: string): unknown => saved.get(key) ?? null,
+    saveLocalStorage: (key: string, value: unknown): void => void saved.set(key, value),
+  }
+}
+
+describe('the open chats of a Bot', () => {
+  it('starts with a new one, whose place the first chat takes', () => {
+    const tabs = new OpenChatTabs(storage(), 'bot-1')
+    expect(tabs.isUntouched).toBe(true)
+    expect(tabs.ids).toEqual([NEW_CHAT])
+    tabs.show('a')
+    expect(tabs.ids).toEqual(['a'])
+    expect(tabs.active).toBe('a')
+  })
+
+  it('goes to the one beside the closed one, and keeps the others where they are', () => {
+    const tabs = new OpenChatTabs(storage(), 'bot-1')
+    for (const id of ['a', 'b', 'c']) tabs.show(id)
+    tabs.show('b')
+    tabs.close('b')
+    expect([tabs.ids, tabs.active]).toEqual([['a', 'c'], 'c'])
+    tabs.close('a')
+    expect(tabs.active).toBe('c')
+    tabs.close('c')
+    expect([tabs.ids, tabs.active]).toEqual([[NEW_CHAT], NEW_CHAT])
+  })
+
+  it('is there again later, for each Bot by itself', () => {
+    const app = storage()
+    const tabs = new OpenChatTabs(app, 'bot-1')
+    tabs.show('a')
+    tabs.show('b')
+    new OpenChatTabs(app, 'bot-2').show('x')
+    const again = new OpenChatTabs(app, 'bot-1')
+    expect([again.ids, again.active]).toEqual([['a', 'b'], 'b'])
+  })
+})
