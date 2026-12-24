@@ -1,0 +1,62 @@
+name: Home179 two checks on the stack of open PRs
+# Whether the test of 493 only needs the list of both kinds of rows, and a slow
+# reload at the moment the chat of the day before is ended. Fake AI, made-up notes.
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [.github/workflows/home179-stack-checks.yml, stack-checks/**]
+permissions:
+  contents: read
+jobs:
+  ubuntu:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: board 493 alone, piece: board, obsidian: "1.13.7", subject: ccd08f36961b07dec266ad159bd419e80e7db5f5 }
+          - { name: board 493 alone fixed, piece: board-fixed, obsidian: "1.13.7", subject: ccd08f36961b07dec266ad159bd419e80e7db5f5 }
+          - { name: board stack fixed, piece: board-fixed, obsidian: "1.13.7", subject: 97b764b9f3b4a60b1f96526298ac9696a6027a8c }
+          - { name: reload stack 1.13.7, piece: reload, obsidian: "1.13.7", subject: 97b764b9f3b4a60b1f96526298ac9696a6027a8c }
+          - { name: reload stack 1.16.2, piece: reload, obsidian: "1.16.2", subject: 97b764b9f3b4a60b1f96526298ac9696a6027a8c }
+          # Without 3.1.14, to see that the scene drops a start there.
+          - { name: reload 521 alone, piece: reload, obsidian: "1.13.7", subject: 91ff052764ac53f94ff207a644b87f0f55c4694a }
+    env:
+      PIECE: ${{ matrix.piece }}
+      SUBJECT: ${{ matrix.subject }}
+      TASKCHUTE_E2E_OBSIDIAN_VERSION: ${{ matrix.obsidian }}
+      TZ: Asia/Tokyo
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.SUBJECT }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run
+        run: bash scene/stack-checks/run.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            out/**
+            subject/e2e-results/output/**/error-context.md
+          retention-days: 14
+          if-no-files-found: warn
