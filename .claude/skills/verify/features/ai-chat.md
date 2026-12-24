@@ -13,7 +13,8 @@ A person talks with an AI in a pane in the right sidebar, with or without a task
 
 - Everywhere: Pro is active and `Enable AI tasks` is on in the settings. Without AI, the command only shows `Turn on AI tasks to chat with an AI.`
 - Press ▶️ on an [AI task](./ai-tasks.md) of today's list. Its chat opens with the prompt as the first message.
-- Run the command `Open AI chats`, then press `New chat` over the list, or the ＋ (`New chat`) beside `Projects` or a project. A row opens [a listed or past chat](./ai-history.md). In a narrow pane an open chat has `New chat` too.
+- Run the command `Open AI chats`, then press `New chat` over the list, or the ＋ (`New chat`) beside `Projects` or a project. A row opens [a listed or past chat](./ai-history.md). The ＋ (`New chat or terminal`) in the row of tabs over an open chat has one item per AI.
+- Every open chat is a tab in that row. The × closes the tab only, and the chat goes on. [Terminals](./terminal.md) are tabs there too.
 - Press `Talk` on the [project screen](./project-screen.md), or the line with the AI's name and time in the dialog of a task card there.
 - [Work on a goal or project with AI](./goal-sessions.md) opens the same pane. [Bots](./bots.md) have chats on their own screen.
 
@@ -29,7 +30,7 @@ Preconditions: each spec puts the synthetic Claude CLI in place and turns AI on 
 - **Change the AI before sending.** Write in a new chat, then pick Cursor under the box. Run `npm run test:e2e -- specs/ai-pane/chat-with-ai.spec.ts -g "what is being written stays"`. The box says `Message Cursor` and keeps the text.
 - **Answer a permission question.** Press `Allow` on the first card and `Do not allow` on the second. Run `npm run test:e2e -- specs/ai-pane/chat-with-ai.spec.ts -g "asks in the chat before it does something"`. The AI gets each answer and replies. The buttons of the allowed card are gone.
 - **Go on after the AI's process ended.** Press `Continue` on the card. Run `npm run test:e2e -- specs/ai-pane/chat-with-ai.spec.ts -g "whose agent ended goes on"`. The card shows the cause while the row still runs. Then the card is gone and a new reply follows the old one, in the same conversation.
-- **Narrow and wide.** Partly by code: the spec sets the sidebar's width instead of dragging its edge. Go back to the list and open the chat again, then widen. Run `npm run test:e2e -- specs/ai-pane/chat-with-ai.spec.ts -g "narrow, the pane shows the list"`. Narrow shows the list or the chat. Wide shows both and no back arrow.
+- **Narrow and wide.** Partly by code: the spec sets the sidebar's width instead of dragging its edge. Go back to the list and open the chat again, then widen. Run `npm run test:e2e -- specs/ai-pane/chat-with-ai.spec.ts -g "narrow, the pane shows the list"`. Narrow shows the list or the chat. Wide shows both and no `Back to the list`.
 - **Reload Obsidian.** Run `npm run test:e2e -- specs/ai-pane/chat-with-ai.spec.ts -g "after Obsidian reloads"`. The task's row is not running. The spec reads from the plugin, not from the screen, that the run is kept as interrupted.
 - **See what the AI wrote.** Open the project's `Outputs` tab after a chat of its task wrote a note. Run `npm run test:e2e -- specs/projects/project-chats.spec.ts -g "on top of the materials"`. The note is listed as made by Claude Code, and a file outside the vault is not. The task's card shows `Succeeded` and opens the chat. `TaskChute/AI/Chats` has one file, without the words of the reply.
 - **See what a chat on another computer wrote.** Partly by code: the spec writes the file that a sync would bring. Run `npm run test:e2e -- specs/projects/project-chats.spec.ts -g "a chat of another computer is listed"`. The chat has no box to write in, and the note it wrote opens with a click.
@@ -45,5 +46,5 @@ Preconditions: each spec puts the synthetic Claude CLI in place and turns AI on 
 - A finished reply does not finish the task. Wait for the reply's text, not for the row to be done.
 - The round button is `Stop` only while the box is empty. With text in it, it is `Send later`.
 - `Send now` is in two places: beside a waiting message while the AI works, if that AI takes messages then, and under the waiting messages after a stop.
-- The list and the chat are side by side from 640 pixels of the pane's own width. Below that the open chat hides the list, so press the back arrow first.
+- The list and the chat are side by side from 640 pixels of the pane's own width. Below that the open chat hides the list, so press `Back to the list` first.
 - The first reply comes after a process has started: give it 20 seconds. The stubbed license is gone after a reload, so turn AI on again before looking at the pane.

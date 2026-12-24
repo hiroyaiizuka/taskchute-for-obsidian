@@ -12,17 +12,17 @@ One screen shows the way from the top goals down to projects and today's tasks. 
 
 ## How to get to it (user POV)
 
-- First turn on `Enable goal feature` in the settings of TaskChute Plus, under `Goals`. Without it the menu item and the command are not there.
-- On today's list, press ☰ and choose `Tree`. The ☰ of the goals, projects and other screens has it too.
+- First turn on `Enable goal feature` in the settings of TaskChute Plus, under `Goals`. Without it the button and the command are not there.
+- At the top right of today's list or the Bots, press the icon `Tree`. The ☰ menus do not have it.
 - Run the command `Open tree`, or press `Show the tree` on the [goals screen](./goals.md).
 - On a row, use its buttons: + on a goal or project, ☀ on a task, ⋯ on all three. Right-click opens the ⋯ menu. The AI button is in [another file](./goal-sessions.md).
-- At the top right, press `Filter` (an icon) or `Create goal`.
+- At the top right, press `Filter` (an icon) or `Create goal`. The icons `Today` and `Bot` there lead to the other two screens.
 
 ## Driving it with Playwright
 
 Preconditions: each spec turns goals on by a setting and makes its own notes in `Goals` and `Projects`. `browse-goal-tree.spec.ts` also sets the filter to show done rows.
 
-- **See it in the menu.** Turn `Enable goal feature` on in the settings window, then off. Run `npm run test:e2e -- specs/tree/browse-goal-tree.spec.ts -g "the menu reads Routine"`. `Goals` and `Tree` come into the ☰ menu, then leave it.
+- **See the way to it.** Turn `Enable goal feature` on in the settings window, then off. Run `npm run test:e2e -- specs/tree/browse-goal-tree.spec.ts -g "the menu and the way to the tree follow"`. The icon `Tree` comes to the top right of today's list and `Goals` into its ☰ menu, then both go.
 - **Read the rows and change a task.** Open the child goal and its project, press ☀ on another task twice, then right-click a task and choose `Edit`. Run `npm run test:e2e -- specs/tree/browse-goal-tree.spec.ts -g "leads from the top goal"`. The goal shows its due date, the closed project `In progress` and `Tasks 1`, and the task `☀ Today`. ☀ writes today into `target_date` and takes it out again. The dialog writes the picked day and `status: done`. A click on the name opens the note.
 - **Edit a goal.** Choose `Edit` in ⋯ or by right-click. Run `npm run test:e2e -- specs/tree/browse-goal-tree.spec.ts -g "edit its parent"`. The goal's note gets the new `parent_goal` and `due`, and its row moves. A linked project and one made in the dialog both get the `goal` link.
 - **Drag a goal.** Drop a row on the edge of another, then on its middle. Run `npm run test:e2e -- specs/tree/browse-goal-tree.spec.ts -g "reorders it"`. A line, or a frame around the new parent, shows where it lands. The notes get `order` or `parent_goal`. A goal cannot go under its own child.
