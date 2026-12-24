@@ -1,0 +1,111 @@
+name: Verify map on Linux Obsidian
+# Runs every command of .claude/skills/verify/features on a real Obsidian, one job per
+# feature file. Lives on ci/verify-map only.
+on:
+  push:
+    branches: [ci/verify-map]
+    paths: [.github/workflows/verify-map.yml]
+permissions:
+  contents: read
+concurrency:
+  group: verify-map
+  cancel-in-progress: false
+jobs:
+  features:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - id: list
+        env:
+          # Empty: every feature file. Otherwise the names to run again, separated by spaces.
+          ONLY: ""
+        run: |
+          set -euo pipefail
+          node .claude/skills/verify/check-map.mjs --commands | cut -f1 | sort -u > all.txt
+          if [ -n "$ONLY" ]; then tr ' ' '\n' <<< "$ONLY" | grep -Fxf - all.txt > run.txt; else cp all.txt run.txt; fi
+          echo "list=$(node -p 'JSON.stringify(require("node:fs").readFileSync("run.txt","utf8").trim().split("\n"))')" >> "$GITHUB_OUTPUT"
+
+  drive:
+    name: ${{ matrix.feature }}
+    needs: features
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        feature: ${{ fromJSON(needs.features.outputs.list) }}
+    env:
+      # The map was written against this commit. Product and specs must not differ from it.
+      BASE: 8a7c827f9b28a633c8308fc61db3db1cc60f038d
+      FEATURE: ${{ matrix.feature }}
+      TZ: Asia/Tokyo
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run the commands of the feature
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          git diff --exit-code --stat "$BASE" HEAD -- src tests package.json package-lock.json esbuild.config.mjs styles.css manifest.json
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          npm run build
+          export TASKCHUTE_E2E_SKIP_BUILD=1
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          mkdir -p proof
+          node .claude/skills/verify/check-map.mjs --commands | awk -F'\t' -v f="$FEATURE" '$1 == f { print $2 }' > proof/commands.txt
+          test -s proof/commands.txt
+          failed=0
+          n=0
+          printf 'feature\tn\tpassed\tfailed\tskipped\tcommand\n' > proof/summary.tsv
+          while IFS= read -r command <&3; do
+            n=$((n + 1))
+            export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/$n.json"
+            echo "::group::$n $command"
+            xvfb-run -a bash -c "$command --reporter=list,json" 2>&1 | tee "proof/$n.log" || true
+            echo "::endgroup::"
+            counts=$(node -p 'try{const s=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).stats;[s.expected,s.unexpected+s.flaky,s.skipped].join("\t")}catch{"0\t1\t0"}' "$PLAYWRIGHT_JSON_OUTPUT_NAME")
+            printf '%s\t%s\t%s\t%s\n' "$FEATURE" "$n" "$counts" "$command" | tee -a proof/summary.tsv
+            IFS=$'\t' read -r passed broken _ <<< "$counts"
+            if [ "$passed" = 0 ] || [ "$broken" != 0 ]; then
+              failed=1
+              mkdir -p "proof/failed-$n"
+              cp -R e2e-results/output "proof/failed-$n/" || true
+              find "proof/failed-$n" -type d \( -name run -o -name home \) -prune -exec rm -rf {} +
+            fi
+          done 3< proof/commands.txt
+          cat proof/summary.tsv
+          exit "$failed"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: map-${{ matrix.feature }}
+          path: proof/
+          retention-days: 14
+          if-no-files-found: error
