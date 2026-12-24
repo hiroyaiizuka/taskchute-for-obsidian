@@ -1,27 +1,31 @@
 #!/usr/bin/env bash
-# Lives on ci/lev-749-terminal-tabs only. Part 1: the public 3.1.14, and a newer Obsidian.
-# Part 2: the test closes the settings once the terminals have stopped, against as it is.
+# Lives on ci/lev-749-terminal-tabs only. link-ai-and-human-task.spec.ts as in pull request 503:
+# part 1 on the release, 20 times; part 2 on a product that never writes the log of a finished task.
 set -euo pipefail
 source ci-proof/lib.sh
 NEW=4ed041c7e757ae404f2e50931d2f75b51f23929c
-PUBLIC=6d71712ae96f3f12d68d8d84c509f3f41fb018db
+TIP503=cc0d1b3196c9f3128c28bf245bbddfdafbaa6474
+LINK=specs/ai-pane/link-ai-and-human-task.spec.ts
+git cat-file -e "$TIP503" 2>/dev/null || git fetch -q origin "$TIP503"
+git show "$TIP503:tests/e2e/$LINK" > "tests/e2e/$LINK"
+git diff --stat | tee "$PROOF/spec-diff.txt"
 build_product "$NEW"
 if [ "$PART" = 1 ]; then
-  build_product "$PUBLIC"
-  cp ci-proof/terminalHarm.spec.ts "$RUNNER_TEMP/product/$PUBLIC/tests/e2e/specs/ci-terminal-harm.spec.ts"
-  # With the tests of that version, whose helpers fit it.
-  (cd "$RUNNER_TEMP/product/$PUBLIC" && TZ=Asia/Tokyo LEV749_SHA="$PUBLIC" TASKCHUTE_E2E_SKIP_BUILD=1 \
-    xvfb-run -a npm run test:e2e -- specs/ci-terminal-harm.spec.ts --repeat-each=3 --reporter=list) 2>&1 | tee "$PROOF/harm-public.log" || true
-  export TASKCHUTE_E2E_OBSIDIAN_VERSION=1.14.4
-  run_cell cause-1.14.4 "$NEW" Asia/Tokyo specs/ci-cause.spec.ts
-  cat "$PROOF"/harm.jsonl "$PROOF"/cause.jsonl | tee "$PROOF/summary.txt"
+  run_cell link-503-spec "$NEW" Asia/Tokyo "$LINK" --repeat-each=20
 else
-  cp "tests/e2e/$SPEC" "$RUNNER_TEMP/as-it-is.ts"
-  for round in 1 2 3 4; do
-    cp "$RUNNER_TEMP/as-it-is.ts" "tests/e2e/$SPEC"
-    run_cell as-it-is "$NEW" Asia/Tokyo "$SPEC:126" --repeat-each=6
-    cp ci-proof/terminal-tabs.after.ts "tests/e2e/$SPEC"
-    run_cell after-stopped "$NEW" Asia/Tokyo "$SPEC:126" --repeat-each=6
-  done
-  node ci-proof/count.mjs "$LEV749_EVENTS" | tee "$PROOF/summary.txt"
+  dir="$RUNNER_TEMP/product/$NEW"
+  file=src/features/log/services/ExecutionLogService.ts
+  node -e '
+    const fs = require("node:fs"); const file = process.argv[1]; const text = fs.readFileSync(file, "utf8")
+    const line = "    if (!inst.startTime || !inst.stopTime) return;\n    const deviceId"
+    if (text.split(line).length !== 2) throw new Error("not found once")
+    fs.writeFileSync(file, text.replace(line, "    if (inst.startTime) return;\n    const deviceId"))' "$dir/$file"
+  git -C "$dir" diff | tee "$PROOF/broken.diff"
+  (cd "$dir" && npm run build) > "$PROOF/build-broken.log" 2>&1
+  run_cell link-503-spec-no-log-written "$NEW" Asia/Tokyo "$LINK"
 fi
+mkdir -p "$PROOF/failed"
+cp -R e2e-results/output/. "$PROOF/failed/" || true
+# Only the logs of a failed test are wanted, not its vault and home.
+find "$PROOF/failed" -type f ! -name '*-tasks.json' ! -path '*/Log/*' ! -name '*.md' ! -name '*.png' -delete
+node ci-proof/count.mjs "$LEV749_EVENTS" | tee "$PROOF/summary.txt"
