@@ -78,12 +78,12 @@ async function openOnTouch(
   await resize(width)
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 })
   await page.evaluate(() => (window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true))
-  // Turning the emulation on reloads the plugins.
+  // Turning the emulation on reloads the window, and `app` is there before its parts are.
   await page.waitForFunction(
     (id) =>
-      document.body.classList.contains("is-mobile") &&
-      window.app.workspace.layoutReady &&
-      !!(window.app.plugins.plugins[id] as { settings?: unknown } | undefined)?.settings,
+      document.body?.classList.contains("is-mobile") &&
+      window.app?.workspace?.layoutReady &&
+      !!(window.app.plugins?.plugins?.[id] as { settings?: unknown } | undefined)?.settings,
     PLUGIN_ID,
   )
   await page.evaluate((id) => {
@@ -175,7 +175,7 @@ for (const { width, height, layout, shown } of [
       expect(spot.blank).toBe(true)
       await tap(spot)
       await page.waitForTimeout(500)
-      await expect(page.locator(".modal, .menu")).toHaveCount(0)
+      await expect(page.locator(".modal, .menu, .taskchute-project-picker")).toHaveCount(0)
       expect(await activeFile()).toBe(before)
     }
     if (!shown) return
@@ -208,5 +208,20 @@ test("on a touch screen with a 840px list a running task's crowded row keeps its
   await expect(row.locator(".reminder-icon, .task-actions-badge, .task-goal-badge")).toHaveCount(3)
 
   expect(await row.locator(".task-name").evaluate((el) => el.getBoundingClientRect().width)).toBeGreaterThanOrEqual(40)
+  expect(await linkIcon(row)).toMatchObject({ insideBox: true, beforeTime: true, onTop: true })
+})
+
+test("on a touch screen with a 840px list an idle task's long name leaves the project readable", async ({ obsidian }) => {
+  const { page } = obsidian
+  const task = `${TASK_FOLDER}/来月の講座で使う資料を読み直して足りない所をまとめて書き出す長い名前のタスク.md`
+  await openOnTouch(page, { width: 840, height: 900 }, {
+    [task]: [`project: "[[${PROJECT}]]"`, "estimatedMinutes: 90"],
+  })
+  const row = taskRow(page, task)
+  await expect(row.locator(".tc-estimate")).toHaveText("1h30m")
+
+  const width = (sel: string) => row.locator(sel).evaluate((el) => el.getBoundingClientRect().width)
+  expect(await width(".taskchute-project-name")).toBeGreaterThanOrEqual(80)
+  expect(await width(".task-name")).toBeGreaterThanOrEqual(200)
   expect(await linkIcon(row)).toMatchObject({ insideBox: true, beforeTime: true, onTop: true })
 })
