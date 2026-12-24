@@ -13,7 +13,7 @@ import {
   taskRow,
   todayKey,
 } from "../../helpers/aiTask"
-import { writeFakeAgent } from "../../helpers/fakeAgent"
+import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
 import { readJsonFile } from "../../helpers/readJsonFile"
 import { createNotes } from "../../helpers/vault"
 import { startFromAiMenu } from "../../helpers/aiLaunchMenu"
@@ -373,7 +373,7 @@ test.describe("A conversation with AI about a goal or a project is a task of the
   test("Reopening a conversation left open when Obsidian closed, on a later day than its timer, runs the task again", async ({ obsidian, home }, testInfo) => {
     test.setTimeout(240_000)
     const { page, vaultDir } = obsidian
-    const agent = writeFakeAgent(home!)
+    const agent = writeFakeAgent(home!, { turns: [["until-stopped"], [reply("Done.")]] })
     await setUp(page, agent.cli)
     await fromTreeRow(page, "goal", "brainstorm")
     await expect.poll(() => agent.messages().length, { timeout: 30_000 }).toBe(1)

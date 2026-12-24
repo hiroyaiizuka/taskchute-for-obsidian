@@ -13005,14 +13005,9 @@ button.goals-view__to-tree:hover {
 
 .ai-chat__pickers {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--size-2-1);
   min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.ai-chat__pickers::-webkit-scrollbar {
-  display: none;
 }
 
 .ai-chat button.ai-chat__picker {
@@ -13562,6 +13557,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 
 .bot-card {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   margin-bottom: 6px;
@@ -13577,8 +13573,9 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   color: var(--text-normal);
 }
 
+/* Where the answers leave less room than this, they go below the text. */
 .bot-card__text {
-  flex: 1 1 auto;
+  flex: 1 1 14em;
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -13603,6 +13600,10 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   border-bottom: 1px solid var(--background-modifier-border);
 }
 
+.bot-row:not([data-job]) {
+  flex-wrap: wrap;
+}
+
 .bot-row__reason {
   color: var(--text-muted);
   font-size: var(--font-ui-small);
@@ -13613,6 +13614,18 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   align-items: center;
   flex: 0 0 auto;
   gap: 8px;
+}
+
+.bot-card > .bot-row__actions {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+}
+
+/* The AI words the answers: a long one takes more lines. */
+.bot-card > .bot-row__actions > button:not(.clickable-icon) {
+  height: auto;
+  min-height: var(--input-height);
+  white-space: normal;
 }
 
 .bot-row__name {
@@ -13810,15 +13823,5 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   .bot-section__right > .bot-goal,
   .bot-section__right > span:not(:last-child) {
     display: none;
-  }
-
-  .bot-card,
-  .bot-row:not([data-job]) {
-    flex-wrap: wrap;
-  }
-
-  .bot-card > .bot-card__text,
-  .bot-row > .bot-card__text {
-    flex-basis: 100%;
   }
 }

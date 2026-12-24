@@ -161,3 +161,63 @@ test("the same Bot goes on from the list, told how things are now", async ({ obs
   const prompts = agent.received().filter(({ method }) => method === "session/prompt")
   expect(JSON.stringify(prompts[1].params)).toContain("taskchute-schedule")
 })
+
+test("after Obsidian reloads, only a chat that still owed an answer says it was cut off", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const agent = writeFakeAgent(home!, { turns: [[reply("Hello.")], [reply("Let me see."), "until-stopped"]] })
+  await enableAiTasks(page, agent.cli)
+  await makeBot(page)
+  await botView(page).getByRole("button", { name: "Talk" }).click()
+  const row = chat(page).locator(".ai-chat__row[data-run]")
+  const cutOff = chat(page).locator(".ai-chat__card.is-interrupted")
+  const say = async (text: string): Promise<void> => {
+    await chat(page).locator("textarea").fill(text)
+    await chat(page).locator("textarea").press("Enter")
+  }
+  const reload = async (): Promise<void> => {
+    // It is saved a while after the pane was opened.
+    await page.evaluate(() => (window.app.workspace as unknown as { saveLayout(): Promise<void> }).saveLayout())
+    await page.reload()
+    await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
+    await enableAiTasks(page, agent.cli)
+    await row.click()
+  }
+  await say("How are things?")
+  await expect(chat(page).locator(".ai-chat__reply")).toHaveText("Hello.")
+  await expect(chat(page).locator(".ai-chat__working")).toHaveCount(0)
+
+  await reload()
+  await expect(chat(page).locator(".ai-chat__reply")).toHaveText("Hello.")
+  await expect(cutOff).toHaveCount(0)
+
+  await say("And now?")
+  await expect(chat(page).locator(".ai-chat__reply").last()).toHaveText("Let me see.")
+  await reload()
+  await expect(cutOff).toBeVisible()
+})
+
+test("a chat beside a Bot leaves every answer and the mode in sight", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const card = { rule: "stalled", target: "T1", question: "Shall we add the FAQ this week?", reason: "It was put off three times", options: ["Do it this week", "Move it to next week", "Drop it"] }
+  const agent = writeFakeAgent(home!, { turns: [[reply(JSON.stringify({ cards: [card], suggestions: [] }))]] })
+  await enableAiTasks(page, agent.cli)
+  await makeBot(page)
+  await botView(page).locator('[data-job="patrol"] .bot-row__run').click()
+  await expect(botView(page).locator(".bot-card")).toHaveCount(1)
+  await botView(page).getByRole("button", { name: "Talk" }).click()
+  const pickers = chat(page).locator(".ai-chat__pickers")
+  await expect(pickers).toContainText("Mode")
+
+  const inside = async (outer: Locator, buttons: Locator): Promise<boolean> => {
+    const right = await outer.evaluate((el) => el.getBoundingClientRect().right)
+    const ends = await buttons.evaluateAll((all) => all.map((el) => el.getBoundingClientRect().right))
+    return ends.length > 0 && ends.every((end) => end <= right)
+  }
+  // As wide as it is with the list of Bots still beside the rest.
+  await page.evaluate(() => (window.app.workspace as unknown as { leftSplit: { collapse(): void } }).leftSplit.collapse())
+  for (const width of [1024, 800]) {
+    await page.setViewportSize({ width, height: 768 })
+    await expect.poll(() => inside(botView(page).locator(".bot-view__main"), botView(page).locator(".bot-card button")), { message: `answers at ${width}` }).toBe(true)
+    await expect.poll(() => inside(chat(page), pickers.locator("button")), { message: `pickers at ${width}` }).toBe(true)
+  }
+})

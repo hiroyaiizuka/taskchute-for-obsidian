@@ -7,6 +7,7 @@ import { chatName } from '@/features/ai-task/chat/chatName'
 import { CurrentChatScreen } from '@/features/ai-task/chat/chatScreen'
 import { threadKey, type ChatOrigin } from '@/features/ai-task/chat/ChatThreadStore'
 import type { SharedChat, SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
+import { wasCutOff } from '@/features/ai-task/chat/wasCutOff'
 import { splitReply } from '@/features/ai-task/chat/replyBlocks'
 import { chatAgentName } from '@/features/ai-task/chat/chatWording'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
@@ -347,7 +348,7 @@ export class ChatView extends ItemView {
             startedAt: record.startedAt,
             sessionId: conversation.sessionId,
             state:
-              record.status === 'interrupted' || phase.kind === 'interrupted'
+              wasCutOff(record) || phase.kind === 'interrupted'
                 ? 'interrupted'
                 : conversation.needsUser
                   ? 'waiting'
@@ -431,11 +432,11 @@ export class ChatView extends ItemView {
     this.show({ kind: 'past', chat }, conversation)
   }
 
-  private async closeChat({ runId, title, state }: ActiveChat): Promise<void> {
+  private async closeChat({ runId, title }: ActiveChat): Promise<void> {
     const { manager } = this
     const record = manager?.getRun(runId)
     if (!manager || !record) return
-    if (state !== 'interrupted' || LIVE.has(record.status)) {
+    if (LIVE.has(record.status)) {
       const confirmed = await showConfirmModal(this.host.app, {
         title: t('aiChat.closeConfirm', 'Stop the AI and close?'),
         message:
@@ -611,7 +612,7 @@ export class ChatView extends ItemView {
     if (!screen) return
     const { phase } = conversation
     const record = this.shownRecord()
-    const cutOff = record?.status === 'interrupted' && phase.kind === 'ended'
+    const cutOff = record !== undefined && wasCutOff(record) && phase.kind === 'ended'
     const state = JSON.stringify([phase, cutOff, this.resuming])
     if (state === screen.drawnEnd) return
     screen.drawnEnd = state
