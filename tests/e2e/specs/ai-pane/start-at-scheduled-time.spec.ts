@@ -46,14 +46,22 @@ test("TaskChute opened while a due AI task starts in the background stays open",
     return !!app.metadataCache.getCache(file)?.frontmatter
   }, DUE)
 
-  // The scheduler checks when the window gets focus; TaskChute opens as soon as its tab is there.
-  await page.evaluate(async (command) => {
-    const view = () => document.querySelector(".taskchute-view-root")
-    window.dispatchEvent(new Event("focus"))
-    for (let i = 0; i < 500 && !view(); i++) await new Promise((resolve) => setTimeout(resolve, 10))
-    if (!view()) throw new Error("The due task did not start")
+  // The scheduler checks when the window gets focus; TaskChute opens while the view the task starts in is being made.
+  await page.evaluate(async ([id, command]) => {
+    const { taskChuteViews: views } = window.app.plugins.plugins[id] as {
+      taskChuteViews: { createBackgroundView(...args: unknown[]): Promise<unknown> }
+    }
+    const make = views.createBackgroundView.bind(views)
+    await new Promise<void>((resolve) => {
+      views.createBackgroundView = (...args) => {
+        const made = make(...args)
+        resolve()
+        return made
+      }
+      window.dispatchEvent(new Event("focus"))
+    })
     window.app.commands.executeCommandById(command)
-  }, `${PLUGIN_ID}:open-taskchute-view`)
+  }, [PLUGIN_ID, `${PLUGIN_ID}:open-taskchute-view`] as const)
 
   await expect.poll(async () => (await aiRuns(page)).map((run) => run.taskPath)).toEqual([DUE])
   await page.waitForTimeout(1_000)

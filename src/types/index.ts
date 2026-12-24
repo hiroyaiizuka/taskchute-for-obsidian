@@ -201,6 +201,7 @@ export type TaskChutePluginLike = Pick<
   | "routineAliasService"
   | "dayStateService"
   | "aiTaskManager"
+  | "aiTaskLifecycleActive"
   | "sharedChats"
   | "licenseManager"
   | "saveSettings"

@@ -50,6 +50,7 @@ function run(overrides: Partial<AiRunRecord> & Pick<AiRunRecord, 'id'>): AiRunRe
 
 function timer(task: AiRequestTaskNote, instanceId: string): AiRequestRunningTimer {
   return {
+    date: '2026-12-09',
     taskPath: task.path,
     taskTitle: task.name,
     taskId: task.taskId ?? undefined,

@@ -154,7 +154,7 @@ describe('a request by taskId', () => {
   test('stop-timer names the run it stopped, the note renamed since', async () => {
     const record = await start()
     rename()
-    timers = [{ taskPath: RENAMED, taskTitle: 'Report', taskId: TASK_ID, startTime: '' }]
+    timers = [{ date: '2026-12-16', taskPath: RENAMED, taskTitle: 'Report', taskId: TASK_ID, startTime: '' }]
 
     expect(await ask('stop-timer')).toMatchObject({ ok: true, runs: runIds(record, 'stopping') })
   })

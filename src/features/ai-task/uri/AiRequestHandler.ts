@@ -1,3 +1,4 @@
+import { formatDate } from '@/utils/date'
 import type { AiRunRecord } from '../types'
 import { currentRunId, currentTurnStartedAt, hadRunId } from '../services/aiRunTurns'
 import { CLI_ENDED_AT } from '../services/cliExit'
@@ -13,6 +14,7 @@ import {
   type AiRequestTarget,
   type AiRequestTaskInfo,
   type AiRequestTimerInfo,
+  type RunTimerTarget,
 } from './aiRequestProtocol'
 import { parseAiRequest, readRequestId } from './parseAiRequest'
 
@@ -34,11 +36,19 @@ export interface AiRequestTaskNote extends AiRequestTaskInfo {
 
 /** A persisted TaskChute timer (running-task.json). */
 export interface AiRequestRunningTimer {
+  date: string
   taskPath: string
   taskTitle: string
   taskId?: string
   instanceId?: string
   startTime: string
+}
+
+/** Stops this one timer, only while its run is at work, and tells once it is stopped. */
+export interface OnlyTimer {
+  timer: AiRequestRunningTimer
+  atWork: () => boolean
+  stopped: () => void
 }
 
 export type AiRequestStartOutcome =
@@ -64,8 +74,8 @@ export interface AiRequestHost {
    * until then they still hold the task as if it ran.
    */
   reconcileInterruptedRuns(): Promise<void>
-  /** ■ on every running timer of the note. */
-  stopTaskTimers(taskPath: string): Promise<'done' | 'no-view'>
+  /** ■ on every running timer of the note, or on `only` one, whose AI is left to `stopped`. */
+  stopTaskTimers(taskPath: string, only?: OnlyTimer): Promise<'done' | 'no-view'>
   /** × on these finished runs' tabs, wherever they are shown. */
   closeRunTabs(runIds: readonly string[]): void
 }
@@ -129,6 +139,8 @@ export class AiRequestHandler {
         return this.startAi(request.taskId, manager)
       case 'stop-timer':
         return this.stopTimer(request.taskId, manager)
+      case 'stop-run-timer':
+        return this.stopRunTimer(request.target, manager)
       case 'stop-ai':
         return this.stopAi(request.target, manager)
       case 'close-ai-tabs':
@@ -222,6 +234,48 @@ export class AiRequestHandler {
       return { ...failure('stop_failed', 'The timer is still running.', task), runs, timers }
     }
     return { ok: true, task: taskInfo(task), runs, timers }
+  }
+
+  /** ■ on the timer of this run alone, never on a later turn, run or timer of the note. */
+  private async stopRunTimer({ taskId, runId, timer: asked }: RunTimerTarget, manager: AiRequestManager): Promise<Outcome> {
+    const run = manager.getRuns().find((candidate) => isTaskRun(candidate) && currentRunId(candidate) === runId)
+    const note = run && this.host.taskAtPath(run.taskPath)
+    // A copy of the note has the same taskId, and may be found first.
+    const resolved = note?.taskId === taskId ? { task: note } : this.resolveAiTask(taskId)
+    if ('failure' in resolved) return resolved.failure
+    const { task } = resolved
+    const replaced = () => failure('run_replaced', 'That run or its timer is no longer the one at work.', task)
+    const stopping = run?.status === 'stopping'
+    const timers = await this.timersOf(task.path)
+    if (!run || !(stopping ? timers.length > 0 : holdsTask(run))) {
+      return timers.length > 0 || (!stopping && manager.hasTaskRunLifecycle(task.path))
+        ? replaced()
+        : { ok: true, reason: 'not_running', task: taskInfo(task), runs: [], timers: [] }
+    }
+    const own = timers.filter((entry) => run.instanceId !== undefined && entry.instanceId === run.instanceId)
+    // Two days can hold one id, and a start can be edited: the run is of the day it began on.
+    const timer = own.length < 2 ? own[0] : own.find((entry) => entry.date === formatDate(new Date(run.startedAt)))
+    if (!timer || (asked && (asked.instanceId !== timer.instanceId || asked.startedAt !== Date.parse(timer.startTime)))) {
+      return replaced()
+    }
+    // An AI told to stop may be gone before its timer is stopped.
+    const atWork = () => currentRunId(run) === runId && (holdsTask(run) || run.status === 'stopped')
+    const aiAtWork = () => atWork() && holdsTask(run) && run.status !== 'stopping'
+    // A row can be played again while its AI stops: a run's own timer starts before its AI.
+    // One that joined the AI at work (▶) starts after it, and is refused here too.
+    if (!aiAtWork() && Date.parse(timer.startTime) > currentTurnStartedAt(run)) return replaced()
+    let timerStopped = false
+    const stopped = () => {
+      timerStopped = true
+      if (aiAtWork()) manager.stopRun(run.id)
+    }
+    if ((await this.host.stopTaskTimers(task.path, { timer, atWork, stopped })) === 'no-view') {
+      return failure('view_unavailable', 'Could not open a TaskChute view.', task)
+    }
+    const left = (await this.timersOf(task.path)).some((entry) => entry.date === timer.date && entry.startTime === timer.startTime && sameTimer(entry, timer))
+    if (aiAtWork() || (left && atWork())) return failure('stop_failed', 'The timer or its AI is still running.', task)
+    if (!timerStopped || currentRunId(run) !== runId) return replaced()
+    return { ok: true, task: taskInfo(task), runs: [this.runInfo(run, manager)], timers: [this.timerInfo(timer)] }
   }
 
   private stopAi(target: AiRequestTarget, manager: AiRequestManager): Outcome {

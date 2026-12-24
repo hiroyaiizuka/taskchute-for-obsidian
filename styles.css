@@ -116,6 +116,73 @@ body.is-phone {
   stroke-width: 1.8;
 }
 
+/* ===== Adding and removing a row (LEV-677) =====
+   The add button reads as the next row of the list above it: a dashed line
+   where that row would be, and no fill. Core fills every
+   `button:not(.clickable-icon)`, and its tablet shell pads it at (0,2,1), so
+   the box is restated one class deeper. A screen adds only what lines the
+   button up with its own rows. */
+button[type="button"].taskchute-add-row:not(.clickable-icon) {
+  --taskchute-icon-size: 16px;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  box-sizing: border-box;
+  height: var(--input-height);
+  padding: 0 var(--size-4-2);
+  border: 1px dashed color-mix(in srgb, var(--text-muted) 75%, transparent);
+  border-radius: var(--input-radius);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+}
+
+.taskchute-add-row > .taskchute-icon {
+  color: var(--text-muted);
+}
+
+@media (hover: hover) {
+  button[type="button"].taskchute-add-row:not(.clickable-icon):hover {
+    border-color: var(--text-muted);
+    background: var(--background-modifier-hover);
+  }
+
+  .taskchute-add-row:hover > .taskchute-icon {
+    color: var(--interactive-accent);
+  }
+}
+
+.clickable-icon.taskchute-remove-row {
+  position: relative;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  color: var(--text-muted);
+}
+
+.clickable-icon.taskchute-remove-row:hover {
+  color: var(--text-normal);
+}
+
+/* The × is 24px to the eye; a finger gets the row's whole height. */
+.taskchute-remove-row::after {
+  content: "";
+  position: absolute;
+  inset: calc((24px - var(--input-height)) / 2) -5px;
+}
+
+:is(.task-actions-modal, .recipe-editor-fields, .project-board-view) button:focus-visible,
+.project-board-view .project-board-card [role="button"]:focus-visible,
+button:is(.taskchute-add-row, .taskchute-remove-row):focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
 /* ===== Time Edit Popup ===== */
 .taskchute-time-popup {
   position: fixed;
@@ -5334,6 +5401,47 @@ body.is-phone .taskchute-modal .modal-button-container {
   padding-right: 8px;
 }
 
+/* The board's list stops at its last card, so the add button comes right under
+   it, and stays at the column's foot once the cards scroll. */
+.project-board-view .project-board-column__cards {
+  flex: 0 1 auto;
+  scroll-padding-block: 4px;
+}
+
+/* No height, but the drop mark still shows between the heading and the button. */
+.project-board-view .project-board-column__cards:empty {
+  margin: -4px 0 4px;
+  padding-block: 0;
+  overflow: visible;
+}
+
+/* Room for the drop mark under the last card, without moving the button. A class,
+   not `:has()`: Obsidian's review rejects `:has` for its cost. */
+.project-board-view .project-board-column__cards--drop-last {
+  margin-bottom: -8px;
+  padding-bottom: 12px;
+}
+
+.project-board-view .project-board-column__cards--drop-first {
+  margin-top: -8px;
+  padding-top: 12px;
+}
+
+/* A card's box, 8px under the last one as between two cards. */
+.project-board-view button[type="button"].taskchute-add-row:not(.clickable-icon) {
+  height: auto;
+  min-height: 46px;
+  margin: -8px 8px 0 4px;
+  padding-left: 6px;
+  border-radius: 10px;
+}
+
+/* Core's tablet padding (4px 20px) makes the cards this much lower and wider inside. */
+.is-tablet .project-board-view button[type="button"].taskchute-add-row:not(.clickable-icon) {
+  min-height: 34px;
+  padding-left: 20px;
+}
+
 .project-board-column__cards--drop-target {
   background: transparent;
   box-shadow: none;
@@ -5475,10 +5583,6 @@ body.is-phone .taskchute-modal .modal-button-container {
   cursor: grabbing;
 }
 
-.project-board-column__footer {
-  margin-top: auto;
-}
-
 .project-board-column__load-more {
   width: 100%;
   border: none;
@@ -5508,52 +5612,6 @@ body.is-phone .taskchute-modal .modal-button-container {
   font-size: 12px;
   line-height: 1;
   color: var(--interactive-accent);
-}
-
-.project-board-column__new {
-  width: 100%;
-  border: 1px dashed var(--interactive-accent);
-  background: var(--background-primary);
-  color: var(--interactive-accent);
-  border-radius: 12px;
-  padding: 10px 12px;
-  text-align: center;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  font-weight: 600;
-  transition:
-    background 0.12s ease,
-    color 0.12s ease,
-    border-color 0.12s ease,
-    box-shadow 0.12s ease;
-}
-
-.project-board-column__new:hover {
-  background: var(--interactive-accent);
-  color: var(--background-primary);
-  border-color: var(--interactive-accent);
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.12);
-}
-
-@supports (background: color-mix(in srgb, red 10%, transparent)) {
-  .project-board-column__new {
-    background: color-mix(
-      in srgb,
-      var(--interactive-accent) 16%,
-      var(--background-primary)
-    );
-  }
-
-  .project-board-column__new:hover {
-    background: color-mix(
-      in srgb,
-      var(--interactive-accent) 80%,
-      var(--background-primary)
-    );
-  }
 }
 
 .project-board-modal__footer,
@@ -6382,29 +6440,27 @@ body:not(.is-phone) .recipe-modal-content:not(.taskchute-modal--no-close) > .mod
   gap: 8px;
 }
 
-.recipe-step-remove-button {
-  min-width: 34px;
-  padding-left: 0;
-  padding-right: 0;
+/* "Add step" spans the input column of the rows above it: past the grip (18px)
+   and the gap, short of the × (24px) and the gap (LEV-345). */
+.recipe-editor-fields .taskchute-add-row {
+  width: calc(100% - 18px - 8px - 24px - 8px);
+  margin: 8px 0 0 calc(18px + 8px);
 }
 
-/* "+ Add step" spans the input column of the rows above it -- past the grip
-   (18px) and the gap, short of the remove button (34px) and the gap -- so it
-   reads as one more row rather than a stray button (LEV-345). */
-.recipe-editor-fields .recipe-add-step-button {
-  display: flex;
-  justify-content: flex-start;
-  box-sizing: border-box;
-  width: calc(100% - 18px - 8px - 34px - 8px);
-  height: var(--input-height);
-  margin-top: 8px;
-  margin-left: calc(18px + 8px);
-  padding-inline: var(--size-4-3);
-}
-
-.is-mobile .recipe-editor-fields .recipe-add-step-button {
-  width: calc(100% - 28px - 8px - 34px - 8px);
+.is-mobile .recipe-editor-fields .taskchute-add-row {
+  width: calc(100% - 28px - 8px - 24px - 8px);
   margin-left: calc(28px + 8px);
+}
+
+/* Core's tablet padding (20px a side) makes the grip 40px wide, and made the ×
+   58px: a finger keeps that much. */
+.is-tablet .recipe-editor-fields .taskchute-remove-row {
+  width: 58px;
+}
+
+.is-tablet .recipe-editor-fields .taskchute-add-row {
+  width: calc(100% - 40px - 8px - 58px - 8px);
+  margin-left: calc(40px + 8px);
 }
 
 /* "Remove recipe" in the edit dialog opened from a task's ⚙ (LEV-345): on the
@@ -10130,14 +10186,10 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   flex: 0 0 auto;
 }
 
-.task-actions-row-controls {
-  display: flex;
-  flex: 0 0 auto;
-  gap: 2px;
-}
-
-.task-actions-add {
-  align-self: flex-start;
+/* As wide as the row above without its × and the gap, and as near to it as two rows. */
+.task-actions-fields > .taskchute-add-row {
+  width: calc(100% - 24px - 6px);
+  margin-top: -2px;
 }
 
 .task-actions-badge,
@@ -12336,9 +12388,14 @@ button.goals-view__to-tree:hover {
    --------------------------------------------------------------------------- */
 
 .workspace-leaf-content .view-content.ai-chat {
-  display: flex;
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
   padding: 0;
   overflow: hidden;
+}
+
+.workspace-leaf-content .view-content.ai-chat.is-wide.is-chat {
+  grid-template-columns: 280px minmax(0, 1fr);
 }
 
 .ai-chat__row.is-hidden,
@@ -12354,9 +12411,11 @@ button.goals-view__to-tree:hover {
   display: none;
 }
 
-.ai-chat > * {
-  flex: 1 1 0;
+.ai-chat > .ai-chat__list,
+.ai-chat > .ai-chat__chat {
+  grid-row: 2;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }
@@ -12367,14 +12426,88 @@ button.goals-view__to-tree:hover {
 }
 
 .ai-chat.is-wide.is-chat > .ai-chat__list {
-  flex: 0 0 280px;
   border-inline-end: 1px solid var(--divider-color);
 }
 
-.ai-chat.is-only-chat .ai-chat__back,
-.ai-chat.is-wide .ai-chat__back,
-.ai-chat.is-wide .ai-chat__new {
+.ai-chat.is-wide.is-chat .ai-chat__back {
   display: none;
+}
+
+/* What is open, over the list and the chat */
+
+.ai-chat__pane-tabs {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: var(--size-2-2);
+  height: 37px;
+  padding: 0 var(--size-4-2);
+  border-bottom: 1px solid var(--divider-color);
+}
+
+.ai-chat__open-tabs {
+  display: flex;
+  flex: 0 1 auto;
+  gap: var(--size-2-1);
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ai-chat__open-tab {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 76px;
+  max-width: 190px;
+  border-radius: var(--radius-s);
+}
+
+.ai-chat__open-tab:hover {
+  background-color: var(--background-modifier-hover);
+}
+
+.ai-chat__open-tab.is-active,
+.ai-chat .ai-chat__pane-tabs > button.ai-chat__icon-button.is-active {
+  background-color: var(--background-modifier-active-hover);
+}
+
+.ai-chat button.ai-chat__open-tab-button {
+  flex: 1 1 auto;
+  justify-content: flex-start;
+  gap: var(--size-4-2);
+  min-width: 0;
+  height: 26px;
+  padding: 0 var(--size-4-2);
+  background: transparent;
+  box-shadow: none;
+}
+
+.ai-chat__open-tab-icon {
+  display: flex;
+  flex: none;
+}
+
+.ai-chat__open-tab-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-chat__open-tab.is-active .ai-chat__open-tab-name {
+  color: var(--text-normal);
+}
+
+/* Only where it is wanted: a narrow tab keeps its room for the name. */
+.ai-chat .ai-chat__open-tab:not(.is-active, :hover, :focus-within) > button.ai-chat__open-tab-close {
+  display: none;
+}
+
+.ai-chat button.ai-chat__icon-button.ai-chat__open-tab-close {
+  width: 22px;
 }
 
 /* The list */
@@ -12733,17 +12866,8 @@ button.goals-view__to-tree:hover {
 
 /* The chats of a Bot, as tabs. */
 
-.ai-chat.is-only-chat {
-  flex-direction: column;
-}
-
-.ai-chat.is-only-chat > .ai-chat__chat {
-  min-height: 0;
-}
-
 .ai-chat > .ai-chat__tabs {
-  flex: none;
-  flex-direction: row;
+  display: flex;
   align-items: center;
   gap: var(--size-4-1);
   height: 38px;
@@ -12911,7 +13035,35 @@ body:not(.is-mobile) .ai-chat__tab:not(.is-active, :hover, :focus-within) > .ai-
   --ai-chat-space: min(var(--size-4-4), var(--font-text-size));
   --ai-chat-small: min(var(--font-ui-small), var(--font-text-size));
 
+  position: relative;
   background-color: var(--background-primary);
+}
+
+.ai-chat__body {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* Over the chat, which keeps its place under it */
+.ai-chat__terminals {
+  position: absolute;
+  inset: 0;
+  display: none;
+}
+
+.ai-chat.is-terminal .ai-chat__terminals {
+  display: flex;
+}
+
+.ai-chat__terminal {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.ai-chat__terminal.is-hidden {
+  display: none;
 }
 
 .ai-chat__messages {
@@ -13001,6 +13153,21 @@ body:not(.is-mobile) .ai-chat__tab:not(.is-active, :hover, :focus-within) > .ai-
   top: var(--size-2-2);
   inset-inline-end: var(--size-2-2);
   opacity: 0;
+}
+
+/* A command is there to be put in a terminal: its button is always in sight, under it. */
+.ai-chat .ai-chat__code > button.ai-chat__icon-button.ai-chat__to-terminal {
+  position: static;
+  display: flex;
+  gap: var(--size-2-3);
+  width: auto;
+  margin-top: var(--size-4-2);
+  padding: 0 var(--size-4-2);
+  border: 1px solid var(--background-modifier-border);
+  color: var(--text-muted);
+  font-family: var(--font-interface);
+  font-size: var(--font-ui-smaller);
+  opacity: 1;
 }
 
 .ai-chat__code:hover > button.ai-chat__icon-button,
