@@ -132,8 +132,11 @@ test('A gap and formatted resend preserve the unselected task and manual goal ed
   s.write(inbox, resent)
   await poll()
   expect(s.snapshot('returned', 'selection')).toMatchObject({ ...once, note: manual, source: resent, retry: null })
-  s.write(inbox, JSON.stringify({ ...proposal, tasks: [], update: { purpose: 'Revised' } }))
+  const revised = JSON.stringify({ ...proposal, tasks: [], update: { purpose: 'Revised' } })
+  s.write(inbox, revised)
   await poll()
+  expect(s.snapshot()).toMatchObject({ ...once, note: manual, source: revised, retry: ['purpose'] })
+  await approve('purpose')
   expect(s.snapshot()).toMatchObject({ tasks: once.tasks, note: header + '## Purpose\n\nRevised\n', source: null, retry: null })
 })
 
