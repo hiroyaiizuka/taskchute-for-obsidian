@@ -18,6 +18,8 @@ on:
       - 'tsconfig*.json'
       - '.claude/skills/proposal-inbox/**'
       - '.github/workflows/proposals.yml'
+  push:
+    branches: ['ci/tc428-faults-2']
   workflow_dispatch:
 
 permissions:

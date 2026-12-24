@@ -107,10 +107,23 @@ if (!process.argv.includes("--code")) {
   console.log(gap.trace.slice(gap.trace.indexOf("Error: Invariant")))
 }
 
+// Throwaway branch only: two more faults, in the code alone.
+const EXTRA = [
+  {
+    name: "eraseBeforeRecord", only: ["conversation"], test: /nor repeated once on record/,
+    file: inbox, from: "    await adapter.write(path, JSON.stringify(keys))\n",
+    to: "    await adapter.remove?.(path)\n    await adapter.write(path, JSON.stringify(keys))\n",
+  },
+  {
+    name: "noRecordAfterStop", only: ["list"], test: /is saved once when the plugin stops/,
+    file: importer, from: "      await this.readRecord().catch(() => this.readRecord())\n",
+    to: "      if (!this.active()) return 'unrecorded'\n      await this.readRecord().catch(() => this.readRecord())\n",
+  },
+]
 assert.deepEqual(runCode("as it is"), [])
-for (const fault of FAULTS) {
+for (const fault of [...FAULTS, ...EXTRA]) {
   const failed = runCode(fault.name, fault)
-  for (const from of ["conversation", "list"]) {
+  for (const from of fault.only ?? ["conversation", "list"]) {
     // A comparison that differs, not a timeout or a crash.
     const found = failed.find((test) => test.includes(`from the ${from}`) && fault.test.test(test) && test.includes(".toEqual("))
     assert(found, `The replay no longer finds "${fault.name}" in a save from the ${from}`)
