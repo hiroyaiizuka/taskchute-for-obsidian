@@ -73,6 +73,238 @@ describe('what was said', () => {
     expect(reply?.textContent).toBe('Hello')
   })
 
+  describe('scrolling', () => {
+    /** As a browser lays it out: 100 for each letter of the replies, in a pane of 300. */
+    async function laidOut() {
+      const { client, el, screen } = await drawn()
+      const list = el.querySelector<HTMLElement>('.ai-chat__messages') as HTMLElement
+      const windowWithFrames = () => {
+        const frames: FrameRequestCallback[] = []
+        return { frames, requestAnimationFrame: (frame: FrameRequestCallback) => frames.push(frame) }
+      }
+      let shownIn = windowWithFrames()
+      const inMainWindow = jest.spyOn(window, 'requestAnimationFrame')
+      let toolHeight = 0
+      const height = () => Array.from(list.querySelectorAll('.ai-chat__reply')).reduce((sum, { textContent }) => sum + 100 * (textContent ?? '').length, toolHeight)
+      let paneHeight = 300
+      let top = 0
+      let moved = false
+      let scrolls = 0
+      const scrollTo = (value: number) => {
+        const next = Math.max(0, Math.min(value, height() - paneHeight))
+        moved ||= next !== top
+        top = next
+      }
+      Object.defineProperties(list, {
+        win: { get: () => shownIn },
+        clientHeight: { get: () => paneHeight },
+        scrollHeight: { get: height },
+        scrollTop: {
+          get: () => top,
+          set: (value: number) => {
+            scrolls += 1
+            scrollTo(value)
+          },
+        },
+      })
+      return {
+        el,
+        screen,
+        inMainWindow,
+        /** The browser tells of the scrolling first, and calls the frames after it. */
+        paint: () => {
+          if (moved) list.dispatchEvent(new Event('scroll'))
+          moved = false
+          shownIn.frames.splice(0).forEach((frame) => frame(0))
+        },
+        top: () => top,
+        scrolls: () => scrolls,
+        scrollTo,
+        /** What is below the end moves up with it when there is more room. */
+        resizeTo: (value: number) => {
+          paneHeight = value
+          scrollTo(top)
+        },
+        /** Opens a tool among the replies, or closes it again. */
+        toolTo: (value: number) => {
+          toolHeight = value
+          scrollTo(top)
+        },
+        /** The window it was in is closed, with the frames it still had. */
+        moveToOtherWindow: () => {
+          shownIn = windowWithFrames()
+        },
+        /** `whileDrawn` is what happens before its Markdown is ready. */
+        say: async (text: string, whileDrawn?: () => void) => {
+          client.say(text)
+          screen.render()
+          whileDrawn?.()
+          await flush()
+        },
+        replies: (count: number) => {
+          for (let n = 0; n < count; n += 1) {
+            client.say('reply')
+            client.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: `t${n}`, title: 'Look', status: 'completed' })
+          }
+        },
+      }
+    }
+    afterEach(() => jest.restoreAllMocks())
+
+    test('follows the end while a reply is written', async () => {
+      const { say, paint, top } = await laidOut()
+      await say('12345')
+      paint()
+      expect(top()).toBe(200)
+      // What it scrolled to is told when the reply is longer already.
+      await say('67890')
+      paint()
+      expect(top()).toBe(700)
+      paint()
+      await say('12345')
+      paint()
+      expect(top()).toBe(1200)
+    })
+
+    test('stays where the user reads, until they go back to the end', async () => {
+      const { say, paint, top, scrollTo, screen } = await laidOut()
+      await say('1234567890')
+      paint()
+      paint()
+      await say('1')
+      scrollTo(300)
+      paint()
+      expect(top()).toBe(300)
+      await say('2')
+      paint()
+      expect(top()).toBe(300)
+
+      screen.showEnd()
+      expect(top()).toBe(900)
+      await say('3')
+      paint()
+      expect(top()).toBe(1000)
+      paint()
+
+      scrollTo(500)
+      paint()
+      await say('4')
+      scrollTo(9999)
+      paint()
+      await say('5')
+      paint()
+      expect(top()).toBe(1200)
+    })
+
+    test.each([
+      [41, 'stays there'],
+      [39, 'goes on to the end'],
+    ])('the user going %i up while a reply waits to be followed %s', async (distance) => {
+      const { say, paint, top, scrollTo } = await laidOut()
+      await say('1234567890')
+      paint()
+      paint()
+      await say('1')
+      const readAt = top() - distance
+      scrollTo(readAt)
+      paint()
+      await say('2')
+      paint()
+      expect(top()).toBe(distance > 40 ? readAt : 900)
+    })
+
+    test('reading on to where the end was does not go to the end of what came since', async () => {
+      const { say, paint, top, scrollTo } = await laidOut()
+      await say('1234567890')
+      paint()
+      paint()
+      scrollTo(300)
+      paint()
+      await say('1234567890')
+      paint()
+      await say('1')
+      scrollTo(700)
+      paint()
+      expect(top()).toBe(700)
+    })
+
+    test('reading on in a tool that was opened at the end stays there', async () => {
+      const { say, paint, top, scrollTo, toolTo } = await laidOut()
+      await say('1234567890')
+      paint()
+      paint()
+      toolTo(500)
+      scrollTo(800)
+      paint()
+      await say('1')
+      paint()
+      expect(top()).toBe(800)
+    })
+
+    test('follows the end when the message box gets smaller while a reply is drawn', async () => {
+      const { say, paint, top, resizeTo } = await laidOut()
+      await say('1234567890')
+      paint()
+      paint()
+      await say('1', () => resizeTo(400))
+      paint()
+      await say('2')
+      paint()
+      expect(top()).toBe(800)
+    })
+
+    test('follows the end when a tool is closed while a reply waits to be followed', async () => {
+      const { say, paint, top, toolTo } = await laidOut()
+      toolTo(500)
+      await say('1234567890')
+      paint()
+      paint()
+      await say('1')
+      toolTo(0)
+      paint()
+      await say('2')
+      paint()
+      expect(top()).toBe(900)
+    })
+
+    test('scrolls once for all the replies that are drawn together', async () => {
+      const { screen, replies, scrolls, paint, top } = await laidOut()
+      replies(50)
+      screen.render()
+      await flush()
+      paint()
+      expect(top()).toBe(50 * 500 - 300)
+      expect(scrolls()).toBeLessThanOrEqual(2)
+    })
+
+    test('is at the end once a window that paints nothing is shown again', async () => {
+      const { say, paint, top } = await laidOut()
+      await say('12345')
+      await say('67890')
+      await say('12345')
+      paint()
+      expect(top()).toBe(1200)
+    })
+
+    test('follows the end in the window it was moved to, whatever the main window does', async () => {
+      const { say, paint, top, moveToOtherWindow, inMainWindow } = await laidOut()
+      await say('12345')
+      moveToOtherWindow()
+      await say('67890')
+      paint()
+      expect(top()).toBe(700)
+      expect(inMainWindow).not.toHaveBeenCalled()
+    })
+
+    test('a chat closed before the next frame is left alone', async () => {
+      const { say, paint, el, screen } = await laidOut()
+      await say('12345')
+      screen.unload()
+      el.replaceChildren()
+      expect(paint).not.toThrow()
+    })
+  })
+
   test('a tool shows what it changes, and stays open when it is drawn again', async () => {
     const { client, el, draw } = await drawn()
     client.events.onUpdate({

@@ -90,6 +90,10 @@ export class ChatMessages extends Component {
   private readonly products = new Map<number, { el: HTMLElement; drawn: string }>()
   private readonly unfolded = new Set<number>()
   private atEnd = true
+  /** How high the chat was when its end was last shown. */
+  private followedHeight = 0
+  /** The window whose next frame follows the end. */
+  private willFollowIn: Window | null = null
 
   constructor(
     parent: HTMLElement,
@@ -107,7 +111,9 @@ export class ChatMessages extends Component {
     this.endEl = this.el.createDiv({ cls: 'ai-chat__end' })
     this.el.addEventListener('scroll', () => {
       const { scrollTop, scrollHeight, clientHeight } = this.el
-      this.atEnd = scrollHeight - scrollTop - clientHeight < END_DISTANCE
+      // Replies that are still to be followed are not the user going up.
+      const height = this.atEnd && this.willFollowIn ? Math.min(this.followedHeight, scrollHeight) : scrollHeight
+      this.atEnd = height - scrollTop - clientHeight < END_DISTANCE
     })
     // Before Obsidian's own handling, which would look for the full path in the vault.
     this.el.addEventListener('click', (event) => this.openLink(event), { capture: true })
@@ -129,7 +135,21 @@ export class ChatMessages extends Component {
 
   /** Shows the end, unless the user is reading further up. */
   follow(): void {
-    if (this.atEnd) this.el.scrollTop = this.el.scrollHeight
+    if (!this.atEnd) return
+    this.followedHeight = this.el.scrollHeight
+    this.el.scrollTop = this.followedHeight
+  }
+
+  /** Each follow() lays the chat out again: once is enough for all the replies drawn together. */
+  private followSoon(): void {
+    const { win } = this.el
+    // A window that was closed does not call back.
+    if (this.willFollowIn === win) return
+    this.willFollowIn = win
+    win.requestAnimationFrame(() => {
+      this.willFollowIn = null
+      this.follow()
+    })
   }
 
   showEnd(): void {
@@ -263,7 +283,7 @@ export class ChatMessages extends Component {
         this.terminalButton(pre)
       }
       body.replaceChildren(...Array.from(next.childNodes))
-      this.follow()
+      this.followSoon()
     })
   }
 
