@@ -1636,6 +1636,7 @@ export const ja = {
     openIn: {
       label: "開く場所",
       obsidian: "Obsidian で開く",
+      right: "Obsidian で開く（右に分割）",
       browser: "いつものブラウザで開く",
       hint: "Web viewer がオンだと、Obsidian はリンクを自分の中で開きます。Zoom や Teams のリンクをアプリで開くには「いつものブラウザで開く」を選んでください。",
     },
