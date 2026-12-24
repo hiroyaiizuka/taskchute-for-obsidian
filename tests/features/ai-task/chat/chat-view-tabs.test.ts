@@ -458,3 +458,42 @@ describe('the AI that was started to look at a past chat', () => {
     expect(pane.screen).toBe('chat A')
   })
 })
+
+describe('where it takes a moment to tell whether terminals work, as on Windows', () => {
+  let tell: () => Promise<void>
+
+  beforeEach(async () => {
+    await pane.close()
+    pane = new ChatPane()
+    pane.shells = 'unsupported'
+    pane.replies.set('A', '```powershell\nnpm test\n```')
+    tell = pane.waits.hold('shell support')
+    await pane.open()
+    await pane.openPast('A')
+    pane.write('half')
+    pane.input.focus()
+  })
+
+  test('the pane works meanwhile, and offers them once they do', async () => {
+    expect(pane.putButtons).toHaveLength(0)
+    expect(Array.from(pane.addMenu().keys())).not.toContain('New terminal')
+    const { input } = pane
+
+    pane.shells = 'supported'
+    await tell()
+    expect(pane.input).toBe(input)
+    expect(input.value).toBe('half')
+    expect(document.activeElement).toBe(input)
+    expect(pane.putButtons).toHaveLength(1)
+    pane.putButtons[0].click()
+    await settle(5000)
+    expect(screens.map(({ puts }) => puts)).toEqual([['npm test\n']])
+    expect(Array.from(pane.addMenu().keys())).toContain('New terminal')
+  })
+
+  test('nothing is offered where they do not', async () => {
+    await tell()
+    expect(pane.putButtons).toHaveLength(0)
+    expect(Array.from(pane.addMenu().keys())).not.toContain('New terminal')
+  })
+})

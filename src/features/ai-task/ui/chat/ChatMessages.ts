@@ -68,7 +68,7 @@ export class ChatMessages extends Component {
     /** Draws what a Bot wrote for the pane; without it, it is shown as it is. */
     private readonly drawBlock?: (el: HTMLElement, block: ReplyBlock, blockId: string) => void,
     /** Puts a command in a terminal, for the person to run; undefined where there is no terminal. */
-    private readonly toTerminal?: (command: string) => void,
+    private toTerminal?: (command: string) => void,
   ) {
     super()
     this.el = parent.createDiv({ cls: 'ai-chat__messages' })
@@ -203,6 +203,12 @@ export class ChatMessages extends Component {
       body.replaceChildren(...Array.from(next.childNodes))
       this.follow()
     })
+  }
+
+  /** Terminals turned out to work here after some of it was drawn. */
+  offerTerminal(toTerminal: (command: string) => void): void {
+    this.toTerminal = toTerminal
+    for (const pre of Array.from(this.itemsEl.querySelectorAll<HTMLElement>('.ai-chat__code'))) this.terminalButton(pre)
   }
 
   private terminalButton(pre: HTMLElement): void {

@@ -1117,6 +1117,16 @@ export class ChatView extends ItemView {
         this.scheduleList(change === 'persisted')
         this.scheduleDraw()
       }) ?? null
+    void this.settleTerminals()
+  }
+
+  /** Windows is asked whether terminals work, which takes a moment. */
+  private async settleTerminals(): Promise<void> {
+    const { manager } = this
+    if (!manager || manager.supportsShellSessions()) return
+    await manager.settleShellSessionSupport()
+    if (manager !== this.manager || !manager.supportsShellSessions()) return
+    this.screen?.messages.offerTerminal((command) => void this.toTerminal(command))
   }
 
   /** `reread` when a chat ended, whose row comes from the agent's own files then. */
