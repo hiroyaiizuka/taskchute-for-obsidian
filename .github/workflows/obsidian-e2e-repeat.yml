@@ -1,0 +1,71 @@
+name: Obsidian E2E repeat the ones that failed (throwaway)
+
+# Not to be merged. Repeats the tests that failed by chance, and keeps the log
+# files of their throwaway vaults, to tell a fault of the test from one of the
+# product.
+on:
+  push:
+    branches: [ci/obsidian-e2e-20x]
+    paths: ['.github/workflows/obsidian-e2e-repeat.yml']
+
+permissions:
+  contents: read
+
+env:
+  SUBJECT: 1894dd01
+
+jobs:
+  repeat:
+    name: repeat the failed tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: hiroyaiizuka/tc-obsidian-e2e-ci
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Install deps
+        run: npm ci --ignore-scripts
+
+      - name: Run each of them many times
+        env:
+          SHELL: /bin/bash
+          LANG: C.UTF-8
+          TZ: Asia/Tokyo
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --short=8 HEAD)" = "$SUBJECT"
+          export TASKCHUTE_E2E_CACHE="$HOME/.cache/taskchute-e2e"
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os = require("node:os"); const home = os.homedir(); if (home !== process.env.HOME || home === process.env.REAL_HOME || home === os.userInfo().homedir) throw new Error("the tests would use the real home folder")'
+          failed=0
+          repeat() {
+            local folder="kept/attempt-$1-shard-1" spec="$2" title="$3" times="$4"
+            mkdir -p "$folder"
+            PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/$folder/run.json" xvfb-run -a npm run test:e2e -- "$spec" -g "$title" --repeat-each="$times" --reporter=list,json || failed=1
+            (cd e2e-results/output && find . -path '*/run/vault/TaskChute/Logs/*' -type f -print0 | tar --null -czf "../../$folder/logs.tgz" -T -) || true
+          }
+          repeat 1 specs/today/edit-and-delete-comments.spec.ts "rewritten in place and kept" 150
+          repeat 2 specs/ai-pane/terminal-tabs.spec.ts "turning AI off asks first" 25
+          repeat 3 specs/goals/record-ai-sessions-as-tasks.spec.ts "waits unloaded behind it" 25
+          exit "$failed"
+
+      - name: Keep the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: repeat
+          path: kept
+          retention-days: 14
