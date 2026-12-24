@@ -366,8 +366,11 @@ test("the menu icon beside each screen's heading goes to the other screens and b
   // Creating is beside the heading; the columns keep only their own "＋ new project".
   await expect(page.locator(".project-board-view__create")).toBeVisible()
   await expect(page.locator(".project-board-column__header button")).toHaveCount(0)
-  await go(".project-board-view__header", "Tree")
+  await go(".project-board-view__header", "Today")
+  await expect(page.locator(".taskchute-view-root")).toBeVisible()
+  // The list and the tree lead to each other from the top right.
+  await page.locator('.taskchute-view-root [data-screen="tree"]').click()
   await expect(page.locator(".goal-tree__row--goal", { hasText: "Launch" })).toBeVisible()
-  await go(".goal-tree-view__header", "Today")
+  await page.locator('.goal-tree-view__header [data-screen="today"]').click()
   await expect(page.locator(".taskchute-view-root")).toBeVisible()
 })

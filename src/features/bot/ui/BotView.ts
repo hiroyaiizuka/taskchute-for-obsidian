@@ -16,6 +16,7 @@ import { createResizeHandle } from '@/ui/components/resizeHandle'
 import { showUndoNotice } from '@/ui/components/undoNotice'
 import { createIconSpan } from '@/ui/icons'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
+import { createScreenButtons } from '@/ui/navigation/screenButtons'
 import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
 import { viewIconId } from '@/ui/viewIcons'
 import { safeNoteName } from '@/utils/safeNoteName'
@@ -113,8 +114,9 @@ export class BotView extends ItemView {
     this.contentEl.empty()
     this.contentEl.addClass('bot-view')
     const heading = this.contentEl.createDiv({ cls: 'taskchute-screen-heading bot-view__header' })
-    createScreenMenuButton(heading, this.plugin, 'bots')
+    createScreenMenuButton(heading, this.plugin, null)
     heading.createEl('h2', { cls: 'bot-view__title', text: t('bot.title', 'Bot') })
+    createScreenButtons(heading, this.plugin, 'bots', () => undefined)
     this.bodyEl = this.contentEl.createDiv({ cls: 'bot-view__body' })
     this.listEl = this.bodyEl.createDiv({ cls: 'bot-view__list' })
     this.resizeHandle(this.bodyEl, 'list')

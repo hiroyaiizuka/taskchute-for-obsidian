@@ -21,7 +21,7 @@ export async function makeBot(page: Page): Promise<void> {
     "TaskChute/Task/Collect questions.md": '---\ntags:\n  - task\nproject: "[[Course site]]"\nparent_task: "[[Add the FAQ]]"\n---\n',
   })
   await openTaskChute(page)
-  await page.locator(".taskchute-view-root .bot-button").click()
+  await page.locator('.taskchute-view-root [data-screen="bots"]').click()
   await botView(page).locator(".bot-view__none button").click()
   await page.locator(".bot-projects .suggestion-item", { hasText: "Course site" }).click()
   await page.locator(".bot-projects__footer button").click()

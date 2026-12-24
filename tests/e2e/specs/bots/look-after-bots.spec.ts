@@ -49,7 +49,7 @@ test("a Bot is made for a project, and its question is answered", async ({ obsid
   await page.setViewportSize({ width: 1440, height: 900 })
   await seedProjects(page)
   await openTaskChute(page)
-  await page.locator(".taskchute-view-root .bot-button").click()
+  await page.locator('.taskchute-view-root [data-screen="bots"]').click()
   await view(page).locator(".bot-view__none button").click()
   await createBot(page, "Course site")
   await expect(view(page).locator(".bot-view__bot-name")).toHaveText("🤖 Course site")
@@ -86,7 +86,7 @@ test("a Bot is renamed, archived and deleted, and a project is shown in its plac
   await page.setViewportSize({ width: 1440, height: 900 })
   await seedProjects(page)
   await openTaskChute(page)
-  await page.locator(".taskchute-view-root .bot-button").click()
+  await page.locator('.taskchute-view-root [data-screen="bots"]').click()
   await view(page).locator(".bot-view__heading").first().locator("button").click()
   await createBot(page, "All projects")
 
