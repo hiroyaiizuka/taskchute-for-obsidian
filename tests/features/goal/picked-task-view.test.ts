@@ -28,7 +28,7 @@ function setup(preparePickedRun?: jest.Mock) {
       saveLocalStorage: jest.fn(), vault: { getAbstractFileByPath: () => file },
       metadataCache: { getFileCache: () => ({ frontmatter: inst.task.frontmatter }) },
     },
-    aiStartGenerations: new WeakMap(), taskExecutionService: { startInstance: timer },
+    aiStartGenerations: new WeakMap(), taskReloadCoordinator: { settled: async () => undefined }, taskExecutionService: { startInstance: timer },
     taskInstances: [inst], linkedAiTaskCandidates: [], renderTaskList: jest.fn(),
     notifyAiRunArgs: jest.fn(), notifyAiRunError: jest.fn(),
   }) as unknown as {

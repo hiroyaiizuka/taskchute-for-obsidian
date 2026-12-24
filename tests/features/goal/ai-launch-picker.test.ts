@@ -685,7 +685,7 @@ test.each(['replace', 'brainstorm', 'edit', 'appeared', 'deleted', 'lookup', 'di
     })
     const timer = jest.fn(async (row: TaskInstance) => { row.state = 'running'; return true })
     Object.assign(view, {
-      app, plugin: host, aiTaskStarter: starter, taskInstances: rows, linkedAiTaskCandidates: [], aiStartGenerations: new WeakMap(),
+      app, plugin: host, aiTaskStarter: starter, taskInstances: rows, linkedAiTaskCandidates: [], aiStartGenerations: new WeakMap(), taskReloadCoordinator: { settled: async () => undefined },
       currentDate: new Date(),
       taskExecutionService: { startInstance: timer }, renderTaskList: jest.fn(), notifyAiRunArgs: jest.fn(), notifyAiRunError: jest.fn(),
       saveRunningTasksState: jest.fn(), removeRunningTaskRecord: jest.fn(),

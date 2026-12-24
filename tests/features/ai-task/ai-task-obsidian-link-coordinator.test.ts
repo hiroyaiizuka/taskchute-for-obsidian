@@ -83,7 +83,9 @@ function createHost(instances: TaskInstance[]): {
     AiTaskObsidianLinkCoordinatorHost['stopLinkedAiTask']
   >
 } {
-  const startLinkedAiTask = jest.fn(async (target: TaskInstance) => {
+  const startLinkedAiTask: jest.MockedFunction<
+    AiTaskObsidianLinkCoordinatorHost['startLinkedAiTask']
+  > = jest.fn(async (target) => {
     target.state = 'running'
     return target
   })
@@ -116,7 +118,7 @@ describe('AiTaskObsidianLinkCoordinator', () => {
     await new AiTaskObsidianLinkCoordinator(host).handleSourceStarted(source)
 
     expect(startLinkedAiTask).toHaveBeenCalledTimes(1)
-    expect(startLinkedAiTask).toHaveBeenCalledWith(first)
+    expect(startLinkedAiTask).toHaveBeenCalledWith(first, expect.anything())
   })
 
   test.each([
@@ -142,7 +144,7 @@ describe('AiTaskObsidianLinkCoordinator', () => {
 
     await new AiTaskObsidianLinkCoordinator(host).handleSourceStarted(source)
 
-    expect(startLinkedAiTask).toHaveBeenCalledWith(target)
+    expect(startLinkedAiTask).toHaveBeenCalledWith(target, expect.anything())
   })
 
   test('does not reverse contains matching', async () => {
@@ -179,7 +181,7 @@ describe('AiTaskObsidianLinkCoordinator', () => {
     await new AiTaskObsidianLinkCoordinator(host).handleSourceStarted(source)
 
     expect(startLinkedAiTask).toHaveBeenCalledTimes(1)
-    expect(startLinkedAiTask).toHaveBeenCalledWith(valid)
+    expect(startLinkedAiTask).toHaveBeenCalledWith(valid, expect.anything())
   })
 
   test('does not recurse when the source is itself an AI task', async () => {
@@ -227,7 +229,7 @@ describe('AiTaskObsidianLinkCoordinator', () => {
     await coordinator.handleSourceStarted(source)
     await coordinator.handleSourceStopped(source)
 
-    expect(startLinkedAiTask).toHaveBeenCalledWith(completed)
+    expect(startLinkedAiTask).toHaveBeenCalledWith(completed, expect.anything())
     expect(stopLinkedAiTask).toHaveBeenCalledWith(duplicate)
     expect(stopLinkedAiTask).not.toHaveBeenCalledWith(completed)
   })
@@ -427,7 +429,7 @@ describe('AiTaskObsidianLinkCoordinator', () => {
 
     await new AiTaskObsidianLinkCoordinator(host).handleSourceStarted(source)
 
-    expect(startLinkedAiTask).toHaveBeenCalledWith(target)
+    expect(startLinkedAiTask).toHaveBeenCalledWith(target, expect.anything())
   })
 
   test('uses the shared frontmatter-title priority ahead of a stale display title', async () => {
@@ -443,7 +445,7 @@ describe('AiTaskObsidianLinkCoordinator', () => {
 
     await new AiTaskObsidianLinkCoordinator(host).handleSourceStarted(source)
 
-    expect(startLinkedAiTask).toHaveBeenCalledWith(target)
+    expect(startLinkedAiTask).toHaveBeenCalledWith(target, expect.anything())
   })
 
   test('does not claim or stop a target that was already running', async () => {
