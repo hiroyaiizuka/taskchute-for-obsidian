@@ -28,6 +28,8 @@ import type { AcpLaunch } from './acpAgents'
 import { AcpConnection, AcpRequestError } from './AcpConnection'
 
 const PROTOCOL_VERSION = 1
+/** Not of the protocol itself: Claude's and Codex's adapters offer it. */
+const STEER_METHOD = '_session/steering'
 const AUTH_REQUIRED = -32000
 /** Not every agent uses the code for a missing sign-in. */
 const AUTH_MESSAGE = /api key is missing|not logged in|failed to authenticate/iu
@@ -104,6 +106,7 @@ export class AcpClient {
   private turns = 0
   private capabilities: AgentCapabilities = {}
   private methods: AcpSignInMethod[] = []
+  private steers = false
   /** The settings of the session, such as its model. */
   configOptions: SessionConfigOption[] = []
   agentVersion: string | undefined
@@ -129,6 +132,11 @@ export class AcpClient {
 
   get canResume(): boolean {
     return Boolean(this.capabilities.loadSession || this.capabilities.sessionCapabilities?.resume)
+  }
+
+  /** Whether it takes a message in the middle of a turn. */
+  get canSteer(): boolean {
+    return this.steers
   }
 
   /** Starts the process and agrees on the protocol. No conversation is open yet. */
@@ -176,6 +184,7 @@ export class AcpClient {
     this.capabilities = agent.agentCapabilities ?? {}
     this.methods = signInMethods(agent.authMethods ?? [])
     this.agentVersion = agent.agentInfo?.version
+    this.steers = (agent._meta?.['steering'] as { supported?: unknown } | undefined)?.supported === true
   }
 
   /** Whether the agent is signed in, for one that can say so. */
@@ -293,6 +302,20 @@ export class AcpClient {
       this.turns -= 1
       if (this.turns === 0) this.cancelling = false
     }
+  }
+
+  /**
+   * Hands a message over to the turn that is running, which reads it at its next
+   * step and does not stop for it. False when no turn is running any more: the
+   * message is not taken then.
+   */
+  async steer(prompt: ContentBlock[]): Promise<boolean> {
+    const { outcome } = await this.request<{ outcome: string }>(STEER_METHOD, {
+      sessionId: this.requireSession(),
+      prompt,
+      _meta: { steering: { idleBehavior: 'promptRequired' } },
+    })
+    return outcome !== 'promptRequired'
   }
 
   /** Ends the current turn; `prompt` then resolves with 'cancelled'. */

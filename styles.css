@@ -12957,6 +12957,13 @@ button.goals-view__to-tree:hover {
   white-space: nowrap;
 }
 
+.ai-chat__queued > button.ai-chat__queued-send {
+  flex: none;
+  height: 24px;
+  padding: 0 var(--size-4-2);
+  font-size: var(--font-ui-smaller);
+}
+
 .ai-chat__queue-send {
   display: flex;
   justify-content: flex-end;
