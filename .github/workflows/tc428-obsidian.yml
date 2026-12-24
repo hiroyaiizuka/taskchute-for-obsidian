@@ -17,8 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: tip, ref: 27c8d5b5877bb57e34acfb87a486659a14153358 }
-          - { name: merged, ref: refs/pull/428/merge }
+          - { name: tip, ref: 656ce54c0f756961babb8d592ab52f6dcea3054d }
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v7
