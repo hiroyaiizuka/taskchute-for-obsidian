@@ -7,7 +7,7 @@
 import type { SessionConfigOption } from '@agentclientprotocol/sdk'
 import { getAcpAgent } from '../acp/acpAgents'
 import { isSafeAiModelId } from '../config/AiTaskAdvancedOptions'
-import { decodeAiTaskArgs } from '../config/AiTaskArgsCodec'
+import { decodeAiTaskArgs, leavesExecMode } from '../config/AiTaskArgsCodec'
 import { getAiAgent } from '../agents'
 import type { AiTaskHost } from '../types'
 
@@ -27,7 +27,8 @@ export function chatLaunchSettings(host: AiTaskHost, args: readonly string[]): C
         : undefined
   const { modes } = getAcpAgent(host)
   // One without modes always asks: `allowsEverything` answers for the user, and that "auto" is missing is said.
-  const mode = modes ? modes[decoded.execModeId] : decoded.execModeId === 'auto' ? decoded.execModeId : undefined
+  const named = modes ? modes[decoded.execModeId] : decoded.execModeId === 'auto' ? decoded.execModeId : undefined
+  const mode = leavesExecMode(host, decoded) ? undefined : named
   return {
     ...(decoded.modelId ? { model: decoded.modelId } : {}),
     ...(effort ? { thought_level: effort } : {}),

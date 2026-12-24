@@ -827,6 +827,14 @@ body.is-mobile .modal-container.taskchute-name-modal-container .taskchute-name-m
   color: var(--text-normal);
 }
 
+.ai-task-field > button.ai-task-use-auto {
+  align-self: flex-start;
+}
+
+.ai-task-field > button.ai-task-use-auto.hidden {
+  display: none;
+}
+
 .ai-task-field-description {
   color: var(--text-muted);
   font-size: 11px;
@@ -12014,9 +12022,10 @@ button.goals-view__to-tree:hover {
 .project-screen__board {
   display: grid;
   flex: 1 1 auto;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(240px, 1fr));
   gap: 12px;
   min-height: 0;
+  overflow-x: auto;
 }
 
 .project-screen__board > .project-screen__column {
@@ -12439,10 +12448,6 @@ button.goals-view__to-tree:hover {
 
 /* Too narrow for four columns: two by two, then one under another. */
 @container taskchute-project (max-width: 760px) {
-  .project-screen__goal ~ .project-screen__board {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .project-screen__goal > .project-screen__goal-part {
     display: none;
   }
@@ -14041,7 +14046,40 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: 14px;
+  gap: 32px;
+  padding-top: 8px;
+}
+
+.bot-section__body {
+  padding-top: 12px;
+}
+
+.bot-section.is-folded > .bot-section__body {
+  display: none;
+}
+
+.bot-section__title > button.bot-section__fold {
+  gap: 4px;
+  height: 28px;
+  margin-inline-start: -4px;
+  padding: 0 4px;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+}
+
+.bot-section__fold > .taskchute-icon {
+  transition: transform 100ms ease;
+}
+
+.bot-section.is-folded .bot-section__fold > .taskchute-icon {
+  transform: rotate(-90deg);
+}
+
+.bot-section__head > .bot-schedule__add {
+  margin-inline-start: auto;
 }
 
 .bot-section__head {
@@ -14067,6 +14105,31 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   font-size: var(--font-ui-small);
 }
 
+.ai-quota,
+.bot-runs-today {
+  --taskchute-icon-size: 14px;
+
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  white-space: nowrap;
+}
+
+.ai-chat__quota {
+  padding: 0 var(--size-2-2) var(--size-2-2);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.ai-chat__quota:empty {
+  display: none;
+}
+
+/* The chat in the middle says the same. */
+.has-quota ~ .bot-view__side .bot-section__right > .ai-quota {
+  display: none;
+}
+
 .bot-section__none {
   padding-block: 4px;
   color: var(--text-faint);
@@ -14088,8 +14151,8 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   flex-wrap: wrap;
   align-items: center;
   gap: 12px;
-  margin-bottom: 6px;
-  padding: 8px 12px;
+  margin-bottom: 12px;
+  padding: 12px 16px;
   border: 1px solid var(--background-modifier-border);
   border-radius: 8px;
   background: var(--background-primary);
@@ -14123,8 +14186,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   display: flex;
   align-items: center;
   gap: 12px;
-  min-height: 38px;
-  padding-block: 5px;
+  padding-block: 12px;
   border-bottom: 1px solid var(--background-modifier-border);
 }
 
@@ -14156,22 +14218,21 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   white-space: normal;
 }
 
-.bot-row__name {
-  flex: 0 0 132px;
-}
-
 .bot-row__when {
-  flex: 1 1 auto;
-  min-width: 0;
+  margin-top: 2px;
   color: var(--text-muted);
   font-size: var(--font-ui-small);
+}
+
+.bot-row__when.is-wrong {
+  color: var(--text-error);
 }
 
 .bot-run {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 28px;
+  min-height: 36px;
   font-size: var(--font-ui-small);
 }
 
@@ -14202,10 +14263,6 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   gap: 6px;
 }
 
-.bot-schedule__change {
-  margin-inline-start: auto;
-}
-
 .project-screen__header > .project-screen__talk {
   border: 1px solid var(--background-modifier-border);
   background: transparent;
@@ -14225,8 +14282,69 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   color: var(--text-muted);
 }
 
+.bot-change__prompt {
+  white-space: pre-wrap;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
 .bot-change__done.is-applied > .taskchute-icon {
   color: var(--text-success);
+}
+
+/* Editing one schedule. */
+
+.bot-job-modal .modal-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bot-job-modal label.form-group {
+  display: block;
+}
+
+.bot-job-modal textarea.form-input {
+  height: auto;
+  resize: vertical;
+}
+
+.bot-job-modal__days,
+.bot-job-modal__times {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.bot-job-modal__days > button {
+  min-width: 40px;
+  padding: 0 8px;
+  color: var(--text-muted);
+}
+
+.bot-job-modal__days > button.is-on {
+  background-color: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.bot-job-modal__time {
+  display: flex;
+  align-items: center;
+}
+
+.bot-job-modal__time > input.form-input {
+  width: 110px;
+}
+
+.bot-job-modal__error {
+  margin: 0;
+  color: var(--text-error);
+  font-size: var(--font-ui-small);
+}
+
+.bot-job-modal__error:empty {
+  display: none;
 }
 
 /* Answers to press: only under what was said last. */
@@ -14350,7 +14468,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   .bot-view__body > .taskchute-resize-handle,
   .bot-view__close-list,
   .bot-section__right > .bot-goal,
-  .bot-section__right > span:not(:last-child) {
+  .bot-section__right > .bot-goal__label {
     display: none;
   }
 }

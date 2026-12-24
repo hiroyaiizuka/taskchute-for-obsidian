@@ -107,6 +107,25 @@ describe('AcpClient', () => {
     expect(said()).toEqual(['still here'])
   })
 
+  test('says what is left of the plan, and when that changes', async () => {
+    const used: unknown[] = []
+    const onQuota: AcpClientEvents['onQuota'] = ({ pools }) => used.push(pools[0].meters[0].usedPercent)
+    const { client } = createClient({ FAKE_QUOTA: '1' }, { onQuota })
+    await client.start()
+    expect((await client.readQuota())?.pools[0].meters[0].usedPercent).toBe(40)
+    await client.newSession()
+    await client.prompt(text('quota'))
+    expect(used).toEqual([90])
+
+    const other = createClient().client
+    await other.start()
+    await expect(other.readQuota()).resolves.toBeUndefined()
+
+    const odd = createClient({ FAKE_QUOTA: 'another shape' }).client
+    await odd.start()
+    await expect(odd.readQuota()).resolves.toBeUndefined()
+  })
+
   test('cancels a sign-in that waits for the browser', async () => {
     const { client, said } = createClient({ FAKE_SLOW_LOGIN: '1' })
     await client.start()

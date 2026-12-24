@@ -23,6 +23,7 @@ import type { BotPlugin, BotService } from '../BotService'
 import { BotNameTakenError } from '../BotStore'
 import { TopGoals, findTarget, projectsOf } from '../botScope'
 import { targetOf, type Bot, type BotItem, type BotSuggestion } from '../botTypes'
+import { getAiQuotas } from '@/features/ai-task/quota/AiQuotas'
 import { BotHome } from './BotHome'
 import { BotMemo } from './BotMemo'
 import { openCreateBot } from './CreateBotModal'
@@ -152,6 +153,7 @@ export class BotView extends ItemView {
         notesChanged()
       }),
     )
+    this.register(getAiQuotas(this.app).onChange(() => this.draw()))
     this.registerInterval(window.setInterval(() => this.draw(), CLOCK_MS))
     this.app.workspace.onLayoutReady(notesChanged)
     this.draw()
@@ -625,7 +627,7 @@ export class BotView extends ItemView {
       goals: (shownBot) => this.topGoals().of(projectsOf(this.plugin, shownBot)),
       goalOf: (about) => this.goalOf(about),
       makeTask: (shownBot, suggestion) => this.makeTask(shownBot, suggestion),
-      talk: this.chat ? (shownBot, send) => this.talk(shownBot, send) : null,
+      openNote: (path) => void this.openNote(path),
     })
     this.home.draw(bot)
   }
@@ -635,11 +637,6 @@ export class BotView extends ItemView {
     const bot = this.shownBot()
     if (bot) this.buildSide(bot)
     this.draw()
-  }
-
-  private talk(bot: Bot, send: string): void {
-    if (this.isDrawerOpen) this.toggleSide()
-    this.chat?.openNew({ bot: bot.room, send })
   }
 
   private topGoals(): TopGoals {

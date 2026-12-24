@@ -3,7 +3,7 @@ import path from "node:path"
 import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
-import { TASK, botView, makeBot } from "../../helpers/bots"
+import { TASK, botView, makeBot, runNow } from "../../helpers/bots"
 import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
 
 test.use({ isolatedHome: true })
@@ -28,7 +28,9 @@ test("the schedule is changed in a chat, once the user says so on the card", asy
   const patrol = botView(page).locator('[data-job="patrol"]')
   await expect(patrol).toContainText("Weekdays 8, 12, 16, 20:00")
 
-  await botView(page).getByRole("button", { name: "Change", exact: true }).click()
+  await startChat(page)
+  await chat(page).locator("textarea").fill("I want to change the schedule")
+  await chat(page).locator("textarea").press("Enter")
   await expect(chat(page).locator('[data-kind="user"]')).toHaveText("I want to change the schedule")
   await expect(chat(page).locator(".ai-chat__reply")).toHaveText("This is how it is now. What shall I change?")
   const told = JSON.stringify(agent.received().find(({ method }) => method === "session/prompt")?.params)
@@ -79,11 +81,11 @@ test("a Bot uses its tools for what the user asks, once the user allows it", asy
 
 test("an answer is taken at once, and its task goes to the day it says", async ({ obsidian, home }) => {
   const { page } = obsidian
-  const card = { rule: "stalled", target: "T1", question: "Shall we add the FAQ this week?", reason: "", options: ["This week", "Next week"] }
+  const card = { target: "T1", question: "Shall we add the FAQ this week?", reason: "", options: ["This week", "Next week"] }
   const agent = writeFakeAgent(home!, { turns: [[reply(JSON.stringify({ cards: [card], suggestions: [] }))]] })
   await enableAiTasks(page, agent.cli)
   await makeBot(page)
-  await botView(page).locator('[data-job="patrol"] .bot-row__run').click()
+  await runNow(page)
   await expect(botView(page).locator(".bot-card")).toHaveCount(1)
 
   writeFakeAgent(home!, { turns: [[{ waitMs: 500 }, reply(JSON.stringify({ answers: [{ item: "A1", reply: "It waits until spring.", date: "2099-04-01" }] }))]] })
@@ -99,11 +101,11 @@ test("an answer is taken at once, and its task goes to the day it says", async (
 
 test("the day stays where a task was made a routine while the Bot was at work", async ({ obsidian, home }) => {
   const { page, vaultDir } = obsidian
-  const card = { rule: "stalled", target: "T1", question: "Shall we add the FAQ this week?", reason: "", options: ["This week", "Next week"] }
+  const card = { target: "T1", question: "Shall we add the FAQ this week?", reason: "", options: ["This week", "Next week"] }
   const agent = writeFakeAgent(home!, { turns: [[reply(JSON.stringify({ cards: [card], suggestions: [] }))]] })
   await enableAiTasks(page, agent.cli)
   await makeBot(page)
-  await botView(page).locator('[data-job="patrol"] .bot-row__run').click()
+  await runNow(page)
   await expect(botView(page).locator(".bot-card")).toHaveCount(1)
 
   writeFakeAgent(home!, { turns: [[{ waitMs: 2_500 }, reply(JSON.stringify({ answers: [{ item: "A1", reply: "Noted.", date: "2099-04-01" }] }))]] })
@@ -118,11 +120,11 @@ test("the day stays where a task was made a routine while the Bot was at work", 
 
 test("answers a Bot leaves out do not use up its runs", async ({ obsidian, home }) => {
   const { page } = obsidian
-  const cards = ["T1", "T2"].map((target) => ({ rule: "stalled", target, question: `Shall we do ${target}?`, reason: "", options: ["Yes", "No"] }))
+  const cards = ["T1", "T2"].map((target) => ({ target, question: `Shall we do ${target}?`, reason: "", options: ["Yes", "No"] }))
   const agent = writeFakeAgent(home!, { turns: [[reply(JSON.stringify({ cards, suggestions: [] }))]] })
   await enableAiTasks(page, agent.cli)
   await makeBot(page)
-  await botView(page).locator('[data-job="patrol"] .bot-row__run').click()
+  await runNow(page)
   await expect(botView(page).locator(".bot-card")).toHaveCount(2)
 
   // Nothing to the first answer alone; of the two together only the second is taken.
@@ -133,11 +135,11 @@ test("answers a Bot leaves out do not use up its runs", async ({ obsidian, home 
 
   // The one given meanwhile is not held up by the run that failed.
   await expect(botView(page).locator(".bot-card")).toHaveCount(1)
-  const runs = () => botView(page).getByText(/^Runs today/)
-  await expect(runs()).toHaveText("Runs today 3 / 10")
+  const runs = botView(page).locator(".bot-run")
+  await expect(runs).toHaveCount(3)
   await page.evaluate(() => window.dispatchEvent(new Event("focus")))
   await page.waitForTimeout(3_000)
-  await expect(runs()).toHaveText("Runs today 3 / 10")
+  await expect(runs).toHaveCount(3)
 })
 
 test("the same Bot goes on from the list, told how things are now", async ({ obsidian, home }) => {
@@ -198,11 +200,11 @@ test("after Obsidian reloads, only a chat that still owed an answer says it was 
 
 test("the chat and what waits are side by side, and where it is narrow the rest is a drawer", async ({ obsidian, home }) => {
   const { page } = obsidian
-  const card = { rule: "stalled", target: "T1", question: "Shall we add the FAQ this week?", reason: "It was put off three times", options: ["Do it this week", "Move it to next week", "Drop it"] }
+  const card = { target: "T1", question: "Shall we add the FAQ this week?", reason: "It was put off three times", options: ["Do it this week", "Move it to next week", "Drop it"] }
   const agent = writeFakeAgent(home!, { turns: [[reply(JSON.stringify({ cards: [card], suggestions: [] }))]] })
   await enableAiTasks(page, agent.cli)
   await makeBot(page)
-  await botView(page).locator('[data-job="patrol"] .bot-row__run').click()
+  await runNow(page)
   await expect(botView(page).locator(".bot-card")).toHaveCount(1)
   await startChat(page)
   const pickers = chat(page).locator(".ai-chat__pickers")

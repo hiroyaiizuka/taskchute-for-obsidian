@@ -26,7 +26,10 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
 
   // claude, codex and agy where auto-detection finds them, in <home>/.local/bin;
   // cursor-agent is left out.
-  writeFakeAgent(home!)
+  const resetsAt = new Date(2099, 11, 25, 19).toISOString()
+  writeFakeAgent(home!, {
+    quota: [{ poolId: "plan", state: "available", meters: [{ meterId: "weekly", window: "P7D", usedPercent: 62.8, resetsAt }] }],
+  })
   writeNodeCli(path.join(home!, ".local", "bin"), "codex", "")
   const agy = writeFakeAgent(home!, { host: "antigravity", turns: [[reply("Antigravity summary ready")]] })
   const manualAgyPath = writeNodeCli(testInfo.outputPath("manual-agy-bin"), "agy", "")
@@ -101,6 +104,10 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
   await check("antigravity")
   await expect(statusOf("claude")).toHaveText("使えます", { timeout: 30_000 })
   await expect(statusOf("antigravity")).toHaveText("使えます", { timeout: 30_000 })
+  // What is left of the plan, for an AI that can say so.
+  await expect(agentsList.locator('[data-ai-quota="claude"]')).toHaveText("週 残り 37%・12/25 19:00 に戻る")
+  await expect(agentsList.locator('[data-ai-quota="antigravity"]')).toBeEmpty()
+  await settingsPage.screenshot({ path: testInfo.outputPath("what-is-left.png") })
 
   // Cursor is not on this computer: the window says so, with the way out.
   await check("cursor")
