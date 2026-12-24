@@ -1,0 +1,80 @@
+name: Home179 LEV-579 shells, measured
+# Who writes into the home of a fish that has ended, and what dash does after Ctrl+C in a plain terminal.
+# Throwaway homes only: no secrets, no AI, no Obsidian.
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [.github/workflows/home179-579-shells.yml, lev579-shells/**]
+permissions:
+  contents: read
+env:
+  BASE: ed04317cf0e08ff5db0a76be27a10e89405595fe
+  TZ: Asia/Tokyo
+jobs:
+  ubuntu:
+    name: Measure Ubuntu fish and dash
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.BASE }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install fish and strace
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq fish strace
+      - name: Measure
+        run: bash scene/lev579-shells/measure.sh fish
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev579-measured-ubuntu
+          path: out/**
+          retention-days: 14
+          if-no-files-found: warn
+
+  fedora:
+    name: Measure Fedora dash
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+      options: --init
+    timeout-minutes: 20
+    steps:
+      - name: Install what the scene needs
+        run: dnf install -y -q git diffutils findutils tar gzip procps-ng util-linux util-linux-script dash python3
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.BASE }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Measure
+        run: bash scene/lev579-shells/measure.sh dash
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev579-measured-fedora
+          path: out/**
+          retention-days: 14
+          if-no-files-found: warn

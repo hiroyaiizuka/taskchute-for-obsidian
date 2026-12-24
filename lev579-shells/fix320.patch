@@ -1,0 +1,418 @@
+diff --git a/src/features/ai-task/services/NodeProcessGateway.ts b/src/features/ai-task/services/NodeProcessGateway.ts
+index ddcef996..ac3fd78b 100644
+--- a/src/features/ai-task/services/NodeProcessGateway.ts
++++ b/src/features/ai-task/services/NodeProcessGateway.ts
+@@ -181,6 +181,17 @@ export const PTY_SUPERVISOR =
+   'trap "trap - HUP TERM; kill -9 0" HUP TERM; ' +
+   'exec 7<&0; "$0" "$@" <&7 7<&- & child=$!; exec 7<&-; wait "$child"'
+ 
++/**
++ * A shell starts what it runs with `&` with SIGINT ignored, and bash hands that
++ * on: Ctrl+C stopped nothing in a bash terminal (LEV-579). bash and dash cannot
++ * undo it themselves, so a program that can does, and becomes the shell.
++ */
++const MACOS_DEFAULT_SIGINT = `/bin/zsh -fc 'trap - INT; exec "$0" "$@"'`
++/** Empty where env cannot do it (coreutils before 8.31, busybox). */
++const LINUX_DEFAULT_SIGINT =
++  '_taskchute_sigint="/usr/bin/env --default-signal=INT"; ' +
++  '$_taskchute_sigint true 2>/dev/null || _taskchute_sigint='
++
+ /** Names makeTempFilePath tries before giving up on taken ones */
+ const MAX_TEMP_FILE_ATTEMPTS = 8
+ 
+@@ -1942,7 +1953,7 @@ export class NodeProcessGateway implements ProcessGateway, WorkspaceFileGateway
+           '-c',
+           wrap(
+             `TASKCHUTE_AI_TTY_PATH="$0.tty" /usr/bin/script -q -F "$0" ` +
+-              `/bin/sh -c '${ptyPreamble}; ${ptySupervisor}' "$@"`,
++              `/bin/sh -c '${ptyPreamble}; ${ptySupervisor}' ${MACOS_DEFAULT_SIGINT} "$@"`,
+             'cat',
+           ),
+           request.transcriptPath,
+@@ -1982,8 +1993,8 @@ export class NodeProcessGateway implements ProcessGateway, WorkspaceFileGateway
+             'TASKCHUTE_ORIGINAL_SHELL=${SHELL-}; export TASKCHUTE_ORIGINAL_SHELL; ' +
+               'TASKCHUTE_AI_TTY_PATH="$0.tty" SHELL=/bin/sh /usr/bin/script -qefc ' +
+               `${shellQuote(
+-                `${restoreShell}; ${ptyPreamble}; ` +
+-                  ptySupervisor.replace('"$0" "$@"', execCommand),
++                `${restoreShell}; ${ptyPreamble}; ${LINUX_DEFAULT_SIGINT}; ` +
++                  ptySupervisor.replace('"$0" "$@"', `$_taskchute_sigint ${execCommand}`),
+               )} "$0"`,
+             LINUX_STDIN_PUMP,
+           ),
+diff --git a/src/features/ai-task/ui/TerminalViewAdapter.ts b/src/features/ai-task/ui/TerminalViewAdapter.ts
+index 7aab1b11..6c6044d5 100644
+--- a/src/features/ai-task/ui/TerminalViewAdapter.ts
++++ b/src/features/ai-task/ui/TerminalViewAdapter.ts
+@@ -111,8 +111,8 @@ export interface TerminalViewAdapterLike {
+   open(container: HTMLElement, cols: number, rows: number, isCodex?: boolean): void
+   /** Fit the xterm viewport to its current container when supported */
+   fit?(): void
+-  /** Write raw PTY output (ANSI included) into the terminal */
+-  write(data: string): void
++  /** Write raw PTY output (ANSI included) into the terminal; onDrawn once xterm has taken it in, only after open() */
++  write(data: string, onDrawn?: () => void): void
+   /** Subscribe to keystrokes; returns a disposer */
+   onData(callback: (data: string) => void): () => void
+   /** Subscribe to fitted xterm grid changes (cols first, rows second). */
+@@ -685,21 +685,22 @@ class XtermTerminalViewAdapter implements TerminalViewAdapterLike {
+     }, RESIZE_FIT_DEBOUNCE_MS)
+   }
+ 
+-  write(data: string): void {
++  write(data: string, onDrawn?: () => void): void {
+     if (this.disposed || data.length === 0) return
+     if (this.terminal) {
+-      this.writeToTerminal(this.terminal, data)
++      this.writeToTerminal(this.terminal, data, onDrawn)
+       return
+     }
+     this.pendingWrites.push(data)
+   }
+ 
+-  private writeToTerminal(terminal: Terminal, data: string): void {
++  private writeToTerminal(terminal: Terminal, data: string, onDrawn?: () => void): void {
+     this.pendingXtermWrites += 1
+     let settled = false
+     const settle = (): void => {
+       if (settled) return
+       settled = true
++      onDrawn?.()
+       this.pendingXtermWrites = Math.max(0, this.pendingXtermWrites - 1)
+       if (this.pendingXtermWrites !== 0) return
+       for (const resolve of Array.from(this.writeDrainWaiters)) resolve()
+diff --git a/src/features/ai-task/ui/chat/TerminalPane.ts b/src/features/ai-task/ui/chat/TerminalPane.ts
+index b972c602..df560ebf 100644
+--- a/src/features/ai-task/ui/chat/TerminalPane.ts
++++ b/src/features/ai-task/ui/chat/TerminalPane.ts
+@@ -29,7 +29,7 @@ export class TerminalPane {
+   constructor(
+     parent: HTMLElement,
+     manager: AiTaskManager,
+-    { id, cols = 80, rows = 24 }: AiRunRecord,
++    { id, cols = 80, rows = 24, transcriptPath }: AiRunRecord,
+   ) {
+     this.el = parent.createDiv({ cls: 'ai-chat__terminal ai-run-pane__body--terminal is-active' })
+     this.adapter = createTerminalViewAdapter({ windowsPty: manager.getTerminalWindowsPty() })
+@@ -39,18 +39,28 @@ export class TerminalPane {
+     let quiet = window.setTimeout(isReady, READY_AFTER_MS)
+     adapter.onResize?.((size) => manager.resizeTerminal(id, size.cols, size.rows))
+     adapter.open(this.el.createDiv({ cls: 'ai-run-pane__terminal-host' }), cols, rows)
++    // What was written before comes first. Its programs were answered when they
++    // asked, or are gone: another answer would be typed into the shell (LEV-690).
++    let isKeptNext = true
++    let isDrawingKept = false
+     this.unwatch = [
+       manager.onTerminalData(id, (chunk) => {
+-        adapter.write(chunk)
++        if (isKeptNext) {
++          isKeptNext = false
++          isDrawingKept = true
++          adapter.write(chunk, () => (isDrawingKept = false))
++        } else adapter.write(chunk)
+         window.clearTimeout(quiet)
+         quiet = window.setTimeout(isReady, QUIET_MS)
+       }),
+       adapter.onData((data) => {
+         this.follow(data)
+-        manager.sendTerminalInput(id, data)
++        if (!isDrawingKept || !ANSWER.test(data)) manager.sendTerminalInput(id, data)
+       }),
+       () => window.clearTimeout(quiet),
+     ]
++    // After a restart it comes later, from the broker, and the path with it.
++    isKeptNext = transcriptPath === undefined
+   }
+ 
+   show(shown: boolean): void {
+diff --git a/tests/features/ai-task/chat/terminal-pane-xterm.test.ts b/tests/features/ai-task/chat/terminal-pane-xterm.test.ts
+index 4d0173fe..27d5743e 100644
+--- a/tests/features/ai-task/chat/terminal-pane-xterm.test.ts
++++ b/tests/features/ai-task/chat/terminal-pane-xterm.test.ts
+@@ -11,6 +11,23 @@ jest.mock('@xterm/xterm', () =>
+ let pane: TerminalPane
+ let sent: string[]
+ let write: (output: string) => void
++/** What the terminal wrote before the pane opened; the manager hands it over at once. */
++let kept: string
++let windowsPty: { backend: 'conpty' } | undefined
++
++function open(record: Partial<AiRunRecord> = { transcriptPath: 'transcript.log' }): TerminalPane {
++  const manager = {
++    getTerminalWindowsPty: () => windowsPty,
++    resizeTerminal: () => undefined,
++    onTerminalData: (_id: string, listener: (output: string) => void) => {
++      write = listener
++      if (kept) listener(kept)
++      return () => undefined
++    },
++    sendTerminalInput: (_id: string, data: string) => void sent.push(data),
++  }
++  return new TerminalPane(document.body.createDiv(), manager as unknown as AiTaskManager, { id: 'shell', ...record } as AiRunRecord)
++}
+ 
+ beforeEach(() => {
+   jest.useFakeTimers()
+@@ -22,13 +39,9 @@ beforeEach(() => {
+   window.matchMedia = () => ({ addListener: () => undefined, removeListener: () => undefined }) as unknown as MediaQueryList
+   jest.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+   sent = []
+-  const manager = {
+-    getTerminalWindowsPty: () => undefined,
+-    resizeTerminal: () => undefined,
+-    onTerminalData: (_id: string, listener: (output: string) => void) => ((write = listener), () => undefined),
+-    sendTerminalInput: (_id: string, data: string) => void sent.push(data),
+-  }
+-  pane = new TerminalPane(document.body.createDiv(), manager as unknown as AiTaskManager, { id: 'shell' } as AiRunRecord)
++  kept = ''
++  windowsPty = undefined
++  pane = open()
+ })
+ 
+ afterEach(() => {
+@@ -114,3 +127,72 @@ test.each([
+   expect(sent).toHaveLength(1)
+   expect(pane.holdsCommand).toBe(true)
+ })
++
++// LEV-690: an answer to a program that is long gone was typed into the shell.
++describe('a terminal that is opened again', () => {
++  const QUESTIONS = '\x1b[c\x1b[>c\x1b[5n\x1b[6n\x1b[?6n\x1b[?12$p\x1b[4$p\x1bP$qm\x1b\\\x1b]10;?\x1b\\\x1b]11;?\x07'
++
++  const reopen = (output: string, record?: Partial<AiRunRecord>): void => {
++    pane.destroy()
++    sent = []
++    kept = output
++    pane = open(record)
++  }
++
++  const press = (key: string): void => {
++    keys().dispatchEvent(new KeyboardEvent('keydown', { key, keyCode: key.toUpperCase().charCodeAt(0), bubbles: true }))
++  }
++
++  const paste = (text: string): void => {
++    const event = Object.assign(new Event('paste', { bubbles: true }), { clipboardData: { getData: () => text } })
++    keys().dispatchEvent(event)
++  }
++
++  test('all of these are answered in a terminal that is open', async () => {
++    await shell(QUESTIONS)
++    expect(sent).toHaveLength(10)
++  })
++
++  test('nothing is typed into the shell for what its programs asked before', async () => {
++    reopen(`$ vim\r\n${QUESTIONS}$ `)
++    await jest.advanceTimersByTimeAsync(200)
++    expect(sent).toEqual([])
++    expect(pane.holdsCommand).toBe(false)
++  })
++
++  test('nor on Windows, where a program that asks now gets its answer too', async () => {
++    windowsPty = { backend: 'conpty' }
++    reopen(`PS> codex\r\n${QUESTIONS}PS> `)
++    await jest.advanceTimersByTimeAsync(200)
++    expect(sent).toEqual([])
++    await shell(QUESTIONS)
++    expect(sent).toHaveLength(10)
++  })
++
++  test('nor when that comes from the broker after a restart, with the pane already open', async () => {
++    reopen('', {})
++    await shell(`$ vim\r\n${QUESTIONS}$ `)
++    expect(sent).toEqual([])
++    await shell('\x1b[6n')
++    expect(sent).toHaveLength(1)
++  })
++
++  test('what is typed and pasted while its screen is drawn arrives, in order', async () => {
++    reopen(`$ vim\r\n${QUESTIONS}$ `)
++    press('a')
++    paste('rgb:1;2c')
++    press('b')
++    await jest.advanceTimersByTimeAsync(200)
++    press('c')
++    expect(sent).toEqual(['a', 'rgb:1;2c', 'b', 'c'])
++  })
++
++  test('a program that asks while its screen is drawn, or later, gets its answer', async () => {
++    reopen(`$ vim\r\n${QUESTIONS}`)
++    write('\x1b[?12$p')
++    await jest.advanceTimersByTimeAsync(200)
++    expect(sent).toHaveLength(1)
++    await shell('\x1b[6n')
++    expect(sent).toHaveLength(2)
++  })
++})
+diff --git a/tests/features/ai-task/node-process-gateway-pty.test.ts b/tests/features/ai-task/node-process-gateway-pty.test.ts
+index ea6f7da6..40139dba 100644
+--- a/tests/features/ai-task/node-process-gateway-pty.test.ts
++++ b/tests/features/ai-task/node-process-gateway-pty.test.ts
+@@ -54,6 +54,8 @@ describe('NodeProcessGateway.buildPtyCommand', () => {
+   //  - -F / -f flush the transcript so SIGTERM stops cannot truncate it
+   //  - the CLI is a supervised background child so a HUP trap is not deferred
+   //    behind a hostile foreground process that ignores HUP/TERM
++  //  - zsh (macOS) or env (Linux) gives the CLI back the SIGINT that the
++  //    background job of the supervisor ignores (LEV-579)
+   //  - fd 3 closes in the kernel if the external broker crashes, so the
+   //    wrapper can reap its own group without signalling a reusable PID
+   const BROKER_WATCHDOG =
+@@ -64,13 +66,16 @@ describe('NodeProcessGateway.buildPtyCommand', () => {
+     '/usr/bin/script -q -F "$0" /bin/sh -c ' +
+     `'echo $$ > "$TASKCHUTE_AI_TTY_PATH.pid" 2>/dev/null; stty rows 24 cols 80 2>/dev/null; tty > "$TASKCHUTE_AI_TTY_PATH" 2>/dev/null; ` +
+     `trap "trap - HUP TERM; kill -9 0" HUP TERM; ` +
+-    `exec 7<&0; "$0" "$@" <&7 7<&- & child=$!; exec 7<&-; wait "$child"' "$@"; st=$?; ` +
++    `exec 7<&0; "$0" "$@" <&7 7<&- & child=$!; exec 7<&-; wait "$child"' /bin/zsh -fc 'trap - INT; exec "$0" "$@"' "$@"; st=$?; ` +
+     `printf '${TERMINAL_EXIT_SENTINEL}%s\\n' "$st" >&2; kill -9 0 2>/dev/null; }`
+ 
+   // Run first inside util-linux `script` (see the LEV-388 tests below).
+   const LINUX_RESTORE_SHELL =
+     'if [ -n "${TASKCHUTE_ORIGINAL_SHELL:-}" ]; then SHELL=$TASKCHUTE_ORIGINAL_SHELL; ' +
+     'export SHELL; else unset SHELL; fi; unset TASKCHUTE_ORIGINAL_SHELL; '
++  const LINUX_DEFAULT_SIGINT =
++    '_taskchute_sigint="/usr/bin/env --default-signal=INT"; ' +
++    '$_taskchute_sigint true 2>/dev/null || _taskchute_sigint=; '
+ 
+   test('darwin: wraps the binary in the cat | script -q -F pipeline with an stty preamble', () => {
+     setPlatform('darwin')
+@@ -135,7 +140,7 @@ describe('NodeProcessGateway.buildPtyCommand', () => {
+     expect(wrapper).toContain('kill -9 0 2>/dev/null')
+     expect(wrapper).toContain(
+       `/usr/bin/script -qefc ${posixQuote(
+-        `${LINUX_RESTORE_SHELL}echo $$ > "$TASKCHUTE_AI_TTY_PATH.pid" 2>/dev/null; stty rows 24 cols 80 2>/dev/null; tty > "$TASKCHUTE_AI_TTY_PATH" 2>/dev/null; trap "trap - HUP TERM; kill -9 0" HUP TERM; exec 7<&0; '/bin/claude' '--dangerously-skip-permissions' 'do it' <&7 7<&- & child=$!; exec 7<&-; wait "$child"`,
++        `${LINUX_RESTORE_SHELL}echo $$ > "$TASKCHUTE_AI_TTY_PATH.pid" 2>/dev/null; stty rows 24 cols 80 2>/dev/null; tty > "$TASKCHUTE_AI_TTY_PATH" 2>/dev/null; ${LINUX_DEFAULT_SIGINT}trap "trap - HUP TERM; kill -9 0" HUP TERM; exec 7<&0; $_taskchute_sigint '/bin/claude' '--dangerously-skip-permissions' 'do it' <&7 7<&- & child=$!; exec 7<&-; wait "$child"`,
+       )} "$0"`,
+     )
+   })
+@@ -151,7 +156,7 @@ describe('NodeProcessGateway.buildPtyCommand', () => {
+ 
+     expect(command.args[1]).toContain(
+       posixQuote(
+-        `${LINUX_RESTORE_SHELL}echo $$ > "$TASKCHUTE_AI_TTY_PATH.pid" 2>/dev/null; stty rows 24 cols 80 2>/dev/null; tty > "$TASKCHUTE_AI_TTY_PATH" 2>/dev/null; trap "trap - HUP TERM; kill -9 0" HUP TERM; exec 7<&0; '/bin/claude' 'it'\\''s; rm -rf /' <&7 7<&- & child=$!; exec 7<&-; wait "$child"`,
++        `${LINUX_RESTORE_SHELL}echo $$ > "$TASKCHUTE_AI_TTY_PATH.pid" 2>/dev/null; stty rows 24 cols 80 2>/dev/null; tty > "$TASKCHUTE_AI_TTY_PATH" 2>/dev/null; ${LINUX_DEFAULT_SIGINT}trap "trap - HUP TERM; kill -9 0" HUP TERM; exec 7<&0; $_taskchute_sigint '/bin/claude' 'it'\\''s; rm -rf /' <&7 7<&- & child=$!; exec 7<&-; wait "$child"`,
+       ),
+     )
+   })
+diff --git a/tests/features/ai-task/terminal-ctrl-c.integration.test.ts b/tests/features/ai-task/terminal-ctrl-c.integration.test.ts
+new file mode 100644
+index 00000000..ad4a3876
+--- /dev/null
++++ b/tests/features/ai-task/terminal-ctrl-c.integration.test.ts
+@@ -0,0 +1,118 @@
++/**
++ * Ctrl+C in a terminal of the plugin (LEV-579): the real PTY wrapper and real
++ * shells. The wrapper runs the shell with `&`, which makes it ignore SIGINT;
++ * bash hands that on to every program it starts, zsh and fish do not.
++ */
++import { spawn, type ChildProcess } from 'child_process'
++import * as fs from 'fs'
++import * as os from 'os'
++import * as path from 'path'
++import { buildTerminalShellLaunch } from '@/features/ai-task/services/dispatchers/TerminalShellBootstrap'
++import { NodeProcessGateway } from '@/features/ai-task/services/NodeProcessGateway'
++
++const SHELLS = ['/bin/bash', '/bin/zsh', '/bin/dash', '/usr/bin/fish'].filter((shell) => fs.existsSync(shell))
++const describePty = fs.existsSync('/usr/bin/script') ? describe : describe.skip
++const PROMPT = 'PROMPT> '
++const CTRL_C = '\x03'
++
++/** One for each test, so that what is left of a test that failed cannot reach the next one's. */
++interface Terminal {
++  process: ChildProcess
++  output: string
++  isClosed: boolean
++}
++
++describePty('Ctrl+C in a terminal', () => {
++  let dir: string
++  let opened: Terminal
++
++  beforeEach(() => {
++    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'taskchute-ctrl-c-'))
++    for (const name of ['.bash_profile', '.zshrc', '.profile']) fs.writeFileSync(path.join(dir, name), `PS1='${PROMPT}'\n`)
++    fs.mkdirSync(path.join(dir, '.config/fish'), { recursive: true })
++    fs.writeFileSync(path.join(dir, '.config/fish/config.fish'), `function fish_prompt; echo -n '${PROMPT}'; end\nfunction fish_greeting; end\n`)
++  })
++
++  afterEach(async () => {
++    const [terminal, home] = [opened, dir]
++    // Not killed: the shell would still be writing its files into its home.
++    type(terminal, 'exit\r')
++    await until(terminal, () => terminal.isClosed, 5_000).catch(() => {
++      if (terminal.process.pid !== undefined) process.kill(-terminal.process.pid, 'SIGKILL')
++    })
++    await until(terminal, () => terminal.isClosed)
++    fs.rmSync(home, { recursive: true, force: true })
++  }, 30_000)
++
++  function open(launch: { binaryPath: string; args: string[] }): Terminal {
++    const { command, args } = new NodeProcessGateway().buildPtyCommand({
++      ...launch,
++      rows: 24,
++      cols: 100,
++      transcriptPath: path.join(dir, 'transcript.log'),
++    })
++    const child = spawn(command, args, {
++      stdio: ['pipe', 'pipe', 'pipe'],
++      detached: true,
++      cwd: dir,
++      env: { HOME: dir, ZDOTDIR: dir, ENV: path.join(dir, '.profile'), PATH: process.env.PATH, TERM: 'xterm-256color', LANG: 'C', BASH_SILENCE_DEPRECATION_WARNING: '1', HISTFILE: '/dev/null' },
++    })
++    const terminal: Terminal = { process: child, output: '', isClosed: false }
++    opened = terminal
++    child.once('close', () => (terminal.isClosed = true))
++    child.stdin.on('error', () => undefined)
++    child.stdout.setEncoding('utf8').on('data', (text: string) => {
++      terminal.output += text
++      // fish waits for the answer to what terminal this is.
++      if (/\x1b\[0?c/.test(text)) type(terminal, '\x1b[?1;2c') // eslint-disable-line no-control-regex -- the question under test
++    })
++    return terminal
++  }
++
++  function type(terminal: Terminal, text: string): void {
++    terminal.process.stdin?.write(text)
++  }
++
++  async function until(terminal: Terminal, isSeen: () => boolean, ms = 15_000): Promise<void> {
++    for (const end = Date.now() + ms; !isSeen(); ) {
++      if (Date.now() > end) throw new Error('Timed out. Output so far: ' + JSON.stringify(terminal.output.slice(-600)))
++      await new Promise((resolve) => setTimeout(resolve, 20))
++    }
++  }
++
++  /** The prompt is back long before the 30 seconds are over. */
++  async function stopsWhatRuns(terminal: Terminal, command: string): Promise<void> {
++    await until(terminal, () => terminal.output.includes(PROMPT))
++    type(terminal, `${command}\r`)
++    await until(terminal, () => terminal.output.includes('STARTED'))
++    const at = terminal.output.length
++    type(terminal, CTRL_C)
++    await until(terminal, () => terminal.output.slice(at).includes(PROMPT), 5_000)
++  }
++
++  // The marker is split so that only its output matches, never the typed text.
++  test.each(SHELLS)('%s: stops a running command', async (shell) => {
++    const terminal = open({ binaryPath: shell, args: ['-i', '-l'] })
++    await stopsWhatRuns(terminal, `/bin/sh -c 'echo START""ED; exec sleep 30'`)
++  }, 40_000)
++
++  test.each(SHELLS)('%s: stops a running command in the shell that is left after an AI', async (shell) => {
++    const terminal = open(buildTerminalShellLaunch(shell, '/bin/echo', [], ['the AI ended']))
++    await stopsWhatRuns(terminal, `/bin/sh -c 'echo START""ED; exec sleep 30'`)
++  }, 40_000)
++
++  test.each(SHELLS)('%s: drops the line being written, and the shell goes on', async (shell) => {
++    const terminal = open({ binaryPath: shell, args: ['-i', '-l'] })
++    await until(terminal, () => terminal.output.includes(PROMPT))
++    type(terminal, 'echo DROP""PED')
++    await until(terminal, () => terminal.output.includes('DROP""PED'))
++    const at = terminal.output.length
++    type(terminal, CTRL_C)
++    // fish 4 clears the line where it is, without a new prompt.
++    const sign = shell.endsWith('fish') ? '\x1b[K' : PROMPT
++    await until(terminal, () => terminal.output.slice(at).includes(sign))
++    type(terminal, 'echo GO""ES ON\r')
++    await until(terminal, () => terminal.output.includes('GOES ON'))
++    expect(terminal.output).not.toContain('DROPPED')
++  }, 40_000)
++})
