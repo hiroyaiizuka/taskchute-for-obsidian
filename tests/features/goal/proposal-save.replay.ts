@@ -119,7 +119,7 @@ describe.each(['conversation', 'list'] as const)('a proposal saved from the %s',
       const disk = proposalDisk('project')
       await propose(disk, from)
       const modal = document.querySelector('.taskchute-proposal-confirm')!
-      for (const input of modal.querySelectorAll('input')) input.click()
+      modal.querySelectorAll('input').forEach(input => input.click())
       modal.querySelector<HTMLButtonElement>('button.mod-cta')!.click()
       for (let i = 0; i < results.length; i++) await Promise.resolve()
       saved = !disk.files.has(path)
