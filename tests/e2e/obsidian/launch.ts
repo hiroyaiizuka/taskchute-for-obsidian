@@ -6,6 +6,7 @@ import path from "node:path"
 import { type Browser, type Page, chromium } from "@playwright/test"
 import { shutDownAiRuntime } from "./broker"
 import { pathWithoutAgents } from "./pathWithoutAgents"
+import { recordWindows } from "../../../ci-proof/recorder"
 import { PLUGIN_ID, REPO_ROOT, pluginArtifactsDir } from "./paths"
 
 export type ObsidianLanguage = "en" | "ja"
@@ -290,7 +291,7 @@ async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
 
   const child = spawn(
     options.obsidianExecutable,
-    ["--no-sandbox", `--user-data-dir=${configDir}`, `--remote-debugging-port=${port}`, ...platformArgs()],
+    ["--use-mock-keychain", "--no-sandbox", `--user-data-dir=${configDir}`, `--remote-debugging-port=${port}`, ...platformArgs()],
     {
       detached: true,
       stdio: "ignore",
@@ -344,6 +345,7 @@ async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
       errors.push(`[pageerror] ${error.message}`)
     })
 
+    await recordWindows(page, options.workDir)
     await page.reload()
     await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, {
       timeout: READY_TIMEOUT_MS,
