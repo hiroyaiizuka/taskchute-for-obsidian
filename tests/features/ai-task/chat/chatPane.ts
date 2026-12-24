@@ -374,8 +374,8 @@ export class ChatPane {
 /** The entries of the menu that was opened last. */
 const menu = new Map<string, () => void>()
 
-type ListHost = { openPast(item: AgentSessionListItem): void; openActive(runId: string): void; openElsewhere(id: string): void }
-const list = (): ListHost => jest.requireMock<{ ChatList: { host: ListHost } }>('@/features/ai-task/ui/chat/ChatList').ChatList.host
+export type ListHost = { openPast(item: AgentSessionListItem): void; openActive(runId: string): void; openElsewhere(id: string): void }
+export const list = (): ListHost => jest.requireMock<{ ChatList: { host: ListHost } }>('@/features/ai-task/ui/chat/ChatList').ChatList.host
 
 /** The list draws beside the tabs, and decides nothing of what is tested here. */
 export function fakeChatList(): unknown {

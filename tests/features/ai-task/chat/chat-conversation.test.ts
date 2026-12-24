@@ -200,6 +200,32 @@ describe('ChatConversation', () => {
     expect(clients[0].lastPrompt).toBe('and now?')
   })
 
+  test('an agent that refuses the conversation leaves on screen what was there and what was sent, which goes out once it does not', async () => {
+    let refuses = true
+    const { chat, clients } = fakeConversation({
+      sessionId: 'old',
+      shown: [{ kind: 'user', id: 1, text: 'asked', attachments: [] }, { kind: 'reply', id: 2, text: 'answered' }],
+      recheckShown: async () => null,
+      history: [{ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'said again' } }],
+      setUp: (client) => { if (refuses) client.failSession = new AcpRequestError(-32000, 'no such session') },
+    })
+    chat.start()
+    chat.send(text('and now?'))
+    chat.send(text('and then?'))
+    await flush()
+    expect(chat.phase.kind).toBe('interrupted')
+    expect(shown(chat)).toEqual(['user: asked', 'reply: answered', 'user: and now?', 'notice: no such session'])
+    expect(chat.queue.map((draft) => draft.text)).toEqual(['and then?'])
+
+    refuses = false
+    chat.goOn('Go on')
+    await flush()
+    expect(shown(chat)).toEqual(['reply: said again', 'user: and now?'])
+    clients[1].finish()
+    await flush()
+    expect(clients.flatMap(({ prompts }) => prompts).map(([block]) => block)).toEqual([{ type: 'text', text: 'and now?' }, { type: 'text', text: 'and then?' }])
+  })
+
   test('an agent that cannot show the past conversation says so', async () => {
     const { chat } = fakeConversation({ sessionId: 'old', setUp: (client) => { client.replayed = false } })
     chat.start()

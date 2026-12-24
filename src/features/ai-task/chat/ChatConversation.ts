@@ -109,7 +109,7 @@ const AUTH_REPLY_LENGTH = 200
 const lastCommands = new Map<AiTaskHost, readonly AvailableCommand[]>()
 
 export class ChatConversation {
-  private readonly transcript: ChatTranscript
+  private transcript: ChatTranscript
   private readonly listeners = new Set<() => void>()
   private client: AcpClient | null = null
   private phase_: ChatPhase = { kind: 'idle' }
@@ -130,8 +130,10 @@ export class ChatConversation {
   private readonly questions = new Map<number, (outcome: RequestPermissionOutcome) => void>()
   /** The history is on screen already while a conversation is opened again. */
   private muted = false
-  /** The agent is saying the history, for the screen. */
-  private replaying = false
+  /** The history as the agent is saying it. It takes the place of what is on screen once it is whole. */
+  private replay: ChatTranscript | null = null
+  /** Only the agent can tell what was said: what is on screen is of before. */
+  private isOutdated = false
   /** What `deps.shown` was read from has not been looked at again. */
   private owesRecheck = true
   /** Bumped when the agent is started or left, so that what an earlier one still does is dropped. */
@@ -219,7 +221,7 @@ export class ChatConversation {
       return
     }
     // The first one goes out as soon as the agent is there: it is part of the chat already.
-    if (this.phase_.kind === 'opening' && !this.unsent && this.queue_.length === 0 && !this.replaying) {
+    if (this.phase_.kind === 'opening' && !this.unsent && this.queue_.length === 0) {
       this.unsent = draft
       this.show(draft)
       return
@@ -417,25 +419,27 @@ export class ChatConversation {
     await this.recheckShown()
     if (this.client !== client) return
     // What is on screen already is not shown again.
-    const known = this.transcript.items.some((item) => item.kind === 'reply' || item.kind === 'tool')
-    const waiting = this.unsent
-    if (!known) this.transcript.clear()
+    const known = !this.isOutdated && this.transcript.items.some((item) => item.kind === 'reply' || item.kind === 'tool')
+    const replay = known ? null : this.transcript.startOver()
     this.muted = known
-    this.replaying = !known
+    this.replay = replay
     try {
       const { replayed } = await client.resumeSession(this.sessionId_, meta)
       if (this.client !== client) return
+      if (replay) {
+        this.transcript = replay
+        this.isOutdated = false
+        if (!replayed) this.addNotice('notReplayed')
+        if (this.unsent) this.place(this.unsent)
+        this.changed()
+      }
       this.transcript.endText()
       this.transcript.endPlan()
       this.transcript.failOpenTools()
-      if (!known) {
-        if (!replayed) this.addNotice('notReplayed')
-        if (waiting) this.place(waiting)
-      }
       this.deps.onEvent?.({ kind: 'init', sessionId: this.sessionId_ })
     } finally {
       this.muted = false
-      this.replaying = false
+      this.replay = null
     }
   }
 
@@ -444,7 +448,9 @@ export class ChatConversation {
     this.owesRecheck = false
     const now = await this.deps.recheckShown?.()
     if (now === undefined || this.ended) return
-    this.transcript.replace(now ?? [])
+    this.isOutdated = now === null
+    if (now === null) return
+    this.transcript.replace(now)
     if (this.unsent) this.place(this.unsent)
     this.changed()
   }
@@ -629,7 +635,7 @@ export class ChatConversation {
     }
     if (this.muted) return
     if (this.phase_.kind === 'working') this.log(update)
-    if (this.transcript.apply(update)) this.changed()
+    if ((this.replay ?? this.transcript).apply(update)) this.changed()
   }
 
   private log(update: SessionUpdate): void {

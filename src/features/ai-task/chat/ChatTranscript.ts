@@ -73,8 +73,11 @@ export class ChatTranscript {
     return this.list
   }
 
-  clear(): void {
-    this.replace([])
+  /** An empty one whose items are none of those of this one. */
+  startOver(): ChatTranscript {
+    const next = new ChatTranscript()
+    next.nextId = this.nextId
+    return next
   }
 
   replace(items: readonly ChatItem[]): void {
