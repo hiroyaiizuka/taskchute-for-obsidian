@@ -35,9 +35,9 @@ test('a revised proposal of a reopened session writes only what the earlier run 
       metadataCache: {},
       workspace: { getLeavesOfType: () => [] },
     }
-    const plugin = { app, settings: {}, pathManager: {}, register: jest.fn() }
     const runs = new Map<string, string>([['run-1', 'running'], ['run-2', 'running']])
     const manager = { getRun: (id: string) => ({ status: runs.get(id) }) }
+    const plugin = { app, settings: {}, pathManager: {}, register: jest.fn(), aiTaskManager: manager }
     const project = Object.assign(new TFile(), { path: 'Projects/P.md', basename: 'P' })
     const path = '.taskchute/inbox/proposal-tc-task-1.json'
     const proposal = (names: string[]) =>
@@ -97,7 +97,7 @@ test('a reopened session after a restart writes only what the earlier run did no
       for (let i = 0; i < 10; i += 1) await jest.advanceTimersByTimeAsync(1_000)
     }
 
-    const before = { app: makeApp(), settings: {}, pathManager: {}, register: jest.fn() }
+    const before = { app: makeApp(), aiTaskManager: manager, settings: {}, pathManager: {}, register: jest.fn() }
     watchSessionProposals(before as never, manager as never, 'run-1', path, project, 'project', 'goal-tree')
     files.set(path, proposal(['A', 'B']))
     await settle()
@@ -105,7 +105,7 @@ test('a reopened session after a restart writes only what the earlier run did no
     await settle()
 
     // Obsidian restarted: a new app, with only the vault's files left.
-    const after = { app: makeApp(), settings: {}, pathManager: {}, register: jest.fn() }
+    const after = { app: makeApp(), aiTaskManager: manager, settings: {}, pathManager: {}, register: jest.fn() }
     watchSessionProposals(after as never, manager as never, 'run-2', path, project, 'project', 'goal-tree')
     files.set(path, proposal(['A', 'B', 'C']))
     await settle()

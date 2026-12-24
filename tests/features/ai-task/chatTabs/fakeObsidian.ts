@@ -44,6 +44,8 @@ class ItemView {
     this.cleanups.push(cleanup)
   }
 
+  registerEvent(): void {}
+
   addChild<T extends { load?(): void }>(child: T): T {
     child.load?.()
     return child
@@ -58,6 +60,17 @@ class ItemView {
   unload(): void {
     for (const cleanup of this.cleanups.splice(0)) cleanup()
     this.contentEl.remove()
+  }
+}
+
+/** Runs a moment after the first call. */
+function debounce(run: () => void, ms: number): () => void {
+  let timer: number | undefined
+  return () => {
+    timer ??= window.setTimeout(() => {
+      timer = undefined
+      run()
+    }, ms)
   }
 }
 
@@ -138,5 +151,5 @@ function addToElements(): void {
 
 export function fakeObsidian(shared: Record<string, unknown>): Record<string, unknown> {
   addToElements()
-  return { ...shared, Menu, ItemView, SearchComponent, MarkdownRenderer: { render: renderMarkdown }, Keymap: { isModEvent: () => false } }
+  return { ...shared, debounce, Menu, ItemView, SearchComponent, MarkdownRenderer: { render: renderMarkdown }, Keymap: { isModEvent: () => false } }
 }

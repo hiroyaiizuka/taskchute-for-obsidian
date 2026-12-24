@@ -13,7 +13,8 @@ import { findTaskFileByTaskId } from '@/features/task-actions/createTaskActionRu
 import { readLinkedGoal } from './EffectiveGoal'
 import { getGoalFolderPath } from './GoalConfig'
 import { watchSessionProposals, type GoalSessionPlugin } from './goalSession'
-import { findSessionProposal } from './proposal/ProposalInbox'
+import { claimSession, findSessionProposal } from './proposal/ProposalInbox'
+import { proposalRetry } from './proposal/proposalRetry'
 import { indexedTaskId, newestRun, notifyNotStarted, runIdsOf, sessionTaskStarter, startInView, type SessionTaskManager, type SessionTaskViews } from './sessionTask'
 import { watchSessionTaskEnds } from './sessionTaskEnd'
 
@@ -57,23 +58,7 @@ export async function resumeSessionTask(
 
   const active = manager.getActiveRunForTask?.(file.path)
   if (active) return sameConversation(active, item)
-  const runId = await startConversation(starter, views, file, found.taskId, item)
-  if (runId) watchSessionAgain(plugin, manager, runId, file, found.proposalPath, hostView)
-  return runId
-}
-
-/** What the AI proposes in the conversation from now on is written, as in its first run. */
-function watchSessionAgain(
-  plugin: GoalSessionPlugin,
-  manager: ResumingManager,
-  runId: string,
-  task: TFile,
-  proposalPath: string,
-  hostView: string,
-): void {
-  watchSessionTaskEnds(plugin)
-  const target = sessionTarget(plugin, task, plugin.app.metadataCache.getFileCache(task)?.frontmatter)
-  if (target) watchSessionProposals(plugin, manager, runId, proposalPath, target.note, target.kind, hostView)
+  return startConversation(plugin, { manager, starter, views }, { file, taskId: found.taskId, proposalPath: found.proposalPath }, item, hostView)
 }
 
 /** The task's run when it is this conversation, open already; null, said so, when the task is busy with another one. */
@@ -83,23 +68,59 @@ function sameConversation(active: AiRunRecord, { host, id }: Pick<AgentSessionLi
   return null
 }
 
-/** Runs the task again with its past conversation; null when it did not start, which was said. */
+/**
+ * Runs the task again with its past conversation; null when it did not start,
+ * which was said. What the AI proposes from now on at `proposalPath` is
+ * written, as in its first run.
+ */
 async function startConversation(
-  starter: SessionTaskManager,
-  views: SessionTaskViews,
-  file: TFile,
-  taskId: string,
+  plugin: GoalSessionPlugin,
+  { manager, starter, views }: { manager: ResumingManager; starter: SessionTaskManager; views: SessionTaskViews },
+  { file, taskId, proposalPath }: { file: TFile; taskId: string; proposalPath?: string },
   { host, id, cwd }: Pick<AgentSessionListItem, 'host' | 'id' | 'cwd'>,
+  hostView: string,
 ): Promise<string | null> {
-  const before = runIdsOf(starter)
-  const outcome = await startInView(views, file, taskId, {
-    host, modelId: '', effort: 'automatic', mode: 'brainstorm',
-    session: { prompt: '', cwd, resumeSessionId: id },
-  })
-  const runId = newestRun(starter, file.path, before)
-  // startInView without a view said so; 'not-started' is left to the start (see notifyNotStarted).
-  if (!runId && (outcome === 'already-running' || outcome === 'started')) notifyNotStarted()
-  return runId
+  const { adapter } = plugin.app.vault
+  // Leave an earlier, unfinished proposal alone when reopening the conversation.
+  const release = proposalPath === undefined ? () => undefined : claimSession(adapter, proposalPath)
+  if (!release) {
+    new Notice(t('goals.proposal.savingSelection'))
+    return null
+  }
+  try {
+    let previous: string | undefined
+    let previousMtime: number | undefined
+    try {
+      if (proposalPath !== undefined && (await adapter.exists(proposalPath))) {
+        previous = await adapter.read(proposalPath)
+        previousMtime = (await adapter.stat?.(proposalPath))?.mtime
+      }
+    } catch {
+      new Notice(t('goals.proposal.unreadable'))
+      return null
+    }
+    const before = runIdsOf(starter)
+    const outcome = await startInView(views, file, taskId, {
+      host, modelId: '', effort: 'automatic', mode: 'brainstorm',
+      session: { prompt: '', cwd, resumeSessionId: id },
+    })
+    const runId = newestRun(starter, file.path, before)
+    if (!runId) {
+      // startInView without a view said so; 'not-started' is left to the start (see notifyNotStarted).
+      if (outcome === 'already-running' || outcome === 'started') notifyNotStarted()
+      return null
+    }
+    if (proposalPath === undefined) return runId
+    watchSessionTaskEnds(plugin)
+    const target = sessionTarget(plugin, file, plugin.app.metadataCache.getFileCache(file)?.frontmatter)
+    if (target) watchSessionProposals(plugin, manager, runId, proposalPath, target.note, target.kind, hostView, previous, previousMtime)
+    // The next proposal replaces this file, so say now that something in it is still open.
+    const left = target && previous !== undefined && await proposalRetry(adapter, proposalPath, previous).undecided().catch(() => true)
+    if (left) new Notice(t('goals.proposal.leftover'))
+    return runId
+  } finally {
+    release()
+  }
 }
 
 /**
@@ -128,10 +149,9 @@ export async function resumeChatTask(plugin: GoalSessionPlugin, chat: PastChat):
       notifyNotStarted()
       return null
     }
-    const runId = await startConversation(starter, views, file, taskId, item)
     const proposal = findSessionProposal(chat.firstMessage ?? '')
-    if (runId && proposal?.taskId === taskId) watchSessionAgain(plugin, manager, runId, file, proposal.proposalPath, VIEW_TYPE_GOAL_TREE)
-    return runId
+    const proposalPath = proposal?.taskId === taskId ? proposal.proposalPath : undefined
+    return startConversation(plugin, { manager, starter, views }, { file, taskId, proposalPath }, item, VIEW_TYPE_GOAL_TREE)
   }
   return chat.item ? resumeSessionTask(plugin, chat.item) : undefined
 }

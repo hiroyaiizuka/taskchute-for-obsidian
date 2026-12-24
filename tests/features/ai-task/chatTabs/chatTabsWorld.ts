@@ -292,6 +292,7 @@ export class World {
   private host(): ChatViewHost {
     const app = {
       vault: { adapter: {} },
+      metadataCache: { on: () => ({}) },
       workspace: { on: () => ({}), offref: () => undefined, getMostRecentLeaf: () => null, iterateAllLeaves: () => undefined },
       loadLocalStorage: (key: string) => clone(this.storage.get(key)),
       saveLocalStorage: (key: string, value: unknown) => this.storage.set(key, clone(value)),
@@ -311,6 +312,7 @@ export class World {
       projectName: (path) => (path === COURSE ? 'Course' : undefined),
       createProject: () => undefined,
       openNote: () => undefined,
+      editProject: () => undefined,
       bots: () => ({ name: (room) => (room === BOT ? 'Coach' : undefined), lastRun: () => '', drawBlock: () => undefined }),
       sharedChats: () => ({ list: () => [this.far], onChange: () => () => undefined }) as unknown as SharedChatStore,
     }

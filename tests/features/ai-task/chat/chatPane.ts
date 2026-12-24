@@ -5,6 +5,7 @@
  */
 import type { App, WorkspaceLeaf } from 'obsidian'
 import type { ChatConversation, ChatDraft } from '@/features/ai-task/chat/ChatConversation'
+import type { PassedNote } from '@/features/ai-task/chat/ChatThreadStore'
 import type { SharedChat, SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import type { AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
@@ -79,6 +80,8 @@ export class ChatPane {
   startError: Error | null = null
   readonly stopAsked: string[] = []
   readonly copied: string[] = []
+  /** The notes of each project that a new chat about it hands over. */
+  readonly handed = new Map<string, string[]>()
   shared: SharedChat[] = []
   shells: 'supported' | 'unsupported' = 'supported'
   readonly replies = new Map<string, string>()
@@ -132,6 +135,11 @@ export class ChatPane {
     const input = this.view.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')
     if (!input) throw new Error(`No chat on screen, but ${this.screen}`)
     return input
+  }
+
+  /** What is said to be given to the AI, over the messages. */
+  get given(): string[] {
+    return Array.from(this.view.contentEl.querySelectorAll('.ai-chat__passed'), (el) => el.textContent ?? '')
   }
 
   get putButtons(): HTMLElement[] {
@@ -198,6 +206,13 @@ export class ChatPane {
 
   // --- what happens by itself ---
 
+  /** The project hands over these from now on, and Obsidian tells that a note was written. */
+  async writeNotes(project: string, paths: string[]): Promise<void> {
+    this.handed.set(project, paths)
+    for (const listener of notesChanged) listener()
+    await settle(400)
+  }
+
   /** Tells the pane, which follows a moment later. */
   async change(id: string, changes: Partial<AiRunRecord>): Promise<void> {
     const record = this.runs.get(id)
@@ -228,6 +243,10 @@ export class ChatPane {
     for (const listener of this.changed) listener(record, 'updated')
   }
 
+  private passedOf(project = ''): PassedNote[] | undefined {
+    return this.handed.get(project)?.map((path) => ({ kind: 'instructions', path }))
+  }
+
   private host(): ChatViewHost {
     return {
       app,
@@ -243,6 +262,7 @@ export class ChatPane {
       projectName: () => undefined,
       createProject: () => undefined,
       openNote: () => undefined,
+      editProject: () => undefined,
       sharedChats: () =>
         ({ list: () => this.shared, onChange: (listener: () => void) => ((this.sharedChanged = listener), () => undefined) }) as unknown as SharedChatStore,
     }
@@ -287,12 +307,15 @@ export class ChatPane {
         this.count += 1
         const id = `new ${this.count}`
         this.addRun(id, '')
-        Object.assign(this.runs.get(id) ?? {}, { origin: { project } })
+        Object.assign(this.runs.get(id) ?? {}, { origin: { project, passed: this.passedOf(project) } })
         await this.waits.of('start')
         if (prompt) (this.talks.get(id) as unknown as ChatConversation).send({ text: prompt, attachments: [] })
         return this.runs.get(id)
       },
-      readInstructions: () => this.waits.of('instructions'),
+      readInstructions: async ({ origin }: AiRunRecord) => {
+        await this.waits.of('instructions')
+        if (origin) origin.passed = this.passedOf(origin.project)
+      },
       getChatThreads: () => undefined,
       supportsShellSessions: () => this.shells === 'supported',
       settleShellSessionSupport: () => this.waits.of('shell support'),
@@ -330,8 +353,12 @@ export class ChatPane {
   }
 }
 
+/** Told when a note was written. */
+const notesChanged = new Set<() => void>()
+
 const app = {
   vault: { adapter: {} },
+  metadataCache: { on: (_name: string, listener: () => void) => (notesChanged.add(listener), () => notesChanged.delete(listener)) },
   workspace: { on: () => ({}), offref: () => undefined, getMostRecentLeaf: () => null, iterateAllLeaves: () => undefined },
   loadLocalStorage: () => null,
   saveLocalStorage: () => undefined,
@@ -416,6 +443,9 @@ export function fakeObsidian(shared: Record<string, unknown>): Record<string, un
     register(cleanup: () => void): void {
       this.cleanups.push(cleanup)
     }
+    registerEvent(off: () => void): void {
+      this.register(off)
+    }
     unload(): void {
       for (const cleanup of this.cleanups) cleanup()
       this.contentEl.remove()
@@ -444,5 +474,14 @@ export function fakeObsidian(shared: Record<string, unknown>): Record<string, un
     }
     return Promise.resolve()
   }
-  return { ...shared, ItemView, Menu, MarkdownRenderer: { render }, Keymap: { isModEvent: () => false } }
+  const debounce = (run: () => void, ms: number): (() => void) => {
+    let timer: number | undefined
+    return () => {
+      timer ??= window.setTimeout(() => {
+        timer = undefined
+        run()
+      }, ms)
+    }
+  }
+  return { ...shared, debounce, ItemView, Menu, MarkdownRenderer: { render }, Keymap: { isModEvent: () => false } }
 }

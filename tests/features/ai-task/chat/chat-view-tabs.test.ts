@@ -845,3 +845,41 @@ describe('what was being written', () => {
     expect(pane.input.value).toBe('half a message')
   })
 })
+
+describe('what is said to be given to the AI', () => {
+  beforeEach(async () => {
+    await pane.openPast('A')
+    await pane.writeNotes('Course.md', ['Rooms/AGENTS.md'])
+    pane.view.openNew({ project: 'Course.md' })
+    await settle(400)
+  })
+
+  test('is of the chat on screen, whichever tab was there before', async () => {
+    expect(pane.given).toEqual(['Given to the AIAGENTS.md'])
+    await pane.press('A')
+    expect(pane.given).toEqual([])
+    await pane.press('New chat')
+    expect(pane.given).toEqual(['Given to the AIAGENTS.md'])
+  })
+
+  test.each(['A', 'New terminal'])('is what the project has now, also when that was written while %s was on screen', async (other) => {
+    await (other === 'A' ? pane.press('A') : pane.pick(other))
+    await pane.writeNotes('Course.md', ['Rooms/CLAUDE.md'])
+    await pane.press('New chat')
+    await settle(400)
+    expect(pane.given).toEqual(['Given to the AICLAUDE.md'])
+  })
+
+  test('changes nothing when a note is written while no chat is open, or once the pane is closed', async () => {
+    await pane.press('New chat', 'close')
+    await pane.press('A', 'close')
+    await pane.writeNotes('Course.md', ['Rooms/CLAUDE.md'])
+    expect(pane.screen).toBe('list')
+    expect(pane.tabs).toEqual([])
+    const { contentEl } = pane.view
+    await pane.close()
+    await pane.writeNotes('Course.md', ['Rooms/AGENTS.md'])
+    expect(contentEl.childElementCount).toBe(0)
+    await pane.open()
+  })
+})

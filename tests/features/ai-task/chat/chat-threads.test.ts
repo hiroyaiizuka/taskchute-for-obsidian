@@ -37,6 +37,19 @@ describe('what a chat was started from', () => {
     expect(new ChatThreadStore(device).find('claude', 's')).toMatchObject({ project: 'Projects/Lessons.md', task: 'Work/Tasks/Outline.md' })
   })
 
+  test('what was handed over follows its notes too, also when only the instructions were kept', () => {
+    const device = storage()
+    const store = new ChatThreadStore(device)
+    store.keep(thread({ passed: [{ kind: 'goal', path: 'Goals/Ship.md' }, { kind: 'memory', path: 'Rooms/Course/MEMORY.md' }] }))
+    store.rename('Rooms/Course', 'Rooms/Lessons')
+    expect(new ChatThreadStore(device).find('claude', 's')?.passed).toEqual([
+      { kind: 'goal', path: 'Goals/Ship.md' },
+      { kind: 'memory', path: 'Rooms/Lessons/MEMORY.md' },
+    ])
+    const before = new ChatThreadStore({ loadLocalStorage: () => ({ threads: [{ ...thread(), instructions: 'Rooms/AGENTS.md' }] }) })
+    expect(before.list()).toEqual([thread({ passed: [{ kind: 'instructions', path: 'Rooms/AGENTS.md' }] })])
+  })
+
   test('one gone on with is kept without a start', () => {
     const device = storage()
     new ChatThreadStore(device).keep(thread({ startedAt: undefined }))
