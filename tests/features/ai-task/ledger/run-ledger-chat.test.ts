@@ -214,6 +214,40 @@ describe('chats in the run ledger (LEV-563)', () => {
       expect(row()).toMatchObject({ activity: 'working', activityAt: now() })
     })
 
+    test('a message that is sent now changes nothing while the AI works on', async () => {
+      setUp = (client) => {
+        client.steering = async () => true
+      }
+      await start()
+      const before = row()
+      await send('And this')
+      expect(await later(() => chat().sendNow(chat().queue[0].id))).toEqual([])
+      expect(agent().steered).toEqual([[{ type: 'text', text: 'And this' }]])
+      expect(row()).toEqual(before)
+      expect(await later(() => agent().finish())).toEqual(['idle'])
+      expect(row()).toMatchObject({ activity: 'idle', activityAt: now() })
+    })
+
+    test('a message that is sent now but comes too late goes out as the next one: idle, then working', async () => {
+      let idle: LedgerRun | undefined
+      setUp = (client) => {
+        client.steering = async () => {
+          client.finish()
+          await flush()
+          idle = row()
+          device.clock.advance(1_000)
+          return false
+        }
+      }
+      await start()
+      await send('And this')
+      const sentAt = Date.now() + 60_000
+      expect(await later(() => chat().sendNow(chat().queue[0].id))).toEqual(['idle', 'working'])
+      expect(idle).toMatchObject({ activity: 'idle', activityAt: new Date(sentAt).toISOString() })
+      expect(row()).toMatchObject({ status: 'running', activity: 'working', activityAt: new Date(sentAt + 1_000).toISOString() })
+      expect(agent().lastPrompt).toBe('And this')
+    })
+
     test.each<[string, () => void]>([
       ['the person stops it', () => chat().stopReply()],
       ['it reaches the length limit', () => agent().finish('max_tokens')],
