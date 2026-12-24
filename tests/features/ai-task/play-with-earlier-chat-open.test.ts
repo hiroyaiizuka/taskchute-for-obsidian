@@ -226,6 +226,24 @@ describe('a start time typed into a row, while the chat of an earlier day is ope
     expect(days.fronted).toEqual([earlier.id])
   })
 
+  test('that chat is of a goal or project session, whose note has no prompt of its own: it goes on, as before', async () => {
+    app.aiTask('Report', 'tc-report', days.daily({ ai_task_session: true }))
+    await app.openView()
+    const { instanceId, task } = app.row(REPORT)
+    await app.startElsewhere(REPORT)
+    await app.manager.startRun(task.file!, { mode: 'chat', instanceId })
+    await flush()
+    await days.leave('after the reply')
+    const [session] = days.live()
+    await days.nextDay()
+    await type('08:40')
+    expect(days.live().map(({ id }) => id)).toEqual([session.id])
+    expect(days.prompts()).toEqual([1])
+    expect(days.timers()).toEqual(['Report 16 09:00', 'Report 17 08:40'])
+    expect(days.logged()).toEqual([])
+    expect(refused()).toEqual([])
+  })
+
   test('on the list of that day, a second row shares its AI as before', async () => {
     const earlier = await days.startAndLeave('in the middle of a reply')
     const copy = await app.duplicate(REPORT)

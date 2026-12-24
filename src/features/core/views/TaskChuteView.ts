@@ -532,6 +532,7 @@ export class TaskChuteView
         await this.aiTaskLinkSync.afterStopped(inst)
       },
       canStart: async (inst) => {
+        if (isSessionTaskNote(inst.task.frontmatter)) return true
         const run = readAiTaskConfig(inst.task.frontmatter) && this.plugin.aiTaskManager?.getActiveRunForTask(inst.task.path)
         // On the list of an earlier day the timer is of that day, as its AI is.
         return !run || this.getCurrentDateString() !== this.formatDateKey(new Date()) ||
