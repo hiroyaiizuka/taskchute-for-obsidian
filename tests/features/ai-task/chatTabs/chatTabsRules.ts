@@ -173,7 +173,7 @@ class Run {
     if (at && wanted !== undefined && world.manager) {
       const isMade = wanted && 'madeBy' in wanted && wanted.madeBy === 'terminal' && at.showsTerminal
       this.wanted.set(at, isMade ? { tab: at.shown } : wanted)
-      this.wantedBy.set(at, kindOf(name))
+      this.wantedBy.set(at, name)
     }
     if (closed !== undefined) this.closing = closed
     // The list, or the tab beside it, is what comes then.
@@ -213,7 +213,7 @@ class Run {
       this.lookAtDraft(pane)
       const wanted = this.wanted.get(pane)
       // Not while the new one still loads: an empty chat of before is not it.
-      const loads = world.waits.some(({ during }) => kindOf(during) === this.wantedBy.get(pane))
+      const loads = world.waits.some(({ during }) => during === this.wantedBy.get(pane))
       if (wanted && 'madeBy' in wanted && !loads && this.isMade(pane, wanted.madeBy)) this.wanted.set(pane, { tab: pane.shown })
     }
     // What comes late is there at once.
@@ -391,7 +391,7 @@ class Run {
     if (!wanted) return
     const { shown } = pane
     // It still waits for the disk itself.
-    if (this.world.waits.some(({ during }) => kindOf(during) === this.wantedBy.get(pane))) return
+    if (this.world.waits.some(({ during }) => during === this.wantedBy.get(pane))) return
     if ('madeBy' in wanted) {
       if (this.isMade(pane, wanted.madeBy)) this.wanted.set(pane, { tab: shown })
       else this.tellOfScreen(pane, wanted.madeBy)

@@ -35,7 +35,8 @@ const KNOWN: readonly { key: string; steps: readonly Step[] }[] = [
   // A title that changes again and again keeps the row from being drawn.
   { key: '1:a tab without its terminal while a title counts up', steps: ['term', 'make', 'term', 'exit'] },
   { key: '1:no tab while it runs and a title counts up', steps: ['term', 'make', 'pane:2', 'term'] },
-  // A new chat in one pane ends the empty one that the other is about to show.
+  // A new chat in one pane ends the empty one of the other, where nothing is written in it and it is not on screen.
+  { key: '6:tab finds its chat gone with two panes', steps: ['new:course', 'row:a', 'pane:2', 'new:codex'] },
   { key: '6:late new takes the screen with two panes', steps: ['~new:course', 'pane:2', 'new'] },
   // The file of the past chat is gone: so is its tab.
   { key: '5:lost with its tab after late tab', steps: ['row:a', 'write', 'new', '~tab:0', 'disk:no'] },
