@@ -3,7 +3,7 @@ import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import type { AiRunRecord, AiTaskHost } from '@/features/ai-task/types'
 import { ChatView, type ChatViewHost } from '@/features/ai-task/ui/chat/ChatView'
-import { fakeConversation } from './fakeAcpClient'
+import { fakeConversation, type FakeAcpClient } from './fakeAcpClient'
 
 /** The entries of the menu that was opened last. */
 const mockMenu = new Map<string, () => void>()
@@ -77,8 +77,9 @@ const manager = {
   settleShellSessionSupport: () => Promise.resolve(),
   onChange: (listener: (record: AiRunRecord, change: string) => void) => (listeners.add(listener), () => listeners.delete(listener)),
   startAgentSession: ({ host, project, bot }: { host: AiTaskHost; project?: string; bot?: string }) => {
-    const { chat } = fakeConversation({ host })
     const id = `test-${tests}/run-${runs.size + 1}`
+    const setUp = (client: FakeAcpClient): void => void (client.newSession = () => Promise.resolve(`session of ${id}`))
+    const { chat } = fakeConversation({ host, setUp })
     const record: AiRunRecord = { id, host, mode: 'chat', status: 'running', taskPath: '', taskName: '', events: [], startedAt: runs.size, origin: { project, bot } }
     runs.set(id, { record, chat })
     chat.start()
@@ -350,6 +351,138 @@ describe('what is being written goes along', () => {
       await bot.pick(ai)
       expect([ai, bot.input?.value, bot.images]).toEqual([ai, 'half for the bot', ['plan.png']])
     }
+    expect(live()).toEqual(['run-1', 'run-2'])
+  })
+})
+
+/** Holds back what the other chat waits for before it is on screen, until `during` is over. */
+async function slowly(what: 'readInstructions' | 'startAgentSession', during: () => Promise<void>): Promise<void> {
+  let go = (): void => undefined
+  const gate = new Promise<void>((done) => (go = done))
+  const { readInstructions, startAgentSession } = manager
+  if (what === 'readInstructions') manager.readInstructions = () => gate
+  else manager.startAgentSession = (options) => gate.then(() => startAgentSession(options))
+  try {
+    await during()
+    go()
+    await settle()
+  } finally {
+    Object.assign(manager, { readInstructions, startAgentSession })
+  }
+}
+
+/** What is half written in the chats with the Bot, one tab after another, once its screen is opened again. */
+async function draftsWith(room: string): Promise<[string | undefined, (string | null)[]][]> {
+  for (const pane of open) await pane.close()
+  const pane = new Pane(room)
+  await settle()
+  const found: [string | undefined, (string | null)[]][] = []
+  for (let at = 0; at < pane.tabs.length; at += 1) {
+    await pane.press(TAB, at)
+    if (pane.input?.value || pane.images.length > 0) found.push([pane.input?.value, pane.images])
+  }
+  return found
+}
+
+describe.each([
+  ['goes back to an empty chat with the other AI', 'readInstructions'],
+  ['starts one with the other AI', 'startAgentSession'],
+] as const)('while a Bot %s, what is written stays once', (_what, slow) => {
+  /** With something written, and the other AI not picked yet. */
+  async function halfWritten(): Promise<[string, Pane]> {
+    const room = newBot()
+    const bot = await openBot(room)
+    if (slow === 'readInstructions') {
+      const right = new Pane()
+      await settle()
+      right.view.openNew({ bot: room })
+      await settle()
+      bot.write('half')
+      await right.pick('Codex')
+    }
+    bot.write('half')
+    await bot.paste('plan.png')
+    return [room, bot]
+  }
+
+  test.each<[string, (bot: Pane) => Promise<void>, string, string[]]>([
+    [
+      'when more is written and pasted',
+      async (bot) => {
+        bot.write('half and more')
+        await bot.paste('late.png')
+      },
+      'half and more',
+      ['plan.png', 'late.png'],
+    ],
+    ['when the screen is closed', (bot) => bot.close(), 'half', ['plan.png']],
+    [
+      'when more is written and the screen is closed',
+      async (bot) => {
+        bot.write('half and more')
+        await bot.close()
+      },
+      'half and more',
+      ['plan.png'],
+    ],
+    ['when the same AI is picked again', (bot) => bot.pick('Codex'), 'half', ['plan.png']],
+    ['when a new chat is asked for', (bot) => bot.press(PLUS), 'half', ['plan.png']],
+    ['when its own tab is pressed', (bot) => bot.press(TAB), 'half', ['plan.png']],
+  ])('%s', async (_when, act, text, images) => {
+    const [room, bot] = await halfWritten()
+    await slowly(slow, async () => {
+      await bot.pick('Codex')
+      await act(bot)
+    })
+    if (open.has(bot)) expect([bot.input?.value, bot.images]).toEqual([text, images])
+    expect(await draftsWith(room)).toEqual([[text, images]])
+  })
+})
+
+describe('what is half written in a tab on the right is there when the tab is opened again', () => {
+  const RIGHT_TAB = '.ai-chat__open-tab-button'
+
+  async function twoTabs(): Promise<Pane> {
+    const right = new Pane()
+    await right.newChat()
+    await right.send('How are things?')
+    await right.newChat()
+    right.write('half on the right')
+    await right.paste('plan.png')
+    return right
+  }
+
+  async function draftsOnRight(right: Pane): Promise<unknown[]> {
+    const found: unknown[] = []
+    for (const at of [0, 1]) {
+      await right.press(RIGHT_TAB, at)
+      found.push([right.input?.value, right.images])
+    }
+    return found
+  }
+
+  test('after a new chat with a Bot', async () => {
+    const right = await twoTabs()
+    await right.press(RIGHT_TAB, 0)
+    await openBot(newBot())
+    expect(await draftsOnRight(right)).toEqual([
+      ['', []],
+      ['half on the right', ['plan.png']],
+    ])
+  })
+
+  test('when it was left while the other AI started', async () => {
+    const right = await twoTabs()
+    await slowly('startAgentSession', async () => {
+      await right.pick('Codex')
+      right.write('half and more')
+      await right.press(RIGHT_TAB, 0)
+    })
+    expect(right.input?.value).toBe('')
+    expect(await draftsOnRight(right)).toEqual([
+      ['', []],
+      ['half and more', ['plan.png']],
+    ])
     expect(live()).toEqual(['run-1', 'run-2'])
   })
 })
