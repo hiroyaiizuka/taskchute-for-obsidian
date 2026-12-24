@@ -4300,9 +4300,10 @@ export class AiTaskManager {
       }
       const wasActive = wasActiveBeforeRestore(record.status)
       const dispatcher = this.deps.terminal?.dispatcher
-      // Runs are chats now: a terminal an earlier release left has no screen to show it.
+      // Runs are chats now: an agent's terminal an earlier release left has no screen to show it.
+      const hasScreen = this.deps.chat === undefined || record.host === 'shell'
       const canAttachLiveTerminal =
-        this.deps.chat === undefined &&
+        hasScreen &&
         wasActive &&
         record.mode === 'terminal' &&
         typeof record.terminalSessionId === 'string' &&
@@ -4316,7 +4317,7 @@ export class AiTaskManager {
         record.errorMessage = INTERRUPTED_RUN_ERROR_MESSAGE
         normalizedActiveState = true
       }
-      if (this.deps.chat && wasActive && record.mode === 'terminal') endsTerminals = true
+      if (!hasScreen && wasActive && record.mode === 'terminal') endsTerminals = true
       // Only a session that is still running has something running in it.
       if (!canAttachLiveTerminal) clearShellTerminalName(record, this.shellTitles)
       // Never trust a stale pid. Persistent attach reports the broker-owned

@@ -1,0 +1,127 @@
+import fs from "node:fs"
+import path from "node:path"
+import type { Page } from "@playwright/test"
+import { expect, test } from "../../fixtures"
+import { TASK_FOLDER, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
+import { createNotes } from "../../helpers/vault"
+
+// Chats and terminals are tabs of one pane, so that a command the AI cannot run
+// itself is run beside the chat that gave it.
+
+const TASK = `${TASK_FOLDER}/Install tco.md`
+const ONE_LINE = '```bash\necho "tco $((3+1)).2.0"\n```'
+const TWO_LINES = "```sh\necho a_$((1+1))\necho b_$((2+2))\n```"
+const NOT_A_COMMAND = "```json\n{}\n```"
+
+const tab = (page: Page, name: string) => page.locator(".ai-chat__open-tab", { hasText: name })
+const tabNames = (page: Page) => page.locator(".ai-chat__open-tab-name").allInnerTexts()
+const screen = (page: Page) => page.locator(".ai-chat__terminal:not(.is-hidden) .xterm-rows").innerText()
+const input = (page: Page) => page.locator(".ai-chat__input")
+const putButtons = (page: Page) => page.locator(".ai-chat__to-terminal")
+
+function writePlainPrompt(home: string): void {
+  for (const file of [".zshrc", ".zprofile", ".bashrc", ".bash_profile"]) {
+    fs.writeFileSync(path.join(home, file), "PS1='~ $ '\n")
+  }
+}
+
+async function choose(page: Page, item: string): Promise<void> {
+  await page.locator(".ai-chat__new").click()
+  await page.locator(".menu-item", { hasText: item }).first().click()
+}
+
+async function startTask(page: Page, home: string, answer: string): Promise<void> {
+  writePlainPrompt(home)
+  await enableAiTasks(page, writeFakeAgent(home, { turns: [[reply(answer)]] }).cli)
+  await createNotes(page, {
+    [TASK]: ["---", "tags: [task]", `target_date: "${await todayKey(page)}"`, "ai_task: true", "ai_task_host: claude", "---", "", "## Prompt", "", "Install tco.", ""].join("\n"),
+  })
+  await openTaskChute(page)
+  await taskRow(page, TASK).locator(".play-stop-button").click()
+  await expect(page.locator(".ai-chat__reply pre").first()).toBeVisible({ timeout: 20_000 })
+}
+
+test("a command of the AI is put in a terminal, and runs once Enter is pressed", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  await startTask(page, home!, [ONE_LINE, TWO_LINES, NOT_A_COMMAND].join("\n\n"))
+  await expect(putButtons(page), "a block that is no command has no button").toHaveCount(2)
+  await input(page).fill("half written")
+
+  await putButtons(page).first().click()
+  await expect.poll(() => screen(page), { timeout: 20_000 }).toContain('echo "tco')
+  await page.waitForTimeout(500)
+  expect(await screen(page), "it waits for Enter").not.toContain("tco 4.2.0")
+  await page.keyboard.press("Enter")
+  await expect.poll(() => screen(page)).toContain("tco 4.2.0")
+
+  await tab(page, "Install tco").click()
+  await expect(input(page)).toHaveValue("half written")
+  await putButtons(page).nth(1).click()
+  await expect.poll(() => screen(page)).toContain("echo b_")
+  expect(await screen(page), "several lines wait too").not.toContain("a_2")
+  await page.keyboard.press("Enter")
+  await expect.poll(() => screen(page)).toContain("b_4")
+  expect(await tabNames(page), "an idle terminal is used again").toEqual(["Install tco", "Terminal"])
+})
+
+test("closing a chat's tab leaves its AI task going, and closing a terminal that runs something asks first", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  await startTask(page, home!, ONE_LINE)
+
+  await choose(page, "New terminal")
+  await expect.poll(() => screen(page), { timeout: 20_000 }).toContain("$")
+  await page.keyboard.type("sleep 300\n")
+  await expect(tab(page, "sleep")).toBeVisible({ timeout: 15_000 })
+  await tab(page, "Install tco").click()
+  await putButtons(page).first().click()
+  await expect.poll(() => tabNames(page), "a busy terminal is left alone").toHaveLength(3)
+
+  await tab(page, "sleep").click()
+  await tab(page, "sleep").locator(".ai-chat__open-tab-close").click()
+  await page.locator(".taskchute-confirm-modal").getByRole("button", { name: "Stop and close" }).click()
+  await expect(tab(page, "sleep")).toHaveCount(0)
+
+  await tab(page, "Terminal").click()
+  await expect.poll(() => screen(page), { timeout: 20_000 }).toContain("echo")
+  await page.keyboard.press("Control+C")
+  await page.keyboard.type("exit\n")
+  await expect.poll(() => tabNames(page), "a shell that ended takes its tab along").toEqual(["Install tco"])
+
+  await tab(page, "Install tco").locator(".ai-chat__open-tab-close").click()
+  await expect(page.locator(".ai-chat__open-tab")).toHaveCount(0)
+  expect(await rowState(taskRow(page, TASK))).toBe("running")
+  await page.locator(".ai-chat__row:not(.is-hidden)", { hasText: "Install tco" }).click()
+  await expect(tab(page, "Install tco")).toBeVisible()
+})
+
+test("a terminal goes on after Obsidian reloads", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  writePlainPrompt(home!)
+  const agent = writeFakeAgent(home!)
+  const openPane = async () => {
+    await enableAiTasks(page, agent.cli)
+    await openTaskChute(page)
+    await page.evaluate(async () => {
+      interface Leaf { setViewState(state: { type: string }): Promise<void> }
+      const workspace = window.app.workspace as unknown as { getLeavesOfType(type: string): Leaf[]; getRightLeaf(split: boolean): Leaf; revealLeaf(leaf: Leaf): Promise<void> }
+      const leaf = workspace.getLeavesOfType("taskchute-ai-chat")[0] ?? workspace.getRightLeaf(false)
+      await leaf.setViewState({ type: "taskchute-ai-chat" })
+      await workspace.revealLeaf(leaf)
+    })
+  }
+  await openPane()
+  await choose(page, "New terminal")
+  await expect.poll(() => screen(page), { timeout: 20_000 }).toContain("$")
+  await page.keyboard.type("export KEPT=yes; echo set_$((40+2))\n")
+  await expect.poll(() => screen(page)).toContain("set_42")
+  await page.waitForTimeout(800)
+
+  await page.reload()
+  await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
+  await openPane()
+  await tab(page, "Terminal").click()
+  await expect.poll(() => screen(page), { timeout: 20_000 }).toContain("set_42")
+  await page.keyboard.type("echo again_$KEPT\n")
+  await expect.poll(() => screen(page)).toContain("again_yes")
+})

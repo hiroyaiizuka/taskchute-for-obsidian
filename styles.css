@@ -12259,9 +12259,14 @@ button.goals-view__to-tree:hover {
    --------------------------------------------------------------------------- */
 
 .workspace-leaf-content .view-content.ai-chat {
-  display: flex;
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
   padding: 0;
   overflow: hidden;
+}
+
+.workspace-leaf-content .view-content.ai-chat.is-wide.is-chat {
+  grid-template-columns: 280px minmax(0, 1fr);
 }
 
 .ai-chat__row.is-hidden,
@@ -12274,9 +12279,11 @@ button.goals-view__to-tree:hover {
   display: none;
 }
 
-.ai-chat > * {
-  flex: 1 1 0;
+.ai-chat > .ai-chat__list,
+.ai-chat > .ai-chat__chat {
+  grid-row: 2;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }
@@ -12287,13 +12294,88 @@ button.goals-view__to-tree:hover {
 }
 
 .ai-chat.is-wide.is-chat > .ai-chat__list {
-  flex: 0 0 280px;
   border-inline-end: 1px solid var(--divider-color);
 }
 
-.ai-chat.is-wide .ai-chat__back,
-.ai-chat.is-wide .ai-chat__new {
+.ai-chat.is-wide.is-chat .ai-chat__back {
   display: none;
+}
+
+/* What is open, over the list and the chat */
+
+.ai-chat__tabs {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: var(--size-2-2);
+  height: 37px;
+  padding: 0 var(--size-4-2);
+  border-bottom: 1px solid var(--divider-color);
+}
+
+.ai-chat__open-tabs {
+  display: flex;
+  flex: 0 1 auto;
+  gap: var(--size-2-1);
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ai-chat__open-tab {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 76px;
+  max-width: 190px;
+  border-radius: var(--radius-s);
+}
+
+.ai-chat__open-tab:hover {
+  background-color: var(--background-modifier-hover);
+}
+
+.ai-chat__open-tab.is-active,
+.ai-chat .ai-chat__tabs > button.ai-chat__icon-button.is-active {
+  background-color: var(--background-modifier-active-hover);
+}
+
+.ai-chat button.ai-chat__open-tab-button {
+  flex: 1 1 auto;
+  justify-content: flex-start;
+  gap: var(--size-4-2);
+  min-width: 0;
+  height: 26px;
+  padding: 0 var(--size-4-2);
+  background: transparent;
+  box-shadow: none;
+}
+
+.ai-chat__open-tab-icon {
+  display: flex;
+  flex: none;
+}
+
+.ai-chat__open-tab-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-chat__open-tab.is-active .ai-chat__open-tab-name {
+  color: var(--text-normal);
+}
+
+/* Only where it is wanted: a narrow tab keeps its room for the name. */
+.ai-chat .ai-chat__open-tab:not(.is-active, :hover, :focus-within) > button.ai-chat__open-tab-close {
+  display: none;
+}
+
+.ai-chat button.ai-chat__icon-button.ai-chat__open-tab-close {
+  width: 22px;
 }
 
 /* The list */
@@ -12580,7 +12662,35 @@ button.goals-view__to-tree:hover {
 .ai-chat__chat {
   --ai-chat-gutter: max(var(--size-4-5), calc((100% - 720px) / 2));
 
+  position: relative;
   background-color: var(--background-primary);
+}
+
+.ai-chat__body {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* Over the chat, which keeps its place under it */
+.ai-chat__terminals {
+  position: absolute;
+  inset: 0;
+  display: none;
+}
+
+.ai-chat.is-terminal .ai-chat__terminals {
+  display: flex;
+}
+
+.ai-chat__terminal {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.ai-chat__terminal.is-hidden {
+  display: none;
 }
 
 .ai-chat__messages {
@@ -12669,6 +12779,21 @@ button.goals-view__to-tree:hover {
   top: var(--size-2-2);
   inset-inline-end: var(--size-2-2);
   opacity: 0;
+}
+
+/* A command is there to be put in a terminal: its button is always in sight, under it. */
+.ai-chat .ai-chat__code > button.ai-chat__icon-button.ai-chat__to-terminal {
+  position: static;
+  display: flex;
+  gap: var(--size-2-3);
+  width: auto;
+  margin-top: var(--size-4-2);
+  padding: 0 var(--size-4-2);
+  border: 1px solid var(--background-modifier-border);
+  color: var(--text-muted);
+  font-family: var(--font-interface);
+  font-size: var(--font-ui-smaller);
+  opacity: 1;
 }
 
 .ai-chat__code:hover > button.ai-chat__icon-button,

@@ -6,7 +6,7 @@ import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import type { ChatAttachment, ChatItem, ChatToolStatus } from '@/features/ai-task/chat/ChatTranscript'
 import { splitReply, type ReplyBlock } from '@/features/ai-task/chat/replyBlocks'
 import { chatAgentName, permissionText, toolTitle } from '@/features/ai-task/chat/chatWording'
-import { copyButton, textButton, workingDots } from './chatDom'
+import { copyButton, iconButton, textButton, workingDots } from './chatDom'
 import { lineDiff } from './lineDiff'
 import { removeMarks, safeMarkdown } from './safeMarkdown'
 import { vaultPathOfLink } from './vaultLink'
@@ -39,6 +39,8 @@ const PLAN_ICONS: Record<PlanEntry['status'], string> = {
 
 /** The user has scrolled away from the end when it is further than this. */
 const END_DISTANCE = 40
+/** Code blocks in these are for a terminal. */
+const COMMAND_LANGUAGES = new Set(['bash', 'sh', 'zsh', 'shell', 'console', 'fish', 'powershell'].map((name) => `language-${name}`))
 
 interface Drawn {
   item: ChatItem
@@ -65,6 +67,8 @@ export class ChatMessages extends Component {
     private readonly conversation: ChatConversation,
     /** Draws what a Bot wrote for the pane; without it, it is shown as it is. */
     private readonly drawBlock?: (el: HTMLElement, block: ReplyBlock, blockId: string) => void,
+    /** Puts a command in a terminal, for the person to run; undefined where there is no terminal. */
+    private readonly toTerminal?: (command: string) => void,
   ) {
     super()
     this.el = parent.createDiv({ cls: 'ai-chat__messages' })
@@ -194,10 +198,21 @@ export class ChatMessages extends Component {
         pre.querySelector('.copy-code-button')?.remove()
         pre.addClass('ai-chat__code')
         copyButton(pre, () => pre.querySelector('code')?.textContent ?? '')
+        this.terminalButton(pre)
       }
       body.replaceChildren(...Array.from(next.childNodes))
       this.follow()
     })
+  }
+
+  private terminalButton(pre: HTMLElement): void {
+    const { toTerminal } = this
+    const code = pre.querySelector('code')
+    if (!toTerminal || !code || !Array.from(code.classList).some((name) => COMMAND_LANGUAGES.has(name))) return
+    pre.addClass('has-command')
+    const button = iconButton(pre, 'square-terminal', t('aiChat.toTerminalHint', 'Put in the terminal. Enter runs it.'), () => toTerminal(code.textContent ?? ''))
+    button.addClass('ai-chat__to-terminal')
+    button.createSpan({ text: t('aiChat.toTerminal', 'Put in terminal') })
   }
 
   private split(text: string): ReturnType<typeof splitReply> {

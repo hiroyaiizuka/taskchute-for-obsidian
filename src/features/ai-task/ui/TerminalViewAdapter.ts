@@ -136,6 +136,11 @@ export interface TerminalViewAdapterLike {
    */
   snapshotTextAfterWrites?(): Promise<string>
   focus(): void
+  /**
+   * Put a text on the command line without running it; false, and nothing is
+   * put there, when the shell would run its lines at once.
+   */
+  putText?(text: string): boolean
   dispose(): void
 }
 
@@ -705,6 +710,18 @@ class XtermTerminalViewAdapter implements TerminalViewAdapterLike {
       settle()
       throw error
     }
+  }
+
+  putText(text: string): boolean {
+    const { terminal } = this
+    if (!terminal) return false
+    const { bracketedPasteMode } = terminal.modes
+    // Nothing in it may press a key, or end the paste to be run.
+    const plain = text.replace(/\r\n?/g, '\n').replace(/[^\P{Cc}\n\t]/gu, '').trim()
+    if (bracketedPasteMode) terminal.paste(plain)
+    else if (plain.includes('\n')) return false
+    else terminal.paste(plain.replace(/\t/g, ' '))
+    return true
   }
 
   onData(callback: (data: string) => void): () => void {
