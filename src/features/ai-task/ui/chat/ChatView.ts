@@ -542,12 +542,16 @@ export class ChatView extends ItemView {
     for (const pane of this.terminals.values()) pane.show(false)
   }
 
-  /** The terminal used last, or another one, whose shell is known to be at its prompt. */
+  /** The terminal used last, or another one, whose shell is known to be at its prompt, with nothing put there before. */
   private async freeTerminal(): Promise<string | undefined> {
     const ids = this.tabs.filter(({ kind }) => kind === 'terminal').map(({ id }) => id)
     for (const id of ids.sort((left, right) => Number(right === this.lastTerminal) - Number(left === this.lastTerminal))) {
       const sample = await this.manager?.probeShell(id)
-      if (sample?.program === null && this.manager?.getRun(id)?.status === 'running') return id
+      if (sample?.program !== null || this.manager?.getRun(id)?.status !== 'running') continue
+      const pane = this.terminalPane(id)
+      if (!pane || pane.holdsCommand) continue
+      pane.holdsCommand = true
+      return id
     }
     return undefined
   }

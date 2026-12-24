@@ -497,3 +497,43 @@ describe('where it takes a moment to tell whether terminals work, as on Windows'
     expect(Array.from(pane.addMenu().keys())).not.toContain('New terminal')
   })
 })
+
+describe('a command after another one', () => {
+  const put = async (command: number): Promise<void> => {
+    await pane.press('A')
+    pane.putButtons[command].click()
+    await settle(5000)
+  }
+  const lines = (): string[][] => screens.map(({ puts }) => puts)
+
+  beforeEach(async () => {
+    pane.replies.set('A', '```bash\nnpm install\n```\n```bash\ncd site\nnpm test\n```')
+    await pane.openPast('A')
+    pane.putButtons[0].click()
+    await settle(5000)
+  })
+
+  test('goes to a new terminal while the first one still waits for Enter', async () => {
+    await put(1)
+    expect(lines()).toEqual([['npm install\n'], ['cd site\nnpm test\n']])
+    expect(pane.screen).toBe('terminal Terminal 2')
+  })
+
+  test('goes to the same terminal once Enter was pressed there', async () => {
+    screens[0].type('\r')
+    await put(1)
+    expect(lines()).toEqual([['npm install\n', 'cd site\nnpm test\n']])
+    await put(0)
+    expect(lines()).toEqual([['npm install\n', 'cd site\nnpm test\n'], ['npm install\n']])
+  })
+
+  test('that is pressed before the first has arrived does not join it on its line', async () => {
+    screens[0].type('\r')
+    await pane.press('A')
+    const [first, second] = pane.putButtons
+    first.click()
+    second.click()
+    await settle(5000)
+    expect(lines()).toEqual([['npm install\n', 'npm install\n'], ['cd site\nnpm test\n']])
+  })
+})

@@ -9,6 +9,8 @@ const READY_AFTER_MS = 4000
 
 /** A terminal with a plain shell. Its screen stays, hidden, while another tab is open. */
 export class TerminalPane {
+  /** A command was put on its line, or is about to be, and Enter was not pressed since. */
+  holdsCommand = false
   private readonly el: HTMLElement
   private readonly adapter: TerminalViewAdapterLike
   private readonly unwatch: (() => void)[]
@@ -33,7 +35,10 @@ export class TerminalPane {
         window.clearTimeout(quiet)
         quiet = window.setTimeout(isReady, QUIET_MS)
       }),
-      adapter.onData((data) => manager.sendTerminalInput(id, data)),
+      adapter.onData((data) => {
+        if (data.endsWith('\r')) this.holdsCommand = false
+        manager.sendTerminalInput(id, data)
+      }),
       () => window.clearTimeout(quiet),
     ]
   }
@@ -47,8 +52,10 @@ export class TerminalPane {
 
   /** Puts the command on the command line, for the person to run; false when the shell would run it at once. */
   async put(command: string): Promise<boolean> {
+    this.holdsCommand = true
     await this.ready
     const put = this.adapter.putText?.(command) ?? false
+    this.holdsCommand = put
     if (!this.el.hasClass('is-hidden')) this.adapter.focus()
     return put
   }
