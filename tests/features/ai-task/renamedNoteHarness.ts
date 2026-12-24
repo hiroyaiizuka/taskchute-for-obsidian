@@ -347,6 +347,7 @@ export class Obsidian {
     this.vault.silence()
     if (!crash) this.window.manager.prepareForRendererReload()
     if (loseAiRuns) this.device.stored.clear()
+    resetAiTaskObsidianLinkRuntimeOwnershipForTests()
     this.window = this.device.openWindow()
     this.plugin = this.createPlugin()
     if (view) await this.openView()

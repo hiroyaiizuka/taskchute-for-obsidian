@@ -2716,6 +2716,50 @@ describe('TaskChuteView with a real AI manager', () => {
       expect(window.children).toHaveLength(1)
     })
 
+    /** An AI of the row's timer ends on its own, while the one started above is at work. */
+    const endAnotherAi = async () => {
+      const onChange = jest.spyOn(window.manager, 'onChange')
+      ;(view as unknown as { watchLinkedAiRunExits(): void }).watchLinkedAiRunExits()
+      const [listener] = onChange.mock.calls[0]
+      const run = makeRecord({ id: `ended-${Math.random()}`, instanceId: ai.instanceId, taskPath: ai.task.path })
+      listener(run, 'update')
+      listener({ ...run, status: 'succeeded' }, 'update')
+      for (let i = 0; i < 5; i++) await flushPromises()
+    }
+
+    test('the timers another AI ends with do not stop this one', async () => {
+      ai.instanceId = 'linked-ai-2'
+      rename()
+
+      await endAnotherAi()
+
+      expect([human.state, ai.state]).toEqual(['done', 'done'])
+      expect(window.children[0].killed).toEqual([])
+      expect(window.manager.getRuns()).toMatchObject([{ status: 'running' }])
+    })
+
+    test('nor does the human task, when it passes that stop on to a second row', async () => {
+      const second = { ...ai, task: ai.task }
+      ai.instanceId = 'linked-ai-2'
+      view.taskInstances = [human, ai, second]
+      rename()
+
+      await endAnotherAi()
+
+      expect([human.state, ai.state, second.state]).toEqual(['done', 'done', 'done'])
+      expect(window.children[0].killed).toEqual([])
+    })
+
+    test('such a timer still stops an AI of the note as it is named now', async () => {
+      const stop = jest.spyOn(window.manager, 'requestStopForTask')
+      ai.instanceId = 'linked-ai-2'
+      rename()
+
+      await endAnotherAi()
+
+      expect(stop.mock.calls).toContainEqual([RENAMED, expect.objectContaining({ evenIfRenamed: false })])
+    })
+
     test.each(['the AI task', 'the human task'])('■ on %s stops the AI', async (row) => {
       rename()
 

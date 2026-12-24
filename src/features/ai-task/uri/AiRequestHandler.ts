@@ -2,7 +2,7 @@ import { formatDate } from '@/utils/date'
 import type { AiRunRecord } from '../types'
 import { currentRunId, currentTurnStartedAt, hadRunId } from '../services/aiRunTurns'
 import { CLI_ENDED_AT } from '../services/cliExit'
-import { findActiveRunByTaskId, holdsTask, isTimerTakenOver } from '../services/taskRunOwner'
+import { findActiveRunByTaskId, holdsTask, isTimerOfRun } from '../services/taskRunOwner'
 import {
   AI_REQUEST_SCHEMA_VERSION,
   type AiRequest,
@@ -71,7 +71,7 @@ export interface AiRequestHost {
   startAiTask(taskId: string): Promise<AiRequestStartOutcome>
   /** ■ on every running timer of the note, or on `only` one, whose AI is left to `stopped`. */
   stopTaskTimers(taskPath: string, only?: OnlyTimer): Promise<'done' | 'no-view'>
-  /** × on these finished runs' tabs, wherever they are shown. */
+  /** Puts these finished runs' tabs away, wherever they are shown. Unlike ×, it leaves a timer that is still on. */
   closeRunTabs(runIds: readonly string[]): void
 }
 
@@ -238,25 +238,25 @@ export class AiRequestHandler {
     const replaced = () => failure('run_replaced', 'That run or its timer is no longer the one at work.', task)
     const stopping = run?.status === 'stopping'
     // Obsidian closing ended the AI, not its timer.
-    const cutOff = run?.status === 'interrupted' && !isTimerTakenOver(run, manager.getRuns())
+    const cutOff = run?.status === 'interrupted'
     const timers = await this.timersOf(task.path)
     if (!run || !(stopping || cutOff ? timers.length > 0 : holdsTask(run))) {
       return timers.length > 0 || (!stopping && manager.hasTaskRunLifecycle(task.path))
         ? replaced()
         : { ok: true, reason: 'not_running', task: taskInfo(task), runs: [], timers: [] }
     }
-    const own = timers.filter((entry) => run.instanceId !== undefined && entry.instanceId === run.instanceId)
+    const own = timers.filter((entry) => isTimerOfRun(entry, run, manager.getRuns()))
     // Two days can hold one id, and a start can be edited: the run is of the day it began on.
     const timer = own.length < 2 ? own[0] : own.find((entry) => entry.date === formatDate(new Date(run.startedAt)))
     if (!timer || (asked && (asked.instanceId !== timer.instanceId || asked.startedAt !== Date.parse(timer.startTime)))) {
       return replaced()
     }
     // An AI told to stop may be gone before its timer is stopped.
-    const atWork = () => currentRunId(run) === runId && (cutOff || holdsTask(run) || run.status === 'stopped')
+    const atWork = () => currentRunId(run) === runId && (cutOff ? isTimerOfRun(timer, run, manager.getRuns()) : holdsTask(run) || run.status === 'stopped')
     const aiAtWork = () => atWork() && holdsTask(run) && run.status !== 'stopping'
     // A row can be played again while its AI stops: a run's own timer starts before its AI.
     // One that joined the AI at work (▶) starts after it, and is refused here too.
-    if (!aiAtWork() && Date.parse(timer.startTime) > currentTurnStartedAt(run)) return replaced()
+    if (!cutOff && !aiAtWork() && Date.parse(timer.startTime) > currentTurnStartedAt(run)) return replaced()
     let timerStopped = false
     const stopped = () => {
       timerStopped = true

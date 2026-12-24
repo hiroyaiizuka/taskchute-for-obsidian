@@ -62,7 +62,6 @@ function timer(task: AiRequestTaskNote, instanceId: string): AiRequestRunningTim
 class FakeManager implements AiRequestManager {
   runs: AiRunRecord[] = []
   pendingStarts = new Set<string>()
-  /** Interrupted by a restart and not yet settled by a TaskChute view. */
   stopRun = jest.fn((runId: string) => {
     const record = this.getRun(runId)
     if (record) record.status = 'stopping'

@@ -4,6 +4,7 @@ import { resolveTaskDisplayTitle } from '@/utils/taskDisplayTitle'
 import type { AiRunRecord } from '../types'
 import type { AiTaskManager } from './AiTaskManager'
 import { readAiTaskConfig } from './AiTaskFrontmatterReader'
+import { isTimerTakenOver } from './taskRunOwner'
 import {
   matchesObsidianTaskTitle,
   readObsidianTaskLinkConfig,
@@ -99,14 +100,18 @@ export class AiTaskLinkSync {
     const partner = inst.state === 'running' ? this.partnerOf(inst) : undefined
     if (!partner?.task.file) return
     this.renamedTimers.set(inst.instanceId, partner.task.file)
-    this.linkRun(inst)
+    this.linkRun(inst, partner)
   }
 
-  private linkRun(human: TaskInstance): void {
+  /** Obsidian may have ended the AI of `partner`, and left its timer. */
+  private linkRun(human: TaskInstance, partner?: TaskInstance): void {
     const aiNote = this.renamedTimers.get(human.instanceId)
     if (!aiNote) return
     const manager = this.host.getAiManager?.()
-    const run = manager?.getRuns().find((run) => run.endedAt === undefined && run.taskPath === aiNote.path)
+    const runs = (manager?.getRuns() ?? []).filter((run) => run.taskPath === aiNote.path)
+    const run =
+      runs.find((run) => run.status === 'interrupted' && run.instanceId === partner?.instanceId && !isTimerTakenOver(run, runs)) ??
+      runs.find((run) => run.endedAt === undefined)
     if (run) manager?.linkTimer?.(run.id, human.instanceId)
   }
 

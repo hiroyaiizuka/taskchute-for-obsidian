@@ -104,7 +104,7 @@ import {
 } from "@/features/ai-task/services/AiTaskManager"
 import { AiBinaryNotFoundError } from "@/features/ai-task/services/BinaryLocator"
 import { readAiTaskConfig } from "@/features/ai-task/services/AiTaskFrontmatterReader"
-import { holdsTask, isTimerTakenOver } from "@/features/ai-task/services/taskRunOwner"
+import { holdsTask, isTimerOfRun, isTimerTakenOver } from "@/features/ai-task/services/taskRunOwner"
 import {
   isSkipPermissionsAllowedOnThisDevice,
   resolveSkipPermissionsForRun,
@@ -1940,11 +1940,9 @@ export class TaskChuteView
 
   /** Stops the timer a chat was started with, also one of another day. */
   async stopTaskOfRun(record: AiRunRecord): Promise<void> {
-    if (!holdsTask(record)) {
-      const own = await this.timerOfEndedRun(record)
-      if (own) await this.stopInstance(own)
-      return
-    }
+    const own = await this.timerOfRun(record)
+    if (own) await this.stopInstance(own)
+    if (own || !holdsTask(record)) return
     const visibleTarget = this.findRunningInstanceForAiRun(record)
     if (visibleTarget) {
       await this.stopInstance(visibleTarget)
@@ -1960,11 +1958,12 @@ export class TaskChuteView
     }
   }
 
-  /** The timer a run was started with, still going without its AI. Any other timer of the note is not its own. */
-  private async timerOfEndedRun(record: AiRunRecord): Promise<TaskInstance | undefined> {
+  /** The timer a run was started with, of any day. Any other timer of the note is not its own. */
+  private async timerOfRun(record: AiRunRecord): Promise<TaskInstance | undefined> {
     const { instanceId } = record
-    if (!instanceId || isTimerTakenOver(record, this.plugin.aiTaskManager?.getRuns() ?? [])) return undefined
-    const timer = (await this.runningTasksService.loadAll()).find((saved) => saved.instanceId === instanceId)
+    const timers = await this.runningTasksService.loadAll()
+    const runs = this.plugin.aiTaskManager?.getRuns() ?? []
+    const timer = timers.find((saved) => isTimerOfRun(saved, record, runs))
     if (!timer) return undefined
     return this.taskInstances.find((instance) =>
       instance.state === 'running' && instance.instanceId === instanceId &&
@@ -3498,7 +3497,7 @@ export class TaskChuteView
     const cutOff = sessionId === undefined ? undefined : runs.find((record) =>
       record.status === 'interrupted' && record.taskPath === path && record.host === choice.host &&
       record.sessionId === sessionId && !isTimerTakenOver(record, runs))
-    const own = cutOff && await this.timerOfEndedRun(cutOff)
+    const own = cutOff && await this.timerOfRun(cutOff)
     if (!own) return this.aiTaskStarter.start(taskId, choice, { file, path, current })
     // Obsidian closing left this timer without its AI. A timer of another day comes without its note.
     const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter ?? {}
@@ -3509,6 +3508,7 @@ export class TaskChuteView
     // ■ may have been pressed meanwhile.
     if (preflight.kind !== 'ready' || !await this.isTimerSaved(row)) return 'not-started'
     const record = await this.startAiRunWithManager(row, manager, { show: true }, preflight.prepared)
+    if (record && cutOff.linkedInstanceId) manager.linkTimer?.(record.id, cutOff.linkedInstanceId)
     return record ? 'started' : 'not-started'
   }
 
@@ -3883,7 +3883,6 @@ export class TaskChuteView
     // A reload during the stop can read the log before this run is in it, and lists the task as not started.
     const ofShownDay = !inst.date || inst.date === this.getCurrentDateString()
     if (stopped && ofShownDay && !this.isClosingOrClosed && !this.taskInstances.includes(inst)) {
-      // Not through reloadTasksAndRestore: it waits for AI run repairs, and this stop can be part of one.
       await this.taskReloadCoordinator.reloadTasksAndRestore({
         runBoundaryCheck: false, clearDayStateCache: 'none', queueIfInProgress: true,
       })

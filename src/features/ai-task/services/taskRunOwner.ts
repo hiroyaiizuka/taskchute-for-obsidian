@@ -28,6 +28,20 @@ export function isTimerTakenOver(run: AiRunRecord, runs: readonly AiRunRecord[])
 }
 
 /**
+ * Whether `timer` is the one a run was started with, and still its own. The
+ * same row timed again, here or on another device, has the same id: that is
+ * after Obsidian cut the run off. An earlier release may not have saved when.
+ */
+export function isTimerOfRun(
+  timer: { instanceId?: string; startTime: string },
+  run: AiRunRecord,
+  runs: readonly AiRunRecord[],
+): boolean {
+  if (run.instanceId === undefined || timer.instanceId !== run.instanceId || isTimerTakenOver(run, runs)) return false
+  return run.status !== 'interrupted' || Date.parse(timer.startTime) <= (run.endedAt ?? run.startedAt)
+}
+
+/**
  * Whether the note at `taskPath` is the one `owner` was made from, renamed
  * since or not. A copy of a note has the same taskId, so the taskId counts
  * only once the old path is empty and no third note has it. A note Obsidian

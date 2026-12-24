@@ -2,11 +2,13 @@ import path from "node:path"
 import { expect, test } from "../../fixtures"
 import {
   PLUGIN_ID,
+  TASK_FOLDER,
   aiRuns,
   completedTaskPaths,
   createLinkedPair,
   enableAiTasks,
   openTaskChute,
+  readRunningTaskPaths,
   rowState,
   showBoard,
   taskRow,
@@ -63,6 +65,46 @@ test.describe("Keep the timer of an AI task when Obsidian closes", () => {
       expect((await completedTaskPaths(obsidian.vaultDir)).sort()).toEqual([aiPath, humanPath].sort())
     })
   }
+
+  test("the human task renamed before Obsidian closed still ends its AI once that was gone on with", async ({ obsidian, home }) => {
+    test.setTimeout(180_000)
+    const agent = writeFakeAgent(home!, { turns: [[reply("One."), "until-stopped"], [reply("Two.")]] })
+    await enableAiTasks(obsidian.page, agent.cli)
+    await showBoard(obsidian.page, "mixed")
+    const { humanPath, aiPath } = await createLinkedPair(obsidian.page)
+    const renamedPath = `${TASK_FOLDER}/Send report.md`
+    const timed = async () => (await readRunningTaskPaths(obsidian.vaultDir)).sort()
+    const states = async () => [await rowState(taskRow(obsidian.page, renamedPath)), await rowState(taskRow(obsidian.page, aiPath))]
+    await openTaskChute(obsidian.page)
+    await taskRow(obsidian.page, humanPath).locator(".play-stop-button").click()
+    await expect(obsidian.page.locator(".ai-chat__reply")).toHaveText("One.", { timeout: 20_000 })
+    await obsidian.page.evaluate(async ([from, to]) => {
+      const app = window.app as unknown as {
+        vault: { getAbstractFileByPath(path: string): unknown }
+        fileManager: { renameFile(file: unknown, path: string): Promise<void> }
+      }
+      await app.fileManager.renameFile(app.vault.getAbstractFileByPath(from), to)
+    }, [humanPath, renamedPath] as const)
+    await expect.poll(timed).toEqual([aiPath, renamedPath].sort())
+
+    await obsidian.reopen()
+    const { page } = obsidian
+    await enableAiTasks(page, agent.cli)
+    await showBoard(page, "mixed")
+    await openTaskChute(page)
+    await expect.poll(states, { timeout: 20_000 }).toEqual(["running", "running"])
+    await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+    await page.locator(".ai-chat__row[data-run]", { hasText: "AI review" }).click()
+    await page.getByRole("button", { name: "Continue", exact: true }).click()
+    await expect(page.locator(".ai-chat__reply").last()).toHaveText("Two.", { timeout: 20_000 })
+    await expect.poll(() => aiRuns(page)).toEqual([{ taskPath: aiPath, status: "running" }])
+
+    await taskRow(page, renamedPath).locator(".play-stop-button").click()
+    await expect.poll(states).toEqual(["done", "done"])
+    await expect.poll(timed).toEqual([])
+    await expect.poll(async () => (await aiRuns(page)).filter(({ status }) => status === "running")).toEqual([])
+    expect((await completedTaskPaths(obsidian.vaultDir)).sort()).toEqual([aiPath, renamedPath].sort())
+  })
 
   test("the × of the chat's tab ends what Obsidian left timed, without a question", async ({ obsidian, home }) => {
     test.setTimeout(120_000)
