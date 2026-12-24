@@ -521,6 +521,7 @@ export class ChatConversation {
       }
       this.unsent = null
       this.addError(error)
+      this.deps.onEvent?.({ kind: 'result', isError: true })
       this.setPhase({ kind: 'idle' })
       return
     }

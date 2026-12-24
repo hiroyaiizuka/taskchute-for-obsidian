@@ -8,7 +8,7 @@ import { createIconSpan } from '@/ui/icons'
 import { renderAiAgentIcon } from '../agentIcons'
 import { iconButton } from './chatDom'
 
-/** A chat that has an agent now, or was cut off with Obsidian. */
+/** A chat that has an agent now, or had one when Obsidian closed. */
 export interface ActiveChat extends ChatPlace {
   runId: string
   host: AiTaskHost
