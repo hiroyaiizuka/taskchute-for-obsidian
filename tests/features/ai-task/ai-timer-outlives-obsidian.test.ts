@@ -357,6 +357,18 @@ describe('× on a chat', () => {
     expect(live()).toEqual([])
   })
 
+  test('of an AI linked to a human task ends both', async () => {
+    app.humanTask('Write', 'tc-write')
+    app.linkedRoutine('Report', 'tc-report', 'Write')
+    await app.openView()
+    await app.play(WRITE)
+    app.wait(40)
+    await reopen(20)
+    await closeChat(cutOff())
+    expect(timers()).toEqual([])
+    expect(logged()).toEqual(['Report 60', 'Write 60'])
+  })
+
   test('whose timer a later run took over leaves that run alone', async () => {
     await startReport()
     app.wait(40)
