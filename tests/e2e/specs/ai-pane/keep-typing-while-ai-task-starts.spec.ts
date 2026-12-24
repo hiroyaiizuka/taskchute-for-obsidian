@@ -176,7 +176,8 @@ test.describe("Go on writing in a note while an AI task starts at its time", () 
     const { page } = obsidian
     const claude = writeCountedClaude(home!)
     await enableAiTasks(page, claude.cli, "terminal")
-    await createNotes(page, { "Notes/List.md": "" })
+    // The editor shows what is below the frontmatter: nothing yet.
+    await createNotes(page, { "Notes/List.md": "---\nkind: draft\n---\n" })
     await openTaskChute(page)
     await addDue(page, DUE_BEFORE)
     await check(page)
