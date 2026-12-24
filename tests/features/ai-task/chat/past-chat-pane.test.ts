@@ -722,6 +722,28 @@ describe('a new chat is stopped before its AI got a message, so that it cannot b
     expect(pane.input.value).toBe('one')
   })
 
+  test('it stays in its tab beside the list when no new chat starts, and nothing else is on screen', async () => {
+    const run = await begin('it is starting', 'one')
+    await ways['under another tab'](run)
+    jest.mocked(Notice).mockClear()
+    const manager = pane.manager as AiTaskManager
+    let starts = 0
+    const start = jest.spyOn(manager, 'startAgentSession').mockImplementation(() => {
+      starts += 1
+      // One that tries again and again would never let go.
+      return starts < 5 ? Promise.reject(new Error('no such folder')) : new Promise(() => undefined)
+    })
+    await pane.press('B', 'close')
+    await settle(400)
+    expect([starts, pane.screen, pane.tabs.length]).toEqual([1, 'list', 1])
+    expect(jest.mocked(Notice).mock.calls).toEqual([['Could not start the chat: no such folder']])
+
+    start.mockRestore()
+    await pane.press(other())
+    await settle(400)
+    expect(pane.input.value).toBe('one')
+  })
+
   test('its tab goes away with nothing in it, and does not come back', async () => {
     const run = await begin('it is starting')
     await pane.press('B')
@@ -747,6 +769,21 @@ test('what was sent to a Bot is in a new chat with the same Bot', async () => {
   await settle(400)
   expect(pane.input.value).toBe('one')
   expect(pane.manager?.getRuns().map(({ origin }) => origin?.bot)).toEqual(['Bots/Rei'])
+})
+
+test.each([
+  ['the list', [], 'list'],
+  ['the tab beside it', ['A'] as const, 'chat A'],
+])('%s is on screen when a new chat does not start, and the chat on screen was closed meanwhile', async (_what, beside, screen) => {
+  for (const name of [...beside, 'B']) await pane.openPast(name)
+  let fail!: (error: Error) => void
+  jest.spyOn(pane.manager as AiTaskManager, 'startAgentSession').mockReturnValue(new Promise((_resolve, reject) => (fail = reject)))
+  await pane.pick('Claude')
+  await pane.press('B', 'close')
+  fail(new Error('no such folder'))
+  await settle(400)
+  expect([pane.screen, pane.tabs]).toEqual([screen, beside])
+  expect(jest.mocked(Notice)).toHaveBeenCalledTimes(1)
 })
 
 test('closed tabs of chats that can be opened otherwise do not come back with the pane', async () => {

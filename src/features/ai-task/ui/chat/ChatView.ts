@@ -453,9 +453,9 @@ export class ChatView extends ItemView {
     if (tab.resuming || tab.draft) this.closed.add(tab)
   }
 
-  /** Where nothing is left on screen, and nothing is about to be: the tab at this place, or the list. */
-  private fillScreen(at = this.tabs.length): void {
-    const next = this.tabs[at] ?? this.tabs[at - 1]
+  /** Where nothing is left on screen, and nothing is about to be: the tab at this place, or the list. A tab that failed would only try again. */
+  private fillScreen(at = this.tabs.length, failed?: ChatTab): void {
+    const next = failed ? undefined : (this.tabs[at] ?? this.tabs[at - 1])
     const isEmpty = this.contentEl.hasClass('is-chat') && !this.terminal && !this.conversation && !this.elsewhere
     if (!isEmpty || this.opening) this.drawTabs()
     else if (next) void this.openTab(next.id)
@@ -722,7 +722,7 @@ export class ChatView extends ItemView {
       (error: unknown) => {
         isLast()
         notifyFailure(error)
-        this.fillScreen()
+        this.fillScreen(undefined, from)
       },
     )
   }
