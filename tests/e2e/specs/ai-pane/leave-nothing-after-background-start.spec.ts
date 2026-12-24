@@ -187,7 +187,7 @@ test.describe("Start AI tasks at their time and leave nothing behind", () => {
       await expect.poll(() => agent.messages().length).toBe(1)
       await expectNothingLeft(page, 1)
       expect(agent.messages().length).toBe(1)
-      expect(await startedPaths(page)).toEqual([DUE])
+      expect(await aiRuns(page)).toEqual([{ taskPath: DUE, status: "running" }])
       expect(await readRunningTaskPaths(vaultDir)).toEqual([DUE])
     })
   }
