@@ -515,12 +515,12 @@ export class ChatView extends ItemView {
     manager.startAgentSession({ host: wanted, cwd: folder, name: '', prompt: send ?? '', project, bot }).then(
       (record) => {
         open(record.id)
+        if (leaves && shownId !== undefined) this.drafts.delete(shownId)
         // The other empty chat is of no use any more.
         for (const { id } of unsent) {
-          if (isShownElsewhere(id, this)) continue
+          if (isShownElsewhere(id, this) || isHalfWritten(id)) continue
           manager.stopRun(id)
           this.openTabs?.close(id)
-          this.drafts.delete(id)
         }
         this.tabs?.render()
       },
@@ -1019,6 +1019,11 @@ export class ChatView extends ItemView {
 
 function isShownElsewhere(runId: string, here: ChatView): boolean {
   return [...openViews].some((view) => view !== here && view.isShowing(runId))
+}
+
+/** To a Bot, in a chat that may be on no screen now. */
+function isHalfWritten(runId: string): boolean {
+  return [...draftsOf.values()].some((drafts) => drafts.has(runId))
 }
 
 function stateOf(record: AiRunRecord, conversation: ChatConversation): ActiveChat['state'] {
