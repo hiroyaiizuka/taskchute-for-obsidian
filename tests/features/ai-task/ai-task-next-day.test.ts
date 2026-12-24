@@ -282,6 +282,24 @@ describe('a chat that is still needed', () => {
     })
   })
 
+  test('it is of a goal or project session, whose row reopens it: it goes on with its timer, and no AI starts', async () => {
+    days.app.aiTask('Report', 'tc-report', days.daily({ ai_task_session: true, scheduled_time: '08:30' }))
+    await days.app.openView()
+    const { instanceId, task } = days.app.row(REPORT)
+    await days.app.startElsewhere(REPORT)
+    await days.app.manager.startRun(task.file!, { mode: 'chat', instanceId })
+    await flush()
+    await days.leave('after the reply')
+    const [session] = days.live()
+    await days.nextDay()
+    await days.check()
+    expect(days.live().map(({ id }) => id)).toEqual([session.id])
+    expect(days.prompts()).toEqual([1])
+    expect(days.timers()).toEqual(['Report 16 09:00'])
+    expect(days.logged()).toEqual([])
+    expect(days.notices()).toEqual([])
+  })
+
   test('4. the human task it is linked to is still timed', async () => {
     const earlier = await firstDay()
     days.app.humanTask('Write', 'tc-write')

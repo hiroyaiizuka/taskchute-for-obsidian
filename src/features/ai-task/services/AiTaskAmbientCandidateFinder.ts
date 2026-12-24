@@ -1,5 +1,6 @@
 import type { App, TFile } from 'obsidian'
 
+import { isSessionTaskNote } from '@/features/goal/sessionTaskNote'
 import { RoutineService } from '@/features/routine/services/RoutineService'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { getScheduledTime } from '@/utils/fieldMigration'
@@ -76,7 +77,7 @@ export function findAiTaskAmbientCandidates(
       if (!rawFrontmatter || typeof rawFrontmatter !== 'object') continue
       const frontmatter = rawFrontmatter as Record<string, unknown>
 
-      if (!readAiTaskConfig(frontmatter)) continue
+      if (!readAiTaskConfig(frontmatter) || isSessionTaskNote(frontmatter)) continue
       if (readObsidianTaskLinkConfig(frontmatter)) continue
 
       if (frontmatter['isRoutine'] === true) {

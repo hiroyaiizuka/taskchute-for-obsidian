@@ -110,6 +110,7 @@ describe('AiTaskAmbientCandidateFinder', () => {
 
   test.each([
     ['human task', { ai_task: false }],
+    ['goal or project session, whose row reopens its chat', { ai_task_session: true }],
     ['disabled routine', { routine_enabled: false }],
     ['missing time', { scheduled_time: undefined }],
     ['malformed time', { scheduled_time: '8' }],
