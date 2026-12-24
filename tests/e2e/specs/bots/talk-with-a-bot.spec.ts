@@ -3,7 +3,7 @@ import path from "node:path"
 import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
-import { TASK, botView, makeBot, runNow } from "../../helpers/bots"
+import { TASK, botView, makeBot, runNotes, runNow } from "../../helpers/bots"
 import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
 
 test.use({ isolatedHome: true })
@@ -119,7 +119,7 @@ test("the day stays where a task was made a routine while the Bot was at work", 
 })
 
 test("answers a Bot leaves out do not use up its runs", async ({ obsidian, home }) => {
-  const { page } = obsidian
+  const { page, vaultDir } = obsidian
   const cards = ["T1", "T2"].map((target) => ({ target, question: `Shall we do ${target}?`, reason: "", options: ["Yes", "No"] }))
   const agent = writeFakeAgent(home!, { turns: [[reply(JSON.stringify({ cards, suggestions: [] }))]] })
   await enableAiTasks(page, agent.cli)
@@ -129,17 +129,28 @@ test("answers a Bot leaves out do not use up its runs", async ({ obsidian, home 
 
   // Nothing to the first answer alone; of the two together only the second is taken.
   writeFakeAgent(home!, { turns: [[{ waitMs: 1_500 }, reply(JSON.stringify({ answers: [{ item: "A2", reply: "Taken.", date: null }] }))]] })
-  await botView(page).locator(".bot-card").first().getByRole("button", { name: "Yes" }).click()
+  // One is open at a time, also one further down.
+  const yes = botView(page).locator(".bot-card").getByRole("button", { name: "Yes" })
+  await expect(yes).toHaveCount(1)
+  const open = botView(page).locator(".bot-card.is-open .bot-card__title")
+  const first = await open.innerText()
+  const next = botView(page).locator(".bot-card.is-closed button")
+  const second = await next.innerText()
+  await next.click()
+  await expect(open).toHaveText(second)
+  await next.click()
+  await expect(open).toHaveText(first)
+  await yes.click()
   await expect(botView(page).locator(".bot-card").filter({ hasText: "Waiting for the bot" })).toHaveCount(1)
-  await botView(page).locator(".bot-card").getByRole("button", { name: "Yes" }).click()
+  await expect(open).toHaveText(second)
+  await yes.click()
 
   // The one given meanwhile is not held up by the run that failed.
   await expect(botView(page).locator(".bot-card")).toHaveCount(1)
-  const runs = botView(page).locator(".bot-run")
-  await expect(runs).toHaveCount(3)
+  await expect.poll(() => runNotes(vaultDir)).toBe(3)
   await page.evaluate(() => window.dispatchEvent(new Event("focus")))
   await page.waitForTimeout(3_000)
-  await expect(runs).toHaveCount(3)
+  expect(runNotes(vaultDir)).toBe(3)
 })
 
 test("the same Bot goes on from the list, told how things are now", async ({ obsidian, home }) => {
