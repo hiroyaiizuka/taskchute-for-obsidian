@@ -294,10 +294,10 @@ index ea6f7da6..40139dba 100644
    })
 diff --git a/tests/features/ai-task/terminal-ctrl-c.integration.test.ts b/tests/features/ai-task/terminal-ctrl-c.integration.test.ts
 new file mode 100644
-index 00000000..ad4a3876
+index 00000000..a799718d
 --- /dev/null
 +++ b/tests/features/ai-task/terminal-ctrl-c.integration.test.ts
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,120 @@
 +/**
 + * Ctrl+C in a terminal of the plugin (LEV-579): the real PTY wrapper and real
 + * shells. The wrapper runs the shell with `&`, which makes it ignore SIGINT;
@@ -331,6 +331,8 @@ index 00000000..ad4a3876
 +    for (const name of ['.bash_profile', '.zshrc', '.profile']) fs.writeFileSync(path.join(dir, name), `PS1='${PROMPT}'\n`)
 +    fs.mkdirSync(path.join(dir, '.config/fish'), { recursive: true })
 +    fs.writeFileSync(path.join(dir, '.config/fish/config.fish'), `function fish_prompt; echo -n '${PROMPT}'; end\nfunction fish_greeting; end\n`)
++    // Without it, fish starts a python that goes on writing here after the shell has ended.
++    fs.mkdirSync(path.join(dir, '.cache/fish/generated_completions'), { recursive: true })
 +  })
 +
 +  afterEach(async () => {

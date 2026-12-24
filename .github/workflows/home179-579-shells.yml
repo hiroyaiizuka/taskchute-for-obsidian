@@ -1,6 +1,6 @@
-name: Home179 LEV-579 shells, measured
-# Who writes into the home of a fish that has ended, and what dash does after Ctrl+C in a plain terminal.
-# Throwaway homes only: no secrets, no AI, no Obsidian.
+name: Home179 LEV-579 shells
+# The two shell jobs of home179-579.yml on their own, without Obsidian and macOS.
+# Throwaway homes only: no secrets, no AI.
 on:
   push:
     branches: [ci/home179-obsidian]
@@ -11,10 +11,12 @@ env:
   BASE: ed04317cf0e08ff5db0a76be27a10e89405595fe
   TZ: Asia/Tokyo
 jobs:
-  ubuntu:
-    name: Measure Ubuntu fish and dash
+  shells:
+    name: Shells ubuntu-latest
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
+    env:
+      JEST: "yes"
     defaults:
       run:
         shell: bash
@@ -32,30 +34,33 @@ jobs:
         with:
           node-version: "22"
           package-manager-cache: false
-      - name: Install fish and strace
+      # The compinit in /etc/zsh/zshrc asks about insecure directories here, before the first prompt.
+      - name: Install shells
         run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
-          sudo apt-get -o Acquire::Retries=3 install -y -qq fish strace
-      - name: Measure
-        run: bash scene/lev579-shells/measure.sh fish
+          sudo apt-get -o Acquire::Retries=3 install -y -qq zsh fish
+          echo "skip_global_compinit=1" | sudo tee -a /etc/zsh/zshenv
+      - name: Run
+        run: bash scene/lev579-shells/pty.sh
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: lev579-measured-ubuntu
+          name: lev579-shells-ubuntu-latest
           path: out/**
           retention-days: 14
           if-no-files-found: warn
 
-  fedora:
-    name: Measure Fedora dash
+  # /bin/sh is bash 5 on Fedora.
+  shells-fedora:
+    name: Shells Fedora
     runs-on: ubuntu-latest
     container:
       image: fedora:latest
       options: --init
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - name: Install what the scene needs
-        run: dnf install -y -q git diffutils findutils tar gzip procps-ng util-linux util-linux-script dash python3
+        run: dnf install -y -q git diffutils findutils tar gzip procps-ng util-linux util-linux-script zsh fish dash python3
       - uses: actions/checkout@v7
         with:
           path: scene
@@ -69,12 +74,12 @@ jobs:
         with:
           node-version: "22"
           package-manager-cache: false
-      - name: Measure
-        run: bash scene/lev579-shells/measure.sh dash
+      - name: Run
+        run: bash scene/lev579-shells/pty.sh
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: lev579-measured-fedora
+          name: lev579-shells-fedora
           path: out/**
           retention-days: 14
           if-no-files-found: warn
