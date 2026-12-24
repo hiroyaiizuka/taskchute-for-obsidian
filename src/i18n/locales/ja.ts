@@ -907,7 +907,7 @@ export const ja = {
     actions: {
       drag: "ドラッグで移動",
     },
-    newProject: "＋ 新規プロジェクト",
+    newProject: "プロジェクトを追加",
     loadMore: "さらに表示",
     cardMenu: "その他",
     status: {
@@ -1255,7 +1255,7 @@ export const ja = {
       editTitle: "レシピ編集",
       createTitle: "レシピ新規作成",
       searchPlaceholder: "レシピを検索",
-      createButton: "新規",
+      createButton: "レシピを作成",
       noMatches: "一致するレシピがありません",
       openSource: "レシピ原本を開く",
       cardMeta: "{steps} 手順・{quality} 品質基準 / 使用中: {usages} タスク",
@@ -1269,11 +1269,11 @@ export const ja = {
       goalPlaceholder: "例: 公開前レビューを通過し、URLを共有できている",
       stepsLabel: "手順",
       stepsDescription: "実行する順番に並べます。実行時にチェックできます。",
-      addStep: "+ 手順を追加",
+      addStep: "手順を追加",
       qualityChecksLabel: "品質基準",
       qualityChecksDescription: "完了前に満たしているか確認する品質チェックです。",
       qualityCheckPlaceholder: "品質基準",
-      addQualityCheck: "+ 品質基準を追加",
+      addQualityCheck: "品質基準を追加",
       removeQualityCheck: "品質基準を削除",
       constraintsLabel: "制約・ルール",
       constraintsDescription: "必ず守るルールを1行に1つ入力します。",
@@ -1350,6 +1350,7 @@ export const ja = {
     // LEV-504: ☰ → 🎯 ゴールの画面。ゴールそのものを見て直す。
     screen: {
       title: "ゴール",
+      create: "ゴールを作成",
       name: "名前",
       due: "期限",
       brainstorm: "AI と壁打ち",
@@ -1617,7 +1618,7 @@ export const ja = {
   taskActions: {
     proUpgrade: "アクションで AI タスクを起動するには、TaskChute Plus Pro へのアップグレードが必要です。",
     heading: "⚡ アクション",
-    add: "＋ アクションを追加",
+    add: "アクションを追加",
     empty: "アクションはまだありません。",
     type: "アクションの種類",
     types: {

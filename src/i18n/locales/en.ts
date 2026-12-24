@@ -911,7 +911,7 @@ export const en = {
     actions: {
       drag: "Drag to move",
     },
-    newProject: "＋ new project",
+    newProject: "Add project",
     loadMore: "Load more",
     cardMenu: "More",
     status: {
@@ -1259,7 +1259,7 @@ export const en = {
       editTitle: "Edit recipe",
       createTitle: "Create recipe",
       searchPlaceholder: "Search recipes",
-      createButton: "New",
+      createButton: "Create recipe",
       noMatches: "No matching recipes",
       openSource: "Open recipe source",
       cardMeta: "{steps} steps · {quality} quality checks / used by {usages} tasks",
@@ -1273,11 +1273,11 @@ export const en = {
       goalPlaceholder: "For example, the review is approved and the published URL is shared",
       stepsLabel: "Steps",
       stepsDescription: "Put the procedure in execution order. Check items while working.",
-      addStep: "+ add step",
+      addStep: "Add step",
       qualityChecksLabel: "Quality checks",
       qualityChecksDescription: "Checks that must pass before completion.",
       qualityCheckPlaceholder: "Quality check",
-      addQualityCheck: "+ add quality check",
+      addQualityCheck: "Add quality check",
       removeQualityCheck: "Remove quality check",
       constraintsLabel: "Constraints and rules",
       constraintsDescription: "Enter one rule per line. These rules must always be followed.",
@@ -1354,6 +1354,7 @@ export const en = {
     // LEV-504: ☰ → 🎯 Goals, the goals themselves.
     screen: {
       title: "Goals",
+      create: "Create goal",
       name: "Name",
       due: "Due date",
       brainstorm: "Brainstorm with AI",

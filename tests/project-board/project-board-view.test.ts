@@ -331,9 +331,9 @@ describe('ProjectBoardView', () => {
     mutable.render()
 
     const addButton = view.containerEl.querySelector(
-      '.project-board-column[data-status="in-progress"] .project-board-column__new',
+      '.project-board-column[data-status="in-progress"] > .taskchute-add-row',
     ) as HTMLButtonElement
-    expect(addButton).not.toBeNull()
+    expect(addButton.textContent).toBe('Add project')
     addButton.click()
 
     // The create dialog asks for the name only; AI instructions are for the edit dialog.
@@ -426,7 +426,7 @@ describe('ProjectBoardView', () => {
       const { view, service } = createView({ items })
       const mutable = view as unknown as DragView
       mutable.items = items
-      mutable.statusDefs = [{ id: 'todo', label: 'To Do' }]
+      mutable.statusDefs = [{ id: 'todo', label: 'To Do' }, { id: 'done', label: 'Done' }]
       mutable.render()
       document.body.appendChild(view.containerEl)
       const cards = Array.from(view.containerEl.querySelectorAll<HTMLElement>('.project-board-card'))
@@ -449,6 +449,38 @@ describe('ProjectBoardView', () => {
       expect(mutable.dropHint).toBeNull()
       mutable.finishCardDrag(pointer(10, 20), true)
       expect(service.updateProjectStatus).not.toHaveBeenCalled()
+    })
+
+    test.each([
+      ['on an empty column', '[data-status="done"] > .project-board-column__cards', 'done', 'empty', null],
+      ['in the space under an empty column', '[data-status="done"]', 'done', 'empty', null],
+      ['on the add button of an empty column', '[data-status="done"] > .taskchute-add-row', 'done', 'empty', null],
+      ['in the space under the last card', '[data-status="todo"]', 'todo', 'after', 'Projects/Gamma.md'],
+      ['on the add button under the last card', '[data-status="todo"] > .taskchute-add-row', 'todo', 'after', 'Projects/Gamma.md'],
+    ] as const)('a card dropped %s lands in that column', async (_where, selector, status, position, anchorPath) => {
+      const { view, mutable, service, cards } = setup()
+      const under = view.containerEl.querySelector<HTMLElement>(`.project-board-column${selector}`)!
+      const list = view.containerEl.querySelector<HTMLElement>(`[data-status="${status}"] > .project-board-column__cards`)!
+      const move = jest.spyOn(view as unknown as { handleStatusChange: () => Promise<void> }, 'handleStatusChange')
+        .mockResolvedValue(undefined)
+      document.elementFromPoint = jest.fn(() => under)
+      mutable.beginCardDrag(pointer(10, 10), cards[0], 'Projects/Alpha.md', true)
+      mutable.moveCardDrag(pointer(10, 400))
+      expect(list.classList.contains('project-board-column__cards--drop-target-empty')).toBe(position === 'empty')
+      expect(cards[2].classList.contains('project-board-card--drop-after')).toBe(position === 'after')
+      mutable.finishCardDrag(pointer(10, 400), true)
+      expect(move).toHaveBeenCalledWith('Projects/Alpha.md', status, { status, position, anchorPath })
+      expect(service.createProject).not.toHaveBeenCalled()
+    })
+
+    test('a card let go between two columns stays where it was', () => {
+      const { view, mutable, cards } = setup()
+      const move = jest.spyOn(view as unknown as { handleStatusChange: () => Promise<void> }, 'handleStatusChange')
+      document.elementFromPoint = jest.fn(() => view.containerEl.querySelector('.project-board-columns'))
+      mutable.beginCardDrag(pointer(10, 10), cards[0], 'Projects/Alpha.md', true)
+      mutable.moveCardDrag(pointer(10, 400))
+      mutable.finishCardDrag(pointer(10, 400), true)
+      expect(move).not.toHaveBeenCalled()
     })
 
     test('drawing the board again, or closing it, ends a drag without dropping', async () => {

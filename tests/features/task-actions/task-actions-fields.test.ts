@@ -99,6 +99,30 @@ describe('TaskActionsFields', () => {
     expect(reopened.selectedOptions[0].text).toBe('Open in Obsidian (split right)')
   })
 
+  test('adds an empty URL row at the bottom and puts the cursor in it', () => {
+    const { parent, fields } = mount({ task_actions: [{ type: 'open_url', url: 'https://a.example' }] })
+    const add = parent.querySelector<HTMLButtonElement>('.taskchute-add-row')!
+    expect(add.textContent).toBe('Add action')
+    add.click()
+    const inputs = parent.querySelectorAll<HTMLInputElement>('.task-actions-url')
+    expect(Array.from(inputs).map((input) => input.value)).toEqual(['https://a.example', ''])
+    expect(document.activeElement).toBe(inputs[1])
+    expect(fields.getValue()).toHaveLength(1)
+  })
+
+  test('removes only the row whose × is pressed, down to none', () => {
+    const { parent, fields } = mount({
+      task_actions: ['a', 'b'].map((name) => ({ type: 'open_url', url: `https://${name}.example` })),
+    })
+    const remove = () => parent.querySelector<HTMLButtonElement>('.task-actions-row > .taskchute-remove-row')!
+    expect(remove().getAttribute('aria-label')).toBe('Remove')
+    remove().click()
+    expect(fields.getValue()).toEqual([{ type: 'open_url', url: 'https://b.example', openIn: 'obsidian' }])
+    remove().click()
+    expect(fields.getValue()).toEqual([])
+    expect(parent.querySelector('.task-actions-empty')).not.toBeNull()
+  })
+
   test('shows no upgrade notice when AI tasks are unavailable', () => {
     const { parent } = mount()
     expect(parent.textContent).not.toContain('Pro')

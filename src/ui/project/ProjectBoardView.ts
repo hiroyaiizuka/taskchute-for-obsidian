@@ -1,6 +1,7 @@
 import type { ChatScope } from '@/features/ai-task/chat/chatScreen'
 import { viewIconId } from '@/ui/viewIcons'
 import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
+import { createAddRowButton } from '@/ui/components/rowButtons'
 import { aiPickerWithin, deferPickerRedraw } from '@/features/goal/ui/AiLaunchPicker'
 import { keepTouchOnGrip } from '@/features/goal/ui/dragGrip'
 import { CARD_DRAG_THRESHOLD_PX, edgeScrollAt } from './cardDragScroll'
@@ -256,7 +257,8 @@ export class ProjectBoardView extends ItemView {
 
       this.renderColumnHeader(column, definition)
       this.renderColumnCards(column, definition.id)
-      this.renderColumnFooter(column, definition.id)
+      createAddRowButton(column, this.translate('projectBoard.newProject', 'Add project'))
+        .addEventListener('click', () => this.handleCreateProject(definition.id))
     })
   }
 
@@ -491,16 +493,6 @@ export class ProjectBoardView extends ItemView {
       this.reloadItemsPreservingState()
       this.render()
     }
-  }
-
-  private renderColumnFooter(parent: HTMLElement, status: ProjectBoardStatus): void {
-    const footer = parent.createDiv( { cls: 'project-board-column__footer' })
-    const newButton = footer.createEl('button', {
-      cls: 'project-board-column__new',
-      text: this.translate('projectBoard.newProject', '＋ New project'),
-      attr: { 'data-status': status },
-    })
-    newButton.addEventListener('click', () => this.handleCreateProject(status))
   }
 
   private clearDropState(): void {
@@ -791,7 +783,7 @@ export class ProjectBoardView extends ItemView {
   /** Shows where the card would land: beside the card under the pointer, or in the column under it. */
   private cardDropAt(drag: { card: HTMLElement; path: string }, x: number, y: number): void {
     const hit = drag.card.ownerDocument.elementFromPoint(x, y)
-    const list = hit?.closest<HTMLElement>('.project-board-column__cards') ?? null
+    const list = hit?.closest('.project-board-column')?.querySelector<HTMLElement>('.project-board-column__cards') ?? null
     const status = list?.dataset.status as ProjectBoardStatus | undefined
     if (!list || !status) {
       this.clearDropState()
