@@ -82,10 +82,10 @@ test("the screen is there beside a plugin that adds to the header of every tab",
     type View = { load(): void; headerEl: HTMLElement & { createDiv(options: { cls: string }): HTMLElement } }
     let shared = Object.getPrototypeOf((window.app.workspace as unknown as { getLeavesOfType(type: string): { view: View }[] }).getLeavesOfType("taskchute-view")[0].view) as View
     while (!Object.prototype.hasOwnProperty.call(shared, "addAction")) shared = Object.getPrototypeOf(shared) as View
-    const { load } = shared
+    const original = Object.getOwnPropertyDescriptor(shared, "load")!.value as (this: View) => void
     shared.load = function (this: View) {
       this.headerEl.createDiv({ cls: "added-by-another-plugin" })
-      load.call(this)
+      original.call(this)
     }
   })
   await openScreen(page)
