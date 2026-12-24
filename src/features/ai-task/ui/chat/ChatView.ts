@@ -2,6 +2,7 @@ import { ItemView, Menu, Notice, debounce, type App, type WorkspaceLeaf } from '
 import { getCurrentLocale, t } from '@/i18n'
 import { VIEW_TYPE_AI_CHAT, type TaskChuteSettings } from '@/types'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
+import { chatActivity } from '@/features/ai-task/chat/chatActivity'
 import type { ChatConversation, ChatDraft } from '@/features/ai-task/chat/ChatConversation'
 import { chatName } from '@/features/ai-task/chat/chatName'
 import { NEW_CHAT, OpenChatTabs } from '@/features/ai-task/chat/openChatTabs'
@@ -838,9 +839,9 @@ export class ChatView extends ItemView {
     if (!conversation || !screen) return
     const name = this.shown?.kind === 'past' ? (this.shownBot()?.name ?? this.shown.chat.title) : this.nameOf(conversation, screen.nameEl.getText())
     if (screen.nameEl.getText() !== name) screen.nameEl.setText(name)
-    const busy = conversation.phase.kind === 'working' || conversation.phase.kind === 'opening' || this.resuming
+    const activity = chatActivity(conversation)
     const live = this.shown?.kind === 'run' && conversation.phase.kind !== 'ended'
-    screen.stateEl.className = `ai-chat__state is-${conversation.needsUser ? 'waiting' : busy ? 'working' : live ? 'idle' : 'none'}`
+    screen.stateEl.className = `ai-chat__state is-${activity !== 'idle' ? activity : this.resuming ? 'working' : live ? 'idle' : 'none'}`
     const start = JSON.stringify([this.originOf(this.shownRecord(), conversation).passed, this.projectToInstruct(conversation)])
     if (screen.drawnStart !== start) {
       screen.drawnStart = start
@@ -1022,10 +1023,7 @@ function isShownElsewhere(runId: string, here: ChatView): boolean {
 }
 
 function stateOf(record: AiRunRecord, conversation: ChatConversation): ActiveChat['state'] {
-  const { phase } = conversation
-  if (wasCutOff(record) || phase.kind === 'interrupted') return 'interrupted'
-  if (conversation.needsUser) return 'waiting'
-  return phase.kind === 'working' || phase.kind === 'opening' ? 'working' : 'idle'
+  return wasCutOff(record) || conversation.phase.kind === 'interrupted' ? 'interrupted' : chatActivity(conversation)
 }
 
 function hasMessages(conversation: ChatConversation): boolean {

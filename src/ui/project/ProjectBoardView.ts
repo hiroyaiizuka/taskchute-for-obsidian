@@ -1,6 +1,7 @@
 import type { ChatScope } from '@/features/ai-task/chat/chatScreen'
 import { viewIconId } from '@/ui/viewIcons'
 import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
+import { createAddRowButton } from '@/ui/components/rowButtons'
 import { aiPickerWithin, deferPickerRedraw } from '@/features/goal/ui/AiLaunchPicker'
 import { keepTouchOnGrip } from '@/features/goal/ui/dragGrip'
 import { CARD_DRAG_THRESHOLD_PX, edgeScrollAt } from './cardDragScroll'
@@ -256,7 +257,8 @@ export class ProjectBoardView extends ItemView {
 
       this.renderColumnHeader(column, definition)
       this.renderColumnCards(column, definition.id)
-      this.renderColumnFooter(column, definition.id)
+      createAddRowButton(column, this.translate('projectBoard.newProject', 'Add project'))
+        .addEventListener('click', () => this.handleCreateProject(definition.id))
     })
   }
 
@@ -491,16 +493,6 @@ export class ProjectBoardView extends ItemView {
       this.reloadItemsPreservingState()
       this.render()
     }
-  }
-
-  private renderColumnFooter(parent: HTMLElement, status: ProjectBoardStatus): void {
-    const footer = parent.createDiv( { cls: 'project-board-column__footer' })
-    const newButton = footer.createEl('button', {
-      cls: 'project-board-column__new',
-      text: this.translate('projectBoard.newProject', '＋ New project'),
-      attr: { 'data-status': status },
-    })
-    newButton.addEventListener('click', () => this.handleCreateProject(status))
   }
 
   private clearDropState(): void {
@@ -791,7 +783,7 @@ export class ProjectBoardView extends ItemView {
   /** Shows where the card would land: beside the card under the pointer, or in the column under it. */
   private cardDropAt(drag: { card: HTMLElement; path: string }, x: number, y: number): void {
     const hit = drag.card.ownerDocument.elementFromPoint(x, y)
-    const list = hit?.closest<HTMLElement>('.project-board-column__cards') ?? null
+    const list = hit?.closest('.project-board-column')?.querySelector<HTMLElement>('.project-board-column__cards') ?? null
     const status = list?.dataset.status as ProjectBoardStatus | undefined
     if (!list || !status) {
       this.clearDropState()
@@ -806,6 +798,10 @@ export class ProjectBoardView extends ItemView {
       return
     }
     this.setCardDropIndicator(null)
+    const { top, bottom } = list.getBoundingClientRect()
+    // Outside the list, `y` would match a card scrolled out of sight there: go to that end first.
+    if (y < top) list.scrollTop = 0
+    else if (y > bottom) list.scrollTop = list.scrollHeight
     const hint = columnDropHint(list, y)
     // Back over its own card: leaving it where it was is no drop at all.
     if (hint.anchorCard === drag.card) {
@@ -894,14 +890,9 @@ export class ProjectBoardView extends ItemView {
     anchorPath?: string,
     position?: 'before' | 'after',
   ): void {
-    if (this.dropIndicatorCard && this.dropIndicatorCard !== card) {
-      this.dropIndicatorCard.classList.remove('project-board-card--drop-before', 'project-board-card--drop-after')
-    }
+    if (this.dropIndicatorCard) markDrop(this.dropIndicatorCard, null)
 
     if (!card || !status || !anchorPath || !position) {
-      if (this.dropIndicatorCard) {
-        this.dropIndicatorCard.classList.remove('project-board-card--drop-before', 'project-board-card--drop-after')
-      }
       this.dropIndicatorCard = null
       if (!this.currentDropTarget) {
         this.dropHint = null
@@ -910,8 +901,7 @@ export class ProjectBoardView extends ItemView {
     }
 
     this.dropIndicatorCard = card
-    card.classList.remove('project-board-card--drop-before', 'project-board-card--drop-after')
-    card.classList.add(position === 'before' ? 'project-board-card--drop-before' : 'project-board-card--drop-after')
+    markDrop(card, position)
     this.dropHint = { status, anchorPath, position }
   }
 
@@ -1158,6 +1148,15 @@ export class ProjectBoardView extends ItemView {
 }
 
 export default ProjectBoardView
+
+/** Draws the drop mark beside `card`, or takes it away. At either end of the list, the list makes room for it. */
+function markDrop(card: HTMLElement, position: 'before' | 'after' | null): void {
+  card.classList.toggle('project-board-card--drop-before', position === 'before')
+  card.classList.toggle('project-board-card--drop-after', position === 'after')
+  const list = card.parentElement
+  list?.classList.toggle('project-board-column__cards--drop-first', position === 'before' && !card.previousElementSibling)
+  list?.classList.toggle('project-board-column__cards--drop-last', position === 'after' && !card.nextElementSibling)
+}
 
 /** Where in a column a card lands for a pointer at `y`: before the card it is over, after the last, or in an empty column. */
 function columnDropHint(
