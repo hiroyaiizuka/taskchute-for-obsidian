@@ -1,12 +1,26 @@
 diff --git a/src/features/ai-task/ui/chat/ChatView.ts b/src/features/ai-task/ui/chat/ChatView.ts
-index 6b1f8fd8..16d03c3d 100644
+index 6b1f8fd8..c94d9e45 100644
 --- a/src/features/ai-task/ui/chat/ChatView.ts
 +++ b/src/features/ai-task/ui/chat/ChatView.ts
-@@ -515,12 +515,12 @@ export class ChatView extends ItemView {
-     manager.startAgentSession({ host: wanted, cwd: folder, name: '', prompt: send ?? '', project, bot }).then(
-       (record) => {
+@@ -416,7 +416,7 @@ export class ChatView extends ItemView {
+     const id = this.openTabs?.active
+     const draft = this.screen?.composer.draft
+     if (id === undefined || !draft) return
+-    if (draft.text !== '' || draft.attachments.length > 0) this.drafts.set(id, draft)
++    if (draft.text.trim() !== '' || draft.attachments.length > 0) this.drafts.set(id, draft)
+     else this.drafts.delete(id)
+   }
+ 
+@@ -498,6 +498,7 @@ export class ChatView extends ItemView {
+     const written = draft ?? (leaves ? this.screen?.composer.draft : undefined)
+     const open = (runId: string): void => {
+       this.openRun(runId)
++      if (leaves && shownId !== undefined) this.drafts.delete(shownId)
+       if (written) this.screen?.composer.restore(written)
+       this.screen?.composer.focus()
+     }
+@@ -517,10 +518,9 @@ export class ChatView extends ItemView {
          open(record.id)
-+        if (leaves && shownId !== undefined) this.drafts.delete(shownId)
          // The other empty chat is of no use any more.
          for (const { id } of unsent) {
 -          if (isShownElsewhere(id, this)) continue
@@ -88,10 +102,10 @@ index 7913e9a8..07e08a0f 100644
 +})
 diff --git a/tests/features/ai-task/chat/chat-view-drafts.test.ts b/tests/features/ai-task/chat/chat-view-drafts.test.ts
 new file mode 100644
-index 00000000..eed2873a
+index 00000000..66a6b3b6
 --- /dev/null
 +++ b/tests/features/ai-task/chat/chat-view-drafts.test.ts
-@@ -0,0 +1,383 @@
+@@ -0,0 +1,411 @@
 +import type { App, WorkspaceLeaf } from 'obsidian'
 +import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 +import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
@@ -258,6 +272,15 @@ index 00000000..eed2873a
 +    this.input.dispatchEvent(new Event('input'))
 +  }
 +
++  /** Of the AIs under the input. */
++  async pick(ai: string): Promise<void> {
++    await this.press('.ai-chat__picker')
++    const press = mockMenu.get(ai)
++    if (!press) throw new Error(`No ${ai} in the menu`)
++    press()
++    await settle()
++  }
++
 +  async paste(name: string): Promise<void> {
 +    const file = { name, type: 'image/png', size: 3, arrayBuffer: () => Promise.resolve(new Uint8Array([1, 2, 3]).buffer) }
 +    this.input?.dispatchEvent(Object.assign(new Event('paste'), { clipboardData: { files: [file] } }))
@@ -408,12 +431,32 @@ index 00000000..eed2873a
 +  test('to the other AI that is picked for a Bot, and is not kept twice', async () => {
 +    const bot = await openBot(newBot())
 +    bot.write('half for the bot')
-+    await bot.press('.ai-chat__picker')
-+    mockMenu.get('Codex')?.()
-+    await settle()
++    await bot.pick('Codex')
 +    expect(bot.input?.value).toBe('half for the bot')
 +    expect(bot.tabs).toEqual(['New chat'])
 +    expect(live()).toEqual(['run-2'])
++  })
++
++  test.each(['was closed meanwhile', 'was on screen all the time'])('back and forth between two empty chats with a Bot that %s, once', async (where) => {
++    const room = newBot()
++    let bot = await openBot(room)
++    bot.write('half for the bot')
++    await bot.paste('plan.png')
++    if (where === 'was closed meanwhile') await bot.close()
++    const right = new Pane()
++    await settle()
++    right.view.openNew({ bot: room })
++    await settle()
++    await right.pick('Codex')
++    if (where === 'was closed meanwhile') {
++      bot = new Pane(room)
++      await settle()
++    }
++    for (const ai of ['Codex', 'Claude', 'Codex']) {
++      await bot.pick(ai)
++      expect([ai, bot.input?.value, bot.images]).toEqual([ai, 'half for the bot', ['plan.png']])
++    }
++    expect(live()).toEqual(['run-1', 'run-2'])
 +  })
 +})
 +
@@ -427,9 +470,7 @@ index 00000000..eed2873a
 +  right.view.openNew({ bot: a })
 +  await settle()
 +  expect(right.input?.value).toBe('')
-+  await right.press('.ai-chat__picker')
-+  mockMenu.get('Codex')?.()
-+  await settle()
++  await right.pick('Codex')
 +
 +  const after = new Pane(a)
 +  await settle()
@@ -439,6 +480,7 @@ index 00000000..eed2873a
 +describe('an empty chat with a Bot is stopped by a new one on the right', () => {
 +  test.each([
 +    ['when nothing was written in it', async () => undefined],
++    ['when only spaces and line breaks were written in it', async (pane: Pane) => pane.write(' \n ')],
 +    [
 +      'when what was written was deleted again',
 +      async (pane: Pane, room: string) => {
