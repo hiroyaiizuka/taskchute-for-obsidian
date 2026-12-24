@@ -34,7 +34,17 @@ export function parseAiRequest(params: AiRequestParams): ParsedAiRequest {
       if (!taskId) return invalid('start-ai needs taskId.')
       return { ok: true, request: { op, taskId } }
     case 'stop-timer':
-      return { ok: true, request: taskId ? { op, taskId } : { op } }
+      if (!('runId' in params)) return { ok: true, request: taskId ? { op, taskId } : { op } }
+      if (!taskId || !runId) return invalid('stop-timer with runId needs taskId and runId.')
+      return { ok: true, request: { op: 'stop-run-timer', target: { taskId, runId } } }
+    case 'stop-run-timer': {
+      const instanceId = readValue(params, 'instanceId')
+      const startedAt = Date.parse(readValue(params, 'timerStartedAt') ?? '')
+      if (!taskId || !runId || !instanceId || Number.isNaN(startedAt)) {
+        return invalid('stop-run-timer needs taskId, runId, instanceId and timerStartedAt.')
+      }
+      return { ok: true, request: { op, target: { taskId, runId, timer: { instanceId, startedAt } } } }
+    }
     case 'stop-ai': {
       const target = readTarget(taskId, runId)
       if (target === 'both') return invalid('Give taskId or runId, not both.')

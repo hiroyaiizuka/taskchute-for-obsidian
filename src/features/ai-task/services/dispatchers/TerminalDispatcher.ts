@@ -171,8 +171,12 @@ export interface AiTerminalDispatcher {
     rendererLeaseOwnerId?: string,
     rendererLeaseGeneration?: number,
   ): void | Promise<void>
-  /** Stop all sessions and terminate the renderer-independent broker. */
-  shutdown?(): void | Promise<void>
+  /**
+   * Stop all sessions and terminate the renderer-independent broker. It also
+   * settles when the broker had died, which says nothing about the sessions'
+   * processes: only `onSessionsEnded` tells which of them are gone.
+   */
+  shutdown?(onSessionsEnded?: (sessionIds: string[]) => void): void | Promise<void>
 }
 
 /**

@@ -1,7 +1,8 @@
 import { ItemView, Menu, Notice, debounce, type App, type WorkspaceLeaf } from 'obsidian'
-import { getCurrentLocale, t } from '@/i18n'
+import { t } from '@/i18n'
 import { VIEW_TYPE_AI_CHAT, type TaskChuteSettings } from '@/types'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
+import { chatActivity } from '@/features/ai-task/chat/chatActivity'
 import { joinDrafts, type ChatConversation, type ChatDraft } from '@/features/ai-task/chat/ChatConversation'
 import { chatName } from '@/features/ai-task/chat/chatName'
 import { NEW_CHAT, OpenChatTabs } from '@/features/ai-task/chat/openChatTabs'
@@ -10,7 +11,7 @@ import { threadKey, type ChatOrigin } from '@/features/ai-task/chat/ChatThreadSt
 import type { SharedChat, SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
 import { wasCutOff } from '@/features/ai-task/chat/wasCutOff'
 import { splitReply } from '@/features/ai-task/chat/replyBlocks'
-import { chatAgentName } from '@/features/ai-task/chat/chatWording'
+import { chatAgentName, dayAndTime } from '@/features/ai-task/chat/chatWording'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import type { AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
 import type { AiRunRecord, AiTaskHost } from '@/features/ai-task/types'
@@ -66,6 +67,9 @@ export interface ChatViewHost {
   projects(): readonly { path: string; name: string }[]
   /** Undefined when the note is gone. */
   projectName(path: string): string | undefined
+  /** Undefined when the note is gone. */
+  goalName(path: string): string | undefined
+  startGoalChat(path: string, mode: 'advance' | 'brainstorm'): void
   /** Asks for a new project; `onCreated` gets its note. */
   createProject(onCreated: (path: string) => void): void
   openNote(path: string): void
@@ -244,6 +248,8 @@ export class ChatView extends ItemView {
       known: () => this.knownChats(),
       elsewhere: () => this.elsewhereChats(),
       projectName: (path) => this.host.projectName(path) ?? '',
+      goalName: (path) => this.host.goalName(path) ?? '',
+      screenName: () => this.currentScreen.scope()?.title,
       selected: () => this.selected(),
       openActive: (runId) => this.openRun(runId),
       openPast: (item) => void this.openPast(item).then((opened) => opened || this.fillScreen()),
@@ -251,15 +257,24 @@ export class ChatView extends ItemView {
       close: (chat) => void this.closeChat(chat),
       create: () => this.createHere(),
       createIn: (project) => this.openNew({ project }),
+      createForGoal: (goal, button) => this.chooseForGoal(goal, button),
       chooseProject: (button) => this.chooseProject(button),
       folded: new FoldedProjects(this.host.app),
     })
     const chat = this.contentEl.createDiv({ cls: 'ai-chat__chat' })
     this.chatEl = chat.createDiv({ cls: 'ai-chat__body' })
     this.terminalsEl = chat.createDiv({ cls: 'ai-chat__terminals' })
-    const resizing = new ResizeObserver(() => this.contentEl.toggleClass('is-wide', this.contentEl.clientWidth >= WIDE))
+    let wasShown = true
+    const resizing = new ResizeObserver(() => {
+      const { clientWidth } = this.contentEl
+      this.contentEl.toggleClass('is-wide', clientWidth >= WIDE)
+      if (clientWidth > 0 && !wasShown) this.refreshShownList()
+      wasShown = clientWidth > 0
+    })
     resizing.observe(this.contentEl)
     this.register(() => resizing.disconnect())
+    // The AIs may have been talked with outside of Obsidian.
+    this.registerDomEvent(this.contentEl.win, 'focus', () => this.refreshShownList())
     this.register(this.currentScreen.watch(() => this.scheduleList(false)))
     const unwatchShared = this.host.sharedChats?.()?.onChange(() => {
       this.scheduleList(false)
@@ -402,6 +417,11 @@ export class ChatView extends ItemView {
     this.contentEl.removeClass('is-chat')
     this.drawTabs()
     this.list?.render()
+    this.refreshShownList()
+  }
+
+  private refreshShownList(): void {
+    if (this.list?.el.isShown()) void this.list.refresh()
   }
 
   // --- the tabs ---
@@ -592,9 +612,9 @@ export class ChatView extends ItemView {
 
   private drawnChat(tab: PaneChat): PaneTab {
     const conversation = tab === this.chatTab ? this.conversation : tab.runId !== undefined ? this.manager?.getConversation(tab.runId) : undefined
-    const busy = conversation?.phase.kind === 'working' || conversation?.phase.kind === 'opening' || tab.resuming
+    const activity = conversation ? chatActivity(conversation) : 'idle'
     const live = tab.runId !== undefined && conversation && conversation.phase.kind !== 'ended'
-    const state = conversation?.needsUser ? 'waiting' : busy ? 'working' : live ? 'idle' : 'none'
+    const state = activity !== 'idle' ? activity : tab.resuming ? 'working' : live ? 'idle' : 'none'
     return { id: tab.id, title: tab.title, tooltip: `${tab.title}\n${chatAgentName(tab.host)}`, state }
   }
 
@@ -874,8 +894,6 @@ export class ChatView extends ItemView {
       menu.addItem((item) => item.setTitle(name).setIcon('folder').onClick(() => this.openNew({ project: path })))
     }
     menu.addSeparator()
-    menu.addItem((item) => item.setTitle(t('aiChat.noProject', 'No project')).setIcon('circle').onClick(() => this.openNew({})))
-    menu.addSeparator()
     menu.addItem((item) =>
       item
         .setTitle(t('aiChat.createProject', 'Create a new project'))
@@ -885,12 +903,24 @@ export class ChatView extends ItemView {
     openMenuAt(menu, button)
   }
 
+  private chooseForGoal(goal: string, button: HTMLElement): void {
+    const menu = new Menu()
+    menu.addItem((item) =>
+      item.setTitle(t('goals.aiPicker.brainstorm', 'Brainstorm')).setIcon('message-circle').onClick(() => this.host.startGoalChat(goal, 'brainstorm')),
+    )
+    menu.addItem((item) =>
+      item.setTitle(t('goals.aiPicker.advance', 'Advance')).setIcon('play').onClick(() => this.host.startGoalChat(goal, 'advance')),
+    )
+    openMenuAt(menu, button)
+  }
+
   /** A new chat of no task. One that nothing was sent to yet is opened again. */
   openNew({ host, draft, project, bot, send, from }: NewChat): void {
     const { manager } = this
     if (!manager) return
     const settings = this.host.settings()
-    const wanted = host ?? resolveDefaultAiHost(settings)
+    const ofBot = bot === undefined ? undefined : this.host.bots?.()?.host(bot)
+    const wanted = host ?? ofBot ?? resolveDefaultAiHost(settings)
     const unsent = this.unsentRuns()
     const same = unsent.find((record) => (host === undefined || record.host === host) && record.origin?.project === project && record.origin?.bot === bot)
     // The chat on screen is left for another: what was being written goes along.
@@ -997,7 +1027,8 @@ export class ChatView extends ItemView {
     const own = new Set(this.manager?.getChatThreads()?.list().map(({ id }) => id))
     const scope = this.currentScreen.scope()
     return shared
-      .filter(({ id }) => !own.has(id))
+      // Those with a Bot are listed on the device they are on.
+      .filter(({ id, bot }) => bot === undefined && !own.has(id))
       .map((chat) => ({ ...this.placeOf(chat, scope), id: chat.id, host: chat.host, title: chat.name, updatedAt: chat.updatedAt }))
   }
 
@@ -1011,9 +1042,11 @@ export class ChatView extends ItemView {
     scope: ReturnType<CurrentChatScreen['scope']>,
     exists = (path: string): boolean => this.host.projectName(path) !== undefined,
   ): ChatPlace {
-    const { project } = origin
+    const { project, goal, task } = origin
     return {
       ...(project !== undefined && exists(project) ? { project } : {}),
+      ...(goal !== undefined && exists(goal) ? { goal } : {}),
+      ...(task === undefined ? {} : { isTask: true }),
       onScreen: scope?.has(origin) ?? false,
     }
   }
@@ -1556,10 +1589,7 @@ function isShownElsewhere(runId: string, here: ChatView): boolean {
 }
 
 function stateOf(record: AiRunRecord, conversation: ChatConversation): ActiveChat['state'] {
-  const { phase } = conversation
-  if (wasCutOff(record) || phase.kind === 'interrupted') return 'interrupted'
-  if (conversation.needsUser) return 'waiting'
-  return phase.kind === 'working' || phase.kind === 'opening' ? 'working' : 'idle'
+  return wasCutOff(record) || conversation.phase.kind === 'interrupted' ? 'interrupted' : chatActivity(conversation)
 }
 
 function hasMessages(conversation: ChatConversation): boolean {
@@ -1576,17 +1606,6 @@ function lastText(conversation: ChatConversation): string {
 }
 
 /** "Yesterday 18:40", in the language of the screens. */
-function dayAndTime(at: number): string {
-  const locale = getCurrentLocale()
-  const day = (time: number): number => new Date(time).setHours(0, 0, 0, 0)
-  const days = Math.round((day(at) - day(Date.now())) / 86_400_000)
-  const time = new Date(at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
-  const date =
-    days > -2
-      ? new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(days, 'day')
-      : new Date(at).toLocaleDateString(locale, { year: 'numeric', month: 'short', day: 'numeric' })
-  return `${date} ${time}`
-}
 
 function notifyGone(): void {
   new Notice(t('aiChat.gone', 'This chat can no longer be found (its file or folder is gone).'))

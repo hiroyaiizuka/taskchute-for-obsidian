@@ -1,5 +1,5 @@
 import { t } from '@/i18n'
-import { applyIcon } from '@/ui/icons'
+import { createAddRowButton, createRemoveRowButton } from '@/ui/components/rowButtons'
 import RecipeReorderPointerDrag, { appendRecipeDragHandleIcon } from './RecipeReorderPointerDrag'
 
 let recipeEditorFormId = 0
@@ -305,19 +305,12 @@ export class RecipeEditorForm {
         this.handleChange()
       })
 
-      const remove = row.createEl('button', {
-        cls: 'form-button cancel recipe-step-remove-button',
-        attr: {
-          type: 'button',
-          title: isQuality
-            ? t('recipes.manager.removeQualityCheck', 'Remove quality check')
-            : t('recipes.manager.removeStep', 'Remove step'),
-          'aria-label': isQuality
-            ? t('recipes.manager.removeQualityCheck', 'Remove quality check')
-            : t('recipes.manager.removeStep', 'Remove step'),
-        },
-      })
-      applyIcon(remove, 'x')
+      const remove = createRemoveRowButton(
+        row,
+        isQuality
+          ? t('recipes.manager.removeQualityCheck', 'Remove quality check')
+          : t('recipes.manager.removeStep', 'Remove step'),
+      )
       remove.addEventListener('click', () => {
         const next = [...this.getValues(kind)]
         next.splice(index, 1)
@@ -329,14 +322,12 @@ export class RecipeEditorForm {
   }
 
   private appendAddButton(container: HTMLElement, kind: ChecklistKind): void {
-    const isQuality = kind === 'quality'
-    const button = container.createEl('button', {
-      cls: `form-button cancel recipe-add-step-button ${isQuality ? 'recipe-add-quality-check-button' : ''}`,
-      text: isQuality
-        ? t('recipes.manager.addQualityCheck', '+ add quality check')
-        : t('recipes.manager.addStep', '+ add step'),
-      attr: { type: 'button' },
-    })
+    const button = createAddRowButton(
+      container,
+      kind === 'quality'
+        ? t('recipes.manager.addQualityCheck', 'Add quality check')
+        : t('recipes.manager.addStep', 'Add step'),
+    )
     button.addEventListener('click', () => {
       this.setValues(kind, [...this.getValues(kind), { text: '' }])
       this.renderChecklist(kind)

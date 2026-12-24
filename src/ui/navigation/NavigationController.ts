@@ -1,4 +1,3 @@
-import { hasBots } from '@/features/bot/BotService'
 import { navigationItems } from './navigationItems'
 import NavigationSectionController, {
   NavigationSection,
@@ -79,11 +78,11 @@ export default class NavigationController {
   }
 
   private renderNavigationItems(navMenu: HTMLElement): void {
-    const items = navigationItems(this.view.plugin.settings, (key, fallback) => this.view.tv(key, fallback), hasBots(this.view.plugin))
+    const items = navigationItems(this.view.plugin.settings, (key, fallback) => this.view.tv(key, fallback))
 
     items.forEach((item) => {
       const navItem = navMenu.createDiv( {
-        cls: 'navigation-nav-item',
+        cls: `navigation-nav-item${item.key === 'today' ? ' active' : ''}${item.apart ? ' is-apart' : ''}`,
         attr: { 'data-section': item.key },
       })
       navItem.createSpan( { cls: 'navigation-nav-icon', text: item.icon })

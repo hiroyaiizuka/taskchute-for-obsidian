@@ -23,12 +23,32 @@ export async function makeBot(page: Page): Promise<void> {
     "TaskChute/Task/Collect questions.md": '---\ntags:\n  - task\nproject: "[[Course site]]"\nparent_task: "[[Add the FAQ]]"\n---\n',
   })
   await openTaskChute(page)
-  await page.locator(".taskchute-view-root .bot-button").click()
-  await botView(page).locator(".bot-view__none button").click()
-  await page.locator(".bot-projects .suggestion-item", { hasText: "Course site" }).click()
-  await page.locator(".bot-projects__footer button").click()
-  await page.locator(".modal .form-button.create").click()
+  await page.locator('.taskchute-view-root [data-screen="bots"]').click()
+  // Not in the window: that begins a chat as well.
+  await page.evaluate(
+    async ({ id, project }) => {
+      const { bots } = window.app.plugins.plugins[id] as {
+        bots: { store: { create: (name: string, projects: string[]) => Promise<unknown> }; runner: { runHere: () => Promise<void> } }
+      }
+      await bots.store.create("Course site", [project])
+      await bots.runner.runHere()
+    },
+    { id: PLUGIN_ID, project: PROJECT },
+  )
   await expect(botView(page).locator('[data-job="patrol"]')).toBeVisible()
+}
+
+/** Makes a Bot in the window, which is open. */
+export async function createBot(page: Page, project: string, about = ""): Promise<void> {
+  const modal = page.locator(".bot-create")
+  if (project !== "All projects") await modal.getByLabel("Name").fill(project)
+  await modal.getByLabel("Who it is").fill(about)
+  await modal.getByRole("button", { name: "Link a project" }).click()
+  await page.locator(".bot-projects .suggestion-item", { hasText: project }).click()
+  await page.locator(".bot-projects__footer button").click()
+  await expect(modal.locator(".bot-create__project")).toHaveText(project)
+  await modal.locator(".form-button.create").click()
+  await expect(modal).toBeHidden()
 }
 
 /** The first Bot's patrol had its time ten minutes ago, and Obsidian was open. */

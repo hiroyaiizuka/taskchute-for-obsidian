@@ -6,6 +6,7 @@ import {
   enableAiTasks,
   openTaskChute,
   rowState,
+  showBoard,
   taskRow,
   todayKey,
 } from "../../helpers/aiTask"
@@ -82,6 +83,7 @@ test("starting a human task opens its URL and starts its AI task, which keeps ru
 }) => {
   const { page } = obsidian
   await enableAiTasks(page, writeFakeAgent(home!).cli)
+  await showBoard(page, "mixed")
   const today = await todayKey(page)
   // The AI task belongs to tomorrow, so the action has to bring it to today.
   await createNotes(page, [
@@ -216,7 +218,7 @@ test("the task menu's ⚡ Actions dialog saves the actions to the note", async (
   await expect(modal.locator(".task-actions-url")).toBeFocused()
   await modal.locator(".task-actions-url").fill("zoom.us/j/1")
   // An empty row is ignored on save.
-  await modal.locator(".task-actions-add").click()
+  await modal.locator(".taskchute-add-row").click()
   await modal.getByRole("button", { name: "Save" }).click()
   // A URL that cannot be opened turns red and keeps the dialog open.
   await expect(modal.locator(".task-actions-url").first()).toHaveClass(/is-invalid/)

@@ -345,10 +345,12 @@ export class World {
       openSettings: () => undefined,
       projects: () => [{ path: COURSE, name: 'Course' }],
       projectName: (path) => (path === COURSE ? 'Course' : undefined),
+      goalName: () => undefined,
+      startGoalChat: () => undefined,
       createProject: () => undefined,
       openNote: () => undefined,
       editProject: () => undefined,
-      bots: () => ({ name: (room) => (room === BOT ? 'Coach' : undefined), lastRun: () => '', drawBlock: () => undefined }),
+      bots: () => ({ host: () => undefined, name: (room) => (room === BOT ? 'Coach' : undefined), lastRun: () => '', drawBlock: () => undefined }),
       sharedChats: () => ({ list: () => [this.far], onChange: () => () => undefined }) as unknown as SharedChatStore,
     }
   }

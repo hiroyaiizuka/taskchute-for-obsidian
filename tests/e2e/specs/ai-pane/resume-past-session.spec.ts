@@ -82,6 +82,7 @@ test("lists the vault's sessions of every agent, searches them, archives and res
   await expect(rows(page).locator(".ai-chat__row-meta > span:first-of-type")).toHaveText(["Claude Code", "Claude Code", "Codex", "Cursor"])
 
   // Search: every word, in the title or anywhere in the conversation.
+  await page.locator(".ai-chat__list-nav").getByRole("button", { name: "Search" }).click()
   await page.locator(".ai-chat__list-search input").fill("ステージング デプロイ")
   await expect(rowTitles(page)).toHaveText(["デプロイの失敗を調べる"])
   await page.locator(".ai-chat__list-search input").fill("粗大ごみ 予約")
@@ -93,10 +94,10 @@ test("lists the vault's sessions of every agent, searches them, archives and res
   // Archive: off the list, into the archived view, and back.
   await rows(page).filter({ hasText: "引っ越しの準備" }).getByRole("button", { name: "Archive" }).click()
   await expect(rowTitles(page)).toHaveText(["デプロイの失敗を調べる", "README の要約", path.basename(vault)])
-  await page.locator(".ai-chat__list .nav-header").getByRole("button", { name: "Archived" }).click()
+  await page.locator(".ai-chat__list-nav").getByRole("button", { name: "Archive" }).click()
   await expect(rowTitles(page)).toHaveText(["引っ越しの準備"])
   await rows(page).filter({ hasText: "引っ越しの準備" }).getByRole("button", { name: "Take out of the archive" }).click()
-  await page.locator(".ai-chat__list .nav-header").getByRole("button", { name: "Archived" }).click()
+  await page.locator(".ai-chat__list-nav").getByRole("button", { name: "Archive" }).click()
   await expect(rows(page)).toHaveCount(4)
 })
 
@@ -227,6 +228,6 @@ test.describe("the session talked in last comes first", () => {
     await page.locator(".ai-chat__list").screenshot({ path: testInfo.outputPath("session-list.png") })
     await expect(rowTitles(page)).toHaveText(["引っ越しの準備", "README の要約", "日報を書く"])
     await expect(page.locator(".ai-chat__row-meta > :last-child")).toHaveText(["2 時間前", "昨日", "3 日前"])
-    await expect(page.locator(".ai-chat__group-name")).toHaveText("プロジェクトなし")
+    await expect(page.locator(".ai-chat__age:visible")).toHaveText("過去1週間")
   })
 })

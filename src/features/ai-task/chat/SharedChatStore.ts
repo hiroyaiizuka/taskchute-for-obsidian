@@ -1,5 +1,5 @@
 /**
- * The chats of the vault's projects as every device sees them (LEV-423), one
+ * The chats of the vault's projects and Bots as every device sees them (LEV-423), one
  * file each: what a chat was called, who with, when, and the files it wrote.
  * What was said stays with the agent, and so do its own id and the folders of
  * this device (see ChatThreadStore).
@@ -18,6 +18,12 @@ export interface ChatOutput {
   at: number
 }
 
+export interface ChatArtifact {
+  url: string
+  title: string
+  at: number
+}
+
 export interface SharedChat {
   /** The id of the run that started it, as in ChatThread. */
   id: string
@@ -26,12 +32,16 @@ export interface SharedChat {
   startedAt: number
   /** When something was last said in it. */
   updatedAt: number
-  /** Vault paths of the notes it was started from. */
-  project: string
+  /** Vault paths of the notes it was started from; one with a Bot has no project. */
+  project?: string
   task?: string
+  /** The folder of the Bot it is with. */
+  bot?: string
   /** How its last run ended; none while it goes on. */
   status?: SharedChatStatus
   outputs: readonly ChatOutput[]
+  /** The pages on claude.ai it made. */
+  artifacts?: readonly ChatArtifact[]
 }
 
 const VERSION = 1
@@ -91,8 +101,9 @@ export class SharedChatStore {
     const moved = (was: string): string => (was === oldPath || was.startsWith(`${oldPath}/`) ? path + was.slice(oldPath.length) : was)
     const next = (chat: SharedChat): SharedChat => ({
       ...chat,
-      project: moved(chat.project),
+      ...(chat.project === undefined ? {} : { project: moved(chat.project) }),
       ...(chat.task === undefined ? {} : { task: moved(chat.task) }),
+      ...(chat.bot === undefined ? {} : { bot: moved(chat.bot) }),
       outputs: chat.outputs.map((output) => ({ ...output, path: moved(output.path) })),
     })
     return this.next(async () => {
@@ -178,9 +189,10 @@ function readChat(text: string): SharedChat | null {
     return null
   }
   if (typeof value !== 'object' || value === null) return null
-  const { version, id, host, name, startedAt, updatedAt, project, task, status, outputs } = value as Record<string, unknown>
+  const { version, id, host, name, startedAt, updatedAt, project, task, bot, status, outputs, artifacts } = value as Record<string, unknown>
   const knownHost = AI_TASK_HOSTS.find((candidate) => candidate === host)
-  if (version !== VERSION || typeof id !== 'string' || !knownHost || typeof name !== 'string' || typeof project !== 'string') return null
+  if (version !== VERSION || typeof id !== 'string' || !knownHost || typeof name !== 'string') return null
+  if (typeof project !== 'string' && typeof bot !== 'string') return null
   if (typeof startedAt !== 'number' || typeof updatedAt !== 'number') return null
   const knownStatus = STATUSES.find((candidate) => candidate === status)
   return {
@@ -189,10 +201,12 @@ function readChat(text: string): SharedChat | null {
     name,
     startedAt,
     updatedAt,
-    project,
+    ...(typeof project === 'string' ? { project } : {}),
     ...(typeof task === 'string' ? { task } : {}),
+    ...(typeof bot === 'string' ? { bot } : {}),
     ...(knownStatus ? { status: knownStatus } : {}),
     outputs: Array.isArray(outputs) ? outputs.filter(isOutput).map(({ path, at }) => ({ path, at })) : [],
+    ...(Array.isArray(artifacts) ? { artifacts: artifacts.filter(isArtifact).map(({ url, title, at }) => ({ url, title, at })) } : {}),
   }
 }
 
@@ -200,4 +214,11 @@ function isOutput(value: unknown): value is ChatOutput {
   if (typeof value !== 'object' || value === null) return false
   const { path, at } = value as Record<string, unknown>
   return typeof path === 'string' && typeof at === 'number'
+}
+
+/** Only of claude.ai: a synced file is not to open anything else. */
+function isArtifact(value: unknown): value is ChatArtifact {
+  if (typeof value !== 'object' || value === null) return false
+  const { url, title, at } = value as Record<string, unknown>
+  return typeof url === 'string' && url.startsWith('https://claude.ai/') && typeof title === 'string' && typeof at === 'number'
 }

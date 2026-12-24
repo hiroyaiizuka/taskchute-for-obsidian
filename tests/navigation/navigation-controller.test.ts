@@ -136,9 +136,10 @@ describe('NavigationController', () => {
     expect(view.navigationPanel).toBeDefined();
     expect(view.navigationContent).toBeDefined();
     const navItems = container.querySelectorAll('.navigation-nav-item');
-    expect(navItems).toHaveLength(5);
-    expect(registerManagedDomEvent).toHaveBeenCalledTimes(5);
+    expect(navItems).toHaveLength(6);
+    expect(registerManagedDomEvent).toHaveBeenCalledTimes(6);
     expect(Array.from(navItems).map((item) => item.getAttribute('data-section'))).toEqual([
+      'today',
       'routine',
       'review',
       'log',
@@ -146,6 +147,7 @@ describe('NavigationController', () => {
       'settings',
     ]);
     expect(Array.from(container.querySelectorAll('.navigation-nav-label')).map((item) => item.textContent)).toEqual([
+      'Today',
       'Routine',
       'Review',
       'Log',
@@ -153,7 +155,7 @@ describe('NavigationController', () => {
       'Settings',
     ]);
 
-    navItems[0].dispatchEvent(new Event('click'));
+    navItems[1].dispatchEvent(new Event('click'));
     await Promise.resolve();
     expect(clickSpy).toHaveBeenCalledWith('routine');
   });
@@ -166,6 +168,7 @@ describe('NavigationController', () => {
     controller.createNavigationUI(container);
 
     expect(Array.from(container.querySelectorAll('.navigation-nav-item')).map((item) => item.getAttribute('data-section'))).toEqual([
+      'today',
       'routine',
       'review',
       'log',
@@ -176,7 +179,7 @@ describe('NavigationController', () => {
     expect(Array.from(container.querySelectorAll('.navigation-nav-label')).map((item) => item.textContent)).toContain('Recipes');
   });
 
-  test('LEV-426 / LEV-507: Goals and the tree sit after Log, before Projects and Recipes, only while goals are on', () => {
+  test('LEV-426: Goals sit after Log, before Projects and Recipes, only while goals are on', () => {
     const sections = (goals: boolean) => {
       const { controller } = createController(true, goals);
       const container = document.createElement('div');
@@ -184,9 +187,8 @@ describe('NavigationController', () => {
       controller.createNavigationUI(container);
       return Array.from(container.querySelectorAll('.navigation-nav-item')).map((item) => item.getAttribute('data-section'));
     };
-    expect(sections(true)).toEqual(['routine', 'review', 'log', 'goals', 'tree', 'projects', 'recipes', 'settings']);
+    expect(sections(true)).toEqual(['today', 'routine', 'review', 'log', 'goals', 'projects', 'recipes', 'settings']);
     expect(sections(false)).not.toContain('goals');
-    expect(sections(false)).not.toContain('tree');
   });
 
   test('initializeNavigationEventListeners connects overlay handler', () => {

@@ -49,6 +49,7 @@ import {
   type TaskTimerChangeOutcome,
 } from "@/features/core/services/RequestedTaskChange"
 import type { RunningTaskRecord } from "@/features/core/services/RunningTasksService"
+import type { OnlyTimer } from "@/features/ai-task/uri/AiRequestHandler"
 import NavigationController from "@/ui/navigation/NavigationController"
 import ProjectController from "@/ui/project/ProjectController"
 import { GoogleCalendarService } from "@/features/calendar/services/GoogleCalendarService"
@@ -163,8 +164,6 @@ import type {
  * App#loadLocalStorage — device-local by design, never synced with the vault).
  */
 export const AI_TASK_BOARD_VIEW_STORAGE_KEY = 'taskchute-plus.ai-task-board-view'
-
-const AI_TASK_BOARD_VIEWS: readonly AiTaskBoardView[] = ['human', 'ai', 'mixed']
 
 /**
  * Why a timer stops. 'settling': its AI ended, or was lost sight of (a renamed
@@ -285,7 +284,7 @@ export class TaskChuteView
     dispose: () => void
   } | null = null
   /** Selected board view (render-only filter); restored in the constructor */
-  private aiTaskBoardView: AiTaskBoardView = 'mixed'
+  private aiTaskBoardView: AiTaskBoardView = 'human'
   /**
    * Per-instance generation used to invalidate an async AI preflight/start
    * when stop (or a newer start) wins the race before dispatch completes.
@@ -386,7 +385,7 @@ export class TaskChuteView
     this.plugin = plugin
     this.app = plugin.app
 
-    // Restore the per-device board view (invalid/missing values → 'mixed')
+    // Restore the per-device board view (anything but 'ai' → 'human')
     this.aiTaskBoardView = this.loadAiTaskBoardView()
 
     // Initialize current date
@@ -548,6 +547,7 @@ export class TaskChuteView
       ),
       recipeService: this.recipeService,
       getAiTaskBoardView: () => this.getAiTaskBoardView(),
+      showBoardOf: (path) => this.showBoardOf(path),
       taskReuseService: this.taskReuseService,
       hasInstanceForPathToday: (path) => this.hasInstanceForPathToday(path),
       duplicateInstanceForPath: (path, options) =>
@@ -1030,7 +1030,7 @@ export class TaskChuteView
 
   /**
    * Effective board view for rendering: while the AI Task feature is
-   * disabled (toggle OFF or mobile) the board ALWAYS behaves as 'mixed',
+   * disabled (toggle OFF or mobile) the board shows every task ('mixed'),
    * regardless of what an earlier session stored.
    */
   public getAiTaskBoardView(): AiTaskBoardView {
@@ -1055,10 +1055,11 @@ export class TaskChuteView
     if (typeof app.saveLocalStorage === 'function') {
       app.saveLocalStorage(AI_TASK_BOARD_VIEW_STORAGE_KEY, view)
     }
+    this.taskHeaderController.refreshBoardViewActiveState()
     this.renderTaskList()
   }
 
-  /** Read the stored board view; anything unexpected falls back to 'mixed' */
+  /** Read the stored board view; 'mixed' was one until 3.2.0 */
   private loadAiTaskBoardView(): AiTaskBoardView {
     const app = this.app as unknown as {
       loadLocalStorage?: (key: string) => unknown
@@ -1067,8 +1068,15 @@ export class TaskChuteView
       typeof app.loadLocalStorage === 'function'
         ? app.loadLocalStorage(AI_TASK_BOARD_VIEW_STORAGE_KEY)
         : null
-    const match = AI_TASK_BOARD_VIEWS.find((view) => view === stored)
-    return match ?? 'mixed'
+    return stored === 'ai' ? 'ai' : 'human'
+  }
+
+  /** Goes to the list the task is on: one just made or changed is not to vanish. */
+  private showBoardOf(path: string): void {
+    if (!this.isAiTaskFeatureEnabled()) return
+    const frontmatter = this.app.metadataCache.getCache(path)?.frontmatter
+    const boardView = frontmatter?.['ai_task'] === true ? 'ai' : 'human'
+    if (boardView !== this.aiTaskBoardView) this.setAiTaskBoardView(boardView)
   }
 
   private async startAiRun(
@@ -1088,6 +1096,8 @@ export class TaskChuteView
     prepared?: PreparedAiRun,
     reservation?: AiTaskStartReservation,
   ): Promise<AiRunRecord | null> {
+    // The next copy of the plugin takes the AI over. Started from here it can fail and leave its timer behind.
+    if (this.plugin.aiTaskLifecycleActive === false) return null
     const file = inst.task.file
     if (!file) {
       this.notifyAiRunError(new Error(inst.task.path))
@@ -1199,6 +1209,8 @@ export class TaskChuteView
           if (!prepared) return { kind: 'failed' }
         }
       }
+      // A timer saved now would have the next copy of the plugin take the task for started.
+      if (this.plugin.aiTaskLifecycleActive === false) return { kind: 'failed' }
       this.notifyAiRunArgs(prepared, trigger)
       return { kind: 'ready', prepared }
     } catch (error) {
@@ -1413,7 +1425,7 @@ export class TaskChuteView
       }
 
       const manager = this.plugin.aiTaskManager
-      if (!manager) break
+      if (!manager || this.plugin.aiTaskLifecycleActive === false) break
 
       const alreadySatisfied = pathInstances.some(
         (instance) => instance.state !== 'idle',
@@ -3039,7 +3051,12 @@ export class TaskChuteView
   /** The chats of the tasks on the list. */
   chatScope(): ChatScope {
     const paths = new Set(this.taskInstances.map(({ task }) => task.path))
-    return { has: ({ task }) => task !== undefined && paths.has(task) }
+    const { currentDate } = this
+    const title =
+      currentDate.toDateString() === new Date().toDateString()
+        ? t("aiChat.screenToday", "Today's tasks")
+        : t("aiChat.screenDay", "Tasks of {date}", { date: `${currentDate.getMonth() + 1}/${currentDate.getDate()}` })
+    return { title, has: ({ task }) => task !== undefined && paths.has(task) }
   }
 
   renderTaskList(): void {
@@ -3798,9 +3815,9 @@ export class TaskChuteView
    * `stop-timer` of obsidian://taskchute (LEV-459): ■ on every running timer
    * of the note, the rows this view shows and the timers of another day.
    * With `endedAt` (a session whose AI CLI ended then, LEV-607), only the
-   * timers started by then, stopped at it.
+   * timers started by then, stopped at it. With `only`, that one timer.
    */
-  async stopTaskTimersForRequest(taskPath: string, endedAt?: Date): Promise<void> {
+  async stopTaskTimersForRequest(taskPath: string, endedAt?: Date, only?: OnlyTimer): Promise<void> {
     const startedBy = (start: number | undefined) =>
       endedAt === undefined || (start !== undefined && start <= endedAt.getTime())
     // Freeze both sets before the first stop. A later start during a log
@@ -3811,14 +3828,19 @@ export class TaskChuteView
       inst, date: inst.date ?? this.getCurrentDateString(), id: inst.instanceId, start: inst.startTime?.getTime(),
     }))
     const pending = new Set((await this.runningTasksService.loadAll()).filter(record =>
-      record.taskPath === taskPath && startedBy(Date.parse(record.startTime)),
+      record.taskPath === taskPath && startedBy(Date.parse(record.startTime)) &&
+      (!only || (record.date === only.timer.date && record.instanceId === only.timer.instanceId &&
+        record.startTime === only.timer.startTime)),
     ))
     const stop = async (inst: TaskInstance): Promise<void> => {
+      if (only && !only.atWork()) return
       // One failing must not leave the note's other timers running.
-      const stopped = endedAt === undefined ? this.stopInstance(inst) : this.stopInstanceFor('cli-ended', inst, endedAt)
+      // `only` stops its own AI: the coupling of ■ goes by the note.
+      const stopped = !only && endedAt === undefined ? this.stopInstance(inst) : this.stopInstanceFor('cli-ended', inst, endedAt)
       await stopped.catch((error: unknown) => {
         console.error('[TaskChuteView] Failed to stop a timer for an outside request', error)
       })
+      if (inst.state === 'done') only?.stopped()
     }
     for (const { inst, date, id, start } of onScreen) {
       if (inst.state !== 'running' || inst.instanceId !== id || inst.task.path !== taskPath ||
@@ -3830,6 +3852,7 @@ export class TaskChuteView
         if (!Number.isFinite(savedStart)) continue
         if (savedStart !== start) inst.startTime = new Date(savedStart)
       }
+      if (only && !saved) continue
       const match = saved ?? [...pending].find(record =>
         record.date === date && !record.instanceId && Date.parse(record.startTime) === start,
       )
@@ -4817,6 +4840,7 @@ export class TaskChuteView
   /** LEV-420/421: goal entry points come and go with the setting. */
   public onGoalFeatureSettingsChanged(): void {
     this.navigationController.refreshNavigationItems()
+    this.taskHeaderController.refreshScreenButtons()
     this.renderTaskList()
   }
 
