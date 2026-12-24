@@ -1,0 +1,63 @@
+name: Home179 LEV-715 where a copy of the settings outlives a crash
+# Whether a copy kept in the device storage, or in a file beside the settings, is there after a real Obsidian is killed,
+# loaded again or closed. A throwaway vault with a made-up plugin and made-up settings only: no secrets, no real AI.
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [.github/workflows/home179-715-copy.yml, lev715-copy/**]
+permissions:
+  contents: read
+env:
+  # The tip of release/3.2.0.
+  BASE: ff1a6d3ddbf0794729691d677420ff97ce2a4886
+jobs:
+  ubuntu:
+    name: ${{ matrix.group }} ${{ matrix.obsidian }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [kill-short, kill-long, leave, loop-kill-0, loop-kill-30, loop-reload, device]
+        obsidian: ["1.13.7", "1.16.2"]
+    env:
+      GROUP: ${{ matrix.group }}
+      TASKCHUTE_E2E_OBSIDIAN_VERSION: ${{ matrix.obsidian }}
+      TZ: Asia/Tokyo
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.BASE }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth libnss3 libasound2t64
+      - name: Run
+        timeout-minutes: 8
+        run: bash scene/lev715-copy/run.sh
+      # Each round is written down as it ends, so there is a table even when the scenes are cut off.
+      - name: Tables
+        if: always()
+        run: mkdir -p out && node scene/lev715-copy/summary.mjs out | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev715-copy-${{ matrix.group }}-${{ matrix.obsidian }}
+          path: |
+            out/**
+            subject/e2e-results/output/**/error-context.md
+          retention-days: 14
+          if-no-files-found: warn
