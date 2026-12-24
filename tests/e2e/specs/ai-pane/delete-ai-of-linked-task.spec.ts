@@ -9,6 +9,7 @@ import {
   completedTaskPaths,
   enableAiTasks,
   openTaskChute,
+  showBoard,
   taskRow,
   todayKey,
 } from "../../helpers/aiTask"
@@ -88,6 +89,7 @@ async function picture(page: Page, testInfo: TestInfo, name: string): Promise<vo
 
 async function openPairIn(state: State, humanIsRoutine: boolean, page: Page, vaultDir: string, home: string) {
   await enableAiTasks(page, writeFakeAgent(home).cli)
+  await showBoard(page, "mixed")
   await createPair(page, humanIsRoutine)
   await openTaskChute(page)
   const both = [`${AI} ${state}`, `${HUMAN} ${state}`]
