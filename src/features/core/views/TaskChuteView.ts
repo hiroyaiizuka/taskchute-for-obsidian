@@ -1485,7 +1485,7 @@ export class TaskChuteView
     // and select the exact newly-started terminal. Calling in start order
     // intentionally leaves the final run selected when one tick starts many.
     for (const run of uniqueRuns.values()) {
-      this.aiRunPaneController?.openRun(run.runId)
+      this.aiRunPaneController?.openStartedRun(run.runId)
     }
 
     if (!changed) return

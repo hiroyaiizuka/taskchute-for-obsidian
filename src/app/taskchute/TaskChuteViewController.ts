@@ -34,8 +34,8 @@ function createOffScreenLeaf(workspace: Workspace): WorkspaceLeaf | null {
 }
 
 export class TaskChuteViewController {
-  /** The leaves of createBackgroundView, which close by themselves in a moment, each with its close once it is open. */
-  private readonly backgroundLeaves = new Map<WorkspaceLeaf, (() => void) | null>()
+  /** The leaves of createBackgroundView, which close by themselves in a moment. */
+  private readonly backgroundLeaves = new Set<WorkspaceLeaf>()
   private disposed = false
 
   constructor(private readonly plugin: TaskChutePluginLike) {}
@@ -43,13 +43,12 @@ export class TaskChuteViewController {
   /** Those on screen first, then the background ones, which Obsidian does not list. */
   private getAllLeaves(): WorkspaceLeaf[] {
     const listed = this.plugin.app.workspace.getLeavesOfType(VIEW_TYPE_TASKCHUTE)
-    return [...new Set([...listed, ...this.backgroundLeaves.keys()])]
+    return [...new Set([...listed, ...this.backgroundLeaves])]
   }
 
-  /** As the plugin unloads: Obsidian does not know of a leaf that is on no screen. */
+  /** As the plugin unloads. A view in use closes when its work ends: work that goes on in a closed one starts its timer again. */
   dispose(): void {
     this.disposed = true
-    for (const close of [...this.backgroundLeaves.values()]) close?.()
   }
 
   isViewActive(): boolean {
@@ -149,7 +148,7 @@ export class TaskChuteViewController {
     const { workspace } = this.plugin.app
     const originalActiveLeaf = workspace.getMostRecentLeaf()
     const leaf = createOffScreenLeaf(workspace) ?? workspace.getLeaf('tab')
-    this.backgroundLeaves.set(leaf, null)
+    this.backgroundLeaves.add(leaf)
     let closed = false
     const restoreOriginalIfBackgroundActive = (): void => {
       if (
@@ -218,7 +217,6 @@ export class TaskChuteViewController {
         close()
         return null
       }
-      this.backgroundLeaves.set(leaf, close)
       return { view: candidate, close }
     } catch (error) {
       close()

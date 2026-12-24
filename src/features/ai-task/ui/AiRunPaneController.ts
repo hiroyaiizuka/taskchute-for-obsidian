@@ -509,7 +509,7 @@ export class AiRunPaneController {
    * which terminal status the run ends with.
    */
   private readonly pendingCloseRunIds = new Set<string>()
-  /** While set, terminals that come up do not take the keyboard (closeRun). */
+  /** While set, terminals that come up do not take the keyboard (leaveKeyboard). */
   private holdTerminalFocus = false
   private containerEl: HTMLElement | null = null
   private root: HTMLElement | null = null
@@ -816,7 +816,7 @@ export class AiRunPaneController {
     }
 
     this.unsubscribe = this.host.manager.onChange((record, changeType) => {
-      this.handleChange(record, changeType)
+      this.leaveKeyboard(() => this.handleChange(record, changeType))
     })
     const unregisterManagedSubscription = this.host.registerManagedDisposer(() => {
       this.unsubscribe?.()
@@ -942,6 +942,16 @@ export class AiRunPaneController {
     this.setCollapsed(false)
     if (this.sidebarCollapsed) this.setSidebarCollapsed(false, true)
     this.setSidebarMode('history')
+  }
+
+  /** openRun for a run that started at its time (LEV-689): nobody asked for the keyboard to move. */
+  openStartedRun(runId: string): void {
+    // A terminal being typed in stays up; the run has its row in the sidebar.
+    const activeElement = this.root?.ownerDocument.activeElement ?? null
+    for (const { terminalHost, lastStatus } of this.runViews.values()) {
+      if (ACTIVE_STATUSES.has(lastStatus) && terminalHost?.contains(activeElement)) return
+    }
+    this.leaveKeyboard(() => this.openRun(runId))
   }
 
   /** Reveal the pane, expand it, focus the run's panel, and select the run */
@@ -2044,13 +2054,10 @@ export class AiRunPaneController {
    */
   private closeRun(runId: string): void {
     const parentRunId = this.host.manager.getRun(runId)?.parentRunId
-    // Whatever terminal comes up in its place leaves the keyboard where it
-    // is when it is somewhere outside this pane: a close that came on its
-    // own (the run stopped, its log was written) must not pull typing out of
-    // a note into a terminal.
-    const held = this.holdTerminalFocus
-    this.holdTerminalFocus = held || this.keyboardIsElsewhere()
-    try {
+    // A close that came on its own (the run stopped, its log was written)
+    // must not pull typing out of a note into the terminal that comes up in
+    // its place.
+    this.leaveKeyboard(() => {
       this.closeRunView(runId)
       // A closed task has no workspace to come back to.
       if (!this.runViews.has(runId)) this.taskWorkspaceStates.delete(runId)
@@ -2062,9 +2069,7 @@ export class AiRunPaneController {
       ) {
         this.closeRun(parentRunId)
       }
-    } finally {
-      this.holdTerminalFocus = held
-    }
+    })
   }
 
   /**
@@ -2085,6 +2090,17 @@ export class AiRunPaneController {
     // task was not restored with them, for one.
     this.selectRunInPanel(panel, fallbackRunId)
     if (!this.isCollapsed()) this.ensureVisibleTerminalViews()
+  }
+
+  /** Terminals that `change` brings up leave the keyboard where it is when it is outside this pane. */
+  private leaveKeyboard(change: () => void): void {
+    const held = this.holdTerminalFocus
+    this.holdTerminalFocus = held || this.keyboardIsElsewhere()
+    try {
+      change()
+    } finally {
+      this.holdTerminalFocus = held
+    }
   }
 
   /** Whether the keyboard is in something outside this pane (a note, say). */
