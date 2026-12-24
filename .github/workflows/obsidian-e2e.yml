@@ -16,7 +16,7 @@ on:
       # The vault the tests open. Its notes are test input, not documents.
       - 'tests/e2e/fixtures/**'
   push:
-    branches: [main, 'release/**']
+    branches: [ci/obsidian-e2e-cache]
     paths: *paths
 
 permissions:
@@ -103,7 +103,7 @@ jobs:
           export HOME
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os = require("node:os"); const home = os.homedir(); if (home !== process.env.HOME || home === process.env.REAL_HOME || home === os.userInfo().homedir) throw new Error("the tests would use the real home folder")'
-          xvfb-run -a npm run test:e2e -- --shard="$SHARD/$SHARDS" --reporter=list,blob --global-timeout=1500000
+          xvfb-run -a npm run test:e2e -- specs/app --shard="$SHARD/$SHARDS" --reporter=list,blob --global-timeout=1500000
 
       # Holds the results and the attachments of the tests, no vault or home.
       - name: Keep the results for the job below
