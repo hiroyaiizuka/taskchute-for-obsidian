@@ -87,6 +87,32 @@ async function trace(page: Page): Promise<void> {
   )
 }
 
+/** Saves take 200 ms, as on a slow disk, and the list reloads `after` ms into the stop, as it does after a change on disk. */
+async function forceOverlap(page: Page, after: number): Promise<void> {
+  // Let what the start set off settle: only the reload below meets the stop.
+  await page.waitForTimeout(3_000)
+  await page.evaluate((ms) => {
+    type Fn = (...args: unknown[]) => Promise<unknown>
+    const adapter = window.app.vault.adapter as unknown as Record<string, Fn>
+    for (const name of ["write", "process", "append"]) {
+      const original = adapter[name]
+      adapter[name] = async function (this: unknown, ...args: unknown[]) {
+        if (String(args[0]).includes("/Logs/")) await new Promise((resolve) => window.setTimeout(resolve, 200))
+        return original.apply(this, args)
+      }
+    }
+    let view: { reloadTasksAndRestore(options: object): Promise<void> } | undefined
+    window.app.workspace.iterateAllLeaves((leaf) => {
+      if (Array.isArray((leaf.view as unknown as { taskInstances?: unknown }).taskInstances)) view = leaf.view as never
+    })
+    document.addEventListener(
+      "click",
+      () => window.setTimeout(() => void view!.reloadTasksAndRestore({ runBoundaryCheck: false, clearDayStateCache: "none" }), ms),
+      { capture: true, once: true },
+    )
+  }, after)
+}
+
 /** Every file of the plugin's log folder that speaks of either task, whole. */
 function files(vault: string): Record<string, string> {
   const root = path.join(vault, "TaskChute")
@@ -143,6 +169,7 @@ test("stop the human task", async ({ obsidian, home }, testInfo) => {
     .toBe(true)
   const rest = GAP - (Date.now() - started)
   if (rest > 0) await page.waitForTimeout(rest)
+  if (process.env.PROBE_FORCE) await forceOverlap(page, testInfo.repeatEachIndex * 50)
   const stopped = Date.now()
   await humanRow.locator(".play-stop-button").click()
   await page.waitForTimeout(10_000)

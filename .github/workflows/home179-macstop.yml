@@ -4,7 +4,7 @@ name: Home179 stopping a human task on macOS
 on:
   push:
     branches: [ci/home179-obsidian]
-    paths: [.github/workflows/home179-macstop.yml, macstop/**]
+    paths: [macstop/run-on-mac.txt]
 permissions:
   contents: read
 jobs:
