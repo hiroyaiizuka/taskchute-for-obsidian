@@ -57,7 +57,7 @@ test.describe("Start an AI task while the list is read again", () => {
     await expect.poll(() => startedPaths(page)).toEqual([AI_TASK])
     await openTaskChute(page)
     await expect.poll(() => rowState(taskRow(page, AI_TASK))).toBe("running")
-    expect(claude.starts()).toBe(1)
+    await expect.poll(() => claude.starts()).toBe(1)
   })
 
   test("the play button starts the task though another task note changes meanwhile", async ({ obsidian, home }) => {
