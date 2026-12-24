@@ -84,7 +84,9 @@ export class TaskItemActionController {
       const projectButton = wrapper.createSpan( {
         cls: 'taskchute-project-button',
         attr: {
+          role: 'button',
           title: this.host.tv('project.tooltipAssigned', 'Project: {title}', { title: displayTitle }),
+          'aria-label': displayTitle,
         },
       })
       projectButton.createSpan( { cls: 'taskchute-project-icon', text: '📁' })

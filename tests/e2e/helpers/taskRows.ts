@@ -1,0 +1,210 @@
+import { expect, type CDPSession, type Locator, type Page } from "@playwright/test"
+import { PLUGIN_ID, TASK_FOLDER, openTaskChute, rowState, taskRow, todayKey } from "./aiTask"
+
+// Today's list at a chosen width, with a finger or a mouse, and where the parts
+// of its rows are. All names are made up.
+
+/** Creates notes from their paths and lines, and waits until Obsidian has read them. */
+export async function createNotes(page: Page, notes: Record<string, string[]>): Promise<void> {
+  await page.evaluate(async (entries) => {
+    const vault = window.app.vault as unknown as {
+      getAbstractFileByPath(p: string): unknown
+      createFolder(p: string): Promise<unknown>
+      create(p: string, d: string): Promise<unknown>
+    }
+    for (const [file, lines] of entries) {
+      const folder = file.slice(0, file.lastIndexOf("/"))
+      if (!vault.getAbstractFileByPath(folder)) await vault.createFolder(folder).catch(() => undefined)
+      await vault.create(file, lines.join("\n"))
+    }
+  }, Object.entries(notes))
+  await page.waitForFunction((paths) => {
+    const app = window.app as unknown as { metadataCache: { getCache(p: string): { frontmatter?: unknown } | null } }
+    return paths.every((p) => !!app.metadataCache.getCache(p)?.frontmatter)
+  }, Object.keys(notes))
+}
+
+/** Turns a finger and Obsidian's mobile layout on. */
+export async function useFinger(page: Page, size: { width: number; height: number }): Promise<CDPSession> {
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: 1, mobile: false })
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 })
+  await page.evaluate(() => (window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true))
+  // Turning the emulation on reloads the window, and `app` is there before its parts are.
+  await page.waitForFunction(
+    (id) =>
+      document.body?.classList.contains("is-mobile") &&
+      window.app?.workspace?.layoutReady &&
+      !!(window.app.plugins?.plugins?.[id] as { settings?: unknown } | undefined)?.settings,
+    PLUGIN_ID,
+  )
+  return cdp
+}
+
+/** Resizes the window until the list, not the window, is `width` wide, as its container queries count it. */
+export async function setListWidth(page: Page, cdp: CDPSession, width: number, height = 900): Promise<void> {
+  const list = page.locator(".taskchute-view-root .task-list")
+  let viewport = await page.evaluate(() => window.innerWidth)
+  await expect(async () => {
+    const now = await list.evaluate((el) => {
+      const probe = el.appendChild(document.createElement("div"))
+      probe.setAttribute("style", "position: absolute; width: 100cqw; height: 0")
+      const container = Math.round(probe.getBoundingClientRect().width)
+      probe.remove()
+      return container
+    })
+    viewport += width - now
+    if (now !== width) {
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width: viewport, height, deviceScaleFactor: 1, mobile: false })
+    }
+    expect(now).toBe(width)
+  }).toPass({ timeout: 20_000 })
+}
+
+const PROJECT = "架空の講座サイトを作り直す、とても長い名前の大きなプロジェクト"
+const LONG = "来月の講座で使う資料を読み直して足りない所をまとめて書き出す長い名前のタスク"
+const at = (name: string) => `${TASK_FOLDER}/${name}.md`
+const inProject = `project: "[[${PROJECT}]]"`
+const estimate = "estimatedMinutes: 90"
+const goal = 'goal: "[[架空の目標]]"'
+const bell = 'reminder_time: "23:59"'
+const recipe = 'recipe: "[[TaskChute/Recipes/架空のレシピ.md]]"'
+const action = ["task_actions:", "  - type: open_url", "    url: https://example.com/"]
+const ai = ["ai_task: true", "ai_task_host: claude"]
+
+type RowPlan = { file: string; state: "idle" | "running" | "done"; extra: string[] }
+/** One day with every kind of row. */
+const MIXED_DAY = {
+  idle: { file: at(`${LONG} 1`), state: "idle", extra: [estimate] },
+  shortWithGoal: { file: at("机を拭く"), state: "idle", extra: [estimate, goal] },
+  shortProject: { file: at("床を拭く"), state: "idle", extra: ['project: "[[講座]]"', "estimatedMinutes: 10"] },
+  noEstimate: { file: at(`${LONG} 2`), state: "idle", extra: [inProject] },
+  aiIdle: { file: at(`${LONG} 3`), state: "idle", extra: [inProject, ...ai] },
+  running: { file: at(`${LONG} 4`), state: "running", extra: [inProject, estimate, goal, bell, recipe, ...action] },
+  runningPlain: { file: at("電話"), state: "running", extra: [] },
+  done: { file: at(`${LONG} 5`), state: "done", extra: [inProject, estimate, goal, bell] },
+  doneShort: { file: at("メールの返信"), state: "done", extra: ["estimatedMinutes: 10"] },
+  doneNoEstimate: { file: at(`${LONG} 6`), state: "done", extra: [] },
+} satisfies Record<string, RowPlan>
+
+export const mixedDayRow = (page: Page, name: keyof typeof MIXED_DAY): Locator => taskRow(page, MIXED_DAY[name].file)
+
+/** Creates the mixed day, opens it, and starts and finishes its tasks. */
+export async function openMixedDay(page: Page): Promise<void> {
+  await page.evaluate((id) => {
+    const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+    Object.assign(plugin.settings, {
+      projectsFolder: "Projects",
+      goalFeatureEnabled: true,
+      goalsFolder: "Goals",
+      recipeFeatureEnabled: true,
+    })
+  }, PLUGIN_ID)
+  const task = ["---", "tags:", "  - task", `target_date: "${await todayKey(page)}"`]
+  const rows: RowPlan[] = Object.values(MIXED_DAY)
+  await createNotes(page, {
+    "Goals/架空の目標.md": ["---", "status: in-progress", "---", ""],
+    [`Projects/${PROJECT}.md`]: ["---", "status: todo", "---", ""],
+    "Projects/講座.md": ["---", "status: todo", "---", ""],
+    "TaskChute/Recipes/架空のレシピ.md": ["---", "taskchute_recipe: true", "---", "", "- [ ] 資料を開く", ""],
+    ...Object.fromEntries(rows.map(({ file, extra }) => [file, [...task, ...extra, "---", "", "## Prompt", "", "Read it.", ""]])),
+  })
+  await openTaskChute(page)
+  for (const { file, state } of rows) {
+    const row = taskRow(page, file)
+    await expect(row).toBeVisible()
+    if (state === "idle") continue
+    await row.locator(".play-stop-button").click()
+    await expect.poll(() => rowState(row), { timeout: 20_000 }).toBe("running")
+    if (state === "running") continue
+    await row.locator(".play-stop-button").click()
+    await expect.poll(() => rowState(row), { timeout: 20_000 }).toBe("done")
+  }
+}
+
+/**
+ * Runs in the page. Per row: where each column starts, where a cut-off name and
+ * the badges end, how much taller the row is than its button, and which parts
+ * overlap or stick out. `elapsed` is put into the timers first.
+ */
+export function readRows(elapsed: string | null) {
+  const parts: Record<string, string> = {
+    play: ".play-stop-button",
+    name: ".task-name",
+    project: ".taskchute-project-display",
+    link: ".taskchute-external-link",
+    time: ".task-time-range",
+    estimate: ".tc-estimate",
+    measured: ".task-duration, .task-timer-display, .tc-estimate-actual",
+    comment: ".comment-button",
+    routine: ".routine-button",
+    settings: ".settings-task-button",
+  }
+  const badge = ".reminder-icon, .recipe-task-badge, .task-actions-badge, .task-goal-badge, .ai-task-controls"
+  const round = (n: number) => Math.round(n * 10) / 10
+  if (elapsed) document.querySelectorAll(".task-timer-display").forEach((el) => (el.textContent = elapsed))
+  const list = document.querySelector(".taskchute-view-root .task-list")!
+  const origin = list.getBoundingClientRect().left
+  return Array.from(list.querySelectorAll<HTMLElement>(".task-item"), (row) => {
+    const box = row.getBoundingClientRect()
+    const starts: Record<string, number> = {}
+    const shown: Array<[string, DOMRect]> = []
+    const see = (name: string, el: Element | null) => {
+      const rect = el?.getBoundingClientRect()
+      if (!rect || rect.width === 0) return null
+      shown.push([name, rect])
+      return rect
+    }
+    for (const [name, selector] of Object.entries(parts)) {
+      const rect = see(name, row.querySelector(selector))
+      if (rect) starts[name] = round(rect.left - origin)
+    }
+    const badges = Array.from(row.querySelectorAll(badge), (el) => see("badge", el)).filter((rect) => rect !== null)
+    const wrong: string[] = []
+    shown.forEach(([a, p], i) => {
+      if (p.left < box.left - 0.6 || p.right > box.right + 0.6 || p.top < box.top - 0.6 || p.bottom > box.bottom + 0.6) {
+        wrong.push(`${a} sticks out`)
+      }
+      for (const [b, q] of shown.slice(i + 1)) {
+        if (a === "project" && b === "link") continue
+        const wide = Math.min(p.right, q.right) - Math.max(p.left, q.left)
+        const high = Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top)
+        if (wide > 0.6 && high > 0.6) wrong.push(`${a} over ${b}`)
+      }
+    })
+    const name = row.querySelector<HTMLElement>(".task-name")!
+    const nameBox = name.getBoundingClientRect()
+    return {
+      file: row.dataset.taskPath ?? "",
+      starts,
+      nameWidth: round(nameBox.width),
+      nameEnd: name.scrollWidth > name.clientWidth ? round(nameBox.right - origin) : null,
+      badgesStart: badges.length ? round(badges[0].left - origin) : null,
+      badgesEnd: badges.length ? round(badges[badges.length - 1].right - origin) : null,
+      height: round(box.height),
+      aroundButton: round(box.height - row.querySelector(".play-stop-button")!.getBoundingClientRect().height),
+      wrong,
+    }
+  })
+}
+
+export type RowReading = ReturnType<typeof readRows>[number]
+
+/** What does not line up from row to row, as "column: from-to"; empty when every column starts at one place. */
+export function misaligned(rows: RowReading[], width: number): string[] {
+  const values: Record<string, Array<number | null>> = {}
+  for (const row of rows) for (const [name, x] of Object.entries(row.starts)) (values[name] ??= []).push(x)
+  // From 760px the badges have a column of their own; under it they sit at the end of the name's.
+  if (width >= 760) {
+    values.nameEnd = rows.map((r) => r.nameEnd)
+    values.badgesStart = rows.map((r) => r.badgesStart)
+  } else {
+    values.badgesEnd = rows.map((r) => r.badgesEnd)
+  }
+  return Object.entries(values).flatMap(([name, all]) => {
+    const xs = all.filter((x): x is number => x !== null)
+    const from = Math.min(...xs)
+    const to = Math.max(...xs)
+    return xs.length > 1 && to - from > 1 ? [`${name}: ${from}-${to}`] : []
+  })
+}

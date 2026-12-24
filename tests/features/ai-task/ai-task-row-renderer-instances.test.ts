@@ -42,8 +42,8 @@ function renderRow(
   inst: TaskInstance,
 ): HTMLElement {
   const taskItem = document.body.createDiv({ cls: 'task-item' })
-  const nameContainer = taskItem.createSpan({ cls: 'task-name-container' })
-  new AiTaskRowRenderer(host).render(nameContainer, inst)
+  const badges = taskItem.createSpan({ cls: 'task-name-badges' })
+  new AiTaskRowRenderer(host).render(badges, inst)
   return taskItem
 }
 

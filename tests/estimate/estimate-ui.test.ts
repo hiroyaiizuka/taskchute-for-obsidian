@@ -103,8 +103,8 @@ describe('the estimate on a row', () => {
   const draw = (row: TaskInstance) => {
     const main = document.createElement('div')
     rows.renderTimeRangeDisplay(main, row)
-    rows.renderDurationDisplay(main, row)
     rows.renderEstimate(main, row)
+    rows.renderDurationDisplay(main, row)
     return main
   }
   const at = (h: number, m = 0) => new Date(2026, 11, 22, h, m)
@@ -124,6 +124,9 @@ describe('the estimate on a row', () => {
     expect(main.querySelector('.tc-estimate-cell')?.textContent).toBe('20m→ 21m')
     expect(main.querySelector('.tc-estimate')?.classList.contains('is-exceeded')).toBe(true)
     expect(main.querySelector('.task-duration')).toBeNull()
+    // A narrow list draws the estimate alone, so its label says both.
+    expect(main.querySelector('.tc-estimate')?.getAttribute('title')).toMatch(/20m → .*21m$/)
+    expect(main.querySelector('.tc-estimate')?.getAttribute('aria-label')).toMatch(/20m → .*21m$/)
     main.querySelector<HTMLElement>('.tc-estimate')!.click()
     expect(editEstimate).not.toHaveBeenCalled()
   })

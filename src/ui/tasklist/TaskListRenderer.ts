@@ -92,6 +92,8 @@ export default class TaskListRenderer {
   private collapsedByDate = new Map<string, Set<string>>()
   private isDragging = false
   private readonly pointerDrag: TaskListPointerDrag
+  /** The headers and the rows, on one grid; the forecast stays outside so it can stick. */
+  private rows!: HTMLElement
 
   constructor(private readonly host: TaskListRendererHost) {
     this.pointerDrag = new TaskListPointerDrag({
@@ -233,6 +235,7 @@ export default class TaskListRenderer {
       this.host.renderDayForecast(bar, this.inDisplayOrder(taskInstances, validSlotKeys))
     }
 
+    this.rows = taskList.createDiv({ cls: 'task-list__rows' })
     this.renderNoTimeGroup(noTimeInstances)
     this.host.getTimeSlotKeys().forEach((slot) => {
       this.renderTimeSlotGroup(slot, timeSlots[slot] || [])
@@ -272,7 +275,7 @@ export default class TaskListRenderer {
     const collapsible = this.host.isCollapsibleEnabled()
     const isCollapsed = collapsible && this.collapsedSlots.has('none')
 
-    const header = this.host.taskList.createDiv( {
+    const header = this.rows.createDiv( {
       cls: `time-slot-header other${collapsible ? ' tc-collapsible' : ''}${isCollapsed ? ' collapsed' : ''}`,
     })
 
@@ -306,7 +309,7 @@ export default class TaskListRenderer {
     const collapsible = this.host.isCollapsibleEnabled()
     const isCollapsed = collapsible && this.collapsedSlots.has(slot)
 
-    const header = this.host.taskList.createDiv( {
+    const header = this.rows.createDiv( {
       cls: `time-slot-header${collapsible ? ' tc-collapsible' : ''}${isCollapsed ? ' collapsed' : ''}`,
     })
 
@@ -334,7 +337,7 @@ export default class TaskListRenderer {
   }
 
   private createTaskInstanceItem(inst: TaskInstance, slot: string, idx: number): void {
-    const taskItem = this.host.taskList.createDiv( { cls: 'task-item' })
+    const taskItem = this.rows.createDiv( { cls: 'task-item' })
     if (inst.task.path) {
       taskItem.setAttribute('data-task-path', inst.task.path)
     }
@@ -361,25 +364,25 @@ export default class TaskListRenderer {
     // stack the name over the clock by flipping one `flex-direction`, while
     // the controls beside it keep setting the row's height.
     const main = taskItem.createDiv({ cls: 'task-item__main' })
-    const taskNameContainer = this.rowController.renderTaskName(main, inst)
-    this.aiTaskRowRenderer?.render(taskNameContainer, inst)
+    const badges = this.rowController.renderTaskName(main, inst)
+    this.aiTaskRowRenderer?.render(badges, inst)
     const showTaskActions = this.host.showTaskActions
     renderTaskActionsBadge(
-      taskNameContainer,
+      badges,
       inst.task.frontmatter,
       (taskId) => this.host.resolveTaskTitleById?.(taskId),
       showTaskActions ? () => showTaskActions(inst) : undefined,
     )
     const showGoalPicker = this.host.showTaskGoalPicker
     renderTaskGoalBadge(
-      taskNameContainer,
+      badges,
       this.host.describeTaskGoal?.(inst) ?? null,
       showGoalPicker ? () => showGoalPicker(inst) : undefined,
     )
     this.actions.renderProject(main, inst)
     this.rowController.renderTimeRangeDisplay(main, inst)
-    this.rowController.renderDurationDisplay(main, inst)
     this.rowController.renderEstimate(main, inst)
+    this.rowController.renderDurationDisplay(main, inst)
     this.actions.renderCommentButton(taskItem, inst)
     this.actions.renderRoutineButton(taskItem, inst)
     this.actions.renderSettingsButton(taskItem, inst)
@@ -388,7 +391,7 @@ export default class TaskListRenderer {
     if (comments) {
       // The row's line moves under its comments (LEV-412); a class, since :has is not allowed.
       if (comments.classList.contains('taskchute-row-comments')) taskItem.classList.add('has-row-comments')
-      this.host.taskList.appendChild(comments)
+      this.rows.appendChild(comments)
     }
   }
 
