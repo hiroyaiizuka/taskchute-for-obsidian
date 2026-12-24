@@ -5,17 +5,21 @@ import { writeCountedClaude } from "../../helpers/countedClaude"
 import { createNotes } from "../../helpers/vault"
 
 // LEV-689: an AI task that started at its time brought another tab to the
-// front for a moment, and the keyboard did not go back to the note.
+// front for a moment. What was typed after that was gone or went to the top of
+// the note.
 
 const NOTE = "Notes/Draft.md"
+/** The note, with the typing on an empty line among others. */
+const noteWith = (typed: string) => `---\nkind: draft\n---\nFirst line.\n\n${typed}\n\nLast line.\n`
+const TYPING_LINE = 5
 const DUE = `${TASK_FOLDER}/Morning summary.md`
 
 /** Opens the note with the caret in it, and the AI task whose time has come: the next check starts it. */
 async function writeInNote(page: Page, cli: string): Promise<void> {
   await enableAiTasks(page, cli, "terminal")
   const today = await todayKey(page)
-  await createNotes(page, { [NOTE]: "---\nkind: draft\n---\n" })
-  await page.evaluate(async (file) => {
+  await createNotes(page, { [NOTE]: noteWith("") })
+  await page.evaluate(async ([file, line]) => {
     interface Editor { getValue(): string; setCursor(at: { line: number; ch: number }): void; focus(): void }
     const app = window.app as unknown as {
       vault: { getAbstractFileByPath(path: string): unknown }
@@ -23,9 +27,9 @@ async function writeInNote(page: Page, cli: string): Promise<void> {
     }
     const leaf = app.workspace.getLeaf(false)
     await leaf.openFile(app.vault.getAbstractFileByPath(file))
-    leaf.view.editor.setCursor({ line: 3, ch: 0 })
+    leaf.view.editor.setCursor({ line, ch: 0 })
     leaf.view.editor.focus()
-  }, NOTE)
+  }, [NOTE, TYPING_LINE] as const)
   await createNotes(page, {
     [DUE]: [
       "---", "tags:", "  - task", `target_date: "${today}"`, 'scheduled_time: "00:00"', "ai_task: true", "ai_task_host: claude", "---",
@@ -46,24 +50,24 @@ async function writeInNote(page: Page, cli: string): Promise<void> {
 
 const started = async (page: Page) => (await aiRuns(page)).map((run) => run.taskPath)
 
-/** The note has what was typed, the caret is after it, and no other tab or pane came up. */
+/** The note has what was typed where it was typed and is otherwise as before, the caret is after it, and no other tab or pane came up. */
 async function expectUndisturbed(page: Page, typed: string): Promise<void> {
   const now = () =>
     page.evaluate(() => {
       const { activeEditor, rightSplit } = window.app.workspace as unknown as {
-        activeEditor: { editor: { getValue(): string; getCursor(): { ch: number }; hasFocus(): boolean } } | null
+        activeEditor: { editor: { getValue(): string; getCursor(): { line: number; ch: number }; hasFocus(): boolean } } | null
         rightSplit: { collapsed: boolean }
       }
       const editor = activeEditor?.editor
       return {
-        line: editor?.getValue().split("\n")[3],
-        caret: editor?.getCursor().ch,
+        text: editor?.getValue(),
+        caret: [editor?.getCursor().line, editor?.getCursor().ch],
         focused: editor?.hasFocus(),
         tabs: [...(window as unknown as { seenTabs: Set<string> }).seenTabs],
         rightClosed: rightSplit.collapsed,
       }
     })
-  await expect.poll(now).toEqual({ line: typed, caret: typed.length, focused: true, tabs: ["markdown"], rightClosed: true })
+  await expect.poll(now).toEqual({ text: noteWith(typed), caret: [TYPING_LINE, typed.length], focused: true, tabs: ["markdown"], rightClosed: true })
 }
 
 test.describe("Go on writing in a note while an AI task starts at its time", () => {
