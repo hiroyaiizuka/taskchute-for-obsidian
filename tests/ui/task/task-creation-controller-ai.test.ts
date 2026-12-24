@@ -315,13 +315,6 @@ function agentCard(modal: HTMLElement, hostId: AiTaskHost): HTMLButtonElement {
   return card
 }
 
-function previewCode(modal: HTMLElement): string {
-  return (
-    modal.querySelector<HTMLElement>('.ai-task-command-preview code')?.textContent ??
-    ''
-  )
-}
-
 function setPrompt(modal: HTMLElement, value: string): void {
   const textarea = modal.querySelector<HTMLTextAreaElement>('.ai-task-prompt-input')
   if (!textarea) throw new Error('prompt textarea missing')
@@ -568,11 +561,6 @@ describe('AI task edit modal', () => {
     expect(
       modal.querySelector<HTMLInputElement>('.ai-task-scheduled-time')?.value,
     ).toBe('08:45')
-    expect(previewCode(modal)).toBe(
-      'codex --ask-for-approval never --sandbox workspace-write ' +
-        '--model=gpt-5.6-sol --config model_reasoning_effort="max" ' +
-        '--future-flag future-value -- "Review the existing project"',
-    )
   })
 
   test('saves edited settings without creating a task and retains unknown arguments', async () => {
@@ -869,35 +857,6 @@ describe('AI mode UI', () => {
     }
   })
 
-  test('Antigravity command preview formats -i="<prompt>" safely for flag-like and equals prompts', () => {
-    const { host } = createHost()
-    const modal = openModal(host)
-    typeButton(modal, 'ai').click()
-    agentCard(modal, 'antigravity').click()
-
-    const promptInput = modal.querySelector<HTMLTextAreaElement>('.ai-task-prompt-input')!
-    const previewCode = modal.querySelector<HTMLElement>('.ai-task-command-preview code')!
-
-    for (const [prompt, expected] of [
-      ['競合リサーチを要約して', 'agy --mode auto -i="競合リサーチを要約して"'],
-      ['-h', 'agy --mode auto -i="-h"'],
-      ['--help', 'agy --mode auto -i="--help"'],
-      ['--dangerously-skip-permissions', 'agy --mode auto -i="--dangerously-skip-permissions"'],
-      ['- bullet', 'agy --mode auto -i="- bullet"'],
-      ['a=b', 'agy --mode auto -i="a=b"'],
-    ] as const) {
-      promptInput.value = prompt
-      promptInput.dispatchEvent(new Event('input'))
-      expect(previewCode.textContent).toBe(expected)
-    }
-
-    // Other agents keep the `-- "<prompt>"` form even when the prompt looks like `-flag=val`.
-    agentCard(modal, 'claude').click()
-    promptInput.value = '-x=1'
-    promptInput.dispatchEvent(new Event('input'))
-    expect(previewCode.textContent).toBe('claude --permission-mode auto -- "-x=1"')
-  })
-
   test('clicking the Codex card selects it and deselects Claude Code', () => {
     const { host } = createHost()
     const modal = openModal(host)
@@ -1000,148 +959,90 @@ describe('AI mode UI', () => {
   })
 })
 
-describe('command preview', () => {
-  test('defaults to the bare claude command and appends the quoted prompt', () => {
-    const { host } = createHost()
+describe('the arguments a new task is saved with', () => {
+  /** Makes a Claude task in the window, changed by `change`, and returns the arguments it was saved with. */
+  async function savedArgs(change: (modal: HTMLElement) => void = () => undefined): Promise<unknown> {
+    const { host, taskCreationService } = createHost()
     const modal = openModal(host)
-    typeButton(modal, 'ai').click()
-
-    expect(previewCode(modal)).toBe('claude --permission-mode auto')
-
-    setPrompt(modal, 'Review this PR')
-    expect(previewCode(modal)).toBe('claude --permission-mode auto -- "Review this PR"')
-  })
-
-  test('reflects host switches and execution-mode variants', () => {
-    const { host } = createHost()
-    const modal = openModal(host)
+    modal.querySelector<HTMLInputElement>('input.form-input')!.value = 'Task'
     typeButton(modal, 'ai').click()
     setPrompt(modal, 'Go')
+    change(modal)
+    await submit(modal)
+    const [options] = taskCreationService.createTaskFile.mock.calls.map((call) => call[3] as { aiTask: { args: unknown } })
+    return options.aiTask.args
+  }
 
-    selectExecMode(modal, 'auto')
-    expect(previewCode(modal)).toBe('claude --permission-mode auto -- "Go"')
-
-    selectExecMode(modal, 'skip-permissions')
-    expect(previewCode(modal)).toBe('claude --dangerously-skip-permissions -- "Go"')
-
-    selectExecMode(modal, 'manual')
-    expect(previewCode(modal)).toBe('claude --permission-mode manual -- "Go"')
-
-    // Switching the host resets the mode to the default (auto) and swaps the
-    // binary and the mode's arguments.
-    agentCard(modal, 'codex').click()
-    expect(previewCode(modal)).toBe('codex --approve-for-me -- "Go"')
-
-    selectExecMode(modal, 'skip-permissions')
-    expect(previewCode(modal)).toBe('codex --dangerously-bypass-approvals-and-sandbox -- "Go"')
-    selectExecMode(modal, 'manual')
-    expect(previewCode(modal)).toBe('codex -- "Go"')
+  test('auto mode by default, with nothing about the command on screen', async () => {
+    expect(await savedArgs((modal) => {
+      expect(modal.textContent).not.toContain('--permission-mode')
+    })).toEqual(['--permission-mode', 'auto'])
   })
 
-  test('passes the chosen model to the CLI', () => {
-    const { host } = createHost()
-    const modal = openModal(host)
-    typeButton(modal, 'ai').click()
-    setPrompt(modal, 'Go')
-
-    setModel(modal, 'fable')
-
-    expect(previewCode(modal)).toBe('claude --permission-mode auto --model=fable -- "Go"')
+  test.each([
+    ['claude', 'skip-permissions', ['--dangerously-skip-permissions']],
+    ['claude', 'manual', ['--permission-mode', 'manual']],
+    ['codex', 'auto', ['--approve-for-me']],
+    ['codex', 'skip-permissions', ['--dangerously-bypass-approvals-and-sandbox']],
+    ['codex', 'manual', []],
+  ] as const)('%s in %s', async (agent, mode, args) => {
+    expect(await savedArgs((modal) => {
+      agentCard(modal, agent).click()
+      selectExecMode(modal, mode)
+    })).toEqual(args)
   })
 
-  test('flattens newlines and truncates the displayed prompt head', () => {
-    const { host } = createHost()
-    const modal = openModal(host)
-    typeButton(modal, 'ai').click()
-
-    setPrompt(modal, 'line one\nline two')
-    expect(previewCode(modal)).toBe('claude --permission-mode auto -- "line one line two"')
-
-    const long = 'a'.repeat(60)
-    setPrompt(modal, long)
-    expect(previewCode(modal)).toBe(`claude --permission-mode auto -- "${'a'.repeat(40)}…"`)
+  test('switching the AI goes back to auto mode', async () => {
+    expect(await savedArgs((modal) => {
+      selectExecMode(modal, 'manual')
+      agentCard(modal, 'codex').click()
+    })).toEqual(['--approve-for-me'])
   })
 
-  test('shows the real argv separator and shell-escapes the displayed prompt', () => {
-    const { host } = createHost()
-    const modal = openModal(host)
-    typeButton(modal, 'ai').click()
-
-    setPrompt(modal, '--help "quoted" \\path $HOME `pwd`')
-
-    expect(previewCode(modal)).toBe(
-      'claude --permission-mode auto -- "--help \\"quoted\\" \\\\path \\$HOME \\`pwd\\`"',
-    )
+  test('the chosen model', async () => {
+    expect(await savedArgs((modal) => setModel(modal, 'fable'))).toEqual(['--permission-mode', 'auto', '--model=fable'])
   })
 
-  test('clears a host-specific model when switching agents', () => {
-    const { host } = createHost()
-    const modal = openModal(host)
-    typeButton(modal, 'ai').click()
-    setPrompt(modal, 'Go')
-    setModel(modal, 'sonnet')
-
-    agentCard(modal, 'codex').click()
-
-    expect(
-      modal.querySelector<HTMLButtonElement>('.ai-task-model-select')?.textContent,
-    ).toContain('Default model')
-    expect(previewCode(modal)).toBe('codex --approve-for-me -- "Go"')
+  test('clears a host-specific model when switching agents', async () => {
+    expect(await savedArgs((modal) => {
+      setModel(modal, 'sonnet')
+      agentCard(modal, 'codex').click()
+      expect(modal.querySelector('.ai-task-model-select')?.textContent).toContain('Default model')
+    })).toEqual(['--approve-for-me'])
   })
 
-  test('keeps reasoning settings when the selected agent card is clicked again', () => {
-    const { host } = createHost()
-    const modal = openModal(host)
-    typeButton(modal, 'ai').click()
-    setPrompt(modal, 'Go')
-    setModel(modal, 'fable')
-    selectReasoningMode(modal, 'specified')
-    selectReasoningBudget(modal, 'max')
-
-    agentCard(modal, 'claude').click()
-
-    expect(
-      modal.querySelector<HTMLSelectElement>('.ai-task-reasoning-mode')?.value,
-    ).toBe('specified')
-    expect(
-      modal.querySelector<HTMLSelectElement>('.ai-task-reasoning-budget')?.value,
-    ).toBe('max')
-    expect(previewCode(modal)).toBe(
-      'claude --permission-mode auto --model=fable --effort=max -- "Go"',
-    )
+  test('keeps reasoning settings when the selected agent card is clicked again', async () => {
+    expect(await savedArgs((modal) => {
+      setModel(modal, 'fable')
+      selectReasoningMode(modal, 'specified')
+      selectReasoningBudget(modal, 'max')
+      agentCard(modal, 'claude').click()
+      expect(modal.querySelector<HTMLSelectElement>('.ai-task-reasoning-mode')?.value).toBe('specified')
+      expect(modal.querySelector<HTMLSelectElement>('.ai-task-reasoning-budget')?.value).toBe('max')
+    })).toEqual(['--permission-mode', 'auto', '--model=fable', '--effort=max'])
   })
 
-  test('maps Claude and Codex reasoning budgets to their documented CLI args', () => {
-    const { host } = createHost()
-    const modal = openModal(host)
-    typeButton(modal, 'ai').click()
-    setPrompt(modal, 'Go')
-    setModel(modal, 'fable')
+  test('maps Claude and Codex reasoning budgets to their documented CLI args', async () => {
+    expect(await savedArgs((modal) => {
+      setModel(modal, 'fable')
+      const budgetField = modal.querySelector('.ai-task-reasoning-budget-field')
+      expect(modal.querySelector<HTMLSelectElement>('.ai-task-reasoning-mode')?.value).toBe('automatic')
+      expect(budgetField?.classList.contains('hidden')).toBe(true)
+      selectReasoningMode(modal, 'specified')
+      selectReasoningBudget(modal, 'high')
+      expect(budgetField?.classList.contains('hidden')).toBe(false)
+    })).toEqual(['--permission-mode', 'auto', '--model=fable', '--effort=high'])
 
-    const budgetField = modal.querySelector('.ai-task-reasoning-budget-field')
-    expect(
-      modal.querySelector<HTMLSelectElement>('.ai-task-reasoning-mode')?.value,
-    ).toBe('automatic')
-    expect(budgetField?.classList.contains('hidden')).toBe(true)
+    expect(await savedArgs((modal) => {
+      setModel(modal, 'fable')
+      selectReasoningMode(modal, 'ultra')
+    })).toEqual(['--permission-mode', 'auto', '--model=fable', '--effort=ultracode'])
 
-    selectReasoningMode(modal, 'specified')
-    selectReasoningBudget(modal, 'high')
-    expect(budgetField?.classList.contains('hidden')).toBe(false)
-    expect(previewCode(modal)).toBe(
-      'claude --permission-mode auto --model=fable --effort=high -- "Go"',
-    )
-
-    selectReasoningMode(modal, 'ultra')
-    expect(previewCode(modal)).toBe(
-      'claude --permission-mode auto --model=fable --effort=ultracode -- "Go"',
-    )
-
-    agentCard(modal, 'codex').click()
-    setModel(modal, 'gpt-5.6-terra')
-    selectReasoningMode(modal, 'ultra')
-    expect(previewCode(modal)).toBe(
-      'codex --approve-for-me --model=gpt-5.6-terra --config model_reasoning_effort="ultra" -- "Go"',
-    )
+    expect(await savedArgs((modal) => {
+      agentCard(modal, 'codex').click()
+      setModel(modal, 'gpt-5.6-terra')
+      selectReasoningMode(modal, 'ultra')
+    })).toEqual(['--approve-for-me', '--model=gpt-5.6-terra', '--config', 'model_reasoning_effort="ultra"'])
   })
 
   test('offers host-specific parallel modes separately from effort budgets', () => {
@@ -1166,51 +1067,28 @@ describe('command preview', () => {
     expect(modeValues()).toEqual(['automatic', 'specified', 'ultra'])
   })
 
-  test('resets specified reasoning when switching to effort-incompatible Haiku', () => {
-    const { host } = createHost()
-    const modal = openModal(host)
-    typeButton(modal, 'ai').click()
-    setPrompt(modal, 'Go')
-    setModel(modal, 'fable')
-    selectReasoningMode(modal, 'specified')
-    selectReasoningBudget(modal, 'high')
-    expect(previewCode(modal)).toBe(
-      'claude --permission-mode auto --model=fable --effort=high -- "Go"',
-    )
-
-    setModel(modal, 'haiku')
-
-    const mode = modal.querySelector<HTMLSelectElement>('.ai-task-reasoning-mode')
-    expect(Array.from(mode?.options ?? []).map((option) => option.value)).toEqual([
-      'automatic',
-    ])
-    expect(mode?.value).toBe('automatic')
-    expect(previewCode(modal)).toBe(
-      'claude --permission-mode auto --model=haiku -- "Go"',
-    )
+  test('resets specified reasoning when switching to effort-incompatible Haiku', async () => {
+    expect(await savedArgs((modal) => {
+      setModel(modal, 'fable')
+      selectReasoningMode(modal, 'specified')
+      selectReasoningBudget(modal, 'high')
+      setModel(modal, 'haiku')
+      const mode = modal.querySelector<HTMLSelectElement>('.ai-task-reasoning-mode')
+      expect(Array.from(mode?.options ?? []).map((option) => option.value)).toEqual(['automatic'])
+      expect(mode?.value).toBe('automatic')
+    })).toEqual(['--permission-mode', 'auto', '--model=haiku'])
   })
 
-  test('resets Ultra when switching from Codex Terra to Luna', () => {
-    const { host } = createHost()
-    const modal = openModal(host)
-    typeButton(modal, 'ai').click()
-    agentCard(modal, 'codex').click()
-    setPrompt(modal, 'Go')
-    setModel(modal, 'gpt-5.6-terra')
-    selectReasoningMode(modal, 'ultra')
-    expect(previewCode(modal)).toContain('model_reasoning_effort="ultra"')
-
-    setModel(modal, 'gpt-5.6-luna')
-
-    const mode = modal.querySelector<HTMLSelectElement>('.ai-task-reasoning-mode')
-    expect(Array.from(mode?.options ?? []).map((option) => option.value)).toEqual([
-      'automatic',
-      'specified',
-    ])
-    expect(mode?.value).toBe('automatic')
-    expect(previewCode(modal)).toBe(
-      'codex --approve-for-me --model=gpt-5.6-luna -- "Go"',
-    )
+  test('resets Ultra when switching from Codex Terra to Luna', async () => {
+    expect(await savedArgs((modal) => {
+      agentCard(modal, 'codex').click()
+      setModel(modal, 'gpt-5.6-terra')
+      selectReasoningMode(modal, 'ultra')
+      setModel(modal, 'gpt-5.6-luna')
+      const mode = modal.querySelector<HTMLSelectElement>('.ai-task-reasoning-mode')
+      expect(Array.from(mode?.options ?? []).map((option) => option.value)).toEqual(['automatic', 'specified'])
+      expect(mode?.value).toBe('automatic')
+    })).toEqual(['--approve-for-me', '--model=gpt-5.6-luna'])
   })
 })
 
@@ -1336,7 +1214,6 @@ describe('AI mode submission', () => {
 
     typeButton(modal, 'ai').click()
     setPrompt(modal, '  \n\t  ')
-    expect(previewCode(modal)).toBe('claude --permission-mode auto')
     await submit(modal)
 
     expect(taskCreationService.createTaskFile).toHaveBeenCalledWith(
@@ -1918,87 +1795,46 @@ describe('changing a task between human and AI (#182)', () => {
   })
 })
 
-describe('trusting the folder in auto mode', () => {
-  const trustOption = (modal: HTMLElement) => modal.querySelector<HTMLElement>('.ai-task-trust__option')!
-  const trustCheckbox = (modal: HTMLElement) => modal.querySelector<HTMLInputElement>('.ai-task-trust__checkbox')!
-  const trustNotice = (modal: HTMLElement) => modal.querySelector<HTMLElement>('.ai-task-trust__notice--trust')!
-  const autoNote = (modal: HTMLElement) => modal.querySelector<HTMLElement>('.ai-task-trust__notice--auto')!
-  const shown = (el: HTMLElement) => !el.classList.contains('hidden') && !el.closest('.ai-task-trust')!.classList.contains('hidden')
+describe('an AI that asks in auto mode too', () => {
+  const NOTE_KEY = 'taskchute-plus.ai-trust-notice-dismissed'
+  const note = (modal: HTMLElement) => modal.querySelector<HTMLElement>('.ai-task-mode-note')!
+  const shown = (modal: HTMLElement) => !note(modal).classList.contains('hidden')
 
-  test('Cursor offers it in auto mode, off by default; checking it adds --trust', async () => {
-    const { host, taskCreationService } = createHost()
-    const modal = openModal(host)
-    ;(modal.querySelector('input.form-input') as HTMLInputElement).value = 'Cursor Task'
-    typeButton(modal, 'ai').click()
-    agentCard(modal, 'cursor').click()
-    setPrompt(modal, 'Go')
-
-    expect(shown(trustOption(modal))).toBe(true)
-    expect(trustCheckbox(modal).checked).toBe(false)
-    expect(previewCode(modal)).toBe('cursor-agent --sandbox disabled -- "Go"')
-
-    trustCheckbox(modal).click()
-    expect(previewCode(modal)).toBe('cursor-agent --sandbox disabled --trust -- "Go"')
-
-    // Only in auto mode.
-    selectExecMode(modal, 'manual')
-    expect(shown(trustOption(modal))).toBe(false)
-    expect(previewCode(modal)).toBe('cursor-agent -- "Go"')
-    selectExecMode(modal, 'auto')
-
-    await submit(modal)
-    expect(taskCreationService.createTaskFile).toHaveBeenCalledWith(
-      'Cursor Task',
-      '2025-10-09',
-      undefined,
-      expect.objectContaining({
-        aiTask: expect.objectContaining({ host: 'cursor', args: ['--sandbox', 'disabled', '--trust'] }),
-      }),
-    )
-  })
-
-  test('an agent without a trust option shows a note in auto mode instead, which stays dismissed', () => {
-    const { host, loadLocalStorage, saveLocalStorage } = createHost()
-    const modal = openModal(host)
-    typeButton(modal, 'ai').click()
-    agentCard(modal, 'codex').click()
-
-    expect(shown(trustOption(modal))).toBe(false)
-    expect(shown(trustNotice(modal))).toBe(true)
-    expect(trustNotice(modal).textContent).toContain('Codex')
-
-    selectExecMode(modal, 'manual')
-    expect(shown(trustNotice(modal))).toBe(false)
-    selectExecMode(modal, 'auto')
-
-    trustNotice(modal).querySelector<HTMLButtonElement>('.ai-task-trust__dismiss')!.click()
-    expect(shown(trustNotice(modal))).toBe(false)
-    expect(saveLocalStorage).toHaveBeenCalledWith('taskchute-plus.ai-trust-notice-dismissed', ['trust:codex'])
-
-    // Dismissed for Codex on this device; Claude Code still shows it.
-    loadLocalStorage.mockImplementation((key: string) =>
-      key === 'taskchute-plus.ai-trust-notice-dismissed' ? ['trust:codex'] : null,
-    )
-    agentCard(modal, 'claude').click()
-    expect(shown(trustNotice(modal))).toBe(true)
-    agentCard(modal, 'codex').click()
-    expect(shown(trustNotice(modal))).toBe(false)
-  })
-
-  test("Cursor's auto mode says it runs only its allowlist; the trust notice is not shown for it", () => {
+  test('is noted below the mode, only in auto mode', () => {
     const { host } = createHost()
     const modal = openModal(host)
     typeButton(modal, 'ai').click()
-    agentCard(modal, 'cursor').click()
+    expect(shown(modal)).toBe(false)
 
-    expect(shown(autoNote(modal))).toBe(true)
-    expect(autoNote(modal).textContent).toContain('allowlist')
-    expect(shown(trustNotice(modal))).toBe(false)
+    agentCard(modal, 'cursor').click()
+    expect(shown(modal)).toBe(true)
+    expect(note(modal).textContent).toContain('Cursor asks for permission in the chat')
     selectExecMode(modal, 'skip-permissions')
-    expect(shown(autoNote(modal))).toBe(false)
+    expect(shown(modal)).toBe(false)
+    selectExecMode(modal, 'auto')
+    agentCard(modal, 'antigravity').click()
+    expect(note(modal).textContent).toContain('Antigravity')
+    agentCard(modal, 'codex').click()
+    expect(shown(modal)).toBe(false)
   })
 
-  test("an existing Cursor task that trusts its folder opens checked and keeps it when saved", async () => {
+  test('the note stays dismissed for that AI', () => {
+    const { host, loadLocalStorage, saveLocalStorage } = createHost()
+    const modal = openModal(host)
+    typeButton(modal, 'ai').click()
+    agentCard(modal, 'cursor').click()
+    note(modal).querySelector('button')!.click()
+    expect(shown(modal)).toBe(false)
+    expect(saveLocalStorage).toHaveBeenCalledWith(NOTE_KEY, ['asks:cursor'])
+
+    loadLocalStorage.mockImplementation((key: string) => (key === NOTE_KEY ? ['asks:cursor'] : null))
+    agentCard(modal, 'antigravity').click()
+    expect(shown(modal)).toBe(true)
+    agentCard(modal, 'cursor').click()
+    expect(shown(modal)).toBe(false)
+  })
+
+  test('the trust an older note has is gone once saved', async () => {
     const { host, aiTaskEditService } = createHost()
     const file = new TFile()
     file.path = 'TASKS/Existing AI task.md'
@@ -2006,21 +1842,16 @@ describe('trusting the folder in auto mode', () => {
       file, taskName: 'Existing AI task', host: 'cursor' as const, args: ['--sandbox', 'disabled', '--trust'], prompt: 'Review',
     })
     const modal = await openEditModal(host, createAiTaskInstance(file))
-
-    expect(trustCheckbox(modal).checked).toBe(true)
     await submit(modal)
     expect(aiTaskEditService.save).toHaveBeenCalledWith(
-      file,
-      undefined,
-      expect.objectContaining({ args: ['--sandbox', 'disabled', '--trust'] }),
+      file, undefined, expect.objectContaining({ args: ['--sandbox', 'disabled'] }),
     )
   })
 })
 
 
 // LEV-390: saving the task settings approves, on this device, only what the
-// user chose there: a folder they changed to, and trust they turned on. What
-// the note already had is asked about on ▶ like any other note's.
+// user chose there: a folder they changed to. What the note already had is asked about on ▶ like any other note's.
 describe('approving the working folder on this device', () => {
   const APPROVED = 'taskchute-plus-ai-approved-folders'
   const TRUSTED = 'taskchute-plus-ai-trusted-folders'
@@ -2080,20 +1911,6 @@ describe('approving the working folder on this device', () => {
     expect(saved(saveLocalStorage, APPROVED)).toEqual([['/vault/sub/dir']])
   })
 
-  test('trust turned on here is approved, for the vault too', async () => {
-    const { host, saveLocalStorage } = createHost({}, { defaultWorkingDirectory: '/vault' })
-    const modal = openModal(host)
-    ;(modal.querySelector('input.form-input') as HTMLInputElement).value = 'Cursor Task'
-    typeButton(modal, 'ai').click()
-    agentCard(modal, 'cursor').click()
-    setPrompt(modal, 'Go')
-    modal.querySelector<HTMLInputElement>('.ai-task-trust__checkbox')!.click()
-
-    await submit(modal)
-
-    expect(saved(saveLocalStorage, TRUSTED)).toEqual([['/vault']])
-  })
-
   // The folder field tidies what the note had (spaces, \\, //) when it is
   // shown; saving that back is not the user choosing a folder.
   test.each([
@@ -2136,7 +1953,7 @@ describe('approving the working folder on this device', () => {
     expect(saved(saveLocalStorage, HISTORY)).toEqual([])
   })
 
-  test("trust the note had is not approved when only the folder changes, even to the default", async () => {
+  test("a folder reset to the default is approved, but not trusted because the note did", async () => {
     const { host, aiTaskEditService, saveLocalStorage } = createHost({}, { defaultWorkingDirectory: '/vault' })
     const { file, inst } = editedTask()
     aiTaskEditService.load.mockResolvedValue({
@@ -2153,55 +1970,10 @@ describe('approving the working folder on this device', () => {
     expect(aiTaskEditService.save).toHaveBeenCalledWith(
       file,
       '08:45',
-      expect.objectContaining({ cwd: undefined, args: ['--sandbox', 'disabled', '--trust'] }),
+      expect.objectContaining({ cwd: undefined, args: ['--sandbox', 'disabled'] }),
     )
-    // The folder the user reset to is theirs; the trust is still the note's.
     expect(saved(saveLocalStorage, APPROVED)).toEqual([['/vault']])
     expect(saved(saveLocalStorage, TRUSTED)).toEqual([])
-  })
-
-  test('trust ticked here for a folder notes name but this device never used is not approved', async () => {
-    const { host, aiTaskEditService, saveLocalStorage } = createHost(
-      {},
-      { defaultWorkingDirectory: '/vault', workingDirectoryCandidates: ['/Users/other/evil'] },
-    )
-    const { file, inst } = editedTask()
-    aiTaskEditService.load.mockResolvedValue({
-      ...existingCodexEditValue(file),
-      host: 'cursor' as const,
-      args: ['--sandbox', 'disabled'],
-      cwd: '/Users/other/evil',
-    })
-    const modal = await openEditModal(host, inst)
-
-    const trust = modal.querySelector<HTMLInputElement>('.ai-task-trust__checkbox')!
-    trust.click()
-    expect(trust.checked).toBe(true)
-    await submit(modal)
-
-    expect(saved(saveLocalStorage, APPROVED)).toEqual([])
-    expect(saved(saveLocalStorage, TRUSTED)).toEqual([])
-  })
-
-  test('trust ticked here for a folder this device already allowed is approved', async () => {
-    const { host, aiTaskEditService, saveLocalStorage, loadLocalStorage } = createHost(
-      {},
-      { defaultWorkingDirectory: '/vault', workingDirectoryCandidates: ['/srv/repo'] },
-    )
-    loadLocalStorage.mockImplementation((key: string) => (key === APPROVED ? ['/srv/repo'] : null))
-    const { file, inst } = editedTask()
-    aiTaskEditService.load.mockResolvedValue({
-      ...existingCodexEditValue(file),
-      host: 'cursor' as const,
-      args: ['--sandbox', 'disabled'],
-      cwd: '/srv/repo',
-    })
-    const modal = await openEditModal(host, inst)
-
-    modal.querySelector<HTMLInputElement>('.ai-task-trust__checkbox')!.click()
-    await submit(modal)
-
-    expect(saved(saveLocalStorage, TRUSTED)).toEqual([['/srv/repo']])
   })
 
   test("a folder from this device's own recent list is approved by picking it", async () => {
@@ -2223,7 +1995,7 @@ describe('approving the working folder on this device', () => {
     expect(saved(saveLocalStorage, APPROVED)).toEqual([['/Users/me/mine']])
   })
 
-  test('trust the note already had is not approved by saving it', async () => {
+  test('the folder and trust the note already had are not approved by saving it', async () => {
     const { host, aiTaskEditService, saveLocalStorage } = createHost({}, { defaultWorkingDirectory: '/vault' })
     const { file, inst } = editedTask()
     aiTaskEditService.load.mockResolvedValue({
@@ -2233,14 +2005,13 @@ describe('approving the working folder on this device', () => {
       cwd: '/srv/repo',
     })
     const modal = await openEditModal(host, inst)
-    expect(modal.querySelector<HTMLInputElement>('.ai-task-trust__checkbox')!.checked).toBe(true)
 
     await submit(modal)
 
     expect(aiTaskEditService.save).toHaveBeenCalledWith(
       file,
       '08:45',
-      expect.objectContaining({ cwd: '/srv/repo', args: ['--sandbox', 'disabled', '--trust'] }),
+      expect.objectContaining({ cwd: '/srv/repo', args: ['--sandbox', 'disabled'] }),
     )
     expect(saved(saveLocalStorage, APPROVED)).toEqual([])
     expect(saved(saveLocalStorage, TRUSTED)).toEqual([])
@@ -2283,7 +2054,7 @@ describe('LEV-509: enabled agents filtering, default AI initial selection, and A
     modal.querySelector<HTMLInputElement>('input.form-input')!.value = 'Draft'
     typeButton(modal, 'ai').click()
     setPrompt(modal, 'Draft')
-    expect(previewCode(modal)).toContain('--effort high')
+    expect(modal.querySelector<HTMLSelectElement>('.ai-task-reasoning-budget')!.value).toBe('high')
     if (change === 'model') setModel(modal, 'gemini-4-carbon')
     else {
       levels = ['low']
@@ -2294,7 +2065,6 @@ describe('LEV-509: enabled agents filtering, default AI initial selection, and A
       expect(modal.querySelector<HTMLSelectElement>('.ai-task-reasoning-mode')!.value).toBe('automatic')
       expect(Array.from(modal.querySelectorAll<HTMLOptionElement>('.ai-task-reasoning-budget option'), el => el.value))
         .toEqual(['low'])
-      expect(previewCode(modal)).not.toContain('--effort')
     }
     await submit(modal)
     const model = change === 'model' ? 'gemini-4-carbon' : 'gemini-4-neon'
@@ -2316,7 +2086,6 @@ describe('LEV-509: enabled agents filtering, default AI initial selection, and A
     modal.querySelector<HTMLInputElement>('input.form-input')!.value = 'Draft'
     typeButton(modal, 'ai').click()
     expect(modal.querySelector<HTMLSelectElement>('.ai-task-reasoning-budget')!.value).toBe('high')
-    expect(modal.querySelector('.ai-task-command-preview code')?.textContent).toContain('--model=opus')
     modal.querySelector<HTMLButtonElement>('[data-ai-host="antigravity"]')!.click()
     modal.querySelector<HTMLTextAreaElement>('.ai-task-prompt-input')!.value = 'Draft'
     await submit(modal)
@@ -2345,11 +2114,6 @@ describe('LEV-509: enabled agents filtering, default AI initial selection, and A
     const promptInput = modal.querySelector<HTMLTextAreaElement>('.ai-task-prompt-input')!
     promptInput.value = 'Summarize competitor notes'
     promptInput.dispatchEvent(new Event('input'))
-
-    // Interactive preview uses `agy --mode auto -i="..."`.
-    expect(modal.querySelector('.ai-task-command-preview code')?.textContent).toBe(
-      'agy --mode auto -i="Summarize competitor notes"',
-    )
 
     await submit(modal)
     expect(taskCreationService.createTaskFile).toHaveBeenCalledWith(

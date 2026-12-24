@@ -11,6 +11,8 @@ import { DEFAULT_SETTINGS } from '@/settings'
 import { VIEW_TYPE_TASKCHUTE } from '@/types'
 import { TaskChuteSettingTab } from '@/settings/SettingsTab'
 import { createAiTaskManager } from '@/features/ai-task'
+import type { ChatSetupCheck } from '@/features/ai-task/services/AiTaskManager'
+import type { AcpSetupItem } from '@/features/ai-task/acp/acpSetup'
 import { createFakeLicenseManager } from '../license/fakeLicenseManager'
 import {
   findByKey,
@@ -32,19 +34,12 @@ jest.mock(
   }),
 )
 
-const detectCliMock = jest.fn<Promise<boolean>, [string, unknown?]>()
-const invalidateDetectorMock = jest.fn<void, [string?]>()
-jest.mock('@/features/ai-task/services/detectAgentCli', () => ({
-  createAgentCliDetector: jest.fn(() => ({
-    detect: detectCliMock,
-    invalidate: invalidateDetectorMock,
-  })),
-}))
-
 type FakeManager = {
   dispose: jest.Mock
   disposeAndWait: jest.Mock<Promise<void>, []>
   invalidateBinaryCache: jest.Mock
+  checkSetup: jest.Mock<ReturnType<ChatSetupCheck>, Parameters<ChatSetupCheck>>
+  signInToAgent: jest.Mock
 }
 
 function createFakeManager(): FakeManager {
@@ -57,6 +52,8 @@ function createFakeManager(): FakeManager {
       dispose()
     }),
     invalidateBinaryCache: jest.fn(),
+    checkSetup: jest.fn<ReturnType<ChatSetupCheck>, Parameters<ChatSetupCheck>>(),
+    signInToAgent: jest.fn(),
   }
 }
 
@@ -100,7 +97,7 @@ function createTab(): { tab: TaskChuteSettingTab; plugin: FakePlugin } {
 
 /**
  * Render the imperative "Enabled AI agents" row into a detached jsdom tree so
- * tests can drive the switches, detection badges, collapsible path drawers,
+ * tests can drive the switches, setup states, collapsible path drawers,
  * inputs, and browse pickers directly.
  */
 function renderAgentsRow(tab: TaskChuteSettingTab): HTMLElement {
@@ -155,7 +152,6 @@ describe('TaskChute AI task settings section', () => {
     Platform.isMacOS = true
     Platform.isLinux = false
     Platform.isWin = false
-    detectCliMock.mockResolvedValue(true)
   })
 
   afterEach(() => {
@@ -457,8 +453,7 @@ describe('TaskChute AI task settings section', () => {
   })
 
   describe('enabled AI agents and collapsible CLI paths', () => {
-    test('lists all 4 agents with detection badges and collapsible path drawers (no exposed standalone path rows)', async () => {
-      detectCliMock.mockImplementation(async (host) => host !== 'cursor')
+    test('lists all 4 agents with collapsible path drawers (no exposed standalone path rows)', async () => {
       const { tab } = createTab()
 
       // Standalone CLI path rows are gone; paths live inside each agent's drawer.
@@ -484,14 +479,6 @@ describe('TaskChute AI task settings section', () => {
         expect(iconContainer?.textContent).toBe('')
         expect(iconContainer?.querySelector(`[data-ai-icon="${host}"][data-icon="taskchute-agent-${host}"]`)).not.toBeNull()
       }
-      expect(
-        root.querySelector('.taskchute-ai-agent-row[data-ai-host="claude"] .taskchute-ai-agent-row__badge')
-          ?.textContent,
-      ).toContain('Detected')
-      expect(
-        root.querySelector('.taskchute-ai-agent-row[data-ai-host="cursor"] .taskchute-ai-agent-row__badge')
-          ?.textContent,
-      ).toContain('Not detected')
 
       // Drawers start collapsed when no manual path is stored, and toggle open/closed on click.
       const toggleBtn = root.querySelector<HTMLButtonElement>('button[data-ai-path-toggle="antigravity"]')!
@@ -571,78 +558,6 @@ describe('TaskChute AI task settings section', () => {
       expect(agyRow?.dataset.aiEnabled).toBe('true')
     })
 
-    test('updates the latest rendered badges when a re-render occurs while CLI detection is in flight', async () => {
-      const resolvers = new Map<string, (found: boolean) => void>()
-      detectCliMock.mockImplementation(
-        (host) =>
-          new Promise<boolean>((resolve) => {
-            resolvers.set(host, resolve)
-          }),
-      )
-      const { tab } = createTab()
-
-      // First render kicks off async detection; second render replaces the DOM
-      // while detection promises are still unresolved.
-      renderAgentsRow(tab)
-      const secondRoot = renderAgentsRow(tab)
-
-      expect(
-        secondRoot.querySelector(
-          '.taskchute-ai-agent-row[data-ai-host="antigravity"] .taskchute-ai-agent-row__badge',
-        )?.textContent,
-      ).toContain('Checking')
-
-      resolvers.get('claude')?.(true)
-      resolvers.get('codex')?.(true)
-      resolvers.get('cursor')?.(false)
-      resolvers.get('antigravity')?.(true)
-      await flushMicrotasks()
-
-      expect(
-        secondRoot.querySelector(
-          '.taskchute-ai-agent-row[data-ai-host="antigravity"] .taskchute-ai-agent-row__badge',
-        )?.textContent,
-      ).toContain('Detected')
-      expect(
-        secondRoot.querySelector(
-          '.taskchute-ai-agent-row[data-ai-host="cursor"] .taskchute-ai-agent-row__badge',
-        )?.textContent,
-      ).toContain('Not detected')
-    })
-
-    test('quietly refreshes detection on settings revisit without flickering back to Checking', async () => {
-      let agyInstalled = false
-      detectCliMock.mockImplementation(async (host) =>
-        host === 'antigravity' ? agyInstalled : true,
-      )
-      const { tab } = createTab()
-
-      const firstRoot = renderAgentsRow(tab)
-      await flushMicrotasks()
-      expect(
-        firstRoot.querySelector(
-          '.taskchute-ai-agent-row[data-ai-host="antigravity"] .taskchute-ai-agent-row__badge',
-        )?.textContent,
-      ).toContain('Not detected')
-
-      // User installs agy and re-opens the settings tab.
-      agyInstalled = true
-      const revisitRoot = renderAgentsRow(tab)
-      // Immediately keeps cached badge (no flicker to "Checking…").
-      expect(
-        revisitRoot.querySelector(
-          '.taskchute-ai-agent-row[data-ai-host="antigravity"] .taskchute-ai-agent-row__badge',
-        )?.textContent,
-      ).toContain('Not detected')
-
-      await flushMicrotasks()
-      expect(
-        revisitRoot.querySelector(
-          '.taskchute-ai-agent-row[data-ai-host="antigravity"] .taskchute-ai-agent-row__badge',
-        )?.textContent,
-      ).toContain('Detected')
-    })
-
     test('always persists normalized aiTaskDefaultHost when toggling an enabled agent', async () => {
       const { tab, plugin } = createTab()
       plugin.settings.aiTaskEnabledHosts = ['claude', 'codex', 'antigravity']
@@ -658,7 +573,7 @@ describe('TaskChute AI task settings section', () => {
       expect(plugin.saveSettings).toHaveBeenCalledTimes(1)
     })
 
-    test('trims paths on blur, invalidates locator cache, and triggers re-detection', async () => {
+    test('trims paths on blur, and invalidates the locator cache', async () => {
       const manager = createFakeManager()
       const { tab, plugin } = createTab()
       plugin.aiTaskManager = manager
@@ -672,7 +587,6 @@ describe('TaskChute AI task settings section', () => {
       expect(plugin.settings.aiTaskAntigravityPath).toBe('/Users/me/.local/bin/agy')
       expect(plugin.saveSettings).toHaveBeenCalledTimes(3)
       expect(manager.invalidateBinaryCache).toHaveBeenCalledTimes(3)
-      expect(invalidateDetectorMock).toHaveBeenCalledWith('antigravity')
     })
 
     test('leaves the stored path alone when a blur changed nothing', async () => {
@@ -741,6 +655,141 @@ describe('TaskChute AI task settings section', () => {
 
       expect(plugin.settings.aiTaskClaudePath).toBe('/existing/claude')
       expect(plugin.saveSettings).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('the setup of each AI', () => {
+    const READY: AcpSetupItem[] = [
+      { id: 'node', state: { kind: 'ok', version: '26.15.1' } },
+      { id: 'cli', state: { kind: 'ok', version: '2.1.327' } },
+      { id: 'adapter', state: { kind: 'ok', version: '0.119.0' } },
+      { id: 'start', state: { kind: 'ok' } },
+      { id: 'signIn', state: { kind: 'ok' } },
+    ]
+    const MISSING = READY.map((item): AcpSetupItem => (item.id === 'cli' ? { id: 'cli', state: { kind: 'missing' } } : item))
+
+    const row = (root: HTMLElement, host = 'claude') =>
+      root.querySelector<HTMLElement>(`.taskchute-ai-agent-row[data-ai-host="${host}"]`)!
+    const status = (root: HTMLElement, host = 'claude') =>
+      row(root, host).querySelector('.taskchute-ai-agent-row__status')!.textContent
+    const checkButton = (root: HTMLElement, host = 'claude') =>
+      row(root, host).querySelector<HTMLButtonElement>('[data-ai-check]')!
+    const openButton = (root: HTMLElement) => row(root).querySelector<HTMLButtonElement>('button.mod-cta')
+    const names = (root: HTMLElement) =>
+      Array.from(row(root).querySelectorAll('.ai-setup__name'), (name) => name.textContent)
+
+    function setUp() {
+      const manager = createFakeManager()
+      const { tab, plugin } = createTab()
+      plugin.aiTaskManager = manager
+      return { manager, tab, plugin, root: renderAgentsRow(tab) }
+    }
+
+    test('is checked only when asked for, one AI at a time', async () => {
+      const { manager, root } = setUp()
+      expect(manager.checkSetup).not.toHaveBeenCalled()
+      expect(status(root)).toBe('Not checked yet')
+      expect(names(root)).toEqual([])
+
+      let finish!: (items: AcpSetupItem[]) => void
+      manager.checkSetup.mockReturnValue(new Promise((resolve) => (finish = resolve)))
+      checkButton(root).click()
+      expect(status(root)).toBe('Checking')
+      expect(checkButton(root).hidden).toBe(true)
+      expect(status(root, 'codex')).toBe('Not checked yet')
+
+      finish(READY)
+      await flushMicrotasks()
+      expect(status(root)).toBe('Ready to use')
+      expect(checkButton(root).hidden).toBe(false)
+      expect(openButton(root)).toBeNull()
+      expect(names(root)).toEqual([
+        'Node.js 22 or newerv26.15.1',
+        'Claude Codev2.1.327',
+        'ACP adapter (claude-agent-acp)v0.119.0',
+        'Start',
+        'Sign-in',
+      ])
+      expect(manager.checkSetup).toHaveBeenCalledTimes(1)
+    })
+
+    test('opens the setup window when something is missing, and shows what that finds', async () => {
+      const { manager, root } = setUp()
+      manager.checkSetup.mockResolvedValue(MISSING)
+      checkButton(root).click()
+      await flushMicrotasks()
+      expect(status(root)).toBe('Setup needed')
+
+      manager.checkSetup.mockResolvedValue(READY)
+      openButton(root)!.click()
+      await flushMicrotasks()
+      expect(manager.checkSetup).toHaveBeenCalledTimes(2)
+      expect(status(root)).toBe('Ready to use')
+    })
+
+    test('is shown in a list drawn while it is checked, and kept in the next', async () => {
+      const { manager, tab, root } = setUp()
+      let finish!: (items: AcpSetupItem[]) => void
+      manager.checkSetup.mockReturnValue(new Promise((resolve) => (finish = resolve)))
+      checkButton(root).click()
+      const second = renderAgentsRow(tab)
+      expect(status(second)).toBe('Checking')
+      finish(READY)
+      await flushMicrotasks()
+      expect(status(second)).toBe('Ready to use')
+      expect(status(renderAgentsRow(tab))).toBe('Ready to use')
+    })
+
+    test('has to be checked again after its place changed, also while it is checked', async () => {
+      const { manager, tab, root } = setUp()
+      let finish!: (items: AcpSetupItem[]) => void
+      manager.checkSetup.mockReturnValue(new Promise((resolve) => (finish = resolve)))
+      checkButton(root).click()
+      const input = row(root).querySelector<HTMLInputElement>('input[data-ai-path-input]')!
+      input.value = '/opt/claude'
+      input.dispatchEvent(new Event('blur'))
+      await flushMicrotasks()
+      expect(status(root)).toBe('Not checked yet')
+      finish(READY)
+      await flushMicrotasks()
+      expect(status(root)).toBe('Not checked yet')
+      expect(status(renderAgentsRow(tab))).toBe('Not checked yet')
+    })
+
+    test('a check started while the new place is saved counts', async () => {
+      const { manager, plugin, root } = setUp()
+      let saved!: () => void
+      plugin.saveSettings.mockReturnValue(new Promise((resolve) => (saved = resolve)))
+      const input = row(root).querySelector<HTMLInputElement>('input[data-ai-path-input]')!
+      input.value = '/opt/claude'
+      input.dispatchEvent(new Event('blur'))
+      manager.checkSetup.mockResolvedValue(READY)
+      checkButton(root).click()
+      saved()
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(status(root)).toBe('Ready to use')
+    })
+
+    test('says what went wrong when it cannot be checked', async () => {
+      const { manager, root } = setUp()
+      manager.checkSetup.mockImplementation(() => {
+        throw new Error('Chats are not available')
+      })
+      checkButton(root).click()
+      await flushMicrotasks()
+      expect(status(root)).toBe('Setup needed')
+    })
+
+    test('cannot be checked while AI tasks are off', async () => {
+      const { tab, plugin } = createTab()
+      const root = renderAgentsRow(tab)
+      expect(checkButton(root).disabled).toBe(true)
+
+      createAiTaskManagerMock.mockReturnValue(createFakeManager())
+      await tab.setControlValue('aiTaskEnabled', true)
+      expect(plugin.aiTaskManager).toBeDefined()
+      expect(checkButton(root).disabled).toBe(false)
     })
   })
 

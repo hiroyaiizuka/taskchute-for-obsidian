@@ -7,7 +7,7 @@ type FactoryModule = typeof import('@/features/ai-task')
 function makePlugin(settings: Partial<TaskChuteSettings> = {}): AiTaskPluginLike {
   return {
     app: {
-      vault: {},
+      vault: { adapter: {} },
       metadataCache: {},
       fileManager: {},
     },
@@ -301,6 +301,7 @@ describe('createAiTaskManager gating', () => {
       const note = { path: 'TaskChute/Task/Renamed.md' }
       Object.assign(plugin.app, {
         vault: {
+          adapter: {},
           getAbstractFileByPath: (path: string) =>
             path === 'TaskChute/Task' ? { path, children: [note] } : path === note.path ? note : null,
         },

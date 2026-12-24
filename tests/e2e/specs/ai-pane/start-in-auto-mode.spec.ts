@@ -1,7 +1,8 @@
 import fs from "node:fs"
 import path from "node:path"
 import { expect, test } from "../../fixtures"
-import { TASK_FOLDER, enableAiTasks, openTaskChute, taskRow, todayKey, writeFakeClaude } from "../../helpers/aiTask"
+import { TASK_FOLDER, enableAiTasks, openTaskChute, taskRow, todayKey } from "../../helpers/aiTask"
+import { writeFakeAgent } from "../../helpers/fakeAgent"
 
 // LEV-315: every agent offers manual / auto / skip permissions. A new AI task
 // starts in auto; a task that already exists keeps what its note says.
@@ -10,9 +11,9 @@ const readNote = (vaultDir: string, taskPath: string) => fs.readFileSync(path.jo
 /** The note's properties block, where the execution mode lives. */
 const frontmatterOf = (note: string) => /^---\n([\s\S]*?)\n---/.exec(note)?.[1] ?? ""
 
-test("a new AI task starts in auto mode", async ({ obsidian }, testInfo) => {
+test("a new AI task starts in auto mode", async ({ obsidian, home }) => {
   const { page, vaultDir } = obsidian
-  await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "finishes-on-its-own"))
+  await enableAiTasks(page, writeFakeAgent(home!).cli)
   await openTaskChute(page)
 
   await page.locator(".taskchute-view-root .add-task-button").click()
@@ -20,7 +21,6 @@ test("a new AI task starts in auto mode", async ({ obsidian }, testInfo) => {
   await modal.locator("input").first().fill("Review the PR")
   await modal.locator('.task-type-option[data-task-type="ai"]').click()
   await modal.locator(".ai-task-prompt-input").fill("Review the open pull request")
-  await expect(modal.locator(".ai-task-command-preview code")).toContainText("claude --permission-mode auto")
   await modal.locator(".ai-task-advanced > summary").click()
   await expect(modal.locator(".ai-task-exec-mode")).toHaveValue("auto")
   await expect(modal.locator(".ai-task-exec-mode option")).toHaveText(["Manual", "Auto mode", "Skip permissions"])
@@ -32,9 +32,9 @@ test("a new AI task starts in auto mode", async ({ obsidian }, testInfo) => {
   )
 })
 
-test("an existing AI task without execution-mode arguments is unchanged after opening and saving it", async ({ obsidian }, testInfo) => {
+test("an existing AI task without execution-mode arguments is unchanged after opening and saving it", async ({ obsidian, home }) => {
   const { page, vaultDir } = obsidian
-  await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "finishes-on-its-own"))
+  await enableAiTasks(page, writeFakeAgent(home!).cli)
   const today = await todayKey(page)
   const taskPath = `${TASK_FOLDER}/Older AI task.md`
   await page.evaluate(

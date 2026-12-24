@@ -1,6 +1,5 @@
 import { expect, test } from "../../fixtures"
 import {
-  type FakeClaudeBehaviour,
   aiRunLogStatuses,
   aiRuns,
   completedTaskPaths,
@@ -10,20 +9,19 @@ import {
   readRunningTaskPaths,
   rowState,
   taskRow,
-  writeFakeClaude,
 } from "../../helpers/aiTask"
+import { writeFakeAgent } from "../../helpers/fakeAgent"
 
 // #183: a human task and the AI routine linked to it through `obsidian_sync`
-// move together, with the real AiTaskManager spawning a fake `claude` CLI.
+// move together, with the real AiTaskManager talking to a stand-in for Claude Code.
 
 test.describe("human task and linked AI routine", () => {
   async function setUp(
     obsidian: { page: import("@playwright/test").Page },
-    behaviour: FakeClaudeBehaviour,
-    binDir: string,
+    home: string,
   ) {
     const { page } = obsidian
-    await enableAiTasks(page, writeFakeClaude(binDir, behaviour))
+    await enableAiTasks(page, writeFakeAgent(home).cli)
     const pair = await createLinkedPair(page)
     await openTaskChute(page)
     const human = taskRow(page, pair.humanPath)
@@ -35,9 +33,9 @@ test.describe("human task and linked AI routine", () => {
     return { ...pair, human, ai }
   }
 
-  test("starting and stopping the human task drives the AI routine", async ({ obsidian }, testInfo) => {
+  test("starting and stopping the human task drives the AI routine", async ({ obsidian, home }) => {
     const { page, vaultDir } = obsidian
-    const { human, ai, humanPath, aiPath } = await setUp(obsidian, "runs-until-killed", testInfo.outputPath("bin"))
+    const { human, ai, humanPath, aiPath } = await setUp(obsidian, home!)
 
     await human.locator(".play-stop-button").click()
 
@@ -57,9 +55,9 @@ test.describe("human task and linked AI routine", () => {
     expect((await completedTaskPaths(vaultDir)).sort()).toEqual([aiPath, humanPath].sort())
   })
 
-  test("starting the AI routine and closing its run drives the human task", async ({ obsidian }, testInfo) => {
+  test("starting the AI routine and closing its run drives the human task", async ({ obsidian, home }) => {
     const { page, vaultDir } = obsidian
-    const { human, ai, humanPath, aiPath } = await setUp(obsidian, "runs-until-killed", testInfo.outputPath("bin"))
+    const { human, ai, humanPath, aiPath } = await setUp(obsidian, home!)
 
     await ai.locator(".play-stop-button").click()
 
@@ -70,14 +68,10 @@ test.describe("human task and linked AI routine", () => {
       .poll(async () => (await readRunningTaskPaths(vaultDir)).sort())
       .toEqual([aiPath, humanPath].sort())
 
-    // × on the run's row in the AI Runs pane asks first (LEV-383); "Close
-    // all" stops and closes the run.
-    const runRow = page.locator(".ai-run-pane__run").filter({ hasText: "AI review" })
-    await expect(runRow).toBeVisible()
-    // The × takes pointer events only while its row is hovered.
-    await runRow.hover()
-    await runRow.locator(".ai-run-pane__run-close").click()
-    await page.locator(".modal-container .taskchute-confirm-modal").getByRole("button", { name: "Close all" }).click()
+    // × on the chat in the list asks first, then ends the chat and the timers.
+    await page.locator(".ai-chat__back").click()
+    await page.locator(".ai-chat__row", { hasText: "AI review" }).getByRole("button", { name: "Stop and close" }).click()
+    await page.locator(".modal-container .taskchute-confirm-modal").getByRole("button", { name: "Stop and close" }).click()
 
     await expect.poll(() => rowState(ai)).toBe("done")
     await expect.poll(() => rowState(human)).toBe("done")
@@ -86,19 +80,16 @@ test.describe("human task and linked AI routine", () => {
     expect((await completedTaskPaths(vaultDir)).sort()).toEqual([aiPath, humanPath].sort())
   })
 
-  test("the AI process finishing on its own finishes both tasks", async ({ obsidian }, testInfo) => {
-    const { vaultDir } = obsidian
-    const { human, ai, humanPath, aiPath } = await setUp(obsidian, "finishes-on-its-own", testInfo.outputPath("bin"))
+  test("the AI finishing its answer leaves both tasks running until the person stops them", async ({ obsidian, home }) => {
+    const { page, vaultDir } = obsidian
+    const { human, ai, humanPath, aiPath } = await setUp(obsidian, home!)
 
     await human.locator(".play-stop-button").click()
-    await expect.poll(() => rowState(ai)).toBe("running")
-    expect(await rowState(human)).toBe("running")
-
-    // The fake CLI exits 0 after ~3 s; nothing else is clicked.
-    await expect.poll(() => aiRunLogStatuses(vaultDir), { timeout: 15_000 }).toEqual({ [aiPath]: "succeeded" })
-    await expect.poll(() => rowState(ai)).toBe("done")
-    await expect.poll(() => rowState(human)).toBe("done")
-    await expect.poll(() => readRunningTaskPaths(vaultDir)).toEqual([])
-    expect((await completedTaskPaths(vaultDir)).sort()).toEqual([aiPath, humanPath].sort())
+    await expect.poll(() => aiRuns(page)).toEqual([{ taskPath: aiPath, status: "running" }])
+    await page.locator(".ai-board-view-switch").waitFor()
+    await expect.poll(async () => (await readRunningTaskPaths(vaultDir)).sort()).toEqual([aiPath, humanPath].sort())
+    // Only waiting can show that the answer ends nothing.
+    await page.waitForTimeout(2_000)
+    expect([await rowState(human), await rowState(ai)]).toEqual(["running", "running"])
   })
 })

@@ -36,6 +36,12 @@ import TaskExecutionService, {
   CrossDayStartPayload,
   calculateCrossDayDuration,
 } from "@/features/core/services/TaskExecutionService"
+import {
+  RequestedTaskChange,
+  type UndoneRun,
+  type TaskTimerChange,
+  type TaskTimerChangeOutcome,
+} from "@/features/core/services/RequestedTaskChange"
 import type { RunningTaskRecord } from "@/features/core/services/RunningTasksService"
 import NavigationController from "@/ui/navigation/NavigationController"
 import ProjectController from "@/ui/project/ProjectController"
@@ -76,12 +82,12 @@ import RecipeManagerModal from "@/features/recipe/modals/RecipeManagerModal"
 import { isSessionChoice, type AiLaunchChoice } from "@/features/ai-task/config/aiLaunchChoice"
 import { getEnabledAiHosts } from "@/features/ai-task/config/enabledAgents"
 import { canUsePickedLaunch, checkPickedEffort, notifyPickUnavailable } from "@/features/goal/pickedLaunchSupport"
-import { resumeSessionOfTask, resumeSessionTask } from "@/features/goal/resumeSessionTask"
+import { resumeSessionOfTask } from "@/features/goal/resumeSessionTask"
 import { isSessionTaskNote } from "@/features/goal/sessionTaskNote"
 import { watchSessionTaskEnds } from "@/features/goal/sessionTaskEnd"
 import { evaluateAiTaskAvailability, isAiTaskFeatureAvailable } from "@/features/ai-task/availability"
-import { AiRunPaneController } from "@/features/ai-task/ui/AiRunPaneController"
-import { createTerminalViewAdapter } from "@/features/ai-task/ui/TerminalViewAdapter"
+import { chatScreenChanged, type ChatScope } from "@/features/ai-task/chat/chatScreen"
+import { showAiChatRun } from "@/features/ai-task/ui/chat/showAiChat"
 import {
   AiPromptNotFoundError,
   AiRunAlreadyActiveError,
@@ -90,7 +96,6 @@ import {
 import { AiBinaryNotFoundError } from "@/features/ai-task/services/BinaryLocator"
 import { readAiTaskConfig } from "@/features/ai-task/services/AiTaskFrontmatterReader"
 import { holdsTask } from "@/features/ai-task/services/taskRunOwner"
-import { CLI_ENDED_AT } from "@/features/ai-task/services/cliExit"
 import {
   isSkipPermissionsAllowedOnThisDevice,
   resolveSkipPermissionsForRun,
@@ -116,6 +121,8 @@ import {
 } from "@/features/task-actions/TaskActionAiTaskStarter"
 import { readTaskActions } from "@/features/task-actions/TaskActionsConfig"
 import { TaskActionsModal } from "@/features/task-actions/ui/TaskActionsModal"
+import { ESTIMATE_FIELD, normalizeEstimate } from "@/features/estimate/estimateMinutes"
+import { DayForecastController } from "@/features/estimate/DayForecastController"
 import { TaskGoalController } from "@/features/goal/ui/TaskGoalController"
 import { shouldOfferProUpgrade } from "@/features/license/ui/ProUpgradePrompt"
 import { ProUpgradeModal } from "@/features/license/ui/ProUpgradeModal"
@@ -137,7 +144,6 @@ import { preserveCommentFocus } from "@/features/comments/ui/commentDom"
 /** At or below this view width, comments are added and rewritten in a modal. */
 const COMMENTS_NARROW_WIDTH_PX = 600
 import type {
-  AiRunMode,
   AiRunRecord,
   AiRunStatus,
   AiTaskBoardView,
@@ -159,7 +165,6 @@ type TimerStopCause = 'user' | 'settling'
 
 const isHeldByAnotherNote = (error: unknown): boolean =>
   error instanceof AiRunAlreadyActiveError && error.byAnotherNote
-const terminalFallbackNotified = new WeakSet<object>()
 /** Automatic starts held for their folder, told once per app session (LEV-390). */
 const folderNotApprovedNotified = new Set<string>()
 
@@ -232,7 +237,10 @@ export class TaskChuteView
   private readonly aiTaskLinkSync: AiTaskLinkSync
   private readonly taskActionRunner: TaskActionRunner
   private readonly aiTaskStarter: TaskActionAiTaskStarter
+  private readonly requestedTaskChange: RequestedTaskChange
   private readonly taskGoalController: TaskGoalController
+  /** LEV-500: the row estimates and the forecast line at the top of the list. */
+  private readonly dayForecastController: DayForecastController
   public readonly recipeService: RecipeService
   private readonly recipeRunPopover: RecipeRunPopover
   public sectionConfig: SectionConfigService
@@ -250,8 +258,6 @@ export class TaskChuteView
   private commentsController: CommentsController | null = null
 
   // AI Task pane (mounted only while plugin.aiTaskManager exists)
-  private aiPaneContainer: HTMLElement | null = null
-  private aiRunPaneController: AiRunPaneController | null = null
   /** Watches the AI manager for linked runs whose process ends on its own (#183). */
   private linkedAiRunExitWatch: {
     manager: AiTaskManager
@@ -493,7 +499,10 @@ export class TaskChuteView
           this.maybeStopAiRunForInstance(inst)
           await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst)
         }
-        await this.aiTaskLinkSync.afterResetToIdle(inst, previousState)
+        // The title-based partner search is scoped to the displayed day.
+        if (!inst.date || inst.date === this.getCurrentDateString()) {
+          await this.aiTaskLinkSync.afterResetToIdle(inst, previousState)
+        }
       },
       onInstanceStopped: async (inst) => {
         this.maybeStopAiRunForInstance(inst)
@@ -610,6 +619,15 @@ export class TaskChuteView
       () => this.plugin.settings,
       () => this.renderTaskList(),
     )
+    this.dayForecastController = new DayForecastController({
+      app: this.app,
+      tv: (key, fallback, vars) => this.tv(key, fallback, vars),
+      getCurrentDate: () => this.currentDate,
+      getBoardView: () => this.getAiTaskBoardView(),
+      getDesiredEndTimes: () => this.plugin.settings.desiredEndTimes,
+      renderTaskList: () => this.renderTaskList(),
+      registerDisposer: (cleanup) => this.registerManagedDisposer(cleanup),
+    })
     this.taskSettingsTooltipController = new TaskSettingsTooltipController({
       tv: (key, fallback, vars) => this.tv(key, fallback, vars),
       resetTaskToIdle: (inst) => this.resetTaskToIdle(inst),
@@ -727,13 +745,10 @@ export class TaskChuteView
         loadTaskCandidateForDate(this, file, this.getCurrentDateString()),
       hasExecutionHistory: (taskPath) => this.hasExecutionHistory(taskPath),
       moveCandidateToDay: (candidate, current) => this.moveTaskActionCandidateToDay(candidate, current),
-      dropCandidate: (candidate) => {
-        this.linkedAiTaskCandidates = this.linkedAiTaskCandidates.filter(
-          (inst) => inst !== candidate,
-        )
-      },
+      dropCandidate: (candidate) => this.dropTaskCandidate(candidate),
       startAiTask: (target, choice) => this.startLinkedAiTask(target, choice),
     })
+    this.requestedTaskChange = this.createRequestedTaskChange()
     this.taskActionRunner = createTaskActionRunner({
       app: this.app,
       canRunAiTasks: () =>
@@ -847,6 +862,8 @@ export class TaskChuteView
       showTaskActions: (inst) => view.showTaskActionsModal(inst),
       describeTaskGoal: (inst) => view.taskGoalController.describe(inst),
       showTaskGoalPicker: (inst) => view.taskGoalController.showPicker(inst),
+      editEstimate: (inst, anchor) => view.dayForecastController.edit(inst, anchor),
+      renderDayForecast: (bar, ordered) => view.dayForecastController.render(bar, ordered),
     }
   }
 
@@ -960,7 +977,6 @@ export class TaskChuteView
   async onClose(): Promise<void> {
     this.isClosingOrClosed = true
     this.recipeRunPopover.close()
-    this.unmountAiRunPane()
     this.unwatchLinkedAiRunExits()
     this.disposeManagedEvents()
     // Clean up autocomplete instances
@@ -976,11 +992,9 @@ export class TaskChuteView
   // ===========================================
 
   private setupUI(container: HTMLElement): void {
-    const { taskListElement, taskListArea, aiPaneContainer } = this.taskViewLayout.render(container)
+    const { taskListElement, taskListArea } = this.taskViewLayout.render(container)
     this.taskListElement = taskListElement
-    this.aiPaneContainer = aiPaneContainer
     this.mountComments(container, taskListArea)
-    this.mountAiRunPane()
     this.watchLinkedAiRunExits()
   }
 
@@ -1047,7 +1061,8 @@ export class TaskChuteView
   private async startAiRunWithManager(
     inst: TaskInstance,
     manager: AiTaskManager,
-    options: { suppressAlreadyActive?: boolean } = {},
+    /** `show`: the user started it, wherever this list is. */
+    options: { suppressAlreadyActive?: boolean; show?: boolean } = {},
     prepared?: PreparedAiRun,
     reservation?: AiTaskStartReservation,
   ): Promise<AiRunRecord | null> {
@@ -1057,33 +1072,16 @@ export class TaskChuteView
       return null
     }
     try {
-      // Derive the initial PTY grid from the pane before the run starts
-      // (120x30 fallback when no pane is mounted or measurable). Subsequent
-      // pane resizes update the PTY. instanceId retains the originating task
-      // instance for timer/run ownership; mode follows the settings dropdown.
-      const size = this.aiRunPaneController?.computeTerminalSize() ?? {
-        cols: 120,
-        rows: 30,
-      }
-      const mode: AiRunMode =
-        this.plugin.settings.aiTaskRunMode === 'headless' ? 'headless' : 'terminal'
+      // instanceId retains the originating task instance for timer/run ownership.
       const record = prepared
-        ? await manager.startPreparedRun(prepared, {
-            instanceId: inst.instanceId,
-            cols: size.cols,
-            rows: size.rows,
-          }, reservation)
+        ? await manager.startPreparedRun(prepared, { instanceId: inst.instanceId }, reservation)
         : await manager.startRun(file, {
-            mode,
+            mode: 'chat',
             allowSkipPermissions: isSkipPermissionsAllowedOnThisDevice(this.app),
             instanceId: inst.instanceId,
-            cols: size.cols,
-            rows: size.rows,
           })
-      if (mode === 'terminal' && record.mode === 'headless') {
-        this.notifyTerminalFallback(manager)
-      }
-      this.aiRunPaneController?.openRun(record.id)
+      // One that starts by itself in a background view leaves the screen as it is.
+      if (options.show || this.app.workspace.getMostRecentLeaf?.() === this.leaf) void showAiChatRun(this.app, record.id)
       this.renderTaskList()
       return record
     } catch (error) {
@@ -1126,11 +1124,9 @@ export class TaskChuteView
     if (!choice && typeof manager.prepareRun !== 'function') return { kind: 'not-needed' }
     const file = inst.task.file
     try {
-      const mode: AiRunMode =
-        this.plugin.settings.aiTaskRunMode === 'headless' ? 'headless' : 'terminal'
       // LEV-386: the note only asks for skip-permissions; this device decides.
       const prepare = async (allowSkipPermissions: boolean) => {
-        const options = { mode, allowSkipPermissions }
+        const options = { mode: 'chat' as const, allowSkipPermissions }
         if (!choice) return manager.prepareRun(file, options)
         if (!checkPickedEffort(choice, manager)) return null
         const run = session
@@ -1473,15 +1469,6 @@ export class TaskChuteView
       instance.originalSlotKey = run.originalSlotKey
       this.currentInstance = instance
       changed = true
-    }
-
-    // Manager change events create the run view in every mounted pane, but
-    // only the background source calls openRun during dispatch. Mirror the
-    // manual-start contract here as well: uncollapse the visible AI Runs pane
-    // and select the exact newly-started terminal. Calling in start order
-    // intentionally leaves the final run selected when one tick starts many.
-    for (const run of uniqueRuns.values()) {
-      this.aiRunPaneController?.openRun(run.runId)
     }
 
     if (!changed) return
@@ -1894,88 +1881,21 @@ export class TaskChuteView
     manager.requestStopForTask(taskPath, { evenIfRenamed: cause === 'user' })
   }
 
-  /**
-   * Reverse coupling for the AI Runs × control. Prefer the originating
-   * instance id (duplicate-safe), then fall back to the task path for runs
-   * restored with a stale/missing id. The pane stops the process itself;
-   * this method owns only the normal TaskChute running -> done transition.
-   */
-  private handleAiRunStopAndClose(record: AiRunRecord): void {
-    void this.stopTaskForAiRunClose(record).catch((error: unknown) => {
-      console.error('[TaskChuteView] Failed to stop task from AI run close', error)
-    })
-  }
-
-  /**
-   * "Restart AI terminals" (LEV-405) ends every terminal. The AI tasks running
-   * in them stop first, each as its stop button would — the same path as the
-   * AI Runs × control, which also finds a timer on another date. Stopping
-   * the timer before the process means it ends done however the process
-   * itself ends.
-   */
-  async stopAiTaskTimersForTerminalRestart(): Promise<void> {
-    const manager = this.plugin.aiTaskManager
-    if (!manager) return
-    const records = manager
-      .getRuns()
-      .filter(
-        (record) =>
-          record.host !== 'shell' &&
-          record.mode === 'terminal' &&
-          (record.status === 'starting' || record.status === 'running'),
-      )
-    for (const record of records) {
-      try {
-        // Duplicate rows of one task note share its AI terminal; all of them
-        // stop. Without one on screen, the × path finds the persisted timer.
-        const visible = this.taskInstances.filter(
-          (instance) =>
-            instance.state === 'running' &&
-            ((record.instanceId !== undefined && instance.instanceId === record.instanceId) ||
-              (record.taskPath.length > 0 && instance.task?.path === record.taskPath)),
-        )
-        if (visible.length === 0) {
-          await this.stopTaskForAiRunClose(record)
-          continue
-        }
-        for (const instance of visible) {
-          if (instance.state !== 'running') continue
-          // One row failing to save must not leave its duplicates timing.
-          await this.stopInstance(instance).catch((error: unknown) => {
-            console.error('[TaskChuteView] Failed to stop a task before restarting terminals', error)
-          })
-        }
-      } catch (error) {
-        console.error('[TaskChuteView] Failed to stop a task before restarting terminals', error)
-      }
-    }
-  }
-
-  private async stopTaskForAiRunClose(record: AiRunRecord): Promise<void> {
-    // A session whose CLI ended is a shell: its task ended then, and a row of
-    // the note started after that is the task started again (LEV-607). A
-    // timer that end did not get to stop stops at it.
-    if (!holdsTask(record)) {
-      const cliEndedAt = record[CLI_ENDED_AT]
-      if (cliEndedAt !== undefined) await this.stopTaskTimersForRequest(record.taskPath, new Date(cliEndedAt))
-      return
-    }
+  /** Stops the timer a chat was started with, also one of another day. */
+  async stopTaskOfRun(record: AiRunRecord): Promise<void> {
+    // Once the run has ended, another timer of its note is a later run's.
+    const isItsTimer = (timer: { instanceId?: string }) =>
+      holdsTask(record) || (record.instanceId !== undefined && timer.instanceId === record.instanceId)
     const visibleTarget = this.findRunningInstanceForAiRun(record)
-    if (visibleTarget) {
+    if (visibleTarget && isItsTimer(visibleTarget)) {
       await this.stopInstance(visibleTarget)
       return
     }
-
-    // AI Runs is global to the TaskChute view, but its originating timer may
-    // belong to yesterday (or another manually selected date). Resolve that
-    // durable timer instead of stopping only the CLI and leaving TaskChute
-    // with no completion entry.
     const persisted = await this.runningTasksService.findByInstanceOrPathStrict({
       instanceId: record.instanceId,
       taskPath: record.taskPath,
     })
-    if (!persisted) return
-    await this.stopInstance(await this.createRunningInstanceFromRecord(persisted))
+    if (persisted && isItsTimer(persisted)) await this.stopInstance(await this.createRunningInstanceFromRecord(persisted))
   }
 
   private findRunningInstanceForAiRun(record: AiRunRecord): TaskInstance | undefined {
@@ -2436,19 +2356,6 @@ export class TaskChuteView
     }
   }
 
-  /** Once per manager: terminal mode fell back to conversation (Windows). */
-  private notifyTerminalFallback(manager: AiTaskManager): void {
-    const reason = manager.getTerminalUnavailableReason?.()
-    if (reason === undefined || terminalFallbackNotified.has(manager)) return
-    terminalFallbackNotified.add(manager)
-    new Notice(
-      `${this.tv(
-        "aiTask.notices.terminalFallback",
-        "The embedded terminal is not available on this computer, so the AI run uses conversation mode.",
-      )}\n(${reason})`,
-    )
-  }
-
   private notifyAiRunError(error: unknown): void {
     if (error instanceof AiBinaryNotFoundError) {
       new Notice(
@@ -2503,46 +2410,6 @@ export class TaskChuteView
     )
   }
 
-  private mountAiRunPane(): void {
-    const manager = this.plugin.aiTaskManager
-    if (!manager || !this.aiPaneContainer || this.aiRunPaneController) return
-
-    // Duck-typed like the board view persistence above: App#saveLocalStorage
-    // exists at runtime, but test doubles (and older typings) may lack it.
-    const app = this.app as unknown as {
-      saveLocalStorage?: (key: string, data: unknown) => void
-      loadLocalStorage?: (key: string) => unknown
-    }
-    this.aiRunPaneController = new AiRunPaneController({
-      tv: (key, fallback, vars) => this.tv(key, fallback, vars),
-      manager,
-      createTerminalAdapter: () =>
-        createTerminalViewAdapter({
-          windowsPty: manager.getTerminalWindowsPty?.(),
-        }),
-      registerManagedDisposer: (cleanup) => this.registerManagedDisposer(cleanup),
-      onStopAndCloseTaskRun: (record) => this.handleAiRunStopAndClose(record),
-      resumeSessionTask: (item) => resumeSessionTask(this.plugin, item, VIEW_TYPE_TASKCHUTE),
-      stopAiTaskTimersForTerminalRestart: () => this.stopAiTaskTimersForTerminalRestart(),
-      confirm: (options) => showConfirmModal(this.app, options),
-      onInterruptedTaskRun: () => {
-        // Attach can fail after the mount-time recovery pass. Re-run it on
-        // that transition so the TaskChute row/timer cannot remain Running.
-        void this.reconcileInterruptedAiRunTasks()
-      },
-      saveLocalStorage: (key, value) => {
-        if (typeof app.saveLocalStorage === 'function') {
-          app.saveLocalStorage(key, value)
-        }
-      },
-      loadLocalStorage: (key) =>
-        typeof app.loadLocalStorage === 'function'
-          ? app.loadLocalStorage(key)
-          : null,
-    })
-    this.aiRunPaneController.mount(this.aiPaneContainer)
-  }
-
   /**
    * When the process of a linked AI run ends on its own (succeeded or
    * failed), finish its timer and the linked human task (#183). Unlinked
@@ -2589,19 +2456,11 @@ export class TaskChuteView
     await this.completeLinkedAiRunTimers([target])
   }
 
-  private unmountAiRunPane(): void {
-    this.aiRunPaneController?.unmount()
-    this.aiRunPaneController = null
-  }
-
   /** Mirror of onRecipeFeatureSettingsChanged for the AI Task feature toggle */
   public onAiTaskSettingsChanged(): void {
     this.watchLinkedAiRunExits()
     if (this.plugin.aiTaskManager) {
-      this.mountAiRunPane()
       void this.reconcileInterruptedAiRunTasks()
-    } else {
-      this.unmountAiRunPane()
     }
     // The board view switch renders only while the feature is enabled.
     this.taskHeaderController.refreshAiTaskBoardSwitch()
@@ -3112,7 +2971,14 @@ export class TaskChuteView
   // Task Rendering Methods
   // ===========================================
 
+  /** The chats of the tasks on the list. */
+  chatScope(): ChatScope {
+    const paths = new Set(this.taskInstances.map(({ task }) => task.path))
+    return { has: ({ task }) => task !== undefined && paths.has(task) }
+  }
+
   renderTaskList(): void {
+    chatScreenChanged(this.app)
     // Rebuilding replaces the comment inputs; keep the one being typed in.
     preserveCommentFocus(this.taskListElement?.closest<HTMLElement>(".taskchute-view-root"), () => {
       this.taskListRenderer.render()
@@ -3196,13 +3062,6 @@ export class TaskChuteView
       .map((inst) => inst.instanceId)
   }
 
-  /** The "open AI session history" command; false when the AI pane is not available. */
-  public openSessionHistory(): boolean {
-    if (!this.aiRunPaneController) return false
-    this.aiRunPaneController.openSessionHistory()
-    return true
-  }
-
   /** The "leave a comment" command. */
   public leaveComment(): void {
     this.commentsController?.leaveComment()
@@ -3231,14 +3090,20 @@ export class TaskChuteView
   private reopenSessionTask(inst: TaskInstance): boolean {
     const file = inst.task.file
     if (!(file instanceof TFile) || !isSessionTaskNote(inst.task.frontmatter)) return false
-    void resumeSessionOfTask(this.plugin, file, VIEW_TYPE_TASKCHUTE)
-      .then((runId) => {
-        if (runId) this.aiRunPaneController?.openRun(runId)
-      })
-      .catch((error: unknown) => {
-        console.error('[TaskChuteView] Could not reopen the session of the task', error)
-      })
+    void this.reopenSessionOf(file)
     return true
+  }
+
+  /** Opens the last conversation of a session's task again; false when it did not start. */
+  private async reopenSessionOf(file: TFile): Promise<boolean> {
+    try {
+      const runId = await resumeSessionOfTask(this.plugin, file, VIEW_TYPE_TASKCHUTE)
+      if (runId) void showAiChatRun(this.app, runId)
+      return runId !== null
+    } catch (error: unknown) {
+      console.error('[TaskChuteView] Could not reopen the session of the task', error)
+      return false
+    }
   }
 
   private async duplicateAndStartInstance(inst: TaskInstance): Promise<void> {
@@ -3894,16 +3759,97 @@ export class TaskChuteView
     for (const record of offScreen) await stop(await this.createRunningInstanceFromRecord(record))
   }
 
+  /**
+   * Starts, stops, resets or completes the note's task as its row here would,
+   * for a screen other than today's list (LEV-424). This view must be on today.
+   */
+  async changeTaskTimerForRequest(file: TFile, change: TaskTimerChange): Promise<TaskTimerChangeOutcome> {
+    return this.requestedTaskChange.apply(file, change)
+  }
+
+  private createRequestedTaskChange(): RequestedTaskChange {
+    return new RequestedTaskChange({
+      getRows: () => this.taskInstances,
+      // A paused routine can still be done once by hand.
+      loadCandidate: (file) =>
+        loadTaskCandidateForDate(this, file, this.getCurrentDateString(), { paused: true }),
+      dropCandidate: (candidate) => this.dropTaskCandidate(candidate),
+      moveCandidateToToday: async (candidate) => {
+        await this.moveTaskActionCandidateToDay(candidate)
+      },
+      addExtraRow: async (candidate) =>
+        (await this.duplicateInstance(candidate, true, undefined, { suppressNotice: true })) ?? null,
+      canStart: async (row) => {
+        const manager = this.plugin.aiTaskManager
+        return !manager || (await this.prepareAiRunForInstance(row, manager, 'manual')).kind !== 'failed'
+      },
+      start: (row) => this.startInstance(row),
+      hasComment: (row) => this.taskCompletionController.hasCommentData(row),
+      resume: (row) => this.taskTimeController.resumeDone(row),
+      complete: async (row, start, stop) => {
+        await this.taskTimeController.completeWithTimes(row, start, stop)
+        await this.taskExecutionService.afterCompleted(row)
+      },
+      reset: (row) => this.taskTimeController.resetTaskToIdle(row, { quiet: true }),
+      remember: (row) => this.rememberRun(row),
+      restoreFinished: async (run, file) => {
+        if (!run.entry) return false
+        await this.executionLogService.restoreEntry({ ...run.entry, taskPath: file.path }, run.startTime)
+        await this.reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
+        return this.taskInstances.some((inst) => inst.instanceId === run.instanceId && inst.state === 'done')
+      },
+      restoreTimer: async (row, run) => {
+        // What was written while it ran is kept by this id.
+        row.instanceId = run.instanceId
+        await this.taskTimeController.restoreTimer(row, run.startTime)
+      },
+      stopTimers: (taskPath) => this.stopTaskTimersForRequest(taskPath),
+      loadTimersOffList: async (taskPath) => {
+        const today = this.getCurrentDateString()
+        const onList = new Set(this.taskInstances.map((inst) => inst.instanceId))
+        const records = (await this.runningTasksService.loadAll()).filter(
+          (record) =>
+            record.taskPath === taskPath &&
+            record.date !== today &&
+            !(record.instanceId && onList.has(record.instanceId)),
+        )
+        return Promise.all(records.map((record) => this.createRunningInstanceFromRecord(record)))
+      },
+      resetTimerOffList: async (timer) => {
+        // Saving this day's rows does not touch the timers of another day.
+        await this.runningTasksService.deleteByInstanceOrPathStrict({
+          instanceId: timer.instanceId,
+          taskPath: timer.task.path,
+          legacyPathFallback: true,
+        })
+        return this.taskTimeController.resetTaskToIdle(timer, { quiet: true })
+      },
+      isSession: (file) => isSessionTaskNote(this.app.metadataCache.getFileCache(file)?.frontmatter),
+      reopenSession: (file) => this.reopenSessionOf(file),
+    })
+  }
+
+  private async rememberRun(row: TaskInstance): Promise<UndoneRun | null> {
+    const { instanceId, startTime, state } = row
+    // A stopped AI does not go on, and the other row of a linked pair goes back with this one.
+    if (!startTime || this.aiTaskLinkSync.partnerOf(row)) return null
+    if (state === 'running') {
+      const note = row.task.file instanceof TFile ? this.app.metadataCache.getFileCache(row.task.file)?.frontmatter : undefined
+      return readAiTaskConfig(note ?? {}) || isSessionTaskNote(note) ? null : { instanceId, startTime, entry: null }
+    }
+    const entry = await this.executionLogService.loggedEntry(instanceId, startTime).catch(() => null)
+    return entry ? { instanceId, startTime, entry } : null
+  }
+
+  private dropTaskCandidate(candidate: TaskInstance): void {
+    this.linkedAiTaskCandidates = this.linkedAiTaskCandidates.filter((inst) => inst !== candidate)
+  }
+
   /** Whether a row of this note runs on screen here (LEV-459 `stop-timer` stops it in this view). */
   hasRunningTimerOnScreen(taskPath: string): boolean {
     return this.taskInstances.some(
       (inst) => inst.state === 'running' && inst.task?.path === taskPath,
     )
-  }
-
-  /** × on a finished AI run's tab without a dialog (LEV-459); false when this view does not show it. */
-  closeFinishedAiRunTab(runId: string): boolean {
-    return this.aiRunPaneController?.closeFinishedRun(runId) ?? false
   }
 
   /** The display title of the task with this taskId (LEV-338 ⚡ tooltip). */
@@ -4035,7 +3981,7 @@ export class TaskChuteView
         const record = await this.startAiRunWithManager(
           startedInstance,
           manager,
-          {},
+          { show: true },
           preflight.prepared,
           reservation,
         )
@@ -4112,6 +4058,14 @@ export class TaskChuteView
           this.stopInstanceFor(linkedCause, partner),
         )
       }
+    }
+    // A reload during the stop can read the log before this run is in it, and lists the task as not started.
+    const ofShownDay = !inst.date || inst.date === this.getCurrentDateString()
+    if (stopped && ofShownDay && !this.isClosingOrClosed && !this.taskInstances.includes(inst)) {
+      // Not through reloadTasksAndRestore: it waits for AI run repairs, and this stop can be part of one.
+      await this.taskReloadCoordinator.reloadTasksAndRestore({
+        runBoundaryCheck: false, clearDayStateCache: 'none', queueIfInProgress: true,
+      })
     }
     const viewDate = this.getViewDate()
     const today = new Date()
@@ -4272,6 +4226,12 @@ export class TaskChuteView
     // Only the project belongs on this persisted timer. Importing the AI
     // routine's current linkage can stop a different day's human task.
     await refreshTaskProject(this, task)
+    // The estimate it is finished with is the note's, as for a row on the list.
+    const note = this.app.vault.getAbstractFileByPath(record.taskPath)
+    const estimate = note instanceof TFile
+      ? normalizeEstimate(this.app.metadataCache.getFileCache(note)?.frontmatter?.[ESTIMATE_FIELD])
+      : null
+    if (estimate !== null) task.frontmatter = { ...task.frontmatter, [ESTIMATE_FIELD]: estimate }
     const instanceId =
       record.instanceId ??
       this.generateInstanceId(task, record.date ?? this.getCurrentDateString())

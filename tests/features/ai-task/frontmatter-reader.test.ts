@@ -173,6 +173,8 @@ describe('ai-task task-note write guardrail', () => {
     const MODIFY_ALLOWLIST = new Set([
       'services/AiTaskEditService.ts',
       'services/AiTaskLogWriter.ts',
+      // Its own JSON files only (pathOf).
+      'chat/SharedChatStore.ts',
     ])
     const patterns: Array<{ pattern: RegExp; allowlist?: Set<string> }> = [
       { pattern: /processFrontMatter\s*\(/u },

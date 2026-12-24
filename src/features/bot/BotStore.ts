@@ -1,0 +1,633 @@
+import { TFile, TFolder, normalizePath, type App, type TAbstractFile } from 'obsidian'
+import { t } from '@/i18n'
+import type { PathManagerLike } from '@/types'
+import { formatDate, formatTime } from '@/utils/date'
+import { listFilesInFolder, listFoldersInFolder } from '@/utils/vaultFiles'
+import { countField, readNoteParts, textField, writeNoteParts, type NoteParts } from './botNote'
+import { DEFAULT_BOT_SCHEDULE, readJobSchedule, type BotSchedule, type JobSchedule } from './botSchedule'
+import {
+  BOT_JOBS,
+  targetOf,
+  type Bot,
+  type BotItem,
+  type BotItemStatus,
+  type BotJob,
+  type BotProjects,
+  type BotRun,
+  type BotRunKind,
+  type BotRunStatus,
+  type BotSuggestion,
+  type BotSuggestionStatus,
+} from './botTypes'
+
+export const SOUL_NOTE = 'SOUL.md'
+export const MEMORY_NOTE = 'MEMORY.md'
+const SETTINGS_FILE = 'bot.json'
+const SCHEMA_VERSION = 1
+/** The runs that are read; older ones stay in the folder. */
+const RUNS_READ = 60
+const RELOAD_MS = 150
+
+const ITEM_STATUSES: readonly BotItemStatus[] = ['needs_you', 'in_progress', 'done', 'canceled']
+const SUGGESTION_STATUSES: readonly BotSuggestionStatus[] = ['open', 'accepted', 'dismissed']
+const RUN_KINDS: readonly BotRunKind[] = [...BOT_JOBS, 'answer']
+const RUN_STATUSES: readonly BotRunStatus[] = ['running', 'done', 'failed', 'skipped']
+
+export class BotNameTakenError extends Error {
+  constructor(name: string) {
+    super(`There is a Bot named "${name}" already`)
+    this.name = 'BotNameTakenError'
+  }
+}
+
+type StorePathManager = Pick<PathManagerLike, 'ensureFolderExists'> & { getAiPath?: () => string }
+
+export type NewBotItem = Pick<BotItem, 'bot' | 'dedupeKey' | 'question' | 'options' | 'reason'>
+export type NewBotSuggestion = Pick<BotSuggestion, 'title' | 'project' | 'reason'>
+
+/** The Bots of this vault, with their questions, suggestions and runs, as their notes say. */
+export class BotStore {
+  private bots_: readonly Bot[] = []
+  private items_: readonly BotItem[] = []
+  private readonly suggestions_ = new Map<string, readonly BotSuggestion[]>()
+  private readonly runs_ = new Map<string, readonly BotRun[]>()
+  /** What was read of each note, until it is written again. */
+  private readonly read = new Map<string, { mtime: number; text: string }>()
+  private readonly listeners = new Set<() => void>()
+  private reloadTimer = 0
+  /** One read at a time, so that whoever waits for one sees what it wrote. */
+  private reading: Promise<void> = Promise.resolve()
+  private isLoaded = false
+
+  constructor(
+    private readonly app: App,
+    private readonly pathManager: StorePathManager,
+  ) {}
+
+  /** Those not archived first come first; the archived ones are after them. */
+  get bots(): readonly Bot[] {
+    return this.bots_
+  }
+
+  /** False until the vault was looked at once. */
+  get loaded(): boolean {
+    return this.isLoaded
+  }
+
+  bot(id: string): Bot | undefined {
+    return this.bots_.find((bot) => bot.id === id)
+  }
+
+  /** Newest first. */
+  items(botId: string): readonly BotItem[] {
+    return this.items_.filter((item) => item.bot === botId)
+  }
+
+  item(itemId: string): BotItem | undefined {
+    return this.items_.find((item) => item.itemId === itemId)
+  }
+
+  /** Newest first. */
+  suggestions(botId: string): readonly BotSuggestion[] {
+    return this.suggestions_.get(botId) ?? []
+  }
+
+  /** Newest first. */
+  runs(botId: string): readonly BotRun[] {
+    return this.runs_.get(botId) ?? []
+  }
+
+  /** How many questions wait for the user: of one Bot, or of all that are not archived. */
+  waiting(botId?: string): number {
+    const live = new Set(this.bots_.filter((bot) => (botId === undefined ? !bot.archived : bot.id === botId)).map((bot) => bot.id))
+    return this.items_.filter((item) => item.status === 'needs_you' && live.has(item.bot)).length
+  }
+
+  onChange(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  /** Something that is shown with the notes changed. */
+  tell(): void {
+    for (const listener of [...this.listeners]) listener()
+  }
+
+  /** Follows what other devices, or the user, write. Returns how to stop. */
+  watch(): () => void {
+    const { vault } = this.app
+    const heard = (file: TAbstractFile): void => {
+      if (this.isOurs(file.path)) this.scheduleReload()
+    }
+    const refs = [
+      vault.on('create', heard),
+      vault.on('modify', heard),
+      vault.on('delete', heard),
+      vault.on('rename', (file, oldPath) => {
+        if (this.isOurs(file.path) || this.isOurs(oldPath)) this.scheduleReload()
+        else void this.followProject(oldPath, file.path)
+      }),
+    ]
+    return () => {
+      window.clearTimeout(this.reloadTimer)
+      refs.forEach((ref) => vault.offref(ref))
+    }
+  }
+
+  reload(): Promise<void> {
+    this.reading = this.reading.catch(() => undefined).then(() => this.readAll())
+    return this.reading
+  }
+
+  private async readAll(): Promise<void> {
+    const bots = await this.readBots()
+    const items = await this.readItems()
+    const suggestions = await Promise.all(bots.map((bot) => this.readSuggestions(bot)))
+    const runs = await Promise.all(bots.map((bot) => this.readRuns(bot)))
+    this.bots_ = bots
+    this.items_ = items
+    this.suggestions_.clear()
+    this.runs_.clear()
+    bots.forEach((bot, index) => {
+      this.suggestions_.set(bot.id, suggestions[index])
+      this.runs_.set(bot.id, runs[index])
+    })
+    this.isLoaded = true
+    this.tell()
+  }
+
+  // --- the Bots ---
+
+  async create(name: string, projects: BotProjects): Promise<Bot> {
+    const room = this.roomOf(name)
+    await this.ensureFolder(room)
+    const settings = {
+      schemaVersion: SCHEMA_VERSION,
+      id: newId('bot'),
+      createdAt: new Date().toISOString(),
+      projects,
+      archived: false,
+      schedule: DEFAULT_BOT_SCHEDULE,
+    }
+    try {
+      await this.app.vault.create(`${room}/${SOUL_NOTE}`, defaultSoul(name))
+      await this.app.vault.create(`${room}/${MEMORY_NOTE}`, '')
+      await this.app.vault.create(`${room}/${SETTINGS_FILE}`, `${JSON.stringify(settings, null, 2)}\n`)
+    } catch (error) {
+      // Half a room would hold on to the name without being a Bot.
+      const half = this.app.vault.getAbstractFileByPath(room)
+      if (half) await this.app.fileManager.trashFile(half)
+      throw error
+    }
+    await this.reload()
+    const made = this.bot(settings.id)
+    if (!made) throw new Error('The new Bot could not be read')
+    return made
+  }
+
+  async rename(bot: Bot, name: string): Promise<void> {
+    if (name === bot.name) return
+    const folder = this.app.vault.getAbstractFileByPath(bot.room)
+    if (!folder) return
+    await this.app.fileManager.renameFile(folder, this.roomOf(name, bot))
+    await this.reload()
+  }
+
+  async setArchived(bot: Bot, archived: boolean): Promise<void> {
+    await this.changeSettings(bot, (settings) => ({ ...settings, archived }))
+  }
+
+  async setJob(bot: Bot, job: BotJob, schedule: JobSchedule): Promise<void> {
+    await this.changeSettings(bot, (settings) => ({ ...settings, schedule: { ...readSchedule(settings['schedule']), [job]: schedule } }))
+  }
+
+  async setSchedule(bot: Bot, schedule: BotSchedule): Promise<void> {
+    await this.changeSettings(bot, (settings) => ({ ...settings, schedule }))
+  }
+
+  /** Its room goes to the trash, and nobody waits for its questions any more. The tasks made from it stay. */
+  async remove(bot: Bot): Promise<void> {
+    for (const item of this.items(bot.id)) {
+      if (item.status === 'needs_you' || item.status === 'in_progress') await this.cancel(item.itemId)
+    }
+    const folder = this.app.vault.getAbstractFileByPath(bot.room)
+    if (folder) await this.app.fileManager.trashFile(folder)
+    await this.reload()
+  }
+
+  // --- the questions ---
+
+  async addItem(item: NewBotItem): Promise<void> {
+    const itemId = newId('c')
+    await this.ensureFolder(this.itemsFolder)
+    await this.app.vault.create(
+      this.itemPath(itemId),
+      writeNoteParts({
+        fields: {
+          schemaVersion: SCHEMA_VERSION,
+          itemId,
+          kind: 'card',
+          status: 'needs_you',
+          createdAt: new Date().toISOString(),
+          bot: item.bot,
+          dedupeKey: item.dedupeKey,
+          question: item.question,
+          options: [...item.options],
+          answer: null,
+          answeredAt: null,
+          answeredVia: null,
+        },
+        body: item.reason,
+      }),
+    )
+  }
+
+  /** The Bot takes it from here. One that was answered elsewhere meanwhile keeps that answer. */
+  async answer(itemId: string, answer: string): Promise<void> {
+    await this.changeNote(this.itemPath(itemId), ({ fields, body }) =>
+      fields['status'] === 'needs_you'
+        ? { fields: { ...fields, status: 'in_progress', answer, answeredAt: new Date().toISOString(), answeredVia: 'ui' }, body }
+        : null,
+    )
+    await this.reload()
+  }
+
+  async cancel(itemId: string): Promise<void> {
+    await this.changeNote(this.itemPath(itemId), ({ fields, body }) =>
+      fields['status'] === 'needs_you' || fields['status'] === 'in_progress'
+        ? { fields: { ...fields, status: 'canceled', answer: null, answeredAt: null, answeredVia: null }, body }
+        : null,
+    )
+    await this.reload()
+  }
+
+  /** The Bot has the answer. */
+  async received(itemId: string): Promise<void> {
+    await this.changeNote(this.itemPath(itemId), ({ fields, body }) =>
+      fields['status'] === 'in_progress' ? { fields: { ...fields, status: 'done' }, body } : null,
+    )
+    await this.reload()
+  }
+
+  // --- the suggestions ---
+
+  async addSuggestion(bot: Bot, suggestion: NewBotSuggestion): Promise<void> {
+    const room = this.roomNow(bot)
+    if (!room) return
+    const suggestionId = newId('s')
+    await this.ensureFolder(`${room}/suggestions`)
+    await this.app.vault.create(
+      `${room}/suggestions/${suggestionId}.md`,
+      writeNoteParts({
+        fields: {
+          schemaVersion: SCHEMA_VERSION,
+          suggestionId,
+          status: 'open',
+          createdAt: new Date().toISOString(),
+          title: suggestion.title,
+          project: suggestion.project,
+        },
+        body: suggestion.reason,
+      }),
+    )
+  }
+
+  async setSuggestion(bot: Bot, suggestionId: string, status: BotSuggestionStatus): Promise<void> {
+    await this.changeNote(`${bot.room}/suggestions/${suggestionId}.md`, ({ fields, body }) => ({ fields: { ...fields, status }, body }))
+    await this.reload()
+  }
+
+  /** The room of a Bot by the name it has now, which may have changed while it was at work. Null when it is gone. */
+  private roomNow(bot: Bot): string | null {
+    return this.bot(bot.id)?.room ?? null
+  }
+
+  // --- the runs ---
+
+  async addRun(bot: Bot, run: Pick<BotRun, 'kind' | 'status' | 'skipped'>, at = new Date()): Promise<string> {
+    const runId = `${formatDate(at)}-${formatTime(at).replace(':', '')}-${newId(run.kind)}`
+    await this.ensureFolder(`${bot.room}/runs`)
+    await this.app.vault.create(
+      `${bot.room}/runs/${runId}.md`,
+      writeNoteParts({
+        fields: { schemaVersion: SCHEMA_VERSION, runId, ...run, startedAt: at.toISOString(), endedAt: null, cards: 0, suggestions: 0 },
+        body: '',
+      }),
+    )
+    await this.reload()
+    return runId
+  }
+
+  async endRun(bot: Bot, runId: string, end: Pick<BotRun, 'status' | 'text'> & Partial<Pick<BotRun, 'cards' | 'suggestions'>>): Promise<void> {
+    const { text, ...fields } = end
+    await this.changeNote(`${this.roomNow(bot) ?? bot.room}/runs/${runId}.md`, (note) => ({
+      fields: { ...note.fields, ...fields, endedAt: new Date().toISOString() },
+      body: text,
+    }))
+    await this.reload()
+  }
+
+  // --- the notes of a Bot ---
+
+  async readNote(path: string): Promise<string> {
+    const file = this.app.vault.getAbstractFileByPath(path)
+    return file instanceof TFile ? this.app.vault.read(file) : ''
+  }
+
+  /**
+   * Saves what the user typed over `before` in a note of a Bot, wherever its
+   * room is by now. Changed elsewhere meanwhile, the note stays and the text
+   * goes beside it. The path that was written, or null when the Bot is gone.
+   */
+  async saveTyped(botId: string, note: string, text: string, before: string): Promise<string | null> {
+    const bot = this.bot(botId)
+    if (!bot) return null
+    const path = `${bot.room}/${note}`
+    const now = new Date()
+    const beside = `${path.slice(0, -'.md'.length)} (${formatDate(now)} ${formatTime(now).replace(':', '')}).md`
+    const file = this.app.vault.getAbstractFileByPath(path)
+    if (!(file instanceof TFile)) {
+      await this.writeNote(path, text)
+      return path
+    }
+    let isChanged = false
+    await this.app.vault.process(file, (current) => {
+      isChanged = current !== before && current !== text
+      return isChanged ? current : text
+    })
+    if (!isChanged) return path
+    await this.writeNote(beside, text)
+    return beside
+  }
+
+  async writeNote(path: string, text: string): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path)
+    if (file instanceof TFile) {
+      await this.app.vault.modify(file, text)
+      return
+    }
+    await this.ensureFolder(path.slice(0, path.lastIndexOf('/')))
+    await this.app.vault.create(path, text)
+  }
+
+  // --- reading ---
+
+  private get aiFolder(): string {
+    return this.pathManager.getAiPath?.() ?? 'TaskChute/AI'
+  }
+
+  private get botsFolder(): string {
+    return `${this.aiFolder}/Bots`
+  }
+
+  private get itemsFolder(): string {
+    return `${this.aiFolder}/Items`
+  }
+
+  private isOurs(path: string): boolean {
+    return [this.botsFolder, this.itemsFolder].some((folder) => path === folder || path.startsWith(`${folder}/`))
+  }
+
+  private itemPath(itemId: string): string {
+    return `${this.itemsFolder}/${itemId}.md`
+  }
+
+  /** The folder of a Bot named so; throws when another has it. */
+  private roomOf(name: string, of?: Bot): string {
+    const room = normalizePath(`${this.botsFolder}/${name}`)
+    const same = listFoldersInFolder(this.app, this.botsFolder, { recursive: false }).find(
+      ({ path }) => path.toLowerCase() === room.toLowerCase(),
+    )
+    if (same && same.path !== of?.room) throw new BotNameTakenError(name)
+    return room
+  }
+
+  private scheduleReload(): void {
+    window.clearTimeout(this.reloadTimer)
+    this.reloadTimer = window.setTimeout(() => {
+      this.reload().catch((error: unknown) => console.error('[Bot] Could not read the notes', error))
+    }, RELOAD_MS)
+  }
+
+  private async readBots(): Promise<Bot[]> {
+    const bots: Bot[] = []
+    for (const { path } of listFoldersInFolder(this.app, this.botsFolder, { recursive: false })) {
+      const text = await this.textOf(`${path}/${SETTINGS_FILE}`)
+      const settings = text === null ? null : readSettings(text)
+      const id = settings?.['id']
+      // Copied by hand, two rooms have the same id: the questions belong to the first.
+      if (!settings || typeof id !== 'string' || bots.some((bot) => bot.id === id)) continue
+      bots.push({
+        id,
+        name: path.slice(path.lastIndexOf('/') + 1),
+        room: path,
+        createdAt: typeof settings['createdAt'] === 'string' ? settings['createdAt'] : '',
+        projects: readProjects(settings['projects']),
+        schedule: readSchedule(settings['schedule']),
+        archived: settings['archived'] === true,
+      })
+    }
+    return bots.sort((a, b) => Number(a.archived) - Number(b.archived) || a.createdAt.localeCompare(b.createdAt))
+  }
+
+  private async readItems(): Promise<BotItem[]> {
+    const files = listFilesInFolder(this.app, this.itemsFolder, { markdownOnly: true, recursive: false })
+    const items = await Promise.all(files.map((file) => this.partsOf(file, readItem)))
+    return items.flatMap((item) => (item ? [item] : [])).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+  }
+
+  private async readSuggestions(bot: Bot): Promise<BotSuggestion[]> {
+    const files = listFilesInFolder(this.app, `${bot.room}/suggestions`, { markdownOnly: true, recursive: false })
+    const found = await Promise.all(files.map((file) => this.partsOf(file, readSuggestion)))
+    return found.flatMap((suggestion) => (suggestion ? [suggestion] : [])).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+  }
+
+  private async readRuns(bot: Bot): Promise<BotRun[]> {
+    const files = listFilesInFolder(this.app, `${bot.room}/runs`, { markdownOnly: true, recursive: false })
+      // Their names begin with the time.
+      .sort((a, b) => b.name.localeCompare(a.name))
+      .slice(0, RUNS_READ)
+    const runs = await Promise.all(files.map((file) => this.partsOf(file, readRun)))
+    return runs.flatMap((run) => (run ? [run] : [])).sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+  }
+
+  private async partsOf<T>(file: TFile, read: (parts: NoteParts, file: TFile) => T | null): Promise<T | null> {
+    const parts = readNoteParts((await this.textOf(file.path)) ?? '')
+    return parts && read(parts, file)
+  }
+
+  private async textOf(path: string): Promise<string | null> {
+    const file = this.app.vault.getAbstractFileByPath(path)
+    if (!(file instanceof TFile)) {
+      this.read.delete(path)
+      return null
+    }
+    const known = this.read.get(path)
+    if (known?.mtime === file.stat.mtime) return known.text
+    const { mtime } = file.stat
+    try {
+      const text = await this.app.vault.read(file)
+      this.read.set(path, { mtime, text })
+      return text
+    } catch (error) {
+      // One note out of reach does not take the others with it.
+      console.error('[Bot] Could not read a note', path, error)
+      return null
+    }
+  }
+
+  // --- writing ---
+
+  private async ensureFolder(path: string): Promise<void> {
+    let made = ''
+    for (const part of path.split('/')) {
+      made = made ? `${made}/${part}` : part
+      if (!(this.app.vault.getAbstractFileByPath(made) instanceof TFolder)) await this.pathManager.ensureFolderExists(made)
+    }
+  }
+
+  /** `change` gives the note as it is to be, or null to leave it. */
+  private async changeNote(path: string, change: (parts: NoteParts) => NoteParts | null): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path)
+    if (!(file instanceof TFile)) return
+    this.read.delete(path)
+    await this.app.vault.process(file, (text) => {
+      const parts = readNoteParts(text)
+      const changed = parts && change(parts)
+      return changed ? writeNoteParts(changed) : text
+    })
+  }
+
+  private async changeSettings(bot: Bot, change: (settings: Record<string, unknown>) => Record<string, unknown>): Promise<void> {
+    const path = `${bot.room}/${SETTINGS_FILE}`
+    const file = this.app.vault.getAbstractFileByPath(path)
+    if (!(file instanceof TFile)) return
+    this.read.delete(path)
+    await this.app.vault.process(file, (text) => {
+      const settings = readSettings(text)
+      return settings ? `${JSON.stringify(change(settings), null, 2)}\n` : text
+    })
+    await this.reload()
+  }
+
+  /** A note, or a folder of them, was renamed: the Bots go on looking after it, and asking about it. */
+  private async followProject(oldPath: string, path: string): Promise<void> {
+    const moved = (project: string): string =>
+      project === oldPath || project.startsWith(`${oldPath}/`) ? path + project.slice(oldPath.length) : project
+    for (const bot of this.bots_) {
+      if (bot.projects === 'all' || !bot.projects.some((project) => moved(project) !== project)) continue
+      await this.changeSettings(bot, (settings) => {
+        const projects = readProjects(settings['projects'])
+        return { ...settings, projects: projects === 'all' ? projects : projects.map(moved) }
+      })
+    }
+    let isChanged = false
+    for (const [botId, suggestions] of [...this.suggestions_]) {
+      const room = this.bot(botId)?.room
+      for (const { suggestionId, project } of suggestions) {
+        if (!room || !project || moved(project) === project) continue
+        isChanged = true
+        await this.changeNote(`${room}/suggestions/${suggestionId}.md`, ({ fields, body }) => ({ fields: { ...fields, project: moved(project) }, body }))
+      }
+    }
+    for (const item of [...this.items_]) {
+      const target = targetOf(item)
+      if (moved(target) === target) continue
+      isChanged = true
+      const dedupeKey = item.dedupeKey.slice(0, -target.length) + moved(target)
+      await this.changeNote(this.itemPath(item.itemId), ({ fields, body }) => ({ fields: { ...fields, dedupeKey }, body }))
+    }
+    if (isChanged) await this.reload()
+  }
+}
+
+function defaultSoul(name: string): string {
+  return [
+    `# ${name}`,
+    `- ${t('bot.soul.look', 'Look over the goals and projects, and offer the next step')}`,
+    `- ${t('bot.soul.ask', 'Do not go ahead alone. The user decides: ask in the list of what waits')}`,
+    `- ${t('bot.soul.estimates', 'Do not change the estimates the user entered')}`,
+    '',
+  ].join('\n')
+}
+
+/** Lowercase, so that it can be a file name everywhere. */
+function newId(prefix: string): string {
+  const random = Array.from(crypto.getRandomValues(new Uint8Array(4)), (byte) => byte.toString(16).padStart(2, '0')).join('')
+  return `${prefix}-${Date.now().toString(36)}${random}`
+}
+
+function readSettings(text: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(text)
+    return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
+}
+
+function readProjects(value: unknown): BotProjects {
+  return Array.isArray(value) ? value.filter((path): path is string => typeof path === 'string') : 'all'
+}
+
+function readSchedule(value: unknown): BotSchedule {
+  const given = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {}
+  const read = (job: BotJob): JobSchedule => readJobSchedule(given[job]) ?? DEFAULT_BOT_SCHEDULE[job]
+  return { patrol: read('patrol'), meeting: read('meeting'), memory: read('memory') }
+}
+
+function readItem({ fields, body }: NoteParts, file: TFile): BotItem | null {
+  const status = ITEM_STATUSES.find((known) => known === fields['status'])
+  const bot = textField(fields, 'bot')
+  const question = textField(fields, 'question')
+  if (!status || !bot || !question || fields['kind'] !== 'card') return null
+  const { options } = fields
+  const via = fields['answeredVia']
+  return {
+    itemId: file.basename,
+    status,
+    createdAt: textField(fields, 'createdAt') ?? '',
+    bot,
+    dedupeKey: textField(fields, 'dedupeKey') ?? '',
+    question,
+    options: Array.isArray(options) ? options.map(String) : [],
+    answer: textField(fields, 'answer'),
+    answeredAt: textField(fields, 'answeredAt'),
+    answeredVia: via === 'ui' || via === 'cli' ? via : null,
+    reason: body,
+    changedAt: file.stat.mtime,
+  }
+}
+
+function readSuggestion({ fields, body }: NoteParts, file: TFile): BotSuggestion | null {
+  const status = SUGGESTION_STATUSES.find((known) => known === fields['status'])
+  const title = textField(fields, 'title')
+  if (!status || !title) return null
+  return {
+    suggestionId: file.basename,
+    status,
+    createdAt: textField(fields, 'createdAt') ?? '',
+    title,
+    project: textField(fields, 'project'),
+    reason: body,
+  }
+}
+
+function readRun({ fields, body }: NoteParts, file: TFile): BotRun | null {
+  const kind = RUN_KINDS.find((known) => known === fields['kind'])
+  const status = RUN_STATUSES.find((known) => known === fields['status'])
+  const startedAt = textField(fields, 'startedAt')
+  if (!kind || !status || !startedAt) return null
+  const { skipped } = fields
+  return {
+    runId: file.basename,
+    kind,
+    status,
+    startedAt,
+    endedAt: textField(fields, 'endedAt'),
+    cards: countField(fields, 'cards'),
+    suggestions: countField(fields, 'suggestions'),
+    skipped: skipped === 'closed' || skipped === 'limit' ? skipped : null,
+    text: body,
+  }
+}

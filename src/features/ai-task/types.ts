@@ -5,6 +5,8 @@
  * No runtime dependencies; safe to import from tests and every layer.
  */
 
+import type { ChatOrigin } from './chat/ChatThreadStore'
+
 /**
  * The AI CLIs a task can run, in the order the UI lists them. Each has a
  * definition in `agents/`. These are the `ai_task_host` values in task notes.
@@ -23,11 +25,11 @@ export type AiTaskHost = (typeof AI_TASK_HOSTS)[number]
 export type AiRunHost = AiTaskHost | 'shell'
 
 /**
- * How a run's child process executes: 'terminal' embeds an interactive PTY
- * session (the full CLI TUI, typed into directly), 'headless' runs the
- * legacy stream-json pipeline.
+ * How a run's child process executes: 'chat' talks to the agent over ACP and
+ * goes on until it is stopped. 'terminal' (an interactive PTY session) and
+ * 'headless' (the stream-json pipeline) are what earlier releases ran.
  */
-export type AiRunMode = 'terminal' | 'headless'
+export type AiRunMode = 'chat' | 'terminal' | 'headless'
 
 /**
  * Board view filter of the TaskChute task list: 'human' hides ai_task notes,
@@ -162,10 +164,12 @@ export interface AiRunRecord {
   id: string
   /** Conversation mode only; see services/aiRunTurns.ts to read it. */
   turns?: AiRunTurns
-  /** Vault path of the task note that started the run ('' for shell sessions) */
+  /** Vault path of the task note that started the run ('' for a conversation or shell session of no task) */
   taskPath: string
   /** The task note's taskId when the run started; unset when it had none. */
   taskId?: string
+  /** Chats only: the notes it was started from (see ChatThreadStore). */
+  origin?: ChatOrigin
   /** Display name of the task (or the localized shell-session label) */
   taskName: string
   /** Resolved absolute workspace root used by the process and Files view. */

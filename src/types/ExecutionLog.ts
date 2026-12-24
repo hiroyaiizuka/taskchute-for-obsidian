@@ -18,6 +18,8 @@ export interface TaskLogEntry {
   executionComment?: string
   focusLevel?: number
   energyLevel?: number
+  /** The task's estimate at the time it was completed (LEV-500). */
+  estimatedMinutes?: number
   [key: string]: unknown
 }
 

@@ -1,3 +1,4 @@
+import { hasBots } from '@/features/bot/BotService'
 import { navigationItems } from './navigationItems'
 import NavigationSectionController, {
   NavigationSection,
@@ -78,7 +79,7 @@ export default class NavigationController {
   }
 
   private renderNavigationItems(navMenu: HTMLElement): void {
-    const items = navigationItems(this.view.plugin.settings, (key, fallback) => this.view.tv(key, fallback))
+    const items = navigationItems(this.view.plugin.settings, (key, fallback) => this.view.tv(key, fallback), hasBots(this.view.plugin))
 
     items.forEach((item) => {
       const navItem = navMenu.createDiv( {

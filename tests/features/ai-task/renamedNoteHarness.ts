@@ -20,6 +20,7 @@ import type {
   TerminalRunRequest,
 } from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
 import { resetAiTaskObsidianLinkRuntimeOwnershipForTests } from '@/features/ai-task/services/AiTaskObsidianLinkCoordinator'
+import type { FakeAcpClient } from './chat/fakeAcpClient'
 import { Child, Device, flush, type Window } from './aiRunTurnsHarness'
 
 export const TASKS = 'TaskChute/Task'
@@ -99,7 +100,7 @@ export class Vault {
         this.note(file.path, frontmatter)
       },
     },
-    workspace: { getLeavesOfType: () => [], on: () => ({}) },
+    workspace: { getLeavesOfType: () => [], getRightLeaf: () => null, on: () => ({}) },
   } as unknown as App
 
   get listening(): number {
@@ -251,6 +252,7 @@ export class Obsidian {
     this.device = new Device(now)
     this.device.app = this.vault.app
     this.device.broker = this.broker
+    this.device.mode = mode
     resetAiTaskObsidianLinkRuntimeOwnershipForTests()
     this.window = this.device.openWindow()
     this.plugin = this.createPlugin()
@@ -265,6 +267,11 @@ export class Obsidian {
   /** The AIs of this window; terminal ones outlive it. */
   get children(): Child[] {
     return this.mode === 'terminal' ? this.broker.children : this.window.children
+  }
+
+  /** The agents of the chats of this window. */
+  get agents(): FakeAcpClient[] {
+    return this.window.agents
   }
 
   get today(): string {

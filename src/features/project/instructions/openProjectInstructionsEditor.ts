@@ -1,4 +1,4 @@
-import { Notice, TFile, normalizePath, type App, type Scope } from 'obsidian'
+import { Notice, TFile, normalizePath, type App } from 'obsidian'
 import { t } from '@/i18n'
 import type { TaskChutePluginLike } from '@/types'
 import { resolveTaskProjectFile } from './ProjectInstructionsProvider'
@@ -135,7 +135,7 @@ export async function openProjectInstructionsEditor(
     ...(offersCreateWithAi(plugin)
       ? {
           withAiUnavailableReason: projectSessionUnavailableReason(plugin),
-          chooseAi: (button: HTMLElement, scope: Scope) => pickAiLaunch(button, plugin, 'project', true, { scope }),
+          chooseAi: (button: HTMLElement) => pickAiLaunch(button, plugin, 'project', true),
           onSubmitWithAi: async (value: ProjectEditValue, choice?: AiLaunchChoice) => {
             const saved = await save(value)
             // What was just saved, not the metadata cache, which may not have caught up

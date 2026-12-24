@@ -215,6 +215,11 @@ Element.prototype.removeClass = function removeClass(...classes: string[]): Elem
   return this
 }
 
+Element.prototype.toggleClass = function toggleClass(classes: string | string[], value: boolean): Element {
+  for (const name of [classes].flat()) this.classList.toggle(name, value)
+  return this
+}
+
 HTMLElement.prototype.setCssStyles = function setCssStyles(styles: Partial<CSSStyleDeclaration>): void {
   Object.assign(this.style, styles)
 }

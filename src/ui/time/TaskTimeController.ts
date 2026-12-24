@@ -278,7 +278,8 @@ export default class TaskTimeController {
     })
   }
 
-  async resetTaskToIdle(inst: TaskInstance): Promise<void> {
+  /** False when it could not be saved. `quiet`: whoever asked says that it was done. */
+  async resetTaskToIdle(inst: TaskInstance, options: { quiet?: boolean } = {}): Promise<boolean> {
     const previousState = inst.state
     const wasRunning = previousState === 'running'
     try {
@@ -289,6 +290,7 @@ export default class TaskTimeController {
       inst.comment = undefined
       inst.focusLevel = undefined
       inst.energyLevel = undefined
+      inst.estimatedMinutes = undefined
       await this.host.onInstanceResetToIdle?.(inst, { wasRunning, previousState })
 
       if (inst.instanceId) {
@@ -298,15 +300,41 @@ export default class TaskTimeController {
       await this.host.saveRunningTasksState()
       this.host.renderTaskList()
 
-      new Notice(
-        this.host.tv('notices.restoredToIdle', 'Moved "{title}" back to idle', {
-          title: displayTitle,
-        }),
-      )
+      if (!options.quiet) {
+        new Notice(
+          this.host.tv('notices.restoredToIdle', 'Moved "{title}" back to idle', {
+            title: displayTitle,
+          }),
+        )
+      }
+      return true
     } catch (error) {
       console.error('[TaskTimeController] Failed to reset task', error)
       new Notice(this.host.tv('notices.taskResetFailed', 'Failed to reset task'))
+      return false
     }
+  }
+
+  /** Puts a finished row back to running from its own start, as clearing its stop time does. */
+  async resumeDone(inst: TaskInstance): Promise<void> {
+    if (inst.state !== 'done' || !inst.startTime) return
+    const pad = (value: number) => String(value).padStart(2, '0')
+    await this.transitionToRunningWithStart(
+      inst,
+      `${pad(inst.startTime.getHours())}:${pad(inst.startTime.getMinutes())}`,
+    )
+  }
+
+  /** Puts an idle row's timer back to when it was started, as it was before a reset. */
+  async restoreTimer(inst: TaskInstance, startTime: Date): Promise<void> {
+    if (inst.state !== 'idle') return
+    await this.transitionToRunning(inst, startTime)
+  }
+
+  /** Finishes a row that was never started, with the times given. */
+  async completeWithTimes(inst: TaskInstance, startStr: string, stopStr: string): Promise<void> {
+    if (inst.state !== 'idle') return
+    await this.updateInstanceTimes(inst, startStr, stopStr)
   }
 
   private async updateInstanceTimes(
@@ -408,10 +436,17 @@ export default class TaskTimeController {
   }
 
   private async transitionToRunningWithStart(inst: TaskInstance, startStr: string): Promise<void> {
-    if (inst.state !== 'done' && inst.state !== 'idle') return
-    const displayTitle = this.host.getInstanceDisplayTitle(inst)
     const base = inst.startTime || this.cloneCurrentDate()
     const [sh, sm] = startStr.split(':').map((n) => parseInt(n, 10))
+    await this.transitionToRunning(
+      inst,
+      new Date(base.getFullYear(), base.getMonth(), base.getDate(), sh, sm, 0, 0),
+    )
+  }
+
+  private async transitionToRunning(inst: TaskInstance, startTime: Date): Promise<void> {
+    if (inst.state !== 'done' && inst.state !== 'idle') return
+    const displayTitle = this.host.getInstanceDisplayTitle(inst)
 
     if (inst.state !== 'idle' && inst.instanceId) {
       // A timer moved to another board still logged its stop on the start day.
@@ -419,10 +454,13 @@ export default class TaskTimeController {
     }
 
     inst.state = 'running'
-    inst.startTime = new Date(base.getFullYear(), base.getMonth(), base.getDate(), sh, sm, 0, 0)
+    inst.startTime = startTime
     inst.stopTime = undefined
 
-    const newSlot = this.host.getSectionConfig().getSlotFromTime(startStr)
+    const pad = (value: number) => String(value).padStart(2, '0')
+    const newSlot = this.host
+      .getSectionConfig()
+      .getSlotFromTime(`${pad(startTime.getHours())}:${pad(startTime.getMinutes())}`)
     if (inst.slotKey !== newSlot) {
       inst.slotKey = newSlot
       this.host.persistSlotAssignment(inst)

@@ -11,9 +11,8 @@ import {
   rowState,
   taskRow,
   todayKey,
-  writeNodeCli,
 } from "../../helpers/aiTask"
-import { readJsonFile } from "../../helpers/readJsonFile"
+import { writeFakeAgent } from "../../helpers/fakeAgent"
 
 // LEV-419: a project's AI instructions, written in the project board's edit
 // dialog, open the first prompt of that project's AI tasks.
@@ -47,21 +46,6 @@ async function createNote(page: Page, file: string, lines: string[]): Promise<vo
   }, file)
 }
 
-/** A stand-in `claude` that saves the arguments it was started with, then finishes. */
-function writeArgvRecordingCli(dir: string, argvFile: string): string {
-  const init = `{"type":"system","subtype":"init","session_id":"e2e","model":"fake"}`
-  const result = `{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"e2e"}`
-  return writeNodeCli(
-    dir,
-    "claude-argv",
-    [
-      `require("node:fs").writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)))`,
-      `console.log(${JSON.stringify(init)})`,
-      `setTimeout(() => { console.log(${JSON.stringify(result)}); process.exit(0) }, 500)`,
-    ].join("\n"),
-  )
-}
-
 async function openProjectBoard(page: Page): Promise<void> {
   const view = page.locator(".taskchute-view-root")
   await view.locator(".drawer-toggle").click()
@@ -69,10 +53,10 @@ async function openProjectBoard(page: Page): Promise<void> {
   await expect(page.locator(".project-board-card", { hasText: "Site" })).toBeVisible()
 }
 
-test("instructions written for a project open the first prompt of its AI tasks", async ({ obsidian }, testInfo) => {
+test("instructions written for a project open the first prompt of its AI tasks", async ({ obsidian, home }) => {
   const { page, vaultDir } = obsidian
-  const argvFile = testInfo.outputPath("argv.json")
-  await enableAiTasks(page, writeArgvRecordingCli(testInfo.outputPath("bin"), argvFile))
+  const agent = writeFakeAgent(home!)
+  await enableAiTasks(page, agent.cli)
   await page.evaluate(
     ([id, folder]) => {
       const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
@@ -145,9 +129,8 @@ test("instructions written for a project open the first prompt of its AI tasks",
 
   // Starting the project's AI task sends the instructions first.
   await row.locator(".play-stop-button").click()
-  await expect.poll(() => fs.existsSync(argvFile), { timeout: 15_000 }).toBe(true)
-  const argv = await readJsonFile<string[]>(argvFile)
-  const prompt = argv[argv.length - 1]
+  await expect.poll(() => agent.messages().length, { timeout: 15_000 }).toBe(1)
+  const [prompt] = agent.messages()
   expect(prompt.startsWith("# Project instructions")).toBe(true)
   expect(prompt).toContain(`${INSTRUCTIONS} Ask first.`)
   expect(prompt.indexOf("Ask first.")).toBeLessThan(prompt.indexOf("Write the landing page."))

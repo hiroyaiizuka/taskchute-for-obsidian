@@ -1,4 +1,5 @@
 import { Notice, App, TFile } from 'obsidian'
+import { REOPENED_AT_KEY } from '@/features/project/board/taskBoardModel'
 import { HeatmapService } from '@/features/log/services/HeatmapService'
 import type { TaskInstance, TaskChutePluginLike } from '@/types'
 import type { SectionConfigService } from '@/services/SectionConfigService'
@@ -223,28 +224,12 @@ export class TaskExecutionService {
       )
       await this.host.executionLogService.saveTaskLog(inst, durationSec)
 
-      // Remove reminder schedule for completed task
-      this.host.plugin.reminderManager?.onTaskComplete(
-        inst.task.path,
-        this.host.isDuplicateInstance?.(inst) === true ? inst.instanceId : undefined,
-      )
+      this.endReminder(inst)
 
       await this.host.saveRunningTasksState()
+      await this.countAfterPutBack(inst)
 
-      const heatmap = new HeatmapService({
-        app: this.host.app,
-        pathManager: this.host.plugin.pathManager,
-        settings: this.host.plugin.settings,
-      })
-      try {
-        const start = inst.startTime || new Date()
-        const yyyy = start.getFullYear()
-        const mm = String(start.getMonth() + 1).padStart(2, '0')
-        const dd = String(start.getDate()).toString().padStart(2, '0')
-        await heatmap.updateDailyStats(`${yyyy}-${mm}-${dd}`)
-      } catch {
-        /* ignore heatmap failure */
-      }
+      await this.updateHeatmap(inst)
 
       this.host.sortTaskInstancesByTimeOrder()
       try {
@@ -282,6 +267,55 @@ export class TaskExecutionService {
       new Notice(this.host.tv('notices.taskStopFailed', 'Failed to stop task'))
       // The running -> done transition happened before anything could throw.
       return true
+    }
+  }
+
+  /** What a finished run needs besides its log, also when it was not timed. */
+  async afterCompleted(inst: TaskInstance): Promise<void> {
+    this.endReminder(inst)
+    await this.countAfterPutBack(inst)
+    await this.updateHeatmap(inst)
+  }
+
+  /**
+   * A task put back on the project screen counts only runs after that. One done
+   * since with an earlier time given counts too, so the mark goes.
+   */
+  private async countAfterPutBack(inst: TaskInstance): Promise<void> {
+    const file = this.host.app.vault.getAbstractFileByPath(inst.task.path)
+    const reopened: unknown = inst.task.frontmatter?.[REOPENED_AT_KEY]
+    if (!(file instanceof TFile) || typeof reopened !== 'string' || !inst.stopTime) return
+    if (inst.stopTime.getTime() > Date.parse(reopened)) return
+    try {
+      await this.host.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+        if (frontmatter[REOPENED_AT_KEY] === reopened) delete frontmatter[REOPENED_AT_KEY]
+      })
+    } catch (error) {
+      console.warn('[TaskExecutionService] Could not clear when the task was put back', error)
+    }
+  }
+
+  private endReminder(inst: TaskInstance): void {
+    this.host.plugin.reminderManager?.onTaskComplete(
+      inst.task.path,
+      this.host.isDuplicateInstance?.(inst) === true ? inst.instanceId : undefined,
+    )
+  }
+
+  private async updateHeatmap(inst: TaskInstance): Promise<void> {
+    const heatmap = new HeatmapService({
+      app: this.host.app,
+      pathManager: this.host.plugin.pathManager,
+      settings: this.host.plugin.settings,
+    })
+    try {
+      const start = inst.startTime || new Date()
+      const yyyy = start.getFullYear()
+      const mm = String(start.getMonth() + 1).padStart(2, '0')
+      const dd = String(start.getDate()).toString().padStart(2, '0')
+      await heatmap.updateDailyStats(`${yyyy}-${mm}-${dd}`)
+    } catch {
+      /* ignore heatmap failure */
     }
   }
 }

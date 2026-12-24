@@ -1306,12 +1306,8 @@ describe('TaskChuteView stop button coupling', () => {
   })
 })
 
-describe('AI run tab close coupling back to TaskChute', () => {
-  const requestTaskStop = (view: TaskChuteView, record: AiRunRecord): void => {
-    ;(view as unknown as {
-      handleAiRunStopAndClose(record: AiRunRecord): void
-    }).handleAiRunStopAndClose(record)
-  }
+describe('closing the chat of an AI task stops its timer', () => {
+  const requestTaskStop = (view: TaskChuteView, record: AiRunRecord): void => void view.stopTaskOfRun(record)
 
   test('stops the originating running instance by instanceId', async () => {
     const { view, execution } = setUp()
@@ -1348,6 +1344,48 @@ describe('AI run tab close coupling back to TaskChute', () => {
     await flushPromises()
 
     expect(execution.stopInstance).toHaveBeenCalledWith(inst, undefined)
+  })
+
+  test('leaves the timer started since the run ended', async () => {
+    const { view, execution } = setUp()
+    const next = makeInstance()
+    next.instanceId = 'next-instance'
+    next.state = 'running'
+    view.taskInstances = [next]
+
+    await view.stopTaskOfRun(makeRecord({ instanceId: 'ended-instance', taskPath: TASK_PATH, status: 'stopped' }))
+
+    expect(execution.stopInstance).not.toHaveBeenCalled()
+    expect(next.state).toBe('running')
+  })
+
+  test('still stops its own timer when the AI ended by itself meanwhile', async () => {
+    const { view, execution } = setUp()
+    const own = makeInstance()
+    own.instanceId = 'own-instance'
+    own.state = 'running'
+    view.taskInstances = [own]
+
+    await view.stopTaskOfRun(makeRecord({ instanceId: 'own-instance', taskPath: TASK_PATH, status: 'failed' }))
+
+    expect(execution.stopInstance).toHaveBeenCalledWith(own, undefined)
+  })
+
+  test('leaves a timer read from the file when the run ended meanwhile', async () => {
+    const { view, execution } = setUp()
+    view.taskInstances = []
+    const record = makeRecord({ instanceId: 'ended-instance', taskPath: TASK_PATH })
+    jest.spyOn(view.runningTasksService, 'findByInstanceOrPathStrict').mockImplementation(async () => {
+      record.status = 'stopped'
+      return {
+        date: '2026-07-18', taskTitle: 'Next', taskPath: TASK_PATH, instanceId: 'next-instance',
+        startTime: '2026-07-18T09:14:28.784Z',
+      }
+    })
+
+    await view.stopTaskOfRun(record)
+
+    expect(execution.stopInstance).not.toHaveBeenCalled()
   })
 
   test('completes a previous-day timer from its persisted record when today is displayed', async () => {
@@ -1397,7 +1435,7 @@ describe('AI run tab close coupling back to TaskChute', () => {
     )
   })
 
-  test.each(['request', 'tab'])('stopping a previous-day AI routine leaves today’s matching task running (%s)', async (via) => {
+  test.each(['request', 'chat'])('stopping a previous-day AI routine leaves today’s matching task running (%s)', async (via) => {
     const plugin = createPluginStub()
     const { view, execution } = createView(plugin)
     view.app = plugin.app
@@ -1422,7 +1460,7 @@ describe('AI run tab close coupling back to TaskChute', () => {
       await view.stopTaskTimersForRequest(TASK_PATH)
     } else {
       jest.spyOn(view.runningTasksService, 'findByInstanceOrPathStrict').mockResolvedValue(record)
-      await view['stopTaskForAiRunClose'](makeRecord({ instanceId: record.instanceId, taskPath: TASK_PATH }))
+      await view.stopTaskOfRun(makeRecord({ instanceId: record.instanceId, taskPath: TASK_PATH }))
     }
     expect(human.state).toBe('running')
     expect(execution.stopInstance).toHaveBeenCalledTimes(1)
@@ -1964,7 +2002,6 @@ describe('TaskChuteView two-way link sync (#183)', () => {
     view as unknown as {
       resetTaskToIdle(inst: TaskInstance): Promise<void>
       deleteTask(inst: TaskInstance): Promise<void>
-      handleAiRunStopAndClose(record: AiRunRecord): void
       reconcileInterruptedAiRunTasks(): Promise<void>
       watchLinkedAiRunExits(): void
     }
@@ -2003,15 +2040,12 @@ describe('TaskChuteView two-way link sync (#183)', () => {
     expect(source.state).toBe('done')
   })
 
-  test('closing the AI run with × finishes the human task too', async () => {
+  test('closing its chat finishes the human task too', async () => {
     const { view } = setUp()
     const { source, target } = linkedPair('running')
     view.taskInstances = [source, target]
 
-    asCapable(view).handleAiRunStopAndClose(
-      makeRecord({ instanceId: 'linked-ai-1', taskPath: 'TASKS/linked-ai.md' }),
-    )
-    await flushPromises()
+    await view.stopTaskOfRun(makeRecord({ instanceId: 'linked-ai-1', taskPath: 'TASKS/linked-ai.md' }))
 
     expect(target.state).toBe('done')
     expect(source.state).toBe('done')
@@ -2103,99 +2137,6 @@ describe('TaskChuteView two-way link sync (#183)', () => {
 
     expect(execution.stopInstance).not.toHaveBeenCalled()
     expect(inst.state).toBe('running')
-  })
-})
-
-describe('Restart AI terminals stops the AI tasks first (LEV-405)', () => {
-  const stopForRestart = (view: TaskChuteView): Promise<void> =>
-    (view as unknown as { stopAiTaskTimersForTerminalRestart(): Promise<void> }).stopAiTaskTimersForTerminalRestart()
-
-  test('stops the timer of every AI task running in a terminal, as its stop button would', async () => {
-    const { manager, view, execution } = setUp()
-    const inst = makeInstance()
-    inst.instanceId = 'inst-1'
-    inst.state = 'running'
-    view.taskInstances = [inst]
-    manager.getRuns.mockReturnValue([
-      makeRecord({ id: 'task-run', mode: 'terminal', instanceId: 'inst-1' }),
-      makeRecord({ id: 'shell-run', mode: 'terminal', host: 'shell', taskPath: '' }),
-      makeRecord({ id: 'headless-run', mode: 'headless', taskPath: 'TASKS/other.md' }),
-      makeRecord({ id: 'ended-run', mode: 'terminal', status: 'stopped', taskPath: 'TASKS/ended.md' }),
-    ])
-
-    await stopForRestart(view)
-
-    expect(execution.stopInstance).toHaveBeenCalledTimes(1)
-    expect(execution.stopInstance).toHaveBeenCalledWith(inst, undefined)
-    expect(inst.state).toBe('done')
-  })
-
-  test('stops every duplicate row that shares the terminal', async () => {
-    const { manager, view, execution } = setUp()
-    const origin = makeInstance()
-    origin.instanceId = 'origin'
-    origin.state = 'running'
-    const duplicate = makeInstance()
-    duplicate.instanceId = 'duplicate'
-    duplicate.state = 'running'
-    view.taskInstances = [origin, duplicate]
-    manager.getRuns.mockReturnValue([makeRecord({ mode: 'terminal', instanceId: 'origin' })])
-
-    await stopForRestart(view)
-
-    expect(execution.stopInstance).toHaveBeenCalledTimes(2)
-    expect(origin.state).toBe('done')
-    expect(duplicate.state).toBe('done')
-  })
-
-  test('also stops a timer on a date the view is not showing', async () => {
-    const { manager, view, execution } = setUp()
-    view.currentDate = new Date(2026, 6, 19)
-    view.taskInstances = [makeHumanInstance('Today task')]
-    const startedAt = '2026-07-18T09:14:28.784Z'
-    jest.spyOn(view.runningTasksService, 'findByInstanceOrPathStrict').mockResolvedValue({
-      date: '2026-07-18',
-      taskTitle: 'AI memory update',
-      taskPath: TASK_PATH,
-      taskId: 'tc-ai-memory',
-      instanceId: 'previous-day-instance',
-      startTime: startedAt,
-      slotKey: '18:00-0:00',
-      isRoutine: true,
-    })
-    manager.getRuns.mockReturnValue([
-      makeRecord({ mode: 'terminal', instanceId: 'previous-day-instance', startedAt: new Date(startedAt).getTime() }),
-    ])
-
-    await stopForRestart(view)
-
-    expect(execution.stopInstance).toHaveBeenCalledWith(
-      expect.objectContaining({ instanceId: 'previous-day-instance', state: 'done' }),
-      undefined,
-    )
-  })
-
-  test('one failure does not keep the other tasks from stopping', async () => {
-    const { manager, view, execution } = setUp()
-    const first = makeInstance(undefined, makeTaskFile('TASKS/first.md', 'first'))
-    first.instanceId = 'first'
-    first.state = 'running'
-    const second = makeInstance(undefined, makeTaskFile('TASKS/second.md', 'second'))
-    second.instanceId = 'second'
-    second.state = 'running'
-    view.taskInstances = [first, second]
-    manager.getRuns.mockReturnValue([
-      makeRecord({ id: 'a', mode: 'terminal', instanceId: 'first', taskPath: 'TASKS/first.md' }),
-      makeRecord({ id: 'b', mode: 'terminal', instanceId: 'second', taskPath: 'TASKS/second.md' }),
-    ])
-    execution.stopInstance.mockRejectedValueOnce(new Error('disk full'))
-    const error = jest.spyOn(console, 'error').mockImplementation(() => undefined)
-
-    await stopForRestart(view)
-
-    expect(execution.stopInstance).toHaveBeenCalledTimes(2)
-    expect(second.state).toBe('done')
-    error.mockRestore()
   })
 })
 
@@ -2735,40 +2676,6 @@ describe('TaskChuteView Ambient AI routine bridge', () => {
     expect(inst.slotKey).toBe(startedRun.slotKey)
     expect(inst.originalSlotKey).toBe(startedRun.originalSlotKey)
     expect(view.currentInstance).toBe(inst)
-  })
-
-  test('opens exact Ambient runs in start order even when their timers are already mirrored', () => {
-    const { view } = setUp()
-    prepareAmbientView(view)
-    const inst = makeAmbientInstance()
-    inst.state = 'running'
-    view.taskInstances = [inst]
-    const openRun = jest.fn()
-    ;(
-      view as unknown as {
-        aiRunPaneController: { openRun: jest.Mock }
-      }
-    ).aiRunPaneController = { openRun }
-
-    view.syncAmbientAiTaskRuns(
-      [
-        makeAmbientStartedRun({ runId: 'ai-run-ambient-a' }),
-        makeAmbientStartedRun({
-          runId: 'ai-run-ambient-b',
-          path: 'TASKS/other-ambient.md',
-          instanceId: 'other-ambient-instance',
-        }),
-      ],
-      '2026-07-15',
-    )
-
-    // AiRunPaneController.openRun owns reveal + uncollapse + selection. The
-    // final call therefore leaves the last run from this scheduler tick open.
-    expect(openRun.mock.calls.map(([runId]) => runId)).toEqual([
-      'ai-run-ambient-a',
-      'ai-run-ambient-b',
-    ])
-    expect(view.renderTaskList).not.toHaveBeenCalled()
   })
 
   test('mirrors the authoritative timer snapshot even when startRun exits immediately', async () => {

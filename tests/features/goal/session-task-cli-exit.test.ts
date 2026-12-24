@@ -8,12 +8,13 @@ import { startGoalSession } from '@/features/goal/goalSession'
 import { resumeSessionTask } from '@/features/goal/resumeSessionTask'
 import { watchSessionTaskEnds } from '@/features/goal/sessionTaskEnd'
 import type { AiSessionLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
-import type { AiRunRecord } from '@/features/ai-task/types'
 import { TaskChuteViewController } from '@/app/taskchute/TaskChuteViewController'
 import { VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike, type TaskInstance } from '@/types'
+import { showAiChatRun } from '@/features/ai-task/ui/chat/showAiChat'
 import { getToday } from '@/utils/date'
 import { frontmatterOf, harness, type Harness } from './sessionTaskHarness'
 
+jest.mock('@/features/ai-task/ui/chat/showAiChat', () => ({ showAiChatRun: jest.fn() }))
 jest.mock('obsidian', () => ({
   ...jest.requireActual('obsidian'),
   FileSystemAdapter: class {},
@@ -566,21 +567,6 @@ test('a session whose CLI had ended, cut off when Obsidian opens again, leaves t
   expect(outcome()).toEqual({ states: { 'row-1': 'done', 'row-2': 'running' }, idled: 0, stopped: [] })
 })
 
-test('closing the shell a session left from the AI pane of TaskChute leaves the task started again running', async () => {
-  const { h, runId, note } = await cliEndedSession()
-  const again = await startAgain(h)
-  const { view, outcome } = taskChuteView(h.manager, note, [
-    { instanceId: 'row-1', state: 'done', startedAt: STARTED },
-    { instanceId: 'row-2', state: 'running', startedAt: LATER },
-  ])
-  await view.reloadTasksAndRestore()
-  // What the × of an active run's tab asks of TaskChute before the pane stops the run.
-  ;(view as unknown as { handleAiRunStopAndClose(record: AiRunRecord): void }).handleAiRunStopAndClose(h.manager.getRun(runId)!)
-  await flush()
-  expect(outcome()).toEqual({ states: { 'row-1': 'done', 'row-2': 'running' }, idled: 0, stopped: [] })
-  expect(h.manager.getRun(again.id)?.status).toBe('running')
-})
-
 test('with no TaskChute view showing them, the CLI ending stops a duplicate row started meanwhile at that time too', async () => {
   session = await runningSession()
   const { h, note, setLedger, cliExits } = session
@@ -698,60 +684,6 @@ test('a session whose CLI ended with its timers left running, cut off when Obsid
   expect(outcome()).toEqual({ states: { 'row-1': 'idle', 'row-2': 'idle' }, idled: 2, stopped: [] })
 })
 
-/** A session whose CLI ended while no view could stop its timer, left running; then its task started again on row-2. */
-async function leftOverAndStartedAgain() {
-  session = await runningSession()
-  const { h, cliExits } = session
-  Object.assign(h.plugin.taskChuteViews!, { getViews: () => [], createBackgroundView: jest.fn(async () => null) })
-  jest.setSystemTime(LATER)
-  cliExits(0)
-  await flush()
-  return { ...session, again: await startAgain(h) }
-}
-
-/** × on the tab of the run whose CLI ended (its shell), in the AI pane of `view`. */
-async function closeShell(view: TaskChuteView, h: Harness, runId: string) {
-  ;(view as unknown as { handleAiRunStopAndClose(record: AiRunRecord): void }).handleAiRunStopAndClose(h.manager.getRun(runId)!)
-  await flush()
-}
-
-test('closing the shell from the AI pane stops a timer its CLI ending left running at that end, not the task started again', async () => {
-  const { h, runId, note, again } = await leftOverAndStartedAgain()
-  const { view, outcome } = taskChuteView(h.manager, note, [
-    { instanceId: 'row-1', state: 'running', startedAt: STARTED },
-    { instanceId: 'row-2', state: 'running', startedAt: LATER },
-  ])
-  await view.reloadTasksAndRestore()
-
-  await closeShell(view, h, runId)
-
-  expect(outcome()).toEqual({ states: { 'row-1': 'done', 'row-2': 'running' }, idled: 0, stopped: [['row-1', new Date(CLI_ENDED)]] })
-  expect(h.manager.getRun(again.id)?.status).toBe('running')
-})
-
-test('closing the shell from a view without the row started again stops the timer left running, not the task started again', async () => {
-  const { h, runId, note, again } = await leftOverAndStartedAgain()
-  const { view, outcome } = taskChuteView(h.manager, note, [{ instanceId: 'row-1', state: 'running', startedAt: STARTED }])
-  await view.reloadTasksAndRestore()
-
-  await closeShell(view, h, runId)
-
-  expect(outcome()).toEqual({ states: { 'row-1': 'done' }, idled: 0, stopped: [['row-1', new Date(CLI_ENDED)]] })
-  expect(h.manager.getRun(again.id)?.status).toBe('running')
-})
-
-test('closing the shell from a view on another day stops the timer left running, not the task started again', async () => {
-  const { h, runId, note, again } = await leftOverAndStartedAgain()
-  const { view, outcome } = taskChuteView(h.manager, note, [])
-  jest.spyOn(view.runningTasksService, 'loadAll').mockResolvedValue([timerOf(note, 'row-1', STARTED), timerOf(note, 'row-2', LATER)] as never)
-  await view.reloadTasksAndRestore()
-
-  await closeShell(view, h, runId)
-
-  expect(outcome()).toEqual({ states: {}, idled: 0, stopped: [['row-1', new Date(CLI_ENDED)]] })
-  expect(h.manager.getRun(again.id)?.status).toBe('running')
-})
-
 test('reopening a conversation on a later day leaves another conversation cut off with it alone: its timer and its hold on its task', async () => {
   let conversation: string | null = null
   session = await runningSession({ persistent: true, conversation: () => conversation })
@@ -809,7 +741,7 @@ test('a new conversation starts its task while a TaskChute tab is not loaded yet
   expect(notices()).toEqual([CREATED])
   expect(h.trashed).toEqual([])
   expect(h.manager.getRun(runId!)).toMatchObject({ status: 'running', taskPath: h.taskNotes()[0].file.path })
-  expect(h.showAgentRun).toHaveBeenCalledTimes(1)
+  expect(showAiChatRun).toHaveBeenCalledWith(h.plugin.app, runId)
 })
 
 test('a new conversation started keeps its task when a view on today fails to read the new timer in', async () => {

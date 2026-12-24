@@ -1,3 +1,5 @@
+import type { TFile } from 'obsidian'
+import { loadTaskCandidateForDate } from '@/features/core/services/TaskLoaderService'
 import { createRoutineLoadContext } from '../utils/taskViewTestUtils'
 
 describe('Disabled routine visibility', () => {
@@ -370,5 +372,16 @@ describe('Disabled routine visibility', () => {
       expect(context.tasks).toHaveLength(1)
       expect(context.taskInstances[0].task.isRoutine).toBe(true)
     })
+  })
+
+  test('a paused routine is a candidate only when paused ones are asked for', async () => {
+    const today = '2025-09-24'
+    const { context } = createRoutineLoadContext({ date: today, metadataOverrides: { routine_enabled: false } })
+    const file = context.app.vault.getAbstractFileByPath('TASKS/routine.md') as TFile
+    const host = context as unknown as Parameters<typeof loadTaskCandidateForDate>[0]
+    await expect(loadTaskCandidateForDate(host, file, today)).resolves.toBeNull()
+    const candidate = await loadTaskCandidateForDate(host, file, today, { paused: true })
+    expect(candidate?.task.isRoutine).toBe(true)
+    expect(context.taskInstances).toEqual([])
   })
 })

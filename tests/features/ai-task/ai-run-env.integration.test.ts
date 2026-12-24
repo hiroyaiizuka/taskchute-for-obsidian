@@ -181,18 +181,6 @@ describePosix('ids read by the processes of AI tasks', () => {
     ])
   })
 
-  test('terminal: a resumed agent session has neither', async () => {
-    await manager.resumeAgentSession({
-      host: 'claude',
-      sessionId: '4b2c1d3e-0a1b-4c2d-8e3f-abc123abc123',
-      cwd: join(root, 'vault'),
-      name: 'Past session',
-    })
-    await waitForSeen(1)
-
-    expect(seen()).toEqual([{ label: 'resume', taskId: null, runId: null, startupFiles }])
-  })
-
   test('conversation: on the start, a follow-up and a rerun', async () => {
     const first = await manager.startRun(taskFile(), { mode: 'headless' })
     await waitForEnd(first)

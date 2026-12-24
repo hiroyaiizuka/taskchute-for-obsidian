@@ -2,6 +2,7 @@ import { App, TFile } from 'obsidian'
 import type { DayComment, PathManagerLike, TaskInstance } from '@/types'
 import { t } from '@/i18n'
 import { refreshTaskProject } from '../taskProject'
+import { addProjectComment, removeProjectComment, type ProjectComment } from './projectNoteComments'
 import {
   addRunningLogEntry,
   ensureLogSection as ensureLogSectionInMarkdown,
@@ -194,6 +195,15 @@ export class ProjectNoteSyncService {
         ),
       )
     })
+  }
+
+  /** Writes a comment on the project itself to its log, or takes one out; false when there was nothing to do. */
+  changeProjectComment(projectPath: string, type: 'add' | 'delete', comment: ProjectComment): Promise<boolean> {
+    return this.runSerialized(`project:${projectPath}`, () =>
+      this.mutateLog(this.getProjectFileOrThrow(projectPath), type === 'add', (body, options) =>
+        (type === 'add' ? addProjectComment : removeProjectComment)(body, comment, options),
+      ),
+    )
   }
 
   /** Order changes before their asynchronous link reads, then serialize

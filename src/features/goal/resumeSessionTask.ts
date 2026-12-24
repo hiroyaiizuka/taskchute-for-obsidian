@@ -1,20 +1,20 @@
 import { Notice, type TFile } from 'obsidian'
 import { VIEW_TYPE_GOAL_TREE } from '@/types'
-import { getAiAgent } from '@/features/ai-task/agents'
 import { getEnabledAiHosts } from '@/features/ai-task/config/enabledAgents'
 import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
 import type { AgentSessionHistory, AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
 import { isAgentSessionId } from '@/features/ai-task/sessions/AgentSessionTypes'
+import type { PastChat } from '@/features/ai-task/ui/chat/ChatView'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import { t } from '@/i18n'
-import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
+import { extractTaskIdFromFrontmatter, TaskIdManager } from '@/services/TaskIdManager'
 import { resolveTaskProjectFile } from '@/features/project/instructions/ProjectInstructionsProvider'
 import { findTaskFileByTaskId } from '@/features/task-actions/createTaskActionRunner'
 import { readLinkedGoal } from './EffectiveGoal'
 import { getGoalFolderPath } from './GoalConfig'
 import { watchSessionProposals, type GoalSessionPlugin } from './goalSession'
 import { findSessionProposal } from './proposal/ProposalInbox'
-import { newestRun, notifyNotStarted, runIdsOf, sessionTaskStarter, startInView } from './sessionTask'
+import { indexedTaskId, newestRun, notifyNotStarted, runIdsOf, sessionTaskStarter, startInView, type SessionTaskManager, type SessionTaskViews } from './sessionTask'
 import { watchSessionTaskEnds } from './sessionTaskEnd'
 
 interface ResumingManager {
@@ -44,11 +44,9 @@ export async function resumeSessionTask(
   const starter = sessionTaskStarter(plugin, manager)
   const views = plugin.taskChuteViews
   if (!manager || !starter || !views) return undefined
-  // An id the CLI cannot take is refused by the usual resume, which says so.
-  const resumeArgs = isAgentSessionId(item.id) ? getAiAgent(item.host).sessions?.resumeArgs(item.id) : undefined
   const history = manager.getSessionHistory?.()?.history
-  // An AI turned off in the settings resumes as before, as a terminal of its own.
-  if (!resumeArgs || !getEnabledAiHosts(plugin.settings).includes(item.host)) return undefined
+  // An AI turned off in the settings goes on by itself.
+  if (!isAgentSessionId(item.id) || !getEnabledAiHosts(plugin.settings).includes(item.host)) return undefined
   if (typeof history?.firstMessageOf !== 'function') return undefined
   const found = findSessionProposal((await history.firstMessageOf(item)) ?? '')
   if (!found) return undefined
@@ -57,24 +55,85 @@ export async function resumeSessionTask(
   const frontmatter = file ? app.metadataCache.getFileCache(file)?.frontmatter : undefined
   if (!file || !readAiTaskConfig(frontmatter)) return undefined
 
-  // Open already: show that run rather than start a second one.
   const active = manager.getActiveRunForTask?.(file.path)
-  if (active) return active.id
+  if (active) return sameConversation(active, item)
+  const runId = await startConversation(starter, views, file, found.taskId, item)
+  if (runId) watchSessionAgain(plugin, manager, runId, file, found.proposalPath, hostView)
+  return runId
+}
+
+/** What the AI proposes in the conversation from now on is written, as in its first run. */
+function watchSessionAgain(
+  plugin: GoalSessionPlugin,
+  manager: ResumingManager,
+  runId: string,
+  task: TFile,
+  proposalPath: string,
+  hostView: string,
+): void {
+  watchSessionTaskEnds(plugin)
+  const target = sessionTarget(plugin, task, plugin.app.metadataCache.getFileCache(task)?.frontmatter)
+  if (target) watchSessionProposals(plugin, manager, runId, proposalPath, target.note, target.kind, hostView)
+}
+
+/** The task's run when it is this conversation, open already; null, said so, when the task is busy with another one. */
+function sameConversation(active: AiRunRecord, { host, id }: Pick<AgentSessionListItem, 'host' | 'id'>): string | null {
+  if (active.host === host && active.sessionId === id) return active.id
+  new Notice(t('taskChuteView.aiTask.notices.alreadyRunning', 'An AI run is already in progress for this task.'))
+  return null
+}
+
+/** Runs the task again with its past conversation; null when it did not start, which was said. */
+async function startConversation(
+  starter: SessionTaskManager,
+  views: SessionTaskViews,
+  file: TFile,
+  taskId: string,
+  { host, id, cwd }: Pick<AgentSessionListItem, 'host' | 'id' | 'cwd'>,
+): Promise<string | null> {
   const before = runIdsOf(starter)
-  const outcome = await startInView(views, file, found.taskId, {
-    host: item.host, modelId: '', effort: 'automatic', mode: 'brainstorm',
-    session: { prompt: '', cwd: item.cwd, resumeArgs },
+  const outcome = await startInView(views, file, taskId, {
+    host, modelId: '', effort: 'automatic', mode: 'brainstorm',
+    session: { prompt: '', cwd, resumeSessionId: id },
   })
   const runId = newestRun(starter, file.path, before)
-  if (!runId) {
-    // startInView without a view said so; 'not-started' is left to the start (see notifyNotStarted).
-    if (outcome === 'already-running' || outcome === 'started') notifyNotStarted()
-    return null
-  }
-  watchSessionTaskEnds(plugin)
-  const target = sessionTarget(plugin, file, frontmatter)
-  if (target) watchSessionProposals(plugin, manager, runId, found.proposalPath, target.note, target.kind, hostView)
+  // startInView without a view said so; 'not-started' is left to the start (see notifyNotStarted).
+  if (!runId && (outcome === 'already-running' || outcome === 'started')) notifyNotStarted()
   return runId
+}
+
+/**
+ * Goes on with a past chat as the next run of its task, timer included: one
+ * whose run is still known, or a goal or project session (see above).
+ * Undefined when it is of no task, and goes on by itself.
+ */
+export async function resumeChatTask(plugin: GoalSessionPlugin, chat: PastChat): Promise<string | null | undefined> {
+  const manager = plugin.aiTaskManager as (ResumingManager & object) | undefined
+  const starter = sessionTaskStarter(plugin, manager)
+  const views = plugin.taskChuteViews
+  if (!manager || !starter || !views) return undefined
+  const taskPath =
+    chat.taskPath ??
+    starter.getRuns().find((record) => record.host === chat.host && record.sessionId === chat.sessionId && record.taskPath !== '')?.taskPath
+  const file = taskPath ? plugin.app.vault.getFileByPath(taskPath) : null
+  const frontmatter = file ? plugin.app.metadataCache.getFileCache(file)?.frontmatter : undefined
+  if (file && readAiTaskConfig(frontmatter) && getEnabledAiHosts(plugin.settings).includes(chat.host)) {
+    const item = { host: chat.host, id: chat.sessionId, cwd: chat.cwd }
+    const active = manager.getActiveRunForTask?.(file.path)
+    if (active) return sameConversation(active, item)
+    // A note written by hand has no taskId yet, and the start finds the task by it.
+    await new TaskIdManager(plugin).ensureTaskIdForFile(file)
+    const taskId = await indexedTaskId(plugin.app, file)
+    if (!taskId) {
+      notifyNotStarted()
+      return null
+    }
+    const runId = await startConversation(starter, views, file, taskId, item)
+    const proposal = findSessionProposal(chat.firstMessage ?? '')
+    if (runId && proposal?.taskId === taskId) watchSessionAgain(plugin, manager, runId, file, proposal.proposalPath, VIEW_TYPE_GOAL_TREE)
+    return runId
+  }
+  return chat.item ? resumeSessionTask(plugin, chat.item) : undefined
 }
 
 /** The goal or project the session's task links to. */

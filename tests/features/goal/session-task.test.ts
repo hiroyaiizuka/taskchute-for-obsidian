@@ -1,9 +1,11 @@
 import { Notice, TFile } from 'obsidian'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import { startGoalCreateSession, startGoalSession, startProjectSession } from '@/features/goal/goalSession'
+import { showAiChatRun } from '@/features/ai-task/ui/chat/showAiChat'
 import { getToday } from '@/utils/date'
 import { VAULT, frontmatterOf, harness, type Harness } from './sessionTaskHarness'
 
+jest.mock('@/features/ai-task/ui/chat/showAiChat', () => ({ showAiChatRun: jest.fn() }))
 jest.mock('obsidian', () => ({
   ...jest.requireActual('obsidian'),
   FileSystemAdapter: class {},
@@ -53,6 +55,7 @@ const DEFAULT_AI_ENTRIES = new Set(['create with AI: goal', 'create with AI: pro
 
 beforeEach(() => {
   ;(Notice as unknown as jest.Mock).mockClear()
+  jest.mocked(showAiChatRun).mockClear()
 })
 
 describe.each(ENTRIES)('%s', (_entry, kind, begin) => {
@@ -87,7 +90,7 @@ describe.each(ENTRIES)('%s', (_entry, kind, begin) => {
       expect(request.cwd).toBe(VAULT)
       expect(request.prompt).toContain(`proposal-${String(frontmatter.taskId)}-`)
       expect(request.envPatch).toMatchObject({ TCO_TASK_ID: frontmatter.taskId, TCO_RUN_ID: runId })
-      expect(h.showAgentRun).toHaveBeenCalledWith(runId)
+      expect(showAiChatRun).toHaveBeenCalledWith(h.plugin.app, runId)
       expect(h.close).toHaveBeenCalled()
       expect(h.sessionState.load().find((item) => item.record.id === runId)?.record.endsWithProcess).toBe(true)
     } finally {
@@ -155,7 +158,7 @@ describe('what stays as it was', () => {
       expect(runId).toBeNull()
       expect(h.taskNotes()).toHaveLength(0)
       expect(h.trashed).toHaveLength(1)
-      expect(h.showAgentRun).not.toHaveBeenCalled()
+      expect(showAiChatRun).not.toHaveBeenCalled()
       // The start that refused said why.
       expect(notStarted()).toBe(0)
     } finally {

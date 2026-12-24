@@ -4,8 +4,12 @@ import { Notice } from 'obsidian'
 import { t } from "@/i18n";
 import { VIEW_TYPE_TASKCHUTE } from "@/types";
 import { showLeaf } from "@/utils/showLeaf";
+import { showAiChats } from "@/features/ai-task/ui/chat/showAiChat";
+import { changeTaskTimer } from "@/features/core/services/changeTaskTimer";
 
+import type { TFile, WorkspaceLeaf } from "obsidian";
 import type { TaskChutePluginLike } from "@/types";
+import type { TaskTimerChange, TaskTimerChangeOutcome } from "@/features/core/services/RequestedTaskChange";
 import type {
   AmbientAiTaskStartedRun,
   TaskChuteView,
@@ -17,11 +21,21 @@ export interface TaskChuteBackgroundViewSession {
 }
 
 export class TaskChuteViewController {
+  /** The tabs of createBackgroundView, which close by themselves in a moment. */
+  private readonly backgroundLeaves = new Set<WorkspaceLeaf>()
+
   constructor(private readonly plugin: TaskChutePluginLike) {}
 
+  private getUserLeaves(): WorkspaceLeaf[] {
+    return this.plugin.app.workspace
+      .getLeavesOfType(VIEW_TYPE_TASKCHUTE)
+      .filter((leaf) => !this.backgroundLeaves.has(leaf))
+  }
+
   isViewActive(): boolean {
-    const activeView = this.plugin.app.workspace.getMostRecentLeaf()?.view
-    if (!activeView) return false
+    const activeLeaf = this.plugin.app.workspace.getMostRecentLeaf()
+    if (!activeLeaf?.view || this.backgroundLeaves.has(activeLeaf)) return false
+    const activeView = activeLeaf.view
 
     const candidate = activeView as { getViewType?: () => string }
     if (typeof candidate.getViewType !== "function") return false
@@ -30,7 +44,7 @@ export class TaskChuteViewController {
   }
 
   getView(): TaskChuteView | null {
-    const leaf = this.plugin.app.workspace.getLeavesOfType(VIEW_TYPE_TASKCHUTE)[0]
+    const leaf = this.getUserLeaves()[0]
     if (!leaf || !leaf.view) return null
 
     const candidate = leaf.view
@@ -43,7 +57,8 @@ export class TaskChuteViewController {
   }
 
   /**
-   * Every open TaskChute view showing rows, in leaf order. A tab Obsidian has
+   * Every open TaskChute view showing rows, in leaf order. The background ones
+   * too: they save the timers they hold, so they must hear of a stop. A tab Obsidian has
    * not loaded yet (behind another since Obsidian opened) is left out: its
    * view is a stand-in, and it reads its rows once it is shown.
    */
@@ -61,7 +76,7 @@ export class TaskChuteViewController {
   async activateView(options: { reveal?: boolean } = {}): Promise<void> {
     const reveal = options.reveal !== false
     const { workspace } = this.plugin.app;
-    const leaves = workspace.getLeavesOfType(VIEW_TYPE_TASKCHUTE);
+    const leaves = this.getUserLeaves();
 
     if (leaves.length > 0) {
       if (reveal) {
@@ -72,7 +87,9 @@ export class TaskChuteViewController {
 
     // Ambient execution must keep working when the user has closed the
     // TaskChute view, without stealing focus from the note they are editing.
-    const leaf = workspace.getLeaf(reveal ? false : 'tab');
+    const current = workspace.getMostRecentLeaf?.()
+    const reuseCurrent = reveal && !(current && this.backgroundLeaves.has(current))
+    const leaf = workspace.getLeaf(reuseCurrent ? false : 'tab');
     await leaf.setViewState({ type: VIEW_TYPE_TASKCHUTE, active: reveal });
     if (reveal) {
       await showLeaf(workspace, leaf);
@@ -84,7 +101,7 @@ export class TaskChuteViewController {
     options: { reveal?: boolean } = {},
   ): Promise<TaskChuteView | null> {
     // Not loaded yet, its view is a stand-in without the view's methods.
-    const first = this.plugin.app.workspace.getLeavesOfType(VIEW_TYPE_TASKCHUTE)[0]
+    const first = this.getUserLeaves()[0]
     if (first?.isDeferred) await first.loadIfDeferred()
     let view = this.getView();
     const hasAll = (candidate: TaskChuteView | null): candidate is TaskChuteView =>
@@ -93,7 +110,7 @@ export class TaskChuteViewController {
     if (hasAll(view)) return view;
 
     try {
-      this.plugin.app.workspace.detachLeavesOfType(VIEW_TYPE_TASKCHUTE);
+      for (const leaf of this.getUserLeaves()) leaf.detach()
     } catch {
       // Ignore workspace detach failures (e.g., during tests)
     }
@@ -117,6 +134,7 @@ export class TaskChuteViewController {
     const { workspace } = this.plugin.app
     const originalActiveLeaf = workspace.getMostRecentLeaf()
     const leaf = workspace.getLeaf('tab')
+    this.backgroundLeaves.add(leaf)
     let closed = false
     const restoreOriginalIfBackgroundActive = (): void => {
       if (
@@ -154,6 +172,8 @@ export class TaskChuteViewController {
           '[TaskChute] Failed to detach Ambient background view',
           error,
         )
+      } finally {
+        this.backgroundLeaves.delete(leaf)
       }
     }
 
@@ -229,6 +249,11 @@ export class TaskChuteViewController {
     }
   }
 
+  /** Changes a task's timer for a screen other than today's list (LEV-424). */
+  changeTaskTimer(file: TFile, change: TaskTimerChange): Promise<TaskTimerChangeOutcome> {
+    return changeTaskTimer(this, file, change)
+  }
+
   async triggerShowTodayTasks(): Promise<void> {
     const view = await this.getOrCreateView(["showTodayTasks"]);
     if (!view) {
@@ -289,17 +314,13 @@ export class TaskChuteViewController {
     view.leaveRunningComment();
   }
 
-  /** Shows the AI pane with the session history, bringing the view up first. */
+  /** Shows the list of the chats with the AIs. */
   async triggerOpenSessionHistory(): Promise<void> {
-    const view = await this.getOrCreateView(["openSessionHistory"]);
-    if (!view) {
-      new Notice(t("notices.viewNotOpen", "TaskChute view is not open"));
+    if (!this.plugin.aiTaskManager) {
+      new Notice(t("notices.sessionHistoryUnavailable", "Turn on AI tasks to chat with an AI."));
       return;
     }
-    await showLeaf(this.plugin.app.workspace, view.leaf);
-    if (!view.openSessionHistory()) {
-      new Notice(t("notices.sessionHistoryUnavailable", "Turn on AI tasks to use the session history."));
-    }
+    (await showAiChats(this.plugin.app))?.showList("all");
   }
 
   reorganizeIdleTasks(): void {

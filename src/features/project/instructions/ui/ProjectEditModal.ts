@@ -1,6 +1,6 @@
 import type { AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
 import { aiPickerWithin } from '@/features/goal/ui/AiLaunchPicker'
-import { Modal, Notice, type App, type Scope } from 'obsidian'
+import { Modal, Notice, type App } from 'obsidian'
 import { t } from '@/i18n'
 import { createModalFooter } from '@/ui/components/modalFooter'
 import { applyIcon } from '@/ui/icons'
@@ -35,7 +35,7 @@ export interface ProjectEditModalOptions {
    */
   onSubmitWithAi?: (value: ProjectEditValue, choice?: AiLaunchChoice) => Promise<void>
   /** Asks which AI before onSubmitWithAi. Null leaves the dialog as it is, with nothing saved. */
-  chooseAi?: (anchor: HTMLElement, scope: Scope) => Promise<AiLaunchChoice | null>
+  chooseAi?: (anchor: HTMLElement) => Promise<AiLaunchChoice | null>
   /** Why that button can't be used here (shown greyed out, with this as its tooltip), or null. */
   withAiUnavailableReason?: string | null
 }
@@ -186,7 +186,7 @@ export class ProjectEditModal extends Modal {
               attr: aiUnavailable ? { title: aiUnavailable } : undefined,
               ref: (button: HTMLButtonElement) => {
                 aiButton = button
-                if (this.options.chooseAi) button.setAttribute('aria-haspopup', 'dialog')
+                if (this.options.chooseAi) button.setAttribute('aria-haspopup', 'menu')
                 button.disabled = aiUnavailable !== null
               },
               onClick: () => {
@@ -195,7 +195,7 @@ export class ProjectEditModal extends Modal {
                   void this.submit(withAi)
                   return
                 }
-                void this.options.chooseAi(aiButton, this.scope).then((choice) => {
+                void this.options.chooseAi(aiButton).then((choice) => {
                   if (choice && aiButton.isConnected) void this.submit((value) => withAi(value, choice))
                 })
               },
