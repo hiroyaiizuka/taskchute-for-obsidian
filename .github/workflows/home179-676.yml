@@ -15,11 +15,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
-        side: [after]
+        os: [ubuntu-latest, macos-15-intel]
+        side: [before, after]
     env:
       SIDE: ${{ matrix.side }}
-      SUBJECT: ${{ matrix.side == 'before' && 'cb7457ab5668dfaff3cf18cd8b6d4d0d84e6d2db' || '8acac75967c85fa35f8758dfdbe0a6005efb8f9c' }}
+      SUBJECT: ${{ matrix.side == 'before' && 'cb7457ab5668dfaff3cf18cd8b6d4d0d84e6d2db' || '516e50e643fb8802b0fd3f30b067a831e71de243' }}
       TZ: Asia/Tokyo
     defaults:
       run:
@@ -76,7 +76,9 @@ jobs:
           perl -pi -e 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
           grep -F '"--use-mock-keychain"' tests/e2e/obsidian/launch.ts
           export SHOTS_OUT="$GITHUB_WORKSPACE/out" SHOTS_ATOM="$GITHUB_WORKSPACE/atom/obsidian.css"
-          run=(npm run test:e2e -- specs/today/open-action-page-beside-list.spec.ts --reporter=list)
+          files=(specs/today/lev676-shots.spec.ts specs/today/run-task-actions.spec.ts)
+          if [ "$SIDE" = after ]; then files+=(specs/today/open-action-page-beside-list.spec.ts); fi
+          run=(npm run test:e2e -- "${files[@]}" --grep-invert probe --reporter=list)
           if [ "$RUNNER_OS" = Linux ]; then run=(xvfb-run -a --server-args="-screen 0 1600x1000x24" "${run[@]}"); fi
           "${run[@]}" 2>&1 | tee run.log
       - uses: actions/upload-artifact@v7
