@@ -59,6 +59,26 @@ test.concurrent.each(cases)('%s', async (name) => {
     }
     return [...seen].map(([answer, count]) => `${answer} ${count}/${times}`).join(', ')
   }
+  const plainScreen = () =>
+    clean(screen)
+      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+      .replace(/\x1b[[(?][0-9;?>=]*[a-zA-Z]?/g, '')
+      .replace(/[\x00-\x09\x0b-\x1f\x7f]/g, '')
+      .split('\n')
+      .filter((line) => line.trim())
+  /** Every change of the answer from `since` on, for so long. */
+  const course = async (since: number, forMs: number) => {
+    const turns: string[] = []
+    let last = ''
+    while (Date.now() - since < forMs) {
+      const at = Date.now() - since
+      const answer = await now()
+      if (answer !== last) turns.push(`${at}ms ${answer}`)
+      last = answer
+      await wait(50)
+    }
+    return turns.join(' | ')
+  }
   const processes = async (when: string) => {
     const tty = ((await gateway.readPtyTtyPath(transcriptPath)) ?? '').replace('/dev/', '')
     const rows = execFileSync('/bin/ps', ['-t', tty, '-o', 'pid=,ppid=,pgid=,tpgid=,stat=,args='], { encoding: 'utf8' })
@@ -67,36 +87,43 @@ test.concurrent.each(cases)('%s', async (name) => {
   }
   try {
     say(`## ${process.platform} ${name}`)
-    const turns: string[] = []
-    let last = ''
-    while (Date.now() - startedAt < 6000) {
-      const at = Date.now() - startedAt
-      const answer = await now()
-      if (answer !== last) turns.push(`${at}ms ${answer}`)
-      last = answer
-      await wait(50)
-    }
-    say(`  from the start: ${turns.join(' | ')}`)
+    say(`  from the start: ${await course(startedAt, 6000)}`)
     say(`  untouched, 6 s on, 12 times over 3 s: ${await counted(12, 250)}`)
     await processes('untouched')
-    shell.stdin?.write('ls\r')
-    await wait(2000)
-    say(`  2 s after "ls": ${await counted(12, 250)}`)
+    say(`  the screen, untouched: ${JSON.stringify(plainScreen().slice(-4))}`)
+    // A daemon that left the terminal of its shell is not in the list above.
+    const all = execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,tty=,args='], { encoding: 'utf8' }).split('\n')
+    const family = new Set([String(shell.pid)])
+    const below: string[] = []
+    for (let grown = true; grown; ) {
+      grown = false
+      for (const row of all) {
+        const [pid, ppid] = row.trim().split(/\s+/)
+        if (!family.has(ppid) || family.has(pid)) continue
+        family.add(pid)
+        below.push(clean(row).trim().slice(0, 160))
+        grown = true
+      }
+    }
+    say(`  gitstatusd below this shell: ${JSON.stringify(below.filter((row) => row.includes('gitstatusd')))}`)
+    if ((await now()) !== 'no question') {
+      while (Date.now() - startedAt < 50_000 && (await now()) !== 'no question') await wait(250)
+      say(`  it stops asking: ${(await now()) === 'no question' ? `${Date.now() - startedAt}ms after the start` : 'not within 50 s'}`)
+    }
+    for (const round of ['first', 'second', 'third']) {
+      const since = Date.now()
+      shell.stdin?.write(`echo ${round}-'done'\r`)
+      const after = await course(since, 5000)
+      say(`  after the ${round} command (ran: ${screen.includes(`${round}-done`)}): ${after}`)
+    }
+    say(`  after three commands, 12 times over 3 s: ${await counted(12, 250)}`)
     shell.stdin?.write('sleep 30\r')
     await wait(2000)
     say(`  while "sleep 30" runs: ${await counted(3, 250)}`)
-    const daemons = execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,pgid=,tty=,args='], { encoding: 'utf8' })
-      .split('\n')
-      .filter((row) => row.includes('gitstatusd'))
-    if (daemons.length > 0) say(`  rows with gitstatusd on any tty: ${daemons.length}`)
-    const plain = clean(screen)
-      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
-      .replace(/\x1b[[(?][0-9;?>=]*[a-zA-Z]?/g, '')
-      .replace(/[\x00-\x09\x0b-\x1f\x7f]/g, '')
-    say(`  the end of the screen: ${JSON.stringify(plain.split('\n').filter((line) => line.trim()).slice(-4))}`)
+    say(`  the end of the screen: ${JSON.stringify(plainScreen().slice(-4))}`)
   } finally {
     appendFileSync(out, `${lines.join("\n")}\n`)
     process.stdout.write(`${lines.join("\n")}\n`)
     if (shell.pid !== undefined) process.kill(-shell.pid, 'SIGKILL')
   }
-}, 60_000)
+}, 120_000)

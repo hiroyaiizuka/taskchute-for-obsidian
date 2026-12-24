@@ -394,7 +394,7 @@ for (const shell of ["zsh", "bash", "fish"]) {
       await turnOn(page, writeFakeAgent(place.home).cli)
       await openPane(page)
       for (const theme of fs.readdirSync(homes).filter((each) => each.startsWith(`${shell}-`))) {
-        for (const file of [".zshrc", ".bash_profile", ".p10k.zsh", ".cache", ".config"]) {
+        for (const file of [".zshenv", ".zshrc", ".bash_profile", ".p10k.zsh", ".cache", ".config"]) {
           const from = path.join(homes, theme, file)
           if (fs.existsSync(from)) fs.cpSync(from, path.join(place.home, file), { recursive: true })
         }

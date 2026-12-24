@@ -59,6 +59,10 @@ h=$(home bash-starship); echo "eval \"\$('$root/bin/starship' init bash)\"" > "$
 h=$(home fish-starship); mkdir -p "$h/.config/fish"
 printf "set -g fish_greeting\n'%s' init fish | source\n" "$root/bin/starship" > "$h/.config/fish/config.fish"
 
+# Ubuntu's own zshrc asks about folders of the runner before any ~/.zshrc is read; the shell would wait there.
+for h in "$root"/homes/zsh-*; do echo 'skip_global_compinit=1' > "$h/.zshenv"; done
+echo 'ZSH_DISABLE_COMPFIX=true' >> "$root/homes/zsh-ohmyzsh/.zshenv"
+
 mkdir -p "$root/repo"
 git -C "$root/repo" init -q
 git -C "$root/repo" -c user.name=probe -c user.email=probe@example.invalid commit -q --allow-empty -m start

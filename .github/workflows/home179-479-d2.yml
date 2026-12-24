@@ -1,4 +1,5 @@
 name: Home179 prompt themes and the question of a closing terminal
+# Second take: the shells of Linux wait for no question.
 # PR 479 D2: does closing a terminal nobody has used ask first, with well-known prompt themes?
 # The product's own check on real shells, without Obsidian and without any AI. No secrets.
 on:
