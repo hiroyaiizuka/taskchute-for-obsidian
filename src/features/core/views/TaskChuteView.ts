@@ -1475,9 +1475,10 @@ export class TaskChuteView
       if (!manager || this.plugin.aiTaskLifecycleActive === false) break
 
       const active = manager.getActiveRunForTask(path)
+      const isSession = isSessionTaskNote(representative.task.frontmatter)
       const alreadySatisfied = pathInstances.some(
         (instance) => instance.state !== 'idle',
-      ) || (active !== undefined && !(await this.isRunOfEarlierDay(active)))
+      ) || (active !== undefined && (isSession || !(await this.isRunOfEarlierDay(active))))
       if (alreadySatisfied) {
         satisfied.push(path)
         continue
@@ -1492,7 +1493,7 @@ export class TaskChuteView
         continue
       }
 
-      const earlier = await endEarlierDayRuns(this.plugin, path, active)
+      const earlier = isSession ? 'ended' : await endEarlierDayRuns(this.plugin, path, active)
       if (earlier !== 'ended') {
         if (earlier !== 'failed') waiting.push({ ...earlier, path, name: this.getInstanceDisplayTitle(target) })
         continue

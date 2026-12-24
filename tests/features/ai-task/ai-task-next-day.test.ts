@@ -2,6 +2,7 @@
  * An AI task with a start time whose chat of an earlier day was left open
  * (LEV-706). The numbers are those of the lines the change is held to.
  */
+import { AiTaskEditService } from '@/features/ai-task/services/AiTaskEditService'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import { resumeChatTask } from '@/features/goal/resumeSessionTask'
 import { setObsidianLanguage } from '@tests/utils/locale'
@@ -282,24 +283,6 @@ describe('a chat that is still needed', () => {
     })
   })
 
-  test('it is of a goal or project session, whose row reopens it: it goes on with its timer, and no AI starts', async () => {
-    days.app.aiTask('Report', 'tc-report', days.daily({ ai_task_session: true, scheduled_time: '08:30' }))
-    await days.app.openView()
-    const { instanceId, task } = days.app.row(REPORT)
-    await days.app.startElsewhere(REPORT)
-    await days.app.manager.startRun(task.file!, { mode: 'chat', instanceId })
-    await flush()
-    await days.leave('after the reply')
-    const [session] = days.live()
-    await days.nextDay()
-    await days.check()
-    expect(days.live().map(({ id }) => id)).toEqual([session.id])
-    expect(days.prompts()).toEqual([1])
-    expect(days.timers()).toEqual(['Report 16 09:00'])
-    expect(days.logged()).toEqual([])
-    expect(days.notices()).toEqual([])
-  })
-
   test('4. the human task it is linked to is still timed', async () => {
     const earlier = await firstDay()
     days.app.humanTask('Write', 'tc-write')
@@ -338,6 +321,49 @@ describe('a chat that is still needed', () => {
     expect(days.live().map(({ id }) => id)).toEqual([earlier.id])
     expect(days.timers()).toEqual(['Report 16 09:30'])
     expect(held()).toHaveLength(1)
+  })
+})
+
+describe('the row of a goal or project session', () => {
+  const PLAN = 'Write the plan in full'
+
+  /** It has a start time and a prompt of its own; its chat has replied on the first day. */
+  async function firstDayOfSession(): Promise<AiRunRecord> {
+    const file = days.app.vault.files.get(days.app.aiTask('Report', 'tc-report', days.daily({ ai_task_session: true })))!.file
+    await new AiTaskEditService(days.app.vault.app).save(file, '08:30', { host: 'claude', args: [], prompt: PLAN })
+    await days.app.openView()
+    const { instanceId } = days.app.row(REPORT)
+    await days.app.startElsewhere(REPORT)
+    await days.app.manager.startRun(file, { mode: 'chat', instanceId })
+    await flush()
+    await days.leave('after the reply')
+    return days.live()[0]
+  }
+
+  test('its open chat goes on with its timer at the start time, and that is all for the day', async () => {
+    const session = await firstDayOfSession()
+    await days.nextDay()
+    await days.check()
+    expect(days.live().map(({ id }) => id)).toEqual([session.id])
+    expect(days.prompts()).toEqual([1])
+    expect(days.timers()).toEqual(['Report 16 09:00'])
+    expect(days.logged()).toEqual([])
+    expect(days.notices()).toEqual([])
+
+    await days.close(session)
+    await days.check()
+    expect(days.prompts()).toEqual([1])
+  })
+
+  test.each([
+    ['closed', async (run: AiRunRecord) => { await days.close(run); await days.nextDay() }, ['Report 17 09:00']],
+    ['cut off as Obsidian closed, and its timer stays', () => days.reopen(), ['Report 16 09:00', 'Report 17 09:00']],
+  ])('its prompt starts at the start time when its chat was %s', async (_, end, timers) => {
+    await end(await firstDayOfSession())
+    await days.check()
+    expect(days.live()).toHaveLength(1)
+    expect(days.app.agents[days.app.agents.length - 1].prompts).toEqual([[{ type: 'text', text: PLAN }]])
+    expect(days.timers()).toEqual(timers)
   })
 })
 
