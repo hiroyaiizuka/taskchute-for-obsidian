@@ -1,0 +1,19 @@
+[
+  {"kind":"user","text":"始めます","attachments":[]},
+  {"kind":"thought","text":"考える"},
+  {"kind":"reply","text":"はい続きですまず見ますはい続きです"},
+  {"kind":"user","text":"/review 冬の品書き","attachments":[]},
+  {"kind":"reply","text":"続きです"},
+  {"kind":"user","text":"/init","attachments":[]},
+  {"kind":"reply","text":"続きです続きです続きです"},
+  {"kind":"user","text":"直して\n","attachments":[]},
+  {"kind":"reply","text":"続きです"},
+  {"kind":"user","text":"直して","attachments":[]},
+  {"kind":"reply","text":"続きです続きです続きです"},
+  {"kind":"user","text":"見てどう","attachments":[]},
+  {"kind":"reply","text":"続きです途中"},
+  {"kind":"user","text":"[Request interrupted by user]","attachments":[]},
+  {"kind":"reply","text":"続きですAPI Error: 500続きです続きです"},
+  {"kind":"plan","entries":[{"content":"新しい品書き","status":"completed","priority":"medium"},{"content":"棚","status":"pending","priority":"medium"}]},
+  {"kind":"reply","text":"続きです続きです続きです"}
+]

@@ -2,7 +2,7 @@ import { Component, Keymap, MarkdownRenderer, Platform, type App } from 'obsidia
 import type { PlanEntry, ToolCallContent, ToolKind } from '@agentclientprotocol/sdk'
 import { t } from '@/i18n'
 import { createIconSpan } from '@/ui/icons'
-import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
+import type { ChatConversation, ChatDraft } from '@/features/ai-task/chat/ChatConversation'
 import type { ChatAttachment, ChatItem, ChatToolStatus } from '@/features/ai-task/chat/ChatTranscript'
 import { productsByTurn } from '@/features/ai-task/chat/chatProducts'
 import { replyBlocksOf, splitReply, type ReplyBlock } from '@/features/ai-task/chat/replyBlocks'
@@ -90,6 +90,9 @@ export class ChatMessages extends Component {
   private readonly products = new Map<number, { el: HTMLElement; drawn: string }>()
   private readonly unfolded = new Set<number>()
   private atEnd = true
+  private scrolledTo = 0
+  /** The end is followed in the next frame. */
+  private willFollow = false
 
   constructor(
     parent: HTMLElement,
@@ -107,7 +110,10 @@ export class ChatMessages extends Component {
     this.endEl = this.el.createDiv({ cls: 'ai-chat__end' })
     this.el.addEventListener('scroll', () => {
       const { scrollTop, scrollHeight, clientHeight } = this.el
-      this.atEnd = scrollHeight - scrollTop - clientHeight < END_DISTANCE
+      const atEnd = scrollHeight - scrollTop - clientHeight < END_DISTANCE
+      // What was added since it was last scrolled is not the user going up.
+      if (atEnd || !this.willFollow || scrollTop < this.scrolledTo) this.atEnd = atEnd
+      this.scrolledTo = scrollTop
     })
     // Before Obsidian's own handling, which would look for the full path in the vault.
     this.el.addEventListener('click', (event) => this.openLink(event), { capture: true })
@@ -129,12 +135,31 @@ export class ChatMessages extends Component {
 
   /** Shows the end, unless the user is reading further up. */
   follow(): void {
-    if (this.atEnd) this.el.scrollTop = this.el.scrollHeight
+    if (!this.atEnd) return
+    this.el.scrollTop = this.el.scrollHeight
+    this.scrolledTo = this.el.scrollTop
+  }
+
+  /** Each follow() lays the chat out again: once is enough for all the replies drawn together. */
+  private followSoon(): void {
+    if (this.willFollow) return
+    this.willFollow = true
+    this.el.win.requestAnimationFrame(() => {
+      this.willFollow = false
+      this.follow()
+    })
   }
 
   showEnd(): void {
     this.atEnd = true
     this.follow()
+  }
+
+  /** A message on its way to an agent that is being started, looking as it will among the items. */
+  drawSent(parent: HTMLElement, { text, attachments }: ChatDraft): void {
+    const el = parent.createDiv({ cls: 'ai-chat__item', attr: { 'data-kind': 'user' } })
+    this.unfolded.delete(-1)
+    this.fillUser(el, { id: -1, kind: 'user', text, attachments })
   }
 
   /** Below each reply what was made in it, once the reply is over. */
@@ -263,7 +288,7 @@ export class ChatMessages extends Component {
         this.terminalButton(pre)
       }
       body.replaceChildren(...Array.from(next.childNodes))
-      this.follow()
+      this.followSoon()
     })
   }
 
@@ -430,9 +455,9 @@ export function workingRow(parent: HTMLElement, conversation: ChatConversation):
   const agent = chatAgentName(conversation.host)
   row.createSpan({
     text:
-      conversation.phase.kind === 'opening'
-        ? t('aiChat.opening', 'Starting {agent}', { agent })
-        : t('aiChat.working', '{agent} is working', { agent }),
+      conversation.phase.kind === 'working'
+        ? t('aiChat.working', '{agent} is working', { agent })
+        : t('aiChat.opening', 'Starting {agent}', { agent }),
   })
 }
 

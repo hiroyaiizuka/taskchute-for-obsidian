@@ -60,7 +60,7 @@ import type { AcpSetupItem } from '../acp/acpSetup'
 import { getAcpAgent } from '../acp/acpAgents'
 import { AiAskError, answerOf, type AiAskOptions } from '../chat/askOnce'
 import { runHandle, type ChatConversation, type ChatConversationDeps } from '../chat/ChatConversation'
-import type { ChatItem } from '../chat/ChatTranscript'
+import { PastChats, type PastRecord, type PastSession } from '../chat/PastChats'
 import { moveOrigin, type ChatOrigin, type ChatThread, type PassedNote, type ChatThreadStore } from '../chat/ChatThreadStore'
 import type { ChatRecorder } from '../chat/chatRecorder'
 import { chatName } from '../chat/chatName'
@@ -465,7 +465,7 @@ export type ChatSetupCheck = (
 /** What a conversation is made from; the rest of its deps are the same for all. */
 export type ChatConversationOptions = Pick<
   ChatConversationDeps,
-  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'isOnce' | 'instructions' | 'sessionId' | 'shown' | 'onEvent'
+  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'isOnce' | 'instructions' | 'sessionId' | 'shown' | 'recheckShown' | 'onEvent'
 >
 
 /**
@@ -963,6 +963,7 @@ export class AiTaskManager {
   private disposeError: Error | null = null
   /** The past conversation a pane shows. */
   private viewed: ChatConversation | null = null
+  private readonly pastChats = new PastChats(() => this.deps.sessionHistory)
   /** See ask. */
   private readonly asking = new Set<ChatConversation>()
   /** True only after the first broker shutdown attempt was unconfirmed. */
@@ -1707,7 +1708,6 @@ export class AiTaskManager {
     const { chat } = this.deps
     if (!chat) throw new Error('Chats are not available')
     const { host, args, prompt, sessionId, withInstructions } = options
-    const viewed = sessionId === undefined ? undefined : this.takeViewed(host, sessionId)
     const conversation: ChatConversation = chat.createConversation({
       host,
       cwd: internal.cwd ?? this.getVaultBasePath() ?? '',
@@ -1723,7 +1723,7 @@ export class AiTaskManager {
           }
         : undefined,
       sessionId,
-      shown: viewed,
+      ...(sessionId === undefined ? {} : this.takeViewed(host, sessionId)),
       onEvent: (event) => this.handleEvent(internal, event),
     })
     if (sessionId !== undefined) internal.record.sessionId = sessionId
@@ -1809,24 +1809,33 @@ export class AiTaskManager {
         cwd: internal.cwd ?? '',
         sessionId: internal.record.sessionId,
       })
-      internal.chat.showEvents(internal.record.events)
+      internal.chat.showEvents(internal.record.events, internal.record.undelivered)
     }
     return internal.chat
   }
 
   /**
    * A past conversation to read. It belongs to no run: a run is started when
-   * something is sent. One is open at a time.
+   * something is sent. One is open at a time. Its agent is started only when
+   * `found` does not hold what was said.
    */
-  viewConversation(options: { host: AiTaskHost; sessionId: string; cwd: string }): ChatConversation {
+  viewConversation(options: { host: AiTaskHost; sessionId: string; cwd: string }, found: PastRecord | null = null): ChatConversation {
     this.throwIfDisposed()
     const { chat } = this.deps
     if (!chat) throw new Error('Chats are not available')
-    if (this.viewed?.host === options.host && this.viewed.sessionId === options.sessionId) return this.viewed
+    const isViewed = this.viewed?.host === options.host && this.viewed.sessionId === options.sessionId
+    if (this.viewed && isViewed && this.pastChats.isShown(this.viewed, found)) return this.viewed
+    // What it showed stays until its agent has said it again.
+    const before = this.takeViewed(options.host, options.sessionId)
     this.viewed?.end()
-    this.viewed = chat.createConversation(options)
-    this.viewed.start()
+    this.viewed = chat.createConversation({ ...options, ...before })
+    this.pastChats.open(this.viewed, found)
     return this.viewed
+  }
+
+  /** What viewConversation can show without starting the agent. */
+  readPastChat(session: PastSession): Promise<PastRecord | null> {
+    return this.pastChats.read(session)
   }
 
   closeViewedConversation(): void {
@@ -1834,12 +1843,12 @@ export class AiTaskManager {
     this.viewed = null
   }
 
-  /** What the viewed conversation shows, when the run that starts goes on with it. */
-  private takeViewed(host: AiTaskHost, sessionId: string): readonly ChatItem[] | undefined {
+  /** What the viewed conversation shows, for the one that goes on with it. */
+  private takeViewed(host: AiTaskHost, sessionId: string): Pick<ChatConversationDeps, 'shown' | 'recheckShown'> {
     const { viewed } = this
-    if (viewed?.host !== host || viewed.sessionId !== sessionId) return undefined
+    if (viewed?.host !== host || viewed.sessionId !== sessionId) return {}
     this.closeViewedConversation()
-    return viewed.items
+    return { shown: viewed.items, recheckShown: this.pastChats.recheckOf(viewed) }
   }
 
   /**
@@ -3518,13 +3527,17 @@ export class AiTaskManager {
   private leaveChats(): void {
     this.isLeaving = true
     this.closeViewedConversation()
-    for (const internal of this.runs.values()) internal.chat?.end()
+    for (const { chat, record } of this.runs.values()) {
+      chat?.end()
+      if (chat) record.undelivered = chat.keepQueued()
+    }
   }
 
   /** Stop every active run. Idempotent; see disposeAndWait for app quit. */
   dispose(): void {
     for (const conversation of [...this.asking]) conversation.end()
     if (this.disposed) return
+    for (const { chat, record } of this.runs.values()) if (chat) record.undelivered = chat.keepQueued()
     this.disposed = true
     this.ledger?.switchOff()
     const unstarted = [...this.runs.values()].filter((internal) => internal.relaunching && !internal.exited)

@@ -40,6 +40,13 @@ export interface QueuedDraft extends ChatDraft {
   id: number
 }
 
+/** The messages as one, in their order; undefined when there is nothing in them. */
+export function joinDrafts(drafts: readonly (ChatDraft | null | undefined)[]): ChatDraft | undefined {
+  const text = drafts.map((draft) => draft?.text).filter(Boolean).join('\n')
+  const attachments = drafts.flatMap((draft) => draft?.attachments ?? [])
+  return text || attachments.length > 0 ? { text, attachments } : undefined
+}
+
 /** What the conversation is doing. */
 export type ChatPhase =
   /** The agent is starting, or the conversation is being opened. */
@@ -92,6 +99,12 @@ export interface ChatConversationDeps {
   sessionId?: string
   /** What is on screen of it already, when it goes on from another process. */
   shown?: readonly ChatItem[]
+  /**
+   * Looks again at where `shown` was read, just before the agent goes on with
+   * the conversation: undefined when it is still so, otherwise what is there
+   * now, or null when only the agent can tell.
+   */
+  recheckShown?(): Promise<readonly ChatItem[] | null | undefined>
   /** What was said, for the log. */
   onEvent?(event: AiStreamEvent): void
   /** What is left of the account's plan, each time the agent says so. */
@@ -102,30 +115,47 @@ export interface ChatConversationDeps {
 const AUTH_REPLY = /please run \/login|not logged in|invalid api key|oauth token (?:has )?expired/iu
 const AUTH_REPLY_LENGTH = 200
 
+/** The commands each agent named last, for a chat whose agent has not started. */
+const lastCommands = new Map<AiTaskHost, readonly AvailableCommand[]>()
+
 export class ChatConversation {
-  private readonly transcript: ChatTranscript
+  private transcript: ChatTranscript
   private readonly listeners = new Set<() => void>()
   private client: AcpClient | null = null
   private phase_: ChatPhase = { kind: 'idle' }
   private queue_: readonly QueuedDraft[] = []
+  /** Those of the queue that are being handed over in the middle of a reply. */
+  private readonly handing = new Set<number>()
   private nextDraftId = 1
   /** Sent, but the agent never got to see it: it goes first once the agent can. */
   private unsent: ChatDraft | null = null
+  /** Handed to the agent, which has it in its own history. */
+  private given: ChatDraft | null = null
+  /** Sent for the user, who did not write it. */
+  private automatic: ChatDraft | null = null
+  /** On screen, but the agent never got it before the chat was over. */
+  private left: ChatDraft | undefined
   private sessionId_: string | undefined
-  /** Opened here, and nothing was sent to the agent in it. */
-  private isBlank = false
+  /** Opened here, and nothing was sent to the agent in it, which keeps no such conversation. */
+  isBlank = false
   /** The instructions have not gone out yet. */
   private owesInstructions = false
   /** What happened beside the chat since the last message. */
   private mentions: string[] = []
   /** What was handed over in the middle of this turn: after a stop nobody knows whether the agent read it. */
   private steered: { texts: string[]; stopped?: true } = { texts: [] }
-  private commands_: readonly AvailableCommand[] = []
+  private commands_: readonly AvailableCommand[] | null = null
   private options_: readonly SessionConfigOption[] = []
   /** Answers of the questions that are open, by the item that shows them. */
   private readonly questions = new Map<number, (outcome: RequestPermissionOutcome) => void>()
   /** The history is on screen already while a conversation is opened again. */
   private muted = false
+  /** The history as the agent is saying it. It takes the place of what is on screen once it is whole. */
+  private replay: ChatTranscript | null = null
+  /** Only the agent can tell what was said: what is on screen is of before. */
+  private isOutdated = false
+  /** What `deps.shown` was read from has not been looked at again. */
+  private owesRecheck = true
   /** Bumped when the agent is started or left, so that what an earlier one still does is dropped. */
   private generation = 0
   /** The reply that is being written, for the log. */
@@ -156,7 +186,7 @@ export class ChatConversation {
   }
 
   get queue(): readonly QueuedDraft[] {
-    return this.queue_
+    return this.queue_.filter(({ id }) => !this.handing.has(id))
   }
 
   get sessionId(): string | undefined {
@@ -164,7 +194,7 @@ export class ChatConversation {
   }
 
   get commands(): readonly AvailableCommand[] {
-    return this.commands_
+    return this.commands_ ?? lastCommands.get(this.host) ?? []
   }
 
   /** What the user can choose: not the mode, where it may only answer. */
@@ -183,16 +213,23 @@ export class ChatConversation {
   }
 
   /** Shows what a run whose process is gone left behind. */
-  showEvents(events: readonly AiStreamEvent[]): void {
+  showEvents(events: readonly AiStreamEvent[], left?: ChatDraft): void {
+    this.left = left
     addEvents(this.transcript, events)
     this.phase_ = { kind: 'ended' }
     this.changed()
   }
 
-  /** Starts the agent and opens the conversation; `draft` is its first message. */
+  /** Shows a past conversation without its agent. */
+  showItems(items: readonly ChatItem[]): void {
+    this.transcript.replace(items)
+    this.setPhase({ kind: 'ended' })
+  }
+
+  /** Starts the agent and opens the conversation; `draft` is its first message, which the user did not write. */
   start(draft?: ChatDraft): void {
     if (draft) this.show(draft)
-    this.unsent = draft ?? null
+    this.unsent = this.automatic = draft ?? null
     void this.open()
   }
 
@@ -204,6 +241,12 @@ export class ChatConversation {
       void this.run(draft)
       return
     }
+    // The first one goes out as soon as the agent is there: it is part of the chat already.
+    if (this.phase_.kind === 'opening' && !this.unsent && this.queue_.length === 0) {
+      this.unsent = draft
+      this.show(draft)
+      return
+    }
     this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++ }]
     this.changed()
   }
@@ -213,9 +256,9 @@ export class ChatConversation {
     this.mentions.push(text)
   }
 
-  /** Takes a message back that has not been sent. */
+  /** Takes a message back that has not been sent, and is not being handed over. */
   unqueue(id: number): QueuedDraft | undefined {
-    const draft = this.queue_.find((queued) => queued.id === id)
+    const draft = this.queue.find((queued) => queued.id === id)
     this.queue_ = this.queue_.filter((queued) => queued !== draft)
     this.changed()
     return draft
@@ -224,11 +267,34 @@ export class ChatConversation {
   /** Sends the first waiting message, after a stop or an error left them waiting. */
   sendQueued(): void {
     if (this.phase_.kind !== 'idle' || !this.client) return
-    const [next, ...rest] = this.queue_
+    const [next] = this.queue
     if (!next) return
-    this.queue_ = rest
+    this.queue_ = this.queue_.filter((queued) => queued !== next)
     this.show(next)
     void this.run(next)
+  }
+
+  /** AI goes away: what still waits is said in the chat, which is what is kept of it. Returns what the agent never got. */
+  keepQueued(): ChatDraft | undefined {
+    const waiting = this.queue_
+    this.left = this.takeUndelivered()
+    for (const draft of waiting) this.show(draft)
+    return this.left
+  }
+
+  /** What the user wrote and the agent never got, and so does not know of when the chat is gone on with. */
+  get undelivered(): ChatDraft | undefined {
+    const isDone = this.unsent === this.given || this.unsent === this.automatic
+    return joinDrafts([this.left, isDone ? null : this.unsent, ...this.queue_])
+  }
+
+  /** It is given once. */
+  takeUndelivered(): ChatDraft | undefined {
+    const { undelivered } = this
+    this.left = undefined
+    this.unsent = null
+    this.queue_ = []
+    return undelivered
   }
 
   /** Whether a waiting message can go out while the agent works. A command runs only by itself. */
@@ -239,21 +305,24 @@ export class ChatConversation {
   /** Hands a waiting message to the agent without stopping it. */
   async sendNow(id: number): Promise<void> {
     const { client } = this
-    const draft = this.queue_.find((queued) => queued.id === id)
+    const draft = this.queue.find((queued) => queued.id === id)
     if (!client || !draft || !this.canSendNow(draft)) return
     const turn = this.steered
-    // Out of the queue at once: the turn may end meanwhile, and would send it too.
-    this.unqueue(id)
+    // The turn may end meanwhile, and is not to send it too.
+    this.handing.add(id)
+    this.changed()
     let taken: boolean | undefined
     try {
-      taken = await client.steer(await this.toPrompt(draft, client))
+      taken = await client.steer(await this.toPrompt(draft, client), () => {
+        this.finishReply()
+        this.show(draft)
+      })
     } catch (error) {
       if (this.client === client) this.addError(error)
     }
-    if (this.ended) return
+    if (!this.handing.delete(id)) return
+    this.unqueue(id)
     if (taken) {
-      this.finishReply()
-      this.show(draft)
       // Stopped before the agent said that it has the message.
       if (turn.stopped) this.mentionUnread([draft.text])
       else turn.texts.push(draft.text)
@@ -335,7 +404,7 @@ export class ChatConversation {
   goOn(text: string): void {
     if (this.phase_.kind !== 'interrupted') return
     if (this.wasCutOff) {
-      this.unsent = { text, attachments: [] }
+      this.unsent = this.automatic = { text, attachments: [] }
       this.show(this.unsent)
       this.wasCutOff = false
     }
@@ -346,6 +415,7 @@ export class ChatConversation {
   end(): void {
     if (this.ended) return
     this.ended = true
+    this.handing.clear()
     this.finishReply()
     this.leaveClient()
     this.transcript.failOpenTools()
@@ -442,25 +512,43 @@ export class ChatConversation {
       this.deps.onEvent?.({ kind: 'init', sessionId: this.sessionId_ })
       return
     }
+    await this.recheckShown()
+    if (this.client !== client) return
     // What is on screen already is not shown again.
-    const known = this.transcript.items.some((item) => item.kind === 'reply' || item.kind === 'tool')
-    const waiting = this.unsent
-    if (!known) this.transcript.clear()
+    const known = !this.isOutdated && this.transcript.items.some((item) => item.kind === 'reply' || item.kind === 'tool')
+    const replay = known ? null : this.transcript.startOver()
     this.muted = known
+    this.replay = replay
     try {
       const { replayed } = await client.resumeSession(this.sessionId_, meta)
       if (this.client !== client) return
+      if (replay) {
+        this.transcript = replay
+        this.isOutdated = false
+        if (!replayed) this.addNotice('notReplayed')
+        if (this.unsent) this.place(this.unsent)
+        this.changed()
+      }
       this.transcript.endText()
       this.transcript.endPlan()
       this.transcript.failOpenTools()
-      if (!known) {
-        if (!replayed) this.addNotice('notReplayed')
-        if (waiting) this.show(waiting)
-      }
       this.deps.onEvent?.({ kind: 'init', sessionId: this.sessionId_ })
     } finally {
       this.muted = false
+      this.replay = null
     }
+  }
+
+  private async recheckShown(): Promise<void> {
+    if (!this.owesRecheck) return
+    this.owesRecheck = false
+    const now = await this.deps.recheckShown?.()
+    if (now === undefined || this.ended) return
+    this.isOutdated = now === null
+    if (now === null) return
+    this.transcript.replace(now)
+    if (this.unsent) this.place(this.unsent)
+    this.changed()
   }
 
   private async applySettings(): Promise<void> {
@@ -492,6 +580,7 @@ export class ChatConversation {
   }
 
   private askSignIn(error: AcpAuthRequiredError, stillSignedOut: boolean): void {
+    this.given = null
     this.setPhase({
       kind: 'signIn',
       methods: error.methods,
@@ -533,7 +622,7 @@ export class ChatConversation {
 
   private isCommand({ text }: ChatDraft): boolean {
     const name = /^\s*\/(\S+)/u.exec(text)?.[1]
-    return name !== undefined && this.commands_.some((command) => command.name === name)
+    return name !== undefined && this.commands.some((command) => command.name === name)
   }
 
   /** Sends a message that is on screen already. */
@@ -551,8 +640,9 @@ export class ChatConversation {
     let reason: StopReason
     try {
       const prompt = await this.toPrompt(draft, client)
+      const instructions = owed ? await this.deps.instructions?.() : undefined
+      if (this.client !== client) return
       if (owed) {
-        const instructions = await this.deps.instructions?.()
         // After the user's words, which the agents name the conversation after.
         if (instructions) prompt.push({ type: 'text', text: unseen(instructions) })
         this.owesInstructions = false
@@ -562,6 +652,7 @@ export class ChatConversation {
         this.mentions = []
       }
       this.isBlank = false
+      this.given = draft
       reason = await client.prompt(prompt)
     } catch (error) {
       // The process ended: agentGone has said so.
@@ -643,12 +734,14 @@ export class ChatConversation {
     if (this.client !== client) return
     if (update.sessionUpdate === 'available_commands_update') {
       this.commands_ = update.availableCommands
+      // One that only answers runs in a folder of its own, with other commands.
+      if (!this.deps.isReplyOnly) lastCommands.set(this.host, update.availableCommands)
       this.changed()
       return
     }
     if (this.muted) return
     if (this.phase_.kind === 'working') this.log(update)
-    if (this.transcript.apply(update)) this.changed()
+    if ((this.replay ?? this.transcript).apply(update)) this.changed()
   }
 
   private log(update: SessionUpdate): void {
@@ -703,9 +796,9 @@ export class ChatConversation {
     const { kind } = this.phase_
     // While opening, `open` hears of it and looks for what is missing.
     if (kind === 'opening' || kind === 'signIn') return
-    this.wasCutOff = kind === 'working'
-    // The message reached the agent: going on asks it to continue instead.
-    this.unsent = null
+    // A message that reached the agent is not sent again: going on asks it to continue instead.
+    this.wasCutOff = kind === 'working' && this.unsent === this.given
+    if (this.unsent === this.given) this.unsent = null
     this.finishReply()
     this.leaveClient()
     this.transcript.failOpenTools()
@@ -719,8 +812,12 @@ export class ChatConversation {
     client?.stop()
   }
 
-  private show(draft: ChatDraft): void {
+  private place(draft: ChatDraft): void {
     this.transcript.add({ kind: 'user', text: draft.text, attachments: draft.attachments })
+  }
+
+  private show(draft: ChatDraft): void {
+    this.place(draft)
     this.deps.onEvent?.({ kind: 'user-text', text: draft.text })
     this.changed()
   }

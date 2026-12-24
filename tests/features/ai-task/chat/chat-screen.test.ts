@@ -73,6 +73,116 @@ describe('what was said', () => {
     expect(reply?.textContent).toBe('Hello')
   })
 
+  describe('scrolling', () => {
+    /** As a browser lays it out: 100 for each letter of the replies, in a window of 300. */
+    async function laidOut() {
+      const { client, el, screen } = await drawn()
+      const list = el.querySelector<HTMLElement>('.ai-chat__messages') as HTMLElement
+      const frames: FrameRequestCallback[] = []
+      jest.spyOn(window, 'requestAnimationFrame').mockImplementation((frame) => frames.push(frame))
+      const height = () => 100 * Array.from(list.querySelectorAll('.ai-chat__reply')).reduce((sum, { textContent }) => sum + (textContent ?? '').length, 0)
+      let top = 0
+      let moved = false
+      const scrolls: number[] = []
+      const scrollTo = (value: number) => {
+        const next = Math.max(0, Math.min(value, height() - 300))
+        moved ||= next !== top
+        top = next
+      }
+      Object.defineProperties(list, {
+        clientHeight: { get: () => 300 },
+        scrollHeight: { get: height },
+        scrollTop: {
+          get: () => top,
+          set: (value: number) => {
+            scrolls.push(value)
+            scrollTo(value)
+          },
+        },
+      })
+      /** The browser tells of the scrolling first, and calls the frames after it. */
+      const paint = () => {
+        if (moved) list.dispatchEvent(new Event('scroll'))
+        moved = false
+        frames.splice(0).forEach((frame) => frame(0))
+      }
+      return {
+        screen,
+        scrolls,
+        paint,
+        top: () => top,
+        scrollTo,
+        say: async (text: string) => {
+          client.say(text)
+          screen.render()
+          await flush()
+        },
+        replies: (count: number) => {
+          for (let n = 0; n < count; n += 1) {
+            client.say('reply')
+            client.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: `t${n}`, title: 'Look', status: 'completed' })
+          }
+        },
+      }
+    }
+    afterEach(() => jest.restoreAllMocks())
+
+    test('follows the end while a reply is written', async () => {
+      const { say, paint, top } = await laidOut()
+      await say('12345')
+      paint()
+      expect(top()).toBe(200)
+      // What it scrolled to is told when the reply is longer already.
+      await say('67890')
+      paint()
+      expect(top()).toBe(700)
+      paint()
+      await say('12345')
+      paint()
+      expect(top()).toBe(1200)
+    })
+
+    test('stays where the user reads, until they go back to the end', async () => {
+      const { say, paint, top, scrollTo, screen } = await laidOut()
+      await say('1234567890')
+      paint()
+      paint()
+      await say('1')
+      scrollTo(300)
+      paint()
+      expect(top()).toBe(300)
+      await say('2')
+      paint()
+      expect(top()).toBe(300)
+
+      screen.showEnd()
+      expect(top()).toBe(900)
+      await say('3')
+      paint()
+      expect(top()).toBe(1000)
+      paint()
+
+      scrollTo(500)
+      paint()
+      await say('4')
+      scrollTo(9999)
+      paint()
+      await say('5')
+      paint()
+      expect(top()).toBe(1200)
+    })
+
+    test('scrolls once for all the replies that are drawn together', async () => {
+      const { screen, replies, scrolls, paint, top } = await laidOut()
+      replies(50)
+      screen.render()
+      await flush()
+      paint()
+      expect(top()).toBe(50 * 500 - 300)
+      expect(scrolls.length).toBeLessThanOrEqual(2)
+    })
+  })
+
   test('a tool shows what it changes, and stays open when it is drawn again', async () => {
     const { client, el, draw } = await drawn()
     client.events.onUpdate({
@@ -153,6 +263,17 @@ describe('what was said', () => {
     expect(el.querySelectorAll('.is-clamped')).toHaveLength(1)
     button(el, 'Show all').click()
     expect(el.querySelectorAll('.is-clamped')).toHaveLength(0)
+  })
+
+  test('each long message on its way to an agent is cut until it is asked for', async () => {
+    const { screen, el } = await drawn()
+    for (const word of ['one', 'two']) {
+      screen.endEl.empty()
+      screen.drawSent(screen.endEl, { text: `${word}\n`.repeat(30), attachments: [] })
+      expect(el.querySelectorAll('.is-clamped')).toHaveLength(1)
+      button(el, 'Show all').click()
+      expect(el.querySelectorAll('.is-clamped')).toHaveLength(0)
+    }
   })
 })
 

@@ -24,12 +24,6 @@ jest.mock('@xterm/addon-fit', () => ({ FitAddon: jest.requireActual<typeof impor
 /**
  * What breaks now, each with the shortest order. Once one is repaired its test
  * fails: take it off here, and it is kept from then on.
- *
- * LEV-686 repairs three more, which need two answers within the same moment and
- * are in none of these orders: a message that is lost when the pane is closed, or
- * AI is turned off, before its AI has started; a chat that is opened as a past one
- * while its AI starts; and an empty chat that is ended by the next one right after
- * something was sent in it.
  */
 const KNOWN: readonly { key: string; steps: readonly Step[] }[] = [
   // A title that changes again and again keeps the row from being drawn.
@@ -38,8 +32,6 @@ const KNOWN: readonly { key: string; steps: readonly Step[] }[] = [
   // A new chat in one pane ends the empty one of the other, where nothing is written in it and it is not on screen.
   { key: '6:tab finds its chat gone with two panes', steps: ['new:course', 'row:a', 'pane:2', 'new:codex'] },
   { key: '6:late new takes the screen with two panes', steps: ['~new:course', 'pane:2', 'new'] },
-  // The file of the past chat is gone: so is its tab.
-  { key: '5:lost with its tab after late tab', steps: ['row:a', 'write', 'new', '~tab:0', 'disk:no'] },
   // xterm is given the old output again when it is drawn anew, and answers the questions in it.
   { key: '7:a program is answered again after open', steps: ['term', 'top', 'close'] },
   { key: '7:a program is answered again after pane:2', steps: ['term', 'top', 'pane:2'] },
@@ -63,6 +55,9 @@ const KEPT: readonly (readonly Step[])[] = [
   ['row:a', 'row:b', 'term', 'tab:0', 'tab:2', 'x:2', 'x:1'],
   ['row:a', 'row:b', 'x:0'],
   ['row:a', 'row:b', 'close'],
+  ['row:a', 'write', 'new', '~tab:0', 'disk:no'],
+  ['row:a', 'write', 'row:b', '~tab:0', '~disk:no', 'tab:1', 'disk', 'disk'],
+  ['new', 'write', 'send', 'write', 'send', 'off', 'on', 'row:close'],
   // A new chat in one pane leaves the one that is being written in the other.
   ['new', 'write', 'row:a', 'pane:2', 'new:codex', 'pane:other', 'tab:0', 'send'],
   ['new', 'write', 'row:a', 'middle', 'new', 'write', 'pane:other', 'tab:0', 'send', 'reply', 'pane:other', 'send'],
@@ -71,6 +66,18 @@ const KEPT: readonly (readonly Step[])[] = [
   ['middle', 'past', 'past:first', 'write', 'new', 'write', 'tab:0', 'send', 'reply', 'tab:1', 'new:codex', 'send'],
   ['row:a', 'write', 'middle', 'past', 'past:first', 'write', 'put', 'pane:other', 'enter', 'tab:0', 'send', 'reply'],
   ['middle', 'past', 'past:first', 'put', 'reload', 'close', 'middle', 'write', 'send'],
+  // One that nothing was sent in before is not among the chats that are known yet.
+  ['middle', 'new', 'reload', 'write', '~send', 'past', 'past:first', 'disk:no'],
+  ['files', 'middle', 'past', 'past:first', 'write', '~send', 'close', 'middle', 'disk:no'],
+  // A tab in the middle that was not opened since its pane was made.
+  ['files', 'close', 'middle', 'past', 'past:first', 'write', 'send', 'write', 'send', 'new', 'reload', 'x:0'],
+  // A chat with the Bot is closed on the right, while another one is open in the middle.
+  ['files', 'middle', 'new', 'pane:other', 'row:bot', 'write', 'send', 'write', 'send', 'row:close', 'yes'],
+  // The buttons of a waiting message are pressed twice before the row is drawn again.
+  ['row:a', 'write', 'send', 'write', 'send', 'now:twice', 'reply'],
+  ['row:a', 'write', 'send', 'write', 'send', '~now:edit', 'disk:no', 'reply'],
+  // A chat that is over goes on in both panes.
+  ['files', 'middle', 'past', 'past:first', 'write', 'send', 'pane:other', 'reload', 'row:live', 'write', 'send', 'pane:other', 'write', 'send'],
 ]
 
 const env = (name: string, otherwise: number): number => Number(process.env[`CHAT_TABS_${name}`] ?? otherwise)
@@ -91,6 +98,14 @@ const FAMILIES: Record<string, { first: Step[]; actions: Step[] }> = {
   'chats in the middle and on the right': { first: ['new', 'write', 'row:a', 'write', 'middle'], actions: ['new', 'write', 'pane:other', 'new:course', 'tab:0', 'x:0', 'send'] },
   'a chat with the Bot in both': { first: ['middle', 'new', 'write', 'open', 'bot'], actions: ['write', 'send', 'pane:other', 'new', 'new:codex', 'tab:0', 'x:0'] },
   'commands of the middle': { first: ['row:a', 'write', 'middle', 'past', 'past:first'], actions: ['put', 'write', 'pane:other', 'tab:0', 'term', 'new', 'close'] },
+  'past chats in the middle and on the right, without their AIs': { first: ['files', 'row:a', 'write', 'middle', 'past', 'past:first'], actions: ['write', 'send', 'pane:other', 'new', 'reply', 'tab:0', 'x:0'] },
+  'one past chat in both, without its AI': { first: ['files', 'row:bot', 'write', 'middle', 'past', 'past:first', 'write', 'send'], actions: ['pane:other', 'send', 'write', 'reply', 'x:0', 'row:live', 'row:bot'] },
+  'a message to a Bot that is sent late': { first: ['files', 'middle', 'past', 'past:first', 'write', '~send'], actions: ['close', 'middle', 'new', 'tab:0', 'write', 'disk', 'disk:no'] },
+  'a tab in the middle that was not opened since': { first: ['files', 'close', 'middle', 'past', 'past:first', 'write', 'send', 'write', 'send', 'new', 'close', 'middle'], actions: ['x:0', 'yes', 'reload', 'tab:0', 'reply', 'open'] },
+  'a chat that is over, in both': { first: ['files', 'row:bot', 'middle', 'past', 'past:first', 'write', 'send', 'pane:other', 'row:close', 'yes', 'row:bot', 'write', 'pane:other', 'write', 'pane:other'], actions: ['send', 'pane:other', 'reply', 'x:0', 'row:live', 'reload'] },
+  'the buttons of a message that is handed over': { first: ['row:a', 'write', 'send', 'write', 'send'], actions: ['~now', 'now:twice', '~now:twice', '~now:edit', 'reply', 'disk', 'disk:no'] },
+  'a message that is handed over in the middle of a reply': { first: ['row:a', 'write', 'send', 'write', 'send', '~now'], actions: ['row:close', 'yes', 'off', 'x:0', 'agent ends', 'reply', 'disk', 'disk:no'] },
+  'a chat with the Bot that is closed on the right': { first: ['files', 'middle', 'new', 'pane:other', 'row:bot', 'write', 'send', 'write', 'send'], actions: ['row:close', 'yes', 'reply', 'x:0', 'pane:other', 'tab:0', 'row:bot'] },
   'AIs that go on': { first: ['new', 'write', 'send'], actions: ['reply', 'x:0', 'row:live', 'row:close', 'yes', 'row:b', 'close', 'open'] },
 }
 

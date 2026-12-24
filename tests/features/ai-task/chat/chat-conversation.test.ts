@@ -1,5 +1,5 @@
 import type { SessionConfigOption } from '@agentclientprotocol/sdk'
-import { AcpAuthRequiredError, AcpExitError } from '@/features/ai-task/acp/AcpClient'
+import { AcpAuthRequiredError, AcpClient, AcpExitError } from '@/features/ai-task/acp/AcpClient'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import type { AcpSetupItem } from '@/features/ai-task/acp/acpSetup'
 import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
@@ -95,6 +95,72 @@ describe('ChatConversation', () => {
     expect(JSON.stringify(clients[0].prompts[1])).toContain('second')
   })
 
+  describe('the agent says in one piece, or in several, that it has the message, and goes on', () => {
+    const line = (message: object): string => `${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`
+    /** The real client, over an agent whose output comes as the test writes it. */
+    const talk = async (): Promise<{ chat: ChatConversation; write(...lines: string[]): Promise<void>; idOf(method: string): number }> => {
+      let write: (chunk: string) => void = () => undefined
+      const asked = new Map<string, number>()
+      const results: Record<string, object> = {
+        initialize: { protocolVersion: 1, agentInfo: { name: 'agent', version: '1' }, agentCapabilities: {}, _meta: { steering: { supported: true } } },
+        'session/new': { sessionId: 's' },
+      }
+      const process = {
+        writeStdin: (sent: string) => {
+          const { id, method } = JSON.parse(sent) as { id?: number; method: string }
+          if (id !== undefined) asked.set(method, id)
+          if (results[method]) void Promise.resolve().then(() => write(line({ id, result: results[method] })))
+        },
+        onStdout: (listener: (chunk: string) => void) => void (write = listener),
+        onStderr: () => undefined,
+        onExit: () => undefined,
+        kill: () => undefined,
+      }
+      const { chat } = fakeConversation({
+        createClient: (options) => new AcpClient({ ...options, cwd: '/vault', clientVersion: '1', gateway: { spawnProcess: () => process } }),
+      })
+      chat.start(text('first'))
+      await flush()
+      return {
+        chat,
+        write: async (...lines) => {
+          for (const each of lines) {
+            write(each)
+            await flush()
+          }
+        },
+        idOf: (method) => asked.get(method) ?? -1,
+      }
+    }
+    const says = (words: string): string =>
+      line({ method: 'session/update', params: { sessionId: 's', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: words } } } })
+
+    test.each(['one piece', 'several'])('%s: the reply before it and the one after it are two', async (how) => {
+      const { chat, write, idOf } = await talk()
+      await write(says('Looking'))
+      chat.send(text('second'))
+      const sending = chat.sendNow(chat.queue[0].id)
+      await flush()
+      const lines = [line({ id: idOf('_session/steering'), result: { outcome: 'injected' } }), says('Both,'), says(' then.')]
+      await write(...(how === 'one piece' ? [lines.join('')] : lines))
+      await sending
+      expect(shown(chat)).toEqual(['user: first', 'reply: Looking', 'user: second', 'reply: Both, then.'])
+      expect(chat.queue).toEqual([])
+    })
+
+    test('one piece, but the turn was over: it is the next message', async () => {
+      const { chat, write, idOf } = await talk()
+      await write(says('Looking'))
+      chat.send(text('second'))
+      const sending = chat.sendNow(chat.queue[0].id)
+      await flush()
+      await write(line({ id: idOf('_session/steering'), result: { outcome: 'promptRequired' } }) + line({ id: idOf('session/prompt'), result: { stopReason: 'end_turn' } }))
+      await sending
+      expect(shown(chat)).toEqual(['user: first', 'reply: Looking', 'user: second'])
+      expect(chat.phase.kind).toBe('working')
+    })
+  })
+
   test('a message that was on its way when the reply was stopped is told of again', async () => {
     const { chat, clients } = await started({
       setUp: (client) => (client.steering = async () => {
@@ -147,6 +213,18 @@ describe('ChatConversation', () => {
     chat.sendQueued()
     await flush()
     expect(clients[0].lastPrompt).toBe('second')
+  })
+
+  test('what the agent never got is told once when the chat is over, with what goes along', async () => {
+    const { chat } = await started()
+    const image = { kind: 'image', name: 'x.png', mimeType: 'image/png', data: 'AA' } as const
+    const note = { kind: 'note', path: 'Notes/a.md', name: 'a' } as const
+    chat.send({ text: 'second', attachments: [image] })
+    chat.send({ text: 'third', attachments: [note] })
+    chat.end()
+    expect(chat.takeUndelivered()).toEqual({ text: 'second\nthird', attachments: [image, note] })
+    expect(chat.takeUndelivered()).toBeUndefined()
+    expect(chat.queue).toEqual([])
   })
 
   test('notes and images go along as the agent takes them', async () => {
@@ -236,6 +314,108 @@ describe('ChatConversation', () => {
     await flush()
     expect(shown(chat)).toEqual(['user: asked', 'reply: answered', 'user: and now?'])
     expect(clients[0].lastPrompt).toBe('and now?')
+  })
+
+  test('a message sent while the agent starts is on screen at once, and goes first', async () => {
+    const { chat, clients } = fakeConversation({
+      sessionId: 'old',
+      shown: [{ kind: 'user', id: 1, text: 'asked', attachments: [] }, { kind: 'reply', id: 2, text: 'answered' }],
+    })
+    chat.start()
+    chat.send(text('and now?'))
+    chat.send(text('and then?'))
+    expect(chat.phase.kind).toBe('opening')
+    expect(shown(chat)).toEqual(['user: asked', 'reply: answered', 'user: and now?'])
+    expect(chat.queue.map((draft) => draft.text)).toEqual(['and then?'])
+    await flush()
+    expect(clients).toHaveLength(1)
+    expect(clients[0].prompts).toHaveLength(1)
+    expect(clients[0].lastPrompt).toBe('and now?')
+    clients[0].finish()
+    await flush()
+    expect(clients[0].lastPrompt).toBe('and then?')
+    expect(shown(chat)).toEqual(['user: asked', 'reply: answered', 'user: and now?', 'user: and then?'])
+  })
+
+  test('a message sent before the agent replays the conversation comes after it, and is logged once', async () => {
+    const events: AiStreamEvent[] = []
+    const { chat, clients } = fakeConversation({
+      sessionId: 'old',
+      history: [{ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'answered' } }],
+      onEvent: (event) => events.push(event),
+    })
+    chat.start()
+    chat.send(text('and now?'))
+    expect(shown(chat)).toEqual(['user: and now?'])
+    await flush()
+    expect(shown(chat)).toEqual(['reply: answered', 'user: and now?'])
+    expect(clients[0].lastPrompt).toBe('and now?')
+    expect(events.filter(({ kind }) => kind === 'user-text')).toHaveLength(1)
+  })
+
+  test('a command goes out alone, also when it is chosen before the agent has named its commands', async () => {
+    const commands = [{ name: 'review', description: 'Review' }]
+    const { clients: [other] } = await started()
+    other.events.onUpdate({ sessionUpdate: 'available_commands_update', availableCommands: commands })
+
+    const { chat, clients } = fakeConversation({ instructions: async () => 'Rules' })
+    chat.start()
+    expect(chat.commands).toEqual(commands)
+    chat.send(text('/review'))
+    await flush()
+    expect(clients[0].prompts).toEqual([[{ type: 'text', text: '/review' }]])
+    clients[0].finish()
+    await flush()
+    chat.send(text('and now?'))
+    await flush()
+    expect(JSON.stringify(clients[0].prompts[1])).toContain('Rules')
+  })
+
+  test('a message sent in the middle of the replay waits for its end', async () => {
+    const { chat, clients } = fakeConversation({
+      sessionId: 'old',
+      setUp: (client) => {
+        client.resumeSession = async () => {
+          client.say('ans')
+          chat.send(text('and now?'))
+          client.say('wered')
+          return { replayed: true }
+        }
+      },
+    })
+    chat.start()
+    await flush()
+    expect(shown(chat)).toEqual(['reply: answered', 'user: and now?'])
+    expect(clients[0].lastPrompt).toBe('and now?')
+  })
+
+  test('an agent that refuses the conversation leaves on screen what was there and what was sent, which goes out once it does not', async () => {
+    let refuses = true
+    const { chat, clients } = fakeConversation({
+      sessionId: 'old',
+      shown: [{ kind: 'user', id: 1, text: 'asked', attachments: [] }, { kind: 'reply', id: 2, text: 'answered' }],
+      recheckShown: async () => null,
+      history: [{ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'said again' } }],
+      setUp: (client) => { if (refuses) client.failSession = new AcpRequestError(-32000, 'no such session') },
+    })
+    chat.start()
+    chat.send(text('and now?'))
+    chat.send(text('and then?'))
+    await flush()
+    expect(chat.phase.kind).toBe('interrupted')
+    expect(shown(chat)).toEqual(['user: asked', 'reply: answered', 'user: and now?', 'notice: no such session'])
+    expect(chat.queue.map((draft) => draft.text)).toEqual(['and then?'])
+
+    refuses = false
+    const before = chat.items.map(({ id }) => id)
+    chat.goOn('Go on')
+    await flush()
+    expect(shown(chat)).toEqual(['reply: said again', 'user: and now?'])
+    // They are drawn as new ones, after one another.
+    expect(chat.items.filter(({ id }) => before.includes(id))).toEqual([])
+    clients[1].finish()
+    await flush()
+    expect(clients.flatMap(({ prompts }) => prompts).map(([block]) => block)).toEqual([{ type: 'text', text: 'and now?' }, { type: 'text', text: 'and then?' }])
   })
 
   test('an agent that cannot show the past conversation says so', async () => {
@@ -360,6 +540,51 @@ describe('ChatConversation', () => {
     expect(clients[1].lastPrompt).toBe('first')
   })
 
+  test('a message that was refused for the sign-in is not one the agent has', async () => {
+    const { chat, clients } = await started()
+    clients[0].finish()
+    await flush()
+    chat.send(text('second'))
+    await flush()
+    clients[0].fail(new AcpAuthRequiredError('expired', []))
+    await flush()
+    chat.end()
+    expect(chat.takeUndelivered()?.text).toBe('second')
+  })
+
+  test.each(['its note', 'the instructions'])('a message is not one the agent has while %s is read', async (what) => {
+    const note = { kind: 'note', path: 'a.md', name: 'a' } as const
+    const reads: (() => void)[] = []
+    const read = (which: string) => (): Promise<string> => (which === what ? new Promise((resolve) => reads.push(() => resolve(which))) : Promise.resolve(which))
+    const open = async () => {
+      const made = fakeConversation({ readNote: read('its note'), instructions: read('the instructions') })
+      made.chat.start()
+      await flush()
+      made.chat.send({ text: 'first', attachments: [note] })
+      await flush()
+      return made
+    }
+
+    const ended = await open()
+    ended.chat.end()
+    reads.splice(0).forEach((done) => done())
+    await flush()
+    expect(ended.chat.takeUndelivered()).toEqual({ text: 'first', attachments: [note] })
+    expect(ended.clients[0].prompts).toHaveLength(0)
+
+    const { chat, clients } = await open()
+    clients[0].die()
+    reads.splice(0).forEach((done) => done())
+    await flush()
+    chat.goOn('Go on')
+    await flush()
+    reads.splice(0).forEach((done) => done())
+    await flush()
+    expect(shown(chat)).toEqual(['user: first'])
+    expect(clients.map(({ prompts }) => prompts.length)).toEqual([0, 1])
+    expect(JSON.stringify(clients[1].prompts)).toMatch(/first.*its note.*the instructions/u)
+  })
+
   test('an error of one turn is shown and the conversation goes on', async () => {
     const { chat, clients } = await started()
     clients[0].fail(new AcpRequestError(-32603, 'Overloaded'))
@@ -410,11 +635,12 @@ describe('ChatConversation', () => {
     expect(shown(chat)).toEqual(['user: first'])
   })
 
-  test('ended while the agent is still starting: nothing is left running', async () => {
+  test('ended while the agent is still starting: nothing is left running, and what it was started with is not taken for the words of the user', async () => {
     const { chat, clients } = fakeConversation()
     chat.start(text('first'))
     chat.end()
     await flush()
+    expect(chat.takeUndelivered()).toBeUndefined()
     expect(clients.filter((client) => !client.stopped)).toEqual([])
     expect(chat.phase.kind).toBe('ended')
   })

@@ -30,6 +30,8 @@ interface Draft {
   isSent: boolean
   /** The person closed what it was in. */
   isGone: boolean
+  /** That was the whole pane. */
+  isClosed?: boolean
 }
 
 const SETTLE_MS = 400
@@ -53,7 +55,10 @@ class Run {
   private readonly told = new Set<string>()
   /** The tab that is asked about before it is closed. */
   private closing: string | null = null
+  private closingPane: Pane | undefined
   private aliveBefore: AgentProcess[] = []
+  /** Something was still waited for before the action. */
+  private wasWaiting = false
   /** Why the screen of each terminal was drawn anew last. */
   private redrawn = 'nothing'
   private keysBefore = new Map<FakeShell, number>()
@@ -129,9 +134,40 @@ class Run {
         this.mark()
       }
     }
+    await this.openWhatWasClosed()
     this.lookForDrafts()
     this.lookForCommands(true)
     await this.closeTerminals()
+  }
+
+  /** What was sent is also in a chat that has no tab: one that was cut off, or closed in the middle. */
+  private async openWhatWasClosed(): Promise<void> {
+    const { world } = this
+    const at = (isMiddle: boolean): Pane | undefined => world.panes.find((pane) => pane.isMiddle === isMiddle)
+    const isMissing = (isMiddle: boolean): boolean =>
+      this.drafts.some((draft) => draft.isSent && !draft.isGone && draft.pane.isMiddle === isMiddle && !this.seen.has(draft) && !this.readerOf(draft))
+    const open = async (pane: Pane, act: () => Promise<unknown>): Promise<void> => {
+      while (world.pane !== pane) await this.step('pane:other', this.at + 1)
+      await act()
+      this.mark()
+    }
+    const middle = at(true)
+    for (const step of ['past', 'past:first', 'new'] as const) {
+      if (middle && isMissing(true)) await open(middle, () => this.step(step, this.at + 1))
+    }
+    const right = at(false)
+    if (!right || !isMissing(false)) return
+    const rows = Array.from(right.el.querySelectorAll<HTMLElement>('[data-run], [data-session]'), ({ dataset: { run, session } }) => (run ? `[data-run="${run}"]` : `[data-session="${session ?? ''}"]`))
+    for (const row of rows) {
+      await open(right, async () => {
+        right.find(`${row} .ai-chat__row-self`)?.click()
+        await world.pass(SETTLE_MS)
+      })
+    }
+  }
+
+  private readerOf(draft: Draft): AgentProcess | undefined {
+    return this.world.processes.find(({ sent }) => sent.some((text) => text.includes(draft.word)))
   }
 
   /** 1: whatever happened, each terminal can be stopped with the × of its tab. */
@@ -155,6 +191,7 @@ class Run {
   private before(): void {
     const { world } = this
     this.aliveBefore = world.processes.filter(({ isAlive }) => isAlive)
+    this.wasWaiting = world.waits.some(({ what }) => what !== 'steer')
     this.keysBefore = new Map(world.broker.shells.map((shell) => [shell, shell.keys.length]))
     this.named = new Set(world.panes.flatMap(({ tabs }) => tabs.filter(({ name }) => !/^Terminal(?: \d+)?$/u.test(name)).map(({ id }) => id)))
   }
@@ -165,9 +202,18 @@ class Run {
     if (['close', 'reload', 'off'].includes(name)) {
       this.wanted.clear()
       // What was being written goes with the pane.
-      for (const draft of this.drafts) if (!world.panes.includes(draft.pane) || name === 'off') draft.isGone = true
+      for (const draft of this.drafts) {
+        const wasGone = draft.isGone
+        if (!world.panes.includes(draft.pane) && !draft.isGone) draft.isClosed = name === 'close'
+        if (!world.panes.includes(draft.pane) || name === 'off') draft.isGone = true
+        // What was sent is kept with its chat.
+        const pane = name === 'close' ? undefined : world.panes.find(({ isMiddle }) => isMiddle === draft.pane.isMiddle)
+        if (pane && draft.isSent && !wasGone && !this.wasWaiting) Object.assign(draft, { pane, isGone: false })
+      }
     }
     if (!pane) return
+    // What was written with a Bot is there again with its pane.
+    if (name === 'middle') for (const draft of this.drafts) if (draft.pane.isMiddle && draft.isClosed) Object.assign(draft, { pane, isGone: false, isClosed: false })
     // A command of the middle goes to a terminal on the right.
     const at = pane.isMiddle && command !== undefined ? world.rightPanes[0] : pane
     if (at && wanted !== undefined && world.manager) {
@@ -175,19 +221,27 @@ class Run {
       this.wanted.set(at, isMade ? { tab: at.shown } : wanted)
       this.wantedBy.set(at, name)
     }
-    if (closed !== undefined) this.closing = closed
+    if (closed !== undefined) Object.assign(this, { closing: closed, closingPane: pane })
     // The list, or the tab beside it, is what comes then.
     if (name === 'yes') this.wanted.set(pane, null)
     const isClosed = closed === undefined ? name === 'yes' : !world.confirm || !pane.tabs.some(({ id }) => id === closed)
     if (this.closing !== null && isClosed) {
       // What comes in its place is not of the person's choice.
       this.wanted.set(pane, null)
-      for (const draft of this.drafts) if (this.isSame(draft.tab, this.closing) && draft.pane.isMiddle === pane.isMiddle) draft.isGone = true
+      // One that was sent, but that its AI never got, is not closed with its row.
+      const isRow = name === 'row:close' || name === 'yes' || pane.isMiddle
+      const at = this.closingPane ?? pane
+      for (const draft of this.drafts) {
+        if (!this.isSame(draft.tab, this.closing)) continue
+        if (draft.pane.isMiddle === at.isMiddle) draft.isGone = !(isRow && draft.isSent)
+        // It is looked for where the chat was closed, wherever it was sent.
+        else if (isRow && draft.isSent) draft.pane = at
+      }
       this.closing = null
     }
     if (command !== undefined) this.commands.push({ text: command, at: Date.now() })
     if (wrote !== undefined) this.drafts.push({ word: wrote, tab: pane.shown, pane, leftBy: null, lostTab: false, isCovered: false, isSent: false, isGone: false })
-    if (sent) for (const draft of this.drafts) if (draft.leftBy === null && this.isSame(draft.tab, pane.shown)) draft.isSent = true
+    if (sent) for (const draft of this.drafts) if (draft.leftBy === null && !draft.isGone && this.isSame(draft.tab, pane.shown)) draft.isSent = true
     if (typed !== undefined) {
       const shell = this.world.shellOf(pane.shown)
       broker.tick()
@@ -265,11 +319,14 @@ class Run {
     for (const process of world.processes) {
       const chat = process.session?.id
       if (!process.isAlive || chat === undefined) continue
+      if (world.processes.some((other) => other !== process && other.isAlive && !other.isNew && other.session?.id === chat && other.sent.length > 0)) this.tell('2:two AIs in one chat', chat, chat)
       if (process.sent.length > 0) {
         const isListed = world.rightPanes.every((pane) =>
           Array.from(pane.el.querySelectorAll<HTMLElement>('[data-run]')).some((row) => this.chatOf(row.dataset['run'] ?? '') === chat),
         )
         if (!isListed) this.tell('2:an AI that runs is not in the list', chat, chat)
+      } else if (!process.isNew && process.couldRead) {
+        this.tell('8:an AI starts only to look at a chat', chat, chat)
       } else if (!process.isNew && !open.includes(chat) && !this.told.has(chat)) {
         this.told.add(chat)
         const isLate = world.panes.length === 0 && action.startsWith('late')
@@ -349,8 +406,9 @@ class Run {
     const cause = draft.isSent ? 'it could not be sent' : kindOf(this.action)
     Object.assign(draft, { leftBy: null, lostTab: false, isSent: false, isCovered: false })
     if (this.isSame(draft.tab, pane.shown)) return
-    // An empty new chat that is left for another new one hands over what was being written.
-    if (!this.isEmptyChat(draft.tab) || !this.isEmptyChat(pane.shown)) {
+    // An empty new chat that is left for another new one hands over what was being written, and so does one whose file is gone.
+    const isHandedOver = this.isEmptyChat(draft.tab) || (this.isRefused && this.isGoneChat(pane, draft.tab))
+    if (!isHandedOver || !this.isEmptyChat(pane.shown)) {
       this.tell(`5:in another chat after ${cause}`, `${draft.word} of ${this.chatOf(draft.tab)} in ${this.chatOf(pane.shown)}`)
       // It may be in both now: told once.
       this.drafts = this.drafts.filter((each) => each !== draft)
@@ -361,10 +419,12 @@ class Run {
 
   /** Once every tab was opened: a draft that was in none of them is lost, one that was sent is with its AI. */
   private lookForDrafts(): void {
-    const { processes, panes } = this.world
+    const { panes, processes } = this.world
     for (const draft of this.drafts) {
+      if (processes.flatMap(({ messages }) => messages).filter((text) => text.includes(draft.word)).length > 1) this.tell('5:sent twice', draft.word)
+      if (this.readerOf(draft) && panes.some(({ input }) => input?.value.includes(draft.word))) this.tell('5:in the input, though its AI has it', draft.word)
       if (this.seen.has(draft)) continue
-      const reader = processes.find(({ sent }) => sent.some((text) => text.includes(draft.word)))
+      const reader = this.readerOf(draft)
       if (reader && reader.session?.id !== this.chatOf(draft.tab)) this.tell('5:sent to another chat', draft.word)
       if (reader || draft.isGone) continue
       const waits = panes.some(({ el }) => Array.from(el.querySelectorAll('.ai-chat__queued-text')).some(({ textContent }) => textContent?.includes(draft.word)))
@@ -377,7 +437,11 @@ class Run {
   /** Notes what the tab that was just opened has. */
   private mark(): void {
     const { pane } = this.world
-    const all = `${pane?.input?.value ?? ''}${Array.from(pane?.el.querySelectorAll('.ai-chat__queued-text') ?? [], ({ textContent }) => textContent).join('')}`
+    // One that was cut off says it among the messages, until it is gone on with.
+    const { manager } = this.world
+    const isCutOff = manager?.getRuns().some(({ id, status }) => status === 'interrupted' && this.isSame(manager.getConversation(id)?.sessionId ?? id, pane?.shown ?? ''))
+    const texts = `.ai-chat__queued-text${isCutOff ? ', .ai-chat__user-text' : ''}`
+    const all = `${pane?.input?.value ?? ''}${Array.from(pane?.el.querySelectorAll(texts) ?? [], ({ textContent }) => textContent).join('')}`
     for (const draft of this.drafts) if (all.includes(draft.word)) this.seen.add(draft)
   }
 
@@ -473,5 +537,7 @@ export async function run(steps: readonly Step[]): Promise<{ broken: Broken[]; d
     else idle ??= index
   }
   await run.finish()
+  // The panes of the next window are not to find those of this one.
+  while (run.world.panes.length > 0) run.world.closePane()
   return { broken: run.broken, did, idle }
 }

@@ -20,7 +20,10 @@ class Waits {
   /** Returns how to let it go on; with an error, it fails. */
   hold(name: string): (error?: Error) => Promise<void> {
     let answer!: (error?: Error) => void
-    this.held.set(name, new Promise<void>((resolve, reject) => (answer = (error) => (error ? reject(error) : resolve()))))
+    const held = new Promise<void>((resolve, reject) => (answer = (error) => (error ? reject(error) : resolve())))
+    // Nobody may be waiting for it any more.
+    held.catch(() => undefined)
+    this.held.set(name, held)
     return async (error) => {
       this.held.delete(name)
       answer(error)
@@ -54,7 +57,8 @@ function talk(sessionId: string, items: readonly unknown[]): FakeTalk {
     send(draft: ChatDraft) {
       made.sent.push(draft.text)
       made.items.push({ id: made.items.length + 1, kind: 'user', text: draft.text, attachments: [] })
-      made.phase = { kind: 'working' }
+      if (made.phase.kind !== 'opening') made.phase = { kind: 'working' }
+      changed.forEach((listener) => listener())
     },
   }
   return made
@@ -71,6 +75,8 @@ export class ChatPane {
   readonly talks = new Map<string, FakeTalk>()
   /** The AIs that were started to look at a past chat. */
   readonly looked: FakeTalk[] = []
+  /** Chats that can be read without their AI. */
+  readonly recorded = new Set<string>()
   /** Chats whose file is gone. */
   readonly gone = new Set<string>()
   /** What runs in each shell: undefined at its prompt, null when that cannot be told. */
@@ -90,9 +96,17 @@ export class ChatPane {
   private readonly bot = `bot-${(panes += 1)}`
   shells: 'supported' | 'unsupported' = 'supported'
   readonly replies = new Map<string, string>()
-  /** What becomes of the task a past chat was of: undefined when it was of none, null when it did not start. */
-  taskOutcome: undefined | null
+  /** What becomes of the task a past chat was of: its run, undefined when it was of none, null when it did not start. */
+  taskOutcome: string | undefined | null
   view!: ChatView
+  private readonly app = {
+    vault: { adapter: {} },
+    metadataCache: { on: (_name: string, listener: () => void) => (notesChanged.add(listener), () => notesChanged.delete(listener)) },
+    workspace: { on: () => ({}), offref: () => undefined, getMostRecentLeaf: () => null, iterateAllLeaves: () => undefined, getLeavesOfType: () => (this.isOpen ? [{ view: this.view }] : []) },
+    loadLocalStorage: (key: string) => stored.get(key) ?? null,
+    saveLocalStorage: (key: string, value: unknown) => void stored.set(key, value),
+  } as unknown as App
+  isOpen = false
   private readonly changed = new Set<(record: AiRunRecord, change: string) => void>()
   private sharedChanged = (): void => undefined
   private count = 0
@@ -105,16 +119,18 @@ export class ChatPane {
     })
   }
 
-  /** With `openTabs`, the chats with the Bot in the middle, of which these are open. */
-  async open(openTabs?: string[]): Promise<this> {
-    if (openTabs && !stored.has(BOT_TABS)) stored.set(BOT_TABS, { [this.bot]: { ids: openTabs, active: openTabs[0] } })
-    this.view = new ChatView({ app } as unknown as WorkspaceLeaf, this.host(), openTabs && { id: this.bot, room: BOT })
+  /** With `openTabs`, the chats with the Bot in the middle, of which these are open; or those with another Bot. */
+  async open(openTabs?: string[], other?: { id: string; room: string }): Promise<this> {
+    if (openTabs && !other && !stored.has(BOT_TABS)) stored.set(BOT_TABS, { [this.bot]: { ids: openTabs, active: openTabs[0] } })
+    this.view = new ChatView({ app: this.app } as unknown as WorkspaceLeaf, this.host(), openTabs && (other ?? { id: this.bot, room: BOT }))
+    this.isOpen = true
     void this.view.onOpen()
     await settle()
     return this
   }
 
   async close(): Promise<void> {
+    this.isOpen = false
     await this.view.onClose()
     this.view.unload()
   }
@@ -133,6 +149,11 @@ export class ChatPane {
 
   private get activeTab(): string | null | undefined {
     return this.view.contentEl.querySelector('.ai-chat__open-tab.is-active .ai-chat__open-tab-name')?.textContent
+  }
+
+  /** What was said in the chat on screen, and below it what its AI does. */
+  get talk(): string[] {
+    return Array.from(this.view.contentEl.querySelectorAll('.ai-chat__user-text, .ai-chat__reply, .ai-chat__working'), (el) => el.textContent ?? '')
   }
 
   get tabs(): string[] {
@@ -237,13 +258,31 @@ export class ChatPane {
 
   /** An agent tells how much of the plan is used up, in percent. */
   async use(usedPercent: number): Promise<void> {
-    getAiQuotas(app).set('claude', { pools: [{ poolId: 'plan', state: 'available', meters: [{ meterId: 'week', window: 'P7D', usedPercent }] }] })
+    getAiQuotas(this.app).set('claude', { pools: [{ poolId: 'plan', state: 'available', meters: [{ meterId: 'week', window: 'P7D', usedPercent }] }] })
     await settle(400)
   }
 
   async changeShared(shared: SharedChat[]): Promise<void> {
     this.shared = shared
     this.sharedChanged()
+    await settle()
+  }
+
+  /** AI is turned off in the settings: what runs is cut off. */
+  async turnOff(): Promise<void> {
+    this.manager = undefined
+    for (const [id, record] of this.runs) {
+      record.status = 'interrupted'
+      const made = this.talks.get(id)
+      if (made) Object.assign(made, { isAlive: false, phase: { kind: 'ended' } })
+    }
+    if (this.isOpen) this.view.onAiTaskSettingsChanged()
+    await settle()
+  }
+
+  async turnOn(): Promise<void> {
+    this.manager = this.newManager()
+    if (this.isOpen) this.view.onAiTaskSettingsChanged()
     await settle()
   }
 
@@ -268,7 +307,7 @@ export class ChatPane {
 
   private host(): ChatViewHost {
     return {
-      app,
+      app: this.app,
       recordsFolder: () => 'TaskChute/Log',
       manager: () => this.manager,
       settings: () => ({ aiTaskEnabledHosts: ['claude'] }) as ReturnType<ChatViewHost['settings']>,
@@ -276,7 +315,7 @@ export class ChatPane {
         await this.waits.of('task')
         return this.taskOutcome
       },
-      stop: (record) => Promise.resolve(this.manager.stopRun(record.id)),
+      stop: (record) => Promise.resolve(this.manager?.stopRun(record.id)),
       openSettings: () => undefined,
       projects: () => [],
       projectName: () => undefined,
@@ -290,7 +329,7 @@ export class ChatPane {
     }
   }
 
-  readonly manager = this.newManager()
+  manager: AiTaskManager | undefined = this.newManager()
 
   private newManager(): AiTaskManager {
     let viewed: FakeTalk | null = null
@@ -311,17 +350,23 @@ export class ChatPane {
       getRuns: () => Array.from(this.runs.values()),
       getRun: (id: string) => this.runs.get(id),
       getConversation: (id: string) => this.talks.get(id),
-      viewConversation: ({ sessionId }: { sessionId: string }) => {
+      readPastChat: async ({ id }: AgentSessionListItem) => {
+        await this.waits.of(`read ${id}`)
+        return this.recorded.has(id) ? { items: [] } : null
+      },
+      viewConversation: ({ sessionId }: { sessionId: string }, found: unknown) => {
         if (viewed?.sessionId === sessionId) return viewed
         endViewed()
         viewed = talk(sessionId, [question(sessionId), reply(this.replies.get(sessionId) ?? 'Done')])
+        if (found) Object.assign(viewed, { isAlive: false, phase: { kind: 'ended' } })
         this.looked.push(viewed)
         return viewed
       },
       closeViewedConversation: endViewed,
       resumeAgentSession: async ({ sessionId, name }: { sessionId: string; name: string }) => {
         await this.waits.of(`resume ${sessionId}`)
-        this.addRun(`run of ${sessionId}`, name, sessionId)
+        if (this.manager !== (manager as unknown)) throw new Error('AiTaskManager has been disposed')
+        this.addRun(`run of ${sessionId}`, name, sessionId).phase = { kind: 'opening' }
         if (viewed?.sessionId === sessionId) endViewed()
         return this.runs.get(`run of ${sessionId}`)
       },
@@ -390,19 +435,11 @@ const stored = new Map<string, unknown>()
 /** Told when a note was written. */
 const notesChanged = new Set<() => void>()
 
-const app = {
-  vault: { adapter: {} },
-  metadataCache: { on: (_name: string, listener: () => void) => (notesChanged.add(listener), () => notesChanged.delete(listener)) },
-  workspace: { on: () => ({}), offref: () => undefined, getMostRecentLeaf: () => null, iterateAllLeaves: () => undefined },
-  loadLocalStorage: (key: string) => stored.get(key) ?? null,
-  saveLocalStorage: (key: string, value: unknown) => void stored.set(key, value),
-} as unknown as App
-
 /** The entries of the menu that was opened last. */
 const menu = new Map<string, () => void>()
 
-type ListHost = { openPast(item: AgentSessionListItem): void; openActive(runId: string): void; openElsewhere(id: string): void }
-const list = (): ListHost => jest.requireMock<{ ChatList: { host: ListHost } }>('@/features/ai-task/ui/chat/ChatList').ChatList.host
+export type ListHost = { openPast(item: AgentSessionListItem): void; openActive(runId: string): void; openElsewhere(id: string): void; close(chat: { runId: string; title: string }): void; createIn(project: string): void }
+export const list = (): ListHost => jest.requireMock<{ ChatList: { host: ListHost } }>('@/features/ai-task/ui/chat/ChatList').ChatList.host
 
 /** The list draws beside the tabs, and decides nothing of what is tested here. */
 export function fakeChatList(): unknown {
