@@ -62,6 +62,11 @@ class Scene {
     return this.obsidian.page
   }
 
+  /** The last message the fake AI was sent. */
+  get lastAsked(): string {
+    return this.agent.messages().at(-1) ?? ""
+  }
+
   get asked(): number {
     return this.agent.messages().length
   }
@@ -125,6 +130,20 @@ class Scene {
     }, [this.task, this.firstDay, startTime] as const)
     await expect.poll(() => this.note()).toMatchObject({ ai_task: true, ai_task_session: true, isRoutine: true, scheduled_time: startTime })
     await openTaskChute(page)
+  }
+
+  /** What the task's edit dialog writes for a prompt: the lines between the markers of the note (AiTaskEditService). */
+  async writePrompt(prompt: string): Promise<void> {
+    const written = await this.page.evaluate(([task, text]) => {
+      const [start, end] = ["<!-- taskchute-ai-prompt:start -->\n", "<!-- taskchute-ai-prompt:end -->"]
+      const app = window.app as unknown as {
+        vault: { getAbstractFileByPath(path: string): unknown; process(file: unknown, change: (note: string) => string): Promise<string> }
+      }
+      return app.vault.process(app.vault.getAbstractFileByPath(task), (note) =>
+        `${note.slice(0, note.indexOf(start) + start.length)}${text}\n${note.slice(note.indexOf(end))}`)
+    }, [this.task, prompt] as const)
+    expect(written).toContain(`prompt:start -->\n${prompt}\n<!-- taskchute-ai-prompt:end`)
+    expect(written).toContain("ai_task_session: true")
   }
 
   /** The properties of the task's note, as Obsidian has read them. */
@@ -369,7 +388,7 @@ test("b-replying", async ({ obsidian, home }) => {
   }
 })
 
-// The same before and after the change: the row reopens a conversation, and is nothing to start at its time.
+// The same before and after the change: the chat that is open goes on at the start time, and no AI starts.
 test("b-session", async ({ obsidian, home }) => {
   test.setTimeout(150_000)
   const scene = new Scene(obsidian, writeFakeAgent(home!, { turns: [DONE] }), "b-session")
@@ -395,6 +414,39 @@ test("b-session", async ({ obsidian, home }) => {
   const later = await scene.look("start-time")
   expect(later).toMatchObject({ row: "idle", asked: 1, timers, logged: [], runs: ["running"], notices: [], front: inFront })
   await expect(page.locator(".ai-chat__reply").last()).toContainText("材料は3つあります。")
+})
+
+// The same before and after the change: with its chat closed, the prompt that was written into the note starts.
+test("b-session-prompt", async ({ obsidian, home }) => {
+  test.setTimeout(150_000)
+  const prompt = "公開までの予定を書いてください。"
+  const scene = new Scene(obsidian, writeFakeAgent(home!, { turns: [DONE] }), "b-session-prompt")
+  await scene.startGoalSession("12:30")
+  const { page } = scene
+  const name = path.basename(scene.task, ".md")
+  await scene.writePrompt(prompt)
+  await expect.poll(() => rowState(taskRow(page, scene.task)), { timeout: 20_000 }).toBe("running")
+  expect(scene.asked).toBe(1)
+  expect(scene.lastAsked).not.toContain(prompt)
+  await page.locator(".ai-chat__open-tab.is-active .ai-chat__open-tab-close").click()
+  await page.locator(".taskchute-confirm-modal").getByRole("button", { name: "止めて閉じる" }).click()
+  await expect.poll(() => scene.timers()).toEqual([])
+
+  await scene.nextDay()
+  await expect.poll(() => rowState(taskRow(page, scene.task))).toBe("idle")
+  await scene.noticesGone()
+  await scene.wait(1, 40)
+  await scene.check()
+  await expect.poll(() => scene.asked, { timeout: 20_000 }).toBe(2)
+  await page.waitForTimeout(3_000)
+  await scene.check()
+  await page.waitForTimeout(3_000)
+  const later = await scene.look("start-time", { lastAsked: scene.lastAsked })
+  expect(later).toMatchObject({ row: "running", asked: 2, timers: [`${name} ${later.today}`] })
+  expect(later.runs.filter((status) => status === "running")).toHaveLength(1)
+  expect(later.logged).toHaveLength(1)
+  expect(later.notices.join()).not.toContain("いません")
+  expect(scene.lastAsked).toContain(prompt)
 })
 
 const LEFT: [name: string, turn: FakeStep[], said: string | null][] = [

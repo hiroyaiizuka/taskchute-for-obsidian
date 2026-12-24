@@ -204,26 +204,6 @@ index d4e42bca..dd78d187 100644
    assignNumber('endedAt')
    assignNumber('exitCode')
    assignNumber('cols')
-diff --git a/src/features/ai-task/services/AiTaskAmbientCandidateFinder.ts b/src/features/ai-task/services/AiTaskAmbientCandidateFinder.ts
-index 1efdd0fd..24a1aa23 100644
---- a/src/features/ai-task/services/AiTaskAmbientCandidateFinder.ts
-+++ b/src/features/ai-task/services/AiTaskAmbientCandidateFinder.ts
-@@ -1,5 +1,6 @@
- import type { App, TFile } from 'obsidian'
- 
-+import { isSessionTaskNote } from '@/features/goal/sessionTaskNote'
- import { RoutineService } from '@/features/routine/services/RoutineService'
- import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
- import { getScheduledTime } from '@/utils/fieldMigration'
-@@ -76,7 +77,7 @@ export function findAiTaskAmbientCandidates(
-       if (!rawFrontmatter || typeof rawFrontmatter !== 'object') continue
-       const frontmatter = rawFrontmatter as Record<string, unknown>
- 
--      if (!readAiTaskConfig(frontmatter)) continue
-+      if (!readAiTaskConfig(frontmatter) || isSessionTaskNote(frontmatter)) continue
-       if (readObsidianTaskLinkConfig(frontmatter)) continue
- 
-       if (frontmatter['isRoutine'] === true) {
 diff --git a/src/features/ai-task/services/AiTaskAmbientScheduler.ts b/src/features/ai-task/services/AiTaskAmbientScheduler.ts
 index 27c0fea6..cbe81d7f 100644
 --- a/src/features/ai-task/services/AiTaskAmbientScheduler.ts
@@ -372,7 +352,7 @@ index 493ded7c..a19eefec 100644
    timers?: AiRequestTimerInfo[]
    /** ambiguous: the tasks to choose from. */
 diff --git a/src/features/core/views/TaskChuteView.ts b/src/features/core/views/TaskChuteView.ts
-index 11d525cb..8f91c671 100644
+index 11d525cb..195385dc 100644
 --- a/src/features/core/views/TaskChuteView.ts
 +++ b/src/features/core/views/TaskChuteView.ts
 @@ -97,6 +97,7 @@ import { watchSessionTaskEnds } from "@/features/goal/sessionTaskEnd"
@@ -469,24 +449,25 @@ index 11d525cb..8f91c671 100644
      for (const path of uniquePaths) {
        const pathInstances = this.taskInstances.filter(
          (instance) => instance.task?.path === path,
-@@ -1458,9 +1474,10 @@ export class TaskChuteView
+@@ -1458,9 +1474,11 @@ export class TaskChuteView
        const manager = this.plugin.aiTaskManager
        if (!manager || this.plugin.aiTaskLifecycleActive === false) break
  
 +      const active = manager.getActiveRunForTask(path)
++      const isSession = isSessionTaskNote(representative.task.frontmatter)
        const alreadySatisfied = pathInstances.some(
          (instance) => instance.state !== 'idle',
 -      ) || Boolean(manager.getActiveRunForTask(path))
-+      ) || (active !== undefined && !(await this.isRunOfEarlierDay(active)))
++      ) || (active !== undefined && (isSession || !(await this.isRunOfEarlierDay(active))))
        if (alreadySatisfied) {
          satisfied.push(path)
          continue
-@@ -1475,11 +1492,17 @@ export class TaskChuteView
+@@ -1475,11 +1493,17 @@ export class TaskChuteView
          continue
        }
  
 -      const startedRun = await this.startAmbientAiInstance(target, manager)
-+      const earlier = await endEarlierDayRuns(this.plugin, path, active)
++      const earlier = isSession ? 'ended' : await endEarlierDayRuns(this.plugin, path, active)
 +      if (earlier !== 'ended') {
 +        if (earlier !== 'failed') waiting.push({ ...earlier, path, name: this.getInstanceDisplayTitle(target) })
 +        continue
@@ -501,7 +482,7 @@ index 11d525cb..8f91c671 100644
    }
  
    /** Mirror newly auto-started timers into an already-open visible view. */
-@@ -1969,11 +1992,11 @@ export class TaskChuteView
+@@ -1969,11 +1993,11 @@ export class TaskChuteView
      }
    }
  
@@ -517,7 +498,7 @@ index 11d525cb..8f91c671 100644
      const visibleTarget = this.findRunningInstanceForAiRun(record)
      if (visibleTarget) {
        await this.stopInstance(visibleTarget)
-@@ -2903,7 +2926,7 @@ export class TaskChuteView
+@@ -2903,7 +2927,7 @@ export class TaskChuteView
    /** Opens the last conversation of a session's task again; false when it did not start. */
    private async reopenSessionOf(file: TFile): Promise<boolean> {
      try {
@@ -526,7 +507,7 @@ index 11d525cb..8f91c671 100644
        if (runId) void showAiChatRun(this.app, runId)
        return runId !== null
      } catch (error: unknown) {
-@@ -3484,7 +3507,7 @@ export class TaskChuteView
+@@ -3484,7 +3508,7 @@ export class TaskChuteView
      // A start mirrored from a linked AI routine (AiTaskLinkSync) is not the
      // user's own start, so it does not run the task's actions (LEV-338).
      const isMirroredStart = this.aiTaskLinkSync.isSyncing(inst)
@@ -535,7 +516,7 @@ index 11d525cb..8f91c671 100644
      if (startedInstance && !isMirroredStart) {
        await this.runTaskActions(startedInstance)
      }
-@@ -3539,6 +3562,7 @@ export class TaskChuteView
+@@ -3539,6 +3563,7 @@ export class TaskChuteView
      // ■ may have been pressed meanwhile.
      if (preflight.kind !== 'ready' || !await this.isTimerSaved(row)) return 'not-started'
      const record = await this.startAiRunWithManager(row, manager, { show: true }, preflight.prepared)
@@ -987,18 +968,6 @@ index d15fe7fd..6ac9e59b 100644
 +    expect(await days.timedDays()).toEqual([await todayKey(page)])
    })
  })
-diff --git a/tests/features/ai-task/ai-task-ambient-candidate-finder.test.ts b/tests/features/ai-task/ai-task-ambient-candidate-finder.test.ts
-index f7e2f8cf..38335ae5 100644
---- a/tests/features/ai-task/ai-task-ambient-candidate-finder.test.ts
-+++ b/tests/features/ai-task/ai-task-ambient-candidate-finder.test.ts
-@@ -110,6 +110,7 @@ describe('AiTaskAmbientCandidateFinder', () => {
- 
-   test.each([
-     ['human task', { ai_task: false }],
-+    ['goal or project session, whose row reopens its chat', { ai_task_session: true }],
-     ['disabled routine', { routine_enabled: false }],
-     ['missing time', { scheduled_time: undefined }],
-     ['malformed time', { scheduled_time: '8' }],
 diff --git a/tests/features/ai-task/ai-task-ambient-scheduler.test.ts b/tests/features/ai-task/ai-task-ambient-scheduler.test.ts
 index 941581d7..0dce09e5 100644
 --- a/tests/features/ai-task/ai-task-ambient-scheduler.test.ts
@@ -1076,14 +1045,15 @@ index e588c4e5..d23a0d1f 100644
    const until = {
 diff --git a/tests/features/ai-task/ai-task-next-day.test.ts b/tests/features/ai-task/ai-task-next-day.test.ts
 new file mode 100644
-index 00000000..3e3f14ac
+index 00000000..d3fab372
 --- /dev/null
 +++ b/tests/features/ai-task/ai-task-next-day.test.ts
-@@ -0,0 +1,494 @@
+@@ -0,0 +1,520 @@
 +/**
 + * An AI task with a start time whose chat of an earlier day was left open
 + * (LEV-706). The numbers are those of the lines the change is held to.
 + */
++import { AiTaskEditService } from '@/features/ai-task/services/AiTaskEditService'
 +import type { AiRunRecord } from '@/features/ai-task/types'
 +import { resumeChatTask } from '@/features/goal/resumeSessionTask'
 +import { setObsidianLanguage } from '@tests/utils/locale'
@@ -1364,24 +1334,6 @@ index 00000000..3e3f14ac
 +    })
 +  })
 +
-+  test('it is of a goal or project session, whose row reopens it: it goes on with its timer, and no AI starts', async () => {
-+    days.app.aiTask('Report', 'tc-report', days.daily({ ai_task_session: true, scheduled_time: '08:30' }))
-+    await days.app.openView()
-+    const { instanceId, task } = days.app.row(REPORT)
-+    await days.app.startElsewhere(REPORT)
-+    await days.app.manager.startRun(task.file!, { mode: 'chat', instanceId })
-+    await flush()
-+    await days.leave('after the reply')
-+    const [session] = days.live()
-+    await days.nextDay()
-+    await days.check()
-+    expect(days.live().map(({ id }) => id)).toEqual([session.id])
-+    expect(days.prompts()).toEqual([1])
-+    expect(days.timers()).toEqual(['Report 16 09:00'])
-+    expect(days.logged()).toEqual([])
-+    expect(days.notices()).toEqual([])
-+  })
-+
 +  test('4. the human task it is linked to is still timed', async () => {
 +    const earlier = await firstDay()
 +    days.app.humanTask('Write', 'tc-write')
@@ -1420,6 +1372,49 @@ index 00000000..3e3f14ac
 +    expect(days.live().map(({ id }) => id)).toEqual([earlier.id])
 +    expect(days.timers()).toEqual(['Report 16 09:30'])
 +    expect(held()).toHaveLength(1)
++  })
++})
++
++describe('the row of a goal or project session', () => {
++  const PLAN = 'Write the plan in full'
++
++  /** It has a start time and a prompt of its own; its chat has replied on the first day. */
++  async function firstDayOfSession(): Promise<AiRunRecord> {
++    const file = days.app.vault.files.get(days.app.aiTask('Report', 'tc-report', days.daily({ ai_task_session: true })))!.file
++    await new AiTaskEditService(days.app.vault.app).save(file, '08:30', { host: 'claude', args: [], prompt: PLAN })
++    await days.app.openView()
++    const { instanceId } = days.app.row(REPORT)
++    await days.app.startElsewhere(REPORT)
++    await days.app.manager.startRun(file, { mode: 'chat', instanceId })
++    await flush()
++    await days.leave('after the reply')
++    return days.live()[0]
++  }
++
++  test('its open chat goes on with its timer at the start time, and that is all for the day', async () => {
++    const session = await firstDayOfSession()
++    await days.nextDay()
++    await days.check()
++    expect(days.live().map(({ id }) => id)).toEqual([session.id])
++    expect(days.prompts()).toEqual([1])
++    expect(days.timers()).toEqual(['Report 16 09:00'])
++    expect(days.logged()).toEqual([])
++    expect(days.notices()).toEqual([])
++
++    await days.close(session)
++    await days.check()
++    expect(days.prompts()).toEqual([1])
++  })
++
++  test.each([
++    ['closed', async (run: AiRunRecord) => { await days.close(run); await days.nextDay() }, ['Report 17 09:00']],
++    ['cut off as Obsidian closed, and its timer stays', () => days.reopen(), ['Report 16 09:00', 'Report 17 09:00']],
++  ])('its prompt starts at the start time when its chat was %s', async (_, end, timers) => {
++    await end(await firstDayOfSession())
++    await days.check()
++    expect(days.live()).toHaveLength(1)
++    expect(days.app.agents[days.app.agents.length - 1].prompts).toEqual([[{ type: 'text', text: PLAN }]])
++    expect(days.timers()).toEqual(timers)
 +  })
 +})
 +
