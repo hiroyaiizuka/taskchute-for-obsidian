@@ -22,7 +22,7 @@ jobs:
           - version: before
             subject: aa473b454dc9e8221199f0e85beac3ff57b1378d
           - version: after
-            subject: 49315cb3a2795206d1c02a291d8d5c83c27d4bbc
+            subject: 6c4cd2fede7ed179521b6623e04ee48eaac6ab29
           - name: claude
             tests: opening a past conversation
             waits: '{"boot":274,"initialize":7,"auth":54,"short":{"updates":13,"load":108},"long":{"updates":87,"load":155}}'
