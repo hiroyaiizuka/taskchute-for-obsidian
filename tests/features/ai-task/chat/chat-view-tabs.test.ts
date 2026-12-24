@@ -1164,6 +1164,38 @@ describe('the chats with a Bot, in the middle', () => {
     expect(said()).toContainEqual(expect.stringContaining('was not sent'))
   })
 
+  test('a message to a chat that nothing was sent in before is in it again, once it could not be started and another tab is open', async () => {
+    await pane.close()
+    const run = pane.addRun('E', '', 'session E')
+    await pane.open(['A', 'B'])
+    pane.view.openRun('E')
+    run.phase = { kind: 'ended' }
+    await pane.change('E', { status: 'interrupted' })
+    const start = pane.waits.hold('resume session E')
+    await pane.send('to E')
+    tab('B').click()
+    await settle()
+    await start(new Error('No agent'))
+    expect(pane.input.value).toBe('')
+    tab('E').click()
+    await settle()
+    expect(pane.input.value).toBe('to E')
+  })
+
+  test('a message that could not be sent is in its chat, once the Bot is looked at again before that is known', async () => {
+    const start = pane.waits.hold('resume A')
+    await pane.send('to A')
+    await pane.close()
+    await pane.open(['A', 'B'])
+    await start(new Error('No agent'))
+    expect(pane.input.value).toBe('to A')
+    tab('B').click()
+    await settle()
+    tab('A').click()
+    await settle()
+    expect(pane.input.value).toBe('to A')
+  })
+
   test('the terminals are left to the right pane, which says why one ended', async () => {
     pane.manager?.startShellSession({ name: 'Terminal' })
     await pane.change('shell 1', { status: 'failed', exitCode: null, terminalNotice: { kind: 'start-failed', message: 'Node.js was not found.', seq: 1 } })

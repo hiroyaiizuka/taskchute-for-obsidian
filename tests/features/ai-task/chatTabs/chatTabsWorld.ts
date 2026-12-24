@@ -36,12 +36,17 @@ interface Session {
   at: number
 }
 
+const updatesOf = (session: Session | undefined): SessionUpdate[] =>
+  (session?.said ?? []).map(({ by, text }) => ({ sessionUpdate: by === 'user' ? 'user_message_chunk' : 'agent_message_chunk', content: { type: 'text', text } }))
+
 /** The process of one agent. */
 export class AgentProcess extends FakeAcpClient {
   /** The conversation it opened; a new one has no messages yet. */
   session: Session | undefined
   isNew = false
   isWorking = false
+  /** What was said in the past chats could be read without it when it was started. */
+  readonly couldRead: boolean
   /** What the person sent to this process. */
   readonly sent: string[] = []
 
@@ -51,6 +56,7 @@ export class AgentProcess extends FakeAcpClient {
     options: ConstructorParameters<typeof FakeAcpClient>[0],
   ) {
     super(options)
+    this.couldRead = world.canRead
   }
 
   get isAlive(): boolean {
@@ -67,10 +73,7 @@ export class AgentProcess extends FakeAcpClient {
 
   async resumeSession(id: string): Promise<{ replayed: boolean }> {
     this.session = this.world.sessions.get(id)
-    for (const { by, text } of this.session?.said ?? []) {
-      const update = { sessionUpdate: by === 'user' ? 'user_message_chunk' : 'agent_message_chunk', content: { type: 'text', text } }
-      this.events.onUpdate(update as SessionUpdate)
-    }
+    for (const update of updatesOf(this.session)) this.events.onUpdate(update)
     return super.resumeSession(id)
   }
 
@@ -159,7 +162,7 @@ export class Pane {
 
 /** An answer the disk, or a timer that is saved, still owes. */
 export interface Wait {
-  what: 'file' | 'list' | 'instructions' | 'task start' | 'task stop'
+  what: 'file' | 'list' | 'instructions' | 'task start' | 'task stop' | 'start'
   during: string
   answer(works: boolean): void
 }
@@ -178,6 +181,8 @@ export class World {
   readonly botId = `bot-${(worlds += 1)}`
   manager: AiTaskManager | undefined
   isNarrow = false
+  /** What was said in the past chats can be read from the agents' files. */
+  canRead = false
   /** The action whose waits are kept until they are answered. */
   holding: string | null = null
   private readonly storage = new Map<string, unknown>()
@@ -415,7 +420,14 @@ export class World {
         getBotInstructions: () => Promise.resolve('You are a coach.'),
       },
     }
-    return new AiTaskManager(deps)
+    const manager = new AiTaskManager(deps)
+    const resume = manager.resumeAgentSession.bind(manager)
+    // Of a chat with a Bot nothing is waited for before.
+    manager.resumeAgentSession = async (options) => {
+      if (!(await this.wait('start'))) throw new Error('No agent')
+      return resume(options)
+    }
+    return manager
   }
 
   private disk(): SessionFileSystem {
@@ -426,7 +438,8 @@ export class World {
         const isFile = path.endsWith('.jsonl')
         // Asked of a file only right before its chat is opened.
         if (isFile && !(await this.wait('file'))) return null
-        return { size: 1, mtimeMs: 1, isDirectory: !isFile }
+        const { said = [] } = this.sessions.get(path.slice('/sessions/'.length, -'.jsonl'.length)) ?? {}
+        return { size: said.length + 1, mtimeMs: 1, isDirectory: !isFile }
       },
       readRange: () => Promise.resolve(''),
     }
@@ -444,6 +457,7 @@ export class World {
       },
       lastMessageAt: (_fs, file) => Promise.resolve(file.mtimeMs),
       summarize: (_fs, { id, path }) => Promise.resolve({ host, id, path, cwd: VAULT, title: this.sessions.get(id)?.said[0]?.text ?? id }),
+      conversationUpdates: (_fs, { id }) => Promise.resolve(this.canRead ? updatesOf(this.sessions.get(id)) : null),
       resumeArgs: () => [],
     }
   }

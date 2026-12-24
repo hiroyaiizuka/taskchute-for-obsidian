@@ -4,9 +4,11 @@ import { AcpAuthRequiredError, AcpExitError } from '@/features/ai-task/acp/AcpCl
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import { AgentSessionHistory, type AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
 import { claudeSessions } from '@/features/ai-task/sessions/claudeSessions'
+import { CHAT_THREADS_STORAGE_KEY, ChatThreadStore } from '@/features/ai-task/chat/ChatThreadStore'
 import { cursorSessions } from '@/features/ai-task/sessions/cursorSessions'
 import { SessionArchiveStore } from '@/features/ai-task/sessions/SessionArchiveStore'
 import type { ChatComposer } from '@/features/ai-task/ui/chat/ChatComposer'
+import type { ChatView } from '@/features/ai-task/ui/chat/ChatView'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { jsonl, memorySessionFs } from '@tests/features/ai-task/sessions/memorySessionFs'
 import { Device } from '../aiRunTurnsHarness'
@@ -32,6 +34,7 @@ const past = (title: string, host: 'claude' | 'cursor', n: number): AgentSession
   return { host, id, path, cwd: '/vault', title, archived: false, updatedAt: 1 }
 }
 /** Of the last, only its agent can tell what was said. */
+const BOT = 'Bots/Coach'
 const chats = { A: past('A', 'claude', 1), B: past('B', 'claude', 2), Closed: past('Closed', 'cursor', 3) }
 type Name = keyof typeof chats
 
@@ -58,6 +61,7 @@ class RealPane extends ChatPane {
     const { deps, manager } = this.device.openWindow()
     const sources = new Map([['claude', claudeSessions], ['cursor', cursorSessions]] as const)
     deps.sessionHistory = new AgentSessionHistory(this.files.fs, sources, new SessionArchiveStore({}))
+    deps.chatThreads = this.device.stored.has(CHAT_THREADS_STORAGE_KEY) ? new ChatThreadStore(this.device.storage()) : undefined
     const read = manager.readPastChat.bind(manager)
     manager.readPastChat = async (session) => {
       await this.waits.of('read')
@@ -65,6 +69,14 @@ class RealPane extends ChatPane {
     }
     if (deps.chat) deps.chat.createConversation = (options) => fakeConversation({ ...options, readNote: () => this.waits.of('note').then(() => 'text'), setUp: (client) => this.setUp(client) }).chat
     return manager
+  }
+
+  /** The chats that are with a Bot, and what its AI was given of a project in each. */
+  async meetBot(...names: Name[]): Promise<void> {
+    const threads = names.map((name) => ({ id: name, host: chats[name].host, sessionId: chats[name].id, name, bot: BOT, startedAt: 1, passed: [{ kind: 'memory', path: `Bots/${name}.md` }] }))
+    this.device.stored.set(CHAT_THREADS_STORAGE_KEY, { version: 1, threads })
+    await this.turnOff()
+    await this.turnOn()
   }
 
   /** Puts a note in the message that is being written. */
@@ -927,5 +939,108 @@ describe('what the user did not write', () => {
     await pane.press('A')
     await settle(100)
     expect(pane.input.value).toBe('')
+  })
+})
+
+describe('the chats with a Bot, in the middle', () => {
+  let right: ChatView
+  let middle: ChatView
+  const at = (view: ChatView): RealPane => Object.assign(pane, { view })
+  const sent = ['one', 'two']
+  const found = (): string[] => pane.words.filter((text) => sent.includes(text))
+  const tab = async (id: string, part = 'open'): Promise<void> => {
+    const button = middle.contentEl.querySelector<HTMLElement>(`[data-chat="${id}"] > .ai-chat__tab-${part}`)
+    if (!button) throw new Error(`No tab "${id}"`)
+    button.click()
+    await settle(500)
+  }
+  const middleTabs = (): string[] => Array.from(middle.contentEl.querySelectorAll('.ai-chat__tab-name'), (el) => el.textContent ?? '')
+  const talkToBot = async (): Promise<void> => {
+    const start = middle.contentEl.querySelector<HTMLElement>('.ai-chat__start-button') ?? middle.contentEl.querySelector<HTMLElement>('.ai-chat__tab-row > [aria-label="New chat"]')
+    start?.click()
+    await settle(500)
+  }
+  const begin = async (...open: string[]): Promise<void> => {
+    await pane.meetBot('A', 'B', 'Closed')
+    right = pane.view
+    await pane.open(open)
+    middle = pane.view
+    await settle(500)
+  }
+
+  afterEach(async () => {
+    await right.onClose()
+    at(middle)
+  })
+
+  test('a past one is there at once, without its AI, however it is opened', async () => {
+    await begin('A', 'B')
+    expect(pane.words).toEqual(['asked'])
+    expect(middle.contentEl.querySelector('.ai-chat__passed')?.textContent).toContain('A.md')
+    expect(middle.contentEl.querySelector('.ai-chat__working')).toBeNull()
+    await tab('B')
+    expect(pane.words).toEqual(['asked'])
+    await tab('B', 'close')
+    expect(pane.words).toEqual(['asked'])
+    expect(pane.agents).toHaveLength(0)
+  })
+
+  const loads = { 'its AI got the first': 'A', 'its AI got none': 'Closed' } as const
+  const ends: Record<string, (id: string) => Promise<void>> = {
+    'closed in the list': async (id) => {
+      list().close({ runId: pane.runOf(id as Name) ?? '', title: '' })
+      await settle(500)
+    },
+    'stopped elsewhere': (id) => pane.stop(id as Name),
+    'stopped under another tab': async (id) => {
+      await tab('B')
+      await pane.stop(id as Name)
+    },
+    'closed with its tab': (id) => tab(id, 'close'),
+    'cut off as AI is turned off and on': async () => {
+      await pane.turnOff()
+      right.onAiTaskSettingsChanged()
+      await pane.turnOn()
+      right.onAiTaskSettingsChanged()
+      await settle(500)
+    },
+  }
+  test.each(Object.keys(loads).flatMap((load) => Object.keys(ends).map((end) => [load, end] as const)))('what was sent, when %s, and it is %s, is in one place', async (load, end) => {
+    const name = loads[load as keyof typeof loads]
+    if (name === 'Closed') pane.waits.hold('load')
+    await begin(name, 'B')
+    for (const text of sent) await pane.send(text)
+    await settle(100)
+    const given = pane.given
+    await ends[end](name)
+    // It is opened again, as from the past chats.
+    ;(middle as unknown as { openTab(id: string): void }).openTab(name)
+    await settle(500)
+    const kept = sent.filter((text) => !given.includes(text))
+    const inMiddle = found().filter((text) => kept.includes(text))
+    at(right)
+    const rightTabs = pane.tabs
+    const run = pane.runOf(name)
+    await (run === undefined ? pane.openPast(name) : pane.openRun(run))
+    await settle(500)
+    const inRight = found().filter((text) => kept.includes(text))
+    expect({ inMiddle, inRight: run === undefined ? inRight : [], rightTabs, given: pane.given }).toEqual({ inMiddle: kept, inRight: [], rightTabs: [], given })
+  })
+
+  test.each(['closed in the list', 'stopped elsewhere', 'closed with its tab'])('what was sent in a new chat its AI never kept, that is %s, is in the next one', async (end) => {
+    pane.waits.hold('up')
+    await begin('')
+    await talkToBot()
+    for (const text of sent) await pane.send(text)
+    const run = pane.manager?.getRuns()[0].id ?? ''
+    if (end === 'closed in the list') list().close({ runId: run, title: '' })
+    else if (end === 'stopped elsewhere') pane.manager?.stopRun(run)
+    else middle.contentEl.querySelector<HTMLElement>('.ai-chat__tab.is-active > .ai-chat__tab-close')?.click()
+    await settle(500)
+    await tab(middle.contentEl.querySelector<HTMLElement>('.ai-chat__tab')?.dataset['chat'] ?? '')
+    await talkToBot()
+    expect(found()).toEqual(sent)
+    expect(at(right).tabs).toEqual([])
+    expect(middleTabs()).toEqual(['New chat'])
   })
 })

@@ -30,6 +30,8 @@ interface Draft {
   isSent: boolean
   /** The person closed what it was in. */
   isGone: boolean
+  /** That was the whole pane. */
+  isClosed?: boolean
 }
 
 const SETTLE_MS = 400
@@ -165,9 +167,14 @@ class Run {
     if (['close', 'reload', 'off'].includes(name)) {
       this.wanted.clear()
       // What was being written goes with the pane.
-      for (const draft of this.drafts) if (!world.panes.includes(draft.pane) || name === 'off') draft.isGone = true
+      for (const draft of this.drafts) {
+        if (!world.panes.includes(draft.pane) && !draft.isGone) draft.isClosed = name === 'close'
+        if (!world.panes.includes(draft.pane) || name === 'off') draft.isGone = true
+      }
     }
     if (!pane) return
+    // What was written with a Bot is there again with its pane.
+    if (name === 'middle') for (const draft of this.drafts) if (draft.pane.isMiddle && draft.isClosed) Object.assign(draft, { pane, isGone: false, isClosed: false })
     // A command of the middle goes to a terminal on the right.
     const at = pane.isMiddle && command !== undefined ? world.rightPanes[0] : pane
     if (at && wanted !== undefined && world.manager) {
@@ -272,6 +279,8 @@ class Run {
           Array.from(pane.el.querySelectorAll<HTMLElement>('[data-run]')).some((row) => this.chatOf(row.dataset['run'] ?? '') === chat),
         )
         if (!isListed) this.tell('2:an AI that runs is not in the list', chat, chat)
+      } else if (!process.isNew && process.couldRead) {
+        this.tell('8:an AI starts only to look at a chat', chat, chat)
       } else if (!process.isNew && !open.includes(chat) && !this.told.has(chat)) {
         this.told.add(chat)
         const isLate = world.panes.length === 0 && action.startsWith('late')

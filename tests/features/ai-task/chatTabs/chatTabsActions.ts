@@ -30,7 +30,7 @@ export interface Done {
 type Act = (world: World, pane: Pane) => Done | null
 
 /** What needs no pane. */
-const WITHOUT_PANE: ReadonlySet<string> = new Set(['open', 'middle', 'reload', 'off', 'on', 'wait', 'reply', 'agent ends', 'program ends', 'shell ends', 'disk', 'disk:last', 'disk:no', 'yes', 'no'])
+const WITHOUT_PANE: ReadonlySet<string> = new Set(['open', 'middle', 'reload', 'off', 'on', 'wait', 'reply', 'agent ends', 'program ends', 'shell ends', 'files', 'disk', 'disk:last', 'disk:no', 'yes', 'no'])
 
 const nothing: Done = {}
 let words = 0
@@ -95,6 +95,7 @@ export const ACTIONS = {
   list: (_world, pane) => press(pane.find('.ai-chat__back'), { wanted: { tab: 'list' } }),
   'row:a': openRow('[data-session="past-a"]', () => ({ tab: 'claude:past-a' })),
   'row:b': openRow('[data-session="past-b"]', () => ({ tab: 'claude:past-b' })),
+  'row:bot': openRow('[data-session="past-bot"]', () => ({ tab: 'claude:past-bot' })),
   'row:live': openRow('[data-run]', (row) => ({ tab: row.dataset['run'] ?? '' })),
   'row:far': openRow('[data-elsewhere]', () => ({ tab: 'far' })),
   'row:close': (_world, pane) => press(pane.find('[data-run] [aria-label="Stop and close"]'), { closed: pane.find('[data-run]')?.dataset['run'] }),
@@ -172,6 +173,8 @@ export const ACTIONS = {
     shell?.end()
     return shell ? nothing : null
   },
+  // From now on, the past chats are there without their AI.
+  files: (world) => (world.canRead ? null : ((world.canRead = true), nothing)),
   disk: answerWait('first', true),
   'disk:last': answerWait('last', true),
   'disk:no': answerWait('first', false),
