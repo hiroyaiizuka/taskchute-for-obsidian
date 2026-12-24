@@ -8,6 +8,8 @@ import { misaligned, mixedDayRow, openMixedDay, readRows, setEstimates, setListW
 
 /** A row of one line is its button, 4px above and below it, and the line under it. */
 const ONE_LINE = 9.5
+/** A narrow row is its name, the clock and one line that wraps under it: 61.3px at the most in Obsidian. */
+const TWO_LINES = 62
 
 const places = (rows: RowReading[]) => rows.map((r) => [r.starts, r.nameWidth, r.top, r.height])
 
@@ -47,10 +49,8 @@ async function expectAligned(page: Page, widths: number[], { mouse, twoLines = [
     // Even where names are cut, a row without badges says what it is.
     const gone = rows.filter((r) => r.badgesStart === null && r.nameWidth < 20).map((r) => `${r.file}: ${r.nameWidth}`)
     expect.soft(gone, `names gone ${where}`).toEqual([])
-    if (!twoLines.includes(width)) {
-      const tall = rows.filter((r) => r.aroundButton > ONE_LINE).map((r) => `${r.file}: ${r.height}`)
-      expect.soft(tall, `tall rows ${where}`).toEqual([])
-    }
+    const isTall = (r: RowReading) => (twoLines.includes(width) ? r.height > TWO_LINES : r.aroundButton > ONE_LINE)
+    expect.soft(rows.filter(isTall).map((r) => `${r.file}: ${r.height}`), `tall rows ${where}`).toEqual([])
     if (!tight.includes(width)) {
       const cut = rows.filter((r) => r.cutBadges > 0).map((r) => `${r.file}: ${r.cutBadges}`)
       expect.soft(cut, `cut badges ${where}`).toEqual([])
@@ -112,9 +112,9 @@ test.describe("Read a day of mixed rows down its columns", () => {
     const { page } = obsidian
     await useFinger(page, { width: 1100, height: 900 })
     await openMixedDay(page)
-    const names = await expectAligned(page, [1100, 960, 930, 901, 900.5, 900, 840, 760, 640.5, 640, 575, 549, 521, 480, 440.5, 430], {
+    const names = await expectAligned(page, [1100, 960, 930, 901, 900.5, 900, 840, 760, 640.5, 640, 575, 549, 521, 480, 441, 440.5, 430], {
       mouse: false,
-      twoLines: [480, 440.5, 430],
+      twoLines: [480, 441, 440.5, 430],
       tight: [549, 521],
     })
     await expectAlignedWithoutEstimates(page, false, names)
