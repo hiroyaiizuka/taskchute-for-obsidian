@@ -942,6 +942,14 @@ describe('what the user did not write', () => {
   })
 })
 
+test('what is left of the plan is told by a past chat too, as far as it is known, and no AI is started for it', async () => {
+  await pane.openPast('A')
+  expect(pane.left).toBe('')
+  await pane.use(88)
+  expect(pane.left).toBe('12% left')
+  expect(pane.agents.length).toBe(0)
+})
+
 describe('the chats with a Bot, in the middle', () => {
   let right: ChatView
   let middle: ChatView
@@ -1042,5 +1050,58 @@ describe('the chats with a Bot, in the middle', () => {
     expect(found()).toEqual(sent)
     expect(at(right).tabs).toEqual([])
     expect(middleTabs()).toEqual(['New chat'])
+  })
+})
+
+describe('a waiting message that is handed over in the middle of a reply is in one place', () => {
+  const places = (): string[] => pane.words.filter((text) => text === 'two')
+  /** Presses the button while the AI has not said yet whether it takes it. */
+  const begin = async (): Promise<(error?: Error) => Promise<void>> => {
+    const steer = pane.waits.hold('steer')
+    pane.onAgent = (client) => {
+      client.steering = () => pane.waits.of('steer').then(() => isTaken)
+    }
+    await pane.openPast('A')
+    await pane.send('one')
+    await pane.send('two')
+    await settle(100)
+    pane.view.contentEl.querySelector<HTMLElement>('.ai-chat__queued-send')?.click()
+    await settle(100)
+    return steer
+  }
+  let isTaken = true
+  beforeEach(() => void (isTaken = true))
+
+  const ends: Record<string, (steer: (error?: Error) => Promise<void>) => Promise<void>> = {
+    'its tab is closed, and the AI takes it': async (steer) => {
+      await pane.press('A', 'close')
+      await steer()
+    },
+    'its tab is closed, and the AI does not take it': async (steer) => {
+      isTaken = false
+      await pane.press('A', 'close')
+      await steer()
+    },
+    'the AI ends': async (steer) => {
+      pane.agents[0].die()
+      await steer(new AcpExitError('out of memory', 1))
+    },
+    'the AI ends after its tab is closed': async (steer) => {
+      await pane.press('A', 'close')
+      pane.agents[0].die()
+      await steer(new AcpExitError('out of memory', 1))
+    },
+  }
+  test.each(Object.keys(ends))('when %s', async (end) => {
+    await ends[end](await begin())
+    await settle(400)
+    const run = pane.runOf('A')
+    await (run === undefined ? pane.openPast('A') : pane.openRun(run))
+    await settle(400)
+    expect(places()).toEqual(['two'])
+    for (const agent of pane.agents) agent.finish()
+    await settle(400)
+    expect(places()).toEqual(['two'])
+    expect(pane.agents[0].steered.length).toBe(1)
   })
 })
