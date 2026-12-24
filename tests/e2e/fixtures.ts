@@ -55,7 +55,8 @@ export const test = base.extend<Fixtures>({
       // Every test also asserts the plugin logged no errors while it ran.
       expect(session.errors, "console errors / uncaught exceptions in Obsidian").toEqual([])
     } finally {
-      if (testInfo.status !== testInfo.expectedStatus) {
+      // The assertion just above does not show in the status yet.
+      if (testInfo.status !== testInfo.expectedStatus || session.errors.length > 0) {
         await testInfo.attach("screenshot", {
           body: await session.page.screenshot().catch(() => Buffer.alloc(0)),
           contentType: "image/png",
