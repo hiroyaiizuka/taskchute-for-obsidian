@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 env:
-  SUBJECT: 1894dd01
+  SUBJECT: 8f0fed99
 
 jobs:
   repeat:
@@ -57,9 +57,7 @@ jobs:
             PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/$folder/run.json" xvfb-run -a npm run test:e2e -- "$spec" -g "$title" --repeat-each="$times" --reporter=list,json || failed=1
             (cd e2e-results/output && find . -path '*/run/vault/TaskChute/Logs/*' -type f -print0 | tar --null -czf "../../$folder/logs.tgz" -T -) || true
           }
-          repeat 1 specs/today/edit-and-delete-comments.spec.ts "rewritten in place and kept" 150
-          repeat 2 specs/ai-pane/terminal-tabs.spec.ts "turning AI off asks first" 25
-          repeat 3 specs/goals/record-ai-sessions-as-tasks.spec.ts "waits unloaded behind it" 25
+          repeat 1 specs/ai-pane/link-ai-and-human-task.spec.ts "starting and stopping the human task drives" 200
           exit "$failed"
 
       - name: Keep the results
