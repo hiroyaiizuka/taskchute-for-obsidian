@@ -13188,7 +13188,8 @@ body:not(.is-mobile) .ai-chat__tab:not(.is-active, :hover, :focus-within) > .ai-
   display: flex;
   flex-direction: column;
   gap: var(--size-2-2);
-  padding: calc(0.5 * var(--ai-chat-space)) var(--ai-chat-gutter) calc(3 * var(--ai-chat-space));
+  /* Below: Obsidian's status bar, as high with any text size. */
+  padding: calc(0.5 * var(--ai-chat-space)) var(--ai-chat-gutter) var(--size-4-12);
 }
 
 .ai-chat__queue {
