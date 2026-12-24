@@ -405,7 +405,11 @@ export class ChatView extends ItemView {
     for (const tab of this.tabs.filter(({ kind, id }) => kind === 'terminal' && !running.has(id))) this.dropTab(tab)
     for (const id of running) if (!this.tabs.some((tab) => tab.id === id)) this.tabs.push({ kind: 'terminal', id })
     // What one that ended wrote is shown nowhere.
-    for (const { id, status } of shells) if (!LIVE.has(status)) this.manager?.releaseRun(id)
+    for (const record of shells) {
+      if (LIVE.has(record.status)) continue
+      if (!record.viewClosed) notifyCutOff(record)
+      this.manager?.releaseRun(record.id)
+    }
   }
 
   private drawTabs(): void {
@@ -1042,6 +1046,13 @@ function dayAndTime(at: number): string {
 
 function notifyGone(): void {
   new Notice(t('aiChat.gone', 'This chat can no longer be found (its file or folder is gone).'))
+}
+
+/** Why a terminal did not start, or was cut off. A shell that ended by itself has an exit code. */
+function notifyCutOff({ status, exitCode, terminalNotice, errorMessage }: AiRunRecord): void {
+  if ((status !== 'failed' && status !== 'interrupted') || exitCode !== null || terminalNotice?.quiet) return
+  const message = terminalNotice?.message ?? errorMessage
+  if (message) new Notice(message)
 }
 
 function notifyFailure(error: unknown): void {
