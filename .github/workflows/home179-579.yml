@@ -9,7 +9,7 @@ permissions:
   contents: read
 env:
   # What the fix is for: release/3.2.0 with the tabs for terminals.
-  BASE: b234fbaf3bd81d5564710822327e2aaa208385a5
+  BASE: ed04317cf0e08ff5db0a76be27a10e89405595fe
   TZ: Asia/Tokyo
 jobs:
   obsidian-linux:
