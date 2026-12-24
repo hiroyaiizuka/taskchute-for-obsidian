@@ -291,6 +291,18 @@ describe('Obsidian was closed in between', () => {
     expect(held()).toEqual([])
   })
 
+  test('7. when a second reply was not over, the first one does not say when the timer ended', async () => {
+    await firstDay()
+    days.app.wait(HOUR)
+    days.chat().send({ text: 'And the rest?', attachments: [] })
+    await flush()
+    await days.reopen()
+    await days.check()
+    expect(days.logged()).toEqual([])
+    expect(days.timers()).toEqual(['Report 16 09:00', 'Report 17 10:10'])
+    expect(held()).toEqual([])
+  })
+
   test('7. a chat used this morning keeps its timer, and today’s starts', async () => {
     await firstDay()
     days.app.wait(22 * HOUR)
