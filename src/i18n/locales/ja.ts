@@ -1975,6 +1975,7 @@ export const ja = {
     },
     suggestions: "提案",
     tab: {
+      chat: "会話",
       home: "ホーム",
       memo: "メモ",
     },

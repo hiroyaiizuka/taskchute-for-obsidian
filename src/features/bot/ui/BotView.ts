@@ -1,6 +1,7 @@
 import { ItemView, Menu, Notice, type TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_BOT } from '@/types'
+import type { ChatView } from '@/features/ai-task/ui/chat/ChatView'
 import { chatScreenChanged, type ChatScope } from '@/features/ai-task/chat/chatScreen'
 import { iconButton, textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { openMenuAt } from '@/features/ai-task/ui/chat/chatPicker'
@@ -24,26 +25,30 @@ import { targetOf, type Bot, type BotItem, type BotSuggestion } from '../botType
 import { BotHome } from './BotHome'
 import { BotMemo } from './BotMemo'
 import { openCreateBot } from './CreateBotModal'
-import { drawBadge, iconTextButton } from './botButton'
+import { drawBadge } from './botButton'
 
 const COLLAPSED_STORAGE_KEY = 'taskchute-plus.bot-list-closed.v1'
 const NOTES_SETTLE_MS = 300
 /** "Next today 16:00" goes by the clock. */
 const CLOCK_MS = 60_000
 
-const TABS = ['home', 'memo'] as const
-type BotTab = (typeof TABS)[number]
+/** From this width on, the chat and what the Bot does are side by side. */
+const WIDE = 680
+
+/** The chat is one of the tabs only where there is no room for it beside the others. */
+type BotTab = 'chat' | 'home' | 'memo'
 
 interface BotViewState {
   bot?: string
   project?: string
 }
 
-/** The Bots (LEV-505): on the left the Bots and the projects, on the right the one chosen. */
+/** The Bots (LEV-505): on the left the Bots and the projects, beside them the one chosen: of a Bot the chat with it, and what it does. */
 export class BotView extends ItemView {
   private botId: string | null = null
   private projectPath: string | null = null
   private tab: BotTab = 'home'
+  private isWide = true
   private query = ''
   private bodyEl!: HTMLElement
   private listEl!: HTMLElement
@@ -52,6 +57,9 @@ export class BotView extends ItemView {
   private home: BotHome | null = null
   private memo: BotMemo | null = null
   private project: ProjectView | null = null
+  private chat: ChatView | null = null
+  /** Under the name of the Bot: what is beside the chat, or in place of it. */
+  private sideEl: HTMLElement | null = null
   /** What the right side was built for. */
   private built = ''
   private goals: TopGoals | null = null
@@ -62,6 +70,8 @@ export class BotView extends ItemView {
     leaf: WorkspaceLeaf,
     private readonly plugin: BotPlugin,
     private readonly service: BotService,
+    /** The chat with the Bot of a folder, as a part of this screen. */
+    private readonly createChat: (leaf: WorkspaceLeaf, room: string) => ChatView,
   ) {
     super(leaf)
   }
@@ -100,6 +110,16 @@ export class BotView extends ItemView {
     this.listEl = this.bodyEl.createDiv({ cls: 'bot-view__list' })
     this.mainEl = this.bodyEl.createDiv({ cls: 'bot-view__main' })
     this.bodyEl.toggleClass('is-list-closed', this.app.loadLocalStorage(COLLAPSED_STORAGE_KEY) === true)
+    const resizing = new ResizeObserver(() => {
+      const { clientWidth } = this.mainEl
+      // Zero while another tab is in front of this one.
+      if (clientWidth === 0 || clientWidth >= WIDE === this.isWide) return
+      this.isWide = !this.isWide
+      const bot = this.projectPath === null ? this.shownBot() : undefined
+      if (bot && this.sideEl) this.buildSide(bot)
+    })
+    resizing.observe(this.mainEl)
+    this.register(() => resizing.disconnect())
     this.drawTop()
     this.rowsEl = this.listEl.createDiv({ cls: 'bot-view__rows' })
 
@@ -152,6 +172,7 @@ export class BotView extends ItemView {
   /** AI was turned on or off. */
   onAiTaskSettingsChanged(): void {
     this.draw()
+    this.chat?.onAiTaskSettingsChanged()
     this.project?.onAiTaskSettingsChanged()
   }
 
@@ -395,7 +416,7 @@ export class BotView extends ItemView {
 
   private drawMain(): void {
     const bot = this.shownBot()
-    const shown = this.projectPath !== null ? `project:${this.projectPath}` : bot ? `bot:${bot.room}:${this.tab}:${this.service.chats.canOpen}` : 'none'
+    const shown = this.projectPath !== null ? `project:${this.projectPath}` : bot ? `bot:${bot.room}:${this.service.chats.canOpen}` : 'none'
     if (shown !== this.built) {
       this.leaveMain()
       this.built = shown
@@ -413,14 +434,20 @@ export class BotView extends ItemView {
     this.memo?.destroy()
     this.memo = null
     this.home = null
-    const { project } = this
+    this.sideEl = null
+    const { project, chat } = this
+    this.chat = null
+    if (chat) {
+      void chat.onClose()
+      chat.unload()
+    }
     this.project = null
     if (project) {
       void project.onClose()
       project.unload()
     }
     this.built = ''
-    this.mainEl.removeClass('is-project')
+    this.mainEl.removeClasses(['is-project', 'is-bot'])
     this.mainEl.empty()
   }
 
@@ -459,25 +486,48 @@ export class BotView extends ItemView {
     const head = this.mainEl.createDiv({ cls: 'bot-view__bot' })
     this.openListButton(head)
     head.createEl('h2', { cls: 'bot-view__bot-name', text: `🤖 ${bot.name}`, attr: { title: bot.name } })
-    if (this.service.chats.canOpen) iconTextButton(head, 'message-circle', t('bot.talk', 'Talk'), () => this.talk(bot)).addClass('bot-view__talk')
-    const tabs = this.mainEl.createDiv({
+    const columns = this.mainEl.createDiv({ cls: 'bot-view__columns' })
+    if (this.service.chats.canOpen) {
+      const chat = this.createChat(this.leaf, bot.room)
+      this.chat = chat
+      this.mainEl.addClass('is-bot')
+      columns.appendChild(chat.containerEl)
+      chat.load()
+      void chat.onOpen()
+    }
+    this.sideEl = columns.createDiv({ cls: 'bot-view__side' })
+    this.buildSide(bot)
+  }
+
+  /** The tabs, and the one chosen. The chat stays as it is. */
+  private buildSide(bot: Bot): void {
+    const side = this.sideEl
+    if (!side) return
+    this.memo?.destroy()
+    this.memo = null
+    this.home = null
+    side.empty()
+    const tabs: BotTab[] = this.chat && !this.isWide ? ['chat', 'home', 'memo'] : ['home', 'memo']
+    const shown = tabs.includes(this.tab) ? this.tab : 'home'
+    this.mainEl.toggleClass('is-wide', this.isWide && this.chat !== null)
+    this.mainEl.toggleClass('is-chat', shown === 'chat')
+    const tabsEl = side.createDiv({
       cls: 'ai-board-view-switch project-screen__tabs bot-view__tabs',
       attr: { role: 'group', 'aria-label': t('projectScreen.tabs.label', 'What to show') },
     })
-    for (const tab of TABS) {
-      const isActive = tab === this.tab
-      const button = tabs.createEl('button', {
+    const names: Record<BotTab, string> = { chat: t('bot.tab.chat', 'Chat'), home: t('bot.tab.home', 'Home'), memo: t('bot.tab.memo', 'Notes') }
+    for (const tab of tabs) {
+      const isActive = tab === shown
+      const button = tabsEl.createEl('button', {
         cls: `ai-board-view-switch__segment${isActive ? ' is-active' : ''}`,
         attr: { type: 'button', 'data-tab': tab, 'aria-pressed': String(isActive) },
-        text: tab === 'home' ? t('bot.tab.home', 'Home') : t('bot.tab.memo', 'Notes'),
+        text: names[tab],
       })
-      button.addEventListener('click', () => {
-        this.tab = tab
-        this.draw()
-      })
+      button.addEventListener('click', () => this.showTab(tab))
     }
-    const content = this.mainEl.createDiv({ cls: `bot-view__content is-${this.tab}` })
-    if (this.tab === 'memo') {
+    if (shown === 'chat') return
+    const content = side.createDiv({ cls: `bot-view__content is-${shown}` })
+    if (shown === 'memo') {
       this.memo = new BotMemo(content, bot, this.service.store, (path) => void this.openNote(path))
       return
     }
@@ -485,15 +535,24 @@ export class BotView extends ItemView {
       app: this.app,
       store: this.service.store,
       runner: this.service.runner,
-      goals: (shown) => this.topGoals().of(projectsOf(this.plugin, shown)),
+      goals: (shownBot) => this.topGoals().of(projectsOf(this.plugin, shownBot)),
       goalOf: (about) => this.goalOf(about),
-      makeTask: (shown, suggestion) => this.makeTask(shown, suggestion),
-      talk: this.service.chats.canOpen ? (shown, send) => this.talk(shown, send) : null,
+      makeTask: (shownBot, suggestion) => this.makeTask(shownBot, suggestion),
+      talk: this.chat ? (shownBot, send) => this.talk(shownBot, send) : null,
     })
+    this.home.draw(bot)
   }
 
-  private talk(bot: Bot, send?: string): void {
-    this.service.chats.open(bot, send).catch((error: unknown) => console.error('[Bot] Could not open the chat', error))
+  private showTab(tab: BotTab): void {
+    this.tab = tab
+    const bot = this.shownBot()
+    if (bot) this.buildSide(bot)
+    this.draw()
+  }
+
+  private talk(bot: Bot, send: string): void {
+    if (!this.isWide) this.showTab('chat')
+    this.chat?.openNew({ bot: bot.room, send })
   }
 
   private topGoals(): TopGoals {
