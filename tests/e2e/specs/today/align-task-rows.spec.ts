@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { enableAiTasks, writeFakeClaude } from "../../helpers/aiTask"
+import { enableAiTasks, showBoard, writeFakeClaude } from "../../helpers/aiTask"
 import { misaligned, mixedDayRow, openMixedDay, readRows, setEstimates, setListWidth, useFinger, type RowReading } from "../../helpers/taskRows"
 
 // LEV-694: each row used to place its clock, estimate, project and badges by
@@ -87,6 +87,8 @@ test.describe("Read a day of mixed rows down its columns", () => {
       test.setTimeout(4 * 60_000)
       const { page } = obsidian
       await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed"))
+      // The rows of the AI and of the user are read together.
+      await showBoard(page, "mixed")
       await openMixedDay(page)
       // The grip is read as soon as the mouse is on it, not while it fades in.
       await page.addStyleTag({ content: ".drag-handle { transition: none !important; }" })
