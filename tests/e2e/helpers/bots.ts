@@ -28,3 +28,9 @@ export async function makeBot(page: Page): Promise<void> {
   await page.locator(".modal .form-button.create").click()
   await expect(botView(page).locator('[data-job="patrol"]')).toBeVisible()
 }
+
+/** Starts the patrol from its menu. */
+export async function runNow(page: Page): Promise<void> {
+  await botView(page).locator('[data-job="patrol"]').getByRole("button", { name: "More" }).click()
+  await page.locator(".menu-item", { hasText: "Run now" }).click()
+}

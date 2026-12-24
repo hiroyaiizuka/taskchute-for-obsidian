@@ -1,4 +1,4 @@
-import type { BotSchedule } from './botSchedule'
+import type { JobSchedule } from './botSchedule'
 
 /** Which projects a Bot looks after: these notes, or every open one. */
 export type BotProjects = 'all' | readonly string[]
@@ -13,7 +13,10 @@ export interface Bot {
   room: string
   createdAt: string
   projects: BotProjects
-  schedule: BotSchedule
+  /** What it does by itself, and when. */
+  jobs: readonly BotJob[]
+  /** Before they were notes, `bot.json` had the schedules of the first three. */
+  hasJobNotes: boolean
   archived: boolean
 }
 
@@ -53,18 +56,30 @@ export interface BotSuggestion {
   reason: string
 }
 
-export const BOT_JOBS = ['patrol', 'meeting', 'memory'] as const
-export type BotJob = (typeof BOT_JOBS)[number]
+/** What a Bot does by itself at its times: a note in its room's `schedules`, whose text says what. */
+export interface BotJob extends JobSchedule {
+  /** Stays the same when its note is renamed. Empty until the computer the Bots work on gave it one. */
+  id: string
+  /** The name of its note. */
+  name: string
+  prompt: string
+  /** The memory is written by the plugin; everything else ends in questions, suggestions and a text. */
+  kind: 'look' | 'memory'
+  /** Null while it is only in `bot.json`. */
+  path: string | null
+  /** Why it is not run. */
+  problem: 'times' | 'sameId' | null
+}
 
 export type BotRunStatus = 'running' | 'done' | 'failed' | 'skipped'
-
-/** What a run was started by: its schedule, or an answer of the user. */
-export type BotRunKind = BotJob | 'answer'
 
 /** One time a Bot worked: a note in its room's `runs`. */
 export interface BotRun {
   runId: string
-  kind: BotRunKind
+  /** The id of the job, or `answer` when an answer of the user started it. */
+  kind: string
+  /** The name its job had then. */
+  name: string | null
   status: BotRunStatus
   startedAt: string
   endedAt: string | null

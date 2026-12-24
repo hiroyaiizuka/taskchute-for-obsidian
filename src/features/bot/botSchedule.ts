@@ -1,5 +1,4 @@
 import { formatTime, parseTime } from '@/utils/date'
-import { BOT_JOBS, type BotJob } from './botTypes'
 
 export interface JobSchedule {
   on: boolean
@@ -9,12 +8,13 @@ export interface JobSchedule {
   times: readonly string[]
 }
 
-export type BotSchedule = Record<BotJob, JobSchedule>
+/** The ids of those a Bot is made with. */
+export type OriginalJob = 'patrol' | 'meeting' | 'memory'
 
 const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6]
-const MAX_TIMES = 12
+export const MAX_TIMES = 12
 
-export const DEFAULT_BOT_SCHEDULE: BotSchedule = {
+export const DEFAULT_BOT_SCHEDULE: Record<OriginalJob, JobSchedule> = {
   patrol: { on: true, days: [1, 2, 3, 4, 5], times: ['08:00', '12:00', '16:00', '20:00'] },
   meeting: { on: true, days: [1], times: ['09:00'] },
   memory: { on: false, days: EVERY_DAY, times: ['23:00'] },
@@ -34,20 +34,6 @@ export function readJobSchedule(value: unknown): JobSchedule | null {
     days: [...new Set(days as number[])].sort((a, b) => a - b),
     times: [...new Set(written)].sort(),
   }
-}
-
-/** `current` with the jobs `value` has; null when one of them cannot be read or there is none. */
-export function readScheduleChange(value: unknown, current: BotSchedule): BotSchedule | null {
-  if (typeof value !== 'object' || value === null) return null
-  const given = BOT_JOBS.filter((job) => (value as Record<string, unknown>)[job] !== undefined)
-  if (given.length === 0) return null
-  const next = { ...current }
-  for (const job of given) {
-    const read = readJobSchedule((value as Record<string, unknown>)[job])
-    if (!read) return null
-    next[job] = read
-  }
-  return next
 }
 
 /** The first time after `from`, whether or not the job is on. */

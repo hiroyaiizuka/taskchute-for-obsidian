@@ -9,19 +9,21 @@ import { hasBots, type BotPlugin } from './BotService'
 import { MEMORY_NOTE, SOUL_NOTE, type BotStore } from './BotStore'
 import { readBotDigest } from './botDigest'
 import { chatPrompt } from './botPrompt'
-import { nextTime, readScheduleChange, type BotSchedule } from './botSchedule'
-import { BOT_JOBS, type Bot } from './botTypes'
-import { dayAndClock, jobName, runText, stateText } from './ui/botText'
+import { readJobChanges, type JobChange } from './botJobChange'
+import { isSameSchedule, nextTime } from './botSchedule'
+import type { Bot } from './botTypes'
+import { dayAndClock, runText, stateText } from './ui/botText'
 
 const ANSWERED_STORAGE_KEY = 'taskchute-plus.bot-changes.v1'
 const KEPT = 200
 const MAX_CHOICES = 4
 const MAX_CHOICE = 60
 
-/** What the user said to a proposed change, and the schedule it was proposed for. */
+/** What the user said to a proposed change, and what it would have changed then. */
 interface AnsweredChange {
   applied: boolean
-  before: BotSchedule
+  /** Missing where it was answered before schedules were notes. */
+  changes?: readonly JobChange[]
 }
 
 /** The chats with the Bots: what a Bot is told, and what it can propose there. */
@@ -62,8 +64,7 @@ export class BotChats implements ChatBots {
       digest: digest.text,
       items: this.store.items(bot.id).filter((item) => item.status === 'needs_you' || item.status === 'in_progress'),
       suggestions: this.store.suggestions(bot.id).filter((suggestion) => suggestion.status === 'open'),
-      schedule: bot.schedule,
-      jobNames: Object.fromEntries(BOT_JOBS.map((job) => [job, jobName(job)])),
+      jobs: bot.jobs.filter(({ id, problem }) => id !== '' && problem !== 'sameId'),
     })
   }
 
@@ -92,38 +93,30 @@ export class BotChats implements ChatBots {
     const bot = this.inRoom(chat.room)
     if (!bot) return
     const answered = this.answered()[chat.blockId]
-    const before = answered?.before ?? bot.schedule
-    const next = readScheduleChange(parse(code), before)
+    const changes = answered ? (answered.changes ?? []) : readJobChanges(parse(code), bot.jobs)
     const card = el.createDiv({ cls: 'ai-chat__card bot-change' })
     card.createDiv({ cls: 'bot-section__title', text: t('bot.change.title', 'Change of the schedule') })
-    const jobs = next ? BOT_JOBS.filter((job) => stateText(before[job]) !== stateText(next[job])) : []
-    if (!next || jobs.length === 0) {
+    if (!answered && !changes?.length) {
       card.createDiv({
-        text: next ? t('bot.change.same', 'This is how the schedule is now.') : t('bot.change.unreadable', 'This change could not be read.'),
+        text: changes ? t('bot.change.same', 'This is how the schedule is now.') : t('bot.change.unreadable', 'This change could not be read.'),
       })
       return
     }
-    for (const job of jobs) {
-      card.createDiv({ cls: 'ai-chat__card-title', text: jobName(job) })
-      const row = card.createDiv({ cls: 'bot-change__row' })
-      row.createEl('s', { text: stateText(before[job]) })
-      createIconSpan(row, 'arrow-right')
-      row.createEl('strong', { text: stateText(next[job]) })
-    }
+    for (const change of changes ?? []) drawJobChange(card, change)
     if (answered) {
       const done = card.createDiv({ cls: `bot-change__done${answered.applied ? ' is-applied' : ''}` })
       createIconSpan(done, answered.applied ? 'check' : 'x')
       done.createSpan({ text: answered.applied ? t('bot.change.applied', 'Changed to this') : t('bot.change.declined', 'Left as it was') })
       if (!answered.applied) return
       const now = new Date()
-      for (const job of jobs) {
-        const at = next[job].on ? nextTime(next[job], now) : null
-        if (at) card.createDiv({ cls: 'bot-row__reason', text: t('bot.change.next', '{job}: next {time}', { job: jobName(job), time: dayAndClock(at, now) }) })
+      for (const { after } of changes ?? []) {
+        const at = after?.on ? nextTime(after, now) : null
+        if (after && at) card.createDiv({ cls: 'bot-row__reason', text: t('bot.change.next', '{job}: next {time}', { job: after.name, time: dayAndClock(at, now) }) })
       }
       return
     }
     const answer = (applied: boolean): void => {
-      this.keepAnswer(chat.blockId, { applied, before })
+      this.keepAnswer(chat.blockId, { applied, changes: changes ?? [] })
       chat.mention(
         applied ? `The user applied this change of the schedule: ${code}` : `The user declined this change of the schedule: ${code}`,
       )
@@ -134,9 +127,12 @@ export class BotChats implements ChatBots {
       apply.disabled = true
       // It may have been changed since the card was drawn.
       const current = this.inRoom(chat.room)
-      const wanted = current && readScheduleChange(parse(code), current.schedule)
-      if (!current || !wanted) return
-      this.store.setSchedule(current, wanted).then(
+      const wanted = current && readJobChanges(parse(code), current.jobs)
+      if (!current || !wanted) {
+        this.drawChange(el, code, chat)
+        return
+      }
+      this.store.applyJobChanges(current, wanted).then(
         () => answer(true),
         (error: unknown) => {
           console.error('[Bot] Could not save the schedule', error)
@@ -157,6 +153,24 @@ export class BotChats implements ChatBots {
     const all = Object.entries({ ...this.answered(), [blockId]: change })
     this.plugin.app.saveLocalStorage(ANSWERED_STORAGE_KEY, Object.fromEntries(all.slice(-KEPT)))
   }
+}
+
+/** What was and what will be: the times on one line, what it does under them where that changes. */
+function drawJobChange(card: HTMLElement, { before, after }: JobChange): void {
+  card.createDiv({ cls: 'ai-chat__card-title', text: (after ?? before)?.name ?? '' })
+  const row = card.createDiv({ cls: 'bot-change__row' })
+  if (!before || !after) {
+    row.createSpan({ cls: 'bot-card__state', text: after ? t('bot.change.new', 'New') : t('bot.delete', 'Delete') })
+    row.createEl(after ? 'strong' : 's', { text: stateText(after ?? before ?? { on: false, days: [], times: [] }) })
+  } else if (isSameSchedule(before, after)) row.createSpan({ text: stateText(after) })
+  else {
+    if (before.times.length > 0) {
+      row.createEl('s', { text: stateText(before) })
+      createIconSpan(row, 'arrow-right')
+    }
+    row.createEl('strong', { text: stateText(after) })
+  }
+  if (after && after.prompt !== before?.prompt) card.createDiv({ cls: 'bot-change__prompt', text: after.prompt })
 }
 
 function parse(code: string): unknown {
