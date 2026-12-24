@@ -72,7 +72,7 @@ export class ChatPane {
   /** Chats whose file is gone. */
   readonly gone = new Set<string>()
   /** What runs in each shell: undefined at its prompt, null when that cannot be told. */
-  readonly programs = new Map<string, { name?: string; isBehind?: boolean } | null>()
+  readonly programs = new Map<string, { name?: string; isBehind?: boolean } | null | undefined>()
   /** Shells that go on after they were asked to stop. */
   readonly stubborn = new Set<string>()
   readonly stopAsked: string[] = []

@@ -338,10 +338,13 @@ export class ChatView extends ItemView {
       this.dropTab(tab)
       return
     }
-    const program = this.manager?.getRun(id)?.terminalLabel?.trim()
+    const sample = await this.manager?.probeShell(id)
+    const program = sample ? (sample.program ?? sample.background) : { name: undefined }
     if (program) {
+      // The label is of what is, or was a moment ago, in the foreground.
+      const label = sample?.background ? undefined : this.manager?.getRun(id)?.terminalLabel?.trim()
       const confirmed = await showConfirmModal(this.host.app, {
-        title: t('aiChat.closeTerminalConfirm', 'Stop “{name}” and close?', { name: program }),
+        title: t('aiChat.closeTerminalConfirm', 'Stop “{name}” and close?', { name: label || program.name || this.drawnTerminal(id).title }),
         message: t('aiChat.closeTerminalStops', 'It is still running in this terminal. Closing stops it.'),
         confirmText: t('aiChat.close', 'Stop and close'),
         cancelText: t('aiChat.cancel', 'Cancel'),
@@ -476,10 +479,19 @@ export class ChatView extends ItemView {
     for (const pane of this.terminals.values()) pane.show(false)
   }
 
-  /** Puts the command in the terminal used last, or a new one while a program runs in each. */
+  /** The terminal used last, or another one, whose shell is known to be at its prompt. */
+  private async freeTerminal(): Promise<string | undefined> {
+    const ids = this.tabs.filter(({ kind }) => kind === 'terminal').map(({ id }) => id)
+    for (const id of ids.sort((left, right) => Number(right === this.lastTerminal) - Number(left === this.lastTerminal))) {
+      const sample = await this.manager?.probeShell(id)
+      if (sample?.program === null && this.manager?.getRun(id)?.status === 'running') return id
+    }
+    return undefined
+  }
+
+  /** Puts the command in a terminal that is free, or a new one. */
   private async toTerminal(command: string): Promise<void> {
-    const free = this.tabs.filter(({ kind, id }) => kind === 'terminal' && !this.manager?.getRun(id)?.terminalLabel?.trim()).map(({ id }) => id)
-    const used = free.find((id) => id === this.lastTerminal) ?? free[0]
+    const used = await this.freeTerminal()
     if (used !== undefined) this.showTerminal(used)
     const id = used ?? this.openTerminal()
     if (id === undefined) return

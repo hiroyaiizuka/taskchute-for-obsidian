@@ -109,6 +109,7 @@ import {
 import type { ShellForegroundProbe } from './terminal-title/ShellForegroundProbe'
 import { ShellForegroundMonitor } from './terminal-title/ShellForegroundMonitor'
 import { ShellTitleTracker } from './terminal-title/ShellTitleTracker'
+import type { ShellForegroundSample } from './terminal-title/foregroundSnapshot'
 import { CLI_ENDED_AT, CLI_EXIT_FILE_ENV, CLI_EXIT_MARKER, parseCliExit } from './cliExit'
 
 /** Events kept verbatim at the start of a run before elision kicks in */
@@ -2086,6 +2087,18 @@ export class AiTaskManager {
       this.notifyChange(record)
     }
     return record
+  }
+
+  /** What runs in a shell session right now; null when that cannot be told. */
+  async probeShell(runId: string): Promise<ShellForegroundSample | null> {
+    const transcriptPath = this.runs.get(runId)?.record.transcriptPath
+    if (!transcriptPath) return null
+    try {
+      return (await this.deps.terminal?.probeShellForeground?.([transcriptPath]))?.get(transcriptPath) ?? null
+    } catch (error) {
+      this.deps.log?.('warn', '[AiTaskManager] Could not tell what runs in a terminal', error)
+      return null
+    }
   }
 
   /** The session history, and the folder whose sessions it lists (the vault's). */

@@ -1,6 +1,6 @@
 import { Notice } from 'obsidian'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
-import { ChatPane, screens } from './chatPane'
+import { ChatPane, screens, settle } from './chatPane'
 
 jest.mock('obsidian', () =>
   jest.requireActual<typeof import('./chatPane')>('./chatPane').fakeObsidian(jest.requireActual<Record<string, unknown>>('../../../../__mocks__/obsidian.js')),
@@ -55,5 +55,54 @@ describe('a terminal that ends by itself', () => {
     await pane.change('shell 1', { status: 'interrupted', exitCode: null, terminalNotice: { kind: 'interrupted', message: 'Gone', seq: 1, quiet: true } })
     expect(pane.tabs).toEqual([])
     expect(said()).toEqual([])
+  })
+})
+
+describe('what runs in a terminal', () => {
+  const questions = (): unknown[] => asked.mock.calls.map(([, { title }]) => title)
+
+  beforeEach(async () => {
+    pane.replies.set('A', 'Do this:\n```bash\nnpm test\n```')
+    await pane.pick('New terminal')
+  })
+
+  test('× stops a shell at its prompt at once', async () => {
+    await pane.press('Terminal', 'close')
+    expect(questions()).toEqual([])
+    expect(pane.stopAsked).toEqual(['shell 1'])
+  })
+
+  test.each([
+    ['a program that has no name to show, such as python3', {}, 'Stop “Terminal” and close?'],
+    ['a program whose name is not on the tab yet', { name: 'make' }, 'Stop “make” and close?'],
+    ['a job behind the prompt', { name: 'sleep', isBehind: true }, 'Stop “sleep” and close?'],
+    ['what cannot be told', null, 'Stop “Terminal” and close?'],
+  ] as const)('× asks before it stops %s', async (_what, program, question) => {
+    pane.programs.set('shell 1', program)
+    asked.mockResolvedValue(false)
+    await pane.press('Terminal', 'close')
+    expect(questions()).toEqual([question])
+    expect(pane.aliveShells).toEqual(['shell 1'])
+    expect(pane.stopAsked).toEqual([])
+    expect(pane.tabs).toEqual(['Terminal'])
+
+    asked.mockResolvedValue(true)
+    await pane.press('Terminal', 'close')
+    expect(pane.stopAsked).toEqual(['shell 1'])
+  })
+
+  test.each([
+    ['at its prompt', undefined, 0],
+    ['with a job behind the prompt', { name: 'sleep', isBehind: true }, 0],
+    ['with a program that has no name to show', {}, 1],
+    ['that cannot be told', null, 1],
+  ] as const)('a command goes to the terminal %s, or to a new one', async (_what, program, into) => {
+    pane.programs.set('shell 1', program)
+    await pane.openPast('A')
+    pane.putButtons[0].click()
+    await settle(5000)
+    expect(screens).toHaveLength(into + 1)
+    expect(screens[into].puts).toEqual(['npm test\n'])
+    expect(pane.screen).toBe(into === 0 ? 'terminal Terminal' : 'terminal Terminal 2')
   })
 })
