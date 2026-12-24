@@ -867,7 +867,10 @@ export class ChatView extends ItemView {
     if (tab) this.dropTab(tab)
     if (this.shown?.kind === 'run' && this.shown.runId === runId) this.leaveChat()
     const isLive = LIVE.has(record.status)
-    if (!isLive) manager.releaseRun(runId)
+    if (!isLive) {
+      this.keepUndelivered(record)
+      manager.releaseRun(runId)
+    }
     this.showList()
     if (isLive) await this.host.stop(record)
   }

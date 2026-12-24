@@ -179,7 +179,9 @@ class Run {
     if (this.closing !== null && isClosed) {
       // What comes in its place is not of the person's choice.
       this.wanted.set(pane, null)
-      for (const draft of this.drafts) if (this.isSame(draft.tab, this.closing)) draft.isGone = true
+      // One that was sent, but that its AI never got, is not closed with its row.
+      const isRow = name === 'row:close' || name === 'yes'
+      for (const draft of this.drafts) if (this.isSame(draft.tab, this.closing)) draft.isGone = !(isRow && draft.isSent)
       this.closing = null
     }
     if (command !== undefined) this.commands.push({ text: command, at: Date.now() })

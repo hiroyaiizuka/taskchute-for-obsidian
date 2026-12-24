@@ -331,6 +331,15 @@ describe('messages to a past chat are each in one place, in their order, whateve
         await pane.openPast(name)
       },
     },
+    'AI was turned off and on, and it was closed in the list': {
+      isWritten: true,
+      async end(name) {
+        await pane.turnOff()
+        await pane.turnOn()
+        await pane.stop(name, 'list')
+        await pane.openPast(name)
+      },
+    },
   }
   const goings = Object.keys(moments).flatMap((moment) =>
     (['goes well', 'goes badly', 'does not end', 'ends too late'] as const)
@@ -411,6 +420,36 @@ describe('a chat whose tab is closed is stopped', () => {
     expect(jest.mocked(Notice)).not.toHaveBeenCalled()
     await pane.openPast('A')
     expect(pane.tabs).toEqual(['A'])
+    expect(pane.input.value).toBe('')
+  })
+})
+
+describe.each(['from the list', 'on screen'])('a chat that was cut off is closed in the list, %s', (where) => {
+  const cutOffAndClose = async (...sent: string[]): Promise<void> => {
+    await pane.openPast('A')
+    for (const text of sent) await pane.send(text)
+    await settle(100)
+    await pane.turnOff()
+    await pane.turnOn()
+    if (where === 'on screen') await pane.openRun(pane.runOf('A') ?? '')
+    await pane.stop('A', 'list')
+  }
+
+  test('its tab is back, and that is said, when its AI never got a message', async () => {
+    await cutOffAndClose('one', 'two')
+    expect([pane.screen, pane.tabs, pane.runOf('A')]).toEqual(['list', ['A'], undefined])
+    expect(jest.mocked(Notice).mock.calls).toEqual([[expect.stringContaining('“A” was not sent. It is still there')]])
+    await pane.press('A')
+    await settle(100)
+    expect(pane.input.value).toBe('two')
+    expect(pane.given).toEqual(['one'])
+  })
+
+  test('nothing is left of it when its AI got all', async () => {
+    await cutOffAndClose('one')
+    expect([pane.screen, pane.tabs, pane.runOf('A')]).toEqual(['list', [], undefined])
+    expect(jest.mocked(Notice)).not.toHaveBeenCalled()
+    await pane.openPast('A')
     expect(pane.input.value).toBe('')
   })
 })
