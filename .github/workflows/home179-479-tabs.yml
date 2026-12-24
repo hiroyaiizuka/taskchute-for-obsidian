@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 env:
-  SUBJECT: af43a03f6c98ddbc62abeadb447890f39963fa95
+  SUBJECT: 77fee4e1786b18a9eb1cfee77b719b57eeabbd33
   OBSIDIAN: 1.13.7
   TZ: Asia/Tokyo
 jobs:
