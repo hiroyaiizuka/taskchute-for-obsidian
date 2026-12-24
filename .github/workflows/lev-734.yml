@@ -1,6 +1,6 @@
 name: LEV-734 on Linux Obsidian
-# Runs the added tests on a real Obsidian with the product before and after the
-# change, then the whole suite. Lives on ci/lev-734-edit-keeps-agents only.
+# Runs the tests of the pull request on a real Obsidian: the added ones 20 times,
+# or the whole suite in shards. Lives on ci/lev-734-edit-keeps-agents only.
 on:
   push:
     branches: [ci/lev-734-edit-keeps-agents]
@@ -11,12 +11,19 @@ concurrency:
   cancel-in-progress: false
 jobs:
   e2e:
+    name: ${{ matrix.part }}
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # "added", or the shards of the whole suite: 1/3, 2/3, 3/3.
+        part: [added]
     env:
-      BASE: 7ffd273d1d23dfecf156c4e585f7de1ef7c8a7e2
-      # "compare": before and after. "all": the whole suite.
-      MODE: all
+      PART: ${{ matrix.part }}
+      # The pull request's head, and the one that was reviewed before it.
+      PR_HEAD: 31d1d6e1fdc28c1301175522c6f2caf8288455a3
+      REVIEWED: 4a142e5d7d340ffe3335c927a046c393b925c2d9
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -35,9 +42,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git rev-parse HEAD
-          # Only this workflow and the picture spec are added to the pull request's own head.
-          git log -1 --format='pull request head: %H' HEAD^^
+          rm tests/e2e/specs/projects/lev-734-pictures.spec.ts
+          # Product and tests are the pull request's own.
+          git diff --exit-code --stat "$PR_HEAD" -- src tests package.json package-lock.json esbuild.config.mjs styles.css manifest.json
+          date
           mkdir -p proof
           PROOF="$PWD/proof"
           export REAL_HOME="$HOME"
@@ -46,48 +54,30 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
+          if [ "$PART" = added ]; then
+            JEST=tests/features/project/project-edit-outside-change.test.ts
+            git checkout -q "$REVIEWED" -- src
+            npx jest --runInBand --coverage=false --verbose "$JEST" > "$PROOF/reviewed-jest.log" 2>&1 || true
+            echo "reviewed head"; grep -E '^Tests:|✕' "$PROOF/reviewed-jest.log"
+            git checkout -q "$PR_HEAD" -- src
+            npx jest --runInBand --coverage=false --verbose "$JEST" > "$PROOF/jest.log" 2>&1
+            echo "pull request head"; grep -E '^Tests:' "$PROOF/jest.log"
+            ARGS=(specs/projects/keep-instructions-changed-elsewhere.spec.ts --repeat-each=20)
+          else
+            ARGS=(--shard="$PART")
+          fi
+          npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
           grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
-          SPEC=specs/projects/keep-instructions-changed-elsewhere.spec.ts
-          JEST=tests/features/project/project-edit-outside-change.test.ts
-          PICTURE_SPEC=specs/projects/lev-734-pictures.spec.ts
-          count() { node -p 'const s=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).stats; `passed ${s.expected} failed ${s.unexpected} flaky ${s.flaky} skipped ${s.skipped}`' "$1"; }
           failed=0
-          # The one failure of run 51598674642: does it depend on the change, or on the clock?
-          for side in before after; do
-            if [ "$side" = before ]; then git checkout -q "$BASE" -- src; else git checkout -q HEAD -- src; fi
-            npm run build
-            for zone in Asia/Tokyo UTC; do
-              date
-              TZ="$zone" PLAYWRIGHT_JSON_OUTPUT_NAME="$PROOF/$side.json" xvfb-run -a npm run test:e2e -- specs/today/estimate-task-and-see-day-end.spec.ts --repeat-each=3 --reporter=list,json 2>&1 | tee -a "$PROOF/clock.log" || true
-              echo "$side $(TZ="$zone" date '+%H:%M %Z'): $(count "$PROOF/$side.json")" | tee -a "$PROOF/summary.txt"
-            done
-          done
-          exit 0
-          if [ "$MODE" = all ]; then
-            rm "tests/e2e/$PICTURE_SPEC"
-            npm run build
-            PLAYWRIGHT_JSON_OUTPUT_NAME="$PROOF/all.json" xvfb-run -a npm run test:e2e -- --reporter=list,json 2>&1 | tee "$PROOF/all.log" || failed=1
-            count "$PROOF/all.json" | tee "$PROOF/summary.txt"
-            exit "$failed"
-          fi
-          for side in before after; do
-            if [ "$side" = before ]; then git checkout -q "$BASE" -- src; rounds=5; else git checkout -q HEAD -- src; rounds=20; fi
-            git diff --stat "$BASE" -- src
-            npx jest --runInBand --coverage=false --verbose "$JEST" > "$PROOF/$side-jest.log" 2>&1 || { [ "$side" = before ] || failed=1; }
-            grep -E '^Tests:|✕' "$PROOF/$side-jest.log"
-            npm run build
-            PICTURES="$PROOF/$side" xvfb-run -a npm run test:e2e -- "$PICTURE_SPEC" --reporter=list
-            PLAYWRIGHT_JSON_OUTPUT_NAME="$PROOF/$side.json" xvfb-run -a npm run test:e2e -- "$SPEC" --repeat-each="$rounds" --reporter=list,json 2>&1 | tee "$PROOF/$side.log" || { [ "$side" = before ] || failed=1; }
-            echo "$side: $(count "$PROOF/$side.json")" | tee -a "$PROOF/summary.txt"
-          done
-          cat "$PROOF/summary.txt"
+          PLAYWRIGHT_JSON_OUTPUT_NAME="$PROOF/e2e.json" xvfb-run -a npm run test:e2e -- "${ARGS[@]}" --reporter=list,json 2>&1 | tee "$PROOF/e2e.log" || failed=1
+          node -p 'const s=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).stats; `RESULT ${process.env.PART}: passed ${s.expected} failed ${s.unexpected} flaky ${s.flaky} skipped ${s.skipped}`' "$PROOF/e2e.json"
           exit "$failed"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: lev-734
+          name: lev-734-${{ strategy.job-index }}
           path: proof/
           retention-days: 90
           if-no-files-found: error
