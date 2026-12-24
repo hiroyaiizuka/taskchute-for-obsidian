@@ -1770,9 +1770,12 @@ export class AiTaskManager {
     this.throwIfDisposed()
     const { chat } = this.deps
     if (!chat) throw new Error('Chats are not available')
-    if (this.viewed?.host === options.host && this.viewed.sessionId === options.sessionId) return this.viewed
+    const isViewed = this.viewed?.host === options.host && this.viewed.sessionId === options.sessionId
+    if (this.viewed && isViewed && this.pastChats.isShown(this.viewed, found)) return this.viewed
+    // What it showed stays until its agent has said it again.
+    const before = this.takeViewed(options.host, options.sessionId)
     this.viewed?.end()
-    this.viewed = chat.createConversation(options)
+    this.viewed = chat.createConversation({ ...options, ...before })
     this.pastChats.open(this.viewed, found)
     return this.viewed
   }
@@ -1787,7 +1790,7 @@ export class AiTaskManager {
     this.viewed = null
   }
 
-  /** What the viewed conversation shows, when the run that starts goes on with it. */
+  /** What the viewed conversation shows, for the one that goes on with it. */
   private takeViewed(host: AiTaskHost, sessionId: string): Pick<ChatConversationDeps, 'shown' | 'recheckShown'> {
     const { viewed } = this
     if (viewed?.host !== host || viewed.sessionId !== sessionId) return {}

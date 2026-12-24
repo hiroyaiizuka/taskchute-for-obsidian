@@ -368,6 +368,8 @@ export class ChatView extends ItemView {
     }
     if (tab === this.chatTab && this.conversation && this.shown) {
       this.show(this.shown, this.conversation)
+      // It may have gone on elsewhere. What is there stays while it is read.
+      if (this.shown.kind === 'past' && tab.item) await this.openPast(tab.item, this.press({ tab }))
       return
     }
     if (tab.runId !== undefined && this.manager?.getConversation(tab.runId)) {
