@@ -590,6 +590,82 @@ test.describe("Keep an AI chat when Obsidian goes away", () => {
     }
   })
 
+  for (const from of ["the past chats", "the chat still on screen"] as const) {
+    test(`Facts: the start button of a task that was stopped and went on from ${from}`, async ({ obsidian, home }, info) => {
+      test.setTimeout(150_000)
+      const { page, vaultDir } = obsidian
+      const facts: Record<string, unknown> = { how: "stop, go on, start", from }
+      const ownNote = path.join(vaultDir, "written-by-the-chat-that-went-on.md")
+      const sizes = () => ({ wentOn: fs.existsSync(ownNote) ? fs.statSync(ownNote).size : 0, started: sizeOfNote(vaultDir) })
+      const goesOn = writing(vaultDir).map((step): FakeStep => (typeof step === "object" && "write" in step ? { write: { file: ownNote, text: "y\n" } } : step))
+      const rows = page.locator(`.taskchute-view-root .task-item[data-task-path="${TASK}"]`)
+      const rowStates = async () => {
+        const states: string[] = []
+        for (const row of await rows.all()) states.push(await rowState(row))
+        return states
+      }
+      const screenOf = async () => ({ rows: await rowStates(), timers: (await readRunningTaskPaths(vaultDir)).length, living: agentPids(home!).length, ledger: ledger(home!, vaultDir), sizes: sizes() })
+      const said = new Set<string>()
+      const listen = async () => {
+        for (const text of await page.locator(".modal, .notice").allInnerTexts()) said.add(text.replace(/\s+/g, " ").slice(0, 200))
+      }
+      try {
+        const agent = writeFakeAgent(home!, { turns: [[reply("Here is a draft.")], goesOn] })
+        await startTask(page, agent)
+        await expect(page.locator(".ai-chat__reply")).toHaveCount(1, { timeout: 20_000 })
+        await sleep(3 * SECOND)
+        facts["started"] = await screenOf()
+        await rows.first().locator(".play-stop-button").click()
+        await expect.poll(() => agentPids(home!).length, { timeout: 20_000 }).toBe(0)
+        await sleep(2 * SECOND)
+        await listen()
+        facts["stopped"] = { ...(await screenOf()), said: [...said] }
+        said.clear()
+
+        if (from === "the past chats") {
+          await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+          facts["listed"] = await page.locator(".ai-chat__row").allInnerTexts()
+          await page.locator(".ai-chat__row").first().click({ timeout: 10_000 })
+        }
+        await page.locator(".ai-chat__input").fill("Continue", { timeout: 10_000 })
+        await page.locator(".ai-chat__input").press("Enter")
+        await expect.poll(() => sizes().wentOn, { timeout: 20_000 }).toBeGreaterThan(0)
+        await sleep(2 * SECOND)
+        const first = agentPids(home!)
+        facts["wentOn"] = await screenOf()
+        await page.screenshot({ path: info.outputPath("went-on.png") })
+
+        // A task that did not go on with its chat is stopped still: its row offers to start it.
+        const start = page.locator(`.taskchute-view-root .task-item[data-task-path="${TASK}"] .play-stop-button:not(.stop)`).last()
+        facts["startIsOffered"] = await start.count()
+        const at = Date.now()
+        await attempt(facts, "pressed", () => start.click({ timeout: 5_000 }))
+        const seen: Record<string, unknown>[] = []
+        for (const second of [0.5, 1, 2, 4, 7, 10]) {
+          await sleep(Math.max(0, at + second * SECOND - Date.now()))
+          await listen()
+          const living = agentPids(home!)
+          seen.push({ atMs: Date.now() - at, living: living.length, ofWentOn: living.filter((pid) => first.includes(pid)).length, sizes: sizes() })
+        }
+        facts["afterStart"] = seen
+        facts["said"] = [...said]
+        facts["screen"] = await screenOf()
+        facts["sessions"] = agent.received().map(({ method }) => method).filter((method) => method === "session/new" || method === "session/load")
+        await page.screenshot({ path: info.outputPath("after-start.png") })
+
+        await attempt(facts, "stoppedAgain", () => page.locator(`.taskchute-view-root .task-item[data-task-path="${TASK}"] .play-stop-button.stop`).first().click({ timeout: 5_000 }))
+        await sleep(5 * SECOND)
+        const left = agentPids(home!)
+        facts["afterStop"] = { ...(await screenOf()), ofWentOn: left.filter((pid) => first.includes(pid)).length }
+      } catch (error) {
+        facts["stoppedBy"] = String(error).replace(/\s+/g, " ").slice(0, 300)
+        await page.screenshot({ path: info.outputPath("stopped-by.png") }).catch(() => undefined)
+      } finally {
+        fact(facts)
+      }
+    })
+  }
+
   test("Facts: what a person does that reloads the window", async ({ obsidian }) => {
     test.setTimeout(150_000)
     const { page } = obsidian
