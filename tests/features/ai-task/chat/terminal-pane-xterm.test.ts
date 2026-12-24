@@ -13,10 +13,11 @@ let sent: string[]
 let write: (output: string) => void
 /** What the terminal wrote before the pane opened; the manager hands it over at once. */
 let kept: string
+let windowsPty: { backend: 'conpty' } | undefined
 
 function open(record: Partial<AiRunRecord> = { transcriptPath: 'transcript.log' }): TerminalPane {
   const manager = {
-    getTerminalWindowsPty: () => undefined,
+    getTerminalWindowsPty: () => windowsPty,
     resizeTerminal: () => undefined,
     onTerminalData: (_id: string, listener: (output: string) => void) => {
       write = listener
@@ -39,6 +40,7 @@ beforeEach(() => {
   jest.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
   sent = []
   kept = ''
+  windowsPty = undefined
   pane = open()
 })
 
@@ -156,6 +158,15 @@ describe('a terminal that is opened again', () => {
     await jest.advanceTimersByTimeAsync(200)
     expect(sent).toEqual([])
     expect(pane.holdsCommand).toBe(false)
+  })
+
+  test('nor on Windows, where a program that asks now gets its answer too', async () => {
+    windowsPty = { backend: 'conpty' }
+    reopen(`PS> codex\r\n${QUESTIONS}PS> `)
+    await jest.advanceTimersByTimeAsync(200)
+    expect(sent).toEqual([])
+    await shell(QUESTIONS)
+    expect(sent).toHaveLength(10)
   })
 
   test('nor when that comes from the broker after a restart, with the pane already open', async () => {
