@@ -3,7 +3,6 @@
  * open (LEV-726). The numbers are those of the lines the change is held to.
  */
 import { Notice } from 'obsidian'
-import type { TaskInstance } from '@/types'
 import { setObsidianLanguage } from '@tests/utils/locale'
 import { flush } from './aiRunTurnsHarness'
 import { DAY, EarlierChat, HOUR, REPORT, TIMERS } from './earlierChatHarness'
@@ -198,13 +197,7 @@ describe('▶ today while the chat of an earlier day cannot be ended', () => {
 })
 
 describe('a start time typed into a row, while the chat of an earlier day is open', () => {
-  const type = async (time: string, row = app.row(REPORT)): Promise<void> => {
-    const { taskTimeController } = app.views[0] as unknown as {
-      taskTimeController: { transitionToRunningWithStart(inst: TaskInstance, time: string): Promise<void> }
-    }
-    await taskTimeController.transitionToRunningWithStart(row, time)
-    await flush()
-  }
+  const type = (time: string, row = app.row(REPORT)) => app.type(row, time)
 
   test('that chat waits since its reply: it ends, and the AI of today starts with the timer', async () => {
     await days.startAndLeave()

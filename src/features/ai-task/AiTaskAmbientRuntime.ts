@@ -24,6 +24,7 @@ export function createAiTaskAmbientScheduler(
   /** What holds back a task, by its identity, and the day that was told. */
   const waiting = new Map<string, EarlierChatHold>()
   const toldOn = new Map<string, string>()
+  const notices: Array<{ identity: string; runId: string; notice: Notice }> = []
 
   return new AiTaskAmbientScheduler({
     stateStore,
@@ -63,8 +64,15 @@ export function createAiTaskAmbientScheduler(
             waiting.set(identity, hold)
             if (toldOn.get(identity) === dateKey) continue
             toldOn.set(identity, dateKey)
-            new Notice(t(`taskChuteView.aiTask.notices.todayHeld.${hold.reason}`, undefined, { name: hold.name, human: hold.human ?? '' }), 0)
+            const text = t(`taskChuteView.aiTask.notices.todayHeld.${hold.reason}`, undefined, { name: hold.name, human: hold.human ?? '' })
+            notices.push({ identity, runId: hold.runId, notice: new Notice(text, 0) })
           }
+        }
+        for (const { identity, runId, notice } of notices) {
+          const path = candidates.find((candidate) => candidate.identity === identity)?.path
+          const run = path === undefined ? undefined : plugin.aiTaskManager?.getActiveRunForTask(path)
+          // With today's row deleted, the chat that held it back may be the one still open.
+          if (run && run.id !== runId) notice.hide()
         }
 
         // All finder candidates currently belong to local "today", but group

@@ -31,12 +31,19 @@ export class EarlierChat {
   views!: TaskChuteViewController
   /** The runs whose chat was brought to the front, in order. */
   readonly fronted: string[] = []
+  /** The notices that stay until they are pressed, or hidden. */
+  private readonly shown = new Set<{ text: string }>()
   /** What localStorage keeps of the start times. */
   private readonly kept = new Map<string, unknown>()
   private scheduler!: ReturnType<typeof createAiTaskAmbientScheduler>
 
   constructor() {
     jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+    jest.mocked(Notice).mockImplementation((text, duration) => {
+      const notice = { text: text as string, hide: () => void this.shown.delete(notice) }
+      if (duration === 0) this.shown.add(notice)
+      return notice as unknown as Notice
+    })
     this.ready()
   }
 
@@ -120,6 +127,10 @@ export class EarlierChat {
 
   notices(): string[] {
     return jest.mocked(Notice).mock.calls.map(([text]) => text as string)
+  }
+
+  onScreen(): string[] {
+    return [...this.shown].map(({ text }) => text).sort()
   }
 
   /** How many messages each AI was sent. */

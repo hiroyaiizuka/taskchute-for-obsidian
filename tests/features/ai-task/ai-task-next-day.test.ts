@@ -230,6 +230,58 @@ describe('a chat that is still needed', () => {
     expect(held()).toHaveLength(2)
   })
 
+  describe('3. what was told stays on screen', () => {
+    /** Told on two days in a row, of this task and of another one. */
+    const toldTwice = async () => {
+      days.app.aiTask('Other', 'tc-other', days.daily({ scheduled_time: '08:30' }))
+      await days.app.openView()
+      await days.check()
+      for (let day = 2; day <= 3; day += 1) {
+        await days.nextDay()
+        await days.check()
+      }
+      const other = told('working').replace('Report', 'Other')
+      expect(days.onScreen()).toEqual([other, other, told('working'), told('working')])
+      return { report: days.live().find(({ taskPath }) => taskPath === REPORT)!, other }
+    }
+    const reply = (run: AiRunRecord) => {
+      const agent = days.app.agents[days.app.manager.getRuns().indexOf(run)]
+      agent.say('Here it is.')
+      agent.finish()
+      return flush()
+    }
+
+    test('until today’s AI starts at its time, and that of another task stays', async () => {
+      const { report, other } = await toldTwice()
+      await reply(report)
+      expect(days.onScreen()).toHaveLength(4)
+      days.app.wait(1)
+      await days.check()
+      expect(days.app.row(REPORT).state).toBe('running')
+      expect(days.onScreen()).toEqual([other, other])
+    })
+
+    test.each(['▶', 'a start time typed into its row'])('until the next check after %s started today’s AI', async (how) => {
+      const { report, other } = await toldTwice()
+      days.app.manager.getConversation(report.id)!.stopReply()
+      await flush()
+      if (how === '▶') await days.app.play(REPORT)
+      else await days.app.type(days.app.row(REPORT), '08:40')
+      days.app.wait(1)
+      await days.check()
+      expect(days.onScreen()).toEqual([other, other])
+    })
+
+    test('when today’s row was deleted, as nothing starts then', async () => {
+      const { report } = await toldTwice()
+      await days.app.delete(REPORT)
+      await reply(report)
+      days.app.wait(1)
+      await days.check()
+      expect(days.onScreen()).toHaveLength(4)
+    })
+  })
+
   test('4. the human task it is linked to is still timed', async () => {
     const earlier = await firstDay()
     days.app.humanTask('Write', 'tc-write')
