@@ -523,6 +523,73 @@ test.describe("Keep an AI chat when Obsidian goes away", () => {
     })
   }
 
+  test("Facts: the start button of a task whose chat went on from the past ones after a crash", async ({ obsidian, home }) => {
+    test.skip(process.platform !== "linux", "what is kept a second after the start was the same twice on Linux only")
+    test.setTimeout(180_000)
+    const { page, vaultDir } = obsidian
+    const facts: Record<string, unknown> = { how: "crash, go on, start" }
+    // The chat that goes on writes to a note of its own, so that two AIs at work can be told apart.
+    const ownNote = path.join(vaultDir, "written-by-the-chat-that-went-on.md")
+    const sizes = () => ({ wentOn: fs.existsSync(ownNote) ? fs.statSync(ownNote).size : 0, started: sizeOfNote(vaultDir) })
+    const goesOn = writing(vaultDir).map((step): FakeStep => (typeof step === "object" && "write" in step ? { write: { file: ownNote, text: "y\n" } } : step))
+    let again: Again | undefined
+    try {
+      const agent = writeFakeAgent(home!, { turns: [writing(vaultDir), goesOn] })
+      await startTask(page, agent)
+      await expect(page.locator(".ai-chat__reply")).toHaveCount(1, { timeout: 20_000 })
+      await sleep(SECOND)
+      const old = agentPids(home!)
+      const group = await groupOf(page)
+      process.kill(-group, "SIGKILL")
+      facts["agentGoneMs"] = await agentsEnd(home!, old, vaultDir)
+      await groupEnds(group)
+      again = await reopen(path.dirname(vaultDir), home!)
+      const { page: next } = again
+      facts["kept"] = await stored(next)
+      await enableAiTasks(next, agent.cli)
+      await openTaskChute(next)
+      facts["rowOpened"] = await running(next)
+
+      const said = agent.messages().length
+      await next.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+      await next.locator(".ai-chat__row").first().click({ timeout: 10_000 })
+      facts["card"] = await next.locator(".ai-chat__card.is-interrupted").isVisible()
+      await next.locator(".ai-chat__input").fill("Continue")
+      await next.locator(".ai-chat__input").press("Enter")
+      await expect.poll(() => agent.messages().length, { timeout: 20_000 }).toBeGreaterThan(said)
+      await expect.poll(() => sizes().wentOn, { timeout: 20_000 }).toBeGreaterThan(0)
+      await sleep(2 * SECOND)
+      const first = agentPids(home!)
+      facts["wentOn"] = { living: first.length, row: await running(next), ledger: ledger(home!, vaultDir), sizes: sizes() }
+
+      const from = Date.now()
+      await attempt(facts, "pressed", () => taskRow(next, TASK).locator(".play-stop-button").click({ timeout: 10_000 }))
+      const asked = new Set<string>()
+      const seen: Record<string, unknown>[] = []
+      for (const second of [0.5, 1, 2, 4, 6, 8, 10]) {
+        await sleep(Math.max(0, from + second * SECOND - Date.now()))
+        for (const text of await next.locator(".modal, .notice").allInnerTexts()) asked.add(text.replace(/\s+/g, " ").slice(0, 200))
+        const living = agentPids(home!)
+        seen.push({ atMs: Date.now() - from, living: living.length, ofWentOn: living.filter((pid) => first.includes(pid)).length, sizes: sizes() })
+      }
+      facts["afterStart"] = seen
+      // Questions and notices, in the words of the screen.
+      facts["asked"] = [...asked]
+      facts["rowAfterStart"] = await running(next)
+      facts["ledgerAfterStart"] = ledger(home!, vaultDir)
+      facts["runsOnScreen"] = await next.locator(".ai-chat__row[data-run]").count()
+      facts["opened sessions"] = agent
+        .received()
+        .map(({ method }) => method)
+        .filter((method) => method === "session/new" || method === "session/load")
+    } catch (error) {
+      facts["stoppedBy"] = String(error).replace(/\s+/g, " ").slice(0, 300)
+    } finally {
+      again?.kill()
+      fact(facts)
+    }
+  })
+
   test("Facts: what a person does that reloads the window", async ({ obsidian }) => {
     test.setTimeout(150_000)
     const { page } = obsidian
