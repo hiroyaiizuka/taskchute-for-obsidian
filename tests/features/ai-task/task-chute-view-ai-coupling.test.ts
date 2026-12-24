@@ -680,6 +680,80 @@ describe('TaskChuteView play button coupling', () => {
     expect(inst.state).toBe('idle')
   })
 
+  describe('a reload while the AI is being prepared', () => {
+    type Entry = 'on play' | 'at its time' | 'by its linked task'
+
+    function setUpReload(entry: Entry, reload: (view: TaskChuteView, row: TaskInstance) => void) {
+      const { manager, view, execution } = setUp()
+      const old = entry === 'by its linked task'
+        ? makeLinkedAiInstance('CEO review')
+        : makeInstance({ ai_task: true, isRoutine: true, routine_type: 'daily', routine_enabled: true, scheduled_time: '08:00' })
+      const source = makeHumanInstance('CEO review')
+      const others = entry === 'by its linked task' ? [source] : []
+      const row: TaskInstance = { ...old, task: { ...old.task } }
+      view.taskInstances = [...others, old]
+      view.currentDate = new Date(2026, 6, 15)
+      view.reloadTasksAndRestore = jest.fn(async () => undefined)
+      view.removeRunningTaskRecord = jest.fn(async () => 1)
+      manager.prepareRun = jest.fn().mockImplementation(async () => {
+        view.taskInstances = [...others, row]
+        reload(view, row)
+        return makePreparedRun(old.task.path)
+      })
+      manager.startPreparedRun = jest.fn().mockResolvedValue(makeRecord({ taskPath: old.task.path }))
+      execution.startInstance.mockImplementation(async (inst) => {
+        inst.state = 'running'
+        inst.startTime = new Date(2026, 6, 15, 8)
+        return true
+      })
+      const start = async () => {
+        if (entry === 'at its time') await view.runDueAmbientAiTasks([old.task.path], new Date(2026, 6, 15, 8))
+        else await view.startInstance(entry === 'on play' ? old : source)
+        await flushPromises()
+      }
+      return { manager, execution, old, row, start }
+    }
+
+    const entries: Entry[] = ['on play', 'at its time', 'by its linked task']
+
+    test.each(entries)('the AI starts for the new row (%s)', async (entry) => {
+      const { manager, execution, old, row, start } = setUpReload(entry, () => undefined)
+
+      await start()
+
+      expect(manager.startPreparedRun).toHaveBeenCalledTimes(1)
+      expect(execution.startInstance).toHaveBeenCalledWith(row)
+      expect([old.state, row.state]).toEqual(['idle', 'running'])
+    })
+
+    test.each(entries)('a task running by then is not started again (%s)', async (entry) => {
+      const { manager, execution, old, row, start } = setUpReload(entry, (_, reloaded) => {
+        reloaded.state = 'running'
+      })
+
+      await start()
+
+      expect(manager.startPreparedRun).not.toHaveBeenCalled()
+      expect(execution.startInstance.mock.calls.flat()).not.toContain(old)
+      expect(execution.startInstance.mock.calls.flat()).not.toContain(row)
+    })
+
+    test.each(entries)('the start waits for a reload still under way (%s)', async (entry) => {
+      const { manager, row, start } = setUpReload(entry, (view) => {
+        const rows = view.taskInstances
+        view.taskInstances = []
+        jest.spyOn(view.taskReloadCoordinator, 'settled').mockImplementation(async () => {
+          view.taskInstances = rows
+        })
+      })
+
+      await start()
+
+      expect(manager.startPreparedRun).toHaveBeenCalledTimes(1)
+      expect(row.state).toBe('running')
+    })
+  })
+
   test('a failed dispatch cannot claim a row reused for a later timer', async () => {
     const { manager, view, execution } = setUp()
     const inst = makeInstance()
