@@ -1,0 +1,74 @@
+name: Home179 a past conversation on screen
+# Opens past conversations in a throwaway Obsidian while a fake agent waits as long as the real one. No secrets.
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [slow-open-e2e/slow-open.spec.ts, .github/workflows/home179-slow-open-e2e.yml]
+permissions:
+  contents: read
+jobs:
+  screen:
+    name: ${{ matrix.name }} ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        name: [none]
+        include:
+          - name: none
+            waits: "{}"
+    env:
+      SUBJECT: e5458af8a822ca17a0e35e53b253e02ec57709d4
+      SLOW_OPEN_WAITS: ${{ matrix.waits }}
+      SLOW_OPEN_ROUNDS: "10"
+      TZ: Asia/Tokyo
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.SUBJECT }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run
+        working-directory: subject
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SUBJECT"
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME USERPROFILE="$HOME" LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          cp ../scene/slow-open-e2e/slow-open.spec.ts tests/e2e/specs/ai-pane/slow-open.spec.ts
+          xvfb-run -a --server-args="-screen 0 1600x1000x24" npm run test:e2e -- specs/ai-pane/slow-open --reporter=list 2>&1 | tee run.log
+      - if: always()
+        run: grep -E "slow-open (short|long|five)|passed|failed" subject/run.log >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: slow-open-e2e-${{ matrix.name }}-${{ matrix.os }}
+          path: |
+            subject/run.log
+            subject/e2e-results/output/**/slow-open*.json
+            subject/e2e-results/output/**/frames/*.jpg
+            subject/e2e-results/output/**/*.png
+            subject/e2e-results/output/**/error-context.md
+          retention-days: 14
+          if-no-files-found: warn
