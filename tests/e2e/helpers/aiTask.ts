@@ -93,6 +93,19 @@ export async function enableAiTasks(page: Page, claudePath: string): Promise<voi
     (id) => !!(window.app.plugins.plugins[id] as { aiTaskManager?: unknown }).aiTaskManager,
     PLUGIN_ID,
   )
+  await showBoard(page, "ai")
+}
+
+/** Shows the list of the AI's tasks or of the user's, in the views that are open and in those opened later. */
+export async function showBoard(page: Page, board: "human" | "ai"): Promise<void> {
+  await page.evaluate((wanted) => {
+    const app = window.app as unknown as {
+      saveLocalStorage(key: string, value: unknown): void
+      workspace: { getLeavesOfType(type: string): { view: { setAiTaskBoardView?(board: string): void } }[] }
+    }
+    app.saveLocalStorage("taskchute-plus.ai-task-board-view", wanted)
+    for (const { view } of app.workspace.getLeavesOfType("taskchute-view")) view.setAiTaskBoardView?.(wanted)
+  }, board)
 }
 
 /** Today in the Obsidian process' local time, as the plugin keys days. */
