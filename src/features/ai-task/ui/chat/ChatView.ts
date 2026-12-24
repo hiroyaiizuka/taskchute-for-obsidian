@@ -409,6 +409,8 @@ export class ChatView extends ItemView {
       if (this.opening?.tab === tab) this.opening = null
       if (tab === this.chatTab) this.leaveChat()
       if (tab.resuming) this.closed.push(tab)
+      // The AI that was started to look at a past chat is needed only with its tab.
+      if (!this.conversation) this.manager?.closeViewedConversation()
     }
     this.fillScreen(at)
   }

@@ -418,3 +418,43 @@ test('a terminal goes on while the pane is closed, has its tab again when it is 
   expect(pane.tabs).toEqual([])
   expect(pane.screen).toBe('list')
 })
+
+describe('the AI that was started to look at a past chat', () => {
+  const running = (): string[] => pane.looked.filter(({ isAlive }) => isAlive).map(({ sessionId }) => sessionId)
+
+  beforeEach(async () => {
+    await pane.changeShared([{ id: 'far', host: 'claude', name: 'Far', startedAt: 1, updatedAt: 1, project: 'Course.md', outputs: [] }])
+    await pane.openPast('B')
+    await pane.openPast('A')
+    expect(running()).toEqual(['A'])
+  })
+
+  const places: Record<string, () => Promise<void>> = {
+    itself: () => Promise.resolve(),
+    'a terminal': () => pane.pick('New terminal'),
+    'the list': () => pane.showList(),
+    'a chat of another device': () => pane.openElsewhere('far'),
+  }
+
+  test.each(Object.keys(places))('ends when its tab is closed, with %s on screen', async (place) => {
+    await places[place]()
+    await pane.press('A', 'close')
+    expect(running()).not.toContain('A')
+  })
+
+  test('goes on while its tab is there', async () => {
+    await pane.press('B', 'close')
+    expect(running()).toEqual(['A'])
+    expect(pane.screen).toBe('chat A')
+  })
+
+  test('is not needed once something was sent; the AI that goes on is not stopped with the tab', async () => {
+    await pane.send('go on')
+    expect(running()).toEqual([])
+    await pane.press('A', 'close')
+    expect(pane.runs.get('run of A')?.status).toBe('running')
+    expect(pane.stopAsked).toEqual([])
+    await pane.openRun('run of A')
+    expect(pane.screen).toBe('chat A')
+  })
+})
