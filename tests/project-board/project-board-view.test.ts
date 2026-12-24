@@ -421,8 +421,8 @@ describe('ProjectBoardView', () => {
     const pointer = (x: number, y: number): PointerEvent =>
       ({ isPrimary: true, button: 0, pointerId: 1, clientX: x, clientY: y, preventDefault: jest.fn(), stopPropagation: jest.fn() }) as unknown as PointerEvent
 
-    function setup() {
-      const items = [createItem('todo', 'Alpha'), createItem('todo', 'Beta'), createItem('todo', 'Gamma')]
+    function setup(more: ProjectBoardItem[] = []) {
+      const items = [createItem('todo', 'Alpha'), createItem('todo', 'Beta'), createItem('todo', 'Gamma'), ...more]
       const { view, service } = createView({ items })
       const mutable = view as unknown as DragView
       mutable.items = items
@@ -430,6 +430,7 @@ describe('ProjectBoardView', () => {
       mutable.render()
       document.body.appendChild(view.containerEl)
       const cards = Array.from(view.containerEl.querySelectorAll<HTMLElement>('.project-board-card'))
+      view.containerEl.querySelector('.project-board-column__cards')!.getBoundingClientRect = () => ({ top: 0, bottom: 110 }) as DOMRect
       cards.forEach((card, index) => {
         card.getBoundingClientRect = () => ({ top: index * 40, bottom: index * 40 + 30, height: 30, left: 0, right: 200, width: 200 }) as DOMRect
       })
@@ -471,6 +472,53 @@ describe('ProjectBoardView', () => {
       mutable.finishCardDrag(pointer(10, 400), true)
       expect(move).toHaveBeenCalledWith('Projects/Alpha.md', status, { status, position, anchorPath })
       expect(service.createProject).not.toHaveBeenCalled()
+    })
+
+    // Three cards in a list with room for one and a half: 100-160 on the screen, 58px more to scroll.
+    test.each([
+      ['Delta', 'on the add button', 0, '.taskchute-add-row', 175, { position: 'after', anchorPath: 'Projects/Gamma.md' }, 58],
+      ['Beta', 'on the add button', 0, '.taskchute-add-row', 175, { position: 'after', anchorPath: 'Projects/Gamma.md' }, 58],
+      ['Delta', 'on the heading', 40, '.project-board-column__header', 80, { position: 'before', anchorPath: 'Projects/Alpha.md' }, 0],
+      ['Beta', 'on the heading', 40, '.project-board-column__header', 80, { position: 'before', anchorPath: 'Projects/Alpha.md' }, 0],
+      ['Gamma', 'on the add button', 0, '.taskchute-add-row', 175, null, 58],
+      ['Alpha', 'on the heading', 40, '.project-board-column__header', 80, null, 0],
+    ] as const)('%s dropped %s of a column whose cards do not fit goes to that end', (name, _where, start, selector, y, lands, scrolled) => {
+      const { view, mutable, cards } = setup([createItem('done', 'Delta')])
+      const column = view.containerEl.querySelector<HTMLElement>('.project-board-column[data-status="todo"]')!
+      const list = column.querySelector<HTMLElement>('.project-board-column__cards')!
+      let scrollTop: number = start
+      Object.defineProperties(list, {
+        scrollTop: { get: () => scrollTop, set: (value: number) => { scrollTop = Math.max(0, Math.min(58, value)) } },
+        scrollHeight: { value: 118 },
+        clientHeight: { value: 60 },
+      })
+      list.getBoundingClientRect = () => ({ top: 100, bottom: 160, height: 60, left: 0, right: 200, width: 200 }) as DOMRect
+      cards.slice(0, 3).forEach((card, index) => {
+        card.getBoundingClientRect = () => {
+          const top = 104 + index * 40 - scrollTop
+          return { top, bottom: top + 30, height: 30, left: 0, right: 200, width: 200 } as DOMRect
+        }
+      })
+      const frames: FrameRequestCallback[] = []
+      const frame = jest.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => frames.push(callback))
+      const move = jest.spyOn(view as unknown as { handleStatusChange: () => Promise<void> }, 'handleStatusChange')
+        .mockResolvedValue(undefined)
+      document.elementFromPoint = jest.fn(() => column.querySelector(`:scope > ${selector}`))
+      const path = `Projects/${name}.md`
+      mutable.beginCardDrag(pointer(10, 300), cards.find((card) => card.dataset.path === path)!, path, true)
+
+      // The list stays at that end while the pointer rests there and the edge scroll runs.
+      for (let step = 0; step < 3; step += 1) {
+        mutable.moveCardDrag(pointer(10 + step, y))
+        const marks = ['before', 'after'].flatMap((position) =>
+          Array.from(view.containerEl.querySelectorAll<HTMLElement>(`.project-board-card--drop-${position}`), (card) => ({ position, anchorPath: card.dataset.path })))
+        expect(marks).toEqual(lands ? [lands] : [])
+        frames.splice(0).forEach((callback) => callback(0))
+        expect(scrollTop).toBe(scrolled)
+      }
+      mutable.finishCardDrag(pointer(12, y), true)
+      frame.mockRestore()
+      expect(move.mock.calls).toEqual(lands ? [[path, 'todo', { status: 'todo', ...lands }]] : [])
     })
 
     test('a card let go between two columns stays where it was', () => {

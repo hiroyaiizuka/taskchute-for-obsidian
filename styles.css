@@ -5391,6 +5391,11 @@ body.is-phone .taskchute-modal .modal-button-container {
   padding-bottom: 12px;
 }
 
+.project-board-view .project-board-column__cards:has(> .project-board-card--drop-before:first-child) {
+  margin-top: -8px;
+  padding-top: 12px;
+}
+
 /* A card's box, 8px under the last one as between two cards. */
 .project-board-view button[type="button"].taskchute-add-row:not(.clickable-icon) {
   height: auto;

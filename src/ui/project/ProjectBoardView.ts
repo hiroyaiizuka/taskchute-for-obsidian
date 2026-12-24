@@ -798,6 +798,10 @@ export class ProjectBoardView extends ItemView {
       return
     }
     this.setCardDropIndicator(null)
+    const { top, bottom } = list.getBoundingClientRect()
+    // Outside the list, `y` would match a card scrolled out of sight there: go to that end first.
+    if (y < top) list.scrollTop = 0
+    else if (y > bottom) list.scrollTop = list.scrollHeight
     const hint = columnDropHint(list, y)
     // Back over its own card: leaving it where it was is no drop at all.
     if (hint.anchorCard === drag.card) {

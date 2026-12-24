@@ -258,6 +258,40 @@ test.describe("Add one more item to a list", () => {
         }, `${PROJECTS}/Newsletter.md`),
       )
       .toBe("todo")
+
+    // A column whose cards do not fit: its own ends, not the cards out of sight behind the button and the heading.
+    await page.setViewportSize({ width: 1360, height: 600 })
+    const list = column("in-progress").locator(".project-board-column__cards")
+    const room = () => list.evaluate((el) => el.scrollHeight - el.clientHeight)
+    /** The mark is a line 3px to 5px outside its card: is all of it inside the list? */
+    const markInSight = (card: Locator) =>
+      card.evaluate((el) => {
+        const own = el.getBoundingClientRect()
+        const seen = el.parentElement!.getBoundingClientRect()
+        const before = el.classList.contains("project-board-card--drop-before")
+        const [top, bottom] = before ? [own.top - 5, own.top - 3] : [own.bottom + 3, own.bottom + 5]
+        return top >= seen.top && bottom <= seen.bottom
+      })
+    await expect.poll(room).toBeGreaterThan(0)
+    await hold("Newsletter", ...(await on("in-progress")))
+    await expect(cards("in-progress").last()).toHaveText(/Running 10/)
+    await expect(cards("in-progress").last()).toHaveClass(/project-board-card--drop-after/)
+    expect(await markInSight(cards("in-progress").last())).toBe(true)
+    await page.mouse.up()
+    await expect(cards("todo")).toHaveText([/Course site/])
+    // "Load more" shows ten: the card is right after them.
+    await list.locator(".project-board-column__load-more").click()
+    await expect(cards("in-progress")).toHaveCount(13)
+    await expect(cards("in-progress").nth(10)).toHaveText(/Newsletter/)
+
+    await list.evaluate((el) => { el.scrollTop = (el.scrollHeight - el.clientHeight) / 2 })
+    const heading = (await column("in-progress").locator(".project-board-column__header").boundingBox())!
+    await hold("Course site", heading.x + heading.width / 2, heading.y + heading.height / 2)
+    await expect(cards("in-progress").first()).toHaveClass(/project-board-card--drop-before/)
+    expect(await markInSight(cards("in-progress").first())).toBe(true)
+    await page.mouse.up()
+    await expect(cards("in-progress").first()).toHaveText(/Course site/)
+    await expect(cards("in-progress")).toHaveCount(14)
   })
 
   test("nothing runs off the side on a phone, and the × keeps a finger's size", async ({ obsidian }) => {
