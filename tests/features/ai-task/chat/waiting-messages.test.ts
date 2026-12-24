@@ -216,7 +216,13 @@ describe('after ■, the messages that waited', () => {
     expect(waiting()).toEqual([])
   })
 
-  test('are still there when it was left before its AI had opened it', async () => {
+  test.each<[string, () => Promise<void>]>([
+    ['its tab', () => does('tab:0')],
+    ['the list', async () => {
+      pane().find('[data-session^="new-"] .ai-chat__row-self')?.click()
+      await world.pass(500)
+    }],
+  ])('are still there when it was left before its AI had opened it, and is opened from %s', async (_where, open) => {
     const openAgain = holdOpening('newSession')
     await world.pass(500)
     await does('new')
@@ -226,7 +232,7 @@ describe('after ■, the messages that waited', () => {
     openAgain()
     await world.pass(500)
     await stopRun()
-    await does('tab:0')
+    await open()
     expect(now()).toEqual({ sent: ['one'], waiting: ['waits'] })
     expect(pane().tabs).toHaveLength(2)
     await say('two')
