@@ -6,7 +6,7 @@
  */
 import type { ChatAttachment } from '@/features/ai-task/chat/ChatTranscript'
 import { ACTIONS } from '../chatTabs/chatTabsActions'
-import { World, type AgentProcess, type Pane } from '../chatTabs/chatTabsWorld'
+import { AgentProcess, World, type Pane } from '../chatTabs/chatTabsWorld'
 
 jest.mock('obsidian', () =>
   jest.requireActual<typeof import('../chatTabs/fakeObsidian')>('../chatTabs/fakeObsidian').fakeObsidian(jest.requireActual('obsidian')),
@@ -25,6 +25,7 @@ beforeEach(() => {
 afterEach(() => {
   while (world.panes.length > 0) world.closePane()
   world.manager?.dispose()
+  jest.restoreAllMocks()
   jest.useRealTimers()
 })
 
@@ -73,6 +74,30 @@ async function stopRun(): Promise<void> {
   if (!run) throw new Error('Nothing runs')
   world.manager?.stopRun(run.id)
   await world.pass(500)
+}
+
+/** The agents open no conversation until what this returns is called. */
+function holdOpening(what: 'newSession' | 'resumeSession'): () => void {
+  let open!: () => void
+  const isOpen = new Promise<void>((resolve) => (open = resolve))
+  const real = AgentProcess.prototype[what] as (...args: unknown[]) => Promise<unknown>
+  const spy = jest.spyOn(AgentProcess.prototype, what as 'newSession').mockImplementation(async function (this: AgentProcess, ...args: unknown[]) {
+    await isOpen
+    return real.apply(this, args) as Promise<string>
+  })
+  return () => {
+    spy.mockRestore()
+    open()
+  }
+}
+
+/** Answers everything that is asked, so that whatever goes out by itself has gone. */
+async function finish(): Promise<void> {
+  await world.pass(500)
+  for (let turn = 0; turn < 4; turn += 1) {
+    ACTIONS.reply(world, pane())
+    await world.pass(500)
+  }
 }
 
 /** A chat whose AI works on "one", with these waiting. */
@@ -191,22 +216,119 @@ describe('after ■, the messages that waited', () => {
     expect(waiting()).toEqual([])
   })
 
+  test('are still there when it was left before its AI had opened it', async () => {
+    const openAgain = holdOpening('newSession')
+    await world.pass(500)
+    await does('new')
+    await say('one')
+    await say('waits')
+    await does('row:a')
+    openAgain()
+    await world.pass(500)
+    await stopRun()
+    await does('tab:0')
+    expect(now()).toEqual({ sent: ['one'], waiting: ['waits'] })
+    expect(pane().tabs).toHaveLength(2)
+    await say('two')
+    await finish()
+    expect(now()).toEqual({ sent: ['one', 'two'], waiting: ['waits'] })
+  })
+
   describe('while the chat is being started again', () => {
+    let opened: () => void
     beforeEach(async () => {
       await working('waits 1', 'waits 2')
       await stopRun()
+      opened = holdOpening('resumeSession')
       world.holding = 'send'
       await say('two')
       world.holding = null
       expect(now()).toEqual({ sent: ['one'], waiting: ['waits 1', 'waits 2'] })
     })
 
-    test('stay when it does not start, and the new one is back in the box', async () => {
-      await does('disk:no')
-      expect(now()).toEqual({ sent: ['one'], waiting: ['waits 1', 'waits 2'] })
-      expect(pane().input?.value).toBe('two')
-      await does('send')
-      expect(now()).toEqual({ sent: ['one', 'two'], waiting: ['waits 1', 'waits 2'] })
+    const box = (): string => pane().input?.value ?? ''
+    const MOMENTS: Record<string, () => Promise<void>> = {
+      'before it has started': async () => undefined,
+      'once it has started, before its AI has opened it': () => does('disk'),
+      'once it could not be started': () => does('disk:no'),
+    }
+    const ACTS: Record<string, () => Promise<void>> = {
+      'goes to another chat and comes back': async () => {
+        await does('row:a')
+        await does('tab:0')
+      },
+      'closes its tab and opens it from the list': async () => {
+        await does('x:0')
+        if (world.confirm) await does('yes')
+        pane().find('[data-run] .ai-chat__row-self, [data-session^="new-"] .ai-chat__row-self')?.click()
+        await world.pass(500)
+      },
+      'takes the first one into the box': () => press('Edit'),
+      'removes the first one': () => press('Remove'),
+      'sends one more': async () => {
+        if (box() === '') await say('three')
+        else await does('send')
+      },
+    }
+    const both = ['waits 1', 'waits 2']
+    test.each<[keyof typeof MOMENTS, keyof typeof ACTS, ReturnType<typeof now> & { box: string }]>([
+      ['before it has started', 'goes to another chat and comes back', { sent: ['one', 'two'], waiting: both, box: '' }],
+      ['before it has started', 'closes its tab and opens it from the list', { sent: ['one', 'two'], waiting: both, box: '' }],
+      ['before it has started', 'takes the first one into the box', { sent: ['one', 'two'], waiting: ['waits 2'], box: 'waits 1' }],
+      ['before it has started', 'removes the first one', { sent: ['one', 'two'], waiting: ['waits 2'], box: '' }],
+      ['before it has started', 'sends one more', { sent: ['one', 'two'], waiting: both, box: 'three' }],
+      ['once it has started, before its AI has opened it', 'goes to another chat and comes back', { sent: ['one', 'two'], waiting: both, box: '' }],
+      ['once it has started, before its AI has opened it', 'closes its tab and opens it from the list', { sent: ['one', 'two'], waiting: both, box: '' }],
+      ['once it has started, before its AI has opened it', 'takes the first one into the box', { sent: ['one', 'two'], waiting: ['waits 2'], box: 'waits 1' }],
+      ['once it has started, before its AI has opened it', 'removes the first one', { sent: ['one', 'two'], waiting: ['waits 2'], box: '' }],
+      ['once it has started, before its AI has opened it', 'sends one more', { sent: ['one', 'two', 'three'], waiting: both, box: '' }],
+      ['once it could not be started', 'goes to another chat and comes back', { sent: ['one'], waiting: both, box: 'two' }],
+      ['once it could not be started', 'closes its tab and opens it from the list', { sent: ['one'], waiting: both, box: 'two' }],
+      ['once it could not be started', 'takes the first one into the box', { sent: ['one'], waiting: ['waits 2'], box: 'waits 1\ntwo' }],
+      ['once it could not be started', 'removes the first one', { sent: ['one'], waiting: ['waits 2'], box: 'two' }],
+      ['once it could not be started', 'sends one more', { sent: ['one', 'two'], waiting: both, box: '' }],
+    ])('%s, the person %s: none is lost, doubled or sent by itself', async (moment, act, expected) => {
+      await MOMENTS[moment]()
+      await ACTS[act]()
+      if (world.waits.length > 0) await does('disk')
+      opened()
+      await finish()
+      expect({ ...now(), box: box() }).toEqual(expected)
+    })
+
+    test('the new one is sent when the chat was pressed just before it started, and came up after', async () => {
+      await does('row:a')
+      world.holding = 'tab:0'
+      await does('tab:0')
+      world.holding = null
+      expect(world.waits.map(({ what }) => what)).toEqual(['task start', 'file'])
+      await does('disk')
+      await does('disk')
+      opened()
+      await finish()
+      expect(now()).toEqual({ sent: ['one', 'two'], waiting: both })
+      expect(texts('.ai-chat__user-text')).toContain('two')
+    })
+
+    test('none is lost when the person comes back while its run is there and the message is not in it yet', async () => {
+      const { manager } = world
+      if (!manager) throw new Error('No manager')
+      const resume = manager.resumeAgentSession.bind(manager)
+      let answer!: () => void
+      jest.spyOn(manager, 'resumeAgentSession').mockImplementation(async (options) => {
+        const record = await resume(options)
+        await new Promise<void>((resolve) => (answer = resolve))
+        return record
+      })
+      await does('row:a')
+      await does('disk')
+      await does('tab:0')
+      expect(waiting()).toEqual(both)
+      answer()
+      opened()
+      await finish()
+      expect(now()).toEqual({ sent: ['one', 'two'], waiting: both })
+      expect(texts('.ai-chat__user-text')).toContain('two')
     })
 
     test('stay, and the new one is back in the box, when its run was stopped before it could be written to', async () => {
@@ -219,29 +341,22 @@ describe('after ■, the messages that waited', () => {
         return record
       })
       await does('disk')
-      expect(now()).toEqual({ sent: ['one'], waiting: ['waits 1', 'waits 2'] })
-      expect(pane().input?.value).toBe('two')
+      expect({ ...now(), box: box() }).toEqual({ sent: ['one'], waiting: both, box: 'two' })
       stopped.mockRestore()
+      opened()
       await does('send')
-      expect(now()).toEqual({ sent: ['one', 'two'], waiting: ['waits 1', 'waits 2'] })
-    })
-
-    test('are not brought back when they were taken out meanwhile', async () => {
-      await press('Remove')
-      await press('Edit')
-      expect(pane().input?.value).toBe('waits 2')
-      await does('disk')
-      expect(now()).toEqual({ sent: ['one', 'two'], waiting: [] })
-      expect(pane().input?.value).toBe('waits 2')
+      expect(now()).toEqual({ sent: ['one', 'two'], waiting: both })
     })
 
     test.each(['disk', 'disk:no'] as const)('are in their own chat when another one is on screen by then (%s)', async (answer) => {
       await does('row:a')
       await does(answer)
+      opened()
+      await world.pass(500)
       expect(waiting()).toEqual([])
       await does('tab:0')
-      expect(now()).toEqual({ sent: answer === 'disk' ? ['one', 'two'] : ['one'], waiting: ['waits 1', 'waits 2'] })
-      expect(pane().input?.value).toBe(answer === 'disk' ? '' : 'two')
+      const isStarted = answer === 'disk'
+      expect({ ...now(), box: box() }).toEqual({ sent: isStarted ? ['one', 'two'] : ['one'], waiting: both, box: isStarted ? '' : 'two' })
     })
   })
 
