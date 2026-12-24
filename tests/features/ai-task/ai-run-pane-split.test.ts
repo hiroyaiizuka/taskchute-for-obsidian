@@ -831,6 +831,136 @@ describe('AiRunPaneController split panels', () => {
     })
   })
 
+  // LEV-689: an AI task starts at its time while a note beside the pane is typed in.
+  describe('a run that starts by itself', () => {
+    let note: HTMLElement
+
+    beforeEach(() => {
+      note = document.body.createEl('input')
+      note.focus()
+      controller.mount(container)
+    })
+
+    afterEach(() => note.remove())
+
+    test('leaves the keyboard in the note when it is the first in the pane', () => {
+      manager.emit(createRun({ id: 'run-a' }))
+
+      expect(adapters).toHaveLength(1)
+      expect(adapters[0].focus).not.toHaveBeenCalled()
+    })
+
+    test('leaves the keyboard in the note when it comes up in place of another', () => {
+      manager.emit(createRun({ id: 'run-a' }))
+      adapters[0].focus.mockClear()
+      manager.emit(createRun({ id: 'run-b', taskPath: 'TASKS/b.md' }))
+
+      controller.openStartedRun('run-b')
+
+      expect(panelTab(panels()[0])?.getAttribute('data-run-id')).toBe('run-b')
+      expect(adapters[0].focus).not.toHaveBeenCalled()
+      expect(adapters[1].focus).not.toHaveBeenCalled()
+    })
+
+    describe('while a terminal in the pane has the keyboard', () => {
+      const selected = () => panelTab(panels()[0])?.getAttribute('data-run-id')
+      let run: AiRunRecord
+
+      beforeEach(() => {
+        run = createRun({ id: 'run-a' })
+        manager.emit(run)
+        adapters[0].opened?.container.createEl('textarea').focus()
+        manager.emit(createRun({ id: 'run-b', taskPath: 'TASKS/b.md' }))
+      })
+
+      test('leaves that terminal up and has its row in the sidebar', () => {
+        controller.openStartedRun('run-b')
+
+        expect(selected()).toBe('run-a')
+        const row = rows().find((each) => each.getAttribute('data-run-id') === 'run-b')
+        row?.click()
+        expect(selected()).toBe('run-b')
+      })
+
+      test('comes up when the AI of that terminal has ended', () => {
+        run.status = 'succeeded'
+        manager.emit(run)
+
+        controller.openStartedRun('run-b')
+
+        expect(selected()).toBe('run-b')
+      })
+
+      test('comes up when the keyboard is elsewhere in the pane', () => {
+        splitButton()?.focus()
+
+        controller.openStartedRun('run-b')
+
+        expect(selected()).toBe('run-b')
+      })
+    })
+
+    test.each([
+      ['a field of the pane', () => container.querySelector<HTMLElement>('.ai-session-history__search')?.focus()],
+      ['nothing', () => note.blur()],
+    ])('leaves the keyboard in %s', (_where, focus) => {
+      manager.emit(createRun({ id: 'run-a' }))
+      manager.emit(createRun({ id: 'run-b', taskPath: 'TASKS/b.md' }))
+      focus()
+      const keyboard = document.activeElement
+      expect(keyboard).not.toBe(note)
+
+      controller.openStartedRun('run-b')
+
+      expect(panelTab(panels()[0])?.getAttribute('data-run-id')).toBe('run-b')
+      expect(adapters.flatMap(({ focus }) => focus.mock.calls)).toEqual([])
+      expect(document.activeElement).toBe(keyboard)
+    })
+
+    test('leaves the keyboard in a field of the pane when it is the first in it', () => {
+      container.querySelector<HTMLElement>('.ai-session-history__search')?.focus()
+
+      manager.emit(createRun({ id: 'run-a' }))
+
+      expect(adapters).toHaveLength(1)
+      expect(adapters[0].focus).not.toHaveBeenCalled()
+    })
+
+    test('leaves the follow-up being written to another run where it is', () => {
+      manager.emit(createRun({ id: 'run-a', mode: 'headless', status: 'succeeded', sessionId: 'session-a' }))
+      const followUp = container.querySelector<HTMLInputElement>('.ai-run-pane__composer-input')
+      followUp?.focus()
+      expect(document.activeElement).toBe(followUp)
+      manager.emit(createRun({ id: 'run-b', taskPath: 'TASKS/b.md' }))
+
+      controller.openStartedRun('run-b')
+
+      expect(panelTab(panels()[0])?.getAttribute('data-run-id')).toBe('run-a')
+      expect(followUp?.disabled).toBe(false)
+    })
+
+    test('comes up when the task it starts takes the follow-up from under the keyboard', () => {
+      manager.emit(createRun({ id: 'run-a', mode: 'headless', status: 'succeeded', sessionId: 'session-a' }))
+      const followUp = container.querySelector<HTMLInputElement>('.ai-run-pane__composer-input')
+      followUp?.focus()
+      manager.emit(createRun({ id: 'run-b', mode: 'headless' }))
+      expect(followUp?.disabled).toBe(true)
+      expect(document.activeElement).toBe(followUp)
+
+      controller.openStartedRun('run-b')
+
+      expect(panelTab(panels()[0])?.getAttribute('data-run-id')).toBe('run-b')
+    })
+
+    test('takes the keyboard when the person started it', () => {
+      manager.emit(createRun({ id: 'run-a' }))
+
+      controller.openRun('run-a')
+
+      expect(adapters[0].focus).toHaveBeenCalled()
+    })
+  })
+
   describe('carried fixes: unsplit keyboard focus + run release', () => {
     test('closing a secondary panel selected run returns the keyboard focus to the primary terminal', () => {
       controller.mount(container)
