@@ -17,11 +17,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: pane 1.13.7, obsidian: "1.13.7", subject: 47a9b0dd3a1b7246d57f398c610e8bbef1794773, tests: specs/ai-pane }
-          - { name: pane 1.16.2, obsidian: "1.16.2", subject: 47a9b0dd3a1b7246d57f398c610e8bbef1794773, tests: specs/ai-pane }
-          - { name: follow after 1.13.7, obsidian: "1.13.7", subject: 47a9b0dd3a1b7246d57f398c610e8bbef1794773, tests: specs/ai-pane/follow-long-chat --repeat-each=10 }
-          - { name: follow after 1.16.2, obsidian: "1.16.2", subject: 47a9b0dd3a1b7246d57f398c610e8bbef1794773, tests: specs/ai-pane/follow-long-chat --repeat-each=10 }
-          - { name: follow before 1.13.7, obsidian: "1.13.7", subject: 4ed041c7e757ae404f2e50931d2f75b51f23929c, tests: specs/ai-pane/follow-long-chat --repeat-each=10 }
+          - { name: background start before 1.16.2 part 1, obsidian: "1.16.2", subject: 4ed041c7e757ae404f2e50931d2f75b51f23929c, tests: specs/ai-pane/leave-nothing-after-background-start --repeat-each=20 }
+          - { name: background start before 1.16.2 part 2, obsidian: "1.16.2", subject: 4ed041c7e757ae404f2e50931d2f75b51f23929c, tests: specs/ai-pane/leave-nothing-after-background-start --repeat-each=20 }
+          - { name: background start after 1.16.2 part 1, obsidian: "1.16.2", subject: 47a9b0dd3a1b7246d57f398c610e8bbef1794773, tests: specs/ai-pane/leave-nothing-after-background-start --repeat-each=20 }
+          - { name: background start after 1.16.2 part 2, obsidian: "1.16.2", subject: 47a9b0dd3a1b7246d57f398c610e8bbef1794773, tests: specs/ai-pane/leave-nothing-after-background-start --repeat-each=20 }
     env:
       SUBJECT: ${{ matrix.subject }}
       TESTS: ${{ matrix.tests }}
