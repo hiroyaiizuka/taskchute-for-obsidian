@@ -1,0 +1,561 @@
+import fs from "node:fs"
+import path from "node:path"
+import type { CDPSession, Page } from "@playwright/test"
+import { expect, test } from "../../fixtures"
+import { PLUGIN_ID, TASK_FOLDER, aiRuns, enableAiTasks, openTaskChute, readRunningTaskPaths, todayKey, writeNodeCli } from "../../helpers/aiTask"
+import { createNotes } from "../../helpers/vault"
+import { compareText, conversionsCut, during, noteNow, pageNow, progress, startRecording, stopRecording } from "./lev689-recorder"
+
+// LEV-689: what happens to a person typing in a note when the time of an AI task comes.
+// Measures and writes a JSON file per scene; it fails only when the scene itself did not happen.
+
+const OUT = process.env.LEV689_OUT ?? "."
+const PIECE = process.env.PIECE ?? "local"
+const NOTE = "Notes/Draft.md"
+const DUE = `${TASK_FOLDER}/Morning summary.md`
+const PLAIN = `${TASK_FOLDER}/Write the outline.md`
+const HAS_CHAT = fs.existsSync(path.resolve(__dirname, "../../helpers/fakeAgent.ts"))
+const LINE = 60
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+interface Scene {
+  name: string
+  width: number
+  /** Notes open beside the one being typed in. */
+  otherTabs: number
+  taskchute: "closed" | "tab" | "split"
+  input: "keys" | "ime"
+  /** How many times slower the CPU is. */
+  slow?: number
+}
+
+const OWNER: Scene = { name: "owner", width: 575, otherTabs: 0, taskchute: "closed", input: "keys" }
+const SCENES: Scene[] = [
+  OWNER,
+  { ...OWNER, name: "ime", input: "ime" },
+  { ...OWNER, name: "wide", width: 1280 },
+  { ...OWNER, name: "tabs", otherTabs: 2 },
+  { ...OWNER, name: "taskchute-tab", taskchute: "tab" },
+  { ...OWNER, name: "taskchute-split", taskchute: "split" },
+  { ...OWNER, name: "busy", slow: 6 },
+]
+
+/** An AI that works until it is stopped, and how often it was asked to work. */
+async function fakeAi(home: string): Promise<{ cli: string; starts(): number }> {
+  if (HAS_CHAT) {
+    const { writeFakeAgent } = await import("../../helpers/fakeAgent")
+    const agent = writeFakeAgent(home, { turns: [["until-stopped"]] })
+    return { cli: agent.cli, starts: () => agent.messages().length }
+  }
+  // 3.1.11 runs `claude -p`.
+  const log = path.join(home, "starts.log")
+  const source = [
+    `if (process.argv.includes("--version")) { console.log("2.9.0"); process.exit(0) }`,
+    `if (!process.argv.includes("-p")) process.exit(0)`,
+    `require("node:fs").appendFileSync(${JSON.stringify(log)}, "start\\n")`,
+    `console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "fake", model: "fake" }))`,
+    `setTimeout(() => {}, 600000)`,
+  ].join("\n")
+  const cli = writeNodeCli(path.join(home, "bin"), "claude", source)
+  return { cli, starts: () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").length - 1 : 0) }
+}
+
+function dueNote(day: string, time: string, taskId = "tc-task-lev689"): string {
+  return [
+    "---", "tags:", "  - task", `taskId: ${taskId}`, `target_date: "${day}"`, `scheduled_time: "${time}"`,
+    "ai_task: true", "ai_task_host: claude", "---", "", "## Prompt", "", "Summarize the notes.", "",
+  ].join("\n")
+}
+
+const plainTask = (day: string) => `---\ntags:\n  - task\ntarget_date: "${day}"\n---\n`
+
+/** 120 lines, with an empty one in the middle to type on. */
+const longNote = (name: string) =>
+  ["---", "kind: note", "---", "", ...Array.from({ length: 119 }, (_, i) => (i + 4 === LINE ? "" : `${name} line ${i}.`))].join("\n")
+
+async function resizeTo(page: Page, width: number): Promise<number> {
+  await page.evaluate((w) => {
+    const host = window as unknown as {
+      electron?: { remote?: { getCurrentWindow?: () => { setContentSize?: (w: number, h: number) => void } } }
+    }
+    host.electron?.remote?.getCurrentWindow?.()?.setContentSize?.(w, 800)
+  }, width)
+  await sleep(700)
+  if ((await page.evaluate(() => window.innerWidth)) !== width) await page.setViewportSize({ width, height: 800 })
+  await sleep(300)
+  return page.evaluate(() => window.innerWidth)
+}
+
+/** Opens the screens of the scene and leaves the caret on the empty line in the middle of the note. */
+async function openScreens(page: Page, scene: Pick<Scene, "otherTabs" | "taskchute">): Promise<void> {
+  await page.evaluate(() => {
+    const ws = window.app.workspace as unknown as {
+      detachLeavesOfType(type: string): void
+      leftSplit: { collapse(): void }
+      rightSplit: { collapse(): void; setSize?(width: number): void }
+    }
+    ws.detachLeavesOfType("taskchute-view")
+    ws.rightSplit.setSize?.(895)
+    ws.leftSplit.collapse()
+    ws.rightSplit.collapse()
+  })
+  if (scene.taskchute !== "closed") await openTaskChute(page)
+  await page.evaluate(
+    async ([note, others, taskchute, line]) => {
+      interface Leaf {
+        openFile(file: unknown, state?: unknown): Promise<void>
+        view: { editor: { setCursor(at: unknown): void; scrollIntoView(range: unknown, center: boolean): void; focus(): void } }
+      }
+      const app = window.app as unknown as {
+        vault: { getAbstractFileByPath(p: string): unknown }
+        workspace: {
+          getLeaf(kind: string | boolean, direction?: string): Leaf
+          setActiveLeaf(leaf: Leaf, o: { focus: boolean }): void
+        }
+      }
+      const open = async (file: string, leaf: Leaf) => {
+        await leaf.openFile(app.vault.getAbstractFileByPath(file), { active: true })
+        return leaf
+      }
+      const place = { closed: [false], tab: ["tab"], split: ["split", "vertical"] }[taskchute] as [string | boolean, string?]
+      const leaf = await open(note, app.workspace.getLeaf(...place))
+      for (let i = 1; i <= others; i++) await open(`Notes/Other ${i}.md`, app.workspace.getLeaf("tab"))
+      app.workspace.setActiveLeaf(leaf, { focus: true })
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      const at = { line, ch: 0 }
+      leaf.view.editor.setCursor(at)
+      leaf.view.editor.scrollIntoView({ from: at, to: at }, true)
+      leaf.view.editor.focus()
+    },
+    [NOTE, scene.otherTabs, scene.taskchute, LINE] as const,
+  )
+  await sleep(500)
+}
+
+/** Types, and keeps what was sent. */
+class Typist {
+  sent = ""
+  /** What it finished each conversion with. */
+  commits: string[] = []
+  private word = 0
+  constructor(
+    private readonly page: Page,
+    private readonly cdp: CDPSession,
+  ) {}
+
+  async keys(): Promise<void> {
+    this.word += 1
+    for (const ch of `a${String(this.word).padStart(3, "0")} `) {
+      await this.page.keyboard.type(ch)
+      this.sent += ch
+      await sleep(60)
+    }
+  }
+
+  private async compose(text: string): Promise<void> {
+    await this.cdp.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length })
+    await sleep(140)
+  }
+
+  private async commit(text: string): Promise<void> {
+    await this.cdp.send("Input.insertText", { text })
+    this.sent += text
+    this.commits.push(text)
+    await sleep(60)
+  }
+
+  async convert(): Promise<void> {
+    this.word += 1
+    for (const text of ["に", "にほ", "にほん", "にほんご", "日本語"]) await this.compose(text)
+    await this.commit(`日本語${String(this.word).padStart(2, "0")}、`)
+  }
+
+  /** One conversion that goes on until `over` says so. */
+  async convertUntil(over: () => Promise<boolean>): Promise<void> {
+    this.word += 1
+    const steps = ["き", "きょ", "きょう", "今日", "今日は", "今日はい", "今日はいい", "今日はいいてんき", "今日はいい天気"]
+    for (let i = 0; !(await over()); i++) await this.compose(steps[Math.min(i, steps.length - 1 - (i % 2))])
+    await this.commit(`今日はいい天気${String(this.word).padStart(2, "0")}、`)
+  }
+}
+
+async function focusNote(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const { note } = (window as unknown as { __lev689: { note: { view: { editor: { focus(): void } } } } }).__lev689
+    ;(window.app.workspace as unknown as { setActiveLeaf(leaf: unknown, o: { focus: boolean }): void }).setActiveLeaf(note, { focus: true })
+    note.view.editor.focus()
+  })
+}
+
+/** The person goes back to the note and types on: does it arrive? */
+async function typesAfterGoingBack(page: Page): Promise<boolean> {
+  const before = await noteNow(page)
+  await focusNote(page)
+  await page.keyboard.type("Q")
+  await sleep(200)
+  return (await noteNow(page)).text.length === before.text.length + 1
+}
+
+function inserted(before: string, after: string, at: number): { text: string; aroundKept: boolean } {
+  const head = before.slice(0, at)
+  const tail = before.slice(at)
+  const aroundKept = after.startsWith(head) && after.endsWith(tail)
+  return { text: aroundKept ? after.slice(at, after.length - tail.length) : "", aroundKept }
+}
+
+function save(name: string, data: object): void {
+  fs.mkdirSync(OUT, { recursive: true })
+  fs.writeFileSync(path.join(OUT, `${name}.json`), JSON.stringify({ piece: PIECE, scene: name, ...data }, null, 1))
+}
+
+/** TaskChute views in the layout Obsidian would open with next time. */
+async function savedTaskChuteViews(page: Page, vaultDir: string): Promise<number> {
+  await page.evaluate(async () => {
+    const request = (window.app.workspace as unknown as { requestSaveLayout: { (): void; run(): Promise<void> | void } }).requestSaveLayout
+    request()
+    await request.run()
+  })
+  await sleep(500)
+  const config = await page.evaluate(() => (window.app.vault as unknown as { configDir: string }).configDir)
+  return fs.readFileSync(path.join(vaultDir, config, "workspace.json"), "utf8").split('"taskchute-view"').length - 1
+}
+
+/** A time still to come, and when the scheduler looks after it: it looks as the plugin loads and every minute after that. */
+async function planStart(page: Page, launchedAt: number): Promise<{ time: string; tick: number }> {
+  const clock = await page.evaluate(() => ({ wall: Date.now(), at: performance.now() }))
+  const minuteOf = (at: number) => Math.floor((clock.wall + at - clock.at) / 60_000)
+  let tick = launchedAt + 60_000
+  while (tick - clock.at < 25_000 || minuteOf(tick - 6_000) <= minuteOf(clock.at + 5_000)) tick += 60_000
+  const time = await page.evaluate((wall) => {
+    const d = new Date(wall)
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`
+  }, minuteOf(tick - 6_000) * 60_000)
+  return { time, tick }
+}
+
+async function setUp(page: Page, home: string) {
+  const ai = await fakeAi(home)
+  await enableAiTasks(page, ai.cli)
+  const today = await todayKey(page)
+  await createNotes(page, {
+    [NOTE]: longNote("Draft"),
+    "Notes/Other 1.md": longNote("Other"),
+    "Notes/Other 2.md": longNote("Another"),
+    [PLAIN]: plainTask(today),
+  })
+  return { ai, today }
+}
+
+async function addDueTask(page: Page, today: string, launchedAt: number): Promise<{ time: string; tick: number }> {
+  const plan = await planStart(page, launchedAt)
+  await createNotes(page, { [DUE]: dueNote(today, plan.time) })
+  return plan
+}
+
+test.describe("the time of an AI task comes", () => {
+  for (const scene of SCENES) {
+    test(`scene ${scene.name}`, async ({ obsidian, home }) => {
+      test.setTimeout(240_000)
+      const { page, vaultDir, errors } = obsidian
+      const launchedAt = await pageNow(page)
+      const width = await resizeTo(page, scene.width)
+      const { ai, today } = await setUp(page, home!)
+      await openScreens(page, scene)
+      const { time, tick } = await addDueTask(page, today, launchedAt)
+      await startRecording(page, NOTE, DUE)
+      const cdp = await page.context().newCDPSession(page)
+      const typist = new Typist(page, cdp)
+      if (scene.slow) await cdp.send("Emulation.setCPUThrottlingRate", { rate: scene.slow })
+      const before = await noteNow(page)
+
+      const goneBy = async (ms: number) => {
+        const now = await progress(page)
+        return now.now > tick + 60_000 || (now.closedAt > 0 && now.now > now.closedAt + ms)
+      }
+      while ((await pageNow(page)) < tick - 12_000) await sleep(100)
+      if (scene.input === "keys") {
+        while (!(await goneBy(5_000))) await typist.keys()
+      } else {
+        while ((await pageNow(page)) < tick - 7_000) await typist.convert()
+        await typist.convertUntil(() => goneBy(1_500))
+        for (let i = 0; i < 4; i++) await typist.convert()
+      }
+      if (scene.slow) await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 })
+      await sleep(800)
+
+      const after = await noteNow(page)
+      const arrived = inserted(before.text, after.text, before.cursor)
+      const typedElsewhere = await page.evaluate(() =>
+        [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")]
+          .filter((el) => /a\d{3}|日本語|今日/.test(el.value))
+          .map((el) => `${el.className}: ${el.value.slice(0, 60)}`),
+      )
+      const activeAfter = await page.evaluate(
+        () => (window.app.workspace as unknown as { getMostRecentLeaf(): { view: { getViewType(): string } } | null }).getMostRecentLeaf()?.view.getViewType() ?? "none",
+      )
+      const rec = await stopRecording(page)
+      const typesAfterClick = await typesAfterGoingBack(page)
+      await sleep(2_500)
+      const first = rec.background[0]
+      const check = rec.checks.filter((c) => first && c.t <= first.askedAt).pop()
+      const row = rec.moments.find((m) => m.row)
+      const ended = rec.composition.filter((c) => c.name === "compositionend")
+      const result = {
+        width,
+        time,
+        by: check?.by ?? "none",
+        during: during(rec, tick - 8_000, rec.end),
+        toOpenMs: first ? Math.round(first.openedAt - first.askedAt) : null,
+        openToClosedMs: first ? Math.round(first.closedAt - first.askedAt) : null,
+        sent: typist.sent.length,
+        ...compareText(typist.sent, arrived.text),
+        aroundKept: arrived.aroundKept,
+        endOfTypingArrived: arrived.text.endsWith(typist.sent.slice(-6)),
+        cursorAtEnd: after.cursor === before.cursor + arrived.text.length,
+        typedElsewhere,
+        keysTo: rec.keys.reduce<Record<string, number>>((all, k) => ({ ...all, [k.to]: (all[k.to] ?? 0) + 1 }), {}),
+        conversions: {
+          asked: typist.commits.length,
+          started: rec.composition.filter((c) => c.name === "compositionstart").length,
+          ended: ended.length,
+          endedWith: ended.map((c) => c.data),
+          cut: scene.input === "ime" ? conversionsCut(rec) : 0,
+        },
+        activeAfter,
+        typesAfterClick,
+        onDisk: fs.readFileSync(path.join(vaultDir, NOTE), "utf8") === (await noteNow(page)).text,
+        aiStarts: ai.starts(),
+        runs: await aiRuns(page),
+        timers: await readRunningTaskPaths(vaultDir),
+        rowShownMs: row && check ? Math.round(row.t - check.t) : null,
+        days: [...new Set(rec.moments.map((m) => m.day))],
+        savedTaskChuteViews: await savedTaskChuteViews(page, vaultDir),
+        listenersLeft: rec.listeners,
+        framesSeen: rec.frames,
+        longestFrameMs: Math.round(rec.longestFrame),
+        background: rec.background,
+        errors: [...errors],
+      }
+      save(scene.name, { ...result, got: arrived.text, commits: typist.commits, rec })
+      console.log(JSON.stringify({ piece: PIECE, scene: scene.name, ...result }))
+      // Only that the scene took place: the scheduler's own timer started it while the typing went on.
+      expect(rec.background.length, "a background view was asked for").toBeGreaterThan(0)
+      expect(result.by, "it was the scheduler's own timer").toBe("timer")
+      expect(typist.sent.length, "typing went on").toBeGreaterThan(20)
+    })
+  }
+
+  test("pictures", async ({ obsidian, home }) => {
+    test.setTimeout(240_000)
+    const { page } = obsidian
+    const launchedAt = await pageNow(page)
+    await resizeTo(page, 575)
+    const { today } = await setUp(page, home!)
+    await openScreens(page, OWNER)
+    const { tick } = await addDueTask(page, today, launchedAt)
+    await startRecording(page, NOTE, DUE)
+    const cdp = await page.context().newCDPSession(page)
+    const typist = new Typist(page, cdp)
+    const dir = path.join(OUT, "frames")
+    fs.mkdirSync(dir, { recursive: true })
+    const shots: { file: string; wall: number }[] = []
+    const wallAtZero = await page.evaluate(() => Date.now() - performance.now())
+    cdp.on("Page.screencastFrame", ({ data, metadata, sessionId }) => {
+      const file = `${String(shots.length).padStart(4, "0")}.png`
+      fs.writeFileSync(path.join(dir, file), Buffer.from(data, "base64"))
+      shots.push({ file, wall: (metadata.timestamp ?? 0) * 1000 })
+      void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => undefined)
+    })
+    while ((await pageNow(page)) < tick - 9_000) await sleep(100)
+    await cdp.send("Page.startScreencast", { format: "png", everyNthFrame: 1 })
+    for (;;) {
+      const now = await progress(page)
+      if (now.now > tick + 60_000 || (now.closedAt > 0 && now.now > now.closedAt + 3_000)) break
+      await typist.convert()
+    }
+    await cdp.send("Page.stopScreencast")
+    const rec = await stopRecording(page)
+    const from = (rec.background[0]?.askedAt ?? 0) - 2_000
+    const kept = shots.map((shot) => ({ file: shot.file, t: Math.round(shot.wall - wallAtZero) })).filter((shot) => shot.t >= from)
+    const lines = kept.map((shot, i) => {
+      const seconds = Math.max(0.02, ((kept[i + 1]?.t ?? shot.t + 1_000) - shot.t) / 1000)
+      return `file '${shot.file}'\nduration ${seconds.toFixed(3)}`
+    })
+    fs.writeFileSync(path.join(dir, "list.txt"), `${lines.join("\n")}\nfile '${kept[kept.length - 1]?.file}'\n`)
+    save("pictures", {
+      kept,
+      moments: rec.moments.map(({ t, note, front, focus, right, tabs }) => ({ t: Math.round(t), note, front, focus, right, tabs })),
+      background: rec.background,
+    })
+    expect(kept.length).toBeGreaterThan(3)
+  })
+})
+
+/** The note has the keyboard while other programs and other screens ask for a background view. */
+test("scene callers", async ({ obsidian, home }) => {
+  test.skip(!HAS_CHAT, "3.1.11 has other helpers for these starts")
+  test.setTimeout(300_000)
+  const { page, vaultDir, errors } = obsidian
+  await resizeTo(page, 575)
+  const { ai, today } = await setUp(page, home!)
+  await createNotes(page, {
+    [`${TASK_FOLDER}/By link.md`]: dueNote(today, "23:59", "tc-task-lev689-uri"),
+    "Goals/Launch.md": "---\nstatus: in-progress\n---\n\n## Success line\n\n30 sign-ups\n",
+  })
+  await page.evaluate((id) => {
+    const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+    Object.assign(plugin.settings, { goalFeatureEnabled: true, goalsFolder: "Goals", projectsFolder: "Projects" })
+  }, PLUGIN_ID)
+  await openScreens(page, OWNER)
+  await startRecording(page, NOTE, DUE)
+  const typist = new Typist(page, await page.context().newCDPSession(page))
+
+  let sequence = 0
+  const uri = async (params: Record<string, string>) => {
+    sequence += 1
+    const requestId = `lev689-${sequence}`
+    await page.evaluate((p) => (window as unknown as { OBS_ACT(params: Record<string, string>): void }).OBS_ACT(p), {
+      action: "taskchute",
+      ...params,
+      requestId,
+    })
+    const file = path.join(vaultDir, "TaskChute", "Logs", "ai-requests", `${requestId}.json`)
+    for (let i = 0; i < 200 && !fs.existsSync(file); i++) await sleep(100)
+    const { ok, reason } = JSON.parse(fs.readFileSync(file, "utf8")) as { ok: boolean; reason?: string }
+    return { ok, reason }
+  }
+  const change = (kind: string) =>
+    page.evaluate(
+      async ([id, file, what]) => {
+        const app = window.app as unknown as { vault: { getAbstractFileByPath(p: string): unknown } }
+        const plugin = window.app.plugins.plugins[id] as {
+          taskChuteViews: { changeTaskTimer(file: unknown, change: unknown): Promise<string> }
+        }
+        return plugin.taskChuteViews.changeTaskTimer(app.vault.getAbstractFileByPath(file), { kind: what })
+      },
+      [PLUGIN_ID, PLAIN, kind] as const,
+    )
+  const settle = () =>
+    page.evaluate(async (id) => {
+      interface Session { view: { reloadTasksAndRestore(o: unknown): Promise<void> }; close(): void }
+      const plugin = window.app.plugins.plugins[id] as {
+        taskChuteViews: { createBackgroundView(methods: string[]): Promise<Session | null> }
+      }
+      const session = await plugin.taskChuteViews.createBackgroundView(["startAiTaskForRequest", "stopTaskTimersForRequest", "hasRunningTimerOnScreen"])
+      await session?.view.reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
+      session?.close()
+      return session !== null
+    }, PLUGIN_ID)
+
+  const results: ({ name: string; from: number; to: number } & Record<string, unknown>)[] = []
+  const typeWhile = async (name: string, run: () => Promise<unknown>) => {
+    await focusNote(page)
+    await sleep(300)
+    const before = await noteNow(page)
+    const sentBefore = typist.sent.length
+    const from = await pageNow(page)
+    await typist.keys()
+    let done = false
+    const answer = run()
+      .catch((error: unknown) => ({ failed: String(error) }))
+      .finally(() => {
+        done = true
+      })
+    for (let i = 0; i < 100 && !done; i++) await typist.keys()
+    for (let i = 0; i < 4; i++) await typist.keys()
+    await sleep(500)
+    const to = await pageNow(page)
+    const arrived = inserted(before.text, (await noteNow(page)).text, before.cursor)
+    results.push({
+      name, from, to, answer: await answer, sent: typist.sent.length - sentBefore,
+      ...compareText(typist.sent.slice(sentBefore), arrived.text), aroundKept: arrived.aroundKept,
+    })
+  }
+  await typeWhile("uri: start-ai", () => uri({ op: "start-ai", taskId: "tc-task-lev689-uri" }))
+  await typeWhile("uri: stop-ai", () => uri({ op: "stop-ai", taskId: "tc-task-lev689-uri" }))
+  await typeWhile("uri: stop-timer", () => uri({ op: "stop-timer", taskId: "tc-task-lev689-uri" }))
+  await typeWhile("changeTaskTimer: start", () => change("start"))
+  await typeWhile("changeTaskTimer: stop", () => change("stop"))
+  await typeWhile("uri: settling interrupted runs (the same view, asked for directly)", settle)
+
+  // A goal's conversation: started by a click on the tree, ended while the person types in the note.
+  const { startFromAiMenu } = await import("../../helpers/aiLaunchMenu")
+  await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-goal-tree`)
+  const goal = page.locator('.goal-tree__item[data-goal-path="Goals/Launch.md"] > .goal-tree__row')
+  await goal.hover()
+  await goal.locator(".goal-tree__ai").click()
+  const startsBefore = ai.starts()
+  const from = await pageNow(page)
+  await startFromAiMenu(page, { mode: "Brainstorm" })
+  await expect.poll(() => ai.starts(), { timeout: 30_000 }).toBe(startsBefore + 1)
+  await sleep(1_500)
+  results.push({ name: "sessionTask: start", from, to: await pageNow(page), answer: await aiRuns(page) })
+  const sessionId = await page.evaluate((id) => {
+    const plugin = window.app.plugins.plugins[id] as { aiTaskManager: { getRuns(): { taskId?: string; host: string }[] } }
+    ;(window.app.workspace as unknown as { rightSplit: { collapse(): void } }).rightSplit.collapse()
+    return plugin.aiTaskManager.getRuns().filter((run) => run.host !== "shell")[0]?.taskId ?? ""
+  }, PLUGIN_ID)
+  await typeWhile("sessionTaskEnd: its run ends", async () => {
+    const answer = await uri({ op: "stop-ai", taskId: sessionId })
+    await expect.poll(() => readRunningTaskPaths(vaultDir), { timeout: 20_000 }).toEqual([])
+    return answer
+  })
+
+  const rec = await stopRecording(page)
+  const steps = results.map((r) => ({
+    ...r,
+    during: during(rec, r.from, r.to),
+    views: rec.background.filter((b) => b.askedAt >= r.from && b.askedAt <= r.to).length,
+  }))
+  const result = {
+    steps,
+    timersLeft: await readRunningTaskPaths(vaultDir),
+    savedTaskChuteViews: await savedTaskChuteViews(page, vaultDir),
+    listenersLeft: rec.listeners,
+    background: rec.background,
+    errors: [...errors],
+  }
+  save("callers", { ...result, rec })
+  console.log(JSON.stringify({ piece: PIECE, scene: "callers", ...result }))
+  expect(rec.background.length).toBeGreaterThan(4)
+})
+
+/** A timer changed from another screen in the phone layout, which has no row of tabs. */
+test("scene phone", async ({ obsidian }) => {
+  test.skip(!HAS_CHAT, "3.1.11 cannot change a timer from another screen")
+  test.setTimeout(120_000)
+  const { page, vaultDir, errors } = obsidian
+  await resizeTo(page, 390)
+  await page.evaluate(() => (window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true))
+  await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
+  await page.waitForFunction((id) => !!(window.app.plugins.plugins[id] as { settings?: unknown } | undefined)?.settings, PLUGIN_ID)
+  const today = await todayKey(page)
+  await createNotes(page, { [NOTE]: longNote("Draft"), [PLAIN]: plainTask(today) })
+  await openScreens(page, OWNER)
+  await startRecording(page, NOTE, DUE)
+  const from = await pageNow(page)
+  const outcomes = await page.evaluate(
+    async ([id, file]) => {
+      const { taskChuteViews } = window.app.plugins.plugins[id] as {
+        taskChuteViews: { changeTaskTimer(file: unknown, change: unknown): Promise<string> }
+      }
+      const note = (window.app as unknown as { vault: { getAbstractFileByPath(p: string): unknown } }).vault.getAbstractFileByPath(file)
+      return [await taskChuteViews.changeTaskTimer(note, { kind: "start" }), await taskChuteViews.changeTaskTimer(note, { kind: "stop" })]
+    },
+    [PLUGIN_ID, PLAIN] as const,
+  )
+  await sleep(1_000)
+  const rec = await stopRecording(page)
+  const result = {
+    phone: await page.evaluate(() => document.body.classList.contains("is-phone")),
+    outcomes,
+    during: during(rec, from, rec.end),
+    background: rec.background,
+    listenersLeft: rec.listeners,
+    timersLeft: await readRunningTaskPaths(vaultDir),
+    errors: [...errors],
+  }
+  save("phone", { ...result, rec })
+  console.log(JSON.stringify({ piece: PIECE, scene: "phone", ...result }))
+  expect(rec.background.length).toBeGreaterThan(0)
+})

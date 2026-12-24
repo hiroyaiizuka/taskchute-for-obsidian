@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# One piece (a version of the plugin) and one group of scenes. PIECE and GROUP come from the matrix.
+set -euo pipefail
+
+scene="$GITHUB_WORKSPACE/scene/lev689"
+out="$GITHUB_WORKSPACE/out"
+mkdir -p "$out"
+cd "$GITHUB_WORKSPACE/subject"
+
+case "$PIECE" in
+  v3111) sha="$V3111"; patch="" ;;
+  beta14) sha="$BETA14"; patch="" ;;
+  base) sha="$BASE"; patch="" ;;
+  hidden | beside) sha="$BASE"; patch="$scene/$PIECE.patch" ;;
+  *) echo "unknown piece" >&2; exit 1 ;;
+esac
+git checkout --quiet --detach "$sha"
+test "$(git rev-parse HEAD)" = "$sha"
+if [ -n "$patch" ]; then git apply --verbose "$patch"; fi
+git diff --stat
+
+export REAL_HOME="$HOME"
+HOME=$(mktemp -d)
+export HOME USERPROFILE="$HOME" LANG=C.UTF-8
+unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+
+npm ci --no-fund --no-audit --ignore-scripts
+perl -pi -e 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+grep -F '"--use-mock-keychain"' tests/e2e/obsidian/launch.ts
+
+mkdir -p tests/e2e/specs/ai-pane
+cp "$scene"/specs/ai-pane/*.ts tests/e2e/specs/ai-pane/
+export LEV689_OUT="$out" PLAYWRIGHT_JSON_OUTPUT_FILE="$out/report.json"
+
+files=(specs/ai-pane/lev689.spec.ts)
+grep=()
+case "$GROUP" in
+  typing) grep=(--grep 'scene (owner|ime)( |$)') ;;
+  tabs) grep=(--grep 'scene (wide|tabs)( |$)') ;;
+  busy) grep=(--grep 'scene busy( |$)') ;;
+  list) grep=(--grep 'scene taskchute-(tab|split)( |$)') ;;
+  callers) grep=(--grep 'scene (callers|phone)( |$)') ;;
+  pictures) grep=(--grep 'pictures( |$)') ;;
+  # What the starts and stops write down, as before. The first test of start-at-scheduled-time
+  # looks for the tab of the background view, which is what goes away here.
+  existing-1) files=(specs/ai-pane/control-by-uri.spec.ts specs/today/run-task-from-another-screen.spec.ts specs/ai-pane/start-at-scheduled-time.spec.ts) ;;
+  existing-2) files=(specs/goals/record-ai-sessions-as-tasks.spec.ts) ;;
+  *) echo "unknown group" >&2; exit 1 ;;
+esac
+
+run=(npm run test:e2e -- "${files[@]}" ${grep[@]+"${grep[@]}"} --reporter=list,json)
+status=0
+if [ "$(uname)" = Linux ]; then
+  xvfb-run -a --server-args="-screen 0 1600x1000x24" "${run[@]}" 2>&1 | tee "$out/run.log" || status=$?
+else
+  "${run[@]}" 2>&1 | tee "$out/run.log" || status=$?
+fi
+
+if [ "$GROUP" = pictures ] && [ -s "$out/frames/list.txt" ]; then
+  ffmpeg -loglevel error -y -f concat -safe 0 -i "$out/frames/list.txt" \
+    -vf "fps=25,split[a][b];[a]palettegen[p];[b][p]paletteuse" "$out/$PIECE.gif"
+fi
+exit "$status"

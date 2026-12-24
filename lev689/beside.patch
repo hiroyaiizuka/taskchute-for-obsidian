@@ -1,0 +1,87 @@
+diff --git a/src/app/taskchute/TaskChuteViewController.ts b/src/app/taskchute/TaskChuteViewController.ts
+index db515df7..71dcf4c8 100644
+--- a/src/app/taskchute/TaskChuteViewController.ts
++++ b/src/app/taskchute/TaskChuteViewController.ts
+@@ -7,7 +7,7 @@ import { showLeaf } from "@/utils/showLeaf";
+ import { showAiChats } from "@/features/ai-task/ui/chat/showAiChat";
+ import { changeTaskTimer } from "@/features/core/services/changeTaskTimer";
+ 
+-import type { TFile, WorkspaceLeaf } from "obsidian";
++import type { TFile, Workspace, WorkspaceLeaf, WorkspaceSplit } from "obsidian";
+ import type { TaskChutePluginLike } from "@/types";
+ import type { TaskTimerChange, TaskTimerChangeOutcome } from "@/features/core/services/RequestedTaskChange";
+ import type {
+@@ -20,8 +20,21 @@ export interface TaskChuteBackgroundViewSession {
+   close(): void
+ }
+ 
++/**
++ * A leaf that is on no screen. A new tab always comes to the front, which takes
++ * the keyboard from the note the person is typing in (LEV-689).
++ */
++function createOffScreenLeaf(workspace: Workspace): WorkspaceLeaf | null {
++  try {
++    const tabs = workspace.getMostRecentLeaf(workspace.rootSplit)?.parent as unknown as { children: unknown[] }
++    return workspace.createLeafInParent(tabs as unknown as WorkspaceSplit, tabs.children.length)
++  } catch {
++    return null
++  }
++}
++
+ export class TaskChuteViewController {
+-  /** The tabs of createBackgroundView, which close by themselves in a moment. */
++  /** The leaves of createBackgroundView, which close by themselves in a moment. */
+   private readonly backgroundLeaves = new Set<WorkspaceLeaf>()
+ 
+   constructor(private readonly plugin: TaskChutePluginLike) {}
+@@ -32,6 +45,12 @@ export class TaskChuteViewController {
+       .filter((leaf) => !this.backgroundLeaves.has(leaf))
+   }
+ 
++  /** Those on screen first, then the background ones, which Obsidian does not list. */
++  private getAllLeaves(): WorkspaceLeaf[] {
++    const listed = this.plugin.app.workspace.getLeavesOfType(VIEW_TYPE_TASKCHUTE)
++    return [...new Set([...listed, ...this.backgroundLeaves])]
++  }
++
+   isViewActive(): boolean {
+     const activeLeaf = this.plugin.app.workspace.getMostRecentLeaf()
+     if (!activeLeaf?.view || this.backgroundLeaves.has(activeLeaf)) return false
+@@ -63,8 +82,7 @@ export class TaskChuteViewController {
+    * view is a stand-in, and it reads its rows once it is shown.
+    */
+   getViews(): TaskChuteView[] {
+-    return this.plugin.app.workspace
+-      .getLeavesOfType(VIEW_TYPE_TASKCHUTE)
++    return this.getAllLeaves()
+       .filter((leaf) => !leaf.isDeferred)
+       .map((leaf) => leaf.view as TaskChuteView | undefined)
+       .filter(
+@@ -133,7 +151,7 @@ export class TaskChuteViewController {
+   ): Promise<TaskChuteBackgroundViewSession | null> {
+     const { workspace } = this.plugin.app
+     const originalActiveLeaf = workspace.getMostRecentLeaf()
+-    const leaf = workspace.getLeaf('tab')
++    const leaf = createOffScreenLeaf(workspace) ?? workspace.getLeaf('tab')
+     this.backgroundLeaves.add(leaf)
+     let closed = false
+     const restoreOriginalIfBackgroundActive = (): void => {
+@@ -182,6 +200,8 @@ export class TaskChuteViewController {
+         type: VIEW_TYPE_TASKCHUTE,
+         active: false,
+       })
++      // Out of sight, it may be left as a stand-in without the view's methods.
++      if (leaf.isDeferred) await leaf.loadIfDeferred()
+       // Obsidian still activates a newly-created 'tab' leaf even when the
+       // requested view state says active:false. Restore immediately so the
+       // user's visible TaskChute pane receives and displays the new run while
+@@ -227,8 +247,7 @@ export class TaskChuteViewController {
+     if (startedRuns.length === 0) return
+ 
+     const visited = new Set<TaskChuteView>()
+-    const leaves = this.plugin.app.workspace.getLeavesOfType(VIEW_TYPE_TASKCHUTE)
+-    for (const leaf of leaves) {
++    for (const leaf of this.getAllLeaves()) {
+       const candidate = leaf.view as TaskChuteView | undefined
+       if (!candidate || candidate === sourceView || visited.has(candidate)) {
+         continue
