@@ -135,6 +135,7 @@ export class ChatMessages extends Component {
   /** A message on its way to an agent that is being started, looking as it will among the items. */
   drawSent(parent: HTMLElement, { text, attachments }: ChatDraft): void {
     const el = parent.createDiv({ cls: 'ai-chat__item', attr: { 'data-kind': 'user' } })
+    this.unfolded.delete(-1)
     this.fillUser(el, { id: -1, kind: 'user', text, attachments })
   }
 

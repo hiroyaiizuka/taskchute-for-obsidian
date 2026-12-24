@@ -234,6 +234,17 @@ describe('what was said', () => {
     button(el, 'Show all').click()
     expect(el.querySelectorAll('.is-clamped')).toHaveLength(0)
   })
+
+  test('each long message on its way to an agent is cut until it is asked for', async () => {
+    const { screen, el } = await drawn()
+    for (const word of ['one', 'two']) {
+      screen.endEl.empty()
+      screen.drawSent(screen.endEl, { text: `${word}\n`.repeat(30), attachments: [] })
+      expect(el.querySelectorAll('.is-clamped')).toHaveLength(1)
+      button(el, 'Show all').click()
+      expect(el.querySelectorAll('.is-clamped')).toHaveLength(0)
+    }
+  })
 })
 
 describe('the cards', () => {
