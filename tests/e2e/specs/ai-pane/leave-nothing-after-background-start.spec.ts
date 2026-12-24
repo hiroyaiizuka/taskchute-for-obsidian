@@ -111,6 +111,10 @@ test.describe("Start AI tasks at their time and leave nothing behind", () => {
     await check(page)
     await expectNothingLeft(page, 1)
     expect(claude.starts()).toBeLessThanOrEqual(1)
+    // What the broken view logs, and nothing else.
+    for (const error of obsidian.errors.splice(0)) {
+      expect(error).toMatch(/Failed to open view Error: The view cannot open|Failed to load tasks Error: Task list element not initialised/)
+    }
   })
 
   test("tasks due together and one that comes due meanwhile start once each", async ({ obsidian, home }) => {
@@ -210,8 +214,9 @@ test.describe("Start AI tasks at their time and leave nothing behind", () => {
         expect(await startedPaths(page)).toEqual([DUE])
       }).toPass({ timeout: 20_000 })
 
-      await expectNothingLeft(page, 1)
       await expect.poll(() => claude.starts()).toBe(1)
+      await expectNothingLeft(page, 1)
+      expect(claude.starts()).toBe(1)
       expect(await startedPaths(page)).toEqual([DUE])
       expect(await readRunningTaskPaths(vaultDir)).toEqual([DUE])
     })

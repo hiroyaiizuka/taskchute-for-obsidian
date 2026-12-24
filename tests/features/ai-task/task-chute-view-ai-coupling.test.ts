@@ -3147,12 +3147,12 @@ describe('TaskChuteView Ambient AI routine bridge', () => {
     const inst = makeAmbientInstance()
     inst.state = 'running'
     view.taskInstances = [inst]
-    const openRun = jest.fn()
+    const openStartedRun = jest.fn()
     ;(
       view as unknown as {
-        aiRunPaneController: { openRun: jest.Mock }
+        aiRunPaneController: { openStartedRun: jest.Mock }
       }
-    ).aiRunPaneController = { openRun }
+    ).aiRunPaneController = { openStartedRun }
 
     view.syncAmbientAiTaskRuns(
       [
@@ -3166,9 +3166,9 @@ describe('TaskChuteView Ambient AI routine bridge', () => {
       '2026-07-15',
     )
 
-    // AiRunPaneController.openRun owns reveal + uncollapse + selection. The
+    // AiRunPaneController.openStartedRun owns reveal + uncollapse + selection. The
     // final call therefore leaves the last run from this scheduler tick open.
-    expect(openRun.mock.calls.map(([runId]) => runId)).toEqual([
+    expect(openStartedRun.mock.calls.map(([runId]) => runId)).toEqual([
       'ai-run-ambient-a',
       'ai-run-ambient-b',
     ])

@@ -294,16 +294,16 @@ describe('TaskChuteViewController background activation', () => {
       expect(controller.getViews()).toEqual([shown])
     })
 
-    test('closes with the plugin, once', async () => {
+    test('stays open for its work when the plugin goes, and closes with it', async () => {
       const { controller, leaf } = openOutOfSight()
       const session = await controller.createBackgroundView(methods)
 
       controller.dispose()
-      expect(leaf.detach).toHaveBeenCalledTimes(1)
-      expect(controller.getViews()).toEqual([])
+      expect(leaf.detach).not.toHaveBeenCalled()
 
       session?.close()
       expect(leaf.detach).toHaveBeenCalledTimes(1)
+      expect(controller.getViews()).toEqual([])
     })
 
     test('closes as soon as it is open when the plugin went meanwhile, and nothing works in it', async () => {
