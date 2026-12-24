@@ -1,4 +1,7 @@
+import { TFile } from 'obsidian'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
+import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
+import { matchesObsidianTaskTitle, readObsidianTaskLinkConfig } from '@/features/ai-task/services/ObsidianTaskLinkConfig'
 import { ACTIVE_STATUSES, isTimerOfRun } from '@/features/ai-task/services/taskRunOwner'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import { RunningTasksService, type RunningTaskRecord } from '@/features/core/services/RunningTasksService'
@@ -15,14 +18,14 @@ export interface EarlierChatHold {
 }
 
 /** When the last reply of a chat ended, or why the chat is still needed. */
-function lastReplyOf(run: AiRunRecord, manager: AiTaskManager): number | EarlierChatHold['reason'] {
+function lastReplyOf(run: AiRunRecord, manager: AiTaskManager, evenIfUsedToday = false): number | EarlierChatHold['reason'] {
   const isLive = ACTIVE_STATUSES.has(run.status)
   const chat = isLive ? manager.getConversation(run.id) : undefined
   const phase = chat?.phase.kind
   // One whose agent ended by itself waits as well as an idle one.
   const isWaiting = phase === 'idle' || phase === 'interrupted'
   if (isWaiting && chat?.queue.length) return 'unsent'
-  if (formatDate(new Date(run.usedAt ?? run.startedAt)) >= formatDate(new Date())) return 'open'
+  if (!evenIfUsedToday && formatDate(new Date(run.usedAt ?? run.startedAt)) >= formatDate(new Date())) return 'open'
   if (chat && !isWaiting) return chat.needsUser ? 'asking' : 'working'
   return isLive && !chat ? 'open' : run.replyEndedAt ?? 'open'
 }
@@ -37,21 +40,34 @@ export function isStillHeld({ runId, reason }: EarlierChatHold, manager: AiTaskM
  * Ends the AI of an earlier day, and its timer as of its last reply, for the
  * AI of today to start. Resolves with why not when it is still needed;
  * 'failed' when the timer could not be read or ended, and all goes on.
+ * `evenIfUsedToday`: the user asks for today's, so that it was used today is no need.
  */
-export async function endEarlierDayRun(plugin: SessionTaskEndPlugin, run: AiRunRecord): Promise<'ended' | 'failed' | EarlierChatHold> {
+export async function endEarlierDayRun(
+  plugin: SessionTaskEndPlugin,
+  run: AiRunRecord,
+  { evenIfUsedToday = false } = {},
+): Promise<'ended' | 'failed' | EarlierChatHold> {
   const manager = plugin.aiTaskManager as AiTaskManager
   const service = new RunningTasksService(plugin as TaskChutePluginLike)
+  const frontmatterOf = (path: string) => {
+    const file = plugin.app.vault.getAbstractFileByPath(path)
+    return file instanceof TFile ? plugin.app.metadataCache.getFileCache(file)?.frontmatter : undefined
+  }
   const readTimers = async (): Promise<RunningTaskRecord[]> => {
     // loadAll() takes a file it cannot read for one without timers; this throws.
     await service.findByInstanceOrPathStrict({ taskPath: run.taskPath })
     return service.loadAll()
   }
   const look = (timers: readonly RunningTaskRecord[]): number | EarlierChatHold => {
-    const human = timers.find(({ instanceId }) => instanceId !== undefined && instanceId === run.linkedInstanceId)
-    if (human) return { runId: run.id, reason: 'human', human: human.taskTitle }
-    const reply = lastReplyOf(run, manager)
-    if (typeof reply === 'string') return { runId: run.id, reason: reply }
     const own = timers.filter((timer) => isTimerOfRun(timer, run, manager.getRuns()))
+    const link = readObsidianTaskLinkConfig(frontmatterOf(run.taskPath))
+    const human = timers.find(({ instanceId, date, taskPath, taskTitle }) =>
+      (instanceId !== undefined && instanceId === run.linkedInstanceId) ||
+      (link !== null && own.some((timer) => timer.date === date) && matchesObsidianTaskTitle(taskTitle, link) &&
+        readAiTaskConfig(frontmatterOf(taskPath)) === null))
+    if (human) return { runId: run.id, reason: 'human', human: human.taskTitle }
+    const reply = lastReplyOf(run, manager, evenIfUsedToday)
+    if (typeof reply === 'string') return { runId: run.id, reason: reply }
     const isKnown = own.length < 2 && own.every(({ startTime }) => Date.parse(startTime) <= reply)
     return isKnown ? reply : { runId: run.id, reason: 'open' }
   }

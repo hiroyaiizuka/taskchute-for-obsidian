@@ -97,7 +97,7 @@ import { watchSessionTaskEnds } from "@/features/goal/sessionTaskEnd"
 import { evaluateAiTaskAvailability, isAiTaskFeatureAvailable } from "@/features/ai-task/availability"
 import { chatScreenChanged, type ChatScope } from "@/features/ai-task/chat/chatScreen"
 import { showAiChatRun } from "@/features/ai-task/ui/chat/showAiChat"
-import { endEarlierDayRuns, type EarlierChatHold } from "@/features/goal/endEarlierDayRuns"
+import { endEarlierDayRun, endEarlierDayRuns, type EarlierChatHold } from "@/features/goal/endEarlierDayRuns"
 import {
   AiPromptNotFoundError,
   AiRunAlreadyActiveError,
@@ -1145,8 +1145,10 @@ export class TaskChuteView
     const active = manager.getActiveRunForTask(inst.task.path)
     if (active) {
       if (!(await this.isRunOfEarlierDay(active))) return { kind: 'not-needed' }
-      this.notifyEarlierChatOpen(inst, active, trigger)
-      return { kind: 'failed' }
+      if ((await endEarlierDayRun(this.plugin, active, { evenIfUsedToday: true })) !== 'ended') {
+        this.notifyEarlierChatOpen(inst, active, trigger)
+        return { kind: 'failed' }
+      }
     }
 
     // Older injected test doubles intentionally implement only startRun.
