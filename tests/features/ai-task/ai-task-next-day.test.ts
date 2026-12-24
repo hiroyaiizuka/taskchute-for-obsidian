@@ -387,6 +387,27 @@ describe('something goes wrong meanwhile', () => {
     expect(days.prompts()).toEqual([1, 1])
   })
 
+  test('the timers can be read but not saved: the chat goes on with its timer, and it is tried again', async () => {
+    const earlier = await firstDay()
+    await days.nextDay()
+    const { adapter } = days.app.vault
+    const { write } = adapter
+    adapter.write = async (path, text) => {
+      if (path === TIMERS) throw new Error('disk full')
+      await write(path, text)
+    }
+    await days.check()
+    expect(days.live().map(({ id }) => id)).toEqual([earlier.id])
+    expect(days.timers()).toEqual(['Report 16 09:00'])
+    expect(days.prompts()).toEqual([1])
+    adapter.write = write
+    days.app.wait(1)
+    await days.check()
+    expect(days.logged()).toEqual(['Report 16 09:00-09:10'])
+    expect(days.timers()).toEqual(['Report 17 09:11'])
+    expect(days.prompts()).toEqual([1, 1])
+  })
+
   test('a message is sent while its timer ends: the chat goes on', async () => {
     const earlier = await firstDay()
     await days.nextDay()
