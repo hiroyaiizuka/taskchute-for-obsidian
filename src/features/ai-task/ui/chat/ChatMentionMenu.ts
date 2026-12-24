@@ -8,6 +8,8 @@ const MAX_ROWS = 50
 
 export interface ChatMentionMenuHost {
   app: App
+  /** Where TaskChute writes what it recorded, which the user does not open. */
+  recordsFolder(): string
   /** Puts the text in the place of what is from there to the cursor. */
   write(from: number, text: string): void
   attach(file: ChatAttachment & { kind: 'note' }): void
@@ -93,7 +95,9 @@ export class ChatMentionMenu extends ChatInputMenu {
       const matches = (file: TAbstractFile | null): file is TFile =>
         file instanceof TFile && file.name.toLowerCase().includes(name)
       add(t('aiChat.openPage', 'Open page'), [workspace.getActiveFile()].filter(matches))
-      const recent = workspace.getLastOpenFiles().map((path) => vault.getAbstractFileByPath(path)).filter(matches)
+      const records = `${this.host.recordsFolder()}/`
+      const opened = workspace.getLastOpenFiles().filter((path) => !path.startsWith(records))
+      const recent = opened.map((path) => vault.getAbstractFileByPath(path)).filter(matches)
       add(t('aiChat.recentFiles', 'Recent'), recent.slice(0, MAX_RECENT))
     }
     add(t('aiChat.folders', 'Folders'), inside.filter((file) => file instanceof TFolder))
