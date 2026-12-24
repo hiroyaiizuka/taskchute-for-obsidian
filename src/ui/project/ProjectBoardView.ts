@@ -154,7 +154,7 @@ export class ProjectBoardView extends ItemView {
 
   /** The chats about any project. */
   chatScope(): ChatScope {
-    return { has: ({ project }) => project !== undefined }
+    return { title: this.getDisplayText(), has: ({ project }) => project !== undefined }
   }
 
   /** Goals turned on or off, or their folder moved: draw the board again. */

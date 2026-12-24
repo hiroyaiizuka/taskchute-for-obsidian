@@ -253,7 +253,12 @@ export class ProjectView extends ItemView {
 
   /** The chats about this project. */
   chatScope(): ChatScope {
-    return { project: this.projectFile()?.path, has: ({ project }) => project !== undefined && project === this.path }
+    const file = this.projectFile()
+    return {
+      title: file ? `📁 ${projectDisplayName(this.plugin, file)}` : this.getDisplayText(),
+      project: file?.path,
+      has: ({ project }) => project !== undefined && project === this.path,
+    }
   }
 
   private projectFile(): TFile | null {

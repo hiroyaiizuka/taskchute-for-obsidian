@@ -12341,7 +12341,10 @@ button.goals-view__to-tree:hover {
 }
 
 .ai-chat__row.is-hidden,
-.ai-chat__list-heading.is-hidden,
+.ai-chat__list-tabs.is-hidden,
+.ai-chat__list-search.is-hidden,
+.ai-chat__section.is-hidden,
+.ai-chat__age.is-hidden,
 .ai-chat__group.is-hidden,
 .ai-chat__group.is-folded > .ai-chat__group-rows,
 .ai-chat__attachments.is-hidden,
@@ -12375,6 +12378,27 @@ button.goals-view__to-tree:hover {
 
 /* The list */
 
+.ai-chat__list-nav {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  padding: var(--size-4-2) var(--size-4-2) 0;
+}
+
+.ai-chat__list-nav > button.ai-chat__list-nav-button {
+  justify-content: flex-start;
+  gap: var(--size-4-2);
+  height: 28px;
+  padding: 0 var(--size-4-2);
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
+}
+
+.ai-chat__list-nav > button.ai-chat__list-nav-button:is(:hover, .is-active) {
+  background-color: var(--background-modifier-hover);
+}
+
 .ai-chat__list-tabs {
   display: flex;
   flex: none;
@@ -12385,7 +12409,7 @@ button.goals-view__to-tree:hover {
 }
 
 .ai-chat__list-tabs > button.ai-chat__list-tab {
-  flex: 1 1 0;
+  flex: none;
   gap: var(--size-2-2);
   height: 26px;
   background-color: transparent;
@@ -12398,6 +12422,17 @@ button.goals-view__to-tree:hover {
   box-shadow: var(--shadow-s);
   color: var(--text-normal);
   font-weight: var(--font-semibold);
+}
+
+.ai-chat__list-tabs > button.ai-chat__list-tab.is-screen {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ai-chat__list-tab-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ai-chat__badge {
@@ -12415,8 +12450,7 @@ button.goals-view__to-tree:hover {
 }
 
 .ai-chat__list-search {
-  flex: none;
-  padding: var(--size-4-2) var(--size-4-3);
+  padding: var(--size-2-2) var(--size-4-2);
 }
 
 .ai-chat__list-search .search-input-container {
@@ -12429,9 +12463,20 @@ button.goals-view__to-tree:hover {
   flex: none;
   align-items: center;
   justify-content: space-between;
-  padding: 0 var(--size-4-3);
+  min-height: 28px;
+  padding: 0 var(--size-4-2);
   color: var(--text-muted);
   font-size: var(--font-ui-small);
+}
+
+.ai-chat__section + .ai-chat__section {
+  margin-block-start: var(--size-4-3);
+}
+
+.ai-chat__age {
+  padding: var(--size-4-1) var(--size-4-2);
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
 }
 
 .ai-chat__group-head.tree-item-self {
@@ -12473,11 +12518,11 @@ button.goals-view__to-tree:hover {
 }
 
 /* The tree's rows show what they can do when pointed at. */
-.ai-chat__group-head + .ai-chat__group-rows .ai-chat__row:not(:hover, :focus-within) .ai-chat__row-actions {
+.ai-chat__section .ai-chat__row:not(:hover, :focus-within) .ai-chat__row-actions {
   opacity: 0;
 }
 
-.ai-chat__group-head + .ai-chat__group-rows .ai-chat__row-meta > :last-child::before {
+.ai-chat__section .ai-chat__row-meta > :last-child::before {
   content: "· ";
 }
 

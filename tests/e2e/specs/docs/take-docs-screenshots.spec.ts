@@ -241,6 +241,7 @@ for (const lang of ["ja", "en"] as const) {
       // 5. Session history, searched.
       await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
       const list = page.locator(".ai-chat__list")
+      await list.locator(".ai-chat__list-nav button").nth(1).click()
       await list.locator(".ai-chat__list-search input").fill(t.search)
       await expect(list.locator(".ai-chat__row:visible").first()).toBeVisible({ timeout: 90_000 })
       await shot(page, lang, "05-session-history", [page.locator(".ai-chat")], 0)

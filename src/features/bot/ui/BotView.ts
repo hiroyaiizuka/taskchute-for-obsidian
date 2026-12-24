@@ -173,7 +173,9 @@ export class BotView extends ItemView {
   /** Every chat, or those of the project on screen. */
   chatScope(): ChatScope {
     const project = this.projectPath
-    return project === null ? { has: () => true } : { project, has: (origin) => origin.project === project }
+    if (project === null) return { has: () => true }
+    const file = this.app.vault.getFileByPath(project)
+    return { title: `📁 ${file ? projectDisplayName(this.plugin, file) : ''}`, project, has: (origin) => origin.project === project }
   }
 
   /** Goals were turned on or off (viewNotifications). */

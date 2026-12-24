@@ -302,6 +302,30 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     await page.screenshot({ path: testInfo.outputPath("task-list-ended-while-another-day-shown.png") })
   })
 
+  test("The conversation is listed under its goal, and another is started from there", async ({ obsidian, home }, testInfo) => {
+    const { page } = obsidian
+    const agent = writeFakeAgent(home!)
+    await setUp(page, agent.cli)
+    await fromTreeRow(page, "goal", "brainstorm")
+    await expect.poll(() => agent.messages().length, { timeout: 30_000 }).toBe(1)
+
+    await page.locator(".ai-chat__back").click()
+    const list = page.locator(".ai-chat__list")
+    await list.locator(".ai-chat__list-tab", { hasText: "All" }).click()
+    const goal = list.locator(`[data-section="goals"] [data-note="${GOAL_PATH}"]`)
+    await expect(goal.locator(".ai-chat__group-name")).toHaveText(`🎯 ${GOAL}`)
+    await expect(goal.locator(".ai-chat__row:visible")).toHaveCount(1)
+    await expect(list.locator(".ai-chat__row:visible")).toHaveCount(1)
+    await page.screenshot({ path: testInfo.outputPath("chats-of-a-goal.png") })
+
+    await goal.getByRole("button", { name: "New chat" }).click()
+    await expect(page.locator(".menu .menu-item-title")).toHaveText(["Brainstorm", "Advance"])
+    await page.locator(".menu .menu-item", { hasText: "Advance" }).click()
+    await expect.poll(() => agent.messages().length, { timeout: 30_000 }).toBe(2)
+    await page.locator(".ai-chat__back").click()
+    await expect(goal.locator(".ai-chat__row:visible")).toHaveCount(2)
+  })
+
   test("Reopening the conversation from the history runs the same task again under a new run id", async ({ obsidian, home }, testInfo) => {
     test.setTimeout(180_000)
     const { page, vaultDir } = obsidian
