@@ -111,8 +111,11 @@ test.describe("AGENTS.md is linked", () => {
     const file = path.join(vaultDir, AGENTS)
     await openBoard(page)
     await expect(page.locator(".project-board-card__instructions-mark")).toBeVisible()
-    // Stands for a file the disk does not hand over for a moment, such as one that iCloud has not brought yet.
+    // A new version came that the disk does not hand over for a moment, as with one that iCloud has not brought
+    // yet. Without a new version Obsidian may show the text it still has in memory.
+    fs.writeFileSync(file, OUTSIDE)
     fs.chmodSync(file, 0o000)
+    await expect.poll(() => page.evaluate((target) => (window.app.vault as unknown as { getAbstractFileByPath(path: string): { stat: { size: number } } }).getAbstractFileByPath(target).stat.size, AGENTS)).toBe(OUTSIDE.length)
     await openEdit(page)
     const shown = await field(page).inputValue()
     const noticesAtOpen = await page.locator(".notice").allTextContents()
@@ -122,37 +125,26 @@ test.describe("AGENTS.md is linked", () => {
     const notices = await save(page)
     await picture(page, "1b-2-saved")
     const after = fs.readFileSync(path.join(vaultDir, `${ROOMS}/Shop/AGENTS.md`), "utf8")
-    record({ result: after === FIRST ? "ok" : "bug", before: FIRST, shown, noticesAtOpen, after, notices })
-    expect(after).toBe(FIRST)
+    record({ result: after === OUTSIDE ? "ok" : "bug", before: OUTSIDE, readFailed: shown === "", shown, noticesAtOpen, after, notices, kept: await keptLater(page) })
+    expect(after).toBe(OUTSIDE)
   })
 
-  // What Obsidian's own "File recovery" has of it afterwards. Takes 6 minutes: it keeps a version at most every 5.
-  test("1a file recovery", async ({ obsidian }) => {
-    test.skip(process.env.REPRO_RECOVERY !== "1", "Only in the round for the file recovery")
-    test.setTimeout(15 * 60_000)
+  // Obsidian's own "File recovery" keeps a version at most every 5 minutes.
+  test("1a file recovery: two changes from elsewhere within 5 minutes, each written over", async ({ obsidian }) => {
     const { page, vaultDir } = obsidian
-    const kept = () => keptVersions(page, AGENTS)
     await openBoard(page)
-    const atStart = await kept()
-
-    // Changed elsewhere, and written over a moment later.
     await openEdit(page)
     await writeOutside(page, vaultDir, AGENTS, OUTSIDE)
     await field(page).fill("Written in the dialog 1.")
     await save(page)
-    await page.waitForTimeout(5_000)
-    const soon = await kept()
-
-    // The same once more after more than 5 minutes.
-    await page.waitForTimeout(6 * 60_000)
+    const first = await keptLater(page)
     await openEdit(page)
     await writeOutside(page, vaultDir, AGENTS, "Written elsewhere 2.\n")
-    await page.waitForTimeout(3_000)
     await field(page).fill("Written in the dialog 2.")
     await save(page)
-    await page.waitForTimeout(5_000)
-    const later = await kept()
-    record({ result: "bug", recovery: { atStart, soon, later } })
+    const second = await keptLater(page)
+    const has = (kept: Kept, text: string): boolean => kept.versions.some(({ data }) => data === text)
+    record({ result: has(second, OUTSIDE) && has(second, "Written elsewhere 2.\n") ? "ok" : "bug", first, second })
   })
 })
 
@@ -178,33 +170,34 @@ test.describe("no instructions yet", () => {
     const notices = await save(page)
     await picture(page, "1c-saved")
     const after = fs.readFileSync(path.join(vaultDir, `${ROOMS}/Shop/AGENTS.md`), "utf8")
-    record({ result: after === OUTSIDE ? "ok" : "bug", outside: OUTSIDE, after, notices })
+    record({ result: after === OUTSIDE ? "ok" : "bug", outside: OUTSIDE, after, notices, kept: await keptLater(page) })
     expect(after).toBe(OUTSIDE)
   })
 })
 
-/** The versions of `file` in the databases of the window, whatever they are named. */
-async function keptVersions(page: Page, file: string): Promise<unknown> {
-  return page.evaluate(async (target) => {
+interface Kept {
+  enabled: boolean | null
+  versions: { path: string; data: string }[]
+}
+
+/** The versions of every AGENTS.md that "File recovery" has a moment later; it keeps them in a database of the window. */
+async function keptLater(page: Page): Promise<Kept> {
+  await page.waitForTimeout(3_000)
+  return page.evaluate(async () => {
     const plugins = (window.app as unknown as { internalPlugins: { plugins: Record<string, { enabled?: boolean } | undefined> } }).internalPlugins.plugins
     const done = <T>(request: IDBRequest<T>): Promise<T> =>
       new Promise((resolve, reject) => {
         request.onsuccess = () => resolve(request.result)
-        request.onerror = () => reject(request.error)
+        request.onerror = () => reject(new Error(String(request.error)))
       })
-    const versions: unknown[] = []
-    // To see where they are when none is found.
-    const stores: unknown[] = []
+    const versions: { path: string; data: string }[] = []
     for (const { name } of await indexedDB.databases()) {
-      if (!name) continue
+      if (!name?.endsWith("-backup")) continue
       const db = await done(indexedDB.open(name))
-      for (const store of Array.from(db.objectStoreNames)) {
-        const rows = (await done(db.transaction(store).objectStore(store).getAll())) as Record<string, unknown>[]
-        stores.push({ db: name, store, count: rows.length, keys: Object.keys(rows[0] ?? {}) })
-        for (const row of rows) if (row && typeof row === "object" && row.path === target && typeof row.data === "string") versions.push({ store, ts: row.ts, data: row.data })
-      }
+      const rows = (await done(db.transaction("backups").objectStore("backups").getAll())) as { path: string; data: string }[]
+      for (const { path, data } of rows) if (path.endsWith("/AGENTS.md")) versions.push({ path, data })
       db.close()
     }
-    return { enabled: plugins["file-recovery"]?.enabled ?? null, versions, stores }
-  }, file)
+    return { enabled: plugins["file-recovery"]?.enabled ?? null, versions }
+  })
 }
