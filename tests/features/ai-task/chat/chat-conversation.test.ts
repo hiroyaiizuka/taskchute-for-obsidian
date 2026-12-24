@@ -145,6 +145,79 @@ describe('ChatConversation', () => {
     expect(clients[0].lastPrompt).toBe('and now?')
   })
 
+  test('a message sent while the agent starts is on screen at once, and goes first', async () => {
+    const { chat, clients } = fakeConversation({
+      sessionId: 'old',
+      shown: [{ kind: 'user', id: 1, text: 'asked', attachments: [] }, { kind: 'reply', id: 2, text: 'answered' }],
+    })
+    chat.start()
+    chat.send(text('and now?'))
+    chat.send(text('and then?'))
+    expect(chat.phase.kind).toBe('opening')
+    expect(shown(chat)).toEqual(['user: asked', 'reply: answered', 'user: and now?'])
+    expect(chat.queue.map((draft) => draft.text)).toEqual(['and then?'])
+    await flush()
+    expect(clients).toHaveLength(1)
+    expect(clients[0].prompts).toHaveLength(1)
+    expect(clients[0].lastPrompt).toBe('and now?')
+    clients[0].finish()
+    await flush()
+    expect(clients[0].lastPrompt).toBe('and then?')
+    expect(shown(chat)).toEqual(['user: asked', 'reply: answered', 'user: and now?', 'user: and then?'])
+  })
+
+  test('a message sent before the agent replays the conversation comes after it, and is logged once', async () => {
+    const events: AiStreamEvent[] = []
+    const { chat, clients } = fakeConversation({
+      sessionId: 'old',
+      history: [{ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'answered' } }],
+      onEvent: (event) => events.push(event),
+    })
+    chat.start()
+    chat.send(text('and now?'))
+    expect(shown(chat)).toEqual(['user: and now?'])
+    await flush()
+    expect(shown(chat)).toEqual(['reply: answered', 'user: and now?'])
+    expect(clients[0].lastPrompt).toBe('and now?')
+    expect(events.filter(({ kind }) => kind === 'user-text')).toHaveLength(1)
+  })
+
+  test('a command goes out alone, also when it is chosen before the agent has named its commands', async () => {
+    const commands = [{ name: 'review', description: 'Review' }]
+    const { clients: [other] } = await started()
+    other.events.onUpdate({ sessionUpdate: 'available_commands_update', availableCommands: commands })
+
+    const { chat, clients } = fakeConversation({ instructions: async () => 'Rules' })
+    chat.start()
+    expect(chat.commands).toEqual(commands)
+    chat.send(text('/review'))
+    await flush()
+    expect(clients[0].prompts).toEqual([[{ type: 'text', text: '/review' }]])
+    clients[0].finish()
+    await flush()
+    chat.send(text('and now?'))
+    await flush()
+    expect(JSON.stringify(clients[0].prompts[1])).toContain('Rules')
+  })
+
+  test('a message sent in the middle of the replay waits for its end', async () => {
+    const { chat, clients } = fakeConversation({
+      sessionId: 'old',
+      setUp: (client) => {
+        client.resumeSession = async () => {
+          client.say('ans')
+          chat.send(text('and now?'))
+          client.say('wered')
+          return { replayed: true }
+        }
+      },
+    })
+    chat.start()
+    await flush()
+    expect(shown(chat)).toEqual(['reply: answered', 'user: and now?'])
+    expect(clients[0].lastPrompt).toBe('and now?')
+  })
+
   test('an agent that cannot show the past conversation says so', async () => {
     const { chat } = fakeConversation({ sessionId: 'old', setUp: (client) => { client.replayed = false } })
     chat.start()

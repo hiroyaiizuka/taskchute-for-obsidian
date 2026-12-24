@@ -74,7 +74,12 @@ export class ChatTranscript {
   }
 
   clear(): void {
-    this.list = []
+    this.replace([])
+  }
+
+  replace(items: readonly ChatItem[]): void {
+    this.list = [...items]
+    this.nextId = Math.max(this.nextId, ...items.map((item) => item.id + 1))
     this.open = null
     this.planId = null
   }
@@ -227,6 +232,14 @@ export class ChatTranscript {
   private change(id: number, next: (item: ChatItem) => ChatItem): void {
     this.list = this.list.map((item) => (item.id === id ? next(item) : item))
   }
+}
+
+/** What is shown of a conversation that is over, from everything the agent says of it. */
+export function pastItems(updates: readonly SessionUpdate[]): readonly ChatItem[] {
+  const transcript = new ChatTranscript()
+  for (const update of updates) transcript.apply(update)
+  transcript.failOpenTools()
+  return transcript.items
 }
 
 function decodedPath(uri: string): string {
