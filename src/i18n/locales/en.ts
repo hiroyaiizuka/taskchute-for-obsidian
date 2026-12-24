@@ -490,6 +490,12 @@ export const en = {
           '"{name}" asks for skip permissions, which this device has not allowed, so it runs in auto mode. You can allow it in the AI task settings.',
         shellStartFailed: "Failed to start terminal session: {message}",
         fileOpenFailed: "Could not open or save the file: {message}",
+        ledgerUnwritable:
+          "The record of AI runs for other programs could not be written. AI tasks run as usual, and writing is tried again every 30 seconds.",
+        ledgerHeld:
+          "Another Obsidian has this vault open and keeps the record of AI runs. Runs started here are not in it until that Obsidian is closed.",
+        ledgerLate:
+          "The record of AI runs for other programs was not ready yet, so the AI was started first. The run is added as soon as it is ready.",
       },
     },
     date: {
