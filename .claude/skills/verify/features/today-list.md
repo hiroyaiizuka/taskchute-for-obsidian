@@ -15,7 +15,7 @@ The main screen: the tasks of the day in time slots, with a menu that leads to t
 - Press the check mark in the left ribbon (`Open TaskChute`), or run the command `Open TaskChute`.
 - Run `Show today's tasks` to set the list back to today, or `Reorganize idle tasks to current slot`.
 - On the goal, tree, project and Bot screens, press ☰ (`Open navigation`) and choose `Today`.
-- On the list, ☰ shows `Routine`, `Review`, `Log`, `Projects` and `Settings`. `Goals` and `Tree` need `Enable goal feature`, `Recipes` needs `Enable recipe feature`, and `Bot` shows once there is one.
+- On the list, ☰ shows `Routine`, `Review`, `Log`, `Projects` and `Settings`. `Goals` and `Tree` need `Enable goal feature`, `Recipes` needs `Enable recipe feature`, and `Bot` needs AI tasks and Pro.
 - Drag a row by its grip (`Drag to move`), or with a mouse by the row itself. Click a row to select it for `Duplicate selected task`, `Delete selected task` or `Reset selected task`.
 - Press 🔗 (`Open project note`) beside the project name of a row.
 - Under `Advanced settings`, `Section` changes the slots, and `Collapsible time slots` lets a click on a slot's heading fold it.
