@@ -63,8 +63,8 @@ jobs:
 
       # Pull requests only read this cache. They see the one of their base
       # branch, and saving some 200 MB for each of them would push the other
-      # workflows' caches out of the repository's limit. Obsidian is kept as its
-      # AppImage, which the suite checks against the pinned SHA-256 every time.
+      # workflows' caches out of the repository's limit. Keep the extracted
+      # Obsidian out of it: the suite checks the SHA-256 of the AppImage only.
       - name: Restore Obsidian and the fonts
         id: obsidian
         uses: actions/cache/restore@v6
@@ -110,14 +110,15 @@ jobs:
           node -e 'const os = require("node:os"); const home = os.homedir(); if (home !== process.env.HOME || home === process.env.REAL_HOME || home === os.userInfo().homedir) throw new Error("the tests would use the real home folder")'
           xvfb-run -a npm run test:e2e -- --shard="$SHARD/$SHARDS" --reporter=list,blob --global-timeout=1500000
 
-      # Holds the results and the attachments of the tests, no vault or home.
+      # Holds the results and the attachments of the tests, no vault or home. Kept
+      # as long as the merged ones: a rerun of the failed shard needs the others.
       - name: Keep the results for the job below
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: obsidian-e2e-shard-${{ matrix.shard }}
           path: e2e-results/blob
-          retention-days: 1
+          retention-days: 14
 
       # After a green run only, so a broken download is never kept. By the second
       # shard, which has specs/upgrade and the old release that it downloads.
