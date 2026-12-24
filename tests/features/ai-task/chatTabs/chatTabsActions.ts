@@ -69,6 +69,13 @@ const answer = (button: string): Act => (world) => press(Array.from(world.confir
 const pressCard = ({ input, el }: Pane, title: string, done: Done): Done | null =>
   press(input && Array.from(el.querySelectorAll<HTMLElement>('.ai-chat__card button')).find(({ textContent }) => textContent === title), done)
 
+const pressNowAnd = (next: string): Act => (_world, pane) => {
+  const now = pane.input && pane.find('.ai-chat__queued-send')
+  const other = now?.parentElement?.querySelector<HTMLElement>(next)
+  now?.click()
+  return press(other ?? undefined, nothing)
+}
+
 const answerWait = (pick: 'first' | 'last', works: boolean): Act => ({ waits }) => {
   const wait = pick === 'first' ? waits.shift() : waits.pop()
   wait?.answer(works)
@@ -141,6 +148,9 @@ export const ACTIONS = {
   },
   // The first of those that wait, in the middle of a reply.
   now: (_world, pane) => press(pane.input && pane.find('.ai-chat__queued-send'), nothing),
+  // Another button of it is pressed before the row is drawn again.
+  'now:twice': pressNowAnd('.ai-chat__queued-send'),
+  'now:edit': pressNowAnd('[aria-label="Edit"]'),
   put: (_world, pane) => {
     const button = pane.input && pane.find('.ai-chat__to-terminal')
     return press(button, { wanted: { madeBy: 'terminal' }, command: button?.parentElement?.querySelector('code')?.textContent?.trim() })

@@ -49,6 +49,8 @@ export class AgentProcess extends FakeAcpClient {
   readonly couldRead: boolean
   /** What the person sent to this process. */
   readonly sent: string[] = []
+  /** The same, without what is told beside it. */
+  readonly messages: string[] = []
 
   constructor(
     private readonly world: World,
@@ -93,6 +95,8 @@ export class AgentProcess extends FakeAcpClient {
   private hear(blocks: ContentBlock[]): void {
     const text = blocks.map((block) => (block.type === 'text' ? block.text : '')).join('\n')
     this.sent.push(text)
+    const [first] = blocks
+    this.messages.push(first?.type === 'text' ? first.text : '')
     this.session?.said.push({ by: 'user', text })
   }
 

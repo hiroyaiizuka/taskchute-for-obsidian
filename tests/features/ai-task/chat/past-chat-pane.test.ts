@@ -1411,8 +1411,9 @@ describe('the chats with a Bot, in the middle', () => {
 
 describe('a waiting message that is handed over in the middle of a reply is in one place', () => {
   const places = (): string[] => pane.words.filter((text) => text === 'two')
-  /** Presses the button while the AI has not said yet whether it takes it. */
-  const begin = async (): Promise<(error?: Error) => Promise<void>> => {
+  const button = (which: string): HTMLElement | null => pane.view.contentEl.querySelector(which === 'Send now' ? '.ai-chat__queued-send' : `.ai-chat__queued [aria-label="${which}"]`)
+  /** Presses the button, and another one before the row is drawn again, while the AI has not said yet whether it takes it. */
+  const begin = async (next?: string): Promise<(error?: Error) => Promise<void>> => {
     const steer = pane.waits.hold('steer')
     pane.onAgent = (client) => {
       client.steering = () => pane.waits.of('steer').then(() => isTaken)
@@ -1421,7 +1422,9 @@ describe('a waiting message that is handed over in the middle of a reply is in o
     await pane.send('one')
     await pane.send('two')
     await settle(100)
-    pane.view.contentEl.querySelector<HTMLElement>('.ai-chat__queued-send')?.click()
+    const other = next === undefined ? null : button(next)
+    button('Send now')?.click()
+    other?.click()
     await settle(100)
     return steer
   }
@@ -1471,6 +1474,33 @@ describe('a waiting message that is handed over in the middle of a reply is in o
     await settle(400)
     expect(places()).toEqual(['two'])
     expect(pane.agents[0].steered.length).toBe(1)
+  })
+
+  test.each(['Send now', 'Edit', 'Remove'].flatMap((next) => [true, false].map((takes) => [next, takes] as const)))('when "%s" is pressed at once after it: its AI gets it once (takes it in the middle of the reply: %s)', async (next, takes) => {
+    isTaken = takes
+    const steer = await begin(next)
+    await steer()
+    await settle(400)
+    expect([places(), pane.input.value, pane.agents[0].steered.length]).toEqual([['two'], '', 1])
+    pane.agents[0].finish()
+    await settle(400)
+    expect([places(), pane.input.value, pane.given]).toEqual([['two'], '', takes ? ['one'] : ['one', 'two']])
+  })
+
+  test.each([['does not take it', undefined], ['fails', new AcpRequestError(-32603, 'Internal error')]])('when its AI %s: it waits again, and can be sent or edited again', async (_what, error) => {
+    isTaken = false
+    const steer = await begin('Send now')
+    await steer(error)
+    await settle(400)
+    isTaken = true
+    button('Send now')?.click()
+    await settle(400)
+    expect([places(), pane.agents[0].steered.length, button('Edit')]).toEqual([['two'], 2, null])
+    await pane.send('three')
+    await settle(100)
+    button('Edit')?.click()
+    await settle(100)
+    expect([pane.input.value, pane.words.filter((text) => text === 'three')]).toEqual(['three', ['three']])
   })
 
   test('when it is stopped under another tab: it is in the input, and that is said', async () => {

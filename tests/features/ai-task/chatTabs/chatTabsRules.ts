@@ -419,8 +419,10 @@ class Run {
 
   /** Once every tab was opened: a draft that was in none of them is lost, one that was sent is with its AI. */
   private lookForDrafts(): void {
-    const { panes } = this.world
+    const { panes, processes } = this.world
     for (const draft of this.drafts) {
+      if (processes.flatMap(({ messages }) => messages).filter((text) => text.includes(draft.word)).length > 1) this.tell('5:sent twice', draft.word)
+      if (this.readerOf(draft) && panes.some(({ input }) => input?.value.includes(draft.word))) this.tell('5:in the input, though its AI has it', draft.word)
       if (this.seen.has(draft)) continue
       const reader = this.readerOf(draft)
       if (reader && reader.session?.id !== this.chatOf(draft.tab)) this.tell('5:sent to another chat', draft.word)

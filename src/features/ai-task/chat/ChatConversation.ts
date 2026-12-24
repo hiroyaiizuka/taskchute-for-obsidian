@@ -256,9 +256,9 @@ export class ChatConversation {
     this.mentions.push(text)
   }
 
-  /** Takes a message back that has not been sent. */
+  /** Takes a message back that has not been sent, and is not being handed over. */
   unqueue(id: number): QueuedDraft | undefined {
-    const draft = this.queue_.find((queued) => queued.id === id)
+    const draft = this.queue.find((queued) => queued.id === id)
     this.queue_ = this.queue_.filter((queued) => queued !== draft)
     this.changed()
     return draft
@@ -305,7 +305,7 @@ export class ChatConversation {
   /** Hands a waiting message to the agent without stopping it. */
   async sendNow(id: number): Promise<void> {
     const { client } = this
-    const draft = this.queue_.find((queued) => queued.id === id)
+    const draft = this.queue.find((queued) => queued.id === id)
     if (!client || !draft || !this.canSendNow(draft)) return
     const turn = this.steered
     // The turn may end meanwhile, and is not to send it too.
