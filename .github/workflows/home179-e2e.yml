@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   obsidian:
-    name: lev677 ${{ matrix.shard }} of 4
+    name: pr403 ${{ matrix.shard }} of 4
     runs-on: ubuntu-latest
     timeout-minutes: 150
     strategy:
@@ -15,7 +15,7 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     env:
-      SUBJECT: 29f89c1b55bc3b21900883d695e577b9d878401d
+      SUBJECT: 5fddebf3dd9328ae6b25fa5ec6577545b42d24cd
       SHARD: ${{ matrix.shard }}
       TZ: Asia/Tokyo
     steps:
@@ -49,7 +49,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: home179-e2e-lev677-${{ matrix.shard }}
+          name: home179-e2e-pr403-${{ matrix.shard }}
           path: |
             e2e.log
             e2e-results/output/**/error-context.md

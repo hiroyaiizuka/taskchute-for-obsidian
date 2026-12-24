@@ -1,5 +1,5 @@
 name: Home179 LEV-677 on macOS
-# The specs of the add buttons, the project cards and the action dialog on macOS.
+# The AI task an action starts, 20 times on the base and on the tip: its row was idle once.
 # A throwaway vault with made-up notes and a local page only: no secrets.
 on:
   push:
@@ -16,10 +16,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15-intel]
-        side: [after]
+        side: [before, after]
     env:
       SIDE: ${{ matrix.side }}
-      SUBJECT: ${{ matrix.side == 'before' && 'cb7457ab5668dfaff3cf18cd8b6d4d0d84e6d2db' || '29f89c1b55bc3b21900883d695e577b9d878401d' }}
+      SUBJECT: ${{ matrix.side == 'before' && 'e5458af8a822ca17a0e35e53b253e02ec57709d4' || '29f89c1b55bc3b21900883d695e577b9d878401d' }}
       TZ: Asia/Tokyo
     defaults:
       run:
@@ -75,9 +75,9 @@ jobs:
           perl -pi -e 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
           grep -F '"--use-mock-keychain"' tests/e2e/obsidian/launch.ts
           export SHOTS_OUT="$GITHUB_WORKSPACE/out" SHOTS_ATOM="$GITHUB_WORKSPACE/atom/obsidian.css"
-          files=(specs/app/add-row-to-list.spec.ts specs/projects/move-project-card.spec.ts specs/projects/project-screen.spec.ts specs/recipes/reorder-steps.spec.ts specs/today/run-task-actions.spec.ts)
-          if [ "$SIDE" = after ]; then files+=(specs/today/open-action-page-beside-list.spec.ts); fi
-          run=(npm run test:e2e -- "${files[@]}" --grep-invert probe --reporter=list)
+          perl -0pi -e 's/(  expect\(await rowState\(ai\)\)\.toBe\("running"\)\n)/  console.log("AI ROW", await rowState(ai), JSON.stringify(await aiRuns(page)), await ai.evaluateAll((rows) => rows.map((row) => row.outerHTML.slice(0, 900))))\n$1/' tests/e2e/specs/today/run-task-actions.spec.ts
+          grep -c '"AI ROW"' tests/e2e/specs/today/run-task-actions.spec.ts
+          run=(npm run test:e2e -- specs/today/run-task-actions.spec.ts -g "starts its AI task" --repeat-each=20 --reporter=list)
           if [ "$RUNNER_OS" = Linux ]; then run=(xvfb-run -a --server-args="-screen 0 1600x1000x24" "${run[@]}"); fi
           "${run[@]}" 2>&1 | tee run.log
       - uses: actions/upload-artifact@v7
