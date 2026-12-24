@@ -219,6 +219,14 @@ describe('XtermTerminalViewAdapter (recording stub)', () => {
       expect(put('ls\u001b[201~\u0003 -a', true).pasted).toEqual(['ls[201~ -a'])
       expect(put('a\tb', false).pasted).toEqual(['a b'])
     })
+
+    test('drops what cannot be seen, but not what joins an emoji', () => {
+      // A zero width space, a change of direction, a soft hyphen, a tag, and joiners between letters.
+      expect(put('rm\u200B \u202Ea\u00AD\u{E0041}\u200Db\u200D', true).pasted).toEqual(['rm ab'])
+      const files = 'cat "👨‍👩‍👧.md" "👩🏽‍💻.md" "❤️‍🔥.md"'
+      expect(put(files, true).pasted).toEqual([files])
+      expect(put('👩\u200Dx x\u200D👩', true).pasted).toEqual(['👩x x👩'])
+    })
   })
 
   test('open() loads FitAddon, fits after attachment, and observes the container', () => {

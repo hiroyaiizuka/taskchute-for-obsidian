@@ -716,8 +716,11 @@ class XtermTerminalViewAdapter implements TerminalViewAdapterLike {
     const { terminal } = this
     if (!terminal) return false
     const { bracketedPasteMode } = terminal.modes
-    // Nothing in it may press a key, or end the paste to be run.
-    const plain = text.replace(/\r\n?/g, '\n').replace(/[^\P{Cc}\n\t]/gu, '').trim()
+    // Nothing in it may press a key, end the paste to be run, or be there unseen. An emoji can have joiners in it.
+    const plain = text
+      .replace(/\r\n?/g, '\n')
+      .replace(/(\p{Extended_Pictographic}[\p{Emoji_Modifier}\uFE0F]*\u200D(?=\p{Extended_Pictographic}))|\p{Cf}|[^\P{Cc}\n\t]/gu, '$1')
+      .trim()
     if (bracketedPasteMode) terminal.paste(plain)
     else if (plain.includes('\n')) return false
     else terminal.paste(plain.replace(/\t/g, ' '))
