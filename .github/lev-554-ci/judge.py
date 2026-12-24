@@ -135,14 +135,16 @@ def outcome(turn):
     result = turn["RESULT"]
     if not result["installed"]:
         return "new files never arrived"
-    marks = [mark for _, mark in result["marks"]]
+    marks = [mark[1] for mark in result["marks"]]
     return FINE if "unload" in marks and not result["oldWindow"] else "no reload"
 
 
 def wrong_build(turn):
-    """Whether the version under test did not do what sets it apart. Unknown for a crash: nobody can ask that window."""
-    marks = [mark for _, mark in turn["RESULT"]["marks"]]
-    until = marks[: marks.index("unload")]
+    """Whether the version under test did not do what sets it apart. Unknown for a crash: nobody can ask that window.
+
+    That is to close the settings screen before the reload is asked for. After that, Obsidian closes it by itself."""
+    marks = [mark[1] for mark in turn["RESULT"]["marks"]]
+    until = marks[: marks.index("app:reload" if "app:reload" in marks else "unload")]
     return ("setting.close" in until) != (turn["version"] == "closed")
 
 

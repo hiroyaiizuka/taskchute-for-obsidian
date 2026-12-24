@@ -37,7 +37,8 @@ def turn(version, end="fine", files=None, loaded=None, disk=None):
         return lines + [crash, ("AFTER", after)]
     if end == "not opened":
         return lines + [crash, ("AFTER", {"opens": False, "why": "timeout", "files": FILES})]
-    marks = [[0, "prepared"], [1, "onload"], *closes, *([] if end == "no reload" else [[3, "unload"]])]
+    # Obsidian closes the settings screen by itself once the reload is asked for, in both versions.
+    marks = [[0, "prepared"], [1, "onload"], *closes, *([] if end == "no reload" else [[3, "app:reload"], [4, "setting.close", "at x"], [5, "unload"]])]
     return lines + [("RESULT", {"installed": True, "oldWindow": end == "no reload", "marks": marks}), ("AFTER", after)]
 
 
@@ -140,6 +141,10 @@ verdict, text = run(15, 3, unrun={("linux", 2)})
 assert verdict is None and "linux 2" in text and "current" not in text, text
 # A `closed` that never closed the settings screen is not the version under test.
 verdict, text = run(15, 3, {("closed", 9): turn("current")})
+assert verdict is None and "WRONG BUILD in 1 turns" in text, text
+# Nor is a `current` that closed it before it asked for the reload.
+early = turn("closed")
+verdict, text = run(15, 3, {("current", 9): early})
 assert verdict is None and "WRONG BUILD in 1 turns" in text, text
 
 

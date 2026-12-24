@@ -256,10 +256,10 @@ async function prepare(page: Page, version: Version): Promise<void> {
   const files = Object.fromEntries(["main.js", "styles.css"].map((name) => [name, fs.readFileSync(bundle(version, name), "utf8")]))
   await page.evaluate(
     ([id, files]) => {
-      const { plugins, vault, setting } = (window as Any).app
-      const marks: Array<[number, string]> = []
-      const mark = (name: string) => {
-        marks.push([Date.now(), name])
+      const { plugins, vault, setting, commands } = (window as Any).app
+      const marks: Array<[number, string, string?]> = []
+      const mark = (name: string, by?: string) => {
+        marks.push([Date.now(), name, by])
         localStorage.setItem("check-marks", JSON.stringify(marks))
       }
       mark("prepared")
@@ -281,8 +281,14 @@ async function prepare(page: Page, version: Version): Promise<void> {
       }
       const close = setting.close
       setting.close = function (...args: unknown[]) {
-        mark("setting.close")
+        // Obsidian closes it by itself when it reloads. Who called tells that from the change of `closed`.
+        mark("setting.close", new Error().stack!.split("\n").slice(2, 5).map((line) => line.trim()).join(" < "))
         return close.apply(this, args)
+      }
+      const run = commands.executeCommandById
+      commands.executeCommandById = function (command: string, ...rest: unknown[]) {
+        if (command === "app:reload") mark("app:reload")
+        return run.call(this, command, ...rest)
       }
 
       const licensed = (license: Any): Any => {
@@ -322,7 +328,7 @@ async function prepare(page: Page, version: Version): Promise<void> {
 }
 
 interface Seen {
-  marks: Array<[number, string]>
+  marks: Array<[number, string, string?]>
   /** Whether this is still the window the update began in. */
   oldWindow: boolean
   navigation: string
@@ -449,7 +455,7 @@ async function update(turn: number, version: Version, info: TestInfo): Promise<v
     const from = answer.seen.marks[0]?.[0] ?? 0
     note("RESULT", {
       installed: installed(), tries, oldWindow: answer.seen.oldWindow, navigation: answer.seen.navigation,
-      marks: answer.seen.marks.map(([at, mark]) => [at - from, mark]),
+      marks: answer.seen.marks.map(([at, ...mark]) => [at - from, ...mark]),
     })
     await answer.page.waitForFunction((id) => !!window.app?.plugins?.plugins?.[id], PLUGIN_ID, { timeout: 15_000 }).catch(() => undefined)
     note("AFTER", { opens: true, loaded: await loaded(answer.page), files: await settled(vaultDir, watched) })

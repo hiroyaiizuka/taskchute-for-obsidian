@@ -1,5 +1,5 @@
 {
-  "stage": "first",
+  "stage": "trial",
   "stages": {
     "first": {
       "linux": { "jobs": 1, "turns": { "current": 1, "closed": 0 }, "forced": 0 },
