@@ -4,6 +4,9 @@ on:
     branches: ['ci/tc428-faults']
 permissions:
   contents: read
+concurrency:
+  group: tc428-faults
+  cancel-in-progress: false
 jobs:
   faults:
     runs-on: ubuntu-latest
@@ -11,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [0, 1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -21,4 +24,33 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci --ignore-scripts
-      - run: node tmp/faults.mjs ${{ matrix.shard }} 9
+      - run: node tmp/faults.mjs ${{ matrix.shard }} 5
+  obsidian:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        fault: ['00', '02', '04', '05', '10', '25']
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: node tmp/faults.mjs inject ${{ matrix.fault }}
+      - run: xvfb-run -a npm run test:e2e -- specs/goals/review-ai-proposal.spec.ts --reporter=list
+      - if: ${{ !cancelled() && matrix.fault == '00' }}
+        run: xvfb-run -a npm run test:e2e -- specs/goals/quit-while-saving.spec.ts --reporter=list
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: obsidian-${{ matrix.fault }}
+          path: |
+            e2e-results/output/**/*.png
+            e2e-results/output/**/error-context.md
+          if-no-files-found: ignore
+          retention-days: 7

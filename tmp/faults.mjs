@@ -1,6 +1,7 @@
 // 使い捨ての測定：製品に故障を1つずつ入れ、既存の単体試験と #428 の再生のどちらが見つけるかを数える。
 import { execFileSync, spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
+import { more } from './more.mjs'
 const dir = 'src/features/goal/proposal/'
 const F = (name, file, from, to = '') => ({ name, file: file.includes('/') ? file : dir + file, from, to })
 export const faults = [
@@ -31,6 +32,7 @@ export const faults = [
   F('25 残った案を起動時に知らせない', 'src/main.ts', 'if (this.aiTaskLifecycleActive) this.register(watchUnappliedProposals(this))', 'if (this.aiTaskLifecycleActive) void watchUnappliedProposals'),
   F('26 停止の時に担当中の案を一覧が取る', 'ProposalInbox.ts', 'return sessionOwnsProposal(adapter, path) || activeWatches.get(adapter)?.has(path) === true', 'return activeWatches.get(adapter)?.has(path) === true'),
 ]
+faults.push(...more.map(([name, file, from, to]) => ({ name, file, from, to })))
 export function inject(fault) {
   const text = readFileSync(fault.file, 'utf8')
   if (text.split(fault.from).length !== 2) throw new Error('Fault does not apply exactly once: ' + fault.name)
@@ -51,6 +53,10 @@ function jest(label, args) {
 }
 if (process.argv[2] === 'check') {
   for (const f of faults) { const undo = inject(f); undo(); console.log('ok', f.name) }
+} else if (process.argv[2] === 'inject') {
+  const fault = faults.find(f => f.name.startsWith(process.argv[3] + ' '))
+  if (fault) inject(fault)
+  console.log('injected', fault?.name ?? 'nothing')
 } else {
   const [i, n] = process.argv.slice(2).map(Number)
   const jobs = [{ name: '00 故障なし' }, ...faults].filter((_, k) => k % n === i)
@@ -59,7 +65,8 @@ if (process.argv[2] === 'check') {
     try {
       const unit = jest('unit', ['tests/features/goal', 'tests/app'])
       const replay = jest('replay', ['--testMatch', '**/tests/features/goal/proposal.{model,saves,selection}.cjs'])
-      console.log('RESULT ' + JSON.stringify({ fault: f.name, unit, replay }))
+      const sweep = jest('sweep', ['--testMatch', '**/tests/features/goal/proposal-save.replay.ts'])
+      console.log('RESULT ' + JSON.stringify({ fault: f.name, unit, replay, sweep }))
     } finally { undo() }
   }
   execFileSync('git', ['diff', '--exit-code', '--', 'src'], { stdio: 'inherit' })
