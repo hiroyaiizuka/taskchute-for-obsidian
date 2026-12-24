@@ -73,14 +73,14 @@ test("an estimate moves today's end time and shows the overflow", async ({ obsid
   await expect(page.getByTestId("tc-forecast-overflow")).toBeVisible()
 
   // Off, neither is shown, and what was entered stays.
+  await page.evaluate(() => {
+    window.app.setting.open()
+    window.app.setting.openTabById("taskchute-plus")
+  })
   const enable = (on: boolean) =>
     page.evaluate(async (value) => {
-      const app = window.app as unknown as {
-        setting: { open(): void; close(): void; openTabById(id: string): { setControlValue(key: string, value: unknown): Promise<void> } }
-      }
-      app.setting.open()
-      await app.setting.openTabById("taskchute-plus").setControlValue("estimateEnabled", value)
-      app.setting.close()
+      const tab = window.app.setting.activeTab as unknown as { setControlValue(key: string, value: unknown): Promise<void> }
+      await tab.setControlValue("estimateEnabled", value)
     }, on)
   await enable(false)
   await expect(forecast).toHaveCount(0)
