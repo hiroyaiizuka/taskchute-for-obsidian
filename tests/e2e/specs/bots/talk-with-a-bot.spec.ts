@@ -4,7 +4,7 @@ import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
 import { TASK, botView, makeBot, runNotes, runNow } from "../../helpers/bots"
-import { reply, writeFakeAgent, writes } from "../../helpers/fakeAgent"
+import { reply, writeFakeAgent, writes, type FakeStep } from "../../helpers/fakeAgent"
 
 test.use({ isolatedHome: true })
 
@@ -62,7 +62,7 @@ test("the schedule is changed in a chat, once the user says so on the card", asy
 
 test("what a Bot made is below its reply, and among its outputs", async ({ obsidian, home }, testInfo) => {
   const { page, vaultDir } = obsidian
-  const publish = (toolCallId: string, input: object) => ({
+  const publish = (toolCallId: string, input: object): FakeStep => ({
     update: {
       sessionUpdate: "tool_call",
       toolCallId,
