@@ -1244,6 +1244,7 @@ export class TaskChuteView
         '"{name}" was not started. Its chat from an earlier day is still open. If you are done with it, close it with × and press ▶ again.',
         { name: this.getInstanceDisplayTitle(inst) },
       ),
+      10_000,
     )
     // Where the AI of today would have come up.
     if (trigger === 'manual' || this.app.workspace.getMostRecentLeaf?.() === this.leaf) void showAiChatRun(this.app, run.id)

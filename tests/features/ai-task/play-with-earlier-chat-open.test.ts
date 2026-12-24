@@ -8,6 +8,7 @@ import { createAiTaskAmbientScheduler } from '@/features/ai-task/AiTaskAmbientRu
 import type { AiRunRecord } from '@/features/ai-task/types'
 import type { TaskChuteView } from '@/features/core/views/TaskChuteView'
 import { closeChatRun } from '@/features/goal/closeChatRun'
+import { resumeChatTask } from '@/features/goal/resumeSessionTask'
 import { VIEW_TYPE_AI_CHAT, VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } from '@/types'
 import { setObsidianLanguage } from '@tests/utils/locale'
 import { flush } from './aiRunTurnsHarness'
@@ -47,6 +48,7 @@ const daily = () => ({
 
 function ready(): void {
   const chats = { getViewType: () => VIEW_TYPE_AI_CHAT, openRun: (id: string) => void fronted.push(id) }
+  Object.assign(app.vault.app.vault, { getFileByPath: (path: string) => app.vault.files.get(path)?.file ?? null })
   Object.assign(app.vault.app.workspace, {
     getLeavesOfType: (type: string) => type === VIEW_TYPE_AI_CHAT
       ? [{ view: chats }]
@@ -118,12 +120,32 @@ async function close(run: AiRunRecord): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 50))
 }
 
-const checkSchedule = () => createAiTaskAmbientScheduler({
-  ...app.plugin,
-  app: Object.assign(Object.create(app.vault.app as object) as object, {
-    loadLocalStorage: () => null, saveLocalStorage: () => undefined,
-  }),
-} as unknown as TaskChutePluginLike, views).checkNow(new Date())
+/** Obsidian closes, and opens on the next day. */
+async function reopenNextDay(): Promise<void> {
+  app.closeViews()
+  app.manager.prepareForRendererReload()
+  app.wait(DAY)
+  await app.reload({ crash: true, view: false })
+  ready()
+  await app.openView()
+  forget()
+}
+
+/** The check of every minute, which keeps what it did today. */
+function schedule(): () => Promise<void> {
+  const kept = new Map<string, unknown>()
+  const scheduler = createAiTaskAmbientScheduler({
+    ...app.plugin,
+    app: Object.assign(Object.create(app.vault.app as object) as object, {
+      loadLocalStorage: (key: string) => kept.get(key) ?? null,
+      saveLocalStorage: (key: string, value: unknown) => void kept.set(key, value),
+    }),
+  } as unknown as TaskChutePluginLike, views)
+  return async () => {
+    await scheduler.checkNow(new Date())
+    await flush()
+  }
+}
 
 describe('▶ today while the chat of an earlier day is open', () => {
   test.each<[Left]>([['after the reply'], ['in the middle of a reply'], ['waiting for a permission']])(
@@ -136,6 +158,7 @@ describe('▶ today while the chat of an earlier day is open', () => {
       expect(timers()).toEqual(['Report 16 09:00'])
       expect(app.states()).toEqual({ Report: 'idle' })
       expect(notices()).toEqual([NOT_STARTED])
+      expect(jest.mocked(Notice).mock.calls[0][1]).toBe(10_000)
       expect(fronted).toEqual([earlier.id])
       expect(prompts()).toEqual(before.prompts)
       expect(live().map(({ id }) => id)).toEqual([earlier.id])
@@ -163,6 +186,22 @@ describe('▶ today while the chat of an earlier day is open', () => {
     await app.play(REPORT)
     expect(app.states()).toEqual({ Report: 'idle' })
     expect(notices()).toEqual([NOT_STARTED])
+  })
+
+  test('1. cut off by a restart and gone on with today: the same, as its timer is of the day before', async () => {
+    const { host, sessionId, taskName: title, taskPath } = await startAndLeave()
+    await reopenNextDay()
+    const [cutOff] = app.manager.getRuns()
+    const goneOnWith = await resumeChatTask(app.plugin, { host: host as never, sessionId: sessionId!, cwd: '/vault', title, taskPath })
+    app.manager.releaseRun(cutOff.id)
+    await flush()
+    forget()
+    await app.play(REPORT)
+    expect(live().map(({ id }) => id)).toEqual([goneOnWith])
+    expect(timers()).toEqual(['Report 16 09:00'])
+    expect(app.states()).toEqual({ Report: 'idle' })
+    expect(notices()).toEqual([NOT_STARTED])
+    expect(fronted).toEqual([goneOnWith])
   })
 
   test('1. in Japanese', async () => {
@@ -229,19 +268,23 @@ describe('what stays as it was', () => {
     expect(fronted).toEqual([])
   })
 
-  test('3. the start at a set time waits as before, and says nothing', async () => {
+  test('3. the start at a set time passes that day over as before, and says nothing', async () => {
     app.aiTask('Report', 'tc-report', { ...daily(), scheduled_time: '08:30' })
     await startAndLeave()
     await nextDay()
-    await checkSchedule()
-    await flush()
+    const check = schedule()
+    await check()
     expect(timers()).toEqual(['Report 16 09:00'])
     expect(prompts()).toEqual([1])
     expect(notices()).toEqual([])
 
     await close(live()[0])
-    await checkSchedule()
-    await flush()
+    await check()
+    expect(prompts()).toEqual([1])
+    expect(timers()).toEqual([])
+
+    app.wait(DAY)
+    await check()
     expect(prompts()).toEqual([1, 1])
   })
 
@@ -260,13 +303,7 @@ describe('what stays as it was', () => {
 
   test('3. Obsidian closed in between: ▶ starts the AI of today', async () => {
     await startAndLeave()
-    app.closeViews()
-    app.manager.prepareForRendererReload()
-    app.wait(DAY)
-    await app.reload({ crash: true, view: false })
-    ready()
-    await app.openView()
-    forget()
+    await reopenNextDay()
     await app.play(REPORT)
     expect(timers()).toEqual(['Report 16 09:00', 'Report 17 09:00'])
     expect(prompts()).toEqual([1])
