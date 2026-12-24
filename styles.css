@@ -4823,6 +4823,9 @@ body.is-phone .taskchute-modal .modal-button-container {
 
     .task-list__rows .task-name-container {
       grid-column: name / project;
+      margin-right: -3px;
+      padding-right: 3px;
+      overflow-x: clip;
     }
 
     .task-list__rows :is(.taskchute-project-display, .tc-estimate) {

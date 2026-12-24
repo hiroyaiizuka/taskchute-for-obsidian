@@ -124,8 +124,8 @@ export async function openMixedDay(page: Page): Promise<void> {
 
 /**
  * Runs in the page. Per row: where each column starts, where a cut-off name and
- * the badges end, how much taller the row is than its button, and which parts
- * overlap or stick out. `elapsed` is put into the timers first.
+ * the badges end, how many badges are cut off, how much taller the row is than
+ * its button, and which parts overlap or stick out. `elapsed` is put into the timers first.
  */
 export function readRows(elapsed: string | null) {
   const parts: Record<string, string> = {
@@ -159,7 +159,19 @@ export function readRows(elapsed: string | null) {
       const rect = see(name, row.querySelector(selector))
       if (rect) starts[name] = round(rect.left - origin)
     }
-    const badges = Array.from(row.querySelectorAll(badge), (el) => see("badge", el)).filter((rect) => rect !== null)
+    // What the end of the name's box cuts off is not there, to the eye or to a press.
+    const nameBox = row.querySelector(".task-name-container")!
+    const { overflowX, paddingRight } = getComputedStyle(nameBox)
+    const cut = overflowX === "visible" ? Infinity : nameBox.getBoundingClientRect().right
+    const badges: DOMRect[] = []
+    let cutBadges = 0
+    for (const el of Array.from(row.querySelectorAll(badge))) {
+      const { left, top, right, height } = el.getBoundingClientRect()
+      if (right > cut) cutBadges++
+      if (right <= left || left >= cut) continue
+      badges.push(new DOMRect(left, top, Math.min(right, cut) - left, height))
+    }
+    shown.push(...badges.map((rect): [string, DOMRect] => ["badge", rect]))
     const wrong: string[] = []
     shown.forEach(([a, p], i) => {
       if (p.left < box.left - 0.6 || p.right > box.right + 0.6 || p.top < box.top - 0.6 || p.bottom > box.bottom + 0.6) {
@@ -173,14 +185,16 @@ export function readRows(elapsed: string | null) {
       }
     })
     const name = row.querySelector<HTMLElement>(".task-name")!
-    const nameBox = name.getBoundingClientRect()
+    const nameRect = name.getBoundingClientRect()
     return {
       file: row.dataset.taskPath ?? "",
       starts,
-      nameWidth: round(nameBox.width),
-      nameEnd: name.scrollWidth > name.clientWidth ? round(nameBox.right - origin) : null,
+      nameWidth: round(nameRect.width),
+      nameEnd: name.scrollWidth > name.clientWidth ? round(nameRect.right - origin) : null,
       badgesStart: badges.length ? round(badges[0].left - origin) : null,
-      badgesEnd: badges.length ? round(badges[badges.length - 1].right - origin) : null,
+      // The last few pixels before the cut are room for a badge's focus ring.
+      badgesEnd: badges.length ? round(Math.min(badges[badges.length - 1].right, cut - parseFloat(paddingRight)) - origin) : null,
+      cutBadges,
       height: round(box.height),
       aroundButton: round(box.height - row.querySelector(".play-stop-button")!.getBoundingClientRect().height),
       wrong,

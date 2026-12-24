@@ -9,7 +9,8 @@ import { misaligned, mixedDayRow, openMixedDay, readRows, setListWidth, useFinge
 /** A row of one line is its button, 4px above and below it, and the line under it. */
 const ONE_LINE = 9.5
 
-async function expectAligned(page: Page, widths: number[], twoLines: number[]): Promise<void> {
+/** `tight`: one line, with no room for four badges; the clock stays readable and the last badges are cut off. */
+async function expectAligned(page: Page, widths: number[], { twoLines, tight }: { twoLines: number[]; tight: number[] }): Promise<void> {
   const cdp = await page.context().newCDPSession(page)
   for (const width of widths) {
     await setListWidth(page, cdp, width)
@@ -23,6 +24,10 @@ async function expectAligned(page: Page, widths: number[], twoLines: number[]): 
     if (!twoLines.includes(width)) {
       const tall = rows.filter((r) => r.aroundButton > ONE_LINE).map((r) => `${r.file}: ${r.height}`)
       expect.soft(tall, `tall rows ${where}`).toEqual([])
+    }
+    if (!tight.includes(width)) {
+      const cut = rows.filter((r) => r.cutBadges > 0).map((r) => `${r.file}: ${r.cutBadges}`)
+      expect.soft(cut, `cut badges ${where}`).toEqual([])
     }
     // The seconds, minutes and hours that pass move nothing.
     const places = rows.map((r) => [r.starts, r.nameWidth, r.height])
@@ -42,7 +47,7 @@ test.describe("Read a day of mixed rows down its columns", () => {
       const { page } = obsidian
       await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed"))
       await openMixedDay(page)
-      await expectAligned(page, [1100, 900, 840, 760, 640, 430, 575], [430])
+      await expectAligned(page, [1100, 900, 840, 760, 640, 480, 441, 430, 575], { twoLines: [430], tight: [480, 441] })
 
       // At 575px a finished row has no room for its measured time, so the estimate's label says it.
       const done = mixedDayRow(page, "done")
@@ -58,6 +63,6 @@ test.describe("Read a day of mixed rows down its columns", () => {
     const { page } = obsidian
     await useFinger(page, { width: 1100, height: 900 })
     await openMixedDay(page)
-    await expectAligned(page, [1100, 900, 840, 760, 640, 575, 480, 430], [480, 430])
+    await expectAligned(page, [1100, 900, 840, 760, 640, 575, 549, 521, 480, 430], { twoLines: [480, 430], tight: [549, 521] })
   })
 })
