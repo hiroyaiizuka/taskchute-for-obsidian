@@ -71,9 +71,31 @@ class Scene {
     return timers.map(({ date, taskPath }) => `${path.basename(taskPath, ".md")} ${date}`).sort()
   }
 
+  /** A notice slides in from the right: wait until all of its text is on screen. */
+  private async noticesAtRest(): Promise<void> {
+    await expect.poll(() => this.page.locator(".notice").evaluateAll((notices) => notices.filter((notice) => {
+      const { left, right } = notice.getBoundingClientRect()
+      return left < 0 || right > window.innerWidth || notice.scrollWidth > notice.clientWidth + 1 || notice.scrollHeight > notice.clientHeight + 1
+    }).length)).toBe(0)
+  }
+
+  /** Whether something, a notice for one, lies over the × of the chat in front. */
+  async isCloseCovered(): Promise<boolean | null> {
+    const close = this.page.locator(".ai-chat__open-tab.is-active .ai-chat__open-tab-close")
+    if (await close.count() === 0) return null
+    return close.first().evaluate((button) => {
+      const { x, y, width, height } = button.getBoundingClientRect()
+      return !button.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+    })
+  }
+
   async look(step: string) {
     const { page } = this
-    await page.screenshot({ path: path.join(OUT, `${PIECE}-${this.name}-${this.seen.length + 1}-${step}.png`) })
+    await this.noticesAtRest()
+    const picture = path.join(OUT, `${PIECE}-${this.name}-${this.seen.length + 1}-${step}`)
+    await page.screenshot({ path: `${picture}.png` })
+    const said = page.locator(".notice", { hasText: NOTICE })
+    if (await said.count() > 0) await said.first().screenshot({ path: `${picture}-notice.png` })
     const now = {
       step,
       today: await todayKey(page),
@@ -84,6 +106,7 @@ class Scene {
       asked: this.asked(),
       notices: await page.locator(".notice").allInnerTexts(),
       front: await page.locator(".ai-chat__open-tab.is-active").allInnerTexts(),
+      isCloseCovered: await this.isCloseCovered(),
     }
     this.seen.push(now)
     fs.writeFileSync(path.join(OUT, `${PIECE}-${this.name}.json`), JSON.stringify(this.seen, null, 2))
@@ -143,10 +166,14 @@ for (const [name, turn] of LEFT) {
       return
     }
     expect(pressed.notices).toEqual([NOTICE])
-    expect(later).toMatchObject({ rows: { ai: "idle" }, timers: before.timers })
+    expect(later).toMatchObject({ rows: { ai: "idle" }, timers: before.timers, notices: [NOTICE] })
     await expect(page.locator(".ai-chat__reply")).toBeVisible()
     if (name !== "a-replied") return
 
+    // Someone who has read it presses the notice away to get at the ×.
+    await page.locator(".notice", { hasText: NOTICE }).click()
+    await page.waitForTimeout(500)
+    await scene.look("notice-pressed")
     await page.locator(".ai-chat__open-tab.is-active .ai-chat__open-tab-close").click()
     await page.locator(".taskchute-confirm-modal").waitFor()
     await scene.look("asks-before-closing")
@@ -184,7 +211,8 @@ test("d-linked", async ({ obsidian, home }) => {
   const today = later.timers.filter((timer) => timer.endsWith(later.today))
   expect(today).toEqual(isFixed ? [`週報を書く ${later.today}`] : [`朝の下調べ ${later.today}`, `週報を書く ${later.today}`])
   if (isFixed) {
-    expect(pressed.notices).toContain("開始: 週報を書く")
+    expect(pressed.notices).toEqual(["開始: 週報を書く", NOTICE])
+    expect(later.notices).toEqual([NOTICE])
     await expect(page.locator(".ai-chat__reply")).toBeVisible()
   }
   await showBoard(page, "ai")

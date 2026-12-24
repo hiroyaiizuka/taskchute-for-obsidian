@@ -1,5 +1,5 @@
 diff --git a/src/features/core/views/TaskChuteView.ts b/src/features/core/views/TaskChuteView.ts
-index bafe3e8a..6d3898aa 100644
+index bafe3e8a..11d525cb 100644
 --- a/src/features/core/views/TaskChuteView.ts
 +++ b/src/features/core/views/TaskChuteView.ts
 @@ -1139,7 +1139,12 @@ export class TaskChuteView
@@ -16,7 +16,7 @@ index bafe3e8a..6d3898aa 100644
  
      // Older injected test doubles intentionally implement only startRun.
      // Production managers always expose prepareRun; keep the legacy fallback
-@@ -1219,6 +1224,31 @@ export class TaskChuteView
+@@ -1219,6 +1224,32 @@ export class TaskChuteView
      }
    }
  
@@ -40,6 +40,7 @@ index bafe3e8a..6d3898aa 100644
 +        '"{name}" was not started. Its chat from an earlier day is still open. If you are done with it, close it with × and press ▶ again.',
 +        { name: this.getInstanceDisplayTitle(inst) },
 +      ),
++      10_000,
 +    )
 +    // Where the AI of today would have come up.
 +    if (trigger === 'manual' || this.app.workspace.getMostRecentLeaf?.() === this.leaf) void showAiChatRun(this.app, run.id)
@@ -256,10 +257,10 @@ index 50973d16..a336b3e3 100644
      await closeChat(next!)
 diff --git a/tests/features/ai-task/play-with-earlier-chat-open.test.ts b/tests/features/ai-task/play-with-earlier-chat-open.test.ts
 new file mode 100644
-index 00000000..b48a3ade
+index 00000000..dab4a9a3
 --- /dev/null
 +++ b/tests/features/ai-task/play-with-earlier-chat-open.test.ts
-@@ -0,0 +1,307 @@
+@@ -0,0 +1,344 @@
 +/**
 + * ▶ on today's row of a daily AI task whose chat of an earlier day was left
 + * open (LEV-726). The numbers are those of the lines the change is held to.
@@ -270,6 +271,7 @@ index 00000000..b48a3ade
 +import type { AiRunRecord } from '@/features/ai-task/types'
 +import type { TaskChuteView } from '@/features/core/views/TaskChuteView'
 +import { closeChatRun } from '@/features/goal/closeChatRun'
++import { resumeChatTask } from '@/features/goal/resumeSessionTask'
 +import { VIEW_TYPE_AI_CHAT, VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } from '@/types'
 +import { setObsidianLanguage } from '@tests/utils/locale'
 +import { flush } from './aiRunTurnsHarness'
@@ -309,6 +311,7 @@ index 00000000..b48a3ade
 +
 +function ready(): void {
 +  const chats = { getViewType: () => VIEW_TYPE_AI_CHAT, openRun: (id: string) => void fronted.push(id) }
++  Object.assign(app.vault.app.vault, { getFileByPath: (path: string) => app.vault.files.get(path)?.file ?? null })
 +  Object.assign(app.vault.app.workspace, {
 +    getLeavesOfType: (type: string) => type === VIEW_TYPE_AI_CHAT
 +      ? [{ view: chats }]
@@ -380,12 +383,32 @@ index 00000000..b48a3ade
 +  await new Promise((resolve) => setTimeout(resolve, 50))
 +}
 +
-+const checkSchedule = () => createAiTaskAmbientScheduler({
-+  ...app.plugin,
-+  app: Object.assign(Object.create(app.vault.app as object) as object, {
-+    loadLocalStorage: () => null, saveLocalStorage: () => undefined,
-+  }),
-+} as unknown as TaskChutePluginLike, views).checkNow(new Date())
++/** Obsidian closes, and opens on the next day. */
++async function reopenNextDay(): Promise<void> {
++  app.closeViews()
++  app.manager.prepareForRendererReload()
++  app.wait(DAY)
++  await app.reload({ crash: true, view: false })
++  ready()
++  await app.openView()
++  forget()
++}
++
++/** The check of every minute, which keeps what it did today. */
++function schedule(): () => Promise<void> {
++  const kept = new Map<string, unknown>()
++  const scheduler = createAiTaskAmbientScheduler({
++    ...app.plugin,
++    app: Object.assign(Object.create(app.vault.app as object) as object, {
++      loadLocalStorage: (key: string) => kept.get(key) ?? null,
++      saveLocalStorage: (key: string, value: unknown) => void kept.set(key, value),
++    }),
++  } as unknown as TaskChutePluginLike, views)
++  return async () => {
++    await scheduler.checkNow(new Date())
++    await flush()
++  }
++}
 +
 +describe('▶ today while the chat of an earlier day is open', () => {
 +  test.each<[Left]>([['after the reply'], ['in the middle of a reply'], ['waiting for a permission']])(
@@ -398,6 +421,7 @@ index 00000000..b48a3ade
 +      expect(timers()).toEqual(['Report 16 09:00'])
 +      expect(app.states()).toEqual({ Report: 'idle' })
 +      expect(notices()).toEqual([NOT_STARTED])
++      expect(jest.mocked(Notice).mock.calls[0][1]).toBe(10_000)
 +      expect(fronted).toEqual([earlier.id])
 +      expect(prompts()).toEqual(before.prompts)
 +      expect(live().map(({ id }) => id)).toEqual([earlier.id])
@@ -425,6 +449,22 @@ index 00000000..b48a3ade
 +    await app.play(REPORT)
 +    expect(app.states()).toEqual({ Report: 'idle' })
 +    expect(notices()).toEqual([NOT_STARTED])
++  })
++
++  test('1. cut off by a restart and gone on with today: the same, as its timer is of the day before', async () => {
++    const { host, sessionId, taskName: title, taskPath } = await startAndLeave()
++    await reopenNextDay()
++    const [cutOff] = app.manager.getRuns()
++    const goneOnWith = await resumeChatTask(app.plugin, { host: host as never, sessionId: sessionId!, cwd: '/vault', title, taskPath })
++    app.manager.releaseRun(cutOff.id)
++    await flush()
++    forget()
++    await app.play(REPORT)
++    expect(live().map(({ id }) => id)).toEqual([goneOnWith])
++    expect(timers()).toEqual(['Report 16 09:00'])
++    expect(app.states()).toEqual({ Report: 'idle' })
++    expect(notices()).toEqual([NOT_STARTED])
++    expect(fronted).toEqual([goneOnWith])
 +  })
 +
 +  test('1. in Japanese', async () => {
@@ -491,19 +531,23 @@ index 00000000..b48a3ade
 +    expect(fronted).toEqual([])
 +  })
 +
-+  test('3. the start at a set time waits as before, and says nothing', async () => {
++  test('3. the start at a set time passes that day over as before, and says nothing', async () => {
 +    app.aiTask('Report', 'tc-report', { ...daily(), scheduled_time: '08:30' })
 +    await startAndLeave()
 +    await nextDay()
-+    await checkSchedule()
-+    await flush()
++    const check = schedule()
++    await check()
 +    expect(timers()).toEqual(['Report 16 09:00'])
 +    expect(prompts()).toEqual([1])
 +    expect(notices()).toEqual([])
 +
 +    await close(live()[0])
-+    await checkSchedule()
-+    await flush()
++    await check()
++    expect(prompts()).toEqual([1])
++    expect(timers()).toEqual([])
++
++    app.wait(DAY)
++    await check()
 +    expect(prompts()).toEqual([1, 1])
 +  })
 +
@@ -522,13 +566,7 @@ index 00000000..b48a3ade
 +
 +  test('3. Obsidian closed in between: ▶ starts the AI of today', async () => {
 +    await startAndLeave()
-+    app.closeViews()
-+    app.manager.prepareForRendererReload()
-+    app.wait(DAY)
-+    await app.reload({ crash: true, view: false })
-+    ready()
-+    await app.openView()
-+    forget()
++    await reopenNextDay()
 +    await app.play(REPORT)
 +    expect(timers()).toEqual(['Report 16 09:00', 'Report 17 09:00'])
 +    expect(prompts()).toEqual([1])
