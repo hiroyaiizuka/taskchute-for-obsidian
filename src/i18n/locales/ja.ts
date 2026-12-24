@@ -1783,6 +1783,14 @@ export const ja = {
     unreadableSkipWrite:
       '{month} の記録ファイル（{path}）を読み込めなかったため、保存しませんでした。読み込めるようになると自動で読み直します。直前の操作をもう一度行ってください。',
   },
+  aiQuota: {
+    about: "{agent} の残り",
+    days: "{count}日",
+    hours: "{count}時間",
+    left: "残り {left}%",
+    leftUntil: "残り {left}%・{time} に戻る",
+    week: "週",
+  },
   aiChat: {
     title: "AI の会話",
     newChat: "新しい会話",
@@ -1994,7 +2002,8 @@ export const ja = {
       checked: "7 つ確かめた",
       closed: "Obsidian が閉じていたので動いていません",
       failed: "途中で止まりました",
-      limit: "今日の利用枠を使い切ったので動いていません",
+      limit: "今日の実行が上限に達したので動いていません",
+      quota: "AI の契約の残りがなかったので動いていません",
       running: "確かめています",
       setup: "AI の準備ができていません",
       signIn: "AI にログインしていません",
@@ -2007,7 +2016,7 @@ export const ja = {
       none: "Bot を動かすパソコンが決まっていません。",
     },
     runs: "実行の記録",
-    runsToday: "今日の利用枠 {count} / {limit} 回",
+    runsToday: "今日の実行 {count} / {limit} 回",
     saveFailed: "保存できませんでした。",
     schedule: {
       ask: "スケジュールを変更したい",

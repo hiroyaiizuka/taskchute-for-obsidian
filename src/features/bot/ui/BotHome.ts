@@ -3,6 +3,7 @@ import { t } from '@/i18n'
 import { createIconSpan } from '@/ui/icons'
 import { iconButton, textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { openMenuAt } from '@/features/ai-task/ui/chat/chatPicker'
+import { drawQuota } from '@/features/ai-task/ui/quotaRow'
 import { RUNS_PER_DAY } from '../BotService'
 import type { BotStore } from '../BotStore'
 import type { BotRunner } from '../BotRunner'
@@ -13,6 +14,8 @@ import { drawBadge, iconTextButton } from './botButton'
 import { jobName, jobText, runText } from './botText'
 
 const RUNS_SHOWN = 10
+/** The runs of the day are told of from here on. */
+const MANY_RUNS = RUNS_PER_DAY * 0.8
 
 const RUN_ICONS: Record<BotRunStatus, string> = {
   running: 'loader',
@@ -24,7 +27,7 @@ const RUN_ICONS: Record<BotRunStatus, string> = {
 export interface BotHomeHost {
   app: App
   store: BotStore
-  runner: Pick<BotRunner, 'host' | 'canRun' | 'isAtWork' | 'run' | 'runHere'>
+  runner: Pick<BotRunner, 'host' | 'canRun' | 'isAtWork' | 'run' | 'runHere' | 'lowQuota'>
   /** The goals above the Bot's projects. */
   goals(bot: Bot): readonly TopGoal[]
   /** The top goal of what a question or a suggestion is about. */
@@ -84,9 +87,7 @@ export class BotHome {
     drawBadge(head.createSpan({ cls: 'bot-badge' }), items.filter((item) => item.status === 'needs_you').length)
     const right = head.createDiv({ cls: 'bot-section__right' })
     this.drawGoalPicker(right, bot)
-    right.createSpan({
-      text: t('bot.runsToday', 'Runs today {count} / {limit}', { count: runsOfDay(this.host.store.runs(bot.id), now), limit: RUNS_PER_DAY }),
-    })
+    this.drawLimits(right, bot, now)
     const shown = [
       ...items.filter((item) => item.status === 'needs_you'),
       ...items.filter((item) => item.status === 'in_progress'),
@@ -95,12 +96,25 @@ export class BotHome {
     for (const item of shown) this.drawItem(body, item)
   }
 
+  /** What soon keeps the Bot from working; nothing as long as there is plenty. */
+  private drawLimits(parent: HTMLElement, bot: Bot, now: Date): void {
+    const { runner, store } = this.host
+    // Elsewhere the Bots may work with another account.
+    const low = runner.host === 'here' ? runner.lowQuota(now) : null
+    if (low) drawQuota(parent, low.host, low.limit, now)
+    const count = runsOfDay(store.runs(bot.id), now)
+    if (count < MANY_RUNS) return
+    const runs = parent.createSpan({ cls: 'bot-runs-today' })
+    createIconSpan(runs, 'bot')
+    runs.createSpan({ text: t('bot.runsToday', 'Runs today {count} / {limit}', { count, limit: RUNS_PER_DAY }) })
+  }
+
   private drawGoalPicker(parent: HTMLElement, bot: Bot): void {
     const goals = this.host.goals(bot)
     if (!goals.some(({ path }) => path === this.goal)) this.goal = null
     if (goals.length === 0) return
     const all = t('bot.goal.all', 'All')
-    parent.createSpan({ text: t('bot.goal.label', 'Goal') })
+    parent.createSpan({ cls: 'bot-goal__label', text: t('bot.goal.label', 'Goal') })
     const button = parent.createEl('button', { cls: 'bot-goal', attr: { type: 'button', 'aria-haspopup': 'menu' } })
     button.createSpan({ cls: 'bot-goal__name', text: `🎯 ${goals.find(({ path }) => path === this.goal)?.name ?? all}` })
     createIconSpan(button, 'chevron-down')

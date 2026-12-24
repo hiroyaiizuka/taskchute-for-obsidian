@@ -1,4 +1,5 @@
 import type { ContentBlock, SessionConfigOption, SessionUpdate, StopReason } from '@agentclientprotocol/sdk'
+import type { QuotaStatusResponse } from '@agentclientprotocol/sdk/unstable'
 import { AcpExitError, type AcpClient, type AcpClientEvents, type AcpSignInMethod } from '@/features/ai-task/acp/AcpClient'
 import type { AcpLaunch } from '@/features/ai-task/acp/acpAgents'
 import type { AcpSetupItem } from '@/features/ai-task/acp/acpSetup'
@@ -20,6 +21,8 @@ export class FakeAcpClient {
   signInMethods: AcpSignInMethod[] = []
   auth: 'authenticated' | 'unauthenticated' | 'unknown' = 'authenticated'
   configOptions: SessionConfigOption[] = []
+  /** What is left of the plan; undefined when the agent cannot say so. */
+  quota: QuotaStatusResponse | undefined
   replayed = true
   isRunning = false
   /** Set to make the start or the opening of the conversation fail. */
@@ -78,6 +81,10 @@ export class FakeAcpClient {
 
   async authState(): Promise<'authenticated' | 'unauthenticated' | 'unknown'> {
     return this.auth
+  }
+
+  async readQuota(): Promise<QuotaStatusResponse | undefined> {
+    return this.quota
   }
 
   async signIn(): Promise<void> {

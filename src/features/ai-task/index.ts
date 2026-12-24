@@ -19,6 +19,7 @@ import { evaluateAiTaskAvailability } from './availability'
 import { joinVaultPath } from '@/utils/vaultPath'
 import { resolveAcpLaunch } from './acp/acpAgents'
 import { checkAcpSetup, signInToAgent, type AcpSetupDeps } from './acp/acpSetup'
+import { getAiQuotas } from './quota/AiQuotas'
 import { chatThreadStoreOf } from './chat/ChatThreadStore'
 import { ChatConversation, type ChatConversationDeps } from './chat/ChatConversation'
 import { ChatLearner } from './chat/ChatLearner'
@@ -105,6 +106,7 @@ function acpDeps(plugin: AiTaskPluginLike, gateway: NodeProcessGateway, locator:
     hasCodexOverride: () => Boolean(plugin.settings.aiTaskCodexPath?.trim()),
     cwd,
     clientVersion: plugin.manifest?.version ?? '',
+    onQuota: (host, status) => getAiQuotas(plugin.app).set(host, status),
   }
 }
 
@@ -128,6 +130,7 @@ function chatDeps(
       return vault.cachedRead(file)
     },
     noticeText: (notice) => chatNoticeText(host, notice),
+    onQuota: (status) => deps.onQuota?.(host, status),
   }
 }
 

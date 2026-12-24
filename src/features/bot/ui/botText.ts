@@ -90,7 +90,9 @@ function runResult(run: BotRun): string[] {
     case 'failed':
       return [run.text || t('bot.run.failed', 'Stopped halfway')]
     case 'skipped':
-      return [run.skipped === 'limit' ? t('bot.run.limit', 'Today’s runs were used up') : t('bot.run.closed', 'Did not run, Obsidian was closed')]
+      if (run.skipped === 'limit') return [t('bot.run.limit', 'Today’s runs were used up')]
+      if (run.skipped === 'quota') return [t('bot.run.quota', 'Did not run, nothing was left of the AI’s plan')]
+      return [t('bot.run.closed', 'Did not run, Obsidian was closed')]
     case 'done':
       return [
         ...(run.kind === 'patrol' ? [t('bot.run.checked', '7 things checked')] : []),

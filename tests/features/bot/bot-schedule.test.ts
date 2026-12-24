@@ -69,6 +69,7 @@ describe('what came of a run', () => {
     expect(runText(run({ status: 'skipped', skipped: 'closed', startedAt: new Date(2026, 11, 21, 16).toISOString() }), NOW)).toBe(
       'Yesterday 16:00 Patrol · Did not run, Obsidian was closed',
     )
+    expect(runText(run({ status: 'skipped', skipped: 'quota' }), NOW)).toBe('Today 8:00 Patrol · Did not run, nothing was left of the AI’s plan')
   })
 
   test('only runs of today that ran count against the limit', () => {

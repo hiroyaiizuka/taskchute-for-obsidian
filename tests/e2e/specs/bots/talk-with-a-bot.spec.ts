@@ -133,11 +133,11 @@ test("answers a Bot leaves out do not use up its runs", async ({ obsidian, home 
 
   // The one given meanwhile is not held up by the run that failed.
   await expect(botView(page).locator(".bot-card")).toHaveCount(1)
-  const runs = () => botView(page).getByText(/^Runs today/)
-  await expect(runs()).toHaveText("Runs today 3 / 10")
+  const runs = botView(page).locator(".bot-run")
+  await expect(runs).toHaveCount(3)
   await page.evaluate(() => window.dispatchEvent(new Event("focus")))
   await page.waitForTimeout(3_000)
-  await expect(runs()).toHaveText("Runs today 3 / 10")
+  await expect(runs).toHaveCount(3)
 })
 
 test("the same Bot goes on from the list, told how things are now", async ({ obsidian, home }) => {

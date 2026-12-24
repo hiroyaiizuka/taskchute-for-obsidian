@@ -162,6 +162,30 @@ describe('checkAcpSetup', () => {
     expect(killed).toHaveBeenCalled()
   })
 
+  test('hears what is left of the plan from an agent that knows it only once a conversation is open', async () => {
+    const pools = [{ poolId: 'plan', state: 'available', meters: [] }]
+    const agent = { initialize: { agentCapabilities: { quota: {} } }, 'quota/status': { pools: [] as unknown[] }, 'session/new': { sessionId: 's' } }
+    const { deps, killed } = setUp(ADAPTED, { ...VERSIONS, '/claude/auth/status': { stdout: '{"loggedIn":true}' } }, agent)
+    const spawn = deps.gateway.spawnProcess.bind(deps.gateway)
+    deps.gateway.spawnProcess = (...args) => {
+      const process = spawn(...args)
+      return {
+        ...process,
+        writeStdin: (line) => {
+          if (line.includes('session/new')) {
+            expect(line).toContain('"persistSession":false')
+            agent['quota/status'].pools = pools
+          }
+          process.writeStdin?.(line)
+        },
+      }
+    }
+    const onQuota = jest.fn()
+    expect(isAcpReady(await checkAcpSetup('claude', { ...deps, onQuota }))).toBe(true)
+    expect(onQuota.mock.calls).toEqual([['claude', { pools }]])
+    expect(killed).toHaveBeenCalled()
+  })
+
   test('names all that is missing or too old at once', async () => {
     const { deps } = setUp({ node: '/node', claude: '/claude' }, {
       '/node/--version': { stdout: 'v20.11.0' },

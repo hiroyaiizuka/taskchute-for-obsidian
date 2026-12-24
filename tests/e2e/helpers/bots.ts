@@ -26,3 +26,17 @@ export async function makeBot(page: Page): Promise<void> {
   await page.locator(".modal .form-button.create").click()
   await expect(botView(page).locator('[data-job="patrol"]')).toBeVisible()
 }
+
+/** The first Bot's patrol had its time ten minutes ago, and Obsidian was open. */
+export async function makePatrolDue(page: Page): Promise<void> {
+  await page.evaluate(async (id) => {
+    const { store } = (window.app.plugins.plugins[id] as {
+      bots: { store: { bots: { id: string; schedule: Record<string, unknown> }[]; setJob: (...args: unknown[]) => Promise<void> } }
+    }).bots
+    const at = new Date(Date.now() - 10 * 60_000)
+    const pad = (value: number) => String(value).padStart(2, "0")
+    await store.setJob(store.bots[0], "patrol", { on: true, days: [at.getDay()], times: [`${pad(at.getHours())}:${pad(at.getMinutes())}`] })
+    ;(window.app as unknown as { saveLocalStorage: (key: string, value: unknown) => void }).saveLocalStorage("taskchute-plus.bot-handled.v1", { [`${store.bots[0].id}:patrol`]: { at: at.getTime() - 60_000, times: `${at.getDay()} ${pad(at.getHours())}:${pad(at.getMinutes())}` } })
+    window.dispatchEvent(new Event("focus"))
+  }, PLUGIN_ID)
+}

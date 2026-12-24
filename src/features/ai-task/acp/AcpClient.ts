@@ -22,6 +22,7 @@ import type {
   SetSessionConfigOptionResponse,
   StopReason,
 } from '@agentclientprotocol/sdk'
+import type { AgentCapabilities as UnstableCapabilities, QuotaStatusResponse } from '@agentclientprotocol/sdk/unstable'
 import { stableTimeoutSource } from '@/utils/stableTimer'
 import type { ProcessGateway, SpawnedProcessHandle } from '../services/NodeProcessGateway'
 import type { AcpLaunch } from './acpAgents'
@@ -42,6 +43,8 @@ export interface AcpClientEvents {
   /** The agent ended without being told to. */
   onExit(error: AcpExitError): void
   onConfig?(options: SessionConfigOption[]): void
+  /** What is left of the account's plan changed. */
+  onQuota?(status: QuotaStatusResponse): void
 }
 
 /** A sign-in that a button can start: it opens the browser and needs no typing. */
@@ -88,6 +91,12 @@ export interface AcpClientOptions {
   events: AcpClientEvents
 }
 
+/** Its specification is not final: an agent of another version may answer in another shape. */
+function isQuotaStatus(value: unknown): value is QuotaStatusResponse {
+  const pools = (value as Partial<QuotaStatusResponse> | null | undefined)?.pools
+  return Array.isArray(pools) && pools.every((pool) => typeof pool?.poolId === 'string' && Array.isArray(pool.meters))
+}
+
 export class AcpClient {
   private process: SpawnedProcessHandle | null = null
   private connection: AcpConnection | null = null
@@ -102,7 +111,7 @@ export class AcpClient {
   private cancelling = false
   /** Messages the agent has not finished answering. */
   private turns = 0
-  private capabilities: AgentCapabilities = {}
+  private capabilities: AgentCapabilities & Pick<UnstableCapabilities, 'quota'> = {}
   private methods: AcpSignInMethod[] = []
   /** The settings of the session, such as its model. */
   configOptions: SessionConfigOption[] = []
@@ -142,6 +151,7 @@ export class AcpClient {
           : undefined,
       onNotification: (method, params) => {
         if (method === 'session/update') this.receiveUpdate(params as SessionNotification)
+        else if (method === 'quota/status_update' && !this.stopping && isQuotaStatus(params)) this.options.events.onQuota?.(params)
       },
     })
     this.process = process
@@ -184,6 +194,17 @@ export class AcpClient {
     const { state } = await this.request<AuthStatusResponse>('auth/status', {})
     if (state === 'authenticated' || state === 'not_required') return 'authenticated'
     return state === 'unauthenticated' ? 'unauthenticated' : 'unknown'
+  }
+
+  /**
+   * What is left of the account's plan; undefined for an agent that cannot say
+   * so. Claude Code only knows once a conversation is open: before that, there
+   * is nothing in it.
+   */
+  async readQuota(): Promise<QuotaStatusResponse | undefined> {
+    if (!this.capabilities.quota) return undefined
+    const status = await this.request<unknown>('quota/status', {})
+    return isQuotaStatus(status) ? status : undefined
   }
 
   /** Runs a sign-in until the browser is done with it. Fails with AcpSignInCancelledError when cancelled. */
