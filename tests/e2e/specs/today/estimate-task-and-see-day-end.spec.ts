@@ -31,12 +31,13 @@ test("an estimate moves today's end time and shows the overflow", async ({ obsid
   // Wanted done 1 minute from now, every weekday: any estimate runs over.
   await page.evaluate(async () => {
     const plugin = window.app.plugins.plugins["taskchute-plus"] as {
-      settings: { desiredEndTimes?: string[] }
+      settings: { desiredEndTimes?: string[]; estimateEnabled?: boolean }
       saveSettings(): Promise<void>
     }
     const soon = new Date(Date.now() + 60_000)
     const hhmm = `${String(soon.getHours()).padStart(2, "0")}:${String(soon.getMinutes()).padStart(2, "0")}`
     plugin.settings.desiredEndTimes = Array(7).fill(hhmm)
+    plugin.settings.estimateEnabled = true
     await plugin.saveSettings()
   })
   const write = await createTask(page, "Write the draft", ["estimatedMinutes: 30"])
@@ -70,4 +71,21 @@ test("an estimate moves today's end time and shows the overflow", async ({ obsid
   )
   await expect.poll(() => page.getByTestId("tc-forecast-end").textContent()).toMatch(new RegExp(`^(${candidates.join("|")})$`))
   await expect(page.getByTestId("tc-forecast-overflow")).toBeVisible()
+
+  // Off, neither is shown, and what was entered stays.
+  await page.evaluate(() => {
+    window.app.setting.open()
+    window.app.setting.openTabById("taskchute-plus")
+  })
+  const enable = (on: boolean) =>
+    page.evaluate(async (value) => {
+      const tab = window.app.setting.activeTab as unknown as { setControlValue(key: string, value: unknown): Promise<void> }
+      await tab.setControlValue("estimateEnabled", value)
+    }, on)
+  await enable(false)
+  await expect(forecast).toHaveCount(0)
+  await expect(page.getByTestId("tc-estimate")).toHaveCount(0)
+  await enable(true)
+  await expect(forecast).toBeVisible()
+  await expect(taskRow(page, review).getByTestId("tc-estimate")).toHaveText("1h30m")
 })

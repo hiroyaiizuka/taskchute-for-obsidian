@@ -881,6 +881,7 @@ export class TaskChuteView
       describeTaskGoal: (inst) => view.taskGoalController.describe(inst),
       showTaskGoalPicker: (inst) => view.taskGoalController.showPicker(inst),
       editEstimate: (inst, anchor) => view.dayForecastController.edit(inst, anchor),
+      isEstimateEnabled: () => view.plugin.settings.estimateEnabled === true,
       renderDayForecast: (bar, ordered) => view.dayForecastController.render(bar, ordered),
     }
   }

@@ -188,8 +188,12 @@ export const en = {
       defaultMinutesName: "Default reminder time (minutes)",
       defaultMinutesDesc: "Default value when setting a new reminder.",
     },
+    estimate: {
+      enable: "Enable estimates",
+      enableDesc: "Shows an estimate on each task, and when today ends.",
+    },
     desiredEnd: {
-      heading: "Day end",
+      name: "Day end: {day}",
       desc: "Past midnight, write it on from 24, like 25:00.",
       invalid: "Use HH:MM, like 18:00",
       sun: "Sunday",

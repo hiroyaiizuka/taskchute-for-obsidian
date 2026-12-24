@@ -2,12 +2,13 @@ import { t } from "@/i18n"
 import { DEFAULT_SETTINGS } from "@/settings/defaults"
 import { clampedNumber, toggle } from "@/settings/controlHandlers"
 import type { SectionModule } from "@/settings/types"
+import { estimateSettings } from "./estimate"
 
 /** The key is dotted because the setting itself is nested. */
 const GOOGLE_CALENDAR_KEY = "googleCalendar.enabled"
 
 export const taskCreationSection: SectionModule = {
-  items: () => [
+  items: (ctx) => [
     {
       type: "group",
       heading: t("settings.taskCreation.heading", "Task creation"),
@@ -60,11 +61,14 @@ export const taskCreationSection: SectionModule = {
             defaultValue: false,
           },
         },
+        ...estimateSettings.items(ctx),
       ],
     },
   ],
 
+  prefixHandlers: estimateSettings.prefixHandlers,
   handlers: {
+    ...estimateSettings.handlers,
     showTaskCreationAdvancedSettings: toggle({
       read: (settings) => settings.showTaskCreationAdvancedSettings,
       write: (settings, value) => {

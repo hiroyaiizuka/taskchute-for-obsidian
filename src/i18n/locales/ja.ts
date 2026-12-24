@@ -185,8 +185,12 @@ export const ja = {
       defaultMinutesName: "デフォルトのリマインダー時間（分）",
       defaultMinutesDesc: "新規リマインダー設定時のデフォルト値です。",
     },
+    estimate: {
+      enable: "見積もり機能をオンにする",
+      enableDesc: "タスクの見積もりと、今日の終了予定を表示します。",
+    },
     desiredEnd: {
-      heading: "終わりたい時刻",
+      name: "終わりたい時刻（{day}）",
       desc: "夜0時を過ぎるときは 25:00 のように入れます",
       invalid: "18:00 のように HH:MM で入れてください",
       sun: "日曜日",

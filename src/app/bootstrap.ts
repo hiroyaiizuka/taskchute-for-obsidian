@@ -63,6 +63,10 @@ export async function prepareSettings(
   if (typeof settings.showTaskCreationAdvancedSettings !== "boolean") {
     settings.showTaskCreationAdvancedSettings = false
   }
+  if (typeof loaded.estimateEnabled !== "boolean") {
+    // Always on until 3.2.0-beta.14: who set a time to end by goes on using it.
+    settings.estimateEnabled = Array.isArray(settings.desiredEndTimes) && settings.desiredEndTimes.some(Boolean)
+  }
   if (!Number.isFinite(settings.defaultReminderMinutes)) {
     settings.defaultReminderMinutes = 5
   } else {

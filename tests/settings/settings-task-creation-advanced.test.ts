@@ -1,4 +1,5 @@
 import { Platform, mockApp } from 'obsidian'
+import { prepareSettings } from '@/app/bootstrap'
 import { DEFAULT_SETTINGS } from '@/settings'
 import { TaskChuteSettingTab } from '@/settings/SettingsTab'
 import { findByKey, headings, pageNamed } from './definitionHelpers'
@@ -60,6 +61,31 @@ describe('TaskChute task creation advanced setting', () => {
       includeNoteContent: true,
     })
     expect(plugin.saveSettings).toHaveBeenCalledTimes(3)
+  })
+
+  test('the times to end by are listed while estimates are on, which redraws the lists', async () => {
+    const { tab, plugin } = createTab()
+    const renderTaskList = jest.fn()
+    mockApp.workspace.getLeavesOfType.mockReturnValue([{ view: { renderTaskList } }])
+    const monday = () => findByKey(tab.getSettingDefinitions(), 'desiredEndTime.1') as { name: string; visible: () => boolean }
+
+    expect(tab.getControlValue('estimateEnabled')).toBe(false)
+    expect(monday().visible()).toBe(false)
+
+    await tab.setControlValue('estimateEnabled', true)
+    expect(plugin.settings.estimateEnabled).toBe(true)
+    expect(monday().visible()).toBe(true)
+    expect(monday().name).toBe('Day end: Monday')
+    expect(renderTaskList).toHaveBeenCalled()
+  })
+
+  test.each([
+    ['nobody set a time to end by', { desiredEndTimes: ['', ''] }, false],
+    ['a time to end by was set before the setting was there', { desiredEndTimes: ['', '18:00'] }, true],
+    ['they were turned off', { desiredEndTimes: ['', '18:00'], estimateEnabled: false }, false],
+  ])('estimates, when %s', async (_name, stored, expected) => {
+    const settings = await prepareSettings({ loadData: async () => stored } as never)
+    expect(settings.estimateEnabled).toBe(expected)
   })
 
   test('clamps the reminder minutes rather than rejecting the value', async () => {
