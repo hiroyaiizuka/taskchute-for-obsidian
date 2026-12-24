@@ -1,4 +1,6 @@
 import { registerViewIcons } from "@/ui/viewIcons"
+import { goalName } from "@/features/goal/GoalConfig"
+import { startGoalSession } from "@/features/goal/goalSession"
 import { registerGoalCommands } from "@/features/goal/registerGoalCommands"
 import { registerProjectInstructionsSync } from "@/features/project/instructions/registerProjectInstructionsSync"
 import { registerProjectInstructionsCommand } from "@/features/project/instructions/registerProjectInstructionsCommand"
@@ -271,6 +273,15 @@ export async function bootstrapPlugin(
     projectName: (path) => {
       const file = plugin.app.vault.getFileByPath(path)
       return file ? projectDisplayName(plugin, file) : undefined
+    },
+    goalName: (path) => {
+      const file = plugin.app.vault.getFileByPath(path)
+      return file ? goalName(file.basename) : undefined
+    },
+    startGoalChat: (path, mode) => {
+      const file = plugin.app.vault.getFileByPath(path)
+      if (file) void startGoalSession(plugin, file, mode)
+      else new Notice(t("aiChat.noteGone", "This note no longer exists."))
     },
     createProject: (onCreated) => openCreateProject(plugin, (file) => onCreated(file.path)),
     openNote: (path) => {

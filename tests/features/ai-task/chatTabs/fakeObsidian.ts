@@ -47,6 +47,8 @@ class ItemView {
 
   registerEvent(): void {}
 
+  registerDomEvent(): void {}
+
   addChild<T extends { load?(): void }>(child: T): T {
     child.load?.()
     return child
@@ -158,6 +160,7 @@ function addToElements(): void {
     getText(this: Element) {
       return this.textContent ?? ''
     },
+    isShown: () => true,
     scrollIntoView: () => undefined,
   })
   // The row of tabs in the middle draws nothing where it has no room.

@@ -178,7 +178,7 @@ export class GoalTreeView extends ItemView {
       children.forEach(add)
     }
     this.shownTree.forEach(add)
-    return { has: ({ goal, project }) => paths.has(goal ?? '') || paths.has(project ?? '') }
+    return { title: this.getDisplayText(), has: ({ goal, project }) => paths.has(goal ?? '') || paths.has(project ?? '') }
   }
 
   /** Called when the goal setting changes (viewNotifications). */

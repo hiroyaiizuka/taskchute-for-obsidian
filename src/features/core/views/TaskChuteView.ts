@@ -2745,7 +2745,12 @@ export class TaskChuteView
   /** The chats of the tasks on the list. */
   chatScope(): ChatScope {
     const paths = new Set(this.taskInstances.map(({ task }) => task.path))
-    return { has: ({ task }) => task !== undefined && paths.has(task) }
+    const { currentDate } = this
+    const title =
+      currentDate.toDateString() === new Date().toDateString()
+        ? t("aiChat.screenToday", "Today's tasks")
+        : t("aiChat.screenDay", "Tasks of {date}", { date: `${currentDate.getMonth() + 1}/${currentDate.getDate()}` })
+    return { title, has: ({ task }) => task !== undefined && paths.has(task) }
   }
 
   renderTaskList(): void {
