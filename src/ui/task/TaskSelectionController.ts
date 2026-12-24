@@ -1,13 +1,14 @@
 import type { TaskInstance } from '@/types'
 import type { ScopedTranslator } from '@/i18n'
+import type { DeleteChoice } from './deleteChoice'
 
 export interface TaskSelectionControllerHost {
   tv: ScopedTranslator<'taskChuteView'>
   getContainer: () => HTMLElement
   duplicateInstance: (inst: TaskInstance) => Promise<TaskInstance | void>
-  deleteTask: (inst: TaskInstance) => Promise<void>
+  deleteTask: (inst: TaskInstance, choice: DeleteChoice) => Promise<void>
   resetTaskToIdle: (inst: TaskInstance) => Promise<void>
-  showDeleteConfirmDialog: (inst: TaskInstance) => Promise<boolean>
+  showDeleteConfirmDialog: (inst: TaskInstance) => Promise<DeleteChoice | null>
   notify: (message: string) => void
 }
 
@@ -53,10 +54,10 @@ export default class TaskSelectionController {
       return
     }
 
-    const confirmed = await this.host.showDeleteConfirmDialog(inst)
-    if (!confirmed) return
+    const choice = await this.host.showDeleteConfirmDialog(inst)
+    if (!choice) return
 
-    await this.host.deleteTask(inst)
+    await this.host.deleteTask(inst, choice)
     this.clear()
   }
 

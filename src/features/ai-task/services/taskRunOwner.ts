@@ -8,6 +8,8 @@ import { CLI_ENDED_AT } from './cliExit'
 export interface TaskRunOwner {
   taskPath: string
   readonly taskId?: string
+  /** The task row it was started from, when known. */
+  readonly instanceId?: string
 }
 
 const ACTIVE_STATUSES: ReadonlySet<AiRunStatus> = new Set(['starting', 'running', 'stopping'])

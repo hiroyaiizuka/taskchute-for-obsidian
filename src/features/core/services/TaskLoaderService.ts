@@ -281,6 +281,12 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
       else groups.set(key, [execution])
     }
 
+    const { duplicatedInstances } = await ensureDayState(context, dateKey)
+    // The original may be saved among its copies, under the id it was given before any rename.
+    const originalSuffix = baseInstanceId('', dateKey)
+    const copies = new Set(duplicatedInstances
+      .map(({ instanceId }) => instanceId)
+      .filter((instanceId) => !instanceId?.endsWith(originalSuffix)))
     for (const group of groups.values()) {
       const { taskPath, taskTitle, taskId } = group[0]
       const matchedFile = filesByPath.get(taskPath) ??
@@ -288,7 +294,9 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
       const hadVisibleInstance = await createTaskFromExecutions(context, group, matchedFile, dateKey)
       // Even if the path has been reused, another base row for that path
       // would share the completed instanceId and overwrite its execution.
-      if (hadVisibleInstance && matchedFile) {
+      // Runs of its copies leave the base row to do; an unknown run may be its own.
+      const onlyCopies = group.every(({ instanceId }) => instanceId && copies.has(instanceId))
+      if (hadVisibleInstance && matchedFile && !onlyCopies) {
         processedPaths.add(matchedFile.path)
       }
     }

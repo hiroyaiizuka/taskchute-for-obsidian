@@ -4,6 +4,7 @@ import type { TaskInstance, TaskChutePluginLike } from '@/types'
 import type { SectionConfigService } from '@/services/SectionConfigService'
 import { DayStateUnreadableError } from '@/services/dayState/DayStateUnreadableError'
 import type { ScopedTranslator } from '@/i18n'
+import { timerSaveErrorMessage, timerSelector, TimerWriteUnconfirmedError, type RunningTaskDeletion } from './RunningTasksService'
 
 export interface CrossDayStartPayload {
   instance: TaskInstance
@@ -22,8 +23,8 @@ export interface TaskExecutionHost {
   startGlobalTimer(): void
   restartTimerService(): void
   stopTimers(): void
-  saveRunningTasksState(): Promise<void>
-  removeRunningTaskRecord: (params: { instanceId?: string; taskPath?: string; taskId?: string }) => Promise<void>
+  saveRunningTasksState(started?: TaskInstance): Promise<void>
+  removeRunningTaskRecord: (params: RunningTaskDeletion) => Promise<number | void>
   sortTaskInstancesByTimeOrder(): void
   saveTaskOrders(): Promise<void>
   executionLogService: {
@@ -33,6 +34,7 @@ export interface TaskExecutionHost {
   getCurrentInstance(): TaskInstance | null
   hasRunningInstances(): boolean
   calculateCrossDayDuration: (start?: Date, stop?: Date) => number
+  persistCrossDayRunningTasks?: (todayKey: string, instance: TaskInstance) => Promise<void>
   handleCrossDayStart?: (payload: CrossDayStartPayload) => Promise<void> | void
   isDuplicateInstance?: (inst: TaskInstance) => boolean
   getSectionConfig: () => SectionConfigService
@@ -49,6 +51,8 @@ export const calculateCrossDayDuration = (startTime?: Date, stopTime?: Date): nu
 }
 
 export class TaskExecutionService {
+  private readonly stopping = new WeakSet<TaskInstance>()
+
   constructor(private readonly host: TaskExecutionHost) {}
 
   /**
@@ -60,6 +64,8 @@ export class TaskExecutionService {
    * runs) must gate on this flag.
    */
   async startInstance(inst: TaskInstance, writeTargetDate?: (todayKey: string) => Promise<void>): Promise<boolean> {
+    const previousDate = inst.date
+    let savedTimer: RunningTaskDeletion | undefined
     const previousState = inst.state
     const previousStartTime = inst.startTime
     const previousSlotKey = inst.slotKey
@@ -103,6 +109,12 @@ export class TaskExecutionService {
         const d = String(today.getDate()).toString().padStart(2, '0')
         const todayKey = `${y}-${m}-${d}`
         const isDuplicate = this.host.isDuplicateInstance?.(inst) ?? false
+        inst.date = todayKey
+        // A refused start must not hide yesterday's row or move a duplicate.
+        if (this.host.handleCrossDayStart && this.host.persistCrossDayRunningTasks) {
+          await this.host.persistCrossDayRunningTasks(todayKey, inst)
+          savedTimer = timerSelector(inst, todayKey)
+        }
         if (!isDuplicate && writeTargetDate) {
           // A prepared AI request must roll back if its guarded date move fails.
           await writeTargetDate(todayKey)
@@ -119,7 +131,6 @@ export class TaskExecutionService {
             /* target date update best effort */
           }
         }
-        inst.date = todayKey
         crossDayPayload = {
           instance: inst,
           today: new Date(today),
@@ -127,18 +138,17 @@ export class TaskExecutionService {
         }
       }
 
-      let handledCrossDay = false
-      if (crossDayPayload && typeof this.host.handleCrossDayStart === 'function') {
+      if (crossDayPayload && this.host.handleCrossDayStart) {
         try {
           await this.host.handleCrossDayStart(crossDayPayload)
-          handledCrossDay = true
         } catch (error) {
+          // The timer is already saved, so the task keeps running.
           console.error('[TaskExecutionService] handleCrossDayStart failed', error)
           this.host.renderTaskList()
         }
-      }
-      if (!handledCrossDay) {
-        await this.host.saveRunningTasksState()
+      } else {
+        inst.date = crossDayPayload?.todayKey ?? this.host.getCurrentDateString()
+        await this.host.saveRunningTasksState(inst)
         this.host.renderTaskList()
       }
 
@@ -153,10 +163,20 @@ export class TaskExecutionService {
       return true
     } catch (error) {
       console.error('[TaskExecutionService] startInstance failed', error)
-      // Roll the optimistic mutations back so the instance does not stay
-      // visibly running with a ticking timer after a failed start. inst.date
-      // is intentionally kept: the cross-day frontmatter update may already
-      // have been persisted, and the in-memory date must match it.
+      // A caller can drop a duplicate that failed to start, so an unconfirmed
+      // timer must not outlive it.
+      const leftover = savedTimer ?? (error instanceof TimerWriteUnconfirmedError && inst.isDuplicate
+        ? timerSelector(inst, this.host.getCurrentDateString()) : undefined)
+      if (leftover) {
+        try {
+          const removed = await this.host.removeRunningTaskRecord(leftover)
+          // A stop or a later start has already claimed the saved timer and the row.
+          if (savedTimer && removed === 0) return false
+        } catch (cleanupError) {
+          console.warn('[TaskExecutionService] failed start cleanup', cleanupError)
+        }
+      }
+      inst.date = previousDate
       inst.state = previousState
       inst.startTime = previousStartTime
       inst.slotKey = previousSlotKey
@@ -169,7 +189,8 @@ export class TaskExecutionService {
       } catch {
         /* rollback re-render is best effort */
       }
-      new Notice(this.host.tv('notices.taskStartFailed', 'Failed to start task'))
+      new Notice(timerSaveErrorMessage((key, fallback) => this.host.tv(key, fallback), error)
+        ?? this.host.tv('notices.taskStartFailed', 'Failed to start task'))
       return false
     }
   }
@@ -177,16 +198,25 @@ export class TaskExecutionService {
   /**
    * Stop the instance timer. Never rejects. Resolves true when the instance
    * actually transitioned running -> done (even if a later persistence step
-   * failed); false when the call was a no-op because the instance was not
-   * running. Callers coupling side effects to a human stop must gate on this.
+   * failed). A stale or unconfirmed deletion cannot complete a timer.
+   * Callers coupling side effects to a human stop must gate on this.
    */
   async stopInstance(inst: TaskInstance, stopTime?: Date): Promise<boolean> {
-    if (inst.state !== 'running') {
+    if (inst.state !== 'running' || this.stopping.has(inst)) {
       return false
     }
+    this.stopping.add(inst)
+    const ended = stopTime ?? new Date()
+    let completed = false
     try {
+      const removed = await this.host.removeRunningTaskRecord(timerSelector(inst, this.host.getCurrentDateString()))
+      if (removed === 0) {
+        new Notice(this.host.tv('notices.taskStopFailed', 'Failed to stop task'))
+        return false
+      }
       inst.state = 'done'
-      inst.stopTime = stopTime ?? new Date()
+      completed = true
+      inst.stopTime = ended
 
       if (inst.startTime) {
         const duration = this.host.calculateCrossDayDuration(inst.startTime, inst.stopTime)
@@ -212,12 +242,6 @@ export class TaskExecutionService {
         this.host.setCurrentInstance(null)
       }
 
-      await this.host.removeRunningTaskRecord({
-        instanceId: inst.instanceId,
-        taskPath: inst.task?.path,
-        taskId: inst.task?.taskId,
-      })
-
       const durationSec = Math.floor(
         this.host.calculateCrossDayDuration(inst.startTime, inst.stopTime) / 1000,
       )
@@ -228,8 +252,6 @@ export class TaskExecutionService {
         inst.task.path,
         this.host.isDuplicateInstance?.(inst) === true ? inst.instanceId : undefined,
       )
-
-      await this.host.saveRunningTasksState()
 
       const heatmap = new HeatmapService({
         app: this.host.app,
@@ -280,8 +302,9 @@ export class TaskExecutionService {
     } catch (error) {
       console.error('[TaskExecutionService] stopInstance failed', error)
       new Notice(this.host.tv('notices.taskStopFailed', 'Failed to stop task'))
-      // The running -> done transition happened before anything could throw.
-      return true
+      return completed
+    } finally {
+      this.stopping.delete(inst)
     }
   }
 }
