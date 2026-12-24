@@ -73,6 +73,26 @@ async function dragTo(page: Page, name: string, to: string): Promise<void> {
 
 const note = (vaultDir: string, name: string) => fs.readFileSync(path.join(vaultDir, TASK_FOLDER, `${name}.md`), "utf8")
 
+test("the screen is there beside a plugin that adds to the header of every tab", async ({ obsidian }) => {
+  const { page } = obsidian
+  await seed(page)
+  await openTaskChute(page)
+  // As Pane Relief and Hover Editor do.
+  await page.evaluate(() => {
+    type View = { load(): void; headerEl: HTMLElement }
+    let shared = Object.getPrototypeOf((window.app.workspace as unknown as { getLeavesOfType(type: string): { view: View }[] }).getLeavesOfType("taskchute-view")[0].view) as View
+    while (!Object.prototype.hasOwnProperty.call(shared, "addAction")) shared = Object.getPrototypeOf(shared) as View
+    const { load } = shared
+    shared.load = function (this: View) {
+      this.headerEl.createDiv({ cls: "added-by-another-plugin" })
+      load.call(this)
+    }
+  })
+  await openScreen(page)
+  await expect(column(page, "today").locator(".project-screen__card")).toHaveCount(2)
+  await expect(page.locator(".workspace-leaf-content").filter({ has: page.locator(".project-screen") }).locator(".added-by-another-plugin")).toHaveCount(1)
+})
+
 test("cards stand where today's list and the records put them, and moving one works its timer", async ({ obsidian }) => {
   const { page, vaultDir } = obsidian
   const today = await todayKey(page)

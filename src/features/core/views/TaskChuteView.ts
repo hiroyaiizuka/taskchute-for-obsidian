@@ -816,7 +816,7 @@ export class TaskChuteView
       handleDragOver: (event, taskItem, inst) =>
         view.handleDragOver(event, taskItem, inst),
       handleDrop: (event, taskItem, inst, payload) =>
-        view.handleDrop(event, taskItem, inst, payload),
+        view.taskDragController.handleDrop(event, taskItem, inst, payload),
       handleSlotDrop: (event, slot, payload) => view.handleSlotDrop(event, slot, payload),
       startInstance: (inst) => view.startInstance(inst),
       stopInstance: (inst) => view.stopInstance(inst),
@@ -4958,15 +4958,6 @@ export class TaskChuteView
     inst: TaskInstance,
   ): void {
     this.taskDragController.handleDragOver(e, taskItem, inst)
-  }
-
-  private handleDrop(
-    e: DragPointer,
-    taskItem: HTMLElement,
-    targetInst: TaskInstance,
-    payload?: string,
-  ): void {
-    this.taskDragController.handleDrop(e, taskItem, targetInst, payload)
   }
 
   private handleSlotDrop(e: DragPointer, slot: string, payload?: string): void {
