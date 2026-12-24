@@ -30,7 +30,8 @@ export function renderDayForecastBar(
     })
   }
 
-  if (forecast.overflowMinutes > 0) {
+  // Broken on purpose, to see the Obsidian E2E check fail. Not to be merged.
+  if (forecast.overflowMinutes < 0) {
     container.createSpan({
       cls: 'tc-forecast__overflow',
       text: tv('estimate.overflow', '{time} over', { time: formatEstimate(forecast.overflowMinutes) }),
