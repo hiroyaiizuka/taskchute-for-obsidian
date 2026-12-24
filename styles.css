@@ -13149,6 +13149,16 @@ button.goals-view__to-tree:hover {
   background-color: var(--background-modifier-hover);
 }
 
+.ai-chat__slash-detail {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .ai-chat__slash-title {
   flex: 1 1 auto;
   min-width: 0;
