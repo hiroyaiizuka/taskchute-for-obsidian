@@ -16,7 +16,7 @@ One screen shows the way from the top goals down to projects and today's tasks. 
 - At the top right of today's list or the Bots, press the icon `Tree`. The ☰ menus do not have it.
 - Run the command `Open tree`, or press `Show the tree` on the [goals screen](./goals.md).
 - On a row, use its buttons: + on a goal or project, ☀ on a task, ⋯ on all three. Right-click opens the ⋯ menu. The AI button is in [another file](./goal-sessions.md).
-- At the top right, press `Filter` (an icon) or `Create goal`. The icons `Today` and `Bot` there lead to the other two screens.
+- At the top right, press `Filter` (an icon) or `Create goal`. The icons `Today` and `Command center` there lead to the other two screens.
 
 ## Driving it with Playwright
 

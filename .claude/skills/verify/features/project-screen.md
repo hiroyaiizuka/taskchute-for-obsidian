@@ -12,7 +12,7 @@ One project has a screen of its own. It shows the project's tasks as cards in fo
 ## How to get to it (user POV)
 
 - Open ☰ on today's list or another TaskChute screen, choose `Projects`, then click a card of the [project board](./project-board.md). The setting `Project view` must be `TaskChute board`. There is no command. A tab that already shows the project is used again.
-- With AI tasks on, press `Bot` on today's list or the tree, then click a project on the left. See [Bots](./bots.md).
+- With AI tasks on, press `Command center` on today's list or the tree, then click a project on the left. See [Bots](./bots.md).
 - On the screen: the `Tasks` and `Outputs` tabs, a click on a card for its dialog, and the round `Comments` button at the bottom right.
 - To comment on a running task from today's list, press 💬 on its row. See [Comments](./comments.md).
 
@@ -30,7 +30,7 @@ Preconditions: `projectsFolder` is set. A task belongs to the project by its `pr
 - **Comment without a project, or delete the only comment.** Run `npm run test:e2e -- specs/projects/record-comments-in-project-note.spec.ts -g "does not touch project notes"`. A task without a project leaves the note as it was. Deleting the only comment takes the task and the day out of the log and leaves the log heading.
 - **Look through the outputs.** Open `Outputs`, pin a file, filter by `Images and files`, open a file. Run `npm run test:e2e -- specs/projects/project-screen.spec.ts -g "the pinned ones on top"`. Each row says where the file was found. The pinned one is under `Pinned` and in `pinned` of the project note. A link the spec adds to the note shows by itself.
 - **See what an AI task made.** Press ▶ on an AI task of the project, then open `Outputs` and the task's card. Run `npm run test:e2e -- specs/projects/project-chats.spec.ts -g "is on top of the materials"`. The file reads `Made by Claude Code` and the filter `Made by AI` keeps it. The dialog has a button with the chat's result that opens the chat, and says `Running` while it answers. `TaskChute/AI/Chats` has one file without the reply's text.
-- **See a chat of another computer.** The spec writes the chat's file into the vault, as a sync would. Run `npm run test:e2e -- specs/projects/project-chats.spec.ts -g "a chat of another computer is listed"`. `This screen` and `All` in the [chat list](./ai-history.md) show it with `Another computer`. It opens without an input, and its file opens from there.
+- **See a chat of another computer.** The spec writes the chat's file into the vault, as a sync would. Run `npm run test:e2e -- specs/projects/project-chats.spec.ts -g "a chat of another computer is listed"`. The project's tab and `All` in the [chat list](./ai-history.md) show it with `Another computer`. It opens without an input, and its file opens from there.
 - **Use a narrow pane.** Hold a card at the right edge. Run `npm run test:e2e -- specs/projects/project-screen.spec.ts -g "in a narrow pane the columns scroll"`. The columns scroll sideways to `Done`, and a drop on `In progress` starts the task.
 - **Use a phone.** Drag a card by its grip with touch events. Run `npm run test:e2e -- specs/projects/project-screen.spec.ts -g "a card moves by its grip"`. The grip is visible and the task runs.
 - **Open it beside another plugin.** Run `npm run test:e2e -- specs/projects/project-screen.spec.ts -g "adds to the header of every tab"`. The spec imitates a plugin that adds to every tab's header. The cards and the added element are both there.

@@ -7,7 +7,7 @@ A person talks with an AI in a pane in the right sidebar, with or without a task
 - Write and send, let a message wait, take it back, stop a reply and go on.
 - Name files and folders with `@`. Pick the AI's commands and settings with `/`.
 - Answer when the AI asks for permission. Go on after its process ended, or after Obsidian reloads.
-- See the files the AI wrote, and that little is left of the AI's plan.
+- See what the AI made, below its reply and in the project, and that little is left of the AI's plan.
 
 ## How to get to it (user POV)
 
@@ -33,6 +33,7 @@ Preconditions: each spec puts the synthetic Claude CLI in place and turns AI on 
 - **Narrow and wide.** Partly by code: the spec sets the sidebar's width instead of dragging its edge. Go back to the list and open the chat again, then widen. Run `npm run test:e2e -- specs/ai-pane/chat-with-ai.spec.ts -g "narrow, the pane shows the list"`. Narrow shows the list or the chat. Wide shows both and no `Back to the list`.
 - **Reload Obsidian.** Run `npm run test:e2e -- specs/ai-pane/chat-with-ai.spec.ts -g "after Obsidian reloads"`. The task's row is not running. The spec reads from the plugin, not from the screen, that the run is kept as interrupted.
 - **See what the AI wrote.** Open the project's `Outputs` tab after a chat of its task wrote a note. Run `npm run test:e2e -- specs/projects/project-chats.spec.ts -g "on top of the materials"`. The note is listed as made by Claude Code, and a file outside the vault is not. The task's card shows `Succeeded` and opens the chat. `TaskChute/AI/Chats` has one file, without the words of the reply.
+- **See what the AI made below its reply.** The rows are the same in every chat, and the only spec that reads them talks with a [Bot](./bots.md). Run `npm run test:e2e -- specs/bots/talk-with-a-bot.spec.ts -g "below its reply, and among its outputs"`. A reply that wrote a note and an artifact has one row for each.
 - **See what a chat on another computer wrote.** Partly by code: the spec writes the file that a sync would bring. Run `npm run test:e2e -- specs/projects/project-chats.spec.ts -g "a chat of another computer is listed"`. The chat has no box to write in, and the note it wrote opens with a click.
 - **See that little is left of the plan.** The synthetic Claude CLI says that 12% is left. Run a [Bot](./bots.md), then press `Talk` and send a message. Run `npm run test:e2e -- specs/ai-pane/show-what-is-left.spec.ts -g "little left is told over the message box"`. `12% left · resets …` with the AI's logo is beside the Bot first, then over the message box instead. The spec also gives a model that is not in use only 3%. In the code that limit is not told, but no check looks for its absence.
 - **Not covered yet: go on with a task's chat after a reload.** The reload test stops at the row and the kept run. The closest is the reload of [a Bot's chat](./bots.md).
