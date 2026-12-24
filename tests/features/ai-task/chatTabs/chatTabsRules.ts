@@ -190,7 +190,7 @@ class Run {
   private before(): void {
     const { world } = this
     this.aliveBefore = world.processes.filter(({ isAlive }) => isAlive)
-    this.wasWaiting = world.waits.length > 0
+    this.wasWaiting = world.waits.some(({ what }) => what !== 'steer')
     this.keysBefore = new Map(world.broker.shells.map((shell) => [shell, shell.keys.length]))
     this.named = new Set(world.panes.flatMap(({ tabs }) => tabs.filter(({ name }) => !/^Terminal(?: \d+)?$/u.test(name)).map(({ id }) => id)))
   }

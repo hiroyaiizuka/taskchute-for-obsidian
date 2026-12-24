@@ -1374,6 +1374,18 @@ describe('a waiting message that is handed over in the middle of a reply is in o
       pane.agents[0].die()
       await steer(new AcpExitError('out of memory', 1))
     },
+    'it is closed in the list': async (steer) => {
+      await pane.stop('A', 'list')
+      await steer()
+    },
+    'it is stopped on its task': async (steer) => {
+      await pane.stop('A')
+      await steer()
+    },
+    'it is stopped, and that is known first': async (steer) => {
+      pane.manager?.stopRun(pane.runOf('A') ?? '')
+      await steer()
+    },
   }
   test.each(Object.keys(ends))('when %s', async (end) => {
     await ends[end](await begin())
@@ -1386,5 +1398,29 @@ describe('a waiting message that is handed over in the middle of a reply is in o
     await settle(400)
     expect(places()).toEqual(['two'])
     expect(pane.agents[0].steered.length).toBe(1)
+  })
+
+  test('when it is stopped under another tab: it is in the input, and that is said', async () => {
+    const steer = await begin()
+    await pane.openPast('B')
+    await pane.stop('A')
+    await steer()
+    expect(jest.mocked(Notice).mock.calls).toEqual([[expect.stringContaining('was not sent. It is still there')]])
+    await pane.press('A')
+    await settle(400)
+    expect([places(), pane.input.value]).toEqual([['two'], 'two'])
+  })
+
+  test('when AI is turned off and on: it is in the chat, and in the input once that is gone on with', async () => {
+    const steer = await begin()
+    await pane.turnOff()
+    await steer()
+    await pane.turnOn()
+    await pane.openRun(pane.runOf('A') ?? '')
+    await settle(400)
+    expect(places()).toEqual(['two'])
+    await pane.send('three')
+    await settle(400)
+    expect([pane.given, pane.input.value]).toEqual([['one', 'three'], 'two'])
   })
 })

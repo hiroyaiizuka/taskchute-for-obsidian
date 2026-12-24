@@ -139,6 +139,8 @@ export const ACTIONS = {
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     return { sent: true }
   },
+  // The first of those that wait, in the middle of a reply.
+  now: (_world, pane) => press(pane.input && pane.find('.ai-chat__queued-send'), nothing),
   put: (_world, pane) => {
     const button = pane.input && pane.find('.ai-chat__to-terminal')
     return press(button, { wanted: { madeBy: 'terminal' }, command: button?.parentElement?.querySelector('code')?.textContent?.trim() })

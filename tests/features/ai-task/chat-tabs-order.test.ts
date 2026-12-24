@@ -98,6 +98,7 @@ const FAMILIES: Record<string, { first: Step[]; actions: Step[] }> = {
   'a message to a Bot that is sent late': { first: ['files', 'middle', 'past', 'past:first', 'write', '~send'], actions: ['close', 'middle', 'new', 'tab:0', 'write', 'disk', 'disk:no'] },
   'a tab in the middle that was not opened since': { first: ['files', 'close', 'middle', 'past', 'past:first', 'write', 'send', 'write', 'send', 'new', 'close', 'middle'], actions: ['x:0', 'yes', 'reload', 'tab:0', 'reply', 'open'] },
   'a chat that is over, in both': { first: ['files', 'row:bot', 'middle', 'past', 'past:first', 'write', 'send', 'pane:other', 'row:close', 'yes', 'row:bot', 'write', 'pane:other', 'write', 'pane:other'], actions: ['send', 'pane:other', 'reply', 'x:0', 'row:live', 'reload'] },
+  'a message that is handed over in the middle of a reply': { first: ['row:a', 'write', 'send', 'write', 'send', '~now'], actions: ['row:close', 'yes', 'off', 'x:0', 'agent ends', 'reply', 'disk', 'disk:no'] },
   'AIs that go on': { first: ['new', 'write', 'send'], actions: ['reply', 'x:0', 'row:live', 'row:close', 'yes', 'row:b', 'close', 'open'] },
 }
 

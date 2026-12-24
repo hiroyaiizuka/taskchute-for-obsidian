@@ -5,7 +5,7 @@
  */
 import type { SessionUpdate, ContentBlock, StopReason } from '@agentclientprotocol/sdk'
 import type { App, View, WorkspaceLeaf } from 'obsidian'
-import type { AcpClient } from '@/features/ai-task/acp/AcpClient'
+import { AcpExitError, type AcpClient } from '@/features/ai-task/acp/AcpClient'
 import { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import { CHAT_THREADS_STORAGE_KEY, ChatThreadStore } from '@/features/ai-task/chat/ChatThreadStore'
 import type { SharedChat, SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
@@ -77,10 +77,27 @@ export class AgentProcess extends FakeAcpClient {
     return super.resumeSession(id)
   }
 
-  prompt(blocks: ContentBlock[]): Promise<StopReason> {
+  /** Of a message in the middle of a reply. */
+  readonly steering = async (): Promise<boolean> => {
+    const isTaken = await this.world.wait('steer')
+    if (!this.isAlive) throw new AcpExitError('It has ended', null)
+    return isTaken && this.isWorking
+  }
+
+  async steer(...given: Parameters<FakeAcpClient['steer']>): Promise<boolean> {
+    const isTaken = await super.steer(...given)
+    if (isTaken) this.hear(given[0])
+    return isTaken
+  }
+
+  private hear(blocks: ContentBlock[]): void {
     const text = blocks.map((block) => (block.type === 'text' ? block.text : '')).join('\n')
     this.sent.push(text)
     this.session?.said.push({ by: 'user', text })
+  }
+
+  prompt(blocks: ContentBlock[]): Promise<StopReason> {
+    this.hear(blocks)
     this.isWorking = true
     return super.prompt(blocks)
   }
@@ -162,7 +179,7 @@ export class Pane {
 
 /** An answer the disk, or a timer that is saved, still owes. */
 export interface Wait {
-  what: 'file' | 'list' | 'instructions' | 'task start' | 'task stop' | 'start'
+  what: 'file' | 'list' | 'instructions' | 'task start' | 'task stop' | 'start' | 'steer'
   during: string
   answer(works: boolean): void
 }
@@ -305,7 +322,7 @@ export class World {
     return this.broker.shells.find(({ id }) => id === tabId)
   }
 
-  private wait(what: Wait['what']): Promise<boolean> {
+  wait(what: Wait['what']): Promise<boolean> {
     const during = this.holding
     if (during === null) return Promise.resolve(true)
     return new Promise((answer) => this.waits.push({ what, during, answer }))

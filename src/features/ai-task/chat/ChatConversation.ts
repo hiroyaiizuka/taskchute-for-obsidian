@@ -124,6 +124,8 @@ export class ChatConversation {
   private client: AcpClient | null = null
   private phase_: ChatPhase = { kind: 'idle' }
   private queue_: readonly QueuedDraft[] = []
+  /** Those of the queue that are being handed over in the middle of a reply. */
+  private readonly handing = new Set<number>()
   private nextDraftId = 1
   /** Sent, but the agent never got to see it: it goes first once the agent can. */
   private unsent: ChatDraft | null = null
@@ -184,7 +186,7 @@ export class ChatConversation {
   }
 
   get queue(): readonly QueuedDraft[] {
-    return this.queue_
+    return this.queue_.filter(({ id }) => !this.handing.has(id))
   }
 
   get sessionId(): string | undefined {
@@ -265,9 +267,9 @@ export class ChatConversation {
   /** Sends the first waiting message, after a stop or an error left them waiting. */
   sendQueued(): void {
     if (this.phase_.kind !== 'idle' || !this.client) return
-    const [next, ...rest] = this.queue_
+    const [next] = this.queue
     if (!next) return
-    this.queue_ = rest
+    this.queue_ = this.queue_.filter((queued) => queued !== next)
     this.show(next)
     void this.run(next)
   }
@@ -306,15 +308,17 @@ export class ChatConversation {
     const draft = this.queue_.find((queued) => queued.id === id)
     if (!client || !draft || !this.canSendNow(draft)) return
     const turn = this.steered
-    // Out of the queue at once: the turn may end meanwhile, and would send it too.
-    this.unqueue(id)
+    // The turn may end meanwhile, and is not to send it too.
+    this.handing.add(id)
+    this.changed()
     let taken: boolean | undefined
     try {
       taken = await client.steer(await this.toPrompt(draft, client))
     } catch (error) {
       if (this.client === client) this.addError(error)
     }
-    if (this.ended) return
+    if (!this.handing.delete(id)) return
+    this.unqueue(id)
     if (taken) {
       this.finishReply()
       this.show(draft)
@@ -410,6 +414,7 @@ export class ChatConversation {
   end(): void {
     if (this.ended) return
     this.ended = true
+    this.handing.clear()
     this.finishReply()
     this.leaveClient()
     this.transcript.failOpenTools()

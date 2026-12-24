@@ -8,6 +8,7 @@ const OFTEN: Partial<Record<ActionName, number>> = {
   'tab:0': 5,
   'tab:1': 5,
   send: 5,
+  now: 4,
   disk: 5,
   'row:a': 4,
   term: 4,
@@ -34,7 +35,7 @@ const OFTEN: Partial<Record<ActionName, number>> = {
   'past:first': 4,
 }
 /** Those the disk, or a timer that is saved, may answer late. */
-const LATE: ReadonlySet<ActionName> = new Set(['row:a', 'row:b', 'new:course', 'send', 'yes', 'tab:0', 'tab:1', 'tab:2'])
+const LATE: ReadonlySet<ActionName> = new Set(['row:a', 'row:b', 'new:course', 'send', 'now', 'yes', 'tab:0', 'tab:1', 'tab:2'])
 
 const names = Object.keys(ACTIONS) as ActionName[]
 const drawn = names.flatMap((name) => Array.from({ length: OFTEN[name] ?? 1 }, () => name))
