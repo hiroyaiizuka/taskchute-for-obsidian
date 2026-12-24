@@ -1,6 +1,6 @@
 import { expect, test } from "../../fixtures"
 import { enableAiTasks } from "../../helpers/aiTask"
-import { botView as view, makeBot, makePatrolDue, runNow } from "../../helpers/bots"
+import { botView as view, makeBot, makePatrolDue, runNotes, runNow } from "../../helpers/bots"
 import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
 
 test.use({ isolatedHome: true })
@@ -37,7 +37,8 @@ test("a Bot looks around by itself at its time, and is not let change anything",
 
   // The same is not asked twice.
   await runNow(page)
-  await expect(view(page).locator(".bot-run")).toHaveCount(2)
+  await expect.poll(() => runNotes(vaultDir)).toBe(2)
+  await expect(view(page).locator(".bot-run")).toHaveCount(1)
   await expect(view(page).locator(".bot-run").first()).toHaveClass(/is-done/)
   await expect(view(page).locator(".bot-card")).toHaveCount(1)
   await expect(view(page).locator("[data-suggestion]")).toHaveCount(1)
