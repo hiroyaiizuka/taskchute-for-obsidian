@@ -3,15 +3,17 @@
  * task does (LEV-540). It ends with ■, with the ■ of the human task it is
  * linked to, or with the × of its chat.
  */
-import type { TaskChuteViewController } from '@/app/taskchute/TaskChuteViewController'
+import { TaskChuteViewController } from '@/app/taskchute/TaskChuteViewController'
 import { createAiTaskAmbientScheduler } from '@/features/ai-task/AiTaskAmbientRuntime'
 import { AiRequestHandler } from '@/features/ai-task/uri/AiRequestHandler'
 import { createAiRequestHost } from '@/features/ai-task/uri/aiRequestHost'
 import type { AiRunRecord } from '@/features/ai-task/types'
+import { changeTaskTimer } from '@/features/core/services/changeTaskTimer'
+import type { TaskChuteView } from '@/features/core/views/TaskChuteView'
 import { closeChatRun } from '@/features/goal/closeChatRun'
 import { resumeChatTask } from '@/features/goal/resumeSessionTask'
 import { watchSessionTaskEnds } from '@/features/goal/sessionTaskEnd'
-import type { TaskChutePluginLike, TaskInstance } from '@/types'
+import { VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike, type TaskInstance } from '@/types'
 import { flush } from './aiRunTurnsHarness'
 import { Obsidian, TASKS } from './renamedNoteHarness'
 
@@ -24,10 +26,13 @@ const RENAMED = `${TASKS}/Renamed.md`
 let app: Obsidian
 /** Of this device: it outlives the window. */
 let localStorage: Map<string, unknown>
+/** The views on no screen: how many were made, and how many are still there. */
+let offScreen: { made: number; open: number }
 
 beforeEach(() => {
   app = new Obsidian('chat')
   localStorage = new Map()
+  offScreen = { made: 0, open: 0 }
   jest.spyOn(console, 'warn').mockImplementation(() => undefined)
   ready()
 })
@@ -38,22 +43,38 @@ afterEach(() => {
   jest.restoreAllMocks()
 })
 
+/** The stand-in for ItemView has none. */
+const typed = (view: TaskChuteView) => Object.assign(view, { getViewType: () => VIEW_TYPE_TASKCHUTE })
+
 /** The plugin as main.ts sets it up in a new window. */
 function ready(): void {
   const { app: vaultApp } = app.vault
   Object.assign(vaultApp.vault, { getFileByPath: (path: string) => app.vault.files.get(path)?.file ?? null })
+  Object.assign(vaultApp.workspace, {
+    getLeavesOfType: () => app.views.map((view) => ({ view: typed(view) })),
+    getMostRecentLeaf: () => null,
+    createLeafInParent: () => {
+      const leaf: { view?: TaskChuteView; setViewState(): Promise<void>; detach(): void } = {
+        setViewState: async () => {
+          const shown = [...app.views]
+          leaf.view = typed(await app.openView())
+          app.views = shown
+          offScreen.made += 1
+          offScreen.open += 1
+        },
+        detach: () => {
+          offScreen.open -= 1
+          void leaf.view?.onClose()
+        },
+      }
+      return leaf
+    },
+  })
   Object.assign(app.plugin, {
     licenseManager: { isActive: () => true },
     pathManager: { ...app.plugin.pathManager, getAiLogsPath: () => '', getAiLogsMonthPath: () => '' },
-    taskChuteViews: {
-      getViews: () => app.views,
-      createBackgroundView: async () => {
-        const shown = [...app.views]
-        const view = await app.openView()
-        app.views = shown
-        return { view, close: () => undefined }
-      },
-    },
+    taskChuteViews: new TaskChuteViewController(app.plugin),
+    aiTaskLifecycleActive: true,
   })
   watchSessionTaskEnds(app.plugin)
 }
@@ -136,7 +157,7 @@ const scheduler = () => createAiTaskAmbientScheduler({
     loadLocalStorage: (key: string) => localStorage.get(key),
     saveLocalStorage: (key: string, value: unknown) => void localStorage.set(key, JSON.parse(JSON.stringify(value))),
   }),
-} as unknown as TaskChutePluginLike, { ...views(), syncAmbientAiTaskRuns: () => undefined } as unknown as TaskChuteViewController)
+} as unknown as TaskChutePluginLike, views())
 
 describe('Obsidian closes while an AI task is timed', () => {
   test.each([
@@ -173,6 +194,23 @@ describe('Obsidian closes while an AI task is timed', () => {
     await app.stop(WRITE)
     expect(timers()).toEqual([])
     expect(logged()).toEqual(['Review 100', 'Write 100'])
+  })
+
+  test('and so they are when no list was open as they started', async () => {
+    app.humanRoutine('Write', 'tc-write')
+    app.linkedRoutine('Review', 'tc-review', 'Write')
+    const { file } = app.vault.files.get(WRITE)!
+    expect(await changeTaskTimer(views(), file, { kind: 'start' })).toBe('changed')
+    await flush()
+    expect(offScreen).toEqual({ made: 1, open: 0 })
+    expect(live()).toHaveLength(1)
+    app.wait(40)
+    await reopen(20)
+    expect(timers()).toEqual(['Review 16 09:00', 'Write 16 09:00'])
+
+    await app.stop(WRITE)
+    expect(timers()).toEqual([])
+    expect(logged()).toEqual(['Review 60', 'Write 60'])
   })
 
   test('its chats forgotten, the timer goes on and ■ ends it', async () => {
@@ -248,6 +286,67 @@ describe('AI tasks with a start time', () => {
     await scheduler().checkNow(new Date())
     await flush()
     expect(timers()).toEqual(['A 16 09:00', 'A 17 09:00', 'B 16 09:00'])
+  })
+
+  // LEV-689 starts them in a view on no screen, which closes right after.
+  test.each([['reloaded', 0, false], ['closed for three hours', 180, false], ['killed', 180, true]])('%s with no list open: not started again, and × ends the timer', async (_how, minutes, killed) => {
+    app.aiTask('Report', 'tc-report', at0830())
+    await scheduler().checkNow(new Date())
+    expect(offScreen).toEqual({ made: 1, open: 0 })
+    expect(live()).toHaveLength(1)
+    app.wait(40)
+    // What was noted down as started today may be lost with a killed Obsidian.
+    if (killed) localStorage.clear()
+    await reopen(minutes, { killed })
+    app.closeViews()
+    await scheduler().checkNow(new Date())
+    expect(timers()).toEqual(['Report 16 09:00'])
+    expect(live()).toEqual([])
+
+    await closeChat(cutOff())
+    expect(timers()).toEqual([])
+    expect(logged()).toEqual([`Report ${40 + minutes}`])
+    expect(offScreen.open).toBe(0)
+  })
+
+  test('a copy of the plugin that goes as it starts one leaves the timer of a cut-off one alone', async () => {
+    app.aiTask('Report', 'tc-report', at0830())
+    await scheduler().checkNow(new Date())
+    app.wait(40)
+    await reopen(20)
+    app.aiTask('Next', 'tc-next', at0830())
+    const { plugin, manager } = app
+    const prepareRun = manager.prepareRun.bind(manager)
+    const startPreparedRun = jest.spyOn(manager, 'startPreparedRun')
+    const saved: string[][] = []
+    const goes = () => Object.assign(plugin, { aiTaskLifecycleActive: false })
+    jest.spyOn(manager, 'prepareRun').mockImplementationOnce(async (...args) => {
+      const prepared = await prepareRun(...args)
+      goes()
+      return prepared
+    })
+    await scheduler().checkNow(new Date())
+    expect(timers()).toEqual(['Report 16 09:00'])
+
+    // Later still: its timer is in the file by then.
+    Object.assign(plugin, { aiTaskLifecycleActive: true })
+    app.vault.onWrite = () => queueMicrotask(() => {
+      if (timers().length < 2) return
+      saved.push(timers())
+      goes()
+    })
+    await scheduler().checkNow(new Date())
+    expect(saved[0]).toEqual(['Next 16 10:00', 'Report 16 09:00'])
+    expect(timers()).toEqual(['Report 16 09:00'])
+    expect(startPreparedRun).not.toHaveBeenCalled()
+
+    app.vault.onWrite = () => undefined
+    app.plugin = { ...plugin }
+    ready()
+    await scheduler().checkNow(new Date())
+    await scheduler().checkNow(new Date())
+    expect(timers()).toEqual(['Next 16 10:00', 'Report 16 09:00'])
+    expect(live().map((run) => nameOf(run.taskPath))).toEqual(['Next'])
   })
 })
 
