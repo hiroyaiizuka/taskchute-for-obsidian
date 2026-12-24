@@ -1,5 +1,6 @@
 /** The pane, the manager and the conversations as they are: only the agents and their files are made up. */
 import { Notice } from 'obsidian'
+import { AcpExitError } from '@/features/ai-task/acp/AcpClient'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import { AgentSessionHistory, type AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
 import { claudeSessions } from '@/features/ai-task/sessions/claudeSessions'
@@ -119,7 +120,6 @@ afterEach(async () => {
 })
 
 describe('messages to a past chat are each in one place, in their order, whatever happens until its AI has them', () => {
-  const refuse = () => new AcpRequestError(-32000, 'no such session')
   /** When it happens. Each opens the chat, and returns how what is waited for ends. */
   const moments: Record<string, { name: Name; begin(): Promise<{ well(): Promise<void>; badly(): Promise<void> }> }> = {
     'its run is being started': {
@@ -141,7 +141,7 @@ describe('messages to a past chat are each in one place, in their order, whateve
       async begin() {
         const load = pane.waits.hold('load')
         await pane.openPast('Closed')
-        return { well: () => load(), badly: () => load(refuse()) }
+        return { well: () => load(), badly: () => load(new AcpRequestError(-32000, 'no such session')) }
       },
     },
     'its AI loads it, as its file cannot be read any more': {
@@ -150,7 +150,7 @@ describe('messages to a past chat are each in one place, in their order, whateve
         const load = pane.waits.hold('load')
         await pane.openPast('A')
         pane.files.append(chats.A.path, jsonl({ type: 'brand-new' }), 2)
-        return { well: () => load(), badly: () => load(refuse()) }
+        return { well: () => load(), badly: () => load(new AcpExitError('out of memory', 1)) }
       },
     },
   }
