@@ -77,7 +77,9 @@ export class FakeAcpClient {
 
   async steer(blocks: ContentBlock[]): Promise<boolean> {
     this.steered.push(blocks)
-    return (await this.steering?.()) ?? false
+    const isTaken = (await this.steering?.()) ?? false
+    if (this.stopped) throw new AcpExitError('It has ended', null)
+    return isTaken
   }
 
   cancelTurn(): void {

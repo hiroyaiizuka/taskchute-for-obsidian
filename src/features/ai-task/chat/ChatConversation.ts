@@ -280,10 +280,15 @@ export class ChatConversation {
     return this.left
   }
 
-  /** What the user wrote and the agent never got, and so does not know of when the chat is gone on with. It is given once. */
-  takeUndelivered(): ChatDraft | undefined {
+  /** What the user wrote and the agent never got, and so does not know of when the chat is gone on with. */
+  get undelivered(): ChatDraft | undefined {
     const isDone = this.unsent === this.given || this.unsent === this.automatic
-    const undelivered = joinDrafts([this.left, isDone ? null : this.unsent, ...this.queue_])
+    return joinDrafts([this.left, isDone ? null : this.unsent, ...this.queue_])
+  }
+
+  /** It is given once. */
+  takeUndelivered(): ChatDraft | undefined {
+    const { undelivered } = this
     this.left = undefined
     this.unsent = null
     this.queue_ = []

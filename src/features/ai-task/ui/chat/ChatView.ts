@@ -183,6 +183,10 @@ export class ChatView extends ItemView {
   private readonly currentScreen: CurrentChatScreen
   /** The past chat the manager has open is the one this view asked for. */
   private hasViewed = false
+  /** The chat that was closed here last: what its AI never got may stay in another pane. */
+  private closedRun: string | undefined
+  /** It goes over to an AI that was started elsewhere, where the person may be typing. */
+  private isFollowing = false
   private tabs: ChatTabs | null = null
   private readonly openTabs: OpenChatTabs | null
   /** What was written in the tabs that are not on screen. */
@@ -846,7 +850,7 @@ export class ChatView extends ItemView {
     for (const id of ids) this.drafts.delete(id)
     if (!draft || !this.screen) return
     this.screen.composer.restore(draft)
-    this.screen.composer.focus()
+    if (!this.isFollowing) this.screen.composer.focus()
   }
 
   private lastChatWith(room: string, isShown: (status: AiRunRecord['status']) => boolean): AiRunRecord | undefined {
@@ -1095,7 +1099,10 @@ export class ChatView extends ItemView {
   }
 
   private liveRun(host: AiTaskHost, sessionId: string): AiRunRecord | undefined {
-    return this.manager?.getRuns().find((run) => run.mode === 'chat' && LIVE.has(run.status) && run.host === host && this.manager?.getConversation(run.id)?.sessionId === sessionId)
+    return this.manager?.getRuns().find((run) => {
+      const conversation = run.mode === 'chat' && LIVE.has(run.status) && run.host === host ? this.manager?.getConversation(run.id) : undefined
+      return conversation?.sessionId === sessionId && conversation.phase.kind !== 'ended'
+    })
   }
 
   private async closeChat({ runId, title }: ActiveChat): Promise<void> {
@@ -1126,6 +1133,7 @@ export class ChatView extends ItemView {
   private async endRun({ id }: AiRunRecord): Promise<void> {
     const record = this.manager?.getRun(id)
     if (!record) return
+    this.closedRun = id
     if (LIVE.has(record.status)) await this.host.stop(record)
     else {
       this.keepUndelivered(record)
@@ -1144,7 +1152,7 @@ export class ChatView extends ItemView {
     this.contentEl.addClass('is-chat')
     this.draw()
     this.screen?.messages.showEnd()
-    if (isBeingWritten) this.screen?.composer.focus()
+    if (isBeingWritten && !this.isFollowing) this.screen?.composer.focus()
     this.list?.render()
   }
 
@@ -1419,7 +1427,7 @@ export class ChatView extends ItemView {
       return
     }
     // Another pane may have gone on with it meanwhile.
-    const live = shown.kind === 'past' ? this.liveRun(conversation.host, sessionId) : undefined
+    const live = this.liveRun(conversation.host, sessionId)
     if (live) {
       this.openRun(live.id)
       return this.shown === shown ? this.screen?.composer.restore(draft) : this.send(draft)
@@ -1465,7 +1473,7 @@ export class ChatView extends ItemView {
   }
 
   /** The message that was not sent is in its own chat again. */
-  private giveBack(tab: PaneChat, draft: ChatDraft | undefined): void {
+  private giveBack(tab: PaneChat, draft: ChatDraft | undefined, isClosedElsewhere = false): void {
     if (!draft) return
     if (tab.resuming?.draft === draft) tab.resuming = undefined
     // One that nothing was sent in is only known by its run.
@@ -1481,27 +1489,38 @@ export class ChatView extends ItemView {
       return
     }
     // Where a new chat is started, nothing is seen of what waits for it.
-    if (id && this.openTabs?.ids.includes(id)) return
-    new Notice(t('aiChat.notSent', 'Your message to “{name}” was not sent. It is still there when you open the chat again.', { name: tab.title }))
+    if (!isClosedElsewhere && id && this.openTabs?.ids.includes(id)) return
+    notifyNotSent(tab)
   }
 
   /** A chat that was stopped is let go of: what its AI never got is in its tab, which is back when it was closed. */
   private keepUndelivered(record: AiRunRecord): void {
     const views = [...openViews]
-    // One that is open nowhere is for the list, which is on the right.
-    const pane = views.find(({ chatTab }) => chatTab?.runId === record.id) ?? views.find((view) => view.chatTabOf(record.id)) ?? (this.onlyBot ? undefined : this)
+    const conversation = this.manager?.getConversation(record.id)
+    const bot = conversation && this.originOf(record, conversation).bot
+    // One that is open nowhere is for its Bot in the middle, or for the list, which is on the right.
+    const pane =
+      views.find(({ chatTab }) => chatTab?.runId === record.id) ??
+      views.find((view) => view.chatTabOf(record.id)) ??
+      views.find(({ onlyBot }) => onlyBot && onlyBot.room === bot) ??
+      (this.onlyBot ? undefined : this)
     if (pane !== this) {
       pane?.keepUndelivered(record)
       return
     }
-    const conversation = this.manager?.getConversation(record.id)
+    const closer = views.find((view) => view !== this && view.closedRun === record.id)
+    if (closer) closer.closedRun = undefined
     // The one on screen is asked once it is left.
-    const draft = this.chatTab?.runId === record.id ? undefined : conversation?.takeUndelivered()
+    if (this.chatTab?.runId === record.id) {
+      if (closer && conversation?.undelivered) notifyNotSent(this.chatTab)
+      return
+    }
+    const draft = conversation?.takeUndelivered()
     if (!conversation || !draft) return
     const tab = this.tabOf({ kind: 'run', runId: record.id, record }, conversation)
     tab.title ||= this.botOf(tab.origin ?? {})?.name ?? titleOf(record.taskName, conversation)
     if (conversation.isBlank) tab.sessionId = undefined
-    this.giveBack(tab, draft)
+    this.giveBack(tab, draft, closer !== undefined)
   }
 
   private async resumeAlone(chat: PastChat): Promise<string | null> {
@@ -1565,8 +1584,10 @@ export class ChatView extends ItemView {
 
   private followRuns(): void {
     if (!this.onlyBot || !this.openTabs || this.chatTab?.resuming || this.shown?.kind === 'run') return
+    this.isFollowing = true
     if (this.openTabs.isUntouched) this.showTabs(this.onlyBot.room)
     else if (this.runOf(this.openTabs.active)) this.openTab(this.openTabs.active)
+    this.isFollowing = false
   }
 
   /** `reread` when a chat ended, whose row comes from the agent's own files then. */
@@ -1606,6 +1627,10 @@ function lastText(conversation: ChatConversation): string {
 }
 
 /** "Yesterday 18:40", in the language of the screens. */
+
+function notifyNotSent({ title }: PaneChat): void {
+  new Notice(t('aiChat.notSent', 'Your message to “{name}” was not sent. It is still there when you open the chat again.', { name: title }))
+}
 
 function notifyGone(): void {
   new Notice(t('aiChat.gone', 'This chat can no longer be found (its file or folder is gone).'))

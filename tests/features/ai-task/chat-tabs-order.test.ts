@@ -69,6 +69,10 @@ const KEPT: readonly (readonly Step[])[] = [
   // One that nothing was sent in before is not among the chats that are known yet.
   ['middle', 'new', 'reload', 'write', '~send', 'past', 'past:first', 'disk:no'],
   ['files', 'middle', 'past', 'past:first', 'write', '~send', 'close', 'middle', 'disk:no'],
+  // A tab in the middle that was not opened since its pane was made.
+  ['files', 'close', 'middle', 'past', 'past:first', 'write', 'send', 'write', 'send', 'new', 'reload', 'x:0'],
+  // A chat that is over goes on in both panes.
+  ['files', 'middle', 'past', 'past:first', 'write', 'send', 'pane:other', 'reload', 'row:live', 'write', 'send', 'pane:other', 'write', 'send'],
 ]
 
 const env = (name: string, otherwise: number): number => Number(process.env[`CHAT_TABS_${name}`] ?? otherwise)
@@ -92,6 +96,8 @@ const FAMILIES: Record<string, { first: Step[]; actions: Step[] }> = {
   'past chats in the middle and on the right, without their AIs': { first: ['files', 'row:a', 'write', 'middle', 'past', 'past:first'], actions: ['write', 'send', 'pane:other', 'new', 'reply', 'tab:0', 'x:0'] },
   'one past chat in both, without its AI': { first: ['files', 'row:bot', 'write', 'middle', 'past', 'past:first', 'write', 'send'], actions: ['pane:other', 'send', 'write', 'reply', 'x:0', 'row:live', 'row:bot'] },
   'a message to a Bot that is sent late': { first: ['files', 'middle', 'past', 'past:first', 'write', '~send'], actions: ['close', 'middle', 'new', 'tab:0', 'write', 'disk', 'disk:no'] },
+  'a tab in the middle that was not opened since': { first: ['files', 'close', 'middle', 'past', 'past:first', 'write', 'send', 'write', 'send', 'new', 'close', 'middle'], actions: ['x:0', 'yes', 'reload', 'tab:0', 'reply', 'open'] },
+  'a chat that is over, in both': { first: ['files', 'row:bot', 'middle', 'past', 'past:first', 'write', 'send', 'pane:other', 'row:close', 'yes', 'row:bot', 'write', 'pane:other', 'write', 'pane:other'], actions: ['send', 'pane:other', 'reply', 'x:0', 'row:live', 'reload'] },
   'AIs that go on': { first: ['new', 'write', 'send'], actions: ['reply', 'x:0', 'row:live', 'row:close', 'yes', 'row:b', 'close', 'open'] },
 }
 
