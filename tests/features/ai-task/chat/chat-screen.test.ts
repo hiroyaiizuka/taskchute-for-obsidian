@@ -95,6 +95,32 @@ describe('what was said', () => {
     expect(el.querySelector<HTMLDetailsElement>('details.ai-chat__tool')?.open).toBe(true)
   })
 
+  test('what a reply made is below it once the reply is over, and says when it was written again', async () => {
+    const { chat, client, el, draw } = await drawn()
+    const write = (toolCallId: string, path: string) =>
+      client.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId, title: 'Write', kind: 'edit', status: 'completed', content: [{ type: 'diff', path, newText: 'x' }] })
+    const cards = () => Array.from(el.querySelectorAll('.ai-chat__products'), (group) => Array.from(group.querySelectorAll('.ai-product__text'), (row) => row.textContent))
+    write('1', 'Docs/Plan.md')
+    write('2', 'Docs/Plan.md')
+    write('3', '.taskchute/inbox/proposal.json')
+    client.say('Done')
+    await draw()
+    expect(cards()).toEqual([])
+    client.finish()
+    await flush()
+    await draw()
+    expect(cards()).toEqual([['PlanNote']])
+    expect(el.querySelector('.ai-chat__products')?.previousElementSibling?.querySelector('.ai-chat__reply')).not.toBeNull()
+
+    chat.send({ text: 'again', attachments: [] })
+    await flush()
+    write('4', 'Docs/Plan.md')
+    client.finish()
+    await flush()
+    await draw()
+    expect(cards()).toEqual([['PlanNote'], ['PlanNote · Updated, version 2']])
+  })
+
   test('a permission is answered with its buttons, which are gone then', async () => {
     const { client, el, draw } = await drawn()
     const answered = client.events.onPermission(

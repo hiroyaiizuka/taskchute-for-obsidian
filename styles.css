@@ -13344,6 +13344,54 @@ body:not(.is-mobile) .ai-chat__tab:not(.is-active, :hover, :focus-within) > .ai-
   text-align: start;
 }
 
+/* What an AI made */
+
+.ai-chat__products {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+}
+
+button.ai-product {
+  justify-content: flex-start;
+  gap: var(--size-4-2);
+  width: 100%;
+  height: auto;
+  padding: var(--size-4-2) var(--size-4-3);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background-color: var(--background-primary);
+  box-shadow: none;
+  text-align: start;
+}
+
+button.ai-product:hover {
+  background-color: var(--background-modifier-hover);
+}
+
+.ai-product > .taskchute-icon {
+  flex: none;
+  color: var(--icon-color);
+}
+
+.ai-product__text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ai-product__text > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-product__detail {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
 /* Cards in the chat */
 
 .ai-chat__card {
@@ -14501,6 +14549,14 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 
 .bot-run.is-running > .bot-run__icon svg {
   animation: taskchute-spin 1.6s linear infinite;
+}
+
+.bot-view__content.is-outputs {
+  gap: var(--size-4-2);
+}
+
+.bot-view__empty {
+  color: var(--text-faint);
 }
 
 .bot-view__content.is-memo {
