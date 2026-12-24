@@ -6,7 +6,7 @@ import type { AiRunRecord } from '../types'
  */
 export function wasCutOff({ status, events }: Pick<AiRunRecord, 'status' | 'events'>): boolean {
   if (status !== 'interrupted') return false
-  // An agent that is started again says so, whether or not anything is asked of it.
-  const last = events.filter(({ kind }) => kind !== 'init').pop()
-  return last !== undefined && last.kind !== 'result' && last.kind !== 'stderr'
+  // Starting the agent again, or an error beside the turn, neither asks nor answers anything.
+  const last = events.filter(({ kind }) => kind !== 'init' && kind !== 'stderr').pop()
+  return last !== undefined && last.kind !== 'result'
 }
