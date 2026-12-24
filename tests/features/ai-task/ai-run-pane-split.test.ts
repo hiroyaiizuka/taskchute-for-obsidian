@@ -939,6 +939,19 @@ describe('AiRunPaneController split panels', () => {
       expect(followUp?.disabled).toBe(false)
     })
 
+    test('comes up when the task it starts takes the follow-up from under the keyboard', () => {
+      manager.emit(createRun({ id: 'run-a', mode: 'headless', status: 'succeeded', sessionId: 'session-a' }))
+      const followUp = container.querySelector<HTMLInputElement>('.ai-run-pane__composer-input')
+      followUp?.focus()
+      manager.emit(createRun({ id: 'run-b', mode: 'headless' }))
+      expect(followUp?.disabled).toBe(true)
+      expect(document.activeElement).toBe(followUp)
+
+      controller.openStartedRun('run-b')
+
+      expect(panelTab(panels()[0])?.getAttribute('data-run-id')).toBe('run-b')
+    })
+
     test('takes the keyboard when the person started it', () => {
       manager.emit(createRun({ id: 'run-a' }))
 
