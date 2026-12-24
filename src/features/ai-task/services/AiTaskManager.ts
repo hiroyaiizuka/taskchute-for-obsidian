@@ -4292,7 +4292,6 @@ export class AiTaskManager {
     }
 
     let normalizedActiveState = false
-    let endsTerminals = false
     for (const snapshot of snapshots) {
       const record: AiRunRecord = {
         ...snapshot.record,
@@ -4317,7 +4316,7 @@ export class AiTaskManager {
         record.errorMessage = INTERRUPTED_RUN_ERROR_MESSAGE
         normalizedActiveState = true
       }
-      if (!hasScreen && wasActive && record.mode === 'terminal') endsTerminals = true
+      if (!hasScreen && wasActive && record.mode === 'terminal') this.endLeftTerminal(record.terminalSessionId)
       // Only a session that is still running has something running in it.
       if (!canAttachLiveTerminal) clearShellTerminalName(record, this.shellTitles)
       // Never trust a stale pid. Persistent attach reports the broker-owned
@@ -4447,10 +4446,15 @@ export class AiTaskManager {
       }
     }
     if (normalizedActiveState) this.persistSessionStateNow()
-    if (endsTerminals) {
-      void Promise.resolve(this.deps.terminal?.dispatcher.shutdown?.()).catch((error: unknown) => {
-        this.deps.log?.('warn', '[AiTaskManager] Failed to end the terminals of an earlier release', error)
-      })
+  }
+
+  /** Ends this one only: a shutdown would take the plain terminals along, and refuse every later start. */
+  private endLeftTerminal(sessionId: string | undefined): void {
+    if (sessionId === undefined) return
+    try {
+      this.deps.terminal?.dispatcher.attach?.(sessionId, { onData: () => undefined, onExit: () => undefined }).stop()
+    } catch (error) {
+      this.deps.log?.('warn', '[AiTaskManager] Failed to end a terminal of an earlier release', error)
     }
   }
 
