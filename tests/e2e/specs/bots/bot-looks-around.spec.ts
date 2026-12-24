@@ -1,6 +1,6 @@
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
-import { botView as view, makeBot, runNow } from "../../helpers/bots"
+import { enableAiTasks } from "../../helpers/aiTask"
+import { botView as view, makeBot, makePatrolDue, runNow } from "../../helpers/bots"
 import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
 
 test.use({ isolatedHome: true })
@@ -19,17 +19,7 @@ test("a Bot looks around by itself at its time, and is not let change anything",
   await enableAiTasks(page, agent.cli)
   await makeBot(page)
 
-  // Its time came ten minutes ago, and Obsidian was open.
-  await page.evaluate(async (id) => {
-    const { store } = (window.app.plugins.plugins[id] as {
-      bots: { store: { bots: { id: string; jobs: unknown[] }[]; changeJob: (...args: unknown[]) => Promise<void> } }
-    }).bots
-    const at = new Date(Date.now() - 10 * 60_000)
-    const pad = (value: number) => String(value).padStart(2, "0")
-    await store.changeJob(store.bots[0], store.bots[0].jobs[0], { on: true, days: [at.getDay()], times: [`${pad(at.getHours())}:${pad(at.getMinutes())}`] })
-    ;(window.app as unknown as { saveLocalStorage: (key: string, value: unknown) => void }).saveLocalStorage("taskchute-plus.bot-handled.v1", { [`${store.bots[0].id}:patrol`]: { at: at.getTime() - 60_000, times: `${at.getDay()} ${pad(at.getHours())}:${pad(at.getMinutes())}` } })
-    window.dispatchEvent(new Event("focus"))
-  }, PLUGIN_ID)
+  await makePatrolDue(page)
 
   await expect(view(page).locator(".bot-card")).toHaveCount(1)
   await expect(view(page).locator(".bot-card")).toContainText("Shall we add the FAQ this week?")

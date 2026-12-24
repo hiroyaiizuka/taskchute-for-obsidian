@@ -450,7 +450,7 @@ describe('AI task edit modal', () => {
     )
   })
 
-  test('an existing task without execution-mode arguments shows manual and saves unchanged', async () => {
+  test('an existing task that names no execution mode says so, and saves unchanged', async () => {
     const { host, aiTaskEditService } = createHost()
     const file = new TFile()
     file.path = 'TASKS/Existing AI task.md'
@@ -459,7 +459,7 @@ describe('AI task edit modal', () => {
     })
     const modal = await openEditModal(host, createAiTaskInstance(file))
 
-    expect(modal.querySelector<HTMLSelectElement>('.ai-task-exec-mode')?.value).toBe('manual')
+    expect(modal.querySelector<HTMLSelectElement>('.ai-task-exec-mode')?.selectedOptions[0].text).toBe('Not set (as in the settings of Claude Code)')
     await submit(modal)
 
     // Not rewritten to `--permission-mode manual` (nor to auto): what it may do stays as it was.
@@ -468,6 +468,32 @@ describe('AI task edit modal', () => {
       undefined,
       expect.objectContaining({ args: ['--model=claude-fable-5'] }),
     )
+  })
+
+  test('a task that names no execution mode is changed to auto mode with one button', async () => {
+    const { host, aiTaskEditService } = createHost()
+    const file = new TFile()
+    file.path = 'TASKS/Existing AI task.md'
+    aiTaskEditService.load.mockResolvedValue({ file, taskName: 'Existing AI task', host: 'claude' as const, args: [], prompt: 'Review' })
+    const modal = await openEditModal(host, createAiTaskInstance(file))
+
+    const button = modal.querySelector<HTMLButtonElement>('.ai-task-use-auto')
+    button?.click()
+    expect(button?.classList.contains('hidden')).toBe(true)
+    await submit(modal)
+
+    expect(aiTaskEditService.save).toHaveBeenCalledWith(file, undefined, expect.objectContaining({ args: ['--permission-mode', 'auto'] }))
+  })
+
+  test('where manual has no arguments of its own, a task without any shows manual', async () => {
+    const { host, aiTaskEditService } = createHost()
+    const file = new TFile()
+    file.path = 'TASKS/Existing AI task.md'
+    aiTaskEditService.load.mockResolvedValue({ file, taskName: 'Existing AI task', host: 'codex' as const, args: [], prompt: 'Review' })
+    const modal = await openEditModal(host, createAiTaskInstance(file))
+
+    expect(modal.querySelector<HTMLSelectElement>('.ai-task-exec-mode')?.value).toBe('manual')
+    expect(modal.querySelector('.ai-task-use-auto')?.classList.contains('hidden')).toBe(true)
   })
 
   test("an existing task's model the list does not have stays selected and is kept", async () => {

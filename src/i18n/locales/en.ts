@@ -740,6 +740,8 @@ export const en = {
       aiExecModeManual: 'Manual',
       aiExecModeAuto: 'Auto mode',
       aiExecModeSkipPermissions: 'Skip permissions',
+      aiExecModeUnset: 'Not set (as in the settings of {agent})',
+      aiExecModeUseAuto: 'Change to auto mode',
       aiModeNoteDismiss: 'Dismiss',
       aiAutoModeAsks: '{agent} asks for permission in the chat in auto mode too.',
       aiModelLabel: 'AI model:',
@@ -1795,6 +1797,14 @@ export const en = {
     unreadableSkipWrite:
       'Could not read the {month} log file ({path}), so this change was not saved. It will be read again automatically once it can be read. Please repeat your last action.',
   },
+  aiQuota: {
+    about: "What is left of {agent}",
+    days: "{count} days",
+    hours: "{count} hours",
+    left: "{left}% left",
+    leftUntil: "{left}% left · resets {time}",
+    week: "Week",
+  },
   aiChat: {
     past: "Past chats",
     noPast: "No past chats yet.",
@@ -2027,6 +2037,7 @@ export const en = {
       closed: "Did not run, Obsidian was closed",
       failed: "Stopped halfway",
       limit: "Today’s runs were used up",
+      quota: "Did not run, nothing was left of the AI’s plan",
       running: "At work",
       setup: "The AI is not ready to use",
       signIn: "The AI is signed out",
