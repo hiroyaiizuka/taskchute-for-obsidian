@@ -36,7 +36,7 @@ async function approve(from: From) {
 /** The person saves all that the list of leftover proposals still offers. */
 async function saveLeftovers(disk: Disk) {
   await scan()
-  while (await disk.review()) await approve('list')
+  for (let round = 0; round < 5; round++) if (await disk.review()) await approve('list')
 }
 
 async function resend(disk: Disk) {
@@ -127,6 +127,7 @@ describe.each(['conversation', 'list'] as const)('a proposal saved from the %s',
       await advance()
       results.push(body(disk))
       await clear(disk)
+      if (results.length > 500) throw new Error('The proposal is never taken away')
     }
     each(results, 'Manual')
   })
