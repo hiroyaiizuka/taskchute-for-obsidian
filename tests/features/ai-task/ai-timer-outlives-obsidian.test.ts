@@ -1,0 +1,426 @@
+/**
+ * The timer of an AI task goes on when Obsidian closes, as that of any other
+ * task does (LEV-540). It ends with ■, with the ■ of the human task it is
+ * linked to, or with the × of its chat.
+ */
+import type { TaskChuteViewController } from '@/app/taskchute/TaskChuteViewController'
+import { createAiTaskAmbientScheduler } from '@/features/ai-task/AiTaskAmbientRuntime'
+import { AiRequestHandler } from '@/features/ai-task/uri/AiRequestHandler'
+import { createAiRequestHost } from '@/features/ai-task/uri/aiRequestHost'
+import type { AiRunRecord } from '@/features/ai-task/types'
+import { closeChatRun } from '@/features/goal/closeChatRun'
+import { resumeChatTask } from '@/features/goal/resumeSessionTask'
+import { watchSessionTaskEnds } from '@/features/goal/sessionTaskEnd'
+import type { TaskChutePluginLike, TaskInstance } from '@/types'
+import { flush } from './aiRunTurnsHarness'
+import { Obsidian, TASKS } from './renamedNoteHarness'
+
+const HOUR = 60
+const DAY = 24 * HOUR
+const REPORT = `${TASKS}/Report.md`
+const WRITE = `${TASKS}/Write.md`
+const RENAMED = `${TASKS}/Renamed.md`
+
+let app: Obsidian
+/** Of this device: it outlives the window. */
+let localStorage: Map<string, unknown>
+
+beforeEach(() => {
+  app = new Obsidian('chat')
+  localStorage = new Map()
+  jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+  ready()
+})
+
+afterEach(() => {
+  app.closeViews()
+  jest.useRealTimers()
+  jest.restoreAllMocks()
+})
+
+/** The plugin as main.ts sets it up in a new window. */
+function ready(): void {
+  const { app: vaultApp } = app.vault
+  Object.assign(vaultApp.vault, { getFileByPath: (path: string) => app.vault.files.get(path)?.file ?? null })
+  Object.assign(app.plugin, {
+    licenseManager: { isActive: () => true },
+    pathManager: { ...app.plugin.pathManager, getAiLogsPath: () => '', getAiLogsMonthPath: () => '' },
+    taskChuteViews: {
+      getViews: () => app.views,
+      createBackgroundView: async () => {
+        const shown = [...app.views]
+        const view = await app.openView()
+        app.views = shown
+        return { view, close: () => undefined }
+      },
+    },
+  })
+  watchSessionTaskEnds(app.plugin)
+}
+
+const views = () => (app.plugin as unknown as { taskChuteViews: TaskChuteViewController }).taskChuteViews
+
+/** Obsidian closes, or is killed, and is opened again after so many minutes. */
+async function reopen(minutes: number, { killed = false, loseAiRuns = false, showing = new Date() } = {}): Promise<void> {
+  app.closeViews()
+  if (!killed) app.manager.prepareForRendererReload()
+  app.wait(minutes)
+  await app.reload({ crash: true, loseAiRuns, view: false })
+  ready()
+  await app.openView(minutes >= DAY ? new Date() : showing)
+  await flush()
+}
+
+const daily = () => ({
+  isRoutine: true, routine_type: 'daily', routine_interval: 1, routine_enabled: true, routine_start: app.today,
+})
+
+async function startReport(more: Record<string, unknown> = {}): Promise<void> {
+  app.aiTask('Report', 'tc-report', more)
+  await app.openView()
+  await app.play(REPORT)
+}
+
+async function answered(): Promise<void> {
+  app.agents[app.agents.length - 1].say('Here it is.')
+  app.agents[app.agents.length - 1].finish()
+  await flush()
+}
+
+/** A copy of the row with a timer of its own. */
+async function timeACopy(path = REPORT): Promise<TaskInstance> {
+  const copy = await app.duplicate(path)
+  await app.views[0].startInstance(copy)
+  await flush()
+  return copy
+}
+
+const clock = (time: string | number) => new Date(time).toTimeString().slice(0, 5)
+const nameOf = (path: string) => path.slice(TASKS.length + 1, -3)
+/** The running timers: whose, of which day, since when. */
+const timers = () => app.timers().map((timer) => `${nameOf(timer.taskPath)} ${timer.date.slice(8)} ${clock(timer.startTime)}`).sort()
+const logged = (day = app.today) => app.log(day).map((entry) => `${nameOf(entry.taskPath)} ${Math.floor(entry.durationSec / 60)}`).sort()
+const live = () => app.manager.getRuns().filter((run) => run.status === 'running')
+
+function cutOff(path = REPORT): AiRunRecord {
+  const found = app.manager.getRuns().filter((run) => run.status === 'interrupted' && run.taskPath === path)
+  expect(found).toHaveLength(1)
+  return found[0]
+}
+
+/** "Continue" on a cut-off chat, as the chat view does it. */
+async function goOn(record = cutOff()): Promise<AiRunRecord | undefined> {
+  const runId = await resumeChatTask(app.plugin, {
+    host: record.host as never, sessionId: record.sessionId ?? 'session-1', cwd: '/vault', title: record.taskName, taskPath: record.taskPath,
+  })
+  if (runId) app.manager.releaseRun(record.id)
+  await flush()
+  return runId ? app.manager.getRun(runId) : undefined
+}
+
+async function closeChat(record: AiRunRecord): Promise<void> {
+  await closeChatRun(app.plugin, record.id)
+  await flush()
+}
+
+async function ask(params: Record<string, string>) {
+  const handler = new AiRequestHandler({ ...createAiRequestHost(app.plugin, views()), unavailableReason: () => null })
+  const answer = await handler.handle({ requestId: 'request', ...params })
+  await flush()
+  return answer
+}
+
+const scheduler = () => createAiTaskAmbientScheduler({
+  ...app.plugin,
+  app: Object.assign(Object.create(app.vault.app as object) as object, {
+    loadLocalStorage: (key: string) => localStorage.get(key),
+    saveLocalStorage: (key: string, value: unknown) => void localStorage.set(key, JSON.parse(JSON.stringify(value))),
+  }),
+} as unknown as TaskChutePluginLike, { ...views(), syncAmbientAiTaskRuns: () => undefined } as unknown as TaskChuteViewController)
+
+describe('Obsidian closes while an AI task is timed', () => {
+  test.each([
+    ['while it answers, and reloads', false, 0, false],
+    ['while it answers, for three hours', false, 180, false],
+    ['with the chat left open after the answer, and reloads', true, 0, false],
+    ['with the chat left open after the answer, for three hours', true, 180, false],
+    ['killed', true, 180, true],
+  ])('%s: the timer goes on from its start', async (_when, hasAnswer, minutes, killed) => {
+    await startReport()
+    if (hasAnswer) await answered()
+    app.wait(40)
+    await reopen(minutes, { killed })
+    expect(timers()).toEqual(['Report 16 09:00'])
+    expect(app.states()).toEqual({ Report: 'running' })
+    expect(logged()).toEqual([])
+    expect(cutOff().status).toBe('interrupted')
+
+    await app.stop(REPORT)
+    expect(timers()).toEqual([])
+    expect(logged()).toEqual([`Report ${40 + minutes}`])
+  })
+
+  test('a linked human task and its AI are both still timed, and the human ■ ends both', async () => {
+    app.humanRoutine('Write', 'tc-write')
+    app.linkedRoutine('Review', 'tc-review', 'Write')
+    await app.openView()
+    await app.play(WRITE)
+    app.wait(40)
+    await reopen(60)
+    expect(timers()).toEqual(['Review 16 09:00', 'Write 16 09:00'])
+    expect(logged()).toEqual([])
+
+    await app.stop(WRITE)
+    expect(timers()).toEqual([])
+    expect(logged()).toEqual(['Review 100', 'Write 100'])
+  })
+
+  test('its chats forgotten, the timer goes on and ■ ends it', async () => {
+    await startReport()
+    app.wait(40)
+    await reopen(20, { killed: true, loseAiRuns: true })
+    expect(app.manager.getRuns()).toEqual([])
+    expect(app.states()).toEqual({ Report: 'running' })
+    await app.stop(REPORT)
+    expect(logged()).toEqual(['Report 60'])
+  })
+
+  test('opened the next day, the timer stays on the day it began', async () => {
+    const [first, date] = [app.today, new Date()]
+    await startReport(daily())
+    app.wait(40)
+    await reopen(DAY)
+    expect(app.states()).toEqual({ Report: 'idle' })
+    const yesterday = await app.openView(date)
+    expect(app.states(yesterday)).toEqual({ Report: 'running' })
+    expect(timers()).toEqual(['Report 16 09:00'])
+
+    await app.stop(REPORT, yesterday)
+    expect(logged(first)).toEqual([`Report ${DAY + 40}`])
+    expect(logged()).toEqual([])
+  })
+
+  test('a goal or project session’s timer goes on too, and still ends with its AI', async () => {
+    await startReport()
+    live()[0].endsWithProcess = true
+    app.wait(40)
+    await reopen(20)
+    expect(timers()).toEqual(['Report 16 09:00'])
+    const next = await goOn()
+    expect(next?.endsWithProcess).toBe(true)
+    app.wait(10)
+    app.manager.stopRun(next!.id)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(timers()).toEqual([])
+    expect(logged()).toEqual(['Report 70'])
+  })
+})
+
+describe('AI tasks with a start time', () => {
+  const at0830 = () => ({ ...daily(), scheduled_time: '08:30' })
+
+  test('reloaded between two starts, the first is not started again and the others start once', async () => {
+    for (const name of ['A', 'B', 'C']) app.aiTask(name, `tc-${name}`, at0830())
+    const { vault } = app.vault.app
+    const { cachedRead } = vault
+    let isStuck = true
+    vault.cachedRead = async (file) => (isStuck && file.path.endsWith('/B.md') ? new Promise<string>(() => undefined) : cachedRead(file))
+    void scheduler().checkNow(new Date())
+    await new Promise((resolve) => setTimeout(resolve, 350))
+    expect(timers()).toEqual(['A 16 09:00'])
+
+    isStuck = false
+    await reopen(10)
+    await scheduler().checkNow(new Date())
+    await scheduler().checkNow(new Date())
+    await flush()
+    expect(timers()).toEqual(['A 16 09:00', 'B 16 09:10', 'C 16 09:10'])
+    expect(live().map((run) => nameOf(run.taskPath)).sort()).toEqual(['B', 'C'])
+  })
+
+  test('yesterday’s timer left on does not hold back today’s start, unless its chat was gone on with', async () => {
+    for (const name of ['A', 'B']) app.aiTask(name, `tc-${name}`, at0830())
+    await scheduler().checkNow(new Date())
+    app.wait(22 * HOUR)
+    await reopen(0)
+    expect((await goOn(cutOff(`${TASKS}/B.md`)))?.status).toBe('running')
+    app.wait(2 * HOUR)
+    await scheduler().checkNow(new Date())
+    await flush()
+    expect(timers()).toEqual(['A 16 09:00', 'A 17 09:00', 'B 16 09:00'])
+  })
+})
+
+describe('"Continue" on a chat Obsidian cut off', () => {
+  test('goes on with the same timer', async () => {
+    await startReport()
+    await answered()
+    app.wait(40)
+    await reopen(180)
+    const before = app.timers()
+    expect((await goOn())?.status).toBe('running')
+    expect(app.timers()).toEqual(before)
+    expect(app.agents).toHaveLength(1)
+    expect(logged()).toEqual([])
+
+    app.wait(10)
+    await app.stop(REPORT)
+    expect(logged()).toEqual(['Report 230'])
+    expect(live()).toEqual([])
+  })
+
+  test('and does so again after another close', async () => {
+    await startReport()
+    app.wait(40)
+    await reopen(20)
+    await goOn()
+    app.wait(20)
+    await reopen(20)
+    expect((await goOn())?.status).toBe('running')
+    expect(timers()).toEqual(['Report 16 09:00'])
+  })
+
+  test('takes its own timer among a copy’s and another day’s', async () => {
+    await startReport(daily())
+    app.wait(10)
+    const copy = await timeACopy()
+    app.wait(30)
+    await reopen(DAY)
+    await app.play(REPORT)
+    const [today] = live()
+    await closeChat(today)
+    const own = cutOff().instanceId
+    expect((await goOn())?.instanceId).toBe(own)
+    expect(own).not.toBe(copy.instanceId)
+    expect(timers()).toEqual(['Report 16 09:00', 'Report 16 09:10'])
+  })
+
+  test('and with that of its note renamed since', async () => {
+    await startReport()
+    app.wait(40)
+    await reopen(20)
+    await app.vault.rename(REPORT, RENAMED)
+    expect((await goOn(cutOff(RENAMED)))?.status).toBe('running')
+    expect(timers()).toEqual(['Renamed 16 09:00'])
+  })
+
+  test('with its timer stopped before, starts the task again', async () => {
+    await startReport()
+    app.wait(40)
+    await reopen(20)
+    await app.stop(REPORT)
+    app.wait(60)
+    expect((await goOn())?.status).toBe('running')
+    expect(timers()).toEqual(['Report 16 11:00'])
+    expect(logged()).toEqual(['Report 60'])
+  })
+})
+
+describe('× on a chat', () => {
+  test('Obsidian cut off ends its timer and the chat, and no other timer of the note', async () => {
+    const first = app.today
+    await startReport(daily())
+    app.wait(10)
+    await timeACopy()
+    app.wait(30)
+    await reopen(DAY)
+    await app.play(REPORT)
+    const old = cutOff()
+    await closeChat(old)
+    expect(app.manager.getRun(old.id)).toBeUndefined()
+    expect(logged(first)).toEqual([`Report ${DAY + 40}`])
+    expect(timers()).toEqual(['Report 16 09:10', 'Report 17 09:40'])
+    expect(live()).toHaveLength(1)
+  })
+
+  test('of a note renamed since ends its timer', async () => {
+    await startReport()
+    app.wait(40)
+    await reopen(20)
+    await app.vault.rename(REPORT, RENAMED)
+    await closeChat(cutOff(RENAMED))
+    expect(timers()).toEqual([])
+    expect(logged()).toEqual(['Renamed 60'])
+  })
+
+  test('gone on with ends its own timer only', async () => {
+    await startReport()
+    app.wait(40)
+    await reopen(20)
+    const next = await goOn()
+    await timeACopy()
+    app.wait(10)
+    await closeChat(next!)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(logged()).toEqual(['Report 70'])
+    expect(timers()).toEqual(['Report 16 10:00'])
+    expect(live()).toEqual([])
+  })
+
+  test('whose timer a later run took over leaves that run alone', async () => {
+    await startReport()
+    app.wait(40)
+    await reopen(20)
+    const old = cutOff()
+    const runId = await resumeChatTask(app.plugin, {
+      host: 'claude', sessionId: 'session-1', cwd: '/vault', title: 'Report', taskPath: REPORT,
+    })
+    await flush()
+    await closeChat(old)
+    expect(app.manager.getRun(old.id)).toBeUndefined()
+    expect(live().map((run) => run.id)).toEqual([runId])
+    expect(timers()).toEqual(['Report 16 09:00'])
+  })
+})
+
+describe('asked from outside after Obsidian closed', () => {
+  test('a stop that names the run ends its timer and no other', async () => {
+    await startReport()
+    app.wait(10)
+    await timeACopy()
+    app.wait(30)
+    await reopen(20)
+    const { id } = cutOff()
+    expect(await ask({ op: 'stop-timer', taskId: 'tc-report', runId: id })).toMatchObject({ ok: true, runs: [{ runId: id }], timers: [{}] })
+    expect(timers()).toEqual(['Report 16 09:10'])
+    expect(logged()).toEqual(['Report 60'])
+    expect(await ask({ op: 'stop-timer', taskId: 'tc-report', runId: id })).toMatchObject({ ok: false, reason: 'run_replaced' })
+    expect(timers()).toEqual(['Report 16 09:10'])
+  })
+
+  test('a stop that names a run whose timer a later run took over is refused', async () => {
+    await startReport()
+    app.wait(40)
+    await reopen(20)
+    const { id } = cutOff()
+    await resumeChatTask(app.plugin, { host: 'claude', sessionId: 'session-1', cwd: '/vault', title: 'Report', taskPath: REPORT })
+    await flush()
+    expect(await ask({ op: 'stop-timer', taskId: 'tc-report', runId: id })).toMatchObject({ ok: false, reason: 'run_replaced' })
+    expect(timers()).toEqual(['Report 16 09:00'])
+  })
+
+  test('a start is refused while today’s timer is on', async () => {
+    await startReport(daily())
+    await reopen(20)
+    expect(await ask({ op: 'start-ai', taskId: 'tc-report' })).toMatchObject({ ok: true, reason: 'already_running', runs: [] })
+    expect(timers()).toEqual(['Report 16 09:00'])
+    expect(live()).toEqual([])
+  })
+
+  test.each([['a routine', daily], ['a task of one day', () => ({})]])('a start of %s goes ahead with only another day’s timer on', async (_kind, more) => {
+    await startReport(more())
+    await reopen(DAY)
+    expect(await ask({ op: 'start-ai', taskId: 'tc-report' })).toMatchObject({ ok: true, runs: [{ status: 'running' }] })
+    expect(timers()).toEqual(['Report 16 09:00', 'Report 17 09:00'])
+  })
+
+  test('a start is refused while another day’s AI is at work', async () => {
+    await startReport(daily())
+    app.wait(DAY)
+    app.closeViews()
+    await app.openView()
+    expect(await ask({ op: 'start-ai', taskId: 'tc-report' })).toMatchObject({ ok: true, reason: 'already_running', runs: [{ status: 'running' }] })
+    expect(timers()).toEqual(['Report 16 09:00'])
+    expect(app.agents).toHaveLength(1)
+  })
+})

@@ -45,7 +45,6 @@ describe('a request by taskId', () => {
       isRunOfTask: (run, taskPath) => isOwnedByTaskNote(device.taskNotes(), 'TaskChute/Task', run, taskPath),
       loadRunningTimers: async () => timers,
       startAiTask,
-      reconcileInterruptedRuns: async () => undefined,
       stopTaskTimers: async (taskPath) => {
         timers = []
         window.manager.requestStopForTask(taskPath, { evenIfRenamed: true })

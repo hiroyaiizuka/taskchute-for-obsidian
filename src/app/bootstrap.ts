@@ -11,8 +11,8 @@ import { BotService } from "@/features/bot/BotService"
 import { BotView } from "@/features/bot/ui/BotView"
 import { GoalTreeView } from "@/features/goal/ui/GoalTreeView"
 import { GoalsView } from "@/features/goal/ui/GoalsView"
+import { closeChatRun } from "@/features/goal/closeChatRun"
 import { resumeChatTask } from "@/features/goal/resumeSessionTask"
-import { stopTaskOfRun } from "@/features/goal/sessionTaskEnd"
 import { openCreateProject } from "@/features/project/createProjectFromDialog"
 import { projectDisplayName } from "@/features/project/instructions/openProjectInstructionsEditor"
 import { listOpenProjects } from "@/features/project/openProjects"
@@ -259,11 +259,7 @@ export async function bootstrapPlugin(
         manager: () => plugin.aiTaskManager,
         settings: () => plugin.settings,
         resumeTask: (chat) => resumeChatTask(plugin, chat),
-        stop: async (record) => {
-          // ■ on its task ends the chat with it; one without a timer is ended here.
-          if (record.taskPath !== "") await stopTaskOfRun(plugin, record)
-          plugin.aiTaskManager?.stopRun(record.id)
-        },
+        stop: (record) => closeChatRun(plugin, record.id),
         openSettings: () => {
           plugin.app.setting?.open()
           plugin.app.setting?.openTabById(plugin.manifest.id)

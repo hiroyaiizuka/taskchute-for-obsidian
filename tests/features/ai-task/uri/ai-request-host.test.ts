@@ -94,13 +94,4 @@ describe('createAiRequestHost (LEV-459)', () => {
     expect(yesterday.stopTaskTimersForRequest).not.toHaveBeenCalled()
     expect(background.stopTaskTimersForRequest).toHaveBeenCalledWith(TASK_PATH)
   })
-
-  test('settling interrupted runs loads a view of its own and closes it', async () => {
-    const { host, background, close } = setUp([fakeView()])
-
-    await host.reconcileInterruptedRuns()
-
-    expect(background.reloadTasksAndRestore).toHaveBeenCalled()
-    expect(close).toHaveBeenCalled()
-  })
 })

@@ -54,7 +54,8 @@ export function watchSessionTaskEnds(plugin: SessionTaskEndPlugin): void {
   const lastStatus = new Map(runs.map((record) => [record.id, record.status]))
   const cliEnded = new Set<string>()
   const end = (record: AiRunRecord, endedAt?: number) => {
-    void stopTaskTimers(plugin, record.taskPath, endedAt).catch((error: unknown) => {
+    const ended = endedAt === undefined ? stopTaskOfRun(plugin, record) : stopTaskTimers(plugin, record.taskPath, endedAt)
+    void ended.catch((error: unknown) => {
       console.error('[Goals] Could not end the task of a finished session', error)
     })
   }
@@ -82,14 +83,13 @@ export function watchSessionTaskEnds(plugin: SessionTaskEndPlugin): void {
   })
 }
 
-/** Stops the note's running timers as its ■ does; those started by `endedAt` when given. */
-async function stopTaskTimers(plugin: SessionTaskEndPlugin, taskPath: string, endedAt?: number): Promise<void> {
-  const at = endedAt === undefined ? undefined : new Date(endedAt)
+/** Stops the note's running timers started by `endedAt`, as its ■ does. */
+async function stopTaskTimers(plugin: SessionTaskEndPlugin, taskPath: string, endedAt: number): Promise<void> {
   await stopInView(
     plugin,
     taskPath,
-    (view) => view.stopTaskTimersForRequest(taskPath, at),
-    (start) => endedAt === undefined || start <= endedAt,
+    (view) => view.stopTaskTimersForRequest(taskPath, new Date(endedAt)),
+    (start) => start <= endedAt,
   )
 }
 

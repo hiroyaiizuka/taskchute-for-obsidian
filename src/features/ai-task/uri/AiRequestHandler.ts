@@ -2,7 +2,7 @@ import { formatDate } from '@/utils/date'
 import type { AiRunRecord } from '../types'
 import { currentRunId, currentTurnStartedAt, hadRunId } from '../services/aiRunTurns'
 import { CLI_ENDED_AT } from '../services/cliExit'
-import { findActiveRunByTaskId, holdsTask } from '../services/taskRunOwner'
+import { findActiveRunByTaskId, holdsTask, isTimerTakenOver } from '../services/taskRunOwner'
 import {
   AI_REQUEST_SCHEMA_VERSION,
   type AiRequest,
@@ -69,11 +69,6 @@ export interface AiRequestHost {
   loadRunningTimers(): Promise<AiRequestRunningTimer[]>
   /** ▶ on the AI task, as today's run. */
   startAiTask(taskId: string): Promise<AiRequestStartOutcome>
-  /**
-   * Settles runs left interrupted by a restart, as opening TaskChute does:
-   * until then they still hold the task as if it ran.
-   */
-  reconcileInterruptedRuns(): Promise<void>
   /** ■ on every running timer of the note, or on `only` one, whose AI is left to `stopped`. */
   stopTaskTimers(taskPath: string, only?: OnlyTimer): Promise<'done' | 'no-view'>
   /** × on these finished runs' tabs, wherever they are shown. */
@@ -166,15 +161,11 @@ export class AiRequestHandler {
         runs: active ? [this.runInfo(active, manager)] : [],
       }
     }
-    // A run interrupted by a restart holds the task until TaskChute settles
-    // it, which no view may have done yet.
-    if (manager.hasTaskRunLifecycle(task.path) && !manager.getActiveRunForTask(task.path)) {
-      await this.host.reconcileInterruptedRuns()
-    }
     if (
       manager.hasTaskRunLifecycle(task.path) ||
       activeRun() ||
-      (await this.timersOf(task.path)).length > 0
+      // One of another day, left on without its AI, does not hold back today's.
+      (await this.timersOf(task.path)).some((timer) => timer.date === formatDate(this.now()))
     ) {
       return alreadyRunning()
     }
@@ -246,8 +237,10 @@ export class AiRequestHandler {
     const { task } = resolved
     const replaced = () => failure('run_replaced', 'That run or its timer is no longer the one at work.', task)
     const stopping = run?.status === 'stopping'
+    // Obsidian closing ended the AI, not its timer.
+    const cutOff = run?.status === 'interrupted' && !isTimerTakenOver(run, manager.getRuns())
     const timers = await this.timersOf(task.path)
-    if (!run || !(stopping ? timers.length > 0 : holdsTask(run))) {
+    if (!run || !(stopping || cutOff ? timers.length > 0 : holdsTask(run))) {
       return timers.length > 0 || (!stopping && manager.hasTaskRunLifecycle(task.path))
         ? replaced()
         : { ok: true, reason: 'not_running', task: taskInfo(task), runs: [], timers: [] }
@@ -259,7 +252,7 @@ export class AiRequestHandler {
       return replaced()
     }
     // An AI told to stop may be gone before its timer is stopped.
-    const atWork = () => currentRunId(run) === runId && (holdsTask(run) || run.status === 'stopped')
+    const atWork = () => currentRunId(run) === runId && (cutOff || holdsTask(run) || run.status === 'stopped')
     const aiAtWork = () => atWork() && holdsTask(run) && run.status !== 'stopping'
     // A row can be played again while its AI stops: a run's own timer starts before its AI.
     // One that joined the AI at work (▶) starts after it, and is refused here too.

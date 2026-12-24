@@ -28,15 +28,24 @@ function harness(options: { timerRunning?: boolean; onScreen?: boolean; timerSta
     { date: '2026-12-18', taskTitle: 'プロジェクトの壁打ち：LP を作る', taskPath: TASK, startTime: options.timerStart ?? new Date().toISOString(), instanceId: 'row-1' },
   ]
   const ledger = Object.assign(new TFile(), { path: 'Log/running-task.json' })
-  const stopTaskTimersForRequest = jest.fn(async (path: string) => {
+  const stopTaskTimersForRequest = jest.fn<Promise<void>, [string, Date?]>(async (path) => {
     timers = timers.filter((timer) => timer.taskPath !== path)
   })
+  const stopTaskOfRun = jest.fn(async (record: AiRunRecord) => {
+    timers = timers.filter((timer) => timer.instanceId !== record.instanceId)
+  })
+  /** Whose timer was stopped, or until when the note's were. */
+  const ends = () => [
+    ...stopTaskOfRun.mock.calls.map(([record]) => record.instanceId),
+    ...stopTaskTimersForRequest.mock.calls,
+  ]
   const shown = {
     hasRunningTimerOnScreen: jest.fn(() => options.onScreen === true),
     stopTaskTimersForRequest,
+    stopTaskOfRun,
     reloadTasksAndRestore: jest.fn(async () => undefined),
   }
-  const background = { ...shown, hasRunningTimerOnScreen: jest.fn(() => false) }
+  const background = { ...shown, stopTaskOfRun: jest.fn(stopTaskOfRun), hasRunningTimerOnScreen: jest.fn(() => false) }
   const close = jest.fn()
   const createBackgroundView = jest.fn(async () => ({ view: background, close }))
   const plugin = {
@@ -51,7 +60,7 @@ function harness(options: { timerRunning?: boolean; onScreen?: boolean; timerSta
     taskChuteViews: { getViews: () => [shown], createBackgroundView },
     register: jest.fn(),
   }
-  return { plugin, manager, emit, runs, shown, background, createBackgroundView, close, stopTaskTimersForRequest }
+  return { plugin, manager, emit, runs, shown, background, createBackgroundView, close, ends }
 }
 
 function run(status: AiRunStatus, extra: Partial<AiRunRecord> = {}): AiRunRecord {
@@ -71,8 +80,7 @@ test.each(['succeeded', 'failed', 'stopped'] as const)('a session run that %s en
   h.emit(run('running'))
   h.emit(run(status))
   await flush()
-  expect(h.stopTaskTimersForRequest).toHaveBeenCalledTimes(1)
-  expect(h.stopTaskTimersForRequest).toHaveBeenCalledWith(TASK, undefined)
+  expect(h.ends()).toEqual(['row-1'])
 })
 
 test('the view whose row runs stops it; with none on screen, a view of its own does', async () => {
@@ -89,7 +97,7 @@ test('the view whose row runs stops it; with none on screen, a view of its own d
   offScreen.emit(run('succeeded'))
   await flush()
   expect(offScreen.createBackgroundView).toHaveBeenCalledTimes(1)
-  expect(offScreen.background.stopTaskTimersForRequest).toHaveBeenCalledWith(TASK, undefined)
+  expect(offScreen.background.stopTaskOfRun).toHaveBeenCalledTimes(1)
   expect(offScreen.close).toHaveBeenCalled()
 })
 
@@ -99,7 +107,7 @@ test('a timer already stopped (■ on the row, × in TaskChute) is left alone an
   h.emit(run('running'))
   h.emit(run('stopped'))
   await flush()
-  expect(h.stopTaskTimersForRequest).not.toHaveBeenCalled()
+  expect(h.ends()).toEqual([])
   expect(h.createBackgroundView).not.toHaveBeenCalled()
 })
 
@@ -112,7 +120,7 @@ test.each([
   h.emit(run('running', extra))
   h.emit(run('succeeded', extra))
   await flush()
-  expect(h.stopTaskTimersForRequest).not.toHaveBeenCalled()
+  expect(h.ends()).toEqual([])
 })
 
 test('a run restored after a reload, or interrupted, is not ended here', async () => {
@@ -121,7 +129,7 @@ test('a run restored after a reload, or interrupted, is not ended here', async (
   h.emit(run('interrupted'))
   h.emit(run('succeeded'))
   await flush()
-  expect(h.stopTaskTimersForRequest).not.toHaveBeenCalled()
+  expect(h.ends()).toEqual([])
 })
 
 test('watching twice for one runtime ends a task once', async () => {
@@ -132,7 +140,7 @@ test('watching twice for one runtime ends a task once', async () => {
   h.emit(run('succeeded'))
   h.emit(run('succeeded'), 'persisted')
   await flush()
-  expect(h.stopTaskTimersForRequest).toHaveBeenCalledTimes(1)
+  expect(h.ends()).toHaveLength(1)
 })
 
 const STARTED = Date.parse('2026-12-18T09:00:00.000Z')
@@ -144,12 +152,11 @@ test('the CLI ending (/exit or failing) ends the task at that time, and the shel
   h.emit(run('running', { startedAt: STARTED }))
   h.emit(run('running', { startedAt: STARTED, cliEndedAt: CLI_ENDED }))
   await flush()
-  expect(h.stopTaskTimersForRequest).toHaveBeenCalledTimes(1)
-  expect(h.stopTaskTimersForRequest).toHaveBeenCalledWith(TASK, new Date('2026-12-18T09:20:00.000Z'))
+  expect(h.ends()).toEqual([[TASK, new Date('2026-12-18T09:20:00.000Z')]])
 
   h.emit(run('succeeded', { startedAt: STARTED, cliEndedAt: CLI_ENDED }))
   await flush()
-  expect(h.stopTaskTimersForRequest).toHaveBeenCalledTimes(1)
+  expect(h.ends()).toHaveLength(1)
 })
 
 test('a timer started again after the CLI ended is not stopped by that end', async () => {
@@ -158,7 +165,7 @@ test('a timer started again after the CLI ended is not stopped by that end', asy
   h.emit(run('running', { startedAt: STARTED }))
   h.emit(run('running', { startedAt: STARTED, cliEndedAt: CLI_ENDED }))
   await flush()
-  expect(h.stopTaskTimersForRequest).not.toHaveBeenCalled()
+  expect(h.ends()).toEqual([])
 })
 
 test('a run whose CLI ended before the watch began (read back after a reload) ends its task once', async () => {
@@ -167,8 +174,7 @@ test('a run whose CLI ended before the watch began (read back after a reload) en
   watchSessionTaskEnds(h.plugin as never)
   h.emit(run('running', { startedAt: STARTED, cliEndedAt: CLI_ENDED }))
   await flush()
-  expect(h.stopTaskTimersForRequest).toHaveBeenCalledTimes(1)
-  expect(h.stopTaskTimersForRequest).toHaveBeenCalledWith(TASK, new Date('2026-12-18T09:20:00.000Z'))
+  expect(h.ends()).toEqual([[TASK, new Date('2026-12-18T09:20:00.000Z')]])
 })
 
 test('an AI task row whose CLI ended keeps its timer', async () => {
@@ -177,5 +183,5 @@ test('an AI task row whose CLI ended keeps its timer', async () => {
   h.emit(run('running', { endsWithProcess: undefined }))
   h.emit(run('running', { endsWithProcess: undefined, cliEndedAt: CLI_ENDED }))
   await flush()
-  expect(h.stopTaskTimersForRequest).not.toHaveBeenCalled()
+  expect(h.ends()).toEqual([])
 })

@@ -12,7 +12,7 @@ export interface TaskRunOwner {
   readonly instanceId?: string
 }
 
-const ACTIVE_STATUSES: ReadonlySet<AiRunStatus> = new Set(['starting', 'running', 'stopping'])
+export const ACTIVE_STATUSES: ReadonlySet<AiRunStatus> = new Set(['starting', 'running', 'stopping'])
 
 /**
  * Whether a run still holds its task. A goal or project session's task ended
@@ -20,6 +20,11 @@ const ACTIVE_STATUSES: ReadonlySet<AiRunStatus> = new Set(['starting', 'running'
  */
 export function holdsTask(run: Pick<AiRunRecord, 'status' | typeof CLI_ENDED_AT>): boolean {
   return ACTIVE_STATUSES.has(run.status) && run[CLI_ENDED_AT] === undefined
+}
+
+/** Whether a later run goes on with the timer of this one. */
+export function isTimerTakenOver(run: AiRunRecord, runs: readonly AiRunRecord[]): boolean {
+  return runs.some((other) => other.instanceId === run.instanceId && other.startedAt > run.startedAt)
 }
 
 /**
