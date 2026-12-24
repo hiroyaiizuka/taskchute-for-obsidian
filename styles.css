@@ -13381,8 +13381,7 @@ button.ai-product:hover {
   min-width: 0;
 }
 
-.ai-product__name,
-.ai-product__detail {
+.ai-product__text > * {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

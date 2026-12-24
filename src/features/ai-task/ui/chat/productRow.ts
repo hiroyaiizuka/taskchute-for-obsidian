@@ -17,7 +17,7 @@ export function productRow(parent: HTMLElement, app: App, product: ChatProduct, 
   createIconSpan(row, isFile ? 'arrow-right' : 'external-link', 'ai-product__open')
   row.addEventListener('click', () => {
     if (!isFile) {
-      window.open(product.url)
+      activeWindow.open(product.url, '_blank', 'noopener')
       return
     }
     const file = app.vault.getFileByPath(product.path)
