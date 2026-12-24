@@ -26,9 +26,9 @@ jobs:
           - { os: macos-15-intel, name: length }
         include:
           - version: before
-            subject: 93f47f772d934d106814e24fb187e0eba3d9b379
+            subject: 7ffd273d1d23dfecf156c4e585f7de1ef7c8a7e2
           - version: after
-            subject: a5f2ea474372987121256140f93f60827e4a1b21
+            subject: 1b275ed85680614e76395f0930d3152b62b829c7
           - { name: turns, tests: a short and a long one }
           - { name: five, tests: each once the one before is there }
           - { name: fast, tests: one press every 300 ms }
