@@ -12,7 +12,7 @@ concurrency:
 env:
   # release/3.2.0 before the change, and the tip of the pull request.
   BASE: 4ed041c7e757ae404f2e50931d2f75b51f23929c
-  TIP: 9510782e9050a4d9a073f1a473e35b09f44c4f26
+  TIP: 75f80d7f0da6837bd5c7a020068addf9255e5f09
   TZ: Asia/Tokyo
 jobs:
   drive:
@@ -23,7 +23,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        job: [before-after, whole-suite]
+        job: [before-after, whole-1, whole-2, repeat-20, others]
     env:
       JOB: ${{ matrix.job }}
     steps:
@@ -55,13 +55,7 @@ jobs:
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
           grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
           export TASKCHUTE_E2E_SKIP_BUILD=1
-          if [ "$JOB" = before-after ]; then
-            bash ci-proof/before-after.sh
-          else
-            npm run build
-            export PLAYWRIGHT_JSON_OUTPUT_NAME="$PROOF/whole.json"
-            xvfb-run -a npm run test:e2e -- --reporter=list,json 2>&1 | tee "$PROOF/whole.log"
-          fi
+          bash ci-proof/before-after.sh
       - uses: actions/upload-artifact@v7
         if: always()
         with:
