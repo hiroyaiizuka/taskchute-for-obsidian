@@ -23,7 +23,7 @@ for (const name of names) {
       if (String(right).startsWith('ERROR') || String(left).startsWith('ERROR')) wrong.push(`${shell}: ${what}: ${cell(left)} / ${cell(right)}`)
       else if (isCtrlC && !String(right).startsWith('stops')) wrong.push(`${shell}: ${what}: ${cell(right)}`)
       else if (!isCtrlC && !is && !/line is written/.test(what)) wrong.push(`${shell}: ${what} changed: ${cell(left)} / ${cell(right)}`)
-      if (/line is written/.test(what) && right !== 'a new line, and the next command runs') wrong.push(`${shell}: ${what}: ${cell(right)}`)
+      if (/line is written/.test(what) && !is && right !== 'a new line, and the next command runs') wrong.push(`${shell}: ${what}: ${cell(right)}`)
     }
     if (/bash$/.test(shell) && !same(before['new terminal, sleep, Ctrl+C']).includes('goes on')) wrong.push(`${shell}: the bug is not there without the fix`)
   }

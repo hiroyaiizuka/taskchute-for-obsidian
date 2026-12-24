@@ -71,6 +71,8 @@ async function watchInput(page: Page): Promise<void> {
 
 async function start(page: Page, home: string): Promise<{ cli: string }> {
   for (const file of [".zshrc", ".zprofile", ".bashrc", ".bash_profile", ".profile"]) fs.writeFileSync(path.join(home, file), "PS1='~ $ '\n")
+  // Else the compinit in /etc/zsh/zshrc of Ubuntu asks a question before the first prompt.
+  fs.writeFileSync(path.join(home, ".zshenv"), "skip_global_compinit=1\n")
   fs.mkdirSync(path.join(home, ".config/fish"), { recursive: true })
   fs.writeFileSync(path.join(home, ".config/fish/config.fish"), "function fish_prompt; echo -n '~ $ '; end\nfunction fish_greeting; end\n")
   fs.writeFileSync(path.join(home, "ask.js"), ASK)
@@ -177,9 +179,14 @@ test("what is typed at once in a terminal that is opened again", async ({ obsidi
   await terminalTab(page).click()
   await run(page, 'echo ty""ped_at_once')
   await expect.poll(() => screen(page)).toContain("typed_at_once")
-  const sent = await sentSoFar(page)
-  note("sent to the shell while it is drawn again and typed in", sent.join(""))
-  expect(sent.join("")).toBe('echo ty""ped_at_once\r')
+  await page.waitForTimeout(1_000)
+  const sent = (await sentSoFar(page)).join("")
+  note("sent to the shell while it is drawn again and typed in", sent)
+  const typed = 'echo ty""ped_at_once\r'
+  expect(sent.slice(0, typed.length), "nothing comes before it or in between").toBe(typed)
+  // fish 4 asks where the cursor is and for DA with each prompt, also with the one after this command.
+  // The program that asked 10 things before asked for eight others too, so none of its answers are here.
+  expect(sent.slice(typed.length)).toMatch(SHELL === "fish" ? /^(?:\x1b\[\d+;\d+R|\x1b\[\?1;2c)*$/ : /^$/)
 })
 
 test("a terminal after Obsidian reloads, opened at once", async ({ obsidian, home }) => {

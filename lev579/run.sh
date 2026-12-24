@@ -35,8 +35,8 @@ cp "$scene/lev579.spec.ts" tests/e2e/specs/ai-pane/lev579.spec.ts
 
 export LEV579_OUT="$out" SHELL="$shell"
 files=(specs/ai-pane/lev579.spec.ts)
-# The tests of terminals that are there already.
-if [ "$PIECE" = fixed ]; then files+=(specs/ai-pane/terminal-tabs.spec.ts); fi
+# The tests of terminals that are there already. They wait for a "$" and type $((3+1)), which fish has not.
+if [ "$PIECE" = fixed ] && [ "$TERMINAL_SHELL" != fish ]; then files+=(specs/ai-pane/terminal-tabs.spec.ts); fi
 if [ "$PIECE" = fixed ] && [ "$TERMINAL_SHELL" = bash ]; then files+=(specs/upgrade/hand-over-terminals-on-update.spec.ts); fi
 run=(npm run test:e2e -- "${files[@]}" --reporter=list)
 status=0

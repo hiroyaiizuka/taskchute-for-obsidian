@@ -8,8 +8,8 @@ on:
 permissions:
   contents: read
 env:
-  # What the fix is for: 3.2.0 with the tabs for terminals.
-  BASE: 7e49d6aac7621a476ea1ff05a6801b814b3f8160
+  # What the fix is for: release/3.2.0 with the tabs for terminals.
+  BASE: b234fbaf3bd81d5564710822327e2aaa208385a5
   TZ: Asia/Tokyo
 jobs:
   obsidian-linux:
@@ -42,10 +42,12 @@ jobs:
         with:
           node-version: "22"
           package-manager-cache: false
+      # The compinit in /etc/zsh/zshrc asks about insecure directories here, before the first prompt.
       - name: Install display, libraries and shells
         run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64 zsh fish vim
+          echo "skip_global_compinit=1" | sudo tee -a /etc/zsh/zshenv
       - name: Run
         run: bash scene/lev579/run.sh
       - uses: actions/upload-artifact@v7
@@ -144,6 +146,7 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y -qq zsh fish
+          echo "skip_global_compinit=1" | sudo tee -a /etc/zsh/zshenv
       - name: Run
         run: bash scene/lev579/pty.sh
       - uses: actions/upload-artifact@v7

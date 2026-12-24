@@ -93,7 +93,7 @@ async function editing(shell) {
     await sleep(200)
     t.type(shell.includes('fish') ? 'echo yes_(math 1+1)\r' : 'echo yes_$((1+1))\r')
     const ran = await t.until((o) => o.includes('yes_2'), 4000)
-    return ms === null ? 'no new line' : t.output.includes('not_2') ? 'it was run' : ran === null ? 'the next one does not run' : 'a new line, and the next command runs'
+    return t.output.includes('not_2') ? 'it was run' : ms === null ? `no new line, and the next command ${ran === null ? 'does not run' : 'runs'}` : ran === null ? 'the next one does not run' : 'a new line, and the next command runs'
   } finally { t.kill() }
 }
 
