@@ -15,6 +15,8 @@ export interface DayForecastHost {
   getCurrentDate: () => Date
   getBoardView: () => AiTaskBoardView
   getDesiredEndTimes: () => string[] | undefined
+  /** What the task of the row took on average before; null when it was never measured. */
+  getPastMinutes: (inst: TaskInstance) => Promise<number | null>
   renderTaskList: () => void
   registerDisposer: (cleanup: () => void) => void
 }
@@ -82,8 +84,8 @@ export class DayForecastController {
       initial: readEstimateMinutes(inst),
       // A phone's number keyboard has no `h` or `:`, so it takes minutes only.
       minutesOnly: Platform.isMobile,
-      placeholder: Platform.isMobile ? '45' : this.host.tv('estimate.placeholder', '45 / 1h30'),
-      ariaLabel: this.host.tv('estimate.tooltip', 'Estimate'),
+      tv: this.host.tv,
+      pastMinutes: () => this.host.getPastMinutes(inst),
       onSave: (minutes, released) => this.save(inst, minutes, released),
     })
   }
