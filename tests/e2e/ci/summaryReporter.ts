@@ -38,8 +38,9 @@ interface TestRecord {
 }
 
 function outcomeOf(test: TestCase): Outcome {
-  // Playwright calls the test that was running when the time ran out "skipped".
-  if (test.results.some(({ status }) => status === "interrupted")) return "failed"
+  // Playwright calls the test that was running when the run was stopped
+  // "skipped". When the time ran out, it has a start and no end: duration -1.
+  if (test.results.some(({ status, duration }) => status === "interrupted" || duration < 0)) return "failed"
   switch (test.outcome()) {
     case "expected":
       return "passed"
@@ -171,7 +172,7 @@ export default class SummaryReporter implements Reporter {
         // The first three are the root, the project and the file.
         titlePath: test.titlePath().slice(3),
         outcome: outcomeOf(test),
-        durationMs: test.results.at(-1)?.duration ?? 0,
+        durationMs: Math.max(0, test.results.at(-1)?.duration ?? 0),
         skipReason: test.annotations.find(({ type }) => type === "skip" || type === "fixme")?.description,
       }
       if (record.outcome === "failed" || record.outcome === "flaky") {
