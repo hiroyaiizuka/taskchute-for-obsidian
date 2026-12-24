@@ -2,7 +2,8 @@ import http from "node:http"
 import type { AddressInfo } from "node:net"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { writeFakeAgent } from "../../helpers/fakeAgent"
 
 // LEV-676: the page of a task's action opens to the right of today's list, in
 // Obsidian's own Web viewer. The pages are served here; nothing goes outside.
@@ -427,6 +428,30 @@ test.describe("Open the page of a task's action beside today's list", () => {
 
         await press(page, task)
         await expect.poll(() => mainArea(page)).toBe(`${LIST}* | /a*`)
+      })
+
+      test("with AI tasks on, an action stands on one line, the button that removes it included", async ({
+        obsidian,
+        home,
+      }) => {
+        const { page } = obsidian
+        await enableAiTasks(page, writeFakeAgent(home!).cli)
+        const task = await createTask(page, "Read the page", [`${server.base}/a`])
+        await openTaskChute(page)
+
+        await taskRow(page, task).locator(".task-actions-badge").click()
+        const row = page.locator(".modal.task-actions-modal .task-actions-row")
+        await expect(row.locator('.task-actions-type option[value="run_ai_task"]')).toBeEnabled()
+        const middles = await row
+          .locator(".task-actions-type, .task-actions-url, .task-actions-open-in, .task-actions-row-button")
+          .evaluateAll((elements) =>
+            elements.map((element) => {
+              const { top, height } = element.getBoundingClientRect()
+              return top + height / 2
+            }),
+          )
+        expect(middles).toHaveLength(4)
+        expect(Math.max(...middles) - Math.min(...middles)).toBeLessThan(2)
       })
     })
   }
