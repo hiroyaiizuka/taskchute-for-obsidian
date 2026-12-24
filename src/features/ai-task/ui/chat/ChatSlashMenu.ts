@@ -1,22 +1,8 @@
 import type { AvailableCommand, SessionConfigOption } from '@agentclientprotocol/sdk'
 import { t } from '@/i18n'
-import { createIconSpan } from '@/ui/icons'
 import { choicesOf } from '@/features/ai-task/chat/chatLaunchSettings'
 import { agentText } from '@/features/ai-task/chat/chatWording'
-
-interface Row {
-  title: string
-  note?: string
-  checked?: boolean
-  /** Opens the choices of a setting. */
-  opens?: boolean
-  run(): void
-}
-
-interface Section {
-  title: string
-  rows: Row[]
-}
+import { ChatInputMenu, type ChatMenuRow, type ChatMenuSection } from './ChatInputMenu'
 
 export interface ChatSlashMenuHost {
   commands(): readonly AvailableCommand[]
@@ -27,19 +13,16 @@ export interface ChatSlashMenuHost {
 }
 
 /** The list over the input while a message starts with "/": the agent's commands, and its settings. */
-export class ChatSlashMenu {
-  private readonly el: HTMLElement
+export class ChatSlashMenu extends ChatInputMenu {
   private query: string | null = null
   /** The setting whose choices are listed. */
   private openOption: string | null = null
-  private rows: Array<{ row: Row; el: HTMLElement }> = []
-  private selected = 0
 
   constructor(
     parent: HTMLElement,
     private readonly host: ChatSlashMenuHost,
   ) {
-    this.el = parent.createDiv({ cls: 'ai-chat__slash is-hidden', attr: { role: 'listbox' } })
+    super(parent)
   }
 
   get isOpen(): boolean {
@@ -64,39 +47,17 @@ export class ChatSlashMenu {
   close(): void {
     this.query = null
     this.openOption = null
-    this.el.addClass('is-hidden')
+    super.close()
   }
 
-  /** The commands or settings changed. */
-  refresh(): void {
-    if (this.isOpen) this.render()
+  protected dismiss(): void {
+    if (!this.back()) this.close()
   }
 
-  /** True when the key was for the menu. */
-  handleKey(event: KeyboardEvent): boolean {
-    if (!this.isOpen || event.isComposing) return false
-    const count = this.rows.length
-    switch (event.key) {
-      case 'ArrowDown':
-      case 'ArrowUp':
-        if (count > 0) this.select((this.selected + (event.key === 'ArrowDown' ? 1 : count - 1)) % count)
-        return true
-      case 'Enter':
-      case 'Tab':
-        if (event.shiftKey || count === 0) return false
-        this.rows[this.selected].row.run()
-        return true
-      case 'Escape':
-        if (this.openOption === null) this.close()
-        else this.closeOption()
-        return true
-      case 'ArrowLeft':
-        if (this.openOption === null) return false
-        this.closeOption()
-        return true
-      default:
-        return false
-    }
+  protected back(): boolean {
+    if (this.openOption === null) return false
+    this.closeOption()
+    return true
   }
 
   private closeOption(): void {
@@ -105,7 +66,7 @@ export class ChatSlashMenu {
     this.render()
   }
 
-  private sections(): Section[] {
+  protected sections(): ChatMenuSection[] {
     const query = (this.query ?? '').toLowerCase()
     const open = this.host.options().find(({ id }) => id === this.openOption)
     if (open) {
@@ -116,7 +77,7 @@ export class ChatSlashMenu {
             title: agentText(name),
             note: description ?? undefined,
             checked: value === open.currentValue,
-            run: () => {
+            pick: () => {
               this.host.setOption(open.id, value)
               this.finish('')
             },
@@ -134,18 +95,17 @@ export class ChatSlashMenu {
       .commands()
       .filter((command) => rank(command) < 3)
       .sort((left, right) => rank(left) - rank(right))
-      .map<Row>(({ name, description }) => ({
+      .map<ChatMenuRow>(({ name, description }) => ({
         title: `/${name}`,
         note: description,
-        run: () => this.finish(`/${name} `),
+        pick: () => this.finish(`/${name} `),
       }))
     const settings = this.host
       .options()
       .filter((option) => choicesOf(option).length > 0 && `${option.name} ${agentText(option.name)}`.toLowerCase().includes(query))
-      .map<Row>((option) => ({
+      .map<ChatMenuRow>((option) => ({
         title: agentText(option.name),
-        opens: true,
-        run: () => {
+        open: () => {
           this.openOption = option.id
           this.selected = Math.max(0, choicesOf(option).findIndex(({ value }) => value === option.currentValue))
           this.render()
@@ -160,44 +120,5 @@ export class ChatSlashMenu {
   private finish(text: string): void {
     this.close()
     this.host.insert(text)
-  }
-
-  private render(): void {
-    this.el.empty()
-    this.el.removeClass('is-hidden')
-    this.rows = []
-    const sections = this.sections()
-    if (sections.length === 0) {
-      this.el.createDiv({ cls: 'ai-chat__slash-heading', text: t('aiChat.noCommands', 'Nothing matches') })
-      return
-    }
-    for (const { title, rows } of sections) {
-      this.el.createDiv({ cls: 'ai-chat__slash-heading', text: title })
-      for (const row of rows) {
-        const index = this.rows.length
-        const el = this.el.createDiv({ cls: 'ai-chat__slash-row', attr: { role: 'option' } })
-        el.createSpan({ cls: 'ai-chat__slash-title', text: row.title })
-        if (row.note) el.setAttr('aria-label', row.note)
-        if (row.checked) createIconSpan(el, 'check')
-        if (row.opens) createIconSpan(el, 'chevron-right')
-        el.addEventListener('mousemove', () => this.select(index, false))
-        // Before the input loses the focus, which closes the menu.
-        el.addEventListener('mousedown', (event) => {
-          event.preventDefault()
-          row.run()
-        })
-        this.rows.push({ row, el })
-      }
-    }
-    this.select(Math.min(this.selected, this.rows.length - 1))
-  }
-
-  private select(index: number, scroll = true): void {
-    this.selected = index
-    this.rows.forEach(({ el }, at) => {
-      el.toggleClass('is-selected', at === index)
-      el.setAttr('aria-selected', String(at === index))
-    })
-    if (scroll) this.rows[index]?.el.scrollIntoView({ block: 'nearest' })
   }
 }

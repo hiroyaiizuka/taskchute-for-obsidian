@@ -3,6 +3,7 @@ import type { TaskChutePluginLike } from '@/types'
 import type { TaskLogEntry } from '@/types/ExecutionLog'
 import { DeviceIdentityService } from '@/services/DeviceIdentityService'
 import { LOG_INBOX_FOLDER } from '../constants'
+import { MonthSyncCoordinator } from './MonthSyncCoordinator'
 
 export type ExecutionLogDeltaOperation = 'upsert' | 'delete' | 'summary'
 
@@ -34,16 +35,28 @@ export interface ExecutionLogDeltaPayload {
 
 const DEFAULT_SCHEMA_VERSION = 1
 
-export class ExecutionLogDeltaWriter {
-  // Per-file write queue to prevent race conditions
-  private writeQueues: Map<string, Promise<void>> = new Map()
+/**
+ * Whether a rename read the latest of the `saved` rows of its execution. A rename
+ * that missed it would put the older comment back.
+ */
+function carriesLatestSave({ dateKey, payload }: ExecutionLogDeltaRecord, saved: ReadonlySet<string>): boolean {
+  const renamed = payload as TaskLogEntry
+  const latest = [...saved].map(line => JSON.parse(line) as ExecutionLogDeltaRecord & { payload: TaskLogEntry })
+    .filter(row => row.dateKey === dateKey && !!row.payload.instanceId && row.payload.instanceId === renamed.instanceId)
+    .pop()
+  if (latest?.op !== 'upsert') return false
+  return Object.entries(latest.payload).every(([field, value]) =>
+    field === 'taskPath' || field === 'deviceId' || JSON.stringify(renamed[field]) === JSON.stringify(value))
+}
 
+export class ExecutionLogDeltaWriter {
   constructor(
     private readonly plugin: TaskChutePluginLike,
     private readonly deviceIdentity: DeviceIdentityService,
   ) {}
 
-  async appendEntry(payload: ExecutionLogDeltaPayload): Promise<void> {
+  async appendEntry(payload: ExecutionLogDeltaPayload, source: 'edit' | 'rename' = 'edit'): Promise<void> {
+    const recordedAt = new Date().toISOString()
     const adapter = this.plugin.app.vault.adapter as
       | ({ append?: (path: string, data: string) => Promise<void> } & {
           read(path: string): Promise<string>
@@ -61,9 +74,7 @@ export class ExecutionLogDeltaWriter {
     const directory = await this.ensureDeviceInbox(deviceId)
     const deltaPath = normalizePath(`${directory}/${payload.monthKey}.jsonl`)
 
-    // Queue writes to the same file to prevent race conditions
-    const previousWrite = (this.writeQueues.get(deltaPath) ?? Promise.resolve()).catch(() => {})
-    const currentWrite = previousWrite.then(async () => {
+    const currentWrite = MonthSyncCoordinator.withInboxLock(payload.monthKey, async () => {
       await this.ensureFileExists(deltaPath, adapter)
 
       const record: ExecutionLogDeltaRecord = {
@@ -73,22 +84,21 @@ export class ExecutionLogDeltaWriter {
         deviceId,
         monthKey: payload.monthKey,
         dateKey: payload.dateKey,
-        recordedAt: new Date().toISOString(),
+        recordedAt,
         payload: { ...payload.entry },
       }
 
-      const line = `${JSON.stringify(record)}\n`
+      const line = JSON.stringify(record)
       if (typeof adapter.append === 'function') {
-        await adapter.append(deltaPath, line)
-        return
+        await adapter.append(deltaPath, line + '\n')
+      } else {
+        const existing = await adapter.read(deltaPath)
+        await adapter.write(deltaPath, `${existing}${line}\n`)
       }
-
-      const existing = await adapter.read(deltaPath)
-      await adapter.write(deltaPath, `${existing}${line}`)
+      // A rename of a pre-restore row is not a new completion.
+      MonthSyncCoordinator.recordAppend(payload.monthKey, line,
+        source === 'rename' ? saved => carriesLatestSave(record, saved) : undefined)
     })
-
-    // Keep the queue flowing even if this write fails
-    this.writeQueues.set(deltaPath, currentWrite.catch(() => {}))
 
     // Propagate error to caller while logging it
     try {

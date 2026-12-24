@@ -1,3 +1,4 @@
+import { averageMinutes } from '@/features/estimate/pastMinutes'
 import { computeDayForecast, desiredEndFor } from '@/features/estimate/dayForecast'
 import { formatEstimate, parseEstimateInput, readEstimateMinutes } from '@/features/estimate/estimateMinutes'
 import type { TaskInstance } from '@/types'
@@ -51,9 +52,9 @@ describe('readEstimateMinutes / formatEstimate', () => {
   })
 
   it('formats minutes and hours', () => {
-    expect(formatEstimate(45)).toBe('45m')
-    expect(formatEstimate(90)).toBe('1h30m')
-    expect(formatEstimate(120)).toBe('2h')
+    expect(formatEstimate(45)).toBe('00:45')
+    expect(formatEstimate(90)).toBe('01:30')
+    expect(formatEstimate(120)).toBe('02:00')
   })
 })
 
@@ -117,5 +118,20 @@ describe('desiredEndFor', () => {
   it('reads a time past midnight written on from 24', () => {
     expect(desiredEndFor(at(9), ['', '', '', '25:00'])).toEqual(new Date(2026, 11, 17, 1, 0))
     expect(desiredEndFor(at(9), ['', '', '', '30:00'])).toBeNull()
+  })
+})
+
+describe('averageMinutes', () => {
+  const run = (date: string, start: string, stop: string, completed = true) => ({ date, start, stop, completed })
+
+  it('is of the measured runs, also past midnight', () => {
+    expect(averageMinutes([run('2026-12-01', '10:00:00', '10:20:00'), run('2026-12-02', '23:50:00', '00:30:00')])).toBe(30)
+    expect(averageMinutes([run('2026-12-01', '10:00:00', ''), run('2026-12-02', '10:00:00', '11:00:00', false)])).toBeNull()
+    expect(averageMinutes([run('2026-12-01', '10:00:00', '10:00:05')])).toBe(1)
+  })
+
+  it('is of the latest ones', () => {
+    const latest = Array.from({ length: 10 }, (_, day) => run(`2026-12-${10 + day}`, '10:00', '10:10'))
+    expect(averageMinutes([run('2025-01-01', '10:00', '20:00'), ...latest])).toBe(10)
   })
 })

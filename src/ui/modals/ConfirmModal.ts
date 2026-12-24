@@ -11,6 +11,8 @@ export interface ConfirmModalOptions {
   description?: string
   /** Info-only dialog: drop the cancel button so OK is the single way out. */
   hideCancel?: boolean
+  /** A choice the person makes along with the answer; the caller keeps its value. */
+  checkbox?: { label: string; checked: boolean; onChange: (checked: boolean) => void }
 }
 
 class ConfirmModal extends Modal {
@@ -22,6 +24,7 @@ class ConfirmModal extends Modal {
   private readonly destructive: boolean
   private readonly description?: string
   private readonly hideCancel: boolean
+  private readonly checkbox?: ConfirmModalOptions['checkbox']
   private settled = false
 
   constructor(app: App, options: ConfirmModalOptions, resolve: (value: boolean) => void) {
@@ -34,6 +37,7 @@ class ConfirmModal extends Modal {
     this.destructive = options.destructive ?? false
     this.description = options.description
     this.hideCancel = options.hideCancel ?? false
+    this.checkbox = options.checkbox
   }
 
   onOpen(): void {
@@ -71,6 +75,15 @@ class ConfirmModal extends Modal {
         }
         descriptionEl.appendChild(activeDocument.createTextNode(line))
       })
+    }
+
+    if (this.checkbox) {
+      const { label, checked, onChange } = this.checkbox
+      const labelEl = createElCompat(contentEl, 'label', { cls: 'modal-checkbox' })
+      const input = createElCompat(labelEl, 'input', { attr: { type: 'checkbox' } })
+      input.checked = checked
+      input.addEventListener('change', () => onChange(input.checked))
+      createElCompat(labelEl, 'span', { text: label })
     }
 
     let cancelButton: HTMLButtonElement | undefined

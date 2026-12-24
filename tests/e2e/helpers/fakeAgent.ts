@@ -33,6 +33,8 @@ export interface FakeAgentOptions {
   past?: Readonly<Record<string, readonly SessionUpdate[]>>
   /** The models it offers, the first one chosen. */
   models?: readonly string[]
+  /** Takes messages in the middle of a turn, and goes on with an "until-stopped" one then. */
+  steers?: boolean
   /** What `claude --version` says. */
   version?: string
 }
@@ -75,7 +77,7 @@ export const writes = (file: string, text: string): FakeStep[] => [
 const AGENT_SOURCE = String.raw`
 const fs = require("node:fs")
 const path = require("node:path")
-const { turns, answersTo, signedIn, log, sessions, projects, models } = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
+const { turns, answersTo, signedIn, steers, log, sessions, projects, models } = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
 const record = (entry) => fs.appendFileSync(log, JSON.stringify(entry) + "\n")
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n")
 record({
@@ -93,6 +95,7 @@ if (process.argv.includes("login")) {
   const waiting = new Map()
   let nextId = 1
   let stopTurn = null
+  let steerTurn = null
   const file = (id) => path.join(sessions, id + ".json")
   const history = (id) => (fs.existsSync(file(id)) ? JSON.parse(fs.readFileSync(file(id), "utf8")) : [])
   const update = (sessionId, body) => {
@@ -106,6 +109,7 @@ if (process.argv.includes("login")) {
   })
   const turn = async (sessionId, prompt) => {
     const stopped = new Promise((resolve) => { stopTurn = () => resolve("cancelled") })
+    const steered = new Promise((resolve) => { steerTurn = resolve })
     const said = history(sessionId).filter((item) => item.sessionUpdate === "user_message_chunk").length
     fs.writeFileSync(file(sessionId), JSON.stringify([
       ...history(sessionId),
@@ -126,7 +130,11 @@ if (process.argv.includes("login")) {
       ? turns[Math.min(said, turns.length - 1)]
       : [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: answersTo[known] } } }]
     for (const step of steps) {
-      if (step === "until-stopped") return stopped
+      if (step === "until-stopped") {
+        const over = await Promise.race([stopped, steered])
+        if (over) return over
+        continue
+      }
       if (step.update) update(sessionId, step.update)
       if (step.write) fs.appendFileSync(step.write.file, step.write.text)
       if (step.crash !== undefined) {
@@ -159,6 +167,7 @@ if (process.argv.includes("login")) {
       protocolVersion: 1,
       agentInfo: { name: "fake-agent", version: "0.119.0" },
       agentCapabilities: { loadSession: true, promptCapabilities: { image: true, embeddedContext: true }, sessionCapabilities: { close: {} }, auth: { status: {} } },
+      ...(steers ? { _meta: { steering: { supported: true } } } : {}),
       authMethods: [{ id: "claude-login", name: "Log in with Claude", type: "terminal", args: ["login"] }],
     }
     if (method === "auth/status") return { state: signedIn ? "authenticated" : "unauthenticated" }
@@ -171,6 +180,10 @@ if (process.argv.includes("login")) {
     if (method === "session/set_config_option") {
       config.find((option) => option.id === params.configId).currentValue = params.value
       return { configOptions: config }
+    }
+    if (method === "_session/steering") {
+      steerTurn()
+      return { outcome: "injected" }
     }
     if (method === "session/prompt") return { stopReason: await turn(params.sessionId, params.prompt) }
     return {}
@@ -220,6 +233,7 @@ export function writeFakeAgent(home: string, options: FakeAgentOptions = {}): Fa
       turns: options.turns ?? [[reply("Done.")]],
       answersTo: options.answersTo ?? {},
       signedIn: options.signedIn ?? true,
+      steers: options.steers ?? false,
       models: options.models ?? ["opus", "sonnet"],
       version: options.version ?? "2.9.0",
       log,

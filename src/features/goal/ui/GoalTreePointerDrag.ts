@@ -54,6 +54,8 @@ const ROW_SELECTOR = '.goal-tree__row--goal, .goal-tree__row--project, .goal-tre
 const ITEM_SELECTOR = '.taskchute-tree__item'
 const INSIDE_CLASS = 'is-drop-inside'
 const DRAG_THRESHOLD_PX = 6
+/** `--goal-tree-above` in styles.css. */
+const ROOM_ABOVE_GOAL_PX = 12
 const EDGE_SCROLL_ZONE_PX = 48
 const EDGE_SCROLL_STEP_PX = 12
 
@@ -215,8 +217,10 @@ export class GoalTreePointerDrag {
   }
 
   private resolveTarget(session: Session, x: number, y: number): Session['target'] {
-    const element = session.row.ownerDocument.elementFromPoint(x, y)
-    const row = element?.closest<HTMLElement>(this.selectors.row)
+    const rowAt = (top: number): HTMLElement | null | undefined =>
+      session.row.ownerDocument.elementFromPoint(x, top)?.closest<HTMLElement>(this.selectors.row)
+    // In the room above a goal, it lands before that goal.
+    const row = rowAt(y) ?? rowAt(y + ROOM_ABOVE_GOAL_PX)
     if (!row) return null
     const path = this.paths.get(row)
     if (!path) return null

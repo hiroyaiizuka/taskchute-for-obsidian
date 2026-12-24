@@ -163,7 +163,7 @@ Summarize the open questions in this project and propose next steps.
 - Each run of a task saves a log note under `TaskChute/AI/Logs/YYYY-MM/`, and log notes older than `Run log retention (days)` (default 30) are moved to the trash automatically. The conversation itself stays in the agent's own files.
 - **Past chats**: the list shows and searches the Claude Code / Codex / Cursor / Antigravity conversations that ran in a vault folder (command `Open AI chats`). Open one to read it; send a message to go on with it.
 - **Automatic start**: an AI task that is a routine starts automatically at its scheduled time (checked once a minute, once a day). Because an automatic start cannot ask for confirmation, "Skip permissions" runs in auto mode unless it has already been allowed, and the task will not start in a working directory that has not been allowed.
-- **Linking to a human task**: in the routine settings' "Obsidian integration" section, you can make an AI task start whenever a human task with a chosen name starts. Stopping, resetting, deleting, and moving the date stay linked too.
+- **Linking to a human task**: in the routine settings' "Obsidian integration" section, you can make an AI task start whenever a human task with a chosen name starts. Stopping, resetting, and moving the date stay linked too. When you delete one of the two, a checkbox in the confirmation dialog decides whether the linked one goes too. It starts checked, except when you delete the AI task and the human task is not a routine, because the human task's note would go to the trash.
 - **Recipes**: assign a recipe to an AI task and its definition of done, steps, quality checks, and constraints are attached to the first instructions sent to it.
 
 ### When a chat stops

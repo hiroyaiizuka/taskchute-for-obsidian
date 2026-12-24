@@ -16,6 +16,10 @@ import { parseCursorSnapshotRevision, parseTaskLogSnapshot } from '@/utils/execu
 import { MonthSyncCoordinator } from './MonthSyncCoordinator'
 import { isStateBackupPath, isWholeJson, stateBackupPathFor } from './MonthBackupSet'
 import { t } from '@/i18n'
+import { isMissingPathError } from '@/utils/missingPath'
+
+// A listing may omit hidden folders, so these known access failures never count as absence.
+const ACCESS_FAILURE = /\bE(?:ACCES|PERM|IO|BUSY|AGAIN|MFILE|NFILE|TIMEDOUT)\b/
 
 export interface BackupEntry {
   path: string
@@ -38,6 +42,7 @@ export interface BackupPreview {
 interface QuarantinedDeltaFile {
   originalPath: string
   quarantinePath: string
+  retained: string
 }
 
 export class BackupRestoreService {
@@ -70,14 +75,9 @@ export class BackupRestoreService {
    * month with no execution log has only the day state.
    */
   async restoreFromBackup(monthKey: string, backupPath: string): Promise<void> {
-    const stateOnly = isStateBackupPath(backupPath)
-    const statePath = stateOnly ? backupPath : stateBackupPathFor(backupPath)
-    // Read the day-state half before writing anything, so a set whose day
-    // state cannot be read fails without putting back its execution log.
-    const state = stateOnly || (await this.backupExists(statePath)) ? await this.readDayStateBackup(statePath) : null
-    if (!stateOnly) {
-      await this.restoreExecutionLog(monthKey, backupPath)
-    }
+    const state = isStateBackupPath(backupPath)
+      ? await this.readDayStateBackup(backupPath)
+      : await this.restoreExecutionLog(monthKey, backupPath)
     if (state !== null) {
       await this.restoreDayState(monthKey, state)
     }
@@ -92,7 +92,7 @@ export class BackupRestoreService {
     return raw
   }
 
-  private async backupExists(path: string): Promise<boolean> {
+  private async fileExists(path: string): Promise<boolean> {
     const adapter = this.plugin.app.vault.adapter as { exists?: (path: string) => Promise<boolean> }
     if (typeof adapter.exists === 'function') return adapter.exists(path)
     return this.plugin.app.vault.getAbstractFileByPath(path) instanceof TFile
@@ -124,17 +124,20 @@ export class BackupRestoreService {
     }
   }
 
-  private async restoreExecutionLog(monthKey: string, backupPath: string): Promise<void> {
-    await MonthSyncCoordinator.withMonthLock(monthKey, async () => {
+  private async restoreExecutionLog(monthKey: string, backupPath: string): Promise<string | null> {
+    return MonthSyncCoordinator.withRestore(monthKey, async lines => {
+      const statePath = stateBackupPathFor(backupPath)
+      const state = await this.fileExists(statePath) ? await this.readDayStateBackup(statePath) : null
       const adapter = this.plugin.app.vault.adapter
       const backupContent = await adapter.read(backupPath)
       const snapshot = this.parseBackupSnapshot(backupContent, backupPath)
       const expectedRevision = await this.resolveExpectedRevision(monthKey, snapshot.meta?.revision ?? 0)
       const quarantineId = this.createRestoreQuarantineId(monthKey)
-      const quarantinedDeltaFiles = await this.quarantineDeltaFilesForMonth(monthKey, quarantineId)
-
-      let restoreQuarantinedRequired = true
+      const files: QuarantinedDeltaFile[] = []
       try {
+        await this.quarantineDeltaFilesForMonth(monthKey, quarantineId, lines, files)
+        // The backup's offsets address streams that have just been replaced.
+        if (snapshot.meta) snapshot.meta.processedCursor = {}
         try {
           await this.snapshotWriter.writeWithConflictDetection(monthKey, snapshot, expectedRevision)
         } catch (error) {
@@ -152,13 +155,12 @@ export class BackupRestoreService {
 
         // Rebuild records for all dates in the restored snapshot
         await this.rebuildRecordsForMonth(snapshot)
-        await this.cleanupQuarantinedDeltaFiles(quarantinedDeltaFiles)
-        restoreQuarantinedRequired = false
-      } finally {
-        if (restoreQuarantinedRequired) {
-          await this.restoreQuarantinedDeltaFiles(quarantinedDeltaFiles)
-        }
+      } catch (error) {
+        await MonthSyncCoordinator.withInboxLock(monthKey, () => this.restoreQuarantinedDeltaFiles(files))
+        throw error
       }
+      await this.cleanupQuarantinedDeltaFiles(files)
+      return state
     })
   }
 
@@ -262,97 +264,124 @@ export class BackupRestoreService {
     }
   }
 
-  private async quarantineDeltaFilesForMonth(monthKey: string, quarantineId: string): Promise<QuarantinedDeltaFile[]> {
-    const quarantined: QuarantinedDeltaFile[] = []
-    const base = this.plugin.pathManager.getLogDataPath()
-    const inboxPaths = [
-      normalizePath(`${base}/${LOG_INBOX_FOLDER}`),
-      normalizePath(`${base}/${LOG_INBOX_LEGACY_FOLDER}`),
-    ]
-
-    for (const inboxPath of inboxPaths) {
-      await this.quarantineDeltaFilesInInbox(inboxPath, monthKey, quarantineId, quarantined)
-    }
-
-    return quarantined
-  }
-
-  private async quarantineDeltaFilesInInbox(
-    inboxPath: string,
+  private async quarantineDeltaFilesForMonth(
     monthKey: string,
     quarantineId: string,
-    quarantined: QuarantinedDeltaFile[],
+    lines: ReadonlySet<string>,
+    files: QuarantinedDeltaFile[],
   ): Promise<void> {
-    const root = this.plugin.app.vault.getAbstractFileByPath(inboxPath)
-    if (!root || !(root instanceof TFolder)) {
-      return
-    }
-
-    const targetFileNames = new Set([
-      `${monthKey}.jsonl`,
-      `${monthKey}.archived.jsonl`,
-    ])
-
-    for (const deviceFolder of root.children) {
-      if (!(deviceFolder instanceof TFolder)) continue
-
-      for (const file of deviceFolder.children) {
-        if (!(file instanceof TFile)) continue
-        if (!targetFileNames.has(file.name)) continue
-
-        try {
-          const content = await this.readFileContent(file.path)
-          if (content === null) {
-            continue
-          }
-          const quarantinePath = this.buildQuarantinePath(quarantineId, file.path)
+    const { adapter } = this.plugin.app.vault
+    const base = this.plugin.pathManager.getLogDataPath()
+    for (const folder of [LOG_INBOX_FOLDER, LOG_INBOX_LEGACY_FOLDER]) {
+      const inbox = normalizePath(`${base}/${folder}`)
+      for (const originalPath of await this.monthDeltaPaths(inbox, monthKey)) {
+        await MonthSyncCoordinator.withInboxLock(monthKey, async () => {
+          const content = await this.unlessMissing(originalPath, () => adapter.read(originalPath))
+          if (content === null) return
+          const retained = lines.size ? content.split(/\r?\n/u).filter(line => lines.has(line)).join('\n') : ''
+          const remaining = retained ? retained + '\n' : ''
+          if (remaining && remaining === content) return
+          const quarantinePath = this.buildQuarantinePath(quarantineId, originalPath)
           await this.ensureParentFolderExists(quarantinePath)
-          await this.writeFileContent(quarantinePath, content)
-          quarantined.push({ originalPath: file.path, quarantinePath })
+          await adapter.write(quarantinePath, content)
+          files.push({ originalPath, quarantinePath, retained: remaining })
+          if (remaining) await adapter.write(originalPath, remaining)
+          else await this.unlessMissing(originalPath, () => this.trashDelta(originalPath))
+        })
+      }
+    }
+  }
 
-          // Reconcile側から見えないように元deltaはinboxから除去する
-          await this.plugin.app.fileManager.trashFile(file)
-        } catch (error) {
-          console.warn('[BackupRestoreService] Failed to quarantine delta file', file.path, error)
+  private async monthDeltaPaths(inbox: string, monthKey: string): Promise<Set<string>> {
+    const { vault } = this.plugin.app
+    const paths = new Set<string>()
+    const collect = (path: string) => {
+      if (path.endsWith(`/${monthKey}.jsonl`) || path.endsWith(`/${monthKey}.archived.jsonl`)) paths.add(path)
+    }
+    const root = vault.getAbstractFileByPath(inbox)
+    if (root instanceof TFolder) {
+      for (const device of root.children) {
+        if (!(device instanceof TFolder)) continue
+        for (const file of device.children) {
+          if (file instanceof TFile) collect(file.path)
         }
       }
     }
+
+    // Reconciliation also sees unindexed files, including the legacy hidden inbox.
+    const { adapter } = vault
+    if (typeof adapter.list !== 'function') return paths
+    const listing = await this.unlessMissing(inbox, () => adapter.list(inbox))
+    for (const folder of listing?.folders ?? []) {
+      const device = await this.unlessMissing(folder, () => adapter.list(folder))
+      for (const path of device?.files ?? []) collect(path)
+    }
+    return paths
+  }
+
+  /** Runs `action`, or returns null when it failed because `path` is confirmed to be gone. */
+  private async unlessMissing<T>(path: string, action: () => Promise<T>): Promise<T | null> {
+    try {
+      return await action()
+    } catch (error) {
+      if (await this.isConfirmedMissing(path, error)) return null
+      throw error
+    }
+  }
+
+  private async isConfirmedMissing(path: string, error: unknown): Promise<boolean> {
+    const adapter = this.plugin.app.vault.adapter as { exists?: (path: string) => Promise<boolean> }
+    if (typeof adapter.exists !== 'function') return isMissingPathError(error)
+    const { code, message } = error as { code?: unknown; message?: unknown }
+    if (ACCESS_FAILURE.test(`${String(code)} ${String(message)}`)) return false
+    if (await adapter.exists(path)) return false
+    // exists() also answers false when the access itself fails, so that alone proves nothing.
+    return isMissingPathError(error) || this.isGoneFromListing(path)
+  }
+
+  /** Whether the nearest readable folder above `path`, up to the log folder, no longer lists it. */
+  private async isGoneFromListing(path: string): Promise<boolean> {
+    if (!path.startsWith(`${normalizePath(this.plugin.pathManager.getLogDataPath())}/`)) return false
+    const parent = path.slice(0, path.lastIndexOf('/'))
+    const nameOf = (entry: string) => entry.slice(entry.lastIndexOf('/') + 1).toLowerCase()
+    try {
+      const { files, folders } = await this.plugin.app.vault.adapter.list(parent)
+      return ![...files, ...folders].some(entry => nameOf(entry) === nameOf(path))
+    } catch {
+      return this.isGoneFromListing(parent)
+    }
+  }
+
+  private async trashDelta(path: string): Promise<void> {
+    const { vault, fileManager } = this.plugin.app
+    const file = vault.getAbstractFileByPath(path)
+    if (file instanceof TFile) await fileManager.trashFile(file)
+    else await vault.adapter.trashLocal(path)
   }
 
   private async restoreQuarantinedDeltaFiles(files: QuarantinedDeltaFile[]): Promise<void> {
+    const { adapter } = this.plugin.app.vault
     for (const file of files) {
-      let restoredToOriginal = false
       try {
-        const quarantinedContent = await this.readFileContent(file.quarantinePath)
-        if (quarantinedContent === null) {
-          continue
+        const original = await adapter.read(file.quarantinePath)
+        // exists() also answers false when the access itself fails, so it only counts once the read has failed.
+        const current = await adapter.read(file.originalPath).catch(async (error: unknown) => {
+          if (await this.fileExists(file.originalPath)) throw error
+          return ''
+        })
+        // The retained rows already occur in the copy. Merge only subsequent appends.
+        const tail = !current.startsWith(original) && current.startsWith(file.retained)
+          ? current.slice(file.retained.length) : current
+        const merged = this.mergeRollbackDeltaContent(original, tail)
+        if (merged !== current) {
+          await this.ensureParentFolderExists(file.originalPath)
+          await adapter.write(file.originalPath, merged)
         }
-
-        const existingOriginal = this.plugin.app.vault.getAbstractFileByPath(file.originalPath)
-        const currentContent = existingOriginal instanceof TFile
-          ? await this.readFileContent(file.originalPath)
-          : null
-        const mergedContent = this.mergeRollbackDeltaContent(quarantinedContent, currentContent)
-
-        await this.ensureParentFolderExists(file.originalPath)
-        await this.writeFileContent(file.originalPath, mergedContent)
-        restoredToOriginal = true
       } catch (error) {
-        console.warn('[BackupRestoreService] Failed to restore quarantined delta file', file, error)
-      }
-
-      if (!restoredToOriginal) {
+        console.warn('[BackupRestoreService] Failed to restore quarantined delta file', file.quarantinePath, error)
         continue
       }
-
-      const quarantinedFile = this.plugin.app.vault.getAbstractFileByPath(file.quarantinePath)
-      if (quarantinedFile && quarantinedFile instanceof TFile) {
-        try {
-          await this.plugin.app.fileManager.trashFile(quarantinedFile)
-        } catch (error) {
-          console.warn('[BackupRestoreService] Failed to cleanup quarantined delta file', file.quarantinePath, error)
-        }
-      }
+      await this.cleanupQuarantinedDeltaFiles([file])
     }
   }
 
@@ -380,12 +409,8 @@ export class BackupRestoreService {
 
   private async cleanupQuarantinedDeltaFiles(files: QuarantinedDeltaFile[]): Promise<void> {
     for (const file of files) {
-      const quarantinedFile = this.plugin.app.vault.getAbstractFileByPath(file.quarantinePath)
-      if (!quarantinedFile || !(quarantinedFile instanceof TFile)) {
-        continue
-      }
       try {
-        await this.plugin.app.fileManager.trashFile(quarantinedFile)
+        await this.trashDelta(file.quarantinePath)
       } catch (error) {
         console.warn('[BackupRestoreService] Failed to cleanup quarantined delta file after restore', file.quarantinePath, error)
       }
@@ -414,19 +439,6 @@ export class BackupRestoreService {
     }
     const parentPath = normalized.slice(0, lastSlash)
     await this.plugin.pathManager.ensureFolderExists(parentPath)
-  }
-
-  private async readFileContent(path: string): Promise<string | null> {
-    const adapter = this.plugin.app.vault.adapter as { read?: (path: string) => Promise<string> }
-    if (!adapter || typeof adapter.read !== 'function') {
-      return null
-    }
-    try {
-      return await adapter.read(path)
-    } catch (error) {
-      console.warn('[BackupRestoreService] Failed to read file content', path, error)
-      return null
-    }
   }
 
   private normalizeTaskExecutions(input: unknown): Record<string, TaskLogEntry[]> {
@@ -486,14 +498,6 @@ export class BackupRestoreService {
       }
     }
     return normalized
-  }
-
-  private async writeFileContent(path: string, content: string): Promise<void> {
-    const adapter = this.plugin.app.vault.adapter as { write?: (path: string, data: string) => Promise<void> }
-    if (!adapter || typeof adapter.write !== 'function') {
-      return
-    }
-    await adapter.write(path, content)
   }
 
   private async clearHeatmapCacheForYear(year: string): Promise<void> {

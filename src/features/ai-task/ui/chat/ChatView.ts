@@ -1,4 +1,4 @@
-import { ItemView, Menu, Notice, type App, type WorkspaceLeaf } from 'obsidian'
+import { ItemView, Menu, Notice, debounce, type App, type WorkspaceLeaf } from 'obsidian'
 import { getCurrentLocale, t } from '@/i18n'
 import { VIEW_TYPE_AI_CHAT, type TaskChuteSettings } from '@/types'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
@@ -58,6 +58,8 @@ export interface ChatViewHost {
   /** Asks for a new project; `onCreated` gets its note. */
   createProject(onCreated: (path: string) => void): void
   openNote(path: string): void
+  /** The dialog that a project's instructions are written in; undefined where they cannot be. */
+  editProject(path: string): void
   bots?(): ChatBots | undefined
   /** The chats of the vault's projects, of every device. */
   sharedChats?(): SharedChatStore | undefined
@@ -125,6 +127,7 @@ export class ChatView extends ItemView {
   async onOpen(): Promise<void> {
     this.contentEl.empty()
     this.contentEl.addClass('ai-chat')
+    this.registerEvent(this.host.app.metadataCache.on('changed', () => this.rereadPassed()))
     this.list = new ChatList(this.contentEl, {
       active: () => this.activeChats(),
       history: () => this.manager?.getSessionHistory(),
@@ -522,25 +525,46 @@ export class ChatView extends ItemView {
     }
   }
 
-  private instructionsOf(conversation: ChatConversation): string | undefined {
-    return this.originOf(this.shownRecord(), conversation).instructions
+  /** The project of a chat that nothing was sent in yet, while it has no instructions to hand over. */
+  private projectToInstruct(conversation: ChatConversation): string | undefined {
+    const { project, passed } = this.shownRecord()?.origin ?? {}
+    return hasMessages(conversation) || passed?.some(({ kind }) => kind === 'instructions') ? undefined : project
   }
 
-  /** Over the messages: when a past chat was started, and that the project's instructions were handed over. */
+  /** The notes that will be handed over may have been written or changed. */
+  private readonly rereadPassed = debounce(() => {
+    const record = this.shownRecord()
+    if (record?.origin?.project === undefined || !this.conversation || hasMessages(this.conversation)) return
+    void this.manager?.readInstructions(record).then(() => this.scheduleDraw())
+  }, 300)
+
+  /** Over the messages: when a past chat was started, and what the AI was given of the project. */
   private drawStart(el: HTMLElement, conversation: ChatConversation): void {
     const record = this.shownRecord()
-    const instructions = this.instructionsOf(conversation)
+    const { passed = [] } = this.originOf(record, conversation)
+    const project = this.projectToInstruct(conversation)
     el.empty()
     const startedAt = record ? undefined : this.manager?.getChatThreads()?.find(conversation.host, conversation.sessionId)?.startedAt
     if (startedAt !== undefined) el.createDiv({ cls: 'ai-chat__started', text: dayAndTime(startedAt) })
     const bot = record ? this.shownBot() : undefined
     const lastRun = bot && this.host.bots?.()?.lastRun(bot.room)
     if (lastRun) el.createDiv({ cls: 'ai-chat__started', text: lastRun })
-    if (instructions === undefined) return
-    const passed = el.createEl('button', { cls: 'clickable-icon ai-chat__instructions', attr: { type: 'button' } })
-    createIconSpan(passed, 'file-text')
-    passed.createSpan({ text: t('aiChat.instructionsPassed', 'Instructions passed') })
-    passed.addEventListener('click', () => this.host.openNote(instructions))
+    if (passed.length > 0) {
+      const row = el.createDiv({ cls: 'ai-chat__passed' })
+      row.createSpan({ text: t('aiChat.passed', 'Given to the AI') })
+      for (const { kind, path } of passed) {
+        const name = path.slice(path.lastIndexOf('/') + 1)
+        const note = row.createEl('button', { cls: 'clickable-icon', attr: { type: 'button', 'aria-label': path } })
+        createIconSpan(note, kind === 'goal' ? 'target' : 'file-text')
+        note.createSpan({ text: kind === 'goal' ? name.replace(/\.md$/u, '') : name })
+        note.addEventListener('click', () => this.host.openNote(path))
+      }
+    }
+    if (project !== undefined) {
+      const row = el.createDiv({ cls: 'ai-chat__passed' })
+      row.createSpan({ text: t('aiChat.noInstructions', 'No instructions yet') })
+      textButton(row, t('aiChat.writeInstructions', 'Write'), () => this.host.editProject(project))
+    }
   }
 
   /** A chat about a project has no name until something is sent. */
@@ -588,9 +612,9 @@ export class ChatView extends ItemView {
     const activity = chatActivity(conversation)
     const live = this.shown?.kind === 'run' && conversation.phase.kind !== 'ended'
     screen.stateEl.className = `ai-chat__state is-${activity !== 'idle' ? activity : this.resuming ? 'working' : live ? 'idle' : 'none'}`
-    const instructions = this.instructionsOf(conversation) ?? ''
-    if (screen.drawnStart !== instructions) {
-      screen.drawnStart = instructions
+    const start = JSON.stringify([this.originOf(this.shownRecord(), conversation).passed, this.projectToInstruct(conversation)])
+    if (screen.drawnStart !== start) {
+      screen.drawnStart = start
       this.drawStart(screen.messages.startEl, conversation)
     }
     screen.messages.render()
@@ -631,7 +655,7 @@ export class ChatView extends ItemView {
   private drawQueue(conversation: ChatConversation, el: HTMLElement): void {
     // Left alone while it stays the same, so that its buttons can be pressed.
     const waits = conversation.queue.length > 0 && conversation.phase.kind === 'idle'
-    const state = JSON.stringify([conversation.queue.map(({ id }) => id), waits])
+    const state = JSON.stringify([conversation.queue.map((draft) => [draft.id, conversation.canSendNow(draft)]), waits])
     if (state === el.dataset['drawn']) return
     el.dataset['drawn'] = state
     el.empty()
@@ -639,6 +663,9 @@ export class ChatView extends ItemView {
       const row = el.createDiv({ cls: 'ai-chat__queued' })
       row.createSpan({ cls: 'ai-chat__queued-label', text: t('aiChat.sendLater', 'Send later') })
       row.createSpan({ cls: 'ai-chat__queued-text', text: draft.text || draft.attachments.map(({ name }) => name).join(', ') })
+      if (conversation.canSendNow(draft)) {
+        textButton(row, t('aiChat.sendNow', 'Send now'), () => void conversation.sendNow(draft.id), 'ai-chat__queued-send')
+      }
       iconButton(row, 'pencil', t('aiChat.edit', 'Edit'), () => {
         const taken = conversation.unqueue(draft.id)
         if (taken) this.screen?.composer.restore(taken)

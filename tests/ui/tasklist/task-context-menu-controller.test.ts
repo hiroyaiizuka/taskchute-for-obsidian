@@ -90,6 +90,7 @@ const createHost = (
   deleteRoutineTask: jest.fn().mockResolvedValue(undefined),
   deleteNonRoutineTask: jest.fn().mockResolvedValue(undefined),
   hasExecutionHistory: jest.fn().mockResolvedValue(false),
+  showDeleteConfirmDialog: jest.fn().mockResolvedValue({}),
   ...overrides,
 })
 
@@ -105,6 +106,9 @@ const createInstance = (overrides: InstanceOverrides = {}): TaskInstance =>
     slotKey: 'none',
     ...overrides,
   } as unknown as TaskInstance)
+
+/** The menu does not wait for the dialog's answer. */
+const settle = () => new Promise((resolve) => setTimeout(resolve))
 
 describe('TaskContextMenuController', () => {
   beforeEach(() => {
@@ -164,9 +168,23 @@ describe('TaskContextMenuController', () => {
 
     await duplicateItem?.handler?.()
     await deleteItem?.handler?.()
+    await settle()
 
     expect(host.duplicateInstance).toHaveBeenCalledWith(instance)
-    expect(deleteRoutineTask).toHaveBeenCalledWith(instance)
+    expect(deleteRoutineTask).toHaveBeenCalledWith(instance, {})
+  })
+
+  it('deletes nothing when the dialog is cancelled', async () => {
+    const host = createHost({ showDeleteConfirmDialog: jest.fn().mockResolvedValue(null) })
+    const instance = createInstance()
+
+    new TaskContextMenuController(host).show(new MouseEvent('contextmenu'), instance)
+    await getMenuInstance().items.find((item) => item.title === 'Delete task')?.handler?.()
+    await settle()
+
+    expect(host.showDeleteConfirmDialog).toHaveBeenCalledWith(instance)
+    expect(host.deleteRoutineTask).not.toHaveBeenCalled()
+    expect(host.deleteNonRoutineTask).not.toHaveBeenCalled()
   })
 
   it('falls back to non-routine delete when no history', async () => {
@@ -182,6 +200,7 @@ describe('TaskContextMenuController', () => {
     const menu = getMenuInstance()
     const deleteItem = menu.items.find((item) => item.title === 'Delete task')
     await deleteItem?.handler?.()
-    expect(deleteNonRoutineTask).toHaveBeenCalledWith(instance)
+    await settle()
+    expect(deleteNonRoutineTask).toHaveBeenCalledWith(instance, {})
   })
 })
