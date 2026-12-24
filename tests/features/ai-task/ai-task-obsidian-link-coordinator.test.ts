@@ -83,9 +83,10 @@ function createHost(instances: TaskInstance[]): {
     AiTaskObsidianLinkCoordinatorHost['stopLinkedAiTask']
   >
 } {
-  const startLinkedAiTask: jest.MockedFunction<
-    AiTaskObsidianLinkCoordinatorHost['startLinkedAiTask']
-  > = jest.fn(async (target) => {
+  const startLinkedAiTask = jest.fn<
+    Promise<TaskInstance | null>,
+    [target: TaskInstance, source: TaskInstance]
+  >(async (target) => {
     target.state = 'running'
     return target
   })
