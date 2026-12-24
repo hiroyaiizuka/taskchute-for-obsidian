@@ -1,4 +1,4 @@
-import { Platform, type App, type Workspace, type WorkspaceLeaf, type WorkspaceSplit } from 'obsidian'
+import { Platform, View, type App, type Workspace, type WorkspaceLeaf, type WorkspaceSplit } from 'obsidian'
 
 /** The core plugin, and the type of the views it opens. */
 const WEB_VIEWER = 'webviewer'
@@ -24,68 +24,96 @@ export function isWebViewerOn(app: App): boolean {
 }
 
 /**
- * Shows `url` in a Web viewer tab to the right of `beside`, without taking the
- * focus. `fronted` holds the tab groups this start has already brought a tab
- * to the front of; a later URL stays behind that one.
+ * Shows `url` in a Web viewer tab to the right of `beside`, and leaves the
+ * person where they are. `shown` holds the tabs this start has shown so far;
+ * the first of them in a tab group stays in front.
  */
 export function openUrlBeside(
   workspace: Workspace,
   url: string,
   beside: WorkspaceLeaf,
-  fronted: Set<unknown>,
+  shown: Set<WorkspaceLeaf>,
 ): Promise<void> {
   const opened = lastOpened.then(async () => {
     const { href } = new URL(url)
-    const leaf = findTab(workspace, href, beside) ?? (await openTab(workspace, href, beside))
-    if (fronted.has(leaf.parent)) return
-    await workspace.revealLeaf(leaf)
-    fronted.add(leaf.parent)
+    const groups = groupsToShowIn(workspace, beside)
+    const from = currentLeaf(workspace)
+    // Making a tab moves the person to it.
+    const goBack = () => {
+      const current = currentLeaf(workspace)
+      if (from && current && shown.has(current)) workspace.setActiveLeaf(from, { focus: false })
+    }
+    const found = findTab(workspace, href, groups, shown)
+    const leaf =
+      found ??
+      (groups[0]
+        ? workspace.createLeafInParent(groups[0] as unknown as WorkspaceSplit, groups[0].children.length)
+        : workspace.createLeafBySplit(beside, 'vertical'))
+    shown.add(leaf)
+    try {
+      // Empty until the tab has loaded what it was asked for.
+      const current = leaf.getViewState().state?.url
+      if (!found || (current && current !== href)) {
+        await leaf.setViewState({ type: WEB_VIEWER, state: { url: href, navigate: true } })
+      }
+      openedFor.set(leaf, href)
+      // Every time: a new tab comes to the front, and a page hidden too early never loads.
+      await workspace.revealLeaf([...shown].find((tab) => tab.parent === leaf.parent) ?? leaf)
+      // Going back to a tab of this very group would hide the page.
+      if (from?.parent !== leaf.parent) goBack()
+    } catch (error) {
+      goBack()
+      shown.delete(leaf)
+      if (!found) leaf.detach()
+      throw error
+    }
   })
   lastOpened = opened.catch(() => undefined)
   return opened
 }
 
-function findTab(workspace: Workspace, href: string, beside: WorkspaceLeaf): WorkspaceLeaf | undefined {
+function currentLeaf(workspace: Workspace): WorkspaceLeaf | undefined {
+  return workspace.getActiveViewOfType(View)?.leaf
+}
+
+/** The tab that shows `href` now, else the one opened for it. */
+function findTab(
+  workspace: Workspace,
+  href: string,
+  groups: LayoutNode[],
+  shown: Set<WorkspaceLeaf>,
+): WorkspaceLeaf | undefined {
   const tabs = workspace
     .getLeavesOfType(WEB_VIEWER)
-    .filter((leaf) => leaf.parent !== beside.parent)
-    .filter((leaf) => openedFor.get(leaf) === href || leaf.getViewState().state?.url === href)
-  return tabs.find((leaf) => leaf.getContainer() === beside.getContainer()) ?? tabs[0]
+    .filter((leaf) => groups.includes(leaf.parent as unknown as LayoutNode))
+  return (
+    // One this start has shown may be on its way to another URL.
+    tabs.find((leaf) => !shown.has(leaf) && leaf.getViewState().state?.url === href) ??
+    tabs.find((leaf) => openedFor.get(leaf) === href)
+  )
 }
 
-async function openTab(workspace: Workspace, href: string, beside: WorkspaceLeaf): Promise<WorkspaceLeaf> {
-  const group = groupToOpenIn(workspace, beside)
-  const leaf = group
-    ? workspace.createLeafInParent(group as unknown as WorkspaceSplit, group.children.length)
-    : workspace.createLeafBySplit(beside, 'vertical')
-  try {
-    await leaf.setViewState({ type: WEB_VIEWER, state: { url: href, navigate: true } })
-  } catch (error) {
-    leaf.detach()
-    throw error
-  }
-  openedFor.set(leaf, href)
-  return leaf
-}
-
-/** The tab group to open in, or null to split `beside`. */
-function groupToOpenIn(workspace: Workspace, beside: WorkspaceLeaf): LayoutNode | null {
+/** The tab groups whose pages are used again. A new tab goes in the first, or in a split when there is none. */
+function groupsToShowIn(workspace: Workspace, beside: WorkspaceLeaf): LayoutNode[] {
   const root = beside.getRoot()
-  if (root !== workspace.leftSplit && root !== workspace.rightSplit) return groupToTheRight(beside)
+  if (root !== workspace.leftSplit && root !== workspace.rightSplit) return groupsToTheRight(beside)
   const main = workspace.getMostRecentLeaf(workspace.rootSplit)
   if (!main) throw new Error('The main area has no tab to open beside')
-  return main.parent as unknown as LayoutNode
+  return [main.parent as unknown as LayoutNode, ...groupsIn(workspace.rootSplit as unknown as LayoutNode)]
 }
 
-function groupToTheRight(leaf: WorkspaceLeaf): LayoutNode | null {
+/** Nearest first. */
+function groupsToTheRight(leaf: WorkspaceLeaf): LayoutNode[] {
   const container = leaf.getContainer() as unknown as LayoutNode
+  const groups: LayoutNode[] = []
   for (let node = leaf.parent as unknown as LayoutNode; node !== container; node = node.parent) {
     const { children, direction } = node.parent
-    let next = direction === 'vertical' ? children[children.indexOf(node) + 1] : undefined
-    if (!next) continue
-    // A split there may hold more splits; only a tab group's children have none of their own.
-    while (next.children[0]?.children) next = next.children[0]
-    return next
+    if (direction === 'vertical') groups.push(...children.slice(children.indexOf(node) + 1).flatMap(groupsIn))
   }
-  return null
+  return groups
+}
+
+/** Only a tab group's children have no children of their own. */
+function groupsIn(node: LayoutNode): LayoutNode[] {
+  return node.children[0]?.children ? node.children.flatMap(groupsIn) : [node]
 }

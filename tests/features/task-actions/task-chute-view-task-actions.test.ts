@@ -171,6 +171,7 @@ describe('TaskChuteView task actions', () => {
     const inst = humanTask({ task_actions: [{ type: 'open_url', url: 'https://a.example/', open_in: 'right' }] })
     view.taskInstances = [inst]
     await view.startInstance(inst)
+    await workspace.settled()
     expect(workspace.shown()).toBe('list 1*')
     expect(workspace.shown(popout)).toBe('list 2* | https://a.example/*')
   })

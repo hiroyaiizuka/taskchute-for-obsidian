@@ -30,7 +30,11 @@ function setup(webViewer: WebViewer = { enabled: true }) {
     starter: { start: startAiTask } as unknown as TaskActionAiTaskStarter,
   })
   workspace.activeLeaf = list
-  return { workspace, list, startAiTask, start: (...actions: TaskAction[]) => runner.run(actions) }
+  const start = async (...actions: TaskAction[]) => {
+    await runner.run(actions)
+    await workspace.settled()
+  }
+  return { workspace, list, startAiTask, start }
 }
 
 /** The list alone in the main area. */
@@ -53,12 +57,13 @@ describe('opening a URL to the right of the task list', () => {
   })
 
   test('splits once, and the next URL joins that split as a tab', async () => {
-    const { workspace, list, start } = listAlone()
+    const { workspace, start } = listAlone()
     await start(right(A))
     expect(workspace.shown()).toBe(`list* | ${A}*`)
     await start(right(B))
     expect(workspace.shown()).toBe(`list* | ${A} ${B}*`)
-    expect(workspace.activeLeaf).toBe(list)
+    expect(workspace.visits).toEqual([A, B])
+    expect(workspace.activeLeaf?.label).toBe('list')
     expect(open).not.toHaveBeenCalled()
   })
 
@@ -79,25 +84,115 @@ describe('opening a URL to the right of the task list', () => {
     expect(workspace.shown()).toBe(`note* | ((list* | ${A}*) / log*)`)
   })
 
-  test('brings a tab that already shows the URL to the front instead of opening it again', async () => {
+  test('the person stays where they were, in the list or not', async () => {
     const { workspace, list, start } = setup()
-    const page = workspace.leaf('webviewer', A)
-    workspace.rootSplit.insert(0, new Tabs([workspace.leaf('note'), page]))
+    const [note, log] = [workspace.leaf('note'), workspace.leaf('log')]
+    workspace.rootSplit.insert(0, new Tabs([note]))
     workspace.rootSplit.insert(1, new Tabs([list]))
-    await start(right('https://a.example'))
-    expect(workspace.shown()).toBe(`note ${A}* | list*`)
+    workspace.leftSplit.insert(0, new Tabs([log]))
+    for (const [index, here] of [list, note, log].entries()) {
+      workspace.activeLeaf = here
+      await start(right(`https://new.example/${index}`), right(`https://new.example/${index}/b`))
+      expect(workspace.activeLeaf?.label).toBe(here.label)
+    }
   })
 
-  test('finds the tab it opened after a redirect and after the page moved on', async () => {
+  test('a person who goes elsewhere while the page opens is not taken back', async () => {
+    const { workspace, start } = listAlone()
+    const note = workspace.leaf('note')
+    workspace.rootSplit.insert(0, new Tabs([note]))
+    let load = () => {}
+    workspace.waitsFor.set(A, new Promise((resolve) => (load = resolve)))
+    const started = start(right(A))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    workspace.setActiveLeaf(note)
+    load()
+    await started
+    expect(workspace.shown()).toBe(`note* | list* | ${A}*`)
+    expect(workspace.activeLeaf?.label).toBe('note')
+  })
+
+  test('started from another screen in the tab group to the right, the page still comes to the front', async () => {
+    const { workspace, start } = listAlone()
+    const board = workspace.leaf('board')
+    workspace.rootSplit.insert(1, new Tabs([board]))
+    workspace.activeLeaf = board
+    await start(right(A), right(B))
+    expect(workspace.shown()).toBe(`list* | board ${A}* ${B}`)
+    expect([...workspace.visits].sort()).toEqual([A, B])
+  })
+
+  test('brings a tab to the right that already shows the URL to the front, however far', async () => {
+    const { workspace, start } = listAlone()
+    workspace.rootSplit.insert(1, new Tabs([workspace.leaf('note')]))
+    workspace.rootSplit.insert(
+      2,
+      new Split('horizontal', [new Tabs([workspace.leaf('tree')]), new Tabs([workspace.leaf('log'), workspace.leaf('webviewer', A)])]),
+    )
+    await start(right('https://a.example'))
+    expect(workspace.shown()).toBe(`list* | note* | (tree* / log ${A}*)`)
+    expect(workspace.visits).toEqual([])
+    expect(workspace.activeLeaf?.label).toBe('list')
+  })
+
+  test('opens to the right when the URL is only to the left, in a sidebar or in another window', async () => {
+    const { workspace, list, start } = setup()
+    const page = () => new Tabs([workspace.leaf('webviewer', A)])
+    workspace.rootSplit.insert(0, page())
+    workspace.rootSplit.insert(1, new Tabs([list]))
+    workspace.leftSplit.insert(0, page())
+    workspace.rightSplit.insert(0, page())
+    workspace.popout([page()])
+    await start(right(A))
+    expect(workspace.shown()).toBe(`${A}* | list* | ${A}*`)
+    expect(workspace.visits).toEqual([A])
+  })
+
+  test('finds the tab it opened after a redirect', async () => {
     const { workspace, start } = listAlone()
     workspace.redirects.set(A, 'https://a.example/login')
     await start(right(A))
     await start(right(B))
     await start(right(A))
     expect(workspace.shown()).toBe(`list* | https://a.example/login* ${B}`)
-    workspace.getLeavesOfType('webviewer')[1].goTo(C)
-    await start(right(B))
-    expect(workspace.shown()).toBe(`list* | https://a.example/login ${C}*`)
+  })
+
+  test('takes a tab that moved on back to the page asked for', async () => {
+    const { workspace, start } = listAlone()
+    await start(right(A))
+    workspace.getLeavesOfType('webviewer')[0].goTo(C)
+    await start(right(A))
+    expect(workspace.shown()).toBe(`list* | ${A}*`)
+  })
+
+  test('prefers the tab that shows the URL now to the one it opened for it', async () => {
+    const { workspace, start } = listAlone()
+    await start(right(A), right(B))
+    const [first, second] = workspace.getLeavesOfType('webviewer')
+    first.goTo(C)
+    second.goTo(A)
+    await start(right(A))
+    expect(workspace.shown()).toBe(`list* | ${C} ${A}*`)
+    expect(workspace.visits).toHaveLength(2)
+  })
+
+  test.each([
+    ['first', [A, C]],
+    ['last', [C, A]],
+  ])('one tab never has to show two pages of a task: the page it moved on to comes %s', async (_when, urls) => {
+    const { workspace, start } = listAlone()
+    await start(right(C))
+    workspace.getLeavesOfType('webviewer')[0].goTo(A)
+    await start(...urls.map(right))
+    expect(workspace.getLeavesOfType('webviewer').map((leaf) => leaf.label).sort()).toEqual([A, C])
+  })
+
+  test('the same URL twice in one task is one tab, asked for once', async () => {
+    const { workspace, start } = listAlone()
+    workspace.rootSplit.insert(1, new Tabs([workspace.leaf('note')]))
+    await start(right(A), right(A))
+    expect(workspace.shown()).toBe(`list* | note ${A}*`)
+    expect(workspace.visits).toEqual([A])
   })
 
   test('a tab with the URL behind the list itself is left there, and the page opens to the right', async () => {
@@ -111,6 +206,7 @@ describe('opening a URL to the right of the task list', () => {
     const { workspace, start } = listAlone()
     await start(right(A), right(B), right(C))
     expect(workspace.shown()).toBe(`list* | ${A}* ${B} ${C}`)
+    expect([...workspace.visits].sort()).toEqual([A, B, C])
     await start(right(B))
     await start(right(A), right(B), right(C))
     expect(workspace.shown()).toBe(`list* | ${A}* ${B} ${C}`)
@@ -119,14 +215,20 @@ describe('opening a URL to the right of the task list', () => {
   test('two tasks started at once share one split and one tab per URL', async () => {
     const { workspace, start } = listAlone()
     await Promise.all([start(right(A)), start(right(A)), start(right(B))])
-    expect(workspace.shown()).toBe(`list* | ${A} ${B}*`)
+    // B came to the front before A could start to load. Shown, A loads.
+    expect(workspace.shown()).toBe(`list* | webviewer ${B}*`)
+    await start(right(A))
+    expect(workspace.shown()).toBe(`list* | ${A}* ${B}`)
+    expect(workspace.visits).toEqual([B, A])
   })
 
   test('one that cannot be opened is reported, leaves no empty tab, and the next opens in front', async () => {
     const { workspace, start } = listAlone()
+    workspace.rootSplit.insert(0, new Tabs([workspace.leaf('note')]))
     workspace.failsToOpen.add(A)
     await start(right(A), right('https://'), right(B))
-    expect(workspace.shown()).toBe(`list* | ${B}*`)
+    expect(workspace.shown()).toBe(`note* | list* | ${B}*`)
+    expect(workspace.activeLeaf?.label).toBe('list')
     expect(mockNotices).toEqual([`Could not open ${A}`, 'Could not open https://'])
   })
 
@@ -138,6 +240,11 @@ describe('opening a URL to the right of the task list', () => {
       workspace.rootSplit.insert(0, new Tabs([workspace.leaf('note')]))
       await start(right(A), right(B))
       expect(workspace.shown()).toBe(`note ${A}* ${B}`)
+      expect(workspace.activeLeaf?.label).toBe('list')
+      // A page the person moved to a column of its own there is still used again.
+      workspace.rootSplit.insert(1, new Tabs([workspace.leaf('webviewer', C)]))
+      await start(right(C))
+      expect(workspace.shown()).toBe(`note ${A}* ${B} | ${C}*`)
       expect(workspace.shown(workspace[side])).toBe('list*')
     },
   )

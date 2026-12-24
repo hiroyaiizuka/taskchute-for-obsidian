@@ -24,7 +24,7 @@ export interface TaskActionRunnerDeps {
 export function createTaskActionRunner(deps: TaskActionRunnerDeps): TaskActionRunner {
   const { starter } = deps
   return new TaskActionRunner({
-    openUrl: async (url, openIn, fronted) => {
+    openUrl: async (url, openIn, shown) => {
       // With the Web viewer on, Obsidian keeps what window.open gets for
       // itself; resolveTaskActionOpener says when to go to the OS instead.
       const openWithObsidian = (target: string) => {
@@ -36,7 +36,7 @@ export function createTaskActionRunner(deps: TaskActionRunnerDeps): TaskActionRu
         return
       }
       if (opener === 'right' && isWebViewerOn(deps.app)) {
-        await openUrlBeside(deps.app.workspace, url, deps.leaf, fronted)
+        await openUrlBeside(deps.app.workspace, url, deps.leaf, shown)
         return
       }
       openWithObsidian(url)

@@ -91,7 +91,7 @@ describe('open_in', () => {
     })
   })
 
-  test('writes open_in only for the browser, so older notes stay unchanged', () => {
+  test('leaves open_in out for the Obsidian default, so older notes stay unchanged', () => {
     const frontmatter: Record<string, unknown> = {}
     applyTaskActionsToFrontmatter(frontmatter, [
       { type: 'open_url', url: 'https://zoom.us/j/1', openIn: 'browser' },
