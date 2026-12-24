@@ -227,7 +227,7 @@ describe('a message to a past chat is in one place, whatever happens until its A
     for (const step of order === 'before' ? [actions[action], end] : [end, actions[action]]) await step()
 
     const places = (): number[] => [pane.talk.filter((text) => text === 'for A').length, pane.input.value === 'for A' ? 1 : 0]
-    if (pane.isOpen && pane.screen === 'chat A' && !(outcome === 'starts' && order === 'after')) expect(places().sort()).toEqual([0, 1])
+    if (pane.isOpen && pane.screen === 'chat A') expect(places().sort()).toEqual([0, 1])
     if (!pane.manager) await pane.turnOn()
     if (!pane.isOpen) await pane.open()
     const run = pane.talks.has('run of A')
@@ -638,7 +638,7 @@ describe('while it is found out what runs in a terminal', () => {
 
   test('one that another pane has begun to stop is not asked about', async () => {
     pane.stubborn.add('shell 1')
-    pane.manager.stopRun('shell 1')
+    pane.manager?.stopRun('shell 1')
     await answer()
     expect(asked).not.toHaveBeenCalled()
   })

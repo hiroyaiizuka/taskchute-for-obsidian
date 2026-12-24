@@ -93,7 +93,7 @@ export class AgentProcess extends FakeAcpClient {
 
 /** One pane with the chats. */
 export class Pane {
-  private readonly view: ChatView & { unload(): void }
+  readonly view: ChatView & { unload(): void }
 
   constructor(world: World, host: ChatViewHost) {
     this.view = new ChatView({ app: host.app } as unknown as WorkspaceLeaf, host)
@@ -176,6 +176,8 @@ export class World {
   holding: string | null = null
   private readonly storage = new Map<string, unknown>()
   private readonly leaving: AiTaskManager[] = []
+  /** One for all panes of a window, as with Obsidian. */
+  private app = this.newApp()
   private readonly far: SharedChat = {
     id: 'far-run',
     host: 'claude',
@@ -254,6 +256,7 @@ export class World {
     this.waits.length = 0
     this.leaving.length = 0
     document.body.empty()
+    this.app = this.newApp()
     // AI that is off stays off.
     if (this.manager) this.manager = this.newManager()
     while (this.panes.length < count) this.openPane()
@@ -289,13 +292,23 @@ export class World {
     return new Promise((answer) => this.waits.push({ what, during, answer }))
   }
 
-  private host(): ChatViewHost {
-    const app = {
+  private newApp(): App {
+    return {
       vault: { adapter: {} },
-      workspace: { on: () => ({}), offref: () => undefined, getMostRecentLeaf: () => null, iterateAllLeaves: () => undefined },
+      workspace: {
+        on: () => ({}),
+        offref: () => undefined,
+        getMostRecentLeaf: () => null,
+        iterateAllLeaves: () => undefined,
+        getLeavesOfType: () => this.panes.map(({ view }) => ({ view })),
+      },
       loadLocalStorage: (key: string) => clone(this.storage.get(key)),
       saveLocalStorage: (key: string, value: unknown) => this.storage.set(key, clone(value)),
     } as unknown as App
+  }
+
+  private host(): ChatViewHost {
+    const { app } = this
     const settings = { aiTaskEnabled: true, aiTaskEnabledHosts: HOSTS, aiTaskDefaultHost: 'claude' } as unknown as TaskChuteSettings
     return {
       app,

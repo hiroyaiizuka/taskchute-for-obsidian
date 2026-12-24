@@ -24,23 +24,14 @@ jest.mock('@xterm/addon-fit', () => ({ FitAddon: jest.requireActual<typeof impor
 /**
  * What breaks now, each with the shortest order. Once one is repaired its test
  * fails: take it off here, and it is kept from then on.
- *
- * LEV-686 repairs three more, which need two answers within the same moment and
- * are in none of these orders: a message that is lost when the pane is closed, or
- * AI is turned off, before its AI has started; a chat that is opened as a past one
- * while its AI starts; and an empty chat that is ended by the next one right after
- * something was sent in it.
  */
 const KNOWN: readonly { key: string; steps: readonly Step[] }[] = [
   // A title that changes again and again keeps the row from being drawn.
   { key: '1:a tab without its terminal while a title counts up', steps: ['term', 'make', 'term', 'exit'] },
   { key: '1:no tab while it runs and a title counts up', steps: ['term', 'make', 'pane:2', 'term'] },
   // A new chat in one pane ends the empty one of the other.
-  { key: '5:lost with its tab after tab', steps: ['new', 'write', 'row:a', 'pane:2', 'new:codex'] },
   { key: '6:tab finds its chat gone with two panes', steps: ['row:a', 'new', 'pane:2', 'new:codex'] },
   { key: '6:late new takes the screen with two panes', steps: ['~new:course', 'pane:2', 'new'] },
-  // The file of the past chat is gone: so is its tab.
-  { key: '5:lost with its tab after late tab', steps: ['row:a', 'write', 'new', '~tab:0', 'disk:no'] },
   // xterm is given the old output again when it is drawn anew, and answers the questions in it.
   { key: '7:a program is answered again after open', steps: ['term', 'top', 'close'] },
   { key: '7:a program is answered again after pane:2', steps: ['term', 'top', 'pane:2'] },
@@ -63,6 +54,8 @@ const KEPT: readonly (readonly Step[])[] = [
   ['row:a', 'row:b', 'term', 'x:2', 'x:1'],
   ['row:a', 'row:b', 'x:0'],
   ['row:a', 'row:b', 'close'],
+  ['new', 'write', 'row:a', 'pane:2', 'new:codex'],
+  ['row:a', 'write', 'new', '~tab:0', 'disk:no'],
 ]
 
 const env = (name: string, otherwise: number): number => Number(process.env[`CHAT_TABS_${name}`] ?? otherwise)

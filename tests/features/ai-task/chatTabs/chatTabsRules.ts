@@ -339,8 +339,9 @@ class Run {
     const cause = draft.isSent ? 'it could not be sent' : kindOf(this.action)
     Object.assign(draft, { leftBy: null, lostTab: false, isSent: false, isCovered: false })
     if (this.isSame(draft.tab, pane.shown)) return
-    // An empty new chat that is left for another new one hands over what was being written.
-    if (!this.isEmptyChat(draft.tab) || !this.isEmptyChat(pane.shown)) {
+    // An empty new chat that is left for another new one hands over what was being written, and so does one whose file is gone.
+    const isHandedOver = this.isEmptyChat(draft.tab) || (this.isRefused && this.isGoneChat(pane, draft.tab))
+    if (!isHandedOver || !this.isEmptyChat(pane.shown)) {
       this.tell(`5:in another chat after ${cause}`, `${draft.word} of ${this.chatOf(draft.tab)} in ${this.chatOf(pane.shown)}`)
       // It may be in both now: told once.
       this.drafts = this.drafts.filter((each) => each !== draft)
