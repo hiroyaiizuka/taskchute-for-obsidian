@@ -14,7 +14,7 @@ permissions:
 # A push never cuts a measurement short; it waits. The group is named after "run"
 # in plan.json, so that Linux does not wait for a free macOS machine.
 concurrency:
-  group: lev-554-update-crash-linux
+  group: lev-554-update-crash-macos
   cancel-in-progress: false
 
 env:
