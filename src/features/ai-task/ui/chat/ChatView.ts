@@ -264,13 +264,15 @@ export class ChatView extends ItemView {
   /** The last chat with the Bot; an agent is started for a new one only once the user asks for it. */
   private showOnlyBot(room: string): void {
     this.leaveChat()
-    const last = this.lastChatWith(room, (status) => LIVE.has(status) || status === 'interrupted')
-    if (last) {
-      this.openRun(last.id)
-      return
-    }
+    if (this.showLastOf(room)) return
     const start = this.chatEl.createDiv({ cls: 'ai-chat__start' })
     textButton(start, t('aiChat.messageBot', 'Talk to the bot'), () => this.openBot(room), 'ai-chat__start-button')
+  }
+
+  private showLastOf(room: string): boolean {
+    const last = this.lastChatWith(room, (status) => LIVE.has(status) || status === 'interrupted')
+    if (last) this.openRun(last.id)
+    return last !== undefined
   }
 
   private lastChatWith(room: string, isShown: (status: AiRunRecord['status']) => boolean): AiRunRecord | undefined {
@@ -791,7 +793,7 @@ export class ChatView extends ItemView {
     this.unwatchManager =
       this.manager?.onChange((_record, change) => {
         // The chats from before a restart are read after the screen is there.
-        if (this.onlyBot !== undefined && !this.shown) this.showOnlyBot(this.onlyBot)
+        if (this.onlyBot !== undefined && !this.shown) this.showLastOf(this.onlyBot)
         this.scheduleList(change === 'persisted')
         this.scheduleDraw()
       }) ?? null
