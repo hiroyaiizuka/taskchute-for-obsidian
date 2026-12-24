@@ -388,7 +388,17 @@ async function launchOnce(options: LaunchOptions, opened?: Directories): Promise
       async reopen(this: ObsidianSession, { killed = false } = {}) {
         if (!killed) {
           const quit = new Promise((resolve) => child.once("exit", resolve))
-          await this.page.evaluate(() => window.close()).catch(() => undefined)
+          // Obsidian holds the window open while it saves, and its shell
+          // answers that question at once. With nobody listening, Playwright
+          // answers it too, too late, which fails the test.
+          this.page.on("dialog", () => undefined)
+          const closed = this.page.waitForEvent("close", { timeout: QUIT_TIMEOUT_MS })
+          await Promise.all([
+            closed,
+            this.page.evaluate(() => window.close()).catch((error: unknown) => {
+              if (!windowWasClosed(error)) throw error
+            }),
+          ])
           await Promise.race([quit, sleep(QUIT_TIMEOUT_MS)])
         }
         await browser?.close().catch(() => undefined)

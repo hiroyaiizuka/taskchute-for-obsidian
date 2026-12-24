@@ -29,8 +29,10 @@ export function isTimerTakenOver(run: AiRunRecord, runs: readonly AiRunRecord[])
 
 /**
  * Whether `timer` is the one a run was started with, and still its own. The
- * same row timed again, here or on another device, has the same id: that is
- * after Obsidian cut the run off. An earlier release may not have saved when.
+ * same row timed again has the same id, but later than the run was cut off.
+ * That is dated when Obsidian was opened again, so a timer another device
+ * started while it was closed counts as the run's own. An earlier release may
+ * not have saved the date.
  */
 export function isTimerOfRun(
   timer: { instanceId?: string; startTime: string },

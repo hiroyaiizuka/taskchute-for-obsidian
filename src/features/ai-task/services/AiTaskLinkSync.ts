@@ -110,7 +110,7 @@ export class AiTaskLinkSync {
     const manager = this.host.getAiManager?.()
     const runs = (manager?.getRuns() ?? []).filter((run) => run.taskPath === aiNote.path)
     const run =
-      runs.find((run) => run.status === 'interrupted' && run.instanceId === partner?.instanceId && !isTimerTakenOver(run, runs)) ??
+      runs.find((run) => partner && run.status === 'interrupted' && run.instanceId === partner.instanceId && !isTimerTakenOver(run, runs)) ??
       runs.find((run) => run.endedAt === undefined)
     if (run) manager?.linkTimer?.(run.id, human.instanceId)
   }

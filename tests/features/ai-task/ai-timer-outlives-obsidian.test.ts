@@ -248,6 +248,35 @@ describe('Obsidian closes while an AI task is timed', () => {
     expect(live()).toEqual([])
   })
 
+  test('an older chat saved without its row is not taken for the AI getting ready as the human task is renamed', async () => {
+    await startPair()
+    live()[0].instanceId = undefined
+    app.wait(10)
+    await reopen(10)
+    await app.stop(WRITE)
+    const { vault } = app.vault.app
+    const read = vault.cachedRead.bind(vault)
+    let goOnReading: () => void = () => undefined
+    const held = new Promise<void>((resolve) => (goOnReading = resolve))
+    jest.spyOn(vault, 'cachedRead').mockImplementation(async (file) => {
+      await held
+      return read(file)
+    })
+    const starting = app.play(WRITE)
+    await flush()
+    await app.vault.rename(WRITE, RENAMED)
+    expect(live()).toEqual([])
+    goOnReading()
+    await starting
+    await flush()
+    expect(live()).toHaveLength(1)
+    app.wait(10)
+    await reopen(10)
+
+    await app.stop(RENAMED)
+    expect(timers()).toEqual([])
+  })
+
   test('and so they are when no list was open as they started', async () => {
     app.humanRoutine('Write', 'tc-write')
     app.linkedRoutine('Review', 'tc-review', 'Write')
@@ -492,6 +521,19 @@ describe('× on a chat', () => {
     await closeChat(cutOff(RENAMED))
     expect(timers()).toEqual([])
     expect(logged()).toEqual(['Renamed 60'])
+  })
+
+  test('of a note another device renamed, its timer too, while Obsidian was closed ends both', async () => {
+    await startReport()
+    app.wait(40)
+    app.vault.renameOutside(REPORT, RENAMED)
+    app.vault.put('TaskChute/Log/running-task.json', JSON.stringify(app.timers().map((timer) => ({ ...timer, taskPath: RENAMED, taskTitle: 'Renamed' }))))
+    await reopen(20)
+    expect(timers()).toEqual(['Renamed 16 09:00'])
+    await closeChat(app.manager.getRuns()[0])
+    expect(timers()).toEqual([])
+    expect(logged()).toEqual(['Renamed 60'])
+    expect(app.manager.getRuns()).toEqual([])
   })
 
   test('of an AI whose human task was renamed since ends both', async () => {
