@@ -4711,8 +4711,17 @@ body.is-phone .taskchute-modal .modal-button-container {
     line-break: anywhere;
   }
 
-  /* Unseen without a hover, but a finger would still press it. */
+  /* Not offered at this width, not even on hover: unseen, a finger would still press it. */
   .task-item .taskchute-project-placeholder {
+    display: none;
+  }
+}
+
+/* A running row has a timer too: with every badge, the project would leave the
+   name under 40px. An AI row has no estimate, so its project is only third from
+   the end, and stays. */
+@container taskchute-list (max-width: 837px) {
+  .play-stop-button.stop ~ .task-item__main > .taskchute-project-display:nth-last-child(4) {
     display: none;
   }
 }
