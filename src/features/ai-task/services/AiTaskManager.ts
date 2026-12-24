@@ -114,6 +114,7 @@ import {
 import type { ShellForegroundProbe } from './terminal-title/ShellForegroundProbe'
 import { ShellForegroundMonitor } from './terminal-title/ShellForegroundMonitor'
 import { ShellTitleTracker } from './terminal-title/ShellTitleTracker'
+import type { ShellForegroundSample } from './terminal-title/foregroundSnapshot'
 import { CLI_ENDED_AT, CLI_EXIT_FILE_ENV, CLI_EXIT_MARKER, parseCliExit } from './cliExit'
 
 /** Events kept verbatim at the start of a run before elision kicks in */
@@ -2141,6 +2142,18 @@ export class AiTaskManager {
       this.notifyChange(record)
     }
     return record
+  }
+
+  /** What runs in a shell session right now; null when that cannot be told. */
+  async probeShell(runId: string): Promise<ShellForegroundSample | null> {
+    const transcriptPath = this.runs.get(runId)?.record.transcriptPath
+    if (!transcriptPath) return null
+    try {
+      return (await this.deps.terminal?.probeShellForeground?.([transcriptPath]))?.get(transcriptPath) ?? null
+    } catch (error) {
+      this.deps.log?.('warn', '[AiTaskManager] Could not tell what runs in a terminal', error)
+      return null
+    }
   }
 
   /** The session history, and the folder whose sessions it lists (the vault's). */
@@ -4418,7 +4431,6 @@ export class AiTaskManager {
     if (snapshots.length === 0) return
 
     let normalizedActiveState = false
-    let endsTerminals = false
     for (const snapshot of snapshots) {
       const record: AiRunRecord = {
         ...snapshot.record,
@@ -4426,9 +4438,10 @@ export class AiTaskManager {
       }
       const wasActive = wasActiveBeforeRestore(record.status)
       const dispatcher = this.deps.terminal?.dispatcher
-      // Runs are chats now: a terminal an earlier release left has no screen to show it.
+      // Runs are chats now: an agent's terminal an earlier release left has no screen to show it.
+      const hasScreen = this.deps.chat === undefined || record.host === 'shell'
       const canAttachLiveTerminal =
-        this.deps.chat === undefined &&
+        hasScreen &&
         wasActive &&
         record.mode === 'terminal' &&
         typeof record.terminalSessionId === 'string' &&
@@ -4442,7 +4455,7 @@ export class AiTaskManager {
         record.errorMessage = INTERRUPTED_RUN_ERROR_MESSAGE
         normalizedActiveState = true
       }
-      if (this.deps.chat && wasActive && record.mode === 'terminal') endsTerminals = true
+      if (!hasScreen && wasActive && record.mode === 'terminal') this.endLeftTerminal(record.terminalSessionId)
       // Only a session that is still running has something running in it.
       if (!canAttachLiveTerminal) clearShellTerminalName(record, this.shellTitles)
       // Never trust a stale pid. Persistent attach reports the broker-owned
@@ -4573,10 +4586,15 @@ export class AiTaskManager {
       }
     }
     if (normalizedActiveState) this.persistSessionStateNow()
-    if (endsTerminals) {
-      void Promise.resolve(this.deps.terminal?.dispatcher.shutdown?.()).catch((error: unknown) => {
-        this.deps.log?.('warn', '[AiTaskManager] Failed to end the terminals of an earlier release', error)
-      })
+  }
+
+  /** Ends this one only: a shutdown would take the plain terminals along, and refuse every later start. */
+  private endLeftTerminal(sessionId: string | undefined): void {
+    if (sessionId === undefined) return
+    try {
+      this.deps.terminal?.dispatcher.attach?.(sessionId, { onData: () => undefined, onExit: () => undefined }).stop()
+    } catch (error) {
+      this.deps.log?.('warn', '[AiTaskManager] Failed to end a terminal of an earlier release', error)
     }
   }
 

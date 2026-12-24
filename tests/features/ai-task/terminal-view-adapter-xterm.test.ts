@@ -196,6 +196,39 @@ describe('XtermTerminalViewAdapter (recording stub)', () => {
     expect(terminal.openedContainer).toBe(container)
   })
 
+  describe('putText()', () => {
+    const put = (text: string, bracketedPasteMode: boolean) => {
+      const adapter = createTerminalViewAdapter()
+      adapter.open(document.body.createDiv(), 80, 24)
+      const paste = jest.fn()
+      Object.assign(lastTerminal(), { modes: { bracketedPasteMode }, paste })
+      return { isPut: adapter.putText?.(text), pasted: paste.mock.calls.flat() }
+    }
+
+    test('puts a command without the line end that would run it', () => {
+      expect(put('npm install\n', true)).toEqual({ isPut: true, pasted: ['npm install'] })
+      expect(put('npm install\r\n', false)).toEqual({ isPut: true, pasted: ['npm install'] })
+    })
+
+    test('puts several lines only where the shell takes them as one paste', () => {
+      expect(put('cd app\r\nnpm install', true)).toEqual({ isPut: true, pasted: ['cd app\nnpm install'] })
+      expect(put('cd app\nnpm install', false)).toEqual({ isPut: false, pasted: [] })
+    })
+
+    test('drops what would end the paste or press a key', () => {
+      expect(put('ls\u001b[201~\u0003 -a', true).pasted).toEqual(['ls[201~ -a'])
+      expect(put('a\tb', false).pasted).toEqual(['a b'])
+    })
+
+    test('drops what cannot be seen, but not what joins an emoji', () => {
+      // A zero width space, a change of direction, a soft hyphen, a tag, and joiners between letters.
+      expect(put('rm\u200B \u202Ea\u00AD\u{E0041}\u200Db\u200D', true).pasted).toEqual(['rm ab'])
+      const files = 'cat "👨‍👩‍👧.md" "👩🏽‍💻.md" "❤️‍🔥.md"'
+      expect(put(files, true).pasted).toEqual([files])
+      expect(put('👩\u200Dx x\u200D👩', true).pasted).toEqual(['👩x x👩'])
+    })
+  })
+
   test('open() loads FitAddon, fits after attachment, and observes the container', () => {
     const adapter = createTerminalViewAdapter()
     const container = document.body.createDiv()
