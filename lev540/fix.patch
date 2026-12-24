@@ -43,10 +43,10 @@ index 9e1df1ec..8b7119a8 100644
  ## Development
  
 diff --git a/src/app/bootstrap.ts b/src/app/bootstrap.ts
-index d5cf60be..d4712e3d 100644
+index 9c162b9d..3f232cfc 100644
 --- a/src/app/bootstrap.ts
 +++ b/src/app/bootstrap.ts
-@@ -11,8 +11,8 @@ import { BotService } from "@/features/bot/BotService"
+@@ -13,8 +13,8 @@ import { BotService } from "@/features/bot/BotService"
  import { BotView } from "@/features/bot/ui/BotView"
  import { GoalTreeView } from "@/features/goal/ui/GoalTreeView"
  import { GoalsView } from "@/features/goal/ui/GoalsView"
@@ -56,7 +56,7 @@ index d5cf60be..d4712e3d 100644
  import { openCreateProject } from "@/features/project/createProjectFromDialog"
  import { openProjectInstructionsEditor, projectDisplayName } from "@/features/project/instructions/openProjectInstructionsEditor"
  import { listOpenProjects } from "@/features/project/openProjects"
-@@ -261,11 +261,7 @@ export async function bootstrapPlugin(
+@@ -263,11 +263,7 @@ export async function bootstrapPlugin(
      manager: () => plugin.aiTaskManager,
      settings: () => plugin.settings,
      resumeTask: (chat) => resumeChatTask(plugin, chat),
@@ -123,6 +123,40 @@ index 9780c1c6..d4e42bca 100644
    // snapshot is serialized once and evictions adjust a running total, so
    // shedding N snapshots no longer re-stringifies the whole state N times.
    const wrapperLength = JSON.stringify({
+diff --git a/src/features/ai-task/services/AiTaskLinkSync.ts b/src/features/ai-task/services/AiTaskLinkSync.ts
+index f963659b..8c9ef0c6 100644
+--- a/src/features/ai-task/services/AiTaskLinkSync.ts
++++ b/src/features/ai-task/services/AiTaskLinkSync.ts
+@@ -4,6 +4,7 @@ import { resolveTaskDisplayTitle } from '@/utils/taskDisplayTitle'
+ import type { AiRunRecord } from '../types'
+ import type { AiTaskManager } from './AiTaskManager'
+ import { readAiTaskConfig } from './AiTaskFrontmatterReader'
++import { isTimerTakenOver } from './taskRunOwner'
+ import {
+   matchesObsidianTaskTitle,
+   readObsidianTaskLinkConfig,
+@@ -99,14 +100,18 @@ export class AiTaskLinkSync {
+     const partner = inst.state === 'running' ? this.partnerOf(inst) : undefined
+     if (!partner?.task.file) return
+     this.renamedTimers.set(inst.instanceId, partner.task.file)
+-    this.linkRun(inst)
++    this.linkRun(inst, partner)
+   }
+ 
+-  private linkRun(human: TaskInstance): void {
++  /** Obsidian may have ended the AI of `partner`, and left its timer. */
++  private linkRun(human: TaskInstance, partner?: TaskInstance): void {
+     const aiNote = this.renamedTimers.get(human.instanceId)
+     if (!aiNote) return
+     const manager = this.host.getAiManager?.()
+-    const run = manager?.getRuns().find((run) => run.endedAt === undefined && run.taskPath === aiNote.path)
++    const runs = (manager?.getRuns() ?? []).filter((run) => run.taskPath === aiNote.path)
++    const run =
++      runs.find((run) => run.status === 'interrupted' && run.instanceId === partner?.instanceId && !isTimerTakenOver(run, runs)) ??
++      runs.find((run) => run.endedAt === undefined)
+     if (run) manager?.linkTimer?.(run.id, human.instanceId)
+   }
+ 
 diff --git a/src/features/ai-task/services/AiTaskManager.ts b/src/features/ai-task/services/AiTaskManager.ts
 index d0b3c8a8..9a03115e 100644
 --- a/src/features/ai-task/services/AiTaskManager.ts
@@ -665,7 +699,7 @@ index d0b3c8a8..9a03115e 100644
      }
      return snapshots
 diff --git a/src/features/ai-task/services/taskRunOwner.ts b/src/features/ai-task/services/taskRunOwner.ts
-index a3f205b0..7682dc74 100644
+index a3f205b0..c367ab65 100644
 --- a/src/features/ai-task/services/taskRunOwner.ts
 +++ b/src/features/ai-task/services/taskRunOwner.ts
 @@ -12,7 +12,7 @@ export interface TaskRunOwner {
@@ -677,7 +711,7 @@ index a3f205b0..7682dc74 100644
  
  /**
   * Whether a run still holds its task. A goal or project session's task ended
-@@ -22,6 +22,11 @@ export function holdsTask(run: Pick<AiRunRecord, 'status' | typeof CLI_ENDED_AT>
+@@ -22,6 +22,25 @@ export function holdsTask(run: Pick<AiRunRecord, 'status' | typeof CLI_ENDED_AT>
    return ACTIVE_STATUSES.has(run.status) && run[CLI_ENDED_AT] === undefined
  }
  
@@ -686,11 +720,25 @@ index a3f205b0..7682dc74 100644
 +  return runs.some((other) => other.instanceId === run.instanceId && other.startedAt > run.startedAt)
 +}
 +
++/**
++ * Whether `timer` is the one a run was started with, and still its own. The
++ * same row timed again, here or on another device, has the same id: that is
++ * after Obsidian cut the run off. An earlier release may not have saved when.
++ */
++export function isTimerOfRun(
++  timer: { instanceId?: string; startTime: string },
++  run: AiRunRecord,
++  runs: readonly AiRunRecord[],
++): boolean {
++  if (run.instanceId === undefined || timer.instanceId !== run.instanceId || isTimerTakenOver(run, runs)) return false
++  return run.status !== 'interrupted' || Date.parse(timer.startTime) <= (run.endedAt ?? run.startedAt)
++}
++
  /**
   * Whether the note at `taskPath` is the one `owner` was made from, renamed
   * since or not. A copy of a note has the same taskId, so the taskId counts
 diff --git a/src/features/ai-task/ui/chat/ChatView.ts b/src/features/ai-task/ui/chat/ChatView.ts
-index 84f6e1d1..e083e8b1 100644
+index eaf0246a..d3c05760 100644
 --- a/src/features/ai-task/ui/chat/ChatView.ts
 +++ b/src/features/ai-task/ui/chat/ChatView.ts
 @@ -60,7 +60,7 @@ export interface ChatViewHost {
@@ -702,7 +750,7 @@ index 84f6e1d1..e083e8b1 100644
    stop(record: AiRunRecord): Promise<void>
    openSettings(): void
    /** The projects a chat can be started in. */
-@@ -98,7 +98,7 @@ export interface OnlyBot {
+@@ -101,7 +101,7 @@ export interface OnlyBot {
  
  type Shown = { kind: 'run'; runId: string; record?: AiRunRecord } | { kind: 'past'; chat: PastChat }
  
@@ -711,7 +759,7 @@ index 84f6e1d1..e083e8b1 100644
  interface PaneChat {
    kind: 'chat'
    id: string
-@@ -112,6 +112,8 @@ interface PaneChat {
+@@ -115,6 +115,8 @@ interface PaneChat {
    draft?: ChatDraft
    /** While a past chat is being started again. */
    resuming?: boolean
@@ -720,7 +768,7 @@ index 84f6e1d1..e083e8b1 100644
  }
  
  /** A terminal that runs; its id is that of its run. */
-@@ -237,7 +239,7 @@ export class ChatView extends ItemView {
+@@ -242,7 +244,7 @@ export class ChatView extends ItemView {
        openActive: (runId) => this.openRun(runId),
        openPast: (item) => void this.openPast(item).then((opened) => opened || this.fillScreen()),
        openElsewhere: (id) => this.openElsewhere(id),
@@ -728,8 +776,8 @@ index 84f6e1d1..e083e8b1 100644
 +      close: ({ runId, title }) => void this.closeChat(title, runId),
        create: () => this.createHere(),
        createIn: (project) => this.openNew({ project }),
-       chooseProject: (button) => this.chooseProject(button),
-@@ -456,7 +458,9 @@ export class ChatView extends ItemView {
+       createForGoal: (goal, button) => this.chooseForGoal(goal, button),
+@@ -475,7 +477,9 @@ export class ChatView extends ItemView {
      const tab = this.paneTabs.find((each) => each.id === id)
      if (!tab) return
      if (tab.kind === 'chat') {
@@ -740,7 +788,7 @@ index 84f6e1d1..e083e8b1 100644
        return
      }
      if (this.closing.has(id)) return
-@@ -542,6 +546,7 @@ export class ChatView extends ItemView {
+@@ -561,6 +565,7 @@ export class ChatView extends ItemView {
      tab ??= { kind: 'chat', id: runId ?? `${conversation.host}:${sessionId ?? ''}`, host: conversation.host, title: '' }
      if (!this.paneTabs.includes(tab)) this.paneTabs.push(tab)
      this.closed = this.closed.filter((each) => each !== tab)
@@ -748,7 +796,7 @@ index 84f6e1d1..e083e8b1 100644
      return Object.assign(tab, { runId, sessionId, item: shown.kind === 'past' ? shown.chat.item : undefined })
    }
  
-@@ -768,7 +773,7 @@ export class ChatView extends ItemView {
+@@ -787,7 +792,7 @@ export class ChatView extends ItemView {
      this.openTabs?.close(tab.id)
      this.drafts.delete(tab.id)
      if (wasShown) this.openTab(this.openTabs?.active ?? NEW_CHAT)
@@ -757,7 +805,7 @@ index 84f6e1d1..e083e8b1 100644
      this.tabs?.render()
    }
  
-@@ -1027,25 +1032,38 @@ export class ChatView extends ItemView {
+@@ -1057,25 +1062,38 @@ export class ChatView extends ItemView {
      return true
    }
  
@@ -810,7 +858,7 @@ index 84f6e1d1..e083e8b1 100644
            ? t('aiChat.closeStops', 'The AI of “{name}” is still running. Closing stops it.', { name })
            : t('aiChat.closeStopsTimer', 'The AI of “{name}” is still running. Closing stops it, and the timer.', { name }),
        confirmText: t('aiChat.close', 'Stop and close'),
-@@ -1053,11 +1071,9 @@ export class ChatView extends ItemView {
+@@ -1083,11 +1101,9 @@ export class ChatView extends ItemView {
      })
    }
  
@@ -824,7 +872,7 @@ index 84f6e1d1..e083e8b1 100644
    }
  
    // --- the chat ---
-@@ -1347,11 +1363,12 @@ export class ChatView extends ItemView {
+@@ -1377,11 +1393,12 @@ export class ChatView extends ItemView {
      this.draw()
      // What is on screen by the time it has started may be another tab.
      let started: ChatConversation | undefined
@@ -839,7 +887,7 @@ index 84f6e1d1..e083e8b1 100644
        if (next !== null && started) {
          started.send(draft)
          if (record?.status === 'interrupted') manager.releaseRun(record.id)
-@@ -1365,6 +1382,7 @@ export class ChatView extends ItemView {
+@@ -1395,6 +1412,7 @@ export class ChatView extends ItemView {
      if (!started) this.giveBack(tab, draft)
      this.draw()
      this.drawTabs()
@@ -848,7 +896,7 @@ index 84f6e1d1..e083e8b1 100644
  
    /** A message that was not sent is in its own chat again. */
 diff --git a/src/features/ai-task/uri/AiRequestHandler.ts b/src/features/ai-task/uri/AiRequestHandler.ts
-index be33fda6..d3557387 100644
+index be33fda6..62c1bf41 100644
 --- a/src/features/ai-task/uri/AiRequestHandler.ts
 +++ b/src/features/ai-task/uri/AiRequestHandler.ts
 @@ -2,7 +2,7 @@ import { formatDate } from '@/utils/date'
@@ -856,11 +904,11 @@ index be33fda6..d3557387 100644
  import { currentRunId, currentTurnStartedAt, hadRunId } from '../services/aiRunTurns'
  import { CLI_ENDED_AT } from '../services/cliExit'
 -import { findActiveRunByTaskId, holdsTask } from '../services/taskRunOwner'
-+import { findActiveRunByTaskId, holdsTask, isTimerTakenOver } from '../services/taskRunOwner'
++import { findActiveRunByTaskId, holdsTask, isTimerOfRun } from '../services/taskRunOwner'
  import {
    AI_REQUEST_SCHEMA_VERSION,
    type AiRequest,
-@@ -69,11 +69,6 @@ export interface AiRequestHost {
+@@ -69,14 +69,9 @@ export interface AiRequestHost {
    loadRunningTimers(): Promise<AiRequestRunningTimer[]>
    /** ▶ on the AI task, as today's run. */
    startAiTask(taskId: string): Promise<AiRequestStartOutcome>
@@ -871,7 +919,11 @@ index be33fda6..d3557387 100644
 -  reconcileInterruptedRuns(): Promise<void>
    /** ■ on every running timer of the note, or on `only` one, whose AI is left to `stopped`. */
    stopTaskTimers(taskPath: string, only?: OnlyTimer): Promise<'done' | 'no-view'>
-   /** × on these finished runs' tabs, wherever they are shown. */
+-  /** × on these finished runs' tabs, wherever they are shown. */
++  /** Puts these finished runs' tabs away, wherever they are shown. Unlike ×, it leaves a timer that is still on. */
+   closeRunTabs(runIds: readonly string[]): void
+ }
+ 
 @@ -166,15 +161,11 @@ export class AiRequestHandler {
          runs: active ? [this.runInfo(active, manager)] : [],
        }
@@ -890,27 +942,37 @@ index be33fda6..d3557387 100644
      ) {
        return alreadyRunning()
      }
-@@ -246,8 +237,10 @@ export class AiRequestHandler {
+@@ -246,24 +237,26 @@ export class AiRequestHandler {
      const { task } = resolved
      const replaced = () => failure('run_replaced', 'That run or its timer is no longer the one at work.', task)
      const stopping = run?.status === 'stopping'
 +    // Obsidian closing ended the AI, not its timer.
-+    const cutOff = run?.status === 'interrupted' && !isTimerTakenOver(run, manager.getRuns())
++    const cutOff = run?.status === 'interrupted'
      const timers = await this.timersOf(task.path)
 -    if (!run || !(stopping ? timers.length > 0 : holdsTask(run))) {
 +    if (!run || !(stopping || cutOff ? timers.length > 0 : holdsTask(run))) {
        return timers.length > 0 || (!stopping && manager.hasTaskRunLifecycle(task.path))
          ? replaced()
          : { ok: true, reason: 'not_running', task: taskInfo(task), runs: [], timers: [] }
-@@ -259,7 +252,7 @@ export class AiRequestHandler {
+     }
+-    const own = timers.filter((entry) => run.instanceId !== undefined && entry.instanceId === run.instanceId)
++    const own = timers.filter((entry) => isTimerOfRun(entry, run, manager.getRuns()))
+     // Two days can hold one id, and a start can be edited: the run is of the day it began on.
+     const timer = own.length < 2 ? own[0] : own.find((entry) => entry.date === formatDate(new Date(run.startedAt)))
+     if (!timer || (asked && (asked.instanceId !== timer.instanceId || asked.startedAt !== Date.parse(timer.startTime)))) {
        return replaced()
      }
      // An AI told to stop may be gone before its timer is stopped.
 -    const atWork = () => currentRunId(run) === runId && (holdsTask(run) || run.status === 'stopped')
-+    const atWork = () => currentRunId(run) === runId && (cutOff || holdsTask(run) || run.status === 'stopped')
++    const atWork = () => currentRunId(run) === runId && (cutOff ? isTimerOfRun(timer, run, manager.getRuns()) : holdsTask(run) || run.status === 'stopped')
      const aiAtWork = () => atWork() && holdsTask(run) && run.status !== 'stopping'
      // A row can be played again while its AI stops: a run's own timer starts before its AI.
      // One that joined the AI at work (▶) starts after it, and is refused here too.
+-    if (!aiAtWork() && Date.parse(timer.startTime) > currentTurnStartedAt(run)) return replaced()
++    if (!cutOff && !aiAtWork() && Date.parse(timer.startTime) > currentTurnStartedAt(run)) return replaced()
+     let timerStopped = false
+     const stopped = () => {
+       timerStopped = true
 diff --git a/src/features/ai-task/uri/aiRequestHost.ts b/src/features/ai-task/uri/aiRequestHost.ts
 index 63eb7046..ddbd2577 100644
 --- a/src/features/ai-task/uri/aiRequestHost.ts
@@ -926,6 +988,20 @@ index 63eb7046..ddbd2577 100644
      stopTaskTimers: async (taskPath, only) => {
        // ■ in the view whose row is running, so its own copy stops and is
        // saved as stopped; with none on screen, in a view of its own, which
+diff --git a/src/features/ai-task/uri/aiRequestProtocol.ts b/src/features/ai-task/uri/aiRequestProtocol.ts
+index 128cd3d1..493ded7c 100644
+--- a/src/features/ai-task/uri/aiRequestProtocol.ts
++++ b/src/features/ai-task/uri/aiRequestProtocol.ts
+@@ -38,7 +38,8 @@ export type AiRequestOp = (typeof AI_REQUEST_OPS)[number]
+ /**
+  * Which finished tabs `close-ai-tabs` closes when it names no task or run:
+  * the AI tasks' own, goal and project sessions' included ('task'), or every
+- * tab, terminals and sessions without a task included ('all').
++ * tab, terminals and sessions without a task included ('all'). It ends no
++ * timer: the one of a chat cut off when Obsidian closed goes on, until ■.
+  */
+ export const AI_REQUEST_SCOPES = ['task', 'all'] as const
+ 
 diff --git a/src/features/core/services/RunningTasksService.ts b/src/features/core/services/RunningTasksService.ts
 index 6e3d49c3..79155fe5 100644
 --- a/src/features/core/services/RunningTasksService.ts
@@ -967,7 +1043,7 @@ index 6e3d49c3..79155fe5 100644
        }
      })
 diff --git a/src/features/core/views/TaskChuteView.ts b/src/features/core/views/TaskChuteView.ts
-index 4bb4f3f0..01a64376 100644
+index 672e0f09..bafe3e8a 100644
 --- a/src/features/core/views/TaskChuteView.ts
 +++ b/src/features/core/views/TaskChuteView.ts
 @@ -104,7 +104,7 @@ import {
@@ -975,29 +1051,27 @@ index 4bb4f3f0..01a64376 100644
  import { AiBinaryNotFoundError } from "@/features/ai-task/services/BinaryLocator"
  import { readAiTaskConfig } from "@/features/ai-task/services/AiTaskFrontmatterReader"
 -import { holdsTask } from "@/features/ai-task/services/taskRunOwner"
-+import { holdsTask, isTimerTakenOver } from "@/features/ai-task/services/taskRunOwner"
++import { holdsTask, isTimerOfRun, isTimerTakenOver } from "@/features/ai-task/services/taskRunOwner"
  import {
    isSkipPermissionsAllowedOnThisDevice,
    resolveSkipPermissionsForRun,
-@@ -1940,11 +1940,13 @@ export class TaskChuteView
+@@ -1940,11 +1940,11 @@ export class TaskChuteView
  
    /** Stops the timer a chat was started with, also one of another day. */
    async stopTaskOfRun(record: AiRunRecord): Promise<void> {
 -    // Once the run has ended, another timer of its note is a later run's.
 -    const isItsTimer = (timer: { instanceId?: string }) =>
 -      holdsTask(record) || (record.instanceId !== undefined && timer.instanceId === record.instanceId)
-+    if (!holdsTask(record)) {
-+      const own = await this.timerOfEndedRun(record)
-+      if (own) await this.stopInstance(own)
-+      return
-+    }
++    const own = await this.timerOfRun(record)
++    if (own) await this.stopInstance(own)
++    if (own || !holdsTask(record)) return
      const visibleTarget = this.findRunningInstanceForAiRun(record)
 -    if (visibleTarget && isItsTimer(visibleTarget)) {
 +    if (visibleTarget) {
        await this.stopInstance(visibleTarget)
        return
      }
-@@ -1952,7 +1954,22 @@ export class TaskChuteView
+@@ -1952,7 +1952,23 @@ export class TaskChuteView
        instanceId: record.instanceId,
        taskPath: record.taskPath,
      })
@@ -1008,11 +1082,12 @@ index 4bb4f3f0..01a64376 100644
 +    }
 +  }
 +
-+  /** The timer a run was started with, still going without its AI. Any other timer of the note is not its own. */
-+  private async timerOfEndedRun(record: AiRunRecord): Promise<TaskInstance | undefined> {
++  /** The timer a run was started with, of any day. Any other timer of the note is not its own. */
++  private async timerOfRun(record: AiRunRecord): Promise<TaskInstance | undefined> {
 +    const { instanceId } = record
-+    if (!instanceId || isTimerTakenOver(record, this.plugin.aiTaskManager?.getRuns() ?? [])) return undefined
-+    const timer = (await this.runningTasksService.loadAll()).find((saved) => saved.instanceId === instanceId)
++    const timers = await this.runningTasksService.loadAll()
++    const runs = this.plugin.aiTaskManager?.getRuns() ?? []
++    const timer = timers.find((saved) => isTimerOfRun(saved, record, runs))
 +    if (!timer) return undefined
 +    return this.taskInstances.find((instance) =>
 +      instance.state === 'running' && instance.instanceId === instanceId &&
@@ -1021,7 +1096,7 @@ index 4bb4f3f0..01a64376 100644
    }
  
    private findRunningInstanceForAiRun(record: AiRunRecord): TaskInstance | undefined {
-@@ -1975,149 +1992,8 @@ export class TaskChuteView
+@@ -1975,149 +1991,8 @@ export class TaskChuteView
      )
    }
  
@@ -1172,7 +1247,7 @@ index 4bb4f3f0..01a64376 100644
     * the completion log and finishes the linked human task as well (#183).
     */
    private async completeLinkedAiRunTimers(
-@@ -2150,184 +2026,6 @@ export class TaskChuteView
+@@ -2150,184 +2025,6 @@ export class TaskChuteView
      )
    }
  
@@ -1357,7 +1432,7 @@ index 4bb4f3f0..01a64376 100644
    /** Asked when the user starts a skip-permissions task this device has not allowed. */
    private skipPermissionsConfirmOptions(inst: TaskInstance): ConfirmModalOptions {
      const name = inst.task.file?.basename ?? inst.task.name
-@@ -2536,9 +2234,6 @@ export class TaskChuteView
+@@ -2536,9 +2233,6 @@ export class TaskChuteView
    /** Mirror of onRecipeFeatureSettingsChanged for the AI Task feature toggle */
    public onAiTaskSettingsChanged(): void {
      this.watchLinkedAiRunExits()
@@ -1367,7 +1442,7 @@ index 4bb4f3f0..01a64376 100644
      // The board view switch renders only while the feature is enabled.
      this.taskHeaderController.refreshAiTaskBoardSwitch()
      this.renderTaskList()
-@@ -2549,7 +2244,6 @@ export class TaskChuteView
+@@ -2549,7 +2243,6 @@ export class TaskChuteView
      options: { runBoundaryCheck?: boolean; clearDayStateCache?: DayStateCacheClearMode; queueIfInProgress?: boolean } = {},
    ): Promise<void> {
      await this.taskReloadCoordinator.reloadTasksAndRestore(options)
@@ -1375,7 +1450,7 @@ index 4bb4f3f0..01a64376 100644
    }
  
    // ===========================================
-@@ -3794,7 +3488,23 @@ export class TaskChuteView
+@@ -3799,7 +3492,24 @@ export class TaskChuteView
      if (!canUsePickedLaunch(manager)) return 'not-started'
      const current = () => this.plugin.aiTaskManager === manager && this.isPickedTaskCurrent(file, path, taskId, choice)
        && checkPickedEffort(choice, manager)
@@ -1385,7 +1460,7 @@ index 4bb4f3f0..01a64376 100644
 +    const cutOff = sessionId === undefined ? undefined : runs.find((record) =>
 +      record.status === 'interrupted' && record.taskPath === path && record.host === choice.host &&
 +      record.sessionId === sessionId && !isTimerTakenOver(record, runs))
-+    const own = cutOff && await this.timerOfEndedRun(cutOff)
++    const own = cutOff && await this.timerOfRun(cutOff)
 +    if (!own) return this.aiTaskStarter.start(taskId, choice, { file, path, current })
 +    // Obsidian closing left this timer without its AI. A timer of another day comes without its note.
 +    const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter ?? {}
@@ -1396,11 +1471,20 @@ index 4bb4f3f0..01a64376 100644
 +    // ■ may have been pressed meanwhile.
 +    if (preflight.kind !== 'ready' || !await this.isTimerSaved(row)) return 'not-started'
 +    const record = await this.startAiRunWithManager(row, manager, { show: true }, preflight.prepared)
++    if (record && cutOff.linkedInstanceId) manager.linkTimer?.(record.id, cutOff.linkedInstanceId)
 +    return record ? 'started' : 'not-started'
    }
  
    /**
-@@ -5375,16 +5085,3 @@ export class TaskChuteView
+@@ -4173,7 +3883,6 @@ export class TaskChuteView
+     // A reload during the stop can read the log before this run is in it, and lists the task as not started.
+     const ofShownDay = !inst.date || inst.date === this.getCurrentDateString()
+     if (stopped && ofShownDay && !this.isClosingOrClosed && !this.taskInstances.includes(inst)) {
+-      // Not through reloadTasksAndRestore: it waits for AI run repairs, and this stop can be part of one.
+       await this.taskReloadCoordinator.reloadTasksAndRestore({
+         runBoundaryCheck: false, clearDayStateCache: 'none', queueIfInProgress: true,
+       })
+@@ -5380,16 +5089,3 @@ export class TaskChuteView
      }
    }
  }
@@ -1419,12 +1503,14 @@ index 4bb4f3f0..01a64376 100644
 -}
 diff --git a/src/features/goal/closeChatRun.ts b/src/features/goal/closeChatRun.ts
 new file mode 100644
-index 00000000..f07b69a7
+index 00000000..9bfec6cf
 --- /dev/null
 +++ b/src/features/goal/closeChatRun.ts
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,21 @@
 +import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
-+import { ACTIVE_STATUSES } from '@/features/ai-task/services/taskRunOwner'
++import { ACTIVE_STATUSES, isTimerOfRun } from '@/features/ai-task/services/taskRunOwner'
++import { RunningTasksService } from '@/features/core/services/RunningTasksService'
++import type { TaskChutePluginLike } from '@/types'
 +import { stopTaskOfRun, type SessionTaskEndPlugin } from './sessionTaskEnd'
 +
 +/** Stops the timer a chat was started with, and its AI, and closes the chat. */
@@ -1434,8 +1520,13 @@ index 00000000..f07b69a7
 +  if (!manager || !record) return
 +  const live = ACTIVE_STATUSES.has(record.status)
 +  if (record.taskPath !== '') await stopTaskOfRun(plugin, record)
-+  if (live) manager.stopRun(runId)
-+  else manager.releaseRun(runId)
++  if (live) {
++    manager.stopRun(runId)
++    return
++  }
++  // A timer that could not be stopped keeps its chat, for × to be pressed again.
++  const timers = await new RunningTasksService(plugin as TaskChutePluginLike).loadAll()
++  if (!timers.some((timer) => isTimerOfRun(timer, record, manager.getRuns()))) manager.releaseRun(runId)
 +}
 diff --git a/src/features/goal/sessionTask.ts b/src/features/goal/sessionTask.ts
 index 028e36b6..3e7dbf02 100644
@@ -1599,7 +1690,7 @@ index 456a5218..8395d248 100644
      await close()
      throw error
 diff --git a/tests/e2e/specs/ai-pane/chat-with-ai.spec.ts b/tests/e2e/specs/ai-pane/chat-with-ai.spec.ts
-index 8b3dad73..c9b34b56 100644
+index aefa50bd..3f280410 100644
 --- a/tests/e2e/specs/ai-pane/chat-with-ai.spec.ts
 +++ b/tests/e2e/specs/ai-pane/chat-with-ai.spec.ts
 @@ -272,7 +272,7 @@ test("narrow, the pane shows the list or a chat; wide, both side by side", async
@@ -1621,19 +1712,21 @@ index 8b3dad73..c9b34b56 100644
  })
 diff --git a/tests/e2e/specs/ai-pane/keep-timer-when-obsidian-closes.spec.ts b/tests/e2e/specs/ai-pane/keep-timer-when-obsidian-closes.spec.ts
 new file mode 100644
-index 00000000..95d916fd
+index 00000000..3df0638b
 --- /dev/null
 +++ b/tests/e2e/specs/ai-pane/keep-timer-when-obsidian-closes.spec.ts
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,134 @@
 +import path from "node:path"
 +import { expect, test } from "../../fixtures"
 +import {
 +  PLUGIN_ID,
++  TASK_FOLDER,
 +  aiRuns,
 +  completedTaskPaths,
 +  createLinkedPair,
 +  enableAiTasks,
 +  openTaskChute,
++  readRunningTaskPaths,
 +  rowState,
 +  showBoard,
 +  taskRow,
@@ -1690,6 +1783,46 @@ index 00000000..95d916fd
 +      expect((await completedTaskPaths(obsidian.vaultDir)).sort()).toEqual([aiPath, humanPath].sort())
 +    })
 +  }
++
++  test("the human task renamed before Obsidian closed still ends its AI once that was gone on with", async ({ obsidian, home }) => {
++    test.setTimeout(180_000)
++    const agent = writeFakeAgent(home!, { turns: [[reply("One."), "until-stopped"], [reply("Two.")]] })
++    await enableAiTasks(obsidian.page, agent.cli)
++    await showBoard(obsidian.page, "mixed")
++    const { humanPath, aiPath } = await createLinkedPair(obsidian.page)
++    const renamedPath = `${TASK_FOLDER}/Send report.md`
++    const timed = async () => (await readRunningTaskPaths(obsidian.vaultDir)).sort()
++    const states = async () => [await rowState(taskRow(obsidian.page, renamedPath)), await rowState(taskRow(obsidian.page, aiPath))]
++    await openTaskChute(obsidian.page)
++    await taskRow(obsidian.page, humanPath).locator(".play-stop-button").click()
++    await expect(obsidian.page.locator(".ai-chat__reply")).toHaveText("One.", { timeout: 20_000 })
++    await obsidian.page.evaluate(async ([from, to]) => {
++      const app = window.app as unknown as {
++        vault: { getAbstractFileByPath(path: string): unknown }
++        fileManager: { renameFile(file: unknown, path: string): Promise<void> }
++      }
++      await app.fileManager.renameFile(app.vault.getAbstractFileByPath(from), to)
++    }, [humanPath, renamedPath] as const)
++    await expect.poll(timed).toEqual([aiPath, renamedPath].sort())
++
++    await obsidian.reopen()
++    const { page } = obsidian
++    await enableAiTasks(page, agent.cli)
++    await showBoard(page, "mixed")
++    await openTaskChute(page)
++    await expect.poll(states, { timeout: 20_000 }).toEqual(["running", "running"])
++    await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
++    await page.locator(".ai-chat__row[data-run]", { hasText: "AI review" }).click()
++    await page.getByRole("button", { name: "Continue", exact: true }).click()
++    await expect(page.locator(".ai-chat__reply").last()).toHaveText("Two.", { timeout: 20_000 })
++    await expect.poll(() => aiRuns(page)).toEqual([{ taskPath: aiPath, status: "running" }])
++
++    await taskRow(page, renamedPath).locator(".play-stop-button").click()
++    await expect.poll(states).toEqual(["done", "done"])
++    await expect.poll(timed).toEqual([])
++    await expect.poll(async () => (await aiRuns(page)).filter(({ status }) => status === "running")).toEqual([])
++    expect((await completedTaskPaths(obsidian.vaultDir)).sort()).toEqual([aiPath, renamedPath].sort())
++  })
 +
 +  test("the × of the chat's tab ends what Obsidian left timed, without a question", async ({ obsidian, home }) => {
 +    test.setTimeout(120_000)
@@ -1765,10 +1898,10 @@ index 11cad2ef..c7e7d291 100644
  
  test("turning AI off asks first while something runs in a terminal, and AI stays on when that is cancelled", async ({ obsidian, home }) => {
 diff --git a/tests/e2e/specs/goals/record-ai-sessions-as-tasks.spec.ts b/tests/e2e/specs/goals/record-ai-sessions-as-tasks.spec.ts
-index 6d9f8582..ad1ffed0 100644
+index 6f80d8f2..b17273c4 100644
 --- a/tests/e2e/specs/goals/record-ai-sessions-as-tasks.spec.ts
 +++ b/tests/e2e/specs/goals/record-ai-sessions-as-tasks.spec.ts
-@@ -374,7 +374,7 @@ test.describe("A conversation with AI about a goal or a project is a task of the
+@@ -398,7 +398,7 @@ test.describe("A conversation with AI about a goal or a project is a task of the
      await expect(running).toHaveCount(0, { timeout: 20_000 })
    })
  
@@ -1777,7 +1910,7 @@ index 6d9f8582..ad1ffed0 100644
      test.setTimeout(240_000)
      const { page, vaultDir } = obsidian
      const agent = writeFakeAgent(home!, { turns: [["until-stopped"], [reply("Done.")]] })
-@@ -409,15 +409,12 @@ test.describe("A conversation with AI about a goal or a project is a task of the
+@@ -433,15 +433,12 @@ test.describe("A conversation with AI about a goal or a project is a task of the
      expect(reopened.runId).not.toBe(first.id)
      const second = (await runs(page)).find((candidate) => candidate.id === reopened.runId)
      expect(second).toMatchObject({ taskPath: first.taskPath, taskId: first.taskId, status: "running" })
@@ -2681,10 +2814,10 @@ index a69b1498..34c4e746 100644
        expect(Object.values(obsidian.aiLogs())).toEqual([expect.stringContaining('Half')])
 diff --git a/tests/features/ai-task/ai-timer-outlives-obsidian.test.ts b/tests/features/ai-task/ai-timer-outlives-obsidian.test.ts
 new file mode 100644
-index 00000000..ea72a370
+index 00000000..b4dbd175
 --- /dev/null
 +++ b/tests/features/ai-task/ai-timer-outlives-obsidian.test.ts
-@@ -0,0 +1,537 @@
+@@ -0,0 +1,805 @@
 +/**
 + * The timer of an AI task goes on when Obsidian closes, as that of any other
 + * task does (LEV-540). It ends with ■, with the ■ of the human task it is
@@ -2692,7 +2825,7 @@ index 00000000..ea72a370
 + */
 +import { TaskChuteViewController } from '@/app/taskchute/TaskChuteViewController'
 +import { createAiTaskAmbientScheduler } from '@/features/ai-task/AiTaskAmbientRuntime'
-+import { AiRequestHandler } from '@/features/ai-task/uri/AiRequestHandler'
++import { AiRequestHandler, type AiRequestHost } from '@/features/ai-task/uri/AiRequestHandler'
 +import { createAiRequestHost } from '@/features/ai-task/uri/aiRequestHost'
 +import type { AiRunRecord } from '@/features/ai-task/types'
 +import { changeTaskTimer } from '@/features/core/services/changeTaskTimer'
@@ -2709,6 +2842,7 @@ index 00000000..ea72a370
 +const REPORT = `${TASKS}/Report.md`
 +const WRITE = `${TASKS}/Write.md`
 +const RENAMED = `${TASKS}/Renamed.md`
++const REVIEW = `${TASKS}/Review.md`
 +
 +let app: Obsidian
 +/** Of this device: it outlives the window. */
@@ -2789,6 +2923,14 @@ index 00000000..ea72a370
 +  await app.play(REPORT)
 +}
 +
++/** A human task and the AI linked to it, both timed. */
++async function startPair(): Promise<void> {
++  app.humanRoutine('Write', 'tc-write')
++  app.linkedRoutine('Review', 'tc-review', 'Write')
++  await app.openView()
++  await app.play(WRITE)
++}
++
 +async function answered(): Promise<void> {
 +  app.agents[app.agents.length - 1].say('Here it is.')
 +  app.agents[app.agents.length - 1].finish()
@@ -2801,6 +2943,14 @@ index 00000000..ea72a370
 +  await app.views[0].startInstance(copy)
 +  await flush()
 +  return copy
++}
++
++/** The start of the row's timer, set to later by hand. */
++async function startedLater(minutes: number, path = REPORT): Promise<void> {
++  const row = app.row(path)
++  const previous = { ...row }
++  row.startTime = new Date(row.startTime!.getTime() + minutes * 60_000)
++  await app.views[0].saveRunningTasksState(row, previous)
 +}
 +
 +const clock = (time: string | number) => new Date(time).toTimeString().slice(0, 5)
@@ -2831,8 +2981,8 @@ index 00000000..ea72a370
 +  await flush()
 +}
 +
-+async function ask(params: Record<string, string>) {
-+  const handler = new AiRequestHandler({ ...createAiRequestHost(app.plugin, views()), unavailableReason: () => null })
++async function ask(params: Record<string, string>, more: Partial<AiRequestHost> = {}) {
++  const handler = new AiRequestHandler({ ...createAiRequestHost(app.plugin, views()), unavailableReason: () => null, ...more })
 +  const answer = await handler.handle({ requestId: 'request', ...params })
 +  await flush()
 +  return answer
@@ -2869,10 +3019,7 @@ index 00000000..ea72a370
 +  })
 +
 +  test('a linked human task and its AI are both still timed, and the human ■ ends both', async () => {
-+    app.humanRoutine('Write', 'tc-write')
-+    app.linkedRoutine('Review', 'tc-review', 'Write')
-+    await app.openView()
-+    await app.play(WRITE)
++    await startPair()
 +    app.wait(40)
 +    await reopen(60)
 +    expect(timers()).toEqual(['Review 16 09:00', 'Write 16 09:00'])
@@ -2881,6 +3028,44 @@ index 00000000..ea72a370
 +    await app.stop(WRITE)
 +    expect(timers()).toEqual([])
 +    expect(logged()).toEqual(['Review 100', 'Write 100'])
++  })
++
++  test.each([
++    ['before', true, false],
++    ['before, and its chat gone on with', true, true],
++    ['after', false, false],
++    ['after, and its chat gone on with', false, true],
++  ])('the human task renamed %s: its ■ ends both', async (_when, isBefore, goesOn) => {
++    await startPair()
++    app.wait(40)
++    if (isBefore) await app.vault.rename(WRITE, RENAMED)
++    await reopen(20)
++    if (!isBefore) await app.vault.rename(WRITE, RENAMED)
++    if (goesOn) expect((await goOn(cutOff(REVIEW)))?.status).toBe('running')
++    app.wait(10)
++
++    await app.stop(RENAMED)
++    expect(timers()).toEqual([])
++    expect(logged()).toEqual(['Renamed 70', 'Review 70'])
++    expect(live()).toEqual([])
++  })
++
++  test('the human task renamed beside older chats of its AI: its ■ ends the AI at work now', async () => {
++    await startPair()
++    app.wait(10)
++    await reopen(10)
++    await app.stop(WRITE)
++    app.wait(10)
++    await app.play(WRITE)
++    expect(live()).toHaveLength(1)
++    cutOff(REVIEW)
++    await app.vault.rename(WRITE, RENAMED)
++    app.wait(10)
++    await reopen(10)
++    await goOn(app.manager.getRuns().filter((run) => run.status === 'interrupted').sort((a, b) => b.startedAt - a.startedAt)[0])
++    await app.stop(RENAMED)
++    expect(timers()).toEqual([])
++    expect(live()).toEqual([])
 +  })
 +
 +  test('and so they are when no list was open as they started', async () => {
@@ -3129,6 +3314,53 @@ index 00000000..ea72a370
 +    expect(logged()).toEqual(['Renamed 60'])
 +  })
 +
++  test('of an AI whose human task was renamed since ends both', async () => {
++    await startPair()
++    app.wait(40)
++    await reopen(20)
++    await app.vault.rename(WRITE, RENAMED)
++    await closeChat(cutOff(REVIEW))
++    expect(timers()).toEqual([])
++    expect(logged()).toEqual(['Renamed 60', 'Review 60'])
++  })
++
++  test('of yesterday gone on with leaves today’s timer', async () => {
++    const first = app.today
++    await startReport(daily())
++    app.wait(40)
++    await reopen(DAY)
++    const next = await goOn()
++    await app.play(REPORT)
++    expect(timers()).toEqual(['Report 16 09:00', 'Report 17 09:40'])
++    app.wait(10)
++    await closeChat(next!)
++    expect(timers()).toEqual(['Report 17 09:40'])
++    expect(logged(first)).toEqual([`Report ${DAY + 50}`])
++    expect(logged()).toEqual([])
++    await new Promise((resolve) => setTimeout(resolve, 50))
++    expect(live()).toEqual([])
++  })
++
++  test('whose timer cannot be saved as stopped keeps the chat, and a second × ends both', async () => {
++    await startReport()
++    app.wait(40)
++    await reopen(20)
++    const { adapter } = app.vault
++    const { write } = adapter
++    adapter.write = async (path: string, text: string) => {
++      if (path.endsWith('running-task.json')) throw new Error('EBUSY')
++      return write(path, text)
++    }
++    await closeChat(cutOff())
++    expect(timers()).toEqual(['Report 16 09:00'])
++
++    adapter.write = write
++    await closeChat(cutOff())
++    expect(timers()).toEqual([])
++    expect(logged()).toEqual(['Report 60'])
++    expect(app.manager.getRuns()).toEqual([])
++  })
++
 +  test('gone on with ends its own timer only', async () => {
 +    await startReport()
 +    app.wait(40)
@@ -3169,6 +3401,21 @@ index 00000000..ea72a370
 +    expect(live().map((run) => run.id)).toEqual([runId])
 +    expect(timers()).toEqual(['Report 16 09:00'])
 +  })
++
++  test('gone on with elsewhere, its human task renamed since, does not part the two', async () => {
++    await startPair()
++    app.wait(40)
++    await reopen(20)
++    const old = cutOff(REVIEW)
++    await resumeChatTask(app.plugin, { host: 'claude', sessionId: 'session-1', cwd: '/vault', title: 'Review', taskPath: REVIEW })
++    await flush()
++    await app.vault.rename(WRITE, RENAMED)
++    await closeChat(old)
++    expect(timers()).toEqual(['Renamed 16 09:00', 'Review 16 09:00'])
++    await app.stop(RENAMED)
++    expect(timers()).toEqual([])
++    expect(live()).toEqual([])
++  })
 +})
 +
 +describe('asked from outside after Obsidian closed', () => {
@@ -3197,6 +3444,23 @@ index 00000000..ea72a370
 +    expect(timers()).toEqual(['Report 16 09:00'])
 +  })
 +
++  test('a stop on its way when the chat is gone on with leaves the timer', async () => {
++    await startReport()
++    app.wait(40)
++    await reopen(20)
++    const host = createAiRequestHost(app.plugin, views())
++    const { id } = cutOff()
++    const answer = await ask({ op: 'stop-timer', taskId: 'tc-report', runId: id }, {
++      stopTaskTimers: async (...args) => {
++        await goOn()
++        return host.stopTaskTimers(...args)
++      },
++    })
++    expect(answer).toMatchObject({ ok: false, reason: 'run_replaced' })
++    expect(timers()).toEqual(['Report 16 09:00'])
++    expect(live()).toHaveLength(1)
++  })
++
 +  test('a start is refused while today’s timer is on', async () => {
 +    await startReport(daily())
 +    await reopen(20)
@@ -3220,6 +3484,143 @@ index 00000000..ea72a370
 +    expect(await ask({ op: 'start-ai', taskId: 'tc-report' })).toMatchObject({ ok: true, reason: 'already_running', runs: [{ status: 'running' }] })
 +    expect(timers()).toEqual(['Report 16 09:00'])
 +    expect(app.agents).toHaveLength(1)
++  })
++})
++
++describe('the timer of a chat Obsidian cut off is told from others of its row', () => {
++  const ways = {
++    '×': closeChat,
++    'a stop from outside': async ({ id }: AiRunRecord) => void await ask({ op: 'stop-timer', taskId: 'tc-report', runId: id }),
++  }
++  const ending = Object.entries(ways)
++
++  /** The same row, timed again, with nothing at work. */
++  async function timeAgain(): Promise<void> {
++    await app.reset(REPORT)
++    app.wait(10)
++    await app.play(REPORT)
++    await ask({ op: 'stop-ai', taskId: 'tc-report' })
++    await new Promise((resolve) => setTimeout(resolve, 50))
++  }
++
++  /** The same row, stopped here and timed on another device; the vault brings its timer. */
++  async function timeElsewhere(): Promise<void> {
++    const [timer] = app.timers()
++    await app.stop(REPORT)
++    app.wait(10)
++    app.vault.put('TaskChute/Log/running-task.json', JSON.stringify([{ ...timer, startTime: new Date().toISOString() }]))
++    await app.views[0].reloadTasksAndRestore()
++  }
++
++  const later = [['timed again', timeAgain], ['timed on another device', timeElsewhere]] as const
++
++  describe.each(later)('%s', (_what, timeLater) => {
++    beforeEach(async () => {
++      await startReport()
++      app.wait(40)
++      await reopen(20)
++      const { instanceId } = cutOff()
++      await timeLater()
++      expect(app.timers().map((timer) => timer.instanceId)).toEqual([instanceId])
++      expect(timers()).toEqual(['Report 16 10:10'])
++      expect(live()).toEqual([])
++      app.wait(5)
++    })
++
++    test.each(ending)('%s leaves it, and ■ ends it', async (_way, end) => {
++      const old = cutOff()
++      const before = logged()
++      await end(old)
++      expect(timers()).toEqual(['Report 16 10:10'])
++      expect(logged()).toEqual(before)
++      if (end === closeChat) expect(app.manager.getRun(old.id)).toBeUndefined()
++      await app.stop(REPORT)
++      expect(timers()).toEqual([])
++      expect(logged()).toContain('Report 5')
++    })
++
++    test('"Continue" does not take it', async () => {
++      expect(await goOn()).toBeUndefined()
++      expect(timers()).toEqual(['Report 16 10:10'])
++      expect(live()).toEqual([])
++    })
++
++    test.each(ending)('%s leaves it when nothing says when the chat was cut off', async (_way, end) => {
++      const old = cutOff()
++      old.endedAt = undefined
++      await end(old)
++      expect(timers()).toEqual(['Report 16 10:10'])
++    })
++  })
++
++  describe('its start set to later, before Obsidian was opened again', () => {
++    beforeEach(async () => {
++      await startReport()
++      app.wait(40)
++      await reopen(20)
++      await startedLater(50)
++      expect(timers()).toEqual(['Report 16 09:50'])
++      app.wait(10)
++    })
++
++    test.each(ending)('%s ends it', async (_way, end) => {
++      await end(cutOff())
++      expect(timers()).toEqual([])
++      expect(logged()).toEqual(['Report 20'])
++    })
++
++    test('"Continue" goes on with it', async () => {
++      expect((await goOn())?.status).toBe('running')
++      expect(timers()).toEqual(['Report 16 09:50'])
++    })
++  })
++
++  describe('gone on with once, and cut off again', () => {
++    /** The chat gone on with, and the one before it. */
++    let chats: { last: AiRunRecord; first: AiRunRecord }
++
++    beforeEach(async () => {
++      app.humanTask('Write', 'tc-write')
++      app.linkedRoutine('Report', 'tc-report', 'Write')
++      await app.openView()
++      await app.play(WRITE)
++      app.wait(40)
++      await reopen(20)
++      await resumeChatTask(app.plugin, { host: 'claude', sessionId: 'session-1', cwd: '/vault', title: 'Report', taskPath: REPORT })
++      await flush()
++      app.wait(10)
++      await reopen(20)
++      const [last, first] = app.manager.getRuns().sort((a, b) => b.startedAt - a.startedAt)
++      expect([last.status, first?.status]).toEqual(['interrupted', 'interrupted'])
++      chats = { last, first }
++      expect(timers()).toEqual(['Report 16 09:00', 'Write 16 09:00'])
++    })
++
++    test.each(ending)('%s on the last chat ends both timers', async (_way, end) => {
++      await end(chats.last)
++      expect(timers()).toEqual([])
++      expect(logged()).toEqual(['Report 90', 'Write 90'])
++    })
++
++    test.each(ending)('%s on the one before leaves them', async (_way, end) => {
++      await end(chats.first)
++      expect(timers()).toEqual(['Report 16 09:00', 'Write 16 09:00'])
++    })
++
++    test('the human ■ ends both, renamed or not', async () => {
++      await app.vault.rename(WRITE, RENAMED)
++      await app.stop(RENAMED)
++      expect(timers()).toEqual([])
++      expect(logged()).toEqual(['Renamed 90', 'Report 90'])
++    })
++
++    test('"Continue" goes on with the same timers, and the human ■ ends both', async () => {
++      expect((await goOn(chats.last))?.status).toBe('running')
++      expect(timers()).toEqual(['Report 16 09:00', 'Write 16 09:00'])
++      await app.stop(WRITE)
++      expect(timers()).toEqual([])
++      expect(live()).toEqual([])
++    })
 +  })
 +})
 diff --git a/tests/features/ai-task/chat-tabs-order.test.ts b/tests/features/ai-task/chat-tabs-order.test.ts
@@ -3432,7 +3833,7 @@ index ad036cbe..d0ca4488 100644
  })
  
 diff --git a/tests/features/ai-task/chat/chatPane.ts b/tests/features/ai-task/chat/chatPane.ts
-index 52c7eb37..1456cf9e 100644
+index 89b0dea4..4761f6cd 100644
 --- a/tests/features/ai-task/chat/chatPane.ts
 +++ b/tests/features/ai-task/chat/chatPane.ts
 @@ -40,6 +40,8 @@ export async function settle(ms = 0): Promise<void> {
@@ -3497,7 +3898,7 @@ index 52c7eb37..1456cf9e 100644
        openSettings: () => undefined,
        projects: () => [],
        projectName: () => undefined,
-@@ -399,7 +413,7 @@ const app = {
+@@ -401,7 +415,7 @@ const app = {
  /** The entries of the menu that was opened last. */
  const menu = new Map<string, () => void>()
  
@@ -3569,7 +3970,7 @@ index 74eb2f85..06800a29 100644
            Array.from(pane.el.querySelectorAll<HTMLElement>('[data-run]')).some((row) => this.chatOf(row.dataset['run'] ?? '') === chat),
          )
 diff --git a/tests/features/ai-task/chatTabs/chatTabsWorld.ts b/tests/features/ai-task/chatTabs/chatTabsWorld.ts
-index 822f8736..7e1a4eef 100644
+index 6bc4c555..20205a99 100644
 --- a/tests/features/ai-task/chatTabs/chatTabsWorld.ts
 +++ b/tests/features/ai-task/chatTabs/chatTabsWorld.ts
 @@ -328,7 +328,8 @@ export class World {
@@ -3582,8 +3983,20 @@ index 822f8736..7e1a4eef 100644
        },
        openSettings: () => undefined,
        projects: () => [{ path: COURSE, name: 'Course' }],
+diff --git a/tests/features/ai-task/renamedNoteHarness.ts b/tests/features/ai-task/renamedNoteHarness.ts
+index c75fdf9a..8f44a9ff 100644
+--- a/tests/features/ai-task/renamedNoteHarness.ts
++++ b/tests/features/ai-task/renamedNoteHarness.ts
+@@ -347,6 +347,7 @@ export class Obsidian {
+     this.vault.silence()
+     if (!crash) this.window.manager.prepareForRendererReload()
+     if (loseAiRuns) this.device.stored.clear()
++    resetAiTaskObsidianLinkRuntimeOwnershipForTests()
+     this.window = this.device.openWindow()
+     this.plugin = this.createPlugin()
+     if (view) await this.openView()
 diff --git a/tests/features/ai-task/task-chute-view-ai-coupling.test.ts b/tests/features/ai-task/task-chute-view-ai-coupling.test.ts
-index 89cc8c3d..f742cc2d 100644
+index 89cc8c3d..04d7ed5f 100644
 --- a/tests/features/ai-task/task-chute-view-ai-coupling.test.ts
 +++ b/tests/features/ai-task/task-chute-view-ai-coupling.test.ts
 @@ -49,34 +49,7 @@ interface ManagerStub {
@@ -4274,15 +4687,24 @@ index 89cc8c3d..f742cc2d 100644
      const rename = () => {
        device.frontmatter.delete(ORIGINAL)
        device.frontmatter.set(RENAMED, AI_NOTE)
-@@ -3243,46 +2716,6 @@ describe('TaskChuteView with a real AI manager', () => {
+@@ -3243,63 +2716,57 @@ describe('TaskChuteView with a real AI manager', () => {
        expect(window.children).toHaveLength(1)
      })
  
 -    /** An AI at work keeps the timer it was started from (LEV-572): only another one is left to settle. */
 -    const timeItAnew = () => {
 -      ai.instanceId = 'linked-ai-2'
--    }
--
++    /** An AI of the row's timer ends on its own, while the one started above is at work. */
++    const endAnotherAi = async () => {
++      const onChange = jest.spyOn(window.manager, 'onChange')
++      ;(view as unknown as { watchLinkedAiRunExits(): void }).watchLinkedAiRunExits()
++      const [listener] = onChange.mock.calls[0]
++      const run = makeRecord({ id: `ended-${Math.random()}`, instanceId: ai.instanceId, taskPath: ai.task.path })
++      listener(run, 'update')
++      listener({ ...run, status: 'succeeded' }, 'update')
++      for (let i = 0; i < 5; i++) await flushPromises()
+     }
+ 
 -    test('the timers go on with the AI', async () => {
 -      const stop = jest.spyOn(window.manager, 'requestStopForTask')
 -      rename()
@@ -4296,49 +4718,64 @@ index 89cc8c3d..f742cc2d 100644
 -
 -    test('settling the timers it leaves behind does not stop the AI', async () => {
 -      timeItAnew()
--      rename()
--
--      await settle()
--
--      expect([human.state, ai.state]).toEqual(['done', 'done'])
--      expect(window.children[0].killed).toEqual([])
--      expect(window.manager.getRuns()).toMatchObject([{ status: 'running' }])
--    })
--
--    test('nor does the human task, when it passes its stop on to a second row', async () => {
--      const { instanceId } = ai
--      ai.instanceId = 'linked-ai-2'
--      const second = { ...ai, task: ai.task, instanceId }
--      view.taskInstances = [human, ai, second]
--      rename()
--
--      await settle()
--
--      expect([human.state, ai.state, second.state]).toEqual(['done', 'done', 'done'])
--      expect(window.children[0].killed).toEqual([])
--    })
--
-     test.each(['the AI task', 'the human task'])('■ on %s stops the AI', async (row) => {
++    test('the timers another AI ends with do not stop this one', async () => {
++      ai.instanceId = 'linked-ai-2'
        rename()
  
-@@ -3291,16 +2724,6 @@ describe('TaskChuteView with a real AI manager', () => {
+-      await settle()
++      await endAnotherAi()
+ 
        expect([human.state, ai.state]).toEqual(['done', 'done'])
-       expect(window.children[0].killed).toEqual(['SIGTERM'])
+       expect(window.children[0].killed).toEqual([])
+       expect(window.manager.getRuns()).toMatchObject([{ status: 'running' }])
      })
--
+ 
+-    test('nor does the human task, when it passes its stop on to a second row', async () => {
+-      const { instanceId } = ai
++    test('nor does the human task, when it passes that stop on to a second row', async () => {
++      const second = { ...ai, task: ai.task }
+       ai.instanceId = 'linked-ai-2'
+-      const second = { ...ai, task: ai.task, instanceId }
+       view.taskInstances = [human, ai, second]
+       rename()
+ 
+-      await settle()
++      await endAnotherAi()
+ 
+       expect([human.state, ai.state, second.state]).toEqual(['done', 'done', 'done'])
+       expect(window.children[0].killed).toEqual([])
+     })
+ 
+-    test.each(['the AI task', 'the human task'])('■ on %s stops the AI', async (row) => {
++    test('such a timer still stops an AI of the note as it is named now', async () => {
++      const stop = jest.spyOn(window.manager, 'requestStopForTask')
++      ai.instanceId = 'linked-ai-2'
+       rename()
+ 
+-      await view.stopInstance(row === 'the AI task' ? ai : human)
++      await endAnotherAi()
+ 
+-      expect([human.state, ai.state]).toEqual(['done', 'done'])
+-      expect(window.children[0].killed).toEqual(['SIGTERM'])
++      expect(stop.mock.calls).toContainEqual([RENAMED, expect.objectContaining({ evenIfRenamed: false })])
+     })
+ 
 -    test('settling a timer still stops an AI of the note as it is named now', async () => {
 -      const stop = jest.spyOn(window.manager, 'requestStopForTask')
 -      timeItAnew()
--      rename()
--
++    test.each(['the AI task', 'the human task'])('■ on %s stops the AI', async (row) => {
+       rename()
+ 
 -      await settle()
--
++      await view.stopInstance(row === 'the AI task' ? ai : human)
+ 
 -      expect(stop.mock.calls).toContainEqual([RENAMED, expect.objectContaining({ evenIfRenamed: false })])
--    })
++      expect([human.state, ai.state]).toEqual(['done', 'done'])
++      expect(window.children[0].killed).toEqual(['SIGTERM'])
+     })
    })
  
-   describe('the plugin is switched off', () => {
-@@ -3434,7 +2857,6 @@ describe('TaskChuteView with a real AI manager', () => {
+@@ -3434,7 +2901,6 @@ describe('TaskChuteView with a real AI manager', () => {
            await whileLoading()
            return view.startAiTaskForRequest(taskId)
          },
@@ -4347,18 +4784,19 @@ index 89cc8c3d..f742cc2d 100644
          closeRunTabs: () => undefined,
        }).handle({ requestId: 'req-1', op: 'start-ai', taskId: TASK_ID })
 diff --git a/tests/features/ai-task/uri/ai-request-handler.test.ts b/tests/features/ai-task/uri/ai-request-handler.test.ts
-index 889c4dc5..8c71c6d4 100644
+index 889c4dc5..999e96e9 100644
 --- a/tests/features/ai-task/uri/ai-request-handler.test.ts
 +++ b/tests/features/ai-task/uri/ai-request-handler.test.ts
-@@ -63,7 +63,6 @@ class FakeManager implements AiRequestManager {
+@@ -62,8 +62,6 @@ function timer(task: AiRequestTaskNote, instanceId: string): AiRequestRunningTim
+ class FakeManager implements AiRequestManager {
    runs: AiRunRecord[] = []
    pendingStarts = new Set<string>()
-   /** Interrupted by a restart and not yet settled by a TaskChute view. */
+-  /** Interrupted by a restart and not yet settled by a TaskChute view. */
 -  unreconciled = new Set<string>()
    stopRun = jest.fn((runId: string) => {
      const record = this.getRun(runId)
      if (record) record.status = 'stopping'
-@@ -91,7 +90,6 @@ class FakeManager implements AiRequestManager {
+@@ -91,7 +89,6 @@ class FakeManager implements AiRequestManager {
    hasTaskRunLifecycle(taskPath: string): boolean {
      return (
        this.pendingStarts.has(taskPath) ||
@@ -4366,7 +4804,7 @@ index 889c4dc5..8c71c6d4 100644
        this.getActiveRunForTask(taskPath) !== undefined
      )
    }
-@@ -102,7 +100,6 @@ interface Fixture {
+@@ -102,7 +99,6 @@ interface Fixture {
    timers: AiRequestRunningTimer[]
    host: AiRequestHost & {
      startAiTask: jest.Mock<Promise<AiRequestStartOutcome>, [string]>
@@ -4374,7 +4812,7 @@ index 889c4dc5..8c71c6d4 100644
      stopTaskTimers: jest.Mock<Promise<'done' | 'no-view'>, [string]>
      closeRunTabs: jest.Mock<void, [readonly string[]]>
    }
-@@ -121,14 +118,6 @@ function setUp(
+@@ -121,14 +117,6 @@ function setUp(
      taskAtPath: (path: string) => TASKS.find((task) => task.path === path) ?? null,
      isRunOfTask: (record: AiRunRecord, path: string) => record.taskPath === path,
      loadRunningTimers: async () => [...timers],
@@ -4389,7 +4827,7 @@ index 889c4dc5..8c71c6d4 100644
      startAiTask: jest.fn<Promise<AiRequestStartOutcome>, [string]>(async () => {
        manager.runs.push(run({ id: 'run-started' }))
        timers.push(timer(AI_TASK, 'inst-started'))
-@@ -277,19 +266,6 @@ describe('AiRequestHandler: start-ai', () => {
+@@ -277,19 +265,6 @@ describe('AiRequestHandler: start-ai', () => {
      expect(response).toMatchObject({ ok: true, reason: 'already_running' })
    })
  

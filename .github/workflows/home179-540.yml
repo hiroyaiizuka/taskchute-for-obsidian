@@ -8,8 +8,8 @@ on:
 permissions:
   contents: read
 env:
-  # release/3.2.0 with 3.1.13 and the start of AI tasks on no screen (LEV-689).
-  BASE: b234fbaf3bd81d5564710822327e2aaa208385a5
+  # release/3.2.0 with 3.1.13, the start of AI tasks on no screen (LEV-689) and the new list of chats (#510).
+  BASE: ed04317cf0e08ff5db0a76be27a10e89405595fe
 jobs:
   ubuntu:
     name: ${{ matrix.piece }} ${{ matrix.group }} ${{ matrix.obsidian }}
