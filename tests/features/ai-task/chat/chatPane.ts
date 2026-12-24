@@ -280,6 +280,8 @@ export class ChatPane {
       openSettings: () => undefined,
       projects: () => [],
       projectName: () => undefined,
+      goalName: () => undefined,
+      startGoalChat: () => undefined,
       createProject: () => undefined,
       openNote: () => undefined,
       editProject: () => undefined,
@@ -410,6 +412,7 @@ export function fakeChatList(): unknown {
       constructor(_parent: HTMLElement, host: unknown) {
         ;(this.constructor as unknown as { host: unknown }).host = host
       }
+      readonly el = { isShown: (): boolean => false }
       render = (): void => undefined
       refresh = (): Promise<void> => Promise.resolve()
       destroy = (): void => undefined
@@ -482,6 +485,10 @@ export function fakeObsidian(shared: Record<string, unknown>): Record<string, un
     readonly removeChild = <T>(child: T): T => child
     register(cleanup: () => void): void {
       this.cleanups.push(cleanup)
+    }
+    registerDomEvent(el: HTMLElement, type: string, listener: () => void): void {
+      el.addEventListener(type, listener)
+      this.register(() => el.removeEventListener(type, listener))
     }
     registerEvent(off: () => void): void {
       this.register(off)
