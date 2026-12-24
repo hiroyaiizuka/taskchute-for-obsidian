@@ -149,6 +149,72 @@ describe('ChatConversation', () => {
     expect(clients[0].lastPrompt).toBe('second')
   })
 
+  test('a message that waited for a stopped reply is not sent when the reply was over at that moment', async () => {
+    const { chat, clients } = await started()
+    chat.send(text('second'))
+    clients[0].cancelTurn = () => clients[0].finish('end_turn')
+    chat.stopReply()
+    await flush()
+    expect(clients[0].prompts).toHaveLength(1)
+    expect(chat.queue.map((draft) => draft.text)).toEqual(['second'])
+  })
+
+  test('what is written while the agent still stops is sent, and what waited before is not', async () => {
+    const { chat, clients } = await started()
+    chat.send(text('second'))
+    clients[0].cancelTurn = () => undefined
+    chat.stopReply()
+    chat.send(text('third'))
+    clients[0].finish('cancelled')
+    await flush()
+    expect(clients[0].lastPrompt).toBe('third')
+    expect(chat.queue.map((draft) => draft.text)).toEqual(['second'])
+  })
+
+  test('messages wait for the user when the agent stops its reply by itself', async () => {
+    const { chat, clients } = await started()
+    chat.send(text('second'))
+    clients[0].finish('cancelled')
+    await flush()
+    expect(clients[0].prompts).toHaveLength(1)
+    expect(chat.queue.map((draft) => draft.text)).toEqual(['second'])
+  })
+
+  test.each(['the reply', 'the run'])('a message that the agent did not take before %s was stopped waits for the user', async (what) => {
+    const { chat, clients } = await started()
+    let answer!: (taken: boolean) => void
+    clients[0].steering = () => new Promise((resolve) => (answer = resolve))
+    chat.send(text('second'))
+    const asked = chat.sendNow(chat.queue[0].id)
+    await flush()
+    if (what === 'the reply') chat.stopReply()
+    else chat.end()
+    await flush()
+    answer(false)
+    await asked
+    await flush()
+    expect(clients[0].prompts).toHaveLength(1)
+    expect(chat.queue.map((draft) => draft.text)).toEqual(['second'])
+  })
+
+  test('of the messages left by a stop, only the one that the user sends goes to the agent while it works', async () => {
+    const { chat, clients } = await started()
+    chat.send(text('second'))
+    chat.send(text('third'))
+    chat.stopReply()
+    await flush()
+    chat.send(text('fourth'))
+    clients[0].steering = async () => false
+    await chat.sendNow(chat.queue[1].id)
+    clients[0].finish()
+    await flush()
+    expect(clients[0].lastPrompt).toBe('third')
+    clients[0].finish()
+    await flush()
+    expect(clients[0].prompts).toHaveLength(3)
+    expect(chat.queue.map((draft) => draft.text)).toEqual(['second'])
+  })
+
   test('notes and images go along as the agent takes them', async () => {
     const { chat, clients } = await started()
     clients[0].finish()
