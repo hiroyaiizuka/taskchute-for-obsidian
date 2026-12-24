@@ -19,16 +19,28 @@ function pastChats() {
   const window = device.openWindow()
   window.deps.sessionHistory = new AgentSessionHistory(memory.fs, new Map([['claude', claudeSessions]]), new SessionArchiveStore({}))
   const { manager, agents } = window
+  const sendOnly = async (id: string, text: string) => {
+    const { id: runId } = await manager.resumeAgentSession({ host: 'claude', sessionId: id, cwd: '/vault', name: 'Plan' })
+    manager.getConversation(runId)?.send({ text, attachments: [] })
+    return runId
+  }
   return {
     ...memory,
     agents,
+    sendOnly,
+    more: (runId: string, text: string) => manager.getConversation(runId)?.send({ text, attachments: [] }),
+    leave: {
+      'AI is turned off and on': () => {
+        manager.dispose()
+        return device.openWindow().manager
+      },
+      'Obsidian is reloaded': () => window.reload().manager,
+    },
     view: async (id: string) =>
       manager.viewConversation({ host: 'claude', sessionId: id, cwd: '/vault' }, await manager.readPastChat({ host: 'claude', id, cwd: '/vault', path: pathOf(id) })),
     /** As the pane does when something is sent. */
     send: async (id: string, text: string) => {
-      const { id: runId } = await manager.resumeAgentSession({ host: 'claude', sessionId: id, cwd: '/vault', name: 'Plan' })
-      const chat = manager.getConversation(runId)
-      chat?.send({ text, attachments: [] })
+      const chat = manager.getConversation(await sendOnly(id, text))
       const atOnce = said(chat)
       await flush()
       return { atOnce, chat }
@@ -59,5 +71,29 @@ describe('the manager and past chats', () => {
     append(pathOf(IDS[0]), jsonl(line('user', 'c', 'b', 'elsewhere'), line('assistant', 'd', 'c', 'done')), 2)
     expect(said((await send(IDS[0], 'go on')).chat)).toEqual(['asked', 'answered', 'elsewhere', 'done', 'go on'])
     expect(agents).toHaveLength(1)
+  })
+
+  describe.each(['AI is turned off and on', 'Obsidian is reloaded'] as const)('when %s', (how) => {
+    test('keeps the messages whose agent had not started', async () => {
+      const { view, sendOnly, leave, more } = pastChats()
+      await view(IDS[0])
+      const runId = await sendOnly(IDS[0], 'go on')
+      more(runId, 'and on')
+      expect(said(leave[how]().getConversation(runId))).toEqual(['go on', 'and on'])
+    })
+
+    test('keeps what waited behind a reply', async () => {
+      const { agents, view, sendOnly, leave, more } = pastChats()
+      await view(IDS[0])
+      const runId = await sendOnly(IDS[0], 'go on')
+      more(runId, 'second')
+      more(runId, 'third')
+      await flush()
+      expect(agents[0].prompts).toHaveLength(1)
+      agents[0].say('Half')
+      const kept = said(leave[how]().getConversation(runId))
+      expect(kept?.filter((text) => text !== 'Half')).toEqual(['go on', 'second', 'third'])
+      expect([-1, 1]).toContain(kept?.indexOf('Half'))
+    })
   })
 })
