@@ -91,6 +91,12 @@ export interface ChatConversationDeps {
   sessionId?: string
   /** What is on screen of it already, when it goes on from another process. */
   shown?: readonly ChatItem[]
+  /**
+   * Looks again at where `shown` was read, just before the agent goes on with
+   * the conversation: undefined when it is still so, otherwise what is there
+   * now, or null when only the agent can tell.
+   */
+  recheckShown?(): Promise<readonly ChatItem[] | null | undefined>
   /** What was said, for the log. */
   onEvent?(event: AiStreamEvent): void
   createClient?: (options: { launch: AcpLaunch; events: AcpClientEvents }) => AcpClient
@@ -98,6 +104,9 @@ export interface ChatConversationDeps {
 
 const AUTH_REPLY = /please run \/login|not logged in|invalid api key|oauth token (?:has )?expired/iu
 const AUTH_REPLY_LENGTH = 200
+
+/** The commands each agent named last, for a chat whose agent has not started. */
+const lastCommands = new Map<AiTaskHost, readonly AvailableCommand[]>()
 
 export class ChatConversation {
   private readonly transcript: ChatTranscript
@@ -115,12 +124,16 @@ export class ChatConversation {
   private owesInstructions = false
   /** What happened beside the chat since the last message. */
   private mentions: string[] = []
-  private commands_: readonly AvailableCommand[] = []
+  private commands_: readonly AvailableCommand[] | null = null
   private options_: readonly SessionConfigOption[] = []
   /** Answers of the questions that are open, by the item that shows them. */
   private readonly questions = new Map<number, (outcome: RequestPermissionOutcome) => void>()
   /** The history is on screen already while a conversation is opened again. */
   private muted = false
+  /** The agent is saying the history, for the screen. */
+  private replaying = false
+  /** What `deps.shown` was read from has not been looked at again. */
+  private owesRecheck = true
   /** Bumped when the agent is started or left, so that what an earlier one still does is dropped. */
   private generation = 0
   /** The reply that is being written, for the log. */
@@ -159,7 +172,7 @@ export class ChatConversation {
   }
 
   get commands(): readonly AvailableCommand[] {
-    return this.commands_
+    return this.commands_ ?? lastCommands.get(this.host) ?? []
   }
 
   /** What the user can choose: not the mode, where it may only answer. */
@@ -184,6 +197,12 @@ export class ChatConversation {
     this.changed()
   }
 
+  /** Shows a past conversation without its agent. */
+  showItems(items: readonly ChatItem[]): void {
+    this.transcript.replace(items)
+    this.setPhase({ kind: 'ended' })
+  }
+
   /** Starts the agent and opens the conversation; `draft` is its first message. */
   start(draft?: ChatDraft): void {
     if (draft) this.show(draft)
@@ -197,6 +216,12 @@ export class ChatConversation {
     if (this.phase_.kind === 'idle' && this.client) {
       this.show(draft)
       void this.run(draft)
+      return
+    }
+    // The first one goes out as soon as the agent is there: it is part of the chat already.
+    if (this.phase_.kind === 'opening' && !this.unsent && this.queue_.length === 0 && !this.replaying) {
+      this.unsent = draft
+      this.show(draft)
       return
     }
     this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++ }]
@@ -389,11 +414,14 @@ export class ChatConversation {
       this.deps.onEvent?.({ kind: 'init', sessionId: this.sessionId_ })
       return
     }
+    await this.recheckShown()
+    if (this.client !== client) return
     // What is on screen already is not shown again.
     const known = this.transcript.items.some((item) => item.kind === 'reply' || item.kind === 'tool')
     const waiting = this.unsent
     if (!known) this.transcript.clear()
     this.muted = known
+    this.replaying = !known
     try {
       const { replayed } = await client.resumeSession(this.sessionId_, meta)
       if (this.client !== client) return
@@ -402,12 +430,23 @@ export class ChatConversation {
       this.transcript.failOpenTools()
       if (!known) {
         if (!replayed) this.addNotice('notReplayed')
-        if (waiting) this.show(waiting)
+        if (waiting) this.place(waiting)
       }
       this.deps.onEvent?.({ kind: 'init', sessionId: this.sessionId_ })
     } finally {
       this.muted = false
+      this.replaying = false
     }
+  }
+
+  private async recheckShown(): Promise<void> {
+    if (!this.owesRecheck) return
+    this.owesRecheck = false
+    const now = await this.deps.recheckShown?.()
+    if (now === undefined || this.ended) return
+    this.transcript.replace(now ?? [])
+    if (this.unsent) this.place(this.unsent)
+    this.changed()
   }
 
   private async applySettings(): Promise<void> {
@@ -480,7 +519,7 @@ export class ChatConversation {
 
   private isCommand({ text }: ChatDraft): boolean {
     const name = /^\s*\/(\S+)/u.exec(text)?.[1]
-    return name !== undefined && this.commands_.some((command) => command.name === name)
+    return name !== undefined && this.commands_ !== null && this.commands_.some((command) => command.name === name)
   }
 
   /** Sends a message that is on screen already. */
@@ -583,6 +622,8 @@ export class ChatConversation {
     if (this.client !== client) return
     if (update.sessionUpdate === 'available_commands_update') {
       this.commands_ = update.availableCommands
+      // One that only answers runs in a folder of its own, with other commands.
+      if (!this.deps.isReplyOnly) lastCommands.set(this.host, update.availableCommands)
       this.changed()
       return
     }
@@ -659,8 +700,12 @@ export class ChatConversation {
     client?.stop()
   }
 
-  private show(draft: ChatDraft): void {
+  private place(draft: ChatDraft): void {
     this.transcript.add({ kind: 'user', text: draft.text, attachments: draft.attachments })
+  }
+
+  private show(draft: ChatDraft): void {
+    this.place(draft)
     this.deps.onEvent?.({ kind: 'user-text', text: draft.text })
     this.changed()
   }
