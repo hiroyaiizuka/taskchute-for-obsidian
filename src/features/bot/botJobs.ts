@@ -11,7 +11,7 @@ const ORIGINAL_JOBS: readonly OriginalJob[] = ['patrol', 'meeting', 'memory']
 /** What the user gives a job: its name is the name of its note. */
 export type JobInput = Pick<BotJob, 'name' | 'prompt' | 'on' | 'days' | 'times'>
 
-/** The three a Bot is made with, or their schedules as `bot.json` had them before each was a note. */
+/** The three a Bot was made with, or their schedules as `bot.json` had them before each was a note. */
 export function originalJobs(given: unknown = {}): BotJob[] {
   const schedules = typeof given === 'object' && given !== null ? (given as Record<string, unknown>) : {}
   return ORIGINAL_JOBS.map((id) => ({
@@ -23,6 +23,13 @@ export function originalJobs(given: unknown = {}): BotJob[] {
     path: null,
     problem: null,
   }))
+}
+
+/** What a new Bot is made with: the weekly planning is there for the asking, and the memory is tidied from the first night. */
+export function newBotJobs(): BotJob[] {
+  return originalJobs()
+    .filter(({ id }) => id !== 'meeting')
+    .map((job) => ({ ...job, on: true }))
 }
 
 /** As the user reads it: of a job by its id, for the runs of before they had names. */
