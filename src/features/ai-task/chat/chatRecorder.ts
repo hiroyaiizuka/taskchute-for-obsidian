@@ -1,7 +1,7 @@
 import type { ChatConversation, ChatPhase } from './ChatConversation'
 import type { ChatThread } from './ChatThreadStore'
 import type { ChatItem } from './ChatTranscript'
-import { productKey, productsOf, type ChatProduct } from './chatProducts'
+import { productKey, productsOf, titleOf, type ChatProduct } from './chatProducts'
 import type { SharedChatStatus, SharedChatStore } from './SharedChatStore'
 
 const OPENING: ReadonlySet<ChatPhase['kind']> = new Set(['opening', 'setup', 'signIn'])
@@ -69,7 +69,7 @@ export class ChatRecorder {
         const artifacts = written.flatMap((product) => {
           if (product.kind !== 'artifact') return []
           const { url } = product
-          return [{ url, title: product.title || (known?.artifacts?.find((each) => each.url === url)?.title ?? ''), at: now }]
+          return [{ url, title: titleOf(product, known?.artifacts?.find((each) => each.url === url)?.title), at: now }]
         })
         return {
           ...(known ?? { id, host, name, startedAt: startedAt ?? now, ...about }),
@@ -88,7 +88,11 @@ export class ChatRecorder {
     for (const item of this.conversation.items) {
       if (!isDone(item) || this.seen.has(item.callId)) continue
       this.seen.add(item.callId)
-      for (const product of productsOf(item, this.vaultPath)) made.set(productKey(product), product)
+      for (const product of productsOf(item, this.vaultPath)) {
+        const key = productKey(product)
+        const before = made.get(key)
+        made.set(key, product.kind === 'artifact' && before?.kind === 'artifact' ? { ...product, title: product.title || before.title } : product)
+      }
     }
     return [...made.values()]
   }
