@@ -14,12 +14,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: pr517, fix: edb4ba7e0a86462bade99ec407af012b817a8537 }
-          - { name: pr518, fix: 100ff933e2263d93b446d7bb662cdf961562bf3a }
+        # How often it is read too early differs from one machine to the next.
+        name: [pr517-1, pr517-2, pr517-3, pr517-4, pr517-5, pr517-6]
     env:
       BASE: 7ffd273d1d23dfecf156c4e585f7de1ef7c8a7e2
-      FIX: ${{ matrix.fix }}
+      FIX: edb4ba7e0a86462bade99ec407af012b817a8537
       BLOCKS: "4"
       ROUNDS: "10"
       TASKCHUTE_E2E_OBSIDIAN_VERSION: "1.13.7"
