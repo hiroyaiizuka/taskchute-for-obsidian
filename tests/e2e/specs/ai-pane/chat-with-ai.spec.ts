@@ -108,6 +108,12 @@ test("a file and a folder are named with @ in the middle of a message, with the 
   await input.pressSequentially("mail me@sales")
   await expect(menu, "an address names no file").toHaveCount(0)
 
+  // Files TaskChute wrote are not what the user opened last.
+  await input.fill("")
+  await input.pressSequentially("@")
+  await expect(menu).toContainText("july.csv")
+  await expect(menu).not.toContainText(".json")
+
   await input.fill("")
   await input.pressSequentially("この表を@sales")
   await expect(menu.locator(".is-selected .ai-chat__slash-title")).toHaveText("Sales data")
