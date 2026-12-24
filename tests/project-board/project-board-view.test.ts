@@ -521,6 +521,66 @@ describe('ProjectBoardView', () => {
       expect(move.mock.calls).toEqual(lands ? [[path, 'todo', { status: 'todo', ...lands }]] : [])
     })
 
+    /** The lists that make room for the drop mark, and at which end. */
+    const roomIn = (lists: HTMLElement[]) => lists.flatMap((list) => ['first', 'last']
+      .filter((end) => list.classList.contains(`project-board-column__cards--drop-${end}`))
+      .map((end) => `${list.dataset.status} ${end}`))
+
+    function dragDelta(more: ProjectBoardItem[] = []) {
+      const { view, mutable, cards } = setup([createItem('done', 'Delta'), createItem('done', 'Echo'), ...more])
+      jest.spyOn(view as unknown as { handleStatusChange: () => Promise<void> }, 'handleStatusChange').mockResolvedValue(undefined)
+      const lists = Array.from(view.containerEl.querySelectorAll<HTMLElement>('.project-board-column__cards'))
+      const find = (name: string) => cards.find((card) => card.dataset.path === `Projects/${name}.md`)!
+      const over = (target: Element, low: boolean) => {
+        document.elementFromPoint = jest.fn(() => target)
+        const { top } = target.getBoundingClientRect()
+        mutable.moveCardDrag(pointer(50, top + (low ? 25 : 5)))
+      }
+      mutable.beginCardDrag(pointer(10, 300), find('Delta'), 'Projects/Delta.md', true)
+      return { view, mutable, lists, find, over }
+    }
+
+    test('the list makes room for the mark before its first card and after its last, not between two', () => {
+      const { lists, find, over } = dragDelta()
+      const seen = (['Alpha', 'Beta', 'Gamma', 'Echo'] as const).flatMap((name) => [false, true].map((low) => {
+        over(find(name), low)
+        return [name, low ? 'after' : 'before', ...roomIn(lists)]
+      }))
+      expect(seen).toEqual([
+        ['Alpha', 'before', 'todo first'], ['Alpha', 'after'],
+        ['Beta', 'before'], ['Beta', 'after'],
+        ['Gamma', 'before'], ['Gamma', 'after', 'todo last'],
+        ['Echo', 'before'], ['Echo', 'after', 'done last'],
+      ])
+    })
+
+    test('"Load more" under the last card leaves room for the mark by itself', () => {
+      const { lists, find, over } = dragDelta(Array.from({ length: 8 }, (_, i) => createItem('todo', `More ${i}`)))
+      over(find('More 6'), true)
+      expect(find('More 6').nextElementSibling?.classList.contains('project-board-column__load-more')).toBe(true)
+      expect(find('More 6').classList.contains('project-board-card--drop-after')).toBe(true)
+      expect(roomIn(lists)).toEqual([])
+    })
+
+    type Dragging = ReturnType<typeof dragDelta>
+    test.each<[string, (drag: Dragging) => unknown]>([
+      ['the card is let go', ({ mutable }) => mutable.finishCardDrag(pointer(50, 0), true)],
+      ['the drag is cancelled', ({ mutable }) => mutable.finishCardDrag(pointer(50, 0), false)],
+      ['the pointer is back over its own card', ({ over, find }) => over(find('Delta'), true)],
+      ['the pointer is between two columns', ({ over, view }) => over(view.containerEl.querySelector('.project-board-columns')!, true)],
+      ['the board is drawn again', ({ mutable }) => mutable.render()],
+      ['the board is closed', ({ view }) => ProjectBoardView.prototype.onClose.call(view)],
+    ])('no list keeps the room for the mark once %s', async (_when, end) => {
+      for (const [name, low, room] of [['Alpha', false, 'todo first'], ['Gamma', true, 'todo last']] as const) {
+        const drag = dragDelta()
+        drag.over(drag.find(name), low)
+        expect(roomIn(drag.lists)).toEqual([room])
+        await end(drag)
+        expect(roomIn([...drag.lists, ...Array.from(drag.view.containerEl.querySelectorAll<HTMLElement>('.project-board-column__cards'))])).toEqual([])
+        drag.mutable.finishCardDrag(pointer(50, 0), false)
+      }
+    })
+
     test('a card let go between two columns stays where it was', () => {
       const { view, mutable, cards } = setup()
       const move = jest.spyOn(view as unknown as { handleStatusChange: () => Promise<void> }, 'handleStatusChange')

@@ -5385,13 +5385,14 @@ body.is-phone .taskchute-modal .modal-button-container {
   overflow: visible;
 }
 
-/* Room for the drop mark under the last card, without moving the button. */
-.project-board-view .project-board-column__cards:has(> .project-board-card--drop-after:last-child) {
+/* Room for the drop mark under the last card, without moving the button. A class,
+   not `:has()`: Obsidian's review rejects `:has` for its cost. */
+.project-board-view .project-board-column__cards--drop-last {
   margin-bottom: -8px;
   padding-bottom: 12px;
 }
 
-.project-board-view .project-board-column__cards:has(> .project-board-card--drop-before:first-child) {
+.project-board-view .project-board-column__cards--drop-first {
   margin-top: -8px;
   padding-top: 12px;
 }

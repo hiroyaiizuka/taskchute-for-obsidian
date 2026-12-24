@@ -890,14 +890,9 @@ export class ProjectBoardView extends ItemView {
     anchorPath?: string,
     position?: 'before' | 'after',
   ): void {
-    if (this.dropIndicatorCard && this.dropIndicatorCard !== card) {
-      this.dropIndicatorCard.classList.remove('project-board-card--drop-before', 'project-board-card--drop-after')
-    }
+    if (this.dropIndicatorCard) markDrop(this.dropIndicatorCard, null)
 
     if (!card || !status || !anchorPath || !position) {
-      if (this.dropIndicatorCard) {
-        this.dropIndicatorCard.classList.remove('project-board-card--drop-before', 'project-board-card--drop-after')
-      }
       this.dropIndicatorCard = null
       if (!this.currentDropTarget) {
         this.dropHint = null
@@ -906,8 +901,7 @@ export class ProjectBoardView extends ItemView {
     }
 
     this.dropIndicatorCard = card
-    card.classList.remove('project-board-card--drop-before', 'project-board-card--drop-after')
-    card.classList.add(position === 'before' ? 'project-board-card--drop-before' : 'project-board-card--drop-after')
+    markDrop(card, position)
     this.dropHint = { status, anchorPath, position }
   }
 
@@ -1154,6 +1148,15 @@ export class ProjectBoardView extends ItemView {
 }
 
 export default ProjectBoardView
+
+/** Draws the drop mark beside `card`, or takes it away. At either end of the list, the list makes room for it. */
+function markDrop(card: HTMLElement, position: 'before' | 'after' | null): void {
+  card.classList.toggle('project-board-card--drop-before', position === 'before')
+  card.classList.toggle('project-board-card--drop-after', position === 'after')
+  const list = card.parentElement
+  list?.classList.toggle('project-board-column__cards--drop-first', position === 'before' && !card.previousElementSibling)
+  list?.classList.toggle('project-board-column__cards--drop-last', position === 'after' && !card.nextElementSibling)
+}
 
 /** Where in a column a card lands for a pointer at `y`: before the card it is over, after the last, or in an empty column. */
 function columnDropHint(
