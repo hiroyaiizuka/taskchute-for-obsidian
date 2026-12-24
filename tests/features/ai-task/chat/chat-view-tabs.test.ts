@@ -556,3 +556,38 @@ describe('the button that puts a command in a terminal', () => {
     expect(pane.putButtons).toHaveLength(0)
   })
 })
+
+describe('what was being written', () => {
+  beforeEach(async () => {
+    await pane.changeShared([{ id: 'far', host: 'claude', name: 'Far', startedAt: 1, updatedAt: 1, project: 'Course.md', outputs: [] }])
+    await pane.openPast('A')
+    pane.write('half a message')
+  })
+
+  test.each(['on screen', 'under a terminal'])('is there again when the chat, closed %s, is opened again', async (where) => {
+    if (where === 'under a terminal') await pane.pick('New terminal')
+    await pane.press('A', 'close')
+    expect(asked).not.toHaveBeenCalled()
+    expect(pane.tabs).not.toContain('A')
+    await pane.openPast('B')
+    expect(pane.input.value).toBe('')
+    await pane.openPast('A')
+    expect(pane.input.value).toBe('half a message')
+  })
+
+  test('is there again in a new chat that was closed', async () => {
+    await pane.pick('Claude')
+    pane.write('half a question')
+    await pane.press('New chat', 'close')
+    await pane.pick('Claude')
+    expect(pane.input.value).toBe('half a question')
+    expect(pane.tabs).toEqual(['A', 'New chat'])
+  })
+
+  test('stays while a chat of another device is looked at', async () => {
+    await pane.openElsewhere('far')
+    await pane.changeShared([{ ...pane.shared[0], updatedAt: 2 }])
+    await pane.press('A')
+    expect(pane.input.value).toBe('half a message')
+  })
+})

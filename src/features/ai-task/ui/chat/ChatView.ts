@@ -114,7 +114,7 @@ export class ChatView extends ItemView {
   private tabs: (ChatTab | TerminalTab)[] = []
   /** The tab of `conversation`. */
   private chatTab: ChatTab | null = null
-  /** Closed tabs whose chat has a message that may come back; it is there when the chat is opened again. */
+  /** Closed tabs with a message that is not sent, or may come back; it is there when the chat is opened again. */
   private closed: ChatTab[] = []
   private readonly terminals = new Map<string, TerminalPane>()
   /** The terminal on screen, over the chat. */
@@ -408,7 +408,7 @@ export class ChatView extends ItemView {
     } else {
       if (this.opening?.tab === tab) this.opening = null
       if (tab === this.chatTab) this.leaveChat()
-      if (tab.resuming) this.closed.push(tab)
+      if (tab.resuming || tab.draft) this.closed.push(tab)
       // The AI that was started to look at a past chat is needed only with its tab.
       if (!this.conversation) this.manager?.closeViewedConversation()
     }
