@@ -29,7 +29,8 @@ npm ci --no-fund --no-audit --ignore-scripts
 if [ "$GROUP" = unit ]; then
   # Everything is run even when one fails, so that one run tells it all.
   failed=0
-  for step in typecheck lint review:obsidian test:unit; do
+  # The review reads the built main.js.
+  for step in typecheck lint build review:obsidian test:unit; do
     npm run "$step" 2>&1 | tee "$out/${step/:/-}.log" || failed=1
   done
   exit "$failed"

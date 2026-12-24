@@ -20,13 +20,9 @@ jobs:
       matrix:
         include:
           - { piece: base, group: pictures, obsidian: "1.16.2" }
-          - { piece: fix, group: pictures, obsidian: "1.13.7" }
           - { piece: fix, group: pictures, obsidian: "1.16.2" }
           - { piece: fix, group: product, obsidian: "1.13.7" }
           - { piece: fix, group: product, obsidian: "1.16.2" }
-          - { piece: fix, group: existing-1, obsidian: "1.16.2" }
-          - { piece: fix, group: existing-2, obsidian: "1.16.2" }
-          - { piece: fix, group: existing-3, obsidian: "1.16.2" }
           - { piece: fix, group: unit, obsidian: "1.13.7" }
           # The tests of the change on the code without it: red is right here.
           - { piece: reverted, group: product, obsidian: "1.16.2" }

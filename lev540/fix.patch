@@ -124,7 +124,7 @@ index 9780c1c6..d4e42bca 100644
    // shedding N snapshots no longer re-stringifies the whole state N times.
    const wrapperLength = JSON.stringify({
 diff --git a/src/features/ai-task/services/AiTaskLinkSync.ts b/src/features/ai-task/services/AiTaskLinkSync.ts
-index f963659b..8c9ef0c6 100644
+index f963659b..a533c914 100644
 --- a/src/features/ai-task/services/AiTaskLinkSync.ts
 +++ b/src/features/ai-task/services/AiTaskLinkSync.ts
 @@ -4,6 +4,7 @@ import { resolveTaskDisplayTitle } from '@/utils/taskDisplayTitle'
@@ -152,7 +152,7 @@ index f963659b..8c9ef0c6 100644
 -    const run = manager?.getRuns().find((run) => run.endedAt === undefined && run.taskPath === aiNote.path)
 +    const runs = (manager?.getRuns() ?? []).filter((run) => run.taskPath === aiNote.path)
 +    const run =
-+      runs.find((run) => run.status === 'interrupted' && run.instanceId === partner?.instanceId && !isTimerTakenOver(run, runs)) ??
++      runs.find((run) => partner && run.status === 'interrupted' && run.instanceId === partner.instanceId && !isTimerTakenOver(run, runs)) ??
 +      runs.find((run) => run.endedAt === undefined)
      if (run) manager?.linkTimer?.(run.id, human.instanceId)
    }
@@ -699,7 +699,7 @@ index d0b3c8a8..9a03115e 100644
      }
      return snapshots
 diff --git a/src/features/ai-task/services/taskRunOwner.ts b/src/features/ai-task/services/taskRunOwner.ts
-index a3f205b0..c367ab65 100644
+index a3f205b0..84863c8a 100644
 --- a/src/features/ai-task/services/taskRunOwner.ts
 +++ b/src/features/ai-task/services/taskRunOwner.ts
 @@ -12,7 +12,7 @@ export interface TaskRunOwner {
@@ -711,7 +711,7 @@ index a3f205b0..c367ab65 100644
  
  /**
   * Whether a run still holds its task. A goal or project session's task ended
-@@ -22,6 +22,25 @@ export function holdsTask(run: Pick<AiRunRecord, 'status' | typeof CLI_ENDED_AT>
+@@ -22,6 +22,27 @@ export function holdsTask(run: Pick<AiRunRecord, 'status' | typeof CLI_ENDED_AT>
    return ACTIVE_STATUSES.has(run.status) && run[CLI_ENDED_AT] === undefined
  }
  
@@ -722,8 +722,10 @@ index a3f205b0..c367ab65 100644
 +
 +/**
 + * Whether `timer` is the one a run was started with, and still its own. The
-+ * same row timed again, here or on another device, has the same id: that is
-+ * after Obsidian cut the run off. An earlier release may not have saved when.
++ * same row timed again has the same id, but later than the run was cut off.
++ * That is dated when Obsidian was opened again, so a timer another device
++ * started while it was closed counts as the run's own. An earlier release may
++ * not have saved the date.
 + */
 +export function isTimerOfRun(
 +  timer: { instanceId?: string; startTime: string },
@@ -1555,10 +1557,18 @@ index 028e36b6..3e7dbf02 100644
    } finally {
      session.close()
 diff --git a/src/features/goal/sessionTaskEnd.ts b/src/features/goal/sessionTaskEnd.ts
-index 438c0888..bbe780b9 100644
+index 438c0888..360c9131 100644
 --- a/src/features/goal/sessionTaskEnd.ts
 +++ b/src/features/goal/sessionTaskEnd.ts
-@@ -54,7 +54,8 @@ export function watchSessionTaskEnds(plugin: SessionTaskEndPlugin): void {
+@@ -3,6 +3,7 @@ import type { TaskChutePluginLike } from '@/types'
+ import type { AiRunRecord, AiRunStatus } from '@/features/ai-task/types'
+ import type { AiRunChangeListener } from '@/features/ai-task/services/AiTaskManager'
+ import { CLI_ENDED_AT } from '@/features/ai-task/services/cliExit'
++import { isTimerOfRun } from '@/features/ai-task/services/taskRunOwner'
+ import { RunningTasksService } from '@/features/core/services/RunningTasksService'
+ 
+ /** What a TaskChute view offers for stopping a task's timers (as obsidian://taskchute `stop-timer` does). */
+@@ -54,7 +55,8 @@ export function watchSessionTaskEnds(plugin: SessionTaskEndPlugin): void {
    const lastStatus = new Map(runs.map((record) => [record.id, record.status]))
    const cliEnded = new Set<string>()
    const end = (record: AiRunRecord, endedAt?: number) => {
@@ -1568,7 +1578,7 @@ index 438c0888..bbe780b9 100644
        console.error('[Goals] Could not end the task of a finished session', error)
      })
    }
-@@ -82,14 +83,13 @@ export function watchSessionTaskEnds(plugin: SessionTaskEndPlugin): void {
+@@ -82,20 +84,23 @@ export function watchSessionTaskEnds(plugin: SessionTaskEndPlugin): void {
    })
  }
  
@@ -1587,8 +1597,19 @@ index 438c0888..bbe780b9 100644
    )
  }
  
+ /** Stops the timer the run was started with, as its ■ does. */
+ export async function stopTaskOfRun(plugin: SessionTaskEndPlugin, record: AiRunRecord): Promise<void> {
+-  await stopInView(plugin, record.taskPath, (view) => view.stopTaskOfRun(record))
++  const runs = (plugin.aiTaskManager as WatchedManager | undefined)?.getRuns() ?? []
++  const timers = await new RunningTasksService(plugin as TaskChutePluginLike).loadAll()
++  // Another device may have renamed the note, and its timer, while Obsidian was closed.
++  const own = timers.find((timer) => isTimerOfRun(timer, record, runs))
++  await stopInView(plugin, own?.taskPath ?? record.taskPath, (view) => view.stopTaskOfRun(record))
+ }
+ 
+ /** Runs `stop` in the view that shows the note's timer, in any other one, or in the background. */
 diff --git a/tests/e2e/obsidian/launch.ts b/tests/e2e/obsidian/launch.ts
-index 456a5218..8395d248 100644
+index 456a5218..6d2882c7 100644
 --- a/tests/e2e/obsidian/launch.ts
 +++ b/tests/e2e/obsidian/launch.ts
 @@ -45,6 +45,11 @@ export interface ObsidianSession {
@@ -1660,7 +1681,7 @@ index 456a5218..8395d248 100644
    linkUserFonts(home.HOME)
    const port = await freePort()
    const ownPath = options.processPath ?? process.env.PATH ?? ""
-@@ -363,7 +379,27 @@ async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
+@@ -363,7 +379,37 @@ async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
          )
        })
  
@@ -1674,7 +1695,17 @@ index 456a5218..8395d248 100644
 +      async reopen(this: ObsidianSession, { killed = false } = {}) {
 +        if (!killed) {
 +          const quit = new Promise((resolve) => child.once("exit", resolve))
-+          await this.page.evaluate(() => window.close()).catch(() => undefined)
++          // Obsidian holds the window open while it saves, and its shell
++          // answers that question at once. With nobody listening, Playwright
++          // answers it too, too late, which fails the test.
++          this.page.on("dialog", () => undefined)
++          const closed = this.page.waitForEvent("close", { timeout: QUIT_TIMEOUT_MS })
++          await Promise.all([
++            closed,
++            this.page.evaluate(() => window.close()).catch((error: unknown) => {
++              if (!windowWasClosed(error)) throw error
++            }),
++          ])
 +          await Promise.race([quit, sleep(QUIT_TIMEOUT_MS)])
 +        }
 +        await browser?.close().catch(() => undefined)
@@ -2814,10 +2845,10 @@ index a69b1498..34c4e746 100644
        expect(Object.values(obsidian.aiLogs())).toEqual([expect.stringContaining('Half')])
 diff --git a/tests/features/ai-task/ai-timer-outlives-obsidian.test.ts b/tests/features/ai-task/ai-timer-outlives-obsidian.test.ts
 new file mode 100644
-index 00000000..b4dbd175
+index 00000000..50973d16
 --- /dev/null
 +++ b/tests/features/ai-task/ai-timer-outlives-obsidian.test.ts
-@@ -0,0 +1,805 @@
+@@ -0,0 +1,847 @@
 +/**
 + * The timer of an AI task goes on when Obsidian closes, as that of any other
 + * task does (LEV-540). It ends with ■, with the ■ of the human task it is
@@ -3068,6 +3099,35 @@ index 00000000..b4dbd175
 +    expect(live()).toEqual([])
 +  })
 +
++  test('an older chat saved without its row is not taken for the AI getting ready as the human task is renamed', async () => {
++    await startPair()
++    live()[0].instanceId = undefined
++    app.wait(10)
++    await reopen(10)
++    await app.stop(WRITE)
++    const { vault } = app.vault.app
++    const read = vault.cachedRead.bind(vault)
++    let goOnReading: () => void = () => undefined
++    const held = new Promise<void>((resolve) => (goOnReading = resolve))
++    jest.spyOn(vault, 'cachedRead').mockImplementation(async (file) => {
++      await held
++      return read(file)
++    })
++    const starting = app.play(WRITE)
++    await flush()
++    await app.vault.rename(WRITE, RENAMED)
++    expect(live()).toEqual([])
++    goOnReading()
++    await starting
++    await flush()
++    expect(live()).toHaveLength(1)
++    app.wait(10)
++    await reopen(10)
++
++    await app.stop(RENAMED)
++    expect(timers()).toEqual([])
++  })
++
 +  test('and so they are when no list was open as they started', async () => {
 +    app.humanRoutine('Write', 'tc-write')
 +    app.linkedRoutine('Review', 'tc-review', 'Write')
@@ -3312,6 +3372,19 @@ index 00000000..b4dbd175
 +    await closeChat(cutOff(RENAMED))
 +    expect(timers()).toEqual([])
 +    expect(logged()).toEqual(['Renamed 60'])
++  })
++
++  test('of a note another device renamed, its timer too, while Obsidian was closed ends both', async () => {
++    await startReport()
++    app.wait(40)
++    app.vault.renameOutside(REPORT, RENAMED)
++    app.vault.put('TaskChute/Log/running-task.json', JSON.stringify(app.timers().map((timer) => ({ ...timer, taskPath: RENAMED, taskTitle: 'Renamed' }))))
++    await reopen(20)
++    expect(timers()).toEqual(['Renamed 16 09:00'])
++    await closeChat(app.manager.getRuns()[0])
++    expect(timers()).toEqual([])
++    expect(logged()).toEqual(['Renamed 60'])
++    expect(app.manager.getRuns()).toEqual([])
 +  })
 +
 +  test('of an AI whose human task was renamed since ends both', async () => {
