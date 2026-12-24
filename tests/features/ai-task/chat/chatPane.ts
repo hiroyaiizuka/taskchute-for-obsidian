@@ -75,6 +75,8 @@ export class ChatPane {
   readonly programs = new Map<string, { name?: string; isBehind?: boolean } | null | undefined>()
   /** Shells that go on after they were asked to stop. */
   readonly stubborn = new Set<string>()
+  /** Why no terminal can be started. */
+  startError: Error | null = null
   readonly stopAsked: string[] = []
   readonly copied: string[] = []
   shared: SharedChat[] = []
@@ -297,6 +299,7 @@ export class ChatPane {
       getTerminalWindowsPty: () => undefined,
       getSessionHistory: () => ({ folder: '/vault', history }),
       startShellSession: ({ name }: { name: string }) => {
+        if (this.startError) throw this.startError
         this.count += 1
         const record: AiRunRecord = { id: `shell ${this.count}`, host: 'shell', mode: 'terminal', labelSource: 'program', status: 'running', taskName: name, taskPath: '', events: [], startedAt: 1 }
         this.runs.set(record.id, record)

@@ -398,6 +398,22 @@ describe('what runs in a terminal', () => {
   })
 })
 
+test('a terminal is on screen when the chat was closed that wanted a new one, which did not start', async () => {
+  jest.spyOn(console, 'error').mockImplementation(() => undefined)
+  pane.replies.set('A', '```sh\nnpm test\n```')
+  await pane.pick('New terminal')
+  pane.programs.set('shell 1', { name: 'make' })
+  await pane.openPast('A')
+  const answer = pane.waits.hold('probe shell 1')
+  pane.putButtons[0].click()
+  await pane.press('A', 'close')
+  pane.startError = new Error('No terminal today')
+  await answer()
+  expect(said()).toEqual(['No terminal today'])
+  expect(pane.tabs).toEqual(['Terminal'])
+  expect(pane.screen).toBe('terminal Terminal')
+})
+
 describe('a terminal that is being stopped', () => {
   beforeEach(async () => {
     await pane.openPast('A')

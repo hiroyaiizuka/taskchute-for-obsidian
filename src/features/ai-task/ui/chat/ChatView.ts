@@ -564,7 +564,10 @@ export class ChatView extends ItemView {
     const isLast = this.press()
     const id = (await this.freeTerminal()) ?? this.startTerminal()
     const isShown = isLast()
-    if (id === undefined) return
+    if (id === undefined) {
+      this.fillScreen()
+      return
+    }
     if (isShown) this.showTerminal(id)
     if ((await this.terminalPane(id)?.put(command)) !== false) return
     await this.contentEl.win.navigator.clipboard.writeText(command)
