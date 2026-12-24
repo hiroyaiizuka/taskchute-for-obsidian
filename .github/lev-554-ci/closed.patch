@@ -1,0 +1,25 @@
+diff --git a/src/main.ts b/src/main.ts
+index a112f3e..3409019 100644
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -102,6 +102,8 @@ export default class TaskChutePlusPlugin extends Plugin {
+       const root = window as { __taskchutePlusLatestStartV1__?: object }
+       root.__taskchutePlusLatestStartV1__ = this
+       const current = (): boolean => this.aiTaskLifecycleGeneration === generation && root.__taskchutePlusLatestStartV1__ === this
++      // Reloaded with the settings window open, Obsidian's page crashes more often (LEV-554).
++      this.app.setting?.close?.()
+       await finishObsidianConfigSaves(this.app, this.manifest.id, current)
+       // Switched off during the wait: leave the old runtime to its own timer. Loaded again: to that start.
+       if (!current()) return
+diff --git a/src/types/obsidian-augment.d.ts b/src/types/obsidian-augment.d.ts
+index e619d54..b5db152 100644
+--- a/src/types/obsidian-augment.d.ts
++++ b/src/types/obsidian-augment.d.ts
+@@ -11,6 +11,7 @@ declare module 'obsidian' {
+       open(): void
+       openTabById(id: string): void
+       openTab?(tabId: string): void
++      close?(): void
+       [key: string]: unknown
+     }
+   }

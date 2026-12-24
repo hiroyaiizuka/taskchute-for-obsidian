@@ -1,0 +1,17 @@
+{
+  "stage": "first",
+  "stages": {
+    "first": {
+      "linux": { "jobs": 1, "turns": { "current": 1, "closed": 0 }, "forced": 0 },
+      "macos": { "jobs": 0, "turns": { "current": 0, "closed": 0 }, "forced": 0 }
+    },
+    "trial": {
+      "linux": { "jobs": 1, "turns": { "current": 2, "closed": 2 }, "forced": 1 },
+      "macos": { "jobs": 1, "turns": { "current": 2, "closed": 2 }, "forced": 1 }
+    },
+    "full": {
+      "linux": { "jobs": 8, "turns": { "current": 45, "closed": 45 }, "forced": 0 },
+      "macos": { "jobs": 2, "turns": { "current": 30, "closed": 30 }, "forced": 0 }
+    }
+  }
+}

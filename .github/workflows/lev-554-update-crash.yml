@@ -1,0 +1,197 @@
+name: LEV-554 update crash check
+
+# Measures how often Obsidian's page crashes on the update from 3.1.12 to 3.2.0.
+# Lives on this branch only. .github/lev-554-ci/JUDGE.md says what is measured;
+# "stage" in plan.json says how much of it this push runs.
+on:
+  push:
+    branches: [ci/lev-554-update-crash]
+    paths: ['.github/workflows/lev-554-update-crash.yml', '.github/lev-554-ci/**']
+
+permissions:
+  contents: read
+
+# A push never cuts a measurement short; it waits.
+concurrency:
+  group: lev-554-update-crash
+  cancel-in-progress: false
+
+env:
+  PRODUCT_SHA: 185e9044a200d70412e20c301d823881df272c91
+  PRODUCT_TREE: cce0bf5abacbeeb2a83fd0ca1b0a1d99e672f62f
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      linux: ${{ steps.plan.outputs.linux }}
+      linux_turns: ${{ steps.plan.outputs.linux_turns }}
+      linux_forced: ${{ steps.plan.outputs.linux_forced }}
+      macos: ${{ steps.plan.outputs.macos }}
+      macos_turns: ${{ steps.plan.outputs.macos_turns }}
+      macos_forced: ${{ steps.plan.outputs.macos_forced }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check the judge on made-up runs
+        run: python3 -I .github/lev-554-ci/judge_test.py
+      - id: plan
+        name: Read the plan
+        run: |
+          set -euo pipefail
+          jq -r '.stages[.stage] | to_entries[] | .key as $os | .value |
+            "\($os)=\([range(1; .jobs + 1)] | tojson)", "\($os)_turns=\(.turns | tojson)", "\($os)_forced=\(.forced)"' \
+            .github/lev-554-ci/plan.json | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          path: tools
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ env.PRODUCT_SHA }}
+          path: product
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Build both versions
+        working-directory: product
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$PRODUCT_TREE"
+          npm ci --no-fund --no-audit --ignore-scripts
+          test -z "$(git status --porcelain)"
+          keep() {
+            npm run build
+            mkdir -p "../bundles/$1"
+            cp main.js manifest.json styles.css "../bundles/$1/"
+          }
+          keep current
+          git apply ../tools/.github/lev-554-ci/closed.patch
+          git diff --stat
+          npm run typecheck
+          npx eslint --config eslint.config.mjs src/main.ts
+          keep closed
+          sha256sum ../bundles/*/*
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bundles
+          path: bundles
+          if-no-files-found: error
+          retention-days: 30
+
+  linux:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.linux) }}
+    env:
+      SYSTEM: linux
+      TURNS: ${{ needs.plan.outputs.linux_turns }}
+      FORCED: ${{ needs.plan.outputs.linux_forced }}
+    steps: &turns
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          path: tools
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ env.PRODUCT_SHA }}
+          path: product
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: bundles
+          path: bundles
+      - name: Set up a folder of its own
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          d=$(cd "$(mktemp -d /tmp/ag.XXXXXX)" && pwd -P)
+          echo "ISOLATED=$d" >> "$GITHUB_ENV"
+          mkdir -p "$d"/{h,x,s,a,r,t,d,w,b,images,reports}
+          cp tools/.github/lev-554-ci/{run-e2e.sh,update-crash.spec.ts,judge.py} "$d/"
+          cp -R bundles "$d/bundles"
+          test "$(git -C product rev-parse HEAD)" = "$PRODUCT_SHA"
+          test "$(git -C product rev-parse 'HEAD^{tree}')" = "$PRODUCT_TREE"
+          git -C product archive HEAD | tar -xf - -C "$d/w"
+          ln -s "$(command -v node)" "$d/b/node"
+          ln -s "$(command -v npm)" "$d/b/npm"
+      - name: Install a display and fonts
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Update Obsidian's plugin again and again
+        timeout-minutes: 100
+        shell: bash
+        run: |
+          set -euo pipefail
+          d="$ISOLATED"
+          cd "$d/w"
+          env -i PATH="$d/b:/usr/bin:/bin:/usr/sbin:/sbin" SHELL=/bin/bash HOME="$d/h" USERPROFILE="$d/h" CFFIXED_USER_HOME="$d/h" \
+            XDG_CONFIG_HOME="$d/x" XDG_CACHE_HOME="$d/a" XDG_RUNTIME_DIR="$d/r" XDG_STATE_HOME="$d/s" XDG_DATA_HOME="$d/d" \
+            TMPDIR="$d/t" TMP="$d/t" TEMP="$d/t" LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=Asia/Tokyo HUSKY=0 CI=1 \
+            TURNS="$TURNS" FORCED="$FORCED" \
+            bash "$d/run-e2e.sh" "$SYSTEM"
+      # Says nothing about how many turns crashed: nobody looks at that before the end.
+      - name: Nothing went missing
+        if: always()
+        shell: bash
+        run: python3 -I "$ISOLATED/judge.py" lost "$ISOLATED/run.log"
+      - name: Collect what the system says about crashes
+        if: always()
+        shell: bash
+        run: |
+          if [ "$SYSTEM" = linux ]; then
+            sudo dmesg | tail -n 400 > "$ISOLATED/dmesg.txt"
+          else
+            cp "$HOME"/Library/Logs/DiagnosticReports/Obsidian* "$ISOLATED/reports/" 2> /dev/null || true
+          fi
+      - name: Keep the records
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: update-crash-${{ env.SYSTEM }}-${{ matrix.job }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ env.ISOLATED }}/run.log
+            ${{ env.ISOLATED }}/host.txt
+            ${{ env.ISOLATED }}/dmesg.txt
+            ${{ env.ISOLATED }}/images
+            ${{ env.ISOLATED }}/reports
+          if-no-files-found: warn
+          retention-days: 30
+
+  macos:
+    needs: [plan, build]
+    if: needs.plan.outputs.macos != '[]'
+    runs-on: macos-15
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.macos) }}
+    env:
+      SYSTEM: macos
+      TURNS: ${{ needs.plan.outputs.macos_turns }}
+      FORCED: ${{ needs.plan.outputs.macos_forced }}
+    steps: *turns
