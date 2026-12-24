@@ -276,7 +276,7 @@ export class Place {
 }
 
 /** Obsidian on fresh folders, ended whatever becomes of the scene. */
-export async function withPlace(info: TestInfo, settings: object[], configFolder: string, scene: (place: Place) => Promise<void>): Promise<void> {
+export async function withPlace(info: Pick<TestInfo, "outputPath">, settings: object[], configFolder: string, scene: (place: Place) => Promise<void>): Promise<void> {
   const place = new Place(info.outputPath("run"), settings, configFolder)
   try {
     await scene(place)

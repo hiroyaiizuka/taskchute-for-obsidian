@@ -11,7 +11,7 @@ env:
   # The tip of release/3.2.0, before the fix.
   BASE: ff1a6d3ddbf0794729691d677420ff97ce2a4886
   # The tip of the fix. Must be on GitHub before this runs.
-  FIX: 47f8f4202aa32e4946493c38311369922b792742
+  FIX: d5be900f4295a359bdbc8328acd8846a4d961758
 jobs:
   ubuntu:
     name: ${{ matrix.piece }} ${{ matrix.group }} ${{ matrix.obsidian }}
@@ -32,7 +32,7 @@ jobs:
     env:
       PIECE: ${{ matrix.piece }}
       GROUP: ${{ matrix.group }}
-      COMMIT: ${{ matrix.piece == 'base' && 'ff1a6d3ddbf0794729691d677420ff97ce2a4886' || '47f8f4202aa32e4946493c38311369922b792742' }}
+      COMMIT: ${{ matrix.piece == 'base' && 'ff1a6d3ddbf0794729691d677420ff97ce2a4886' || 'd5be900f4295a359bdbc8328acd8846a4d961758' }}
       TASKCHUTE_E2E_OBSIDIAN_VERSION: ${{ matrix.obsidian }}
       TZ: Asia/Tokyo
     defaults:

@@ -20,6 +20,16 @@ case "$GROUP" in
   *) echo "unknown group" >&2; exit 1 ;;
 esac
 
+# What opening the list does depends on the time of day: the start scenes always run between two and three in the afternoon.
+case "$GROUP" in
+  start-*)
+    offset=$((14 - 10#$(date -u +%H)))
+    if [ "$offset" -gt 0 ]; then TZ="Etc/GMT-$offset"; elif [ "$offset" -lt 0 ]; then TZ="Etc/GMT+$((-offset))"; else TZ=Etc/GMT; fi
+    export TZ
+    test "$(date +%H)" -eq 14 || test "$(date +%H)" -eq 15
+    ;;
+esac
+
 export REAL_HOME="$HOME"
 HOME=$(mktemp -d)
 export HOME USERPROFILE="$HOME" LANG=C.UTF-8

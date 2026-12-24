@@ -71,6 +71,10 @@ function group(): { how: "kill" | "reload"; busyMs: number; rounds: number }[] {
   }
 }
 
+/** A busy screen lengthens the time the file is empty, and still 30 rounds can all miss it: then it goes on up to this. */
+const MOST = 90
+const hit = (rows: Row[]) => rows.some((one) => (one.atTheEnd ? one.atTheEnd.file !== "readable" : one.next.restored))
+
 for (const { how, busyMs, rounds } of group()) {
   test(`${how}-busy-${busyMs}`, async ({}, info) => {
     test.setTimeout(420_000)
@@ -80,10 +84,11 @@ for (const { how, busyMs, rounds } of group()) {
       const rows: Row[] = []
       let before = 0
       const wrong: number[] = []
-      for (let round = 1; round <= rounds; round += 1) {
+      for (let round = 1; round <= rounds || (busyMs > 0 && round <= MOST && !hit(rows)); round += 1) {
         const from = round * 100_000
         await saveOnAndOn(place, from, busyMs)
-        await sleep(400 + round * 7)
+        // Spread over the time of a save, or two, so that the rounds do not all end in the same part of one.
+        await sleep(400 + ((round * 37) % 300))
         if (how === "kill") await place.end()
         const atTheEnd = how === "kill" ? place.onDisk() : null
         if (how === "kill") await place.open()
@@ -113,10 +118,11 @@ for (const { how, busyMs, rounds } of group()) {
       expect(rows.filter(({ started }) => started === null).map(({ round }) => round)).toEqual([])
       if (!FIXED) return
       expect(wrong).toEqual([])
-      expect(rows.length).toBe(rounds)
+      expect(rows.length).toBeGreaterThanOrEqual(rounds)
       expect(rows.filter(({ after }) => after.file !== "readable" || after.copy !== "readable").map(({ round }) => round)).toEqual([])
       // The control: some of them were what this is about. On an idle screen the file is empty too briefly to count on it.
-      if (busyMs > 0) expect(rows.filter(({ next }) => next.restored).length).toBeGreaterThan(0)
+      if (busyMs > 0) expect(hit(rows)).toBe(true)
+      expect(rows.filter(({ atTheEnd, next }) => atTheEnd && atTheEnd.file !== "readable" && !next.restored).map(({ round }) => round)).toEqual([])
     })
   })
 }
