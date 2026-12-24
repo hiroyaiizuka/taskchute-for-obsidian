@@ -37,7 +37,6 @@ const KNOWN: readonly { key: string; steps: readonly Step[] }[] = [
   { key: '1:no tab while it runs and a title counts up', steps: ['term', 'make', 'pane:2', 'term'] },
   // A new chat in one pane ends the empty one of the other.
   { key: '5:lost with its tab after tab', steps: ['new', 'write', 'row:a', 'pane:2', 'new:codex'] },
-  { key: '6:tab finds its chat gone with two panes', steps: ['row:a', 'new', 'pane:2', 'new:codex'] },
   { key: '6:late new takes the screen with two panes', steps: ['~new:course', 'pane:2', 'new'] },
   // The file of the past chat is gone: so is its tab.
   { key: '5:lost with its tab after late tab', steps: ['row:a', 'write', 'new', '~tab:0', 'disk:no'] },
