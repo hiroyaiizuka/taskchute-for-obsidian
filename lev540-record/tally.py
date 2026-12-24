@@ -1,9 +1,17 @@
-"""tally.py <log> <rounds>: how often the record was short at the first read, and how long it took to be whole."""
+"""tally.py <folder> <blocks> <rounds in a block>: from the timers gone to the record whole, for each version."""
 import json
 import sys
 
-rows = [json.loads(line.split('RECORD ', 1)[1]) for line in open(sys.argv[1], encoding='utf-8') if line.startswith('RECORD ')]
-assert len(rows) == int(sys.argv[2]), len(rows)
-print('rounds', len(rows), '| short at the first read', sum(r['atOnce'] < 2 for r in rows),
-      '| longest wait ms', max(r['ms'] for r in rows), '| not exactly 2 after 1.5 s', sum(r['later'] != 2 for r in rows))
-print('waits of the short ones', sorted(r['ms'] for r in rows if r['atOnce'] < 2))
+folder, blocks, rounds = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+print('| version | rounds | gap ms: least | median | most | timers gone, ms after the stop (median) | not exactly 2 after 1.5 s |')
+print('|---|---|---|---|---|---|---|')
+for piece in ['base', 'fix']:
+    rows = []
+    for block in range(1, blocks + 1):
+        with open(f'{folder}/{piece}.{block}.log', encoding='utf-8') as log:
+            rows += [json.loads(line.split('RECORD ', 1)[1]) for line in log if line.startswith('RECORD ')]
+    assert len(rows) == blocks * rounds, (piece, len(rows))
+    gaps = sorted(r['whole'] - r['gone'] for r in rows)
+    gone = sorted(r['gone'] for r in rows)
+    print('|', ' | '.join(str(v) for v in [piece, len(rows), gaps[0], gaps[len(gaps) // 2], gaps[-1], gone[len(gone) // 2], sum(r['later'] != 2 for r in rows)]), '|')
+    print('gaps', piece, gaps, file=sys.stderr)

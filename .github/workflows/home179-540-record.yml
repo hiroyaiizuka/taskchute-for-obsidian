@@ -8,18 +8,14 @@ permissions:
   contents: read
 jobs:
   ubuntu:
-    name: ${{ matrix.piece }}
+    name: base and fix in turn
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { piece: base, subject: ed04317cf0e08ff5db0a76be27a10e89405595fe }
-          - { piece: fix, subject: 6693a665da9eb9ca08a3d92893896b3f5957c833 }
     env:
-      SUBJECT: ${{ matrix.subject }}
-      ROUNDS: "60"
+      BASE: ed04317cf0e08ff5db0a76be27a10e89405595fe
+      FIX: 6693a665da9eb9ca08a3d92893896b3f5957c833
+      BLOCKS: "8"
+      ROUNDS: "5"
       TASKCHUTE_E2E_OBSIDIAN_VERSION: "1.13.7"
       TZ: Asia/Tokyo
     defaults:
@@ -32,8 +28,13 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          path: subject
-          ref: ${{ matrix.subject }}
+          path: base
+          ref: ${{ env.BASE }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: fix
+          ref: ${{ env.FIX }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
