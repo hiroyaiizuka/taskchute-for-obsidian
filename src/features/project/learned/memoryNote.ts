@@ -42,20 +42,44 @@ export function linesToTidy(content: string, known: readonly string[]): string[]
   return all.flatMap((line, index) => (isKnown.has(textOfItem(line)) && endOfItem(all, index) === index ? [textOfItem(line)] : []))
 }
 
-/** Puts `lines` after what the AI wrote before, or under a heading of their own. Nothing else changes. */
+/** Whether the note has its newest entries first: the dates that its headings and list items start with go back. */
+function isNewestFirst(all: readonly string[]): boolean {
+  const dates = all.flatMap((line) => dateOf(line) ?? [])
+  return dates.length > 1 && dates[0] > dates[dates.length - 1]
+}
+
+function dateOf(line: string): string | undefined {
+  const [, year, month, day] = /^(?:#{1,6}|[-*+])\s+\W{0,3}(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/u.exec(line) ?? []
+  return year && `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`
+}
+
+/**
+ * Puts `lines` after what the AI wrote before, or under a heading of their
+ * own at the end. In a note that has its newest entries first, they go before
+ * those. Nothing else changes.
+ */
 export function addLines(content: string, lines: readonly string[], known: readonly string[], locale: 'en' | 'ja'): string {
   if (lines.length === 0) return content
   const isKnown = new Set(known)
   const items = lines.map((line) => `- ${line}`)
   const all = content.split('\n')
   const headings = Object.values(HEADINGS)
-  const at = all.reduce((found, line, index) => (isKnown.has(textOfItem(line)) || headings.includes(line.trimEnd()) ? index : found), -1)
+  const isOwnHeading = (line: string): boolean => headings.includes(line.trimEnd().replace(/^#+/u, '##'))
+  const at = all.reduce((found, line, index) => (isKnown.has(textOfItem(line)) || isOwnHeading(line) ? index : found), -1)
   const eol = content.includes('\r\n') ? '\r\n' : '\n'
+  if (at < 0 && isNewestFirst(all)) {
+    const first = all.findIndex((line) => dateOf(line) !== undefined)
+    const level = /^#*/u.exec(all[first])?.[0] ?? ''
+    // Entries of a list are joined by more of them; a heading would take the list over.
+    const own = level ? [HEADINGS[locale].replace(/^#+/u, level), '', ...items, ''] : items
+    const ends = eol === '\n' ? '' : '\r'
+    return [...all.slice(0, first), ...own.map((line) => line + ends), ...all.slice(first)].join('\n')
+  }
   if (at < 0) {
     const before = content.trimEnd()
     return `${before}${before ? eol + eol : ''}${[HEADINGS[locale], '', ...items].join(eol)}${eol}`
   }
-  const isHeading = headings.includes(all[at].trimEnd())
+  const isHeading = isOwnHeading(all[at])
   const last = isHeading ? at : endOfItem(all, at)
   const before = all.slice(0, last + 1).join('\n').replace(/\r$/u, '')
   const after = all.slice(last + 1).join('\n')

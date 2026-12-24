@@ -25,6 +25,9 @@ export class FakeAcpClient {
   /** Set to make the start or the opening of the conversation fail. */
   failStart: Error | null = null
   failSession: Error | null = null
+  /** What it says to a message in the middle of a turn; undefined when it takes none. */
+  steering: (() => Promise<boolean>) | undefined
+  readonly steered: ContentBlock[][] = []
   private turn: { resolve: (reason: StopReason) => void; reject: (error: Error) => void } | null = null
 
   constructor(
@@ -62,6 +65,15 @@ export class FakeAcpClient {
     return new Promise((resolve, reject) => {
       this.turn = { resolve, reject }
     })
+  }
+
+  get canSteer(): boolean {
+    return this.steering !== undefined
+  }
+
+  async steer(blocks: ContentBlock[]): Promise<boolean> {
+    this.steered.push(blocks)
+    return (await this.steering?.()) ?? false
   }
 
   cancelTurn(): void {
