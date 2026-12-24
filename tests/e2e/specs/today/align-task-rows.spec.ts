@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { enableAiTasks, writeFakeClaude } from "../../helpers/aiTask"
-import { misaligned, mixedDayRow, openMixedDay, readRows, setListWidth, useFinger } from "../../helpers/taskRows"
+import { misaligned, mixedDayRow, openMixedDay, readRows, setEstimates, setListWidth, useFinger, type RowReading } from "../../helpers/taskRows"
 
 // LEV-694: each row used to place its clock, estimate, project and badges by
 // what that row had, so nothing lined up down the list.
@@ -9,9 +9,32 @@ import { misaligned, mixedDayRow, openMixedDay, readRows, setListWidth, useFinge
 /** A row of one line is its button, 4px above and below it, and the line under it. */
 const ONE_LINE = 9.5
 
-/** `tight`: one line, with no room for four badges; the clock stays readable and the last badges are cut off. */
-async function expectAligned(page: Page, widths: number[], { twoLines, tight }: { twoLines: number[]; tight: number[] }): Promise<void> {
+const places = (rows: RowReading[]) => rows.map((r) => [r.starts, r.nameWidth, r.height])
+
+/** The grip shows only while the mouse is on its row, and showing it moves nothing in any row. */
+async function expectGripMovesNothing(page: Page, rest: RowReading[], where: string): Promise<void> {
+  for (const name of ["shortWithGoal", "running"] as const) {
+    const row = mixedDayRow(page, name)
+    const grip = row.locator(".drag-handle")
+    await expect.soft(grip, `the grip before pointing at the row ${where}`).toHaveCSS("opacity", "0")
+    await row.hover()
+    await grip.hover()
+    await expect.soft(grip, `the grip under the mouse ${where}`).toHaveCSS("opacity", "1")
+    expect.soft(places(await page.evaluate(readRows, null)), `pointing at a grip ${where}`).toEqual(places(rest))
+  }
+}
+
+type Expected = {
+  mouse: boolean
+  twoLines?: number[]
+  /** One line, with no room for four badges: the clock stays readable, and names and badges are cut off. */
+  tight?: number[]
+}
+
+/** Returns the width of the widest name at each list width. */
+async function expectAligned(page: Page, widths: number[], { mouse, twoLines = [], tight = [] }: Expected): Promise<Record<number, number>> {
   const cdp = await page.context().newCDPSession(page)
+  const names: Record<number, number> = {}
   for (const width of widths) {
     await setListWidth(page, cdp, width)
     await page.mouse.move(2, 2)
@@ -28,13 +51,28 @@ async function expectAligned(page: Page, widths: number[], { twoLines, tight }: 
     if (!tight.includes(width)) {
       const cut = rows.filter((r) => r.cutBadges > 0).map((r) => `${r.file}: ${r.cutBadges}`)
       expect.soft(cut, `cut badges ${where}`).toEqual([])
+      const short = rows.filter((r) => r.nameEnd !== null && !r.file.includes("長い名前")).map((r) => `${r.file}: ${r.nameWidth}`)
+      expect.soft(short, `short names cut ${where}`).toEqual([])
     }
+    if (mouse) await expectGripMovesNothing(page, rows, where)
     // The seconds, minutes and hours that pass move nothing.
-    const places = rows.map((r) => [r.starts, r.nameWidth, r.height])
     for (const elapsed of ["00:09:59", "00:10:00", "00:59:59", "01:00:00", "10:00:00"]) {
       const later = await page.evaluate(readRows, elapsed)
-      expect.soft(later.map((r) => [r.starts, r.nameWidth, r.height]), `at ${elapsed} ${where}`).toEqual(places)
+      expect.soft(places(later), `at ${elapsed} ${where}`).toEqual(places(rows))
     }
+    names[width] = Math.max(...rows.map((r) => r.nameWidth))
+  }
+  return names
+}
+
+/** With the estimates off the columns still line up, and the names get the room the estimates took. */
+async function expectAlignedWithoutEstimates(page: Page, mouse: boolean, withEstimates: Record<number, number>): Promise<void> {
+  await setEstimates(page, false)
+  const widths = [1100, 901, 840, 760, 575]
+  const names = await expectAligned(page, widths, { mouse })
+  for (const width of widths) {
+    // An estimate is 64px wide, with a gap of 8px before it.
+    expect.soft(names[width] - withEstimates[width], `room the names gained in a ${width}px list`).toBeGreaterThan(70)
   }
 }
 
@@ -47,14 +85,20 @@ test.describe("Read a day of mixed rows down its columns", () => {
       const { page } = obsidian
       await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed"))
       await openMixedDay(page)
-      await expectAligned(page, [1100, 900, 840, 760, 640, 480, 441, 430, 575], { twoLines: [430], tight: [480, 441] })
+      const names = await expectAligned(page, [1100, 960, 930, 901, 900, 840, 760, 640, 480, 441, 430, 575], {
+        mouse: true,
+        twoLines: [430],
+        tight: [480, 441],
+      })
 
       // At 575px a finished row has no room for its measured time, so the estimate's label says it.
       const done = mixedDayRow(page, "done")
       await expect(done.locator(".tc-estimate-actual")).toBeHidden()
-      const both = /^見積もり 1h30m → 所要時間 \d+m$/
+      const both = /^見積もり 01:30 → 所要時間 \d\d:\d\d$/
       await expect(done.locator(".tc-estimate")).toHaveAttribute("title", both)
       await expect(done.locator(".tc-estimate")).toHaveAttribute("aria-label", both)
+
+      await expectAlignedWithoutEstimates(page, true, names)
     })
   })
 
@@ -63,6 +107,11 @@ test.describe("Read a day of mixed rows down its columns", () => {
     const { page } = obsidian
     await useFinger(page, { width: 1100, height: 900 })
     await openMixedDay(page)
-    await expectAligned(page, [1100, 900, 840, 760, 640, 575, 549, 521, 480, 430], { twoLines: [480, 430], tight: [549, 521] })
+    const names = await expectAligned(page, [1100, 960, 930, 901, 900, 840, 760, 640, 575, 549, 521, 480, 430], {
+      mouse: false,
+      twoLines: [480, 430],
+      tight: [549, 521],
+    })
+    await expectAlignedWithoutEstimates(page, false, names)
   })
 })

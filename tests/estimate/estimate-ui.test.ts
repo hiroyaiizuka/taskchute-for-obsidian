@@ -125,8 +125,8 @@ describe('the estimate on a row', () => {
     expect(main.querySelector('.tc-estimate')?.classList.contains('is-exceeded')).toBe(true)
     expect(main.querySelector('.task-duration')).toBeNull()
     // A narrow list draws the estimate alone, so its label says both.
-    expect(main.querySelector('.tc-estimate')?.getAttribute('title')).toMatch(/20m → .*21m$/)
-    expect(main.querySelector('.tc-estimate')?.getAttribute('aria-label')).toMatch(/20m → .*21m$/)
+    expect(main.querySelector('.tc-estimate')?.getAttribute('title')).toMatch(/00:20 → .*00:21$/)
+    expect(main.querySelector('.tc-estimate')?.getAttribute('aria-label')).toMatch(/00:20 → .*00:21$/)
     main.querySelector<HTMLElement>('.tc-estimate')!.click()
     expect(editEstimate).not.toHaveBeenCalled()
   })

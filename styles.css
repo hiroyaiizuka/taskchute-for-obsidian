@@ -4700,15 +4700,15 @@ body.is-phone .taskchute-modal .modal-button-container {
   .task-item .taskchute-project-placeholder {
     display: none;
   }
+
+  .task-item .task-name-badges {
+    margin-left: auto;
+  }
 }
 
 @container taskchute-list (max-width: 759px) {
   .task-item .taskchute-project-display {
     display: none;
-  }
-
-  .task-item .task-name-badges {
-    margin-left: auto;
   }
 }
 
@@ -4859,7 +4859,7 @@ body.is-phone .taskchute-modal .modal-button-container {
     }
   }
 
-  @container taskchute-list (min-width: 760px) {
+  @container taskchute-list (min-width: 901px) {
     .task-list__rows .task-name-container {
       display: grid;
       grid-template-columns: subgrid;
@@ -4869,11 +4869,10 @@ body.is-phone .taskchute-modal .modal-button-container {
       justify-self: start;
       max-width: 100%;
     }
-  }
 
-  @container taskchute-list (min-width: 901px) {
     .task-list__rows .taskchute-project-display {
-      width: 190px;
+      /* 130px in a 901px list, so that a short name still fits before it. */
+      width: min(100cqw - 771px, 190px);
     }
 
     .task-list__rows .taskchute-project-button {

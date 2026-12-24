@@ -98,6 +98,7 @@ export async function openMixedDay(page: Page): Promise<void> {
       goalFeatureEnabled: true,
       goalsFolder: "Goals",
       recipeFeatureEnabled: true,
+      estimateEnabled: true,
     })
   }, PLUGIN_ID)
   const task = ["---", "tags:", "  - task", `target_date: "${await todayKey(page)}"`]
@@ -120,6 +121,23 @@ export async function openMixedDay(page: Page): Promise<void> {
     await row.locator(".play-stop-button").click()
     await expect.poll(() => rowState(row), { timeout: 20_000 }).toBe("done")
   }
+}
+
+/** Turns the estimates on or off in the settings, over the open list. */
+export async function setEstimates(page: Page, on: boolean): Promise<void> {
+  await page.evaluate(
+    async ([id, value]) => {
+      const { setting } = window.app
+      setting.open()
+      setting.openTabById(id)
+      await (setting.activeTab as unknown as { setControlValue(key: string, value: unknown): Promise<void> }).setControlValue("estimateEnabled", value)
+      setting.close()
+    },
+    [PLUGIN_ID, on] as const,
+  )
+  const estimates = page.locator(".taskchute-view-root .tc-estimate")
+  if (on) await expect(estimates.first()).toBeVisible()
+  else await expect(estimates).toHaveCount(0)
 }
 
 /**
@@ -208,8 +226,8 @@ export type RowReading = ReturnType<typeof readRows>[number]
 export function misaligned(rows: RowReading[], width: number): string[] {
   const values: Record<string, Array<number | null>> = {}
   for (const row of rows) for (const [name, x] of Object.entries(row.starts)) (values[name] ??= []).push(x)
-  // From 760px the badges have a column of their own; under it they sit at the end of the name's.
-  if (width >= 760) {
+  // From 901px the badges have a column of their own; under it they sit at the end of the name's.
+  if (width > 900) {
     values.nameEnd = rows.map((r) => r.nameEnd)
     values.badgesStart = rows.map((r) => r.badgesStart)
   } else {
