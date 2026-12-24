@@ -155,6 +155,25 @@ describe('ChatConversation', () => {
     expect(shown(chat)).toContain('notice: noImages')
   })
 
+  test('of a file that is no note, and of a folder, the agent only gets the place', async () => {
+    const { chat, clients } = await started()
+    clients[0].finish()
+    await flush()
+    clients[0].promptCapabilities = { image: false, embeddedContext: true }
+    chat.send({
+      text: '',
+      attachments: [
+        { kind: 'note', path: 'Data/july.csv', name: 'july.csv' },
+        { kind: 'note', path: 'Data.md', name: 'Data.md', folder: true },
+      ],
+    })
+    await flush()
+    expect(clients[0].prompts[1]).toMatchObject([
+      { type: 'resource_link', uri: 'file:///vault/Data/july.csv' },
+      { type: 'resource_link', uri: 'file:///vault/Data.md' },
+    ])
+  })
+
   test('a question waits for its answer; one the agent withdrew is over', async () => {
     const { chat, clients } = await started()
     const ask = (signal = new AbortController().signal) =>

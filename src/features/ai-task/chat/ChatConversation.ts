@@ -612,13 +612,16 @@ export class ChatConversation {
       }
       const uri = this.deps.noteUri(attachment.path)
       const name = attachment.path.slice(attachment.path.lastIndexOf('/') + 1)
-      const text = client.promptCapabilities.embeddedContext
+      // Notes go along with their text. Another file may be large or no text: the AI reads what it needs of it.
+      const isNote = !attachment.folder && /\.md$/iu.test(name)
+      const mimeType = isNote ? 'text/markdown' : undefined
+      const text = isNote && client.promptCapabilities.embeddedContext
         ? await this.deps.readNote(attachment.path).catch(() => undefined)
         : undefined
       blocks.push(
         text === undefined
-          ? { type: 'resource_link', name, uri, mimeType: 'text/markdown' }
-          : { type: 'resource', resource: { uri, text, mimeType: 'text/markdown' } },
+          ? { type: 'resource_link', name, uri, mimeType }
+          : { type: 'resource', resource: { uri, text, mimeType } },
       )
     }
     return blocks
