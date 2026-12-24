@@ -1,18 +1,18 @@
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, aiRuns, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
-import { writeCountedClaude } from "../../helpers/countedClaude"
+import { writeFakeAgent } from "../../helpers/fakeAgent"
 import { createNotes } from "../../helpers/vault"
 
-// On Windows the first start of an AI takes about three seconds to prepare. A
-// task note that changed meanwhile had the list read again, and the start was
-// dropped: at its time the task started one or two minutes late, and ▶ did nothing.
+// Preparing an AI takes a moment, longer on a slow computer. A task note that
+// changed meanwhile had the list read again, and the start was dropped: at its
+// time the task started one or two minutes late, and ▶ did nothing.
 
 const AI_TASK = `${TASK_FOLDER}/Morning summary.md`
 const OTHER = `${TASK_FOLDER}/Inbox review.md`
 
 async function setUp(page: Page, cli: string, scheduled: string): Promise<void> {
-  await enableAiTasks(page, cli, "terminal")
+  await enableAiTasks(page, cli)
   const today = await todayKey(page)
   const head = ["---", "tags:", "  - task", `target_date: "${today}"`]
   await createNotes(page, {
@@ -48,8 +48,8 @@ const startedPaths = async (page: Page) => (await aiRuns(page)).map((run) => run
 test.describe("Start an AI task while the list is read again", () => {
   test("a task starts at its time though another task note changes meanwhile", async ({ obsidian, home }) => {
     const { page } = obsidian
-    const claude = writeCountedClaude(home!)
-    await setUp(page, claude.cli, "00:00")
+    const agent = writeFakeAgent(home!, { turns: [["until-stopped"]] })
+    await setUp(page, agent.cli, "00:00")
     await changeNoteWhilePreparing(page)
 
     await page.evaluate(() => void window.dispatchEvent(new Event("focus")))
@@ -57,13 +57,13 @@ test.describe("Start an AI task while the list is read again", () => {
     await expect.poll(() => startedPaths(page)).toEqual([AI_TASK])
     await openTaskChute(page)
     await expect.poll(() => rowState(taskRow(page, AI_TASK))).toBe("running")
-    expect(claude.starts()).toBe(1)
+    await expect.poll(() => agent.messages().length).toBe(1)
   })
 
   test("the play button starts the task though another task note changes meanwhile", async ({ obsidian, home }) => {
     const { page } = obsidian
-    const claude = writeCountedClaude(home!)
-    await setUp(page, claude.cli, "23:59")
+    const agent = writeFakeAgent(home!, { turns: [["until-stopped"]] })
+    await setUp(page, agent.cli, "23:59")
     await openTaskChute(page)
     await changeNoteWhilePreparing(page)
 
@@ -71,6 +71,6 @@ test.describe("Start an AI task while the list is read again", () => {
 
     await expect.poll(() => startedPaths(page)).toEqual([AI_TASK])
     await expect.poll(() => rowState(taskRow(page, AI_TASK))).toBe("running")
-    await expect.poll(() => claude.starts()).toBe(1)
+    await expect.poll(() => agent.messages().length).toBe(1)
   })
 })
