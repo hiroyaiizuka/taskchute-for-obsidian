@@ -1,0 +1,46 @@
+# Narrow panes and phones
+
+The screens fit a narrow pane beside a note, and the plugin also runs in Obsidian on a phone or tablet. This file is an index: every check of a narrow or phone layout, one bullet per screen.
+
+## Sub-features
+
+- Narrow: a screen drops columns, stacks them or shows one part at a time, by the width of its own pane.
+- Phone and tablet: larger buttons, drawers, dragging by a grip with a finger, no AI tasks.
+- The phone's keyboard: the list of past task names stays above it.
+
+## How to get to it (user POV)
+
+- Narrow on a computer: drag the border of a pane or sidebar, split the pane, or make the window small.
+- Phone or tablet: open the vault in Obsidian's mobile app. The screens open from the same commands and the same ☰ menu.
+- Phone layout on a computer: run `app.emulateMobile(true)` in Obsidian's developer console, and `false` to go back. This is what the specs do.
+
+## Driving it with Playwright
+
+Preconditions: each spec sets its own size and layout. After a change to shared CSS run them all. The linked file has the rest of each screen.
+
+- **[Today's list](./today-list.md): a finished task's 💬.** 390 px, touch on. Start and stop a task, then press where the empty 💬 is. Run `npm run test:e2e -- specs/today/write-comments.spec.ts -g "on a phone a done"`. The 💬 is not visible, and the completion dialog opens.
+- **[Add a task](./tasks.md): past names above the keyboard.** Partly by code: the spec opens the list and fakes the keyboard's height. 390 px and 820 px. Run `npm run test:e2e -- specs/today/select-task-suggestion.spec.ts`. The last of 15 names can be reached and tapped, and it fills the name box.
+- **[Task menu](./tasks.md): pick a goal.** Mobile layout, no size set. Run `npm run test:e2e -- specs/today/link-task-to-goal.spec.ts -g "in the phone layout"`. The goal is in the task's note.
+- **[Goals](./goals.md): create one.** Mobile layout, no size set. Run `npm run test:e2e -- specs/goals/create-goal.spec.ts -g "phone layout too"`. The goal's note has `status: todo`.
+- **[Goals](./goals.md): list and details in turn.** 390 px. Run `npm run test:e2e -- specs/goals/edit-goal.spec.ts -g "on a phone"`. The parent field shows its label. After `List`, the list is where it was.
+- **[Goal tree](./goal-tree.md): open it.** Mobile layout, no size set. Run `npm run test:e2e -- specs/tree/browse-goal-tree.spec.ts -g "phone layout too"`. The goal's row is visible.
+- **[Goal tree](./goal-tree.md): the filter.** 390 px. Run `npm run test:e2e -- specs/tree/filter-tree.spec.ts -g "on a phone"`. The filter icon and its panel stay inside the screen, and a choice can be pressed.
+- **[Project screen](./project-screen.md): narrow.** Window 900 px. Run `npm run test:e2e -- specs/projects/project-screen.spec.ts -g "in a narrow pane the columns scroll"`. Each of the four columns is at least 240 px wide. They scroll sideways under a held card, and a drop on `In progress` starts the task.
+- **[Project screen](./project-screen.md): phone.** 412 px, touch on. Run `npm run test:e2e -- specs/projects/project-screen.spec.ts -g "a card moves by its grip"`. The grip shows without hovering, and a card dragged by it to `In progress` starts the task.
+- **[Recipes](./recipes.md): reorder steps.** 412 px, touch on. Run `npm run test:e2e -- specs/recipes/reorder-steps.spec.ts`. A drag by the grip moves the step and does not scroll the dialog. A swipe over the step boxes scrolls it and moves nothing.
+- **[AI chats](./ai-chat.md): narrow and wide.** Partly by code: the spec sets the sidebar's width. 320 px and 720 px. Run `npm run test:e2e -- specs/ai-pane/chat-with-ai.spec.ts -g "narrow, the pane shows the list"`. Narrow shows the list or the chat, wide shows both.
+- **[Bots](./bots.md): narrow.** Window 1280 px, then 800 px. Run `npm run test:e2e -- specs/bots/talk-with-a-bot.spec.ts -g "the rest is a drawer"`. The right column becomes a drawer with `Close`, and no button of the chat or the card is cut off.
+- **[Log](./log.md): a narrow table.** Partly by code: the spec sets the table's box to 560 px and writes full ratings into it. Run `npm run test:e2e -- specs/today/edit-and-delete-comments.spec.ts -g "the log table keeps headings"`. Headings stay on one line, and the rating columns keep their width.
+- **[License](./license.md): no offer of Pro.** Mobile layout, no size set. Run `npm run test:e2e -- specs/settings/upgrade-to-pro.spec.ts -g "on a phone, no upgrade prompt"`. The add-task dialog has no choice of task type, and neither it nor `⚡ Actions` offers Pro.
+- **Not covered yet: today's list in a narrow pane.** No spec checks what a row drops (project at 900 px, measured time at 640 px) or that the name takes its own line at 440 px. Nor does one open the comment panel under a row, or the day's comments as a drawer on a phone.
+- **Not covered yet: the project board.** The phone spec of the project screen only passes through it. Its stacked columns and header are not checked.
+- **Not covered yet: screens with no phone or narrow check at all.** [Another day](./dates.md), [estimates](./estimates.md), [routines](./routines.md), [reminders](./reminders.md), [review](./review.md), [settings](./settings.md), [backups](./backups.md) and [terminals](./terminal.md). Bots and the log have none on a phone, and goals and the goal tree none in a narrow pane on a computer.
+
+## Gotchas
+
+- The emulation is not a phone or tablet. It is desktop Obsidian with the mobile layout: no software keyboard, no iOS or Android browser engine, and touch only where a spec sends it. Say so in your report.
+- `.github/workflows/ios-autocomplete-e2e.yml` runs `tests/ios-sim/` in an iPhone and an iPad mini simulator. It covers one thing: with the real iOS keyboard open, the last past name in the add-task dialog can be scrolled to and tapped, also after an iPad is rotated. It loads that dialog and `styles.css` in a test page, not Obsidian.
+- Obsidian picks phone or tablet by the window's size. Where no size is set, the spec waits only for `is-mobile`, so it does not prove the phone layout. Set the size and wait for `is-phone`.
+- Switching the layout reloads the plugins. Wait for the plugin, then write settings and open screens.
+- `emulateMobile` leaves `(hover: none)` false. Turn on touch emulation for CSS that depends on it.
+- Most screens follow the width of their pane, not of the window. An open sidebar changes the result.

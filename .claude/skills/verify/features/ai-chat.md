@@ -7,7 +7,7 @@ A person talks with an AI in a pane in the right sidebar, with or without a task
 - Write and send, let a message wait, take it back, stop a reply and go on.
 - Name files and folders with `@`. Pick the AI's commands and settings with `/`.
 - Answer when the AI asks for permission. Go on after its process ended, or after Obsidian reloads.
-- See the files the AI wrote.
+- See the files the AI wrote, and that little is left of the AI's plan.
 
 ## How to get to it (user POV)
 
@@ -33,6 +33,7 @@ Preconditions: each spec puts the synthetic Claude CLI in place and turns AI on 
 - **Reload Obsidian.** Run `npm run test:e2e -- specs/ai-pane/chat-with-ai.spec.ts -g "after Obsidian reloads"`. The task's row is not running. The spec reads from the plugin, not from the screen, that the run is kept as interrupted.
 - **See what the AI wrote.** Open the project's `Outputs` tab after a chat of its task wrote a note. Run `npm run test:e2e -- specs/projects/project-chats.spec.ts -g "on top of the materials"`. The note is listed as made by Claude Code, and a file outside the vault is not. The task's card shows `Succeeded` and opens the chat. `TaskChute/AI/Chats` has one file, without the words of the reply.
 - **See what a chat on another computer wrote.** Partly by code: the spec writes the file that a sync would bring. Run `npm run test:e2e -- specs/projects/project-chats.spec.ts -g "a chat of another computer is listed"`. The chat has no box to write in, and the note it wrote opens with a click.
+- **See that little is left of the plan.** The synthetic Claude CLI says that 12% is left. Run a [Bot](./bots.md), then press `Talk` and send a message. Run `npm run test:e2e -- specs/ai-pane/show-what-is-left.spec.ts -g "little left is told over the message box"`. `12% left · resets …` with the AI's logo is beside the Bot first, then over the message box instead. A limit of a model that is not in use is not told.
 - **Not covered yet: go on with a task's chat after a reload.** The reload test stops at the row and the kept run. The closest is the reload of [a Bot's chat](./bots.md).
 - **Not covered yet: the `/` list, pictures, and files added with the mouse.** No spec types `/` (the synthetic Claude CLI offers `/review` and `/compact`), opens the ＋ menu (`Add image`, `Add file`, `Commands`), pastes or drops a picture, or removes an added file.
 - **Not covered yet: the rest of waiting, asking and stopping.** A waiting message that goes out by itself when the reply ends, `Edit` on it, `Allow for this chat`, a stop while a question is open, and `Open the list of chats` on the card.
@@ -40,6 +41,7 @@ Preconditions: each spec puts the synthetic Claude CLI in place and turns AI on 
 
 ## Gotchas
 
+- What is left shows from 20% down, and only after the AI has said it since Obsidian was opened. No line means plenty, or not known.
 - A finished reply does not finish the task. Wait for the reply's text, not for the row to be done.
 - The round button is `Stop` only while the box is empty. With text in it, it is `Send later`.
 - `Send now` is in two places: beside a waiting message while the AI works, if that AI takes messages then, and under the waiting messages after a stop.

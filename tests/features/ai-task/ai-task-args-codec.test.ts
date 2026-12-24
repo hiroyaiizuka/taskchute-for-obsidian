@@ -2,9 +2,11 @@ import {
   AI_EXEC_MODE_VARIANTS,
   DEFAULT_AI_EXEC_MODE,
   decodeAiTaskArgs,
+  leavesExecMode,
   requestsSkipPermissions,
   resolveAiTaskRunArgs,
 } from '@/features/ai-task/config/AiTaskArgsCodec'
+import { chatLaunchSettings } from '@/features/ai-task/chat/chatLaunchSettings'
 import { getAiAgent } from '@/features/ai-task/agents'
 
 const selectable = (...modelIds: string[]) => (modelId: string): boolean =>
@@ -364,4 +366,21 @@ describe('resolveAiTaskRunArgs keeps every modal-written combination', () => {
       expect(checked).toBeGreaterThan(10)
     })
   }
+})
+
+describe('a note that names no execution mode', () => {
+  test('is left to the settings of an agent that has arguments for manual', () => {
+    expect(leavesExecMode('claude', decodeAiTaskArgs('claude', [], () => true))).toBe(true)
+    expect(chatLaunchSettings('claude', [])).not.toHaveProperty('mode')
+  })
+
+  test.each(['codex', 'cursor', 'antigravity'] as const)('says manual of %s, whose manual has none', (host) => {
+    expect(leavesExecMode(host, decodeAiTaskArgs(host, [], () => true))).toBe(false)
+  })
+
+  test('manual that is named is asked for', () => {
+    const args = ['--permission-mode', 'manual']
+    expect(leavesExecMode('claude', decodeAiTaskArgs('claude', args, () => true))).toBe(false)
+    expect(chatLaunchSettings('claude', args)).toHaveProperty('mode')
+  })
 })

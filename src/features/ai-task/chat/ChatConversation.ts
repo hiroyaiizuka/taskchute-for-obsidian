@@ -13,6 +13,7 @@ import type {
   SessionUpdate,
   StopReason,
 } from '@agentclientprotocol/sdk'
+import type { QuotaStatusResponse } from '@agentclientprotocol/sdk/unstable'
 import {
   AcpAuthRequiredError,
   AcpClient,
@@ -93,6 +94,8 @@ export interface ChatConversationDeps {
   shown?: readonly ChatItem[]
   /** What was said, for the log. */
   onEvent?(event: AiStreamEvent): void
+  /** What is left of the account's plan, each time the agent says so. */
+  onQuota?(status: QuotaStatusResponse): void
   createClient?: (options: { launch: AcpLaunch; events: AcpClientEvents }) => AcpClient
 }
 
@@ -383,12 +386,20 @@ export class ChatConversation {
       return
     }
     if (!current()) return
+    void this.readQuota()
     const first = this.unsent
     if (first) void this.run(first)
     else {
       this.setPhase({ kind: 'idle' })
       this.sendQueued()
     }
+  }
+
+  /** The conversation does not wait for it, and goes on without it. */
+  private async readQuota(): Promise<void> {
+    const status = await this.client?.readQuota().catch(() => undefined)
+    // Nothing in it: the agent could not find out this time.
+    if (status && status.pools.length > 0) this.deps.onQuota?.(status)
   }
 
   private async startClient(): Promise<void> {
@@ -404,6 +415,7 @@ export class ChatConversation {
       },
       onPermission: (request, signal) => this.ask(client, request, signal),
       onExit: (error) => this.agentGone(client, error),
+      onQuota: (status) => this.deps.onQuota?.(status),
     }
     const options = { launch: { ...launch, env: { ...launch.env, ...this.deps.env } }, events }
     const client: AcpClient =

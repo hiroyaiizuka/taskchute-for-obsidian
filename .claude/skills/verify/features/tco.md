@@ -1,0 +1,43 @@
+# Work from outside with tco
+
+`tco` is a separate command-line tool that writes task notes and the running timer into the vault's files, and asks the plugin for things with an `obsidian://taskchute` request; the person then sees the result in Obsidian. A result produced by writing files or sending a request never counts as proof that a button or dialog works.
+
+## Sub-features
+
+- A task note made, edited, renamed or removed outside shows on the open list.
+- A timer started or stopped outside shows on the row and in the log.
+- A request starts an AI task, stops its AI or its timer, closes AI tabs or tells the status. The answer is a file.
+
+## How to get to it (user POV)
+
+- Run the command `Open TaskChute`, leave the list open, and change files in the task folder with another program.
+- Open `obsidian://taskchute?vault=<vault>&op=<op>&requestId=<id>`. No button or command of the plugin sends it.
+- `op` is `start-ai` (needs `taskId`), `stop-ai` (`taskId` or `runId`), `stop-timer` (`taskId` if more than one AI task runs), `close-ai-tabs` (`taskId`, `runId`, or `scope` as `task` or `all`) or `ai-status` (`taskId` if wanted).
+- Every request needs the desktop app, a Pro license and the setting `Enable AI tasks`. They act on AI tasks, not on human ones.
+- Read the answer in `TaskChute/Logs/ai-requests/<requestId>.json`. An older vault has `Log` in place of `Logs`.
+
+## Driving it with Playwright
+
+Preconditions: neither spec runs the real `tco`. One writes files the way it does, the other sends the same request. The request spec uses the synthetic Claude CLI.
+
+- **Add a task note.** Write a note for today into the folder while the list is open. Run `npm run test:e2e -- specs/today/see-notes-changed-outside.spec.ts -g "and is still there after reopening it"`. Its row appears, and is there after the list opens again.
+- **Add a task note as a sync does.** Partly by code: the spec makes the note with Obsidian's own file call. Run `npm run test:e2e -- specs/today/see-notes-changed-outside.spec.ts -g "as a sync makes it"`. Its row appears.
+- **Edit a task note.** Write a new `title` and `scheduled_time: "23:00"`. Run `npm run test:e2e -- specs/today/see-notes-changed-outside.spec.ts -g "name and time edited outside Obsidian"`. The row shows the new name and moves from no slot to 16:00-0:00.
+- **Remove notes.** Delete one note from the disk. Run `npm run test:e2e -- specs/today/see-notes-changed-outside.spec.ts -g "a task note removed outside Obsidian leaves"`. Its row goes and the other task stays. For a whole folder run `npm run test:e2e -- specs/today/see-notes-changed-outside.spec.ts -g "a folder of task notes removed outside"`. Both of its rows go.
+- **Rename a folder of notes.** Rename it on the disk. Run `npm run test:e2e -- specs/today/see-notes-changed-outside.spec.ts -g "a folder of task notes renamed outside"`. Each note has one row, under its new path.
+- **Rename or delete inside Obsidian.** Partly by code: the spec calls Obsidian's own rename and delete, not its file list. Run `npm run test:e2e -- specs/today/see-notes-changed-outside.spec.ts -g "deleted in Obsidian takes its rows"`, `npm run test:e2e -- specs/today/see-notes-changed-outside.spec.ts -g "a folder of task notes renamed in Obsidian"` and `npm run test:e2e -- specs/today/see-notes-changed-outside.spec.ts -g "and renamed back shows its name"`. The rows go, move to the new path, and show each `title` written between two renames.
+- **Start and stop an AI task by request.** Partly by code: the spec hands the request to Obsidian's handler in the page, not to the system. Run `npm run test:e2e -- specs/ai-pane/control-by-uri.spec.ts -g "with no TaskChute view open"`. With no list open, `start-ai` starts one run and its timer, and a second one answers `already_running`. `ai-status` lists both. `stop-ai` ends the run and leaves the timer in `running-task.json`, and `stop-timer` removes it. A human task answers `not_ai_task`. No list is left open.
+- **Start with the list open, then close tabs.** Partly by code: the spec hands the requests over in the page, as above. Run `npm run test:e2e -- specs/ai-pane/control-by-uri.spec.ts -g "refuses a chat that goes on"`. The row turns to running. `close-ai-tabs` answers `run_active` for the running chat, and after `stop-ai` it is ok with nothing to close.
+- **Send a bad request.** Partly by code: the spec hands them over in the page. Run `npm run test:e2e -- specs/ai-pane/control-by-uri.spec.ts -g "names no known op"`. The answer is `unknown_op`, or `invalid_params` for a `stop-ai` without a target. A `requestId` that is a path gets no answer file.
+- **Ask without a license.** Partly by code: the spec hands the request over in the page. Run `npm run test:e2e -- specs/ai-pane/control-by-uri.spec.ts -g "that AI tasks need Pro"`. The answer in the older `TaskChute/Log` folder is `unlicensed`, and no run or timer starts.
+- **Not covered yet: a human task started or stopped from outside.** No spec writes its timer or log entry and looks at the row or the log. The closest, `specs/ai-pane/stop-one-row-of-note.spec.ts`, adds an AI task's timer to `running-task.json` and sees it after going to that day.
+- **Not covered yet: the row and the log after `stop-timer`.** The spec checks the answer and `running-task.json` with no list open.
+- **Not covered yet: the rest of the requests.** No spec opens a real link through the system, closes a finished tab, names a run to `stop-ai`, or gets `ambiguous` with two AI tasks running.
+- **Not covered yet: one note renamed on the disk.** Only a folder is. The rename of a single note is done in Obsidian.
+
+## Gotchas
+
+- In the code, the open list does not watch `running-task.json` or `<month>-tasks.json`. An outside start or stop shows only at the next redraw: a task note or the month's state file changes, the day is switched, or the list opens again. The [project screen](./project-screen.md) does watch them.
+- The list redraws about half a second after the last note change, and within 3 seconds while changes keep coming. Poll the row.
+- On macOS a new vault can miss the `TaskChute` folder. Call the helper `reindexVault` before writing notes, as the spec does.
+- Do not open the link through the system in a test. It can reach the Obsidian a person is working in.

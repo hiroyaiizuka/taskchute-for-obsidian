@@ -2,6 +2,9 @@ import type { App } from "obsidian"
 import { t } from "@/i18n"
 import { acpSetupItems, isAcpReady, type AcpSetupItem } from "@/features/ai-task/acp/acpSetup"
 import type { AiTaskManager } from "@/features/ai-task/services/AiTaskManager"
+import { getAiQuotas } from "@/features/ai-task/quota/AiQuotas"
+import { currentLimits } from "@/features/ai-task/quota/aiQuota"
+import { limitName, quotaText } from "@/features/ai-task/ui/quotaRow"
 import type { AiTaskHost } from "@/features/ai-task/types"
 import { AcpSetupModal } from "@/features/ai-task/ui/setup/AcpSetupModal"
 import { renderSetupItem } from "@/features/ai-task/ui/setup/setupItemRow"
@@ -19,6 +22,8 @@ export interface AgentSetupOwner {
 /** The parts of one agent's row that tell how its setup stands. */
 export interface AgentSetupElements {
   statusEl: HTMLElement
+  /** What is left of its plan. */
+  quotaEl: HTMLElement
   actionsEl: HTMLElement
   itemsEl: HTMLElement
   checkButton: HTMLButtonElement
@@ -42,6 +47,7 @@ export class AgentSetupStatus {
   /** The check that counts for each agent; an older one still running is ignored. */
   private readonly running = new Map<AiTaskHost, object>()
   private rows = new Map<AiTaskHost, AgentSetupElements>()
+  private unwatchQuotas: (() => void) | null = null
 
   constructor(
     private readonly owner: AgentSetupOwner,
@@ -52,6 +58,8 @@ export class AgentSetupStatus {
   /** From here on the state is shown in these rows. */
   show(rows: Map<AiTaskHost, AgentSetupElements>): void {
     this.rows = rows
+    this.unwatchQuotas?.()
+    this.unwatchQuotas = getAiQuotas(this.owner.app).onChange(() => this.drawQuotas())
     for (const [host, { checkButton }] of rows) {
       checkButton.addEventListener("click", () => void this.check(host))
     }
@@ -59,11 +67,25 @@ export class AgentSetupStatus {
   }
 
   hide(rows: Map<AiTaskHost, AgentSetupElements>): void {
-    if (this.rows === rows) this.rows = new Map()
+    if (this.rows !== rows) return
+    this.rows = new Map()
+    this.unwatchQuotas?.()
+    this.unwatchQuotas = null
   }
 
   draw(): void {
     for (const host of this.rows.keys()) this.drawRow(host)
+    this.drawQuotas()
+  }
+
+  private drawQuotas(): void {
+    const now = new Date()
+    for (const [host, { quotaEl }] of this.rows) {
+      quotaEl.empty()
+      for (const limit of currentLimits(getAiQuotas(this.owner.app).get(host), now)) {
+        quotaEl.createDiv({ text: [limitName(limit), quotaText(limit, now)].filter(Boolean).join(" ") })
+      }
+    }
   }
 
   /** What was found no longer holds. */
