@@ -66,11 +66,21 @@ export class SettingsFile {
       await sleepWithStableTimer(REREAD_EVERY_MS)
       stored = await this.read()
     }
+    this.loadedFrom = 'file'
+    if (stored !== undefined) {
+      // Neither the start nor a save waits for the copy, which iCloud may have to fetch first.
+      if (stored !== null) void this.readCopy().then(() => this.inTurn(() => this.renewCopy()))
+      return stored
+    }
     const copy = await this.inTurn(() => this.readCopy())
-    this.loadedFrom = stored !== undefined ? 'file' : copy !== null ? 'copy' : 'neither'
-    if (stored === undefined) return copy === null ? undefined : (JSON.parse(copy) as unknown)
-    if (stored !== null && copy !== copyOf(stored)) void this.inTurn(() => this.writeCopy(stored))
-    return stored
+    this.loadedFrom = copy !== null ? 'copy' : 'neither'
+    return copy === null ? undefined : (JSON.parse(copy) as unknown)
+  }
+
+  /** Writes the copy if it is not that of data.json, as after an update or a sync. */
+  private async renewCopy(): Promise<void> {
+    const stored = await this.readFile()
+    if (stored && (await this.readCopy()) !== copyOf(stored)) await this.writeCopy(stored)
   }
 
   /** Writes what the settings are when its turn comes. Fails only if data.json cannot be written. */
@@ -82,8 +92,8 @@ export class SettingsFile {
       if (!repairs) await this.writeCopy(settings)
       turns.fileBroken = true
       await this.writeFile(settings)
-      // Obsidian may keep a failed write to itself, and the copy is all there is.
-      if (repairs && (await this.readFile()) === undefined) return
+      // Obsidian keeps a failed write to itself, and then the copy is all there is.
+      if ((await this.readFile()) === undefined) return
       turns.fileBroken = false
       if (repairs) await this.writeCopy(settings)
     })

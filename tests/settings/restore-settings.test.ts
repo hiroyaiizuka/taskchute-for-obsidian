@@ -21,6 +21,10 @@ class Disk {
   full = false
   /** Paths whose writes empty the file and then fail without a word. */
   readonly silentlyLost = new Set<string>()
+  /** Paths whose writes leave the file as it was, and say nothing: what Obsidian does with a file it may not write. */
+  readonly silentlyRefused = new Set<string>()
+  /** Paths that are read only once this is called, as a file that iCloud has yet to fetch. */
+  readonly fetched = new Map<string, Promise<void>>()
   onStep: Step = () => undefined
   private last: Promise<unknown> = Promise.resolve()
 
@@ -44,6 +48,7 @@ class Disk {
     return this.queued(async () => {
       if (this.refused.has(path)) throw new Error(`EACCES: ${path}`)
       this.writes.push(path)
+      if (this.silentlyRefused.has(path)) return
       await this.step(() => this.files.set(path, ''))
       if (this.full) throw new Error(`ENOSPC: ${path}`)
       if (this.silentlyLost.has(path)) return
@@ -52,7 +57,8 @@ class Disk {
     })
   }
 
-  read(path: string): Promise<string> {
+  async read(path: string): Promise<string> {
+    await this.fetched.get(path)
     return this.queued(async () => {
       const text = this.files.get(path)
       if (text === undefined) throw new Error(`ENOENT: ${path}`)
@@ -141,6 +147,7 @@ jest.mock('@/features/license/config', () => ({
 
 import { TFile, TFolder } from 'obsidian'
 import TaskChutePlusPlugin from '@/main'
+import { BotRunner } from '@/features/bot/BotRunner'
 import { DEFAULT_SETTINGS } from '@/settings'
 import { signTestToken } from '@tests/features/license/signTestToken'
 
@@ -376,6 +383,39 @@ test('3. a file that can be read is not written again, and the copy only where i
   expect(none.readable(COPY)).toEqual(own())
 })
 
+describe('3. a file that can be read starts the plugin without waiting for the copy', () => {
+  /** A copy that is not there to be read before `arrive`. */
+  const startWithoutCopy = async () => {
+    const vault = openVault({ [FILE]: text(own()), [COPY]: text({ ...own(), defaultReminderMinutes: 1 }) })
+    let arrive: Step = () => undefined
+    vault.disk.fetched.set(COPY, new Promise((resolve) => { arrive = resolve }))
+    const { plugin, loaded } = vault.load()
+    await loaded
+    return { ...vault, plugin, arrive }
+  }
+
+  test('and saves the settings meanwhile', async () => {
+    const { plugin, disk, host } = await startWithoutCopy()
+    expect(settingsOf(plugin)).toEqual(own())
+    expect(host.registered).toContain('view')
+
+    await change(plugin, 20)
+    expect([FILE, COPY].map((path) => versionIn(disk.files, path))).toEqual([20, 20])
+  })
+
+  test('and a copy that can be read later is brought up to the file as it is by then', async () => {
+    const { plugin, disk, arrive } = await startWithoutCopy()
+    disk.refused.add(COPY)
+    await change(plugin, 20)
+    disk.refused.clear()
+    expect([FILE, COPY].map((path) => versionIn(disk.files, path))).toEqual([20, 1])
+
+    arrive()
+    await wait(LONG)
+    expect([FILE, COPY].map((path) => versionIn(disk.files, path))).toEqual([20, 20])
+  })
+})
+
 test('4. without a file nothing comes back from the copy: the start is that of a new user', async () => {
   const fresh = await start({})
   const { plugin, host } = await start({ [COPY]: text(own()) })
@@ -516,6 +556,27 @@ test('7. a repair that failed without a word leaves the copy alone', async () =>
   expect([FILE, COPY].map((path) => versionIn(vault.disk.files, path))).toEqual([21, 21])
 })
 
+test('7. after a save that broke the file without a word, no moment of the next save leaves neither to be read', async () => {
+  const outcomes = []
+  for (let stopAfter = 0; stopAfter < 10; stopAfter += 1) {
+    const { plugin, disk, readable } = await start({ [FILE]: text(own()), [COPY]: text(own()) })
+    disk.silentlyLost.add(FILE)
+    await change(plugin, 20)
+    expect([readable(FILE), versionIn(disk.files, COPY)]).toEqual([undefined, 20])
+
+    disk.silentlyLost.clear()
+    disk.steps = 0
+    disk.stopAfter = stopAfter
+    void change(plugin, 21)
+    await wait(100)
+    const next = await start(Object.fromEntries(disk.files))
+    outcomes.push({ stopAfter, next: next.plugin.settings?.defaultReminderMinutes })
+  }
+
+  expect(outcomes.filter(({ next }) => next !== 20 && next !== 21)).toEqual([])
+  expect(outcomes.at(-1)).toMatchObject({ next: 21 })
+})
+
 test('8. a copy that cannot be written stops no save, nor those after it', async () => {
   const { plugin, disk } = await start({ [FILE]: text(own()), [COPY]: text(own()) })
   disk.refused.add(COPY)
@@ -535,6 +596,33 @@ test('8. a file that cannot be written fails its own save, and not the next', as
   disk.refused.clear()
   await change(plugin, 21)
   expect(versionIn(disk.files, FILE)).toBe(21)
+})
+
+describe('8. a file that Obsidian does not write, without a word', () => {
+  test('left as it was: the change is in the copy, the next start has the file, and the next save is in both', async () => {
+    const { plugin, disk } = await start({ [FILE]: text(own()), [COPY]: text(own()) })
+    disk.silentlyRefused.add(FILE)
+    await change(plugin, 20)
+    await change(plugin, 21)
+    expect([FILE, COPY].map((path) => versionIn(disk.files, path))).toEqual([15, 21])
+    const next = await start(Object.fromEntries(disk.files))
+    expect(next.plugin.settings.defaultReminderMinutes).toBe(15)
+
+    disk.silentlyRefused.clear()
+    await change(plugin, 22)
+    expect([FILE, COPY].map((path) => versionIn(disk.files, path))).toEqual([22, 22])
+  })
+
+  test('left broken: the next start has the settings of the save that broke it, not those of later ones', async () => {
+    const { plugin, disk } = await start({ [FILE]: text(own()), [COPY]: text(own()) })
+    disk.silentlyLost.add(FILE)
+    await change(plugin, 20)
+    await change(plugin, 21)
+    const next = await start(Object.fromEntries(disk.files))
+
+    expect(next.plugin.settings.defaultReminderMinutes).toBe(20)
+    expect(next.host.notices).toHaveLength(1)
+  })
 })
 
 test('8. after a full disk broke both files, the next start does not write defaults over them', async () => {
@@ -580,6 +668,32 @@ test('9. what is read while saves wait is what the last of them wrote', async ()
   void change(plugin, 21)
 
   expect(await plugin.loadData()).toMatchObject({ defaultReminderMinutes: 21 })
+})
+
+describe('9. the computer for the Bots, chosen while they read the settings to see which it is', () => {
+  const HERE = { id: 'example-this', name: 'Example this' }
+
+  test.each([['turned on', false], ['turned off', true]])('%s, it stays so', async (_, before) => {
+    const chosen = { activeRunnerMachineId: before ? HERE.id : null, activeRunnerMachineName: before ? HERE.name : undefined }
+    window.localStorage.setItem('taskchute-plus.device-id', HERE.id)
+    const { plugin, readable } = await start({ [FILE]: text({ ...own(), ...chosen }) })
+    const store = { bots: [{ id: 'example', archived: true, jobs: [] }], loaded: true, reload: async () => undefined, runs: () => [], tell: () => undefined, onChange: () => () => undefined }
+    const bots = new BotRunner(plugin, store as never)
+    const stop = bots.start()
+    await wait(10)
+    expect(bots.host).toBe(before ? 'here' : 'none')
+
+    // It looks at once when Obsidian is come back to, and every minute.
+    window.dispatchEvent(new Event('focus'))
+    await (before ? bots.stopHere() : bots.runHere())
+    window.dispatchEvent(new Event('focus'))
+    await wait(10)
+    stop()
+
+    expect(bots.host).toBe(before ? 'none' : 'here')
+    const names = [settingsOf(plugin), readable(FILE), readable(COPY)].map((one) => [Boolean(one?.activeRunnerMachineId), Boolean(one?.activeRunnerMachineName)])
+    expect(names).toEqual(Array.from({ length: 3 }, () => [!before, !before]))
+  })
 })
 
 describe('10. the license code is not in the copy', () => {
