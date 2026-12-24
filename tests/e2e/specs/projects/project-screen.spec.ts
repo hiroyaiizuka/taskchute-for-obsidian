@@ -79,7 +79,7 @@ test("the screen is there beside a plugin that adds to the header of every tab",
   await openTaskChute(page)
   // As Pane Relief and Hover Editor do.
   await page.evaluate(() => {
-    type View = { load(): void; headerEl: HTMLElement }
+    type View = { load(): void; headerEl: HTMLElement & { createDiv(options: { cls: string }): HTMLElement } }
     let shared = Object.getPrototypeOf((window.app.workspace as unknown as { getLeavesOfType(type: string): { view: View }[] }).getLeavesOfType("taskchute-view")[0].view) as View
     while (!Object.prototype.hasOwnProperty.call(shared, "addAction")) shared = Object.getPrototypeOf(shared) as View
     const { load } = shared
