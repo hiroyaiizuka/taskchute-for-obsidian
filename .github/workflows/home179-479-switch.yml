@@ -1,0 +1,92 @@
+name: Home179 the AI switch after its question is cancelled
+# PR 479: the test of the switch, five times, with its settings page made after the stubbed license.
+# A throwaway vault with made-up notes, and a stand-in for the AI. No secrets.
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [.github/workflows/home179-479-switch.yml, e479-switch/**]
+permissions:
+  contents: read
+env:
+  SUBJECT: 77fee4e1786b18a9eb1cfee77b719b57eeabbd33
+  # Before the fix of the switch: the same test has to fail there, at the switch.
+  BEFORE: af43a03f6c98ddbc62abeadb447890f39963fa95
+  OBSIDIAN: 1.13.7
+  TZ: Asia/Tokyo
+jobs:
+  switch:
+    name: switch ${{ matrix.piece }} ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, piece: after }
+          - { os: ubuntu-latest, piece: before }
+          - { os: macos-15-intel, piece: after }
+          - { os: macos-latest, piece: after }
+    env:
+      PIECE: ${{ matrix.piece }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.SUBJECT }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install Obsidian
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = macOS ]; then
+            mkdir installer
+            cd installer
+            gh release download "v$OBSIDIAN" --repo obsidianmd/obsidian-releases --pattern "Obsidian-$OBSIDIAN.dmg"
+            hdiutil attach -nobrowse -mountpoint "$PWD/image" "Obsidian-$OBSIDIAN.dmg"
+            cp -R "image/Obsidian.app" /Applications/
+          else
+            sudo apt-get -o Acquire::Retries=3 update -qq
+            sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+          fi
+      - name: Run
+        working-directory: subject
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SUBJECT"
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME USERPROFILE="$HOME" LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          git apply --verbose ../scene/e479-switch/switch.patch
+          if [ "$PIECE" = before ]; then git restore --source="$BEFORE" -- src styles.css; fi
+          git diff --stat
+          run=(npm run test:e2e -- specs/ai-pane/terminal-tabs.spec.ts --grep "turning AI off asks first" --repeat-each=5 --reporter=list)
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a --server-args="-screen 0 1600x1000x24" "${run[@]}" 2>&1 | tee e2e.log
+          else
+            "${run[@]}" 2>&1 | tee e2e.log
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: home179-479-switch-${{ matrix.piece }}-${{ matrix.os }}
+          path: |
+            subject/e2e.log
+            subject/e2e-results/output/**/error-context.md
+          retention-days: 14
+          if-no-files-found: warn
