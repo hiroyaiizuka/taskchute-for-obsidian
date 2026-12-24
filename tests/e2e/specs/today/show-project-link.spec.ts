@@ -88,10 +88,16 @@ async function openOnTouch(
   )
   await page.evaluate((id) => {
     const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
-    Object.assign(plugin.settings, { projectsFolder: "Projects", goalFeatureEnabled: true, goalsFolder: "Goals" })
+    Object.assign(plugin.settings, {
+      projectsFolder: "Projects",
+      goalFeatureEnabled: true,
+      goalsFolder: "Goals",
+      recipeFeatureEnabled: true,
+    })
   }, PLUGIN_ID)
   await createNote(page, `Projects/${PROJECT}.md`, "---\nstatus: todo\n---\n")
   await createNote(page, "Goals/架空の目標.md", "---\nstatus: in-progress\n---\n")
+  await createNote(page, "TaskChute/Recipes/架空のレシピ.md", "---\ntaskchute_recipe: true\n---\n\n- [ ] 資料を開く\n")
   const today = await todayKey(page)
   for (const [file, extra] of Object.entries(tasks)) {
     await createNote(page, file, ["---", "tags:", "  - task", `target_date: "${today}"`, ...extra, "---", ""].join("\n"))
@@ -187,29 +193,38 @@ for (const { width, height, layout, shown } of [
   })
 }
 
-test("on a touch screen with a 840px list a running task's crowded row keeps its name and the link", async ({ obsidian }) => {
-  const { page } = obsidian
-  const task = `${TASK_FOLDER}/来月の講座で使う資料を読み直して足りない所をまとめて書き出す.md`
-  await openOnTouch(page, { width: 840, height: 900 }, {
-    [task]: [
-      `project: "[[${PROJECT}]]"`,
-      "estimatedMinutes: 90",
-      'goal: "[[架空の目標]]"',
-      'reminder_time: "23:59"',
-      "task_actions:",
-      "  - type: open_url",
-      "    url: https://example.com/",
-    ],
-  })
-  const row = taskRow(page, task)
-  await row.locator(".play-stop-button").click()
-  await expect(row.locator(".task-timer-display")).toBeVisible()
-  await expect(row.locator(".tc-estimate")).toHaveText("1h30m")
-  await expect(row.locator(".reminder-icon, .task-actions-badge, .task-goal-badge")).toHaveCount(3)
+for (const { width, linked } of [
+  { width: 760, linked: false },
+  { width: 800, linked: false },
+  { width: 838, linked: true },
+  { width: 840, linked: true },
+]) {
+  test(`on a touch screen with a ${width}px list a running task's crowded row keeps its name ${linked ? "and the link" : "and leaves the project out"}`, async ({ obsidian }) => {
+    const { page } = obsidian
+    const task = `${TASK_FOLDER}/来月の講座で使う資料を読み直して足りない所をまとめて書き出す.md`
+    await openOnTouch(page, { width, height: 900 }, {
+      [task]: [
+        `project: "[[${PROJECT}]]"`,
+        "estimatedMinutes: 90",
+        'goal: "[[架空の目標]]"',
+        'reminder_time: "23:59"',
+        'recipe: "[[TaskChute/Recipes/架空のレシピ.md]]"',
+        "task_actions:",
+        "  - type: open_url",
+        "    url: https://example.com/",
+      ],
+    })
+    const row = taskRow(page, task)
+    await row.locator(".play-stop-button").click()
+    await expect(row.locator(".task-timer-display")).toBeVisible()
+    await expect(row.locator(".tc-estimate")).toHaveText("1h30m")
+    await expect(row.locator(".reminder-icon, .recipe-task-badge, .task-actions-badge, .task-goal-badge")).toHaveCount(4)
 
-  expect(await row.locator(".task-name").evaluate((el) => el.getBoundingClientRect().width)).toBeGreaterThanOrEqual(40)
-  expect(await linkIcon(row)).toMatchObject({ insideBox: true, beforeTime: true, onTop: true })
-})
+    expect(await row.locator(".task-name").evaluate((el) => el.getBoundingClientRect().width)).toBeGreaterThanOrEqual(40)
+    if (linked) expect(await linkIcon(row)).toMatchObject({ insideBox: true, beforeTime: true, onTop: true })
+    else await expect(row.locator(".taskchute-external-link")).toBeHidden()
+  })
+}
 
 test("on a touch screen with a 840px list an idle task's long name leaves the project readable", async ({ obsidian }) => {
   const { page } = obsidian
