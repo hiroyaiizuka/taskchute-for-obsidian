@@ -110,7 +110,13 @@ describe('a conversation read from its file', () => {
     const longer = (await record())?.version
     touch(session.path, 6)
     const later = (await record())?.version
-    expect(new Set([first, longer, later]).size).toBe(3)
+    const rewind = session.path.replace('.jsonl', '/rewind.json')
+    append(rewind, '{}', 7)
+    const rewound = (await record())?.version
+    expect(await history.recordVersion(session)).toBe(rewound)
+    touch(rewind, 8)
+    const again = await history.recordVersion(session)
+    expect(new Set([first, longer, later, rewound, again]).size).toBe(5)
     remove(session.path)
     expect(await record()).toBeNull()
     expect(await history.recordVersion(session)).toBeNull()

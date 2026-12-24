@@ -87,6 +87,8 @@ export interface AgentSessionSource {
    * know: then only the agent can show the conversation.
    */
   conversationUpdates?(fs: SessionFileSystem, file: AgentSessionFile, cwd: string): Promise<SessionUpdate[] | null>
+  /** A file beside the session's own that changes what the agent says of the session. */
+  besidePath?(path: string): string
   /** The CLI arguments that resume the session in a terminal. */
   resumeArgs(id: string): string[]
 }

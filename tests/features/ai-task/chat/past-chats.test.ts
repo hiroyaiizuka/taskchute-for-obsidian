@@ -130,6 +130,13 @@ describe('going on with a past chat', () => {
     expect(shown(await goOn(viewed))).toEqual(['user: asked', 'reply: answered', 'user: elsewhere', 'reply: done', 'user: and now?'])
   })
 
+  test('shows what the agent says when the chat was rewound meanwhile', async () => {
+    const { view, goOn, append } = device()
+    const viewed = await view('claude')
+    append(pathOf('claude', 0).replace('.jsonl', '/rewind.json'), '{}', 2)
+    expect(shown(await goOn(viewed))).toEqual(['user: asked', 'reply: replayed', 'user: and now?'])
+  })
+
   test.each([
     ['read from its file', 'claude', 1],
     ['replayed when it was opened', 'cursor', 1],

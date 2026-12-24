@@ -97,10 +97,6 @@ async function mapLimited<T, R>(items: readonly T[], limit: number, map: (item: 
   return results
 }
 
-function versionOf({ size, mtimeMs }: { size: number; mtimeMs: number }): string {
-  return `${size}:${mtimeMs}`
-}
-
 /** Folder paths compared the way the OS does: `\\` as `/`, case-blind on Windows drives. */
 function normalizeFolder(path: string): string {
   const slashed = path.replace(/\\/gu, '/').replace(/\/+$/u, '')
@@ -261,14 +257,21 @@ export class AgentSessionHistory {
     const stat = await this.fs.stat(session.path)
     if (stat === null || stat.isDirectory) return null
     const file = { host: session.host, id: session.id, path: session.path, size: stat.size, mtimeMs: stat.mtimeMs }
+    const version = await this.versionOf(session, stat)
     const updates = await this.sources.get(session.host)?.conversationUpdates?.(this.fs, file, session.cwd)
-    return { version: versionOf(stat), updates: updates ?? null }
+    return { version, updates: updates ?? null }
   }
 
   /** The `version` recordOf gives now, without reading the file; null when it is gone. */
-  async recordVersion(session: Pick<AgentSessionSummary, 'path'>): Promise<string | null> {
+  async recordVersion(session: Pick<AgentSessionSummary, 'host' | 'path'>): Promise<string | null> {
     const stat = await this.fs.stat(session.path)
-    return stat === null || stat.isDirectory ? null : versionOf(stat)
+    return stat === null || stat.isDirectory ? null : this.versionOf(session, stat)
+  }
+
+  private async versionOf({ host, path }: Pick<AgentSessionSummary, 'host' | 'path'>, own: { size: number; mtimeMs: number }): Promise<string> {
+    const besidePath = this.sources.get(host)?.besidePath?.(path)
+    const beside = besidePath === undefined ? null : await this.fs.stat(besidePath)
+    return [own, beside].flatMap((stat) => (stat ? `${stat.size}:${stat.mtimeMs}` : [])).join(' ')
   }
 
   /**

@@ -68,6 +68,9 @@ function lastString(lines: JsonRecord[], type: string, key: string): string | un
   return undefined
 }
 
+/** Says where the session was rewound to, which the adapter follows. */
+const rewindPath = (path: string): string => joinSessionPath(path.slice(0, -'.jsonl'.length), 'rewind.json')
+
 /** Every message of the conversation, in order. */
 async function conversationMessagesOf(fs: SessionFileSystem, file: AgentSessionFile): Promise<string[]> {
   const messages: string[] = []
@@ -127,10 +130,10 @@ export const claudeSessions: AgentSessionSource = {
   conversationMessages: conversationMessagesOf,
 
   async conversationUpdates(fs, file, cwd) {
-    // Says where the session was rewound to, which the adapter follows.
-    const rewind = await fs.stat(joinSessionPath(file.path.slice(0, -'.jsonl'.length), 'rewind.json'))
-    return rewind ? null : readConversation(fs, file, (rows) => claudeUpdates(rows, cwd))
+    return (await fs.stat(rewindPath(file.path))) ? null : readConversation(fs, file, (rows) => claudeUpdates(rows, cwd))
   },
+
+  besidePath: rewindPath,
 
   resumeArgs: (id) => ['--resume', checkedSessionId(id)],
 }
