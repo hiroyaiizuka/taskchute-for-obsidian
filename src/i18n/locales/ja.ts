@@ -1691,7 +1691,8 @@ export const ja = {
     roomFailed: "プロジェクトの AI フォルダーを用意できませんでしたが、このまま始めます。",
     existingFolderHint: "同じ名前のフォルダーにあった指示です。保存するとこのプロジェクトに結び付きます。",
     existingLinkedFolderHint: "{path} にあった指示です。保存するとこのプロジェクトに結び付きます。",
-    changedExternally: "AGENTS.md がこの画面の外で変更されたため、上書きせずに保存を止めました。編集画面を開き直してください。",
+    changedExternally: "AGENTS.md がこの画面の外で変更されたため、何も保存していません。書いた文はこの画面に残っています。コピーしてから開き直すと、最新の内容を見られます。",
+    readFailed: "AI への指示を読み込めませんでした。ここで保存しても、指示は元のまま残ります。開き直すと、もう一度読み込みます。",
   },
   // LEV-422: 会話でわかったことを、プロジェクトの MEMORY.md に足す。
   projectMemory: {
