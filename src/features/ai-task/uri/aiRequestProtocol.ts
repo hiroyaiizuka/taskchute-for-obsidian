@@ -3,7 +3,7 @@
  * watcher bot) asks the plugin to start, stop or close an AI task, and the
  * answer it reads back.
  *
- *   obsidian://taskchute?vault=<vault>&op=<op>&requestId=<id>&taskId=…&runId=…&scope=…
+ *   obsidian://taskchute?vault=<vault>&op=<op>&requestId=<id>&taskId=…&runId=…&instanceId=…&timerStartedAt=…&scope=…
  *
  * The query names the operation `op`, not `action`: Obsidian overwrites the
  * `action` query with the URI's host before any handler sees it. It also
@@ -27,6 +27,7 @@ export const AI_REQUEST_SCHEMA_VERSION = 1
 export const AI_REQUEST_OPS = [
   'start-ai',
   'stop-timer',
+  'stop-run-timer',
   'stop-ai',
   'close-ai-tabs',
   'ai-status',
@@ -46,11 +47,19 @@ export type AiRequestScope = (typeof AI_REQUEST_SCOPES)[number]
 export type AiRequest =
   | { op: 'start-ai'; taskId: string }
   | { op: 'stop-timer'; taskId?: string }
+  | { op: 'stop-run-timer'; target: RunTimerTarget }
   | { op: 'stop-ai'; target: AiRequestTarget }
   | { op: 'close-ai-tabs'; target?: AiRequestTarget; scope: AiRequestScope }
   | { op: 'ai-status'; taskId?: string }
 
 export type AiRequestTarget = { taskId: string } | { runId: string }
+
+/** The run to stop, with its timer as ai-status reports it. stop-timer with runId names no timer. */
+export interface RunTimerTarget {
+  taskId: string
+  runId: string
+  timer?: { instanceId: string; startedAt: number }
+}
 
 export type AiRequestReason =
   /** `op` is missing or not one of AI_REQUEST_OPS. */
@@ -69,6 +78,8 @@ export type AiRequestReason =
   /** The task exists but is not an AI task. */
   | 'not_ai_task'
   | 'run_not_found'
+  /** stop-run-timer, stop-timer with runId: that run or its timer is not at work any more, but the note is. */
+  | 'run_replaced'
   /** start-ai: the task already runs. ok is true. */
   | 'already_running'
   /** stop-timer, stop-ai: nothing of it was running. ok is true. */

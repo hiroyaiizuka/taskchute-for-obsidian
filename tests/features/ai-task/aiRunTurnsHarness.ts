@@ -13,6 +13,7 @@ import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSession
 import { AiTaskLogWriter } from '@/features/ai-task/services/AiTaskLogWriter'
 import { AiTaskManager, type AiTaskManagerDeps } from '@/features/ai-task/services/AiTaskManager'
 import { isOwnedByTaskNote } from '@/features/ai-task/services/taskRunOwner'
+import type { RunLedger } from '@/features/ai-task/ledger/RunLedger'
 import { TerminalDispatcher, type AiTerminalDispatcher } from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
 import {
   NodeProcessGateway,
@@ -174,6 +175,10 @@ export class Device {
   app?: App
   /** Keeps terminal AIs over a reload; without it they end with their window. */
   broker?: AiTerminalDispatcher
+  /** Keeps a run ledger, as createAiTaskManager does (see ledger/). */
+  createRunLedger?: (logWriter: AiTaskLogWriter) => RunLedger | undefined
+  /** When notes can be written; without it, at once. */
+  whenVaultReady?: (callback: () => void) => void
   /** How the runs started from a view go; chats have their agents in `Window.agents`. */
   mode: AiRunMode = 'headless'
 
@@ -296,6 +301,8 @@ export class Window {
         getShellPath: () => '/bin/zsh',
       },
       sessionState: new AiRunSessionStateStore(device.storage()),
+      createRunLedger: () => device.createRunLedger?.(logWriter),
+      whenVaultReady: device.whenVaultReady,
       getRunMode: () => device.mode,
       ...(device.mode === 'chat'
         ? {

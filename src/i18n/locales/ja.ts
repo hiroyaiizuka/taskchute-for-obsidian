@@ -141,6 +141,9 @@ export const ja = {
         "オンのとき、実行モードが「権限スキップ」のタスクを、自動で始まるものも含めて確認なしで動かします。このパソコンだけの設定で、同期されません。オフのときは、▶ で始めると確認が出て、自動で始まるときはオートモードで動かします。",
       previousRuntimeShutdownFailed:
         "前回のAIランタイムを安全に停止できませんでした。AIタスクは無効のままです。もう一度お試しください。",
+      disableConfirm: "ターミナルを止めて、AI をオフにしますか",
+      disableStops: "ターミナルでまだ動いている物があります。AI をオフにすると止まります。",
+      disableConfirmButton: "止めてオフにする",
     },
     taskCreation: {
       heading: "タスク作成",
@@ -481,6 +484,12 @@ export const ja = {
           "「{name}」は権限スキップですが、このパソコンでは許可していないので、オートモードで動かします。設定の「このパソコンで権限スキップを使う」で許可できます。",
         shellStartFailed: "ターミナルセッションの起動に失敗しました: {message}",
         fileOpenFailed: "ファイルを開くか保存できませんでした: {message}",
+        ledgerUnwritable:
+          "ほかのプログラムに見せる AI の実行の記録を書けませんでした。AI タスクはふだんどおり動きます。30秒ごとに書き直します。",
+        ledgerHeld:
+          "この保管庫は別の Obsidian でも開かれていて、AI の実行の記録はそちらが書いています。そちらを閉じるまで、ここで始めた実行は記録に載りません。",
+        ledgerLate:
+          "ほかのプログラムに見せる AI の実行の記録の準備が間に合わなかったので、先に AI を始めました。準備ができしだい記録に足します。",
       },
     },
     date: {
@@ -920,7 +929,7 @@ export const ja = {
     actions: {
       drag: "ドラッグで移動",
     },
-    newProject: "＋ 新規プロジェクト",
+    newProject: "プロジェクトを追加",
     loadMore: "さらに表示",
     cardMenu: "その他",
     status: {
@@ -1268,7 +1277,7 @@ export const ja = {
       editTitle: "レシピ編集",
       createTitle: "レシピ新規作成",
       searchPlaceholder: "レシピを検索",
-      createButton: "新規",
+      createButton: "レシピを作成",
       noMatches: "一致するレシピがありません",
       openSource: "レシピ原本を開く",
       cardMeta: "{steps} 手順・{quality} 品質基準 / 使用中: {usages} タスク",
@@ -1282,11 +1291,11 @@ export const ja = {
       goalPlaceholder: "例: 公開前レビューを通過し、URLを共有できている",
       stepsLabel: "手順",
       stepsDescription: "実行する順番に並べます。実行時にチェックできます。",
-      addStep: "+ 手順を追加",
+      addStep: "手順を追加",
       qualityChecksLabel: "品質基準",
       qualityChecksDescription: "完了前に満たしているか確認する品質チェックです。",
       qualityCheckPlaceholder: "品質基準",
-      addQualityCheck: "+ 品質基準を追加",
+      addQualityCheck: "品質基準を追加",
       removeQualityCheck: "品質基準を削除",
       constraintsLabel: "制約・ルール",
       constraintsDescription: "必ず守るルールを1行に1つ入力します。",
@@ -1363,6 +1372,7 @@ export const ja = {
     // LEV-504: ☰ → 🎯 ゴールの画面。ゴールそのものを見て直す。
     screen: {
       title: "ゴール",
+      create: "ゴールを作成",
       name: "名前",
       due: "期限",
       brainstorm: "AI と壁打ち",
@@ -1680,7 +1690,7 @@ export const ja = {
   taskActions: {
     proUpgrade: "アクションで AI タスクを起動するには、TaskChute Plus Pro へのアップグレードが必要です。",
     heading: "⚡ アクション",
-    add: "＋ アクションを追加",
+    add: "アクションを追加",
     empty: "アクションはまだありません。",
     type: "アクションの種類",
     types: {
@@ -1808,6 +1818,16 @@ export const ja = {
     back: "会話の一覧に戻る",
     screenToday: "今日の一覧",
     screenDay: "{date} の一覧",
+    open: "新しい会話やターミナルを開く",
+    terminal: "ターミナル",
+    newTerminal: "新しいターミナル",
+    toTerminal: "ターミナルに入れる",
+    toTerminalHint: "ターミナルに入れます。動かすのは Enter です",
+    severalLines: "このシェルでは入れたとたんに動くので、代わりにコピーしました。準備ができたら貼り付けてください。",
+    unseenRemoved: "見えない文字を取り除きました。ファイルなどの名前が変わっていないか、確かめてください。",
+    closeTerminalConfirm: "「{name}」を止めて閉じますか",
+    closeTerminalStops: "このターミナルでまだ動いています。閉じると止まります。",
+    notSent: "「{name}」に送れませんでした。会話を開き直すと、書いた文が残っています。",
     all: "すべて",
     goals: "ゴール",
     projects: "プロジェクト",

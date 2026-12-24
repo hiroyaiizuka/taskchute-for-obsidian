@@ -329,11 +329,19 @@ function extractNoteBody(content: string): string {
   return content
 }
 
-/** The run_id in a note's frontmatter; undefined when it has none. */
-function readRunId(content: string): string | undefined {
+/** One line of a log note's frontmatter; undefined when it has none. */
+export function readLogField(
+  content: string,
+  key: 'run_id' | 'status' | 'ended_at',
+): string | undefined {
   const frontmatter = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1]
-  const value = frontmatter?.match(/^run_id:[ \t]*(.+?)[ \t\r]*$/m)?.[1]
-  return value?.replace(/^(["'])(.*)\1$/, '$2')
+  const line = frontmatter?.split(/\r?\n/).find((candidate) => candidate.startsWith(`${key}:`))
+  const value = line?.slice(key.length + 1).trim()
+  return value ? value.replace(/^(["'])(.*)\1$/, '$2') : undefined
+}
+
+function readRunId(content: string): string | undefined {
+  return readLogField(content, 'run_id')
 }
 
 /**
@@ -434,6 +442,15 @@ export class AiTaskLogWriter {
       if (readRunId(await this.deps.app.vault.read(note)) === record.id) return note.path
     }
     return null
+  }
+
+  /** Every note in the logs folder, for a search by run id (see findLoggedEnds). */
+  listLogFiles(): Array<{ name: string; read(): Promise<string> }> {
+    const { app, pathManager } = this.deps
+    return listFilesInFolder(app, pathManager.getAiLogsPath(), {
+      markdownOnly: true,
+      recursive: true,
+    }).map((file) => ({ name: file.path.replace(/^.*\//, ''), read: () => app.vault.read(file) }))
   }
 
   /** Null when the note is gone or another run's note took its place. */
