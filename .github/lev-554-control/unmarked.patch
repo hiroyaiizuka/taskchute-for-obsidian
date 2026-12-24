@@ -1,0 +1,30 @@
+--- a/.github/lev-554-ci/update-crash.spec.ts
++++ b/.github/lev-554-ci/update-crash.spec.ts
+@@ -256,7 +256,7 @@
+   const files = Object.fromEntries(["main.js", "styles.css"].map((name) => [name, fs.readFileSync(bundle(version, name), "utf8")]))
+   await page.evaluate(
+     ([id, files]) => {
+-      const { plugins, vault, setting, commands } = (window as Any).app
++      const { plugins, vault } = (window as Any).app
+       const marks: Array<[number, string, string?]> = []
+       const mark = (name: string, by?: string) => {
+         marks.push([Date.now(), name, by])
+@@ -279,18 +279,6 @@
+         mark("installPlugin done")
+         return result
+       }
+-      const close = setting.close
+-      setting.close = function (...args: unknown[]) {
+-        // Obsidian closes it by itself when it reloads. Who called tells that from the change of `closed`.
+-        mark("setting.close", new Error().stack!.split("\n").slice(2, 5).map((line) => line.trim()).join(" < "))
+-        return close.apply(this, args)
+-      }
+-      const run = commands.executeCommandById
+-      commands.executeCommandById = function (command: string, ...rest: unknown[]) {
+-        if (command === "app:reload") mark("app:reload")
+-        return run.call(this, command, ...rest)
+-      }
+-
+       const licensed = (license: Any): Any => {
+         if (!license || typeof license !== "object") return license
+         license.state = { status: "active" }

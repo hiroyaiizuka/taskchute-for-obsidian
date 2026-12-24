@@ -1,0 +1,205 @@
+name: LEV-554 control
+
+# Asks why the measurement of LEV-554 saw no crash where LEV-542 saw 7%.
+#   before    A: the tools and versions of LEV-542, unchanged, on today's machines
+#   unmarked  B: the tools of LEV-554 without the marks on closing and reloading
+# Runs once. Its counts are never added to those of the measurement.
+on:
+  push:
+    branches: [ci/lev-554-control]
+    paths: ['.github/workflows/lev-554-control.yml', '.github/lev-554-control/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lev-554-control
+  cancel-in-progress: false
+
+jobs:
+  before:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [1, 2]
+    env:
+      SCOPE: screen-five-loopfree${{ matrix.job }}x40
+      PRODUCT_SHA: 315a5682f53858fb510adf31240c78d0ddb641ed
+      PRODUCT_TREE: 4675757043cbff406d0977baa3bdd600b1e3544a
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          path: tools
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ env.PRODUCT_SHA }}
+          path: product
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Check the counting on made-up runs
+        run: python3 -I tools/.github/lev-554-control/count_test.py
+      - name: Set up a folder of its own
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          d=$(mktemp -d /tmp/ag.XXXXXX)
+          echo "ISOLATED=$d" >> "$GITHUB_ENV"
+          mkdir -p "$d"/{h,c,x,s,a,r,t,d,w,b}
+          cp tools/.github/lev-554-control/before/* "$d/"
+          test "$(git -C product rev-parse HEAD)" = "$PRODUCT_SHA"
+          test "$(git -C product rev-parse 'HEAD^{tree}')" = "$PRODUCT_TREE"
+          git -C product archive HEAD | tar -xf - -C "$d/w"
+          ln -s "$(command -v node)" "$d/b/node"
+          ln -s "$(command -v npm)" "$d/b/npm"
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk fonts-noto-color-emoji libnss3 libasound2t64
+      # Ends with an error when a turn crashed, as it did then.
+      - name: Update with the earlier tools
+        timeout-minutes: 75
+        shell: bash
+        run: |
+          set -eu
+          d="$ISOLATED"
+          cd "$d/w"
+          env -i PATH="$d/b:/usr/bin:/bin" SHELL=/bin/bash HOME="$d/h" USERPROFILE="$d/h" CFFIXED_USER_HOME="$d/h" \
+            CODEX_HOME="$d/c" XDG_CONFIG_HOME="$d/x" XDG_CACHE_HOME="$d/a" XDG_RUNTIME_DIR="$d/r" XDG_STATE_HOME="$d/s" XDG_DATA_HOME="$d/d" \
+            TMPDIR="$d/t" TMP="$d/t" TEMP="$d/t" LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=Asia/Tokyo HUSKY=0 CI=1 \
+            bash "$d/run-e2e.sh" "$SCOPE"
+      # Only reads what is on disk, once every turn has ended.
+      - name: Keep what the turns left behind
+        if: always()
+        shell: bash
+        run: |
+          cd "$ISOLATED/w/e2e-results/output"
+          find . -path './*/run/vault/*' -type f ! -path '*/taskchute-plus/main.js' ! -path '*/taskchute-plus/styles.css' -print0 | tar -czf "$ISOLATED/left.tar.gz" --null -T -
+      - name: Nothing went missing, and TaskChute's settings are whole
+        if: always()
+        shell: bash
+        run: python3 -I tools/.github/lev-554-control/left.py "$ISOLATED/w/e2e-results/output" | tee "$ISOLATED/left.txt"; exit "${PIPESTATUS[0]}"
+      - name: Collect what the system says about crashes
+        if: always()
+        shell: bash
+        run: sudo dmesg | tail -n 400 > "$ISOLATED/dmesg.txt"
+      - name: Keep the records
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: before-${{ matrix.job }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ env.ISOLATED }}/run.log
+            ${{ env.ISOLATED }}/dmesg.txt
+            ${{ env.ISOLATED }}/digest.txt
+            ${{ env.ISOLATED }}/symbols.txt
+            ${{ env.ISOLATED }}/left.txt
+            ${{ env.ISOLATED }}/left.tar.gz
+          if-no-files-found: warn
+          retention-days: 30
+
+  unmarked:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [1, 2]
+    env:
+      PRODUCT_SHA: b234fbaf3bd81d5564710822327e2aaa208385a5
+      PRODUCT_TREE: f9159b35020ec8f25b10f3c9df12dd5f865f928c
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          path: tools
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ env.PRODUCT_SHA }}
+          path: product
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Check the counting, and take out the marks
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I tools/.github/lev-554-ci/judge_test.py
+          python3 -I tools/.github/lev-554-control/count_test.py
+          git -C tools apply .github/lev-554-control/unmarked.patch
+          git -C tools diff --stat
+      # The same files as in the measurement (run 51590437785).
+      - name: Build both versions
+        working-directory: product
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$PRODUCT_TREE"
+          npm ci --no-fund --no-audit --ignore-scripts
+          keep() {
+            npm run build
+            mkdir -p "../bundles/$1"
+            cp main.js manifest.json styles.css "../bundles/$1/"
+          }
+          keep current
+          git apply ../tools/.github/lev-554-ci/closed.patch
+          keep closed
+          cd ../bundles
+          printf '%s  %s\n' \
+            e076dc9a588d8f31f8420e47eb011ba464d1a0505fa0fe7a0a3b2a04ab947441 current/main.js \
+            42362084929d2d2c6cf8f12690439c3203fe1ab75551e51f359156c575a64f02 current/styles.css \
+            c680e0a2c1dc6af167203355495c96de0094c65e1778c645f8038e22f9794ddb closed/main.js | sha256sum -c -
+      - name: Set up a folder of its own
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          d=$(cd "$(mktemp -d /tmp/ag.XXXXXX)" && pwd -P)
+          echo "ISOLATED=$d" >> "$GITHUB_ENV"
+          mkdir -p "$d"/{h,x,s,a,r,t,d,w,b,images,reports}
+          cp tools/.github/lev-554-ci/{run-e2e.sh,update-crash.spec.ts,judge.py} "$d/"
+          cp -R bundles "$d/bundles"
+          git -C product archive HEAD | tar -xf - -C "$d/w"
+          ln -s "$(command -v node)" "$d/b/node"
+          ln -s "$(command -v npm)" "$d/b/npm"
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Update without the marks
+        timeout-minutes: 75
+        shell: bash
+        run: |
+          set -euo pipefail
+          d="$ISOLATED"
+          cd "$d/w"
+          env -i PATH="$d/b:/usr/bin:/bin:/usr/sbin:/sbin" SHELL=/bin/bash HOME="$d/h" USERPROFILE="$d/h" CFFIXED_USER_HOME="$d/h" \
+            XDG_CONFIG_HOME="$d/x" XDG_CACHE_HOME="$d/a" XDG_RUNTIME_DIR="$d/r" XDG_STATE_HOME="$d/s" XDG_DATA_HOME="$d/d" \
+            TMPDIR="$d/t" TMP="$d/t" TEMP="$d/t" LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=Asia/Tokyo HUSKY=0 CI=1 \
+            TURNS='{"current":90,"closed":0}' FORCED=0 \
+            bash "$d/run-e2e.sh" linux
+      - name: Nothing went missing, and TaskChute's settings are whole
+        if: always()
+        shell: bash
+        run: python3 -I "$ISOLATED/judge.py" lost "$ISOLATED/run.log"
+      - name: Collect what the system says about crashes
+        if: always()
+        shell: bash
+        run: sudo dmesg | tail -n 400 > "$ISOLATED/dmesg.txt"
+      - name: Keep the records
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: unmarked-${{ matrix.job }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ env.ISOLATED }}/run.log
+            ${{ env.ISOLATED }}/host.txt
+            ${{ env.ISOLATED }}/dmesg.txt
+            ${{ env.ISOLATED }}/images
+          if-no-files-found: warn
+          retention-days: 30

@@ -1,0 +1,181 @@
+diff --git a/src/features/ai-task/finishObsidianConfigSaves.ts b/src/features/ai-task/finishObsidianConfigSaves.ts
+deleted file mode 100644
+index 5e498a28..00000000
+--- a/src/features/ai-task/finishObsidianConfigSaves.ts
++++ /dev/null
+@@ -1,35 +0,0 @@
+-import type { App, Debouncer } from 'obsidian'
+-import { sleepWithStableTimer } from '@/utils/stableTimer'
+-
+-/** Well within the 10 s after which the old runtime ends its AI runs (AI_TASK_RUNTIME_HANDOFF_GRACE_MS). */
+-export const CONFIG_SAVE_WAIT_LIMIT_MS = 3_000
+-
+-/** Not in Obsidian's public API. */
+-type ConfigStore = { requestSaveConfig?: Debouncer<[], Promise<void>>; enabledPlugins: Set<string> }
+-
+-/**
+- * A window reload during a settings save leaves that file empty, and the next
+- * window then saves a plugin list of `[]` (LEV-542). So run the saves Obsidian
+- * has booked, and wait for those under way.
+- */
+-export async function finishObsidianConfigSaves(app: App, pluginId: string): Promise<void> {
+-  const limit = sleepWithStableTimer(CONFIG_SAVE_WAIT_LIMIT_MS).then(() => Promise.reject(new Error('Timed out')))
+-  await Promise.race([runAndReadBack(app, pluginId), limit]).catch((error) => {
+-    console.warn('[TaskChute] The reload may cut an Obsidian settings save short', error)
+-  })
+-}
+-
+-async function runAndReadBack(app: App, pluginId: string): Promise<void> {
+-  const { plugins, internalPlugins, vault } = app as unknown as Record<string, ConfigStore>
+-  const saves = [plugins, internalPlugins, vault].flatMap((store) => store.requestSaveConfig ?? [])
+-  if (saves.length < 3) throw new Error('No requestSaveConfig')
+-  // Obsidian lists a plugin being switched on only after its onload. Saved now, the list would keep it off.
+-  if (!plugins.enabledPlugins.has(pluginId)) saves[0].cancel()
+-  await Promise.all(saves.map(async (save) => save.run()))
+-  // Obsidian runs one file operation at a time, so these reads also wait for a save already under way.
+-  for (const name of ['app', 'appearance', 'core-plugins', 'community-plugins']) {
+-    const path = `${app.vault.configDir}/${name}.json`
+-    // Obsidian swallows a failed write. The file it left broken shows here.
+-    if (await app.vault.adapter.exists(path)) JSON.parse(await app.vault.adapter.read(path))
+-  }
+-}
+diff --git a/src/features/ai-task/reloadOnceEnabled.ts b/src/features/ai-task/reloadOnceEnabled.ts
+new file mode 100644
+index 00000000..880ef83c
+--- /dev/null
++++ b/src/features/ai-task/reloadOnceEnabled.ts
+@@ -0,0 +1,61 @@
++import type { App, Debouncer } from 'obsidian'
++import { sleepWithStableTimer } from '@/utils/stableTimer'
++import { retirePreviousReleaseAiTaskRuntime } from './registerProcessCleanup'
++import { restartLegacyReleaseTimer } from './services/AiTaskRuntimeLease'
++
++/** The longest an update's reload waits, counted from the plugin's onload. */
++export const UPDATE_RELOAD_LIMIT_MS = 3_000
++/** Less than the 500 ms Obsidian holds back a save of core plugins, the shortest of its three delays. */
++const QUICK_ROUND_MS = 400
++
++type ConfigStore = { requestSaveConfig?: Debouncer<[], Promise<void>>; enabledPlugins: Set<string> }
++
++/**
++ * Detach the previous release's AI runtime and reload the window, but only
++ * after Obsidian has switched the plugin on and saved its settings (LEV-542).
++ * Switched off again meanwhile, the old runtime is left to its own timer.
++ */
++export async function reloadOnceEnabled(
++  app: App, pluginId: string, userEnabled: Promise<void>, isOn: () => boolean,
++): Promise<void> {
++  // Little of it may be left, and it would end the running AI.
++  restartLegacyReleaseTimer(app)
++  let waiting = true
++  const limit = sleepWithStableTimer(UPDATE_RELOAD_LIMIT_MS).then(() => Promise.reject(new Error('Timed out')))
++  const saved = userEnabled.then(async () => {
++    const { plugins } = app as unknown as Record<string, ConfigStore>
++    // Switched on by hand, the plugin enters the list only after onUserEnable returned.
++    do await sleepWithStableTimer(0)
++    while (isOn() && !plugins.enabledPlugins.has(pluginId))
++    await finishObsidianConfigSaves(app, () => waiting && isOn())
++  })
++  await Promise.race([saved, limit]).catch((error) => {
++    if (isOn()) console.warn('[TaskChute] The reload may cut an Obsidian settings save short', error)
++  })
++  waiting = false
++  if (isOn()) retirePreviousReleaseAiTaskRuntime(app)
++}
++
++async function finishObsidianConfigSaves(app: App, goesOn: () => boolean): Promise<void> {
++  const { plugins, internalPlugins, vault } = app as unknown as Record<string, ConfigStore | undefined>
++  const saves = [plugins, internalPlugins, vault].flatMap((store) =>
++    typeof store?.requestSaveConfig?.run === 'function' ? [store.requestSaveConfig] : [])
++  if (saves.length < 3) throw new Error('No requestSaveConfig')
++  let failure: Error | undefined
++  const keep = (error: Error): void => { failure ??= error }
++  for (let quick = false; goesOn();) {
++    const begun = window.performance.now()
++    const started = saves.flatMap((save) => save.run()?.catch(keep) ?? [])
++    // A save booked during a longer round may have begun by itself, behind the last read.
++    if (quick && started.length === 0) break
++    await Promise.all(started)
++    // Obsidian runs one file operation at a time, so these reads also wait for a save already under way.
++    for (const name of ['app', 'appearance', 'core-plugins', 'community-plugins']) {
++      const path = `${app.vault.configDir}/${name}.json`
++      // Obsidian swallows a failed write. The file it left broken shows here.
++      if (await app.vault.adapter.exists(path)) await app.vault.adapter.read(path).then(JSON.parse).catch(keep)
++    }
++    quick = window.performance.now() - begun < QUICK_ROUND_MS
++  }
++  if (failure) throw failure
++}
+diff --git a/src/features/ai-task/services/AiTaskRuntimeLease.ts b/src/features/ai-task/services/AiTaskRuntimeLease.ts
+index d97d7221..3e4c9464 100644
+--- a/src/features/ai-task/services/AiTaskRuntimeLease.ts
++++ b/src/features/ai-task/services/AiTaskRuntimeLease.ts
+@@ -631,6 +631,21 @@ export function hasLegacyRetainedAiTaskManager(app: object): boolean {
+   return [runtimeWindow(), legacyFocusedRuntimeWindow()].some((win) => isLegacySlot(win?.[AI_TASK_RUNTIME_SLOT_KEY], app))
+ }
+ 
++/** Give a retained runtime this bundle cannot adopt its full grace again, counted from now. */
++export function restartLegacyReleaseTimer(app: object): void {
++  for (const win of [runtimeWindow(), legacyFocusedRuntimeWindow()]) {
++    const slot = win?.[AI_TASK_RUNTIME_SLOT_KEY]
++    if (!win || !isLegacySlot(slot, app) || slot.releaseTimer === null) continue
++    win.clearTimeout(slot.releaseTimer)
++    const releaseTimer = win.setTimeout(() => {
++      if (slot.releaseTimer !== releaseTimer) return
++      slot.manager.dispose()
++      clearSlot(win, slot)
++    }, AI_TASK_RUNTIME_HANDOFF_GRACE_MS)
++    slot.releaseTimer = releaseTimer
++  }
++}
++
+ /**
+  * Run on every plugin start, before and regardless of whether AI tasks can
+  * start (an unlicensed vault never reaches acquireRetainedAiTaskManager).
+diff --git a/src/main.ts b/src/main.ts
+index 2ddfe0b8..b81af084 100644
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -19,7 +19,7 @@ import {
+   registerAiTaskAppShutdownCleanup,
+   retirePreviousReleaseAiTaskRuntime,
+ } from "./features/ai-task/registerProcessCleanup"
+-import { finishObsidianConfigSaves } from "./features/ai-task/finishObsidianConfigSaves"
++import { reloadOnceEnabled } from "./features/ai-task/reloadOnceEnabled"
+ import { createAiTaskAmbientScheduler } from "./features/ai-task/AiTaskAmbientRuntime"
+ import type { AiTaskAmbientScheduler } from "./features/ai-task/services/AiTaskAmbientScheduler"
+ import {
+@@ -53,6 +53,8 @@ export default class TaskChutePlusPlugin extends Plugin {
+   aiTaskLifecycleGeneration = 0
+   /** Lease generation captured by this exact plugin instance. */
+   aiTaskRuntimeLeaseGeneration?: number
++  /** Set when this instance only waits to reload the window after an update. */
++  private resolveUserEnabled?: () => void
+   /** Plugin-owned Ambient routine clock (one instance, independent of views). */
+   private aiTaskAmbientScheduler?: AiTaskAmbientScheduler
+   /** Disabled managers whose SIGTERM -> SIGKILL disposal is still pending */
+@@ -90,9 +92,10 @@ export default class TaskChutePlusPlugin extends Plugin {
+     this.aiTaskLifecycleActive = true
+     // Before anything decides whether AI tasks may run (LEV-391).
+     if (previousReleaseAiTaskRuntimeRemains(this.app) && !isRendererReloadRequested(this.app)) {
+-      await finishObsidianConfigSaves(this.app, this.manifest.id)
+-      // Switched off during the wait: leave the old runtime to its own timer.
+-      if (!this.aiTaskLifecycleActive) return
++      // Start nothing that the reload would cut, and let Obsidian finish switching this plugin on.
++      const userEnabled = new Promise<void>((resolve) => { this.resolveUserEnabled = resolve })
++      void reloadOnceEnabled(this.app, this.manifest.id, userEnabled, () => this.aiTaskLifecycleActive)
++      return
+     }
+     retirePreviousReleaseAiTaskRuntime(this.app)
+ 
+@@ -120,6 +123,10 @@ export default class TaskChutePlusPlugin extends Plugin {
+     this.startLicenseRefresh()
+   }
+ 
++  onUserEnable(): void {
++    this.resolveUserEnabled?.()
++  }
++
+   /**
+    * Keep the auth token fresh in the background.
+    *
