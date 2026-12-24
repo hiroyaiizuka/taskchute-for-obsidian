@@ -11873,9 +11873,10 @@ button.goals-view__to-tree:hover {
 .project-screen__board {
   display: grid;
   flex: 1 1 auto;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(240px, 1fr));
   gap: 12px;
   min-height: 0;
+  overflow-x: auto;
 }
 
 .project-screen__board > .project-screen__column {
@@ -12298,10 +12299,6 @@ button.goals-view__to-tree:hover {
 
 /* Too narrow for four columns: two by two, then one under another. */
 @container taskchute-project (max-width: 760px) {
-  .project-screen__goal ~ .project-screen__board {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .project-screen__goal > .project-screen__goal-part {
     display: none;
   }

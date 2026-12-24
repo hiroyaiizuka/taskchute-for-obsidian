@@ -403,7 +403,7 @@ export class ProjectView extends ItemView {
       const button = tabs.createEl('button', {
         cls: 'ai-board-view-switch__segment',
         attr: { type: 'button', 'data-tab': tab },
-        text: tab === 'tasks' ? t('projectScreen.tabs.tasks', 'Tasks') : t('projectScreen.tabs.materials', 'Materials'),
+        text: tab === 'tasks' ? t('projectScreen.tabs.tasks', 'Tasks') : t('projectScreen.tabs.materials', 'Outputs'),
       })
       button.addEventListener('click', () => this.showTab(tab))
     }
