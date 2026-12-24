@@ -1,0 +1,101 @@
+import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
+import { ACTIVE_STATUSES, isTimerOfRun } from '@/features/ai-task/services/taskRunOwner'
+import type { AiRunRecord } from '@/features/ai-task/types'
+import { RunningTasksService, type RunningTaskRecord } from '@/features/core/services/RunningTasksService'
+import type { TaskChutePluginLike } from '@/types'
+import { formatDate } from '@/utils/date'
+import { stopTaskOfRun, type SessionTaskEndPlugin } from './sessionTaskEnd'
+
+/** Why the chat of an earlier day is left as it is, and today's AI with it. */
+export interface EarlierChatHold {
+  runId: string
+  reason: 'open' | 'working' | 'asking' | 'unsent' | 'human'
+  /** The human task that is still timed. */
+  human?: string
+}
+
+/** When the last reply of a chat ended, or why the chat is still needed. */
+function lastReplyOf(run: AiRunRecord, manager: AiTaskManager): number | EarlierChatHold['reason'] {
+  const isLive = ACTIVE_STATUSES.has(run.status)
+  const chat = isLive ? manager.getConversation(run.id) : undefined
+  const phase = chat?.phase.kind
+  // One whose agent ended by itself waits as well as an idle one.
+  const isWaiting = phase === 'idle' || phase === 'interrupted'
+  if (isWaiting && chat?.queue.length) return 'unsent'
+  if (formatDate(new Date(run.usedAt ?? run.startedAt)) >= formatDate(new Date())) return 'open'
+  if (chat && !isWaiting) return chat.needsUser ? 'asking' : 'working'
+  return isLive && !chat ? 'open' : run.replyEndedAt ?? 'open'
+}
+
+/** Whether a chat that held today's AI back still does, by what is in memory. */
+export function isStillHeld({ runId, reason }: EarlierChatHold, manager: AiTaskManager): boolean {
+  const run = manager.getRun(runId)
+  return reason !== 'human' && run !== undefined && ACTIVE_STATUSES.has(run.status) && typeof lastReplyOf(run, manager) === 'string'
+}
+
+/**
+ * Ends the AI of an earlier day, and its timer as of its last reply, for the
+ * AI of today to start. Resolves with why not when it is still needed;
+ * 'failed' when the timer could not be read or ended, and all goes on.
+ */
+export async function endEarlierDayRun(plugin: SessionTaskEndPlugin, run: AiRunRecord): Promise<'ended' | 'failed' | EarlierChatHold> {
+  const manager = plugin.aiTaskManager as AiTaskManager
+  const service = new RunningTasksService(plugin as TaskChutePluginLike)
+  const readTimers = async (): Promise<RunningTaskRecord[]> => {
+    // loadAll() takes a file it cannot read for one without timers; this throws.
+    await service.findByInstanceOrPathStrict({ taskPath: run.taskPath })
+    return service.loadAll()
+  }
+  const look = (timers: readonly RunningTaskRecord[]): number | EarlierChatHold => {
+    const human = timers.find(({ instanceId }) => instanceId !== undefined && instanceId === run.linkedInstanceId)
+    if (human) return { runId: run.id, reason: 'human', human: human.taskTitle }
+    const reply = lastReplyOf(run, manager)
+    if (typeof reply === 'string') return { runId: run.id, reason: reply }
+    const own = timers.filter((timer) => isTimerOfRun(timer, run, manager.getRuns()))
+    const isKnown = own.length < 2 && own.every(({ startTime }) => Date.parse(startTime) <= reply)
+    return isKnown ? reply : { runId: run.id, reason: 'open' }
+  }
+  try {
+    const reply = look(await readTimers())
+    if (typeof reply !== 'number') return reply
+    await stopTaskOfRun(plugin, run, new Date(reply))
+    const left = await readTimers()
+    if (left.some((timer) => isTimerOfRun(timer, run, manager.getRuns()))) return 'failed'
+    // It may have been used while its timer ended.
+    const now = look(left)
+    if (now !== reply) return typeof now === 'number' ? { runId: run.id, reason: 'open' } : now
+  } catch (error) {
+    console.error('[TaskChute] Could not end the AI of an earlier day', error)
+    return 'failed'
+  }
+  if (ACTIVE_STATUSES.has(run.status)) manager.stopRun(run.id)
+  else manager.releaseRun(run.id)
+  return 'ended'
+}
+
+/**
+ * The same for all that is left of the note's earlier days: `active` when its
+ * AI is still there, and the timers Obsidian left without one as it closed.
+ * Those stay when it is not known when they ended, or the chat was used today.
+ */
+export async function endEarlierDayRuns(
+  plugin: SessionTaskEndPlugin,
+  taskPath: string,
+  active: AiRunRecord | undefined,
+): Promise<'ended' | 'failed' | EarlierChatHold> {
+  if (active) {
+    const outcome = await endEarlierDayRun(plugin, active)
+    if (outcome !== 'ended') return outcome
+  }
+  const manager = plugin.aiTaskManager as AiTaskManager
+  const runs = manager.getRuns()
+  const today = formatDate(new Date())
+  const timers = (await new RunningTasksService(plugin as TaskChutePluginLike).loadAll())
+    .filter((timer) => timer.taskPath === taskPath && timer.date < today)
+  for (const run of runs.filter(({ status }) => status === 'interrupted')) {
+    if (!timers.some((timer) => isTimerOfRun(timer, run, runs))) continue
+    const outcome = await endEarlierDayRun(plugin, run)
+    if (outcome === 'failed' || (outcome !== 'ended' && outcome.reason === 'human')) return outcome
+  }
+  return 'ended'
+}

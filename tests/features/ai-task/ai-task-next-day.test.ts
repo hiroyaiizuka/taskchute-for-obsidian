@@ -1,0 +1,349 @@
+/**
+ * An AI task with a start time whose chat of an earlier day was left open
+ * (LEV-706). The numbers are those of the lines the change is held to.
+ */
+import type { AiRunRecord } from '@/features/ai-task/types'
+import { resumeChatTask } from '@/features/goal/resumeSessionTask'
+import { setObsidianLanguage } from '@tests/utils/locale'
+import { flush } from './aiRunTurnsHarness'
+import { DAY, EarlierChat, HOUR, REPORT, TIMERS, type Left } from './earlierChatHarness'
+import { TASKS } from './renamedNoteHarness'
+
+const OTHER = `${TASKS}/Other.md`
+
+let days: EarlierChat
+
+beforeEach(() => {
+  days = new EarlierChat()
+  days.app.aiTask('Report', 'tc-report', days.daily({ scheduled_time: '08:30' }))
+})
+
+afterEach(() => {
+  setObsidianLanguage('en')
+  days.end()
+})
+
+const held = () => days.notices().filter((text) => text.includes('has not started'))
+
+/** The AI starts at its time on the first day, and is left like this ten minutes later. */
+async function firstDay(left: Left = 'after the reply'): Promise<AiRunRecord> {
+  await days.app.openView()
+  await days.check()
+  expect(days.timers()).toEqual(['Report 16 09:00'])
+  days.app.wait(10)
+  await days.leave(left)
+  return days.live()[0]
+}
+
+/** One more message to the chat that is open, and its reply five minutes later. */
+async function talk(): Promise<void> {
+  days.chat().send({ text: 'And the rest?', attachments: [] })
+  await flush()
+  days.app.wait(5)
+  await days.leave('after the reply')
+}
+
+/** The check ended nothing, started nothing and told so once. */
+function expectHeld(run: Pick<AiRunRecord, 'id'>, prompts: number[]): void {
+  expect(days.live().map(({ id }) => id)).toEqual([run.id])
+  expect(days.timers()).toEqual(['Report 16 09:00'])
+  expect(days.prompts()).toEqual(prompts)
+  expect(held()).toHaveLength(1)
+}
+
+describe('a chat that was last used on an earlier day', () => {
+  test('1. left alone for four days, it starts once a day, and each day is logged until its last reply', async () => {
+    await firstDay()
+    for (let day = 2; day <= 4; day += 1) {
+      days.app.wait(DAY - 10)
+      await days.check()
+      await days.check()
+      expect(days.prompts()).toHaveLength(day)
+      days.app.wait(10)
+      await days.leave('after the reply')
+    }
+    expect(days.prompts()).toEqual([1, 1, 1, 1])
+    expect(days.live()).toHaveLength(1)
+    expect(days.timers()).toEqual(['Report 19 09:00'])
+    expect(days.logged()).toEqual(['Report 16 09:00-09:10', 'Report 17 09:00-09:10', 'Report 18 09:00-09:10'])
+    expect(held()).toEqual([])
+  })
+
+  test('1. a second reply is the one that counts', async () => {
+    await firstDay()
+    days.app.wait(HOUR)
+    await talk()
+    days.app.wait(DAY - 75)
+    await days.check()
+    expect(days.logged()).toEqual(['Report 16 09:00-10:15'])
+    expect(days.prompts()).toEqual([2, 1])
+  })
+
+  test('1. started before midnight and done after it, it is of the day it was started', async () => {
+    days.app.wait(14 * HOUR + 50)
+    await days.app.openView()
+    await days.check()
+    days.app.wait(30)
+    await days.leave('after the reply')
+    days.app.wait(9 * HOUR)
+    await days.check()
+    expect(days.logged()).toEqual(['Report 16 23:50-00:20'])
+    expect(days.timers()).toEqual(['Report 17 09:20'])
+  })
+
+  test('1. a message that was written before midnight, and went out by itself after it, is of the day before', async () => {
+    days.app.wait(14 * HOUR + 50)
+    await days.app.openView()
+    await days.check()
+    days.app.wait(5)
+    days.chat().send({ text: 'And then this', attachments: [] })
+    days.app.wait(10)
+    await days.leave('after the reply')
+    days.app.wait(5)
+    await days.leave('after the reply')
+    expect(days.prompts()).toEqual([2])
+    days.app.wait(9 * HOUR)
+    await days.check()
+    expect(days.logged()).toEqual(['Report 16 23:50-00:10'])
+    expect(days.prompts()).toEqual([2, 1])
+  })
+
+  test('1. its process ended by itself after the reply', async () => {
+    await firstDay()
+    days.app.wait(5)
+    days.app.agents[0].die()
+    await flush()
+    days.app.wait(DAY - 15)
+    await days.check()
+    expect(days.logged()).toEqual(['Report 16 09:00-09:10'])
+    expect(days.prompts()).toEqual([1, 1])
+  })
+
+  test('5. it can be gone on with from the history', async () => {
+    const { sessionId, taskPath } = await firstDay()
+    await days.nextDay()
+    await days.check()
+    await days.close(days.live()[0])
+    const id = await resumeChatTask(days.app.plugin, {
+      host: 'claude', sessionId: sessionId!, cwd: '/vault', title: 'Report', taskPath,
+    })
+    await flush()
+    expect(days.live().map((run) => run.id)).toEqual([id])
+    expect(days.app.agents[2].sessions).toEqual([sessionId])
+  })
+
+  test('8. other tasks, and another timer of the same task, go on', async () => {
+    days.app.aiTask('Other', 'tc-other', days.daily())
+    await firstDay()
+    await days.app.play(OTHER)
+    await days.app.views[0].startInstance(await days.app.duplicate(REPORT))
+    await flush()
+    await days.nextDay()
+    await days.check()
+    expect(days.timers()).toEqual(['Other 16 09:10', 'Report 16 09:10', 'Report 17 09:10'])
+    expect(days.logged()).toEqual(['Report 16 09:00-09:10'])
+  })
+})
+
+describe('a chat that is still needed', () => {
+  test.each<[Left]>([['in the middle of a reply'], ['waiting for a permission']])(
+    '2. left %s, it goes on, today’s does not start, and starts once that has ended', async (left) => {
+      const earlier = await firstDay(left)
+      await days.nextDay()
+      await days.check()
+      expectHeld(earlier, [1])
+
+      if (left === 'waiting for a permission') await days.close(earlier)
+      else await days.leave('after the reply')
+      days.app.wait(1)
+      await days.check()
+      expect(days.prompts()).toEqual([1, 1])
+      expect(days.timers()).toEqual(['Report 17 09:11'])
+    })
+
+  test('2. a message that waits in it is not lost', async () => {
+    const earlier = await firstDay('in the middle of a reply')
+    days.chat().send({ text: 'And then this', attachments: [] })
+    days.chat().stopReply()
+    await flush()
+    await days.nextDay()
+    await days.check()
+    expectHeld(earlier, [1])
+    expect(days.chat().queue.map(({ text }) => text)).toEqual(['And then this'])
+  })
+
+  test('3. it is told once a day, however often it is looked at', async () => {
+    await firstDay('in the middle of a reply')
+    await days.nextDay()
+    const opened = jest.spyOn(days.views, 'createBackgroundView')
+    for (let minute = 0; minute < 60; minute += 1) {
+      await days.check()
+      days.app.wait(1)
+    }
+    expect(held()).toHaveLength(1)
+    // What it waits for is in memory; the whole list is not read again for it.
+    expect(opened).toHaveBeenCalledTimes(1)
+    days.app.wait(DAY)
+    await days.check()
+    expect(held()).toHaveLength(2)
+  })
+
+  test('4. the human task it is linked to is still timed', async () => {
+    const earlier = await firstDay()
+    days.app.humanTask('Write', 'tc-write')
+    const [timer] = days.app.timers()
+    days.app.vault.put(TIMERS, JSON.stringify([
+      timer, { ...timer, instanceId: 'write-1', taskPath: `${TASKS}/Write.md`, taskTitle: 'Write', taskId: 'tc-write' },
+    ]))
+    days.app.manager.linkTimer(earlier.id, 'write-1')
+    await days.nextDay()
+    await days.check()
+    expect(days.timers()).toEqual(['Report 16 09:00', 'Write 16 09:00'])
+    expect(days.live().map(({ id }) => id)).toEqual([earlier.id])
+    expect(held()).toHaveLength(1)
+
+    await days.app.stop(`${TASKS}/Write.md`, await days.app.openView(new Date(2026, 11, 16)))
+    await days.check()
+    expect(days.logged()).toEqual(['Report 16 09:00-09:10', 'Write 16 09:00-09:10'])
+    expect(days.prompts()).toEqual([1, 1])
+  })
+
+  test('6. when its last reply ended is not known', async () => {
+    const earlier = await firstDay()
+    delete earlier.replyEndedAt
+    await days.nextDay()
+    await days.check()
+    expectHeld(earlier, [1])
+    expect(days.logged()).toEqual([])
+  })
+
+  test('6. its timer was set to start after the reply', async () => {
+    const earlier = await firstDay()
+    const [timer] = days.app.timers()
+    days.app.vault.put(TIMERS, JSON.stringify([{ ...timer, startTime: new Date(2026, 11, 16, 9, 30).toISOString() }]))
+    await days.nextDay()
+    await days.check()
+    expect(days.live().map(({ id }) => id)).toEqual([earlier.id])
+    expect(days.timers()).toEqual(['Report 16 09:30'])
+    expect(held()).toHaveLength(1)
+  })
+})
+
+describe('Obsidian was closed in between', () => {
+  test('7. the timer that is left ends with the last reply, and today’s starts', async () => {
+    await firstDay()
+    await days.reopen()
+    await days.check()
+    expect(days.logged()).toEqual(['Report 16 09:00-09:10'])
+    expect(days.timers()).toEqual(['Report 17 09:10'])
+    expect(days.prompts()).toEqual([1])
+    expect(held()).toEqual([])
+  })
+
+  test('7. when the reply was not over, the timer stays, and today’s starts', async () => {
+    await firstDay('in the middle of a reply')
+    await days.reopen()
+    await days.check()
+    expect(days.logged()).toEqual([])
+    expect(days.timers()).toEqual(['Report 16 09:00', 'Report 17 09:10'])
+    expect(held()).toEqual([])
+  })
+
+  test('7. a chat used this morning keeps its timer, and today’s starts', async () => {
+    await firstDay()
+    days.app.wait(22 * HOUR)
+    await talk()
+    await days.reopen(2 * HOUR)
+    await days.check()
+    expect(days.timers()).toEqual(['Report 16 09:00', 'Report 17 09:15'])
+    expect(held()).toEqual([])
+  })
+})
+
+describe('a chat of an earlier day that was used today', () => {
+  test.each([['without a word', false], ['with a message', true]])(
+    '9. 11. gone on with %s: it goes on, and today’s starts once it is closed', async (_how, says) => {
+      await firstDay()
+      await days.reopen(22 * HOUR)
+      const id = await days.goOn()
+      if (says) await talk()
+      days.app.wait(2 * HOUR)
+      await days.check()
+      await days.check()
+      expectHeld({ id }, [says ? 1 : 0])
+
+      await days.close(days.live()[0])
+      days.app.wait(1)
+      await days.check()
+      expect(days.timers()).toEqual([says ? 'Report 17 09:16' : 'Report 17 09:11'])
+      expect(held()).toHaveLength(1)
+    })
+
+  test('9. gone on with and only read, it ends the day after with the reply it had', async () => {
+    await firstDay()
+    await days.reopen(22 * HOUR)
+    await days.goOn()
+    days.app.wait(DAY + 2 * HOUR)
+    await days.check()
+    expect(days.logged()).toHaveLength(1)
+    expect(days.timers()).toEqual(['Report 18 09:10'])
+  })
+
+  test('10. 11. written to today: it goes on, and today’s starts once it is closed', async () => {
+    const earlier = await firstDay()
+    days.app.wait(23 * HOUR)
+    await talk()
+    days.app.wait(HOUR)
+    await days.check()
+    await days.check()
+    expectHeld(earlier, [2])
+
+    await days.close(earlier)
+    days.app.wait(1)
+    await days.check()
+    expect(days.timers()).toEqual(['Report 17 09:16'])
+    expect(days.prompts()).toEqual([2, 1])
+  })
+
+  test('12. its timer was ended first: what goes on is today’s, and no other one starts', async () => {
+    await firstDay()
+    await days.reopen(22 * HOUR)
+    await days.app.stop(REPORT, await days.app.openView(new Date(2026, 11, 16)))
+    const id = await days.goOn()
+    days.app.wait(2 * HOUR)
+    await days.check()
+    expect(days.live().map((run) => run.id)).toEqual([id])
+    expect(days.timers()).toEqual(['Report 17 07:10'])
+    expect(held()).toEqual([])
+  })
+})
+
+describe('something goes wrong meanwhile', () => {
+  test('the timer cannot be ended: the chat goes on, and it is tried again', async () => {
+    const earlier = await firstDay()
+    await days.nextDay()
+    const { text } = days.app.vault.files.get(TIMERS)!
+    days.app.vault.files.get(TIMERS)!.text = '{'
+    await days.check()
+    expect(days.live().map(({ id }) => id)).toEqual([earlier.id])
+    days.app.vault.files.get(TIMERS)!.text = text
+    days.app.wait(1)
+    await days.check()
+    expect(days.logged()).toEqual(['Report 16 09:00-09:10'])
+    expect(days.prompts()).toEqual([1, 1])
+  })
+
+  test('a message is sent while its timer ends: the chat goes on', async () => {
+    const earlier = await firstDay()
+    await days.nextDay()
+    const chat = days.chat()
+    days.app.vault.onWrite = () => {
+      if (chat.phase.kind === 'idle') chat.send({ text: 'Wait', attachments: [] })
+    }
+    await days.check()
+    expect(days.logged()).toEqual(['Report 16 09:00-09:10'])
+    expect(days.live().map(({ id }) => id)).toEqual([earlier.id])
+    expect(days.prompts()).toEqual([2])
+    expect(held()).toHaveLength(1)
+  })
+})

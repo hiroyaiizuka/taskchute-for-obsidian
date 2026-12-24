@@ -468,6 +468,8 @@ export const ja = {
         alreadyRunning: "このタスクのAI実行はすでに進行中です。",
         earlierChatOpen:
           "「{name}」は始めていません。前の日の会話が開いたままです。終わっていたら × で閉じて、もう一度 ▶ を押してください。",
+        todayHeldByOpenChat:
+          "「{name}」は、前の会話が開いたままなので、今日の分をまだ始めていません。前の会話を × で閉じると、1分以内に始まります。",
         startFailed: "AI実行の開始に失敗しました: {message}",
         followUpFailed: "フォローアップの送信に失敗しました: {message}",
         sessionUnavailable: "この実行には再開できるセッションがありません。",

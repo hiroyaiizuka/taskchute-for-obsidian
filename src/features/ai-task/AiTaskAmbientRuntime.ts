@@ -1,3 +1,6 @@
+import { Notice } from 'obsidian'
+import { isStillHeld, type EarlierChatHold } from '@/features/goal/endEarlierDayRuns'
+import { t } from '@/i18n'
 import type { TaskChutePluginLike } from '@/types'
 import type { TaskChuteViewController } from '@/app/taskchute/TaskChuteViewController'
 import { isAiTaskFeatureAvailable } from './availability'
@@ -18,6 +21,9 @@ export function createAiTaskAmbientScheduler(
   viewController: TaskChuteViewController,
 ): AiTaskAmbientScheduler {
   const stateStore = getSharedAiTaskAmbientScheduleStateStore(plugin.app)
+  /** What holds back a task, by its identity, and the day that was told. */
+  const waiting = new Map<string, EarlierChatHold>()
+  const toldOn = new Map<string, string>()
 
   return new AiTaskAmbientScheduler({
     stateStore,
@@ -27,9 +33,14 @@ export function createAiTaskAmbientScheduler(
         plugin.app,
         plugin.pathManager.getTaskFolderPath(),
         now,
-      )
+      ).filter(({ identity, dateKey }) => {
+        const hold = waiting.get(identity)
+        return !hold || toldOn.get(identity) !== dateKey || !plugin.aiTaskManager || !isStillHeld(hold, plugin.aiTaskManager)
+      })
     },
+    isWaiting: ({ identity }) => waiting.has(identity),
     executeCandidates: async (candidates, now) => {
+      for (const { identity } of candidates) waiting.delete(identity)
       if (!plugin.aiTaskManager || candidates.length === 0) {
         return []
       }
@@ -47,6 +58,14 @@ export function createAiTaskAmbientScheduler(
           now,
         )
         const satisfiedPaths = new Set(result.satisfiedPaths)
+        for (const hold of result.waiting ?? []) {
+          for (const { identity, dateKey } of candidates.filter(({ path }) => path === hold.path)) {
+            waiting.set(identity, hold)
+            if (toldOn.get(identity) === dateKey) continue
+            toldOn.set(identity, dateKey)
+            new Notice(t('taskChuteView.aiTask.notices.todayHeldByOpenChat', undefined, { name: hold.name }), 0)
+          }
+        }
 
         // All finder candidates currently belong to local "today", but group
         // by date key defensively so this composition remains correct if a

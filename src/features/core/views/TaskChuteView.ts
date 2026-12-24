@@ -97,6 +97,7 @@ import { watchSessionTaskEnds } from "@/features/goal/sessionTaskEnd"
 import { evaluateAiTaskAvailability, isAiTaskFeatureAvailable } from "@/features/ai-task/availability"
 import { chatScreenChanged, type ChatScope } from "@/features/ai-task/chat/chatScreen"
 import { showAiChatRun } from "@/features/ai-task/ui/chat/showAiChat"
+import { endEarlierDayRuns, type EarlierChatHold } from "@/features/goal/endEarlierDayRuns"
 import {
   AiPromptNotFoundError,
   AiRunAlreadyActiveError,
@@ -191,6 +192,8 @@ const folderNotApprovedNotified = new Set<string>()
 export interface AmbientAiTaskRunResult {
   satisfiedPaths: string[]
   startedRuns: AmbientAiTaskStartedRun[]
+  /** Held back by the chat of an earlier day, which is still needed. */
+  waiting?: Array<EarlierChatHold & { path: string; name: string }>
 }
 
 /** Authoritative timer state produced by the background Ambient view. */
@@ -1399,7 +1402,8 @@ export class TaskChuteView
    *
    * Returned satisfied paths are safe for the scheduler to persist for the day
    * (newly launched, already running/completed, intentionally hidden, or
-   * refused, with a notice, for another note with the same taskId).
+   * refused, with a notice, for another note with the same taskId). A
+   * candidate in `waiting` is neither done for the day nor failed.
    * Newly launched runs also carry the exact timer snapshot for visible-view
    * mirroring. Transient failures and candidates that became linked/ineligible
    * are omitted so a later tick may retry or re-evaluate them.
@@ -1436,6 +1440,7 @@ export class TaskChuteView
 
     const satisfied: string[] = []
     const startedRuns: AmbientAiTaskStartedRun[] = []
+    const waiting: NonNullable<AmbientAiTaskRunResult['waiting']> = []
     for (const path of uniquePaths) {
       const pathInstances = this.taskInstances.filter(
         (instance) => instance.task?.path === path,
@@ -1458,9 +1463,10 @@ export class TaskChuteView
       const manager = this.plugin.aiTaskManager
       if (!manager || this.plugin.aiTaskLifecycleActive === false) break
 
+      const active = manager.getActiveRunForTask(path)
       const alreadySatisfied = pathInstances.some(
         (instance) => instance.state !== 'idle',
-      ) || Boolean(manager.getActiveRunForTask(path))
+      ) || (active !== undefined && !(await this.isRunOfEarlierDay(active)))
       if (alreadySatisfied) {
         satisfied.push(path)
         continue
@@ -1475,11 +1481,17 @@ export class TaskChuteView
         continue
       }
 
+      const earlier = await endEarlierDayRuns(this.plugin, path, active)
+      if (earlier !== 'ended') {
+        if (earlier !== 'failed') waiting.push({ ...earlier, path, name: this.getInstanceDisplayTitle(target) })
+        continue
+      }
+
       const startedRun = await this.startAmbientAiInstance(target, manager)
       if (startedRun) satisfied.push(path)
       if (startedRun && startedRun !== 'held-by-another-note') startedRuns.push(startedRun)
     }
-    return { satisfiedPaths: satisfied, startedRuns }
+    return { satisfiedPaths: satisfied, startedRuns, ...(waiting.length > 0 ? { waiting } : {}) }
   }
 
   /** Mirror newly auto-started timers into an already-open visible view. */
@@ -1969,11 +1981,11 @@ export class TaskChuteView
     }
   }
 
-  /** Stops the timer a chat was started with, also one of another day. */
-  async stopTaskOfRun(record: AiRunRecord): Promise<void> {
+  /** Stops the timer a chat was started with, also one of another day; with `endedAt`, that one alone, as of then. */
+  async stopTaskOfRun(record: AiRunRecord, endedAt?: Date): Promise<void> {
     const own = await this.timerOfRun(record)
-    if (own) await this.stopInstance(own)
-    if (own || !holdsTask(record)) return
+    if (own) await (endedAt ? this.stopInstanceFor('cli-ended', own, endedAt) : this.stopInstance(own))
+    if (own || endedAt || !holdsTask(record)) return
     const visibleTarget = this.findRunningInstanceForAiRun(record)
     if (visibleTarget) {
       await this.stopInstance(visibleTarget)
@@ -3539,6 +3551,7 @@ export class TaskChuteView
     // ■ may have been pressed meanwhile.
     if (preflight.kind !== 'ready' || !await this.isTimerSaved(row)) return 'not-started'
     const record = await this.startAiRunWithManager(row, manager, { show: true }, preflight.prepared)
+    if (record) record.replyEndedAt ??= cutOff.replyEndedAt
     if (record && cutOff.linkedInstanceId) manager.linkTimer?.(record.id, cutOff.linkedInstanceId)
     return record ? 'started' : 'not-started'
   }

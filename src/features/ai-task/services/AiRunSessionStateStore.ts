@@ -376,6 +376,8 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
     assignString('terminalLabel', AI_RUN_SESSION_TERMINAL_TITLE_LIMIT)
   }
   assignNumber('resumedAt')
+  assignNumber('replyEndedAt')
+  assignNumber('usedAt')
   assignNumber('endedAt')
   assignNumber('exitCode')
   assignNumber('cols')
