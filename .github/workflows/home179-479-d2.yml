@@ -1,5 +1,5 @@
 name: Home179 prompt themes and the question of a closing terminal
-# Second take: the shells of Linux wait for no question.
+# Third take: macOS only, without fish, which had to be built from source there.
 # PR 479 D2: does closing a terminal nobody has used ask first, with well-known prompt themes?
 # The product's own check on real shells, without Obsidian and without any AI. No secrets.
 on:
@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, ubuntu-latest]
+        os: [macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     env:
@@ -41,8 +41,6 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get -o Acquire::Retries=3 update -qq
             sudo apt-get -o Acquire::Retries=3 install -y -qq zsh fish
-          else
-            HOMEBREW_NO_AUTO_UPDATE=1 brew install fish || echo "fish could not be installed"
           fi
       - name: Prompt themes at fixed versions
         run: bash scene/e479/d2/prepare.sh "$RUNNER_TEMP/d2"
