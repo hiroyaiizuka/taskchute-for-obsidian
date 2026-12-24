@@ -289,7 +289,7 @@ export class GoalsView extends ItemView {
     const create = actions.createEl('button', {
       cls: 'mod-cta goals-view__create',
       attr: { type: 'button' },
-      text: t('goals.tree.create', 'Create goal'),
+      text: t('goals.screen.create', 'Create goal'),
     })
     create.addEventListener('click', (event) => {
       event.preventDefault()

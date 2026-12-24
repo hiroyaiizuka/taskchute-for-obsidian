@@ -363,7 +363,7 @@ test("the menu icon beside each screen's heading goes to the other screens and b
   await expect(page.locator(".taskchute-screen-menu__panel")).toHaveCount(0)
   await go(".goals-view", "Projects")
   await expect(page.locator(".project-board-view__header h2")).toBeVisible()
-  // Creating is beside the heading; the columns keep only their own "＋ new project".
+  // Creating is beside the heading; the columns keep only their own "Add project".
   await expect(page.locator(".project-board-view__create")).toBeVisible()
   await expect(page.locator(".project-board-column__header button")).toHaveCount(0)
   await go(".project-board-view__header", "Tree")
