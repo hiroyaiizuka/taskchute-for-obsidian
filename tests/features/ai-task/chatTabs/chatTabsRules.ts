@@ -51,8 +51,10 @@ class Run {
   private readonly chatIds = new Map<string, string>()
   private readonly commands: { text: string; at: number }[] = []
   private readonly told = new Set<string>()
-  /** The tab that is asked about before it is closed. */
-  private closing: string | null = null
+  /** The tab that is asked about before it is closed, and where it is. */
+  private closing: { tab: string; pane: Pane } | null = null
+  /** Chats whose × was pressed, until they are opened again. */
+  private readonly over = new Set<string>()
   private aliveBefore: AgentProcess[] = []
   /** Why the screen of each terminal was drawn anew last. */
   private redrawn = 'nothing'
@@ -175,14 +177,17 @@ class Run {
       this.wanted.set(at, isMade ? { tab: at.shown } : wanted)
       this.wantedBy.set(at, name)
     }
-    if (closed !== undefined) this.closing = closed
+    if (closed !== undefined) this.closing = { tab: closed, pane }
     // The list, or the tab beside it, is what comes then.
-    if (name === 'yes') this.wanted.set(pane, null)
-    const isClosed = closed === undefined ? name === 'yes' : !world.confirm || !pane.tabs.some(({ id }) => id === closed)
+    if (name === 'yes') this.wanted.set(this.closing?.pane ?? pane, null)
+    const isAsked = world.confirm !== undefined && (name === 'row:close' || pane.tabs.some(({ id }) => id === closed))
+    const isClosed = closed === undefined ? name === 'yes' : !isAsked
     if (this.closing !== null && isClosed) {
+      const { tab, pane: from } = this.closing
       // What comes in its place is not of the person's choice.
-      this.wanted.set(pane, null)
-      for (const draft of this.drafts) if (this.isSame(draft.tab, this.closing) && draft.pane.isMiddle === pane.isMiddle) draft.isGone = true
+      this.wanted.set(from, null)
+      this.over.add(this.chatOf(tab))
+      for (const draft of this.drafts) if (this.isSame(draft.tab, tab) && draft.pane.isMiddle === from.isMiddle) draft.isGone = true
       this.closing = null
     }
     if (command !== undefined) this.commands.push({ text: command, at: Date.now() })
@@ -251,7 +256,7 @@ class Run {
     for (const id of open) if (!alive.some((shell) => shell.id === id)) this.tell(`1:a tab without its terminal${counts ? ' while a title counts up' : ''}`, id, id)
   }
 
-  /** 2: an AI goes on without its tab, but for × in the middle, and is in the list; 8: one that was only looked at does not. */
+  /** 2: an AI goes on until the × of its chat, which on the right asks first, and is in the list; 8: one that was only looked at does not. */
   private lookAtAgents(isSettled: boolean): void {
     const { world, action } = this
     const isEnded = action.startsWith('x:') && world.pane?.isMiddle
@@ -262,10 +267,12 @@ class Run {
     }
     if (!isSettled || world.waits.length > 0 || !world.manager) return
     const open = world.panes.flatMap(({ tabs }) => tabs.map(({ id }) => this.chatOf(id)))
+    for (const chat of open) this.over.delete(chat)
     for (const process of world.processes) {
       const chat = process.session?.id
       if (!process.isAlive || chat === undefined) continue
       if (process.sent.length > 0) {
+        if (this.over.has(chat)) this.tell('2:the AI goes on after the × of its chat', chat, chat)
         const isListed = world.rightPanes.every((pane) =>
           Array.from(pane.el.querySelectorAll<HTMLElement>('[data-run]')).some((row) => this.chatOf(row.dataset['run'] ?? '') === chat),
         )

@@ -140,15 +140,14 @@ describe('a task note is renamed while its AI runs (LEV-572)', () => {
       expect(obsidian.ais()).toEqual([['Report', 'running']])
     })
 
-    test('is cut off when Obsidian closes: its task waits again, its conversation and its log are kept', async () => {
+    test('is cut off when Obsidian closes: its timer goes on, its conversation and its log are kept', async () => {
       obsidian.agents[0].say('Half')
       const [run] = obsidian.manager.getRuns()
       const { sessionId } = obsidian.manager.getConversation(run.id)!
       await obsidian.reload()
       await flush()
 
-      expect(obsidian.states()).toEqual({ Report: 'idle' })
-      expect(obsidian.timers()).toEqual([])
+      expect(obsidian.states()).toEqual({ Report: 'running' })
       expect(obsidian.manager.getRuns()).toMatchObject([{ status: 'interrupted', sessionId, mode: 'chat' }])
       expect(obsidian.manager.getConversation(run.id)?.items).toMatchObject([{ kind: 'user' }, { kind: 'reply', text: 'Half' }])
       expect(Object.values(obsidian.aiLogs())).toEqual([expect.stringContaining('Half')])

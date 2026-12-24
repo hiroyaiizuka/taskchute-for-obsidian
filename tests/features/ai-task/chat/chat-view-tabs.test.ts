@@ -560,14 +560,166 @@ describe('the AI that was started to look at a past chat', () => {
     expect(pane.screen).toBe('chat A')
   })
 
-  test('is not needed once something was sent; the AI that goes on is not stopped with the tab', async () => {
+  test('is not needed once something was sent', async () => {
     await pane.send('go on')
     expect(running()).toEqual([])
-    await pane.press('A', 'close')
     expect(pane.runs.get('run of A')?.status).toBe('running')
+  })
+})
+
+describe('the × of a chat', () => {
+  const statusOf = (run: string): string | undefined => pane.runs.get(run)?.status
+  const presses = {
+    'its tab': () => pane.press('Report', 'close'),
+    'the list': () => pane.closeInList('report'),
+  }
+  const both = Object.keys(presses) as (keyof typeof presses)[]
+
+  beforeEach(async () => {
+    pane.addRun('report', 'Report')
+    await pane.openPast('B')
+    await pane.openRun('report')
+  })
+
+  describe.each(both)('on %s', (where) => {
+    test.each(['working', 'idle', 'signIn'])('asks first while its AI is there, and ends it: %s', async (kind) => {
+      pane.talks.get('report')!.phase = { kind }
+      await presses[where]()
+      expect(asked.mock.calls.map(([, { title, message }]) => [title, message])).toEqual([
+        ['Stop the AI and close?', 'The AI of “Report” is still running. Closing stops it.'],
+      ])
+      expect(pane.stopAsked).toEqual(['report'])
+      expect(pane.tabs).toEqual(['B'])
+      expect(pane.screen).toBe(where === 'its tab' ? 'chat B' : 'list')
+      await settle(1000)
+      expect(statusOf('report')).toBe('stopped')
+    })
+
+    test('says that the timer ends too, and leaves all as it was when that is not wanted', async () => {
+      Object.assign(pane.runs.get('report')!, { taskPath: 'TaskChute/Task/Report.md' })
+      pane.write('half a message')
+      asked.mockResolvedValue(false)
+      const { screen } = pane
+      await presses[where]()
+      await settle(1000)
+      expect(asked.mock.calls[0][1].message).toBe('The AI of “Report” is still running. Closing stops it, and the timer.')
+      expect(pane.stopAsked).toEqual([])
+      expect(statusOf('report')).toBe('running')
+      expect(pane.tabs).toEqual(['B', 'Report'])
+      expect(pane.screen).toBe(screen)
+      expect(pane.input.value).toBe('half a message')
+    })
+
+    test('ends one that was cut off without a question', async () => {
+      await pane.change('report', { status: 'interrupted' })
+      await presses[where]()
+      expect(asked).not.toHaveBeenCalled()
+      expect(statusOf('report')).toBeUndefined()
+      expect(pane.tabs).toEqual(['B'])
+    })
+
+    test('keeps what waits for the AI, and what is being written, for when the chat is opened again', async () => {
+      pane.talks.get('report')!.queue.push({ text: 'first', attachments: [] }, { text: 'second', attachments: [] })
+      pane.write('half a message')
+      await presses[where]()
+      await settle(1000)
+      expect(said()).toEqual(['Your message to “Report” was not sent. It is still there when you open the chat again.'])
+      await pane.openPast('B')
+      expect(pane.input.value).toBe('')
+      await pane.openPast('session of report')
+      expect(pane.input.value).toBe('first\nsecond\nhalf a message')
+    })
+  })
+
+  test.each<[string, () => Promise<void>]>([
+    ['another tab', () => pane.press('B')],
+    ['a terminal', () => pane.pick('New terminal')],
+    ['the list', () => pane.showList()],
+    ['nothing, as the pane is closed', async () => {
+      await pane.close()
+      await pane.open()
+    }],
+  ])('is what ends it: it goes on under %s', async (_what, go) => {
+    await go()
+    await settle(1000)
+    expect(asked).not.toHaveBeenCalled()
     expect(pane.stopAsked).toEqual([])
-    await pane.openRun('run of A')
-    expect(pane.screen).toBe('chat A')
+    expect(statusOf('report')).toBe('running')
+  })
+
+  describe('while its AI starts again', () => {
+    let start: () => Promise<void>
+
+    beforeEach(async () => {
+      await pane.openPast('A')
+      start = pane.waits.hold('resume A')
+      await pane.send('for A')
+    })
+
+    test('asks first, ends what starts, and keeps the message', async () => {
+      await pane.press('A', 'close')
+      expect(asked).toHaveBeenCalledTimes(1)
+      await start()
+      await settle(1000)
+      expect(pane.talks.get('run of A')?.sent).toEqual([])
+      expect(pane.stopAsked).toEqual(['run of A'])
+      expect(pane.tabs).toEqual(['B', 'Report'])
+      expect(said()).toEqual(['Your message to “A” was not sent. It is still there when you open the chat again.'])
+      await pane.openPast('A')
+      expect(pane.input.value).toBe('for A')
+    })
+
+    test('changes nothing when that is not wanted', async () => {
+      asked.mockResolvedValue(false)
+      await pane.press('A', 'close')
+      await start()
+      expect(pane.talks.get('run of A')?.sent).toEqual(['for A'])
+      expect(pane.stopAsked).toEqual([])
+      expect(pane.screen).toBe('chat A')
+    })
+
+    test('ends it when it has started before the question is answered', async () => {
+      let answer: (isWanted: boolean) => void = () => undefined
+      asked.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+      await pane.press('A', 'close')
+      await start()
+      expect(pane.talks.get('run of A')?.sent).toEqual(['for A'])
+      answer(true)
+      await settle(1000)
+      expect(pane.stopAsked).toEqual(['run of A'])
+      expect(pane.tabs).toEqual(['B', 'Report'])
+    })
+
+    test.each<[string, string | null, string[]]>([
+      ['the run that has its timer by then, and the one before', 'next', ['next', 'report']],
+      ['the one before, whose timer goes on, when none starts', null, ['report']],
+    ])('of a task that was cut off ends %s', async (_what, outcome, ended) => {
+      await pane.change('report', { status: 'interrupted', taskPath: 'TaskChute/Task/Report.md' })
+      await pane.openRun('report')
+      start = pane.waits.hold('task')
+      pane.taskOutcome = outcome
+      pane.talks.get('report')!.phase = { kind: 'ended' }
+      await pane.send('Go on')
+      await pane.press('Report', 'close')
+      expect(asked.mock.calls[0][1].message).toBe('The AI of “Report” is still running. Closing stops it, and the timer.')
+      expect(pane.ended).toEqual([])
+      if (outcome) pane.addRun(outcome, 'Report', 'session of report')
+      await start()
+      await settle(1000)
+      expect(pane.ended).toEqual(ended)
+      expect(pane.runs.has('report')).toBe(false)
+      await pane.openPast('session of report')
+      expect(pane.input.value).toBe('Go on')
+    })
+
+    test('lets it go on when the chat was opened again meanwhile', async () => {
+      await pane.press('A', 'close')
+      await pane.openPast('A')
+      await start()
+      expect(pane.talks.get('run of A')?.sent).toEqual(['for A'])
+      expect(pane.stopAsked).toEqual([])
+      expect(pane.screen).toBe('chat A')
+    })
   })
 })
 

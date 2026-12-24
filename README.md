@@ -159,7 +159,7 @@ Summarize the open questions in this project and propose next steps.
 
 ### Running
 
-- Starting a task row with ▶ opens its chat in the right sidebar. The chat stays open after a reply, so that you can go on; ■ on the task ends it. `New chat` starts one that belongs to no task.
+- Starting a task row with ▶ opens its chat in the right sidebar. The chat stays open after a reply, so that you can go on; ■ on the task, or × on the chat's tab or in the list, ends both. `New chat` starts one that belongs to no task.
 - Each run of a task saves a log note under `TaskChute/AI/Logs/YYYY-MM/`, and log notes older than `Run log retention (days)` (default 30) are moved to the trash automatically. The conversation itself stays in the agent's own files.
 - **Past chats**: the list shows and searches the Claude Code / Codex / Cursor / Antigravity conversations that ran in a vault folder (command `Open AI chats`). Open one to read it; send a message to go on with it.
 - **Automatic start**: an AI task that is a routine starts automatically at its scheduled time (checked once a minute, once a day). Because an automatic start cannot ask for confirmation, "Skip permissions" runs in auto mode unless it has already been allowed, and the task will not start in a working directory that has not been allowed.
@@ -169,7 +169,7 @@ Summarize the open questions in this project and propose next steps.
 ### When a chat stops
 
 - **Something is missing, or you are signed out**: the chat shows a card with `Open setup` or `Sign in`. Once it is solved, the message you sent goes out by itself.
-- **The agent ended, or Obsidian was closed or reloaded**: the conversation so far is kept, and `Continue` goes on from there.
+- **The agent ended, or Obsidian was closed or reloaded**: the conversation so far is kept, and `Continue` goes on from there. The task's timer keeps running meanwhile, as that of any other task does: end it with ■, or with × on the chat.
 
 ## Development
 

@@ -328,7 +328,8 @@ export class World {
       resumeTask: async () => ((await this.wait('task start')) ? undefined : null),
       stop: async (record) => {
         await this.wait('task stop')
-        this.manager?.stopRun(record.id)
+        if (record.status === 'interrupted') this.manager?.releaseRun(record.id)
+        else this.manager?.stopRun(record.id)
       },
       openSettings: () => undefined,
       projects: () => [{ path: COURSE, name: 'Course' }],

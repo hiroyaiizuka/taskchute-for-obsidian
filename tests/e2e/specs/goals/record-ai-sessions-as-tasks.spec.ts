@@ -398,7 +398,7 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     await expect(running).toHaveCount(0, { timeout: 20_000 })
   })
 
-  test("Reopening a conversation left open when Obsidian closed, on a later day than its timer, runs the task again", async ({ obsidian, home }, testInfo) => {
+  test("Reopening a conversation left open when Obsidian closed, on a later day than its timer, goes on with that timer", async ({ obsidian, home }, testInfo) => {
     test.setTimeout(240_000)
     const { page, vaultDir } = obsidian
     const agent = writeFakeAgent(home!, { turns: [["until-stopped"], [reply("Done.")]] })
@@ -433,15 +433,12 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     expect(reopened.runId).not.toBe(first.id)
     const second = (await runs(page)).find((candidate) => candidate.id === reopened.runId)
     expect(second).toMatchObject({ taskPath: first.taskPath, taskId: first.taskId, status: "running" })
-    // The day before's timer went back to idle; the one running is today's.
-    const today = await todayKey(page)
-    await expect.poll(() => timerDates(vaultDir), { timeout: 20_000 }).toEqual([today])
+    expect(await timerDates(vaultDir)).toEqual([dayBefore])
     expect(await completedTaskPaths(vaultDir)).not.toContain(first.taskPath)
-    const running = page.locator(`.taskchute-view-root .task-item[data-task-path="${first.taskPath}"] .play-stop-button.stop`)
-    await expect(running).toHaveCount(1, { timeout: 20_000 })
 
-    await stopTask(page, first.taskPath)
-    await expect(running).toHaveCount(0, { timeout: 20_000 })
+    await closeChat(page, first.taskName)
+    await expect.poll(() => timerDates(vaultDir), { timeout: 20_000 }).toEqual([])
+    await expect.poll(() => completedTaskPaths(vaultDir)).toContain(first.taskPath)
   })
 
   test("A conversation started from the tree while TaskChute waits unloaded behind it runs as a task and ends with its chat", async ({ obsidian, home }, testInfo) => {

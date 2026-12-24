@@ -2,7 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, aiRuns, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
 import { botView, makeBot } from "../../helpers/bots"
 import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
 import { createNotes } from "../../helpers/vault"
@@ -93,7 +93,7 @@ test("a command of a Bot in the middle is put in a terminal of the pane on the r
   await expect(middle.locator(".ai-chat__input")).toHaveValue("half written")
 })
 
-test("closing a chat's tab leaves its AI task going, and closing a terminal that runs something asks first", async ({ obsidian, home }) => {
+test("closing the tab of an AI task, or of a terminal that runs something, asks first and ends it", async ({ obsidian, home }) => {
   const { page } = obsidian
   await startTask(page, home!, ONE_LINE)
 
@@ -116,11 +116,20 @@ test("closing a chat's tab leaves its AI task going, and closing a terminal that
   await page.keyboard.type("exit\n")
   await expect.poll(() => tabNames(page), "a shell that ended takes its tab along").toEqual(["Install tco"])
 
-  await tab(page, "Install tco").locator(".ai-chat__open-tab-close").click()
-  await expect(page.locator(".ai-chat__open-tab")).toHaveCount(0)
-  expect(await rowState(taskRow(page, TASK))).toBe("running")
-  await page.locator(".ai-chat__row:not(.is-hidden)", { hasText: "Install tco" }).click()
+  const close = async (answer: string) => {
+    await tab(page, "Install tco").locator(".ai-chat__open-tab-close").click()
+    await page.locator(".taskchute-confirm-modal").getByRole("button", { name: answer }).click()
+  }
+  await page.locator(".ai-chat__back").click()
+  await tab(page, "Install tco").click()
+  expect(await rowState(taskRow(page, TASK)), "looking at the list ends nothing").toBe("running")
+  await close("Cancel")
   await expect(tab(page, "Install tco")).toBeVisible()
+  expect(await rowState(taskRow(page, TASK))).toBe("running")
+  await close("Stop and close")
+  await expect(page.locator(".ai-chat__open-tab")).toHaveCount(0)
+  await expect.poll(() => rowState(taskRow(page, TASK))).toBe("done")
+  await expect.poll(() => aiRuns(page)).toEqual([])
 })
 
 test("turning AI off asks first while something runs in a terminal, and AI stays on when that is cancelled", async ({ obsidian, home }) => {

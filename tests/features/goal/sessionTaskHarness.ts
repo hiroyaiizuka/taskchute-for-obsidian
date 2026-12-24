@@ -112,7 +112,7 @@ export function harness(options: { sessionRuntime?: boolean; views?: boolean; co
   })
   const view = {
     startPickedAiTask, reloadTasksAndRestore: jest.fn(async () => undefined),
-    settleInterruptedAiRunTimers: jest.fn(async () => undefined), getCurrentDateString: getToday,
+    getCurrentDateString: getToday,
   }
   const close = jest.fn()
   const plugin = {

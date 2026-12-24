@@ -163,11 +163,14 @@ describe('one note of a linked pair is renamed while its AI runs (LEV-572)', () 
     )
 
     test.each(['nothing', 'the AI', 'the human task', 'both'] as const)(
-      'a conversation that was cut off finishes both (%s renamed)',
+      'both go on after the AI was cut off, and end together with ■ (%s renamed)',
       async (renamed) => {
         await begin('human')
         await renames[renamed]()
         await obsidian.reload()
+        expect(states()).toEqual({ human: 'running', ai: 'running' })
+
+        await obsidian.stop(human)
 
         expect(states()).toEqual({ human: 'done', ai: 'done' })
         expect(obsidian.timers()).toEqual([])
