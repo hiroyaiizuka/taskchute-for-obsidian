@@ -294,11 +294,11 @@ export class ProjectInstructionsStore {
       }
     }
     if (note && this.isLegacyNote(note)) {
-      if (edited) assertShown(await vault.read(note), shown)
+      if (edited) replaceShown(await vault.read(note), body, shown)
       note = await this.migrateNow(projectFile, undefined, note)
     }
     if (note) {
-      if (edited) await vault.process(note, (content) => replaceBody(assertShown(content, shown), body))
+      if (edited) await vault.process(note, (content) => replaceShown(content, body, shown))
       return note
     }
     if (!edited) return null
@@ -307,14 +307,14 @@ export class ProjectInstructionsStore {
       if (stripFrontmatter(normalizeLineEndings(current)).trim() === normalizeLineEndings(body)) return null
       throw new Error(`Obsidian does not list it yet: ${linked.path}`)
     }
-    if (!body) return null
+    if (!body && !shown) return null
     const { path, link } = linked ?? (await this.linkedPath(projectFile))
     if (path) {
       // Linked, but Obsidian had not caught up (a sync that has just run), so
       // `text` was written without seeing this file: only one still as shown, or blank, is filled.
       const dest = vault.getAbstractFileByPath(path)
       if (!(dest instanceof TFile)) throw new Error(`Obsidian does not list it yet: ${path}`)
-      await vault.process(dest, (content) => replaceBody(assertShown(content, shown ?? { text: '', linksMoved: false }), body))
+      await vault.process(dest, (content) => replaceShown(content, body, shown ?? { text: '', linksMoved: false }))
       return dest
     }
     if (shown?.text.trim()) throw new InstructionsChangedError(`The instructions are gone: ${projectFile.path}`)
@@ -628,15 +628,19 @@ function withoutLink(content: string): string {
   return JSON.stringify([rest, exists ? content.slice(contentStart) : content])
 }
 
-/** `content`, if its text is still the one `shown`; its properties and line endings do not count. Throws when it is not. */
-function assertShown(content: string, shown: ShownInstructions | undefined): string {
-  const textOf = (value: string) => {
-    const text = stripFrontmatter(normalizeLineEndings(value)).trim()
+/** `replaceBody`, if the text in `content` is still the one `shown`; its properties and line endings do not count. Throws when it is not. */
+function replaceShown(content: string, body: string, shown: ShownInstructions | undefined): string {
+  const comparable = (value: string) => {
+    const text = normalizeLineEndings(value).trim()
     // Obsidian can write a moved link in too many ways to compare, so each line is cut where its links are.
     return shown?.linksMoved ? text.replace(/\[.*[\])]/g, '') : text
   }
-  if (shown && textOf(content) !== textOf(shown.text)) throw new InstructionsChangedError('AGENTS.md has text now that was not shown')
-  return content
+  // No properties: a `---` block that the shown text starts with only looks like them.
+  if (shown && comparable(content) === comparable(shown.text)) return replaceBody('', body)
+  if (shown && comparable(stripFrontmatter(content)) !== comparable(shown.text)) {
+    throw new InstructionsChangedError('AGENTS.md has text now that was not shown')
+  }
+  return replaceBody(content, body)
 }
 
 /** `text` for an AGENTS.md that was blank a moment ago; throws when it no longer is. */
