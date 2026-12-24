@@ -6,13 +6,14 @@
  * the plugin instance. Those races are the bulk of what is tested here.
  */
 import type { SettingDefinitionItem, SettingDefinitionRender } from 'obsidian'
-import { Notice, Platform, Setting, mockApp } from 'obsidian'
+import { Notice, Platform, Setting, ToggleComponent, mockApp } from 'obsidian'
 import { DEFAULT_SETTINGS } from '@/settings'
 import { VIEW_TYPE_TASKCHUTE } from '@/types'
 import { TaskChuteSettingTab } from '@/settings/SettingsTab'
 import { createAiTaskManager } from '@/features/ai-task'
 import type { ChatSetupCheck } from '@/features/ai-task/services/AiTaskManager'
 import type { AcpSetupItem } from '@/features/ai-task/acp/acpSetup'
+import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import { createFakeLicenseManager } from '../license/fakeLicenseManager'
 import {
   findByKey,
@@ -25,6 +26,8 @@ import {
 jest.mock('@/features/ai-task', () => ({
   createAiTaskManager: jest.fn(),
 }))
+
+jest.mock('@/ui/modals/ConfirmModal', () => ({ showConfirmModal: jest.fn() }))
 
 const selectFileMock = jest.fn<Promise<string | null>, [unknown?]>()
 jest.mock(
@@ -40,6 +43,8 @@ type FakeManager = {
   invalidateBinaryCache: jest.Mock
   checkSetup: jest.Mock<ReturnType<ChatSetupCheck>, Parameters<ChatSetupCheck>>
   signInToAgent: jest.Mock
+  getRuns: () => { id: string; host: string; mode: string; status: string }[]
+  probeShell: jest.Mock<Promise<unknown>, [string]>
 }
 
 function createFakeManager(): FakeManager {
@@ -54,6 +59,8 @@ function createFakeManager(): FakeManager {
     invalidateBinaryCache: jest.fn(),
     checkSetup: jest.fn<ReturnType<ChatSetupCheck>, Parameters<ChatSetupCheck>>(),
     signInToAgent: jest.fn(),
+    getRuns: () => [],
+    probeShell: jest.fn(),
   }
 }
 
@@ -113,6 +120,39 @@ function renderAgentsRow(tab: TaskChuteSettingTab): HTMLElement {
   const setting = new Setting(container)
   row.render(setting, undefined as never)
   return setting.controlEl
+}
+
+/**
+ * The switch that turns AI on, drawn as Obsidian draws it: update() draws a row
+ * again only when what is declared of it has changed.
+ */
+function openAiSwitch(tab: TaskChuteSettingTab): { readonly isOn: boolean; press(): void } {
+  const el = document.createElement('div')
+  let drawn = ''
+  const draw = (): void => {
+    const row = findByName(tab.getSettingDefinitions(), 'Enable AI tasks')
+    if (!row) throw new Error('The switch is not there')
+    if (JSON.stringify(row) === drawn) return
+    drawn = JSON.stringify(row)
+    el.replaceChildren()
+    if (row.render) row.render(new Setting(el), undefined as never)
+    else if (row.control) {
+      const { key } = row.control
+      new ToggleComponent(el).setValue(Boolean(tab.getControlValue(key))).onChange((value) => tab.setControlValue(key, value))
+    }
+  }
+  jest.spyOn(tab, 'update').mockImplementation(draw)
+  draw()
+  const input = (): HTMLInputElement => el.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+  return {
+    get isOn() {
+      return input().closest('.checkbox-container')!.classList.contains('is-enabled')
+    },
+    press: () => {
+      input().checked = !input().checked
+      input().dispatchEvent(new Event('change'))
+    },
+  }
 }
 
 async function flushMicrotasks(): Promise<void> {
@@ -189,7 +229,7 @@ describe('TaskChute AI task settings section', () => {
     const { tab } = createTab()
 
     const items = tab.getSettingDefinitions()
-    expect(findByKey(items, 'aiTaskEnabled')?.name).toBe('Enable AI tasks')
+    expect(findByName(items, 'Enable AI tasks')).toBeDefined()
     expect(findByKey(items, 'aiTaskLogRetentionDays')?.control.type).toBe(
       'number',
     )
@@ -245,7 +285,7 @@ describe('TaskChute AI task settings section', () => {
 
       const items = tab.getSettingDefinitions()
       expect(pageNamed(items, 'Pro settings')).toBeUndefined()
-      expect(findByKey(items, 'aiTaskEnabled')).toBeUndefined()
+      expect(findByName(items, 'Enable AI tasks')).toBeUndefined()
       expect(findByKey(items, 'aiTaskRunMode')).toBeUndefined()
       expect(findByKey(items, 'aiTaskLogRetentionDays')).toBeUndefined()
       expect(findByName(items, 'Enabled AI agents')).toBeUndefined()
@@ -290,6 +330,172 @@ describe('TaskChute AI task settings section', () => {
       expect(manager.disposeAndWait).toHaveBeenCalledTimes(1)
       expect(plugin.aiTaskManager).toBeUndefined()
       expect(view.onAiTaskSettingsChanged).toHaveBeenCalledTimes(1)
+    })
+
+    describe('turned off while there are terminals', () => {
+      const asked = jest.mocked(showConfirmModal)
+      const atPrompt = { program: null }
+      const busy = { program: { pid: 7, name: 'sleep' } }
+      let manager: FakeManager
+      let tab: TaskChuteSettingTab
+      let plugin: FakePlugin
+
+      /** One terminal for each of what runs in them. */
+      const open = (samples: readonly unknown[], status = 'running'): void => {
+        const runs = samples.map((_sample, index) => ({ id: `shell ${index}`, host: 'shell', mode: 'terminal', status }))
+        manager.getRuns = () => runs
+        manager.probeShell.mockImplementation((id) => Promise.resolve(samples[Number(id.slice(-1))]))
+      }
+
+      beforeEach(() => {
+        manager = createFakeManager()
+        ;({ tab, plugin } = createTab())
+        plugin.settings.aiTaskEnabled = true
+        plugin.aiTaskManager = manager
+        asked.mockReset()
+      })
+
+      test.each([
+        ['a program runs in one of them', [atPrompt, busy, busy]],
+        ['a job runs behind the prompt', [{ program: null, background: { pid: 7 } }]],
+        ['it cannot be told what runs', [null]],
+      ])('asks once when %s, and stays as it is when that is cancelled', async (_what, samples) => {
+        open(samples)
+        asked.mockResolvedValueOnce(false)
+        await tab.setControlValue('aiTaskEnabled', false)
+        expect(asked).toHaveBeenCalledTimes(1)
+        expect(tab.getControlValue('aiTaskEnabled')).toBe(true)
+        expect(plugin.saveSettings).not.toHaveBeenCalled()
+        expect(manager.dispose).not.toHaveBeenCalled()
+
+        asked.mockResolvedValueOnce(true)
+        await tab.setControlValue('aiTaskEnabled', false)
+        expect(plugin.settings.aiTaskEnabled).toBe(false)
+        expect(manager.dispose).toHaveBeenCalledTimes(1)
+      })
+
+      test.each([
+        ['they are at their prompt', [atPrompt, atPrompt], 'running'],
+        ['they are being stopped', [busy], 'stopping'],
+        ['they have ended', [null], 'succeeded'],
+      ])('does not ask when %s', async (_what, samples, status) => {
+        open(samples, status)
+        await tab.setControlValue('aiTaskEnabled', false)
+        expect(asked).not.toHaveBeenCalled()
+        expect(plugin.settings.aiTaskEnabled).toBe(false)
+        expect(manager.dispose).toHaveBeenCalledTimes(1)
+      })
+
+      test('does not ask about one that ends while it is found out', async () => {
+        open([null])
+        const [run] = manager.getRuns()
+        manager.probeShell.mockImplementation(() => {
+          run.status = 'succeeded'
+          return Promise.resolve(null)
+        })
+        await tab.setControlValue('aiTaskEnabled', false)
+        expect(asked).not.toHaveBeenCalled()
+        expect(plugin.settings.aiTaskEnabled).toBe(false)
+      })
+
+      test('does not ask when it was turned on again meanwhile', async () => {
+        open([busy])
+        let answer: (sample: unknown) => void = () => undefined
+        manager.probeShell.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+        const off = tab.setControlValue('aiTaskEnabled', false)
+        await tab.setControlValue('aiTaskEnabled', true)
+        answer(busy)
+        await off
+        expect(asked).not.toHaveBeenCalled()
+        expect(plugin.settings.aiTaskEnabled).toBe(true)
+        expect(manager.dispose).not.toHaveBeenCalled()
+      })
+
+      describe.each([
+        ['says nothing when its value is set', false],
+        ['also reports a value that is set', true],
+      ])('with a switch that %s', (_what, isReported) => {
+        let answers: ((isConfirmed: boolean) => void)[]
+        const settle = async (): Promise<void> => {
+          for (let turn = 0; turn < 10; turn += 1) await flushMicrotasks()
+        }
+        const answer = async (question: number, isConfirmed: boolean): Promise<void> => {
+          answers[question](isConfirmed)
+          await settle()
+        }
+        /** What is saved, what is seen, and whether AI is there. */
+        const expectAi = (isOn: boolean, { isOn: isSeen }: { isOn: boolean }): void =>
+          expect([plugin.settings.aiTaskEnabled, isSeen, plugin.aiTaskManager !== undefined]).toEqual([isOn, isOn, isOn])
+
+        beforeEach(() => {
+          open([busy])
+          answers = []
+          asked.mockImplementation(() => new Promise((resolve) => answers.push(resolve)))
+          createAiTaskManagerMock.mockReturnValue(manager)
+          if (!isReported) return
+          const { setValue } = ToggleComponent.prototype
+          jest.spyOn(ToggleComponent.prototype, 'setValue').mockImplementation(function (this: ToggleComponent, value) {
+            const isNew = this.getValue() !== value
+            setValue.call(this, value)
+            if (isNew) this.toggleEl.querySelector('input')?.dispatchEvent(new Event('change'))
+            return this
+          })
+        })
+
+        afterEach(() => jest.restoreAllMocks())
+
+        test('it is on again once that is cancelled, asked once and nothing saved', async () => {
+          const aiSwitch = openAiSwitch(tab)
+          aiSwitch.press()
+          await settle()
+          expect(aiSwitch.isOn).toBe(false)
+          await answer(0, false)
+          expectAi(true, aiSwitch)
+          expect(asked).toHaveBeenCalledTimes(1)
+          expect(plugin.saveSettings).not.toHaveBeenCalled()
+
+          aiSwitch.press()
+          await settle()
+          await answer(1, true)
+          expectAi(false, aiSwitch)
+          expect(plugin.saveSettings).toHaveBeenCalledTimes(1)
+          expect(manager.dispose).toHaveBeenCalledTimes(1)
+        })
+
+        test.each([
+          ['is turned on again meanwhile', 2, [[0, true]], true],
+          ['is turned on and off again, and the last question is confirmed', 3, [[0, false], [1, true]], false],
+          ['is turned on and off again, and the last question is confirmed first', 3, [[1, true], [0, false]], false],
+          ['is turned on and off again, and the last question is cancelled', 3, [[1, false], [0, true]], true],
+        ] as const)('it shows what is so when it %s', async (_when, presses, said, isOn) => {
+          const aiSwitch = openAiSwitch(tab)
+          for (let press = 0; press < presses; press += 1) {
+            aiSwitch.press()
+            await settle()
+          }
+          expect(answers).toHaveLength(said.length)
+          for (const [question, isConfirmed] of said) await answer(question, isConfirmed)
+          expectAi(isOn, aiSwitch)
+        })
+
+        test.each([true, false])('it shows what is so when the settings were closed and opened again meanwhile, confirmed: %s', async (isConfirmed) => {
+          openAiSwitch(tab).press()
+          await settle()
+          tab.hide()
+          const aiSwitch = openAiSwitch(tab)
+          expect(aiSwitch.isOn).toBe(true)
+          await answer(0, isConfirmed)
+          expectAi(!isConfirmed, aiSwitch)
+        })
+
+        test('what is so is saved when the settings were closed meanwhile, and seen once they are open', async () => {
+          openAiSwitch(tab).press()
+          await settle()
+          tab.hide()
+          await answer(0, true)
+          expectAi(false, openAiSwitch(tab))
+        })
+      })
     })
 
     test('re-enabling waits for the previous broker shutdown', async () => {

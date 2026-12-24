@@ -73,6 +73,8 @@ const manager = {
   getSessionHistory: () => ({ folder: '/vault' }),
   closeViewedConversation: () => undefined,
   readInstructions: () => Promise.resolve(),
+  supportsShellSessions: () => false,
+  settleShellSessionSupport: () => Promise.resolve(),
   onChange: (listener: (record: AiRunRecord, change: string) => void) => (listeners.add(listener), () => listeners.delete(listener)),
   startAgentSession: ({ host, project, bot }: { host: AiTaskHost; project?: string; bot?: string }) => {
     const { chat } = fakeConversation({ host })

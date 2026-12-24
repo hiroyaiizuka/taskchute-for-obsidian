@@ -571,6 +571,18 @@ describe('AiTaskManager shell session tab names (LEV-376)', () => {
     expect(record.terminalTitle).toBeUndefined()
   })
 
+  test('what runs now is asked anew, and is not told when that fails', async () => {
+    const h = setup()
+    const { id, transcriptPath } = h.manager.startShellSession({ name: 'ターミナル' })
+    h.answer({ program: { pid: 7, name: undefined } })
+    await expect(h.manager.probeShell(id)).resolves.toEqual({ program: { pid: 7, name: undefined } })
+    expect(h.probe).toHaveBeenLastCalledWith([transcriptPath])
+
+    h.probe.mockRejectedValueOnce(new Error('no ps'))
+    await expect(h.manager.probeShell(id)).resolves.toBeNull()
+    await expect(h.manager.probeShell('unknown')).resolves.toBeNull()
+  })
+
   test("spinner frames of the same title don't bring the next poll forward", async () => {
     const h = setup()
     h.manager.startShellSession({ name: 'ターミナル' })

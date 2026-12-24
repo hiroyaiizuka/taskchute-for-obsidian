@@ -331,9 +331,9 @@ describe('ProjectBoardView', () => {
     mutable.render()
 
     const addButton = view.containerEl.querySelector(
-      '.project-board-column[data-status="in-progress"] .project-board-column__new',
+      '.project-board-column[data-status="in-progress"] > .taskchute-add-row',
     ) as HTMLButtonElement
-    expect(addButton).not.toBeNull()
+    expect(addButton.textContent).toBe('Add project')
     addButton.click()
 
     // The create dialog asks for the name only; AI instructions are for the edit dialog.
@@ -421,15 +421,16 @@ describe('ProjectBoardView', () => {
     const pointer = (x: number, y: number): PointerEvent =>
       ({ isPrimary: true, button: 0, pointerId: 1, clientX: x, clientY: y, preventDefault: jest.fn(), stopPropagation: jest.fn() }) as unknown as PointerEvent
 
-    function setup() {
-      const items = [createItem('todo', 'Alpha'), createItem('todo', 'Beta'), createItem('todo', 'Gamma')]
+    function setup(more: ProjectBoardItem[] = []) {
+      const items = [createItem('todo', 'Alpha'), createItem('todo', 'Beta'), createItem('todo', 'Gamma'), ...more]
       const { view, service } = createView({ items })
       const mutable = view as unknown as DragView
       mutable.items = items
-      mutable.statusDefs = [{ id: 'todo', label: 'To Do' }]
+      mutable.statusDefs = [{ id: 'todo', label: 'To Do' }, { id: 'done', label: 'Done' }]
       mutable.render()
       document.body.appendChild(view.containerEl)
       const cards = Array.from(view.containerEl.querySelectorAll<HTMLElement>('.project-board-card'))
+      view.containerEl.querySelector('.project-board-column__cards')!.getBoundingClientRect = () => ({ top: 0, bottom: 110 }) as DOMRect
       cards.forEach((card, index) => {
         card.getBoundingClientRect = () => ({ top: index * 40, bottom: index * 40 + 30, height: 30, left: 0, right: 200, width: 200 }) as DOMRect
       })
@@ -449,6 +450,145 @@ describe('ProjectBoardView', () => {
       expect(mutable.dropHint).toBeNull()
       mutable.finishCardDrag(pointer(10, 20), true)
       expect(service.updateProjectStatus).not.toHaveBeenCalled()
+    })
+
+    test.each([
+      ['on an empty column', '[data-status="done"] > .project-board-column__cards', 'done', 'empty', null],
+      ['in the space under an empty column', '[data-status="done"]', 'done', 'empty', null],
+      ['on the add button of an empty column', '[data-status="done"] > .taskchute-add-row', 'done', 'empty', null],
+      ['in the space under the last card', '[data-status="todo"]', 'todo', 'after', 'Projects/Gamma.md'],
+      ['on the add button under the last card', '[data-status="todo"] > .taskchute-add-row', 'todo', 'after', 'Projects/Gamma.md'],
+    ] as const)('a card dropped %s lands in that column', async (_where, selector, status, position, anchorPath) => {
+      const { view, mutable, service, cards } = setup()
+      const under = view.containerEl.querySelector<HTMLElement>(`.project-board-column${selector}`)!
+      const list = view.containerEl.querySelector<HTMLElement>(`[data-status="${status}"] > .project-board-column__cards`)!
+      const move = jest.spyOn(view as unknown as { handleStatusChange: () => Promise<void> }, 'handleStatusChange')
+        .mockResolvedValue(undefined)
+      document.elementFromPoint = jest.fn(() => under)
+      mutable.beginCardDrag(pointer(10, 10), cards[0], 'Projects/Alpha.md', true)
+      mutable.moveCardDrag(pointer(10, 400))
+      expect(list.classList.contains('project-board-column__cards--drop-target-empty')).toBe(position === 'empty')
+      expect(cards[2].classList.contains('project-board-card--drop-after')).toBe(position === 'after')
+      mutable.finishCardDrag(pointer(10, 400), true)
+      expect(move).toHaveBeenCalledWith('Projects/Alpha.md', status, { status, position, anchorPath })
+      expect(service.createProject).not.toHaveBeenCalled()
+    })
+
+    // Three cards in a list with room for one and a half: 100-160 on the screen, 58px more to scroll.
+    test.each([
+      ['Delta', 'on the add button', 0, '.taskchute-add-row', 175, { position: 'after', anchorPath: 'Projects/Gamma.md' }, 58],
+      ['Beta', 'on the add button', 0, '.taskchute-add-row', 175, { position: 'after', anchorPath: 'Projects/Gamma.md' }, 58],
+      ['Delta', 'on the heading', 40, '.project-board-column__header', 80, { position: 'before', anchorPath: 'Projects/Alpha.md' }, 0],
+      ['Beta', 'on the heading', 40, '.project-board-column__header', 80, { position: 'before', anchorPath: 'Projects/Alpha.md' }, 0],
+      ['Gamma', 'on the add button', 0, '.taskchute-add-row', 175, null, 58],
+      ['Alpha', 'on the heading', 40, '.project-board-column__header', 80, null, 0],
+    ] as const)('%s dropped %s of a column whose cards do not fit goes to that end', (name, _where, start, selector, y, lands, scrolled) => {
+      const { view, mutable, cards } = setup([createItem('done', 'Delta')])
+      const column = view.containerEl.querySelector<HTMLElement>('.project-board-column[data-status="todo"]')!
+      const list = column.querySelector<HTMLElement>('.project-board-column__cards')!
+      let scrollTop: number = start
+      Object.defineProperties(list, {
+        scrollTop: { get: () => scrollTop, set: (value: number) => { scrollTop = Math.max(0, Math.min(58, value)) } },
+        scrollHeight: { value: 118 },
+        clientHeight: { value: 60 },
+      })
+      list.getBoundingClientRect = () => ({ top: 100, bottom: 160, height: 60, left: 0, right: 200, width: 200 }) as DOMRect
+      cards.slice(0, 3).forEach((card, index) => {
+        card.getBoundingClientRect = () => {
+          const top = 104 + index * 40 - scrollTop
+          return { top, bottom: top + 30, height: 30, left: 0, right: 200, width: 200 } as DOMRect
+        }
+      })
+      const frames: FrameRequestCallback[] = []
+      const frame = jest.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => frames.push(callback))
+      const move = jest.spyOn(view as unknown as { handleStatusChange: () => Promise<void> }, 'handleStatusChange')
+        .mockResolvedValue(undefined)
+      document.elementFromPoint = jest.fn(() => column.querySelector(`:scope > ${selector}`))
+      const path = `Projects/${name}.md`
+      mutable.beginCardDrag(pointer(10, 300), cards.find((card) => card.dataset.path === path)!, path, true)
+
+      // The list stays at that end while the pointer rests there and the edge scroll runs.
+      for (let step = 0; step < 3; step += 1) {
+        mutable.moveCardDrag(pointer(10 + step, y))
+        const marks = ['before', 'after'].flatMap((position) =>
+          Array.from(view.containerEl.querySelectorAll<HTMLElement>(`.project-board-card--drop-${position}`), (card) => ({ position, anchorPath: card.dataset.path })))
+        expect(marks).toEqual(lands ? [lands] : [])
+        frames.splice(0).forEach((callback) => callback(0))
+        expect(scrollTop).toBe(scrolled)
+      }
+      mutable.finishCardDrag(pointer(12, y), true)
+      frame.mockRestore()
+      expect(move.mock.calls).toEqual(lands ? [[path, 'todo', { status: 'todo', ...lands }]] : [])
+    })
+
+    /** The lists that make room for the drop mark, and at which end. */
+    const roomIn = (lists: HTMLElement[]) => lists.flatMap((list) => ['first', 'last']
+      .filter((end) => list.classList.contains(`project-board-column__cards--drop-${end}`))
+      .map((end) => `${list.dataset.status} ${end}`))
+
+    function dragDelta(more: ProjectBoardItem[] = []) {
+      const { view, mutable, cards } = setup([createItem('done', 'Delta'), createItem('done', 'Echo'), ...more])
+      jest.spyOn(view as unknown as { handleStatusChange: () => Promise<void> }, 'handleStatusChange').mockResolvedValue(undefined)
+      const lists = Array.from(view.containerEl.querySelectorAll<HTMLElement>('.project-board-column__cards'))
+      const find = (name: string) => cards.find((card) => card.dataset.path === `Projects/${name}.md`)!
+      const over = (target: Element, low: boolean) => {
+        document.elementFromPoint = jest.fn(() => target)
+        const { top } = target.getBoundingClientRect()
+        mutable.moveCardDrag(pointer(50, top + (low ? 25 : 5)))
+      }
+      mutable.beginCardDrag(pointer(10, 300), find('Delta'), 'Projects/Delta.md', true)
+      return { view, mutable, lists, find, over }
+    }
+
+    test('the list makes room for the mark before its first card and after its last, not between two', () => {
+      const { lists, find, over } = dragDelta()
+      const seen = (['Alpha', 'Beta', 'Gamma', 'Echo'] as const).flatMap((name) => [false, true].map((low) => {
+        over(find(name), low)
+        return [name, low ? 'after' : 'before', ...roomIn(lists)]
+      }))
+      expect(seen).toEqual([
+        ['Alpha', 'before', 'todo first'], ['Alpha', 'after'],
+        ['Beta', 'before'], ['Beta', 'after'],
+        ['Gamma', 'before'], ['Gamma', 'after', 'todo last'],
+        ['Echo', 'before'], ['Echo', 'after', 'done last'],
+      ])
+    })
+
+    test('"Load more" under the last card leaves room for the mark by itself', () => {
+      const { lists, find, over } = dragDelta(Array.from({ length: 8 }, (_, i) => createItem('todo', `More ${i}`)))
+      over(find('More 6'), true)
+      expect(find('More 6').nextElementSibling?.classList.contains('project-board-column__load-more')).toBe(true)
+      expect(find('More 6').classList.contains('project-board-card--drop-after')).toBe(true)
+      expect(roomIn(lists)).toEqual([])
+    })
+
+    type Dragging = ReturnType<typeof dragDelta>
+    test.each<[string, (drag: Dragging) => unknown]>([
+      ['the card is let go', ({ mutable }) => mutable.finishCardDrag(pointer(50, 0), true)],
+      ['the drag is cancelled', ({ mutable }) => mutable.finishCardDrag(pointer(50, 0), false)],
+      ['the pointer is back over its own card', ({ over, find }) => over(find('Delta'), true)],
+      ['the pointer is between two columns', ({ over, view }) => over(view.containerEl.querySelector('.project-board-columns')!, true)],
+      ['the board is drawn again', ({ mutable }) => mutable.render()],
+      ['the board is closed', ({ view }) => ProjectBoardView.prototype.onClose.call(view)],
+    ])('no list keeps the room for the mark once %s', async (_when, end) => {
+      for (const [name, low, room] of [['Alpha', false, 'todo first'], ['Gamma', true, 'todo last']] as const) {
+        const drag = dragDelta()
+        drag.over(drag.find(name), low)
+        expect(roomIn(drag.lists)).toEqual([room])
+        await end(drag)
+        expect(roomIn([...drag.lists, ...Array.from(drag.view.containerEl.querySelectorAll<HTMLElement>('.project-board-column__cards'))])).toEqual([])
+        drag.mutable.finishCardDrag(pointer(50, 0), false)
+      }
+    })
+
+    test('a card let go between two columns stays where it was', () => {
+      const { view, mutable, cards } = setup()
+      const move = jest.spyOn(view as unknown as { handleStatusChange: () => Promise<void> }, 'handleStatusChange')
+      document.elementFromPoint = jest.fn(() => view.containerEl.querySelector('.project-board-columns'))
+      mutable.beginCardDrag(pointer(10, 10), cards[0], 'Projects/Alpha.md', true)
+      mutable.moveCardDrag(pointer(10, 400))
+      mutable.finishCardDrag(pointer(10, 400), true)
+      expect(move).not.toHaveBeenCalled()
     })
 
     test('drawing the board again, or closing it, ends a drag without dropping', async () => {

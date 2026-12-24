@@ -1,0 +1,207 @@
+/**
+ * What a person, and the programs beside them, can do with the pane: each
+ * action presses what is on screen, and does nothing when that is not there.
+ *
+ * `!` before one: the next follows at once. `~` before one: the disk, or the
+ * timer that is saved, has not answered yet; `disk`, `disk:last` and `disk:no`
+ * let one of those answers come.
+ */
+import type { StopStyle } from './fakeShells'
+import type { Pane, World } from './chatTabsWorld'
+import { chooseFirst, closeMenu, itemsOfMenu, resized } from './fakeObsidian'
+
+/** What was pressed to be on screen: a tab's id, or one that is made for it. */
+export type Wanted = { tab: string } | { madeBy: 'new' | 'terminal' } | null
+
+export interface Done {
+  /** Undefined when it was not about what is on screen. */
+  wanted?: Wanted
+  /** The tab that was closed with it. */
+  closed?: string
+  /** Put on the command line of a terminal by it. */
+  command?: string
+  /** Written, or sent, in the chat on screen. */
+  wrote?: string
+  sent?: true
+  /** Typed in the terminal on screen. */
+  typed?: string
+}
+
+type Act = (world: World, pane: Pane) => Done | null
+
+/** What needs no pane. */
+const WITHOUT_PANE: ReadonlySet<string> = new Set(['open', 'middle', 'reload', 'off', 'on', 'wait', 'reply', 'agent ends', 'program ends', 'shell ends', 'disk', 'disk:last', 'disk:no', 'yes', 'no'])
+
+const nothing: Done = {}
+let words = 0
+
+const press = (el: HTMLElement | undefined, done: Done): Done | null => {
+  if (!el) return null
+  el.click()
+  return done
+}
+
+const pickInMenu = (world: World, opener: HTMLElement | undefined, title: string, done: Done): Done | null => {
+  closeMenu()
+  opener?.click()
+  const item = itemsOfMenu().find((each) => each.title === title && !each.isLabel)
+  if (!item) return null
+  item.press()
+  return done
+}
+
+const openRow = (selector: string, wanted: (row: HTMLElement) => Wanted): Act => (world, pane) => {
+  if (pane.isMiddle) return null
+  if (world.isNarrow && pane.shown !== 'list') pane.find('.ai-chat__back')?.click()
+  const row = pane.find(`${selector}:not(.is-hidden)`)
+  if (!row) return world.isNarrow ? { wanted: { tab: 'list' } } : null
+  return press(row.querySelector<HTMLElement>('.ai-chat__row-self') ?? undefined, { wanted: wanted(row) })
+}
+
+const type = (text: string): Act => (_world, { xterm }) => {
+  if (!xterm) return null
+  for (const key of text) xterm.type(key)
+  return { typed: text }
+}
+
+const answer = (button: string): Act => (world) => press(Array.from(world.confirm?.querySelectorAll('button') ?? []).find(({ textContent }) => textContent === button), nothing)
+
+const pressCard = ({ input, el }: Pane, title: string, done: Done): Done | null =>
+  press(input && Array.from(el.querySelectorAll<HTMLElement>('.ai-chat__card button')).find(({ textContent }) => textContent === title), done)
+
+const answerWait = (pick: 'first' | 'last', works: boolean): Act => ({ waits }) => {
+  const wait = pick === 'first' ? waits.shift() : waits.pop()
+  wait?.answer(works)
+  return wait ? nothing : null
+}
+
+const newTerminal = (stop: StopStyle, bracketed = true, startMs = 40): Act => (world, pane) => {
+  world.broker.nextStyle = { stop, bracketed, startMs }
+  return pickInMenu(world, pane.find('.ai-chat__new'), 'New terminal', { wanted: { madeBy: 'terminal' } })
+}
+
+const tab = (at: number): Act => (_world, pane) => {
+  const found = pane.tabs[at]
+  return found ? press(found.button, { wanted: { tab: found.id } }) : null
+}
+
+const closeTab = (at: number): Act => (_world, pane) => {
+  const found = pane.tabs[at]
+  return found ? press(found.close, { closed: found.id }) : null
+}
+
+export const ACTIONS = {
+  // The list.
+  list: (_world, pane) => press(pane.find('.ai-chat__back'), { wanted: { tab: 'list' } }),
+  'row:a': openRow('[data-session="past-a"]', () => ({ tab: 'claude:past-a' })),
+  'row:b': openRow('[data-session="past-b"]', () => ({ tab: 'claude:past-b' })),
+  'row:live': openRow('[data-run]', (row) => ({ tab: row.dataset['run'] ?? '' })),
+  'row:far': openRow('[data-elsewhere]', () => ({ tab: 'far' })),
+  'row:close': (_world, pane) => press(pane.find('[data-run] [aria-label="Stop and close"]'), { closed: pane.find('[data-run]')?.dataset['run'] }),
+  // What can be opened anew.
+  new: (world, pane) =>
+    pane.isMiddle
+      ? press(pane.find('.ai-chat__tab-row > [aria-label="New chat"]'), { wanted: { madeBy: 'new' } })
+      : pickInMenu(world, pane.find('.ai-chat__new'), 'Claude', { wanted: { madeBy: 'new' } }),
+  // In the middle, the AI of a chat that nothing was sent in is changed.
+  'new:codex': (world, pane) => pickInMenu(world, pane.find(pane.isMiddle ? '.ai-chat__picker[aria-haspopup]' : '.ai-chat__new'), 'Codex', { wanted: { madeBy: 'new' } }),
+  'new:course': (world, pane) => pickInMenu(world, pane.find('.ai-chat__list-heading button'), 'Course', { wanted: { madeBy: 'new' } }),
+  bot: (_world, pane) => (pane.isMiddle ? null : (pane.openBot(), { wanted: { madeBy: 'new' } })),
+  term: newTerminal('quick'),
+  'term:lingers': newTerminal('lingers'),
+  'term:fails': newTerminal('fails'),
+  'term:plain': newTerminal('quick', false),
+  'term:slow': newTerminal('quick', true, 1200),
+  // The past chats with the Bot, in the middle.
+  past: (_world, pane) => press(pane.find('.ai-chat__tab-row > [aria-label="Past chats"]'), nothing),
+  'past:first': (_world, pane) => (pane.isMiddle && chooseFirst() ? { wanted: { tab: 'claude:past-bot' } } : null),
+  // The tabs.
+  'tab:0': tab(0),
+  'tab:1': tab(1),
+  'tab:2': tab(2),
+  'x:0': closeTab(0),
+  'x:1': closeTab(1),
+  'x:2': closeTab(2),
+  yes: answer('Stop and close'),
+  no: answer('Cancel'),
+  // In a chat.
+  write: (_world, { input }) => {
+    if (!input) return null
+    words += 1
+    const wrote = `word${words}.`
+    input.value += wrote
+    input.dispatchEvent(new Event('input'))
+    return { wrote }
+  },
+  send: (_world, { input }) => {
+    if (!input?.value.trim()) return null
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    return { sent: true }
+  },
+  put: (_world, pane) => {
+    const button = pane.input && pane.find('.ai-chat__to-terminal')
+    return press(button, { wanted: { madeBy: 'terminal' }, command: button?.parentElement?.querySelector('code')?.textContent?.trim() })
+  },
+  'card:list': (_world, pane) => pressCard(pane, 'Open the list of chats', { wanted: { tab: 'list' } }),
+  'card:go on': (_world, pane) => pressCard(pane, 'Continue', nothing),
+  // In a terminal.
+  key: type('k'),
+  enter: type('\r'),
+  sleep: type('sleep 900\r'),
+  top: type('top\r'),
+  make: type('make\r'),
+  exit: type('exit\r'),
+  // What goes on by itself.
+  reply: ({ processes }) => {
+    const working = processes.filter(({ isWorking, isAlive }) => isWorking && isAlive)
+    for (const process of working) process.reply()
+    return working.length > 0 ? nothing : null
+  },
+  'agent ends': ({ processes }) => {
+    const alive = processes.filter(({ isAlive }) => isAlive).pop()
+    alive?.die()
+    return alive ? nothing : null
+  },
+  'program ends': ({ broker }) => {
+    const shell = broker.alive.find(({ program }) => program)
+    shell?.prompt()
+    return shell ? nothing : null
+  },
+  'shell ends': ({ broker }) => {
+    const [shell] = broker.alive
+    shell?.end()
+    return shell ? nothing : null
+  },
+  disk: answerWait('first', true),
+  'disk:last': answerWait('last', true),
+  'disk:no': answerWait('first', false),
+  wait: () => nothing,
+  // The panes, and the window.
+  close: (world) => (world.closePane(), nothing),
+  open: (world) => (world.rightPanes.length > 0 ? null : (world.openPane(), nothing)),
+  'pane:2': (world) => (world.rightPanes.length > 1 ? null : (world.openPane(), nothing)),
+  middle: (world) => (world.panes.some(({ isMiddle }) => isMiddle) ? null : (world.openPane(true), nothing)),
+  'pane:other': ({ panes }) => (panes.length < 2 ? null : (panes.unshift(...panes.splice(-1)), nothing)),
+  reload: (world) => (world.reload(), nothing),
+  off: (world) => (world.manager ? (world.turnOff(), nothing) : null),
+  on: (world) => (world.manager ? null : nothing),
+  narrow: (world, { el }) => {
+    if (world.isNarrow || world.pane?.isMiddle) return null
+    world.isNarrow = true
+    resized(el)
+    return nothing
+  },
+} as const satisfies Record<string, Act>
+
+export type ActionName = keyof typeof ACTIONS
+export type Step = ActionName | `!${ActionName}` | `~${ActionName}`
+
+export function nameOf(step: Step): ActionName {
+  return step.replace(/^[!~]/u, '') as ActionName
+}
+
+export function act(name: ActionName, world: World): Done | null {
+  const { pane } = world
+  const press: Act = ACTIONS[name]
+  return pane || WITHOUT_PANE.has(name) ? press(world, pane as Pane) : null
+}

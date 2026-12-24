@@ -30,6 +30,8 @@ export interface ForegroundProgram {
 /** `program` is null while the shell is at its prompt. */
 export interface ShellForegroundSample {
   program: ForegroundProgram | null
+  /** While the shell is at its prompt: a job it left behind it (`&`, Ctrl-Z). Not told on Windows. */
+  background?: ForegroundProgram
   /**
    * When the answer was last known to be true, if earlier than the probe
    * (a sidecar the ConPTY host refreshes on its own clock). Titles that
@@ -203,7 +205,10 @@ export function parseForegroundSnapshot(rows: PsRow[]): ShellForegroundSample | 
   let program: PsRow
   if (homeGroups.has(tpgid)) {
     const others = group.filter((row) => !home.has(row.pid))
-    if (others.length === 0) return { program: null }
+    if (others.length === 0) {
+      const job = rows.find((row) => !home.has(row.pid) && home.has(row.ppid))
+      return { program: null, ...(job ? { background: { pid: job.pid, name: programNameFromArgs(job.args) } } : {}) }
+    }
     // Started by a home process directly, if one was (not one of its helpers).
     const started = others.filter((row) => home.has(row.ppid))
     program = oldest(started.length > 0 ? started : others)

@@ -443,7 +443,7 @@ test.describe("Open the page of a task's action beside today's list", () => {
         const row = page.locator(".modal.task-actions-modal .task-actions-row")
         await expect(row.locator('.task-actions-type option[value="run_ai_task"]')).toBeEnabled()
         const middles = await row
-          .locator(".task-actions-type, .task-actions-url, .task-actions-open-in, .task-actions-row-button")
+          .locator(".task-actions-type, .task-actions-url, .task-actions-open-in, .taskchute-remove-row")
           .evaluateAll((elements) =>
             elements.map((element) => {
               const { top, height } = element.getBoundingClientRect()

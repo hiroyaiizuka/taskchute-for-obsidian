@@ -144,6 +144,9 @@ export const en = {
         "When on, every AI task set to skip permissions runs without asking, including ones that start automatically. This setting belongs to this device and is not synced. When off, starting such a task with ▶ asks first, and an automatic start runs it in auto mode.",
       previousRuntimeShutdownFailed:
         "The previous AI runtime could not be stopped safely. AI tasks remain disabled; please try again.",
+      disableConfirm: "Stop the terminals and turn AI off?",
+      disableStops: "Something is still running in a terminal. Turning AI off stops it.",
+      disableConfirmButton: "Stop and turn off",
     },
     taskCreation: {
       heading: "Task creation",
@@ -490,6 +493,12 @@ export const en = {
           '"{name}" asks for skip permissions, which this device has not allowed, so it runs in auto mode. You can allow it in the AI task settings.',
         shellStartFailed: "Failed to start terminal session: {message}",
         fileOpenFailed: "Could not open or save the file: {message}",
+        ledgerUnwritable:
+          "The record of AI runs for other programs could not be written. AI tasks run as usual, and writing is tried again every 30 seconds.",
+        ledgerHeld:
+          "Another Obsidian has this vault open and keeps the record of AI runs. Runs started here are not in it until that Obsidian is closed.",
+        ledgerLate:
+          "The record of AI runs for other programs was not ready yet, so the AI was started first. The run is added as soon as it is ready.",
       },
     },
     date: {
@@ -927,7 +936,7 @@ export const en = {
     actions: {
       drag: "Drag to move",
     },
-    newProject: "＋ new project",
+    newProject: "Add project",
     loadMore: "Load more",
     cardMenu: "More",
     status: {
@@ -1275,7 +1284,7 @@ export const en = {
       editTitle: "Edit recipe",
       createTitle: "Create recipe",
       searchPlaceholder: "Search recipes",
-      createButton: "New",
+      createButton: "Create recipe",
       noMatches: "No matching recipes",
       openSource: "Open recipe source",
       cardMeta: "{steps} steps · {quality} quality checks / used by {usages} tasks",
@@ -1289,11 +1298,11 @@ export const en = {
       goalPlaceholder: "For example, the review is approved and the published URL is shared",
       stepsLabel: "Steps",
       stepsDescription: "Put the procedure in execution order. Check items while working.",
-      addStep: "+ add step",
+      addStep: "Add step",
       qualityChecksLabel: "Quality checks",
       qualityChecksDescription: "Checks that must pass before completion.",
       qualityCheckPlaceholder: "Quality check",
-      addQualityCheck: "+ add quality check",
+      addQualityCheck: "Add quality check",
       removeQualityCheck: "Remove quality check",
       constraintsLabel: "Constraints and rules",
       constraintsDescription: "Enter one rule per line. These rules must always be followed.",
@@ -1370,6 +1379,7 @@ export const en = {
     // LEV-504: ☰ → 🎯 Goals, the goals themselves.
     screen: {
       title: "Goals",
+      create: "Create goal",
       name: "Name",
       due: "Due date",
       brainstorm: "Brainstorm with AI",
@@ -1813,6 +1823,16 @@ export const en = {
     title: "AI chats",
     newChat: "New chat",
     back: "Back to the list",
+    open: "New chat or terminal",
+    terminal: "Terminal",
+    newTerminal: "New terminal",
+    toTerminal: "Put in terminal",
+    toTerminalHint: "Put in the terminal. Enter runs it.",
+    severalLines: "This shell would run the lines at once, so they were copied instead. Paste them when you are ready.",
+    unseenRemoved: "Characters that cannot be seen were removed from the command. Check that the names in it are still right.",
+    closeTerminalConfirm: "Stop “{name}” and close?",
+    closeTerminalStops: "It is still running in this terminal. Closing stops it.",
+    notSent: "Your message to “{name}” was not sent. It is still there when you open the chat again.",
     thisScreen: "This screen",
     all: "All",
     projects: "Projects",

@@ -204,8 +204,8 @@ export class BrokerTerminalDispatcher implements AiTerminalDispatcher {
     )
   }
 
-  async shutdown(): Promise<void> {
-    await this.broker.shutdown()
+  async shutdown(onSessionsEnded?: (sessionIds: string[]) => void): Promise<void> {
+    await this.broker.shutdown(onSessionsEnded)
   }
 
   async replaceBroker(): Promise<void> {
