@@ -3,7 +3,7 @@ import { normalizePath, type DataAdapter } from 'obsidian'
 /**
  * Where an AI session leaves its proposal: one JSON file per session in a
  * folder TaskChute owns. A dot folder, so Obsidian does not list or index it;
- * the plugin reads it through the adapter and removes it once read.
+ * the plugin removes it after the session handles it.
  */
 export const PROPOSAL_INBOX_FOLDER = '.taskchute/inbox'
 
@@ -46,17 +46,13 @@ export function writtenRecordPath(proposalPath: string): string {
 
 type RecordAdapter = Pick<DataAdapter, 'exists' | 'read'> & Partial<Pick<DataAdapter, 'write'>>
 
-/** What the record beside `proposalPath` holds; empty when there is none or it cannot be read. */
+/** Never treat an unreadable record as permission to repeat or overwrite its writes. */
 export async function readWrittenRecord(adapter: RecordAdapter, proposalPath: string): Promise<string[]> {
   const path = writtenRecordPath(proposalPath)
-  try {
-    if (!(await adapter.exists(path))) return []
-    const parsed: unknown = JSON.parse(await adapter.read(path))
-    return Array.isArray(parsed) ? parsed.filter((key): key is string => typeof key === 'string') : []
-  } catch (error) {
-    console.warn('[Goals] Could not read what the proposal already wrote', path, error)
-    return []
-  }
+  if (!(await adapter.exists(path))) return []
+  const parsed: unknown = JSON.parse(await adapter.read(path))
+  if (!Array.isArray(parsed) || !parsed.every(key => typeof key === 'string')) throw new Error('Invalid proposal record')
+  return parsed
 }
 
 export async function saveWrittenRecord(adapter: RecordAdapter, proposalPath: string, keys: readonly string[]): Promise<void> {
@@ -69,7 +65,7 @@ export async function saveWrittenRecord(adapter: RecordAdapter, proposalPath: st
   }
 }
 
-type InboxAdapter = Pick<DataAdapter, 'exists' | 'read' | 'remove' | 'mkdir'>
+type InboxAdapter = Pick<DataAdapter, 'exists' | 'read' | 'remove' | 'mkdir'> & Partial<Pick<DataAdapter, 'stat'>>
 
 export async function ensureProposalInbox(adapter: InboxAdapter): Promise<void> {
   if (!(await adapter.exists(PROPOSAL_INBOX_FOLDER))) await adapter.mkdir(PROPOSAL_INBOX_FOLDER)
@@ -81,8 +77,16 @@ export interface ProposalWatchOptions {
   path: string
   /** False once the session has ended; the watch then looks one last time and stops. */
   isAlive: () => boolean
-  /** Gets the file's text each time the AI writes it (it may write a revised one). */
-  onProposal: (text: string) => void
+  /** Call consume after handling this revision. Interrupted reviews leave it in the inbox. */
+  onProposal: (text: string, consume: () => Promise<void>, retry: boolean) => void
+  canRetry?: () => boolean
+  /** An unfinished proposal already present when the conversation resumes. */
+  previous?: string
+  previousMtime?: number
+  beforeTake?: () => Promise<void>
+  /** False when others may handle what this watch has left alone. */
+  exclusive?: boolean
+  onStop?: (previous?: string, previousMtime?: number) => void
   intervalMs?: number
 }
 
@@ -97,14 +101,14 @@ function isCompleteJson(text: string): boolean {
 }
 
 /**
- * Looks for the session's proposal file while the session runs. Each time it
- * appears as complete JSON it is read, removed and handed over, so a revised
- * proposal is seen too. A half-written file is left for the next look, unless
- * the session has ended. Returns a function that stops the watch.
+ * Deliver each revision once, even while a confirmation is open. A half-written
+ * file waits for the next poll unless the session has ended.
  */
 export function watchProposal(options: ProposalWatchOptions): () => void {
-  const { adapter, path, isAlive, onProposal } = options
+  const { adapter, path, isAlive, onProposal, exclusive = true } = options
   let stopped = false
+  let previous = options.previous
+  let previousMtime = options.previousMtime
   let busy = false
   const check = async () => {
     if (stopped || busy) return
@@ -113,12 +117,25 @@ export function watchProposal(options: ProposalWatchOptions): () => void {
     try {
       if (await adapter.exists(path)) {
         const text = await adapter.read(path)
+        const mtime = (await adapter.stat?.(path))?.mtime
+        const retry = text === previous && previousMtime !== undefined && mtime !== undefined &&
+          mtime !== previousMtime && options.canRetry?.() === true
+        if (text === previous && !retry) {
+          previousMtime = mtime
+          if (!alive) stop()
+          return
+        }
         if (alive && !isCompleteJson(text)) return
-        // Stopped while reading: keep the file, since nobody will get it now.
+        if (options.beforeTake) await options.beforeTake()
         if (stopped) return
-        await adapter.remove(path)
-        if (!stopped) onProposal(text)
-      }
+        previous = text
+        previousMtime = mtime
+        onProposal(text, async () => {
+          if (previous !== text || await adapter.read(path) !== text) return
+          await adapter.remove(path)
+          previous = undefined
+        }, retry)
+      } else previous = undefined
     } catch (error) {
       console.warn('[Goals] Could not read the AI proposal', error)
     } finally {
@@ -127,9 +144,76 @@ export function watchProposal(options: ProposalWatchOptions): () => void {
     if (!alive) stop()
   }
   const timer = window.setInterval(() => void check(), options.intervalMs ?? 1500)
+  const paths = activeWatches.get(adapter) ?? new Map<string, number>()
+  activeWatches.set(adapter, paths)
+  if (exclusive) paths.set(path, (paths.get(path) ?? 0) + 1)
   const stop = () => {
+    if (stopped) return
     stopped = true
     window.clearInterval(timer)
+    if (exclusive) {
+      const remaining = (paths.get(path) ?? 1) - 1
+      if (remaining) paths.set(path, remaining)
+      else paths.delete(path)
+    }
+    options.onStop?.(previous, previousMtime)
   }
   return stop
+}
+
+// A new plugin bundle must see the old one's claims until its last record write finishes.
+interface InboxClaims {
+  activeWatches: WeakMap<object, Map<string, number>>
+  sessions: WeakMap<object, Map<string, number>>
+  reviews: WeakMap<object, Map<string, () => boolean>>
+}
+const claimsKey = Symbol.for('taskchute-plus.proposalClaims')
+const host = window as Window & { [claimsKey]?: InboxClaims }
+const { activeWatches, sessions, reviews } = host[claimsKey] ??= {
+  activeWatches: new WeakMap<object, Map<string, number>>(),
+  sessions: new WeakMap<object, Map<string, number>>(),
+  reviews: new WeakMap<object, Map<string, () => boolean>>(),
+}
+
+export function hasProposalReview(adapter: object, path: string): boolean {
+  return reviews.get(adapter)?.has(path) ?? false
+}
+
+export function registerReview(adapter: object, path: string, dismiss: () => boolean): () => void {
+  const entries = reviews.get(adapter) ?? new Map<string, () => boolean>()
+  reviews.set(adapter, entries)
+  const review = () => dismiss()
+  entries.set(path, review)
+  return () => {
+    if (entries.get(path) === review) entries.delete(path)
+  }
+}
+
+/** What the person was last told is waiting, by path. A conversation taking it over makes that news again. */
+export const offeredProposals = new WeakMap<object, Map<string, string>>()
+
+export function claimSession(adapter: object, path: string): (() => void) | null {
+  if (reviews.get(adapter)?.get(path)?.() === false) return null
+  offeredProposals.get(adapter)?.delete(path)
+  const paths = sessions.get(adapter) ?? new Map<string, number>()
+  sessions.set(adapter, paths)
+  paths.set(path, (paths.get(path) ?? 0) + 1)
+  return () => {
+    const remaining = (paths.get(path) ?? 1) - 1
+    if (remaining) paths.set(path, remaining)
+    else paths.delete(path)
+  }
+}
+
+export function sessionOwnsProposal(adapter: object, path: string): boolean {
+  return sessions.get(adapter)?.has(path) ?? false
+}
+
+export function isProposalWatched(adapter: object, path: string): boolean {
+  return sessionOwnsProposal(adapter, path) || activeWatches.get(adapter)?.has(path) === true
+}
+
+export function isProposalPath(path: string): boolean {
+  const prefix = PROPOSAL_INBOX_FOLDER + '/'
+  return path.startsWith(prefix) && /^proposal-(?:tc-task-[0-9A-Za-z-]+-)?\d+-[0-9a-f]{5}\.json$/u.test(path.slice(prefix.length))
 }
