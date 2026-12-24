@@ -1145,8 +1145,9 @@ export class TaskChuteView
     const active = manager.getActiveRunForTask(inst.task.path)
     if (active) {
       if (!(await this.isRunOfEarlierDay(active))) return { kind: 'not-needed' }
-      if ((await endEarlierDayRun(this.plugin, active, { evenIfUsedToday: true })) !== 'ended') {
-        this.notifyEarlierChatOpen(inst, active, trigger)
+      const earlier = await endEarlierDayRun(this.plugin, active, { evenIfUsedToday: true })
+      if (earlier !== 'ended') {
+        this.notifyEarlierChatOpen(inst, active, trigger, earlier === 'failed' ? undefined : earlier)
         return { kind: 'failed' }
       }
     }
@@ -1242,12 +1243,13 @@ export class TaskChuteView
     return (days.pop() ?? this.formatDateKey(new Date(run.startedAt))) < today
   }
 
-  private notifyEarlierChatOpen(inst: TaskInstance, run: AiRunRecord, trigger: AiRunTrigger): void {
+  private notifyEarlierChatOpen(inst: TaskInstance, run: AiRunRecord, trigger: AiRunTrigger, hold?: EarlierChatHold): void {
+    const { reason = 'open', human = '' } = hold ?? {}
     new Notice(
       this.tv(
-        "aiTask.notices.earlierChatOpen",
+        reason === 'open' ? "aiTask.notices.earlierChatOpen" : `aiTask.notices.earlierChatNeeded.${reason}`,
         '"{name}" was not started. Its chat from an earlier day is still open. If you are done with it, close it with × and press ▶ again.',
-        { name: this.getInstanceDisplayTitle(inst) },
+        { name: this.getInstanceDisplayTitle(inst), human },
       ),
       10_000,
     )

@@ -11,6 +11,9 @@ import { TASKS, type Obsidian } from './renamedNoteHarness'
 const WRITE = `${TASKS}/Write.md`
 const NOT_STARTED =
   '"Report" was not started. Its chat from an earlier day is still open. If you are done with it, close it with × and press ▶ again.'
+const WORKING = '"Report" was not started. Its AI from an earlier day is still working. Press ▶ again when it is done.'
+const WRITE_TIMED =
+  '"Report" was not started. "Write" is still being timed since an earlier day. Press ■ on the list of that day to end both timers.'
 
 let days: EarlierChat
 let app: Obsidian
@@ -26,6 +29,7 @@ afterEach(() => {
   days.end()
 })
 
+const refused = () => days.notices().filter((text) => text.includes('was not started'))
 const files = () => Object.fromEntries([...app.vault.files].map(([path, { text }]) => [path, text]))
 
 /** Written to today, after its reply. */
@@ -53,7 +57,7 @@ describe('▶ today while the chat of an earlier day waits since its reply', () 
     expect(days.live()).toHaveLength(1)
     expect(days.live()[0].id).not.toBe(earlier.id)
     expect(days.fronted).toEqual([days.live()[0].id])
-    expect(days.notices()).not.toContain(NOT_STARTED)
+    expect(refused()).toEqual([])
   })
 
   test('the same from the list of the day before, still on screen', async () => {
@@ -66,7 +70,7 @@ describe('▶ today while the chat of an earlier day waits since its reply', () 
     expect(days.logged()).toEqual(['Report 16 09:00-09:00'])
     expect(days.timers()).toEqual(['Report 17 09:00'])
     expect(days.prompts()).toEqual([1, 1])
-    expect(days.notices()).not.toContain(NOT_STARTED)
+    expect(refused()).toEqual([])
   })
 
   test('the same when it was written to today', async () => {
@@ -102,32 +106,33 @@ describe('▶ today while the chat of an earlier day waits since its reply', () 
 })
 
 describe('▶ today while the chat of an earlier day cannot be ended', () => {
-  /** What it is left with, on the day before. */
-  const needs: Record<string, () => Promise<void>> = {
-    'in the middle of a reply': () => Promise.resolve(),
-    'waiting for a permission': () => days.leave('waiting for a permission'),
-    'with a message that was not sent': async () => {
+  /** What it is left with on the day before, and what is said of it. */
+  const needs: Array<[string, () => Promise<void>, string]> = [
+    ['in the middle of a reply', () => Promise.resolve(), WORKING],
+    ['waiting for a permission', () => days.leave('waiting for a permission'),
+      '"Report" was not started. Its chat from an earlier day is waiting for your answer. Answer it or close it with ×, and press ▶ again.'],
+    ['with a message that was not sent', async () => {
       days.chat().send({ text: 'And then this', attachments: [] })
       days.chat().stopReply()
       await flush()
-    },
-    'with no time of its reply': async () => {
+    }, '"Report" was not started. Its chat from an earlier day has a message that was not sent yet. If you close it with ×, that message is not sent.'],
+    ['with no time of its reply', async () => {
       await days.leave('after the reply')
       delete days.live()[0].replyEndedAt
-    },
-  }
+    }, NOT_STARTED],
+  ]
 
-  test.each(Object.keys(needs))(
-    '1. left %s: nothing is timed or saved, a notice says so, and that chat comes to the front', async (left) => {
+  test.each(needs)(
+    '1. left %s: nothing is timed or saved, a notice says why, and that chat comes to the front', async (_left, leave, said) => {
       const earlier = await days.startAndLeave('in the middle of a reply')
-      await needs[left]()
+      await leave()
       await days.nextDay()
       const before = { files: files(), prompts: days.prompts(), row: { ...app.row(REPORT) } }
       await app.play(REPORT)
 
       expect(days.timers()).toEqual(['Report 16 09:00'])
       expect(app.states()).toEqual({ Report: 'idle' })
-      expect(days.notices()).toEqual([NOT_STARTED])
+      expect(days.notices()).toEqual([said])
       expect(jest.mocked(Notice).mock.calls[0][1]).toBe(10_000)
       expect(days.fronted).toEqual([earlier.id])
       expect(days.prompts()).toEqual(before.prompts)
@@ -156,7 +161,7 @@ describe('▶ today while the chat of an earlier day cannot be ended', () => {
     expect(days.timers()).toEqual(['Report 16 09:00', 'Write 16 09:00'])
     expect(app.states()).toEqual({ Report: 'idle', Write: 'idle' })
     expect(days.logged()).toEqual([])
-    expect(days.notices()).toEqual([NOT_STARTED])
+    expect(days.notices()).toEqual([WRITE_TIMED])
     expect(days.fronted).toEqual([earlier.id])
   })
 
@@ -166,7 +171,7 @@ describe('▶ today while the chat of an earlier day cannot be ended', () => {
     setObsidianLanguage('ja')
     await app.play(REPORT)
     expect(days.notices()).toEqual([
-      '「Report」は始めていません。前の日の会話が開いたままです。終わっていたら × で閉じて、もう一度 ▶ を押してください。',
+      '「Report」は始めていません。前の日の AI がまだ動いています。終わってから、もう一度 ▶ を押してください。',
     ])
   })
 
@@ -183,7 +188,7 @@ describe('▶ today while the chat of an earlier day cannot be ended', () => {
     expect(days.live()).toHaveLength(1)
     expect(days.live()[0].id).not.toBe(earlier.id)
     expect(days.fronted).toEqual([days.live()[0].id])
-    expect(days.notices()).not.toContain(NOT_STARTED)
+    expect(refused()).toEqual([])
   })
 })
 
@@ -197,7 +202,7 @@ describe('what stays as it was', () => {
     await flush()
     expect(days.timers()).toEqual(['Report 16 09:00', 'Report 16 09:30'])
     expect(days.prompts()).toEqual([1])
-    expect(days.notices()).not.toContain(NOT_STARTED)
+    expect(refused()).toEqual([])
   })
 
   test('3. and so it does beside a timer of an earlier day that has the id of today’s row', async () => {
@@ -211,7 +216,7 @@ describe('what stays as it was', () => {
     await app.views[0].startInstance(copy)
     await flush()
     expect(copy.state).toBe('running')
-    expect(days.notices()).not.toContain(NOT_STARTED)
+    expect(refused()).toEqual([])
   })
 
   test('3. `start-ai` answers that it is running, and says and times nothing', async () => {
@@ -234,7 +239,7 @@ describe('what stays as it was', () => {
     await app.play(REPORT)
     expect(days.timers()).toEqual(['Report 17 10:00'])
     expect(days.prompts()).toEqual([1, 1])
-    expect(days.notices()).not.toContain(NOT_STARTED)
+    expect(refused()).toEqual([])
   })
 
   test('3. Obsidian closed in between: ▶ starts the AI of today', async () => {
@@ -243,7 +248,7 @@ describe('what stays as it was', () => {
     await app.play(REPORT)
     expect(days.timers()).toEqual(['Report 16 09:00', 'Report 17 09:00'])
     expect(days.prompts()).toEqual([1])
-    expect(days.notices()).not.toContain(NOT_STARTED)
+    expect(refused()).toEqual([])
   })
 
   test('3. on the list of a later day, ▶ is refused for that', async () => {
@@ -265,7 +270,7 @@ describe('the human task an AI is linked to', () => {
     await app.play(WRITE)
     expect(days.timers()).toEqual(['Report 16 09:00', 'Write 16 09:00', 'Write 17 09:00'])
     expect(app.states()).toEqual({ Report: 'idle', Write: 'running' })
-    expect(days.notices().filter((text) => text === NOT_STARTED)).toHaveLength(1)
+    expect(refused()).toEqual([WRITE_TIMED])
     expect(days.fronted).toEqual([earlier.id])
     expect(days.prompts()).toEqual([1])
 

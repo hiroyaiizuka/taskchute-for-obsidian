@@ -43,12 +43,24 @@ async function talk(): Promise<void> {
   await days.leave('after the reply')
 }
 
+/** Why today's run has not started, by what is said of it. */
+const WHY = {
+  open: 'because its earlier chat is still open. Close that chat with × and it starts within a minute.',
+  working: 'because its AI from an earlier day is still working. It starts within a minute after that is done.',
+  asking: 'because its chat from an earlier day is waiting for your answer. Close that chat with × and it starts within a minute.',
+  unsent:
+    'because its chat from an earlier day has a message that was not sent yet. Close that chat with × and it starts within a minute, but that message is not sent.',
+  human:
+    'because "Write" is still being timed since an earlier day. Press ■ on the list of that day: both timers end, and it starts within a minute.',
+}
+const told = (why: keyof typeof WHY) => `Today's run of "Report" has not started, ${WHY[why]}`
+
 /** The check ended nothing, started nothing and told so once. */
-function expectHeld(run: Pick<AiRunRecord, 'id'>, prompts: number[]): void {
+function expectHeld(run: Pick<AiRunRecord, 'id'>, prompts: number[], why: keyof typeof WHY = 'open'): void {
   expect(days.live().map(({ id }) => id)).toEqual([run.id])
   expect(days.timers()).toEqual(['Report 16 09:00'])
   expect(days.prompts()).toEqual(prompts)
-  expect(held()).toHaveLength(1)
+  expect(held()).toEqual([told(why)])
 }
 
 describe('a chat that was last used on an earlier day', () => {
@@ -151,7 +163,7 @@ describe('a chat that is still needed', () => {
       const earlier = await firstDay(left)
       await days.nextDay()
       await days.check()
-      expectHeld(earlier, [1])
+      expectHeld(earlier, [1], left === 'waiting for a permission' ? 'asking' : 'working')
 
       if (left === 'waiting for a permission') await days.close(earlier)
       else await days.leave('after the reply')
@@ -168,8 +180,18 @@ describe('a chat that is still needed', () => {
     await flush()
     await days.nextDay()
     await days.check()
-    expectHeld(earlier, [1])
+    expectHeld(earlier, [1], 'unsent')
     expect(days.chat().queue.map(({ text }) => text)).toEqual(['And then this'])
+  })
+
+  test('2. in Japanese', async () => {
+    await firstDay('in the middle of a reply')
+    await days.nextDay()
+    setObsidianLanguage('ja')
+    await days.check()
+    expect(days.notices()).toEqual([
+      '「Report」は、前の日の AI がまだ動いているので、今日の分をまだ始めていません。終わると、1分以内に始まります。',
+    ])
   })
 
   test('3. it is told once a day, however often it is looked at', async () => {
@@ -200,7 +222,7 @@ describe('a chat that is still needed', () => {
     await days.check()
     expect(days.timers()).toEqual(['Report 16 09:00', 'Write 16 09:00'])
     expect(days.live().map(({ id }) => id)).toEqual([earlier.id])
-    expect(held()).toHaveLength(1)
+    expect(held()).toEqual([told('human')])
 
     await days.app.stop(`${TASKS}/Write.md`, await days.app.openView(new Date(2026, 11, 16)))
     await days.check()

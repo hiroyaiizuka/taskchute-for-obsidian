@@ -63,7 +63,7 @@ export function createAiTaskAmbientScheduler(
             waiting.set(identity, hold)
             if (toldOn.get(identity) === dateKey) continue
             toldOn.set(identity, dateKey)
-            new Notice(t('taskChuteView.aiTask.notices.todayHeldByOpenChat', undefined, { name: hold.name }), 0)
+            new Notice(t(`taskChuteView.aiTask.notices.todayHeld.${hold.reason}`, undefined, { name: hold.name, human: hold.human ?? '' }), 0)
           }
         }
 
