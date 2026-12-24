@@ -4750,8 +4750,9 @@ body.is-phone .taskchute-modal .modal-button-container {
   }
 }
 
-/* Routine edit modal */
-.routine-edit-modal {
+/* Routine edit modal, and the dialog with the same action rows */
+.routine-edit-modal,
+.task-actions-modal {
   width: 600px;
   max-width: min(600px, 90vw);
 }

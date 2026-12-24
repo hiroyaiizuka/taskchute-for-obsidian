@@ -751,6 +751,7 @@ export class TaskChuteView
     this.requestedTaskChange = this.createRequestedTaskChange()
     this.taskActionRunner = createTaskActionRunner({
       app: this.app,
+      leaf,
       canRunAiTasks: () =>
         this.isAiTaskFeatureEnabled() && this.plugin.aiTaskManager !== undefined,
       starter: this.aiTaskStarter,

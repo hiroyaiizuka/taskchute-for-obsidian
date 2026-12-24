@@ -23,11 +23,12 @@ export type TaskActionTrigger = 'start'
 /**
  * Where an `open_url` action opens its URL. `obsidian` (the default, and what
  * an omitted `open_in` means) hands it to Obsidian, which shows http(s) links
- * in its Web viewer when that core plugin is on. `browser` skips Obsidian and
+ * in its Web viewer when that core plugin is on. `right` shows them there too,
+ * in a split to the right of the task list. `browser` skips Obsidian and
  * asks the OS, so the default browser — or Zoom, Teams, … for their own
  * links — takes it.
  */
-export type TaskActionOpenIn = 'obsidian' | 'browser'
+export type TaskActionOpenIn = 'obsidian' | 'right' | 'browser'
 
 export const TASK_ACTION_OPEN_IN_KEY = 'open_in'
 
@@ -73,11 +74,7 @@ function readTaskAction(entry: unknown): TaskAction | null {
     case 'open_url': {
       const url = typeof record['url'] === 'string' ? record['url'].trim() : ''
       if (!url) return null
-      // An unknown value reads as the default rather than dropping the
-      // action: the URL is still worth opening.
-      const openIn: TaskActionOpenIn =
-        record[TASK_ACTION_OPEN_IN_KEY] === 'browser' ? 'browser' : 'obsidian'
-      return { type: 'open_url', url, openIn }
+      return { type: 'open_url', url, openIn: readOpenIn(record[TASK_ACTION_OPEN_IN_KEY]) }
     }
     case 'run_ai_task': {
       const taskId = typeof record['taskId'] === 'string' ? record['taskId'].trim() : ''
@@ -86,6 +83,14 @@ function readTaskAction(entry: unknown): TaskAction | null {
     default:
       return null
   }
+}
+
+/**
+ * An unknown value reads as the default rather than dropping the action: the
+ * URL is still worth opening.
+ */
+export function readOpenIn(value: unknown): TaskActionOpenIn {
+  return value === 'browser' || value === 'right' ? value : 'obsidian'
 }
 
 /** The frontmatter value for `actions`, or undefined when there are none. */
@@ -99,9 +104,9 @@ export function serializeTaskActions(
     }
     // The default is left out, so notes written before open_in existed and
     // ones that never change it look the same.
-    return action.openIn === 'browser'
-      ? { type: 'open_url', url: action.url, [TASK_ACTION_OPEN_IN_KEY]: 'browser' }
-      : { type: 'open_url', url: action.url }
+    return action.openIn === 'obsidian'
+      ? { type: 'open_url', url: action.url }
+      : { type: 'open_url', url: action.url, [TASK_ACTION_OPEN_IN_KEY]: action.openIn }
   })
 }
 
@@ -142,13 +147,14 @@ export function isOpenableTaskActionUrl(url: string): boolean {
 }
 
 /**
- * Who opens `url`: Obsidian (window.open) or the OS. "Open in" only decides
- * for web links. obsidian:// stays in Obsidian. App links (zoommtg:, …) go to
- * the OS, since Obsidian's Web viewer launches nothing for them.
+ * Who opens `url`: Obsidian (window.open, or a split to the right) or the OS.
+ * "Open in" only decides for web links. obsidian:// stays in Obsidian. App
+ * links (zoommtg:, …) go to the OS, since Obsidian's Web viewer launches
+ * nothing for them.
  */
-export function resolveTaskActionOpener(url: string, openIn: TaskActionOpenIn): "obsidian" | "os" {
+export function resolveTaskActionOpener(url: string, openIn: TaskActionOpenIn): "obsidian" | "right" | "os" {
   const scheme = taskActionUrlScheme(url)
-  if (scheme === "http" || scheme === "https") return openIn === "browser" ? "os" : "obsidian"
+  if (scheme === "http" || scheme === "https") return openIn === "browser" ? "os" : openIn
   if (scheme === "obsidian") return "obsidian"
   return "os"
 }

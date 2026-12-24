@@ -79,7 +79,19 @@ describe('open_in', () => {
     ).toEqual(['browser', 'obsidian', 'obsidian'])
   })
 
-  test('writes open_in only for the browser, so older notes stay unchanged', () => {
+  test('keeps right through a read and a write', () => {
+    const frontmatter: Record<string, unknown> = {
+      task_actions: [{ type: 'open_url', url: 'https://a.example', open_in: 'right' }],
+    }
+    const actions = readTaskActions(frontmatter)
+    expect(actions).toEqual([{ type: 'open_url', url: 'https://a.example', openIn: 'right' }])
+    applyTaskActionsToFrontmatter(frontmatter, actions)
+    expect(frontmatter).toEqual({
+      task_actions: [{ type: 'open_url', url: 'https://a.example', open_in: 'right' }],
+    })
+  })
+
+  test('leaves open_in out for the Obsidian default, so older notes stay unchanged', () => {
     const frontmatter: Record<string, unknown> = {}
     applyTaskActionsToFrontmatter(frontmatter, [
       { type: 'open_url', url: 'https://zoom.us/j/1', openIn: 'browser' },
@@ -148,6 +160,10 @@ describe('resolveTaskActionOpener', () => {
     ['https://zoom.us/j/1', 'obsidian', 'obsidian'],
     ['https://zoom.us/j/1', 'browser', 'os'],
     ['HTTP://example.com', 'browser', 'os'],
+    ['https://zoom.us/j/1', 'right', 'right'],
+    ['HTTP://example.com', 'right', 'right'],
+    ['zoommtg://zoom.us/join?confno=1', 'right', 'os'],
+    ['obsidian://open?vault=v&file=f', 'right', 'obsidian'],
     ['zoommtg://zoom.us/join?confno=1', 'obsidian', 'os'],
     ['zoommtg://zoom.us/join?confno=1', 'browser', 'os'],
     ['msteams://teams.microsoft.com/l/meetup-join/x', 'obsidian', 'os'],

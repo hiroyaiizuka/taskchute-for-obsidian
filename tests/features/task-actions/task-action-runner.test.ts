@@ -68,8 +68,8 @@ describe('TaskActionRunner', () => {
       { type: 'open_url', url: 'https://zoom.us/j/1', openIn: 'browser' },
       { type: 'open_url', url: 'https://a.example', openIn: 'obsidian' },
     ])
-    expect(host.openUrl).toHaveBeenNthCalledWith(1, 'https://zoom.us/j/1', 'browser')
-    expect(host.openUrl).toHaveBeenNthCalledWith(2, 'https://a.example', 'obsidian')
+    expect(host.openUrl).toHaveBeenNthCalledWith(1, 'https://zoom.us/j/1', 'browser', expect.anything())
+    expect(host.openUrl).toHaveBeenNthCalledWith(2, 'https://a.example', 'obsidian', expect.anything())
   })
 
   test('a slow AI start does not hold back the links after it', async () => {
