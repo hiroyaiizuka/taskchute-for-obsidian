@@ -79,7 +79,9 @@ export class ChatPane {
   readonly copied: string[] = []
   shared: SharedChat[] = []
   shells: 'supported' | 'unsupported' = 'supported'
-  replies = new Map<string, string>()
+  readonly replies = new Map<string, string>()
+  /** What becomes of the task a past chat was of: undefined when it was of none, null when it did not start. */
+  taskOutcome: undefined | null
   view!: ChatView
   private readonly changed = new Set<(record: AiRunRecord, change: string) => void>()
   private sharedChanged = (): void => undefined
@@ -213,9 +215,9 @@ export class ChatPane {
     return Array.from(this.runs.values()).filter(({ host, status }) => host === 'shell' && ['running', 'stopping'].includes(status)).map(({ id }) => id)
   }
 
-  addRun(id: string, text = id): FakeTalk {
+  addRun(id: string, text = id, sessionId = `session of ${id}`): FakeTalk {
     this.runs.set(id, { id, host: 'claude', mode: 'chat', status: 'running', taskPath: '', taskName: text, events: [], startedAt: 1 })
-    const made = talk(`session of ${id}`, text ? [question(text)] : [])
+    const made = talk(sessionId, text ? [question(text)] : [])
     this.talks.set(id, made)
     return made
   }
@@ -231,7 +233,7 @@ export class ChatPane {
       settings: () => ({ aiTaskEnabledHosts: ['claude'] }) as ReturnType<ChatViewHost['settings']>,
       resumeTask: async () => {
         await this.waits.of('task')
-        return undefined
+        return this.taskOutcome
       },
       stop: (record) => Promise.resolve(this.manager.stopRun(record.id)),
       openSettings: () => undefined,
@@ -275,8 +277,8 @@ export class ChatPane {
       closeViewedConversation: endViewed,
       resumeAgentSession: async ({ sessionId, name }: { sessionId: string; name: string }) => {
         await this.waits.of(`resume ${sessionId}`)
-        this.addRun(`run of ${sessionId}`, name).sessionId = sessionId
-        endViewed()
+        this.addRun(`run of ${sessionId}`, name, sessionId)
+        if (viewed?.sessionId === sessionId) endViewed()
         return this.runs.get(`run of ${sessionId}`)
       },
       startAgentSession: async ({ prompt }: { prompt: string }) => {

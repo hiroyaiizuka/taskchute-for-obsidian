@@ -137,7 +137,6 @@ export class ChatComposer {
     this.attachments = [...draft.attachments, ...this.attachments]
     this.renderAttachments()
     this.changed()
-    this.focus()
   }
 
   /** What is being written, to go on with it in another chat. */

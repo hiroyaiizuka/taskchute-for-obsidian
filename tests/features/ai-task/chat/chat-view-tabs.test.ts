@@ -58,6 +58,110 @@ describe('a terminal that ends by itself', () => {
   })
 })
 
+describe('a message that starts a past chat again', () => {
+  const sentTo = (run: string): string[] | undefined => pane.talks.get(run)?.sent
+
+  /** Where the person goes while the AI starts. */
+  const elsewhere = {
+    'a terminal': () => pane.pick('New terminal'),
+    'another chat': () => pane.openPast('B'),
+    'the list': () => pane.showList(),
+  }
+  const places = Object.keys(elsewhere) as (keyof typeof elsewhere)[]
+
+  test.each(places)('leaves %s on screen, and its chat goes on in its own tab', async (place) => {
+    await pane.openPast('A')
+    const start = pane.waits.hold('resume A')
+    await pane.send('go on with A')
+    await elsewhere[place]()
+    const { screen, tabs } = pane
+    const { activeElement } = document
+
+    await start()
+    expect(sentTo('run of A')).toEqual(['go on with A'])
+    expect(pane.screen).toBe(screen)
+    expect(pane.tabs).toEqual(tabs)
+    expect(document.activeElement).toBe(activeElement)
+
+    const looked = pane.looked.length
+    await pane.press('A')
+    expect(pane.screen).toBe('chat A')
+    expect(pane.looked).toHaveLength(looked)
+    await pane.send('more')
+    expect(sentTo('run of A')).toEqual(['go on with A', 'more'])
+  })
+
+  test('two of them that start in the other order each get their own', async () => {
+    await pane.openPast('A')
+    const startA = pane.waits.hold('resume A')
+    await pane.send('for A')
+    await pane.openPast('B')
+    const startB = pane.waits.hold('resume B')
+    await pane.send('for B')
+    pane.write('half for B')
+    await startB()
+    await startA()
+    expect([sentTo('run of A'), sentTo('run of B')]).toEqual([['for A'], ['for B']])
+    expect(pane.screen).toBe('chat B')
+    expect(pane.input.value).toBe('half for B')
+  })
+
+  const failures = {
+    'the AI does not start': { wait: 'resume A', outcome: undefined, error: new Error('no') },
+    'its task is busy': { wait: 'task', outcome: null, error: undefined },
+  } as const
+
+  describe.each(Object.keys(failures) as (keyof typeof failures)[])('that comes to nothing, as %s', (why) => {
+    const { wait, outcome, error } = failures[why]
+    let fail: () => Promise<void>
+
+    beforeEach(async () => {
+      await pane.openPast('A')
+      const answer = pane.waits.hold(wait)
+      pane.taskOutcome = outcome
+      fail = () => answer(error)
+      await pane.send('for A')
+    })
+
+    test('comes back before what was written since', async () => {
+      pane.write('half')
+      await fail()
+      expect(pane.input.value).toBe('for A\nhalf')
+    })
+
+    test.each(places)('waits in its own tab while %s is on screen', async (place) => {
+      await elsewhere[place]()
+      if (place === 'another chat') pane.write('half for B')
+      const { screen } = pane
+      const { activeElement } = document
+      await fail()
+      expect(pane.screen).toBe(screen)
+      expect(document.activeElement).toBe(activeElement)
+      if (place === 'another chat') expect(pane.input.value).toBe('half for B')
+      await pane.press('A')
+      expect(pane.input.value).toBe('for A')
+    })
+
+    test('is told of when its tab was closed, and is there when the chat is opened again', async () => {
+      await pane.press('A', 'close')
+      await fail()
+      expect(said()).toContain('Your message to “A” was not sent. It is still there when you open the chat again.')
+      await pane.openPast('A')
+      expect(pane.input.value).toBe('for A')
+    })
+  })
+
+  test('goes on when the pane is closed meanwhile', async () => {
+    await pane.openPast('A')
+    const start = pane.waits.hold('resume A')
+    await pane.send('for A')
+    await pane.close()
+    await start()
+    expect(sentTo('run of A')).toEqual(['for A'])
+    await pane.open()
+  })
+})
+
 describe('what runs in a terminal', () => {
   const questions = (): unknown[] => asked.mock.calls.map(([, { title }]) => title)
 

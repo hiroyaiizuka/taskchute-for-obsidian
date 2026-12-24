@@ -1740,6 +1740,7 @@ export const ja = {
     severalLines: "このシェルでは入れたとたんに動くので、代わりにコピーしました。準備ができたら貼り付けてください。",
     closeTerminalConfirm: "「{name}」を止めて閉じますか",
     closeTerminalStops: "このターミナルでまだ動いています。閉じると止まります。",
+    notSent: "「{name}」に送れませんでした。会話を開き直すと、書いた文が残っています。",
     thisScreen: "この画面",
     all: "すべて",
     projects: "プロジェクト",

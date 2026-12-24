@@ -89,6 +89,8 @@ interface ChatTab {
   item?: AgentSessionListItem
   /** What was being written when another tab was opened. */
   draft?: ChatDraft
+  /** While a past chat is being started again. */
+  resuming?: boolean
 }
 
 /** A terminal that runs; its id is that of its run. */
@@ -112,6 +114,8 @@ export class ChatView extends ItemView {
   private tabs: (ChatTab | TerminalTab)[] = []
   /** The tab of `conversation`. */
   private chatTab: ChatTab | null = null
+  /** Closed tabs whose chat has a message that may come back; it is there when the chat is opened again. */
+  private closed: ChatTab[] = []
   private readonly terminals = new Map<string, TerminalPane>()
   /** The terminal on screen, over the chat. */
   private terminal: string | null = null
@@ -130,8 +134,6 @@ export class ChatView extends ItemView {
   /** The next draw of the list reads the agents' files again. */
   private rereads = false
   private readonly currentScreen: CurrentChatScreen
-  /** While a past chat is being started again. */
-  private resuming = false
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -370,6 +372,7 @@ export class ChatView extends ItemView {
       this.leaveChat()
       if (covered) this.contentEl.addClass('is-chat')
     }
+    if (tab.kind === 'chat' && tab.resuming) this.closed.push(tab)
     const next = this.chatTab ?? this.tabs[at] ?? this.tabs[at - 1]
     if (!onScreen) this.drawTabs()
     else if (next) void this.openTab(next.id)
@@ -380,6 +383,7 @@ export class ChatView extends ItemView {
     for (const pane of this.terminals.values()) pane.destroy()
     this.terminals.clear()
     this.tabs = []
+    this.closed = []
     this.hideTerminal()
   }
 
@@ -393,11 +397,10 @@ export class ChatView extends ItemView {
     const runId = shown.kind === 'run' ? shown.runId : undefined
     const sessionId = conversation.sessionId ?? (shown.kind === 'past' ? shown.chat.sessionId : undefined)
     const isIt = (tab: ChatTab): boolean => (runId !== undefined && tab.runId === runId) || (sessionId !== undefined && tab.host === conversation.host && tab.sessionId === sessionId)
-    let tab = this.tabs.find((each): each is ChatTab => each.kind === 'chat' && isIt(each))
-    if (!tab) {
-      tab = { kind: 'chat', id: runId ?? `${conversation.host}:${sessionId ?? ''}`, host: conversation.host, title: '' }
-      this.tabs.push(tab)
-    }
+    let tab = [...this.tabs, ...this.closed].find((each): each is ChatTab => each.kind === 'chat' && isIt(each))
+    tab ??= { kind: 'chat', id: runId ?? `${conversation.host}:${sessionId ?? ''}`, host: conversation.host, title: '' }
+    if (!this.tabs.includes(tab)) this.tabs.push(tab)
+    this.closed = this.closed.filter((each) => each !== tab)
     return Object.assign(tab, { runId, sessionId, item: shown.kind === 'past' ? shown.chat.item : undefined })
   }
 
@@ -424,7 +427,7 @@ export class ChatView extends ItemView {
 
   private drawnChat(tab: ChatTab): PaneTab {
     const conversation = tab === this.chatTab ? this.conversation : tab.runId !== undefined ? this.manager?.getConversation(tab.runId) : undefined
-    const busy = conversation?.phase.kind === 'working' || conversation?.phase.kind === 'opening' || (tab === this.chatTab && this.resuming)
+    const busy = conversation?.phase.kind === 'working' || conversation?.phase.kind === 'opening' || tab.resuming
     const live = tab.runId !== undefined && conversation && conversation.phase.kind !== 'ended'
     const state = conversation?.needsUser ? 'waiting' : busy ? 'working' : live ? 'idle' : 'none'
     return { id: tab.id, title: tab.title, tooltip: `${tab.title}\n${chatAgentName(tab.host)}`, state }
@@ -729,11 +732,21 @@ export class ChatView extends ItemView {
 
   private show(shown: Shown, conversation: ChatConversation): void {
     const tab = this.tabOf(shown, conversation)
+    const isBeingWritten = tab.draft !== undefined
+    this.fill(tab, shown, conversation)
+    this.hideTerminal()
+    this.contentEl.addClass('is-chat')
+    this.draw()
+    this.screen?.messages.showEnd()
+    if (isBeingWritten) this.screen?.composer.focus()
+    this.list?.render()
+  }
+
+  /** Puts the chat in the pane, also under a terminal or beside the list, which stay as they are. */
+  private fill(tab: ChatTab, shown: Shown, conversation: ChatConversation): void {
     if (this.conversation !== conversation) {
-      const { chatTab: left } = this
-      const draft = this.screen?.composer.draft
+      const hadFocus = this.chatEl.contains(this.chatEl.doc.activeElement)
       this.leaveChat()
-      if (left && left !== tab && draft && (draft.text !== '' || draft.attachments.length > 0)) left.draft = draft
       this.conversation = conversation
       this.chatTab = tab
       this.unwatchConversation = conversation.onChange(() => this.scheduleDraw())
@@ -741,18 +754,17 @@ export class ChatView extends ItemView {
       this.buildChat(conversation)
       if (tab.draft) this.screen?.composer.restore(tab.draft)
       tab.draft = undefined
+      if (hadFocus) this.screen?.composer.focus()
     }
     this.shown = shown
-    this.hideTerminal()
     // The history on screen is of a chat that ended: its agent is not needed.
     if (shown.kind === 'run') this.manager?.closeViewedConversation()
-    this.contentEl.addClass('is-chat')
-    this.draw()
-    this.screen?.messages.showEnd()
-    this.list?.render()
   }
 
+  /** What was being written stays with its tab. */
   private leaveChat(): void {
+    const draft = this.screen?.composer.draft
+    if (this.chatTab && draft && (draft.text !== '' || draft.attachments.length > 0)) this.chatTab.draft = draft
     this.unwatchConversation?.()
     this.unwatchConversation = null
     if (this.screen) {
@@ -765,7 +777,6 @@ export class ChatView extends ItemView {
     this.chatTab = null
     this.elsewhere = null
     this.chatEl.empty()
-    this.contentEl.removeClass('is-chat')
   }
 
   private buildChat(conversation: ChatConversation): void {
@@ -886,7 +897,7 @@ export class ChatView extends ItemView {
     const { phase } = conversation
     const record = this.shownRecord()
     const cutOff = record !== undefined && wasCutOff(record) && phase.kind === 'ended'
-    const state = JSON.stringify([phase, cutOff, this.resuming])
+    const state = JSON.stringify([phase, cutOff, this.chatTab?.resuming])
     if (state === screen.drawnEnd) return
     screen.drawnEnd = state
     const { endEl } = screen.messages
@@ -899,7 +910,7 @@ export class ChatView extends ItemView {
       },
     }
     const ask = t('aiChat.interrupted.ask', 'Continue')
-    if (this.resuming || phase.kind === 'working' || (phase.kind === 'opening' && (this.shown?.kind === 'past' || hasMessages(conversation)))) {
+    if (this.chatTab?.resuming || phase.kind === 'working' || (phase.kind === 'opening' && (this.shown?.kind === 'past' || hasMessages(conversation)))) {
       workingRow(endEl, conversation)
     } else if (phase.kind === 'setup') setupCard(endEl, conversation, phase, cards)
     else if (phase.kind === 'signIn') signInCard(endEl, conversation, phase, cards)
@@ -920,7 +931,9 @@ export class ChatView extends ItemView {
       row.createSpan({ cls: 'ai-chat__queued-text', text: draft.text || draft.attachments.map(({ name }) => name).join(', ') })
       iconButton(row, 'pencil', t('aiChat.edit', 'Edit'), () => {
         const taken = conversation.unqueue(draft.id)
-        if (taken) this.screen?.composer.restore(taken)
+        if (!taken) return
+        this.screen?.composer.restore(taken)
+        this.screen?.composer.focus()
       })
       iconButton(row, 'x', t('aiChat.remove', 'Remove'), () => conversation.unqueue(draft.id))
     }
@@ -931,15 +944,15 @@ export class ChatView extends ItemView {
   }
 
   private async send(draft: ChatDraft): Promise<void> {
-    const { conversation, shown, manager } = this
-    if (!conversation || !shown || !manager) return
+    const { conversation, shown, manager, chatTab: tab } = this
+    if (!conversation || !shown || !manager || !tab) return
     this.screen?.messages.showEnd()
     if (shown.kind === 'run' && conversation.phase.kind !== 'ended') {
       conversation.send(draft)
       return
     }
     const { sessionId } = conversation
-    if (this.resuming || sessionId === undefined) {
+    if (tab.resuming || sessionId === undefined) {
       this.screen?.composer.restore(draft)
       return
     }
@@ -950,31 +963,43 @@ export class ChatView extends ItemView {
       shown.kind === 'past'
         ? { ...shown.chat, firstMessage }
         : { firstMessage,  host: conversation.host, sessionId, cwd: record?.cwd ?? manager.getSessionHistory()?.folder ?? '', title: titleOf(record?.taskName ?? '', conversation), ...(record?.taskPath ? { taskPath: record.taskPath } : {}) }
-    this.resuming = true
+    tab.resuming = true
     this.draw()
+    // What is on screen by the time it has started may be another tab.
+    let started: ChatConversation | undefined
     try {
       // The task it was of runs again, with its timer; otherwise it goes on by itself.
       const ofTask = this.shownOrigin().bot === undefined ? await this.host.resumeTask(chat) : undefined
       const next = ofTask === undefined ? await this.resumeAlone(chat) : ofTask
-      const started = next === null ? undefined : manager.getConversation(next)
-      if (next === null || !started) {
-        this.screen?.composer.restore(draft)
-        return
-      }
-      started.send(draft)
-      if (record?.status === 'interrupted') manager.releaseRun(record.id)
-      if (this.conversation === conversation) {
-        const typed = this.screen?.composer.draft
-        this.openRun(next)
-        if (typed) this.screen?.composer.restore(typed)
+      started = next === null ? undefined : manager.getConversation(next)
+      if (next !== null && started) {
+        started.send(draft)
+        if (record?.status === 'interrupted') manager.releaseRun(record.id)
+        Object.assign(tab, { runId: next, item: undefined })
+        if (tab === this.chatTab) this.fill(tab, { kind: 'run', runId: next, record: manager.getRun(next) }, started)
       }
     } catch (error) {
       notifyFailure(error)
-      this.screen?.composer.restore(draft)
-    } finally {
-      this.resuming = false
-      this.draw()
     }
+    tab.resuming = false
+    if (!started) this.giveBack(tab, draft)
+    this.draw()
+    this.drawTabs()
+  }
+
+  /** A message that was not sent is in its own chat again. */
+  private giveBack(tab: ChatTab, draft: ChatDraft): void {
+    if (tab === this.chatTab) {
+      this.screen?.composer.restore(draft)
+      if (this.selectedTab() === tab.id) this.screen?.composer.focus()
+      return
+    }
+    tab.draft = {
+      text: [draft.text, tab.draft?.text].filter(Boolean).join('\n'),
+      attachments: [...draft.attachments, ...(tab.draft?.attachments ?? [])],
+    }
+    if (!this.closed.includes(tab)) return
+    new Notice(t('aiChat.notSent', 'Your message to “{name}” was not sent. It is still there when you open the chat again.', { name: tab.title }))
   }
 
   private async resumeAlone(chat: PastChat): Promise<string | null> {
