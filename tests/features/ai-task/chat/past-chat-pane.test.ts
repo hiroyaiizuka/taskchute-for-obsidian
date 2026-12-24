@@ -1,4 +1,5 @@
 /** The pane, the manager and the conversations as they are: only the agents and their files are made up. */
+import { Notice } from 'obsidian'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import { AgentSessionHistory, type AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
 import { claudeSessions } from '@/features/ai-task/sessions/claudeSessions'
@@ -19,6 +20,7 @@ jest.mock('@/features/ai-task/ui/TerminalViewAdapter', () => jest.requireActual<
 const line = (type: 'user' | 'assistant', uuid: string, parentUuid: string | null, text: string) => ({
   type, uuid, parentUuid, cwd: '/vault', message: { id: uuid, role: type, content: [{ type: 'text', text }] },
 })
+const MORE = jsonl(line('user', 'c', 'b', 'elsewhere'), line('assistant', 'd', 'c', 'done'))
 const TALK = jsonl(line('user', 'a', null, 'asked'), line('assistant', 'b', 'a', 'answered'))
 
 const past = (title: string, host: 'claude' | 'cursor', n: number): AgentSessionListItem => {
@@ -37,6 +39,8 @@ class RealPane extends ChatPane {
     ['/vault'],
   )
   readonly agents: FakeAcpClient[] = []
+  /** The answer in a chat that only its agent can show. */
+  answer = 'said again'
   private readonly device = new Device()
 
   constructor() {
@@ -60,7 +64,7 @@ class RealPane extends ChatPane {
       await this.waits.of('load')
       client.sessions.push(id)
       client.events.onUpdate({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'asked' } })
-      client.events.onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'said again' } })
+      client.events.onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: this.answer } })
       return { replayed: true }
     }
   }
@@ -103,6 +107,7 @@ let pane: RealPane
 beforeEach(async () => {
   jest.useFakeTimers({ doNotFake: ['Date'] })
   document.body.empty()
+  jest.mocked(Notice).mockClear()
   pane = new RealPane()
   await pane.open()
 })
@@ -181,6 +186,7 @@ describe('messages to a past chat are each in one place, in their order, whateve
       await pane.press(name)
     },
     'a new chat is started': () => pane.pick('Claude'),
+    'its tab is pressed': (name) => pane.press(name),
   }
   const ends = ['goes well, after', 'goes well, before', 'goes badly, after', 'goes badly, before', 'does not end, with'] as const
   const cases = Object.keys(moments).flatMap((moment) => ends.flatMap((end) => Object.keys(actions).flatMap((action) => ['one', 'one two'].map((sent) => [moment, end, action, sent] as const))))
@@ -219,5 +225,95 @@ describe('messages to a past chat are each in one place, in their order, whateve
     expect(found()).toEqual(sent)
     const isOver = !end.startsWith('goes well') || action.includes('off')
     expect(pane.given).toEqual(isOver ? sent.slice(0, pane.given.length) : sent.filter((text) => !waiting.includes(text)))
+  })
+})
+
+describe('a past chat that went on elsewhere is shown as it is now', () => {
+  /** What is on screen before and after, and how it goes on. Replies of the file are drawn as Markdown, which is made up here. */
+  const kinds: Record<string, { name: Name; before: string[]; after: string[]; goOn(): void; agents: number }> = {
+    'read from its file': {
+      name: 'A',
+      before: ['asked'],
+      after: ['asked', 'elsewhere'],
+      goOn: () => pane.files.append(chats.A.path, MORE, 2),
+      agents: 0,
+    },
+    'said by its agent': {
+      name: 'Closed',
+      before: ['asked', 'said again'],
+      after: ['asked', 'said with more'],
+      goOn: () => {
+        pane.answer = 'said with more'
+        pane.files.touch(chats.Closed.path, 2)
+      },
+      agents: 1,
+    },
+  }
+  const ways: Record<string, (name: Name) => Promise<void>> = {
+    'opened from the list': async (name) => {
+      await pane.showList()
+      await pane.openPast(name)
+    },
+    'pressed there': (name) => pane.press(name),
+    'pressed under a terminal': async (name) => {
+      await pane.pick('New terminal')
+      await pane.press(name)
+    },
+  }
+  const said = (): (string | undefined)[] => (pane.view as unknown as { conversation: { items: { text?: string }[] } }).conversation.items.map(({ text }) => text)
+  const cases = Object.keys(kinds).flatMap((kind) => Object.keys(ways).map((way) => [kind, way] as const))
+
+  test.each(cases)('%s, when it is %s', async (kind, way) => {
+    const { name, before, after, goOn, agents } = kinds[kind]
+    await pane.openPast(name)
+    expect(said()).toEqual(expect.arrayContaining(before))
+    pane.write('half')
+    goOn()
+    const load = pane.waits.hold('load')
+    await ways[way](name)
+    await settle(100)
+    expect(pane.screen).toBe(`chat ${name}`)
+    // Never empty while its agent says it again.
+    expect(said()).toEqual(expect.arrayContaining(agents > 0 ? before : after))
+    await load()
+    await settle(100)
+    expect(said()).toEqual(expect.arrayContaining(after))
+    expect(said()).not.toContain('said again')
+    expect(pane.input.value).toBe('half')
+    expect(pane.agents).toHaveLength(agents * 2)
+  })
+
+  test.each(Object.keys(kinds))('%s, but is left as it is when it did not go on', async (kind) => {
+    const { name, agents } = kinds[kind]
+    await pane.openPast(name)
+    const { input } = pane
+    for (const way of Object.values(ways)) await way(name)
+    await settle(100)
+    expect(pane.input).toBe(input)
+    expect(pane.agents).toHaveLength(agents)
+  })
+
+  test('also when something is sent while its agent says it again', async () => {
+    await pane.openPast('Closed')
+    kinds['said by its agent'].goOn()
+    const load = pane.waits.hold('load')
+    await pane.press('Closed')
+    await pane.send('one')
+    await settle(100)
+    expect(said()).toEqual(['asked', 'said again', 'one'])
+    await load()
+    await settle(100)
+    expect(said()).toEqual(['asked', 'said with more', 'one'])
+    expect(pane.given).toEqual(['one'])
+  })
+
+  test('its tab stays, and it is said that it is gone, when its file is', async () => {
+    await pane.openPast('A')
+    pane.files.remove(chats.A.path)
+    await pane.press('A')
+    await settle(100)
+    expect(pane.screen).toBe('chat A')
+    expect(said()).toEqual(['asked', 'answered'])
+    expect(jest.mocked(Notice).mock.calls).toEqual([['This chat can no longer be found (its file or folder is gone).']])
   })
 })
