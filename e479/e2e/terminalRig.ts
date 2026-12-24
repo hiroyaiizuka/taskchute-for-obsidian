@@ -187,7 +187,7 @@ function freePort(): Promise<number> {
 function killTree(child: ChildProcess): void {
   if (child.pid === undefined) return
   try {
-    if (isWindows) execFileSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" })
+    if (isWindows) execFileSync("taskkill", ["/pid", String(child.pid), "/F"], { stdio: "ignore" })
     else process.kill(-child.pid, "SIGKILL")
   } catch {
     // Already gone.
