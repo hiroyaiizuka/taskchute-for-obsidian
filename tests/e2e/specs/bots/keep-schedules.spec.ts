@@ -45,9 +45,14 @@ test("a schedule is added, edited, turned off and deleted, each a note of its ow
   await modal.getByRole("button", { name: "Save" }).click()
   const renamed = section(page).locator(".bot-row", { hasText: "Weekly report" })
   await expect(renamed).toContainText("Friday 17:00")
-  await renamed.locator(".checkbox-container").click()
+  await renamed.getByRole("button", { name: "More" }).click()
+  await page.locator(".menu-item", { hasText: "Pause" }).click()
   await expect(renamed).toContainText("Off")
   expect(text("Weekly report.md")).toContain("enabled: false")
+  await renamed.getByRole("button", { name: "More" }).click()
+  await page.locator(".menu-item", { hasText: "Resume" }).click()
+  await expect(renamed).not.toContainText("Off")
+  expect(text("Weekly report.md")).toContain("enabled: true")
 
   // One of the first three can go too.
   await section(page).locator('[data-job="patrol"]').getByRole("button", { name: "More" }).click()
