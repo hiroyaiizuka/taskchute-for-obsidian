@@ -19,6 +19,7 @@ describePty('Ctrl+C in a terminal', () => {
   let dir: string
   let terminal: ChildProcess
   let output: string
+  let isClosed: boolean
 
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'taskchute-ctrl-c-'))
@@ -29,12 +30,13 @@ describePty('Ctrl+C in a terminal', () => {
   })
 
   afterEach(async () => {
-    const closed = new Promise((resolve) => terminal.once('close', resolve))
-    if (terminal.exitCode === null && terminal.signalCode === null && terminal.pid !== undefined) {
-      process.kill(-terminal.pid, 'SIGKILL')
-      await closed
-    }
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    // Not killed: the shell would still be writing its files into `dir`.
+    type('exit\r')
+    await until(() => isClosed, 5_000).catch(() => {
+      if (terminal.pid !== undefined) process.kill(-terminal.pid, 'SIGKILL')
+    })
+    await until(() => isClosed)
+    fs.rmSync(dir, { recursive: true, force: true })
   })
 
   function open(launch: { binaryPath: string; args: string[] }): void {
@@ -50,6 +52,8 @@ describePty('Ctrl+C in a terminal', () => {
       cwd: dir,
       env: { HOME: dir, ZDOTDIR: dir, ENV: path.join(dir, '.profile'), PATH: process.env.PATH, TERM: 'xterm-256color', LANG: 'C', BASH_SILENCE_DEPRECATION_WARNING: '1', HISTFILE: '/dev/null' },
     })
+    isClosed = false
+    terminal.once('close', () => (isClosed = true))
     terminal.stdin?.on('error', () => undefined)
     terminal.stdout?.setEncoding('utf8').on('data', (text: string) => {
       output += text
