@@ -1,0 +1,10 @@
+[
+  {"kind":"user","text":"圧縮の前の1つ目です。品書きを読んでください。","attachments":[]},
+  {"kind":"tool","callId":"exec-00000000-0000-4000-8000-000000000005","title":"Read file '/work/vault/menu.md'","toolKind":"read","status":"completed","content":[]},
+  {"kind":"reply","text":"読みました（圧縮の前）。"},
+  {"kind":"user","text":"圧縮の前の2つ目です。値段は税込みですか。","attachments":[]},
+  {"kind":"reply","text":"はい、税込みです（圧縮の前）。"},
+  {"kind":"tool","callId":"00000000-0000-4000-8000-000000000010","title":"Compact conversation","toolKind":"think","status":"completed","content":[]},
+  {"kind":"user","text":"圧縮の後の1つ目です。続けられますか。","attachments":[]},
+  {"kind":"reply","text":"はい、続けられます（圧縮の後）。"}
+]

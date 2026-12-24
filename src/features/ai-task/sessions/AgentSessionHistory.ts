@@ -17,6 +17,7 @@
  * search does not wait for it. A search still extracts whatever is missing.
  */
 
+import type { SessionUpdate } from '@agentclientprotocol/sdk'
 import type { AiTaskHost } from '../types'
 import type { AgentSessionFile, AgentSessionSource, AgentSessionSummary, SessionFileSystem } from './AgentSessionTypes'
 import { SessionArchiveStore, sessionArchiveKey } from './SessionArchiveStore'
@@ -56,6 +57,14 @@ interface ConversationText {
   mtimeMs: number
   text: string
   lower: string
+}
+
+/** A session as its file holds it. */
+export interface RecordedConversation {
+  /** Another one when the file has changed. */
+  version: string
+  /** What the agent would replay; null when only the agent can tell. */
+  updates: readonly SessionUpdate[] | null
 }
 
 export interface AgentSessionPage {
@@ -241,6 +250,28 @@ export class AgentSessionHistory {
     } catch {
       return null
     }
+  }
+
+  /** The conversation of a session as its agent replays it, read from its file; null when the file is gone. */
+  async recordOf(session: Pick<AgentSessionSummary, 'host' | 'id' | 'path' | 'cwd'>): Promise<RecordedConversation | null> {
+    const stat = await this.fs.stat(session.path)
+    if (stat === null || stat.isDirectory) return null
+    const file = { host: session.host, id: session.id, path: session.path, size: stat.size, mtimeMs: stat.mtimeMs }
+    const version = await this.versionOf(session, stat)
+    const updates = await this.sources.get(session.host)?.conversationUpdates?.(this.fs, file, session.cwd)
+    return { version, updates: updates ?? null }
+  }
+
+  /** The `version` recordOf gives now, without reading the file; null when it is gone. */
+  async recordVersion(session: Pick<AgentSessionSummary, 'host' | 'path'>): Promise<string | null> {
+    const stat = await this.fs.stat(session.path)
+    return stat === null || stat.isDirectory ? null : this.versionOf(session, stat)
+  }
+
+  private async versionOf({ host, path }: Pick<AgentSessionSummary, 'host' | 'path'>, own: { size: number; mtimeMs: number }): Promise<string> {
+    const besidePath = this.sources.get(host)?.besidePath?.(path)
+    const beside = besidePath === undefined ? null : await this.fs.stat(besidePath)
+    return [own, beside].flatMap((stat) => (stat ? `${stat.size}:${stat.mtimeMs}` : [])).join(' ')
   }
 
   /**
