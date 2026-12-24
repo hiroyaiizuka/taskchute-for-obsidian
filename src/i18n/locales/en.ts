@@ -986,10 +986,10 @@ export const en = {
     tabs: {
       label: "What to show",
       tasks: "Tasks",
-      materials: "Materials",
+      materials: "Outputs",
     },
     materials: {
-      title: "Materials",
+      title: "Outputs",
       count: "{count}",
       pinned: "Pinned",
       pin: "Pin",
@@ -1000,9 +1000,9 @@ export const en = {
       projectNote: "Project note",
       madeBy: "Made by {agent}",
       filter: {
-        label: "Kind of material",
+        label: "Kind of output",
         notes: "Notes",
-        outputs: "Outputs",
+        outputs: "Made by AI",
         files: "Images and files",
       },
       relation: {

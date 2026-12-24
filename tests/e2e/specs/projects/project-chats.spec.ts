@@ -58,7 +58,7 @@ test("what a task's chat wrote is on top of the materials, and its card opens th
   await expect(rows).toHaveCount(1)
   await expect(rows).toContainText("HeadlinesDraft the page · Made by Claude Code")
   await page.locator(".project-materials__header button").click()
-  await page.locator(".menu-item", { hasText: "Outputs" }).click()
+  await page.locator(".menu-item", { hasText: "Made by AI" }).click()
   await expect(rows).toHaveCount(1)
   await page.screenshot({ path: testInfo.outputPath("outputs.png") })
 

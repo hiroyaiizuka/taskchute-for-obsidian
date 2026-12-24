@@ -982,23 +982,23 @@ export const ja = {
     tabs: {
       label: "表示する内容",
       tasks: "タスク",
-      materials: "資料",
+      materials: "成果物",
     },
     materials: {
-      title: "資料",
+      title: "成果物",
       count: "{count} 件",
       pinned: "ピン留め",
       pin: "ピン留めする",
       unpin: "ピン留めを外す",
       more: "さらに表示",
       pinFailed: "ピン留めを変えられませんでした。",
-      emptyFilter: "この種類の資料はありません。",
+      emptyFilter: "この種類の成果物はありません。",
       projectNote: "プロジェクトノート",
       madeBy: "{agent} が作った",
       filter: {
-        label: "資料の種類",
+        label: "成果物の種類",
         notes: "ノート",
-        outputs: "成果物",
+        outputs: "AI が作った",
         files: "画像・ファイル",
       },
       relation: {

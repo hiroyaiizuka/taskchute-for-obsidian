@@ -22,7 +22,7 @@ export interface MaterialsHost {
   open: (file: TFile) => void
 }
 
-/** A project's "Materials": the notes and files that go with it, the pinned ones on top. */
+/** A project's "Outputs": the notes and files that go with it, the pinned ones on top. */
 export class ProjectMaterialsTab {
   private filter: MaterialFilter = 'all'
   private limit = PAGE
@@ -39,9 +39,9 @@ export class ProjectMaterialsTab {
     private readonly host: MaterialsHost,
   ) {
     this.headerEl = root.createDiv({ cls: 'project-materials__header' })
-    this.headerEl.createSpan({ cls: 'project-materials__title', text: t('projectScreen.materials.title', 'Materials') })
+    this.headerEl.createSpan({ cls: 'project-materials__title', text: t('projectScreen.materials.title', 'Outputs') })
     this.countEl = this.headerEl.createSpan({ cls: 'project-materials__count' })
-    const label = t('projectScreen.materials.filter.label', 'Kind of material')
+    const label = t('projectScreen.materials.filter.label', 'Kind of output')
     this.filterButton = this.headerEl.createEl('button', {
       cls: 'clickable-icon project-screen__icon-button project-screen__filter',
       attr: { type: 'button', 'aria-label': label, title: label },
@@ -183,7 +183,7 @@ function filterLabel(filter: MaterialFilter): string {
     case 'all':
       return t('projectScreen.filter.all', 'All')
     case 'outputs':
-      return t('projectScreen.materials.filter.outputs', 'Outputs')
+      return t('projectScreen.materials.filter.outputs', 'Made by AI')
     case 'notes':
       return t('projectScreen.materials.filter.notes', 'Notes')
     case 'files':
