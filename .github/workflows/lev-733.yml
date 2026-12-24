@@ -11,7 +11,7 @@ concurrency:
   group: lev-733
   cancel-in-progress: false
 env:
-  BASE: 7ffd273d1d23dfecf156c4e585f7de1ef7c8a7e2
+  BASE: 4ed041c7e757ae404f2e50931d2f75b51f23929c
   # As it was reviewed
   FIRST: bea1e36b2e4b94eee1ff4b3bd93b13ef765e471a
   TZ: Asia/Tokyo
@@ -67,9 +67,12 @@ jobs:
             node -e 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); console.log("jest", process.argv[2], JSON.stringify({passed:r.numPassedTests,failed:r.numFailedTests,suitesThatDidNotRun:r.numRuntimeErrorTestSuites})); for (const t of r.testResults.flatMap((s)=>s.assertionResults)) if (t.status==="failed") console.log("  failed:", t.fullName)' "$PROOF/jest-$name.json" "$name" | tee -a "$PROOF/summary.txt"
           }
           failed_units() { node -p 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); r.numFailedTests+r.numRuntimeErrorTestSuites' "$PROOF/jest-$1.json"; }
-          use() { # commit
-            git checkout -q "$1" -- src styles.css
-            git diff --exit-code --stat "$1" -- src styles.css
+          CHANGED="src/features/ai-task/chat/ChatConversation.ts src/features/ai-task/ui/chat/ChatView.ts src/i18n/locales/en.ts src/i18n/locales/ja.ts"
+          # These are all that the pull request changes of the product.
+          test "$(git diff --name-only "$BASE" "$HEAD_SHA" -- src styles.css | sort | tr '\n' ' ')" = "$(echo $CHANGED | tr ' ' '\n' | sort | tr '\n' ' ')"
+          use() { # commit they are taken from
+            git checkout -q "$1" -- $CHANGED
+            git diff --exit-code --stat "$1" -- $CHANGED
           }
 
           for step in "before $BASE 5" "first $FIRST 5" "after $HEAD_SHA 20"; do
