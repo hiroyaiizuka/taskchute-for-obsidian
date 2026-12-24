@@ -155,7 +155,7 @@ export class Pane {
 
 /** An answer the disk, or a timer that is saved, still owes. */
 export interface Wait {
-  what: 'file' | 'instructions' | 'task start' | 'task stop'
+  what: 'file' | 'list' | 'instructions' | 'task start' | 'task stop'
   during: string
   answer(works: boolean): void
 }
@@ -403,12 +403,13 @@ export class World {
   private sourceOf(host: AiTaskHost): AgentSessionSource {
     const pathOf = (id: string): string => `/sessions/${id}.jsonl`
     return {
-      listFiles: () =>
-        Promise.resolve(
-          Array.from(this.sessions.values())
-            .filter((session) => session.host === host && session.said.length > 0)
-            .map(({ id, said, at }) => ({ host, id, path: pathOf(id), size: said.length, mtimeMs: at })),
-        ),
+      listFiles: async () => {
+        // Late only when it is read again as a chat is found gone.
+        if (this.holding === 'disk:no') await this.wait('list')
+        return Array.from(this.sessions.values())
+          .filter((session) => session.host === host && session.said.length > 0)
+          .map(({ id, said, at }) => ({ host, id, path: pathOf(id), size: said.length, mtimeMs: at }))
+      },
       lastMessageAt: (_fs, file) => Promise.resolve(file.mtimeMs),
       summarize: (_fs, { id, path }) => Promise.resolve({ host, id, path, cwd: VAULT, title: this.sessions.get(id)?.said[0]?.text ?? id }),
       resumeArgs: () => [],

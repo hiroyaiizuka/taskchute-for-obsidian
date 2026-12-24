@@ -56,6 +56,7 @@ const KEPT: readonly (readonly Step[])[] = [
   ['row:a', 'row:b', 'close'],
   ['new', 'write', 'row:a', 'pane:2', 'new:codex'],
   ['row:a', 'write', 'new', '~tab:0', 'disk:no'],
+  ['row:a', 'write', 'row:b', '~tab:0', '~disk:no', 'tab:1', 'disk', 'disk'],
 ]
 
 const env = (name: string, otherwise: number): number => Number(process.env[`CHAT_TABS_${name}`] ?? otherwise)

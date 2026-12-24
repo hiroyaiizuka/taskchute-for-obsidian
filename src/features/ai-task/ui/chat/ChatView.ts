@@ -830,7 +830,7 @@ export class ChatView extends ItemView {
     if (!manager || !found) return false
     if (!isThere) {
       notifyGone()
-      await this.list?.refresh()
+      void this.list?.refresh()
       return false
     }
     if (!isShown) return true

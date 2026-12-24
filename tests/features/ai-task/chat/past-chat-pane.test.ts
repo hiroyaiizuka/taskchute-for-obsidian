@@ -786,6 +786,22 @@ describe('what was being written in a past chat whose file is gone', () => {
     await settle(400)
     expect([pane.screen, pane.tabs]).toEqual(['chat B', ['A', 'B']])
   })
+
+  test.each<[string, () => Promise<void>, string]>([
+    ['another tab', () => pane.press('B'), 'chat B'],
+    ['the list', () => pane.showList(), 'list'],
+  ])('leaves %s on screen that is pressed while the list is read again', async (_what, press, screen) => {
+    const read = pane.waits.hold('list')
+    Object.assign((pane.view as unknown as { list: object }).list, { refresh: () => pane.waits.of('list') })
+    await pane.press('A')
+    await settle(100)
+    await press()
+    await read()
+    await settle(400)
+    expect([pane.screen, pane.tabs]).toEqual([screen, ['B', 'New chat']])
+    await pane.press('New chat')
+    expect(pane.input.value).toBe('half')
+  })
 })
 
 describe('what the user did not write', () => {
