@@ -262,6 +262,7 @@ export class AiRequestHandler {
     const atWork = () => currentRunId(run) === runId && (holdsTask(run) || run.status === 'stopped')
     const aiAtWork = () => atWork() && holdsTask(run) && run.status !== 'stopping'
     // A row can be played again while its AI stops: a run's own timer starts before its AI.
+    // One that joined the AI at work (▶) starts after it, and is refused here too.
     if (!aiAtWork() && Date.parse(timer.startTime) > currentTurnStartedAt(run)) return replaced()
     let timerStopped = false
     const stopped = () => {

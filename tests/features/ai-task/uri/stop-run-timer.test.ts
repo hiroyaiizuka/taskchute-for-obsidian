@@ -9,7 +9,7 @@
 import { TFile } from 'obsidian'
 import { AiTaskLinkSync } from '@/features/ai-task/services/AiTaskLinkSync'
 import { CLI_ENDED_AT } from '@/features/ai-task/services/cliExit'
-import type { AiRunRecord } from '@/features/ai-task/types'
+import type { AiRunMode, AiRunRecord } from '@/features/ai-task/types'
 import { createAiRequestHost } from '@/features/ai-task/uri/aiRequestHost'
 import { AiRequestHandler } from '@/features/ai-task/uri/AiRequestHandler'
 import { RunningTasksService, taskFromRunningRecord } from '@/features/core/services/RunningTasksService'
@@ -51,9 +51,10 @@ function now(seconds: number) {
   jest.setSystemTime(at(seconds))
 }
 
-beforeEach(async () => {
+async function setUp(mode: AiRunMode): Promise<void> {
   jest.useFakeTimers({ now: at(0), doNotFake: ['setTimeout', 'clearTimeout', 'setImmediate', 'nextTick', 'queueMicrotask'] })
   device = new Device(at(0))
+  device.mode = mode
   device.frontmatter.set(NOTE, AI)
   window = device.openWindow()
   files = new Map([[TIMERS, '[]']])
@@ -101,9 +102,11 @@ beforeEach(async () => {
     unavailableReason: () => null,
   })
   now(1)
-  run = await window.manager.startRun(taskFile(NOTE), { mode: 'headless', instanceId: 'iA' })
+  run = await window.manager.startRun(taskFile(NOTE), { mode, instanceId: 'iA' })
   childA = window.last
-})
+}
+
+beforeEach(() => setUp('headless'))
 
 afterEach(() => {
   jest.restoreAllMocks()
@@ -647,5 +650,124 @@ describe('stop-timer with runId', () => {
     expect(childA.killed).toEqual(['SIGTERM'])
     expect(left()).toEqual([])
     expect(logged()).toEqual([['iA', 90], ['iY', 86490]])
+  })
+})
+
+describe('a chat, stopped by its runId', () => {
+  const chat = () => window.manager.getConversation(run.id)!
+  const agentA = () => window.agents[0]
+  const stopAi = () => ask({ op: 'stop-ai', taskId: undefined })
+
+  beforeEach(async () => {
+    await setUp('chat')
+    await flush()
+  })
+
+  async function answered(): Promise<void> {
+    agentA().finish()
+    await flush()
+  }
+
+  /** What the chat is at when it is stopped, and what shows that it got there. */
+  const STATES: Array<[string, () => Promise<void> | void, () => unknown, unknown]> = [
+    ['while it answers', () => undefined, () => [chat().phase.kind, chat().needsUser], ['working', false]],
+    ['while it waits for the next message', answered, () => [chat().phase.kind, chat().needsUser], ['idle', false]],
+    ['while it asks for a permission', async () => {
+      void agentA().events.onPermission({
+        sessionId: 'session-1', toolCall: { toolCallId: 'write', title: 'Write' }, options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+      }, new AbortController().signal)
+      await flush()
+    }, () => [chat().phase.kind, chat().needsUser], ['working', true]],
+    ['after another message was sent to it', async () => {
+      await answered()
+      now(60)
+      chat().send({ text: 'Next', attachments: [] })
+      await flush()
+    }, () => [chat().phase.kind, agentA().prompts.length], ['working', 2]],
+    ['after its agent ended by itself', async () => {
+      agentA().die()
+      await flush()
+    }, () => [chat().phase.kind, agentA().isRunning], ['interrupted', false]],
+  ]
+
+  test.each(STATES)('%s, ends with its one timer', async (_when, reach, seen, expected) => {
+    const others = [
+      timer('iD', at(0)), timer('iY', at(0, YESTERDAY), { date: YESTERDAY }), timer('iA', at(0, YESTERDAY), { date: YESTERDAY }),
+    ]
+    show(...others, A)
+    await reach()
+    expect(seen()).toEqual(expected)
+    expect(run.status).toBe('running')
+    now(90)
+    expect(await stopTimer()).toMatchObject({
+      ok: true, runs: [{ runId: run.id, status: 'stopped', mode: 'chat' }], timers: [{ instanceId: 'iA', startedAt: iso(0) }],
+    })
+    expect(agentA().stopped).toBe(true)
+    expect(window.manager.getRuns()).toHaveLength(0)
+    expect(left()).toEqual(others.map(idOf))
+    expect(logged()).toEqual([['iA', 90]])
+    expect(await stopTimer()).toMatchObject(REPLACED)
+    expect(left()).toEqual(others.map(idOf))
+  })
+
+  test('stop-run-timer refuses another start, and stops the one it names', async () => {
+    show(A)
+    await answered()
+    now(90)
+    expect(await stopRunTimer({ timerStartedAt: iso(1) })).toMatchObject(REPLACED)
+    expect([run.status, agentA().stopped, left()]).toEqual(['running', false, [idOf(A)]])
+    expect(await stopRunTimer()).toMatchObject({ ok: true, runs: [{ runId: run.id }], timers: [{ instanceId: 'iA' }] })
+    expect([agentA().stopped, left(), logged()]).toEqual([true, [], [['iA', 90]]])
+  })
+
+  // It is over at once, unlike a process told to stop.
+  test('stopped by stop-ai before, its timer is left to the user', async () => {
+    show(A)
+    expect(await stopAi()).toMatchObject({ ok: true, runs: [{ status: 'stopped' }] })
+    now(90)
+    expect(await stopTimer()).toMatchObject(REPLACED)
+    expect([left(), logged()]).toEqual([[idOf(A)], []])
+    expect(await handler.handle({ requestId: 'request', op: 'stop-timer', taskId: TASK_ID })).toMatchObject({ ok: true, timers: [{ instanceId: 'iA' }] })
+    expect([left(), logged()]).toEqual([[], [['iA', 90]]])
+  })
+
+  test('closed before with its timer, it has nothing left to stop', async () => {
+    const other = timer('iD', at(0))
+    const view = show(A)
+    now(30)
+    await view.stopTaskOfRun(run)
+    window.manager.stopRun(run.id)
+    await flush()
+    expect(window.manager.getRuns()).toHaveLength(0)
+    expect(await stopTimer()).toMatchObject({ ok: true, reason: 'not_running', runs: [], timers: [] })
+    save(other)
+    expect(await stopTimer()).toMatchObject(REPLACED)
+    expect([left(), logged()]).toEqual([[idOf(other)], [['iA', 30]]])
+  })
+
+  test.each([['another row', 'iB'], ['the same row', 'iA']])('the chat started after it on %s goes on', async (_row, instanceId) => {
+    const view = show(A)
+    now(30)
+    await view.stopInstance(view.taskInstances[0])
+    await flush()
+    now(60)
+    await play(instanceId)
+    const next = await window.manager.startRun(taskFile(NOTE), { mode: 'chat', instanceId })
+    await flush()
+    now(90)
+    expect(await stopTimer()).toMatchObject(REPLACED)
+    expect([next.status, window.agents.map((agent) => agent.stopped)]).toEqual(['running', [true, false]])
+    expect(left()).toEqual([[TODAY, instanceId, iso(60)]])
+    expect(logged()).toEqual([['iA', 30]])
+  })
+
+  test.each([['another row', 'iB'], ['the same row', 'iA']])('%s played while its timer is logged is left alone', async (_row, instanceId) => {
+    show(A)
+    now(90)
+    during.append = () => play(instanceId)
+    expect(await stopTimer()).toMatchObject({ ok: true, timers: [{ instanceId: 'iA', startedAt: iso(0) }] })
+    expect(agentA().stopped).toBe(true)
+    expect(left()).toEqual([[TODAY, instanceId, iso(90)]])
+    expect(logged()).toEqual([['iA', 90]])
   })
 })
