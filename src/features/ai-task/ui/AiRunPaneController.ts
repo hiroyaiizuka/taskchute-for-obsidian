@@ -948,7 +948,7 @@ export class AiRunPaneController {
   openStartedRun(runId: string): void {
     // A terminal or a follow-up being typed in stays up; the run has its row in the sidebar.
     const activeElement = this.root?.ownerDocument.activeElement ?? null
-    if (activeElement === this.composerInput) return
+    if (activeElement === this.composerInput && !this.composerInput?.disabled) return
     for (const { terminalHost, lastStatus } of this.runViews.values()) {
       if (ACTIVE_STATUSES.has(lastStatus) && terminalHost?.contains(activeElement)) return
     }
