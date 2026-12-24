@@ -15,11 +15,11 @@ jobs:
       fail-fast: false
       matrix:
         # How often it is read too early differs from one machine to the next.
-        name: [pr517-1, pr517-2, pr517-3, pr517-4, pr517-5, pr517-6]
+        name: [pr517-1, pr517-2, pr517-3]
     env:
-      BASE: 7ffd273d1d23dfecf156c4e585f7de1ef7c8a7e2
+      # The test as #503 has it, and the plugin of #517.
+      BASE: cc0d1b3196c9f3128c28bf245bbddfdafbaa6474
       FIX: edb4ba7e0a86462bade99ec407af012b817a8537
-      BLOCKS: "4"
       ROUNDS: "10"
       TASKCHUTE_E2E_OBSIDIAN_VERSION: "1.13.7"
       TZ: Asia/Tokyo
