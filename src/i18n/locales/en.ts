@@ -16,6 +16,11 @@ export const en = {
     version: {
       name: "Version",
     },
+    file: {
+      restored: "The TaskChute settings file (data.json) was broken, so your settings were restored from the saved copy.",
+      unreadable: "TaskChute has not started. Its settings file (data.json) is broken, and there is no copy to restore.\n\nIf a sync is still running, wait a little and reopen Obsidian instead. The button below resets all TaskChute settings to their defaults, also on the devices you sync with.",
+      useDefaults: "Start with the default settings",
+    },
     storage: {
       baseLocationName: "Default storage location",
       baseLocationDesc: "Save task/log/review under the selected base.",

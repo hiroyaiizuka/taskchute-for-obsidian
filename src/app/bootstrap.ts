@@ -47,7 +47,7 @@ import type { AiTaskManager } from "../features/ai-task/services/AiTaskManager"
 import { createLicenseManager } from "../features/license"
 
 export async function prepareSettings(
-  plugin: TaskChutePlugin,
+  plugin: Pick<TaskChutePlugin, "loadData">,
 ): Promise<TaskChuteSettings> {
   const loaded = (await plugin.loadData() as Record<string, unknown> | undefined) ?? {}
   const settings = Object.assign(
