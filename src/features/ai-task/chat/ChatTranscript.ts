@@ -18,8 +18,8 @@ import { withoutUnseen } from './unseen'
 
 /** Something sent along with a message. */
 export type ChatAttachment =
-  /** `path` is in the vault. */
-  | { kind: 'note'; path: string; name: string }
+  /** A note, another file or a folder; `path` is in the vault. */
+  | { kind: 'note'; path: string; name: string; folder?: true }
   /** `data` is base64. */
   | { kind: 'image'; name: string; mimeType: string; data: string }
 

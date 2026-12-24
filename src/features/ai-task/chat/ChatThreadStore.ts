@@ -10,6 +10,12 @@ import type { AiTaskHost } from '../types'
 export const CHAT_THREADS_STORAGE_KEY = 'taskchute-plus.ai-chat-threads'
 const KEPT = 2000
 
+/** A note whose text an AI was given before the first message. */
+export interface PassedNote {
+  kind: 'goal' | 'instructions' | 'memory'
+  path: string
+}
+
 /** Vault paths of the notes a chat was started from. */
 export interface ChatOrigin {
   project?: string
@@ -18,8 +24,8 @@ export interface ChatOrigin {
   task?: string
   /** The folder of the Bot it is with. */
   bot?: string
-  /** The project's AI instructions, when they were handed over. */
-  instructions?: string
+  /** What was handed over; a goal path from its top. */
+  passed?: readonly PassedNote[]
 }
 
 export interface ChatThread extends ChatOrigin {
@@ -40,7 +46,8 @@ export interface ChatThreadStorage {
   saveLocalStorage?: (key: string, value: unknown) => void
 }
 
-const ORIGIN_KEYS = ['project', 'goal', 'task', 'bot', 'instructions'] as const
+const ORIGIN_KEYS = ['project', 'goal', 'task', 'bot'] as const
+const PASSED_KINDS: readonly unknown[] = ['goal', 'instructions', 'memory']
 
 export class ChatThreadStore {
   private readonly threads: Map<string, ChatThread>
@@ -69,11 +76,12 @@ export class ChatThreadStore {
     this.save()
   }
 
-  /** The note whose instructions were handed over in the end; undefined for none. */
-  passed(host: string, sessionId: string | undefined, instructions: string | undefined): void {
+  /** What was handed over in the end. */
+  passed(host: string, sessionId: string | undefined, passed: readonly PassedNote[] | undefined): void {
     const thread = this.find(host, sessionId)
-    if (!thread || thread.instructions === instructions) return
-    thread.instructions = instructions
+    if (!thread || JSON.stringify(thread.passed) === JSON.stringify(passed)) return
+    if (passed) thread.passed = passed
+    else delete thread.passed
     this.save()
   }
 
@@ -102,7 +110,7 @@ export class ChatThreadStore {
       const stored = this.storage.loadLocalStorage?.(CHAT_THREADS_STORAGE_KEY)
       const items = typeof stored === 'object' && stored !== null && 'threads' in stored ? stored.threads : undefined
       if (!Array.isArray(items)) return new Map()
-      return new Map(items.filter(isThread).map((thread) => [threadKey(thread.host, thread.sessionId), thread]))
+      return new Map(items.filter(isThread).map(withPassed).map((thread) => [threadKey(thread.host, thread.sessionId), thread]))
     } catch {
       return new Map()
     }
@@ -135,12 +143,29 @@ export function moveOrigin(origin: ChatOrigin, oldPath: string, path: string): b
     origin[key] = path + was.slice(oldPath.length)
     moved = true
   }
+  const follow = (was: string): string => (was === oldPath || was.startsWith(`${oldPath}/`) ? path + was.slice(oldPath.length) : was)
+  if (origin.passed?.some((note) => follow(note.path) !== note.path)) {
+    origin.passed = origin.passed.map((note) => ({ ...note, path: follow(note.path) }))
+    moved = true
+  }
   return moved
 }
 
 /** As the archive names a session, so that one key finds both. */
 export function threadKey(host: string, sessionId: string): string {
   return `${host}:${sessionId}`
+}
+
+/** As kept by 3.2.0-beta.14 and before, a chat only knew of the instructions. */
+function withPassed({ passed, instructions, ...thread }: ChatThread & { instructions?: unknown }): ChatThread {
+  const notes = (Array.isArray(passed) ? (passed as unknown[]) : [{ kind: 'instructions', path: instructions }]).filter(isPassedNote)
+  return notes.length > 0 ? { ...thread, passed: notes } : thread
+}
+
+function isPassedNote(value: unknown): value is PassedNote {
+  if (typeof value !== 'object' || value === null) return false
+  const { kind, path } = value as Record<string, unknown>
+  return PASSED_KINDS.includes(kind) && typeof path === 'string'
 }
 
 function isThread(value: unknown): value is ChatThread {

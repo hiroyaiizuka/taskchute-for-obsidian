@@ -2,6 +2,7 @@ import { setIcon } from 'obsidian'
 import type { TaskInstance } from '@/types'
 import { normalizeReminderTime } from '@/features/reminder/services/ReminderFrontmatterService'
 import type { ScopedTranslator } from '@/i18n'
+import type { DeleteChoice } from './deleteChoice'
 
 export interface TaskSettingsTooltipHost {
   tv: ScopedTranslator<'taskChuteView'>
@@ -9,10 +10,10 @@ export interface TaskSettingsTooltipHost {
   showScheduledTimeEditModal: (inst: TaskInstance) => void | Promise<void>
   showTaskMoveDatePicker: (inst: TaskInstance, anchor: HTMLElement) => void
   duplicateInstance: (inst: TaskInstance) => Promise<TaskInstance | void>
-  deleteRoutineTask: (inst: TaskInstance) => Promise<void>
-  deleteNonRoutineTask: (inst: TaskInstance) => Promise<void>
+  deleteRoutineTask: (inst: TaskInstance, choice: DeleteChoice) => Promise<void>
+  deleteNonRoutineTask: (inst: TaskInstance, choice: DeleteChoice) => Promise<void>
   hasExecutionHistory: (path: string) => Promise<boolean>
-  showDeleteConfirmDialog: (inst: TaskInstance) => Promise<boolean>
+  showDeleteConfirmDialog: (inst: TaskInstance) => Promise<DeleteChoice | null>
   showReminderSettingsDialog?: (inst: TaskInstance) => void
   showRecipeSelectModal?: (inst: TaskInstance) => void
   hasRecipeAssigned?: (inst: TaskInstance) => boolean
@@ -381,16 +382,16 @@ export default class TaskSettingsTooltipController {
     item.addEventListener('click', (event) => {
       event.stopPropagation()
       tooltip.remove()
-      void this.host.showDeleteConfirmDialog(inst).then(async (confirmed) => {
-        if (!confirmed) {
+      void this.host.showDeleteConfirmDialog(inst).then(async (choice) => {
+        if (!choice) {
           return
         }
 
         const hasHistory = await this.host.hasExecutionHistory(inst.task.path ?? '')
         if (inst.task.isRoutine || hasHistory) {
-          await this.host.deleteRoutineTask(inst)
+          await this.host.deleteRoutineTask(inst, choice)
         } else {
-          await this.host.deleteNonRoutineTask(inst)
+          await this.host.deleteNonRoutineTask(inst, choice)
         }
       })
     })

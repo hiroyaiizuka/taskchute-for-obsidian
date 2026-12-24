@@ -82,7 +82,8 @@ export class ProjectView extends ItemView {
   private readonly moving = new Set<string>()
   private readonly logs: ExecutionLogService
   private doneFilter: DoneFilter = 'today'
-  private headerEl: HTMLElement | null = null
+  /** Not `headerEl`: that is the header Obsidian gives the tab, which other plugins (Pane Relief, Hover Editor) add to. */
+  private screenHeaderEl: HTMLElement | null = null
   private goalEl: HTMLElement | null = null
   private boardEl: HTMLElement | null = null
   private materialsEl: HTMLElement | null = null
@@ -160,7 +161,7 @@ export class ProjectView extends ItemView {
     this.doneFilter = DONE_FILTERS.find((filter) => filter === stored) ?? 'today'
     this.contentEl.empty()
     this.contentEl.addClass('project-screen')
-    this.headerEl = this.contentEl.createDiv({ cls: 'project-screen__header' })
+    this.screenHeaderEl = this.contentEl.createDiv({ cls: 'project-screen__header' })
     this.goalEl = this.contentEl.createDiv({ cls: 'project-screen__goal' })
     this.renderTabs()
     this.boardEl = this.contentEl.createDiv({ cls: 'project-screen__board' })
@@ -277,7 +278,7 @@ export class ProjectView extends ItemView {
   private async refresh(): Promise<void> {
     const load = ++this.loads
     const file = this.projectFile()
-    if (this.closed || !this.headerEl) return
+    if (this.closed || !this.screenHeaderEl) return
     this.refreshTomorrow()
     if (!file) {
       this.renderHeader(null)
@@ -316,7 +317,7 @@ export class ProjectView extends ItemView {
   }
 
   private renderHeader(file: TFile | null): void {
-    const header = this.headerEl
+    const header = this.screenHeaderEl
     if (!header) return
     const name = file ? projectDisplayName(this.plugin, file) : null
     // Drawn again only when it changed: the ☰ panel or a focused button would go with it.
@@ -402,7 +403,7 @@ export class ProjectView extends ItemView {
       const button = tabs.createEl('button', {
         cls: 'ai-board-view-switch__segment',
         attr: { type: 'button', 'data-tab': tab },
-        text: tab === 'tasks' ? t('projectScreen.tabs.tasks', 'Tasks') : t('projectScreen.tabs.materials', 'Materials'),
+        text: tab === 'tasks' ? t('projectScreen.tabs.tasks', 'Tasks') : t('projectScreen.tabs.materials', 'Outputs'),
       })
       button.addEventListener('click', () => this.showTab(tab))
     }

@@ -121,7 +121,7 @@ class Run {
         world.broker.during = 'tab'
         world.holding = null
         this.before()
-        pane.tabs[at].el.querySelector<HTMLElement>('.ai-chat__open-tab-button')?.click()
+        pane.tabs[at].button?.click()
         await world.settle()
         this.follow({ wanted: { tab: id } }, 'tab')
         await world.pass(SETTLE_MS)
@@ -139,10 +139,11 @@ class Run {
     const { world } = this
     this.action = 'x'
     this.before()
+    while (world.pane?.isMiddle) world.panes.unshift(...world.panes.splice(-1))
     for (const shell of world.broker.alive) {
       const tab = world.pane?.tabs.find(({ id }) => id === shell.id)
       if (!tab || shell.stopAsked) continue
-      tab.el.querySelector<HTMLElement>('.ai-chat__open-tab-close')?.click()
+      tab.close?.click()
       await world.pass(SETTLE_MS)
       if (world.confirm) await this.step('yes', this.at)
       if (!shell.stopAsked) this.tell('1:× does not stop it', shell.id)
@@ -167,10 +168,12 @@ class Run {
       for (const draft of this.drafts) if (!world.panes.includes(draft.pane) || name === 'off') draft.isGone = true
     }
     if (!pane) return
-    if (wanted !== undefined && world.manager) {
-      const isMade = wanted && 'madeBy' in wanted && wanted.madeBy === 'terminal' && pane.showsTerminal
-      this.wanted.set(pane, isMade ? { tab: pane.shown } : wanted)
-      this.wantedBy.set(pane, kindOf(name))
+    // A command of the middle goes to a terminal on the right.
+    const at = pane.isMiddle && command !== undefined ? world.rightPanes[0] : pane
+    if (at && wanted !== undefined && world.manager) {
+      const isMade = wanted && 'madeBy' in wanted && wanted.madeBy === 'terminal' && at.showsTerminal
+      this.wanted.set(at, isMade ? { tab: at.shown } : wanted)
+      this.wantedBy.set(at, name)
     }
     if (closed !== undefined) this.closing = closed
     // The list, or the tab beside it, is what comes then.
@@ -181,7 +184,7 @@ class Run {
       this.wanted.set(pane, null)
       // One that was sent, but that its AI never got, is not closed with its row.
       const isRow = name === 'row:close' || name === 'yes'
-      for (const draft of this.drafts) if (this.isSame(draft.tab, this.closing)) draft.isGone = !(isRow && draft.isSent)
+      for (const draft of this.drafts) if (this.isSame(draft.tab, this.closing) && draft.pane.isMiddle === pane.isMiddle) draft.isGone = !(isRow && draft.isSent)
       this.closing = null
     }
     if (command !== undefined) this.commands.push({ text: command, at: Date.now() })
@@ -203,6 +206,8 @@ class Run {
       const chat = world.manager?.getConversation(id)?.sessionId
       if (chat) this.chatIds.set(id, chat)
     }
+    // A chat with a Bot keeps the id of its first run.
+    for (const { id, sessionId } of world.manager?.getChatThreads()?.list() ?? []) this.chatIds.set(id, sessionId)
     this.lookAtStops()
     this.lookAtWhatRan()
     this.lookAtAgents(isSettled)
@@ -210,7 +215,7 @@ class Run {
       this.lookAtDraft(pane)
       const wanted = this.wanted.get(pane)
       // Not while the new one still loads: an empty chat of before is not it.
-      const loads = world.waits.some(({ during }) => kindOf(during) === this.wantedBy.get(pane))
+      const loads = world.waits.some(({ during }) => during === this.wantedBy.get(pane))
       if (wanted && 'madeBy' in wanted && !loads && this.isMade(pane, wanted.madeBy)) this.wanted.set(pane, { tab: pane.shown })
     }
     // What comes late is there at once.
@@ -226,12 +231,16 @@ class Run {
 
   private hasAllTerminals(): boolean {
     const alive = this.world.broker.alive.map(({ id }) => id).sort().join()
-    return this.world.panes.every(({ tabs }) => tabs.filter(({ isTerminal }) => isTerminal).map(({ id }) => id).sort().join() === alive)
+    return this.world.rightPanes.every(({ tabs }) => tabs.filter(({ isTerminal }) => isTerminal).map(({ id }) => id).sort().join() === alive)
   }
 
   /** 1: a tab for every terminal that runs, and none for another. */
-  private lookAtTerminals({ tabs }: Pane): void {
+  private lookAtTerminals({ tabs, isMiddle, el }: Pane): void {
     if (!this.world.manager) return
+    if (isMiddle) {
+      if (el.querySelector('.ai-chat__terminal')) this.tell('1:a terminal in the middle', '')
+      return
+    }
     const { alive } = this.world.broker
     // The row is drawn a moment after the last change, and a title that counts up is one after another.
     const counts = alive.some(({ program }) => program?.name === 'make') ? ' and a title counts up' : ''
@@ -244,11 +253,12 @@ class Run {
     for (const id of open) if (!alive.some((shell) => shell.id === id)) this.tell(`1:a tab without its terminal${counts ? ' while a title counts up' : ''}`, id, id)
   }
 
-  /** 2: an AI goes on without its tab, and is in the list; 8: one that was only looked at does not. */
+  /** 2: an AI goes on without its tab, but for × in the middle, and is in the list; 8: one that was only looked at does not. */
   private lookAtAgents(isSettled: boolean): void {
     const { world, action } = this
+    const isEnded = action.startsWith('x:') && world.pane?.isMiddle
     for (const process of this.aliveBefore) {
-      if (!process.isAlive && process.sent.length > 0 && !ENDS_AI.has(action) && !action.startsWith('late')) {
+      if (!process.isAlive && process.sent.length > 0 && !isEnded && !ENDS_AI.has(action) && !action.startsWith('late')) {
         this.tell(`2:the AI ended with ${kindOf(action)}`, process.session?.id ?? '')
       }
     }
@@ -258,7 +268,7 @@ class Run {
       const chat = process.session?.id
       if (!process.isAlive || chat === undefined) continue
       if (process.sent.length > 0) {
-        const isListed = world.panes.every((pane) =>
+        const isListed = world.rightPanes.every((pane) =>
           Array.from(pane.el.querySelectorAll<HTMLElement>('[data-run]')).some((row) => this.chatOf(row.dataset['run'] ?? '') === chat),
         )
         if (!isListed) this.tell('2:an AI that runs is not in the list', chat, chat)
@@ -375,7 +385,7 @@ class Run {
   }
 
   private isMade(pane: Pane, what: 'new' | 'terminal'): boolean {
-    return what === 'terminal' ? pane.showsTerminal : this.isEmptyChat(pane.shown) || this.wantedBy.get(pane) === 'bot'
+    return what === 'terminal' ? pane.showsTerminal : (pane.shown !== '' && this.isEmptyChat(pane.shown)) || this.wantedBy.get(pane) === 'bot'
   }
 
   /** 6: what was pressed last is on screen, and stays there. */
@@ -384,7 +394,7 @@ class Run {
     if (!wanted) return
     const { shown } = pane
     // It still waits for the disk itself.
-    if (this.world.waits.some(({ during }) => kindOf(during) === this.wantedBy.get(pane))) return
+    if (this.world.waits.some(({ during }) => during === this.wantedBy.get(pane))) return
     if ('madeBy' in wanted) {
       if (this.isMade(pane, wanted.madeBy)) this.wanted.set(pane, { tab: shown })
       else this.tellOfScreen(pane, wanted.madeBy)
@@ -405,7 +415,7 @@ class Run {
     this.wanted.set(pane, null)
     const isGone = this.isGoneChat(pane, wanted)
     // A chat that cannot be read is not opened, and the person is told.
-    if (isGone && this.isRefused) return
+    if (this.isRefused && (isGone || pane.shown === 'list')) return
     const kind = kindOf(this.action)
     const how = isGone && kind === 'tab' ? 'finds its chat gone' : 'takes the screen'
     this.tell(`6:${kind} ${how}${this.world.panes.length > 1 ? ' with two panes' : ''}`, `${pane.shown} instead of ${wanted}, that was pressed with ${this.wantedBy.get(pane)}`)

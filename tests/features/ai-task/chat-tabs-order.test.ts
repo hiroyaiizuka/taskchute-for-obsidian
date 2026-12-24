@@ -29,8 +29,8 @@ const KNOWN: readonly { key: string; steps: readonly Step[] }[] = [
   // A title that changes again and again keeps the row from being drawn.
   { key: '1:a tab without its terminal while a title counts up', steps: ['term', 'make', 'term', 'exit'] },
   { key: '1:no tab while it runs and a title counts up', steps: ['term', 'make', 'pane:2', 'term'] },
-  // A new chat in one pane ends the empty one of the other.
-  { key: '6:tab finds its chat gone with two panes', steps: ['row:a', 'new', 'pane:2', 'new:codex'] },
+  // A new chat in one pane ends the empty one of the other, where nothing is written in it and it is not on screen.
+  { key: '6:tab finds its chat gone with two panes', steps: ['new:course', 'row:a', 'pane:2', 'new:codex'] },
   { key: '6:late new takes the screen with two panes', steps: ['~new:course', 'pane:2', 'new'] },
   // xterm is given the old output again when it is drawn anew, and answers the questions in it.
   { key: '7:a program is answered again after open', steps: ['term', 'top', 'close'] },
@@ -46,18 +46,26 @@ const KEPT: readonly (readonly Step[])[] = [
   ['row:a', 'write', 'row:b', 'write', 'tab:0', 'send', 'tab:1', 'send', 'reply'],
   ['new', 'write', 'send', 'x:0', 'reply', 'row:live', 'write', 'send', 'reply'],
   ['new', 'write', 'send', 'agent ends', 'write', 'row:a', 'tab:0', 'card:go on', 'reply', 'send'],
+  ['new', 'write', 'send', 'agent ends', 'card:list'],
   ['new', 'write', 'send', 'reload', 'row:live', 'write', 'send', 'reply'],
   ['term', 'sleep', 'wait', 'x:0', 'no', 'x:0', 'yes'],
   ['term', 'sleep', 'close', 'open', 'tab:0', 'wait', 'x:0', 'yes'],
   ['term', 'term', 'key', 'reload', 'tab:1', 'key', 'close', 'open', 'tab:1', 'key', 'x:0'],
   ['term', 'key', 'pane:2', 'tab:0', 'key', 'pane:other', 'key'],
-  ['row:a', 'row:b', 'term', 'x:2', 'x:1'],
+  ['row:a', 'row:b', 'term', 'tab:0', 'tab:2', 'x:2', 'x:1'],
   ['row:a', 'row:b', 'x:0'],
   ['row:a', 'row:b', 'close'],
-  ['new', 'write', 'row:a', 'pane:2', 'new:codex'],
   ['row:a', 'write', 'new', '~tab:0', 'disk:no'],
   ['row:a', 'write', 'row:b', '~tab:0', '~disk:no', 'tab:1', 'disk', 'disk'],
   ['new', 'write', 'send', 'write', 'send', 'off', 'on', 'row:close'],
+  // A new chat in one pane leaves the one that is being written in the other.
+  ['new', 'write', 'row:a', 'pane:2', 'new:codex', 'pane:other', 'tab:0', 'send'],
+  ['new', 'write', 'row:a', 'middle', 'new', 'write', 'pane:other', 'tab:0', 'send', 'reply', 'pane:other', 'send'],
+  ['middle', 'new', 'write', 'past', 'past:first', 'pane:other', 'new', 'pane:other', 'tab:0', 'send'],
+  ['middle', 'new', 'write', 'send', 'reply', 'new', 'write', 'tab:0', 'write', 'tab:1', 'send', 'x:0', 'x:0', 'yes'],
+  ['middle', 'past', 'past:first', 'write', 'new', 'write', 'tab:0', 'send', 'reply', 'tab:1', 'new:codex', 'send'],
+  ['row:a', 'write', 'middle', 'past', 'past:first', 'write', 'put', 'pane:other', 'enter', 'tab:0', 'send', 'reply'],
+  ['middle', 'past', 'past:first', 'put', 'reload', 'close', 'middle', 'write', 'send'],
 ]
 
 const env = (name: string, otherwise: number): number => Number(process.env[`CHAT_TABS_${name}`] ?? otherwise)
@@ -75,6 +83,9 @@ const FAMILIES: Record<string, { first: Step[]; actions: Step[] }> = {
   'chats that are only looked at': { first: ['row:a'], actions: ['row:b', 'tab:0', 'x:1', 'close', 'open', 'list'] },
   'commands for a terminal': { first: ['row:b', 'term:plain'], actions: ['tab:0', 'put', 'row:a', '!sleep', 'enter', 'program ends'] },
   'terminals that end': { first: ['row:a', 'term:lingers', 'sleep', 'wait'], actions: ['x:1', 'yes', 'no', 'tab:0', 'put', 'program ends', 'exit', 'reload'] },
+  'chats in the middle and on the right': { first: ['new', 'write', 'row:a', 'write', 'middle'], actions: ['new', 'write', 'pane:other', 'new:course', 'tab:0', 'x:0', 'send'] },
+  'a chat with the Bot in both': { first: ['middle', 'new', 'write', 'open', 'bot'], actions: ['write', 'send', 'pane:other', 'new', 'new:codex', 'tab:0', 'x:0'] },
+  'commands of the middle': { first: ['row:a', 'write', 'middle', 'past', 'past:first'], actions: ['put', 'write', 'pane:other', 'tab:0', 'term', 'new', 'close'] },
   'AIs that go on': { first: ['new', 'write', 'send'], actions: ['reply', 'x:0', 'row:live', 'row:close', 'yes', 'row:b', 'close', 'open'] },
 }
 

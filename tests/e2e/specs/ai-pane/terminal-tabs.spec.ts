@@ -3,6 +3,7 @@ import path from "node:path"
 import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { botView, makeBot } from "../../helpers/bots"
 import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
 import { createNotes } from "../../helpers/vault"
 
@@ -65,6 +66,33 @@ test("a command of the AI is put in a terminal, and runs once Enter is pressed",
   expect(await tabNames(page), "an idle terminal is used again").toEqual(["Install tco", "Terminal"])
 })
 
+test("a command of a Bot in the middle is put in a terminal of the pane on the right, and the chat stays as it is", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  writePlainPrompt(home!)
+  await enableAiTasks(page, writeFakeAgent(home!, { turns: [[reply(ONE_LINE)]] }).cli)
+  await makeBot(page)
+  await botView(page).getByRole("button", { name: "Talk to the bot" }).click()
+  const middle = botView(page).locator(".ai-chat")
+  await input(page).fill("How do I see its version?")
+  await input(page).press("Enter")
+  await expect(putButtons(page)).toHaveCount(1, { timeout: 20_000 })
+  await input(page).fill("half written")
+
+  await putButtons(page).click()
+  const right = page.locator(".mod-right-split .ai-chat")
+  await expect(right.locator(".ai-chat__open-tab.is-active")).toHaveText("Terminal", { timeout: 20_000 })
+  await expect(right.locator(".ai-chat__terminal")).toBeVisible()
+  await expect.poll(() => screen(page), { timeout: 20_000 }).toContain('echo "tco')
+  await page.waitForTimeout(500)
+  expect(await screen(page), "it waits for Enter").not.toContain("tco 4.2.0")
+  await page.keyboard.press("Enter")
+  await expect.poll(() => screen(page), "the cursor is in the terminal").toContain("tco 4.2.0")
+
+  await expect(middle.locator(".ai-chat__terminal")).toHaveCount(0)
+  await expect(middle.locator('[data-kind="user"]')).toHaveText("How do I see its version?")
+  await expect(middle.locator(".ai-chat__input")).toHaveValue("half written")
+})
+
 test("closing a chat's tab leaves its AI task going, and closing a terminal that runs something asks first", async ({ obsidian, home }) => {
   const { page } = obsidian
   await startTask(page, home!, ONE_LINE)
@@ -105,15 +133,18 @@ test("turning AI off asks first while something runs in a terminal, and AI stays
 
   let settings = page
   let enabled = page.locator(".checkbox-container")
-  const openSettings = async (): Promise<void> => {
+  const openSettings = async (isFirst = false): Promise<void> => {
     // They can be a window of their own.
     const ownWindow = page.context().waitForEvent("page", { timeout: 5_000 }).catch(() => null)
-    await page.evaluate((id) => {
+    await page.evaluate(([id, isFirst]) => {
       const { licenseManager } = window.app.plugins.plugins[id] as { licenseManager: { syncFromServer: () => Promise<unknown> } }
       licenseManager.syncFromServer = () => Promise.resolve({ status: "active" })
       window.app.setting.open()
       window.app.setting.openTabById(id)
-    }, PLUGIN_ID)
+      // The rows were made as the plugin loaded, before the stubbed license.
+      const tab = window.app.setting.activeTab as { update?: () => void } | undefined
+      if (isFirst) tab?.update?.()
+    }, [PLUGIN_ID, isFirst] as const)
     settings = (await ownWindow) ?? page
     enabled = settings.locator(".setting-item", { hasText: "Enable AI tasks" }).locator(".checkbox-container")
     const pro = settings.locator(".setting-item", { hasText: "Pro settings" }).first()
@@ -127,7 +158,7 @@ test("turning AI off asks first while something runs in a terminal, and AI stays
     await openSettings()
   }
   const isAiThere = () => page.evaluate((id) => Boolean((window.app.plugins.plugins[id] as { aiTaskManager?: unknown }).aiTaskManager), PLUGIN_ID)
-  await openSettings()
+  await openSettings(true)
   await expect(enabled).toHaveClass(/is-enabled/)
   const question = async (): Promise<Locator> => {
     const places = [page, settings].map((each) => each.locator(".taskchute-confirm-modal"))

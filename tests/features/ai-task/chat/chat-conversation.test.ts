@@ -26,6 +26,19 @@ const withModes = (client: FakeAcpClient) => {
 }
 
 describe('ChatConversation', () => {
+  test('says what is left of the plan once it is open and when that changes, unless there is nothing in it', async () => {
+    const onQuota = jest.fn()
+    const status = (usedPercent: number) => ({ pools: [{ poolId: 'plan', state: 'available', meters: [{ meterId: 'weekly', usedPercent }] }] })
+    const { clients } = await started({ onQuota, setUp: (client) => (client.quota = status(10)) })
+    expect(onQuota.mock.calls).toEqual([[status(10)]])
+    clients[0].events.onQuota?.(status(20))
+    expect(onQuota).toHaveBeenLastCalledWith(status(20))
+
+    onQuota.mockClear()
+    await started({ onQuota, setUp: (client) => (client.quota = { pools: [] }) })
+    expect(onQuota).not.toHaveBeenCalled()
+  })
+
   test('shows the message at once, sends it when the agent is up, and logs what was said', async () => {
     const events: AiStreamEvent[] = []
     const { chat, clients } = fakeConversation({ onEvent: (event) => events.push(event) })
@@ -60,6 +73,67 @@ describe('ChatConversation', () => {
     await flush()
     expect(clients[0].lastPrompt).toBe('third')
     expect(chat.queue).toEqual([])
+  })
+
+  test('a waiting message goes to the agent while it works, once the user says so', async () => {
+    const { chat, clients } = await started({ setUp: (client) => (client.steering = async () => true) })
+    clients[0].say('Looking')
+    chat.send(text('second'))
+    chat.send(text('third'))
+    await chat.sendNow(chat.queue[0].id)
+    clients[0].say('Both, then.')
+    expect(clients[0].steered).toEqual([[{ type: 'text', text: 'second' }]])
+    expect(clients[0].cancelled).toBe(0)
+    expect(shown(chat)).toEqual(['user: first', 'reply: Looking', 'user: second', 'reply: Both, then.'])
+    expect(chat.queue.map((draft) => draft.text)).toEqual(['third'])
+
+    // After a stop the agent hears of it again: it may not have come to it.
+    chat.stopReply()
+    await flush()
+    chat.sendQueued()
+    await flush()
+    expect(JSON.stringify(clients[0].prompts[1])).toContain('second')
+  })
+
+  test('a message that was on its way when the reply was stopped is told of again', async () => {
+    const { chat, clients } = await started({
+      setUp: (client) => (client.steering = async () => {
+        chat.stopReply()
+        await flush()
+        return true
+      }),
+    })
+    chat.send(text('second'))
+    await chat.sendNow(chat.queue[0].id)
+    chat.send(text('third'))
+    await flush()
+    expect(JSON.stringify(clients[0].prompts[1])).toContain('second')
+  })
+
+  test('a message that comes too late for the turn is sent after it, and one that fails waits', async () => {
+    const { chat, clients } = await started()
+    const [client] = clients
+    chat.send(text('second'))
+    // An agent that cannot, and a command, which runs only by itself.
+    expect(chat.canSendNow(chat.queue[0])).toBe(false)
+    client.steering = async () => {
+      client.finish()
+      await flush()
+      return false
+    }
+    client.events.onUpdate({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: '' }] })
+    expect(chat.canSendNow(text('/compact'))).toBe(false)
+    await chat.sendNow(chat.queue[0].id)
+    await flush()
+    expect(client.prompts).toHaveLength(2)
+    expect(client.lastPrompt).toBe('second')
+    expect(shown(chat)).toEqual(['user: first', 'user: second'])
+
+    client.steering = async () => Promise.reject(new Error('No pictures'))
+    chat.send(text('third'))
+    await chat.sendNow(chat.queue[0].id)
+    expect(chat.queue.map((draft) => draft.text)).toEqual(['third'])
+    expect(shown(chat).slice(-1)).toEqual(['notice: No pictures'])
   })
 
   test('a stopped reply leaves the waiting messages for the user to send', async () => {
@@ -104,6 +178,25 @@ describe('ChatConversation', () => {
       { type: 'resource_link', name: 'a b.md', uri: 'file:///vault/Notes/a b.md', mimeType: 'text/markdown' },
     ])
     expect(shown(chat)).toContain('notice: noImages')
+  })
+
+  test('of a file that is no note, and of a folder, the agent only gets the place', async () => {
+    const { chat, clients } = await started()
+    clients[0].finish()
+    await flush()
+    clients[0].promptCapabilities = { image: false, embeddedContext: true }
+    chat.send({
+      text: '',
+      attachments: [
+        { kind: 'note', path: 'Data/july.csv', name: 'july.csv' },
+        { kind: 'note', path: 'Data.md', name: 'Data.md', folder: true },
+      ],
+    })
+    await flush()
+    expect(clients[0].prompts[1]).toMatchObject([
+      { type: 'resource_link', uri: 'file:///vault/Data/july.csv' },
+      { type: 'resource_link', uri: 'file:///vault/Data.md' },
+    ])
   })
 
   test('a question waits for its answer; one the agent withdrew is over', async () => {

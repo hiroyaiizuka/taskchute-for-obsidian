@@ -25,7 +25,7 @@ function setup(preparePickedRun?: jest.Mock) {
       aiTaskManager: manager, settings, licenseManager: { isActive: () => true },
       pathManager: { getAiLogsPath: () => 'AI', getAiLogsMonthPath: () => 'AI/month' },
     }, app: {
-      saveLocalStorage: jest.fn(), vault: { getAbstractFileByPath: () => file },
+      workspace: {}, saveLocalStorage: jest.fn(), vault: { getAbstractFileByPath: () => file },
       metadataCache: { getFileCache: () => ({ frontmatter: inst.task.frontmatter }) },
     },
     aiStartGenerations: new WeakMap(), taskExecutionService: { startInstance: timer },

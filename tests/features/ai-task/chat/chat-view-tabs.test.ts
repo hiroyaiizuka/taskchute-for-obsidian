@@ -1039,3 +1039,156 @@ describe('what was being written', () => {
     expect(pane.input.value).toBe('half a message')
   })
 })
+
+describe('what is said to be given to the AI', () => {
+  beforeEach(async () => {
+    await pane.openPast('A')
+    await pane.writeNotes('Course.md', ['Rooms/AGENTS.md'])
+    pane.view.openNew({ project: 'Course.md' })
+    await settle(400)
+  })
+
+  test('is of the chat on screen, whichever tab was there before', async () => {
+    expect(pane.given).toEqual(['Given to the AIAGENTS.md'])
+    await pane.press('A')
+    expect(pane.given).toEqual([])
+    await pane.press('New chat')
+    expect(pane.given).toEqual(['Given to the AIAGENTS.md'])
+  })
+
+  test.each(['A', 'New terminal'])('is what the project has now, also when that was written while %s was on screen', async (other) => {
+    await (other === 'A' ? pane.press('A') : pane.pick(other))
+    await pane.writeNotes('Course.md', ['Rooms/CLAUDE.md'])
+    await pane.press('New chat')
+    await settle(400)
+    expect(pane.given).toEqual(['Given to the AICLAUDE.md'])
+  })
+
+  test('changes nothing when a note is written while no chat is open, or once the pane is closed', async () => {
+    await pane.press('New chat', 'close')
+    await pane.press('A', 'close')
+    await pane.writeNotes('Course.md', ['Rooms/CLAUDE.md'])
+    expect(pane.screen).toBe('list')
+    expect(pane.tabs).toEqual([])
+    const { contentEl } = pane.view
+    await pane.close()
+    await pane.writeNotes('Course.md', ['Rooms/AGENTS.md'])
+    expect(contentEl.childElementCount).toBe(0)
+    await pane.open()
+  })
+})
+
+describe('that little is left of the plan of the AI', () => {
+  afterEach(() => pane.use(0))
+
+  test('is told in every chat, also after a terminal was over it, and until there is enough again', async () => {
+    pane.addRun('A')
+    pane.addRun('B')
+    await pane.openRun('A')
+    expect(pane.left).toBe('')
+    await pane.use(88)
+    expect(pane.left).toBe('12% left')
+    await pane.openRun('B')
+    await settle(400)
+    expect(pane.left).toBe('12% left')
+
+    await pane.pick('New terminal')
+    expect(pane.screen).toBe('terminal Terminal')
+    await pane.use(95)
+    await pane.press('B')
+    expect(pane.screen).toBe('chat B')
+    expect(pane.left).toBe('5% left')
+    await pane.use(10)
+    expect(pane.left).toBe('')
+  })
+
+  test('is told by the chat in the middle, and what is beside that knows it only while it is', async () => {
+    const isTold = (): boolean => pane.view.containerEl.classList.contains('has-quota')
+    await pane.close()
+    pane.withBot.push('A')
+    await pane.use(88)
+    await pane.open(['A'])
+    await settle(400)
+    expect(pane.left).toBe('12% left')
+    expect(isTold()).toBe(true)
+    pane.view.contentEl.querySelector<HTMLElement>('[data-chat="A"] > .ai-chat__tab-close')?.click()
+    await settle(400)
+    expect(pane.view.contentEl.querySelector('.ai-chat__start-button')).not.toBeNull()
+    expect(isTold()).toBe(false)
+  })
+})
+
+describe('the chats with a Bot, in the middle', () => {
+  const tab = (id: string, part = 'open'): HTMLElement => {
+    const button = pane.view.contentEl.querySelector<HTMLElement>(`[data-chat="${id}"] > .ai-chat__tab-${part}`)
+    if (!button) throw new Error(`No tab "${id}"`)
+    return button
+  }
+
+  beforeEach(async () => {
+    await pane.close()
+    pane.withBot.push('A', 'B')
+    await pane.open(['A', 'B'])
+  })
+
+  test('have no row of the right pane over them', () => {
+    expect(pane.view.contentEl.querySelector('.ai-chat__pane-tabs')).toBeNull()
+    expect(tab('A').getAttribute('aria-selected')).toBe('true')
+  })
+
+  test('a message that could not be sent is in its own chat again, with what was written since', async () => {
+    const start = pane.waits.hold('resume A')
+    await pane.send('to A')
+    pane.write('more for A')
+    tab('B').click()
+    await settle()
+    pane.write('for B')
+    await start(new Error('No agent'))
+    expect(pane.input.value).toBe('for B')
+    tab('A').click()
+    await settle()
+    expect(pane.input.value).toBe('to A\nmore for A')
+    tab('B').click()
+    await settle()
+    expect(pane.input.value).toBe('for B')
+    expect(said()).not.toContainEqual(expect.stringContaining('was not sent'))
+  })
+
+  test('one whose tab was closed meanwhile is told about', async () => {
+    const start = pane.waits.hold('resume A')
+    await pane.send('to A')
+    tab('A', 'close').click()
+    await settle()
+    await start(new Error('No agent'))
+    expect(pane.input.value).toBe('')
+    expect(said()).toContainEqual(expect.stringContaining('was not sent'))
+  })
+
+  test('the terminals are left to the right pane, which says why one ended', async () => {
+    pane.manager?.startShellSession({ name: 'Terminal' })
+    await pane.change('shell 1', { status: 'failed', exitCode: null, terminalNotice: { kind: 'start-failed', message: 'Node.js was not found.', seq: 1 } })
+    expect(said()).toEqual([])
+    await pane.close()
+    await pane.open()
+    expect(said()).toEqual(['Node.js was not found.'])
+  })
+
+  test('a new chat that could not be started brings back none that was closed', async () => {
+    tab('B', 'close').click()
+    tab('A', 'close').click()
+    await settle()
+    const start = pane.waits.hold('start')
+    pane.view.contentEl.querySelector<HTMLElement>('.ai-chat__start-button')?.click()
+    await start(new Error('No agent'))
+    expect(said()).toContainEqual(expect.stringContaining('Could not start the chat'))
+    expect(pane.view.contentEl.querySelector('.ai-chat__start-button')).not.toBeNull()
+  })
+
+  test('the cursor is in what was being written, once the Bot is looked at again', async () => {
+    pane.write('half a message')
+    await pane.close()
+    await pane.open(['A', 'B'])
+    expect(pane.input.value).toBe('half a message')
+    expect(document.activeElement).toBe(pane.input)
+  })
+})

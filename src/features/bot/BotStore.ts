@@ -2,11 +2,12 @@ import { TFile, TFolder, normalizePath, type App, type TAbstractFile } from 'obs
 import { t } from '@/i18n'
 import type { PathManagerLike } from '@/types'
 import { formatDate, formatTime } from '@/utils/date'
+import { safeNoteName } from '@/utils/safeNoteName'
 import { listFilesInFolder, listFoldersInFolder } from '@/utils/vaultFiles'
 import { countField, readNoteParts, textField, writeNoteParts, type NoteParts } from './botNote'
-import { DEFAULT_BOT_SCHEDULE, readJobSchedule, type BotSchedule, type JobSchedule } from './botSchedule'
+import type { JobChange } from './botJobChange'
+import { changeJobNote, giveJobId, inJobOrder, newJobNote, originalJobs, readJobNote, type JobInput } from './botJobs'
 import {
-  BOT_JOBS,
   targetOf,
   type Bot,
   type BotItem,
@@ -14,7 +15,6 @@ import {
   type BotJob,
   type BotProjects,
   type BotRun,
-  type BotRunKind,
   type BotRunStatus,
   type BotSuggestion,
   type BotSuggestionStatus,
@@ -24,14 +24,23 @@ export const SOUL_NOTE = 'SOUL.md'
 export const MEMORY_NOTE = 'MEMORY.md'
 const SETTINGS_FILE = 'bot.json'
 const SCHEMA_VERSION = 1
+/** Of `bot.json`: from 2 on the schedules are notes. The old ones stay in it for the plugins of before. */
+const SETTINGS_VERSION = 2
+const JOBS_FOLDER = 'schedules'
 /** The runs that are read; older ones stay in the folder. */
 const RUNS_READ = 60
 const RELOAD_MS = 150
 
 const ITEM_STATUSES: readonly BotItemStatus[] = ['needs_you', 'in_progress', 'done', 'canceled']
 const SUGGESTION_STATUSES: readonly BotSuggestionStatus[] = ['open', 'accepted', 'dismissed']
-const RUN_KINDS: readonly BotRunKind[] = [...BOT_JOBS, 'answer']
 const RUN_STATUSES: readonly BotRunStatus[] = ['running', 'done', 'failed', 'skipped']
+
+export class JobNameTakenError extends Error {
+  constructor(name: string) {
+    super(`There is a schedule named "${name}" already`)
+    this.name = 'JobNameTakenError'
+  }
+}
 
 export class BotNameTakenError extends Error {
   constructor(name: string) {
@@ -58,6 +67,8 @@ export class BotStore {
   /** One read at a time, so that whoever waits for one sees what it wrote. */
   private reading: Promise<void> = Promise.resolve()
   private isLoaded = false
+  /** One move of schedules out of `bot.json` at a time. */
+  private moving: Promise<void> = Promise.resolve()
 
   constructor(
     private readonly app: App,
@@ -162,16 +173,16 @@ export class BotStore {
     const room = this.roomOf(name)
     await this.ensureFolder(room)
     const settings = {
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: SETTINGS_VERSION,
       id: newId('bot'),
       createdAt: new Date().toISOString(),
       projects,
       archived: false,
-      schedule: DEFAULT_BOT_SCHEDULE,
     }
     try {
       await this.app.vault.create(`${room}/${SOUL_NOTE}`, defaultSoul(name))
       await this.app.vault.create(`${room}/${MEMORY_NOTE}`, '')
+      await this.writeOriginalJobs(room, originalJobs())
       await this.app.vault.create(`${room}/${SETTINGS_FILE}`, `${JSON.stringify(settings, null, 2)}\n`)
     } catch (error) {
       // Half a room would hold on to the name without being a Bot.
@@ -197,12 +208,119 @@ export class BotStore {
     await this.changeSettings(bot, (settings) => ({ ...settings, archived }))
   }
 
-  async setJob(bot: Bot, job: BotJob, schedule: JobSchedule): Promise<void> {
-    await this.changeSettings(bot, (settings) => ({ ...settings, schedule: { ...readSchedule(settings['schedule']), [job]: schedule } }))
+  // --- its schedules ---
+
+  /** Throws when another schedule of the Bot has the name. */
+  async addJob(bot: Bot, job: JobInput): Promise<void> {
+    await this.makeJob(await this.withJobNotes(bot), job)
+    await this.reload()
   }
 
-  async setSchedule(bot: Bot, schedule: BotSchedule): Promise<void> {
-    await this.changeSettings(bot, (settings) => ({ ...settings, schedule }))
+  /** Throws when another schedule of the Bot has the name. */
+  async changeJob(bot: Bot, job: BotJob, change: Partial<JobInput>): Promise<void> {
+    const current = await this.withJobNotes(bot)
+    const file = this.jobFile(current, job)
+    const { name = job.name, ...rest } = change
+    const path = `${current.room}/${JOBS_FOLDER}/${name}.md`
+    if (name !== job.name && this.isTaken(path, file)) throw new JobNameTakenError(name)
+    this.read.delete(file.path)
+    await this.app.vault.process(file, (text) => {
+      const changed = changeJobNote(text, rest)
+      if (changed === null) throw new Error(`The properties of ${file.path} cannot be read`)
+      return changed
+    })
+    if (name !== job.name) await this.app.fileManager.renameFile(file, path)
+    await this.reload()
+  }
+
+  async removeJob(bot: Bot, job: BotJob): Promise<void> {
+    await this.app.fileManager.trashFile(this.jobFile(await this.withJobNotes(bot), job))
+    await this.reload()
+  }
+
+  /** What was agreed on in a chat. A new one whose name is taken gets a number. */
+  async applyJobChanges(bot: Bot, changes: readonly JobChange[]): Promise<void> {
+    const current = await this.withJobNotes(bot)
+    for (const { id, after } of changes) {
+      const job = current.jobs.find((known) => known.id === id)
+      if (job && after) await this.changeJob(current, job, { ...after, name: job.name })
+      else if (job) await this.removeJob(current, job)
+      else if (after) {
+        const name = safeNoteName(after.name) || t('bot.schedule.title', 'Schedule')
+        await this.makeJob(current, { ...after, name: this.freeJobName(current.room, name) })
+      }
+    }
+    await this.reload()
+  }
+
+  /**
+   * On the computer the Bots work on: the schedules of `bot.json` become notes,
+   * and one that was written by hand gets its id.
+   */
+  async settleJobs(botId: string): Promise<void> {
+    const known = this.bot(botId)
+    if (!known || (known.hasJobNotes && !known.jobs.some(needsId))) return
+    const bot = await this.withJobNotes(known)
+    for (const { path } of bot.jobs.filter(needsId)) {
+      const file = path === null ? null : this.app.vault.getAbstractFileByPath(path)
+      if (!(file instanceof TFile)) continue
+      this.read.delete(file.path)
+      await this.app.vault.process(file, (text) => giveJobId(text, newId('job'), new Date().toISOString()) ?? text)
+    }
+    await this.reload()
+  }
+
+  /** The Bot, whose schedules are notes from now on. */
+  private async withJobNotes(bot: Bot): Promise<Bot> {
+    if (!this.bot(bot.id)?.hasJobNotes) {
+      this.moving = this.moving.catch(() => undefined).then(() => this.moveJobs(bot.id))
+      await this.moving
+    }
+    const moved = this.bot(bot.id)
+    if (!moved) throw new Error('The Bot is gone')
+    return moved
+  }
+
+  private async moveJobs(botId: string): Promise<void> {
+    const bot = this.bot(botId)
+    if (!bot || bot.hasJobNotes) return
+    const made = new Set((await this.readJobs(bot.room)).map(({ id }) => id))
+    await this.writeOriginalJobs(bot.room, bot.jobs.filter(({ id }) => !made.has(id)))
+    await this.changeSettings(bot, (settings) => ({ ...settings, schemaVersion: SETTINGS_VERSION }))
+  }
+
+  private async writeOriginalJobs(room: string, jobs: readonly BotJob[]): Promise<void> {
+    await this.ensureFolder(`${room}/${JOBS_FOLDER}`)
+    const now = new Date().toISOString()
+    for (const job of jobs) {
+      await this.app.vault.create(`${room}/${JOBS_FOLDER}/${this.freeJobName(room, job.name)}.md`, newJobNote(job.id, job, now))
+    }
+  }
+
+  private async makeJob({ room }: Bot, job: JobInput): Promise<void> {
+    const path = `${room}/${JOBS_FOLDER}/${job.name}.md`
+    if (this.isTaken(path)) throw new JobNameTakenError(job.name)
+    await this.ensureFolder(`${room}/${JOBS_FOLDER}`)
+    await this.app.vault.create(path, newJobNote(newId('job'), job, new Date().toISOString()))
+  }
+
+  private freeJobName(room: string, name: string): string {
+    let free = name
+    for (let number = 2; this.isTaken(`${room}/${JOBS_FOLDER}/${free}.md`); number += 1) free = `${name} ${number}`
+    return free
+  }
+
+  /** Also in other letter case, which is the same file on most computers. */
+  private isTaken(path: string, of?: TFile): boolean {
+    const folder = path.slice(0, path.lastIndexOf('/'))
+    return listFilesInFolder(this.app, folder, { recursive: false }).some((file) => file !== of && file.path.toLowerCase() === path.toLowerCase())
+  }
+
+  private jobFile(bot: Bot, job: BotJob): TFile {
+    const path = job.path ?? bot.jobs.find(({ id }) => id === job.id)?.path
+    const file = path ? this.app.vault.getAbstractFileByPath(path) : null
+    if (!(file instanceof TFile)) throw new Error(`The schedule ${job.name} is gone`)
+    return file
   }
 
   /** Its room goes to the trash, and nobody waits for its questions any more. The tasks made from it stay. */
@@ -304,8 +422,8 @@ export class BotStore {
 
   // --- the runs ---
 
-  async addRun(bot: Bot, run: Pick<BotRun, 'kind' | 'status' | 'skipped'>, at = new Date()): Promise<string> {
-    const runId = `${formatDate(at)}-${formatTime(at).replace(':', '')}-${newId(run.kind)}`
+  async addRun(bot: Bot, run: Pick<BotRun, 'kind' | 'status' | 'skipped'> & Partial<Pick<BotRun, 'name'>>, at = new Date()): Promise<string> {
+    const runId = `${formatDate(at)}-${formatTime(at).replace(':', '')}-${newId('run')}`
     await this.ensureFolder(`${bot.room}/runs`)
     await this.app.vault.create(
       `${bot.room}/runs/${runId}.md`,
@@ -417,17 +535,30 @@ export class BotStore {
       const id = settings?.['id']
       // Copied by hand, two rooms have the same id: the questions belong to the first.
       if (!settings || typeof id !== 'string' || bots.some((bot) => bot.id === id)) continue
+      const hasJobNotes = typeof settings['schemaVersion'] === 'number' && settings['schemaVersion'] >= SETTINGS_VERSION
       bots.push({
         id,
         name: path.slice(path.lastIndexOf('/') + 1),
         room: path,
         createdAt: typeof settings['createdAt'] === 'string' ? settings['createdAt'] : '',
         projects: readProjects(settings['projects']),
-        schedule: readSchedule(settings['schedule']),
+        jobs: hasJobNotes ? await this.readJobs(path) : originalJobs(settings['schedule']),
+        hasJobNotes,
         archived: settings['archived'] === true,
       })
     }
     return bots.sort((a, b) => Number(a.archived) - Number(b.archived) || a.createdAt.localeCompare(b.createdAt))
+  }
+
+  private async readJobs(room: string): Promise<BotJob[]> {
+    const files = listFilesInFolder(this.app, `${room}/${JOBS_FOLDER}`, { markdownOnly: true, recursive: false })
+    const texts = await Promise.all(files.map((file) => this.textOf(file.path)))
+    const jobs = inJobOrder(files.flatMap((file, index) => (texts[index] === null ? [] : [readJobNote(texts[index], file.path)])))
+    // One note copied from another would run twice at each time.
+    return jobs.map(({ createdAt: _createdAt, ...job }, index) => {
+      const isCopy = job.id !== '' && jobs.findIndex(({ id }) => id === job.id) < index
+      return isCopy ? { ...job, problem: 'sameId' } : job
+    })
   }
 
   private async readItems(): Promise<BotItem[]> {
@@ -541,6 +672,11 @@ export class BotStore {
   }
 }
 
+/** One that is not run needs none yet. */
+function needsId({ id, problem }: BotJob): boolean {
+  return id === '' && problem === null
+}
+
 function defaultSoul(name: string): string {
   return [
     `# ${name}`,
@@ -568,12 +704,6 @@ function readSettings(text: string): Record<string, unknown> | null {
 
 function readProjects(value: unknown): BotProjects {
   return Array.isArray(value) ? value.filter((path): path is string => typeof path === 'string') : 'all'
-}
-
-function readSchedule(value: unknown): BotSchedule {
-  const given = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {}
-  const read = (job: BotJob): JobSchedule => readJobSchedule(given[job]) ?? DEFAULT_BOT_SCHEDULE[job]
-  return { patrol: read('patrol'), meeting: read('meeting'), memory: read('memory') }
 }
 
 function readItem({ fields, body }: NoteParts, file: TFile): BotItem | null {
@@ -614,7 +744,7 @@ function readSuggestion({ fields, body }: NoteParts, file: TFile): BotSuggestion
 }
 
 function readRun({ fields, body }: NoteParts, file: TFile): BotRun | null {
-  const kind = RUN_KINDS.find((known) => known === fields['kind'])
+  const kind = textField(fields, 'kind')
   const status = RUN_STATUSES.find((known) => known === fields['status'])
   const startedAt = textField(fields, 'startedAt')
   if (!kind || !status || !startedAt) return null
@@ -622,12 +752,13 @@ function readRun({ fields, body }: NoteParts, file: TFile): BotRun | null {
   return {
     runId: file.basename,
     kind,
+    name: textField(fields, 'name'),
     status,
     startedAt,
     endedAt: textField(fields, 'endedAt'),
     cards: countField(fields, 'cards'),
     suggestions: countField(fields, 'suggestions'),
-    skipped: skipped === 'closed' || skipped === 'limit' ? skipped : null,
+    skipped: skipped === 'closed' || skipped === 'limit' || skipped === 'quota' ? skipped : null,
     text: body,
   }
 }

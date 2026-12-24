@@ -160,15 +160,30 @@ export class AiTaskLinkSync {
   }
 
   /**
-   * Either side was deleted: delete the other. The partner has to be found
-   * before the deletion removes `inst` from the view, so callers pass it.
+   * Whether deleting `inst` takes its partner along when nobody says otherwise.
+   * Undefined when the partner has no part in it, so there is nothing to ask.
+   */
+  deletionTakesPartner(inst: TaskInstance, partner: TaskInstance): boolean | undefined {
+    // A row that never started has no part in what its partner does or did, nor in the pair it is in.
+    if (partner.state !== 'idle' && inst.state === 'idle') return undefined
+    // A human task that is not a routine loses its note with its row, so only its own deletion takes it.
+    return !(isAiTask(inst) && !partner.task.isRoutine)
+  }
+
+  /**
+   * Either side was deleted: delete the other, as `takePartner` says or by the
+   * rule above. The partner has to be found before the deletion removes `inst`
+   * from the view, so callers pass it.
    */
   async afterDeleted(
     inst: TaskInstance,
     partner: TaskInstance | undefined,
+    takePartner?: boolean,
   ): Promise<void> {
+    const takenByDefault = partner && this.deletionTakesPartner(inst, partner)
+    if (partner && takenByDefault === undefined) return
     this.forgetPair(inst, partner)
-    if (!partner || this.isSyncing(inst)) return
+    if (!partner || !(takePartner ?? takenByDefault) || this.isSyncing(inst)) return
     await this.applyToPartner(inst, partner, () =>
       this.host.deleteInstance(partner),
     )
@@ -181,7 +196,7 @@ export class AiTaskLinkSync {
   async afterMoved(inst: TaskInstance, dateStr: string): Promise<number> {
     if (this.isSyncing(inst)) return 0
     const partner = this.partnerOf(inst)
-    if (!partner) return 0
+    if (!partner || (partner.state !== 'idle' && inst.state === 'idle')) return 0
     const moved = await this.applyToPartner(inst, partner, () =>
       this.host.moveToDate(partner, dateStr),
     )

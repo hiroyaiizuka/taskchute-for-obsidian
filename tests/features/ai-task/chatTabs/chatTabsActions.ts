@@ -8,7 +8,7 @@
  */
 import type { StopStyle } from './fakeShells'
 import type { Pane, World } from './chatTabsWorld'
-import { closeMenu, itemsOfMenu, resized } from './fakeObsidian'
+import { chooseFirst, closeMenu, itemsOfMenu, resized } from './fakeObsidian'
 
 /** What was pressed to be on screen: a tab's id, or one that is made for it. */
 export type Wanted = { tab: string } | { madeBy: 'new' | 'terminal' } | null
@@ -30,7 +30,7 @@ export interface Done {
 type Act = (world: World, pane: Pane) => Done | null
 
 /** What needs no pane. */
-const WITHOUT_PANE: ReadonlySet<string> = new Set(['open', 'reload', 'off', 'on', 'wait', 'reply', 'agent ends', 'program ends', 'shell ends', 'disk', 'disk:last', 'disk:no', 'yes', 'no'])
+const WITHOUT_PANE: ReadonlySet<string> = new Set(['open', 'middle', 'reload', 'off', 'on', 'wait', 'reply', 'agent ends', 'program ends', 'shell ends', 'disk', 'disk:last', 'disk:no', 'yes', 'no'])
 
 const nothing: Done = {}
 let words = 0
@@ -51,6 +51,7 @@ const pickInMenu = (world: World, opener: HTMLElement | undefined, title: string
 }
 
 const openRow = (selector: string, wanted: (row: HTMLElement) => Wanted): Act => (world, pane) => {
+  if (pane.isMiddle) return null
   if (world.isNarrow && pane.shown !== 'list') pane.find('.ai-chat__back')?.click()
   const row = pane.find(`${selector}:not(.is-hidden)`)
   if (!row) return world.isNarrow ? { wanted: { tab: 'list' } } : null
@@ -81,12 +82,12 @@ const newTerminal = (stop: StopStyle, bracketed = true, startMs = 40): Act => (w
 
 const tab = (at: number): Act => (_world, pane) => {
   const found = pane.tabs[at]
-  return found ? press(found.el.querySelector<HTMLElement>('.ai-chat__open-tab-button') ?? undefined, { wanted: { tab: found.id } }) : null
+  return found ? press(found.button, { wanted: { tab: found.id } }) : null
 }
 
 const closeTab = (at: number): Act => (_world, pane) => {
   const found = pane.tabs[at]
-  return found ? press(found.el.querySelector<HTMLElement>('.ai-chat__open-tab-close') ?? undefined, { closed: found.id }) : null
+  return found ? press(found.close, { closed: found.id }) : null
 }
 
 export const ACTIONS = {
@@ -98,15 +99,22 @@ export const ACTIONS = {
   'row:far': openRow('[data-elsewhere]', () => ({ tab: 'far' })),
   'row:close': (_world, pane) => press(pane.find('[data-run] [aria-label="Stop and close"]'), { closed: pane.find('[data-run]')?.dataset['run'] }),
   // What can be opened anew.
-  new: (world, pane) => pickInMenu(world, pane.find('.ai-chat__new'), 'Claude', { wanted: { madeBy: 'new' } }),
-  'new:codex': (world, pane) => pickInMenu(world, pane.find('.ai-chat__new'), 'Codex', { wanted: { madeBy: 'new' } }),
+  new: (world, pane) =>
+    pane.isMiddle
+      ? press(pane.find('.ai-chat__tab-row > [aria-label="New chat"]'), { wanted: { madeBy: 'new' } })
+      : pickInMenu(world, pane.find('.ai-chat__new'), 'Claude', { wanted: { madeBy: 'new' } }),
+  // In the middle, the AI of a chat that nothing was sent in is changed.
+  'new:codex': (world, pane) => pickInMenu(world, pane.find(pane.isMiddle ? '.ai-chat__picker[aria-haspopup]' : '.ai-chat__new'), 'Codex', { wanted: { madeBy: 'new' } }),
   'new:course': (world, pane) => pickInMenu(world, pane.find('.ai-chat__list-heading button'), 'Course', { wanted: { madeBy: 'new' } }),
-  bot: (_world, pane) => (pane.openBot(), { wanted: { madeBy: 'new' } }),
+  bot: (_world, pane) => (pane.isMiddle ? null : (pane.openBot(), { wanted: { madeBy: 'new' } })),
   term: newTerminal('quick'),
   'term:lingers': newTerminal('lingers'),
   'term:fails': newTerminal('fails'),
   'term:plain': newTerminal('quick', false),
   'term:slow': newTerminal('quick', true, 1200),
+  // The past chats with the Bot, in the middle.
+  past: (_world, pane) => press(pane.find('.ai-chat__tab-row > [aria-label="Past chats"]'), nothing),
+  'past:first': (_world, pane) => (pane.isMiddle && chooseFirst() ? { wanted: { tab: 'claude:past-bot' } } : null),
   // The tabs.
   'tab:0': tab(0),
   'tab:1': tab(1),
@@ -170,14 +178,15 @@ export const ACTIONS = {
   wait: () => nothing,
   // The panes, and the window.
   close: (world) => (world.closePane(), nothing),
-  open: (world) => (world.panes.length > 0 ? null : (world.openPane(), nothing)),
-  'pane:2': (world) => (world.panes.length > 1 ? null : (world.openPane(), nothing)),
+  open: (world) => (world.rightPanes.length > 0 ? null : (world.openPane(), nothing)),
+  'pane:2': (world) => (world.rightPanes.length > 1 ? null : (world.openPane(), nothing)),
+  middle: (world) => (world.panes.some(({ isMiddle }) => isMiddle) ? null : (world.openPane(true), nothing)),
   'pane:other': ({ panes }) => (panes.length < 2 ? null : (panes.unshift(...panes.splice(-1)), nothing)),
   reload: (world) => (world.reload(), nothing),
   off: (world) => (world.manager ? (world.turnOff(), nothing) : null),
   on: (world) => (world.manager ? null : nothing),
   narrow: (world, { el }) => {
-    if (world.isNarrow) return null
+    if (world.isNarrow || world.pane?.isMiddle) return null
     world.isNarrow = true
     resized(el)
     return nothing

@@ -4,7 +4,7 @@
  * disk. The person's actions press what is on screen.
  */
 import type { SessionUpdate, ContentBlock, StopReason } from '@agentclientprotocol/sdk'
-import type { App, WorkspaceLeaf } from 'obsidian'
+import type { App, View, WorkspaceLeaf } from 'obsidian'
 import type { AcpClient } from '@/features/ai-task/acp/AcpClient'
 import { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import { CHAT_THREADS_STORAGE_KEY, ChatThreadStore } from '@/features/ai-task/chat/ChatThreadStore'
@@ -27,6 +27,7 @@ export const BOT = 'Bots/Coach'
 const NOW = new Date('2026-01-05T09:00:00Z').getTime()
 const STEP_MS = 50
 const HOSTS: readonly AiTaskHost[] = ['claude', 'codex']
+let worlds = 0
 
 interface Session {
   id: string
@@ -91,12 +92,12 @@ export class AgentProcess extends FakeAcpClient {
   }
 }
 
-/** One pane with the chats. */
+/** One pane with the chats: on the right, or the chats with the Bot in the middle. */
 export class Pane {
   readonly view: ChatView & { unload(): void }
 
-  constructor(world: World, host: ChatViewHost) {
-    this.view = new ChatView({ app: host.app } as unknown as WorkspaceLeaf, host)
+  constructor(world: World, host: ChatViewHost, readonly isMiddle = false) {
+    this.view = new ChatView({ app: host.app } as unknown as WorkspaceLeaf, host, isMiddle ? { id: world.botId, room: BOT } : undefined)
     Object.defineProperty(this.el, 'clientWidth', { get: () => (world.isNarrow ? 400 : 800) })
     void this.view.onOpen()
     // "This screen" lists nothing beside a screen that is not of TaskChute.
@@ -124,17 +125,20 @@ export class Pane {
     return this.el.querySelector<T>(selector) ?? undefined
   }
 
-  get tabs(): { id: string; name: string; isTerminal: boolean; el: HTMLElement }[] {
-    return Array.from(this.el.querySelectorAll<HTMLElement>('.ai-chat__open-tab'), (el) => ({
-      id: el.dataset['tab'] ?? '',
-      name: el.querySelector('.ai-chat__open-tab-name')?.textContent ?? '',
+  get tabs(): { id: string; name: string; isTerminal: boolean; button?: HTMLElement; close?: HTMLElement }[] {
+    const [tab, button] = this.isMiddle ? ['.ai-chat__tab', '.ai-chat__tab-open'] : ['.ai-chat__open-tab', '.ai-chat__open-tab-button']
+    return Array.from(this.el.querySelectorAll<HTMLElement>(tab), (el) => ({
+      id: el.dataset['tab'] ?? el.dataset['chat'] ?? '',
+      name: el.querySelector(`${tab}-name`)?.textContent ?? '',
       isTerminal: el.querySelector('.ai-chat__open-tab-icon') !== null,
-      el,
+      button: el.querySelector<HTMLElement>(button) ?? undefined,
+      close: el.querySelector<HTMLElement>(`${tab}-close`) ?? undefined,
     }))
   }
 
-  /** The id of the tab on screen, or what is there without one. */
+  /** The id of the tab on screen, or what is there without one. In the middle a new chat has none before it is asked for. */
   get shown(): string {
+    if (this.isMiddle) return this.find('.ai-chat__tab.is-active')?.dataset['chat'] ?? ''
     if (!this.el.classList.contains('is-chat')) return 'list'
     return this.find('.ai-chat__open-tab.is-active')?.dataset['tab'] ?? 'far'
   }
@@ -170,6 +174,8 @@ export class World {
   readonly copied: string[] = []
   /** The last of these is the one the person is at. */
   readonly panes: Pane[] = []
+  /** What was written with a Bot outlives its pane, and so this world. */
+  readonly botId = `bot-${(worlds += 1)}`
   manager: AiTaskManager | undefined
   isNarrow = false
   /** The action whose waits are kept until they are answered. */
@@ -203,9 +209,13 @@ export class World {
       ]
       this.sessions.set(id, { id, host: 'claude', said, at: NOW - (index + 1) * 1e6 })
     }
+    this.sessions.set('past-bot', { id: 'past-bot', host: 'claude', said: [{ by: 'user', text: 'Question of past-bot' }, { by: 'agent', text: 'Do this:\n```bash\nnpm run bot\n```\n' }], at: NOW - 3e6 })
     this.storage.set(CHAT_THREADS_STORAGE_KEY, {
       version: 1,
-      threads: [{ id: 'old-run', host: 'claude', sessionId: 'past-b', name: 'past-b', project: COURSE, startedAt: NOW - 2e6 }],
+      threads: [
+        { id: 'old-run', host: 'claude', sessionId: 'past-b', name: 'past-b', project: COURSE, startedAt: NOW - 2e6 },
+        { id: 'bot-run', host: 'claude', sessionId: 'past-bot', name: 'past-bot', bot: BOT, startedAt: NOW - 3e6 },
+      ],
     })
     Object.defineProperty(window.navigator, 'clipboard', {
       configurable: true,
@@ -216,6 +226,10 @@ export class World {
 
   get pane(): Pane | undefined {
     return this.panes[this.panes.length - 1]
+  }
+
+  get rightPanes(): Pane[] {
+    return this.panes.filter(({ isMiddle }) => !isMiddle)
   }
 
   get confirm(): HTMLElement | undefined {
@@ -238,8 +252,8 @@ export class World {
     for (let turn = 0; turn < 40; turn += 1) await Promise.resolve()
   }
 
-  openPane(): void {
-    this.panes.push(new Pane(this, this.host()))
+  openPane(isMiddle = false): void {
+    this.panes.push(new Pane(this, this.host(), isMiddle))
   }
 
   closePane(): void {
@@ -249,7 +263,7 @@ export class World {
   /** Obsidian loads its window again: nothing of the old one goes on, the broker does. */
   reload(): void {
     this.manager?.prepareForRendererReload()
-    const count = this.panes.length
+    const were = this.panes.map(({ isMiddle }) => isMiddle)
     while (this.panes.length > 0) this.closePane()
     jest.clearAllTimers()
     for (const process of this.processes) process.stop()
@@ -259,7 +273,7 @@ export class World {
     this.app = this.newApp()
     // AI that is off stays off.
     if (this.manager) this.manager = this.newManager()
-    while (this.panes.length < count) this.openPane()
+    for (const isMiddle of were) this.openPane(isMiddle)
   }
 
   turnOff(): void {
@@ -295,12 +309,15 @@ export class World {
   private newApp(): App {
     return {
       vault: { adapter: {} },
+      metadataCache: { on: () => ({}) },
       workspace: {
         on: () => ({}),
         offref: () => undefined,
         getMostRecentLeaf: () => null,
         iterateAllLeaves: () => undefined,
-        getLeavesOfType: () => this.panes.map(({ view }) => ({ view })),
+        getLeavesOfType: () => this.rightPanes,
+        getRightLeaf: () => this.rightLeaf(),
+        revealLeaf: () => Promise.resolve(),
       },
       loadLocalStorage: (key: string) => clone(this.storage.get(key)),
       saveLocalStorage: (key: string, value: unknown) => this.storage.set(key, clone(value)),
@@ -324,9 +341,24 @@ export class World {
       projectName: (path) => (path === COURSE ? 'Course' : undefined),
       createProject: () => undefined,
       openNote: () => undefined,
+      editProject: () => undefined,
       bots: () => ({ name: (room) => (room === BOT ? 'Coach' : undefined), lastRun: () => '', drawBlock: () => undefined }),
       sharedChats: () => ({ list: () => [this.far], onChange: () => () => undefined }) as unknown as SharedChatStore,
     }
+  }
+
+  /** A place on the right with nothing in it yet; the person stays where they are. */
+  private rightLeaf(): { view: View | undefined; setViewState(): Promise<void> } {
+    const leaf = {
+      view: undefined as View | undefined,
+      setViewState: () => {
+        const pane = new Pane(this, this.host())
+        this.panes.unshift(pane)
+        leaf.view = pane.view
+        return Promise.resolve()
+      },
+    }
+    return leaf
   }
 
   private newManager(): AiTaskManager {

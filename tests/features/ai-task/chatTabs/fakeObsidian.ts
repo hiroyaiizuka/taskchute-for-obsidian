@@ -32,7 +32,8 @@ class Menu {
 }
 
 class ItemView {
-  readonly contentEl = document.body.createDiv()
+  readonly containerEl = document.body.createDiv()
+  readonly contentEl = this.containerEl.createDiv()
   readonly app: unknown
   private readonly cleanups: (() => void)[] = []
 
@@ -43,6 +44,8 @@ class ItemView {
   register(cleanup: () => void): void {
     this.cleanups.push(cleanup)
   }
+
+  registerEvent(): void {}
 
   addChild<T extends { load?(): void }>(child: T): T {
     child.load?.()
@@ -57,7 +60,18 @@ class ItemView {
   /** What Obsidian does with a pane that is closed. */
   unload(): void {
     for (const cleanup of this.cleanups.splice(0)) cleanup()
-    this.contentEl.remove()
+    this.containerEl.remove()
+  }
+}
+
+/** Runs a moment after the first call. */
+function debounce(run: () => void, ms: number): () => void {
+  let timer: number | undefined
+  return () => {
+    timer ??= window.setTimeout(() => {
+      timer = undefined
+      run()
+    }, ms)
   }
 }
 
@@ -86,11 +100,35 @@ function renderMarkdown(_app: unknown, text: string, el: HTMLElement): Promise<v
   return Promise.resolve()
 }
 
+/** The dialog that was opened last, to choose one of a list. */
+class FuzzySuggestModal {
+  static last: FuzzySuggestModal | null = null
+  emptyStateText = ''
+  setPlaceholder(): void {}
+  getItems(): unknown[] {
+    return []
+  }
+  onChooseItem?(item: unknown): void
+  open(): void {
+    FuzzySuggestModal.last = this
+  }
+}
+
+/** Chooses the first; false when there is none. */
+export function chooseFirst(): boolean {
+  const modal = FuzzySuggestModal.last
+  FuzzySuggestModal.last = null
+  const [first] = modal?.getItems() ?? []
+  if (first !== undefined) modal?.onChooseItem?.(first)
+  return first !== undefined
+}
+
 /** Panes whose width is looked at, so that the test can change it. */
 const observed = new Map<Element, () => void>()
 
 export function forgetElements(): void {
   observed.clear()
+  FuzzySuggestModal.last = null
   closeMenu()
 }
 
@@ -122,6 +160,13 @@ function addToElements(): void {
     },
     scrollIntoView: () => undefined,
   })
+  // The row of tabs in the middle draws nothing where it has no room.
+  Object.defineProperty(Element.prototype, 'clientWidth', {
+    configurable: true,
+    get(this: Element) {
+      return this.classList.contains('ai-chat__tab-row') ? 2000 : 0
+    },
+  })
   window.ResizeObserver = class {
     private readonly changed: () => void
     constructor(changed: ResizeObserverCallback) {
@@ -138,5 +183,5 @@ function addToElements(): void {
 
 export function fakeObsidian(shared: Record<string, unknown>): Record<string, unknown> {
   addToElements()
-  return { ...shared, Menu, ItemView, SearchComponent, MarkdownRenderer: { render: renderMarkdown }, Keymap: { isModEvent: () => false } }
+  return { ...shared, debounce, FuzzySuggestModal, Menu, ItemView, SearchComponent, MarkdownRenderer: { render: renderMarkdown }, Keymap: { isModEvent: () => false } }
 }

@@ -51,8 +51,9 @@ export interface CreateTaskFileOptions {
   reminderTime?: string
   /** Present only when the add-task modal submitted in AI mode */
   aiTask?: CreateTaskFileAiTaskOptions
-  /** The note `goal` or `project` links to (a goal or project session, LEV-607). */
-  link?: { key: 'goal' | 'project'; note: TFile }
+  /** Proposed project tasks use the project basename, even when link settings prefer full paths. */
+  link?: { key: 'goal' | 'project'; note: TFile } | { key: 'project'; basename: string }
+  memo?: string
 }
 
 /** Escape a value for a YAML double-quoted scalar */
@@ -181,7 +182,9 @@ export class TaskCreationService {
     }
 
     if (options?.link) {
-      const linktext = this.plugin.app.metadataCache.fileToLinktext(options.link.note, filePath, true)
+      const linktext = 'basename' in options.link
+        ? options.link.basename
+        : this.plugin.app.metadataCache.fileToLinktext(options.link.note, filePath, true)
       frontmatterLines.push(`${options.link.key}: ${toYamlQuoted(`[[${linktext}]]`)}`)
       // ▶ and ☑️ on the row reopen its conversation rather than run the name as a prompt (LEV-607).
       if (aiTask) frontmatterLines.push(`${AI_TASK_SESSION_KEY}: true`)
@@ -198,6 +201,8 @@ export class TaskCreationService {
       }
       bodyLines.push(EXACT_PROMPT_END_MARKER, '')
     }
+
+    if (options?.memo) bodyLines.push(options.memo, '')
 
     const content = [...frontmatterLines, ...bodyLines].join('\n')
 

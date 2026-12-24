@@ -5,9 +5,11 @@
  */
 import type { App, WorkspaceLeaf } from 'obsidian'
 import type { ChatConversation, ChatDraft } from '@/features/ai-task/chat/ChatConversation'
+import type { PassedNote } from '@/features/ai-task/chat/ChatThreadStore'
 import type { SharedChat, SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import type { AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
+import { getAiQuotas } from '@/features/ai-task/quota/AiQuotas'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import { ChatView, type ChatViewHost } from '@/features/ai-task/ui/chat/ChatView'
 
@@ -85,7 +87,13 @@ export class ChatPane {
   startError: Error | null = null
   readonly stopAsked: string[] = []
   readonly copied: string[] = []
+  /** The notes of each project that a new chat about it hands over. */
+  readonly handed = new Map<string, string[]>()
   shared: SharedChat[] = []
+  /** The chats with the Bot, by the agent's id, which is their own here. */
+  readonly withBot: string[] = []
+  /** What was written with a Bot outlives its pane. */
+  private readonly bot = `bot-${(panes += 1)}`
   shells: 'supported' | 'unsupported' = 'supported'
   readonly replies = new Map<string, string>()
   /** What becomes of the task a past chat was of: its run, undefined when it was of none, null when it did not start. */
@@ -93,9 +101,10 @@ export class ChatPane {
   view!: ChatView
   private readonly app = {
     vault: { adapter: {} },
+    metadataCache: { on: (_name: string, listener: () => void) => (notesChanged.add(listener), () => notesChanged.delete(listener)) },
     workspace: { on: () => ({}), offref: () => undefined, getMostRecentLeaf: () => null, iterateAllLeaves: () => undefined, getLeavesOfType: () => (this.isOpen ? [{ view: this.view }] : []) },
-    loadLocalStorage: () => null,
-    saveLocalStorage: () => undefined,
+    loadLocalStorage: (key: string) => stored.get(key) ?? null,
+    saveLocalStorage: (key: string, value: unknown) => void stored.set(key, value),
   } as unknown as App
   isOpen = false
   private readonly changed = new Set<(record: AiRunRecord, change: string) => void>()
@@ -103,14 +112,17 @@ export class ChatPane {
   private count = 0
 
   constructor() {
+    stored.clear()
     Object.defineProperty(window.navigator, 'clipboard', {
       configurable: true,
       value: { writeText: (text: string) => Promise.resolve(void this.copied.push(text)) },
     })
   }
 
-  async open(): Promise<this> {
-    this.view = new ChatView({ app: this.app } as unknown as WorkspaceLeaf, this.host())
+  /** With `openTabs`, the chats with the Bot in the middle, of which these are open. */
+  async open(openTabs?: string[]): Promise<this> {
+    if (openTabs && !stored.has(BOT_TABS)) stored.set(BOT_TABS, { [this.bot]: { ids: openTabs, active: openTabs[0] } })
+    this.view = new ChatView({ app: this.app } as unknown as WorkspaceLeaf, this.host(), openTabs && { id: this.bot, room: BOT })
     this.isOpen = true
     void this.view.onOpen()
     await settle()
@@ -154,8 +166,18 @@ export class ChatPane {
     return input
   }
 
+  /** What is said to be given to the AI, over the messages. */
+  get given(): string[] {
+    return Array.from(this.view.contentEl.querySelectorAll('.ai-chat__passed'), (el) => el.textContent ?? '')
+  }
+
   get putButtons(): HTMLElement[] {
     return Array.from(this.view.contentEl.querySelectorAll<HTMLElement>('.ai-chat__to-terminal'))
+  }
+
+  /** What is said to be left of the AI's plan, over the box of the chat. */
+  get left(): string | null | undefined {
+    return this.view.contentEl.querySelector('.ai-chat__body .ai-chat__quota')?.textContent
   }
 
   // --- what the person does ---
@@ -218,12 +240,25 @@ export class ChatPane {
 
   // --- what happens by itself ---
 
+  /** The project hands over these from now on, and Obsidian tells that a note was written. */
+  async writeNotes(project: string, paths: string[]): Promise<void> {
+    this.handed.set(project, paths)
+    for (const listener of notesChanged) listener()
+    await settle(400)
+  }
+
   /** Tells the pane, which follows a moment later. */
   async change(id: string, changes: Partial<AiRunRecord>): Promise<void> {
     const record = this.runs.get(id)
     if (!record) throw new Error(`No run ${id}`)
     Object.assign(record, changes)
     this.tell(record)
+    await settle(400)
+  }
+
+  /** An agent tells how much of the plan is used up, in percent. */
+  async use(usedPercent: number): Promise<void> {
+    getAiQuotas(this.app).set('claude', { pools: [{ poolId: 'plan', state: 'available', meters: [{ meterId: 'week', window: 'P7D', usedPercent }] }] })
     await settle(400)
   }
 
@@ -266,6 +301,10 @@ export class ChatPane {
     for (const listener of this.changed) listener(record, 'updated')
   }
 
+  private passedOf(project = ''): PassedNote[] | undefined {
+    return this.handed.get(project)?.map((path) => ({ kind: 'instructions', path }))
+  }
+
   private host(): ChatViewHost {
     return {
       app: this.app,
@@ -281,6 +320,7 @@ export class ChatPane {
       projectName: () => undefined,
       createProject: () => undefined,
       openNote: () => undefined,
+      editProject: () => undefined,
       sharedChats: () =>
         ({ list: () => this.shared, onChange: (listener: () => void) => ((this.sharedChanged = listener), () => undefined) }) as unknown as SharedChatStore,
     }
@@ -331,13 +371,22 @@ export class ChatPane {
         this.count += 1
         const id = `new ${this.count}`
         this.addRun(id, '')
-        Object.assign(this.runs.get(id) ?? {}, { origin: { project } })
+        Object.assign(this.runs.get(id) ?? {}, { origin: { project, passed: this.passedOf(project) } })
         await this.waits.of('start')
         if (prompt) (this.talks.get(id) as unknown as ChatConversation).send({ text: prompt, attachments: [] })
         return this.runs.get(id)
       },
-      readInstructions: () => this.waits.of('instructions'),
-      getChatThreads: () => undefined,
+      readInstructions: async ({ origin }: AiRunRecord) => {
+        await this.waits.of('instructions')
+        if (origin) origin.passed = this.passedOf(origin.project)
+      },
+      getChatThreads: () =>
+        this.withBot.length === 0
+          ? undefined
+          : {
+              list: () => this.withBot.map((id) => ({ id, host: 'claude', sessionId: id, name: id, bot: BOT })),
+              find: (_host: string, id: string) => (this.withBot.includes(id) ? { id, host: 'claude', sessionId: id, name: id, bot: BOT } : undefined),
+            },
       supportsShellSessions: () => this.shells === 'supported',
       settleShellSessionSupport: () => this.waits.of('shell support'),
       getTerminalWindowsPty: () => undefined,
@@ -373,6 +422,15 @@ export class ChatPane {
     return manager as unknown as AiTaskManager
   }
 }
+
+const BOT = 'Bots/Coach'
+let panes = 0
+const BOT_TABS = 'taskchute-plus.bot-chat-tabs.v1'
+/** What is kept on this device. */
+const stored = new Map<string, unknown>()
+
+/** Told when a note was written. */
+const notesChanged = new Set<() => void>()
 
 /** The entries of the menu that was opened last. */
 const menu = new Map<string, () => void>()
@@ -440,22 +498,33 @@ export function fakeObsidian(shared: Record<string, unknown>): Record<string, un
     },
     scrollIntoView: () => undefined,
   })
+  // The row of tabs in the middle draws nothing where it has no room.
+  Object.defineProperty(Element.prototype, 'clientWidth', {
+    configurable: true,
+    get(this: Element) {
+      return this.classList.contains('ai-chat__tab-row') ? 2000 : 0
+    },
+  })
   window.ResizeObserver = class {
     observe = (): void => undefined
     unobserve = (): void => undefined
     disconnect = (): void => undefined
   }
   class ItemView {
-    readonly contentEl = document.body.createDiv()
+    readonly containerEl = document.body.createDiv()
+    readonly contentEl = this.containerEl.createDiv()
     private readonly cleanups: (() => void)[] = []
     readonly addChild = <T>(child: T): T => child
     readonly removeChild = <T>(child: T): T => child
     register(cleanup: () => void): void {
       this.cleanups.push(cleanup)
     }
+    registerEvent(off: () => void): void {
+      this.register(off)
+    }
     unload(): void {
       for (const cleanup of this.cleanups) cleanup()
-      this.contentEl.remove()
+      this.containerEl.remove()
     }
   }
   class Menu {
@@ -481,5 +550,14 @@ export function fakeObsidian(shared: Record<string, unknown>): Record<string, un
     }
     return Promise.resolve()
   }
-  return { ...shared, ItemView, Menu, MarkdownRenderer: { render }, Keymap: { isModEvent: () => false } }
+  const debounce = (run: () => void, ms: number): (() => void) => {
+    let timer: number | undefined
+    return () => {
+      timer ??= window.setTimeout(() => {
+        timer = undefined
+        run()
+      }, ms)
+    }
+  }
+  return { ...shared, debounce, ItemView, Menu, MarkdownRenderer: { render }, Keymap: { isModEvent: () => false } }
 }

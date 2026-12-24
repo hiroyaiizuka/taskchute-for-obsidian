@@ -385,7 +385,7 @@ export function attachmentPreview(el: HTMLElement, attachment: ChatAttachment): 
     el.createEl('img', { attr: { src: `data:${attachment.mimeType};base64,${attachment.data}`, alt: attachment.name } })
     return
   }
-  createIconSpan(el, 'file-text')
+  createIconSpan(el, attachment.folder ? 'folder' : 'file-text')
   el.createSpan({ cls: 'ai-chat__attachment-name', text: attachment.name, attr: { title: attachment.path } })
 }
 

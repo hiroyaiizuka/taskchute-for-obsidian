@@ -45,7 +45,9 @@ import {
   AI_EXEC_MODE_VARIANTS,
   DEFAULT_AI_EXEC_MODE,
   decodeAiTaskArgs,
+  leavesExecMode,
 } from "@/features/ai-task/config/AiTaskArgsCodec"
+import { agentLabel } from "@/features/ai-task/chat/chatWording"
 import type {
   TaskChutePluginLike,
   TaskNameValidator,
@@ -133,6 +135,8 @@ type CreationMode = "reuse" | "copy"
 
 /** Human vs AI task selector state of the add-task modal (U3) */
 type TaskType = "human" | "ai"
+/** Of the mode select: the note names none. */
+const UNSET_EXEC_MODE = ""
 
 /** Live view of the AI-mode controls; null when the feature is unavailable */
 interface AiTaskControls {
@@ -967,7 +971,7 @@ export default class TaskCreationController {
     // changed, so saving an untouched task writes back exactly what it had.
     let keptExecMode: { id: string; tokens: readonly string[] } | null =
       decodedInitialArgs
-        ? { id: decodedInitialArgs.execModeId, tokens: decodedInitialArgs.execModeTokens }
+        ? { id: leavesExecMode(initialHost, decodedInitialArgs) ? UNSET_EXEC_MODE : decodedInitialArgs.execModeId, tokens: decodedInitialArgs.execModeTokens }
         : null
 
     // --- Task-type selector -------------------------------------------------
@@ -1276,6 +1280,16 @@ export default class TaskCreationController {
     const execModeSelect = doc.win.createEl("select")
     execModeSelect.className = "form-input ai-task-exec-mode"
     execModeField.appendChild(execModeSelect)
+    const useAutoButton = doc.win.createEl("button")
+    useAutoButton.type = "button"
+    useAutoButton.className = "ai-task-use-auto hidden"
+    useAutoButton.textContent = this.host.tv("addTask.aiExecModeUseAuto", "Change to auto mode")
+    useAutoButton.addEventListener("click", () => {
+      execModeSelect.value = "auto"
+      execModeSelect.dispatchEvent(new Event("change"))
+      execModeSelect.focus()
+    })
+    execModeField.appendChild(useAutoButton)
     const autoModeNote = new AiAutoModeNote({
       doc,
       tv: (key, fallback, vars) => this.host.tv(key, fallback, vars),
@@ -1473,6 +1487,11 @@ export default class TaskCreationController {
       execModeSelect.value = DEFAULT_AI_EXEC_MODE
     }
 
+    const updateExecModeNotes = () => {
+      useAutoButton.classList.toggle("hidden", execModeSelect.value !== UNSET_EXEC_MODE)
+      autoModeNote.update(selectedHost, execModeSelect.value)
+    }
+
     const reasoningBudgetLabel = (budget: AiReasoningBudget): string => {
       const definitions: Record<
         AiReasoningBudget,
@@ -1592,7 +1611,7 @@ export default class TaskCreationController {
         reasoningBudgetSelect.value = defaults.effort
       }
       updateReasoningBudgetVisibility()
-      autoModeNote.update(selectedHost, execModeSelect.value)
+      updateExecModeNotes()
     }
 
     const applyVisibility = () => {
@@ -1639,19 +1658,27 @@ export default class TaskCreationController {
     })
     execModeSelect.addEventListener("change", () => {
       keptExecMode = null
-      autoModeNote.update(selectedHost, execModeSelect.value)
+      updateExecModeNotes()
     })
 
     selectTaskType(initialValue?.initialType ?? (initialValue ? "ai" : newTaskType))
     selectHost(initialHost)
     if (decodedInitialArgs) {
-      execModeSelect.value = decodedInitialArgs.execModeId
+      if (keptExecMode?.id === UNSET_EXEC_MODE) {
+        const option = doc.win.createEl("option")
+        option.value = UNSET_EXEC_MODE
+        option.textContent = this.host.tv("addTask.aiExecModeUnset", "Not set (as in the settings of {agent})", {
+          agent: agentLabel(selectedHost),
+        })
+        execModeSelect.prepend(option)
+      }
+      execModeSelect.value = keptExecMode?.id ?? decodedInitialArgs.execModeId
       reasoningModeSelect.value = decodedInitialArgs.reasoningMode
       if (decodedInitialArgs.reasoningMode === "specified") {
         reasoningBudgetSelect.value = decodedInitialArgs.reasoningBudget
       }
       updateReasoningBudgetVisibility()
-      autoModeNote.update(selectedHost, execModeSelect.value)
+      updateExecModeNotes()
     }
 
     return {

@@ -23,7 +23,7 @@ describe('the forecast line', () => {
     const bar = document.createElement('div')
     new DayForecastController({
       app: {} as App, tv, getCurrentDate: () => now, getBoardView: () => 'human',
-      getDesiredEndTimes: () => undefined, renderTaskList: jest.fn(), registerDisposer: jest.fn(), ...over,
+      getDesiredEndTimes: () => undefined, getPastMinutes: () => Promise.resolve(null), renderTaskList: jest.fn(), registerDisposer: jest.fn(), ...over,
     }).render(bar, tasks)
     return bar
   }
@@ -34,13 +34,13 @@ describe('the forecast line', () => {
       inst({}, { ai_task: true, estimatedMinutes: 300 }), inst({}, { ai_task: true }),
     ])
     expect(bar.querySelector('[data-testid="tc-forecast-end"]')?.textContent).toBe('01:20 (next day)')
-    expect(bar.textContent).toContain('2h20m left')
+    expect(bar.textContent).toContain('02:20 left')
     expect(bar.textContent).toContain('1 without estimate')
   })
 
   it('shows what runs past a wanted end after midnight', () => {
     const bar = draw([inst({}, { estimatedMinutes: 140 })], { getDesiredEndTimes: () => Array<string>(7).fill('25:00') })
-    expect(bar.querySelector('[data-testid="tc-forecast-overflow"]')?.textContent).toBe('20m over')
+    expect(bar.querySelector('[data-testid="tc-forecast-overflow"]')?.textContent).toBe('00:20 over')
   })
 
   it('stays past midnight until the wanted end of that day', () => {
@@ -49,7 +49,7 @@ describe('the forecast line', () => {
     jest.setSystemTime(new Date(2026, 11, 23, 0, 10))
     const bar = draw([task], over)
     expect(bar.querySelector('[data-testid="tc-forecast-end"]')?.textContent).toBe('01:40')
-    expect(bar.querySelector('[data-testid="tc-forecast-overflow"]')?.textContent).toBe('40m over')
+    expect(bar.querySelector('[data-testid="tc-forecast-overflow"]')?.textContent).toBe('00:40 over')
     jest.setSystemTime(new Date(2026, 11, 23, 1, 0))
     expect(draw([task], over).classList.contains('is-hidden')).toBe(true)
   })
@@ -82,7 +82,7 @@ describe('clearing an estimate', () => {
     const renderTaskList = jest.fn()
     const controller = new DayForecastController({
       app, tv, getCurrentDate: () => new Date(), getBoardView: () => 'human',
-      getDesiredEndTimes: () => undefined, renderTaskList, registerDisposer: jest.fn(),
+      getDesiredEndTimes: () => undefined, getPastMinutes: () => Promise.resolve(null), renderTaskList, registerDisposer: jest.fn(),
     })
     controller.edit(inst({}, fm, { file }), document.body.appendChild(document.createElement('span')))
     const input = document.querySelector<HTMLInputElement>('.tc-estimate-editor__input')!
@@ -121,7 +121,7 @@ describe('the estimate on a row', () => {
 
   it('shows the estimate a run was finished with beside its time, not editable', () => {
     const main = draw(inst({ ...finished, estimatedMinutes: 20 }, { estimatedMinutes: 45 }))
-    expect(main.querySelector('.tc-estimate-cell')?.textContent).toBe('20m→ 21m')
+    expect(main.querySelector('.tc-estimate-cell')?.textContent).toBe('00:20→ 00:21')
     expect(main.querySelector('.tc-estimate')?.classList.contains('is-exceeded')).toBe(true)
     expect(main.querySelector('.task-duration')).toBeNull()
     main.querySelector<HTMLElement>('.tc-estimate')!.click()
@@ -149,7 +149,7 @@ describe('the estimate box', () => {
   function open(value: string) {
     const anchor = document.body.appendChild(document.createElement('span'))
     const onSave = jest.fn()
-    openEstimateEditor({ anchor, initial: null, minutesOnly: false, placeholder: '', ariaLabel: '', onSave })
+    openEstimateEditor({ anchor, initial: null, minutesOnly: false, tv, pastMinutes: () => Promise.resolve(25), onSave })
     document.querySelector<HTMLInputElement>('.tc-estimate-editor__input')!.value = value
     return onSave
   }
@@ -160,6 +160,15 @@ describe('the estimate box', () => {
     const onSave = open(value)
     document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
     expect(onSave.mock.calls.map(([minutes]) => minutes as number)).toEqual(saved)
+    expect(isOpen()).toBe(false)
+  })
+
+  it.each([['15 min', 15], ['From past runs 00:25', 25], ['Clear', 0]])('a button saves at once: %s', async (name, minutes) => {
+    const onSave = open('')
+    await Promise.resolve()
+    const button = Array.from(document.querySelectorAll('button')).find((each) => each.textContent === name)!
+    button.click()
+    expect(onSave.mock.calls.map(([saved]) => saved as number)).toEqual([minutes])
     expect(isOpen()).toBe(false)
   })
 
@@ -180,7 +189,7 @@ describe('the estimate box', () => {
     const now = new Date()
     const controller = new DayForecastController({
       app: {} as App, tv, getCurrentDate: () => now, getBoardView: () => 'human',
-      getDesiredEndTimes: () => undefined, renderTaskList: jest.fn(),
+      getDesiredEndTimes: () => undefined, getPastMinutes: () => Promise.resolve(null), renderTaskList: jest.fn(),
       registerDisposer: (cleanup) => cleanups.push(cleanup),
     })
     controller.render(document.createElement('div'), [])
@@ -196,7 +205,7 @@ describe('the estimate box', () => {
     const anchor = document.body.appendChild(document.createElement('span'))
     const top = window.innerHeight - 20
     anchor.getBoundingClientRect = () => ({ left: 10, top, bottom: top + 18 }) as DOMRect
-    openEstimateEditor({ anchor, initial: null, minutesOnly: false, placeholder: '', ariaLabel: '', onSave: jest.fn() })
+    openEstimateEditor({ anchor, initial: null, minutesOnly: false, tv, pastMinutes: () => Promise.resolve(25), onSave: jest.fn() })
     const box = document.querySelector<HTMLElement>('.tc-estimate-editor')!
     expect(parseFloat(box.style.getPropertyValue('--tc-estimate-top'))).toBeLessThan(top)
   })
@@ -207,6 +216,13 @@ describe('the estimate box', () => {
       .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true }))
     expect(onSave).not.toHaveBeenCalled()
     expect(isOpen()).toBe(true)
+  })
+
+  it.each(['input', 'button'])('closes on Escape without saving: %s', (tag) => {
+    const onSave = open('45')
+    document.querySelector(`.tc-estimate-editor ${tag}`)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(onSave).not.toHaveBeenCalled()
+    expect(isOpen()).toBe(false)
   })
 
   it('stays open on Enter when the text cannot be read', () => {

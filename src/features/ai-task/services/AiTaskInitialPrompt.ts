@@ -50,23 +50,32 @@ export function buildProjectInstructionsBlock(
   return lines.join('\n')
 }
 
-/** Longest memory passed inline; what was written first is left in the note. */
+/** Longest memory passed inline; the middle of a longer one is left in the note. */
 export const PROJECT_MEMORY_LIMIT = 4000
+const LEFT_OUT = '[…]'
 
-/** The end of a memory that is too long, from the start of a line: what is new is added at the end. */
-export function endOfMemory(text: string): { text: string; truncated: boolean } {
+/**
+ * A memory that is too long without its middle, in whole lines: the start says
+ * what the project is about, and what is new is at one of the two ends.
+ */
+export function shortenMemory(text: string): { text: string; truncated: boolean } {
   const chars = Array.from(text)
   if (chars.length <= PROJECT_MEMORY_LIMIT) return { text, truncated: false }
-  const kept = chars.slice(-PROJECT_MEMORY_LIMIT).join('')
-  const isWhole = chars[chars.length - PROJECT_MEMORY_LIMIT - 1] === '\n'
-  const lineEnd = kept.indexOf('\n')
-  return { text: (isWhole || lineEnd < 0 ? kept : kept.slice(lineEnd + 1)).trim(), truncated: true }
+  const half = Math.floor((PROJECT_MEMORY_LIMIT - LEFT_OUT.length - 4) / 2)
+  const start = chars.slice(0, half).join('')
+  const end = chars.slice(-half).join('')
+  const lastLine = chars[half] === '\n' ? start.length : start.lastIndexOf('\n')
+  const nextLine = chars[chars.length - half - 1] === '\n' ? 0 : end.indexOf('\n') + 1
+  return {
+    text: [(lastLine > 0 ? start.slice(0, lastLine) : start).trimEnd(), LEFT_OUT, end.slice(nextLine).trim()].join('\n\n'),
+    truncated: true,
+  }
 }
 
 export function buildProjectMemoryBlock(memory: ProjectInstructionsForPrompt): string | null {
   const whole = memory.text.trim()
   if (!whole) return null
-  const { text, truncated } = endOfMemory(whole)
+  const { text, truncated } = shortenMemory(whole)
   const lines = [
     '# Project memory',
     '',
@@ -75,7 +84,7 @@ export function buildProjectMemoryBlock(memory: ProjectInstructionsForPrompt): s
   if (truncated) {
     lines.push(
       '',
-      memory.notePath ? `[Only the end of the memory is shown. Read the rest in: ${memory.notePath}]` : '[Only the end of the memory is shown.]',
+      memory.notePath ? `[The middle of the memory is left out. Read the rest in: ${memory.notePath}]` : '[The middle of the memory is left out.]',
     )
   }
   return [...lines, '', inTags('project-memory', text)].join('\n')
@@ -107,7 +116,7 @@ export interface GoalPathBlock {
  */
 export function buildGoalPathBlock(
   entries: readonly GoalPathEntryForPrompt[],
-  options: { askForProgress?: boolean; subject?: 'task' | 'goal' } = {},
+  options: { askForProgress?: boolean; subject?: 'task' | 'goal' | 'project' } = {},
 ): GoalPathBlock | null {
   if (entries.length === 0) return null
   const fields = entries.map((entry) => ({
@@ -124,7 +133,12 @@ export function buildGoalPathBlock(
             'goals.pathPrompt.introGoal',
             'The goal we work on is the last one below; the goals above it are what it serves, from the top-level goal down. Keep them in mind while you work, and read a goal note when you need more detail.',
           )
-        : t(
+        : options.subject === 'project'
+          ? t(
+              'goals.pathPrompt.introProject',
+              'This project serves the goals below, from the top-level goal down to the goal this project is for. Keep them in mind while you work, and read a goal note when you need more detail.',
+            )
+          : t(
             'goals.pathPrompt.introTask',
             'This task serves the goals below, from the top-level goal down to the goal this task is for. Keep them in mind while you work, and read a goal note when you need more detail.',
           ),
@@ -240,7 +254,7 @@ export function composeAiTaskInitialPromptWithContext(
   const instructionsCut =
     input.projectInstructions !== null &&
     Array.from(input.projectInstructions.text.trim()).length > PROJECT_INSTRUCTIONS_LIMIT
-  const memoryCut = input.projectMemory != null && endOfMemory(input.projectMemory.text.trim()).truncated
+  const memoryCut = input.projectMemory != null && shortenMemory(input.projectMemory.text.trim()).truncated
   return {
     prompt,
     context: {
