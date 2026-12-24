@@ -16,13 +16,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: board 493 alone, piece: board, obsidian: "1.13.7", subject: ccd08f36961b07dec266ad159bd419e80e7db5f5 }
-          - { name: board 493 alone fixed, piece: board-fixed, obsidian: "1.13.7", subject: ccd08f36961b07dec266ad159bd419e80e7db5f5 }
-          - { name: board stack fixed, piece: board-fixed, obsidian: "1.13.7", subject: 97b764b9f3b4a60b1f96526298ac9696a6027a8c }
-          - { name: reload stack 1.13.7, piece: reload, obsidian: "1.13.7", subject: 97b764b9f3b4a60b1f96526298ac9696a6027a8c }
-          - { name: reload stack 1.16.2, piece: reload, obsidian: "1.16.2", subject: 97b764b9f3b4a60b1f96526298ac9696a6027a8c }
-          # Without 3.1.14, to see that the scene drops a start there.
-          - { name: reload 521 alone, piece: reload, obsidian: "1.13.7", subject: 91ff052764ac53f94ff207a644b87f0f55c4694a }
+          - { name: board 493 tip 1.13.7, piece: board, obsidian: "1.13.7", subject: a1df568ba96a2028ad4ef8ab04eec8e805c80cef }
+          - { name: board 493 tip 1.16.2, piece: board, obsidian: "1.16.2", subject: a1df568ba96a2028ad4ef8ab04eec8e805c80cef }
     env:
       PIECE: ${{ matrix.piece }}
       SUBJECT: ${{ matrix.subject }}
