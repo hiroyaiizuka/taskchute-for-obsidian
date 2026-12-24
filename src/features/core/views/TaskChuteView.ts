@@ -728,8 +728,8 @@ export class TaskChuteView
         ...this.taskInstances,
         ...this.linkedAiTaskCandidates,
       ],
-      startLinkedAiTask: async (target) => {
-        const started = await this.startLinkedAiTask(target)
+      startLinkedAiTask: async (target, source) => {
+        const started = await this.startLinkedAiTask(target, undefined, source)
         return started === 'held-by-another-note' ? null : started
       },
       stopLinkedAiTask: (target) => this.stopLinkedAiTask(target, 'user'),
@@ -1296,11 +1296,22 @@ export class TaskChuteView
    */
   private async currentRowForAiStart(inst: TaskInstance): Promise<TaskInstance | null> {
     await this.taskReloadCoordinator.settled()
+    const row = this.rowAfterReload(inst)
+    return row.state === inst.state ? row : null
+  }
+
+  /** The row a reload put in place of this one; the same one when there is none. */
+  private rowAfterReload(inst: TaskInstance): TaskInstance {
     const rows = [...this.taskInstances, ...this.linkedAiTaskCandidates]
     if (!inst.instanceId || rows.includes(inst)) return inst
-    const row = rows.find((candidate) => candidate.instanceId === inst.instanceId)
-    if (!row) return inst
-    return row.state === inst.state ? row : null
+    const path = inst.task.file?.path ?? inst.task.path
+    return (
+      rows.find((row) => row.instanceId === inst.instanceId) ??
+      // A task's first row of the day is named after its note, which may have been renamed.
+      rows.find((row) =>
+        row.task.path === path && row.date === inst.date && !row.isDuplicate && !inst.isDuplicate) ??
+      inst
+    )
   }
 
   private beginAiStartAttempt(inst: TaskInstance): number {
@@ -1574,6 +1585,7 @@ export class TaskChuteView
   private async startLinkedAiTask(
     target: TaskInstance,
     choice?: AiLaunchChoice,
+    source?: TaskInstance,
   ): Promise<TaskInstance | 'held-by-another-note' | null> {
     // The link must never mutate timer state when the AI subsystem is not
     // available. maybeStartAiRunForInstance is intentionally a no-op in that
@@ -1631,6 +1643,8 @@ export class TaskChuteView
     try {
       const row = await this.currentRowForAiStart(target)
       if (!row || !this.isCurrentAiStartAttempt(target, targetGeneration)) return null
+      // The human task it goes with may have been stopped on its new row.
+      if (source?.state === 'running' && this.rowAfterReload(source).state !== 'running') return null
       if (row !== target) {
         target = row
         targetGeneration = this.beginAiStartAttempt(row)
