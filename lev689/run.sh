@@ -55,7 +55,7 @@ case "$GROUP" in
   typing) grep=(--grep 'scene (owner|ime)( |$)') ;;
   tabs) grep=(--grep 'scene (wide|tabs)( |$)') ;;
   busy) grep=(--grep 'scene busy( |$)') ;;
-  list) grep=(--grep 'scene taskchute-(tab|split)( |$)') ;;
+  list) grep=(--grep 'scene (taskchute-tab|taskchute-split|chat-typing)( |$)') ;;
   callers) grep=(--grep 'scene (callers|phone)( |$)') ;;
   pictures) grep=(--grep 'pictures( |$)') ;;
   repeat) grep=(--grep 'scene repeat-') ;;
@@ -66,7 +66,7 @@ case "$GROUP" in
   # What the starts and stops write down, as before.
   existing-1)
     files=(specs/ai-pane/control-by-uri.spec.ts specs/app/settle-on-view-rebuild.spec.ts)
-    for file in specs/today/run-task-from-another-screen.spec.ts specs/ai-pane/keep-terminal-across-plugin-reloads.spec.ts; do
+    for file in specs/today/run-task-from-another-screen.spec.ts specs/ai-pane/keep-terminal-across-plugin-reloads.spec.ts specs/ai-pane/resume-past-session.spec.ts specs/ai-pane/open-terminal.spec.ts specs/ai-codex-terminal.spec.ts; do
       if [ -f "tests/e2e/$file" ]; then files+=("$file"); fi
     done ;;
   existing-2) files=(specs/goals/record-ai-sessions-as-tasks.spec.ts) ;;

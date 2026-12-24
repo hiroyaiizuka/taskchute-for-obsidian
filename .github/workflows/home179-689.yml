@@ -22,18 +22,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Run 3: the fix, on 3.1.12 (main) and on the release branch (fix320).
-        piece: [main, fix320]
-        group: [typing, tabs, list, repeat, away, callers, product, existing-1, existing-2, unit]
-        obsidian: ["1.13.7"]
+        # Run 4: what failed in run 3, and what the changes since then touch.
         include:
-          - { piece: main, group: busy, obsidian: "1.13.7" }
-          - { piece: main, group: pictures, obsidian: "1.13.7" }
-          - { piece: main, group: typing, obsidian: "1.13.4" }
-          - { piece: main, group: typing, obsidian: "1.16.2" }
+          # The fix, on 3.1.12.
+          - { piece: main, group: product, obsidian: "1.13.7" }
           - { piece: main, group: product, obsidian: "1.16.2" }
-          # The versions before, with the AI in a terminal as people have it.
-          - { piece: v3112, group: typing, obsidian: "1.13.7" }
+          - { piece: main, group: list, obsidian: "1.13.7" }
+          - { piece: main, group: callers, obsidian: "1.13.7" }
+          - { piece: main, group: typing, obsidian: "1.13.7" }
+          - { piece: main, group: existing-1, obsidian: "1.13.7" }
+          - { piece: main, group: existing-2, obsidian: "1.13.7" }
+          - { piece: main, group: unit, obsidian: "1.13.7" }
+          # The fix, on the release branch.
+          - { piece: fix320, group: product, obsidian: "1.13.7" }
+          - { piece: fix320, group: list, obsidian: "1.13.7" }
+          - { piece: fix320, group: unit, obsidian: "1.13.7" }
+          # The version before, with the AI in a terminal as people have it.
+          - { piece: v3112, group: list, obsidian: "1.13.7" }
           # Meant to fail: the tests that ship with the fix, on the code without it.
           - { piece: main-reverted, group: product, obsidian: "1.13.7" }
           - { piece: fix320-reverted, group: product, obsidian: "1.13.7" }

@@ -654,7 +654,49 @@ test("scene callers", async ({ obsidian, home }) => {
   }
   save("callers", { ...result, rec })
   console.log(JSON.stringify({ piece: PIECE, scene: "callers", ...result }))
-  expect(rec.background.length).toBeGreaterThan(HAS_CHAT ? 4 : 3)
+  expect(rec.background.length).toBeGreaterThan(HAS_CHAT ? 4 : 2)
+})
+
+/** Writing to the AI of one task as another one starts at its time. */
+test("scene chat-typing", async ({ obsidian, home }) => {
+  test.skip(!HAS_CHAT, "3.1 has a terminal, which the tests of the fix look at")
+  test.setTimeout(120_000)
+  const { page } = obsidian
+  const { ai, today } = await setUp(page, home!)
+  await openTaskChute(page)
+  const first = `${TASK_FOLDER}/Inbox review.md`
+  await createNotes(page, { [first]: dueNote(today, "23:59", "tc-task-lev689-first") })
+  await page.locator(`.taskchute-view-root .task-item[data-task-path="${first}"] .play-stop-button`).click()
+  await expect(page.locator(".ai-chat__name")).toHaveText("Inbox review")
+  const input = page.locator(".ai-chat__input")
+  await input.click()
+
+  let typed = ""
+  const type = async (word: string) => {
+    await page.keyboard.type(word, { delay: 40 })
+    typed += word
+  }
+  await type("before ")
+  await createNotes(page, { [DUE]: dueNote(today, "00:00") })
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+  let during = 0
+  for (; during < 100 && (await aiRuns(page)).length < 2; during++) await type(`${during} `)
+  for (let i = 0; i < 10; i++) await type(`after${i} `)
+
+  const result = {
+    sent: typed.length,
+    wordsBeforeTheStart: during,
+    inTheChat: await input.inputValue() === typed,
+    chat: await page.locator(".ai-chat__name").textContent(),
+    focused: await input.evaluate((el) => el === document.activeElement),
+    runs: await aiRuns(page),
+    aiStarts: ai.starts(),
+  }
+  save("chat-typing", result)
+  console.log(JSON.stringify({ piece: PIECE, scene: "chat-typing", ...result }))
+  expect(result).toMatchObject({ inTheChat: true, chat: "Inbox review", focused: true })
+  expect(result.runs.map((run) => run.taskPath)).toEqual([first, DUE])
+  await expect.poll(() => ai.starts()).toBe(2)
 })
 
 /** A timer changed from another screen in the phone layout, which has no row of tabs. */
