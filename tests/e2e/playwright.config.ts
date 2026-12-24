@@ -1,7 +1,7 @@
 import { defineConfig } from "@playwright/test"
 
 export default defineConfig({
-  testDir: "./specs",
+  testDir: "./ci",
   outputDir: "../../e2e-results/output",
   globalSetup: "./global-setup.ts",
   // Each test starts its own Obsidian; running them side by side just
