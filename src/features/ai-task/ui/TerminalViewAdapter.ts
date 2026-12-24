@@ -111,7 +111,7 @@ export interface TerminalViewAdapterLike {
   open(container: HTMLElement, cols: number, rows: number, isCodex?: boolean): void
   /** Fit the xterm viewport to its current container when supported */
   fit?(): void
-  /** Write raw PTY output (ANSI included) into the terminal; onDrawn once xterm has taken it in */
+  /** Write raw PTY output (ANSI included) into the terminal; onDrawn once xterm has taken it in, only after open() */
   write(data: string, onDrawn?: () => void): void
   /** Subscribe to keystrokes; returns a disposer */
   onData(callback: (data: string) => void): () => void
