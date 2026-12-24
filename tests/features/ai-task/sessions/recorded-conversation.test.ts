@@ -40,7 +40,7 @@ function open(host: Recorded, content: string, more: Record<string, { content: s
   return { ...memory, session, history, record: () => history.recordOf(session) }
 }
 
-type Items = Array<{ content?: unknown[]; input?: unknown }>
+type Items = Array<{ title?: string; content?: unknown[]; input?: unknown }>
 
 const without = (value: unknown, key: string) =>
   JSON.parse(JSON.stringify(value, (name, each: unknown) => (name === key ? undefined : each))) as Items
@@ -68,16 +68,39 @@ const talk = [question, reply('b', 'a', { type: 'text', text: '直しました�
 const item = (payload: Record<string, unknown>) => ({
   type: 'event_msg', payload: { type: 'item_completed', item: { id: 'i1', ...payload } },
 })
+const command = (words: string[], parsed_cmd: unknown[], id = 'i1') =>
+  item({ type: 'CommandExecution', id, status: 'completed', cwd: `file://${CWD}`, command: words, parsed_cmd })
 const meta = (more = {}) => ({ type: 'session_meta', payload: { id: ID, cwd: CWD, history_mode: 'paginated', ...more } })
 
 describe('a conversation read from its file', () => {
-  it.each(['claude-tools', 'claude-words', 'claude-branched', 'claude-compacted', 'codex-rich', 'codex-compacted'])(
+  it.each(['claude-tools', 'claude-words', 'claude-branched', 'claude-compacted', 'codex-rich', 'codex-compacted', 'codex-commands'])(
     'shows what the agent replays: %s',
     async (name) => {
       const record = await open(name.split('-')[0] as Recorded, sample(`${name}.jsonl`)).record()
       expect(asShown(itemsOf(record?.updates))).toEqual(asShown(JSON.parse(sample(`${name}.items.json`)) as Items))
     },
   )
+
+  // What codex-acp makes of the line in which Codex joined the command.
+  it('Codex: a script with several commands in it is titled as the agent titles it', async () => {
+    const commands = JSON.parse(sample('codex-joined-commands.json')) as Array<{ script: string; title: string }>
+    const lines = commands.map(({ script }, index) => command(['/bin/bash', '-lc', script], [], `i${index}`))
+    const items = itemsOf((await open('codex', jsonl(meta(), ...lines)).record())?.updates)
+    expect(items.map((each) => each.title)).toEqual(commands.map(({ title }) => title))
+  })
+
+  // codex-acp takes off bash, zsh and sh, and no other shell.
+  it.each([
+    ["/bin/zsh -lc 'ls -la'", 'ls -la'],
+    ['bash -c "echo \\"a\\" \\$HOME"', 'echo "a" $HOME'],
+    ["/bin/zsh -lc 'a' 'b'", "'a' 'b'"],
+    ['bash -x run.sh', 'bash -x run.sh'],
+    ["powershell.exe -Command 'ls'", "powershell.exe -Command 'ls'"],
+    ["cmd /c 'dir'", "cmd /c 'dir'"],
+  ])('Codex: the command %s is titled %s', async (cmd, title) => {
+    const { updates } = (await open('codex', jsonl(meta(), command(['x'], [{ type: 'unknown', cmd }]))).record()) ?? {}
+    expect(itemsOf(updates)).toMatchObject([{ title }])
+  })
 
   it('has another version when the file changes, and none when it is gone', async () => {
     const { append, touch, remove, record, history, session } = open('claude', jsonl(...talk))
@@ -140,6 +163,8 @@ describe('a file with something the reader does not know is left to the agent', 
     ['a new kind of item', [meta(), item({ type: 'CollabAgentToolCall' })]],
     ['a new kind of change', [meta(), item({ type: 'FileChange', status: 'completed', changes: { '/a.md': { type: 'brand_new', content: '' } } })]],
     ['a web page that was opened', [meta(), item({ type: 'WebSearch', query: 'x', action: { type: 'open_page', url: 'https://example.com' } })]],
+    ['commands given to a shell it does not know', [meta(), command(['powershell.exe', '-Command', 'ls; ls'], [])]],
+    ['commands given to a shell in another form', [meta(), command(['/bin/bash', '-lc', 'ls; ls', 'more'], [])]],
     ['the same item twice', [meta(), item({ type: 'ContextCompaction' }), item({ type: 'ContextCompaction' })]],
   ])('Codex: %s', async (_name, lines) => {
     expect(await open('codex', jsonl(...lines)).record()).toMatchObject({ updates: null })

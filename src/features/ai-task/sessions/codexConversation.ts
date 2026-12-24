@@ -169,11 +169,27 @@ function commandFacts(item: JsonRecord, terminalId: string): Pick<ToolCall, 'kin
 
 const SHELL = /^(?:\/(?:[^\s/]+\/)*)?(?:bash|zsh|sh)\s+(?:-[lc]+\s+)?/u
 const SHELL_AND_FLAG = /^(?:\/(?:[^\s/]+\/)*)?(?:bash|zsh|sh) -[lc]+$/u
+/** Has to be in quotes, whatever else is around it. */
+const NEEDS_QUOTES = /[\s'"\\$`^!|&;<>()*?]/u
 
-/** The script given to a shell. How Codex joins one with a `'` or a `^` in it to the rest is not known. */
+/**
+ * The title of a script given to a shell. Codex writes the command in one
+ * line, and the adapter takes the quotes off again only where one pair holds
+ * the whole script.
+ */
 function shellScript([shell, flag, script, ...more]: readonly string[]): string {
-  const isKnown = SHELL_AND_FLAG.test(`${shell} ${flag}`) && more.length === 0
-  return isKnown && script && !/['^]/u.test(script) ? script : unknownForm('command')
+  if (!SHELL_AND_FLAG.test(`${shell} ${flag}`) || !script || script.startsWith('-') || more.length > 0) return unknownForm('command')
+  const parts: string[] = []
+  for (let rest = script; rest !== ''; rest = rest.slice(parts[parts.length - 1].length)) {
+    const single = /^\^?[^'\\^]*/u.exec(rest)?.[0] ?? ''
+    const double = /^[^$`!^]*/u.exec(rest)?.[0] ?? ''
+    parts.push(single.length >= double.length ? single : double)
+  }
+  if (parts.length === 1) return script
+  return parts.map((part) => {
+    if (!NEEDS_QUOTES.test(part)) return unknownForm('command')
+    return /^\^?[^'\\^]*$/u.test(part) ? `'${part}'` : `"${part.replace(/["\\]/gu, '\\$&')}"`
+  }).join('')
 }
 
 /** `command` without the shell it is given to. */
@@ -181,7 +197,7 @@ function withoutShell(command: string): string {
   const script = command.replace(SHELL, '')
   if (script === command || script.startsWith('-')) return command
   if (/^'[^']*'$/u.test(script)) return script.slice(1, -1)
-  return script.startsWith('"') ? unknownForm('command') : script
+  return /^"(?:[^"\\]|\\[^])*"$/u.test(script) ? script.slice(1, -1).replace(/\\(?:\n|([$`"\\]))/gu, '$1') : script
 }
 
 function diffs(changes: JsonRecord): ToolCallContent[] {
