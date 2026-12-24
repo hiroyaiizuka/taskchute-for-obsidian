@@ -13,7 +13,7 @@ A person starts and stops a task on today's list. The row shows its state, and t
 ## How to get to it (user POV)
 
 - Run the command `Open TaskChute`, then press ▶️ on a row. The same button stops it (⏹).
-- Open the row's ⚙ menu and choose `Reset to not started`.
+- Open the row's ⋯ menu and choose `Reset to not started`.
 - Click the start time on a started or finished row to correct it.
 - Move a card on the [project screen](./project-screen.md).
 
@@ -21,7 +21,7 @@ A person starts and stops a task on today's list. The row shows its state, and t
 
 Preconditions: each spec makes its own task for today.
 
-- **Start, stop, reset and run again.** Press the row's button, press it again, reset it from ⚙, then time it once more. Run `npm run test:e2e -- specs/today/move-reset-and-rerun-task.spec.ts -g "leaves one entry in the log"`. The row goes idle, running, done, idle, running, done. `TaskChute/Logs/<month>-tasks.json` has one entry after the first run, none after the reset and one at the end.
+- **Start, stop, reset and run again.** Press the row's button, press it again, reset it from ⋯, then time it once more. Run `npm run test:e2e -- specs/today/move-reset-and-rerun-task.spec.ts -g "leaves one entry in the log"`. The row goes idle, running, done, idle, running, done. `TaskChute/Logs/<month>-tasks.json` has one entry after the first run, none after the reset and one at the end.
 - **Close the list while a task runs.** Start the task, then close and open the list twice. Run `npm run test:e2e -- specs/today/move-reset-and-rerun-task.spec.ts -g "stays one running row"`. One row is left each time, still running.
 - **Finish one of several copies.** Duplicate a task twice and finish one copy. Run `npm run test:e2e -- specs/today/finish-copy-keeps-original.spec.ts`. Every row keeps its state after the list opens again and after Obsidian reloads.
 - **Keep the project while running.** Start a task of a project, add another task, comment and stop. Run `npm run test:e2e -- specs/running-project.spec.ts`. The project stays on the row and in the log, and the comment lands in that project's note.
