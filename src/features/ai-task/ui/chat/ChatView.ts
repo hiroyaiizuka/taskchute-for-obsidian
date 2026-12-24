@@ -89,8 +89,8 @@ interface ChatTab {
   item?: AgentSessionListItem
   /** What was being written when another tab was opened. */
   draft?: ChatDraft
-  /** While a past chat is being started again. */
-  resuming?: boolean
+  /** The message a past chat is being started again with. */
+  resuming?: ChatDraft
 }
 
 /** A terminal that runs; its id is that of its run. */
@@ -775,6 +775,7 @@ export class ChatView extends ItemView {
     const { manager } = this
     const found = manager?.getSessionHistory()
     const isThere = manager && found && (await found.history.canResume(item))
+    const past = isThere ? await manager.readPastChat(item) : null
     const isShown = isLast()
     if (!manager || !found) return false
     if (!isThere) {
@@ -785,7 +786,7 @@ export class ChatView extends ItemView {
     if (!isShown) return true
     const title = manager.getChatThreads()?.find(item.host, item.id)?.name || item.title
     const chat: PastChat = { host: item.host, sessionId: item.id, cwd: item.cwd, title, item }
-    const conversation = manager.viewConversation(chat)
+    const conversation = manager.viewConversation(chat, past)
     this.show({ kind: 'past', chat }, conversation)
     return true
   }
@@ -985,7 +986,7 @@ export class ChatView extends ItemView {
     const { phase } = conversation
     const record = this.shownRecord()
     const cutOff = record !== undefined && wasCutOff(record) && phase.kind === 'ended'
-    const state = JSON.stringify([phase, cutOff, this.chatTab?.resuming])
+    const state = JSON.stringify([phase, cutOff, this.chatTab?.resuming !== undefined])
     if (state === screen.drawnEnd) return
     screen.drawnEnd = state
     const { endEl } = screen.messages
@@ -998,6 +999,7 @@ export class ChatView extends ItemView {
       },
     }
     const ask = t('aiChat.interrupted.ask', 'Continue')
+    if (this.chatTab?.resuming) screen.messages.drawSent(endEl, this.chatTab.resuming)
     if (this.chatTab?.resuming || phase.kind === 'working' || (phase.kind === 'opening' && (this.shown?.kind === 'past' || hasMessages(conversation)))) {
       workingRow(endEl, conversation)
     } else if (phase.kind === 'setup') setupCard(endEl, conversation, phase, cards)
@@ -1051,7 +1053,7 @@ export class ChatView extends ItemView {
       shown.kind === 'past'
         ? { ...shown.chat, firstMessage }
         : { firstMessage,  host: conversation.host, sessionId, cwd: record?.cwd ?? manager.getSessionHistory()?.folder ?? '', title: titleOf(record?.taskName ?? '', conversation), ...(record?.taskPath ? { taskPath: record.taskPath } : {}) }
-    tab.resuming = true
+    tab.resuming = draft
     this.draw()
     // What is on screen by the time it has started may be another tab.
     let started: ChatConversation | undefined
@@ -1069,7 +1071,7 @@ export class ChatView extends ItemView {
     } catch (error) {
       notifyFailure(error)
     }
-    tab.resuming = false
+    tab.resuming = undefined
     if (!started) this.giveBack(tab, draft)
     this.draw()
     this.drawTabs()

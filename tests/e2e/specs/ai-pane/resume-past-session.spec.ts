@@ -138,6 +138,46 @@ test("a past chat opens to be read, and goes on as a chat of its own once a mess
   await expect(page.locator(".ai-chat__row:visible", { hasText: "引っ越しの準備" })).toHaveCount(1)
 })
 
+// LEV-686: what Claude Code wrote down itself is read from its file.
+test("a past chat is read without its AI, which starts with the first message", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const vault = await page.evaluate(() => (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath())
+  const ids = ["77777777-7777-4777-8777-777777777777", "88888888-8888-4888-8888-888888888888"]
+  const said = ["Pack, then clean.", "Water them on Monday."]
+  ids.forEach((id, index) =>
+    write(
+      path.join(home!, ".claude", "projects", "p", `${id}.jsonl`),
+      jsonl(
+        { type: "user", uuid: `${index}-a`, parentUuid: null, cwd: vault, message: { role: "user", content: `Question ${index}` } },
+        { type: "assistant", uuid: `${index}-b`, parentUuid: `${index}-a`, cwd: vault, message: { id: `m${index}`, role: "assistant", content: [{ type: "text", text: said[index] }] } },
+        { type: "ai-title", aiTitle: `Chat ${index}` },
+      ),
+      Date.now() / 1000 - 60 * (index + 1),
+    ),
+  )
+  const agent = writeFakeAgent(home!, { turns: [[reply("Booked.")]] })
+  await enableAiTasks(page, agent.cli)
+  await openTaskChute(page)
+  await openHistory(page)
+
+  for (const index of [0, 1, 0]) {
+    await rows(page).filter({ hasText: `Chat ${index}` }).click()
+    await expect(page.locator(".ai-chat__user-text")).toHaveText(`Question ${index}`)
+    await expect(page.locator(".ai-chat__reply")).toHaveText(said[index])
+    await expect(page.locator(".ai-chat__working")).toHaveCount(0)
+    await page.locator(".ai-chat__back").click()
+  }
+  expect(agent.starts()).toEqual([])
+
+  await rows(page).filter({ hasText: "Chat 0" }).click()
+  await page.locator(".ai-chat__input").fill("Book the van")
+  await page.locator(".ai-chat__input").press("Enter")
+  await expect(page.locator(".ai-chat__user-text")).toHaveText(["Question 0", "Book the van"])
+  await expect(page.locator(".ai-chat__reply")).toHaveText([said[0], "Booked."], { timeout: 20_000 })
+  expect(agent.starts()).toHaveLength(1)
+  expect(agent.messages()).toEqual(["Book the van"])
+})
+
 // LEV-592: a session file also changes when nobody talks in it. The list is
 // ordered by, and shows, when the user or the agent last said something.
 test.describe("the session talked in last comes first", () => {

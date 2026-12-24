@@ -52,7 +52,7 @@ function talk(sessionId: string, items: readonly unknown[]): FakeTalk {
     send(draft: ChatDraft) {
       made.sent.push(draft.text)
       made.items.push({ id: made.items.length + 1, kind: 'user', text: draft.text, attachments: [] })
-      made.phase = { kind: 'working' }
+      if (made.phase.kind !== 'opening') made.phase = { kind: 'working' }
     },
   }
   return made
@@ -69,6 +69,8 @@ export class ChatPane {
   readonly talks = new Map<string, FakeTalk>()
   /** The AIs that were started to look at a past chat. */
   readonly looked: FakeTalk[] = []
+  /** Chats that can be read without their AI. */
+  readonly recorded = new Set<string>()
   /** Chats whose file is gone. */
   readonly gone = new Set<string>()
   /** What runs in each shell: undefined at its prompt, null when that cannot be told. */
@@ -120,6 +122,11 @@ export class ChatPane {
 
   private get activeTab(): string | null | undefined {
     return this.view.contentEl.querySelector('.ai-chat__open-tab.is-active .ai-chat__open-tab-name')?.textContent
+  }
+
+  /** What was said in the chat on screen, and below it what its AI does. */
+  get talk(): string[] {
+    return Array.from(this.view.contentEl.querySelectorAll('.ai-chat__user-text, .ai-chat__reply, .ai-chat__working'), (el) => el.textContent ?? '')
   }
 
   get tabs(): string[] {
@@ -267,17 +274,22 @@ export class ChatPane {
       getRuns: () => Array.from(this.runs.values()),
       getRun: (id: string) => this.runs.get(id),
       getConversation: (id: string) => this.talks.get(id),
-      viewConversation: ({ sessionId }: { sessionId: string }) => {
+      readPastChat: async ({ id }: AgentSessionListItem) => {
+        await this.waits.of(`read ${id}`)
+        return this.recorded.has(id) ? { items: [] } : null
+      },
+      viewConversation: ({ sessionId }: { sessionId: string }, found: unknown) => {
         if (viewed?.sessionId === sessionId) return viewed
         endViewed()
         viewed = talk(sessionId, [question(sessionId), reply(this.replies.get(sessionId) ?? 'Done')])
+        if (found) Object.assign(viewed, { isAlive: false, phase: { kind: 'ended' } })
         this.looked.push(viewed)
         return viewed
       },
       closeViewedConversation: endViewed,
       resumeAgentSession: async ({ sessionId, name }: { sessionId: string; name: string }) => {
         await this.waits.of(`resume ${sessionId}`)
-        this.addRun(`run of ${sessionId}`, name, sessionId)
+        this.addRun(`run of ${sessionId}`, name, sessionId).phase = { kind: 'opening' }
         if (viewed?.sessionId === sessionId) endViewed()
         return this.runs.get(`run of ${sessionId}`)
       },
