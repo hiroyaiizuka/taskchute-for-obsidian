@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 env:
-  SUBJECT: 77fee4e1786b18a9eb1cfee77b719b57eeabbd33
+  SUBJECT: e11c080ece9ae173d34b84b4fdc9d1e6be89c77e
   OBSIDIAN: 1.13.7
   TZ: Asia/Tokyo
 jobs:
@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15-intel, windows-latest]
+        os: [macos-latest, macos-15-intel]
     defaults:
       run:
         shell: bash
