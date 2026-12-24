@@ -257,6 +257,7 @@ export async function bootstrapPlugin(
 
   const chatHost: ChatViewHost = {
     app: plugin.app,
+    recordsFolder: () => plugin.pathManager.getLogDataPath(),
     manager: () => plugin.aiTaskManager,
     settings: () => plugin.settings,
     resumeTask: (chat) => resumeChatTask(plugin, chat),
