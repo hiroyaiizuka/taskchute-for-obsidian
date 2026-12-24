@@ -27,7 +27,7 @@ describe('the words on the buttons that add or create', () => {
     const words = (view: { prototype: unknown }, cls: string) => {
       const root = document.body.createDiv()
       const { renderHeader } = view.prototype as { renderHeader: (root: HTMLElement, canCreate: boolean) => void }
-      renderHeader.call({ plugin, showingDetail: false, stopBotButton: () => undefined }, root, true)
+      renderHeader.call({ plugin, showingDetail: false, stopBotButton: () => undefined, stopScreenButtons: () => undefined }, root, true)
       return root.querySelector(cls)?.textContent
     }
     expect(words(GoalsView, '.goals-view__create')).toBe('ゴールを作成')
