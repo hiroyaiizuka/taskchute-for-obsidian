@@ -4196,6 +4196,14 @@ export class TaskChuteView
       // stale. On a double click the first stop has marked the row by now.
       if (!saved && inst.state === 'running') await this.reloadTasksAndRestore({ runBoundaryCheck: true })
     }
+    // A reload during the stop can read the log before this run is in it, and lists the task as not started.
+    const ofShownDay = !inst.date || inst.date === this.getCurrentDateString()
+    if (stopped && ofShownDay && !this.isClosingOrClosed && !this.taskInstances.includes(inst)) {
+      // Not through reloadTasksAndRestore: it waits for AI run repairs, and this stop can be part of one.
+      await this.taskReloadCoordinator.reloadTasksAndRestore({
+        runBoundaryCheck: false, clearDayStateCache: 'none', queueIfInProgress: true,
+      })
+    }
     const viewDate = this.getViewDate()
     const today = new Date()
     const isTodayView =
