@@ -1,0 +1,75 @@
+name: Home179 LEV-715 settings that come back from their copy
+# Whether TaskChute's settings are there again after a real Obsidian was closed, killed or loaded again in the middle of
+# a save. Throwaway vaults with made-up notes and settings only: no secrets, no real AI.
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [.github/workflows/home179-715-fix.yml, lev715-fix/**]
+permissions:
+  contents: read
+env:
+  # The tip of release/3.2.0, before the fix.
+  BASE: ff1a6d3ddbf0794729691d677420ff97ce2a4886
+  # The tip of the fix. Must be on GitHub before this runs.
+  FIX: 47f8f4202aa32e4946493c38311369922b792742
+jobs:
+  ubuntu:
+    name: ${{ matrix.piece }} ${{ matrix.group }} ${{ matrix.obsidian }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        piece: [fix]
+        group: [start-root, start-folder, kill-0, kill-30, reload, again, places, e2e]
+        obsidian: ["1.13.7", "1.16.2"]
+        include:
+          # The same steps before the fix, for the tables and the pictures.
+          - { piece: base, group: start-root, obsidian: "1.13.7" }
+          - { piece: base, group: start-root, obsidian: "1.16.2" }
+          - { piece: base, group: start-folder, obsidian: "1.16.2" }
+          - { piece: base, group: kill-30, obsidian: "1.16.2" }
+    env:
+      PIECE: ${{ matrix.piece }}
+      GROUP: ${{ matrix.group }}
+      COMMIT: ${{ matrix.piece == 'base' && 'ff1a6d3ddbf0794729691d677420ff97ce2a4886' || '47f8f4202aa32e4946493c38311369922b792742' }}
+      TASKCHUTE_E2E_OBSIDIAN_VERSION: ${{ matrix.obsidian }}
+      TZ: Asia/Tokyo
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ matrix.piece == 'base' && env.BASE || env.FIX }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run
+        timeout-minutes: 10
+        run: bash scene/lev715-fix/run.sh
+      # Each round is written down as it ends, so there is a table even when the scenes are cut off.
+      - name: Tables
+        if: always()
+        run: mkdir -p out && node scene/lev715-fix/summary.mjs out | tee out/summary.md | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev715-fix-${{ matrix.piece }}-${{ matrix.group }}-${{ matrix.obsidian }}
+          path: |
+            out/**
+            subject/e2e-results/output/**/*.png
+            subject/e2e-results/output/**/error-context.md
+          retention-days: 14
+          if-no-files-found: warn
