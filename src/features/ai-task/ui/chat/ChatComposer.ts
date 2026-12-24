@@ -7,7 +7,7 @@ import type { ChatAttachment } from '@/features/ai-task/chat/ChatTranscript'
 import { choicesOf } from '@/features/ai-task/chat/chatLaunchSettings'
 import { agentText, chatAgentName } from '@/features/ai-task/chat/chatWording'
 import type { AiTaskHost } from '@/features/ai-task/types'
-import { ChatNoteModal } from './ChatNoteModal'
+import { ChatMentionMenu } from './ChatMentionMenu'
 import { ChatSlashMenu } from './ChatSlashMenu'
 import { attachmentPreview } from './ChatMessages'
 import { iconButton } from './chatDom'
@@ -38,6 +38,7 @@ export class ChatComposer {
   private readonly sendButton: HTMLButtonElement
   private readonly pickersEl: HTMLElement
   private readonly slash: ChatSlashMenu
+  private readonly mention: ChatMentionMenu
   private readonly resizing: ResizeObserver
   private attachments: ChatAttachment[] = []
   /** What the row of pickers was drawn from. */
@@ -51,19 +52,27 @@ export class ChatComposer {
     this.slash = new ChatSlashMenu(this.boxEl, {
       commands: () => this.options.conversation.commands,
       options: () => this.options.conversation.options,
-      insert: (text) => this.replaceCommand(text),
+      insert: (text) => this.replaceBeforeCursor(0, text),
       setOption: (id, value) => void this.options.conversation.setOption(id, value),
+    })
+    this.mention = new ChatMentionMenu(this.boxEl, {
+      app: this.options.app,
+      write: (from, text) => this.replaceBeforeCursor(from, text),
+      attach: (file) => {
+        if (this.attachments.some((added) => added.kind === 'note' && added.path === file.path)) return
+        this.addAttachments([file])
+      },
     })
     this.attachmentsEl = this.boxEl.createDiv({ cls: 'ai-chat__attachments is-hidden' })
     this.input = this.boxEl.createEl('textarea', { cls: 'ai-chat__input', attr: { rows: '1' } })
     this.input.addEventListener('input', () => {
       this.changed()
-      this.updateSlash()
+      this.updateMenus()
     })
-    this.input.addEventListener('click', () => this.updateSlash())
-    this.input.addEventListener('blur', () => this.slash.close())
+    this.input.addEventListener('click', () => this.updateMenus())
+    this.input.addEventListener('blur', () => this.closeMenus())
     this.input.addEventListener('keydown', (event) => {
-      if (this.slash.handleKey(event)) {
+      if (this.slash.handleKey(event) || this.mention.handleKey(event)) {
         event.preventDefault()
         event.stopPropagation()
       } else if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
@@ -156,7 +165,7 @@ export class ChatComposer {
 
   private submit(): void {
     if (this.isEmpty) return
-    this.slash.close()
+    this.closeMenus()
     const draft: ChatDraft = { text: this.input.value.trim(), attachments: this.attachments }
     this.input.value = ''
     this.attachments = []
@@ -187,13 +196,22 @@ export class ChatComposer {
     this.input.style.setProperty('--ai-chat-input-height', `${Math.min(this.input.scrollHeight, MAX_INPUT_HEIGHT)}px`)
   }
 
-  private updateSlash(): void {
-    this.slash.update(this.input.value.slice(0, this.input.selectionStart))
+  private updateMenus(): void {
+    const before = this.input.value.slice(0, this.input.selectionStart)
+    this.slash.update(before)
+    this.mention.update(before)
   }
 
-  private replaceCommand(text: string): void {
-    this.input.value = text + this.input.value.slice(this.input.selectionStart)
-    this.input.setSelectionRange(text.length, text.length)
+  private closeMenus(): void {
+    this.slash.close()
+    this.mention.close()
+  }
+
+  /** Puts the text in the place of what is from there to the cursor. */
+  private replaceBeforeCursor(from: number, text: string): void {
+    const { value, selectionStart } = this.input
+    this.input.value = value.slice(0, from) + text + value.slice(selectionStart)
+    this.input.setSelectionRange(from + text.length, from + text.length)
     this.changed()
     this.focus()
   }
@@ -204,11 +222,11 @@ export class ChatComposer {
       item.setTitle(t('aiChat.addImage', 'Add image')).setIcon('image').onClick(() => this.fileInput.click()),
     )
     menu.addItem((item) =>
-      item.setTitle(t('aiChat.addNote', 'Add note')).setIcon('file-text').onClick(() => {
-        new ChatNoteModal(this.options.app, ({ path, basename }) => {
-          if (this.attachments.some((added) => added.kind === 'note' && added.path === path)) return
-          this.addAttachments([{ kind: 'note', path, name: basename }])
-        }).open()
+      item.setTitle(t('aiChat.addFile', 'Add file')).setIcon('file-text').onClick(() => {
+        this.focus()
+        const before = this.input.value.slice(0, this.input.selectionStart)
+        this.replaceBeforeCursor(before.length, /(^|\s)$/u.test(before) ? '@' : ' @')
+        this.updateMenus()
       }),
     )
     menu.addItem((item) =>
@@ -217,7 +235,7 @@ export class ChatComposer {
         this.focus()
         this.input.setSelectionRange(1, 1)
         this.changed()
-        this.updateSlash()
+        this.updateMenus()
       }),
     )
     openMenuAt(menu, button)

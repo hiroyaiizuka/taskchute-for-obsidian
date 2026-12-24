@@ -47,7 +47,7 @@ describe('resolveAcpLaunch', () => {
     await expect(resolveAcpLaunch('claude', deps)).resolves.toEqual({
       command: '/bin/claude-agent-acp',
       args: [],
-      env: { PATH: '/opt/node/bin:/usr/bin', CLAUDE_CODE_EXECUTABLE: '/bin/claude' },
+      env: { PATH: '/opt/node/bin:/usr/bin', CLAUDE_CODE_ARTIFACT: '1', CLAUDE_CODE_EXECUTABLE: '/bin/claude' },
     })
   })
 
@@ -63,11 +63,20 @@ describe('resolveAcpLaunch', () => {
     expect(launch).toEqual({
       command: node,
       args: ['C:\\npm\\acp\\index.js'],
-      env: { Path: 'C:\\node;C:\\Windows', CLAUDE_CODE_EXECUTABLE: native },
+      env: { Path: 'C:\\node;C:\\Windows', CLAUDE_CODE_ARTIFACT: '1', CLAUDE_CODE_EXECUTABLE: native },
     })
     // npm did not run the install script: the file is there but is no program.
     const placeholder = launchDeps(programs, { platform: 'win32', files: [native], runs: false })
     expect((await resolveAcpLaunch('claude', placeholder)).env['CLAUDE_CODE_EXECUTABLE']).toBeUndefined()
+  })
+
+  test('turns Artifacts on for Claude only, unless the user set it otherwise', async () => {
+    const programs: Programs = { node: '/bin/node', claude: '/bin/claude', 'claude-agent-acp': '/bin/claude-agent-acp', 'codex-acp': '/bin/codex-acp' }
+    const deps = launchDeps(programs)
+    expect((await resolveAcpLaunch('codex', deps)).env['CLAUDE_CODE_ARTIFACT']).toBeUndefined()
+    const { getBaseEnv } = deps.gateway
+    deps.gateway.getBaseEnv = () => ({ ...getBaseEnv(), CLAUDE_CODE_ARTIFACT: '0' })
+    expect((await resolveAcpLaunch('claude', deps)).env['CLAUDE_CODE_ARTIFACT']).toBe('0')
   })
 
   test('leaves Codex to its adapter unless a CLI was chosen in the settings', async () => {

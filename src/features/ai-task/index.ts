@@ -386,6 +386,13 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
         const project = plugin.app.vault.getFileByPath(path)
         return project ? projectInstructionsProvider.getMemoryOf(project) : null
       },
+      getGoalPath: async (path) => {
+        const folder = goalFolderForUi(plugin.settings)
+        const project = plugin.app.vault.getFileByPath(path)
+        if (!folder || !project) return []
+        const frontmatter = plugin.app.metadataCache.getFileCache(project)?.frontmatter
+        return (await buildTaskGoalPath(plugin.app, path, frontmatter, folder))?.entries ?? []
+      },
       getBotInstructions: async (room) => plugin.bots?.chats.instructions(room),
     },
     chatThreads,

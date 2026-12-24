@@ -48,6 +48,25 @@ describe('what is added to the memory of a project', () => {
     expect(JSON.parse(vault.text(LINES))).toEqual({ version: 1, lines: ['The page is made with Astro.', 'Headings have no full stop.'] })
   })
 
+  test('in a note with its newest entries first, the lines go before them', async () => {
+    const { vault, learn } = await setUp('# Course\r\n\r\n### 2026-12-24\r\nNew.\r\n\r\n### 2026-12-2\r\nOld.\r\n')
+    await learn(answer('One.'))
+    await learn(answer('Two.'))
+    expect(vault.text(NOTE)).toBe(
+      '# Course\r\n\r\n### Added by AI\r\n\r\n- One.\r\n- Two.\r\n\r\n### 2026-12-24\r\nNew.\r\n\r\n### 2026-12-2\r\nOld.\r\n',
+    )
+  })
+
+  test('a list with its newest entries first gets more of them, and one with its newest last is added to at the end', async () => {
+    const newestFirst = await setUp('- 2026/12/24: New\n- 2026/12/02: Old\n')
+    await newestFirst.learn(answer('One.'))
+    expect(newestFirst.vault.text(NOTE)).toBe('- One.\n- 2026/12/24: New\n- 2026/12/02: Old\n')
+
+    const newestLast = await setUp('- 2026/12/02: Old\n- 2026/12/24: New\n')
+    await newestLast.learn(answer('One.'))
+    expect(newestLast.vault.text(NOTE)).toBe('- 2026/12/02: Old\n- 2026/12/24: New\n\n## Added by AI\n\n- One.\n')
+  })
+
   test('what is learned next follows, and what is known is not added again', async () => {
     const { vault, learn, onAdded } = await setUp()
     await learn(answer('One.'))

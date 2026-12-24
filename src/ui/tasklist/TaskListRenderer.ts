@@ -46,6 +46,8 @@ export type TaskListRendererHost = {
   calculateCrossDayDuration: (start: Date, stop: Date) => number
   /** LEV-500: the estimate box for a row. */
   editEstimate?: (inst: TaskInstance, anchor: HTMLElement) => void
+  /** On when left out. */
+  isEstimateEnabled?: () => boolean
   /** LEV-500: draws the forecast line into `bar`, from the rows in the order they are drawn. */
   renderDayForecast?: (bar: HTMLElement, orderedInstances: TaskInstance[]) => void
   showStartTimePopup: (inst: TaskInstance, anchor: HTMLElement) => void
@@ -155,6 +157,7 @@ export default class TaskListRenderer {
       editEstimate: this.host.editEstimate
         ? (inst, anchor) => this.host.editEstimate!(inst, anchor)
         : undefined,
+      isEstimateEnabled: () => this.showsEstimates(),
       app: this.host.app,
     })
     if (this.host.isAiTaskFeatureEnabled && this.host.editAiTask) {
@@ -196,6 +199,10 @@ export default class TaskListRenderer {
     return this.isDragging
   }
 
+  private showsEstimates(): boolean {
+    return this.host.isEstimateEnabled?.() ?? true
+  }
+
   render(): void {
     const { taskList, taskInstances } = this.host
     const scrollTop = taskList.scrollTop
@@ -228,7 +235,7 @@ export default class TaskListRenderer {
       this.collapsedSlots.clear()
     }
 
-    if (this.host.renderDayForecast) {
+    if (this.host.renderDayForecast && this.showsEstimates()) {
       const bar = taskList.createDiv({ cls: 'tc-forecast', attr: { 'data-testid': 'tc-forecast' } })
       this.host.renderDayForecast(bar, this.inDisplayOrder(taskInstances, validSlotKeys))
     }
