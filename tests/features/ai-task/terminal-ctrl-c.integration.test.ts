@@ -31,6 +31,8 @@ describePty('Ctrl+C in a terminal', () => {
     for (const name of ['.bash_profile', '.zshrc', '.profile']) fs.writeFileSync(path.join(dir, name), `PS1='${PROMPT}'\n`)
     fs.mkdirSync(path.join(dir, '.config/fish'), { recursive: true })
     fs.writeFileSync(path.join(dir, '.config/fish/config.fish'), `function fish_prompt; echo -n '${PROMPT}'; end\nfunction fish_greeting; end\n`)
+    // Without it, fish starts a python that goes on writing here after the shell has ended.
+    fs.mkdirSync(path.join(dir, '.cache/fish/generated_completions'), { recursive: true })
   })
 
   afterEach(async () => {
