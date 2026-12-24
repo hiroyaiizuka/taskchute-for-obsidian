@@ -16,14 +16,15 @@ import {
 // LEV-658: the same rows at the same list widths, before and after, with a
 // finger (a tablet) and with a mouse (the list in one half of a split window).
 const OUT = process.env.LEV658_OUT ?? ""
-const WIDTHS = [440, 600, 759, 760, 800, 840, 899, 900, 901, 1100]
-const PICTURES = new Set([440, 600, 760, 840, 899, 1100])
+const WIDTHS = [440, 600, 759, 760, 800, 837, 838, 839, 840, 846, 847, 899, 900, 901, 1100]
+const PICTURES = new Set([440, 600, 760, 800, 837, 838, 840, 899, 1100])
 const HEIGHT = 900
 
 const PROJECT = "架空の講座サイトを作り直す、とても長い名前の大きなプロジェクト"
 const LONG = "来月の講座で使う資料を読み直して足りない所をまとめて書き出す長い名前のタスク"
 const at = (name: string) => `${TASK_FOLDER}/${name}.md`
 const ROWS = {
+  runningFour: at(`${LONG} 0`),
   runningFull: at(`${LONG} 1`),
   runningPlain: at(`${LONG} 2`),
   ai: at(`${LONG} 3`),
@@ -58,7 +59,7 @@ async function createNotes(page: Page, notes: Array<[string, string[]]>): Promis
 async function seed(page: Page): Promise<void> {
   await page.evaluate((id) => {
     const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
-    Object.assign(plugin.settings, { goalFeatureEnabled: true, goalsFolder: "Goals", projectsFolder: "Projects" })
+    Object.assign(plugin.settings, { goalFeatureEnabled: true, goalsFolder: "Goals", projectsFolder: "Projects", recipeFeatureEnabled: true })
   }, PLUGIN_ID)
   const task = ["tags:", "  - task", `target_date: "${await todayKey(page)}"`]
   const project = `project: "[[${PROJECT}]]"`
@@ -67,6 +68,8 @@ async function seed(page: Page): Promise<void> {
     ["Goals/架空の目標.md", ["---", "status: in-progress", "---", ""]],
     [`Projects/${PROJECT}.md`, ["---", "status: todo", "---", ""]],
     ["Projects/講座.md", ["---", "status: todo", "---", ""]],
+    ["TaskChute/Recipes/架空のレシピ.md", ["---", "taskchute_recipe: true", "---", "", "- [ ] 資料を開く", ""]],
+    [ROWS.runningFour, ["---", ...task, project, "estimatedMinutes: 90", 'recipe: "[[TaskChute/Recipes/架空のレシピ.md]]"', ...badges, "---", ""]],
     [ROWS.runningFull, ["---", ...task, project, "estimatedMinutes: 90", ...badges, "---", ""]],
     [ROWS.runningPlain, ["---", ...task, project, "estimatedMinutes: 90", "---", ""]],
     [ROWS.ai, ["---", ...task, project, "ai_task: true", "ai_task_host: claude", ...badges.slice(0, 1), "---", "", "## Prompt", "", "Read it.", ""]],
@@ -78,6 +81,16 @@ async function seed(page: Page): Promise<void> {
 
 const listOf = (page: Page): Locator => page.locator(".taskchute-view-root .task-list")
 
+/** The width `@container` compares, which counts a scrollbar in, and the width a row gets. */
+const widthsOf = (list: Locator) =>
+  list.evaluate((el) => {
+    const probe = el.appendChild(document.createElement("div"))
+    probe.setAttribute("style", "position: absolute; width: 100cqw; height: 0")
+    const container = Math.round(probe.getBoundingClientRect().width)
+    probe.remove()
+    return { container, row: el.clientWidth }
+  })
+
 async function measure(row: Locator) {
   return row.evaluate((el) => {
     const rect = (sel: string) => el.querySelector(sel)?.getBoundingClientRect()
@@ -87,6 +100,7 @@ async function measure(row: Locator) {
     const placeholder = el.querySelector(".taskchute-project-placeholder")
     const linkShown = !!link && link.width > 0
     return {
+      badges: el.querySelectorAll(".reminder-icon, .recipe-task-badge, .task-actions-badge, .task-goal-badge").length,
       name: Math.round(rect(".task-name")?.width ?? 0),
       project: Math.round(box?.width ?? 0),
       projectName: Math.round(rect(".taskchute-project-name")?.width ?? 0),
@@ -113,24 +127,25 @@ async function record(page: Page, mode: "touch" | "mouse", shareOfWindow: number
   for (const width of WIDTHS) {
     let viewport = await page.evaluate(() => window.innerWidth)
     await expect(async () => {
-      const now = await listOf(page).evaluate((el) => el.clientWidth)
+      const now = (await widthsOf(listOf(page))).container
       viewport += (width - now) * shareOfWindow
       if (now !== width) await resize(viewport)
       expect(now).toBe(width)
     }).toPass({ timeout: 20_000 })
     await page.mouse.move(2, HEIGHT - 2)
     await page.waitForTimeout(400)
+    const rowWidth = (await widthsOf(listOf(page))).row
     for (const name of Object.keys(ROWS) as RowName[]) {
       const row = await measure(taskRow(page, ROWS[name]))
-      results[`${width} ${name}`] = row
-      table.push(`| ${width} | ${name} | ${row.name} | ${row.project} | ${row.projectName} | ${row.link} | ${row.setProject} | ${row.buttonsInside} |`)
+      results[`${width} ${name}`] = { rowWidth, ...row }
+      table.push(`| ${width} | ${rowWidth} | ${name} | ${row.badges} | ${row.name} | ${row.project} | ${row.projectName} | ${row.link} | ${row.setProject} | ${row.buttonsInside} |`)
     }
     if (PICTURES.has(width)) {
       await page.screenshot({ path: path.join(OUT, `${mode}-${width}.png`) })
       const box = (await listOf(page).boundingBox())!
       await page.screenshot({
         path: path.join(OUT, `${mode}-${width}-rows.png`),
-        clip: { x: box.x, y: box.y, width: box.width, height: Math.min(box.height, 420) },
+        clip: { x: box.x, y: box.y, width: box.width, height: Math.min(box.height, 480) },
       })
     }
   }
@@ -138,8 +153,8 @@ async function record(page: Page, mode: "touch" | "mouse", shareOfWindow: number
   const text = [
     `# ${mode} ${layout.join(" ")} (viewport ${await page.evaluate(() => window.innerWidth)}px at the last width)`,
     "",
-    "| list | row | name px | project px | its name px | link | set project | buttons inside |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    "| container px | row px | row | badges | name px | project px | its name px | link | set project | buttons inside |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ...table,
     "",
   ].join("\n")
@@ -174,6 +189,7 @@ test("the rows with a finger", async ({ obsidian }) => {
   await seed(page)
   await openTaskChute(page)
   await expect(taskRow(page, ROWS.noProject)).toBeVisible()
+  await start(page, "runningFour")
   await start(page, "runningFull")
   await start(page, "runningPlain")
   await record(page, "touch", 1)
@@ -231,6 +247,7 @@ test("the rows with a mouse, beside another tab", async ({ obsidian }, testInfo)
   await openTaskChute(page)
   await expect(taskRow(page, ROWS.noProject)).toBeVisible()
   await start(page, "ai")
+  await start(page, "runningFour")
   await start(page, "runningFull")
   await start(page, "runningPlain")
   await page.evaluate(() => {

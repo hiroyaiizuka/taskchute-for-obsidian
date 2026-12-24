@@ -8,11 +8,11 @@ on:
 permissions:
   contents: read
 env:
-  # The release branch, the first fix, the second one, and the finished one.
+  # The release branch, the first fix, the one before this, and this one.
   BASE: e5458af8a822ca17a0e35e53b253e02ec57709d4
   FIRST: 269393947c7f20d7a3d22f0aff2fc63dd452a67f
-  PREVIOUS: 3cb0710a6aaf50c9bb943123a2afa55672080fc0
-  FIXED: a77e357251d75a79bda32a4f5924bf59e63c3402
+  PREVIOUS: a77e357251d75a79bda32a4f5924bf59e63c3402
+  FIXED: f828bd56403a8890776f74e33dba58d880904f92
 jobs:
   obsidian:
     name: ${{ matrix.job }} ${{ matrix.piece }}
@@ -110,9 +110,15 @@ jobs:
           if-no-files-found: warn
 
   engines:
-    name: rows in WebKit and Chromium
-    runs-on: macos-15
+    name: rows in WebKit and Chromium on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    # A macOS machine may never come free; the Linux job is the one to judge by.
+    continue-on-error: ${{ matrix.os == 'macos-15' }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
     defaults:
       run:
         shell: bash
@@ -131,6 +137,11 @@ jobs:
         with:
           node-version: "22"
           package-manager-cache: false
+      - name: Install fonts
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq fonts-noto-cjk fonts-noto-color-emoji
       - name: Measure
         working-directory: subject
         run: |
@@ -139,21 +150,24 @@ jobs:
           export HOME USERPROFILE="$HOME" PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/browsers"
           unset ZDOTDIR HISTFILE XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           npm ci --no-fund --no-audit --ignore-scripts
-          npx playwright install webkit chromium-headless-shell
+          npx playwright install --with-deps webkit chromium-headless-shell
           out="$GITHUB_WORKSPACE/out"
           mkdir -p "$out"
           git show "$BASE:styles.css" > "$out/before.css"
+          git show "$PREVIOUS:styles.css" > "$out/previous.css"
           cp styles.css "$out/after.css"
           status=0
           for engine in webkit chromium; do
-            node ../scene/lev658/measure-rows.cjs "$PWD" "$out" "$out/before.css" "$engine" | tee "$out/before-$engine.txt"
+            for sheet in before previous; do
+              node ../scene/lev658/measure-rows.cjs "$PWD" "$out" "$out/$sheet.css" "$engine" | tee "$out/$sheet-$engine.txt"
+            done
             node ../scene/lev658/measure-rows.cjs "$PWD" "$out" "$out/after.css" "$engine" check | tee "$out/after-$engine.txt" || status=1
           done
           exit "$status"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: lev658-engines
+          name: lev658-engines-${{ matrix.os }}
           path: |
             out/*.txt
             out/*.png

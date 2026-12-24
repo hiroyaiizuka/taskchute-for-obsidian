@@ -5,18 +5,20 @@ import fs from "node:fs"
 const [piece, file] = process.argv.slice(2)
 const shows = (list) => `on a touch screen with a ${list} the project shows and its note opens`
 const NARROW = [shows("760px list"), shows("840px list (is-phone)"), shows("840px list (is-tablet)"), shows("899px list")]
-const CROWDED = "on a touch screen with a 840px list a running task's crowded row keeps its name and the link"
+const crowded = (width, rest) => `on a touch screen with a ${width}px list a running task's crowded row keeps its name ${rest}`
+const LINKED = [838, 840].map((width) => crowded(width, "and the link"))
+const UNLINKED = [760, 800].map((width) => crowded(width, "and leaves the project out"))
 const READABLE = "on a touch screen with a 840px list an idle task's long name leaves the project readable"
 const all = (titles, because) => Object.fromEntries(titles.map((title) => [title, because]))
 // The tests that must fail, each with a piece of the reason.
 const EXPECTED = {
   // The row still drops the project at 900px and under.
-  before: { ...all(NARROW, "taskchute-project-button"), [CROWDED]: "onTop", [READABLE]: ">= 80" },
+  before: { ...all(NARROW, "taskchute-project-button"), ...all(LINKED, "onTop"), [READABLE]: ">= 80" },
   after: {},
   // The first fix: the project keeps its width, and the name gets what is left.
-  "fault-name": { [CROWDED]: ">= 40" },
-  // The second fix: a long name takes all it wants, and the project keeps a letter.
-  previous: { [READABLE]: ">= 80" },
+  "fault-name": all([...UNLINKED, ...LINKED], ">= 40"),
+  // The last version: a crowded running row had the project from 760px, and no room for its name.
+  previous: all(UNLINKED, ">= 40"),
   // The unseen "Set project" is back at 760px to 900px: the tap opens its dialog.
   "fault-tap": all(NARROW, ".modal, .menu"),
 }
@@ -46,8 +48,8 @@ for (const t of tests) {
   if (!t.ok) console.log(reason.split("\n").slice(0, 8).map((l) => `    ${l}`).join("\n"))
 }
 const missing = Object.keys(expected).filter((title) => !tests.some((t) => t.title === title))
-if (tests.length !== 10 || missing.length > 0) {
-  console.log(`UNEXPECTED: ${tests.length} tests ran, 10 expected; not found: ${missing.join("; ") || "none"}`)
+if (tests.length !== 13 || missing.length > 0) {
+  console.log(`UNEXPECTED: ${tests.length} tests ran, 13 expected; not found: ${missing.join("; ") || "none"}`)
   wrong += 1
 }
 console.log(`${piece}: ${tests.length} tests, ${wrong} not as expected`)
