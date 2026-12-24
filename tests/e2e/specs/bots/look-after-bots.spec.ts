@@ -3,6 +3,7 @@ import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, enableAiTasks, openTaskChute } from "../../helpers/aiTask"
+import { createBot } from "../../helpers/bots"
 import { writeFakeAgent } from "../../helpers/fakeAgent"
 import { readJsonFile } from "../../helpers/readJsonFile"
 import { createNotes } from "../../helpers/vault"
@@ -30,12 +31,6 @@ async function seedProjects(page: Page): Promise<void> {
 const view = (page: Page) => page.locator(".bot-view")
 const row = (page: Page, name: string) => view(page).locator(".bot-view__row", { hasText: name })
 
-async function createBot(page: Page, project: string): Promise<void> {
-  await page.locator(".bot-projects .suggestion-item", { hasText: project }).click()
-  await page.locator(".bot-projects__footer button").click()
-  await page.locator(".modal .form-button.create").click()
-}
-
 async function chooseFromMenu(page: Page, name: string, item: string): Promise<void> {
   await row(page, name).hover()
   await row(page, name).locator(".bot-view__more").click()
@@ -61,6 +56,7 @@ test("a Bot is made for a project, and its question is answered", async ({ obsid
   await createNotes(page, {
     [ITEM]: `---\nschemaVersion: 1\nitemId: c-stalled1\nkind: card\nstatus: needs_you\ncreatedAt: "2026-12-22T00:00:00.000Z"\nbot: ${settings.id}\ndedupeKey: "stalled:Projects/Course site.md"\nquestion: Shall we go on this week?\noptions:\n  - This week\n  - Next week\nanswer:\nansweredAt:\nansweredVia:\n---\nNothing has moved since 12/15.\n`,
   })
+  await view(page).locator('.bot-view__tabs [data-tab="home"]').click()
   const card = view(page).locator(".bot-card")
   await expect(card).toContainText("Nothing has moved since 12/15.")
   await expect(row(page, "Course site").first().locator(".bot-badge")).toHaveText("1")

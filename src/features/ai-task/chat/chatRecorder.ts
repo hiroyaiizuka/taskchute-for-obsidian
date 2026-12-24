@@ -1,7 +1,8 @@
 import type { ChatConversation, ChatPhase } from './ChatConversation'
 import type { ChatThread } from './ChatThreadStore'
 import type { ChatItem } from './ChatTranscript'
-import type { ChatOutput, SharedChatStatus, SharedChatStore } from './SharedChatStore'
+import { productKey, productsOf, type ChatProduct } from './chatProducts'
+import type { SharedChatStatus, SharedChatStore } from './SharedChatStore'
 
 const OPENING: ReadonlySet<ChatPhase['kind']> = new Set(['opening', 'setup', 'signIn'])
 
@@ -54,34 +55,42 @@ export class ChatRecorder {
     }
   }
 
-  private save({ written, ...status }: { written: readonly string[]; status?: SharedChatStatus }): void {
+  private save({ written, ...status }: { written: readonly ChatProduct[]; status?: SharedChatStatus }): void {
     const thread = this.thread()
-    // A Bot's chats are kept with the Bot.
-    if (thread?.project === undefined || thread.bot !== undefined) return
+    if (thread?.project === undefined && thread?.bot === undefined) return
     const now = Date.now()
-    const { id, host, name, project, task, startedAt } = thread
+    const { id, host, name, project, task, bot, startedAt } = thread
+    const about = bot === undefined ? { project, ...(task === undefined ? {} : { task }) } : { bot }
+    const files = written.flatMap((product) => (product.kind === 'file' ? [{ path: product.path, at: now }] : []))
     this.store
-      .change(id, (known) => ({
-        ...(known ?? { id, host, name, startedAt: startedAt ?? now, project, ...(task === undefined ? {} : { task }) }),
-        ...status,
-        updatedAt: now,
-        outputs: withWritten(known?.outputs ?? [], written, now),
-      }))
+      .change(id, (known) => {
+        // Of a Bot's chats only what they made is asked for.
+        if (bot !== undefined && !known && written.length === 0) return null
+        const artifacts = written.flatMap((product) => {
+          if (product.kind !== 'artifact') return []
+          const { url } = product
+          return [{ url, title: product.title || (known?.artifacts?.find((each) => each.url === url)?.title ?? ''), at: now }]
+        })
+        return {
+          ...(known ?? { id, host, name, startedAt: startedAt ?? now, ...about }),
+          ...status,
+          updatedAt: now,
+          outputs: [...without(known?.outputs, files, ({ path }) => path), ...files],
+          ...(known?.artifacts || artifacts.length > 0 ? { artifacts: [...without(known?.artifacts, artifacts, ({ url }) => url), ...artifacts] } : {}),
+        }
+      })
       .catch((error: unknown) => console.error('[AiTask] Could not keep a chat in the vault', error))
   }
 
-  /** The files of the tool calls that were done since. */
-  private written(): string[] {
-    const paths = new Set<string>()
+  /** What the tool calls that were done since made. */
+  private written(): ChatProduct[] {
+    const made = new Map<string, ChatProduct>()
     for (const item of this.conversation.items) {
       if (!isDone(item) || this.seen.has(item.callId)) continue
       this.seen.add(item.callId)
-      for (const part of item.content) {
-        const path = part.type === 'diff' ? this.vaultPath(part.path) : null
-        if (path !== null) paths.add(path)
-      }
+      for (const product of productsOf(item, this.vaultPath)) made.set(productKey(product), product)
     }
-    return [...paths]
+    return [...made.values()]
   }
 
   private skip(): void {
@@ -93,6 +102,8 @@ function isDone(item: ChatItem): item is Extract<ChatItem, { kind: 'tool' }> {
   return item.kind === 'tool' && item.status === 'completed'
 }
 
-function withWritten(outputs: readonly ChatOutput[], written: readonly string[], at: number): ChatOutput[] {
-  return [...outputs.filter(({ path }) => !written.includes(path)), ...written.map((path) => ({ path, at }))]
+/** Those that were not made again. */
+function without<T>(known: readonly T[] = [], again: readonly T[], keyOf: (made: T) => string): T[] {
+  const keys = new Set(again.map(keyOf))
+  return known.filter((made) => !keys.has(keyOf(made)))
 }
