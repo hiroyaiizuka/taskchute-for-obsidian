@@ -218,6 +218,13 @@ describe('the estimate box', () => {
     expect(isOpen()).toBe(true)
   })
 
+  it.each(['input', 'button'])('closes on Escape without saving: %s', (tag) => {
+    const onSave = open('45')
+    document.querySelector(`.tc-estimate-editor ${tag}`)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(onSave).not.toHaveBeenCalled()
+    expect(isOpen()).toBe(false)
+  })
+
   it('stays open on Enter when the text cannot be read', () => {
     const onSave = open('soon')
     document.querySelector('.tc-estimate-editor__input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))

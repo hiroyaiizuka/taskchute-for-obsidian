@@ -121,10 +121,12 @@ export function openEstimateEditor(options: EstimateEditorOptions): () => void {
     if (e.key === 'Enter') {
       e.preventDefault()
       commit('stay')
-    } else if (e.key === 'Escape') {
-      e.preventDefault()
-      close()
     }
+  })
+  pop.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || e.isComposing) return
+    e.preventDefault()
+    close()
   })
   doc.addEventListener('pointerdown', onOutside, true)
   // A phone's keyboard would cover the buttons.
