@@ -13964,6 +13964,31 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   font-size: var(--font-ui-small);
 }
 
+.ai-quota,
+.bot-runs-today {
+  --taskchute-icon-size: 14px;
+
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  white-space: nowrap;
+}
+
+.ai-chat__quota {
+  padding: 0 var(--size-2-2) var(--size-2-2);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.ai-chat__quota:empty {
+  display: none;
+}
+
+/* The chat in the middle says the same. */
+.has-quota ~ .bot-view__side .bot-section__right > .ai-quota {
+  display: none;
+}
+
 .bot-section__none {
   padding-block: 4px;
   color: var(--text-faint);
@@ -14302,7 +14327,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   .bot-view__body > .taskchute-resize-handle,
   .bot-view__close-list,
   .bot-section__right > .bot-goal,
-  .bot-section__right > span:not(:last-child) {
+  .bot-section__right > .bot-goal__label {
     display: none;
   }
 }

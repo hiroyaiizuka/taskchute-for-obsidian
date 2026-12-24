@@ -3,6 +3,9 @@ import { t } from '@/i18n'
 import { replyOnlyHost } from '@/features/ai-task/acp/replyOnlyHost'
 import { isAiTaskSettingEnabled } from '@/features/ai-task/availability'
 import { AiAskError } from '@/features/ai-task/chat/askOnce'
+import { getAiQuotas } from '@/features/ai-task/quota/AiQuotas'
+import { isUsedUp, lowLimit, type AiQuotaLimit } from '@/features/ai-task/quota/aiQuota'
+import type { AiTaskHost } from '@/features/ai-task/types'
 import { describeDeviceLabel } from '@/features/license'
 import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
 import { DeviceIdentityService } from '@/services/DeviceIdentityService'
@@ -84,6 +87,19 @@ export class BotRunner {
   /** Whether a job can be started by hand here. */
   get canRun(): boolean {
     return this.host === 'here' && this.plugin.aiTaskManager !== undefined && hasBots(this.plugin)
+  }
+
+  /** The AI the Bots work with, when little is left of its plan. */
+  lowQuota(now: Date): { host: AiTaskHost; limit: AiQuotaLimit } | null {
+    const host = replyOnlyHost(this.plugin.settings)
+    const limit = host && lowLimit(getAiQuotas(this.plugin.app).get(host), now)
+    return host && limit ? { host, limit } : null
+  }
+
+  /** What is started by hand is tried all the same: it also shows when there is something left again. */
+  private isOutOfQuota(now: Date): boolean {
+    const host = replyOnlyHost(this.plugin.settings)
+    return host !== null && isUsedUp(getAiQuotas(this.plugin.app).get(host), now)
   }
 
   /** From now on the Bots work on this computer, and on no other. */
@@ -193,6 +209,10 @@ export class BotRunner {
         await this.store.addRun(bot, { kind: job.id, name: job.name, status: 'skipped', skipped: 'closed' }, at)
         continue
       }
+      if (this.isOutOfQuota(now)) {
+        await this.store.addRun(bot, { kind: job.id, name: job.name, status: 'skipped', skipped: 'quota' }, at)
+        continue
+      }
       // Not waited for: the other Bots have their times too.
       void this.run(bot, job)
       return
@@ -202,8 +222,8 @@ export class BotRunner {
 
   private hasNewAnswers(bot: Bot, now: Date): boolean {
     const answered = this.store.items(bot.id).filter((item) => item.status === 'in_progress')
-    // Over the limit they wait for tomorrow, without a record of it each time.
-    if (answered.length === 0 || runsOfDay(this.store.runs(bot.id), now) >= RUNS_PER_DAY) return false
+    // Over a limit they wait until it is over, without a record of it each time.
+    if (answered.length === 0 || runsOfDay(this.store.runs(bot.id), now) >= RUNS_PER_DAY || this.isOutOfQuota(now)) return false
     const left = this.answersLeft.get(bot.id)
     return (
       left === undefined ||

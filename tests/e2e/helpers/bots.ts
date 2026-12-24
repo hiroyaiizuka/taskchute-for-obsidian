@@ -29,6 +29,20 @@ export async function makeBot(page: Page): Promise<void> {
   await expect(botView(page).locator('[data-job="patrol"]')).toBeVisible()
 }
 
+/** The first Bot's patrol had its time ten minutes ago, and Obsidian was open. */
+export async function makePatrolDue(page: Page): Promise<void> {
+  await page.evaluate(async (id) => {
+    const { store } = (window.app.plugins.plugins[id] as {
+      bots: { store: { bots: { id: string; jobs: unknown[] }[]; changeJob: (...args: unknown[]) => Promise<void> } }
+    }).bots
+    const at = new Date(Date.now() - 10 * 60_000)
+    const pad = (value: number) => String(value).padStart(2, "0")
+    await store.changeJob(store.bots[0], store.bots[0].jobs[0], { on: true, days: [at.getDay()], times: [`${pad(at.getHours())}:${pad(at.getMinutes())}`] })
+    ;(window.app as unknown as { saveLocalStorage: (key: string, value: unknown) => void }).saveLocalStorage("taskchute-plus.bot-handled.v1", { [`${store.bots[0].id}:patrol`]: { at: at.getTime() - 60_000, times: `${at.getDay()} ${pad(at.getHours())}:${pad(at.getMinutes())}` } })
+    window.dispatchEvent(new Event("focus"))
+  }, PLUGIN_ID)
+}
+
 /** Starts the patrol from its menu. */
 export async function runNow(page: Page): Promise<void> {
   await botView(page).locator('[data-job="patrol"]').getByRole("button", { name: "More" }).click()
