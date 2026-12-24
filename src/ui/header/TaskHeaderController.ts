@@ -1,5 +1,5 @@
 import { Notice, App, Platform, setIcon } from 'obsidian'
-import { createBotButton } from '@/features/bot/ui/botButton'
+import { createScreenButtons } from '@/ui/navigation/screenButtons'
 import { applyIcon, createIconSpan } from '../icons'
 import TaskMoveCalendar, {
   TaskMoveCalendarFactory,
@@ -61,14 +61,6 @@ const BOARD_VIEW_SEGMENTS: ReadonlyArray<{
     ariaKey: 'aiTask.boardView.aiAria',
     ariaFallback: 'Show AI tasks only',
   },
-  {
-    view: 'mixed',
-    icon: 'layers',
-    labelKey: 'aiTask.boardView.mixed',
-    labelFallback: 'Mixed',
-    ariaKey: 'aiTask.boardView.mixedAria',
-    ariaFallback: 'Show all tasks',
-  },
 ]
 
 export interface TaskHeaderControllerDependencies {
@@ -86,14 +78,14 @@ export default class TaskHeaderController {
   private actionSectionEl: HTMLElement | null = null
   private boardViewSwitchEl: HTMLElement | null = null
   private boardViewButtons = new Map<AiTaskBoardView, HTMLButtonElement>()
-  private removeBotButton = (): void => undefined
+  private removeScreenButtons = (): void => undefined
 
   constructor(
     private readonly host: TaskHeaderControllerHost,
     private readonly dependencies: TaskHeaderControllerDependencies = defaultDependencies,
   ) {
     this.host.registerDisposer?.(() => this.closeActiveCalendar())
-    this.host.registerDisposer?.(() => this.removeBotButton())
+    this.host.registerDisposer?.(() => this.removeScreenButtons())
   }
 
   render(container: HTMLElement): void {
@@ -271,11 +263,11 @@ export default class TaskHeaderController {
       event.stopPropagation()
       this.host.showAddTaskModal()
     })
-    this.renderBotButton(actionSection)
+    this.renderScreenButtons(actionSection)
   }
 
   /**
-   * Attach (or detach) the 3-way board view switch immediately before the
+   * Attach (or detach) the board view switch immediately before the
    * add-task action. Nothing renders while the AI Task feature is disabled or
    * the host lacks the callbacks — the header then matches its pre-feature
    * markup exactly. The control (and its managed click handlers) is built
@@ -312,17 +304,21 @@ export default class TaskHeaderController {
     this.refreshBoardViewActiveState()
   }
 
-  /** The way to the Bots, between the view switch and the add-task action; drawn again when AI is turned on or off. */
-  private renderBotButton(actionSection: HTMLElement): void {
-    this.removeBotButton()
+  /** The ways to the Bots and the tree, between the view switch and the add-task action. */
+  private renderScreenButtons(actionSection: HTMLElement): void {
+    this.removeScreenButtons()
     let stop: (() => void) | null = null
-    const button = createBotButton(actionSection, this.host.plugin, (end) => (stop = end))
-    if (!button) return
-    actionSection.insertBefore(button, actionSection.querySelector(':scope > .add-task-button'))
-    this.removeBotButton = () => {
+    const group = createScreenButtons(actionSection, this.host.plugin, 'today', (end) => (stop = end))
+    actionSection.insertBefore(group, actionSection.querySelector(':scope > .add-task-button'))
+    this.removeScreenButtons = () => {
       stop?.()
-      button.remove()
+      group.remove()
     }
+  }
+
+  /** The Bots come and go with AI, the tree with goals. */
+  public refreshScreenButtons(): void {
+    if (this.actionSectionEl) this.renderScreenButtons(this.actionSectionEl)
   }
 
   /**
@@ -388,7 +384,7 @@ export default class TaskHeaderController {
   }
 
   /** Mirror host.getAiTaskBoardView() onto the segment active states */
-  private refreshBoardViewActiveState(): void {
+  refreshBoardViewActiveState(): void {
     const current = this.host.getAiTaskBoardView?.() ?? 'mixed'
     for (const [view, button] of this.boardViewButtons) {
       const isActive = view === current
@@ -404,7 +400,7 @@ export default class TaskHeaderController {
   public refreshAiTaskBoardSwitch(): void {
     if (!this.actionSectionEl) return
     this.renderAiTaskBoardSwitch(this.actionSectionEl)
-    this.renderBotButton(this.actionSectionEl)
+    this.renderScreenButtons(this.actionSectionEl)
   }
 
   /**

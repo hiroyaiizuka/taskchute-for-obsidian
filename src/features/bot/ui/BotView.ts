@@ -16,6 +16,7 @@ import { createResizeHandle } from '@/ui/components/resizeHandle'
 import { showUndoNotice } from '@/ui/components/undoNotice'
 import { createIconSpan } from '@/ui/icons'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
+import { createScreenButtons } from '@/ui/navigation/screenButtons'
 import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
 import { viewIconId } from '@/ui/viewIcons'
 import { safeNoteName } from '@/utils/safeNoteName'
@@ -113,8 +114,9 @@ export class BotView extends ItemView {
     this.contentEl.empty()
     this.contentEl.addClass('bot-view')
     const heading = this.contentEl.createDiv({ cls: 'taskchute-screen-heading bot-view__header' })
-    createScreenMenuButton(heading, this.plugin, 'bots')
+    createScreenMenuButton(heading, this.plugin, null)
     heading.createEl('h2', { cls: 'bot-view__title', text: t('bot.title', 'Bot') })
+    this.drawScreenButtons(heading)
     this.bodyEl = this.contentEl.createDiv({ cls: 'bot-view__body' })
     this.listEl = this.bodyEl.createDiv({ cls: 'bot-view__list' })
     this.resizeHandle(this.bodyEl, 'list')
@@ -171,11 +173,21 @@ export class BotView extends ItemView {
   /** Every chat, or those of the project on screen. */
   chatScope(): ChatScope {
     const project = this.projectPath
-    return project === null ? { has: () => true } : { project, has: (origin) => origin.project === project }
+    if (project === null) return { has: () => true }
+    const file = this.app.vault.getFileByPath(project)
+    return { title: `📁 ${file ? projectDisplayName(this.plugin, file) : ''}`, project, has: (origin) => origin.project === project }
+  }
+
+  /** The ways to the other screens; the tree comes and goes with goals. */
+  private drawScreenButtons(heading: HTMLElement): void {
+    heading.querySelector('.taskchute-screen-buttons')?.remove()
+    createScreenButtons(heading, this.plugin, 'bots', () => undefined)
   }
 
   /** Goals were turned on or off (viewNotifications). */
   onGoalFeatureSettingsChanged(): void {
+    const heading = this.contentEl.querySelector<HTMLElement>('.bot-view__header')
+    if (heading) this.drawScreenButtons(heading)
     this.goals = null
     this.draw()
     this.project?.onGoalFeatureSettingsChanged()

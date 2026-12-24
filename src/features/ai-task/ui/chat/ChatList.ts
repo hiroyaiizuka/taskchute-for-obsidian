@@ -1,6 +1,6 @@
-import { SearchComponent, setIcon } from 'obsidian'
+import { SearchComponent } from 'obsidian'
 import { getCurrentLocale, t } from '@/i18n'
-import type { AgentSessionHistory, AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
+import { SESSION_PAGE_SIZE, type AgentSessionHistory, type AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
 import type { AiTaskHost } from '@/features/ai-task/types'
 import { threadKey } from '@/features/ai-task/chat/ChatThreadStore'
 import { agentLabel } from '@/features/ai-task/chat/chatWording'
@@ -20,10 +20,13 @@ export interface ActiveChat extends ChatPlace {
   sessionId?: string
 }
 
-/** Which project a chat belongs to, and whether the screen beside the list is about it. */
+/** What a chat is about, and whether the screen beside the list is about it too. */
 export interface ChatPlace {
   /** The project's note; undefined when it has none, or the note is gone. */
   project?: string
+  /** Likewise, the note of the goal it is about. */
+  goal?: string
+  isTask?: boolean
   onScreen: boolean
 }
 
@@ -45,6 +48,9 @@ export interface ChatListHost {
   /** The chats of the vault that this device does not have. */
   elsewhere(): readonly ElsewhereChat[]
   projectName(path: string): string
+  goalName(path: string): string
+  /** What the screen beside is called; undefined when all chats are its own, or there is none. */
+  screenName(): string | undefined
   /** What is open beside the list: a run's id, a session's or that of a chat of another device. */
   selected(): { runId?: string; sessionId?: string; elsewhereId?: string }
   openActive(runId: string): void
@@ -55,37 +61,52 @@ export interface ChatListHost {
   create(): void
   /** A new chat of this project, or of none. */
   createIn(project: string | undefined): void
+  /** Asks what to do with the goal, and starts a chat about it. */
+  createForGoal(goal: string, button: HTMLElement): void
   /** Asks which project a new chat is of. */
   chooseProject(button: HTMLElement): void
-  folded: { has(project: string): boolean; toggle(project: string): void }
+  /** By the note of the goal or project. */
+  folded: { has(path: string): boolean; toggle(path: string): void }
 }
 
 export type ChatListTab = 'screen' | 'all'
 
+/** The headings of all chats, in this order: each chat is below the first one that fits. */
+const SECTIONS = ['projects', 'goals', 'tasks', 'sessions'] as const
+const SHOWN_ORDER: readonly Section[] = ['goals', 'projects', 'tasks', 'sessions']
+type Section = (typeof SECTIONS)[number]
+
 interface Group {
-  /** A project's note, or '' for the rows of no heading or no project. */
+  /** The note of a goal or project, or a section without such. */
   id: string
   el: HTMLElement
   waitingEl?: HTMLElement
   activeEl: HTMLElement
-  pastEl: HTMLElement
+  /** The past chats, by how long ago something was said, the latest first. */
+  past: readonly { el: HTMLElement; headingEl?: HTMLElement; maxAge: number }[]
   /** When something was last said in one of its past chats. */
   latest: number
 }
 
+const WEEK_MS = 7 * 24 * 3_600_000
 const SEARCH_DELAY_MS = 250
 const LOAD_MORE_DISTANCE = 120
 
-/** The chats of the screen beside it, or all of them by project: those going on, then the past ones, newest first. */
+/** The chats of the screen beside it, or all of them by what they are about: those going on, then the past ones, newest first. */
 export class ChatList {
   readonly el: HTMLElement
   private readonly search: SearchComponent
+  private readonly searchEl: HTMLElement
+  private readonly searchButton: HTMLElement
   private readonly archivedButton: HTMLElement
+  private readonly tabsEl: HTMLElement
   private readonly tabButtons: Record<ChatListTab, HTMLButtonElement>
+  private readonly screenNameEl: HTMLElement
   private readonly badgeEl: HTMLElement
-  private readonly headingEl: HTMLElement
   private readonly scrollEl: HTMLElement
-  private readonly groupsEl: HTMLElement
+  /** The chats of the screen, without a heading. */
+  private readonly screenEl: HTMLElement
+  private readonly sections: Record<Section, { el: HTMLElement; rowsEl: HTMLElement }>
   private readonly messageEl: HTMLElement
   private tab_: ChatListTab = 'screen'
   private archived = false
@@ -94,6 +115,10 @@ export class ChatList {
   private loading = false
   /** Which chats the groups were filled with; others are read when it changes. */
   private filledWith = ''
+  /** What the rows of the past chats say, to leave them in place while that stays. */
+  private drawn = ''
+  /** Of the last section, which is read in pages. */
+  private readonly paged: AgentSessionListItem[] = []
   /** Bumped by each new listing, so that a page of the one before is dropped. */
   private generation = 0
   private searchTimer: number | undefined
@@ -103,43 +128,68 @@ export class ChatList {
     private readonly host: ChatListHost,
   ) {
     this.el = parent.createDiv({ cls: 'ai-chat__list' })
-    const header = this.el.createDiv({ cls: 'nav-header' })
-    const buttons = header.createDiv({ cls: 'nav-buttons-container' })
+    const nav = this.el.createDiv({ cls: 'ai-chat__list-nav' })
     const button = (icon: string, label: string, onClick: () => void): HTMLElement => {
-      const el = buttons.createDiv({ cls: 'clickable-icon nav-action-button', attr: { 'aria-label': label, role: 'button', tabindex: '0' } })
-      setIcon(el, icon)
-      onPress(el, onClick)
+      const el = nav.createEl('button', { cls: 'ai-chat__list-nav-button', attr: { type: 'button' } })
+      createIconSpan(el, icon)
+      el.createSpan({ text: label })
+      el.addEventListener('click', onClick)
       return el
     }
-    button('square-pen', t('aiChat.newChat', 'New chat'), () => this.host.create())
-    button('refresh-cw', t('aiChat.refresh', 'Reload'), () => void this.refresh())
-    this.archivedButton = button('archive', t('aiChat.archived', 'Archived'), () => {
-      this.archived = !this.archived
-      this.archivedButton.toggleClass('is-active', this.archived)
-      this.archivedButton.setAttr('aria-pressed', String(this.archived))
-      void this.reload()
+    button('square-pen', t('aiChat.newChat', 'New chat'), () => {
+      if (this.tab === 'screen') this.host.create()
+      else this.host.createIn(undefined)
     })
-    this.archivedButton.setAttr('aria-pressed', 'false')
-    const tabs = this.el.createDiv({ cls: 'ai-chat__list-tabs', attr: { role: 'group' } })
-    const tab = (id: ChatListTab, text: string): HTMLButtonElement => {
-      const el = tabs.createEl('button', { cls: 'ai-chat__list-tab', attr: { type: 'button' } })
-      el.createSpan({ text })
-      el.addEventListener('click', () => this.showTab(id))
-      return el
-    }
-    this.tabButtons = { screen: tab('screen', t('aiChat.thisScreen', 'This screen')), all: tab('all', t('aiChat.all', 'All')) }
-    this.badgeEl = this.tabButtons.all.createSpan({ cls: 'ai-chat__badge' })
-    this.search = new SearchComponent(this.el.createDiv({ cls: 'ai-chat__list-search' }))
+    this.searchButton = button('search', t('aiChat.searchButton', 'Search'), () => this.toggleSearch())
+    this.searchButton.setAttr('aria-expanded', 'false')
+    this.searchEl = nav.createDiv({ cls: 'ai-chat__list-search is-hidden' })
+    this.search = new SearchComponent(this.searchEl)
       .setPlaceholder(t('aiChat.search', 'Search chats'))
       .onChange(() => {
         window.clearTimeout(this.searchTimer)
         this.searchTimer = window.setTimeout(() => void this.reload(), SEARCH_DELAY_MS)
       })
-    this.headingEl = this.el.createDiv({ cls: 'ai-chat__list-heading' })
-    this.headingEl.createSpan({ text: t('aiChat.projects', 'Projects') })
-    iconButton(this.headingEl, 'plus', t('aiChat.newChat', 'New chat'), (plus) => this.host.chooseProject(plus))
+    this.searchEl.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || event.isComposing) return
+      event.preventDefault()
+      this.toggleSearch()
+      this.searchButton.focus()
+    })
+    this.archivedButton = button('archive', t('aiChat.archive', 'Archive'), () => {
+      this.archived = !this.archived
+      this.archivedButton.toggleClass('is-active', this.archived)
+      this.archivedButton.setAttr('aria-pressed', String(this.archived))
+      this.clear()
+      void this.reload()
+    })
+    this.archivedButton.setAttr('aria-pressed', 'false')
+    this.tabsEl = this.el.createDiv({ cls: 'ai-chat__list-tabs', attr: { role: 'group' } })
+    const tab = (id: ChatListTab): HTMLButtonElement => {
+      const el = this.tabsEl.createEl('button', { cls: `ai-chat__list-tab is-${id}`, attr: { type: 'button' } })
+      el.addEventListener('click', () => this.showTab(id))
+      return el
+    }
+    this.tabButtons = { screen: tab('screen'), all: tab('all') }
+    this.screenNameEl = this.tabButtons.screen.createSpan({ cls: 'ai-chat__list-tab-name' })
+    this.tabButtons.all.createSpan({ text: t('aiChat.all', 'All') })
+    this.badgeEl = this.tabButtons.all.createSpan({ cls: 'ai-chat__badge' })
     this.scrollEl = this.el.createDiv({ cls: 'nav-files-container ai-chat__list-rows', attr: { role: 'list' } })
-    this.groupsEl = this.scrollEl.createDiv()
+    this.screenEl = this.scrollEl.createDiv()
+    const names: Record<Section, string> = {
+      goals: t('aiChat.goals', 'Goals'),
+      projects: t('aiChat.projects', 'Projects'),
+      tasks: t('aiChat.tasks', 'Tasks'),
+      sessions: t('aiChat.sessions', 'Sessions'),
+    }
+    const section = (id: Section): { el: HTMLElement; rowsEl: HTMLElement } => {
+      const el = this.scrollEl.createDiv({ cls: 'ai-chat__section', attr: { 'data-section': id } })
+      const headingEl = el.createDiv({ cls: 'ai-chat__list-heading' })
+      headingEl.createSpan({ text: names[id] })
+      if (id === 'projects') iconButton(headingEl, 'plus', t('aiChat.newChat', 'New chat'), (plus) => this.host.chooseProject(plus))
+      return { el, rowsEl: el.createDiv() }
+    }
+    const [goals, projects, tasks, sessions] = SHOWN_ORDER.map(section)
+    this.sections = { goals, projects, tasks, sessions }
     this.messageEl = this.scrollEl.createDiv({ cls: 'ai-chat__list-message' })
     this.scrollEl.addEventListener('scroll', () => {
       const { scrollTop, clientHeight, scrollHeight } = this.scrollEl
@@ -153,8 +203,9 @@ export class ChatList {
     this.generation += 1
   }
 
+  /** Without a name of the screen there is nothing to choose between. */
   get tab(): ChatListTab {
-    return this.tab_
+    return this.host.screenName() === undefined ? 'all' : this.tab_
   }
 
   showTab(tab: ChatListTab): void {
@@ -165,30 +216,50 @@ export class ChatList {
     void this.reload()
   }
 
+  private toggleSearch(): void {
+    const shows = this.searchEl.classList.contains('is-hidden')
+    this.searchEl.toggleClass('is-hidden', !shows)
+    this.searchButton.toggleClass('is-active', shows)
+    this.searchButton.setAttr('aria-expanded', String(shows))
+    if (shows) this.searchEl.querySelector('input')?.focus()
+    else if (this.query) {
+      window.clearTimeout(this.searchTimer)
+      this.search.setValue('')
+      void this.reload()
+    }
+  }
+
   /** Draws the chats that are going on, and which row is open. */
   render(): void {
+    this.markTab()
     if (this.host.history() && this.filling() !== this.filledWith) {
       void this.reload()
       return
     }
     const active = this.host.active()
-    const elsewhere = this.tab_ === 'screen' ? active.filter(({ state, onScreen }) => state === 'waiting' && !onScreen).length : 0
+    const elsewhere = this.tab === 'screen' ? active.filter(({ state, onScreen }) => state === 'waiting' && !onScreen).length : 0
     this.badgeEl.setText(elsewhere > 0 ? String(elsewhere) : '')
     const query = this.query.toLowerCase()
     const shown = this.archived
       ? []
       : active.filter(
           ({ title, snippet, onScreen }) =>
-            (this.tab_ === 'all' || onScreen) && (!query || `${title}\n${snippet}`.toLowerCase().includes(query)),
+            (this.tab === 'all' || onScreen) && (!query || `${title}\n${snippet}`.toLowerCase().includes(query)),
         )
-    for (const chat of shown) this.group(this.groupOf(chat.project))
+    for (const chat of shown) this.group(this.groupOf(chat))
     const listed = new Set(active.flatMap(({ host, sessionId }) => (sessionId === undefined ? [] : threadKey(host, sessionId))))
     let rows = 0
     for (const group of this.groups.values()) {
-      const own = shown.filter(({ project }) => this.groupOf(project) === group.id)
+      const own = shown.filter((chat) => this.groupOf(chat) === group.id)
       group.activeEl.empty()
       for (const chat of own) this.activeRow(group.activeEl, chat)
-      const past = this.markPast(group.pastEl, listed)
+      let past = 0
+      for (const [index, { el, headingEl }] of group.past.entries()) {
+        const left = this.markPast(el, listed)
+        past += left
+        // Those going on are below the first heading.
+        headingEl?.toggleClass('is-hidden', left + (index === 0 ? own.length : 0) === 0)
+      }
       rows += own.length + past
       group.el.toggleClass('is-hidden', own.length + past === 0)
       group.waitingEl?.toggleClass('is-waiting', own.some(({ state }) => state === 'waiting'))
@@ -205,7 +276,7 @@ export class ChatList {
       this.messageEl.setText(t('aiChat.unavailable', 'AI is off, or this device cannot run it.'))
       return
     }
-    if (this.groups.size === 0) this.messageEl.setText(t('aiChat.loading', 'Loading…'))
+    if (!this.drawn && this.groups.size === 0) this.messageEl.setText(t('aiChat.loading', 'Loading…'))
     await found.history.refresh()
     // Read ahead for the search, in the background.
     void found.history.prepareSearch(found.folder)
@@ -217,34 +288,52 @@ export class ChatList {
   }
 
   private markTab(): void {
+    const name = this.host.screenName()
+    this.tabsEl.toggleClass('is-hidden', name === undefined)
+    this.screenNameEl.setText(name ?? '')
+    this.tabButtons.screen.setAttr('title', name ?? '')
     for (const id of ['screen', 'all'] as const) {
-      this.tabButtons[id].toggleClass('is-active', id === this.tab_)
-      this.tabButtons[id].setAttr('aria-pressed', String(id === this.tab_))
+      this.tabButtons[id].toggleClass('is-active', id === this.tab)
+      this.tabButtons[id].setAttr('aria-pressed', String(id === this.tab))
     }
-    this.headingEl.toggleClass('is-hidden', this.tab_ !== 'all')
   }
 
   // --- the groups ---
 
-  private groupOf(project: string | undefined): string {
-    return this.tab_ === 'all' ? (project ?? '') : ''
+  private sectionOf({ project, goal, isTask }: ChatPlace): Section {
+    const fits: Record<Section, boolean> = { projects: project !== undefined, goals: goal !== undefined, tasks: isTask === true, sessions: true }
+    return SECTIONS.find((section) => fits[section]) ?? 'sessions'
+  }
+
+  /** The key of the group a chat is in: its section, and its goal or project. */
+  private groupOf(place: ChatPlace): string {
+    if (this.tab === 'screen') return SCREEN
+    const section = this.sectionOf(place)
+    return groupKey(section, section === 'projects' ? place.project : section === 'goals' ? place.goal : undefined)
   }
 
   /** The past chats each group is to show. */
   private wanted(known = this.host.known()): Map<string, Set<string>> {
     const wanted = new Map<string, Set<string>>()
-    for (const [key, { project, onScreen }] of known) {
-      if (this.tab_ === 'screen' && !onScreen) continue
-      const id = this.groupOf(project)
+    for (const [key, place] of known) {
+      if (this.tab === 'screen' && !place.onScreen) continue
+      const id = this.groupOf(place)
       wanted.set(id, (wanted.get(id) ?? new Set()).add(key))
     }
     return wanted
   }
 
+  private nameOf(id: string): string {
+    const { section, path } = parseKey(id)
+    if (path === undefined) return ''
+    return section === 'goals' ? this.host.goalName(path) : this.host.projectName(path)
+  }
+
   private filling(): string {
     return JSON.stringify([
-      [...this.wanted()].map(([id, keys]) => [id, id && this.host.projectName(id), [...keys]]),
-      this.elsewhere().map(({ id, project, title, updatedAt }) => [id, project && this.host.projectName(project), title, updatedAt]),
+      this.tab,
+      [...this.wanted()].map(([id, keys]) => [id, this.nameOf(id), [...keys]]),
+      this.elsewhere().map((chat) => [chat.id, this.groupOf(chat), this.nameOf(this.groupOf(chat)), chat.title, chat.updatedAt]),
     ])
   }
 
@@ -254,60 +343,89 @@ export class ChatList {
     const query = this.query.toLowerCase()
     return this.host
       .elsewhere()
-      .filter(({ onScreen, title }) => (this.tab_ === 'all' || onScreen) && title.toLowerCase().includes(query))
+      .filter(({ onScreen, title }) => (this.tab === 'all' || onScreen) && title.toLowerCase().includes(query))
   }
 
   private clear(): void {
     this.groups.clear()
-    this.groupsEl.empty()
+    this.screenEl.empty()
+    for (const { rowsEl } of Object.values(this.sections)) rowsEl.empty()
     this.filledWith = ''
+    this.drawn = ''
+    this.paged.length = 0
   }
 
   private group(id: string): Group {
     const known = this.groups.get(id)
     if (known) return known
-    const el = this.groupsEl.createDiv({ cls: 'ai-chat__group', attr: { 'data-project': id } })
-    const waitingEl = this.tab_ === 'all' ? this.groupHead(el, id) : undefined
+    const { section, path } = parseKey(id)
+    const parent = section === undefined ? this.screenEl : this.sections[section].rowsEl
+    const el = parent.createDiv({ cls: 'ai-chat__group', attr: path === undefined ? {} : { 'data-note': path } })
+    const waitingEl = path === undefined ? undefined : this.groupHead(el, id, path)
     const rowsEl = el.createDiv({ cls: 'ai-chat__group-rows' })
-    const group: Group = { id, el, waitingEl, activeEl: rowsEl.createDiv(), pastEl: rowsEl.createDiv(), latest: 0 }
+    const heading = (text: string): HTMLElement => rowsEl.createDiv({ cls: 'ai-chat__age', text })
+    let group: Group
+    if (section === 'sessions') {
+      const thisWeek = heading(t('aiChat.pastWeek', 'Past week'))
+      const activeEl = rowsEl.createDiv()
+      const past = [
+        { headingEl: thisWeek, el: rowsEl.createDiv(), maxAge: WEEK_MS },
+        { headingEl: heading(t('aiChat.pastTwoWeeks', 'Past 2 weeks')), el: rowsEl.createDiv(), maxAge: 2 * WEEK_MS },
+        { headingEl: heading(t('aiChat.older', 'Older')), el: rowsEl.createDiv(), maxAge: Infinity },
+      ]
+      group = { id, el, activeEl, past, latest: 0 }
+    } else {
+      group = { id, el, waitingEl, activeEl: rowsEl.createDiv(), past: [{ el: rowsEl.createDiv(), maxAge: Infinity }], latest: 0 }
+    }
     this.groups.set(id, group)
     return group
   }
 
   /** A search shows what it found. */
-  private isFolded(id: string): boolean {
-    return !this.query && this.host.folded.has(id)
+  private isFolded(path: string): boolean {
+    return !this.query && this.host.folded.has(path)
   }
 
-  /** A project's name, that folds its chats; returns the mark of one that waits, for while they are folded. */
-  private groupHead(el: HTMLElement, id: string): HTMLElement {
+  /** The name of a goal or project, that folds its chats; returns the mark of one that waits, for while they are folded. */
+  private groupHead(el: HTMLElement, id: string, path: string): HTMLElement {
+    const isGoal = parseKey(id).section === 'goals'
     const head = el.createDiv({ cls: 'ai-chat__group-head tree-item-self is-clickable', attr: { role: 'button', tabindex: '0' } })
     const mark = (): void => {
-      const folded = this.isFolded(id)
+      const folded = this.isFolded(path)
       el.toggleClass('is-folded', folded)
       head.setAttr('aria-expanded', String(!folded))
     }
     createIconSpan(head, 'chevron-down').addClass('ai-chat__group-chevron')
-    if (id) createIconSpan(head, 'folder')
-    head.createSpan({ cls: 'ai-chat__group-name', text: id ? this.host.projectName(id) : t('aiChat.noProject', 'No project') })
+    head.createSpan({ cls: 'ai-chat__group-name', text: `${isGoal ? '🎯' : '📁'} ${this.nameOf(id)}` })
     const waitingEl = head.createSpan({ cls: 'ai-chat__group-waiting' })
-    if (id) iconButton(head, 'plus', t('aiChat.newChat', 'New chat'), () => this.host.createIn(id))
+    iconButton(head, 'plus', t('aiChat.newChat', 'New chat'), (plus) => {
+      if (isGoal) this.host.createForGoal(path, plus)
+      else this.host.createIn(path)
+    })
     onPress(head, () => {
       if (this.query) return
-      this.host.folded.toggle(id)
+      this.host.folded.toggle(path)
       mark()
     })
     mark()
     return waitingEl
   }
 
-  /** The project something was last said in comes first; the chats of no project are last. */
+  /** The goal or project something was last said in comes first. */
   private arrange(shown: readonly ActiveChat[]): void {
     const latest = ({ id, latest }: Group): number =>
-      id === '' ? -1 : Math.max(latest, ...shown.filter(({ project }) => project === id).map(({ startedAt }) => startedAt))
+      Math.max(latest, ...shown.filter((chat) => this.groupOf(chat) === id).map(({ startedAt }) => startedAt))
     const order = [...this.groups.values()].sort((left, right) => latest(right) - latest(left))
-    // Left in place while the order stays, so that the focus does too.
-    if (order.some(({ el }, index) => this.groupsEl.children[index] !== el)) this.groupsEl.append(...order.map(({ el }) => el))
+    const isPlain = !this.query && !this.archived
+    for (const id of SECTIONS) {
+      const { el, rowsEl } = this.sections[id]
+      const own = order.filter((group) => parseKey(group.id).section === id)
+      // Left in place while the order stays, so that the focus does too.
+      if (own.some((group, index) => rowsEl.children[index] !== group.el)) rowsEl.append(...own.map((group) => group.el))
+      const hasRows = own.some((group) => !group.el.classList.contains('is-hidden'))
+      // A chat about a project is started from its heading.
+      el.toggleClass('is-hidden', this.tab === 'screen' || !(hasRows || (id === 'projects' && isPlain)))
+    }
   }
 
   private async reload(): Promise<void> {
@@ -321,28 +439,36 @@ export class ChatList {
     this.filledWith = this.filling()
     const known = this.host.known()
     const wanted = this.wanted(known)
+    const inAll = this.tab === 'all'
     const request = { folder: found.folder, query: this.query, archived: this.archived, names: namesOf(known) }
     try {
       const filled = await Promise.all(
         [...wanted].map(async ([id, only]) => {
-          // Those of no project are read with the ones nothing is known of.
-          if (this.tab_ === 'all' && id === '') return { id, items: [] }
+          // Those of no goal, project or task are read with the ones nothing is known of.
+          if (id === SESSIONS) return { id, items: [] }
           return { id, items: (await found.history.page({ ...request, only, limit: Infinity })).items }
         }),
       )
       if (generation !== this.generation) return
-      const rest = this.tab_ === 'all' ? await found.history.page({ ...request, ...withoutProject(known, wanted) }) : { items: [], nextCursor: null }
+      const limit = Math.max(SESSION_PAGE_SIZE, this.paged.length)
+      const rest = inAll ? await found.history.page({ ...request, ...ofNothing(known, wanted), limit }) : { items: [], nextCursor: null }
       if (generation !== this.generation) return
-      const { filledWith } = this
-      this.clear()
-      this.filledWith = filledWith
+      const groups = new Map(filled.map(({ id, items }) => [id, items]))
+      if (inAll) groups.set(SESSIONS, rest.items)
       this.nextCursor = rest.nextCursor
-      const elsewhere = this.elsewhere()
-      const own = [...filled, { id: '', items: rest.items }]
-      const groups = new Set([...own.map(({ id }) => id), ...elsewhere.map(({ project }) => this.groupOf(project))])
-      for (const id of groups) {
-        const items = own.filter((group) => group.id === id).flatMap((group) => group.items)
-        this.addPast(id, items, known, elsewhere.filter(({ project }) => this.groupOf(project) === id))
+      const { filledWith } = this
+      const wording = this.wording(groups, known)
+      if (wording !== this.drawn) {
+        const { scrollTop } = this.scrollEl
+        this.clear()
+        this.filledWith = filledWith
+        this.drawn = wording
+        this.paged.push(...rest.items)
+        const elsewhere = this.elsewhere()
+        for (const id of new Set([...groups.keys(), ...elsewhere.map((chat) => this.groupOf(chat))])) {
+          this.addPast(id, groups.get(id) ?? [], known, elsewhere.filter((chat) => this.groupOf(chat) === id))
+        }
+        this.scrollEl.scrollTop = scrollTop
       }
     } finally {
       if (generation === this.generation) this.loading = false
@@ -350,10 +476,26 @@ export class ChatList {
     this.render()
   }
 
-  /** More of the chats of no project, which are the last ones. */
+  /** What the rows of the past chats say: a click that brings Obsidian back is not to lose its row. */
+  private wording(groups: ReadonlyMap<string, readonly AgentSessionListItem[]>, known: KnownChats): string {
+    return JSON.stringify([
+      this.filledWith,
+      this.query,
+      this.archived,
+      [...groups].map(([id, items]) => [
+        id,
+        items.map((item) => {
+          const key = threadKey(item.host, item.id)
+          return [key, known.get(key)?.name || item.title, snippetOf(item), timeAgo(item.updatedAt), ageOf(item.updatedAt)]
+        }),
+      ]),
+    ])
+  }
+
+  /** More of the chats of no goal, project or task, which are the last ones. */
   private async loadMore(): Promise<void> {
     const found = this.host.history()
-    if (!found || this.loading || this.nextCursor === null || this.isFolded('')) return
+    if (!found || this.loading || this.nextCursor === null) return
     const { generation } = this
     this.loading = true
     try {
@@ -363,12 +505,13 @@ export class ChatList {
         query: this.query,
         archived: this.archived,
         names: namesOf(known),
-        ...withoutProject(known, this.wanted(known)),
+        ...ofNothing(known, this.wanted(known)),
         cursor: this.nextCursor,
       })
       if (generation !== this.generation) return
       this.nextCursor = page.nextCursor
-      this.addPast('', page.items, known)
+      this.paged.push(...page.items)
+      this.addPast(SESSIONS, page.items, known)
     } finally {
       if (generation === this.generation) this.loading = false
     }
@@ -382,7 +525,11 @@ export class ChatList {
     ].sort((left, right) => right.at - left.at)
     if (rows.length === 0) return
     const group = this.group(id)
-    for (const { draw } of rows) draw(group.pastEl)
+    for (const { at, draw } of rows) {
+      const age = Date.now() - at
+      const part = group.past.find(({ maxAge }) => age < maxAge) ?? group.past[group.past.length - 1]
+      draw(part.el)
+    }
     group.latest = Math.max(group.latest, rows[0].at)
   }
 
@@ -413,8 +560,8 @@ export class ChatList {
             ? t('aiChat.emptyArchived', 'Nothing is archived.')
             : this.query
               ? t('aiChat.noMatch', 'No chats match.')
-              : this.tab_ === 'screen'
-                ? t('aiChat.emptyScreen', 'This screen has no chats yet.')
+              : this.tab === 'screen'
+                ? t('aiChat.emptyScreen', '“{name}” has no chats yet.', { name: this.host.screenName() ?? '' })
                 : t('aiChat.empty', 'No chats have run in this vault yet.')
     this.messageEl.setText(text)
   }
@@ -440,7 +587,7 @@ export class ChatList {
       host: item.host,
       title: known.get(key)?.name || item.title,
       // While searching, where the words are.
-      snippet: item.matchText ?? item.lastText ?? item.firstText ?? '',
+      snippet: snippetOf(item),
       at: item.updatedAt,
       open: () => this.host.openPast(item),
       isOpen: this.host.selected().sessionId === item.id,
@@ -453,6 +600,7 @@ export class ChatList {
       if (item.archived) history?.restoreSession(item.host, item.id)
       else history?.archiveSession(item.host, item.id)
       row.el.remove()
+      this.drawn = ''
       this.render()
     })
   }
@@ -473,7 +621,7 @@ export class ChatList {
     parent: HTMLElement,
     chat: { host: AiTaskHost; title: string; snippet: string; at: number; open: () => void; isOpen: boolean },
   ): { el: HTMLElement; titleEl: HTMLElement; tagsEl: HTMLElement; actionsEl: HTMLElement; metaEl: HTMLElement } {
-    const inTree = this.tab_ === 'all'
+    const inTree = this.tab === 'all'
     const el = parent.createDiv({ cls: 'tree-item nav-file ai-chat__row', attr: { role: 'listitem' } })
     const self = el.createDiv({
       cls: 'tree-item-self nav-file-title is-clickable ai-chat__row-self',
@@ -502,10 +650,32 @@ function namesOf(known: KnownChats): ReadonlyMap<string, string> {
   return new Map([...known].map(([key, { name }]) => [key, name]))
 }
 
-/** Those nothing is known of, and those known to have no project, wherever they ran. */
-function withoutProject(known: KnownChats, wanted: ReadonlyMap<string, ReadonlySet<string>>): { also?: ReadonlySet<string>; except: ReadonlySet<string> } {
-  const also = wanted.get('')
+/** Those nothing is known of, and those known to be of no goal, project or task, wherever they ran. */
+function ofNothing(known: KnownChats, wanted: ReadonlyMap<string, ReadonlySet<string>>): { also?: ReadonlySet<string>; except: ReadonlySet<string> } {
+  const also = wanted.get(SESSIONS)
   return { also, except: new Set([...known.keys()].filter((key) => !also?.has(key))) }
+}
+
+function snippetOf({ matchText, lastText, firstText }: AgentSessionListItem): string {
+  return matchText ?? lastText ?? firstText ?? ''
+}
+
+/** Which of the headings by age it is below. */
+function ageOf(at: number): number {
+  return Math.min(2, Math.floor((Date.now() - at) / WEEK_MS))
+}
+
+/** The one group of the chats of a screen. */
+const SCREEN = ''
+const SESSIONS = groupKey('sessions')
+
+function groupKey(section: Section, path?: string): string {
+  return path === undefined ? section : `${section}:${path}`
+}
+
+function parseKey(key: string): { section?: Section; path?: string } {
+  const section = SECTIONS.find((each) => key === each || key.startsWith(`${each}:`))
+  return { section, ...(section && key !== section ? { path: key.slice(section.length + 1) } : {}) }
 }
 
 /** A click, or Enter or Space, on something that is not a button itself. */

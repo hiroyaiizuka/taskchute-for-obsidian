@@ -1,0 +1,177 @@
+/**
+ * What the tabs of the chats keep, in whatever order things happen: the real
+ * ChatView and AiTaskManager go through many orders of actions, and after each
+ * action the eight rules of `chatTabsRules.ts` are looked at.
+ *
+ * More of them, on GitHub Actions or at the desk:
+ *   CHAT_TABS_RUNS=20000   orders that are drawn (300)
+ *   CHAT_TABS_SEED=1       the seed of the first one; the next has the next seed
+ *   CHAT_TABS_LENGTH=4     how many steps all orders are tried of (3)
+ *   CHAT_TABS_KNOWN=none   what is known to break counts as broken too
+ *   CHAT_TABS_TRY="row:a, ~send, disk"   only this order
+ *   CHAT_TABS_LOG=1        says how often each thing broke
+ */
+import { ACTIONS, nameOf, type Step } from './chatTabs/chatTabsActions'
+import { everyOrder, orderOf, shortest } from './chatTabs/chatTabsOrders'
+import { run } from './chatTabs/chatTabsRules'
+
+jest.mock('obsidian', () =>
+  jest.requireActual<typeof import('./chatTabs/fakeObsidian')>('./chatTabs/fakeObsidian').fakeObsidian(jest.requireActual('obsidian')),
+)
+jest.mock('@xterm/xterm', () => ({ Terminal: jest.requireActual<typeof import('./chatTabs/fakeShells')>('./chatTabs/fakeShells').FakeXterm }))
+jest.mock('@xterm/addon-fit', () => ({ FitAddon: jest.requireActual<typeof import('./chatTabs/fakeShells')>('./chatTabs/fakeShells').FakeFitAddon }))
+
+/**
+ * What breaks now, each with the shortest order. Once one is repaired its test
+ * fails: take it off here, and it is kept from then on.
+ *
+ * LEV-686 repairs three more, which need two answers within the same moment and
+ * are in none of these orders: a message that is lost when the pane is closed, or
+ * AI is turned off, before its AI has started; a chat that is opened as a past one
+ * while its AI starts; and an empty chat that is ended by the next one right after
+ * something was sent in it.
+ */
+const KNOWN: readonly { key: string; steps: readonly Step[] }[] = [
+  // A title that changes again and again keeps the row from being drawn.
+  { key: '1:a tab without its terminal while a title counts up', steps: ['term', 'make', 'term', 'exit'] },
+  { key: '1:no tab while it runs and a title counts up', steps: ['term', 'make', 'pane:2', 'term'] },
+  // A new chat in one pane ends the empty one of the other, where nothing is written in it and it is not on screen.
+  { key: '6:tab finds its chat gone with two panes', steps: ['new:course', 'row:a', 'pane:2', 'new:codex'] },
+  { key: '6:late new takes the screen with two panes', steps: ['~new:course', 'pane:2', 'new'] },
+  // The file of the past chat is gone: so is its tab.
+  { key: '5:lost with its tab after late tab', steps: ['row:a', 'write', 'new', '~tab:0', 'disk:no'] },
+  // xterm is given the old output again when it is drawn anew, and answers the questions in it.
+  { key: '7:a program is answered again after open', steps: ['term', 'top', 'close'] },
+  { key: '7:a program is answered again after pane:2', steps: ['term', 'top', 'pane:2'] },
+  { key: '7:a program is answered again after reload', steps: ['term', 'top', 'reload'] },
+]
+
+/** What goes well, with nothing left out: each step finds something to press. */
+const KEPT: readonly (readonly Step[])[] = [
+  ['row:a', 'put', 'enter', 'wait', 'x:1'],
+  ['row:b', 'put', 'x:1'],
+  ['row:b', 'term:plain', 'tab:0', 'put'],
+  ['row:a', 'write', 'row:b', 'write', 'tab:0', 'send', 'tab:1', 'send', 'reply'],
+  ['new', 'write', 'send', 'x:0', 'reply', 'row:live', 'write', 'send', 'reply'],
+  ['new', 'write', 'send', 'agent ends', 'write', 'row:a', 'tab:0', 'card:go on', 'reply', 'send'],
+  ['new', 'write', 'send', 'agent ends', 'card:list'],
+  ['new', 'write', 'send', 'reload', 'row:live', 'write', 'send', 'reply'],
+  ['term', 'sleep', 'wait', 'x:0', 'no', 'x:0', 'yes'],
+  ['term', 'sleep', 'close', 'open', 'tab:0', 'wait', 'x:0', 'yes'],
+  ['term', 'term', 'key', 'reload', 'tab:1', 'key', 'close', 'open', 'tab:1', 'key', 'x:0'],
+  ['term', 'key', 'pane:2', 'tab:0', 'key', 'pane:other', 'key'],
+  ['row:a', 'row:b', 'term', 'tab:0', 'tab:2', 'x:2', 'x:1'],
+  ['row:a', 'row:b', 'x:0'],
+  ['row:a', 'row:b', 'close'],
+  // A new chat in one pane leaves the one that is being written in the other.
+  ['new', 'write', 'row:a', 'pane:2', 'new:codex', 'pane:other', 'tab:0', 'send'],
+  ['new', 'write', 'row:a', 'middle', 'new', 'write', 'pane:other', 'tab:0', 'send', 'reply', 'pane:other', 'send'],
+  ['middle', 'new', 'write', 'past', 'past:first', 'pane:other', 'new', 'pane:other', 'tab:0', 'send'],
+  ['middle', 'new', 'write', 'send', 'reply', 'new', 'write', 'tab:0', 'write', 'tab:1', 'send', 'x:0', 'x:0', 'yes'],
+  ['middle', 'past', 'past:first', 'write', 'new', 'write', 'tab:0', 'send', 'reply', 'tab:1', 'new:codex', 'send'],
+  ['row:a', 'write', 'middle', 'past', 'past:first', 'write', 'put', 'pane:other', 'enter', 'tab:0', 'send', 'reply'],
+  ['middle', 'past', 'past:first', 'put', 'reload', 'close', 'middle', 'write', 'send'],
+]
+
+const env = (name: string, otherwise: number): number => Number(process.env[`CHAT_TABS_${name}`] ?? otherwise)
+const RUNS = env('RUNS', 300)
+const SEED = env('SEED', 1)
+const LENGTH = env('LENGTH', 3)
+const TRY = process.env.CHAT_TABS_TRY
+const known = new Set(process.env.CHAT_TABS_KNOWN === 'none' ? [] : KNOWN.map(({ key }) => key))
+
+/** All orders of these, after what makes them possible. */
+const FAMILIES: Record<string, { first: Step[]; actions: Step[] }> = {
+  'what was pressed last': { first: ['row:b'], actions: ['~row:a', '~tab:0', '~new:course', 'term', 'list', 'disk', 'disk:last'] },
+  'what is being written': { first: ['new', 'write'], actions: ['row:a', 'new:codex', 'new:course', 'row:far', 'tab:0', 'write', 'term'] },
+  'a message that is sent late': { first: ['row:a', 'write', '~send'], actions: ['term', 'row:b', 'tab:0', 'write', 'x:0', 'disk', 'disk:no'] },
+  'chats that are only looked at': { first: ['row:a'], actions: ['row:b', 'tab:0', 'x:1', 'close', 'open', 'list'] },
+  'commands for a terminal': { first: ['row:b', 'term:plain'], actions: ['tab:0', 'put', 'row:a', '!sleep', 'enter', 'program ends'] },
+  'terminals that end': { first: ['row:a', 'term:lingers', 'sleep', 'wait'], actions: ['x:1', 'yes', 'no', 'tab:0', 'put', 'program ends', 'exit', 'reload'] },
+  'chats in the middle and on the right': { first: ['new', 'write', 'row:a', 'write', 'middle'], actions: ['new', 'write', 'pane:other', 'new:course', 'tab:0', 'x:0', 'send'] },
+  'a chat with the Bot in both': { first: ['middle', 'new', 'write', 'open', 'bot'], actions: ['write', 'send', 'pane:other', 'new', 'new:codex', 'tab:0', 'x:0'] },
+  'commands of the middle': { first: ['row:a', 'write', 'middle', 'past', 'past:first'], actions: ['put', 'write', 'pane:other', 'tab:0', 'term', 'new', 'close'] },
+  'AIs that go on': { first: ['new', 'write', 'send'], actions: ['reply', 'x:0', 'row:live', 'row:close', 'yes', 'row:b', 'close', 'open'] },
+}
+
+const later = window.setTimeout.bind(window)
+const now = (): number => jest.getRealSystemTime()
+const pressed = new Set<string>()
+const counts = new Map<string, number>()
+let orders = 0
+
+/** Goes through the orders, and says the shortest of each new way in which they break. */
+async function lookAt(all: (look: (steps: Step[], from: string) => Promise<number | undefined>) => Promise<void>): Promise<void> {
+  const found = new Map<string, { steps: Step[]; from: string; detail: string }>()
+  const began = now()
+  await all(async (steps, from) => {
+    // Lets Jest, and rejections nobody waits for, have their turn.
+    await new Promise((resolve) => later(resolve, 0))
+    const { broken, idle, did } = await run(steps)
+    orders += 1
+    for (const step of did) pressed.add(nameOf(step))
+    for (const { key, detail } of broken) {
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+      const shorter = !found.has(key) || (found.get(key)?.steps.length ?? 0) > steps.length
+      if (!known.has(key) && shorter) found.set(key, { steps, from, detail })
+    }
+    return idle
+  })
+  if (process.env.CHAT_TABS_LOG) {
+    const lines = [...counts].sort().map(([key, count]) => `  ${count} × ${key}`)
+    process.stdout.write(`${orders} orders so far, these in ${now() - began} ms\n${lines.join('\n')}\n`)
+  }
+  const said: string[] = []
+  for (const [key, { steps, from, detail }] of [...found].sort(([left], [right]) => (left < right ? -1 : 1))) {
+    said.push(`${key}\n    ${(await shortest(steps, key)).join(', ')}\n    ${detail} (${from}: ${steps.join(', ')})`)
+  }
+  if (said.length > 0) throw new Error(`These orders break what the tabs keep:\n\n${said.join('\n')}`)
+}
+
+beforeAll(() => {
+  jest.useFakeTimers()
+})
+
+const isAll = TRY === undefined
+const LONG = 3_600_000
+
+;(isAll ? test.skip : test)('the order that was asked for', async () => {
+  await lookAt(async (look) => void (await look((TRY ?? '').split(',').map((step) => step.trim() as Step), 'asked for')))
+})
+
+if (isAll && known.size > 0) {
+  test.each(KNOWN)('known, and still so: $key', async ({ key, steps }) => {
+    const { broken } = await run(steps)
+    // Repaired, when it is not there: take it off KNOWN.
+    expect(broken.map((each) => each.key)).toContain(key)
+  })
+}
+
+;(isAll ? test : test.skip)('orders that go well', async () => {
+  for (const steps of KEPT) {
+    const { broken, did } = await run(steps)
+    for (const step of did) pressed.add(nameOf(step))
+    expect({ steps, did, broken: broken.filter(({ key }) => !known.has(key)) }).toEqual({ steps, did: steps, broken: [] })
+  }
+})
+
+;(isAll ? describe : describe.skip)('whatever the order', () => {
+  test.each(Object.entries(FAMILIES))(
+    'all orders of a few: %s',
+    (name, { first, actions }) => lookAt((look) => everyOrder(first, actions, LENGTH, (steps) => look(steps, name))),
+    LONG,
+  )
+
+  test(
+    'orders that are drawn',
+    () =>
+      lookAt(async (look) => {
+        for (let seed = SEED; seed < SEED + RUNS; seed += 1) await look(orderOf(seed), `seed ${seed}`)
+      }),
+    LONG,
+  )
+
+  ;(RUNS < 300 ? test.skip : test)('each action found something to press', () => {
+    expect(Object.keys(ACTIONS).filter((name) => !pressed.has(name))).toEqual([])
+  })
+})

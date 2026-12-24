@@ -8,6 +8,7 @@ import {
   createLinkedPair,
   enableAiTasks,
   openTaskChute,
+  showBoard,
   readRunningTaskPaths,
 } from "../../helpers/aiTask"
 import { writeFakeAgent } from "../../helpers/fakeAgent"
@@ -83,6 +84,7 @@ test.describe("Delete a copy of a linked task that was never started", () => {
     test(sees, async ({ obsidian, home }, testInfo) => {
       const { page, vaultDir } = obsidian
       await enableAiTasks(page, writeFakeAgent(home!).cli)
+      await showBoard(page, "mixed")
       const { humanPath, aiPath } = await createLinkedPair(page)
       await openTaskChute(page)
 

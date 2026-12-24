@@ -4,6 +4,8 @@ import type { ChatOrigin } from './ChatThreadStore'
 /** The chats a TaskChute screen is about: the list beside it shows these first. */
 export interface ChatScope {
   has(origin: ChatOrigin): boolean
+  /** What the screen is called above its chats; left out when every chat is its own. */
+  title?: string
   /** A new chat started beside the screen is of this project. */
   project?: string
 }

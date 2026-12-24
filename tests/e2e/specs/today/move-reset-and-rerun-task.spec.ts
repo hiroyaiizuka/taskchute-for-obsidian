@@ -8,6 +8,7 @@ import {
   createLinkedPair,
   enableAiTasks,
   openTaskChute,
+  showBoard,
   rowState,
   taskRow,
   todayKey,
@@ -198,6 +199,7 @@ test("a running task stays one running row after the view reloads", async ({ obs
 test("a linked human task started again after reset and a reload still starts its AI routine", async ({ obsidian, home }) => {
   const { page } = obsidian
   await enableAiTasks(page, writeFakeAgent(home!).cli)
+  await showBoard(page, "mixed")
   const pair = await createLinkedPair(page)
   await openTaskChute(page)
   const human = () => taskRow(page, pair.humanPath)

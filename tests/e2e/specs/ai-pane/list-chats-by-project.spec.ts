@@ -4,7 +4,7 @@ import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, taskRow, todayKey
 import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
 
 // LEV-434: the list of chats shows those of the screen beside it, or all of
-// them under their projects, and a chat about a project is handed its AI
+// them by what they are about, and a chat about a project is handed its AI
 // instructions.
 test.use({ isolatedHome: true })
 
@@ -45,7 +45,9 @@ async function seed(page: Page): Promise<void> {
 const list = (page: Page) => page.locator(".ai-chat__list")
 const titles = (page: Page) => list(page).locator(".ai-chat__row:visible .nav-file-title-content")
 const projects = (page: Page) => list(page).locator(".ai-chat__group-name:visible")
+/** The tab of the screen beside the list, by the name of the screen, or of all chats. */
 const tab = (page: Page, name: string) => list(page).locator(".ai-chat__list-tabs button", { hasText: name })
+const headings = (page: Page) => list(page).locator(".ai-chat__list-heading:visible")
 
 async function say(page: Page, text: string): Promise<void> {
   await page.locator(".ai-chat__input").fill(text)
@@ -64,8 +66,8 @@ test("a chat about a project gets its instructions, and is listed beside it and 
   await expect(page.locator(".project-screen__title")).toHaveText("📁 Course site")
 
   await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
-  await tab(page, "This screen").click()
-  await expect(list(page).locator(".ai-chat__list-message")).toHaveText("This screen has no chats yet.")
+  await tab(page, "📁 Course site").click()
+  await expect(list(page).locator(".ai-chat__list-message")).toHaveText("“📁 Course site” has no chats yet.")
   await list(page).getByRole("button", { name: "New chat" }).first().click()
   await expect(page.locator(".ai-chat__name")).toHaveText("Course site › Claude")
   await expect(page.locator(".ai-chat__passed button")).toHaveText(["Ship it", "AGENTS.md"])
@@ -86,14 +88,16 @@ test("a chat about a project gets its instructions, and is listed beside it and 
 
   // Today's list is about today's tasks.
   await openTaskChute(page)
-  await expect(list(page).locator(".ai-chat__list-message")).toHaveText("This screen has no chats yet.")
+  await expect(tab(page, "Today's tasks")).toHaveAttribute("aria-pressed", "true")
+  await expect(list(page).locator(".ai-chat__list-message")).toHaveText("“Today's tasks” has no chats yet.")
   await taskRow(page, TASK).locator(".play-stop-button").click()
   await expect(page.locator(".ai-chat__reply")).toHaveText("Two plans.", { timeout: 20_000 })
   await page.locator(".ai-chat__back").click()
   await expect(titles(page)).toHaveText(["Write the outline"])
 
   await tab(page, "All").click()
-  await expect(projects(page)).toHaveText(["Newsletter", "Course site"])
+  await expect(projects(page)).toHaveText(["📁 Newsletter", "📁 Course site"])
+  await expect(headings(page)).toHaveText(["Projects"])
   await expect(titles(page)).toHaveText(["Write the outline", "Think about prices"])
   await page.screenshot({ path: testInfo.outputPath("all-chats.png") })
 
@@ -108,14 +112,14 @@ test("a chat about a project gets its instructions, and is listed beside it and 
     await app.fileManager.renameFile(app.vault.getAbstractFileByPath("Projects/Course site.md"), "Projects/Lessons.md")
   })
 
-  await expect(projects(page)).toHaveText(["Newsletter", "Lessons"])
+  await expect(projects(page)).toHaveText(["📁 Newsletter", "📁 Lessons"])
 
   // Closed, the chat is a past one, under the project it was started in.
-  await list(page).locator(".ai-chat__row", { hasText: "Think about prices" }).hover()
-  await list(page).locator(".ai-chat__row", { hasText: "Think about prices" }).getByRole("button", { name: "Stop and close" }).click()
+  await list(page).locator(".ai-chat__row:visible", { hasText: "Think about prices" }).hover()
+  await list(page).locator(".ai-chat__row:visible", { hasText: "Think about prices" }).getByRole("button", { name: "Stop and close" }).click()
   await page.locator(".modal-container .taskchute-confirm-modal").getByRole("button", { name: "Stop and close" }).click()
-  await expect(list(page).locator('[data-project="Projects/Lessons.md"] .ai-chat__row[data-session]')).toContainText("Think about prices", { timeout: 20_000 })
-  await expect(projects(page)).toHaveText(["Newsletter", "Lessons"])
+  await expect(list(page).locator('[data-note="Projects/Lessons.md"] .ai-chat__row[data-session]')).toContainText("Think about prices", { timeout: 20_000 })
+  await expect(projects(page)).toHaveText(["📁 Newsletter", "📁 Lessons"])
   await list(page).locator(".ai-chat__row[data-session]", { hasText: "Think about prices" }).click()
   await expect(page.locator(".ai-chat__started")).toContainText("today", { timeout: 20_000 })
   // The note the instructions were in is gone, and is not made again.
@@ -129,7 +133,9 @@ test("a chat about a project gets its instructions, and is listed beside it and 
 
   // Found by a word of the user's, not by one of the instructions.
   await page.locator(".ai-chat__back").click()
-  const search = list(page).locator('.ai-chat__list-search input')
+  await list(page).getByRole("button", { name: "Search", exact: true }).click()
+  const search = list(page).locator(".ai-chat__list-search input")
+  await expect(search).toBeFocused()
   await search.fill("prices")
   await expect(titles(page)).toHaveText(["Think about prices"])
   await search.fill("line.")
@@ -175,7 +181,7 @@ test("a new chat is started from the list of all chats, in a project or in none"
   const plus = list(page).locator(".ai-chat__list-heading").getByRole("button", { name: "New chat" })
 
   await plus.click()
-  await expect(page.locator(".menu .menu-item-title")).toHaveText(["Course site", "Newsletter", "No project", "Create a new project"])
+  await expect(page.locator(".menu .menu-item-title")).toHaveText(["Course site", "Newsletter", "Create a new project"])
   await page.screenshot({ path: testInfo.outputPath("choose-project.png") })
   await page.locator(".menu .menu-item", { hasText: "Newsletter" }).click()
   await expect(page.locator(".ai-chat__name")).toHaveText("Newsletter › Claude")
@@ -186,17 +192,18 @@ test("a new chat is started from the list of all chats, in a project or in none"
   await page.locator(".ai-chat__input").fill("Half a thought")
   await page.locator(".ai-chat__back").click()
   await expect(titles(page)).toHaveCount(0)
-  await plus.click()
-  await page.locator(".menu .menu-item", { hasText: "No project" }).click()
+  // One about no project.
+  await list(page).getByRole("button", { name: "New chat" }).first().click()
   await expect(page.locator(".ai-chat__name")).toHaveText("New chat")
   await expect(page.locator(".ai-chat__input")).toHaveValue("Half a thought")
   await say(page, "Look back at the week")
   await expect(page.locator(".ai-chat__permission")).toBeVisible({ timeout: 20_000 })
   await page.locator(".ai-chat__back").click()
-  await expect(projects(page)).toHaveText(["No project"])
+  await expect(headings(page)).toHaveText(["Projects", "Sessions"])
+  await expect(projects(page)).toHaveCount(0)
   await expect(list(page).locator(".ai-chat__waiting-tag")).toHaveText("Needs you")
   // It waits, but not on this screen.
-  await tab(page, "This screen").click()
+  await tab(page, "Today's tasks").click()
   await expect(titles(page)).toHaveCount(0)
   await expect(list(page).locator(".ai-chat__badge")).toHaveText("1")
   await page.screenshot({ path: testInfo.outputPath("waits-elsewhere.png") })
@@ -220,6 +227,7 @@ test("a project without instructions says so in its new chat, and they are writt
   await page.locator('.taskchute-view-root .navigation-nav-item[data-section="projects"]').click()
   await page.locator(".project-board-card", { hasText: "Newsletter" }).click()
   await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+  await tab(page, "📁 Newsletter").click()
   await list(page).getByRole("button", { name: "New chat" }).first().click()
 
   const passed = page.locator(".ai-chat__passed")
