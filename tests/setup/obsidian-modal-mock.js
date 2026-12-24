@@ -530,7 +530,26 @@ class SuggestModal extends Modal {
   onChooseSuggestion() {}
 }
 
+/** As SuggestModal, over the texts of a list of items. */
+class FuzzySuggestModal extends SuggestModal {
+  getSuggestions(query) {
+    const wanted = query.toLowerCase()
+    return this.getItems()
+      .filter((item) => this.getItemText(item).toLowerCase().includes(wanted))
+      .map((item) => ({ item, match: { score: 0, matches: [] } }))
+  }
+
+  renderSuggestion({ item }, node) {
+    node.textContent = this.getItemText(item)
+  }
+
+  onChooseSuggestion({ item }, evt) {
+    this.onChooseItem(item, evt)
+  }
+}
+
 module.exports = {
+  FuzzySuggestModal,
   SuggestModal,
   ButtonComponent,
   DropdownComponent,

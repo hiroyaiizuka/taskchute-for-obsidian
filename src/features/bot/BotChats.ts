@@ -2,7 +2,6 @@ import { Notice } from 'obsidian'
 import { t } from '@/i18n'
 import type { ReplyBlock } from '@/features/ai-task/chat/replyBlocks'
 import type { BotChat, ChatBots } from '@/features/ai-task/ui/chat/chatBots'
-import { showAiChats } from '@/features/ai-task/ui/chat/showAiChat'
 import { textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
 import { createIconSpan } from '@/ui/icons'
@@ -37,13 +36,6 @@ export class BotChats implements ChatBots {
   /** Whether a chat can be opened here: not on phones. */
   get canOpen(): boolean {
     return this.plugin.aiTaskManager !== undefined && hasBots(this.plugin)
-  }
-
-  /** Opens the chat with the Bot on the right; `send` begins a new one with it. */
-  async open(bot: Bot, send?: string): Promise<void> {
-    const view = await showAiChats(this.plugin.app)
-    if (send === undefined) view?.openBot(bot.room)
-    else view?.openNew({ bot: bot.room, send })
   }
 
   name(room: string): string | undefined {
