@@ -1,4 +1,4 @@
-name: "Obsidian E2E review evidence (throwaway): timeout"
+name: "Obsidian E2E review evidence (throwaway): hit"
 
 # Runs `npm run test:e2e` against a real Obsidian on Linux. How to read a red
 # run: tests/e2e/specs/README.md.
@@ -108,7 +108,12 @@ jobs:
           export HOME
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os = require("node:os"); const home = os.homedir(); if (home !== process.env.HOME || home === process.env.REAL_HOME || home === os.userInfo().homedir) throw new Error("the tests would use the real home folder")'
-          xvfb-run -a npm run test:e2e -- specs/today --shard="$SHARD/$SHARDS" --reporter=list,blob --global-timeout=45000
+          xvfb-run -a npm run test:e2e -- specs/app specs/upgrade --shard="$SHARD/$SHARDS" --reporter=list,blob --global-timeout=1500000
+          if [ "$SHARD" = 1 ]; then
+            echo "before: $(stat -c '%i %n' "$TASKCHUTE_E2E_CACHE"/obsidian-*/squashfs-root)"
+            xvfb-run -a npm run test:e2e -- specs/app/load-plugin.spec.ts --reporter=list
+            echo "after: $(stat -c '%i %n' "$TASKCHUTE_E2E_CACHE"/obsidian-*/squashfs-root)"
+          fi
 
       # Holds the results and the attachments of the tests, no vault or home. Kept
       # as long as the merged ones: a rerun of the failed shard needs the others.
