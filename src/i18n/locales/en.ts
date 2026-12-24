@@ -1804,6 +1804,10 @@ export const en = {
     week: "Week",
   },
   aiChat: {
+    past: "Past chats",
+    noPast: "No past chats yet.",
+    openChats: "Open chats",
+    closeTab: "Close",
     title: "AI chats",
     newChat: "New chat",
     back: "Back to the list",
@@ -1945,6 +1949,9 @@ export const en = {
     copied: "Copied",
   },
   bot: {
+    closeSide: "Close the right column",
+    openSide: "Open the right column",
+    resize: "Change the width",
     archive: "Archive",
     archived: "Archived",
     archivedNotice: "Archived \"{name}\"",

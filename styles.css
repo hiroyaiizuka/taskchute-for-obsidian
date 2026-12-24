@@ -12347,7 +12347,7 @@ button.goals-view__to-tree:hover {
   flex-direction: column;
 }
 
-.ai-chat:not(.is-chat) > .ai-chat__chat,
+.ai-chat:not(.is-chat, .is-only-chat) > .ai-chat__chat,
 .ai-chat.is-chat:not(.is-wide) > .ai-chat__list {
   display: none;
 }
@@ -12357,6 +12357,7 @@ button.goals-view__to-tree:hover {
   border-inline-end: 1px solid var(--divider-color);
 }
 
+.ai-chat.is-only-chat .ai-chat__back,
 .ai-chat.is-wide .ai-chat__back,
 .ai-chat.is-wide .ai-chat__new {
   display: none;
@@ -12649,6 +12650,200 @@ button.goals-view__to-tree:hover {
 .ai-chat,
 .ai-setup {
   --taskchute-icon-size: var(--icon-s);
+}
+
+/* The chat with one Bot, before there is one. */
+
+.ai-chat__start {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: var(--size-4-2) var(--ai-chat-gutter) var(--size-4-12);
+}
+
+.ai-chat__start > button.ai-chat__start-button {
+  justify-content: flex-start;
+  height: auto;
+  padding: var(--size-4-4);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-l);
+  background: var(--background-primary);
+  box-shadow: none;
+  color: var(--text-faint);
+  cursor: text;
+}
+
+/* The chats of a Bot, as tabs. */
+
+.ai-chat.is-only-chat {
+  flex-direction: column;
+}
+
+.ai-chat.is-only-chat > .ai-chat__chat {
+  min-height: 0;
+}
+
+.ai-chat > .ai-chat__tabs {
+  flex: none;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--size-4-1);
+  height: 38px;
+  padding-inline: var(--size-4-2);
+  border-bottom: 1px solid var(--divider-color);
+  background-color: var(--background-secondary);
+}
+
+.ai-chat__tab-row {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  align-self: stretch;
+  gap: var(--size-2-1);
+  min-width: 0;
+}
+
+.ai-chat__tab-list {
+  display: flex;
+  flex: 0 1 auto;
+  align-self: stretch;
+  min-width: 0;
+}
+
+.ai-chat__tab {
+  position: relative;
+  display: flex;
+  flex: 1 1 180px;
+  align-items: center;
+  min-width: 120px;
+  padding-inline-end: var(--size-2-2);
+  border-inline-end: 1px solid var(--divider-color);
+  color: var(--text-muted);
+}
+
+.ai-chat__tab:hover {
+  background-color: var(--background-modifier-hover);
+}
+
+/* Its lower edge covers the line under the row. */
+.ai-chat__tab.is-active {
+  margin-bottom: -1px;
+  background-color: var(--background-primary);
+  color: var(--text-normal);
+}
+
+.ai-chat__tab > button.ai-chat__tab-open {
+  flex: 1 1 auto;
+  justify-content: flex-start;
+  gap: var(--size-2-3);
+  min-width: 0;
+  height: 100%;
+  padding: 0 var(--size-2-2) 0 var(--size-4-2);
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font-size: var(--font-ui-small);
+  font-weight: inherit;
+}
+
+.ai-chat__tab-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-chat .ai-chat__tab > button.ai-chat__tab-close {
+  width: 20px;
+  height: 20px;
+}
+
+body:not(.is-mobile) .ai-chat__tab:not(.is-active, :hover, :focus-within) > .ai-chat__tab-close {
+  visibility: hidden;
+}
+
+.ai-chat__tab-row > button.ai-chat__tab-one {
+  gap: var(--size-2-3);
+  min-width: 0;
+  color: var(--text-normal);
+}
+
+.ai-chat__tabs button.ai-chat__icon-button {
+  position: relative;
+}
+
+/* One that waits is among those in the menu. */
+.ai-chat__tab-row > .ai-chat__icon-button > .ai-chat__state {
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-end: 2px;
+}
+
+.menu-item.ai-chat__tab-item > .ai-chat__state.is-none {
+  display: block;
+  visibility: hidden;
+}
+
+.menu-item.ai-chat__tab-item > .ai-chat__state {
+  align-self: center;
+  margin-inline-end: var(--size-4-2);
+}
+
+.menu-item.ai-chat__tab-item > .ai-chat__icon-button {
+  width: 20px;
+  height: 20px;
+  margin-inline-start: auto;
+  padding: 0;
+}
+
+.suggestion-item.ai-chat__past-choice {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--size-4-4);
+}
+
+.ai-chat__past-choice > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-chat__past-when {
+  flex: none;
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+
+/* The border between two columns: it takes no room of its own. */
+
+.taskchute-resize-handle {
+  position: relative;
+  z-index: 2;
+  flex: 0 0 0;
+  align-self: stretch;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.taskchute-resize-handle::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline: -5px;
+}
+
+.taskchute-resize-handle::after {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: -2px;
+  width: 3px;
+  background-color: transparent;
+  transition: background-color 100ms ease;
+}
+
+.taskchute-resize-handle:is(:hover, :focus-visible, .is-dragged)::after {
+  background-color: var(--interactive-accent);
 }
 
 /* What was said. The gutter keeps it at a readable width in the middle. */
@@ -13414,14 +13609,14 @@ button.goals-view__to-tree:hover {
 
 .bot-view__list {
   display: flex;
-  flex: 0 0 245px;
+  flex: 0 0 var(--bot-list-width);
   flex-direction: column;
   min-width: 0;
   border-inline-end: 1px solid var(--background-modifier-border);
   background: var(--background-secondary);
 }
 
-.bot-view__body.is-list-closed > .bot-view__list {
+.bot-view__body.is-list-closed > :is(.bot-view__list, .taskchute-resize-handle) {
   display: none;
 }
 
@@ -13619,6 +13814,88 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   background: none;
 }
 
+/* A Bot: the chat with it, and beside it what it does. Each scrolls by itself. */
+.bot-view__main.is-bot {
+  gap: 0;
+  overflow: hidden;
+  padding: 0;
+}
+
+.bot-view__main.is-bot > .bot-view__bot {
+  flex: 0 0 auto;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.bot-view__main.is-bot > .bot-view__columns {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.bot-view__columns > .workspace-leaf-content {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+}
+
+.bot-view__columns > .workspace-leaf-content > .view-header,
+.bot-view__columns > .bot-view__shade,
+.bot-view__main.is-bot:not(.is-side-open) > .bot-view__columns > .bot-view__side,
+.bot-view__main.is-bot:not(.is-wide.is-side-open) > .bot-view__columns > .taskchute-resize-handle {
+  display: none;
+}
+
+.bot-view__side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.bot-view__side-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.bot-view__main.is-bot .bot-view__side {
+  flex: 0 0 min(var(--bot-side-width), calc(100% - 280px));
+  overflow-y: auto;
+  min-width: 0;
+  padding: 16px 20px 28px;
+  border-inline-start: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+}
+
+/* No room beside the chat: a drawer over it. */
+.bot-view__main.is-bot:not(.is-wide) .bot-view__side {
+  position: absolute;
+  z-index: 4;
+  inset-block: 0;
+  inset-inline-end: 0;
+  width: min(400px, 88%);
+  box-shadow: var(--shadow-l);
+}
+
+.bot-view__main.is-bot:not(.is-wide).is-side-open > .bot-view__columns > .bot-view__shade {
+  position: absolute;
+  z-index: 3;
+  display: block;
+  inset: 0;
+  background: var(--background-modifier-cover);
+}
+
+.bot-view__main:not(.is-bot:not(.is-wide)) .bot-view__close-side {
+  display: none;
+}
+
+.ai-chat__tabs-end > button.ai-chat__icon-button {
+  gap: 4px;
+  width: auto;
+  padding-inline: 6px;
+}
+
 .bot-view__content {
   display: flex;
   flex: 1 1 auto;
@@ -13808,7 +14085,6 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   margin-inline-start: auto;
 }
 
-.bot-view__bot > .bot-view__talk,
 .project-screen__header > .project-screen__talk {
   border: 1px solid var(--background-modifier-border);
   background: transparent;
@@ -13945,10 +14221,12 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   }
 
   /* As high as the screen, so that its own button stays at the bottom of it. */
-  .bot-view__main.is-project {
+  .bot-view__main.is-project,
+  .bot-view__main.is-bot {
     flex: 0 0 100%;
   }
 
+  .bot-view__body > .taskchute-resize-handle,
   .bot-view__close-list,
   .bot-section__right > .bot-goal,
   .bot-section__right > .bot-goal__label {

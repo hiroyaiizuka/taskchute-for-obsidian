@@ -7,7 +7,8 @@ import { textButton } from './chatDom'
 
 export interface ChatCardHost {
   openSetup(): void
-  openList(): void
+  /** Undefined where there is no list. */
+  openList?: () => void
 }
 
 type PhaseOf<Kind extends ChatPhase['kind']> = Extract<ChatPhase, { kind: Kind }>
@@ -60,7 +61,7 @@ export function interruptedCard(parent: HTMLElement, message: string, goOn: () =
   card.createDiv({ text: t('aiChat.interrupted.body', 'The conversation so far is kept. “Continue” goes on from here.') })
   const buttons = card.createDiv({ cls: 'ai-chat__card-buttons' })
   textButton(buttons, t('aiChat.interrupted.goOn', 'Continue'), goOn, 'mod-cta')
-  textButton(buttons, t('aiChat.interrupted.list', 'Open the list of chats'), () => host.openList())
+  if (host.openList) textButton(buttons, t('aiChat.interrupted.list', 'Open the list of chats'), host.openList)
 }
 
 function signInProblem(problem: SignInProblem): string {

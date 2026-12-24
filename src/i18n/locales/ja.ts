@@ -1800,6 +1800,10 @@ export const ja = {
     week: "週",
   },
   aiChat: {
+    past: "前の会話",
+    noPast: "前の会話はまだありません。",
+    openChats: "開いている会話",
+    closeTab: "閉じる",
     title: "AI の会話",
     newChat: "新しい会話",
     back: "会話の一覧に戻る",
@@ -1941,6 +1945,9 @@ export const ja = {
     copied: "コピーしました",
   },
   bot: {
+    closeSide: "右の列を閉じる",
+    openSide: "右の列を開く",
+    resize: "幅を変える",
     archive: "アーカイブ",
     archived: "アーカイブ済み",
     archivedNotice: "「{name}」をアーカイブしました",

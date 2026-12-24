@@ -8,6 +8,8 @@ export const TASK = "TaskChute/Task/Add the FAQ.md"
 
 /** A Bot that looks after one project, which has a task nothing has happened to since 12/15. */
 export async function makeBot(page: Page): Promise<void> {
+  // Wide enough for the chat beside what the Bot does.
+  await page.setViewportSize({ width: 1440, height: 900 })
   await page.evaluate(async (id) => {
     const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown>; saveSettings(): Promise<void> }
     Object.assign(plugin.settings, { projectsFolder: "Projects" })
