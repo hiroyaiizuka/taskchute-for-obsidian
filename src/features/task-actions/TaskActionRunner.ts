@@ -5,8 +5,12 @@ import {
 } from './TaskActionsConfig'
 
 export interface TaskActionRunnerHost {
-  /** Hands the URL to Obsidian or the OS, as `openIn` says; throws when it cannot. */
-  openUrl: (url: string, openIn: TaskActionOpenIn) => void | Promise<void>
+  /**
+   * Hands the URL to Obsidian or the OS, as `openIn` says; throws when it
+   * cannot. `fronted` is one set per run: the tab groups the run has already
+   * brought a tab to the front of.
+   */
+  openUrl: (url: string, openIn: TaskActionOpenIn, fronted: Set<unknown>) => void | Promise<void>
   /**
    * Whether `run_ai_task` can run here at all (desktop, licensed, feature
    * on). When it cannot, the action is skipped without a notice: on a phone
@@ -27,13 +31,14 @@ export class TaskActionRunner {
   constructor(private readonly host: TaskActionRunnerHost) {}
 
   async run(actions: readonly TaskAction[]): Promise<void> {
+    const fronted = new Set<unknown>()
     // Dispatched in order but not one after another: starting an AI task
     // awaits its preflight, and a slow one must not hold back the links
     // after it.
     await Promise.all(
       actions.map(async (action) => {
         try {
-          await this.runOne(action)
+          await this.runOne(action, fronted)
         } catch (error) {
           console.error('[TaskActionRunner] action failed', action.type, error)
           this.host.notifyFailure(action, error)
@@ -42,13 +47,13 @@ export class TaskActionRunner {
     )
   }
 
-  private async runOne(action: TaskAction): Promise<void> {
+  private async runOne(action: TaskAction, fronted: Set<unknown>): Promise<void> {
     switch (action.type) {
       case 'open_url':
         if (!isOpenableTaskActionUrl(action.url)) {
           throw new Error(`Refused to open URL: ${action.url}`)
         }
-        await this.host.openUrl(action.url, action.openIn)
+        await this.host.openUrl(action.url, action.openIn, fronted)
         return
       case 'run_ai_task':
         if (!this.host.canRunAiTasks()) return

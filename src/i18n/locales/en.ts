@@ -1634,6 +1634,7 @@ export const en = {
     openIn: {
       label: "Open in",
       obsidian: "Open in Obsidian",
+      right: "Open in Obsidian (split right)",
       browser: "Open in default browser",
       hint: "While the web viewer is on, web links stay inside Obsidian. Choose the default browser to open meeting links in their own apps.",
     },

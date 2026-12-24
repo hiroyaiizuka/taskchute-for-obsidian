@@ -1,0 +1,303 @@
+import http from "node:http"
+import type { AddressInfo } from "node:net"
+import type { Page } from "@playwright/test"
+import { expect, test } from "../../fixtures"
+import { PLUGIN_ID, TASK_FOLDER, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+
+// LEV-676: the page of a task's action opens to the right of today's list, in
+// Obsidian's own Web viewer. The pages are served here; nothing goes outside.
+
+const LIST = "taskchute-view"
+
+interface Leaf {
+  parent: { containerEl: HTMLElement }
+  containerEl: HTMLElement
+  getViewState(): { type: string; state?: { url?: string } }
+  setViewState(state: { type: string; active?: boolean }): Promise<void>
+}
+
+interface Workspace {
+  activeLeaf: Leaf | null
+  rightSplit: { children: unknown[] }
+  iterateRootLeaves(callback: (leaf: Leaf) => void): void
+  getRightLeaf(split: boolean): Leaf
+  revealLeaf(leaf: Leaf): Promise<void>
+  requestSaveLayout: { (): void; run(): Promise<void> }
+}
+
+/** Serves a page at every path. `/moved` redirects to `/landed`; `/held` answers only after release(). */
+async function startServer() {
+  const visits: string[] = []
+  let release = () => {}
+  const released = new Promise<void>((resolve) => (release = resolve))
+  const server = http.createServer((req, res) => {
+    const path = req.url ?? ""
+    visits.push(path)
+    void (path === "/held" ? released : Promise.resolve()).then(() => {
+      if (path === "/moved") {
+        res.writeHead(302, { location: "/landed" }).end()
+        return
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+      res.end(`<!doctype html><meta charset="utf-8"><title>${path}</title><h1>${path}</h1>`)
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const { port } = server.address() as AddressInfo
+  const close = () => {
+    release()
+    server.closeAllConnections()
+    server.close()
+  }
+  return { base: `http://127.0.0.1:${port}`, visits, release, close }
+}
+
+async function setWebViewer(page: Page, on: boolean): Promise<void> {
+  await page.evaluate(async (enabled) => {
+    const app = window.app as unknown as {
+      internalPlugins: {
+        getPluginById(id: string): { enable(save: boolean): Promise<void>; disable(save: boolean): void }
+      }
+    }
+    const webViewer = app.internalPlugins.getPluginById("webviewer")
+    if (enabled) await webViewer.enable(true)
+    else webViewer.disable(true)
+  }, on)
+}
+
+/** A task for today that opens `urls`; `openIn` is left out of the note when undefined. */
+async function createTask(page: Page, title: string, urls: string[], openIn?: string): Promise<string> {
+  const file = `${TASK_FOLDER}/${title}.md`
+  const lines = ["---", "tags:", "  - task", `target_date: "${await todayKey(page)}"`, "task_actions:"]
+  for (const url of urls) {
+    lines.push("  - type: open_url", `    url: ${url}`)
+    if (openIn) lines.push(`    open_in: ${openIn}`)
+  }
+  await page.evaluate(
+    async ([folder, target, data]) => {
+      const vault = window.app.vault as unknown as {
+        getAbstractFileByPath(path: string): unknown
+        createFolder(path: string): Promise<unknown>
+        create(path: string, data: string): Promise<unknown>
+      }
+      if (!vault.getAbstractFileByPath(folder)) await vault.createFolder(folder).catch(() => undefined)
+      await vault.create(target, data)
+    },
+    [TASK_FOLDER, file, [...lines, "---", ""].join("\n")] as const,
+  )
+  await expect.poll(() => savedActions(page, file)).toHaveLength(urls.length)
+  return file
+}
+
+async function savedActions(page: Page, file: string): Promise<unknown> {
+  return page.evaluate((path) => {
+    const app = window.app as unknown as {
+      metadataCache: { getCache(path: string): { frontmatter?: Record<string, unknown> } | null }
+    }
+    return app.metadataCache.getCache(path)?.frontmatter?.["task_actions"]
+  }, file)
+}
+
+async function press(page: Page, file: string): Promise<void> {
+  await taskRow(page, file).locator(".play-stop-button").click()
+  await expect.poll(() => rowState(taskRow(page, file))).toBe("running")
+}
+
+/** The main area from left to right, `taskchute-view* | /a /b*`: a star on the tab in front. Empty tabs are left out. */
+async function mainArea(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const groups = new Map<unknown, { left: number; tabs: string[] }>()
+    ;(window.app.workspace as unknown as Workspace).iterateRootLeaves((leaf) => {
+      const { type, state } = leaf.getViewState()
+      if (type === "empty") return
+      const group = groups.get(leaf.parent) ?? {
+        left: leaf.parent.containerEl.getBoundingClientRect().left,
+        tabs: [],
+      }
+      groups.set(leaf.parent, group)
+      const name = type === "webviewer" ? (state?.url ?? "").replace(/^http:\/\/[^/]+/, "") : type
+      group.tabs.push(`${name}${leaf.containerEl.getClientRects().length > 0 ? "*" : ""}`)
+    })
+    return [...groups.values()]
+      .sort((a, b) => a.left - b.left)
+      .map((group) => group.tabs.join(" "))
+      .join(" | ")
+  })
+}
+
+/** The type of the current leaf, and whether the keyboard is in a page. */
+async function whereThePersonIs(page: Page): Promise<{ leaf: string | undefined; typingInPage: boolean }> {
+  return page.evaluate(() => ({
+    leaf: (window.app.workspace as unknown as Workspace).activeLeaf?.getViewState().type,
+    typingInPage: !!document.activeElement?.closest('[data-type="webviewer"]'),
+  }))
+}
+
+test.describe("Open the page of a task's action beside today's list", () => {
+  let server: Awaited<ReturnType<typeof startServer>>
+
+  test.beforeEach(async () => {
+    server = await startServer()
+  })
+
+  test.afterEach(() => {
+    server.close()
+  })
+
+  test("the page opens to the right of the list, and later pages join it as tabs, also after a reload", async ({
+    obsidian,
+  }) => {
+    const { page } = obsidian
+    await setWebViewer(page, true)
+    const first = await createTask(page, "First", [`${server.base}/a`], "right")
+    const second = await createTask(page, "Second", [`${server.base}/moved`], "right")
+    const samePage = await createTask(page, "Same page", [`${server.base}/a`], "right")
+    const sameMoved = await createTask(page, "Same moved page", [`${server.base}/moved`], "right")
+    const afterReload = await createTask(page, "After a reload", [`${server.base}/a`], "right")
+    const newAfterReload = await createTask(page, "New after a reload", [`${server.base}/c`], "right")
+    await openTaskChute(page)
+
+    await press(page, first)
+    await expect.poll(() => mainArea(page)).toBe(`${LIST}* | /a*`)
+    await expect.poll(() => server.visits, { timeout: 15_000 }).toContain("/a")
+    const list = (await page.locator(".taskchute-view-root").boundingBox())!
+    const viewer = (await page.locator('.workspace-leaf-content[data-type="webviewer"]:visible').boundingBox())!
+    expect(list.width).toBeGreaterThan(100)
+    expect(viewer.width).toBeGreaterThan(100)
+    expect(viewer.x).toBeGreaterThanOrEqual(list.x + list.width - 1)
+    expect(await whereThePersonIs(page)).toEqual({ leaf: LIST, typingInPage: false })
+
+    await press(page, second)
+    await expect.poll(() => mainArea(page), { timeout: 15_000 }).toBe(`${LIST}* | /a /landed*`)
+    await press(page, samePage)
+    await expect.poll(() => mainArea(page)).toBe(`${LIST}* | /a* /landed`)
+    await press(page, sameMoved)
+    await expect.poll(() => mainArea(page)).toBe(`${LIST}* | /a /landed*`)
+    expect(await whereThePersonIs(page)).toEqual({ leaf: LIST, typingInPage: false })
+
+    await page.evaluate(async () => {
+      const { requestSaveLayout } = window.app.workspace as unknown as Workspace
+      requestSaveLayout()
+      await requestSaveLayout.run()
+    })
+    await page.reload()
+    await page.waitForFunction(
+      (id) => window.app?.workspace?.layoutReady === true && !!window.app.plugins.plugins[id],
+      PLUGIN_ID,
+    )
+    await openTaskChute(page)
+    await expect.poll(() => mainArea(page)).toBe(`${LIST}* | /a /landed*`)
+    await press(page, afterReload)
+    await expect.poll(() => mainArea(page)).toBe(`${LIST}* | /a* /landed`)
+    await press(page, newAfterReload)
+    await expect.poll(() => mainArea(page)).toBe(`${LIST}* | /a /landed /c*`)
+  })
+
+  test("two pages of one task open as tabs of one split with the first in front, without waiting for a slow page", async ({
+    obsidian,
+  }) => {
+    const { page } = obsidian
+    await setWebViewer(page, true)
+    const task = await createTask(page, "Two pages", [`${server.base}/held`, `${server.base}/b`], "right")
+    await openTaskChute(page)
+
+    await press(page, task)
+    await expect.poll(() => page.evaluate(() => window.app.workspace.getLeavesOfType("webviewer").length)).toBe(2)
+    await expect.poll(() => server.visits, { timeout: 15_000 }).toContain("/held")
+    server.release()
+    await expect.poll(() => mainArea(page), { timeout: 15_000 }).toBe(`${LIST}* | /held* /b`)
+    expect(await whereThePersonIs(page)).toEqual({ leaf: LIST, typingInPage: false })
+  })
+
+  test("with the list in the right sidebar, the page opens in the main area", async ({ obsidian }) => {
+    const { page } = obsidian
+    await setWebViewer(page, true)
+    const first = await createTask(page, "First", [`${server.base}/a`], "right")
+    const second = await createTask(page, "Second", [`${server.base}/b`], "right")
+    const sidebarGroups = () =>
+      page.evaluate(() => (window.app.workspace as unknown as Workspace).rightSplit.children.length)
+    await page.evaluate(async (type) => {
+      const workspace = window.app.workspace as unknown as Workspace
+      window.app.workspace.detachLeavesOfType(type)
+      const leaf = workspace.getRightLeaf(false)
+      await leaf.setViewState({ type, active: true })
+      await workspace.revealLeaf(leaf)
+    }, LIST)
+    await expect(page.locator(".taskchute-view-root")).toBeVisible()
+    const before = await sidebarGroups()
+
+    await press(page, first)
+    await expect.poll(() => mainArea(page)).toBe("/a*")
+    await press(page, second)
+    await expect.poll(() => mainArea(page)).toBe("/a /b*")
+    expect(await sidebarGroups()).toBe(before)
+    await expect(page.locator(".taskchute-view-root")).toBeVisible()
+  })
+
+  test("with the Web viewer off, the page opens the way it does with 'Open in Obsidian'", async ({ obsidian }) => {
+    const { page } = obsidian
+    await setWebViewer(page, false)
+    const url = `${server.base}/a`
+    const toTheRight = await createTask(page, "To the right", [url], "right")
+    const inObsidian = await createTask(page, "In Obsidian", [url])
+    await openTaskChute(page)
+    // Stands in for window.open, so no browser opens during the test.
+    await page.evaluate(() => {
+      const opened: string[] = []
+      ;(window as unknown as { __openedUrls: string[] }).__openedUrls = opened
+      window.open = (target?: string | URL) => {
+        opened.push(String(target))
+        return null
+      }
+    })
+    const openedUrls = () => page.evaluate(() => (window as unknown as { __openedUrls: string[] }).__openedUrls)
+
+    await press(page, toTheRight)
+    await expect.poll(openedUrls).toEqual([url])
+    await press(page, inObsidian)
+    await expect.poll(openedUrls).toEqual([url, url])
+    expect(await mainArea(page)).toBe(`${LIST}*`)
+  })
+
+  for (const { language, choice } of [
+    { language: "en", choice: "Open in Obsidian (split right)" },
+    { language: "ja", choice: "Obsidian で開く（右に分割）" },
+  ] as const) {
+    test.describe(`in the Actions dialog (${language})`, () => {
+      test.use({ language })
+
+      test("the choice is shown whole, is kept in the note, and is used on the next start", async ({ obsidian }) => {
+        const { page } = obsidian
+        await setWebViewer(page, true)
+        const url = `${server.base}/a`
+        const task = await createTask(page, "Read the page", [url])
+        await openTaskChute(page)
+
+        const modal = page.locator(".modal.task-actions-modal")
+        const openIn = modal.locator(".task-actions-open-in")
+        await taskRow(page, task).locator(".task-actions-badge").click()
+        await openIn.selectOption({ label: choice })
+        const room = await openIn.evaluate((element) => {
+          const select = element as HTMLSelectElement
+          const style = getComputedStyle(select)
+          const pen = document.createElement("canvas").getContext("2d")!
+          pen.font = style.font
+          const inner = select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+          return inner - pen.measureText(select.selectedOptions[0].text).width
+        })
+        expect(room).toBeGreaterThanOrEqual(-1)
+        await modal.locator("button.form-button.create").click()
+        await expect(modal).toHaveCount(0)
+        await expect.poll(() => savedActions(page, task)).toEqual([{ type: "open_url", url, open_in: "right" }])
+
+        await taskRow(page, task).locator(".task-actions-badge").click()
+        await expect(openIn).toHaveValue("right")
+        await page.keyboard.press("Escape")
+        await expect(modal).toHaveCount(0)
+
+        await press(page, task)
+        await expect.poll(() => mainArea(page)).toBe(`${LIST}* | /a*`)
+      })
+    })
+  }
+})
