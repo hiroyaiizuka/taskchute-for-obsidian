@@ -578,6 +578,7 @@ describe('a command after another one', () => {
 describe('the button that puts a command in a terminal', () => {
   test.each([
     ['of a console, only what was typed at its prompt', '```console\n$ npm install\nadded 120 packages\n$ npm test\n```', 'npm install\nnpm test'],
+    ['of a console, a command to its last line', '```console\n$ rm -r build \\\n    dist\nremoved\n$ echo a\\\\\na\\\n$ npm test # don\'t\n```', 'rm -r build \\\n    dist\necho a\\\\\nnpm test # don\'t'],
     ['of fish', '```fish\nset -x A 1\n```', 'set -x A 1\n'],
     ['of another shell, all of it', '```bash\necho $HOME\n$ odd\n```', 'echo $HOME\n$ odd\n'],
   ])('puts, %s', async (_what, reply, put) => {
@@ -588,8 +589,19 @@ describe('the button that puts a command in a terminal', () => {
     expect(screens.map(({ puts }) => puts)).toEqual([[put]])
   })
 
-  test('is not there for a console without a prompt', async () => {
-    pane.replies.set('A', '```console\nadded 120 packages\n```')
+  test.each([
+    ['has no prompt', 'added 120 packages'],
+    ['has a document in a command', '$ cat > a.txt <<EOF\nrm -rf old\nEOF\n$ npm test'],
+    ['has a text over several lines', '$ git commit -m "one\ntwo"\n$ npm test'],
+    ['has a loop over several lines', '$ for f in *; do\n  rm $f\ndone\n$ npm test'],
+    ['has a function over several lines', '$ clean() {\n  rm -r dist\n}\n$ npm test'],
+    ['goes on after a pipe', '$ cat names |\n  xargs rm\n$ npm test'],
+    ['goes on after &&', '$ cd site &&\n  npm test'],
+    ['ends before its command does', '$ docker run \\'],
+    ['has another command where one goes on', '$ docker run \\\n$ npm test'],
+    ['has a second prompt, or a file to write to', '$ rm -r build \\\n> dist'],
+  ])('is not there for a console that %s', async (_what, text) => {
+    pane.replies.set('A', `\`\`\`console\n${text}\n\`\`\``)
     await pane.openPast('A')
     expect(pane.putButtons).toHaveLength(0)
   })

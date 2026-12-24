@@ -42,12 +42,30 @@ const END_DISTANCE = 40
 /** Code blocks in these are for a terminal. */
 const COMMAND_LANGUAGES = new Set(['bash', 'sh', 'zsh', 'shell', 'console', 'fish', 'powershell'].map((name) => `language-${name}`))
 
-/** A console shows what was answered, too: the commands are what follows its prompt. */
+/** Comments, and what a backslash or quotes take the meaning of. */
+const QUOTED = /(?:^|\s)#.*|\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|`[^`]*`/g
+/** A quote, document, group, pipe or loop whose end is still to come. */
+const UNFINISHED = /['"`]|(?:^|[^<])<<[^<]|[({][^)}]*$|(?:[|\\]|&&)\s*$|(?:^|[;&|(])\s*(?:for|while|until|if|case|select)\b(?![\s\S]*\b(?:done|fi|esac)\b)/
+
+/**
+ * A console shows what was answered, too: the commands are what follows its
+ * prompt, and the lines a backslash goes on in. Empty when a command goes on
+ * in a way that cannot be told from an answer.
+ */
 function commandOf(code: HTMLElement): string {
   const text = code.textContent ?? ''
   if (!code.hasClass('language-console')) return text
-  const typed = text.split('\n').filter((line) => line.startsWith('$ '))
-  return typed.map((line) => line.slice(2)).join('\n')
+  const typed: string[] = []
+  let goesOn = false
+  for (const line of text.replace(/\n$/, '').split('\n')) {
+    if (goesOn) {
+      if (/^(?:\$ |>)/.test(line)) return ''
+      typed[typed.length - 1] += `\n${line}`
+    } else if (line.startsWith('$ ')) typed.push(line.slice(2))
+    else continue
+    goesOn = typed[typed.length - 1].replace(QUOTED, '_').endsWith('\\')
+  }
+  return typed.some((command) => UNFINISHED.test(command.replace(QUOTED, '_'))) ? '' : typed.join('\n')
 }
 
 interface Drawn {
