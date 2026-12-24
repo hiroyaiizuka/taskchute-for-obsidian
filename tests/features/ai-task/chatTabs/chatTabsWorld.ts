@@ -338,7 +338,7 @@ export class World {
       createProject: () => undefined,
       openNote: () => undefined,
       editProject: () => undefined,
-      bots: () => ({ name: (room) => (room === BOT ? 'Coach' : undefined), lastRun: () => '', drawBlock: () => undefined }),
+      bots: () => ({ host: () => undefined, name: (room) => (room === BOT ? 'Coach' : undefined), lastRun: () => '', drawBlock: () => undefined }),
       sharedChats: () => ({ list: () => [this.far], onChange: () => () => undefined }) as unknown as SharedChatStore,
     }
   }

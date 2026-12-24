@@ -89,14 +89,14 @@ const manager = {
   supportsShellSessions: () => false,
   settleShellSessionSupport: () => Promise.resolve(),
   onChange: (listener: (record: AiRunRecord, change: string) => void) => (listeners.add(listener), () => listeners.delete(listener)),
-  startAgentSession: ({ host, project, bot }: { host: AiTaskHost; project?: string; bot?: string }) => {
+  startAgentSession: ({ host, prompt, project, bot }: { host: AiTaskHost; prompt: string; project?: string; bot?: string }) => {
     made += 1
     const id = `test-${tests}/run-${made}`
     const setUp = (client: FakeAcpClient): void => void (client.newSession = () => Promise.resolve(`session of ${id}`))
     const { chat } = fakeConversation({ host, setUp })
     const record: AiRunRecord = { id, host, mode: 'chat', status: 'running', taskPath: '', taskName: '', events: [], startedAt: made, origin: { project, bot } }
     runs.set(id, { record, chat })
-    chat.start()
+    chat.start(prompt ? { text: prompt, attachments: [] } : undefined)
     return Promise.resolve(record)
   },
   stopRun: (id: string) => {
@@ -326,6 +326,39 @@ describe('a new chat with another Bot', () => {
     const bot = await openBot(newBot())
     expect(right.input?.value).toBe('half on the right')
     expect(bot.input?.value).toBe('')
+  })
+})
+
+describe('a Bot that is made, with a chat that begins by itself', () => {
+  async function madeBot(room: string): Promise<Pane> {
+    const pane = new Pane(room)
+    pane.view.openNew({ bot: room, send: 'Settle your role' })
+    await settle()
+    return pane
+  }
+
+  test('leaves what was written to another one, and keeps what is written to it', async () => {
+    const [a, b] = [newBot(), newBot()]
+    const before = await openBot(a)
+    before.write('half for A')
+    await before.paste('plan.png')
+    await before.close()
+    const made = await madeBot(b)
+    expect(made.tabs).toEqual(['Settle your role'])
+    expect(made.input?.value).toBe('')
+    made.write('half for B')
+    await made.paste('role.png')
+    await made.close()
+    await new Pane().newChat()
+
+    expect(await draftsWith(a)).toEqual([['half for A', ['plan.png']]])
+    expect(await draftsWith(b)).toEqual([['half for B', ['role.png']]])
+  })
+
+  test('stops the empty chat of another one', async () => {
+    await (await openBot(newBot())).close()
+    await madeBot(newBot())
+    expect(live()).toEqual(['run-2'])
   })
 })
 

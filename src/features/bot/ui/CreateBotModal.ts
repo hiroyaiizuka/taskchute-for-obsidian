@@ -1,6 +1,9 @@
 import { Modal, Notice, SuggestModal, setIcon, type App } from 'obsidian'
 import { t } from '@/i18n'
+import { agentLabel } from '@/features/ai-task/chat/chatWording'
+import type { AiTaskHost } from '@/features/ai-task/types'
 import { createModalFooter } from '@/ui/components/modalFooter'
+import { createIconSpan } from '@/ui/icons'
 import { safeNoteName } from '@/utils/safeNoteName'
 import type { BotProjects } from '../botTypes'
 
@@ -13,17 +16,124 @@ export interface CreateBotHost {
   app: App
   projects: () => readonly BotProjectChoice[]
   createProject: (onCreated: (path: string) => void) => void
+  /** The AI a Bot can work with, the usual one first. */
+  hosts: readonly AiTaskHost[]
   /** Resolves to false when the name is taken. */
-  create: (name: string, projects: BotProjects) => Promise<boolean>
+  create: (input: NewBot) => Promise<boolean>
   /** A name no Bot has. */
   freeName: () => string
 }
 
+export interface NewBot {
+  name: string
+  /** Who it is, and what it does. */
+  about: string
+  host: AiTaskHost | null
+  projects: BotProjects
+}
+
 type Choice = { kind: 'all' } | { kind: 'project'; project: BotProjectChoice } | { kind: 'create' }
 
-/** First the projects the Bot is to look after, then its name. */
 export function openCreateBot(host: CreateBotHost): void {
-  new ProjectsModal(host, false, new Set()).open()
+  new CreateBotModal(host).open()
+}
+
+/** Name, what for, and which AI. The rest is settled in the chat that begins then. */
+class CreateBotModal extends Modal {
+  private projects: BotProjects = []
+  private linkEl!: HTMLElement
+  private isCreating = false
+
+  constructor(private readonly host: CreateBotHost) {
+    super(host.app)
+  }
+
+  onOpen(): void {
+    this.modalEl.addClass('taskchute-modal', 'bot-create')
+    this.setTitle(t('bot.create.title', 'Create a bot'))
+    const form = this.contentEl.createEl('form', { cls: 'task-form' })
+    const name = field(form, t('bot.create.name', 'Name')).createEl('input', { cls: 'form-input', attr: { type: 'text' } })
+    name.value = this.host.freeName()
+    const about = field(form, t('bot.create.about', 'Who it is, and what it does')).createEl('textarea', { cls: 'form-input', attr: { rows: '4' } })
+    const { hosts } = this.host
+    let ai: HTMLSelectElement | null = null
+    if (hosts.length > 0) {
+      ai = field(form, t('bot.ai', 'AI to use')).createEl('select', { cls: 'form-input dropdown' })
+      for (const host of hosts) ai.createEl('option', { value: host, text: agentLabel(host) })
+    }
+    this.linkEl = form.createDiv({ cls: 'bot-create__link' })
+    this.drawLink()
+    const { buttons } = createModalFooter(form, [
+      { text: t('common.cancel', 'Cancel'), role: 'cancel', onClick: () => this.close() },
+      { text: t('bot.create.create', 'Create'), role: 'primary', type: 'submit' },
+    ])
+    form.addEventListener('submit', (event) => {
+      event.preventDefault()
+      const input = { name: safeNoteName(name.value), about: about.value, host: hosts.find((host) => host === ai?.value) ?? null, projects: this.projects }
+      if (this.isCreating) return
+      if (!input.name) {
+        name.focus()
+        return
+      }
+      this.isCreating = true
+      buttons[1].disabled = true
+      this.host
+        .create(input)
+        .then(
+          (isMade) => {
+            if (isMade) this.close()
+            else name.focus()
+          },
+          (error: unknown) => {
+            console.error('[Bot] Could not create the Bot', error)
+            new Notice(t('bot.create.failed', 'Could not create the bot.'))
+          },
+        )
+        .finally(() => {
+          this.isCreating = false
+          buttons[1].disabled = false
+        })
+    })
+    // Also from the field of several lines, where Enter alone is a new line.
+    this.scope.register(['Mod'], 'Enter', () => {
+      form.requestSubmit()
+      return false
+    })
+    name.focus()
+    name.select()
+  }
+
+  onClose(): void {
+    this.contentEl.empty()
+  }
+
+  private drawLink(): void {
+    this.linkEl.empty()
+    const { projects } = this
+    const names = new Map(this.host.projects().map(({ path, name }) => [path, name]))
+    const chosen = projects === 'all' ? [t('bot.create.all', 'All projects')] : projects.flatMap((path) => names.get(path) ?? [])
+    for (const name of chosen) {
+      const chip = this.linkEl.createSpan({ cls: 'bot-create__project' })
+      createIconSpan(chip, 'folder')
+      chip.createSpan({ text: name })
+    }
+    const link = this.linkEl.createEl('button', { cls: 'clickable-icon', attr: { type: 'button' } })
+    createIconSpan(link, chosen.length > 0 ? 'pencil' : 'plus')
+    if (chosen.length > 0) link.setAttr('aria-label', t('bot.create.link', 'Link a project'))
+    else link.createSpan({ text: t('bot.create.link', 'Link a project') })
+    link.addEventListener('click', () =>
+      new ProjectsModal(this.host, projects === 'all', new Set(projects === 'all' ? [] : projects), (picked) => {
+        this.projects = picked
+        this.drawLink()
+      }).open(),
+    )
+  }
+}
+
+function field(form: HTMLElement, label: string): HTMLElement {
+  const group = form.createEl('label', { cls: 'form-group' })
+  group.createSpan({ cls: 'form-label', text: label })
+  return group
 }
 
 /** Several projects are chosen here, with a window like Obsidian's quick switcher. */
@@ -35,6 +145,7 @@ class ProjectsModal extends SuggestModal<Choice> {
     private readonly host: CreateBotHost,
     private isAll: boolean,
     private readonly chosen: Set<string>,
+    private readonly onDone: (projects: BotProjects) => void,
   ) {
     super(host.app)
     this.modalEl.addClass('bot-projects')
@@ -48,12 +159,12 @@ class ProjectsModal extends SuggestModal<Choice> {
     this.countEl = footer.createSpan({ cls: 'bot-projects__count' })
     const next = footer.createEl('button', {
       cls: 'mod-cta',
-      text: this.host.projects().length > 0 ? t('bot.create.next', 'Next') : t('bot.create.skip', 'Next without choosing'),
+      text: t('bot.create.done', 'Done'),
       attr: { type: 'button' },
     })
     next.addEventListener('click', () => {
       this.close()
-      new NameModal(this.host, this.isAll ? 'all' : [...this.chosen]).open()
+      this.onDone(this.isAll ? 'all' : [...this.chosen])
     })
     this.drawCount()
   }
@@ -87,7 +198,7 @@ class ProjectsModal extends SuggestModal<Choice> {
   selectSuggestion(choice: Choice): void {
     if (choice.kind === 'create') {
       this.close()
-      this.host.createProject((path) => new ProjectsModal(this.host, false, new Set([path])).open())
+      this.host.createProject((path) => this.onDone([path]))
       return
     }
     if (choice.kind === 'all') {
@@ -117,64 +228,5 @@ class ProjectsModal extends SuggestModal<Choice> {
   private drawCount(): void {
     const count = this.isAll ? this.host.projects().length : this.chosen.size
     this.countEl.setText(count > 0 ? t('bot.create.count', '{count} chosen', { count }) : '')
-  }
-}
-
-class NameModal extends Modal {
-  constructor(
-    private readonly host: CreateBotHost,
-    private readonly projects: BotProjects,
-  ) {
-    super(host.app)
-  }
-
-  onOpen(): void {
-    this.modalEl.addClass('taskchute-modal', 'taskchute-modal--no-close')
-    this.setTitle(t('bot.create.title', 'Create a bot'))
-    const names = new Map(this.host.projects().map(({ path, name }) => [path, name]))
-    const chosen = this.projects === 'all' ? [] : this.projects.flatMap((path) => names.get(path) ?? [])
-    const form = this.contentEl.createEl('form', { cls: 'task-form' })
-    const group = form.createDiv({ cls: 'form-group' })
-    group.createEl('label', { cls: 'form-label', text: t('bot.create.name', 'Name') })
-    const input = group.createEl('input', { cls: 'form-input', attr: { type: 'text', 'aria-label': t('bot.create.name', 'Name') } })
-    input.value = chosen.length > 0 && chosen.length <= 2 ? safeNoteName(chosen.join('・')) : this.host.freeName()
-    const looked = this.projects === 'all' ? t('bot.create.all', 'All projects') : chosen.join(t('bot.create.separator', ', '))
-    if (looked) form.createDiv({ cls: 'bot-create__projects', text: t('bot.create.looksAfter', 'Looks after: {projects}', { projects: looked }) })
-    createModalFooter(form, [
-      {
-        text: t('bot.create.back', 'Back'),
-        role: 'cancel',
-        onClick: () => {
-          this.close()
-          new ProjectsModal(this.host, this.projects === 'all', new Set(this.projects === 'all' ? [] : this.projects)).open()
-        },
-      },
-      { text: t('bot.create.create', 'Create'), role: 'primary', type: 'submit' },
-    ])
-    form.addEventListener('submit', (event) => {
-      event.preventDefault()
-      void this.submit(input)
-    })
-    input.focus()
-    input.select()
-  }
-
-  onClose(): void {
-    this.contentEl.empty()
-  }
-
-  private async submit(input: HTMLInputElement): Promise<void> {
-    const name = safeNoteName(input.value)
-    if (!name) {
-      input.focus()
-      return
-    }
-    try {
-      if (await this.host.create(name, this.projects)) this.close()
-      else input.focus()
-    } catch (error) {
-      console.error('[Bot] Could not create the Bot', error)
-      new Notice(t('bot.create.failed', 'Could not create the bot.'))
-    }
   }
 }

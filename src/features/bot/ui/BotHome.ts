@@ -133,7 +133,7 @@ export class BotHome {
   private drawLimits(parent: HTMLElement, bot: Bot, now: Date): void {
     const { runner, store } = this.host
     // Elsewhere the Bots may work with another account.
-    const low = runner.host === 'here' ? runner.lowQuota(now) : null
+    const low = runner.host === 'here' ? runner.lowQuota(bot, now) : null
     if (low) drawQuota(parent, low.host, low.limit, now)
     const count = runsOfDay(store.runs(bot.id), now)
     if (count < MANY_RUNS) return
