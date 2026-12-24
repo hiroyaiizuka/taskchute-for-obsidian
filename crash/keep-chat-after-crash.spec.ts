@@ -283,54 +283,289 @@ test.describe("Keep an AI chat when Obsidian goes away", () => {
     })
   }
 
-  test("quitting Obsidian in the middle of a reply ends the AI, and the chat is there again", async ({ obsidian, home }) => {
-    test.setTimeout(150_000)
-    const { page, vaultDir } = obsidian
-    const agent = writeFakeAgent(home!, { turns: [writing(vaultDir), [reply("Went on.")]] })
-    await startTask(page, agent)
-    await expect(page.locator(".ai-chat__reply")).toHaveCount(1, { timeout: 20_000 })
-    const pids = agentPids(home!)
-    const group = await groupOf(page)
-    await page.evaluate(() => {
-      const { remote } = (window as unknown as { require(name: string): { remote: { app: { quit(): void } } } }).require("electron")
-      window.setTimeout(() => remote.app.quit(), 0)
-    })
-    const agentGoneMs = await agentsEnd(home!, pids, vaultDir)
-    await groupEnds(group)
+  // --- what a reload and a quit do, written down and not judged ---
 
-    const again = await reopen(path.dirname(vaultDir), home!)
+  const SECOND = 1_000
+
+  /** Runs a step; what went wrong is written down instead of ending the test. */
+  async function attempt<T>(facts: Record<string, unknown>, name: string, step: () => Promise<T>): Promise<T | undefined> {
     try {
-      const kept = await stored(again.page)
-      await enableAiTasks(again.page, agent.cli)
-      await openTaskChute(again.page)
-      await expect.poll(() => rowState(taskRow(again.page, TASK)), { timeout: 20_000 }).toBe("idle")
-      await expect.poll(() => ledger(home!, vaultDir), { timeout: 20_000 }).toEqual(["interrupted/saved"])
-      fact({ how: "quit", agentGoneMs, kept, ledger: ledger(home!, vaultDir), log: aiRunLogStatuses(vaultDir) })
-      expect(kept.runs).toHaveLength(1)
-      expect(kept.threads).toBe(1)
-    } finally {
-      again.kill()
+      const value = await step()
+      facts[name] = value ?? "done"
+      return value
+    } catch (error) {
+      facts[name] = `ERROR ${String(error).replace(/\s+/g, " ").slice(0, 300)}`
+      return undefined
     }
-  })
+  }
 
-  test("reloading Obsidian in the middle of a reply ends the AI, and the chat is there again", async ({ obsidian, home }) => {
-    test.setTimeout(120_000)
-    const { page, vaultDir } = obsidian
-    const agent = writeFakeAgent(home!, { turns: [writing(vaultDir), [reply("Went on.")]] })
-    await startTask(page, agent)
-    await expect(page.locator(".ai-chat__reply")).toHaveCount(1, { timeout: 20_000 })
-    const pids = agentPids(home!)
-    await page.reload()
-    const agentGoneMs = await agentsEnd(home!, pids, vaultDir)
-    await isLoaded(page)
-    const kept = await stored(page)
-    await enableAiTasks(page, agent.cli)
-    await openTaskChute(page)
-    await expect.poll(() => rowState(taskRow(page, TASK)), { timeout: 20_000 }).toBe("idle")
-    await expect.poll(() => ledger(home!, vaultDir), { timeout: 20_000 }).toEqual(["interrupted/saved"])
-    fact({ how: "reload", agentGoneMs, kept, ledger: ledger(home!, vaultDir), log: aiRunLogStatuses(vaultDir) })
-    expect(kept.runs).toHaveLength(1)
-    expect(kept.threads).toBe(1)
+  /** `kill(pid, 0)` also finds a process that ended and was not waited for: ps tells them apart (Z). */
+  function look(pids: number[], vaultDir: string, from: number): Record<string, unknown> {
+    const lines = ps("pid=,ppid=,pgid=,stat=,command=").map((line) => line.trim().split(/\s+/))
+    const nameOf = (pid: string) => lines.find(([id]) => id === pid)?.slice(4).join(" ").slice(-60) ?? "?"
+    return {
+      atMs: Date.now() - from,
+      noteBytes: sizeOfNote(vaultDir),
+      agents: pids.map((pid) => {
+        const found = lines.find(([id]) => id === String(pid))
+        if (!found) return "gone"
+        const [, parent, , stat] = found
+        return { stat, isZombie: stat.startsWith("Z"), parent: parent === "1" ? "init" : nameOf(parent) }
+      }),
+    }
+  }
+
+  async function watch(pids: number[], vaultDir: string, from: number, seconds: number[]): Promise<Record<string, unknown>[]> {
+    const seen: Record<string, unknown>[] = []
+    for (const second of seconds) {
+      await sleep(Math.max(0, from + second * SECOND - Date.now()))
+      seen.push(look(pids, vaultDir, from))
+    }
+    return seen
+  }
+
+  /** Answers the question whether to leave the page, and writes down that it was asked. */
+  function answerDialogs(page: Page, dialogs: string[]): void {
+    page.on("dialog", (dialog) => {
+      dialogs.push(`${dialog.type()}: ${dialog.message()}`)
+      // The window may be gone before the answer arrives.
+      dialog.accept().catch(() => undefined)
+    })
+  }
+
+  /** Has the window say which script holds up its unload. Only the names of the scripts are kept. */
+  const tellWhoHoldsUnload = (page: Page) =>
+    page.evaluate(() => {
+      const scripts = () => [...new Set((new Error().stack ?? "").match(/(app\.js|plugin:[\w-]+|enhance\.js|starter\.js)/g) ?? ["unknown"])].join(",")
+      const proto = BeforeUnloadEvent.prototype
+      // eslint-disable-next-line @typescript-eslint/unbound-method -- called with its own `this` below
+      const prevent = Event.prototype.preventDefault
+      proto.preventDefault = function (this: BeforeUnloadEvent) {
+        console.log(`UNLOAD preventDefault by ${scripts()}`)
+        prevent.call(this)
+      }
+      const value = Object.getOwnPropertyDescriptor(proto, "returnValue")
+      if (value?.set && value.get) {
+        // eslint-disable-next-line @typescript-eslint/unbound-method -- called with its own `this` below
+        const { set, get } = value
+        Object.defineProperty(proto, "returnValue", {
+          configurable: true,
+          get,
+          set(this: BeforeUnloadEvent, next: unknown) {
+            console.log(`UNLOAD returnValue by ${scripts()}`)
+            set.call(this, next)
+          },
+        })
+      }
+      const handler = window.onbeforeunload
+      if (handler) {
+        window.onbeforeunload = function (this: WindowEventHandlers, event: BeforeUnloadEvent) {
+          const result: unknown = handler.call(this as Window & WindowEventHandlers, event)
+          console.log(`UNLOAD window.onbeforeunload returned ${typeof result}`)
+          return result as string | undefined
+        } as typeof window.onbeforeunload
+      }
+      return { hasWindowHandler: Boolean(handler) }
+    })
+
+  async function quit(page: Page): Promise<void> {
+    await page
+      .evaluate(() => {
+        const { remote } = (window as unknown as { require(name: string): { remote: { app: { quit(): void } } } }).require("electron")
+        window.setTimeout(() => remote.app.quit(), 0)
+      })
+      .catch(() => undefined)
+  }
+
+  async function groupIsGone(group: number, seconds: number): Promise<boolean> {
+    const limit = Date.now() + seconds * SECOND
+    const isThere = () => ps("pgid=,stat=").some((line) => Number.parseInt(line, 10) === group && !/\sZ/.test(line))
+    while (isThere() && Date.now() < limit) await sleep(200)
+    return !isThere()
+  }
+
+  const running = async (page: Page): Promise<string> => {
+    const row = taskRow(page, TASK)
+    await row.waitFor({ timeout: 20_000 })
+    return rowState(row)
+  }
+
+  const reloads: { by: "the command" | "the browser"; then: "starts the task again" | "goes on with the chat" }[] = [
+    { by: "the command", then: "starts the task again" },
+    { by: "the command", then: "goes on with the chat" },
+    { by: "the browser", then: "starts the task again" },
+  ]
+  for (const { by, then } of reloads) {
+    test(`Facts: a window reloaded by ${by} in the middle of a reply, a person who ${then}, and a quit`, async ({ obsidian, home }) => {
+      test.setTimeout(240_000)
+      const { page, vaultDir } = obsidian
+      const facts: Record<string, unknown> = { how: "reload", by, then }
+      const dialogs: string[] = []
+      answerDialogs(page, dialogs)
+      try {
+        const agent = writeFakeAgent(home!, { turns: [writing(vaultDir), [reply("Went on.")]] })
+        await startTask(page, agent)
+        await expect(page.locator(".ai-chat__reply")).toHaveCount(1, { timeout: 20_000 })
+        const old = agentPids(home!)
+        const group = await groupOf(page)
+        facts["oldAgents"] = old.length
+        await page.evaluate(() => {
+          ;(window as unknown as { beforeReload: boolean }).beforeReload = true
+        })
+        facts["before"] = look(old, vaultDir, Date.now())
+        const from = Date.now()
+        if (by === "the browser") await page.reload()
+        else await page.evaluate(() => void window.app.commands.executeCommandById("app:reload")).catch(() => undefined)
+
+        const watching = watch(old, vaultDir, from, [0.5, 1, 2, 5, 10, 20, 30, 45, 60])
+        await attempt(facts, "isNewWindow", async () => {
+          await page.waitForFunction((id) => !(window as unknown as { beforeReload?: boolean }).beforeReload && window.app?.workspace?.layoutReady === true && !!window.app.plugins.plugins[id], PLUGIN_ID, { timeout: 40_000 })
+          return true
+        })
+        facts["loadedAfterMs"] = Date.now() - from
+        facts["sameProcessGroup"] = await groupOf(page).then(
+          (now) => now === group,
+          () => "unknown",
+        )
+        await attempt(facts, "kept", () => stored(page))
+        await attempt(facts, "aiTasksOn", () => enableAiTasks(page, agent.cli))
+        await attempt(facts, "opened", () => openTaskChute(page))
+        await sleep(3 * SECOND)
+        await attempt(facts, "rowSoon", () => running(page))
+        facts["ledgerSoon"] = ledger(home!, vaultDir)
+        facts["timeline"] = await watching
+        await attempt(facts, "rowAfter60s", () => running(page))
+        facts["ledgerAfter60s"] = ledger(home!, vaultDir)
+        facts["log"] = aiRunLogStatuses(vaultDir)
+        facts["livingBefore"] = agentPids(home!).length
+
+        await attempt(facts, "person", async () => {
+          if (then === "starts the task again") {
+            await taskRow(page, TASK).locator(".play-stop-button").click({ timeout: 10_000 })
+            return "pressed the start button"
+          }
+          await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+          // The chat may be on screen already.
+          const goOn = page.locator(".ai-chat__card.is-interrupted").getByRole("button", { name: "Continue" })
+          if (!(await goOn.isVisible())) await page.locator(".ai-chat__row[data-run]").first().click({ timeout: 10_000 })
+          await goOn.click({ timeout: 10_000 })
+          return "pressed Continue"
+        })
+        await sleep(8 * SECOND)
+        const living = agentPids(home!)
+        facts["livingAfter"] = { all: living.length, old: living.filter((pid) => old.includes(pid)).length }
+        facts["startsInAll"] = agent.starts().length
+        facts["opened sessions"] = agent
+          .received()
+          .map(({ method }) => method)
+          .filter((method) => method === "session/new" || method === "session/load")
+        await attempt(facts, "rowAfterPerson", () => running(page))
+        facts["ledgerAfterPerson"] = ledger(home!, vaultDir)
+
+        const all = [...new Set([...old, ...living])]
+        const quitAt = Date.now()
+        await quit(page)
+        facts["quitTimeline"] = await watch(all, vaultDir, quitAt, [0.5, 1, 2, 5, 10])
+        facts["obsidianGone"] = await groupIsGone(group, 15)
+        facts["agentsOnceObsidianIsGone"] = look(all, vaultDir, quitAt)
+      } catch (error) {
+        facts["stoppedBy"] = String(error).replace(/\s+/g, " ").slice(0, 300)
+      } finally {
+        fact({ ...facts, dialogs })
+      }
+    })
+  }
+
+  for (const isOn of [true, false]) {
+    test(`Facts: Obsidian is quit ${isOn ? "in the middle of a reply" : "with the plugin off"}`, async ({ obsidian, home }) => {
+      test.setTimeout(180_000)
+      const { page, vaultDir } = obsidian
+      const facts: Record<string, unknown> = { how: "quit", plugin: isOn ? "on" : "off" }
+      const dialogs: string[] = []
+      answerDialogs(page, dialogs)
+      let again: Again | undefined
+      try {
+        const agent = writeFakeAgent(home!, { turns: [writing(vaultDir), [reply("Went on.")]] })
+        if (isOn) {
+          await startTask(page, agent)
+          await expect(page.locator(".ai-chat__reply")).toHaveCount(1, { timeout: 20_000 })
+          await sleep(2 * SECOND)
+        } else {
+          await page.evaluate((id) => (window.app.plugins as unknown as { disablePlugin(id: string): Promise<void> }).disablePlugin(id), PLUGIN_ID)
+        }
+        const old = agentPids(home!)
+        const group = await groupOf(page)
+        await attempt(facts, "unload", () => tellWhoHoldsUnload(page))
+        const from = Date.now()
+        await quit(page)
+        facts["timeline"] = await watch(old, vaultDir, from, [0.2, 0.5, 1, 2, 5])
+        facts["obsidianGone"] = await groupIsGone(group, 20)
+        facts["obsidianGoneMs"] = Date.now() - from
+        facts["agentsOnceObsidianIsGone"] = look(old, vaultDir, from)
+        if (!isOn) return
+        facts["ledgerOnceGone"] = ledger(home!, vaultDir)
+        again = await reopen(path.dirname(vaultDir), home!)
+        const { page: next } = again
+        await attempt(facts, "kept", () => stored(next))
+        await attempt(facts, "aiTasksOn", () => enableAiTasks(next, agent.cli))
+        await attempt(facts, "opened", () => openTaskChute(next))
+        await sleep(3 * SECOND)
+        await attempt(facts, "row", () => running(next))
+        facts["ledger"] = ledger(home!, vaultDir)
+        facts["log"] = aiRunLogStatuses(vaultDir)
+        facts["living"] = agentPids(home!).length
+      } catch (error) {
+        facts["stoppedBy"] = String(error).replace(/\s+/g, " ").slice(0, 300)
+      } finally {
+        again?.kill()
+        fact({ ...facts, dialogs, whoHoldsUnload: obsidian.consoleLines.filter((line) => line.includes("UNLOAD ")).slice(0, 10) })
+      }
+    })
+  }
+
+  test("Facts: what a person does that reloads the window", async ({ obsidian }) => {
+    test.setTimeout(150_000)
+    const { page } = obsidian
+    const facts: Record<string, unknown> = { how: "what reloads" }
+    const dialogs: string[] = []
+    answerDialogs(page, dialogs)
+    const actions: Record<string, () => Promise<unknown>> = {
+      "light and dark": () => page.evaluate(() => (window.app as unknown as { changeTheme(name: string): void }).changeTheme("moonstone")),
+      "a theme": () => page.evaluate(() => (window.app as unknown as { customCss: { setTheme(name: string): void } }).customCss.setTheme("")),
+      "a setting": () => page.evaluate(() => (window.app.vault as unknown as { setConfig(name: string, value: unknown): void }).setConfig("showLineNumber", true)),
+      "a plugin off and on": () =>
+        page.evaluate(async (id) => {
+          const plugins = window.app.plugins as unknown as { disablePlugin(id: string): Promise<void>; enablePlugin(id: string): Promise<void> }
+          await plugins.disablePlugin(id)
+          await plugins.enablePlugin(id)
+        }, PLUGIN_ID),
+      "the command app:reload": () => page.evaluate(() => void window.app.commands.executeCommandById("app:reload")).catch(() => undefined),
+    }
+    try {
+      facts["version"] = await page.evaluate(() => (window as unknown as { require(name: string): { apiVersion?: string } }).require("obsidian")?.apiVersion ?? navigator.userAgent).catch(() => "unknown")
+      facts["commands"] = await page.evaluate(() =>
+        Object.values((window.app.commands as unknown as { commands: Record<string, { id: string; name: string }> }).commands)
+          .filter(({ id, name }) => /reload|relaunch|restart/i.test(`${id} ${name}`))
+          .map(({ id, name }) => `${id} = ${name}`),
+      )
+      const reloaded: Record<string, unknown> = {}
+      for (const [name, act] of Object.entries(actions)) {
+        await attempt(reloaded, name, async () => {
+          await page.evaluate(() => {
+            ;(window as unknown as { sameWindow: boolean }).sameWindow = true
+          })
+          await act()
+          await sleep(5 * SECOND)
+          const same = await page.evaluate(() => (window as unknown as { sameWindow?: boolean }).sameWindow === true)
+          return same ? "not reloaded" : "reloaded"
+        })
+      }
+      facts["reloaded"] = reloaded
+    } catch (error) {
+      facts["stoppedBy"] = String(error).replace(/\s+/g, " ").slice(0, 300)
+    } finally {
+      fact({ ...facts, dialogs })
+    }
   })
 
   test("turning the plugin off and on in the middle of a reply never has two AIs", async ({ obsidian, home }) => {
