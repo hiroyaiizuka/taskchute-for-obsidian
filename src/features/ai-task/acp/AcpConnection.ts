@@ -88,13 +88,17 @@ export class AcpConnection {
     this.buffer = rest
   }
 
-  /** Aborted, the request fails with the signal's reason and the agent is told. */
-  request<T>(method: string, params: unknown, signal?: AbortSignal): Promise<T> {
+  /** Aborted, the request fails with the signal's reason and the agent is told. `onAnswer` comes before the next line is read. */
+  request<T>(method: string, params: unknown, signal?: AbortSignal, onAnswer?: (answer: T) => void): Promise<T> {
     if (this.closedWith) return Promise.reject(this.closedWith)
     const id = this.nextId
     this.nextId += 1
     return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve: (result) => resolve(result as T), reject })
+      const answer = (result: unknown): void => {
+        resolve(result as T)
+        onAnswer?.(result as T)
+      }
+      this.pending.set(id, { resolve: answer, reject })
       this.send({ id, method, params })
       signal?.addEventListener('abort', () => {
         if (!this.pending.delete(id)) return

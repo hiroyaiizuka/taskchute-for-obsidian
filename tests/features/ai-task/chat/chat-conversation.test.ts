@@ -1,5 +1,5 @@
 import type { SessionConfigOption } from '@agentclientprotocol/sdk'
-import { AcpAuthRequiredError, AcpExitError } from '@/features/ai-task/acp/AcpClient'
+import { AcpAuthRequiredError, AcpClient, AcpExitError } from '@/features/ai-task/acp/AcpClient'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import type { AcpSetupItem } from '@/features/ai-task/acp/acpSetup'
 import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
@@ -93,6 +93,72 @@ describe('ChatConversation', () => {
     chat.sendQueued()
     await flush()
     expect(JSON.stringify(clients[0].prompts[1])).toContain('second')
+  })
+
+  describe('the agent says in one piece, or in several, that it has the message, and goes on', () => {
+    const line = (message: object): string => `${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`
+    /** The real client, over an agent whose output comes as the test writes it. */
+    const talk = async (): Promise<{ chat: ChatConversation; write(...lines: string[]): Promise<void>; idOf(method: string): number }> => {
+      let write: (chunk: string) => void = () => undefined
+      const asked = new Map<string, number>()
+      const results: Record<string, object> = {
+        initialize: { protocolVersion: 1, agentInfo: { name: 'agent', version: '1' }, agentCapabilities: {}, _meta: { steering: { supported: true } } },
+        'session/new': { sessionId: 's' },
+      }
+      const process = {
+        writeStdin: (sent: string) => {
+          const { id, method } = JSON.parse(sent) as { id?: number; method: string }
+          if (id !== undefined) asked.set(method, id)
+          if (results[method]) void Promise.resolve().then(() => write(line({ id, result: results[method] })))
+        },
+        onStdout: (listener: (chunk: string) => void) => void (write = listener),
+        onStderr: () => undefined,
+        onExit: () => undefined,
+        kill: () => undefined,
+      }
+      const { chat } = fakeConversation({
+        createClient: (options) => new AcpClient({ ...options, cwd: '/vault', clientVersion: '1', gateway: { spawnProcess: () => process } }),
+      })
+      chat.start(text('first'))
+      await flush()
+      return {
+        chat,
+        write: async (...lines) => {
+          for (const each of lines) {
+            write(each)
+            await flush()
+          }
+        },
+        idOf: (method) => asked.get(method) ?? -1,
+      }
+    }
+    const says = (words: string): string =>
+      line({ method: 'session/update', params: { sessionId: 's', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: words } } } })
+
+    test.each(['one piece', 'several'])('%s: the reply before it and the one after it are two', async (how) => {
+      const { chat, write, idOf } = await talk()
+      await write(says('Looking'))
+      chat.send(text('second'))
+      const sending = chat.sendNow(chat.queue[0].id)
+      await flush()
+      const lines = [line({ id: idOf('_session/steering'), result: { outcome: 'injected' } }), says('Both,'), says(' then.')]
+      await write(...(how === 'one piece' ? [lines.join('')] : lines))
+      await sending
+      expect(shown(chat)).toEqual(['user: first', 'reply: Looking', 'user: second', 'reply: Both, then.'])
+      expect(chat.queue).toEqual([])
+    })
+
+    test('one piece, but the turn was over: it is the next message', async () => {
+      const { chat, write, idOf } = await talk()
+      await write(says('Looking'))
+      chat.send(text('second'))
+      const sending = chat.sendNow(chat.queue[0].id)
+      await flush()
+      await write(line({ id: idOf('_session/steering'), result: { outcome: 'promptRequired' } }) + line({ id: idOf('session/prompt'), result: { stopReason: 'end_turn' } }))
+      await sending
+      expect(shown(chat)).toEqual(['user: first', 'reply: Looking', 'user: second'])
+      expect(chat.phase.kind).toBe('working')
+    })
   })
 
   test('a message that was on its way when the reply was stopped is told of again', async () => {

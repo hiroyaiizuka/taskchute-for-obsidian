@@ -313,15 +313,16 @@ export class ChatConversation {
     this.changed()
     let taken: boolean | undefined
     try {
-      taken = await client.steer(await this.toPrompt(draft, client))
+      taken = await client.steer(await this.toPrompt(draft, client), () => {
+        this.finishReply()
+        this.show(draft)
+      })
     } catch (error) {
       if (this.client === client) this.addError(error)
     }
     if (!this.handing.delete(id)) return
     this.unqueue(id)
     if (taken) {
-      this.finishReply()
-      this.show(draft)
       // Stopped before the agent said that it has the message.
       if (turn.stopped) this.mentionUnread([draft.text])
       else turn.texts.push(draft.text)
