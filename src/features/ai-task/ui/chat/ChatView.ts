@@ -416,7 +416,7 @@ export class ChatView extends ItemView {
     const id = this.openTabs?.active
     const draft = this.screen?.composer.draft
     if (id === undefined || !draft) return
-    if (draft.text !== '' || draft.attachments.length > 0) this.drafts.set(id, draft)
+    if (draft.text.trim() !== '' || draft.attachments.length > 0) this.drafts.set(id, draft)
     else this.drafts.delete(id)
   }
 
@@ -498,6 +498,7 @@ export class ChatView extends ItemView {
     const written = draft ?? (leaves ? this.screen?.composer.draft : undefined)
     const open = (runId: string): void => {
       this.openRun(runId)
+      if (leaves && shownId !== undefined) this.drafts.delete(shownId)
       if (written) this.screen?.composer.restore(written)
       this.screen?.composer.focus()
     }
@@ -515,7 +516,6 @@ export class ChatView extends ItemView {
     manager.startAgentSession({ host: wanted, cwd: folder, name: '', prompt: send ?? '', project, bot }).then(
       (record) => {
         open(record.id)
-        if (leaves && shownId !== undefined) this.drafts.delete(shownId)
         // The other empty chat is of no use any more.
         for (const { id } of unsent) {
           if (isShownElsewhere(id, this) || isHalfWritten(id)) continue

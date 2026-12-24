@@ -164,6 +164,15 @@ class Pane {
     this.input.dispatchEvent(new Event('input'))
   }
 
+  /** Of the AIs under the input. */
+  async pick(ai: string): Promise<void> {
+    await this.press('.ai-chat__picker')
+    const press = mockMenu.get(ai)
+    if (!press) throw new Error(`No ${ai} in the menu`)
+    press()
+    await settle()
+  }
+
   async paste(name: string): Promise<void> {
     const file = { name, type: 'image/png', size: 3, arrayBuffer: () => Promise.resolve(new Uint8Array([1, 2, 3]).buffer) }
     this.input?.dispatchEvent(Object.assign(new Event('paste'), { clipboardData: { files: [file] } }))
@@ -314,12 +323,32 @@ describe('what is being written goes along', () => {
   test('to the other AI that is picked for a Bot, and is not kept twice', async () => {
     const bot = await openBot(newBot())
     bot.write('half for the bot')
-    await bot.press('.ai-chat__picker')
-    mockMenu.get('Codex')?.()
-    await settle()
+    await bot.pick('Codex')
     expect(bot.input?.value).toBe('half for the bot')
     expect(bot.tabs).toEqual(['New chat'])
     expect(live()).toEqual(['run-2'])
+  })
+
+  test.each(['was closed meanwhile', 'was on screen all the time'])('back and forth between two empty chats with a Bot that %s, once', async (where) => {
+    const room = newBot()
+    let bot = await openBot(room)
+    bot.write('half for the bot')
+    await bot.paste('plan.png')
+    if (where === 'was closed meanwhile') await bot.close()
+    const right = new Pane()
+    await settle()
+    right.view.openNew({ bot: room })
+    await settle()
+    await right.pick('Codex')
+    if (where === 'was closed meanwhile') {
+      bot = new Pane(room)
+      await settle()
+    }
+    for (const ai of ['Codex', 'Claude', 'Codex']) {
+      await bot.pick(ai)
+      expect([ai, bot.input?.value, bot.images]).toEqual([ai, 'half for the bot', ['plan.png']])
+    }
+    expect(live()).toEqual(['run-1', 'run-2'])
   })
 })
 
@@ -333,9 +362,7 @@ test('the AI picked on the right for a chat with a Bot leaves what was written i
   right.view.openNew({ bot: a })
   await settle()
   expect(right.input?.value).toBe('')
-  await right.press('.ai-chat__picker')
-  mockMenu.get('Codex')?.()
-  await settle()
+  await right.pick('Codex')
 
   const after = new Pane(a)
   await settle()
@@ -345,6 +372,7 @@ test('the AI picked on the right for a chat with a Bot leaves what was written i
 describe('an empty chat with a Bot is stopped by a new one on the right', () => {
   test.each([
     ['when nothing was written in it', async () => undefined],
+    ['when only spaces and line breaks were written in it', async (pane: Pane) => pane.write(' \n ')],
     [
       'when what was written was deleted again',
       async (pane: Pane, room: string) => {
