@@ -434,6 +434,20 @@ describe('while it is found out what runs in a terminal', () => {
     expect(asked).toHaveBeenCalledTimes(2)
   })
 
+  test.each([null, { name: 'make' }])('one whose shell has ended since is not asked about (%j)', async (program) => {
+    pane.programs.set('shell 1', program)
+    await pane.change('shell 1', { status: 'succeeded', exitCode: 0 })
+    await answer()
+    expect(asked).not.toHaveBeenCalled()
+    expect(pane.tabs).toEqual([])
+  })
+
+  test('one that another pane has begun to stop is not asked about', async () => {
+    pane.stubborn.add('shell 1')
+    pane.manager.stopRun('shell 1')
+    await answer()
+    expect(asked).not.toHaveBeenCalled()
+  })
 })
 
 describe('a terminal that is being stopped', () => {

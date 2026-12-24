@@ -392,8 +392,11 @@ export class ChatView extends ItemView {
     const sample = isStopping ? { program: null } : await this.manager?.probeShell(id)
     const program = sample ? (sample.program ?? sample.background) : { name: undefined }
     if (!program) return true
+    // It may have ended by now, or have been stopped elsewhere.
+    const { status, terminalLabel } = this.manager?.getRun(id) ?? {}
+    if (status !== 'running' && status !== 'starting') return false
     // The label is of what is, or was a moment ago, in the foreground.
-    const label = sample?.background ? undefined : this.manager?.getRun(id)?.terminalLabel?.trim()
+    const label = sample?.background ? undefined : terminalLabel?.trim()
     return showConfirmModal(this.host.app, {
       title: t('aiChat.closeTerminalConfirm', 'Stop “{name}” and close?', { name: label || program.name || this.drawnTerminal(id).title }),
       message: t('aiChat.closeTerminalStops', 'It is still running in this terminal. Closing stops it.'),
