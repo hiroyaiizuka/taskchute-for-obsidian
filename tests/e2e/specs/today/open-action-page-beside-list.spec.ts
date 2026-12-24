@@ -2,12 +2,14 @@ import http from "node:http"
 import type { AddressInfo } from "node:net"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { writeFakeAgent } from "../../helpers/fakeAgent"
 
 // LEV-676: the page of a task's action opens to the right of today's list, in
 // Obsidian's own Web viewer. The pages are served here; nothing goes outside.
 
 const LIST = "taskchute-view"
+const PROJECT_SCREEN = "taskchute-project"
 
 interface Leaf {
   parent: { containerEl: HTMLElement }
@@ -28,6 +30,7 @@ interface Workspace {
   iterateRootLeaves(callback: (leaf: Leaf) => void): void
   getRightLeaf(split: boolean): Leaf
   createLeafBySplit(leaf: Leaf, direction: "vertical", before: boolean): Leaf
+  createLeafInParent(parent: Leaf["parent"], index: number): Leaf
   setActiveLeaf(leaf: Leaf, params: { focus: boolean }): void
   revealLeaf(leaf: Leaf): Promise<void>
   requestSaveLayout: { (): void; run(): Promise<void> }
@@ -300,6 +303,42 @@ test.describe("Open the page of a task's action beside today's list", () => {
     expect(await whereThePersonIs(page)).toEqual({ leaf: LIST, typingInPage: false })
   })
 
+  test("started from the project screen in front of the page, the page comes to the front with the person on it", async ({
+    obsidian,
+  }) => {
+    const { page } = obsidian
+    await setWebViewer(page, true)
+    const first = await createTask(page, "First", [`${server.base}/a`], "right")
+    const again = await createTask(page, "Again", [`${server.base}/a`], "right")
+    await openTaskChute(page)
+    await press(page, first)
+    await expect.poll(() => pageInFront(page), { timeout: 15_000 }).toBe("/a")
+    await page.evaluate(async (type) => {
+      const workspace = window.app.workspace as unknown as Workspace
+      const [viewer] = window.app.workspace.getLeavesOfType("webviewer") as Leaf[]
+      const screen = workspace.createLeafInParent(viewer.parent, 1)
+      await screen.setViewState({ type, active: true })
+      workspace.setActiveLeaf(screen, { focus: true })
+    }, PROJECT_SCREEN)
+    await expect.poll(() => mainArea(page)).toBe(`${LIST}* | /a ${PROJECT_SCREEN}*`)
+    expect((await whereThePersonIs(page)).leaf).toBe(PROJECT_SCREEN)
+
+    // What moving a card to "In progress" on that screen calls.
+    const outcome = await page.evaluate(
+      async ([id, path]) => {
+        const plugin = window.app.plugins.plugins[id] as {
+          taskChuteViews: { changeTaskTimer(file: unknown, change: { kind: "start" }): Promise<string> }
+        }
+        const vault = window.app.vault as unknown as { getAbstractFileByPath(path: string): unknown }
+        return plugin.taskChuteViews.changeTaskTimer(vault.getAbstractFileByPath(path), { kind: "start" })
+      },
+      [PLUGIN_ID, again] as const,
+    )
+    expect(outcome).toBe("changed")
+    await expect.poll(() => mainArea(page), { timeout: 15_000 }).toBe(`${LIST}* | /a* ${PROJECT_SCREEN}`)
+    await expect.poll(async () => (await whereThePersonIs(page)).leaf).toBe("webviewer")
+  })
+
   test("with the list in the right sidebar, the page opens in the main area", async ({ obsidian }) => {
     const { page } = obsidian
     await setWebViewer(page, true)
@@ -389,6 +428,30 @@ test.describe("Open the page of a task's action beside today's list", () => {
 
         await press(page, task)
         await expect.poll(() => mainArea(page)).toBe(`${LIST}* | /a*`)
+      })
+
+      test("with AI tasks on, an action stands on one line, the button that removes it included", async ({
+        obsidian,
+        home,
+      }) => {
+        const { page } = obsidian
+        await enableAiTasks(page, writeFakeAgent(home!).cli)
+        const task = await createTask(page, "Read the page", [`${server.base}/a`])
+        await openTaskChute(page)
+
+        await taskRow(page, task).locator(".task-actions-badge").click()
+        const row = page.locator(".modal.task-actions-modal .task-actions-row")
+        await expect(row.locator('.task-actions-type option[value="run_ai_task"]')).toBeEnabled()
+        const middles = await row
+          .locator(".task-actions-type, .task-actions-url, .task-actions-open-in, .task-actions-row-button")
+          .evaluateAll((elements) =>
+            elements.map((element) => {
+              const { top, height } = element.getBoundingClientRect()
+              return top + height / 2
+            }),
+          )
+        expect(middles).toHaveLength(4)
+        expect(Math.max(...middles) - Math.min(...middles)).toBeLessThan(2)
       })
     })
   }

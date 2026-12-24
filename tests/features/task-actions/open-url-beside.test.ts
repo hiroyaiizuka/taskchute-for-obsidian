@@ -122,6 +122,41 @@ describe('opening a URL to the right of the task list', () => {
     expect([...workspace.visits].sort()).toEqual([A, B])
   })
 
+  test.each([
+    ['the page is there already, behind that screen', [['board', A]], [A], `list* | board ${A}*`],
+    ['two pages are new', [['board']], [A, B], `list* | board ${A}* ${B}`],
+    ['one page is there already and one opens nearer the list', [['note'], ['board', A]], [A, B], `list* | note ${B}* | board ${A}*`],
+  ])('started from another screen to the right, the person is on the page in front when %s', async (_when, columns, urls, shown) => {
+    const { workspace, start } = listAlone()
+    for (const [index, labels] of columns.entries()) {
+      const leaves = labels.map((label) => (label === A ? workspace.leaf('webviewer', A) : workspace.leaf(label)))
+      workspace.rootSplit.insert(index + 1, new Tabs(leaves))
+      workspace.activeLeaf = leaves[0]
+    }
+    await start(...urls.map(right))
+    expect(workspace.shown()).toBe(shown)
+    expect(workspace.activeLeaf?.label).toBe(A)
+    expect((workspace.activeLeaf?.parent as Tabs).front === workspace.activeLeaf).toBe(true)
+  })
+
+  test('a person who leaves that screen while the page opens is not taken to the page', async () => {
+    const { workspace, start } = listAlone()
+    const board = workspace.leaf('board')
+    const note = workspace.leaf('note')
+    workspace.rootSplit.insert(0, new Tabs([note]))
+    workspace.rootSplit.insert(2, new Tabs([board]))
+    workspace.activeLeaf = board
+    let load = () => {}
+    workspace.waitsFor.set(A, new Promise((resolve) => (load = resolve)))
+    const started = start(right(A))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    workspace.setActiveLeaf(note)
+    load()
+    await started
+    expect(workspace.shown()).toBe(`note* | list* | board ${A}*`)
+    expect(workspace.activeLeaf?.label).toBe('note')
+  })
+
   test('brings a tab to the right that already shows the URL to the front, however far', async () => {
     const { workspace, start } = listAlone()
     workspace.rootSplit.insert(1, new Tabs([workspace.leaf('note')]))
