@@ -1057,12 +1057,17 @@ export class ChatView extends ItemView {
     const { conversation, shown, manager, chatTab: tab } = this
     if (!conversation || !shown || !manager || !tab) return
     this.screen?.messages.showEnd()
+    // The one before is not with the AI yet, though it may run already.
+    if (tab.resuming) {
+      this.screen?.composer.restore(draft)
+      return
+    }
     if (shown.kind === 'run' && conversation.phase.kind !== 'ended') {
       conversation.send(draft)
       return
     }
     const { sessionId } = conversation
-    if (tab.resuming || sessionId === undefined) {
+    if (sessionId === undefined) {
       this.screen?.composer.restore(draft)
       return
     }

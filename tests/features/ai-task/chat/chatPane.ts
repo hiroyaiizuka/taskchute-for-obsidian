@@ -86,8 +86,8 @@ export class ChatPane {
   shared: SharedChat[] = []
   shells: 'supported' | 'unsupported' = 'supported'
   readonly replies = new Map<string, string>()
-  /** What becomes of the task a past chat was of: undefined when it was of none, null when it did not start. */
-  taskOutcome: undefined | null
+  /** What becomes of the task a past chat was of: its run, undefined when it was of none, null when it did not start. */
+  taskOutcome: string | undefined | null
   view!: ChatView
   private readonly app = {
     vault: { adapter: {} },

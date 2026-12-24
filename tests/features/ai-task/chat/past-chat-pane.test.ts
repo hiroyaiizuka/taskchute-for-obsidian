@@ -228,6 +228,32 @@ describe('messages to a past chat are each in one place, in their order, whateve
   })
 })
 
+test('a message that is sent when the AI runs already, but its start is not over, does not go before the one it is started with', async () => {
+  const start = pane.waits.hold('task')
+  await pane.openPast('A')
+  await pane.send('one')
+  await pane.openPast('B')
+  const { host, id: sessionId, cwd, title: name } = chats.A
+  const run = await pane.manager?.resumeAgentSession({ host, sessionId, cwd, name })
+  await settle(100)
+  await pane.press('A')
+  await settle(100)
+  await pane.send('two')
+  await settle(100)
+  expect(pane.words.filter((text) => ['one', 'two'].includes(text))).toEqual(['one', 'two'])
+
+  pane.taskOutcome = run?.id
+  await start()
+  await settle(100)
+  expect(pane.given).toEqual(['one'])
+  expect(pane.input.value).toBe('two')
+  await pane.send('two')
+  pane.agents.forEach((agent) => agent.finish())
+  await settle(100)
+  expect(pane.given).toEqual(['one', 'two'])
+  expect(pane.words.filter((text) => ['one', 'two'].includes(text))).toEqual(['one', 'two'])
+})
+
 describe('a past chat that went on elsewhere is shown as it is now', () => {
   /** What is on screen before and after, and how it goes on. Replies of the file are drawn as Markdown, which is made up here. */
   const kinds: Record<string, { name: Name; before: string[]; after: string[]; goOn(): void; agents: number }> = {
