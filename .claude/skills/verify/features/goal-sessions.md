@@ -45,4 +45,4 @@ Preconditions: each spec makes its goal and project notes, turns goals and AI on
 - An AI in the menu is off until its program is found. Wait until its row is enabled before you click it.
 - Let Obsidian index the seeded notes first. If the note changes while the menu is open, the pick is refused with `The selected note or AI changed. Choose again.`
 - After a reload the specs' settings and license are gone. Set them again, and redraw a tree that was open.
-- The test that begins `with the real Claude Code` is skipped unless `TASKCHUTE_E2E_REAL_CLAUDE=1`. It then uses the installed Claude Code and its account.
+- The test that begins `with the real Claude Code` is skipped unless `TASKCHUTE_E2E_REAL_CLAUDE=1`. It then uses the installed Claude Code. The home folder of a test is empty, so the program does not find your sign-in there.

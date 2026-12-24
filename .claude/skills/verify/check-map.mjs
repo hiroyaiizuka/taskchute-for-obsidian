@@ -67,6 +67,10 @@ for (const name of files) {
   for (const [, target] of text.matchAll(/\]\((\.[^)#]+)[^)]*\)/g)) {
     if (!fs.existsSync(path.join(features, target))) problems.push(`${name}: broken link ${target}`)
   }
+  const driving = text.split("## Driving it with Playwright\n")[1]?.split("\n## ")[0] ?? ""
+  for (const [bullet] of driving.matchAll(/^- (?!\*\*Not covered yet: ).*$/gm)) {
+    if (!bullet.includes("`npm run test:e2e ")) problems.push(`${name}: no command in "${bullet.slice(0, 60)}"`)
+  }
   const commands = commandsOf(name)
   if (commands.length === 0 && text.match(GAP) === null) problems.push(`${name}: neither a command nor "Not covered yet"`)
   for (const command of commands) {
