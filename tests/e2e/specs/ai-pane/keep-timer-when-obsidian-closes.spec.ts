@@ -63,4 +63,30 @@ test.describe("Keep the timer of an AI task when Obsidian closes", () => {
       expect((await completedTaskPaths(obsidian.vaultDir)).sort()).toEqual([aiPath, humanPath].sort())
     })
   }
+
+  test("the × of the chat's tab ends what Obsidian left timed, without a question", async ({ obsidian, home }) => {
+    test.setTimeout(120_000)
+    const agent = writeFakeAgent(home!, { turns: [[reply("One.")]] })
+    await enableAiTasks(obsidian.page, agent.cli)
+    await showBoard(obsidian.page, "mixed")
+    const { humanPath, aiPath } = await createLinkedPair(obsidian.page)
+    await openTaskChute(obsidian.page)
+    await taskRow(obsidian.page, humanPath).locator(".play-stop-button").click()
+    await expect(obsidian.page.locator(".ai-chat__reply")).toHaveText("One.", { timeout: 20_000 })
+
+    await obsidian.reopen()
+    const { page } = obsidian
+    await enableAiTasks(page, agent.cli)
+    await showBoard(page, "mixed")
+    await openTaskChute(page)
+    const states = async () => [await rowState(taskRow(page, humanPath)), await rowState(taskRow(page, aiPath))]
+    await expect.poll(states, { timeout: 20_000 }).toEqual(["running", "running"])
+    await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+    await page.locator(".ai-chat__row[data-run]", { hasText: "AI review" }).click()
+    await page.locator(".ai-chat__open-tab", { hasText: "AI review" }).locator(".ai-chat__open-tab-close").click()
+    await expect.poll(states).toEqual(["done", "done"])
+    await expect(page.locator(".taskchute-confirm-modal")).toHaveCount(0)
+    await expect(page.locator(".ai-chat__open-tab")).toHaveCount(0)
+    expect((await completedTaskPaths(obsidian.vaultDir)).sort()).toEqual([aiPath, humanPath].sort())
+  })
 })

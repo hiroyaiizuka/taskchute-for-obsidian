@@ -40,6 +40,8 @@ export async function settle(ms = 0): Promise<void> {
 export interface FakeTalk {
   sessionId: string
   phase: { kind: string }
+  /** Messages that wait for the AI. */
+  queue: ChatDraft[]
   sent: string[]
   /** Its AI runs. */
   isAlive: boolean
@@ -48,7 +50,7 @@ export interface FakeTalk {
 function talk(sessionId: string, items: readonly unknown[]): FakeTalk {
   const changed = new Set<() => void>()
   const made = {
-    host: 'claude', sessionId, items: [...items], phase: { kind: 'idle' }, queue: [], options: [], commands: [], needsUser: false,
+    host: 'claude', sessionId, items: [...items], phase: { kind: 'idle' }, queue: [] as ChatDraft[], options: [], commands: [], needsUser: false,
     sent: [] as string[], isAlive: true,
     onChange: (listener: () => void) => (changed.add(listener), () => changed.delete(listener)),
     send(draft: ChatDraft) {
@@ -80,6 +82,8 @@ export class ChatPane {
   /** Why no terminal can be started. */
   startError: Error | null = null
   readonly stopAsked: string[] = []
+  /** Runs whose chat was closed: what ends the timer of their task. */
+  readonly ended: string[] = []
   readonly copied: string[] = []
   /** The notes of each project that a new chat about it hands over. */
   readonly handed = new Map<string, string[]>()
@@ -91,7 +95,7 @@ export class ChatPane {
   shells: 'supported' | 'unsupported' = 'supported'
   readonly replies = new Map<string, string>()
   /** What becomes of the task a past chat was of: undefined when it was of none, null when it did not start. */
-  taskOutcome: undefined | null
+  taskOutcome: undefined | null | string
   view!: ChatView
   private readonly changed = new Set<(record: AiRunRecord, change: string) => void>()
   private sharedChanged = (): void => undefined
@@ -187,6 +191,12 @@ export class ChatPane {
     await settle()
   }
 
+  /** Presses the × of its row. */
+  async closeInList(runId: string): Promise<void> {
+    list().close({ runId, title: this.runs.get(runId)?.taskName ?? '' })
+    await settle()
+  }
+
   async openElsewhere(id: string): Promise<void> {
     list().openElsewhere(id)
     await settle()
@@ -276,7 +286,11 @@ export class ChatPane {
         await this.waits.of('task')
         return this.taskOutcome
       },
-      stop: (record) => Promise.resolve(this.manager.stopRun(record.id)),
+      stop: async ({ id, status }) => {
+        this.ended.push(id)
+        if (status === 'interrupted') this.manager.releaseRun(id)
+        else this.manager.stopRun(id)
+      },
       openSettings: () => undefined,
       projects: () => [],
       projectName: () => undefined,
@@ -399,7 +413,7 @@ const app = {
 /** The entries of the menu that was opened last. */
 const menu = new Map<string, () => void>()
 
-type ListHost = { openPast(item: AgentSessionListItem): void; openActive(runId: string): void; openElsewhere(id: string): void }
+type ListHost = { openPast(item: AgentSessionListItem): void; openActive(runId: string): void; openElsewhere(id: string): void; close(chat: { runId: string; title: string }): void }
 const list = (): ListHost => jest.requireMock<{ ChatList: { host: ListHost } }>('@/features/ai-task/ui/chat/ChatList').ChatList.host
 
 /** The list draws beside the tabs, and decides nothing of what is tested here. */
