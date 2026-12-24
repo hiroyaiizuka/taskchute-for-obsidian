@@ -4,7 +4,8 @@ import type { AddressInfo } from "node:net"
 import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { TASK_FOLDER, activateProLicense, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { TASK_FOLDER, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { writeFakeAgent } from "../../helpers/fakeAgent"
 
 // LEV-676: pictures for the PR, before (SIDE=before) and after, and the room in the Actions dialog.
 const OUT = process.env.SHOTS_OUT ?? ""
@@ -44,7 +45,7 @@ async function look(page: Page, vaultDir: string): Promise<void> {
 
 test.use({ language: "ja" })
 
-test("pictures", async ({ obsidian }) => {
+test("pictures", async ({ obsidian, home }) => {
   test.setTimeout(4 * 60_000)
   const { page, vaultDir } = obsidian
   fs.mkdirSync(OUT, { recursive: true })
@@ -52,7 +53,8 @@ test("pictures", async ({ obsidian }) => {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`
   await look(page, vaultDir)
-  await activateProLicense(page)
+  // AI on, as the owner has it: off, the type menu carries a longer label and the row wraps earlier.
+  await enableAiTasks(page, writeFakeAgent(home!).cli)
   const today = await todayKey(page)
   const task = `${TASK_FOLDER}/朝の打ち合わせ.md`
   const note = (extra: string[]) => ["---", "tags:", "  - task", `target_date: "${today}"`, ...extra, "---", ""].join("\n")

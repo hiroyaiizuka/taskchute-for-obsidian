@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel]
+        os: [ubuntu-latest, macos-15-intel]
         side: [before, after]
     env:
       SIDE: ${{ matrix.side }}
@@ -76,9 +76,7 @@ jobs:
           perl -pi -e 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
           grep -F '"--use-mock-keychain"' tests/e2e/obsidian/launch.ts
           export SHOTS_OUT="$GITHUB_WORKSPACE/out" SHOTS_ATOM="$GITHUB_WORKSPACE/atom/obsidian.css"
-          files=(specs/today/lev676-shots.spec.ts specs/today/run-task-actions.spec.ts)
-          if [ "$SIDE" = after ]; then files+=(specs/today/open-action-page-beside-list.spec.ts); fi
-          run=(npm run test:e2e -- "${files[@]}" --reporter=list)
+          run=(npm run test:e2e -- specs/today/lev676-shots.spec.ts --grep pictures --reporter=list)
           if [ "$RUNNER_OS" = Linux ]; then run=(xvfb-run -a --server-args="-screen 0 1600x1000x24" "${run[@]}"); fi
           "${run[@]}" 2>&1 | tee run.log
       - uses: actions/upload-artifact@v7
