@@ -1279,6 +1279,21 @@ export class TaskChuteView
       : undefined
   }
 
+  /**
+   * The row to go on with once a start is prepared. Preparing takes seconds at
+   * times (on Windows, the first check for a terminal), and a reload meanwhile
+   * replaces the rows: a start of the old one would be taken for cancelled.
+   * Null when the task was started or finished meanwhile.
+   */
+  private async currentRowForAiStart(inst: TaskInstance): Promise<TaskInstance | null> {
+    await this.taskReloadCoordinator.settled()
+    const rows = [...this.taskInstances, ...this.linkedAiTaskCandidates]
+    if (!inst.instanceId || rows.includes(inst)) return inst
+    const row = rows.find((candidate) => candidate.instanceId === inst.instanceId)
+    if (!row) return inst
+    return row.state === inst.state ? row : null
+  }
+
   private beginAiStartAttempt(inst: TaskInstance): number {
     this.aiTaskLinkSync?.forgetPair(inst)
     const generation = (this.aiStartGenerations.get(inst) ?? 0) + 1
@@ -1575,7 +1590,7 @@ export class TaskChuteView
       this.plugin.aiTaskManager === managerAtDispatch && this.isPickedTaskCurrent(file, path, id, choice)
     )
     if (!current()) return null
-    const targetGeneration = this.beginAiStartAttempt(target)
+    let targetGeneration = this.beginAiStartAttempt(target)
     const preflight = await this.prepareAiRunForInstance(
       target,
       managerAtDispatch,
@@ -1614,7 +1629,12 @@ export class TaskChuteView
     }
 
     try {
-      if (!this.isCurrentAiStartAttempt(target, targetGeneration)) return null
+      const row = await this.currentRowForAiStart(target)
+      if (!row || !this.isCurrentAiStartAttempt(target, targetGeneration)) return null
+      if (row !== target) {
+        target = row
+        targetGeneration = this.beginAiStartAttempt(row)
+      }
 
       let startedTarget = target
       const mustMaterialize =
@@ -1769,7 +1789,7 @@ export class TaskChuteView
     inst: TaskInstance,
     manager: AiTaskManager,
   ): Promise<AmbientAiTaskStartedRun | 'held-by-another-note' | null> {
-    const startGeneration = this.beginAiStartAttempt(inst)
+    let startGeneration = this.beginAiStartAttempt(inst)
     const preflight = await this.prepareAiRunForInstance(inst, manager, 'automatic')
     if (preflight.kind === 'failed') {
       return preflight.heldByAnotherNote ? 'held-by-another-note' : null
@@ -1783,12 +1803,18 @@ export class TaskChuteView
         return isHeldByAnotherNote(error) ? 'held-by-another-note' : null
       }
     }
-    const originalWasKnownToView =
-      this.taskInstances.includes(inst) ||
-      this.linkedAiTaskCandidates.includes(inst)
 
     try {
-      if (!this.isCurrentAiStartAttempt(inst, startGeneration)) return null
+      const row = await this.currentRowForAiStart(inst)
+      if (!row || !this.isCurrentAiStartAttempt(inst, startGeneration)) return null
+      if (row !== inst) {
+        inst = row
+        startGeneration = this.beginAiStartAttempt(row)
+      }
+      const originalWasKnownToView =
+        this.taskInstances.includes(inst) ||
+        this.linkedAiTaskCandidates.includes(inst)
+
       const snapshot: TimerStartSnapshot = {
         state: inst.state,
         startTime: inst.startTime,
@@ -4053,7 +4079,7 @@ export class TaskChuteView
 
   /** Resolves the running instance the start produced, or null when it did not start. */
   private async startInstanceCore(inst: TaskInstance): Promise<TaskInstance | null> {
-    const startGeneration = this.beginAiStartAttempt(inst)
+    let startGeneration = this.beginAiStartAttempt(inst)
     const manager = this.plugin.aiTaskManager
     const preflight = manager
       ? await this.prepareAiRunForInstance(inst, manager, 'manual')
@@ -4069,13 +4095,18 @@ export class TaskChuteView
         return null
       }
     }
-    const originalWasKnownToView =
-      this.taskInstances.includes(inst) ||
-      this.linkedAiTaskCandidates.includes(inst)
 
     try {
       // A stop or a newer play action that happened during preflight wins.
-      if (!this.isCurrentAiStartAttempt(inst, startGeneration)) return null
+      const row = preflight.kind === 'ready' ? await this.currentRowForAiStart(inst) : inst
+      if (!row || !this.isCurrentAiStartAttempt(inst, startGeneration)) return null
+      if (row !== inst) {
+        inst = row
+        startGeneration = this.beginAiStartAttempt(row)
+      }
+      const originalWasKnownToView =
+        this.taskInstances.includes(inst) ||
+        this.linkedAiTaskCandidates.includes(inst)
 
       const snapshot: TimerStartSnapshot = {
         state: inst.state,
