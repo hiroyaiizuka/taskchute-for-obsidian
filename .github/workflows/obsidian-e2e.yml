@@ -30,18 +30,21 @@ concurrency:
   group: obsidian-e2e-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Two shards take about 12 minutes and four about 8. Two, because runners are
+# shared with the checks people wait for (Test, Lint), and those come first.
+# Changing it means the matrix and the job name below too.
 env:
-  SHARDS: 4
+  SHARDS: 2
 
 jobs:
   e2e:
-    name: Obsidian E2E ${{ matrix.shard }} of 4 (not required)
+    name: Obsidian E2E ${{ matrix.shard }} of 2 (not required)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2]
 
     steps:
       - name: Checkout
@@ -90,7 +93,7 @@ jobs:
           export HOME
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os = require("node:os"); const home = os.homedir(); if (home !== process.env.HOME || home === process.env.REAL_HOME || home === os.userInfo().homedir) throw new Error("the tests would use the real home folder")'
-          xvfb-run -a npm run test:e2e -- --shard="$SHARD/$SHARDS" --reporter=list,blob --global-timeout=1200000
+          xvfb-run -a npm run test:e2e -- --shard="$SHARD/$SHARDS" --reporter=list,blob --global-timeout=1500000
 
       # Holds the results and the attachments of the tests, no vault or home.
       - name: Keep the results for the job below
