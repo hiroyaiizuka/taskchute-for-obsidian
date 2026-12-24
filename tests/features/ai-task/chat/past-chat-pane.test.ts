@@ -950,6 +950,24 @@ test('what is left of the plan is told by a past chat too, as far as it is known
   expect(pane.agents.length).toBe(0)
 })
 
+test('what was made in a past chat is below its reply without its AI, and stays there as it is gone on with', async () => {
+  const said = (type: 'user' | 'assistant', uuid: string, parentUuid: string, content: object) => ({ type, uuid, parentUuid, cwd: '/vault', message: { id: uuid, role: type, content: [content] } })
+  const published = '{"url":"https://claude.ai/artifact/AAAAbbbbCCCCddddEEEEff"}'
+  const page = jsonl(
+    said('assistant', 'c', 'b', { type: 'tool_use', id: 't1', name: 'mcp__claude-artifacts__publish_version', input: { title: 'Menu' } }),
+    said('user', 'd', 'c', { type: 'tool_result', tool_use_id: 't1', content: published }),
+    line('assistant', 'e', 'd', 'published'),
+    line('user', 'f', 'e', 'thanks'),
+  )
+  pane.files.append(chats.A.path, page, 2)
+  const cards = (): string[] => Array.from(pane.view.contentEl.querySelectorAll('.ai-chat__products'), (el) => `${el.querySelector('.ai-product__name')?.textContent ?? ''} before ${el.nextElementSibling?.textContent ?? ''}`)
+  await pane.openPast('A')
+  expect([cards(), pane.agents.length]).toEqual([['Menu before thanks'], 0])
+  await pane.send('one')
+  await settle(400)
+  expect([cards(), pane.agents.length]).toEqual([['Menu before thanks'], 1])
+})
+
 describe('the chats with a Bot, in the middle', () => {
   let right: ChatView
   let middle: ChatView

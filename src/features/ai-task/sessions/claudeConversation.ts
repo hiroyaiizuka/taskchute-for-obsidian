@@ -69,7 +69,7 @@ function replyUpdates(block: JsonRecord, calls: Map<string, ClaudeCall>, cwd: st
       calls.set(toolCallId, call)
       if (call.name === 'TodoWrite') return [{ sessionUpdate: 'plan', entries: recordsAt(call.input, 'todos').map(todoEntry) }]
       if (isTaskTool(call.name)) return []
-      return [{ sessionUpdate: 'tool_call', toolCallId, status: 'pending', rawInput: call.input, ...claudeCall(call, cwd) }]
+      return [{ sessionUpdate: 'tool_call', toolCallId, _meta: { claudeCode: { toolName: call.name } }, status: 'pending', rawInput: call.input, ...claudeCall(call, cwd) }]
     }
     default:
       return unknownForm(String(block['type']))

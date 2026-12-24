@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { SessionUpdate } from '@agentclientprotocol/sdk'
-import { ChatTranscript } from '@/features/ai-task/chat/ChatTranscript'
+import { productsByTurn } from '@/features/ai-task/chat/chatProducts'
+import { ChatTranscript, pastItems } from '@/features/ai-task/chat/ChatTranscript'
 import { AgentSessionHistory } from '@/features/ai-task/sessions/AgentSessionHistory'
 import type { AgentSessionSource } from '@/features/ai-task/sessions/AgentSessionTypes'
 import { claudeSessions } from '@/features/ai-task/sessions/claudeSessions'
@@ -52,9 +53,12 @@ function itemsOf(updates: readonly SessionUpdate[] | null | undefined): Items {
   return without(transcript.items, 'id')
 }
 
-/** Without what no screen shows: the kind of change beside a diff, and the input of a tool that has content. */
+/**
+ * Without what no screen shows: the kind of change beside a diff, and the input of a tool that has content.
+ * The samples were recorded before the name of a tool was kept: it is looked at by itself below.
+ */
 function asShown(items: Items): Items {
-  return without(items, '_meta').map((each) => (each.content?.length ? { ...each, input: undefined } : each))
+  return without(items, '_meta').map((each) => ({ ...each, name: undefined, ...(each.content?.length ? { input: undefined } : {}) }))
 }
 
 const user = (uuid: string, parentUuid: string | null, content: unknown) => ({
@@ -124,6 +128,44 @@ describe('a conversation read from its file', () => {
 
   it('has no updates for an agent whose files are not read this way', async () => {
     expect(await open('cursor', '{"schemaVersion":1}').record()).toEqual({ version: '19:5', updates: null })
+  })
+})
+
+describe('what was made in a chat is known from its file as from its agent', () => {
+  const PAGE = 'https://claude.ai/artifact/AAAAbbbbCCCCddddEEEEff'
+  const made = (updates: readonly SessionUpdate[] | null | undefined) =>
+    productsByTurn(pastItems(updates ?? []), (path) => (path.startsWith(`${CWD}/`) ? path.slice(CWD.length + 1) : null)).map(({ products }) => products)
+  const tool = (name: string, input: object, content: string, at: number) => [
+    reply(`t${at}`, at === 0 ? 'a' : `r${at - 1}`, { type: 'tool_use', id: `c${at}`, name, input }),
+    user(`r${at}`, `t${at}`, [{ type: 'tool_result', tool_use_id: `c${at}`, content }]),
+  ]
+
+  it('Claude Code: notes, and pages it published, also through a server', async () => {
+    const lines = [
+      question,
+      ...tool('Write', { file_path: `${CWD}/menu.md`, content: 'Soup' }, 'File created', 0),
+      ...tool('Artifact', { file_path: '/tmp/menu.html', title: 'Menu' }, `Published /tmp/menu.html at ${PAGE}`, 1),
+      ...tool('mcp__claude-artifacts__publish_version', { title: 'Prices' }, `{"url":"${PAGE}2"}`, 2),
+    ]
+    expect(made((await open('claude', jsonl(...lines)).record())?.updates)).toEqual([[
+      { kind: 'file', path: 'menu.md', times: 1 },
+      { kind: 'artifact', url: PAGE, title: 'Menu', times: 1 },
+      { kind: 'artifact', url: `${PAGE}2`, title: 'Prices', times: 1 },
+    ]])
+  })
+
+  it('Codex: notes', async () => {
+    const change = item({ type: 'FileChange', status: 'completed', changes: { [`${CWD}/menu.md`]: { type: 'add', content: 'Soup\n' } } })
+    expect(made((await open('codex', jsonl(meta(), change)).record())?.updates)).toEqual([[{ kind: 'file', path: 'menu.md', times: 1 }]])
+  })
+
+  // claude-agent-acp 0.119.0 names the tool in each report of a call, also as it replays them.
+  it('Claude Code: every tool has the name its agent gives it', async () => {
+    const lines = sample('claude-tools.jsonl')
+    const names = Array.from(lines.matchAll(/"type":"tool_use","id":"([^"]+)","name":"([^"]+)"/gu), ([, id, name]) => [id, name])
+    const tools = pastItems((await open('claude', lines).record())?.updates ?? []).flatMap((each) => (each.kind === 'tool' ? [each] : []))
+    expect(tools.length).toBeGreaterThan(10)
+    expect(tools.map(({ callId, name }) => [callId, name])).toEqual(names.filter(([id]) => tools.some(({ callId }) => callId === id)))
   })
 })
 
