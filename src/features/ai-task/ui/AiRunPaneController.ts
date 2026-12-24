@@ -946,12 +946,13 @@ export class AiRunPaneController {
 
   /** openRun for a run that started at its time (LEV-689): nobody asked for the keyboard to move. */
   openStartedRun(runId: string): void {
-    // A terminal being typed in stays up; the run has its row in the sidebar.
+    // A terminal or a follow-up being typed in stays up; the run has its row in the sidebar.
     const activeElement = this.root?.ownerDocument.activeElement ?? null
+    if (activeElement === this.composerInput) return
     for (const { terminalHost, lastStatus } of this.runViews.values()) {
       if (ACTIVE_STATUSES.has(lastStatus) && terminalHost?.contains(activeElement)) return
     }
-    this.leaveKeyboard(() => this.openRun(runId))
+    this.leaveKeyboard(() => this.openRun(runId), true)
   }
 
   /** Reveal the pane, expand it, focus the run's panel, and select the run */
@@ -2092,10 +2093,10 @@ export class AiRunPaneController {
     if (!this.isCollapsed()) this.ensureVisibleTerminalViews()
   }
 
-  /** Terminals that `change` brings up leave the keyboard where it is when it is outside this pane. */
-  private leaveKeyboard(change: () => void): void {
+  /** Terminals that `change` brings up leave the keyboard where it is: always, or as keyboardIsElsewhere has it. */
+  private leaveKeyboard(change: () => void, always = false): void {
     const held = this.holdTerminalFocus
-    this.holdTerminalFocus = held || this.keyboardIsElsewhere()
+    this.holdTerminalFocus = held || always || this.keyboardIsElsewhere()
     try {
       change()
     } finally {
@@ -2103,14 +2104,15 @@ export class AiRunPaneController {
     }
   }
 
-  /** Whether the keyboard is in something outside this pane (a note, say). */
+  /** Whether the keyboard is in something outside this pane (a note, say), or in a file or a search in it. */
   private keyboardIsElsewhere(): boolean {
     const doc = this.root?.ownerDocument
     const activeElement = doc?.activeElement ?? null
     return (
       activeElement !== null &&
       activeElement !== doc?.body &&
-      this.root?.contains(activeElement) !== true
+      (this.root?.contains(activeElement) !== true ||
+        activeElement.closest('.ai-run-pane__file-editor, .ai-session-history__search') !== null)
     )
   }
 
