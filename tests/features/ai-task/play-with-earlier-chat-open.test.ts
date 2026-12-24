@@ -153,14 +153,18 @@ describe('▶ today while the chat of an earlier day cannot be ended', () => {
     expect(days.notices()).toEqual([NOT_STARTED])
   })
 
-  test('1. the human task it is linked to is still timed: that one goes on', async () => {
-    app.humanRoutine('Write', 'tc-write')
+  test.each([
+    ['its note is named so', 'Write', {}],
+    ['its note has a title', 'weekly', { title: 'Write' }],
+  ])('1. the human task it is linked to is still timed, and %s: that one goes on', async (_why, name, more) => {
+    const human = `${TASKS}/${name}.md`
+    app.vault.note(human, { tags: ['task'], taskId: 'tc-write', ...days.daily(more) })
     app.linkedRoutine('Report', 'tc-report', 'Write')
-    const earlier = await days.startAndLeave('after the reply', WRITE)
+    const earlier = await days.startAndLeave('after the reply', human)
     await days.nextDay()
     await app.play(REPORT)
-    expect(days.timers()).toEqual(['Report 16 09:00', 'Write 16 09:00'])
-    expect(app.states()).toEqual({ Report: 'idle', Write: 'idle' })
+    expect(days.timers()).toEqual(['Report 16 09:00', `${name} 16 09:00`])
+    expect(app.states()).toEqual({ Report: 'idle', [name]: 'idle' })
     expect(days.logged()).toEqual([])
     expect(days.notices()).toEqual([WRITE_TIMED])
     expect(days.fronted).toEqual([earlier.id])

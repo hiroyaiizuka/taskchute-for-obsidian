@@ -7,6 +7,7 @@ import type { AiRunRecord } from '@/features/ai-task/types'
 import { RunningTasksService, type RunningTaskRecord } from '@/features/core/services/RunningTasksService'
 import type { TaskChutePluginLike } from '@/types'
 import { formatDate } from '@/utils/date'
+import { resolveTaskDisplayTitle } from '@/utils/taskDisplayTitle'
 import { stopTaskOfRun, type SessionTaskEndPlugin } from './sessionTaskEnd'
 
 /** Why the chat of an earlier day is left as it is, and today's AI with it. */
@@ -53,6 +54,7 @@ export async function endEarlierDayRun(
     const file = plugin.app.vault.getAbstractFileByPath(path)
     return file instanceof TFile ? plugin.app.metadataCache.getFileCache(file)?.frontmatter : undefined
   }
+  const titleOf = (path: string, name: string) => resolveTaskDisplayTitle(frontmatterOf(path), name) ?? name
   const readTimers = async (): Promise<RunningTaskRecord[]> => {
     // loadAll() takes a file it cannot read for one without timers; this throws.
     await service.findByInstanceOrPathStrict({ taskPath: run.taskPath })
@@ -63,9 +65,9 @@ export async function endEarlierDayRun(
     const link = readObsidianTaskLinkConfig(frontmatterOf(run.taskPath))
     const human = timers.find(({ instanceId, date, taskPath, taskTitle }) =>
       (instanceId !== undefined && instanceId === run.linkedInstanceId) ||
-      (link !== null && own.some((timer) => timer.date === date) && matchesObsidianTaskTitle(taskTitle, link) &&
+      (link !== null && own.some((timer) => timer.date === date) && matchesObsidianTaskTitle(titleOf(taskPath, taskTitle), link) &&
         readAiTaskConfig(frontmatterOf(taskPath)) === null))
-    if (human) return { runId: run.id, reason: 'human', human: human.taskTitle }
+    if (human) return { runId: run.id, reason: 'human', human: titleOf(human.taskPath, human.taskTitle) }
     const reply = lastReplyOf(run, manager, evenIfUsedToday)
     if (typeof reply === 'string') return { runId: run.id, reason: reply }
     const isKnown = own.length < 2 && own.every(({ startTime }) => Date.parse(startTime) <= reply)
