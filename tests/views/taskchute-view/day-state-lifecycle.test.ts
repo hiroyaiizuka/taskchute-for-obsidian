@@ -320,16 +320,19 @@ describe('TaskChuteView day-state lifecycle', () => {
     expect(dayStateService.saveDay).not.toHaveBeenCalled();
   });
 
-  test('getCurrentDayState lazily initialises cache without hitting loader', () => {
+  test('getCurrentDayState gives an empty day without reading, and the stored day is still read later', async () => {
     const { view, dayStateService } = createView();
+    dayStateService.loadDay.mockImplementationOnce(async () => createDayState({ hiddenRoutines: [{ path: 'stored' }] }));
 
     const state = view.getCurrentDayState();
     expect(state.hiddenRoutines).toEqual([]);
     expect(state.deletedInstances).toEqual([]);
-    expect(view['dayStateCache'].get('2025-01-01')).toBe(state);
-    expect(view['currentDayState']).toBe(state);
-    expect(view['currentDayStateKey']).toBe('2025-01-01');
     expect(dayStateService.loadDay).not.toHaveBeenCalled();
+
+    const read = await view.ensureDayStateForCurrentDate();
+    expect(read.hiddenRoutines).toEqual([{ path: 'stored' }]);
+    expect(view.getCurrentDayState()).toBe(read);
+    expect(view['currentDayStateKey']).toBe('2025-01-01');
   });
 
 

@@ -453,14 +453,8 @@ export default class TaskMutationService {
           deletedAt: timestamp,
           taskId,
         })
-        const hasExactDuplicateRecord = dayState.duplicatedInstances.some(
-          (entry) => entry.instanceId === inst.instanceId,
-        )
         dayState.duplicatedInstances = dayState.duplicatedInstances.filter(
-          (entry) =>
-            hasExactDuplicateRecord
-              ? entry.instanceId !== inst.instanceId
-              : entry.originalPath !== inst.task.path,
+          (entry) => entry.instanceId !== inst.instanceId,
         )
       } else if (!inst.task.isRoutine) {
         const hasValidPath = typeof inst.task.path === 'string' && inst.task.path.length > 0
@@ -661,6 +655,16 @@ export default class TaskMutationService {
   isDuplicatedTask(inst: TaskInstance): boolean {
     const dayState = this.host.getCurrentDayState()
     return dayState.duplicatedInstances.some((entry) => entry.instanceId === inst.instanceId)
+  }
+
+  /** Whether deleting this row also moves its note to the trash. */
+  deletionTrashesNote(inst: TaskInstance): boolean {
+    return (
+      !inst.task.isRoutine &&
+      inst.task.file instanceof TFile &&
+      !this.isDuplicatedTask(inst) &&
+      !this.host.taskInstances.some((row) => row !== inst && row.task?.path === inst.task.path)
+    )
   }
 
   async syncDuplicateSlotWithScheduledTime(

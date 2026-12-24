@@ -1,6 +1,7 @@
 import type { SectionModule } from "../types"
 import { logBackupSection } from "./logBackup"
 import { goalSection } from "./goal"
+import { desiredEndSection } from "./desiredEnd"
 import { projectCandidateSection } from "./projectCandidate"
 import { reviewTemplateSection } from "./reviewTemplate"
 import { storageSection } from "./storage"
@@ -19,6 +20,7 @@ export function everydaySections(): SectionModule[] {
     reviewTemplateSection,
     projectCandidateSection,
     goalSection,
+    desiredEndSection,
   ]
 }
 

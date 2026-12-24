@@ -17,16 +17,12 @@ import { ProjectInstructionsStore } from '@/features/project/instructions/Projec
 import type { ProjectEditValue } from '@/features/project/instructions/ui/ProjectEditModal'
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
 import { startProjectSession } from '@/features/goal/goalSession'
+import { aiRow } from '@tests/support/obsidianMenu'
 
 jest.mock('obsidian', () => ({
   ...jest.requireActual('obsidian'),
   FileSystemAdapter: class {},
-  Scope: class {
-    escape?: () => boolean
-    register(_modifiers: string[], key: string, run: () => boolean) {
-      if (key === 'Escape') this.escape = run
-    }
-  },
+  Menu: jest.requireActual('@tests/support/obsidianMenu').FakeMenu,
 }))
 jest.mock('@/features/ai-task/services/detectAgentCli', () => ({
   createAgentCliDetector: () => ({ detect: async () => true }),
@@ -481,9 +477,8 @@ describe('openProjectInstructionsEditor: the window that picks the AI', () => {
     jest.spyOn(ProjectInstructionsStore.prototype, 'read').mockResolvedValue('指示')
     const save = jest.spyOn(ProjectInstructionsStore.prototype, 'save').mockResolvedValue(null)
     const opened = jest.spyOn(ProjectEditModal.prototype, 'openWithFocus')
-    const keymap = { pushScope: jest.fn(), popScope: jest.fn() }
     const plugin = {
-      app: Object.assign(v.app, { keymap }),
+      app: v.app,
       settings: { aiTaskEnabled: true, aiTaskEnabledHosts: ['antigravity'] },
       pathManager: {
         getTaskFolderPath: () => 'Tasks', getProjectFolderPath: () => 'Projects', getAiLogsPath: () => '', getAiLogsMonthPath: () => '',
@@ -502,25 +497,24 @@ describe('openProjectInstructionsEditor: the window that picks the AI', () => {
     /** Opens the window and clicks the one AI twice, as an impatient hand does. */
     const pick = async () => {
       await openPicker()
-      const row = document.querySelector<HTMLButtonElement>('[data-ai-start="antigravity"]')!
+      const row = aiRow('antigravity')
       row.click()
       row.click()
       await settle()
     }
-    return { modal, draft, save, keymap, openPicker, pick }
+    return { modal, draft, save, openPicker, pick }
   }
 
-  // Obsidian answers Escape through its key scopes, and its "×" calls close().
-  test.each(['Escape in a key scope', 'close()', 'a click on the backdrop'])('%s closes the window alone; a pick then saves and starts', async route => {
-    const { modal, draft, save, keymap, openPicker, pick } = await openWithAi()
+  test.each(['Escape', 'close()', 'a click on the backdrop'])('%s closes the window alone; a pick then saves and starts', async route => {
+    const { modal, draft, save, openPicker, pick } = await openWithAi()
     await openPicker()
-    expect(document.querySelector('.ai-launch-picker')).not.toBeNull()
-    expect(document.querySelector('[data-mode]')).toBeNull()
+    expect(document.querySelector('body > .menu')).not.toBeNull()
+    expect(document.querySelector('.menu-item[data-icon="play"]')).toBeNull()
     if (route === 'close()') modal.close()
     else if (route === 'a click on the backdrop') modal.containerEl.querySelector<HTMLElement>('.modal-bg')!.click()
-    else expect(keymap.pushScope.mock.calls[0]?.[0].escape()).toBe(false)
+    else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await settle()
-    expect(document.querySelector('.ai-launch-picker')).toBeNull()
+    expect(document.querySelector('body > .menu')).toBeNull()
     expect(draft.isConnected).toBe(true)
     expect(draft.value).toBe('Keep me')
     expect(save).not.toHaveBeenCalled()

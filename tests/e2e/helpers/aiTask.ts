@@ -1,6 +1,6 @@
 import fs from "node:fs"
 import path from "node:path"
-import { test, type Locator, type Page } from "@playwright/test"
+import { expect, test, type Locator, type Page } from "@playwright/test"
 import { readJsonFile } from "./readJsonFile"
 
 // Helpers for the AI task specs. The plugin internals they reach (license
@@ -79,21 +79,14 @@ export async function activateProLicense(page: Page): Promise<void> {
   }, PLUGIN_ID)
 }
 
-export async function enableAiTasks(
-  page: Page,
-  claudePath: string,
-  runMode: "headless" | "terminal" = "headless",
-): Promise<void> {
+export async function enableAiTasks(page: Page, claudePath: string): Promise<void> {
   await page.evaluate(
-    ([id, claude, mode]) => {
+    ([id, claude]) => {
       const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
       plugin.settings.aiTaskEnabled = true
-      // Headless by default: the run is a plain child process, no terminal
-      // broker. Recordings ask for the terminal, which is what users see.
-      plugin.settings.aiTaskRunMode = mode
       plugin.settings.aiTaskClaudePath = claude
     },
-    [PLUGIN_ID, claudePath, runMode] as const,
+    [PLUGIN_ID, claudePath] as const,
   )
   await activateProLicense(page)
   await page.waitForFunction(
@@ -178,7 +171,11 @@ export async function createLinkedPair(page: Page): Promise<LinkedPair> {
 
 export async function openTaskChute(page: Page): Promise<void> {
   await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-taskchute-view`)
-  await page.locator(".taskchute-view-root").waitFor()
+  // For a moment there can be a second one, not shown: an AI task that is due starts in a tab of its own.
+  await expect(async () => {
+    await expect(page.locator(".taskchute-view-root")).toHaveCount(1, { timeout: 1_000 })
+    await expect(page.locator(".taskchute-view-root")).toBeVisible({ timeout: 100 })
+  }).toPass({ timeout: 30_000 })
 }
 
 /** The row of the task note at `taskPath` (the first instance, if several). */

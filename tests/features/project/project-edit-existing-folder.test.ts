@@ -11,13 +11,12 @@ import { openProjectInstructionsEditor } from '@/features/project/instructions/o
 import { startProjectSession } from '@/features/goal/goalSession'
 import { initializeLocaleManager } from '@/i18n'
 import { laggingVault } from './instructions/laggingVault'
+import { aiRow } from '@tests/support/obsidianMenu'
 
 jest.mock('obsidian', () => ({
   ...jest.requireActual('obsidian'),
   FileSystemAdapter: class {},
-  Scope: class {
-    register() {}
-  },
+  Menu: jest.requireActual('@tests/support/obsidianMenu').FakeMenu,
 }))
 jest.mock('@/features/ai-task/services/detectAgentCli', () => ({
   createAgentCliDetector: () => ({ detect: async () => true }),
@@ -46,8 +45,6 @@ const flush = async () => {
 
 function setup(initial: Record<string, string>, options: { licensed?: boolean } = {}) {
   const vault = laggingVault({ [SITE]: NOTE, ...initial })
-  const keymap = { pushScope: jest.fn(), popScope: jest.fn() }
-  Object.assign(vault.app, { keymap })
   const plugin = {
     app: vault.app,
     settings: { aiTaskEnabled: true, aiTaskEnabledHosts: ['antigravity'], goalFeatureEnabled: true, goalsFolder: 'Goals' },
@@ -156,7 +153,7 @@ describe('edit dialog: existing unlinked room AGENTS.md protection', () => {
     await open()
     document.querySelector<HTMLButtonElement>('.project-edit-ai')!.click()
     await flush()
-    document.querySelector<HTMLButtonElement>('[data-ai-start="antigravity"]')!.click()
+    aiRow('antigravity').click()
     await flush()
 
     expect(document.querySelector('.project-edit-modal')).toBeNull()
@@ -188,7 +185,7 @@ describe('edit dialog: existing unlinked room AGENTS.md protection', () => {
     await open()
     document.querySelector<HTMLButtonElement>('.project-edit-ai')!.click()
     await flush()
-    document.querySelector<HTMLButtonElement>('[data-ai-start="antigravity"]')!.click()
+    aiRow('antigravity').click()
     await flush()
 
     expect(names).toEqual(['プロジェクトの壁打ち：Site'])
@@ -366,7 +363,7 @@ describe('edit dialog: existing unlinked room AGENTS.md protection', () => {
     await open()
     document.querySelector<HTMLButtonElement>('.project-edit-ai')!.click()
     await flush()
-    document.querySelector<HTMLButtonElement>('[data-ai-start="antigravity"]')!.click()
+    aiRow('antigravity').click()
     await flush()
 
     expect(document.querySelector('.project-edit-modal')).toBeNull()

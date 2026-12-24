@@ -1,10 +1,11 @@
 import { Notice, App, TFile } from 'obsidian'
+import { REOPENED_AT_KEY } from '@/features/project/board/taskBoardModel'
 import { HeatmapService } from '@/features/log/services/HeatmapService'
 import type { TaskInstance, TaskChutePluginLike } from '@/types'
 import type { SectionConfigService } from '@/services/SectionConfigService'
 import { DayStateUnreadableError } from '@/services/dayState/DayStateUnreadableError'
 import type { ScopedTranslator } from '@/i18n'
-import { timerSelector, TimerWriteUnconfirmedError, type RunningTaskDeletion } from './RunningTasksService'
+import { timerSaveErrorMessage, timerSelector, TimerWriteUnconfirmedError, type RunningTaskDeletion } from './RunningTasksService'
 
 export interface CrossDayStartPayload {
   instance: TaskInstance
@@ -189,9 +190,8 @@ export class TaskExecutionService {
       } catch {
         /* rollback re-render is best effort */
       }
-      new Notice(error instanceof TimerWriteUnconfirmedError
-        ? this.host.tv('notices.timerWriteUnconfirmed', 'Could not confirm the timer change. Reload before retrying.')
-        : this.host.tv('notices.taskStartFailed', 'Failed to start task'))
+      new Notice(timerSaveErrorMessage((key, fallback) => this.host.tv(key, fallback), error)
+        ?? this.host.tv('notices.taskStartFailed', 'Failed to start task'))
       return false
     }
   }
@@ -248,26 +248,11 @@ export class TaskExecutionService {
       )
       await this.host.executionLogService.saveTaskLog(inst, durationSec)
 
-      // Remove reminder schedule for completed task
-      this.host.plugin.reminderManager?.onTaskComplete(
-        inst.task.path,
-        this.host.isDuplicateInstance?.(inst) === true ? inst.instanceId : undefined,
-      )
+      this.endReminder(inst)
 
-      const heatmap = new HeatmapService({
-        app: this.host.app,
-        pathManager: this.host.plugin.pathManager,
-        settings: this.host.plugin.settings,
-      })
-      try {
-        const start = inst.startTime || new Date()
-        const yyyy = start.getFullYear()
-        const mm = String(start.getMonth() + 1).padStart(2, '0')
-        const dd = String(start.getDate()).toString().padStart(2, '0')
-        await heatmap.updateDailyStats(`${yyyy}-${mm}-${dd}`)
-      } catch {
-        /* ignore heatmap failure */
-      }
+      await this.countAfterPutBack(inst)
+
+      await this.updateHeatmap(inst)
 
       this.host.sortTaskInstancesByTimeOrder()
       try {
@@ -306,6 +291,55 @@ export class TaskExecutionService {
       return completed
     } finally {
       this.stopping.delete(inst)
+    }
+  }
+
+  /** What a finished run needs besides its log, also when it was not timed. */
+  async afterCompleted(inst: TaskInstance): Promise<void> {
+    this.endReminder(inst)
+    await this.countAfterPutBack(inst)
+    await this.updateHeatmap(inst)
+  }
+
+  /**
+   * A task put back on the project screen counts only runs after that. One done
+   * since with an earlier time given counts too, so the mark goes.
+   */
+  private async countAfterPutBack(inst: TaskInstance): Promise<void> {
+    const file = this.host.app.vault.getAbstractFileByPath(inst.task.path)
+    const reopened: unknown = inst.task.frontmatter?.[REOPENED_AT_KEY]
+    if (!(file instanceof TFile) || typeof reopened !== 'string' || !inst.stopTime) return
+    if (inst.stopTime.getTime() > Date.parse(reopened)) return
+    try {
+      await this.host.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+        if (frontmatter[REOPENED_AT_KEY] === reopened) delete frontmatter[REOPENED_AT_KEY]
+      })
+    } catch (error) {
+      console.warn('[TaskExecutionService] Could not clear when the task was put back', error)
+    }
+  }
+
+  private endReminder(inst: TaskInstance): void {
+    this.host.plugin.reminderManager?.onTaskComplete(
+      inst.task.path,
+      this.host.isDuplicateInstance?.(inst) === true ? inst.instanceId : undefined,
+    )
+  }
+
+  private async updateHeatmap(inst: TaskInstance): Promise<void> {
+    const heatmap = new HeatmapService({
+      app: this.host.app,
+      pathManager: this.host.plugin.pathManager,
+      settings: this.host.plugin.settings,
+    })
+    try {
+      const start = inst.startTime || new Date()
+      const yyyy = start.getFullYear()
+      const mm = String(start.getMonth() + 1).padStart(2, '0')
+      const dd = String(start.getDate()).toString().padStart(2, '0')
+      await heatmap.updateDailyStats(`${yyyy}-${mm}-${dd}`)
+    } catch {
+      /* ignore heatmap failure */
     }
   }
 }

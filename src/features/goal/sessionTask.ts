@@ -12,7 +12,7 @@ import { waitForIndexed } from './GoalLinks'
 import { watchSessionTaskEnds, type SessionTaskEndPlugin } from './sessionTaskEnd'
 
 /** What a TaskChute view offers for starting a session as its task. */
-interface SessionTaskView {
+export interface SessionTaskView {
   startPickedAiTask(file: TFile, path: string, taskId: string, choice: AiSessionLaunchChoice): Promise<AiTaskStartOutcome>
   reloadTasksAndRestore(options?: { runBoundaryCheck?: boolean; queueIfInProgress?: boolean }): Promise<void>
   settleInterruptedAiRunTimers(taskPath: string): Promise<void>
@@ -100,7 +100,7 @@ export async function startSessionTask(
 }
 
 /** The note's taskId once Obsidian has read it as an AI task. */
-async function indexedTaskId(app: App, note: TFile): Promise<string | null> {
+export async function indexedTaskId(app: App, note: TFile): Promise<string | null> {
   const read = () => {
     const frontmatter = app.metadataCache.getFileCache(note)?.frontmatter
     return readAiTaskConfig(frontmatter) ? extractTaskIdFromFrontmatter(frontmatter) ?? null : null

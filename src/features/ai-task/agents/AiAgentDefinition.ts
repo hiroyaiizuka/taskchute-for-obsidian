@@ -119,7 +119,17 @@ export interface AiDefaultModelSource {
   join(...parts: string[]): string
 }
 
-export interface AiAgentDefinition {
+/** What it takes to find a program on this computer (BinaryLocator). */
+export interface LocatableProgram {
+  /** The command's name on PATH. A fixed value, never taken from a task. */
+  command: string
+  homeBinDirs?: readonly string[]
+  windows: AiAgentWindowsInstall
+  /** The setting that holds a path chosen by hand, when there is one. */
+  pathSetting?: { key: AiCliPathSettingKey }
+}
+
+export interface AiAgentDefinition extends LocatableProgram {
   /** The `ai_task_host` value in task notes. Never change it once released. */
   id: AiTaskHost
   label: AiAgentLabel<ScopedKey<'taskChuteView'>>
@@ -168,8 +178,6 @@ export interface AiAgentDefinition {
    * its own, skip-permissions lets it do anything. Written to the task note.
    */
   execModes: Readonly<Record<AiExecModeId, readonly string[]>>
-  /** What auto mode does for this agent, when that needs saying (shown in auto mode, dismissible). */
-  autoModeNote?: AiAgentLabel<ScopedKey<'taskChuteView'>>
   /** Older spellings still found in notes, read as the mode they stand for and kept as written. */
   legacyExecModes?: readonly { mode: AiExecModeId; tokens: readonly string[] }[]
   /**

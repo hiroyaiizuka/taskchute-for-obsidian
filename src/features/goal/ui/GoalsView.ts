@@ -1,12 +1,9 @@
+import { chatScreenChanged, type ChatScope } from '@/features/ai-task/chat/chatScreen'
 import { viewIconId } from '@/ui/viewIcons'
 import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
 import { ItemView, Menu, Notice, TFile, setIcon, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOALS, type TaskChutePluginLike } from '@/types'
-import { resumeSessionTask } from '../resumeSessionTask'
-import { AiRunPaneController } from '@/features/ai-task/ui/AiRunPaneController'
-import { createTerminalViewAdapter } from '@/features/ai-task/ui/TerminalViewAdapter'
-import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
 import { GoalNameTakenError, GoalRepository, type GoalNote } from '../GoalRepository'
 import { buildGoalTree, formatDue, type GoalTreeNode} from '../GoalTreeModel'
@@ -21,12 +18,9 @@ import { startGoalSession } from '../goalSession'
 import { renderGoalDetail } from './GoalDetailPanel'
 import { goalNoteCandidates } from '@/ui/task/aiTaskLinkCandidates'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
-import { RememberedAiRuns } from './RememberedAiRuns'
 import { confirmAndDeleteGoal } from './deleteGoal'
 import { createDragGrip } from './dragGrip'
 
-/** The sessions the goal screen showed, kept on the device (RememberedAiRuns). */
-export const GOALS_RUNS_STORAGE_KEY = 'taskchute-plus.goals-runs.v1'
 
 interface GoalsViewState {
   goal?: string
@@ -54,11 +48,8 @@ export class GoalsView extends ItemView {
   private drawnPath: string | null = null
   private bodyEl: HTMLElement | null = null
   private detailEl: HTMLElement | null = null
-  private aiPaneEl: HTMLElement | null = null
-  private aiPane: AiRunPaneController | null = null
   private readonly disposers = new Set<() => void>()
   private closed = false
-  private readonly rememberedRuns = new RememberedAiRuns(() => this.app, GOALS_RUNS_STORAGE_KEY, () => this.plugin.aiTaskManager)
   /** Goals closed in the list; every goal starts open. */
   private readonly collapsed = new Set<string>()
   /** On a narrow screen: the chosen goal instead of the list. */
@@ -138,7 +129,6 @@ export class GoalsView extends ItemView {
     this.containerEl.addClass('goals-view')
     this.contentEl.empty()
     this.bodyEl = this.contentEl.createDiv({ cls: 'goals-view__main' })
-    this.aiPaneEl = this.contentEl.createDiv({ cls: 'ai-pane-container goals-view__ai-pane' })
     const schedule = () => this.scheduleRefresh()
     this.registerEvent(this.app.metadataCache.on('changed', schedule))
     this.registerEvent(
@@ -169,53 +159,28 @@ export class GoalsView extends ItemView {
       doc.addEventListener('keyup', later)
     })
     this.refresh()
-    // A session it showed that is still running comes back under it.
-    this.app.workspace.onLayoutReady(() => this.restoreAiPane())
     await Promise.resolve()
   }
 
   async onClose(): Promise<void> {
     this.closed = true
-    aiPickerWithin(this.contentEl)?.(false)
+    aiPickerWithin(this.contentEl)?.()
     window.clearTimeout(this.refreshTimer)
     this.drag.cancel()
-    this.aiPane?.unmount()
-    this.aiPane = null
     for (const dispose of [...this.disposers]) dispose()
     this.disposers.clear()
     this.containerEl.empty()
     await Promise.resolve()
   }
 
+  /** The chats about the goal shown. */
+  chatScope(): ChatScope {
+    return { has: ({ goal }) => goal !== undefined && goal === this.drawnPath }
+  }
+
   /** Called when the goal setting changes (viewNotifications). */
   onGoalFeatureSettingsChanged(): void {
     this.scheduleRefresh()
-  }
-
-  /** Shows a session (startGoalSession) in the terminal under the screen. */
-  showAgentRun(runId: string): void {
-    this.rememberedRuns.remember(runId)
-    this.mountAiPane()?.openRun(runId)
-  }
-
-  /** × on a finished session's tab without a dialog (LEV-459); false when this view does not show it. */
-  closeFinishedAiRunTab(runId: string): boolean {
-    return this.aiPane?.closeFinishedRun(runId) ?? false
-  }
-
-  /** AI turned off (or Pro gone): the pane's manager is disposed, so the pane goes too. */
-  onAiTaskSettingsChanged(): void {
-    if (!this.plugin.aiTaskManager && this.aiPane) {
-      this.aiPane.unmount()
-      this.aiPane = null
-    }
-    this.restoreAiPane()
-  }
-
-  private restoreAiPane(): void {
-    if (this.closed || !this.plugin.aiTaskManager || this.aiPane) return
-    const shown = this.rememberedRuns.toShow()
-    if (shown) this.mountAiPane()?.openRun(shown)
   }
 
   private scheduleRefresh(): void {
@@ -301,7 +266,10 @@ export class GoalsView extends ItemView {
     this.detailEl = detail
     // The same goal keeps its place on the right; another starts at its top.
     const keepDetail = selected.file.path === this.drawnPath ? detailScroll : 0
-    this.drawnPath = selected.file.path
+    if (this.drawnPath !== selected.file.path) {
+      this.drawnPath = selected.file.path
+      chatScreenChanged(this.app)
+    }
     void this.renderDetail(detail, repository, goals, selected, token).then(() => {
       if (token !== this.renderToken || this.closed) return
       detail.scrollTop = keepDetail
@@ -632,35 +600,6 @@ export class GoalsView extends ItemView {
       new Notice(describe?.(error) ?? t('goals.notices.editFailed', 'Could not save the goal.'))
       throw error
     }
-  }
-
-  private mountAiPane(): AiRunPaneController | null {
-    if (this.aiPane) return this.aiPane
-    const manager = this.plugin.aiTaskManager
-    if (!manager || !this.aiPaneEl) return null
-    const app = this.app as unknown as {
-      saveLocalStorage?: (key: string, data: unknown) => void
-      loadLocalStorage?: (key: string) => unknown
-    }
-    this.aiPane = new AiRunPaneController({
-      tv: (key, fallback, vars) => t(`taskChuteView.${key}`, fallback, vars),
-      manager,
-      createTerminalAdapter: () => createTerminalViewAdapter({ windowsPty: manager.getTerminalWindowsPty?.() }),
-      registerManagedDisposer: (cleanup) => {
-        this.disposers.add(cleanup)
-        return () => {
-          this.disposers.delete(cleanup)
-        }
-      },
-      confirm: (options) => showConfirmModal(this.app, options),
-      saveLocalStorage: (key, value) => app.saveLocalStorage?.(key, value),
-      loadLocalStorage: (key) => app.loadLocalStorage?.(key) ?? null,
-      // Sessions the pane opens itself (history, +, split) come back too.
-      onRunShown: (runId) => this.rememberedRuns.remember(runId),
-      resumeSessionTask: (item) => resumeSessionTask(this.plugin, item, VIEW_TYPE_GOALS),
-    })
-    this.aiPane.mount(this.aiPaneEl)
-    return this.aiPane
   }
 }
 

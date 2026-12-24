@@ -30,6 +30,14 @@ export interface AgentSessionPageRequest {
   query?: string
   /** true lists only archived sessions; false only the others. */
   archived?: boolean
+  /** Lists only these (see sessionArchiveKey), whatever folder they ran in. */
+  only?: ReadonlySet<string>
+  /** Lists these too, whatever folder they ran in. */
+  also?: ReadonlySet<string>
+  /** What the sessions are called in the list, where it is not their own title. */
+  names?: ReadonlyMap<string, string>
+  /** Leaves these out. */
+  except?: ReadonlySet<string>
   /** Where the previous page stopped; omit for the first page. */
   cursor?: number
   limit?: number
@@ -168,13 +176,15 @@ export class AgentSessionHistory {
     const items: AgentSessionListItem[] = []
     for (let index = request.cursor ?? 0; index < this.sessions.length; index += 1) {
       const { file, updatedAt } = this.sessions[index]
-      const archived = this.archive.has(sessionArchiveKey(file.host, file.id))
+      const key = sessionArchiveKey(file.host, file.id)
+      const archived = this.archive.has(key)
       if (archived !== (request.archived ?? false)) continue
+      if (request.except?.has(key) || request.only?.has(key) === false) continue
       const summary = await this.summarize(file)
-      if (!summary || !isInsideFolder(summary.cwd, request.folder)) continue
+      if (!summary || (!request.only && !request.also?.has(key) && !isInsideFolder(summary.cwd, request.folder))) continue
       let matchText: string | undefined
       if (words.length > 0) {
-        const match = await this.search(file, summary, words)
+        const match = await this.search(file, summary, words, request.names?.get(key))
         if (!match) continue
         matchText = match.snippet
       }
@@ -288,15 +298,16 @@ export class AgentSessionHistory {
   }
 
   /**
-   * Whether every word is in the session's title or its conversation, and the
+   * Whether every word is in the session's title, its name or its conversation, and the
    * text around the first word found in the conversation.
    */
   private async search(
     file: AgentSessionFile,
     summary: AgentSessionSummary,
     words: readonly string[],
+    name = '',
   ): Promise<{ snippet?: string } | null> {
-    const known = [summary.title, summary.firstText ?? '', summary.lastText ?? ''].join('\n').toLowerCase()
+    const known = [name, summary.title, summary.firstText ?? '', summary.lastText ?? ''].join('\n').toLowerCase()
     const conversation = await this.conversation(file)
     const lower = conversation?.lower ?? ''
     if (!words.every((word) => known.includes(word) || lower.includes(word))) return null

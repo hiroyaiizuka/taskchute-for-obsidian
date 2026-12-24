@@ -16,8 +16,11 @@ type Label = (key: ScopedKey<'taskChuteView'>, fallback: string) => string
 export function navigationItems(
   settings: Pick<TaskChuteSettings, 'goalFeatureEnabled' | 'recipeFeatureEnabled'>,
   label: Label,
+  /** Whether there are Bots to go to (hasBots). */
+  withBots = false,
 ): NavigationItem[] {
   return [
+    ...(withBots ? [{ key: 'bots' as const, label: label('navigation.bots', 'Bot'), icon: VIEW_EMOJI.bots }] : []),
     { key: 'routine', label: label('navigation.routine', 'Routine'), icon: '🔄' },
     { key: 'review', label: label('navigation.review', 'Review'), icon: '📋' },
     { key: 'log', label: label('navigation.log', 'Log'), icon: '📊' },

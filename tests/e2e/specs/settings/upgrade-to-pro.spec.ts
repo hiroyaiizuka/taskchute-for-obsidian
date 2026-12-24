@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, taskRow, todayKey, writeFakeClaude } from "../../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, taskRow, todayKey } from "../../helpers/aiTask"
+import { writeFakeAgent } from "../../helpers/fakeAgent"
 
 // LEV-432: without a license, AI entry points say "Upgrade to TaskChute Plus
 // Pro" — in the add-task modal, the ⚙ "Change task type", and (closable) in
@@ -107,9 +108,9 @@ test("without a license, the AI entry points offer Pro instead", async ({ obsidi
   ).toBe(true)
 })
 
-test("with a license, nothing changes", async ({ obsidian }, testInfo) => {
+test("with a license, nothing changes", async ({ obsidian, home }) => {
   const { page } = obsidian
-  await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed"))
+  await enableAiTasks(page, writeFakeAgent(home!).cli)
   await setUp(page)
   const add = await openAddTask(page)
   await expect(add.locator(".task-type-option--pro")).toHaveCount(0)

@@ -42,6 +42,8 @@ export interface CommentsWindowOptions {
    */
   kind: 'window' | 'drawer' | 'popover'
   title: string
+  /** In place of the title, a switch between two lists. */
+  switcher?: { options: ReadonlyArray<{ id: string; label: string }>; selected: string; onSelect: (id: string) => void }
   /** "3 comments", or empty for none. */
   count: string
   label: string
@@ -75,7 +77,8 @@ export function createCommentsWindow(parent: HTMLElement, options: CommentsWindo
   const head = el.createDiv({ cls: 'taskchute-day-comments-window__head' })
   if (options.kind === 'drawer') head.createDiv({ cls: 'taskchute-day-comments-window__handle', attr: { 'aria-hidden': 'true' } })
   const title = head.createDiv({ cls: 'taskchute-day-comments-window__title' })
-  title.createSpan({ cls: 'taskchute-day-comments-window__title-text', text: options.title })
+  if (options.switcher) createSwitcher(title, options.title, options.switcher)
+  else title.createSpan({ cls: 'taskchute-day-comments-window__title-text', text: options.title })
   if (options.count) title.createSpan({ cls: 'taskchute-day-comments-window__count', text: options.count })
   const close = head.createEl('button', {
     cls: 'clickable-icon taskchute-day-comments-window__close',
@@ -94,6 +97,19 @@ export function createCommentsWindow(parent: HTMLElement, options: CommentsWindo
   })
   if (options.kind === 'drawer') enableSwipeToClose(el, head, options.onClose)
   return { el, body, composer }
+}
+
+function createSwitcher(parent: HTMLElement, label: string, switcher: NonNullable<CommentsWindowOptions['switcher']>): void {
+  const group = parent.createDiv({ cls: 'ai-board-view-switch', attr: { role: 'group', 'aria-label': label } })
+  for (const option of switcher.options) {
+    const selected = option.id === switcher.selected
+    const button = group.createEl('button', {
+      cls: `ai-board-view-switch__segment${selected ? ' is-active' : ''}`,
+      text: option.label,
+      attr: { type: 'button', 'aria-pressed': String(selected) },
+    })
+    button.addEventListener('click', () => switcher.onSelect(option.id))
+  }
 }
 
 /**

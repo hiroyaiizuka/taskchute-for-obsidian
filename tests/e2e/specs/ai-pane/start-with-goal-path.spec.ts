@@ -2,8 +2,8 @@ import fs from "node:fs"
 import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, taskRow, todayKey, writeNodeCli } from "../../helpers/aiTask"
-import { readJsonFile } from "../../helpers/readJsonFile"
+import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, taskRow, todayKey } from "../../helpers/aiTask"
+import { writeFakeAgent } from "../../helpers/fakeAgent"
 
 // LEV-425: an AI task linked to a goal — here through its project — starts
 // with the goal path: each goal's purpose and success line, top-down. The run
@@ -102,21 +102,10 @@ function runLog(vaultDir: string): string | null {
   return null
 }
 
-test("an AI task with an inherited goal starts with the goal path, and the log records it", async ({ obsidian }, testInfo) => {
+test("an AI task with an inherited goal starts with the goal path, and the log records it", async ({ obsidian, home }) => {
   const { page, vaultDir } = obsidian
-  const argvFile = testInfo.outputPath("argv.json")
-  const init = `{"type":"system","subtype":"init","session_id":"e2e","model":"fake"}`
-  const result = `{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"e2e"}`
-  const cli = writeNodeCli(
-    testInfo.outputPath("bin"),
-    "claude-argv",
-    [
-      `require("node:fs").writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)))`,
-      `console.log(${JSON.stringify(init)})`,
-      `setTimeout(() => { console.log(${JSON.stringify(result)}); process.exit(0) }, 300)`,
-    ].join("\n"),
-  )
-  await enableAiTasks(page, cli)
+  const agent = writeFakeAgent(home!)
+  await enableAiTasks(page, agent.cli)
   await setUpGoalTask(page, "Write the sign-up page copy.")
 
   // The settings show the path in a folded field; opening it explains it.
@@ -136,9 +125,8 @@ test("an AI task with an inherited goal starts with the goal path, and the log r
   await page.keyboard.press("Escape")
 
   await taskRow(page, TASK_PATH).locator(".play-stop-button").click()
-  await expect.poll(() => fs.existsSync(argvFile), { timeout: 15_000 }).toBe(true)
-  const argv = await readJsonFile<string[]>(argvFile)
-  const prompt = argv[argv.length - 1]
+  await expect.poll(() => agent.messages().length, { timeout: 15_000 }).toBe(1)
+  const [prompt] = agent.messages()
   expect(prompt.startsWith("# Goal path")).toBe(true)
   expect(prompt).toContain("## 1. Launch the course")
   expect(prompt).toContain("Purpose: Teach small-business owners to run their day with TaskChute.")
@@ -147,28 +135,18 @@ test("an AI task with an inherited goal starts with the goal path, and the log r
   expect(prompt).toContain(`Note: ${path.join(vaultDir, GOALS, "Get students.md")}`)
   expect(prompt.indexOf("Get students")).toBeLessThan(prompt.indexOf("Write the sign-up page copy."))
 
+  // The log is written when the task ends.
+  await taskRow(page, TASK_PATH).locator(".play-stop-button").click()
   await expect.poll(() => runLog(vaultDir), { timeout: 15_000 }).toContain("prompt_goal_notes:")
   const log = runLog(vaultDir)!
   expect(log).toContain('  - "Goals/Launch the course.md"\n  - "Goals/Get students.md"')
   expect(log).toContain("prompt_context_truncated: false")
 })
 
-// Needs the real Claude Code and an account; run with TASKCHUTE_E2E_REAL_CLAUDE=1.
-test("a goal chosen in the add-task dialog opens the new AI task's first prompt", async ({ obsidian }, testInfo) => {
+test("a goal chosen in the add-task dialog opens the new AI task's first prompt", async ({ obsidian, home }) => {
   const { page } = obsidian
-  const argvFile = testInfo.outputPath("argv.json")
-  const init = `{"type":"system","subtype":"init","session_id":"e2e","model":"fake"}`
-  const result = `{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"e2e"}`
-  const cli = writeNodeCli(
-    testInfo.outputPath("bin"),
-    "claude-argv",
-    [
-      `require("node:fs").writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)))`,
-      `console.log(${JSON.stringify(init)})`,
-      `setTimeout(() => { console.log(${JSON.stringify(result)}); process.exit(0) }, 300)`,
-    ].join("\n"),
-  )
-  await enableAiTasks(page, cli)
+  const agent = writeFakeAgent(home!)
+  await enableAiTasks(page, agent.cli)
   // The goals only; the task is made in the dialog (feedback ⑦).
   await setUpGoalTask(page, "unused")
   await page.locator(".taskchute-view-root .add-task-button").click()
@@ -185,15 +163,15 @@ test("a goal chosen in the add-task dialog opens the new AI task's first prompt"
 
   const created = `${TASK_FOLDER}/Write the welcome mail.md`
   await taskRow(page, created).locator(".play-stop-button").click()
-  await expect.poll(() => fs.existsSync(argvFile), { timeout: 15_000 }).toBe(true)
-  const argv = await readJsonFile<string[]>(argvFile)
-  const prompt = argv[argv.length - 1]
+  await expect.poll(() => agent.messages().length, { timeout: 15_000 }).toBe(1)
+  const [prompt] = agent.messages()
   expect(prompt.startsWith("# Goal path")).toBe(true)
   expect(prompt).toContain("## 1. Launch the course")
   expect(prompt).toContain("## 2. Get students")
   expect(prompt.indexOf("Get students")).toBeLessThan(prompt.indexOf("Write the welcome mail for new students."))
 })
 
+// Needs the real Claude Code and an account; run with TASKCHUTE_E2E_REAL_CLAUDE=1.
 test("the real Claude Code can say what the goal is for, from the first prompt alone", async ({ obsidian }) => {
   test.skip(process.env.TASKCHUTE_E2E_REAL_CLAUDE !== "1", "set TASKCHUTE_E2E_REAL_CLAUDE=1 to run against the real CLI")
   test.setTimeout(180_000)
@@ -209,10 +187,10 @@ test("the real Claude Code can say what the goal is for, from the first prompt a
     page.evaluate((id) => {
       const plugin = window.app.plugins.plugins[id] as {
         aiTaskManager?: {
-          getRuns(): Array<{ status: string; events: Array<{ kind: string; text?: string }> }>
+          getRuns(): Array<{ events: Array<{ kind: string; text?: string }> }>
         }
       }
-      const run = plugin.aiTaskManager?.getRuns().find((candidate) => candidate.status === "succeeded")
+      const run = plugin.aiTaskManager?.getRuns()[0]
       return run?.events.filter((event) => event.kind === "assistant-text" || event.kind === "result").map((event) => event.text ?? "").join("\n") ?? ""
     }, PLUGIN_ID)
   await expect.poll(answer, { timeout: 150_000, intervals: [2_000] }).toMatch(/small[- ]business|TaskChute/i)

@@ -1,9 +1,8 @@
-import fs from "node:fs"
 import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, taskRow, todayKey, writeNodeCli } from "../../helpers/aiTask"
-import { readJsonFile } from "../../helpers/readJsonFile"
+import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, taskRow, todayKey } from "../../helpers/aiTask"
+import { writeFakeAgent } from "../../helpers/fakeAgent"
 
 // LEV-430: a task with a goal is asked to end its final report with how far
 // the work moved toward the goal's success line — through the recipe's
@@ -103,24 +102,14 @@ async function setUp(page: Page, withRecipe: boolean, prompt: string): Promise<v
   await openTaskChute(page)
 }
 
-test("with a recipe, the contract carries the goal as its objective and asks for progress", async ({ obsidian }, testInfo) => {
+test("with a recipe, the contract carries the goal as its objective and asks for progress", async ({ obsidian, home }) => {
   const { page } = obsidian
-  const argvFile = testInfo.outputPath("argv.json")
-  const cli = writeNodeCli(
-    testInfo.outputPath("bin"),
-    "claude-argv",
-    [
-      `require("node:fs").writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)))`,
-      `console.log('{"type":"system","subtype":"init","session_id":"e2e","model":"fake"}')`,
-      `setTimeout(() => { console.log('{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"e2e"}'); process.exit(0) }, 300)`,
-    ].join("\n"),
-  )
-  await enableAiTasks(page, cli)
+  const agent = writeFakeAgent(home!)
+  await enableAiTasks(page, agent.cli)
   await setUp(page, true, "Write the headline.")
   await taskRow(page, TASK_PATH).locator(".play-stop-button").click()
-  await expect.poll(() => fs.existsSync(argvFile), { timeout: 15_000 }).toBe(true)
-  const argv = await readJsonFile<string[]>(argvFile)
-  const prompt = argv[argv.length - 1]
+  await expect.poll(() => agent.messages().length, { timeout: 15_000 }).toBe(1)
+  const [prompt] = agent.messages()
   expect(prompt).toContain("# TaskChute execution contract")
   expect(prompt).toContain("6. The objective is the goal this task serves")
   expect(prompt).toContain('"objective": {')
@@ -141,10 +130,14 @@ for (const withRecipe of [false, true]) {
     const finalText = () =>
       page.evaluate((id) => {
         const plugin = window.app.plugins.plugins[id] as {
-          aiTaskManager?: { getRuns(): Array<{ status: string; events: Array<{ kind: string; text?: string }> }> }
+          aiTaskManager?: { getRuns(): Array<{ events: Array<{ kind: string; text?: string }> }> }
         }
-        const run = plugin.aiTaskManager?.getRuns().find((candidate) => candidate.status === "succeeded")
-        return run?.events.filter((event) => event.kind === "result").map((event) => event.text ?? "").join("\n") ?? ""
+        const run = plugin.aiTaskManager?.getRuns()[0]
+        const { events } = run ?? { events: [] }
+        // The answer is whole once its turn has ended.
+        return events.some((event) => event.kind === "result")
+          ? events.filter((event) => event.kind === "assistant-text").map((event) => event.text ?? "").join("\n")
+          : ""
       }, PLUGIN_ID)
     await expect.poll(finalText, { timeout: 200_000, intervals: [3_000] }).not.toBe("")
     const text = await finalText()

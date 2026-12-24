@@ -8,6 +8,7 @@ import type { AiTaskAvailability } from '@/features/ai-task/availability'
 import { renderProUpgradePrompt } from '@/features/license/ui/ProUpgradePrompt'
 import {
   isOpenableTaskActionUrl,
+  readOpenIn,
   readTaskActions,
   type TaskAction,
   type TaskActionOpenIn,
@@ -178,6 +179,10 @@ export function createTaskActionsFields(
         text: t('taskActions.openIn.obsidian', 'Open in Obsidian'),
       })
       openInSelect.createEl('option', {
+        value: 'right',
+        text: t('taskActions.openIn.right', 'Open in Obsidian (split right)'),
+      })
+      openInSelect.createEl('option', {
         value: 'browser',
         text: t('taskActions.openIn.browser', 'Open in default browser'),
       })
@@ -187,7 +192,7 @@ export function createTaskActionsFields(
         'While the web viewer is on, web links stay inside Obsidian. Choose the default browser to open meeting links in their own apps.',
       )
       openInSelect.addEventListener('change', () => {
-        row.openIn = openInSelect.value === 'browser' ? 'browser' : 'obsidian'
+        row.openIn = readOpenIn(openInSelect.value)
       })
     } else {
       const select = rowEl.createEl('select', {

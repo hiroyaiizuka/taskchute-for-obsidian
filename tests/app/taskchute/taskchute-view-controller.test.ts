@@ -234,6 +234,40 @@ describe('TaskChuteViewController background activation', () => {
     expect(backgroundLeaf.detach).toHaveBeenCalledTimes(1)
   })
 
+  test('opening TaskChute while a background view works opens another tab, which stays', async () => {
+    const taskChuteLeaf = () => ({
+      view: { getViewType: () => VIEW_TYPE_TASKCHUTE },
+      setViewState: jest.fn().mockResolvedValue(undefined),
+      detach: jest.fn(),
+    })
+    const [backgroundLeaf, userLeaf] = [taskChuteLeaf(), taskChuteLeaf()]
+    const open: MockLeaf[] = []
+    const revealLeaf = jest.fn()
+    const getLeaf = jest.fn(() => {
+      const leaf = open.length === 0 ? backgroundLeaf : userLeaf
+      open.push(leaf)
+      return leaf
+    })
+    const plugin = {
+      app: {
+        workspace: { getMostRecentLeaf: () => backgroundLeaf, getLeaf, getLeavesOfType: () => open, revealLeaf },
+      },
+    } as unknown as TaskChutePluginLike
+    const controller = new TaskChuteViewController(plugin)
+    const session = await controller.createBackgroundView()
+    expect(controller.getView()).toBeNull()
+    expect(controller.isViewActive()).toBe(false)
+
+    await controller.activateView()
+
+    // Not the tab in front: that is the background view's.
+    expect(getLeaf).toHaveBeenLastCalledWith('tab')
+    expect(revealLeaf).toHaveBeenCalledWith(userLeaf)
+    expect(controller.getView()).toBe(userLeaf.view)
+    session?.close()
+    expect(userLeaf.detach).not.toHaveBeenCalled()
+  })
+
   test('restores the original leaf immediately and again if background owns focus at close', async () => {
     const originalLeaf: MockLeaf = {
       view: { getViewType: () => VIEW_TYPE_TASKCHUTE },
@@ -474,7 +508,7 @@ describe('TaskChuteViewController with a TaskChute tab Obsidian has not loaded y
   })
 
   test('getOrCreateView loads the first TaskChute tab instead of closing every TaskChute tab', async () => {
-    const loaded = { getViewType: () => VIEW_TYPE_TASKCHUTE, openSessionHistory: jest.fn() }
+    const loaded = { getViewType: () => VIEW_TYPE_TASKCHUTE, leaveComment: jest.fn() }
     const tab = {
       ...notLoadedTab(),
       loadIfDeferred: jest.fn(async () => {
@@ -492,7 +526,7 @@ describe('TaskChuteViewController with a TaskChute tab Obsidian has not loaded y
       },
     } as unknown as TaskChutePluginLike
 
-    const view = await new TaskChuteViewController(plugin).getOrCreateView(['openSessionHistory'])
+    const view = await new TaskChuteViewController(plugin).getOrCreateView(['leaveComment'])
 
     expect(view).toBe(loaded)
     expect(tab.loadIfDeferred).toHaveBeenCalledTimes(1)

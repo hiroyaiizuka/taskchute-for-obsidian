@@ -14,9 +14,14 @@ import { GoalsView } from '@/features/goal/ui/GoalsView'
 import { pickedTaskConfig } from '@/features/ai-task/config/aiLaunchChoice'
 import { Notice, Platform, TFile, TFolder } from 'obsidian'
 import { pickAiLaunch } from '@/features/goal/ui/AiLaunchPicker'
+import { aiRow, effortRows, pickEffort } from '@tests/support/obsidianMenu'
 import { AiModelCatalog } from '@/features/ai-task/models/AiModelCatalog'
 
-jest.mock('obsidian', () => ({ ...jest.requireActual('obsidian'), FileSystemAdapter: class {} }))
+jest.mock('obsidian', () => ({
+  ...jest.requireActual('obsidian'),
+  FileSystemAdapter: class {},
+  Menu: jest.requireActual('@tests/support/obsidianMenu').FakeMenu,
+}))
 
 const mockDetect = jest.fn(async (host: string) => host !== 'cursor')
 jest.mock('@/features/ai-task/services/detectAgentCli', () => ({
@@ -44,143 +49,112 @@ const open = (fixed = false) => pickAiLaunch(anchor, plugin as never, 'goal', fi
 const tick = async () => { await Promise.resolve(); await Promise.resolve() }
 beforeEach(() => { document.body.appendChild(anchor) })
 afterEach(() => {
-  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
   document.body.replaceChildren()
   jest.restoreAllMocks()
 })
 
-test('one panel, default first, disabled or unsupported rows, one-shot effort and mode', async () => {
+const menu = () => document.querySelector('body > .menu')
+const effortShown = () => document.querySelector('.menu-item[data-icon="brain"] > .menu-item-title')?.textContent
+const isOff = (row: HTMLElement) => row.classList.contains('is-disabled')
+const rowsOf = (list: Element) => Array.from(list.children).filter(row => row.classList.contains('menu-item'))
+const names = (rows: Iterable<Element>) => Array.from(rows, (row) => {
+  const title = row.querySelector('.menu-item-title')!.cloneNode(true) as HTMLElement
+  title.querySelector('.is-blank')?.remove()
+  return title.textContent
+})
+
+test('one menu: Advance and Brainstorm list the AIs, the default ticked, a missing one off, the effort for this start only', async () => {
   const before = JSON.stringify(settings)
   const result = open()
   await tick()
-  const start = button('[data-ai-start="antigravity"]')
-  expect(Array.from(document.querySelectorAll('[data-ai-start]'), el => el.getAttribute('data-ai-start')))
-    .toEqual(['antigravity', 'claude', 'cursor'])
-  expect(start.textContent).toMatch(/Advance.*Antigravity.*Default.*Gemini 4 Neon/i)
-  expect(button('[data-ai-start="cursor"]').disabled).toBe(true)
-  expect(document.querySelectorAll('[data-ai-effort]')).toHaveLength(1)
-  expect(document.querySelectorAll('.ai-launch-picker__dash')).toHaveLength(2)
-  button('[data-mode="brainstorm"]').click()
-  expect(start.textContent).toMatch(/Brainstorm/)
-  const effort = button('[data-ai-effort="antigravity"]')
-  effort.click()
-  expect(document.querySelectorAll('.ai-launch-picker')).toHaveLength(1)
-  expect(button('[data-effort="high"]').textContent).toContain('Default')
-  button('[data-effort="automatic"]').click()
-  expect(effort.classList.contains('is-changed')).toBe(true)
+  expect(document.querySelectorAll('body > .menu')).toHaveLength(1)
+  expect(names(rowsOf(menu()!))).toEqual(['Ask AI about this goal', 'Advance', 'Brainstorm'])
+  const ais = aiRow('antigravity').parentElement!
+  expect(names(rowsOf(ais))).toEqual(['Antigravity', 'Claude Code', 'CursorNot detected', 'EffortDefault'])
+  expect(Array.from(ais.querySelectorAll('.mod-checked'))).toEqual([aiRow('antigravity')])
+  expect([isOff(aiRow('antigravity')), isOff(aiRow('claude')), isOff(aiRow('cursor'))]).toEqual([false, false, true])
+  pickEffort('Automatic')
+  expect(menu()).not.toBeNull()
+  expect(effortShown()).toBe('EffortAutomatic')
+  const start = aiRow('antigravity', 'brainstorm')
   start.click()
   start.click()
   await expect(result).resolves.toEqual({
     host: 'antigravity', modelId: 'gemini-4-neon', effort: 'automatic', mode: 'brainstorm',
   })
+  expect(menu()).toBeNull()
   expect(JSON.stringify(settings)).toBe(before)
   const reopened = open(true)
   await tick()
-  expect(document.querySelector('[data-mode]')).toBeNull()
-  expect(button('[data-ai-effort]').textContent).toContain('High')
-  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-  await expect(reopened).resolves.toBeNull()
-  expect(document.activeElement).toBe(anchor)
+  expect(names(rowsOf(menu()!)))
+    .toEqual(['Ask AI about this goal', 'Antigravity', 'Claude Code', 'CursorNot detected', 'EffortDefault'])
+  aiRow('antigravity').click()
+  await expect(reopened).resolves.toEqual({
+    host: 'antigravity', modelId: 'gemini-4-neon', effort: 'high', mode: 'brainstorm',
+  })
 })
 
-test('single host, advertised efforts only, outside dismissal and superseded selection', async () => {
+test('one AI: only the efforts it offers; a click elsewhere closes, a second menu replaces the first', async () => {
   jest.spyOn(catalog, 'find').mockReturnValue({ id: 'gemini-4-neon', label: 'Neon', reasoningLevels: ['low', 'high'] })
   const first = open()
   const current = pickAiLaunch(anchor, { ...plugin, settings: { ...settings, aiTaskEnabledHosts: ['antigravity'] } } as never, 'task')
   await tick()
-  expect(document.querySelectorAll('[data-ai-start]')).toHaveLength(1)
-  button('[data-ai-effort]').click()
-  expect(Array.from(document.querySelectorAll('[data-effort]'), el => el.getAttribute('data-effort')))
-    .toEqual(['automatic', 'low', 'high'])
+  expect(document.querySelectorAll('body > .menu')).toHaveLength(1)
+  expect(names(effortRows().filter(row => !isOff(row)))).toEqual(['Default', 'Automatic', 'Low', 'High'])
+  expect(anchor.getAttribute('aria-expanded')).toBe('true')
   document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
-  expect(document.querySelector('.ai-launch-picker')).toBeNull()
+  expect(menu()).toBeNull()
+  expect(anchor.getAttribute('aria-expanded')).toBe('false')
   await expect(first).resolves.toBeNull()
   await expect(current).resolves.toBeNull()
 })
 
-test('keyboard traversal skips collapsed options and disabled rows', async () => {
+test('an AI that is not there stays unpressable, and one without the chosen effort waits for another', async () => {
   const result = open(true)
   await tick()
-  const tab = () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }))
-  tab()
-  expect(document.activeElement).toBe(button('[data-ai-start="antigravity"]'))
-  tab()
-  expect(document.activeElement).toBe(button('[data-ai-effort]'))
-  tab()
-  expect(document.activeElement).toBe(button('[data-ai-start="claude"]'))
-  tab()
-  expect(document.activeElement).toBe(button('[data-ai-start="antigravity"]'))
-  button('[data-ai-start="cursor"]').click()
-  expect(document.querySelector('.ai-launch-picker')).not.toBeNull()
-  button('[data-ai-start="claude"]').click()
+  aiRow('cursor').click()
+  expect(menu()).not.toBeNull()
+  pickEffort('Low')
+  expect([isOff(aiRow('antigravity')), isOff(aiRow('claude'))]).toEqual([false, true])
+  aiRow('claude').click()
+  expect(menu()).not.toBeNull()
+  pickEffort('Default')
+  aiRow('claude').click()
   await expect(result).resolves.toEqual({ host: 'claude', modelId: 'haiku', effort: 'automatic', mode: 'brainstorm' })
 })
 
-test.each(['body', 'origin', 'outside'])('Escape with focus on %s closes the front picker and restores its anchor', async focus => {
-  const selection = open()
+test('without a model to set it for, no effort is offered', async () => {
+  const result = pickAiLaunch(anchor, { ...plugin, settings: { aiTaskEnabled: true, aiTaskEnabledHosts: ['claude'] } } as never, 'goal')
   await tick()
-  if (focus === 'body') (document.activeElement as HTMLElement).blur()
-  else if (focus === 'origin') anchor.focus()
-  else document.body.createEl('button').focus()
-  const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
-  document.activeElement!.dispatchEvent(escape)
-  expect(document.querySelector('.ai-launch-picker')).toBeNull()
-  expect(escape.defaultPrevented).toBe(true)
-  expect(document.activeElement).toBe(anchor)
-  await expect(selection).resolves.toBeNull()
+  expect(effortRows()).toEqual([])
+  expect(effortShown()).toBeUndefined()
+  aiRow('claude').click()
+  await expect(result).resolves.toMatchObject({ host: 'claude', modelId: '', effort: 'automatic' })
 })
 
-test('a modal opened above the picker gets Escape first, even if focus fell back to the body', async () => {
-  const selection = open()
+test('an AI without a model of its own cannot take an effort, not even Automatic', async () => {
+  const host = { ...plugin, settings: { ...settings, aiTaskEnabledHosts: ['claude', 'antigravity', 'codex'] } }
+  const result = pickAiLaunch(anchor, host as never, 'task')
   await tick()
-  const front = document.body.createDiv({ cls: 'modal-container' })
-  const other = front.createEl('button')
-  other.focus()
-  const escape = () => {
-    const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
-    document.activeElement!.dispatchEvent(event)
-    expect(event.defaultPrevented).toBe(false)
-    expect(document.querySelector('.ai-launch-picker')).not.toBeNull()
-  }
-  escape()
-  other.blur()
-  escape()
-  front.remove()
-  document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-  expect(document.querySelector('.ai-launch-picker')).toBeNull()
-  await expect(selection).resolves.toBeNull()
+  pickEffort('Automatic')
+  expect([isOff(aiRow('antigravity')), isOff(aiRow('codex'))]).toEqual([false, true])
+  pickEffort('Default')
+  expect(isOff(aiRow('codex'))).toBe(false)
+  aiRow('codex').click()
+  await expect(result).resolves.toMatchObject({ host: 'codex', modelId: '' })
 })
 
-test('same-agent task defaults refer to the note, never the CLI model it overrides', async () => {
-  jest.spyOn(catalog, 'defaultModel').mockResolvedValue('haiku')
+test('the same AI on its own defaults leaves a task note as it is', async () => {
   const host = { ...plugin, settings: { aiTaskEnabled: true, aiTaskEnabledHosts: ['claude', 'codex'] } }
-  const result = pickAiLaunch(anchor, host as never, 'task', false, { taskHost: 'claude' })
+  const result = pickAiLaunch(anchor, host as never, 'task')
   await tick()
-  const row = button('[data-ai-start="claude"]')
-  expect(row.textContent).toContain('Use task settings')
-  expect(row.textContent).not.toContain('haiku')
-  expect(button('[data-ai-start="codex"]').textContent).not.toContain('Use task settings')
-  row.click()
+  aiRow('claude').click()
   const note = { host: 'claude' as const, args: ['--model=opus', '--effort=high'] }
   expect(pickedTaskConfig(note, (await result)!)).toEqual(note)
 })
 
-test('Tab stays inside a brainstorm panel during detection and with no detected agents', async () => {
-  const result = pickAiLaunch(anchor, {
-    ...plugin, settings: { aiTaskEnabled: true, aiTaskEnabledHosts: ['cursor'] },
-  } as never, 'goal', true)
-  for (const shiftKey of [false, true]) {
-    const tab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
-    document.activeElement!.dispatchEvent(tab)
-    expect(tab.defaultPrevented).toBe(true)
-    expect(document.activeElement).toBe(document.querySelector('.ai-launch-picker'))
-    await tick()
-  }
-  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-  await expect(result).resolves.toBeNull()
-})
-
-test('the open panel follows a pending catalog refresh without changing the model, mode or settings', async () => {
+test('the open menu follows a catalog refresh without changing the settings', async () => {
   let levels = ['low', 'high']
   const live = new AiModelCatalog({}, async () => [
     { id: 'gemini-4-neon', label: 'Neon', reasoningLevels: levels },
@@ -188,36 +162,60 @@ test('the open panel follows a pending catalog refresh without changing the mode
   await live.refresh('antigravity')
   const before = JSON.stringify(settings)
   const host = { ...plugin, aiTaskManager: { ...plugin.aiTaskManager, getModelCatalog: () => live } }
-  levels = ['low']
-  const pending = live.refresh('antigravity')
   const result = pickAiLaunch(anchor, host as never, 'goal')
-  await pending
   await tick()
-  expect(button('[data-ai-effort="antigravity"]').textContent).toContain('Auto')
-  button('[data-mode="brainstorm"]').click()
-  button('[data-ai-effort="antigravity"]').click()
-  expect(button('[data-effort="high"]')).toBeNull()
-  button('[data-effort="low"]').click()
+  pickEffort('High')
+  expect(effortShown()).toBe('EffortHigh')
+  levels = ['low']
+  await live.refresh('antigravity')
+  expect(effortShown()).toBe('EffortDefault')
+  expect(isOff(effortRows().find(row => row.textContent === 'High')!)).toBe(true)
   levels = ['low', 'medium']
   await live.refresh('antigravity')
-  expect(button('[data-ai-effort="antigravity"]').textContent).toContain('Low')
-  button('[data-ai-start="antigravity"]').click()
+  pickEffort('Medium')
+  aiRow('antigravity', 'brainstorm').click()
   await expect(result).resolves.toEqual({
-    host: 'antigravity', modelId: 'gemini-4-neon', effort: 'low', mode: 'brainstorm',
+    host: 'antigravity', modelId: 'gemini-4-neon', effort: 'medium', mode: 'brainstorm',
   })
   expect(JSON.stringify(settings)).toBe(before)
 })
 
-test('a stale effort at click time cannot escape the picker', async () => {
+test('an effort the model lost at the last moment starts nothing', async () => {
   const result = open()
   await tick()
-  jest.spyOn(catalog, 'find').mockReturnValue({ id: 'gemini-4-neon', label: 'Neon', reasoningLevels: ['low'] })
-  button('[data-ai-start="antigravity"]').click()
-  expect(button('[data-ai-effort="antigravity"]')?.textContent).toContain('Auto')
-  button('[data-ai-start="antigravity"]').click()
-  await expect(result).resolves.toEqual({
-    host: 'antigravity', modelId: 'gemini-4-neon', effort: 'automatic', mode: 'advance',
-  })
+  pickEffort('Low')
+  jest.spyOn(catalog, 'find').mockReturnValue({ id: 'gemini-4-neon', label: 'Neon', reasoningLevels: ['high'] })
+  aiRow('antigravity').click()
+  await expect(result).resolves.toBeNull()
+  expect(Notice).toHaveBeenCalledWith(expect.stringMatching(/choose again/i))
+})
+
+test('in a dialog, the click that closes the menu does not reach the dialog', async () => {
+  const modal = document.body.createDiv({ cls: 'modal-container' })
+  const inside = modal.createEl('button')
+  const reached = jest.fn()
+  modal.addEventListener('click', reached)
+  const selection = pickAiLaunch(inside, plugin as never, 'project', true)
+  await tick()
+  const shield = modal.querySelector<HTMLElement>('.ai-launch-menu-shield')!
+  shield.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+  await expect(selection).resolves.toBeNull()
+  shield.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+  shield.click()
+  expect(reached).not.toHaveBeenCalled()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(shield.isConnected).toBe(false)
+  // The other buttons make no click to wait for.
+  const right = pickAiLaunch(inside, plugin as never, 'project', true)
+  await tick()
+  modal.querySelector('.ai-launch-menu-shield')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 2 }))
+  await expect(right).resolves.toBeNull()
+  expect(modal.querySelector('.ai-launch-menu-shield')).toBeNull()
+  const again = pickAiLaunch(inside, plugin as never, 'project', true)
+  await tick()
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  await expect(again).resolves.toBeNull()
+  expect(modal.querySelector('.ai-launch-menu-shield')).toBeNull()
 })
 
 function goalHost() {
@@ -274,16 +272,18 @@ test.each(['escape', 'outside', 'launch'])('a background tree refresh waits for 
     jest.advanceTimersByTime(251)
     await tick()
     expect(origin.isConnected).toBe(true)
-    expect(button('[data-ai-start="antigravity"]')).not.toBeNull()
-    if (route === 'escape') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(aiRow('antigravity')).not.toBeNull()
+    if (route === 'escape') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     if (route === 'outside') {
       anchor.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
       anchor.focus()
     }
-    if (route === 'launch') button('[data-ai-start="antigravity"]').click()
+    if (route === 'launch') aiRow('antigravity').click()
     await tick()
     jest.advanceTimersByTime(251)
     await tick()
+    // After a click elsewhere the rows wait for it to be over, then as long as for any change.
+    if (route === 'outside') jest.advanceTimersByTime(251)
     expect(document.querySelectorAll('.goal-tree__ai')).toHaveLength(2)
     expect(origin.isConnected).toBe(false)
     if (route === 'escape') expect(document.activeElement).toBe(button(selector))
@@ -338,7 +338,7 @@ test.each(['goal', 'project', 'task'] as const)('a stale %s button cannot pick a
     await tick()
     jest.advanceTimersByTime(600)
     await tick()
-    button('[data-ai-start="antigravity"]')?.click()
+    aiRow('antigravity')?.click()
     await tick()
     expect(goal).not.toHaveBeenCalled()
     expect(project).not.toHaveBeenCalled()
@@ -347,7 +347,7 @@ test.each(['goal', 'project', 'task'] as const)('a stale %s button cannot pick a
     expect(Notice).toHaveBeenCalledWith(expect.stringMatching(/choose again/i))
     button(selector).click()
     await tick()
-    button('[data-ai-start="antigravity"]').click()
+    aiRow('antigravity').click()
     await tick()
     const launch = kind === 'task' ? task : kind === 'goal' ? goal : project
     expect(launch).toHaveBeenCalledTimes(1)
@@ -365,7 +365,7 @@ test('a newer revision of the same file also requires a fresh tree row', async (
   file.stat.mtime++
   previous.click()
   await tick()
-  expect(document.querySelector('.ai-launch-picker')).toBeNull()
+  expect(menu()).toBeNull()
   expect(previous.isConnected).toBe(false)
   expect(Notice).toHaveBeenCalledWith(expect.stringMatching(/choose again/i))
 })
@@ -408,7 +408,6 @@ test.each(['advance', 'brainstorm'])('the project tree reads membership at confi
     const origin = button('.goal-tree__row--project .goal-tree__ai')
     origin.click()
     await tick()
-    if (mode === 'brainstorm') button('[data-mode="brainstorm"]').click()
     links.delete(a)
     links.set(b, { project_path: project.path, title: 'New member' })
     changed(a)
@@ -416,7 +415,7 @@ test.each(['advance', 'brainstorm'])('the project tree reads membership at confi
     jest.advanceTimersByTime(600)
     await tick()
     expect(origin.isConnected).toBe(true)
-    button('[data-ai-start="antigravity"]').click()
+    aiRow('antigravity', mode as 'advance' | 'brainstorm').click()
     await tick()
     expect(start).toHaveBeenCalledTimes(1)
     expect(start.mock.calls[0][1]).toBe(project)
@@ -498,7 +497,7 @@ test.each([
     button('.project-board-card__ai').click()
     await tick()
     if (stage === 'open' || stage === 'linked') change()
-    button('[data-ai-start="antigravity"]').click()
+    aiRow('antigravity').click()
     for (let i = 0; i < 35; i++) await tick()
     if (stage === 'unchanged') {
       expect(dispatch).toHaveBeenCalledTimes(1)
@@ -602,7 +601,7 @@ test.each([
     if (stage !== 'lookup' && stage !== 'valid') change()
     jest.advanceTimersByTime(550)
     await tick()
-    button('[data-ai-start="antigravity"]').click()
+    aiRow('antigravity').click()
     for (let i = 0; i < 40; i++) await tick()
     const valid = stage === 'valid' || stage === 'outside chain'
     expect(startTask).toHaveBeenCalledTimes(valid && isTask ? 1 : 0)
@@ -649,7 +648,7 @@ test.each(['replace', 'brainstorm', 'edit', 'appeared', 'deleted', 'lookup', 'di
       read, cachedRead: async () => '## Prompt\n\nRead task\n', adapter: { getBasePath: () => '/fake' },
     })
     const enabled = stage !== 'disabled'
-    Object.assign(host.settings, { aiTaskRunMode: 'terminal', aiTaskDefaultHost: 'claude', recipeFeatureEnabled: enabled })
+    Object.assign(host.settings, { aiTaskDefaultHost: 'claude', recipeFeatureEnabled: enabled })
     if (stage === 'custom') Object.assign(host.pathManager, { getRecipeFolderPath: () => folder })
     const service = new RecipeService(host as never)
     const recipeContextProvider = new RecipeContextProvider({
@@ -660,7 +659,7 @@ test.each(['replace', 'brainstorm', 'edit', 'appeared', 'deleted', 'lookup', 'di
       pid: 1, sessionId: 'fake', write: jest.fn(), stop: jest.fn(), forceKill: jest.fn(),
     }))
     const manager = new AiTaskManager({
-      app, modelCatalog: catalog, dispatchers: {} as never, recipeContextProvider,
+      app, modelCatalog: catalog, dispatchers: {} as never, recipeContextProvider, getRunMode: () => 'terminal',
       binaryLocator: { resolve: async () => { if (stage === 'lookup') replace(); return '/fake/program' } },
       terminal: { isSupported: () => true, makeTempFilePath: () => '/fake/log', dispatcher: { start: dispatch }, readAndDeleteFile: async () => '' },
       logWriter: { writeRunLog: async () => '', pruneOldLogs: async () => undefined },
@@ -697,14 +696,13 @@ test.each(['replace', 'brainstorm', 'edit', 'appeared', 'deleted', 'lookup', 'di
       await mount(tree)
       button('.goal-tree__row--task .goal-tree__ai').click()
       await tick()
-      if (stage === 'brainstorm') button('[data-mode="brainstorm"]').click()
       if (stage === 'edit') original.stat.mtime++
       if (stage === 'deleted') recipe = null
       if (['replace', 'brainstorm', 'appeared', 'disabled'].includes(stage)) replace()
       changed(recipe ?? original)
       jest.advanceTimersByTime(550)
       await tick()
-      button('[data-ai-start="antigravity"]').click()
+      aiRow('antigravity', stage === 'brainstorm' ? 'brainstorm' : 'advance').click()
       for (let i = 0; i < 80; i++) await tick()
       const runs = ['valid', 'disabled', 'custom'].includes(stage) ? 1 : 0
       expect(dispatch).toHaveBeenCalledTimes(runs)
@@ -730,7 +728,7 @@ test.each(['replace', 'brainstorm', 'edit', 'appeared', 'deleted', 'lookup', 'di
 test.each(['before', 'redraw', 'open', 'delivery', 'index'])('a revised board project needs a fresh pick (%s)', async phase => {
   const { project, nextGoal, view, start, publish, disk, write } = await mountedBoard()
   const select = () => button('.project-board-card__ai').click()
-  const confirm = () => button('[data-ai-start="antigravity"]')?.click()
+  const confirm = () => aiRow('antigravity')?.click()
   jest.mocked(Notice).mockClear()
   if (phase === 'open' || phase === 'delivery') {
     select()
@@ -776,7 +774,7 @@ test.each(['delayed', 'before index', 'immediate', 'completed', 'failed'])(
     }
     button('.project-board-card__ai').click()
     await tick()
-    button('[data-ai-start="antigravity"]').click()
+    aiRow('antigravity').click()
     for (let i = 0; i < 6; i++) await tick()
     const expected = route === 'failed' ? 'todo' : route === 'completed' ? 'done' : 'in-progress'
     expect(start).toHaveBeenCalledTimes(1)
@@ -841,7 +839,7 @@ test.each(['moved', 'replaced', 'during choice'])('a stale board card reloads be
   expect(button('.project-board-card').dataset.path).toBe(path)
   if (route !== 'during choice') stale.click()
   await tick()
-  button('[data-ai-start="antigravity"]')?.click()
+  aiRow('antigravity')?.click()
   await tick()
   await tick()
   expect(start).not.toHaveBeenCalled()
@@ -852,7 +850,7 @@ test.each(['moved', 'replaced', 'during choice'])('a stale board card reloads be
   expect(loadProjectItems).toHaveBeenCalledTimes(2)
   button('.project-board-card__ai').click()
   await tick()
-  button('[data-ai-start="antigravity"]').click()
+  aiRow('antigravity').click()
   await tick()
   await tick()
   expect(start).toHaveBeenCalledTimes(1)
@@ -866,8 +864,8 @@ test('board updates wait for the chooser, then restore its button on Escape', as
   const original = button('.project-board-card__ai')
   view.onGoalFeatureSettingsChanged()
   await tick()
-  expect(button('[data-ai-start="antigravity"]')).not.toBeNull()
-  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  expect(aiRow('antigravity')).not.toBeNull()
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
   await tick()
   expect(original.isConnected).toBe(false)
   expect(document.activeElement).toBe(button('.project-board-card__ai'))
@@ -888,7 +886,7 @@ test.each(['tree', 'goals', 'board'])('a replacement at the same path cannot rec
   await tick()
   folder.children[0] = note('Draft')
   jest.mocked(Notice).mockClear()
-  button('[data-ai-start="antigravity"]').click()
+  aiRow('antigravity').click()
   await tick()
   expect(goalStart).not.toHaveBeenCalled()
   expect(projectStart).not.toHaveBeenCalled()
@@ -905,7 +903,7 @@ test('a tree target removed during a pending refresh closes the picker and drops
   folder.children.length = 0
   view.refresh()
   await tick()
-  expect(document.querySelector('.ai-launch-picker')).toBeNull()
+  expect(menu()).toBeNull()
   expect(button('.goal-tree__ai')).toBeNull()
 })
 
@@ -918,7 +916,7 @@ test('choosing another goal during delivery never launches or refocuses the prev
   await mount(view)
   button('.goals-view__brainstorm').click()
   await tick()
-  button('[data-ai-start="antigravity"]').click()
+  aiRow('antigravity').click()
   view.select(next.path)
   anchor.focus()
   await tick()
@@ -933,7 +931,7 @@ test('closing the tree before a confirmed choice is delivered cancels its launch
   await mount(view)
   button('.goal-tree__ai').click()
   await tick()
-  button('[data-ai-start="antigravity"]').click()
+  aiRow('antigravity').click()
   await GoalTreeView.prototype.onClose.call(view)
   expect(start).not.toHaveBeenCalled()
 })
@@ -974,7 +972,7 @@ test.each(['open', 'delivery', 'local', 'pending', 'after save', 'verification']
       }
       button('.goals-view__brainstorm').click()
       for (let i = 0; i < 5; i++) await tick()
-      const choice = button('[data-ai-start="antigravity"]')
+      const choice = aiRow('antigravity')
       if (route === 'delivery' || route === 'pending') choice.click()
       if (route === 'pending') {
         await tick()
@@ -1002,7 +1000,7 @@ test.each(['open', 'delivery', 'local', 'pending', 'after save', 'verification']
         expect(area().value).toBe(route === 'verification' ? 'Local' : 'External')
         button('.goals-view__brainstorm').click()
         await tick()
-        button('[data-ai-start="antigravity"]').click()
+        aiRow('antigravity').click()
         await tick()
         expect(start).toHaveBeenCalledTimes(1)
       }
@@ -1018,7 +1016,7 @@ test.each(['late', 'concurrent'])('board status survives %s indexing and an orde
     const { view, publish, project, disk, write } = await mountedBoard()
     button('.project-board-card__ai').click()
     await tick()
-    button('[data-ai-start="antigravity"]').click()
+    aiRow('antigravity').click()
     for (let i = 0; i < 6; i++) await tick()
     expect(disk.status).toBe('in-progress')
     jest.advanceTimersByTime(3100)
@@ -1063,13 +1061,13 @@ test.each(['escape', 'outside', 'moved'])('saving goal notes defers a redraw and
     expect(app.vault.process).toHaveBeenCalledTimes(1)
     jest.advanceTimersByTime(251)
     await tick()
-    expect(button('[data-ai-start="antigravity"]')).not.toBeNull()
+    expect(aiRow('antigravity')).not.toBeNull()
     expect(brainstorm.isConnected).toBe(true)
     if (route === 'outside') {
       anchor.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
       anchor.focus()
     } else {
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
       if (route === 'moved') {
         await Promise.resolve()
         anchor.focus()
@@ -1078,6 +1076,10 @@ test.each(['escape', 'outside', 'moved'])('saving goal notes defers a redraw and
     await tick()
     jest.advanceTimersByTime(251)
     await tick()
+    if (route === 'outside') {
+      jest.advanceTimersByTime(251)
+      await tick()
+    }
     expect(brainstorm.isConnected).toBe(false)
     expect(button('.goals-view__brainstorm')).not.toBeNull()
     expect(document.activeElement).toBe(route === 'escape' ? button('.goals-view__brainstorm') : anchor)
@@ -1114,7 +1116,7 @@ test.each(['escape', 'launch', 'external'])('goal rename while choosing respects
     await tick()
     ai.click()
     await tick()
-    const chosen = button('[data-ai-start="antigravity"]')
+    const chosen = aiRow('antigravity')
     expect(chosen).not.toBeNull()
     if (route === 'external') move('Goals/Changed.md')
     else finish()
@@ -1130,7 +1132,7 @@ test.each(['escape', 'launch', 'external'])('goal rename while choosing respects
       return
     }
     expect(chosen.isConnected).toBe(true)
-    if (route === 'escape') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    if (route === 'escape') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     else chosen.click()
     await tick()
     await tick()
@@ -1173,7 +1175,7 @@ test.each(['refresh', 'switch', 'replace', 'close'])('an accepted choice waits f
     changed(other)
     jest.advanceTimersByTime(251)
     await tick()
-    button('[data-ai-start="antigravity"]').click()
+    aiRow('antigravity').click()
     await tick()
     expect(start).not.toHaveBeenCalled()
     if (route === 'switch') view.select(other.path)
@@ -1212,7 +1214,7 @@ test('a runtime with picked preparation but no final session check refuses befor
   const old = { startAgentSession: jest.fn(), preparePickedRun: jest.fn() }
   const result = pickAiLaunch(anchor, { ...plugin, aiTaskManager: old } as never, 'goal')
   await tick()
-  button('[data-ai-start="antigravity"]')?.click()
+  aiRow('antigravity')?.click()
   await expect(result).resolves.toBeNull()
   expect(old.startAgentSession).not.toHaveBeenCalled()
   expect(Notice).toHaveBeenCalledWith(expect.stringMatching(/reload/i))
@@ -1221,7 +1223,7 @@ test('a runtime with picked preparation but no final session check refuses befor
 test.each(['goal', 'project', 'task'] as const)('an older manager cannot silently accept a %s pick', async kind => {
   const legacy = { startAgentSession: jest.fn(), startRun: jest.fn() }
   const result = pickAiLaunch(anchor, { ...plugin, aiTaskManager: legacy } as never, kind)
-  expect(document.querySelector('.ai-launch-picker')).toBeNull()
+  expect(menu()).toBeNull()
   await expect(result).resolves.toBeNull()
   expect(Notice).toHaveBeenCalledWith(expect.stringMatching(/reload|restart/i))
   expect(legacy.startAgentSession).not.toHaveBeenCalled()

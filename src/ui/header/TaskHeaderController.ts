@@ -1,4 +1,5 @@
 import { Notice, App, Platform, setIcon } from 'obsidian'
+import { createBotButton } from '@/features/bot/ui/botButton'
 import { applyIcon, createIconSpan } from '../icons'
 import TaskMoveCalendar, {
   TaskMoveCalendarFactory,
@@ -85,12 +86,14 @@ export default class TaskHeaderController {
   private actionSectionEl: HTMLElement | null = null
   private boardViewSwitchEl: HTMLElement | null = null
   private boardViewButtons = new Map<AiTaskBoardView, HTMLButtonElement>()
+  private removeBotButton = (): void => undefined
 
   constructor(
     private readonly host: TaskHeaderControllerHost,
     private readonly dependencies: TaskHeaderControllerDependencies = defaultDependencies,
   ) {
     this.host.registerDisposer?.(() => this.closeActiveCalendar())
+    this.host.registerDisposer?.(() => this.removeBotButton())
   }
 
   render(container: HTMLElement): void {
@@ -268,6 +271,7 @@ export default class TaskHeaderController {
       event.stopPropagation()
       this.host.showAddTaskModal()
     })
+    this.renderBotButton(actionSection)
   }
 
   /**
@@ -306,6 +310,19 @@ export default class TaskHeaderController {
     }
     this.markBoardViewSwitchPresence(actionSection, true)
     this.refreshBoardViewActiveState()
+  }
+
+  /** The way to the Bots, between the view switch and the add-task action; drawn again when AI is turned on or off. */
+  private renderBotButton(actionSection: HTMLElement): void {
+    this.removeBotButton()
+    let stop: (() => void) | null = null
+    const button = createBotButton(actionSection, this.host.plugin, (end) => (stop = end))
+    if (!button) return
+    actionSection.insertBefore(button, actionSection.querySelector(':scope > .add-task-button'))
+    this.removeBotButton = () => {
+      stop?.()
+      button.remove()
+    }
   }
 
   /**
@@ -387,6 +404,7 @@ export default class TaskHeaderController {
   public refreshAiTaskBoardSwitch(): void {
     if (!this.actionSectionEl) return
     this.renderAiTaskBoardSwitch(this.actionSectionEl)
+    this.renderBotButton(this.actionSectionEl)
   }
 
   /**

@@ -9,6 +9,7 @@
  */
 
 import type { SessionFileSystem } from './AgentSessionTypes'
+import { withoutUnseenOrCut } from '../chat/unseen'
 import { isRecord, type JsonRecord } from './jsonLines'
 
 /** Bytes read at a time; grows for a line longer than this. */
@@ -142,7 +143,7 @@ export function lineTime(line: JsonRecord): number | undefined {
 
 /** Joins the messages of a conversation into one searchable text. */
 export function joinMessages(messages: readonly string[]): string {
-  return messages.map((message) => message.trim()).filter((message) => message.length > 0).join('\n')
+  return messages.map((message) => withoutUnseenOrCut(message).trim()).filter((message) => message.length > 0).join('\n')
 }
 
 /** The text around the first place `word` occurs, for the list. */

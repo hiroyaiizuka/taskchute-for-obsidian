@@ -1,7 +1,8 @@
 import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { TASK_FOLDER, aiRunLogStatuses, aiRuns, enableAiTasks, openTaskChute, rowState, taskRow, todayKey, writeFakeClaude } from "../../helpers/aiTask"
+import { TASK_FOLDER, aiRunLogStatuses, aiRuns, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { writeFakeAgent } from "../../helpers/fakeAgent"
 import { readJsonFile } from "../../helpers/readJsonFile"
 
 // The same note can be timed on two days, and its AI belongs to one of them.
@@ -54,9 +55,9 @@ async function addYesterdayTimer(page: Page, vaultDir: string): Promise<void> {
 }
 
 test.describe("Stop one of two rows of a note", () => {
-  test("stopping yesterday's row leaves today's AI running, and today's row stops it", async ({ obsidian }, testInfo) => {
+  test("stopping yesterday's row leaves today's AI running, and today's row stops it", async ({ obsidian, home }) => {
     const { page, vaultDir } = obsidian
-    await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed"))
+    await enableAiTasks(page, writeFakeAgent(home!).cli)
     await createNote(page)
     await openTaskChute(page)
     const row = taskRow(page, NOTE)

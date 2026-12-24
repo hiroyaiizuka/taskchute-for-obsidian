@@ -10,15 +10,28 @@
 
 import { buildTaskGoalPath } from '@/features/goal/GoalPath'
 import { goalFolderForUi } from '@/features/goal/GoalLinks'
-import { ProjectInstructionsProvider } from '@/features/project/instructions/ProjectInstructionsProvider'
-import type { App } from 'obsidian'
+import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
+import { ProjectInstructionsProvider, resolveTaskProjectFile } from '@/features/project/instructions/ProjectInstructionsProvider'
+import { memoryLearner } from '@/features/project/learned/projectMemoryOf'
+import { Platform, type App } from 'obsidian'
 import type { PathManagerLike, PluginLogFn, TaskChutePluginLike, TaskChuteSettings } from '@/types'
 import { evaluateAiTaskAvailability } from './availability'
+import { joinVaultPath } from '@/utils/vaultPath'
+import { resolveAcpLaunch } from './acp/acpAgents'
+import { checkAcpSetup, signInToAgent, type AcpSetupDeps } from './acp/acpSetup'
+import { chatThreadStoreOf } from './chat/ChatThreadStore'
+import { ChatConversation, type ChatConversationDeps } from './chat/ChatConversation'
+import { ChatLearner } from './chat/ChatLearner'
+import { ChatRecorder } from './chat/chatRecorder'
+import type { SharedChatStore } from './chat/SharedChatStore'
+import { vaultPathOf } from './ui/chat/vaultLink'
+import { chatNoticeText } from './chat/chatWording'
 import type { AiRunMode, AiTaskHost } from './types'
 import { AiTaskLogWriter } from './services/AiTaskLogWriter'
 import {
   AiTaskManager,
   type AiTaskManagerDeps,
+  type ChatConversationOptions,
 } from './services/AiTaskManager'
 import { BinaryLocator } from './services/BinaryLocator'
 import { NodeProcessGateway } from './services/NodeProcessGateway'
@@ -64,6 +77,10 @@ export interface AiTaskPluginLike {
    * ask whether the license is active, and tests fake it with a single method.
    */
   licenseManager?: { isActive: () => boolean }
+  manifest?: { version: string }
+  bots?: { chats: { instructions(room: string): Promise<string | undefined> } }
+  sharedChats?: SharedChatStore
+  aiTaskManager?: Pick<AiTaskManager, 'ask'>
   _log?: PluginLogFn
 }
 
@@ -78,6 +95,53 @@ function getVaultBrokerIdentity(app: App): string | undefined {
     return undefined
   }
   return `taskchute-plus:${basePath}`
+}
+
+/** What every conversation of this vault needs. */
+function acpDeps(plugin: AiTaskPluginLike, gateway: NodeProcessGateway, locator: BinaryLocator, cwd: string): AcpSetupDeps {
+  return {
+    locator,
+    gateway,
+    hasCodexOverride: () => Boolean(plugin.settings.aiTaskCodexPath?.trim()),
+    cwd,
+    clientVersion: plugin.manifest?.version ?? '',
+  }
+}
+
+function chatDeps(
+  plugin: AiTaskPluginLike,
+  gateway: NodeProcessGateway,
+  locator: BinaryLocator,
+  { host, cwd }: Pick<ChatConversationDeps, 'host' | 'cwd'>,
+): Omit<ChatConversationDeps, keyof ChatConversationOptions> {
+  const { vault } = plugin.app
+  const deps = acpDeps(plugin, gateway, locator, cwd)
+  return {
+    clientVersion: deps.clientVersion,
+    gateway,
+    resolveLaunch: () => resolveAcpLaunch(host, deps),
+    checkSetup: (onChange) => checkAcpSetup(host, deps, onChange),
+    noteUri: (path) => fileUri(joinVaultPath(vaultBasePath(plugin.app) ?? '', path)),
+    readNote: async (path) => {
+      const file = vault.getFileByPath(path)
+      if (!file) throw new Error('The note is gone')
+      return vault.cachedRead(file)
+    },
+    noticeText: (notice) => chatNoticeText(host, notice),
+  }
+}
+
+/** A path as a file: address; one of Windows gets the slash its drive needs. */
+function fileUri(path: string): string {
+  const parts = path.replace(/\\/gu, '/').split('/').map((part, index) => (index === 0 ? part : encodeURIComponent(part)))
+  const joined = parts.join('/')
+  return `file://${joined.startsWith('/') ? '' : '/'}${joined}`
+}
+
+function vaultBasePath(app: App): string | undefined {
+  const adapter = app.vault.adapter as unknown as { getBasePath?: () => unknown }
+  const path = adapter.getBasePath?.()
+  return typeof path === 'string' && path.length > 0 ? path : undefined
 }
 
 /**
@@ -238,6 +302,10 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
     createDefaultModelReader(gateway),
   )
 
+  const setupDeps = acpDeps(plugin, gateway, binaryLocator, vaultBasePath(plugin.app) ?? '')
+  const projectInstructionsProvider = new ProjectInstructionsProvider(plugin.app, () => plugin.settings.projectTitlePrefix ?? '')
+  const chatThreads = chatThreadStoreOf(plugin.app)
+  const learn = memoryLearner(plugin, projectInstructionsProvider)
   const deps: AiTaskManagerDeps = {
     app: plugin.app,
     sessionHistory,
@@ -298,10 +366,40 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
           }),
     },
     workspaceFiles: new WorkspaceFileService(gateway),
-    projectInstructionsProvider: new ProjectInstructionsProvider(
-      plugin.app,
-      () => plugin.settings.projectTitlePrefix ?? '',
-    ),
+    projectInstructionsProvider,
+    chatOriginProvider: {
+      getOrigin: (taskFile, frontmatter) => {
+        const project = resolveTaskProjectFile(plugin.app, taskFile.path, frontmatter)
+        if (project) return { project: project.path }
+        const folder = goalFolderForUi(plugin.settings)
+        const goal = folder ? readLinkedGoal(plugin.app, taskFile.path, frontmatter, folder) : null
+        return goal ? { goal: goal.path } : {}
+      },
+      getInstructions: async (path) => {
+        const project = plugin.app.vault.getFileByPath(path)
+        return project ? projectInstructionsProvider.getInstructionsOf(project) : null
+      },
+      getMemory: async (path) => {
+        const project = plugin.app.vault.getFileByPath(path)
+        return project ? projectInstructionsProvider.getMemoryOf(project) : null
+      },
+      getBotInstructions: async (room) => plugin.bots?.chats.instructions(room),
+    },
+    chatThreads,
+    recordChat: (conversation, thread) => {
+      const recorder =
+        plugin.sharedChats &&
+        new ChatRecorder(plugin.sharedChats, conversation, thread, (path) =>
+          vaultPathOf(path, vaultBasePath(plugin.app), !Platform.isLinux),
+        )
+      const learner = new ChatLearner(conversation, thread, learn, ({ host, sessionId }, count) => chatThreads.learned(host, sessionId, count))
+      return {
+        look: () => {
+          recorder?.look()
+          learner.look()
+        },
+      }
+    },
     // LEV-425: only while goals are on and have a folder, like the goal UI.
     goalPathProvider: {
       getGoalPath: async (taskFile, frontmatter) => {
@@ -314,9 +412,14 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
       getRecipeFolderPath: () => recipeService.getRecipeFolderPath(),
       loadRecipe: (path) => recipeService.loadRecipe(path),
     }),
-    // Terminal is the default everywhere; resolveRunMode falls back where it cannot run.
-    getRunMode: (): AiRunMode =>
-      plugin.settings.aiTaskRunMode === 'headless' ? 'headless' : 'terminal',
+    chat: {
+      quietFolder: () => gateway.getTempDirectory(),
+      createConversation: (options) => new ChatConversation({ ...options, ...chatDeps(plugin, gateway, binaryLocator, options) }),
+      checkSetup: (host, onChange) => checkAcpSetup(host, setupDeps, onChange),
+      signIn: (host, signal) => signInToAgent(host, setupDeps, signal),
+    },
+    whenVaultReady: (callback) => plugin.app.workspace.onLayoutReady(callback),
+    getRunMode: (): AiRunMode => 'chat',
     isOwnedByTaskNote: (owner, taskPath) =>
       isOwnedByTaskNote(plugin.app, plugin.pathManager.getTaskFolderPath(), owner, taskPath),
     // A folder (or trust) this device has not approved never spawns (LEV-390).

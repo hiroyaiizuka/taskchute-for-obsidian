@@ -6,6 +6,7 @@ import ScheduledTimeModal from '../modals/ScheduledTimeModal'
 import { createTimePicker } from './TimePickerFactory'
 import { resolveStopTimeDate } from '@/utils/resolveStopTimeDate'
 import type { ScopedTranslator } from '@/i18n'
+import { timerSaveErrorMessage } from '@/features/core/services/RunningTasksService'
 
 export interface TaskTimeControllerHost {
   tv: ScopedTranslator<'taskChuteView'>
@@ -279,7 +280,8 @@ export default class TaskTimeController {
     })
   }
 
-  async resetTaskToIdle(inst: TaskInstance): Promise<void> {
+  /** False when it could not be saved. `quiet`: whoever asked says that it was done. */
+  async resetTaskToIdle(inst: TaskInstance, options: { quiet?: boolean } = {}): Promise<boolean> {
     const previousState = inst.state
     const wasRunning = previousState === 'running'
     try {
@@ -292,6 +294,7 @@ export default class TaskTimeController {
       inst.comment = undefined
       inst.focusLevel = undefined
       inst.energyLevel = undefined
+      inst.estimatedMinutes = undefined
       if (stopAi) await stopAi()
       await this.host.onInstanceResetToIdle?.(inst, { wasRunning, previousState })
 
@@ -301,15 +304,41 @@ export default class TaskTimeController {
 
       this.host.renderTaskList()
 
-      new Notice(
-        this.host.tv('notices.restoredToIdle', 'Moved "{title}" back to idle', {
-          title: displayTitle,
-        }),
-      )
+      if (!options.quiet) {
+        new Notice(
+          this.host.tv('notices.restoredToIdle', 'Moved "{title}" back to idle', {
+            title: displayTitle,
+          }),
+        )
+      }
+      return true
     } catch (error) {
       console.error('[TaskTimeController] Failed to reset task', error)
       new Notice(this.host.tv('notices.taskResetFailed', 'Failed to reset task'))
+      return false
     }
+  }
+
+  /** Puts a finished row back to running from its own start, as clearing its stop time does. */
+  async resumeDone(inst: TaskInstance): Promise<void> {
+    if (inst.state !== 'done' || !inst.startTime) return
+    const pad = (value: number) => String(value).padStart(2, '0')
+    await this.transitionToRunningWithStart(
+      inst,
+      `${pad(inst.startTime.getHours())}:${pad(inst.startTime.getMinutes())}`,
+    )
+  }
+
+  /** Puts an idle row's timer back to when it was started, as it was before a reset. */
+  async restoreTimer(inst: TaskInstance, startTime: Date): Promise<void> {
+    if (inst.state !== 'idle') return
+    await this.transitionToRunning(inst, startTime)
+  }
+
+  /** Finishes a row that was never started, with the times given. */
+  async completeWithTimes(inst: TaskInstance, startStr: string, stopStr: string): Promise<void> {
+    if (inst.state !== 'idle') return
+    await this.updateInstanceTimes(inst, startStr, stopStr)
   }
 
   private async persistTimerChange(inst: TaskInstance, next?: TaskInstance): Promise<boolean> {
@@ -318,7 +347,8 @@ export default class TaskTimeController {
       return true
     } catch (error) {
       console.error('[TaskTimeController] Timer change failed', error)
-      new Notice(this.host.tv('notices.runningTaskSaveFailed', 'Failed to save running task'))
+      new Notice(timerSaveErrorMessage((key, fallback) => this.host.tv(key, fallback), error)
+        ?? this.host.tv('notices.runningTaskSaveFailed', 'Failed to save running task'))
       return false
     }
   }
@@ -417,13 +447,22 @@ export default class TaskTimeController {
   }
 
   private async transitionToRunningWithStart(inst: TaskInstance, startStr: string): Promise<void> {
-    if (inst.state !== 'done' && inst.state !== 'idle') return
-    const displayTitle = this.host.getInstanceDisplayTitle(inst)
     const base = inst.startTime || this.cloneCurrentDate()
     const [sh, sm] = startStr.split(':').map((n) => parseInt(n, 10))
+    await this.transitionToRunning(
+      inst,
+      new Date(base.getFullYear(), base.getMonth(), base.getDate(), sh, sm, 0, 0),
+    )
+  }
 
-    const startTime = new Date(base.getFullYear(), base.getMonth(), base.getDate(), sh, sm, 0, 0)
-    const slotKey = this.host.getSectionConfig().getSlotFromTime(startStr)
+  private async transitionToRunning(inst: TaskInstance, startTime: Date): Promise<void> {
+    if (inst.state !== 'done' && inst.state !== 'idle') return
+    const displayTitle = this.host.getInstanceDisplayTitle(inst)
+
+    const pad = (value: number) => String(value).padStart(2, '0')
+    const slotKey = this.host
+      .getSectionConfig()
+      .getSlotFromTime(`${pad(startTime.getHours())}:${pad(startTime.getMinutes())}`)
     const next: TaskInstance = { ...inst, state: 'running', startTime, stopTime: undefined, slotKey }
     if (!await this.persistTimerChange(inst, next)) return
     if (inst.state === 'done' && inst.instanceId) {

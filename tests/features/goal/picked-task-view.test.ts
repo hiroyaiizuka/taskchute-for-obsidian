@@ -25,7 +25,7 @@ function setup(preparePickedRun?: jest.Mock) {
       aiTaskManager: manager, settings, licenseManager: { isActive: () => true },
       pathManager: { getAiLogsPath: () => 'AI', getAiLogsMonthPath: () => 'AI/month' },
     }, app: {
-      saveLocalStorage: jest.fn(), vault: { getAbstractFileByPath: () => file },
+      workspace: {}, saveLocalStorage: jest.fn(), vault: { getAbstractFileByPath: () => file },
       metadataCache: { getFileCache: () => ({ frontmatter: inst.task.frontmatter }) },
     },
     aiStartGenerations: new WeakMap(), taskExecutionService: { startInstance: timer },
@@ -112,7 +112,7 @@ test('a second preparation after permission confirmation retains the pick and ch
   const { view, inst, manager } = setup(prepare)
   const result = await view.prepareAiRunForInstance(inst, manager, 'manual', pick)
   expect(resolveSkipPermissionsForRun).toHaveBeenCalled()
-  expect(prepare).toHaveBeenNthCalledWith(2, inst.task.file, pick, { mode: 'headless', allowSkipPermissions: true })
+  expect(prepare).toHaveBeenNthCalledWith(2, inst.task.file, pick, { mode: 'chat', allowSkipPermissions: true })
   expect(manager.prepareRun).not.toHaveBeenCalled()
   expect(result).toEqual({ kind: 'failed' })
 })

@@ -10,6 +10,7 @@ export const VIEW_EMOJI = {
   goals: '🎯',
   tree: '🌳',
   projects: '📁',
+  bots: '🧭',
 } as const
 
 export type ViewIconKey = keyof typeof VIEW_EMOJI

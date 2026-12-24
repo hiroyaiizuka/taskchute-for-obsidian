@@ -1,37 +1,12 @@
-import fs from "node:fs"
-import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, taskRow, todayKey, writeNodeCli } from "../../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, taskRow, todayKey } from "../../helpers/aiTask"
+import { writeFakeAgent } from "../../helpers/fakeAgent"
 
 // LEV-386: a task note can come from anyone who can write to a synced vault,
 // so what it says is a request. Only what the task settings can choose
-// reaches the CLI; skip permissions runs only where this device allowed it,
+// reaches the agent; skip permissions runs only where this device allowed it,
 // asked once when the user starts such a task.
-
-/** A stand-in CLI that appends the arguments of each run as one line. */
-function writeArgvRecorder(dir: string): { bin: string; argvFile: string } {
-  const argvFile = path.join(dir, "argv.txt")
-  const bin = writeNodeCli(
-    dir,
-    "claude",
-    [
-      `const line = process.argv.slice(2).map((a) => a + "\\u001f").join("") + "\\n"`,
-      `require("node:fs").appendFileSync(${JSON.stringify(argvFile)}, line)`,
-      `setTimeout(() => {}, 60_000)`,
-    ].join("\n"),
-  )
-  return { bin, argvFile }
-}
-
-function recordedRuns(argvFile: string): string[][] {
-  if (!fs.existsSync(argvFile)) return []
-  return fs
-    .readFileSync(argvFile, "utf8")
-    .split("\n")
-    .filter((line) => line.length > 0)
-    .map((line) => line.split("\u001f").filter((arg) => arg.length > 0))
-}
 
 /** An AI task note for today whose ai_task_args the test chooses. */
 async function createAiTask(page: Page, name: string, args: string[]): Promise<string> {
@@ -73,10 +48,11 @@ async function createAiTask(page: Page, name: string, args: string[]): Promise<s
   return taskPath
 }
 
-test("a note's arguments are a request: skip permissions is asked once, other arguments are left out", async ({ obsidian }, testInfo) => {
+test("a note's arguments are a request: skip permissions is asked once, other arguments are left out", async ({ obsidian, home }) => {
   const { page } = obsidian
-  const recorder = writeArgvRecorder(testInfo.outputPath("bin"))
-  await enableAiTasks(page, recorder.bin)
+  const agent = writeFakeAgent(home!)
+  const settled = (count: number) => expect.poll(() => agent.messages().length, { timeout: 20_000 }).toBe(count)
+  await enableAiTasks(page, agent.cli)
   const asked = ["--dangerously-skip-permissions", "--settings", "hooks.json"]
   const first = await createAiTask(page, "Weekly cleanup", asked)
   const second = await createAiTask(page, "Inbox triage", asked)
@@ -91,29 +67,25 @@ test("a note's arguments are a request: skip permissions is asked once, other ar
   await expect(dialog).toBeVisible()
   await expect(dialog).toContainText('Run "Weekly cleanup" with skip permissions?')
   await dialog.getByRole("button", { name: "Run in auto mode this time" }).click()
-  await expect.poll(() => recordedRuns(recorder.argvFile).length, { timeout: 20_000 }).toBe(1)
-  const [auto] = recordedRuns(recorder.argvFile)
-  expect(auto).toEqual(expect.arrayContaining(["--permission-mode", "auto"]))
-  expect(auto).not.toContain("--dangerously-skip-permissions")
-  // An argument the task settings cannot set never reaches the CLI.
-  expect(auto).not.toContain("--settings")
-  expect(auto).not.toContain("hooks.json")
+  await settled(1)
+  expect(agent.chosen("mode")).toEqual(["auto"])
+  // An argument the task settings cannot set never reaches the agent.
+  expect(JSON.stringify(agent.received())).not.toContain("hooks.json")
   await expect(notices.filter({ hasText: "--settings hooks.json" }).first()).toBeVisible()
 
   // The next one: allowed, and remembered on this device.
   await taskRow(page, second).locator(".play-stop-button").click()
   await expect(dialog).toBeVisible()
   await dialog.getByRole("button", { name: "Allow on this device" }).click()
-  await expect.poll(() => recordedRuns(recorder.argvFile).length, { timeout: 20_000 }).toBe(2)
-  const allowed = recordedRuns(recorder.argvFile)[1]
-  expect(allowed).toContain("--dangerously-skip-permissions")
-  expect(allowed).not.toContain("--settings")
+  await settled(2)
+  expect(agent.chosen("mode")).toEqual(["auto", "bypassPermissions"])
+  expect(JSON.stringify(agent.received())).not.toContain("hooks.json")
 
   // Not asked again.
   await taskRow(page, third).locator(".play-stop-button").click()
-  await expect.poll(() => recordedRuns(recorder.argvFile).length, { timeout: 20_000 }).toBe(3)
+  await settled(3)
   await expect(dialog).toHaveCount(0)
-  expect(recordedRuns(recorder.argvFile)[2]).toContain("--dangerously-skip-permissions")
+  expect(agent.chosen("mode")).toEqual(["auto", "bypassPermissions", "bypassPermissions"])
 
   // The choice lives on this device, not in the plugin's synced settings.
   const stored = await page.evaluate((id) => {

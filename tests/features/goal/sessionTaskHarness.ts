@@ -33,7 +33,6 @@ export function harness(options: { sessionRuntime?: boolean; views?: boolean; co
     mkdir: async () => undefined,
     read: async () => '',
   })
-  const showAgentRun = jest.fn()
   const trashed: string[] = []
   const app = {
     vault: {
@@ -60,7 +59,7 @@ export function harness(options: { sessionRuntime?: boolean; views?: boolean; co
       },
     },
     workspace: {
-      getLeavesOfType: () => [{ view: { showAgentRun } }],
+      getLeavesOfType: () => [],
     },
   }
   const start = jest.fn<TerminalRunHandle, [TerminalRunRequest, TerminalRunCallbacks]>(
@@ -143,7 +142,7 @@ export function harness(options: { sessionRuntime?: boolean; views?: boolean; co
     start.mock.calls[index][1].onData(chunk)
   }
   return {
-    plugin, manager, goal, project, start, startPickedAiTask, showAgentRun, close, trashed, taskNotes, sessionState, files, exit,
+    plugin, manager, goal, project, start, startPickedAiTask, close, trashed, taskNotes, sessionState, files, exit,
     print, deps, cliExitFiles, readAndDeleteFile, writeTerminalRunLog,
   }
 }

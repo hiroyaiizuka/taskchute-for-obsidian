@@ -1,4 +1,5 @@
 import type { App } from 'obsidian'
+import { applyTaskActionsToFrontmatter } from '@/features/task-actions/TaskActionsConfig'
 import { createTaskActionsFields } from '@/features/task-actions/ui/TaskActionsFields'
 
 function createApp(): App {
@@ -77,6 +78,25 @@ describe('TaskActionsFields', () => {
     expect(fields.getValue()).toEqual([
       { type: 'open_url', url: 'https://zoom.us/j/1', openIn: 'obsidian' },
     ])
+  })
+
+  test('offers the split to the right between the two, and keeps it once saved', () => {
+    const { parent, fields } = mount({ task_actions: [{ type: 'open_url', url: 'https://a.example' }] })
+    const select = parent.querySelector<HTMLSelectElement>('.task-actions-open-in')!
+    expect(Array.from(select.options, (option) => option.text)).toEqual([
+      'Open in Obsidian',
+      'Open in Obsidian (split right)',
+      'Open in default browser',
+    ])
+    select.selectedIndex = 1
+    select.dispatchEvent(new Event('change'))
+    const frontmatter: Record<string, unknown> = {}
+    applyTaskActionsToFrontmatter(frontmatter, fields.getValue())
+    expect(frontmatter).toEqual({
+      task_actions: [{ type: 'open_url', url: 'https://a.example', open_in: 'right' }],
+    })
+    const reopened = mount(frontmatter).parent.querySelector<HTMLSelectElement>('.task-actions-open-in')!
+    expect(reopened.selectedOptions[0].text).toBe('Open in Obsidian (split right)')
   })
 
   test('shows no upgrade notice when AI tasks are unavailable', () => {

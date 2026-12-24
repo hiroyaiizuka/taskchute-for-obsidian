@@ -1,0 +1,223 @@
+import fs from "node:fs"
+import path from "node:path"
+import type { Locator, Page } from "@playwright/test"
+import { expect, test } from "../../fixtures"
+import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
+import { TASK, botView, makeBot } from "../../helpers/bots"
+import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
+
+test.use({ isolatedHome: true })
+
+const chat = (page: Page): Locator => page.locator(".ai-chat")
+
+const block = (kind: string, value: unknown): string => `\n\`\`\`taskchute-${kind}\n${JSON.stringify(value)}\n\`\`\``
+
+test("the schedule is changed in a chat, once the user says so on the card", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const agent = writeFakeAgent(home!, {
+    turns: [
+      [reply("This is how it is now. What shall I change?" + block("choices", ["Patrol", "Nothing"]))],
+      [reply("I would change this." + block("schedule", { patrol: { on: true, days: [0, 1, 2, 3, 4, 5, 6], times: ["9:00"] } }))],
+      [reply("Good.")],
+    ],
+  })
+  await enableAiTasks(page, agent.cli)
+  await makeBot(page)
+  const patrol = botView(page).locator('[data-job="patrol"]')
+  await expect(patrol).toContainText("Weekdays 8, 12, 16, 20:00")
+
+  await botView(page).getByRole("button", { name: "Change", exact: true }).click()
+  await expect(chat(page).locator('[data-kind="user"]')).toHaveText("I want to change the schedule")
+  await expect(chat(page).locator(".ai-chat__name")).toHaveText("Course site")
+  await expect(chat(page).locator(".ai-chat__reply")).toHaveText("This is how it is now. What shall I change?")
+  const told = JSON.stringify(agent.received().find(({ method }) => method === "session/prompt")?.params)
+  expect(told).toContain("Add the FAQ")
+  expect(told).toContain("taskchute-schedule")
+
+  await chat(page).locator(".bot-choices").getByRole("button", { name: "Patrol" }).click()
+  const card = chat(page).locator(".bot-change")
+  await expect(card).toContainText("Weekdays 8, 12, 16, 20:00")
+  await expect(card).toContainText("Every morning 9:00")
+  await expect(chat(page).locator(".bot-choices")).toBeHidden()
+  // Not before the user says so.
+  await expect(patrol).toContainText("Weekdays 8, 12, 16, 20:00")
+
+  await card.getByRole("button", { name: "Change to this" }).click()
+  await expect(card).toContainText("Changed to this")
+  await expect(card.locator("button")).toHaveCount(0)
+  await expect(patrol).toContainText("Every morning 9:00")
+
+  // "Talk" goes back to the chat that is open, and the Bot hears of the change with the next message.
+  await botView(page).getByRole("button", { name: "Talk" }).click()
+  await chat(page).locator("textarea").fill("Thanks")
+  await chat(page).locator("textarea").press("Enter")
+  await expect(chat(page).locator(".ai-chat__reply")).toHaveCount(3)
+  const last = agent.received().filter(({ method }) => method === "session/prompt")
+  expect(JSON.stringify(last[last.length - 1].params)).toContain("The user applied this change")
+  await expect(chat(page).locator('[data-kind="user"]').last()).toHaveText("Thanks")
+  await expect(card).toContainText("Changed to this")
+})
+
+test("a Bot uses its tools for what the user asks, once the user allows it", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const agent = writeFakeAgent(home!, { turns: [[{ ask: "tco list" }, reply("You have two tasks.")]] })
+  await enableAiTasks(page, agent.cli)
+  await makeBot(page)
+  await botView(page).getByRole("button", { name: "Talk" }).click()
+  await expect(chat(page).locator(".ai-chat__pickers")).toContainText("Mode")
+  await chat(page).locator("textarea").fill("Show me my tasks with tco")
+  await chat(page).locator("textarea").press("Enter")
+  const card = page.locator(".ai-chat__card", { hasText: "tco list" })
+  await expect(card).toBeVisible()
+  expect(agent.answers()).toEqual([])
+  await card.getByRole("button", { name: "Allow", exact: true }).click()
+  await expect(chat(page).locator(".ai-chat__reply")).toHaveText("You have two tasks.")
+  expect(agent.answers()).toEqual(["allow"])
+  const opened = agent.received().find(({ method }) => method === "session/new")
+  expect(JSON.stringify(opened?.params)).not.toContain('"tools"')
+})
+
+test("an answer is taken at once, and its task goes to the day it says", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const card = { rule: "stalled", target: "T1", question: "Shall we add the FAQ this week?", reason: "", options: ["This week", "Next week"] }
+  const agent = writeFakeAgent(home!, { turns: [[reply(JSON.stringify({ cards: [card], suggestions: [] }))]] })
+  await enableAiTasks(page, agent.cli)
+  await makeBot(page)
+  await botView(page).locator('[data-job="patrol"] .bot-row__run').click()
+  await expect(botView(page).locator(".bot-card")).toHaveCount(1)
+
+  writeFakeAgent(home!, { turns: [[{ waitMs: 500 }, reply(JSON.stringify({ answers: [{ item: "A1", reply: "It waits until spring.", date: "2099-04-01" }] }))]] })
+  await botView(page).locator(".bot-card").getByRole("button", { name: "Next week" }).click()
+  await expect(botView(page).locator(".bot-card")).toContainText("Waiting for the bot")
+  await expect(botView(page).locator(".bot-card")).toHaveCount(0)
+  await expect(botView(page).locator(".bot-run").first()).toContainText("Your answer · It waits until spring.")
+  const day = () => /target_date: "?([\d-]+)/.exec(fs.readFileSync(path.join(obsidian.vaultDir, TASK), "utf8"))?.[1]
+  await expect.poll(day).toBe("2099-04-01")
+  await page.locator(".taskchute-undo-notice button").click()
+  await expect.poll(day).toBe("2026-12-15")
+})
+
+test("the day stays where a task was made a routine while the Bot was at work", async ({ obsidian, home }) => {
+  const { page, vaultDir } = obsidian
+  const card = { rule: "stalled", target: "T1", question: "Shall we add the FAQ this week?", reason: "", options: ["This week", "Next week"] }
+  const agent = writeFakeAgent(home!, { turns: [[reply(JSON.stringify({ cards: [card], suggestions: [] }))]] })
+  await enableAiTasks(page, agent.cli)
+  await makeBot(page)
+  await botView(page).locator('[data-job="patrol"] .bot-row__run').click()
+  await expect(botView(page).locator(".bot-card")).toHaveCount(1)
+
+  writeFakeAgent(home!, { turns: [[{ waitMs: 2_500 }, reply(JSON.stringify({ answers: [{ item: "A1", reply: "Noted.", date: "2099-04-01" }] }))]] })
+  await botView(page).locator(".bot-card").getByRole("button", { name: "Next week" }).click()
+  await expect(botView(page).locator(".bot-card")).toContainText("Waiting for the bot")
+  await page.waitForTimeout(500)
+  const note = path.join(vaultDir, TASK)
+  fs.writeFileSync(note, fs.readFileSync(note, "utf8").replace("target_date:", "isRoutine: true\nroutine_type: daily\ntarget_date:"))
+  await expect(botView(page).locator(".bot-run").first()).toContainText("Your answer · Noted.")
+  expect(fs.readFileSync(note, "utf8")).not.toContain("2099-04-01")
+})
+
+test("answers a Bot leaves out do not use up its runs", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const cards = ["T1", "T2"].map((target) => ({ rule: "stalled", target, question: `Shall we do ${target}?`, reason: "", options: ["Yes", "No"] }))
+  const agent = writeFakeAgent(home!, { turns: [[reply(JSON.stringify({ cards, suggestions: [] }))]] })
+  await enableAiTasks(page, agent.cli)
+  await makeBot(page)
+  await botView(page).locator('[data-job="patrol"] .bot-row__run').click()
+  await expect(botView(page).locator(".bot-card")).toHaveCount(2)
+
+  // Nothing to the first answer alone; of the two together only the second is taken.
+  writeFakeAgent(home!, { turns: [[{ waitMs: 1_500 }, reply(JSON.stringify({ answers: [{ item: "A2", reply: "Taken.", date: null }] }))]] })
+  await botView(page).locator(".bot-card").first().getByRole("button", { name: "Yes" }).click()
+  await expect(botView(page).locator(".bot-card").filter({ hasText: "Waiting for the bot" })).toHaveCount(1)
+  await botView(page).locator(".bot-card").getByRole("button", { name: "Yes" }).click()
+
+  // The one given meanwhile is not held up by the run that failed.
+  await expect(botView(page).locator(".bot-card")).toHaveCount(1)
+  const runs = () => botView(page).getByText(/^Runs today/)
+  await expect(runs()).toHaveText("Runs today 3 / 10")
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+  await page.waitForTimeout(3_000)
+  await expect(runs()).toHaveText("Runs today 3 / 10")
+})
+
+test("the same Bot goes on from the list, told how things are now", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const agent = writeFakeAgent(home!, { turns: [[reply("Hello.")], [reply("Still here.")]] })
+  await enableAiTasks(page, agent.cli)
+  await makeBot(page)
+  await botView(page).getByRole("button", { name: "Talk" }).click()
+  await chat(page).locator("textarea").fill("How are things?")
+  await chat(page).locator("textarea").press("Enter")
+  await expect(chat(page).locator(".ai-chat__reply")).toHaveText("Hello.")
+  await page.evaluate((id) => {
+    const manager = (window.app.plugins.plugins[id] as { aiTaskManager: { getRuns(): { id: string }[]; stopRun(id: string): void } }).aiTaskManager
+    manager.getRuns().forEach((run) => manager.stopRun(run.id))
+  }, PLUGIN_ID)
+  await chat(page).locator("textarea").fill("And now?")
+  await chat(page).locator("textarea").press("Enter")
+  await expect(chat(page).locator(".ai-chat__reply").last()).toHaveText("Still here.")
+  const loaded = agent.received().find(({ method }) => method === "session/load")
+  expect(JSON.stringify(loaded?.params)).not.toContain('"tools"')
+  const prompts = agent.received().filter(({ method }) => method === "session/prompt")
+  expect(JSON.stringify(prompts[1].params)).toContain("taskchute-schedule")
+})
+
+test("after Obsidian reloads, only a chat that still owed an answer says it was cut off", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const agent = writeFakeAgent(home!, { turns: [[reply("Hello.")], [reply("Let me see."), "until-stopped"]] })
+  await enableAiTasks(page, agent.cli)
+  await makeBot(page)
+  await botView(page).getByRole("button", { name: "Talk" }).click()
+  const row = chat(page).locator(".ai-chat__row[data-run]")
+  const cutOff = chat(page).locator(".ai-chat__card.is-interrupted")
+  const say = async (text: string): Promise<void> => {
+    await chat(page).locator("textarea").fill(text)
+    await chat(page).locator("textarea").press("Enter")
+  }
+  const reload = async (): Promise<void> => {
+    // It is saved a while after the pane was opened.
+    await page.evaluate(() => (window.app.workspace as unknown as { saveLayout(): Promise<void> }).saveLayout())
+    await page.reload()
+    await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
+    await enableAiTasks(page, agent.cli)
+    await row.click()
+  }
+  await say("How are things?")
+  await expect(chat(page).locator(".ai-chat__reply")).toHaveText("Hello.")
+  await expect(chat(page).locator(".ai-chat__working")).toHaveCount(0)
+
+  await reload()
+  await expect(chat(page).locator(".ai-chat__reply")).toHaveText("Hello.")
+  await expect(cutOff).toHaveCount(0)
+
+  await say("And now?")
+  await expect(chat(page).locator(".ai-chat__reply").last()).toHaveText("Let me see.")
+  await reload()
+  await expect(cutOff).toBeVisible()
+})
+
+test("a chat beside a Bot leaves every answer and the mode in sight", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const card = { rule: "stalled", target: "T1", question: "Shall we add the FAQ this week?", reason: "It was put off three times", options: ["Do it this week", "Move it to next week", "Drop it"] }
+  const agent = writeFakeAgent(home!, { turns: [[reply(JSON.stringify({ cards: [card], suggestions: [] }))]] })
+  await enableAiTasks(page, agent.cli)
+  await makeBot(page)
+  await botView(page).locator('[data-job="patrol"] .bot-row__run').click()
+  await expect(botView(page).locator(".bot-card")).toHaveCount(1)
+  await botView(page).getByRole("button", { name: "Talk" }).click()
+  const pickers = chat(page).locator(".ai-chat__pickers")
+  await expect(pickers).toContainText("Mode")
+
+  const inside = async (outer: Locator, buttons: Locator): Promise<boolean> => {
+    const right = await outer.evaluate((el) => el.getBoundingClientRect().right)
+    const ends = await buttons.evaluateAll((all) => all.map((el) => el.getBoundingClientRect().right))
+    return ends.length > 0 && ends.every((end) => end <= right)
+  }
+  // As wide as it is with the list of Bots still beside the rest.
+  await page.evaluate(() => (window.app.workspace as unknown as { leftSplit: { collapse(): void } }).leftSplit.collapse())
+  for (const width of [1024, 800]) {
+    await page.setViewportSize({ width, height: 768 })
+    await expect.poll(() => inside(botView(page).locator(".bot-view__main"), botView(page).locator(".bot-card button")), { message: `answers at ${width}` }).toBe(true)
+    await expect.poll(() => inside(chat(page), pickers.locator("button")), { message: `pickers at ${width}` }).toBe(true)
+  }
+})

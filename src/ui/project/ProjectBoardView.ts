@@ -1,7 +1,10 @@
+import type { ChatScope } from '@/features/ai-task/chat/chatScreen'
 import { viewIconId } from '@/ui/viewIcons'
 import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
 import { aiPickerWithin, deferPickerRedraw } from '@/features/goal/ui/AiLaunchPicker'
 import { keepTouchOnGrip } from '@/features/goal/ui/dragGrip'
+import { CARD_DRAG_THRESHOLD_PX, edgeScrollAt } from './cardDragScroll'
+import { openProjectScreen } from '@/features/project/ui/openProjectScreen'
 import { EventRef, ItemView, Menu, Notice, TFile, WorkspaceLeaf, setIcon } from 'obsidian'
 
 import type { TaskChutePluginLike } from '@/types'
@@ -149,13 +152,18 @@ export class ProjectBoardView extends ItemView {
     await Promise.resolve()
   }
 
+  /** The chats about any project. */
+  chatScope(): ChatScope {
+    return { has: ({ project }) => project !== undefined }
+  }
+
   /** Goals turned on or off, or their folder moved: draw the board again. */
   onGoalFeatureSettingsChanged(): void {
     this.render()
   }
 
   async onClose(): Promise<void> {
-    aiPickerWithin(this.containerEl)?.(false)
+    aiPickerWithin(this.containerEl)?.()
     this.cancelCardDrag()
     this.containerEl.empty()
     this.containerEl.removeClass('project-board-view')
@@ -350,7 +358,7 @@ export class ProjectBoardView extends ItemView {
     const reason = projectSessionUnavailableReason(this.plugin)
     const button = card.createSpan({
       cls: 'project-board-card__ai',
-      attr: { role: 'button', 'aria-label': label, 'aria-haspopup': 'dialog',
+      attr: { role: 'button', 'aria-label': label, 'aria-haspopup': 'menu',
         title: reason ?? label, tabindex: '0', 'aria-disabled': String(!!reason) },
     })
     setIcon(button, 'bot')
@@ -443,9 +451,17 @@ export class ProjectBoardView extends ItemView {
     })
   }
 
-  /** Edit (name, goal, AI instructions) and delete, like the goal tree's project ⋯. */
+  /** Its note, edit (name, goal, AI instructions) and delete, like the goal tree's project ⋯. */
   private cardMenu(item: ProjectBoardItem): Menu {
     const menu = new Menu()
+    menu.addItem((menuItem) =>
+      menuItem
+        .setTitle(t('projectScreen.openNote', 'Open note'))
+        .setIcon('file-text')
+        .onClick(() => {
+          void this.app.workspace.openLinkText(item.path, '', 'tab')
+        }),
+    )
     menu.addItem((menuItem) =>
       menuItem
         .setTitle(t('goals.tree.edit', 'Edit'))
@@ -606,21 +622,9 @@ export class ProjectBoardView extends ItemView {
       if (!(file instanceof TFile)) {
         throw new Error(`Project file not found: ${item.path}`)
       }
-
-      const workspace = this.app.workspace
-      const workspaceWithSplit = workspace as { splitActiveLeaf?: (direction: 'vertical' | 'horizontal') => WorkspaceLeaf | null }
-      const rightLeaf: WorkspaceLeaf | null =
-        typeof workspaceWithSplit.splitActiveLeaf === 'function'
-          ? workspaceWithSplit.splitActiveLeaf('vertical')
-          : workspace.getLeaf('split')
-
-      if (!rightLeaf) {
-        throw new Error('Unable to open project note in split view')
-      }
-
-      await rightLeaf.openFile(file)
+      await openProjectScreen(this.plugin, file.path)
     } catch (error) {
-      console.error('[ProjectBoard] Failed to open project file:', error)
+      console.error('[ProjectBoard] Failed to open the project:', error)
       new Notice(this.translate('projectBoard.errors.genericTitle', 'Unable to load projects'))
     }
   }
@@ -746,28 +750,13 @@ export class ProjectBoardView extends ItemView {
    * leaves no other way to reach a column below the screen in one drag.
    */
   private updateCardEdgeScroll(drag: NonNullable<ProjectBoardView['cardDrag']>): void {
-    const x = drag.lastX
-    const y = drag.lastY
-    let scroller: HTMLElement | null = null
-    let dx = 0
-    let dy = 0
-    for (let box = drag.card.parentElement; box && box !== this.containerEl.parentElement; box = box.parentElement) {
-      const rect = box.getBoundingClientRect()
-      const canY = box.scrollHeight > box.clientHeight
-      const canX = box.scrollWidth > box.clientWidth
-      dy = canY ? (y - rect.top < CARD_EDGE_SCROLL_ZONE_PX ? -CARD_EDGE_SCROLL_STEP_PX : rect.bottom - y < CARD_EDGE_SCROLL_ZONE_PX ? CARD_EDGE_SCROLL_STEP_PX : 0) : 0
-      dx = canX ? (x - rect.left < CARD_EDGE_SCROLL_ZONE_PX ? -CARD_EDGE_SCROLL_STEP_PX : rect.right - x < CARD_EDGE_SCROLL_ZONE_PX ? CARD_EDGE_SCROLL_STEP_PX : 0) : 0
-      if (dx !== 0 || dy !== 0) {
-        scroller = box
-        break
-      }
-    }
-    if (!scroller) {
+    const edge = edgeScrollAt(drag.card, this.containerEl, drag.lastX, drag.lastY)
+    if (!edge) {
       this.stopCardEdgeScroll(drag)
       return
     }
     if (drag.scrollFrame !== null) this.stopCardEdgeScroll(drag)
-    const target = scroller
+    const { scroller: target, dx, dy } = edge
     const win = target.ownerDocument.defaultView ?? window
     const step = (): void => {
       if (this.cardDrag !== drag) return
@@ -1169,13 +1158,6 @@ export class ProjectBoardView extends ItemView {
 }
 
 export default ProjectBoardView
-
-/** Movement before a press on a card's grip counts as a drag rather than a tap. */
-const CARD_DRAG_THRESHOLD_PX = 6
-
-/** How near an edge of what scrolls around a dragged card starts scrolling it, and by how much a frame. */
-const CARD_EDGE_SCROLL_ZONE_PX = 48
-const CARD_EDGE_SCROLL_STEP_PX = 12
 
 /** Where in a column a card lands for a pointer at `y`: before the card it is over, after the last, or in an empty column. */
 function columnDropHint(

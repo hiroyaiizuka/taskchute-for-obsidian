@@ -1,17 +1,17 @@
 import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
-import type { Locator, Page } from "@playwright/test"
+import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, writeNodeCli } from "../../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute } from "../../helpers/aiTask"
+import { writeFakeAgent } from "../../helpers/fakeAgent"
 import { closeMenu } from "../../helpers/menu"
-import { readJsonFile } from "../../helpers/readJsonFile"
-import { printed } from "../../helpers/aiTerminal"
 import { createNotes } from "../../helpers/vault"
+import { menuRow, startFromAiMenu } from "../../helpers/aiLaunchMenu"
 
 // LEV-433, plan C: "AI ▾ → Advance with AI / Brainstorm with AI" on a goal's
-// row starts a Claude Code session about it, in a terminal under the goal
-// tree. The screen stays on the goals; the session is a task of the day under
+// row starts a Claude Code session about it, as a chat in the right sidebar.
+// The screen stays on the goals; the session is a task of the day under
 // its own name (LEV-607). Without Pro, the items open the Pro dialog.
 
 const GOALS = "Goals"
@@ -31,83 +31,6 @@ async function sessionId(page: Page, name: string): Promise<string | null> {
     },
     [PLUGIN_ID, name] as const,
   )
-}
-
-function fakeClaude(testInfo: { outputPath(name: string): string }): { cli: string; argvFile: string } {
-  const argvFile = testInfo.outputPath("argv.json")
-  const cli = writeNodeCli(
-    testInfo.outputPath("bin"),
-    "claude-argv",
-    [
-      `require("node:fs").writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)))`,
-      `console.log("fake claude ready")`,
-      `setInterval(() => {}, 1000)`,
-    ].join("\n"),
-  )
-  return { cli, argvFile }
-}
-
-/**
- * The session's pane under the goal tree. A TaskChute view left open in
- * another tab has its own AI pane that lists the same run, hidden; a bare
- * `[data-run-id]` locator finds both.
- */
-function goalPane(page: Page): Locator {
-  return page.locator(".goal-tree-view .goal-tree-view__ai-pane")
-}
-
-/**
- * Manual mode asks before every command, also the ones that only look
- * around the vault (find, cat, grep). Approves an open one: the first
- * choice is "Yes". What the AI may write is checked on the vault itself.
- */
-async function approveCommand(page: Page, runId: string, tail: string): Promise<boolean> {
-  if (!tail.includes("Doyouwanttoproceed?")) return false
-  await goalPane(page).locator(`.ai-run-pane__body[data-run-id="${runId}"] .xterm`).click()
-  await page.keyboard.press("Enter")
-  await new Promise((resolve) => setTimeout(resolve, 3000))
-  return true
-}
-
-/**
- * Waits until Claude Code has asked its first question, accepting the
- * fresh vault's "trust this folder" prompt on the way. Its own footer
- * ("? for shortcuts") is not a question. A question written as a list of
- * choices may end without "?": then Claude Code waiting at its input
- * (the footer or a list to pick from, and nothing printed for a while)
- * counts as asked.
- */
-async function waitForFirstQuestion(page: Page, runId: string): Promise<void> {
-  const deadline = Date.now() + 180_000
-  let trusted = false
-  let last = ""
-  let quietSince = Date.now()
-  for (;;) {
-    const text = await printed(page, runId)
-    const tail = text.slice(-300)
-    if (tail !== last) {
-      last = tail
-      quietSince = Date.now()
-    }
-    if (!trusted && text.includes("trustthisfolder")) {
-      trusted = true
-      const pane = goalPane(page)
-      await pane.locator(`.ai-run-pane__tab[data-run-id="${runId}"]`).click()
-      await pane.locator(`.ai-run-pane__body[data-run-id="${runId}"] .xterm`).click()
-      // The cursor starts on the first choice. Some versions list "No, exit"
-      // first, where Enter alone quits Claude Code: move down to "Yes" then.
-      const yes = text.lastIndexOf("Yes,")
-      const no = text.lastIndexOf("No,exit")
-      if (no >= 0 && no < yes) await page.keyboard.press("ArrowDown")
-      await page.keyboard.press("Enter")
-    }
-    if (await approveCommand(page, runId, tail)) continue
-    if (text.replace(/\?forshortcuts/g, "").split(GOAL.replace(/\s+/g, "")).slice(-1)[0].includes("?")) return
-    const waiting = tail.includes("?forshortcuts") || tail.includes("Entertoselect")
-    if (waiting && Date.now() - quietSince > 8_000) return
-    if (Date.now() > deadline) throw new Error(`Claude Code asked nothing. Printed: ${text.slice(-600)}`)
-    await new Promise((resolve) => setTimeout(resolve, 1000))
-  }
 }
 
 async function turnGoalsOn(page: Page): Promise<void> {
@@ -137,28 +60,23 @@ async function pickFromAi(page: Page, label: string): Promise<void> {
   const row = page.locator(`.goal-tree__item[data-goal-path="${GOAL_PATH}"] > .goal-tree__row`)
   await row.hover()
   await row.locator(".goal-tree__ai").click()
-  const panel = page.locator(".ai-launch-picker")
-  await expect(panel).toHaveCount(1)
-  await expect(panel.locator('[data-mode="advance"]')).toHaveAttribute("aria-pressed", "true")
-  if (label === "Brainstorm with AI") await panel.locator('[data-mode="brainstorm"]').click()
-  await panel.locator('[data-ai-start="claude"]').click()
+  await startFromAiMenu(page, { mode: label === "Brainstorm with AI" ? "Brainstorm" : "Advance" })
 }
 
-/** The goal tree stays the active view with the terminal under it; the one task note is the session's. */
+/** The goal tree stays the active view with the chat at its right; the one task note is the session's. */
 async function expectSessionInGoalTree(page: Page, vaultDir: string, session: string): Promise<void> {
   const view = page.locator(".workspace-leaf.mod-active .goal-tree-view")
   await expect(view).toBeVisible()
-  await expect(view.locator(".goal-tree-view__ai-pane.ai-pane-container--visible")).toBeVisible()
-  await expect(view.locator(".ai-run-pane:not(.is-hidden)")).toBeVisible()
+  await expect(page.locator(".mod-right-split .ai-chat__name")).toHaveText(session)
   await expect(view.locator(".goal-tree")).toBeVisible()
   const tasks = path.join(vaultDir, TASK_FOLDER)
   await expect.poll(() => (fs.existsSync(tasks) ? fs.readdirSync(tasks) : [])).toEqual([`${session}.md`])
 }
 
-test("AI ▾ → Brainstorm starts a session in the goal tree, not a task", async ({ obsidian }, testInfo) => {
+test("AI ▾ → Brainstorm starts a session in the goal tree, not a task", async ({ obsidian, home }) => {
   const { page, vaultDir } = obsidian
-  const { cli, argvFile } = fakeClaude(testInfo)
-  await enableAiTasks(page, cli, "terminal")
+  const agent = writeFakeAgent(home!)
+  await enableAiTasks(page, agent.cli)
   await turnGoalsOn(page)
   await createNotes(page, { [GOAL_PATH]: "---\nstatus: todo\n---\n\n## Success line\n\n30 sign-ups\n" })
   await openGoalTree(page)
@@ -168,11 +86,10 @@ test("AI ▾ → Brainstorm starts a session in the goal tree, not a task", asyn
   await expectSessionInGoalTree(page, vaultDir, SESSION)
 
   // Manual mode (every write asks); the AI hands back a proposal file, like every other session.
-  await expect.poll(() => fs.existsSync(argvFile), { timeout: 20_000 }).toBe(true)
-  const argv = await readJsonFile<string[]>(argvFile)
+  await expect.poll(() => agent.messages().length, { timeout: 20_000 }).toBe(1)
   // The same default mode as a task the AI runs.
-  expect(argv.slice(0, 2)).toEqual(["--permission-mode", "auto"])
-  const prompt = argv[argv.length - 1]
+  expect(agent.chosen("mode")).toEqual(["auto"])
+  const [prompt] = agent.messages()
   expect(prompt).toContain(`Brainstorm the TaskChute goal "${GOAL}" with me.`)
   expect(prompt).toContain(`Note: ${path.join(vaultDir, GOAL_PATH)}`)
   expect(prompt).toContain(`write it to ${path.join(vaultDir, ".taskchute", "inbox")}`)
@@ -180,10 +97,57 @@ test("AI ▾ → Brainstorm starts a session in the goal tree, not a task", asyn
   expect(prompt).toContain("The proposal file is the only file you write.")
 })
 
-test("the goal screen's Brainstorm with AI opens the session in a terminal under the goal screen", async ({ obsidian }, testInfo) => {
+test("AI ▾ works from the keyboard alone, Enter opening each list", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const agent = writeFakeAgent(home!)
+  await enableAiTasks(page, agent.cli)
+  await turnGoalsOn(page)
+  await createNotes(page, { [GOAL_PATH]: "---\nstatus: todo\n---\n" })
+  await openGoalTree(page)
+  await page.locator(`.goal-tree__item[data-goal-path="${GOAL_PATH}"] .goal-tree__ai`).focus()
+  await page.keyboard.press("Enter")
+  await expect(menuRow(page, "Brainstorm")).toBeVisible()
+  await expect(async () => {
+    await page.keyboard.press("ArrowDown")
+    await expect(menuRow(page, "Brainstorm")).toHaveClass(/selected/, { timeout: 100 })
+  }).toPass()
+  await page.keyboard.press("Enter")
+  await expect(menuRow(page, "Claude Code")).toHaveClass(/selected/)
+  await expect(menuRow(page, "Claude Code")).not.toHaveClass(/is-disabled/)
+  await page.keyboard.press("Enter")
+  await expect(page.locator(".menu")).toHaveCount(0)
+  await expect.poll(() => sessionId(page, SESSION), { timeout: 20_000 }).not.toBeNull()
+})
+
+test("AI ▾ stays open when Enter comes again before the list it opened takes the keys", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  await enableAiTasks(page, writeFakeAgent(home!).cli)
+  await turnGoalsOn(page)
+  await createNotes(page, { [GOAL_PATH]: "---\nstatus: todo\n---\n" })
+  await openGoalTree(page)
+  await page.locator(`.goal-tree__item[data-goal-path="${GOAL_PATH}"] .goal-tree__ai`).focus()
+  await page.keyboard.press("Enter")
+  await expect(async () => {
+    await page.keyboard.press("ArrowDown")
+    await expect(menuRow(page, "Brainstorm")).toHaveClass(/selected/, { timeout: 100 })
+  }).toPass()
+  await expect(menuRow(page, "Claude Code")).toHaveCount(0)
+  await page.evaluate(() => {
+    const press = () => document.activeElement!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }))
+    press()
+    press()
+  })
+  await expect(menuRow(page, "Claude Code")).toHaveClass(/selected/)
+  await expect(menuRow(page, "Claude Code")).not.toHaveClass(/is-disabled/)
+  await page.keyboard.press("Enter")
+  await expect.poll(() => sessionId(page, SESSION), { timeout: 20_000 }).not.toBeNull()
+})
+
+test("the goal screen's Brainstorm with AI opens the session beside the goal screen", async ({ obsidian, home }) => {
   const { page, vaultDir } = obsidian
-  const { cli, argvFile } = fakeClaude(testInfo)
-  await enableAiTasks(page, cli, "terminal")
+  const agent = writeFakeAgent(home!)
+  await enableAiTasks(page, agent.cli)
   await turnGoalsOn(page)
   await createNotes(page, { [GOAL_PATH]: "---\nstatus: todo\n---\n\n## Success line\n\n30 sign-ups\n" })
   await openTaskChute(page)
@@ -193,24 +157,24 @@ test("the goal screen's Brainstorm with AI opens the session in a terminal under
   const screen = page.locator(".workspace-leaf.mod-active .goals-view")
   await expect(screen.locator(".goals-view__name")).toHaveValue(GOAL)
   await screen.locator(".goals-view__brainstorm").click()
-  await expect(page.locator(".ai-launch-picker [data-mode]")).toHaveCount(0)
-  await page.locator('[data-ai-start="claude"]').click()
+  await expect(menuRow(page, "Advance")).toHaveCount(0)
+  await startFromAiMenu(page)
 
   await expect.poll(() => sessionId(page, SESSION), { timeout: 20_000 }).not.toBeNull()
-  // The goal screen stays in front, with the terminal under it; the tree is not opened for it.
-  await expect(screen.locator(".goals-view__ai-pane.ai-pane-container--visible")).toBeVisible()
-  await expect(screen.locator(".ai-run-pane:not(.is-hidden)")).toBeVisible()
+  // The goal screen stays in front, with the chat at its right; the tree is not opened for it.
+  await expect(page.locator(".mod-right-split .ai-chat__name")).toHaveText(SESSION)
+  await expect(page.locator(".mod-root .goals-view")).toBeVisible()
   await expect(page.locator(".goal-tree-view")).toHaveCount(0)
-  await expect.poll(() => fs.existsSync(argvFile), { timeout: 20_000 }).toBe(true)
-  const prompt = (await readJsonFile<string[]>(argvFile)).slice(-1)[0]
+  await expect.poll(() => agent.messages().length, { timeout: 20_000 }).toBe(1)
+  const [prompt] = agent.messages()
   expect(prompt).toContain(`Brainstorm the TaskChute goal "${GOAL}" with me.`)
   expect(prompt).toContain(`Note: ${path.join(vaultDir, GOAL_PATH)}`)
 })
 
-test("the goal picker defaults to Advance: advancing starts a session with the goal path", async ({ obsidian }, testInfo) => {
+test("the goal picker defaults to Advance: advancing starts a session with the goal path", async ({ obsidian, home }) => {
   const { page, vaultDir } = obsidian
-  const { cli, argvFile } = fakeClaude(testInfo)
-  await enableAiTasks(page, cli, "terminal")
+  const agent = writeFakeAgent(home!)
+  await enableAiTasks(page, agent.cli)
   await turnGoalsOn(page)
   await createNotes(page, {
     [`${GOALS}/Grow the business.md`]: "---\nstatus: in-progress\n---\n\n## Success line\n\n10 sales a month\n",
@@ -230,11 +194,10 @@ test("the goal picker defaults to Advance: advancing starts a session with the g
   await expectSessionInGoalTree(page, vaultDir, ADVANCE_SESSION)
 
   // The goal note and its goal path go in; the result goes back into the goal note.
-  await expect.poll(() => fs.existsSync(argvFile), { timeout: 20_000 }).toBe(true)
-  const argv = await readJsonFile<string[]>(argvFile)
+  await expect.poll(() => agent.messages().length, { timeout: 20_000 }).toBe(1)
   // The same default mode as a task the AI runs.
-  expect(argv.slice(0, 2)).toEqual(["--permission-mode", "auto"])
-  const prompt = argv[argv.length - 1]
+  expect(agent.chosen("mode")).toEqual(["auto"])
+  const [prompt] = agent.messages()
   // The goal path first, then plan C's request.
   expect(prompt).toMatch(/^# Goal path[\s\S]*## 1\. Grow the business[\s\S]*10 sales a month[\s\S]*## 2\. Launch the course[\s\S]*30 sign-ups/)
   expect(prompt).toContain(`Move the TaskChute goal "${GOAL}" forward.`)
@@ -242,7 +205,7 @@ test("the goal picker defaults to Advance: advancing starts a session with the g
   expect(prompt).toContain("in `tasks`")
   expect(prompt).not.toContain("target_date")
 
-  // Turning the goal feature off leaves the message, not a terminal under it.
+  // Turning the goal feature off leaves the message.
   await page.evaluate((id) => {
     const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
     plugin.settings.goalFeatureEnabled = false
@@ -252,7 +215,6 @@ test("the goal picker defaults to Advance: advancing starts a session with the g
   }, PLUGIN_ID)
   const view = page.locator(".goal-tree-view")
   await expect(view.locator(".goal-tree-view__message")).toBeVisible()
-  await expect(view.locator(".ai-run-pane")).toHaveCount(0)
 })
 
 test("without Pro, AI ▾ is still there and its items open the Pro dialog", async ({ obsidian }) => {
@@ -269,7 +231,7 @@ test("without Pro, AI ▾ is still there and its items open the Pro dialog", asy
   expect(await sessionId(page, SESSION)).toBeNull()
 })
 
-// With the real Claude Code: talk it through in the terminal, the AI hands
+// With the real Claude Code: talk it through in the chat, the AI hands
 // back a proposal, and TaskChute writes what was agreed into the goal note
 // and opens it in a tab. Run with TASKCHUTE_E2E_REAL_CLAUDE=1.
 test("with the real Claude Code, the agreed decisions land in the goal note", async ({ obsidian }) => {
@@ -285,66 +247,31 @@ test("with the real Claude Code, the agreed decisions land in the goal note", as
   }
   test.skip(!claude, "Claude Code is not installed")
   const { page, vaultDir } = obsidian
-  await enableAiTasks(page, claude, "terminal")
+  await enableAiTasks(page, claude)
   await turnGoalsOn(page)
   await createNotes(page, { [GOAL_PATH]: "---\nstatus: todo\n---\n\n## Purpose\n\n## Success line\n" })
   await openGoalTree(page)
   await pickFromAi(page, "Brainstorm with AI")
 
   await expect.poll(() => sessionId(page, SESSION), { timeout: 30_000 }).not.toBeNull()
-  const runId = (await sessionId(page, SESSION))!
-  await waitForFirstQuestion(page, runId)
-  // Claude asks first; answer everything at once and say OK. It may ask more,
-  // in plain text or as a list to pick from: give the same answer, and when
-  // it waits without asking, tell it again to write.
-  const terminal = goalPane(page).locator(`.ai-run-pane__body[data-run-id="${runId}"] .xterm`)
-  const reply = async (fresh: string, message: string) => {
-    await terminal.click()
-    // A list to pick from: its last choice before "Chat about this" is "Type something".
-    const typeSomething = /(\d+)\.Typesomething/.exec(fresh)
-    if (typeSomething) {
-      const first = Number([...fresh.matchAll(/>(\d+)\./g)].pop()?.[1] ?? "1")
-      for (let i = first; i < Number(typeSomething[1]); i += 1) await page.keyboard.press("ArrowDown")
-    }
-    await page.keyboard.type(message)
-    await page.keyboard.press("Enter")
-    // Let the answered question leave the screen before looking again.
-    await new Promise((resolve) => setTimeout(resolve, 4000))
-  }
-  await reply(
-    (await printed(page, runId)).slice(-700),
+  // Claude asks first; answer everything at once and say OK. It may ask more:
+  // tell it again to write. What it asks to be allowed is allowed; what the
+  // AI may write is checked on the vault itself.
+  const written = () => /## Success line[\s\S]*30/.test(fs.readFileSync(path.join(vaultDir, GOAL_PATH), "utf8"))
+  const input = page.locator(".ai-chat__input")
+  const allow = page.locator(".ai-chat__card.is-permission .mod-cta")
+  let message =
     "Purpose: sell the course to 30 people. Success line: 30 paid sign-ups. Due: 2026-12-23. " +
-      "That is all decided, no child goals needed. OK - write it to the goal note now without asking more.",
-  )
-
-  // The default (auto) mode writes without asking; if a write still asks, approve only the proposal file.
-  const deadline = Date.now() + 240_000
-  let last = ""
-  let quietSince = Date.now()
-  while (!/## Success line[\s\S]*30/.test(fs.readFileSync(path.join(vaultDir, GOAL_PATH), "utf8"))) {
-    if (Date.now() > deadline) throw new Error(`The goal note was not written. Printed: ${(await printed(page, runId)).slice(-800)}`)
-    const text = await printed(page, runId)
-    // The replay buffer is capped, so look at its end: an open question sits there.
-    const fresh = text.slice(-700)
-    if (fresh !== last) {
-      last = fresh
-      quietSince = Date.now()
+    "That is all decided, no child goals needed. OK - write it to the goal note now without asking more."
+  await expect(async () => {
+    if (await allow.count()) await allow.first().click()
+    else if (!written() && (await page.locator(".ai-chat__working").count()) === 0 && (await page.locator(".ai-chat__reply").count()) > 0) {
+      await input.fill(message)
+      await input.press("Enter")
+      message = "OK - write it to the goal note now without asking more."
     }
-    if (/Doyouwantto(make|create|write|overwrite)/.test(fresh)) {
-      expect(fresh).toMatch(/proposal-[^\s/\\]*\.json/)
-      await terminal.click()
-      await page.keyboard.press("Enter")
-      await new Promise((resolve) => setTimeout(resolve, 4000))
-    } else if (await approveCommand(page, runId, fresh.slice(-300))) {
-      continue
-    } else if (fresh.includes("Entertoselect")) {
-      await reply(fresh, "Purpose: sell the course to 30 people. Success line: 30 paid sign-ups. Due: 2026-12-23.")
-    } else if (Date.now() - quietSince > 15_000) {
-      await reply(fresh, "OK - write it to the goal note now without asking more.")
-      quietSince = Date.now()
-    }
-    await new Promise((resolve) => setTimeout(resolve, 1500))
-  }
+    expect(written()).toBe(true)
+  }).toPass({ timeout: 240_000, intervals: [3_000] })
   const note = fs.readFileSync(path.join(vaultDir, GOAL_PATH), "utf8")
   expect(note).toMatch(/## Purpose[\s\S]*30/)
   expect(note).toContain("status: todo")

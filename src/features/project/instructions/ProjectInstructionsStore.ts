@@ -1,5 +1,6 @@
 import { TFile, normalizePath, type App } from 'obsidian'
 import { waitForIndexed } from '@/features/goal/GoalLinks'
+import { assertInstructionsFile, captureFileSnapshot, StaleTargetError, type FileSnapshot } from '@/features/goal/proposal/proposalDiff'
 import {
   PROJECT_INSTRUCTIONS_LINK_KEY,
   isProjectInstructionsFrontmatter,
@@ -129,11 +130,60 @@ export class ProjectInstructionsStore {
     return (cache.sections ?? []).some((section) => section.type !== 'yaml')
   }
 
+  /** The project's memory note, beside its AGENTS.md; null when it has none (yet), or keeps its instructions elsewhere. */
+  findMemoryNote(projectFile: TFile): TFile | null {
+    const note = this.findNote(projectFile)
+    if (!note?.parent || foldPath(note.name) !== foldPath(ROOM_INSTRUCTIONS_FILE)) return null
+    const same = note.parent.children.filter(
+      (child): child is TFile => child instanceof TFile && foldPath(child.name) === foldPath(ROOM_MEMORY_FILE),
+    )
+    return same.find(({ name }) => name === ROOM_MEMORY_FILE) ?? same[0] ?? null
+  }
+
+  /** Whether the project has a memory note, or would get one with its AI room: not beside a note of the person's own. */
+  canHaveMemory(projectFile: TFile): boolean {
+    const note = this.findNote(projectFile)
+    return !note || this.isRoomNote(note) || this.isLegacyNote(note) || this.findMemoryNote(projectFile) !== null
+  }
+
   /** The instructions as written, without any frontmatter; '' when none. */
   async read(projectFile: TFile): Promise<string> {
     const note = this.findNote(projectFile)
     if (!note) return ''
     return stripFrontmatter(await this.app.vault.cachedRead(note)).trim()
+  }
+
+  /** Session setup links the room first. Never infer a destination from a stale cached link. */
+  async readProposalTarget(project: TFile): Promise<FileSnapshot> {
+    const written = await readLinkOnDisk(this.app, project)
+    if (!written) throw new StaleTargetError(project.path)
+    const link = linkPathOf(written)
+    if (link.split('/').some(part => part === '..' || part === '.')) throw new StaleTargetError(project.path)
+    const resolved = this.app.metadataCache.getFirstLinkpathDest(written, project.path)
+    const path = resolved?.path ?? link + '.md'
+    assertInstructionsFile(path)
+    if (path === project.path || (!resolved && !isRoomPath(this.roomsRoot, path))) throw new StaleTargetError(path)
+    return captureFileSnapshot(this.app.vault, resolved ?? path)
+  }
+
+  /** Unlike an ordinary editor save, never migrate or pick a different room after confirmation. */
+  saveApproved(project: TFile, text: string, expected: FileSnapshot, active: () => boolean): Promise<TFile> {
+    const projectPath = project.path
+    const current = () => active() && project.path === projectPath && this.vaultFile(projectPath) === project
+    return inQueue(async () => {
+      const snapshot = await this.readProposalTarget(project)
+      const { path, raw } = expected
+      if (!current() || snapshot.path !== path || snapshot.raw !== raw) throw new StaleTargetError(path)
+      const { vault } = this.app
+      if (raw === null) return vault.create(path, replaceBody('', text))
+      const file = this.vaultFile(path)
+      if (!file) throw new StaleTargetError(path)
+      await vault.process(file, content => {
+        if (!current() || file.path !== path || this.vaultFile(path) !== file || content !== raw) throw new StaleTargetError(path)
+        return replaceBody(content, text)
+      })
+      return file
+    })
   }
 
   /**

@@ -1,9 +1,11 @@
-import { Notice } from 'obsidian'
+import { getLanguage, Notice } from 'obsidian'
+import { initializeLocaleManager } from '@/i18n'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import type { AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
 import * as goalSession from '@/features/goal/goalSession'
 import { startGoalSession } from '@/features/goal/goalSession'
-import { resumeSessionOfTask, resumeSessionTask } from '@/features/goal/resumeSessionTask'
+import { resumeChatTask, resumeSessionOfTask, resumeSessionTask } from '@/features/goal/resumeSessionTask'
+import { findSessionProposal, registerReview, writtenRecordPath } from '@/features/goal/proposal/ProposalInbox'
 import { isSessionTaskNote } from '@/features/goal/sessionTaskNote'
 import { VIEW_TYPE_GOAL_TREE } from '@/types'
 import { VAULT, frontmatterOf, harness } from './sessionTaskHarness'
@@ -60,8 +62,9 @@ test('opening the conversation again adds a run with a new run_id to the same ta
     const run = h.manager.getRun(resumed!) as AiRunRecord
     expect(run).toMatchObject({ taskPath: file.path, taskId: firstRun.taskId, status: 'running', endsWithProcess: true })
     expect(h.start).toHaveBeenCalledTimes(2)
-    const request = h.start.mock.calls[1][0] as { prompt: string; cwd: string; extraArgs: string[]; envPatch: Record<string, string> }
-    expect(request).toMatchObject({ prompt: '', cwd: VAULT, extraArgs: ['resume', '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b'] })
+    const request = h.start.mock.calls[1][0] as { prompt: string; cwd: string; envPatch: Record<string, string> }
+    expect(request).toMatchObject({ prompt: '', cwd: VAULT })
+    expect(h.startPickedAiTask.mock.calls[1][3].session.resumeSessionId).toBe('0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b')
     expect(request.envPatch).toMatchObject({ TCO_TASK_ID: firstRun.taskId, TCO_RUN_ID: resumed })
   } finally {
     h.manager.dispose()
@@ -105,8 +108,57 @@ async function resumable(options: { open?: boolean } = {}) {
   return started
 }
 
+test.each(['immediate', 'later', 'unchanged'])('resume and retry of a failed task (%s)', async timing => {
+  jest.useFakeTimers()
+  const { h } = await resumable({ open: true })
+  try {
+    const prompt = (h.start.mock.calls[0][0] as { prompt: string }).prompt
+    const { proposalPath } = findSessionProposal(prompt)!
+    const record = writtenRecordPath(proposalPath)
+    const text = JSON.stringify({
+      version: 1, target: { kind: 'goal', name: h.goal.basename }, tasks: [{ name: 'First' }, { name: 'Next' }],
+    })
+    const files = new Map([[proposalPath, text]])
+    let mtime = 101
+    Object.assign(h.plugin.app.vault.adapter, {
+      exists: async (path: string) => files.has(path),
+      stat: async () => ({ mtime }),
+      read: async (path: string) => files.get(path),
+      write: async (path: string, data: string) => void files.set(path, data),
+      remove: async (path: string) => void files.delete(path),
+    })
+    const vault = h.plugin.app.vault
+    const create = jest.spyOn(vault, 'create')
+    create.mockImplementationOnce(create.getMockImplementation()!).mockRejectedValueOnce(new Error('offline'))
+    const poll = () => jest.advanceTimersByTimeAsync(1600)
+    await poll()
+    expect(JSON.parse(files.get(record)!)).toEqual(['task:first'])
+    expect(files.get(proposalPath)).toBe(text)
+    h.exit(0, { status: 'succeeded', exitCode: 0, signal: null })
+    await poll()
+    await expect(resumeSessionTask(h.plugin as never, item())).resolves.toEqual(expect.any(String))
+    if (timing === 'later') await poll()
+    if (timing !== 'unchanged') {
+      files.set(proposalPath, text)
+      mtime++
+    }
+    await poll()
+    await poll()
+    const retried = timing !== 'unchanged'
+    expect(create.mock.calls.map(([p]) => p)).toEqual([
+      'Tasks/First.md', 'Tasks/Next.md', ...(retried ? ['Tasks/Next.md'] : []),
+    ])
+    expect(JSON.parse(files.get(record)!)).toEqual(retried ? ['task:first', 'task:next'] : ['task:first'])
+    expect(files.has(proposalPath)).toBe(!retried)
+  } finally {
+    h.manager.dispose()
+    jest.useRealTimers()
+  }
+})
+
 test('opening the conversation again while its task runs shows that run', async () => {
   const { h, firstRun } = await resumable({ open: true })
+  firstRun.sessionId = item().id
   try {
     await expect(resumeSessionTask(h.plugin as never, item())).resolves.toBe(firstRun.id)
     expect(h.start).toHaveBeenCalledTimes(1)
@@ -149,6 +201,45 @@ test('what the reopened run proposes is written to its goal', async () => {
     expect(proposalPath).toMatch(/proposal-tc-task-.+\.json$/)
   } finally {
     watch.mockRestore()
+    h.manager.dispose()
+  }
+})
+
+test('going on from the chat list also writes what the AI proposes', async () => {
+  const { h, file } = await resumable()
+  Object.assign(h.plugin.app.vault, { getFileByPath: (path: string) => (path === file.path ? file : null) })
+  const firstMessage = (h.start.mock.calls[0][0] as { prompt: string }).prompt
+  const watch = jest.spyOn(goalSession, 'watchSessionProposals')
+  try {
+    const chat = { host: 'codex' as const, sessionId: item().id, cwd: VAULT, title: 'Brainstorm', taskPath: file.path, firstMessage }
+    const resumed = await resumeChatTask(h.plugin as never, chat)
+    expect(watch).toHaveBeenCalledTimes(1)
+    const [, , runId, proposalPath, note] = watch.mock.calls[0]
+    expect({ runId, note: note.path }).toEqual({ runId: resumed, note: h.goal.path })
+    expect(proposalPath).toMatch(/proposal-tc-task-.+\.json$/)
+  } finally {
+    watch.mockRestore()
+    h.manager.dispose()
+  }
+})
+
+test.each(['ja', 'en'] as const)('resume names the selective save in progress (%s)', async locale => {
+  const { h } = await resumable()
+  const { proposalPath } = findSessionProposal(h.start.mock.calls[0][0].prompt)!
+  const release = registerReview(h.plugin.app.vault.adapter, proposalPath, () => false)
+  try {
+    jest.mocked(getLanguage).mockReturnValue(locale)
+    initializeLocaleManager()
+    jest.mocked(Notice).mockClear()
+    await expect(resumeSessionTask(h.plugin as never, item())).resolves.toBeNull()
+    expect(h.start).toHaveBeenCalledTimes(1)
+    expect(Notice).toHaveBeenCalledWith(locale === 'ja'
+      ? '選択した項目を保存しています。保存が終わってから会話を再開してください。'
+      : 'Saving the selected items. Resume the conversation when saving finishes.')
+  } finally {
+    release()
+    jest.mocked(getLanguage).mockReturnValue('en')
+    initializeLocaleManager()
     h.manager.dispose()
   }
 })
@@ -206,8 +297,7 @@ describe('▶ or ☑️ on the row of a session\'s task (LEV-607)', () => {
     expect(needles).toEqual([`proposal-${firstRun.taskId}-`])
     expect(resumed).toEqual(expect.any(String))
     expect(h.taskNotes()).toHaveLength(1)
-    const request = h.start.mock.calls[1][0] as { prompt: string; extraArgs: string[] }
-    expect(request).toMatchObject({ prompt: '', extraArgs: ['resume', '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b'] })
+    expect(h.startPickedAiTask.mock.calls[1][3].session).toMatchObject({ prompt: '', resumeSessionId: '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b' })
   })
 
   test('with no conversation of it on this device, says so and starts nothing', async () => {
@@ -218,4 +308,19 @@ describe('▶ or ☑️ on the row of a session\'s task (LEV-607)', () => {
     expect(h.start).toHaveBeenCalledTimes(1)
     expect(notice.mock.calls.at(-1)?.[0]).toContain('not on this device')
   })
+})
+
+test('another conversation of a task that is running is not mixed up with the one that runs', async () => {
+  const { h, firstRun, file } = await resumable({ open: true })
+  Object.assign(h.plugin.app.vault, { getFileByPath: (path: string) => (path === file.path ? file : null) })
+  try {
+    const past = { host: 'codex' as const, cwd: VAULT, title: 'Brainstorm', taskPath: file.path }
+    await expect(resumeChatTask(h.plugin as never, { ...past, sessionId: item().id })).resolves.toBeNull()
+    expect(Notice).toHaveBeenCalledWith('An AI run is already in progress for this task.')
+
+    firstRun.sessionId = item().id
+    await expect(resumeChatTask(h.plugin as never, { ...past, sessionId: item().id })).resolves.toBe(firstRun.id)
+  } finally {
+    h.manager.dispose()
+  }
 })

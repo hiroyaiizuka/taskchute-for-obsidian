@@ -1,6 +1,6 @@
 {
   "name": "taskchute-plus",
-  "version": "3.1.10",
+  "version": "3.1.12",
   "description": "TaskChute Plus Plugin for Obsidian",
   "main": "main.js",
   "scripts": {
@@ -23,6 +23,7 @@
     "node": ">=22.22.1"
   },
   "devDependencies": {
+    "@agentclientprotocol/sdk": "^2.15.0",
     "@codemirror/lang-markdown": "^6.5.0",
     "@codemirror/language": "^6.12.4",
     "@codemirror/state": "6.5.0",

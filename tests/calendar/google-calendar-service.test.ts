@@ -10,9 +10,8 @@ const createInstance = (overrides: InstanceOverrides = {}): TaskInstance => {
     path: "Tasks/sample.md",
     name: "Sample task",
     displayTitle: "Display title",
-    frontmatter: {},
+    frontmatter: { estimatedMinutes: 30 },
     isRoutine: false,
-    estimatedMinutes: 30,
     file: { path: "Tasks/sample.md" } as unknown as import("obsidian").TFile,
   }
 
@@ -59,9 +58,8 @@ describe("GoogleCalendarService", () => {
         path: "Tasks/sample.md",
         name: "Sample task",
         displayTitle: "Display title",
-        frontmatter: { scheduled_time: "09:00" },
+        frontmatter: { scheduled_time: "09:00", estimatedMinutes: 30 },
         isRoutine: false,
-        estimatedMinutes: 30,
       },
       slotKey: "8:00-12:00",
     })
@@ -84,9 +82,8 @@ describe("GoogleCalendarService", () => {
         path: "Tasks/slot.md",
         name: "Slot task",
         displayTitle: "Slot task",
-        frontmatter: {},
+        frontmatter: { estimatedMinutes: 45 },
         isRoutine: false,
-        estimatedMinutes: 45,
         file: { path: "Tasks/slot.md" } as unknown as import("obsidian").TFile,
       },
       slotKey: "12:00-16:00",

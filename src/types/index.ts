@@ -5,6 +5,8 @@ import type { FolderNameChoices } from "../services/folderNames"
 import type { AiTaskManager } from "../features/ai-task/services/AiTaskManager"
 import type { AiAgentDefaults } from "../features/ai-task/config/aiLaunchChoice"
 import type { AiTaskHost } from "../features/ai-task/types"
+import type { SharedChatStore } from "../features/ai-task/chat/SharedChatStore"
+import type { BotService } from "../features/bot/BotService"
 import type { LicenseManager } from "../features/license/services/LicenseManager"
 import type { GoalTreeFilter } from "../features/goal/GoalTreeFilter"
 
@@ -75,6 +77,13 @@ export interface TaskChuteSettings {
   // Section customization (undefined = default boundaries [0:00, 8:00, 12:00, 16:00])
   customSections?: SectionBoundary[]
 
+  /**
+   * LEV-500: the time the day should end by, per weekday (index 0 = Sunday,
+   * `HH:MM`, `25:00` = 1:00 the next morning, empty = not set). The forecast at
+   * the top of today's list says how far past it the estimates run.
+   */
+  desiredEndTimes?: string[]
+
   // Collapsible time slots (click header to collapse/expand)
   collapsibleTimeSlots?: boolean
 
@@ -100,6 +109,9 @@ export interface TaskChuteSettings {
   aiTaskLogRetentionDays?: number // default 30; run log notes older than this are pruned
   aiTaskAgentDefaults?: Partial<Record<AiTaskHost, AiAgentDefaults>>
   aiTaskDefaultHost?: AiTaskHost // default 'claude'; default AI for new AI tasks and goal-tree AI starts
+  /** The one computer the Bots work on (its device id), and its name for the others to show. */
+  activeRunnerMachineId?: string | null
+  activeRunnerMachineName?: string
   aiProjectTemplatePath?: string | null // the note a project made with AI starts from (null: the usual project template)
   aiGoalTemplatePath?: string | null // the note a goal made with AI starts from (null: the usual goal sections)
 
@@ -121,6 +133,12 @@ export const VIEW_TYPE_PROJECT_BOARD = "taskchute-project-board" as const
 export const VIEW_TYPE_GOAL_TREE = "taskchute-goal-tree" as const
 /** LEV-504: the goal screen (☰ → 🎯 Goals), the goals themselves apart from the tree. */
 export const VIEW_TYPE_GOALS = "taskchute-goals" as const
+/** LEV-424: one project's screen, opened from its card on the project board. */
+export const VIEW_TYPE_PROJECT = "taskchute-project" as const
+/** LEV-508: the chats with the AIs, in the right sidebar. */
+export const VIEW_TYPE_AI_CHAT = "taskchute-ai-chat" as const
+/** The Bots (LEV-505). */
+export const VIEW_TYPE_BOT = "taskchute-bot" as const
 
 /**
  * Calling convention for `plugin._log?.(...)`.
@@ -150,6 +168,10 @@ type TaskChutePluginAugment = {
   aiTaskManager?: AiTaskManager
   /** Entitlement state. Always created; gates the AI task feature. */
   licenseManager?: LicenseManager
+  /** The Bots; what they need to work is checked where they are used (hasBots). */
+  bots?: BotService
+  /** The chats of the vault's projects; whether they are shown is asked with chatsToShow. */
+  sharedChats?: SharedChatStore
   /** False as soon as plugin unload begins; fences async settings callbacks. */
   aiTaskLifecycleActive?: boolean
   /** Changes on every load/unload transition to reject stale callbacks. */
@@ -176,6 +198,7 @@ export type TaskChutePluginLike = Pick<
   | "routineAliasService"
   | "dayStateService"
   | "aiTaskManager"
+  | "sharedChats"
   | "licenseManager"
   | "saveSettings"
   | "_log"
@@ -249,6 +272,8 @@ export interface TaskInstance {
   comment?: string
   focusLevel?: number
   energyLevel?: number
+  /** The estimate when this run was completed, from its log entry. Later edits to the note's estimate do not change it. */
+  estimatedMinutes?: number
   date?: string
   projectName?: string
   /** True when this instance comes from dayState.duplicatedInstances. */
@@ -379,6 +404,7 @@ export type PathManagerLike = Pick<
   getAiLogsPath?: () => string
   getAiLogsMonthPath?: (yearMonth: string) => string
   getAiProjectsPath?: () => string
+  getAiPath?: () => string
 }
 
 export interface DayStateServiceAPI {

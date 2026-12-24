@@ -192,6 +192,20 @@ describe('ExecutionLogService.saveTaskLog', () => {
     expect(JSON.parse(raw).payload).toMatchObject({ project: '[[Atlas]]', project_path: 'Projects/Atlas.md' })
   })
 
+  test('keeps the estimate a run was finished with when its times are edited later', async () => {
+    primeDeviceId('device-alpha')
+    const { plugin, deltaStore } = createPluginStub()
+    const service = new ExecutionLogService(plugin)
+    const inst = createInstance()
+    inst.task.frontmatter = { estimatedMinutes: 30 }
+    await service.saveTaskLog(inst, 3600)
+    inst.task.frontmatter = { estimatedMinutes: 90 }
+    await service.saveTaskLog(inst, 1800, { preserveProject: true })
+    const estimates = deltaStore.get('LOGS/inbox/device-alpha/2025-09.jsonl')!.trim().split('\n')
+      .map((line) => (JSON.parse(line) as { payload: { estimatedMinutes?: number } }).payload.estimatedMinutes)
+    expect(estimates).toEqual([30, 30])
+  })
+
   test('reopening on a different board day and unlinking clears the original project on the start date', async () => {
     // Each user action gets a distinct timestamp for the reconciler's ordering.
     jest.useFakeTimers().setSystemTime(new Date(2025, 8, 25, 0, 30))
