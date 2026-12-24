@@ -1,0 +1,123 @@
+name: LEV-733 on Linux Obsidian
+# The messages that wait when the AI is stopped, before and after the change, on
+# a real Obsidian; then the whole suite, and the change on top of the pull
+# requests beside it. Lives on ci/lev-733-stopped-messages only.
+on:
+  push:
+    branches: [ci/lev-733-stopped-messages]
+permissions:
+  contents: read
+concurrency:
+  group: lev-733
+  cancel-in-progress: false
+env:
+  BASE: 7ffd273d1d23dfecf156c4e585f7de1ef7c8a7e2
+  TZ: Asia/Tokyo
+jobs:
+  obsidian:
+    name: before, after 20 times, and the whole suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run
+        shell: bash
+        run: |
+          set -euo pipefail
+          HEAD_SHA=$(sed -n 's/^HEAD=//p' .github/lev-733.env)
+          git diff --exit-code --stat "$HEAD_SHA" HEAD -- src styles.css package.json package-lock.json esbuild.config.mjs manifest.json
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          export TASKCHUTE_E2E_SKIP_BUILD=1
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          PROOF="$PWD/proof"
+          mkdir -p "$PROOF"
+          SPEC=specs/ai-pane/keep-waiting-messages.spec.ts
+          e2e() { # name, then what to run
+            local name=$1
+            shift
+            echo "::group::$name"
+            PLAYWRIGHT_JSON_OUTPUT_NAME="$PROOF/$name.json" xvfb-run -a npm run test:e2e -- "$@" --reporter=list,json 2>&1 | tee "$PROOF/$name.log" || true
+            echo "::endgroup::"
+            node .github/lev-733-count.mjs "$PROOF/$name.json" "$name" | tee -a "$PROOF/summary.txt"
+          }
+          failed_of() { node -p 'const s=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).stats; s.unexpected+s.flaky' "$PROOF/$1.json"; }
+
+          git checkout -q "$BASE" -- src styles.css
+          npm run build
+          e2e before "$SPEC" --repeat-each=5
+          mkdir -p "$PROOF/pictures/before" "$PROOF/pictures/after"
+          LEV733_PICTURES="$PROOF/pictures/before" e2e pictures-before specs/ai-pane/lev-733-pictures.spec.ts
+
+          git checkout -q "$HEAD_SHA" -- src styles.css
+          git diff --exit-code --stat "$HEAD_SHA" -- src styles.css
+          npm run build
+          e2e after "$SPEC" --repeat-each=20
+          LEV733_PICTURES="$PROOF/pictures/after" e2e pictures-after specs/ai-pane/lev-733-pictures.spec.ts
+          e2e all
+          cat "$PROOF/summary.txt"
+          # Three of the four break before the change, each time; the fourth is what stays as it was.
+          test "$(failed_of before)" = 15
+          test "$(failed_of after)" = 0
+          test "$(failed_of all)" = 0
+      - name: Keep what failed
+        if: always()
+        run: |
+          mkdir -p proof/failed
+          cp -R e2e-results/output/. proof/failed/ || true
+          find proof/failed -type d \( -name run -o -name home \) -prune -exec rm -rf {} +
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev-733
+          path: proof/
+          retention-days: 90
+          if-no-files-found: error
+
+  beside:
+    name: on top of the pull requests beside it
+    needs: obsidian
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Merge, types and the tests of the chats
+        shell: bash
+        run: |
+          set -euo pipefail
+          HEAD_SHA=$(sed -n 's/^HEAD=//p' .github/lev-733.env)
+          git config user.name ci
+          git config user.email ci@example.invalid
+          git checkout -q --detach "$HEAD_SHA"
+          # 515, 511, 514 and 517
+          for other in 6693a665da9eb9ca08a3d92893896b3f5957c833 a9edd75606942beb0db799ad89ba6ecafe083bca 04dbe3c00d72c002a0baf37067ba2dd690ecb9f7 edb4ba7e0a86462bade99ec407af012b817a8537; do
+            git merge -q --no-edit "$other"
+          done
+          git log --oneline -6
+          npm ci --no-fund --no-audit --ignore-scripts
+          npm run typecheck
+          npx jest --testPathIgnorePatterns '/node_modules/' '\.integration\.test\.' -- tests/features/ai-task/chat tests/features/ai-task/chat-tabs-order.test.ts tests/features/ai-task/ai-timer-outlives-obsidian.test.ts
