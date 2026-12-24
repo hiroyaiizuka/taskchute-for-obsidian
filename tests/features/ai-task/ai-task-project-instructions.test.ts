@@ -212,13 +212,14 @@ describe('AiTaskManager project memory', () => {
     expect(prompt.indexOf('Run the script.')).toBeLessThan(prompt.indexOf('</project-memory>'))
   })
 
-  test('of a long one the newest lines are given, and where the rest is', async () => {
+  test('of a long one the start and the end are given, and where the rest is', async () => {
     const lines = Array.from({ length: 300 }, (_, index) => `- line ${index} of it`)
     const { manager } = createManager('claude', null, null, memoryOf(lines.join('\n')))
     const { prompt, promptContext } = await manager.prepareRun(taskFile(), { mode: 'headless' })
     expect(prompt).toContain('- line 299 of it')
-    expect(prompt).not.toContain('- line 0 of it')
-    expect(prompt).toMatch(/<project-memory>\n- line \d+ of it\n/)
+    expect(prompt).not.toContain('- line 150 of it')
+    expect(prompt).toMatch(/<project-memory>\n- line 0 of it\n/)
+    expect(prompt).toMatch(/\n- line \d+ of it\n\n\[…\]\n\n- line \d+ of it\n/)
     expect(prompt).toContain('/vault/AI/Site/MEMORY.md')
     expect(promptContext?.truncated).toBe(true)
   })

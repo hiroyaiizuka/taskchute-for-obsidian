@@ -56,7 +56,7 @@ import { getAcpAgent } from '../acp/acpAgents'
 import { AiAskError, answerOf, type AiAskOptions } from '../chat/askOnce'
 import { runHandle, type ChatConversation, type ChatConversationDeps } from '../chat/ChatConversation'
 import type { ChatItem } from '../chat/ChatTranscript'
-import { moveOrigin, type ChatOrigin, type ChatThread, type ChatThreadStore } from '../chat/ChatThreadStore'
+import { moveOrigin, type ChatOrigin, type ChatThread, type PassedNote, type ChatThreadStore } from '../chat/ChatThreadStore'
 import type { ChatRecorder } from '../chat/chatRecorder'
 import { chatName } from '../chat/chatName'
 import { allowsEverything, chatLaunchSettings } from '../chat/chatLaunchSettings'
@@ -86,7 +86,7 @@ import type {
 import type { AiBinaryResolution } from './BinaryLocator'
 import type { RecipeContextSnapshot } from '@/features/recipe/services/RecipeDelegationContextBuilder'
 import { buildRecipeDelegationPrompt } from '@/features/recipe/services/RecipeDelegationContextBuilder'
-import { buildProjectInstructionsBlock, buildProjectMemoryBlock, composeAiTaskInitialPromptWithContext, type ProjectInstructionsForPrompt } from './AiTaskInitialPrompt'
+import { buildGoalPathBlock, buildProjectInstructionsBlock, buildProjectMemoryBlock, composeAiTaskInitialPromptWithContext, type ProjectInstructionsForPrompt } from './AiTaskInitialPrompt'
 import { assertAiRunLaunchSize } from './AiRunLaunchSizeGuard'
 import {
   AiPickCancelledError, pickedLaunch, pickedTaskConfig, supportsPickedEffort, type AiLaunchChoice, type AiSessionLaunchChoice,
@@ -425,6 +425,8 @@ export interface AiTaskManagerDeps {
     /** What a chat of no task hands over of its project. */
     getInstructions(project: string): Promise<ProjectInstructionsForPrompt & { notePath: string } | null>
     getMemory?(project: string): Promise<ProjectInstructionsForPrompt & { notePath: string } | null>
+    /** The goals the project serves, from the top. */
+    getGoalPath?(project: string): Promise<ReadonlyArray<{ name: string; purpose: string; successLine: string; notePath: string }>>
     /** What a Bot is told before the first message of a chat with it. */
     getBotInstructions?(room: string): Promise<string | undefined>
   }
@@ -859,6 +861,17 @@ function toLaunchFailureOutcome(error: unknown): AiRunExitOutcome {
 
 function isStoppingRun(record: AiRunRecord): boolean {
   return record.status === 'stopping'
+}
+
+type NoteOnDisk = { notePath: string } | null | undefined
+
+function passedNotes(goals: readonly { notePath: string }[], instructions: NoteOnDisk, memory: NoteOnDisk): PassedNote[] | undefined {
+  const notes = [
+    ...goals.map(({ notePath }): PassedNote => ({ kind: 'goal', path: notePath })),
+    ...(instructions ? [{ kind: 'instructions' as const, path: instructions.notePath }] : []),
+    ...(memory ? [{ kind: 'memory' as const, path: memory.notePath }] : []),
+  ]
+  return notes.length > 0 ? notes : undefined
 }
 
 export class AiTaskManager {
@@ -1453,7 +1466,7 @@ export class AiTaskManager {
       ...(promptContext ? { promptContext } : {}),
       origin: {
         ...this.chatOriginOf(file, cache?.frontmatter),
-        ...(projectInstructions ? { instructions: projectInstructions.notePath } : {}),
+        passed: passedNotes(goalPath?.entries ?? [], projectInstructions, projectMemory),
       },
     })
   }
@@ -1668,7 +1681,7 @@ export class AiTaskManager {
       instructions: withInstructions
         ? async () => {
             const text = await this.readInstructions(internal.record)
-            this.deps.chatThreads?.passed(host, conversation.sessionId, internal.record.origin?.instructions)
+            this.deps.chatThreads?.passed(host, conversation.sessionId, internal.record.origin?.passed)
             return text
           }
         : undefined,
@@ -1693,17 +1706,21 @@ export class AiTaskManager {
     conversation.start(prompt.trim().length > 0 ? { text: prompt, attachments: [] } : undefined)
   }
 
-  /** What a chat hands over of its project now; its origin says from which note. */
+  /** What a chat hands over of its project now; its origin says from which notes. */
   async readInstructions({ origin }: AiRunRecord): Promise<string | undefined> {
     if (origin?.bot !== undefined) return this.deps.chatOriginProvider?.getBotInstructions?.(origin.bot)
     if (origin?.project === undefined) return undefined
+    const goals = (await this.deps.chatOriginProvider?.getGoalPath?.(origin.project)) ?? []
+    const goalPath = buildGoalPathBlock(
+      goals.map((goal) => ({ ...goal, notePath: this.toAbsoluteVaultPath(goal.notePath) })),
+      { subject: 'project' },
+    )
     const found = await this.deps.chatOriginProvider?.getInstructions(origin.project)
-    const instructions = (found && buildProjectInstructionsBlock(found)) ?? undefined
-    if (found && instructions !== undefined) origin.instructions = found.notePath
-    else delete origin.instructions
+    const instructions = found ? buildProjectInstructionsBlock({ ...found, notePath: this.toAbsoluteVaultPath(found.notePath) }) : null
     const known = await this.deps.chatOriginProvider?.getMemory?.(origin.project)
     const memory = known ? buildProjectMemoryBlock({ ...known, notePath: this.toAbsoluteVaultPath(known.notePath) }) : null
-    return [instructions, memory].filter(Boolean).join('\n\n---\n\n') || undefined
+    origin.passed = passedNotes(goals, instructions === null ? null : found, memory === null ? null : known)
+    return [goalPath?.text, instructions, memory].filter(Boolean).join('\n\n---\n\n') || undefined
   }
 
   /** Remembers what a chat was started from, once something was said in it. */

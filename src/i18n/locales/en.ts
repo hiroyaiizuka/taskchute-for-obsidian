@@ -1387,6 +1387,7 @@ export const en = {
     pathPrompt: {
       heading: "Goal path",
       introTask: "This task serves the goals below, from the top-level goal down to the goal this task is for. Keep them in mind while you work, and read a goal note when you need more detail.",
+      introProject: "This project serves the goals below, from the top-level goal down to the goal this project is for. Keep them in mind while you work, and read a goal note when you need more detail.",
       introGoal: "The goal we work on is the last one below; the goals above it are what it serves, from the top-level goal down. Keep them in mind while you work, and read a goal note when you need more detail.",
       purpose: "Purpose: {value}",
       successLine: "Success line: {value}",
@@ -1742,7 +1743,9 @@ export const en = {
     createProject: "Create a new project",
     emptyScreen: "This screen has no chats yet.",
     waiting: "Needs you",
-    instructionsPassed: "Instructions passed",
+    passed: "Given to the AI",
+    noInstructions: "No instructions yet",
+    writeInstructions: "Write",
     closeStops: "The AI of “{name}” is still running. Closing stops it.",
     closeStopsTimer: "The AI of “{name}” is still running. Closing stops it, and the timer.",
     refresh: "Reload",
