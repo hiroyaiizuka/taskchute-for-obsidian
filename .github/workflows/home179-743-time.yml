@@ -10,7 +10,7 @@ permissions:
 env:
   OBSIDIAN: 1.13.7
   BEFORE: 4ed041c7e757ae404f2e50931d2f75b51f23929c
-  AFTER: adc0e450b27048ff7ceb1164495e6140b0a9bdbb
+  AFTER: 47a9b0dd3a1b7246d57f398c610e8bbef1794773
 jobs:
   screen:
     name: ${{ matrix.name }} ${{ matrix.order }} ${{ matrix.os }}
