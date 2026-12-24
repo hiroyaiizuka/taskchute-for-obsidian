@@ -1,0 +1,153 @@
+name: Home179 LEV-694 rows in one set of columns
+# A day of mixed rows at each list width in a real Obsidian, before and after.
+# A throwaway vault with made-up notes and a fake claude only: no secrets, no real AI.
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [.github/workflows/home179-694.yml, lev694/**]
+permissions:
+  contents: read
+env:
+  # The release branch, and the fix.
+  BASE: 1402ab3b3ff121c898a810871ccd543a813b58cc
+  FIXED: 8223f8f2e45b23eeec219efd230fdf87a2a9899e
+jobs:
+  obsidian:
+    name: ${{ matrix.job }} ${{ matrix.piece }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { job: spec, piece: before }
+          - { job: spec, piece: after }
+          - { job: spec, piece: fault-columns }
+          - { job: spec, piece: fault-badges }
+          - { job: spec, piece: fault-finger }
+          - { job: pictures, piece: before }
+          - { job: pictures, piece: after }
+          - { job: today, piece: after }
+    env:
+      JOB: ${{ matrix.job }}
+      PIECE: ${{ matrix.piece }}
+      TZ: Asia/Tokyo
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.FIXED }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk fonts-noto-color-emoji libnss3 libasound2t64
+      - name: Run
+        working-directory: subject
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$FIXED"
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME USERPROFILE="$HOME" SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          perl -pi -e 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '"--use-mock-keychain"' tests/e2e/obsidian/launch.ts
+          case "$PIECE" in
+            before) git restore --source="$BASE" -- src styles.css ;;
+            fault-*) node "$GITHUB_WORKSPACE/scene/lev694/fault.mjs" "${PIECE#fault-}" styles.css ;;
+          esac
+          git diff --stat
+          export LEV694_OUT="$GITHUB_WORKSPACE/out" PLAYWRIGHT_JSON_OUTPUT_FILE="$GITHUB_WORKSPACE/out/report.json"
+          mkdir -p "$LEV694_OUT"
+          case "$JOB" in
+            spec) files=(specs/today/align-task-rows.spec.ts specs/today/show-project-link.spec.ts) ;;
+            today) files=(specs/today) ;;
+            pictures)
+              cp "$GITHUB_WORKSPACE/scene/lev694/specs/today/lev694-pictures.spec.ts" tests/e2e/specs/today/
+              files=(specs/today/lev694-pictures.spec.ts) ;;
+          esac
+          status=0
+          xvfb-run -a --server-args="-screen 0 1600x1200x24" npm run test:e2e -- "${files[@]}" --reporter=list,json 2>&1 | tee "$LEV694_OUT/run.log" || status=$?
+          if [ "$JOB" = spec ]; then
+            node "$GITHUB_WORKSPACE/scene/lev694/verify.mjs" "$PIECE" "$PLAYWRIGHT_JSON_OUTPUT_FILE" | tee "$LEV694_OUT/verdict.txt"
+          else
+            exit "$status"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev694-${{ matrix.job }}-${{ matrix.piece }}
+          path: |
+            out/**
+            subject/e2e-results/output/**/*.png
+            subject/e2e-results/output/**/error-context.md
+          retention-days: 14
+          if-no-files-found: warn
+
+  engines:
+    name: drawn rows in WebKit and Chromium
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.FIXED }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install fonts
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq fonts-noto-cjk fonts-noto-color-emoji
+      - name: Measure
+        working-directory: subject
+        run: |
+          set -euo pipefail
+          HOME=$(mktemp -d)
+          export HOME USERPROFILE="$HOME" PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/browsers"
+          unset ZDOTDIR HISTFILE XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          npm ci --no-fund --no-audit --ignore-scripts
+          npx playwright install --with-deps webkit chromium-headless-shell
+          out="$GITHUB_WORKSPACE/out"
+          scene="$GITHUB_WORKSPACE/scene/lev694"
+          mkdir -p "$out"
+          git show "$BASE:styles.css" > "$out/before.css"
+          status=0
+          for engine in webkit chromium; do
+            ENGINE="$engine" CHECK=1 node "$scene/final.cjs" "$PWD" styles.css "$scene/rows-after.json" "$out/before.css" "$scene/rows-before.json" mixed,typical,en 1100,900,840,760,700,640,575,430 | tee "$out/$engine.txt" || status=1
+            ENGINE="$engine" node "$scene/final.cjs" "$PWD" styles.css "$scene/rows-after.json" "$out/before.css" "$scene/rows-before.json" mixed 540,521,520,480,441,390 | tee "$out/$engine-known-limits.txt"
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev694-engines
+          path: out/*.txt
+          retention-days: 14
+          if-no-files-found: warn
