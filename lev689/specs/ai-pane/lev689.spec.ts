@@ -779,7 +779,7 @@ test("scene pane-file", async ({ obsidian, home }) => {
   await (enableAiTasks as (page: Page, cli: string, mode: string) => Promise<void>)(page, cli, "terminal")
   const today = await todayKey(page)
   const first = `${TASK_FOLDER}/Inbox review.md`
-  await createNotes(page, { "Notes/List.md": "" })
+  await createNotes(page, { "Notes/List.md": "---\nkind: draft\n---\n" })
   await openTaskChute(page)
   await createNotes(page, { [first]: dueNote(today, "00:00", "tc-task-lev689-first") })
   await page.evaluate(() => window.dispatchEvent(new Event("focus")))

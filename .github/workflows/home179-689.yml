@@ -22,27 +22,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Run 7: after the review. The plugin turned off and on while the AI is still being got ready.
+        # Run 8: the file open in the AI pane, now that its note has a frontmatter.
         include:
-          - { piece: main, group: reload-1, obsidian: "1.16.2" }
-          - { piece: main, group: reload-2, obsidian: "1.16.2" }
-          - { piece: main, group: reload-3, obsidian: "1.16.2" }
-          - { piece: fix320, group: reload-1, obsidian: "1.16.2" }
-          - { piece: fix320, group: reload-2, obsidian: "1.16.2" }
-          - { piece: fix320, group: reload-3, obsidian: "1.16.2" }
-          # The tests of the fix on the code without it: red is right here.
-          - { piece: main-reverted, group: product, obsidian: "1.13.7" }
-          # The tests that ship with the fix, those there were, and the typing itself.
           - { piece: main, group: product, obsidian: "1.13.7" }
           - { piece: main, group: product, obsidian: "1.16.2" }
-          - { piece: main, group: existing-1, obsidian: "1.13.7" }
-          - { piece: main, group: existing-2, obsidian: "1.13.7" }
-          - { piece: main, group: unit, obsidian: "1.13.7" }
-          - { piece: main, group: typing, obsidian: "1.16.2" }
           - { piece: main, group: list, obsidian: "1.16.2" }
-          - { piece: fix320, group: product, obsidian: "1.16.2" }
-          - { piece: fix320, group: unit, obsidian: "1.13.7" }
-          - { piece: fix320, group: typing, obsidian: "1.16.2" }
+          - { piece: main, group: unit, obsidian: "1.13.7" }
+          # The tests of the fix on the code without it: red is right here.
+          - { piece: main-reverted, group: product, obsidian: "1.13.7" }
     env:
       PIECE: ${{ matrix.piece }}
       GROUP: ${{ matrix.group }}

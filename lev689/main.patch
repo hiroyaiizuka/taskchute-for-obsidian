@@ -135,7 +135,7 @@ index 27907e7f..2fc3717b 100644
        if (!candidate || candidate === sourceView || visited.has(candidate)) {
          continue
 diff --git a/src/features/ai-task/ui/AiRunPaneController.ts b/src/features/ai-task/ui/AiRunPaneController.ts
-index 9232a354..2f119b00 100644
+index 9232a354..26d4d329 100644
 --- a/src/features/ai-task/ui/AiRunPaneController.ts
 +++ b/src/features/ai-task/ui/AiRunPaneController.ts
 @@ -509,7 +509,7 @@ export class AiRunPaneController {
@@ -164,7 +164,7 @@ index 9232a354..2f119b00 100644
 +  openStartedRun(runId: string): void {
 +    // A terminal or a follow-up being typed in stays up; the run has its row in the sidebar.
 +    const activeElement = this.root?.ownerDocument.activeElement ?? null
-+    if (activeElement === this.composerInput) return
++    if (activeElement === this.composerInput && !this.composerInput?.disabled) return
 +    for (const { terminalHost, lastStatus } of this.runViews.values()) {
 +      if (ACTIVE_STATUSES.has(lastStatus) && terminalHost?.contains(activeElement)) return
 +    }
@@ -444,10 +444,10 @@ index 00000000..8edc2dab
 +}
 diff --git a/tests/e2e/specs/ai-pane/keep-typing-while-ai-task-starts.spec.ts b/tests/e2e/specs/ai-pane/keep-typing-while-ai-task-starts.spec.ts
 new file mode 100644
-index 00000000..9ae76cb6
+index 00000000..0cedbaa7
 --- /dev/null
 +++ b/tests/e2e/specs/ai-pane/keep-typing-while-ai-task-starts.spec.ts
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,210 @@
 +import type { Page } from "@playwright/test"
 +import { expect, test } from "../../fixtures"
 +import { TASK_FOLDER, aiRuns, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
@@ -626,7 +626,8 @@ index 00000000..9ae76cb6
 +    const { page } = obsidian
 +    const claude = writeCountedClaude(home!)
 +    await enableAiTasks(page, claude.cli, "terminal")
-+    await createNotes(page, { "Notes/List.md": "" })
++    // The editor shows what is below the frontmatter: nothing yet.
++    await createNotes(page, { "Notes/List.md": "---\nkind: draft\n---\n" })
 +    await openTaskChute(page)
 +    await addDue(page, DUE_BEFORE)
 +    await check(page)
@@ -888,10 +889,10 @@ index 00000000..a065c383
 +  }
 +})
 diff --git a/tests/features/ai-task/ai-run-pane-split.test.ts b/tests/features/ai-task/ai-run-pane-split.test.ts
-index 1607fd31..f1812e50 100644
+index 1607fd31..b8dde565 100644
 --- a/tests/features/ai-task/ai-run-pane-split.test.ts
 +++ b/tests/features/ai-task/ai-run-pane-split.test.ts
-@@ -831,6 +831,123 @@ describe('AiRunPaneController split panels', () => {
+@@ -831,6 +831,136 @@ describe('AiRunPaneController split panels', () => {
      })
    })
  
@@ -1001,6 +1002,19 @@ index 1607fd31..f1812e50 100644
 +
 +      expect(panelTab(panels()[0])?.getAttribute('data-run-id')).toBe('run-a')
 +      expect(followUp?.disabled).toBe(false)
++    })
++
++    test('comes up when the task it starts takes the follow-up from under the keyboard', () => {
++      manager.emit(createRun({ id: 'run-a', mode: 'headless', status: 'succeeded', sessionId: 'session-a' }))
++      const followUp = container.querySelector<HTMLInputElement>('.ai-run-pane__composer-input')
++      followUp?.focus()
++      manager.emit(createRun({ id: 'run-b', mode: 'headless' }))
++      expect(followUp?.disabled).toBe(true)
++      expect(document.activeElement).toBe(followUp)
++
++      controller.openStartedRun('run-b')
++
++      expect(panelTab(panels()[0])?.getAttribute('data-run-id')).toBe('run-b')
 +    })
 +
 +    test('takes the keyboard when the person started it', () => {
