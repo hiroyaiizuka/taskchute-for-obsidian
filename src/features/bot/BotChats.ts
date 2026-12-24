@@ -1,12 +1,15 @@
 import { Notice } from 'obsidian'
 import { t } from '@/i18n'
+import { getEnabledAiHosts } from '@/features/ai-task/config/enabledAgents'
+import type { AiTaskHost } from '@/features/ai-task/types'
 import type { ReplyBlock } from '@/features/ai-task/chat/replyBlocks'
 import type { BotChat, ChatBots } from '@/features/ai-task/ui/chat/chatBots'
 import { textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
 import { createIconSpan } from '@/ui/icons'
 import { hasBots, type BotPlugin } from './BotService'
-import { MEMORY_NOTE, SOUL_NOTE, type BotStore } from './BotStore'
+import type { BotStore } from './BotStore'
+import { changeLines, readNoteChanges, type NoteChange, type WrittenNote } from './botNoteChange'
 import { readBotDigest } from './botDigest'
 import { chatPrompt } from './botPrompt'
 import { readJobChanges, type JobChange } from './botJobChange'
@@ -15,6 +18,7 @@ import type { Bot } from './botTypes'
 import { dayAndClock, runText, stateText } from './ui/botText'
 
 const ANSWERED_STORAGE_KEY = 'taskchute-plus.bot-changes.v1'
+const WRITTEN_STORAGE_KEY = 'taskchute-plus.bot-notes.v1'
 const KEPT = 200
 const MAX_CHOICES = 4
 const MAX_CHOICE = 60
@@ -26,9 +30,19 @@ interface AnsweredChange {
   changes?: readonly JobChange[]
 }
 
+/** What a block of a reply put into the Bot's notes. */
+interface WrittenBlock {
+  notes: readonly WrittenNote[]
+  isUndone?: true
+}
+
 /** The chats with the Bots: what a Bot is told, and what it can propose there. */
 export class BotChats implements ChatBots {
   private logs: ExecutionLogService | null = null
+  /** One write at a time: the next one sees what this one left. */
+  private writing: Promise<void> = Promise.resolve()
+  /** Draws a block again once it was written. */
+  private readonly redraw = new Map<string, () => void>()
 
   constructor(
     private readonly plugin: BotPlugin,
@@ -44,6 +58,11 @@ export class BotChats implements ChatBots {
     return this.inRoom(room)?.name
   }
 
+  host(room: string): AiTaskHost | undefined {
+    const host = this.inRoom(room)?.host
+    return host && getEnabledAiHosts(this.plugin.settings).includes(host) ? host : undefined
+  }
+
   lastRun(room: string): string {
     const run = this.store.runs(this.inRoom(room)?.id ?? '')[0]
     return run ? runText(run, new Date()) : ''
@@ -57,10 +76,7 @@ export class BotChats implements ChatBots {
     this.logs ??= new ExecutionLogService(this.plugin)
     const digest = await readBotDigest(this.plugin, this.logs, bot, new Date())
     return chatPrompt({
-      notes: {
-        soul: await this.store.readNote(`${room}/${SOUL_NOTE}`),
-        memory: await this.store.readNote(`${room}/${MEMORY_NOTE}`),
-      },
+      notes: await this.store.notesOf(room),
       digest: digest.text,
       items: this.store.items(bot.id).filter((item) => item.status === 'needs_you' || item.status === 'in_progress'),
       suggestions: this.store.suggestions(bot.id).filter((suggestion) => suggestion.status === 'open'),
@@ -70,7 +86,108 @@ export class BotChats implements ChatBots {
 
   drawBlock(el: HTMLElement, block: ReplyBlock, chat: BotChat): void {
     if (block.kind === 'choices') this.drawChoices(el, block.code, chat)
+    else if (block.kind === 'note') this.drawNotes(el, block.code, chat)
     else this.drawChange(el, block.code, chat)
+  }
+
+  /** A Bot said in a chat what is to be in its notes. */
+  writeNotes(room: string, blockId: string, code: string): void {
+    const changes = readNoteChanges(code)
+    if (!changes?.length) return
+    this.writing = this.writing
+      .then(async () => {
+        const notes: WrittenNote[] = []
+        try {
+          for (const change of changes) await this.writeOne(room, change, notes)
+        } finally {
+          // Also what went well before it failed can be taken back.
+          this.keep(WRITTEN_STORAGE_KEY, blockId, { notes } satisfies WrittenBlock)
+        }
+      })
+      .catch((error: unknown) => {
+        console.error('[Bot] Could not write its notes', error)
+        new Notice(t('bot.memo.failed', 'Could not save the note.'))
+      })
+      .finally(() => {
+        this.redraw.get(blockId)?.()
+        this.redraw.delete(blockId)
+      })
+  }
+
+  private async writeOne(room: string, change: NoteChange, written: WrittenNote[]): Promise<void> {
+    const { note } = change
+    const path = `${room}/${note}`
+    if ('text' in change) {
+      const before = this.plugin.app.vault.getFileByPath(path) ? await this.store.readNote(path) : null
+      if (before === change.text) return
+      await this.store.writeNote(path, change.text)
+      written.push({ note, text: change.text, before })
+      return
+    }
+    let added: string[] = []
+    let removed: string[] = []
+    await this.store.changeText(path, (text) => {
+      const changed = changeLines(text, change.add, change.remove)
+      ;({ added, removed } = changed)
+      return changed.text
+    })
+    if (added.length + removed.length > 0) written.push({ note, added, removed })
+  }
+
+  /** What was written since stays: only these lines go back, and a skill only while it is as it was written. */
+  private async takeBack(room: string, notes: readonly WrittenNote[]): Promise<void> {
+    for (const written of notes) {
+      const path = `${room}/${written.note}`
+      if (!('text' in written)) await this.store.changeText(path, (text) => changeLines(text, written.removed, written.added).text)
+      else if ((await this.store.readNote(path)) !== written.text) continue
+      else if (written.before === null) await this.store.removeNote(path)
+      else await this.store.writeNote(path, written.before)
+    }
+  }
+
+  /** What went into its notes, with the way back. */
+  private drawNotes(el: HTMLElement, code: string, chat: BotChat): void {
+    el.empty()
+    const written = this.saved<WrittenBlock>(WRITTEN_STORAGE_KEY)[chat.blockId]
+    // Still being written, or written on another device, where it can be taken back.
+    if (!written) this.redraw.set(chat.blockId, () => this.drawNotes(el, code, chat))
+    const notes = written?.notes ?? readNoteChanges(code) ?? []
+    if (notes.length === 0) return
+    const card = el.createDiv({ cls: `bot-written${written?.isUndone ? ' is-undone' : ''}` })
+    for (const note of notes) {
+      card.createDiv({ cls: 'bot-written__note', text: note.note })
+      if ('text' in note) {
+        card.createDiv({ cls: 'bot-written__skill', text: note.text })
+        continue
+      }
+      const [removed, added] = 'added' in note ? [note.removed, note.added] : [note.remove, note.add]
+      for (const line of removed) card.createDiv({ cls: 'bot-written__line' }).createEl('s', { text: line })
+      for (const line of added) card.createDiv({ cls: 'bot-written__line is-added', text: line })
+    }
+    if (!written) return
+    if (written.isUndone) {
+      card.createDiv({ cls: 'bot-written__note', text: t('bot.written.undone', 'Taken back') })
+      return
+    }
+    const undo = textButton(card, t('common.undo', 'Undo'), () => {
+      const room = this.inRoom(chat.room)?.room
+      if (room === undefined) return
+      undo.disabled = true
+      this.writing = this.writing
+        .then(() => this.takeBack(room, written.notes))
+        .then(
+          () => {
+            this.keep(WRITTEN_STORAGE_KEY, chat.blockId, { ...written, isUndone: true } satisfies WrittenBlock)
+            chat.mention(`The user took back what you wrote into your notes: ${code}`)
+            this.drawNotes(el, code, chat)
+          },
+          (error: unknown) => {
+            console.error('[Bot] Could not take it back', error)
+            new Notice(t('bot.memo.failed', 'Could not save the note.'))
+            undo.disabled = false
+          },
+        )
+    })
   }
 
   private inRoom(room: string): Bot | undefined {
@@ -145,13 +262,21 @@ export class BotChats implements ChatBots {
   }
 
   private answered(): Record<string, AnsweredChange | undefined> {
-    const saved: unknown = this.plugin.app.loadLocalStorage(ANSWERED_STORAGE_KEY)
-    return typeof saved === 'object' && saved !== null ? (saved as Record<string, AnsweredChange>) : {}
+    return this.saved<AnsweredChange>(ANSWERED_STORAGE_KEY)
   }
 
   private keepAnswer(blockId: string, change: AnsweredChange): void {
-    const all = Object.entries({ ...this.answered(), [blockId]: change })
-    this.plugin.app.saveLocalStorage(ANSWERED_STORAGE_KEY, Object.fromEntries(all.slice(-KEPT)))
+    this.keep(ANSWERED_STORAGE_KEY, blockId, change)
+  }
+
+  private saved<T>(key: string): Record<string, T | undefined> {
+    const saved: unknown = this.plugin.app.loadLocalStorage(key)
+    return typeof saved === 'object' && saved !== null ? (saved as Record<string, T>) : {}
+  }
+
+  private keep(key: string, blockId: string, value: unknown): void {
+    const all = Object.entries({ ...this.saved(key), [blockId]: value })
+    this.plugin.app.saveLocalStorage(key, Object.fromEntries(all.slice(-KEPT)))
   }
 }
 
