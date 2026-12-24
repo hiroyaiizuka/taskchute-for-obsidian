@@ -15,7 +15,7 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     env:
-      SUBJECT: 934179cbdf7107792c8ce26024b5a2c2d3785cf4
+      SUBJECT: 7e49d6aac7621a476ea1ff05a6801b814b3f8160
       SHARD: ${{ matrix.shard }}
       TZ: Asia/Tokyo
     steps:
