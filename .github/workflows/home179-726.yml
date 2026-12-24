@@ -1,0 +1,58 @@
+name: Home179 LEV-726 start with the chat of the day before left open
+# What the start button of today's row does before and after the change, in a real Obsidian.
+# A throwaway vault with made-up notes and a fake AI only: no secrets, no real AI.
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [.github/workflows/home179-726.yml, lev726/**]
+permissions:
+  contents: read
+env:
+  # The tip of #515.
+  BASE: 6693a665da9eb9ca08a3d92893896b3f5957c833
+jobs:
+  ubuntu:
+    name: ${{ matrix.piece }} 1.16.2
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        piece: [base, fix]
+    env:
+      PIECE: ${{ matrix.piece }}
+      TASKCHUTE_E2E_OBSIDIAN_VERSION: "1.16.2"
+      TZ: Asia/Tokyo
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.BASE }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run
+        run: bash scene/lev726/run.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev726-${{ matrix.piece }}
+          path: |
+            out/**
+            subject/e2e-results/output/**/*.png
+            subject/e2e-results/output/**/error-context.md
+          retention-days: 14
+          if-no-files-found: warn
