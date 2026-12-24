@@ -77,6 +77,9 @@ export interface TaskChuteSettings {
   // Section customization (undefined = default boundaries [0:00, 8:00, 12:00, 16:00])
   customSections?: SectionBoundary[]
 
+  /** LEV-500: the estimates on today's list, and when today ends; default false */
+  estimateEnabled?: boolean
+
   /**
    * LEV-500: the time the day should end by, per weekday (index 0 = Sunday,
    * `HH:MM`, `25:00` = 1:00 the next morning, empty = not set). The forecast at

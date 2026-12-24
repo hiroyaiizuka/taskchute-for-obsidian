@@ -17,6 +17,7 @@ export const DEFAULT_SETTINGS: TaskChuteSettings = {
   aiRobotButtonEnabled: false,
   recipeFeatureEnabled: false,
   showTaskCreationAdvancedSettings: false,
+  estimateEnabled: false,
   reviewTemplatePath: null,
   reviewFileNamePattern: 'Review - {{date}}.md',
   backupIntervalHours: 2,
