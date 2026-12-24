@@ -1,0 +1,198 @@
+name: Home179 LEV-658 project on a narrow list
+# The row's project at each list width in a real Obsidian, before and after, and whether a simulator has an iPhone Duo.
+# A throwaway vault with made-up notes and a fake claude only: no secrets, no real AI.
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [.github/workflows/home179-658.yml, lev658/**]
+permissions:
+  contents: read
+env:
+  # The release branch, the crowded-row test on the first fix, and the fix.
+  BASE: e5458af8a822ca17a0e35e53b253e02ec57709d4
+  TESTS_ONLY: df7fa37a6b67a28d0cb0f65c22892572ebaea67d
+  FIXED: 3cb0710a6aaf50c9bb943123a2afa55672080fc0
+jobs:
+  obsidian:
+    name: ${{ matrix.job }} ${{ matrix.piece }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { job: spec, piece: before }
+          - { job: spec, piece: after }
+          - { job: spec, piece: fault-name }
+          - { job: spec, piece: fault-tap }
+          - { job: pictures, piece: before }
+          - { job: pictures, piece: after }
+          - { job: today, piece: after }
+    env:
+      JOB: ${{ matrix.job }}
+      PIECE: ${{ matrix.piece }}
+      TZ: Asia/Tokyo
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ matrix.piece == 'fault-name' && env.TESTS_ONLY || env.FIXED }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth ffmpeg fonts-noto-cjk fonts-noto-color-emoji libnss3 libasound2t64
+      - name: Run
+        working-directory: subject
+        run: |
+          set -euo pipefail
+          if [ "$PIECE" = fault-name ]; then want="$TESTS_ONLY"; else want="$FIXED"; fi
+          test "$(git rev-parse HEAD)" = "$want"
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME USERPROFILE="$HOME" SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          perl -pi -e 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '"--use-mock-keychain"' tests/e2e/obsidian/launch.ts
+          case "$PIECE" in
+            before) git show "$BASE:styles.css" > styles.css ;;
+            fault-tap) node "$GITHUB_WORKSPACE/scene/lev658/fault.mjs" styles.css ;;
+          esac
+          git diff --stat
+          export LEV658_OUT="$GITHUB_WORKSPACE/out" PLAYWRIGHT_JSON_OUTPUT_FILE="$GITHUB_WORKSPACE/out/report.json"
+          mkdir -p "$LEV658_OUT"
+          case "$JOB" in
+            spec) files=(specs/today/show-project-link.spec.ts) ;;
+            today) files=(specs/today) ;;
+            pictures)
+              cp "$GITHUB_WORKSPACE/scene/lev658/specs/today/lev658-pictures.spec.ts" tests/e2e/specs/today/
+              files=(specs/today/lev658-pictures.spec.ts) ;;
+          esac
+          status=0
+          xvfb-run -a --server-args="-screen 0 1600x1000x24" npm run test:e2e -- "${files[@]}" --reporter=list,json 2>&1 | tee "$LEV658_OUT/run.log" || status=$?
+          if [ "$JOB" = spec ]; then
+            node "$GITHUB_WORKSPACE/scene/lev658/verify.mjs" "$PIECE" "$PLAYWRIGHT_JSON_OUTPUT_FILE" | tee "$LEV658_OUT/verdict.txt"
+          else
+            exit "$status"
+          fi
+      - name: Make the GIF
+        if: matrix.job == 'pictures' && matrix.piece == 'after'
+        run: |
+          set -euo pipefail
+          ffmpeg -loglevel error -y -framerate 6 -i out/frames/%03d.png -vf "scale=840:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse" out/tap-the-link-840.gif
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev658-${{ matrix.job }}-${{ matrix.piece }}
+          path: |
+            out/**
+            subject/e2e-results/output/**/*.png
+            subject/e2e-results/output/**/error-context.md
+          retention-days: 14
+          if-no-files-found: warn
+
+  engines:
+    name: rows in WebKit and Chromium
+    runs-on: macos-15
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.FIXED }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Measure
+        working-directory: subject
+        run: |
+          set -euo pipefail
+          HOME=$(mktemp -d)
+          export HOME USERPROFILE="$HOME" PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/browsers"
+          unset ZDOTDIR HISTFILE XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          npm ci --no-fund --no-audit --ignore-scripts
+          npx playwright install webkit chromium-headless-shell
+          out="$GITHUB_WORKSPACE/out"
+          mkdir -p "$out"
+          git show "$BASE:styles.css" > "$out/before.css"
+          cp styles.css "$out/after.css"
+          status=0
+          for engine in webkit chromium; do
+            node ../scene/lev658/measure-rows.cjs "$PWD" "$out" "$out/before.css" "$engine" | tee "$out/before-$engine.txt"
+            node ../scene/lev658/measure-rows.cjs "$PWD" "$out" "$out/after.css" "$engine" check | tee "$out/after-$engine.txt" || status=1
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev658-engines
+          path: |
+            out/*.txt
+            out/*.png
+          retention-days: 14
+          if-no-files-found: warn
+
+  duo:
+    name: iPhone Duo simulator (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.FIXED }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install deps
+        working-directory: subject
+        run: npm ci --no-fund --no-audit --ignore-scripts
+      - name: Look for the device and measure it
+        run: bash scene/lev658/duo-sim.sh "$GITHUB_WORKSPACE/subject" "$GITHUB_WORKSPACE/out"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev658-duo-${{ matrix.os }}
+          path: |
+            out/summary.txt
+            out/logs/**
+            out/screenshots/**
+          retention-days: 14
+          if-no-files-found: warn
