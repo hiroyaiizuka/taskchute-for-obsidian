@@ -19,16 +19,25 @@ function pastChats() {
   const window = device.openWindow()
   window.deps.sessionHistory = new AgentSessionHistory(memory.fs, new Map([['claude', claudeSessions]]), new SessionArchiveStore({}))
   const { manager, agents } = window
+  const sendOnly = async (id: string, text: string) => {
+    const { id: runId } = await manager.resumeAgentSession({ host: 'claude', sessionId: id, cwd: '/vault', name: 'Plan' })
+    manager.getConversation(runId)?.send({ text, attachments: [] })
+    return runId
+  }
   return {
     ...memory,
     agents,
+    sendOnly,
+    /** AI is turned off and on. */
+    turnOffAndOn: () => {
+      manager.dispose()
+      return device.openWindow().manager
+    },
     view: async (id: string) =>
       manager.viewConversation({ host: 'claude', sessionId: id, cwd: '/vault' }, await manager.readPastChat({ host: 'claude', id, cwd: '/vault', path: pathOf(id) })),
     /** As the pane does when something is sent. */
     send: async (id: string, text: string) => {
-      const { id: runId } = await manager.resumeAgentSession({ host: 'claude', sessionId: id, cwd: '/vault', name: 'Plan' })
-      const chat = manager.getConversation(runId)
-      chat?.send({ text, attachments: [] })
+      const chat = manager.getConversation(await sendOnly(id, text))
       const atOnce = said(chat)
       await flush()
       return { atOnce, chat }
@@ -59,5 +68,13 @@ describe('the manager and past chats', () => {
     append(pathOf(IDS[0]), jsonl(line('user', 'c', 'b', 'elsewhere'), line('assistant', 'd', 'c', 'done')), 2)
     expect(said((await send(IDS[0], 'go on')).chat)).toEqual(['asked', 'answered', 'elsewhere', 'done', 'go on'])
     expect(agents).toHaveLength(1)
+  })
+
+  test('keeps a message whose agent had not started when AI was turned off', async () => {
+    const { view, sendOnly, turnOffAndOn } = pastChats()
+    await view(IDS[0])
+    const runId = await sendOnly(IDS[0], 'go on')
+    const manager = turnOffAndOn()
+    expect(said(manager.getConversation(runId))).toContain('go on')
   })
 })
