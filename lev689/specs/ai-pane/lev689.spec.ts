@@ -657,6 +657,72 @@ test("scene callers", async ({ obsidian, home }) => {
   expect(rec.background.length).toBeGreaterThan(HAS_CHAT ? 4 : 2)
 })
 
+/** The plugin is turned off and on again (an update does that) this long after the check that starts the AI. */
+for (const after of [null, 0, 50, 100, 200, 300, 500, 800, 1200, 2000]) {
+  for (const round of [1, 2, 3]) {
+    const name = `reload-${after ?? "none"}-${round}`
+    test(`scene ${name}`, async ({ obsidian, home }) => {
+      test.setTimeout(90_000)
+      const { page, vaultDir, errors, consoleLines } = obsidian
+      const { ai, today } = await setUp(page, home!)
+      await createNotes(page, { [DUE]: dueNote(today, "00:00") })
+      const startedAt = await page.evaluate(
+        async ([id, wait]) => {
+          const notices: string[] = []
+          ;(window as unknown as { notices: string[] }).notices = notices
+          new MutationObserver((changes) => {
+            for (const node of changes.flatMap((change) => [...change.addedNodes])) {
+              if (node instanceof HTMLElement && node.matches(".notice, .notice-container")) notices.push((node.textContent ?? "").slice(0, 200))
+            }
+          }).observe(document.body, { childList: true, subtree: true })
+          const plugins = window.app.plugins as unknown as { disablePlugin(id: string): Promise<void>; enablePlugin(id: string): Promise<void> }
+          const at = Date.now()
+          window.dispatchEvent(new Event("focus"))
+          if (wait !== null) {
+            await new Promise((resolve) => setTimeout(resolve, wait))
+            await plugins.disablePlugin(id)
+            await plugins.enablePlugin(id)
+          }
+          return at
+        },
+        [PLUGIN_ID, after] as const,
+      )
+      const backMs = Date.now() - startedAt
+      if (after !== null) await (enableAiTasks as (page: Page, cli: string, mode: string) => Promise<void>)(page, ai.cli, "terminal")
+      const now = async () => ({
+        runs: await page.evaluate((id) => {
+          interface Run { taskPath: string; status: string; errorMessage?: string }
+          const { aiTaskManager } = window.app.plugins.plugins[id] as { aiTaskManager?: { getRuns(): Run[] } }
+          return (aiTaskManager?.getRuns() ?? []).map(({ status, errorMessage }) => ({ status, errorMessage }))
+        }, PLUGIN_ID),
+        aiStarts: ai.starts(),
+        timers: (await readRunningTaskPaths(vaultDir)).length,
+      })
+      let firstStartMs: number | null = null
+      while (Date.now() < startedAt + 6_000) {
+        if (firstStartMs === null && ai.starts() > 0) firstStartMs = Date.now() - startedAt
+        await sleep(20)
+      }
+      const soon = await now()
+      // What the check of the next minutes makes of it.
+      for (let i = 0; i < 2; i++) {
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+        await sleep(2_000)
+      }
+      const later = await now()
+      const result = {
+        after, round, backMs, firstStartMs, soon, later,
+        notices: await page.evaluate(() => (window as unknown as { notices: string[] }).notices),
+        leaseChanged: consoleLines.some((line) => line.includes("lease changed")),
+        errors: [...errors],
+      }
+      errors.splice(0)
+      save(name, { ...result, scene: "reload" })
+      console.log(JSON.stringify({ piece: PIECE, scene: "reload", ...result }))
+    })
+  }
+}
+
 /** Writing to the AI of one task as another one starts at its time. */
 test("scene chat-typing", async ({ obsidian, home }) => {
   test.skip(!HAS_CHAT, "3.1 has a terminal, which the tests of the fix look at")

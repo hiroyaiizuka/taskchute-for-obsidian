@@ -13,7 +13,7 @@ for (const entry of fs.readdirSync(root, { recursive: true, withFileTypes: true 
   const artifact = path.relative(root, file).split(path.sep)[0]
   found.push({ ...data, where: `${data.piece}${artifact.includes("macos") ? " macOS" : ""} ${/\d+\.\d+\.\d+/.exec(artifact)?.[0] ?? ""}`.trim() })
 }
-const ORDER = ["v3111", "v3112", "beta14", "base", "beside", "hidden", "main", "fix320"]
+const ORDER = ["v3111", "v3112", "beta14", "base", "beside", "hidden", "main", "main-guard", "fix320"]
 found.sort((a, b) => a.scene.localeCompare(b.scene) || ORDER.indexOf(a.piece) - ORDER.indexOf(b.piece) || a.where.localeCompare(b.where))
 const row = (cells) => `| ${cells.map((cell) => String(cell ?? "").replaceAll("|", "/")).join(" | ")} |`
 const print = (head, rows) => {
@@ -78,4 +78,25 @@ console.log("## In the phone layout\n")
 print(
   ["version", "phone", "outcomes", "note hidden ms", "other screens seen", "timers left", "errors"],
   found.filter((f) => f.scene === "phone").map((f) => [f.where, yes(f.phone), sum(f.outcomes), f.during.noteHiddenMs, sum(f.during.otherFronts), f.timersLeft.length, f.errors.join(" ")]),
+)
+const reloads = new Map()
+for (const f of found.filter((f) => f.scene === "reload")) {
+  const key = `${f.where} ${f.after}`
+  reloads.set(key, [...(reloads.get(key) ?? []), f])
+}
+console.log("## The plugin turned off and on after the check that starts the AI\n")
+print(
+  ["version", "off after ms", "AI working / rounds", "AI starts", "runs 6 s later", "runs after two more checks", "timers left", "first start ms", "lease changed", "notices", "errors"],
+  [...reloads.values()]
+    .sort((a, b) => a[0].where.localeCompare(b[0].where) || (a[0].after ?? -1) - (b[0].after ?? -1))
+    .map((rounds) => {
+      const each = (of) => rounds.map(of).join(" ")
+      const runs = (list) => list.map((run) => run.status).join("+") || "none"
+      return [
+        rounds[0].where, rounds[0].after ?? "not at all",
+        `${rounds.filter((f) => f.later.aiStarts === 1 && f.later.runs.some((run) => run.status === "running")).length} / ${rounds.length}`,
+        each((f) => f.later.aiStarts), each((f) => runs(f.soon.runs)), each((f) => runs(f.later.runs)), each((f) => f.later.timers), each((f) => f.firstStartMs ?? "-"),
+        each((f) => (f.leaseChanged ? "yes" : "no")), [...new Set(rounds.flatMap((f) => f.notices))].join(" / "), rounds.reduce((sum, f) => sum + f.errors.length, 0),
+      ]
+    }),
 )

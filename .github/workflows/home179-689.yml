@@ -22,26 +22,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Run 4: what failed in run 3, and what the changes since then touch.
+        # Run 5: the plugin turned off and on as an AI task starts, before and after the fix.
         include:
-          # The fix, on 3.1.12.
-          - { piece: main, group: product, obsidian: "1.13.7" }
-          - { piece: main, group: product, obsidian: "1.16.2" }
-          - { piece: main, group: list, obsidian: "1.13.7" }
-          - { piece: main, group: callers, obsidian: "1.13.7" }
-          - { piece: main, group: typing, obsidian: "1.13.7" }
-          - { piece: main, group: existing-1, obsidian: "1.13.7" }
-          - { piece: main, group: existing-2, obsidian: "1.13.7" }
-          - { piece: main, group: unit, obsidian: "1.13.7" }
-          # The fix, on the release branch.
-          - { piece: fix320, group: product, obsidian: "1.13.7" }
-          - { piece: fix320, group: list, obsidian: "1.13.7" }
-          - { piece: fix320, group: unit, obsidian: "1.13.7" }
-          # The version before, with the AI in a terminal as people have it.
-          - { piece: v3112, group: list, obsidian: "1.13.7" }
-          # Meant to fail: the tests that ship with the fix, on the code without it.
-          - { piece: main-reverted, group: product, obsidian: "1.13.7" }
-          - { piece: fix320-reverted, group: product, obsidian: "1.13.7" }
+          - { piece: main-reverted, group: reload, obsidian: "1.13.7" }
+          - { piece: main-reverted, group: reload, obsidian: "1.16.2" }
+          - { piece: main, group: reload, obsidian: "1.13.7" }
+          - { piece: main, group: reload, obsidian: "1.16.2" }
+          - { piece: main-guard, group: reload, obsidian: "1.13.7" }
+          - { piece: main-guard, group: reload, obsidian: "1.16.2" }
+          - { piece: fix320-reverted, group: reload, obsidian: "1.16.2" }
+          - { piece: fix320, group: reload, obsidian: "1.16.2" }
+          # The tests that ship with the fix.
+          - { piece: main-guard, group: product, obsidian: "1.16.2" }
+          - { piece: fix320, group: product, obsidian: "1.16.2" }
+          # Meant to fail: the same tests on the code without the fix.
+          - { piece: main-reverted, group: product, obsidian: "1.16.2" }
+          - { piece: fix320-reverted, group: product, obsidian: "1.16.2" }
     env:
       PIECE: ${{ matrix.piece }}
       GROUP: ${{ matrix.group }}
