@@ -18,12 +18,11 @@ jobs:
           - name: unit
             run: npm run typecheck && npm run test:unit
           - name: integration
-            run: npm run test:integration
+            run: TASKCHUTE_TEST_REQUIRE_BINARIES=1 npm run test:integration
           - name: lint
             run: npm run lint && npm run build && npm run review:obsidian
     env:
       SUBJECT: aa473b454dc9e8221199f0e85beac3ff57b1378d
-      TASKCHUTE_TEST_REQUIRE_BINARIES: "1"
     steps:
       - uses: actions/checkout@v7
         with:
