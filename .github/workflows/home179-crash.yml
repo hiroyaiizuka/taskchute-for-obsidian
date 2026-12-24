@@ -3,7 +3,7 @@ name: Home179 what stays after the app is killed
 on:
   push:
     branches: [ci/home179-obsidian]
-    paths: [.github/workflows/home179-crash.yml, 'crash/**']
+    paths: [crash/run.mjs]
 permissions:
   contents: read
 jobs:

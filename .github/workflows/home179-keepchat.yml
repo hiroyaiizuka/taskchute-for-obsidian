@@ -1,0 +1,80 @@
+name: Home179 an AI chat after Obsidian is gone
+# Kills, quits and reloads a throwaway Obsidian while a fake agent answers. No secrets.
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [.github/workflows/home179-keepchat.yml, crash/keep-chat-after-crash.spec.ts]
+permissions:
+  contents: read
+jobs:
+  chat:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, ubuntu-latest]
+    env:
+      SUBJECT: 5fddebf3dd9328ae6b25fa5ec6577545b42d24cd
+      TZ: Asia/Tokyo
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.SUBJECT }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install Obsidian
+        if: runner.os == 'macOS'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OBSIDIAN: 1.13.7
+        run: |
+          set -euo pipefail
+          mkdir installer
+          cd installer
+          gh release download "v$OBSIDIAN" --repo obsidianmd/obsidian-releases --pattern "Obsidian-$OBSIDIAN.dmg"
+          hdiutil attach -nobrowse -mountpoint "$PWD/image" "Obsidian-$OBSIDIAN.dmg"
+          cp -R "image/Obsidian.app" /Applications/
+      - name: Install display and libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run
+        working-directory: subject
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SUBJECT"
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME USERPROFILE="$HOME" LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          perl -pi -e 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '"--use-mock-keychain"' tests/e2e/obsidian/launch.ts
+          cp ../scene/crash/keep-chat-after-crash.spec.ts tests/e2e/specs/ai-pane/keep-chat-after-crash.spec.ts
+          if [ "$RUNNER_OS" = Linux ]; then screen=(xvfb-run -a --server-args="-screen 0 1600x1000x24"); else screen=(env); fi
+          "${screen[@]}" npm run test:e2e -- specs/ai-pane/keep-chat-after-crash --reporter=list 2>&1 | tee run.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: keepchat-${{ matrix.os }}
+          path: |
+            subject/run.log
+            subject/e2e-results/output/**/*.png
+            subject/e2e-results/output/**/error-context.md
+          retention-days: 14
+          if-no-files-found: warn
