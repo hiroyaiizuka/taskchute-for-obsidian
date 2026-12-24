@@ -1,5 +1,5 @@
 import { expect, test } from "../../fixtures"
-import { enableAiTasks } from "../../helpers/aiTask"
+import { enableAiTasks, showBoard } from "../../helpers/aiTask"
 import { botView as view, makeBot, makePatrolDue, runNotes, runNow } from "../../helpers/bots"
 import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
 
@@ -46,6 +46,7 @@ test("a Bot looks around by itself at its time, and is not let change anything",
   await view(page).locator("[data-suggestion]").getByRole("button", { name: "Make it a task" }).click()
   await expect(view(page).locator("[data-suggestion]")).toHaveCount(0)
   await page.locator(".workspace-tab-header", { hasText: "TaskChute" }).first().click()
+  await showBoard(page, "human")
   await expect(page.locator(".taskchute-view-root")).toContainText("Collect three voices")
 })
 

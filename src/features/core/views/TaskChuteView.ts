@@ -165,8 +165,6 @@ import type {
  */
 export const AI_TASK_BOARD_VIEW_STORAGE_KEY = 'taskchute-plus.ai-task-board-view'
 
-const AI_TASK_BOARD_VIEWS: readonly AiTaskBoardView[] = ['human', 'ai', 'mixed']
-
 /**
  * Why a timer stops. 'settling': its AI ended, or was lost sight of (a renamed
  * note), so an AI still at work under the old name is left alone.
@@ -286,7 +284,7 @@ export class TaskChuteView
     dispose: () => void
   } | null = null
   /** Selected board view (render-only filter); restored in the constructor */
-  private aiTaskBoardView: AiTaskBoardView = 'mixed'
+  private aiTaskBoardView: AiTaskBoardView = 'human'
   /**
    * Per-instance generation used to invalidate an async AI preflight/start
    * when stop (or a newer start) wins the race before dispatch completes.
@@ -387,7 +385,7 @@ export class TaskChuteView
     this.plugin = plugin
     this.app = plugin.app
 
-    // Restore the per-device board view (invalid/missing values → 'mixed')
+    // Restore the per-device board view (anything but 'ai' → 'human')
     this.aiTaskBoardView = this.loadAiTaskBoardView()
 
     // Initialize current date
@@ -549,6 +547,7 @@ export class TaskChuteView
       ),
       recipeService: this.recipeService,
       getAiTaskBoardView: () => this.getAiTaskBoardView(),
+      showBoardOf: (path) => this.showBoardOf(path),
       taskReuseService: this.taskReuseService,
       hasInstanceForPathToday: (path) => this.hasInstanceForPathToday(path),
       duplicateInstanceForPath: (path, options) =>
@@ -1031,7 +1030,7 @@ export class TaskChuteView
 
   /**
    * Effective board view for rendering: while the AI Task feature is
-   * disabled (toggle OFF or mobile) the board ALWAYS behaves as 'mixed',
+   * disabled (toggle OFF or mobile) the board shows every task ('mixed'),
    * regardless of what an earlier session stored.
    */
   public getAiTaskBoardView(): AiTaskBoardView {
@@ -1056,10 +1055,11 @@ export class TaskChuteView
     if (typeof app.saveLocalStorage === 'function') {
       app.saveLocalStorage(AI_TASK_BOARD_VIEW_STORAGE_KEY, view)
     }
+    this.taskHeaderController.refreshBoardViewActiveState()
     this.renderTaskList()
   }
 
-  /** Read the stored board view; anything unexpected falls back to 'mixed' */
+  /** Read the stored board view; 'mixed' was one until 3.2.0 */
   private loadAiTaskBoardView(): AiTaskBoardView {
     const app = this.app as unknown as {
       loadLocalStorage?: (key: string) => unknown
@@ -1068,8 +1068,15 @@ export class TaskChuteView
       typeof app.loadLocalStorage === 'function'
         ? app.loadLocalStorage(AI_TASK_BOARD_VIEW_STORAGE_KEY)
         : null
-    const match = AI_TASK_BOARD_VIEWS.find((view) => view === stored)
-    return match ?? 'mixed'
+    return stored === 'ai' ? 'ai' : 'human'
+  }
+
+  /** Goes to the list the task is on: one just made or changed is not to vanish. */
+  private showBoardOf(path: string): void {
+    if (!this.isAiTaskFeatureEnabled()) return
+    const frontmatter = this.app.metadataCache.getCache(path)?.frontmatter
+    const boardView = frontmatter?.['ai_task'] === true ? 'ai' : 'human'
+    if (boardView !== this.aiTaskBoardView) this.setAiTaskBoardView(boardView)
   }
 
   private async startAiRun(
@@ -4824,6 +4831,7 @@ export class TaskChuteView
   /** LEV-420/421: goal entry points come and go with the setting. */
   public onGoalFeatureSettingsChanged(): void {
     this.navigationController.refreshNavigationItems()
+    this.taskHeaderController.refreshScreenButtons()
     this.renderTaskList()
   }
 

@@ -306,7 +306,6 @@ export const ja = {
       tree: "ツリー",
       routine: "ルーチン",
       projects: "プロジェクト",
-      bots: "Bot",
       recipes: "レシピ",
       review: "レビュー",
       log: "ログ",
@@ -428,10 +427,8 @@ export const ja = {
         label: "ボード表示",
         human: "人間",
         ai: "AI",
-        mixed: "混合",
         humanAria: "人間のタスクのみ表示",
         aiAria: "AIタスクのみ表示",
-        mixedAria: "すべてのタスクを表示",
       },
       events: {
         omitted: "{count}件のイベントを省略",

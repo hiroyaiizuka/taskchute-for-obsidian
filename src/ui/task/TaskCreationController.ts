@@ -128,6 +128,8 @@ export interface TaskCreationControllerHost {
   selectAiTaskDirectory?: (defaultPath?: string) => Promise<string | null>
   /** The task list's human / AI / mixed filter (LEV-396). */
   getAiTaskBoardView?: () => "human" | "ai" | "mixed"
+  /** Shows the list, human or AI, that the task of this note is on. */
+  showBoardOf?: (path: string) => void
   recipeService?: RecipeService
 }
 
@@ -462,8 +464,7 @@ export default class TaskCreationController {
           goalPath: this.describeGoalPath(editTarget.file),
         }
         : undefined,
-      // LEV-396: a new task from the "AI" list starts as an AI task; "human"
-      // and "mixed" keep starting as a human task.
+      // LEV-396: a new task from the "AI" list starts as an AI task.
       editTarget ? undefined : this.host.getAiTaskBoardView?.() === "ai" ? "ai" : "human",
     )
     let lockedTypeGroup: HTMLElement | null = null
@@ -645,6 +646,7 @@ export default class TaskCreationController {
               if (typeChange.currentType === "ai") {
                 await this.host.aiTaskEditService.convertToHuman(editTarget.file)
                 await this.host.reloadTasksAndRestore({ runBoundaryCheck: true })
+                this.host.showBoardOf?.(editTarget.file.path)
                 new Notice(
                   this.host.tv("changeType.toHuman", "Changed to a human task"),
                 )
@@ -668,6 +670,7 @@ export default class TaskCreationController {
               this.skipAmbientRunToday(editTarget.file)
             }
             await this.host.reloadTasksAndRestore({ runBoundaryCheck: true })
+            if (typeChange) this.host.showBoardOf?.(editTarget.file.path)
             new Notice(
               typeChange?.currentType === "human"
                 ? this.host.tv("changeType.toAi", "Changed to an AI task")
@@ -1877,6 +1880,7 @@ export default class TaskCreationController {
       const linkedKeys = await this.linkGoalAndProject(file, links)
       await this.waitForFrontmatter(file, linkedKeys)
       await this.host.reloadTasksAndRestore({ runBoundaryCheck: true })
+      this.host.showBoardOf?.(file.path)
       if (options?.openCalendarAfterCreate && file.path) {
         await this.host.openGoogleCalendarExportForCreatedTask?.({ path: file.path })
       }
@@ -1931,6 +1935,7 @@ export default class TaskCreationController {
         this.host.invalidateDayStateCache(dateStr)
       }
       await this.host.reloadTasksAndRestore({ runBoundaryCheck: true })
+      this.host.showBoardOf?.(filePath)
       if (options?.openCalendarAfterCreate) {
         await this.host.openGoogleCalendarExportForCreatedTask?.(
           target ?? { path: filePath },
