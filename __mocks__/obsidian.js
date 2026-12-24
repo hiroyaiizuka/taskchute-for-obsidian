@@ -51,6 +51,8 @@ class Component {
   registerEvent() {}
 }
 
+class WorkspaceSplit {}
+
 const WorkspaceLeaf = jest.fn().mockImplementation(() => ({
   setViewState: jest.fn(),
   getViewState: jest.fn(),
@@ -509,6 +511,7 @@ module.exports = {
   Component,
   ItemView,
   WorkspaceLeaf,
+  WorkspaceSplit,
   TFile,
   TFolder,
   Modal,
