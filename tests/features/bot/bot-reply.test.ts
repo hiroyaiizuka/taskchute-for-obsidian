@@ -8,7 +8,7 @@ const targets = new Map<string, DigestTarget>([
   ['P1', { kind: 'project', key: 'Projects/Course.md', project: 'Projects/Course.md' }],
   ['T1', { kind: 'task', key: TASK, project: 'Projects/Course.md' }],
 ])
-const card = { rule: 'stalled', target: 'T1', question: 'Add the FAQ this week?', reason: 'Untouched.', options: ['This week', 'Next week'] }
+const card = { target: 'T1', question: 'Add the FAQ this week?', reason: 'Untouched.', options: ['This week', 'Next week'] }
 
 const item = (over: Partial<BotItem>): BotItem => ({
   itemId: 'c-1',
@@ -28,6 +28,7 @@ const item = (over: Partial<BotItem>): BotItem => ({
 
 const read = (answer: unknown, items: BotItem[] = [], suggestions: Partial<BotSuggestion>[] = []) =>
   readLookAround(typeof answer === 'string' ? answer : JSON.stringify(answer), {
+    job: 'patrol',
     targets,
     items,
     suggestions: suggestions as BotSuggestion[],
@@ -39,8 +40,9 @@ describe('what a Bot found', () => {
     const answer = `I looked at {everything}.\n\`\`\`json\n${JSON.stringify({ cards: [card], suggestions: [{ title: 'Collect voices', project: 'T1' }] })}\n\`\`\`\nDone.`
 
     expect(read(answer)).toEqual({
-      cards: [{ dedupeKey: `stalled:${TASK}`, question: card.question, reason: card.reason, options: card.options }],
+      cards: [{ dedupeKey: `patrol:${TASK}`, question: card.question, reason: card.reason, options: card.options }],
       suggestions: [{ title: 'Collect voices', project: 'Projects/Course.md', reason: '' }],
+      report: '',
     })
   })
 
@@ -61,16 +63,21 @@ describe('what a Bot found', () => {
   test('one that is wrong does not take the others along', () => {
     const wrong = [
       { ...card, target: 'T9' },
-      { ...card, rule: 'toString' },
       { ...card, options: ['Yes', 'Yes'] },
       { ...card, question: 'long '.repeat(80) },
       null,
     ]
-    expect(read({ cards: [...wrong, { ...card, target: 'P1' }] })?.cards.map(({ dedupeKey }) => dedupeKey)).toEqual(['stalled:Projects/Course.md'])
+    expect(read({ cards: [...wrong, { ...card, target: 'P1' }] })?.cards.map(({ dedupeKey }) => dedupeKey)).toEqual(['patrol:Projects/Course.md'])
+  })
+
+  test('a question about no note is known by its words, and a text can come alone', () => {
+    const free = { ...card, target: null, question: 'Is Friday free?' }
+    expect(read({ cards: [free, { ...free, question: 'Is Friday free ?' }] })?.cards.map(({ dedupeKey }) => dedupeKey)).toEqual(['patrol:isfridayfree'])
+    expect(read({ report: '# This week\n\nTwo things.' })).toEqual({ cards: [], suggestions: [], report: '# This week\n\nTwo things.' })
   })
 
   test('there is one question about a thing at a time', () => {
-    expect(read({ cards: [card, { ...card, rule: 'note' }] })?.cards).toHaveLength(1)
+    expect(read({ cards: [card, { ...card, question: 'Another way to ask?' }] })?.cards).toHaveLength(1)
     expect(read({ cards: [card] }, [item({ status: 'needs_you', answeredAt: null, changedAt: 0 })])?.cards).toEqual([])
   })
 

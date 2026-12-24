@@ -625,7 +625,7 @@ export class BotView extends ItemView {
       goals: (shownBot) => this.topGoals().of(projectsOf(this.plugin, shownBot)),
       goalOf: (about) => this.goalOf(about),
       makeTask: (shownBot, suggestion) => this.makeTask(shownBot, suggestion),
-      talk: this.chat ? (shownBot, send) => this.talk(shownBot, send) : null,
+      openNote: (path) => void this.openNote(path),
     })
     this.home.draw(bot)
   }
@@ -635,11 +635,6 @@ export class BotView extends ItemView {
     const bot = this.shownBot()
     if (bot) this.buildSide(bot)
     this.draw()
-  }
-
-  private talk(bot: Bot, send: string): void {
-    if (this.isDrawerOpen) this.toggleSide()
-    this.chat?.openNew({ bot: bot.room, send })
   }
 
   private topGoals(): TopGoals {
