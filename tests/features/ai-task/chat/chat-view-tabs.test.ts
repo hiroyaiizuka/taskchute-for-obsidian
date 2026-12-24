@@ -707,7 +707,78 @@ describe('the button that puts a command in a terminal', () => {
     pane.putButtons[0].click()
     await settle(5000)
     expect(screens[0].puts).toEqual([])
-    expect(pane.copied).toEqual(['echo 日本[201~語\necho ab \u6587\u200b\u5b57'])
+    expect(pane.copied).toEqual(['echo 日本[201~語\necho ab \u6587\u5b57'])
+  })
+
+  describe('says that something not seen was taken away', () => {
+    const TAKEN = 'Characters that cannot be seen were removed from the command. Check that the names in it are still right.'
+    const COPIED = 'This shell would run the lines at once, so they were copied instead. Paste them when you are ready.'
+
+    const put = async (command: string, runsLines: boolean): Promise<void> => {
+      pane.replies.set('A', `\`\`\`sh\n${command}\n\`\`\``)
+      await pane.pick('New terminal')
+      screens[0].runsLines = runsLines
+      await pane.openPast('A')
+      pane.putButtons[0].click()
+    }
+
+    test.each([
+      ['a space without a width', 'cat a\u200bb\nls', true],
+      ['one between Japanese characters', 'cat 日\u200b本\nls', true],
+      ['several of them', 'cat a\u200bb\u00adc\nls\u202e', true],
+      ['one at an end', 'cat a\nls\u200b', true],
+      ['one at an end that is also a space', 'cat a\nls\ufeff', true],
+      ['a key', 'cat a\u001bb\nls', true],
+      ['the form of the flag of England', 'cat "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}"\nls', true],
+      ['the form of a Mongolian letter', 'cat \u1820\u180b\u1828\nls', true],
+      ['nothing', 'cat a\nls', false],
+      ['nothing of an emoji', 'mv a.md "🗂\uFE0F Archive"\nmv b.md "🗂\uFE0F Archive"', false],
+      ['nothing but how the lines end', 'cat a\r\nls\r', false],
+      ['nothing but space around it', '  cat a\nls \u3000', false],
+      ['nothing, with a tab in it', 'cat\ta\nls', false],
+    ])('of %s', async (_what, command, isTaken) => {
+      await put(command, false)
+      await settle(5000)
+      expect(screens[0].puts).toHaveLength(1)
+      expect(said()).toEqual(isTaken ? [TAKEN] : [])
+      await pane.close()
+
+      jest.mocked(Notice).mockClear()
+      screens.length = 0
+      pane = await new ChatPane().open()
+      await put(command, true)
+      await settle(5000)
+      expect(pane.copied).toHaveLength(1)
+      expect(said()).toEqual(isTaken ? [COPIED, TAKEN] : [COPIED])
+    })
+
+    test.each([
+      ['no terminal can be started', async () => {
+        await pane.press('Terminal', 'close')
+        pane.startError = new Error('No Node.js')
+        pane.putButtons[0].click()
+        await settle(5000)
+      }, ['No Node.js']],
+      ['its terminal is closed before it is ready', async () => {
+        pane.putButtons[0].click()
+        await settle()
+        await pane.press('Terminal', 'close')
+        await settle(5000)
+      }, []],
+      ['its terminal is being stopped before it is ready', async () => {
+        pane.stubborn.add('shell 1')
+        pane.putButtons[0].click()
+        await settle()
+        await pane.press('Terminal', 'close')
+        await settle(5000)
+      }, []],
+    ])('but not when %s', async (_what, act, heard) => {
+      pane.replies.set('A', '```sh\ncat a\u200bb\n```')
+      await pane.pick('New terminal')
+      await pane.openPast('A')
+      await act()
+      expect(said()).toEqual(heard)
+    })
   })
 
   test.each([

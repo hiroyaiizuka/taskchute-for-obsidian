@@ -1745,6 +1745,7 @@ export const en = {
     toTerminal: "Put in terminal",
     toTerminalHint: "Put in the terminal. Enter runs it.",
     severalLines: "This shell would run the lines at once, so they were copied instead. Paste them when you are ready.",
+    unseenRemoved: "Characters that cannot be seen were removed from the command. Check that the names in it are still right.",
     closeTerminalConfirm: "Stop “{name}” and close?",
     closeTerminalStops: "It is still running in this terminal. Closing stops it.",
     notSent: "Your message to “{name}” was not sent. It is still there when you open the chat again.",

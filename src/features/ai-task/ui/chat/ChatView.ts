@@ -16,7 +16,7 @@ import type { AiRunRecord, AiTaskHost } from '@/features/ai-task/types'
 import { getEnabledAiHosts, resolveDefaultAiHost } from '@/features/ai-task/config/enabledAgents'
 import { createIconSpan } from '@/ui/icons'
 import { runTabLabel, runTabTooltip } from '../runTabLabel'
-import { visibleText } from '../visibleText'
+import { hasUnseen, visibleText } from '../visibleText'
 import { AcpSetupModal } from '../setup/AcpSetupModal'
 import { FoldedProjects } from './foldedProjects'
 import { interruptedCard, setupCard, signInCard, type ChatCardHost } from './ChatCards'
@@ -589,9 +589,12 @@ export class ChatView extends ItemView {
       return
     }
     if (isShown) this.showTerminal(id)
-    if ((await this.terminalPane(id)?.put(command)) !== false) return
-    await this.contentEl.win.navigator.clipboard.writeText(visibleText(command))
-    new Notice(t('aiChat.severalLines', 'This shell would run the lines at once, so they were copied instead. Paste them when you are ready.'))
+    const isPut = await this.terminalPane(id)?.put(command)
+    if (isPut === false) {
+      await this.contentEl.win.navigator.clipboard.writeText(visibleText(command))
+      new Notice(t('aiChat.severalLines', 'This shell would run the lines at once, so they were copied instead. Paste them when you are ready.'))
+    } else if (this.manager?.getRun(id)?.status !== 'running') return
+    if (hasUnseen(command)) new Notice(t('aiChat.unseenRemoved', 'Characters that cannot be seen were removed from the command. Check that the names in it are still right.'))
   }
 
   /** The chat with a Bot that is open, or a new one. */
