@@ -16,7 +16,7 @@ A person puts a task on the day's list by name, then changes it from its row: co
 - Right-click a row: `Start` or `Stop`, `Reset to not started`, `Duplicate task`, `Delete task`.
 - On the row itself, press `Set project`, the project's name or 🎯. Pressing the task's name opens its note, where it is renamed.
 - Click an empty part of a row, then run `Duplicate selected task`, `Delete selected task` or `Reset selected task`.
-- Settings: `Enable goal feature` for goals, `Show advanced settings in the task creation modal` for the start time, reminder and calendar in the dialog, `Enable Google Calendar registration` for the calendar.
+- Settings: `Enable goal feature` for goals, `Show advanced settings in the task creation modal` for the start time, reminder and calendar in the dialog, the switch for calendar registration for `🗓️ Register calendar`.
 
 ## Driving it with Playwright
 
@@ -35,7 +35,7 @@ Preconditions: each spec makes its own notes and sets the project folder, goals 
 - **Open the dialog from each list.** Press + in the AI, mixed and human lists. Run `npm run test:e2e -- specs/today/link-task-to-goal.spec.ts -g "opens a new task as an AI task"`. `AI task` is selected from the AI list, `Human task` from the other two.
 - **Goals off.** Partly by code: the first spec turns goals off and redraws the list itself. Run `npm run test:e2e -- specs/today/link-task-to-goal.spec.ts -g "no goal menu or mark shows"`. 🎯 and its menu item are gone, and the note keeps its goal. For the dialog run `npm run test:e2e -- specs/today/link-task-to-goal.spec.ts -g "has no goal or project row"`. An AI task has neither box.
 - **Not covered yet: the rest of the add-task dialog.** No spec tries a refused name, `Cancel`, `Create new copy`, `Restore` for a task deleted that day, project names after @, or `Advanced settings`.
-- **Not covered yet: the scheduled start time and the calendar.** Specs write `scheduled_time` into the note instead of using `🕐 Set start time`. None opens `Register to Google Calendar`.
+- **Not covered yet: the scheduled start time and the calendar.** Specs write `scheduled_time` into the note instead of using `🕐 Set start time`. None opens the dialog behind `🗓️ Register calendar`.
 - **Not covered yet: the right-click menu, and deleting a single human task for good.** The closest spec right-clicks an AI task to delete it, see [AI tasks](./ai-tasks.md).
 - **Not covered yet: the commands for the selected task.** `specs/app/load-plugin.spec.ts` only checks that they exist.
 - **Not covered yet: linking a project that already exists, and a new name on the row after a rename.** The project specs create or remove. The rename in `specs/today/see-notes-changed-outside.spec.ts` is of a note with its own `title`, which the row shows instead of the file name.

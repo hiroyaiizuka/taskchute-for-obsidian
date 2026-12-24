@@ -1,0 +1,43 @@
+# Update the plugin
+
+A person updates TaskChute Plus, turns it off and on, or restarts Obsidian, and goes on where they were. The old version stops completely, nothing runs twice, and older folders and notes still work.
+
+## Sub-features
+
+- Let go of terminals that an older version left running, by reloading the window once.
+- Stop an AI task the older version was just starting.
+- Take over what older versions left: [folders](./settings.md), the [instructions note](./project-instructions.md) of a project and the [license code](./license.md).
+- Show the installed version.
+
+## How to get to it (user POV)
+
+- Update: Obsidian's settings, `Community plugins`, `Check for updates`, then update TaskChute Plus. Beta versions come through the BRAT plugin.
+- Turn it off and on: the switch of TaskChute Plus in the same list.
+- Restart: quit and open Obsidian, or run its command `Reload app without saving`.
+- See the version: run the command `TaskChute settings` and scroll to the last line, `Version`, such as `3.1.12 (900)`. The number in brackets is the build. A build that does not know it shows the version alone.
+
+## Driving it with Playwright
+
+Preconditions: macOS or Linux, and a network connection the first time. The spec downloads `main.js` of the released 3.0.1 from this repository's GitHub releases and keeps it in the test cache. No variable is needed. It counts connections with `lsof` on macOS and `ss` on Linux. AI tasks are on with a stubbed license and the synthetic Claude CLI.
+
+All seven tests are partly by code in the same way: the spec copies `main.js` into the plugin folder and turns the plugin off and on by calls. A plain shell stands in for the AI terminal and is started by a call too. "The listener" below is a local server of the spec that records whatever reaches it.
+
+- **Update with a terminal open.** Partly by code: the spec starts the terminal and updates by calls. Run `npm run test:e2e -- specs/upgrade/hand-over-terminals-on-update.spec.ts -g "with a live terminal lets the old broker go"`. The window reloads by itself, and `Open AI chats` shows the list of chats. Nothing is connected to the old terminal process any more. That process is still alive at this point, and no new one has started.
+- **Nothing old calls back.** Partly by code: the spec updates by calls, kills the old terminal process and puts the listener on its port. Run `npm run test:e2e -- specs/upgrade/hand-over-terminals-on-update.spec.ts -g "a process that takes the old broker"`. With the chats open, the listener gets no connection in 3 seconds.
+- **Update while an AI task is starting.** Partly by code: the spec starts the task by a call, holds that start back, and records the window reload instead of doing it. Run `npm run test:e2e -- specs/upgrade/hand-over-terminals-on-update.spec.ts -g "was starting when the update landed"`. The start fails because the old version is gone, and the listener gets nothing.
+- **Update while the old version is reconnecting.** Partly by code: the spec kills the old terminal process, starts the reconnecting by a call, and only records the reload. Run `npm run test:e2e -- specs/upgrade/hand-over-terminals-on-update.spec.ts -g "was retrying when the update landed"`. The listener gets nothing in 10 seconds.
+- **Update with AI off.** Partly by code: the spec takes the license away by code, updates by calls and swaps in the listener. Run `npm run test:e2e -- specs/upgrade/hand-over-terminals-on-update.spec.ts -g "whose shutdown failed is not retried"` for terminals that could not be stopped before the update, and `npm run test:e2e -- specs/upgrade/hand-over-terminals-on-update.spec.ts -g "into a vault where AI tasks do not start"` for no license after it. Both times the window still reloads and the listener gets nothing.
+- **Turn it off, update, turn it on.** Partly by code: the spec does all three by calls, with 12 seconds in between. Run `npm run test:e2e -- specs/upgrade/hand-over-terminals-on-update.spec.ts -g "handoff expired while the plugin was off"`. The window reloads and the listener gets nothing.
+- **Not covered yet: a real update.** No spec presses anything in `Community plugins` or uses BRAT, or updates from a release other than 3.0.1.
+- **Not covered yet: today's list after the update.** No spec looks at the row or timer of an AI task whose terminal was let go, or waits until the old terminal process has ended.
+- **Not covered yet: running things when the plugin is turned off and on.** No spec does it with a task, chat, reminder or Bot schedule running and checks that each is there once. The closest reload Obsidian instead: [timer](./timer.md), [chat](./ai-chat.md), [Bots](./bots.md) and [goal sessions](./goal-sessions.md).
+- **Not covered yet: the `Version` line.** Only the unit test `tests/settings/settings-version.test.ts` reads it.
+- **Not covered yet: other things carried over.** Separate folder paths from an old `data.json`, estimates that stay on for a person who had set an end time, and a start time under its old name `開始時刻`.
+
+## Gotchas
+
+- On Windows six of the seven tests are skipped, because 3.0.1 kept no separate terminal process there. Only the AI task that was starting runs.
+- Only `main.js` is the old one. The manifest and styles are this build's, and the vault is new. So the spec proves nothing about the version shown, old folders or old settings.
+- The reload does not come with every update. It comes on a computer when 2.1.0 to 3.0.1 ran in the same window, or when the AI part a later version left running does not fit the new one. In the code no message announces it, and it can wait up to 8 seconds for Obsidian to save its settings. It clears the stubbed license and settings, so set them again.
+- "This build" is the `main.js` in the repository root. With `TASKCHUTE_E2E_SKIP_BUILD=1` a stale one is tested.
+- The tests wait 3 to 12 seconds on purpose to see that nothing happens. Do not shorten that.
