@@ -19,7 +19,7 @@ import { listOpenProjects } from "@/features/project/openProjects"
 import { chatScreenChanged } from "@/features/ai-task/chat/chatScreen"
 import { chatThreadStoreOf } from "@/features/ai-task/chat/ChatThreadStore"
 import { SharedChatStore } from "@/features/ai-task/chat/SharedChatStore"
-import { ChatView } from "@/features/ai-task/ui/chat/ChatView"
+import { ChatView, type ChatViewHost } from "@/features/ai-task/ui/chat/ChatView"
 import { TaskChuteViewController } from "./taskchute/TaskChuteViewController"
 import { createCommandRegistrar } from "../commands/registerTaskCommands"
 import type { CommandRegistrar } from "../types/Commands"
@@ -255,43 +255,40 @@ export async function bootstrapPlugin(
     (leaf) => new GoalsView(leaf, plugin),
   )
 
-  plugin.registerView(
-    VIEW_TYPE_AI_CHAT,
-    (leaf) =>
-      new ChatView(leaf, {
-        app: plugin.app,
-        manager: () => plugin.aiTaskManager,
-        settings: () => plugin.settings,
-        resumeTask: (chat) => resumeChatTask(plugin, chat),
-        stop: async (record) => {
-          // ■ on its task ends the chat with it; one without a timer is ended here.
-          if (record.taskPath !== "") await stopTaskOfRun(plugin, record)
-          plugin.aiTaskManager?.stopRun(record.id)
-        },
-        openSettings: () => {
-          plugin.app.setting?.open()
-          plugin.app.setting?.openTabById(plugin.manifest.id)
-        },
-        projects: () =>
-          listOpenProjects(plugin.app, plugin.pathManager).map((file) => ({ path: file.path, name: projectDisplayName(plugin, file) })),
-        projectName: (path) => {
-          const file = plugin.app.vault.getFileByPath(path)
-          return file ? projectDisplayName(plugin, file) : undefined
-        },
-        createProject: (onCreated) => openCreateProject(plugin, (file) => onCreated(file.path)),
-        openNote: (path) => {
-          const file = plugin.app.vault.getFileByPath(path)
-          if (file) void plugin.app.workspace.getLeaf("tab").openFile(file)
-          else new Notice(t("aiChat.noteGone", "This note no longer exists."))
-        },
-        editProject: (path) => {
-          const file = plugin.app.vault.getFileByPath(path)
-          if (file) void openProjectInstructionsEditor(plugin, file)
-        },
-        bots: () => plugin.bots?.chats,
-        sharedChats: () => plugin.sharedChats,
-      }),
-  )
+  const chatHost: ChatViewHost = {
+    app: plugin.app,
+    manager: () => plugin.aiTaskManager,
+    settings: () => plugin.settings,
+    resumeTask: (chat) => resumeChatTask(plugin, chat),
+    stop: async (record) => {
+      // ■ on its task ends the chat with it; one without a timer is ended here.
+      if (record.taskPath !== "") await stopTaskOfRun(plugin, record)
+      plugin.aiTaskManager?.stopRun(record.id)
+    },
+    openSettings: () => {
+      plugin.app.setting?.open()
+      plugin.app.setting?.openTabById(plugin.manifest.id)
+    },
+    projects: () =>
+      listOpenProjects(plugin.app, plugin.pathManager).map((file) => ({ path: file.path, name: projectDisplayName(plugin, file) })),
+    projectName: (path) => {
+      const file = plugin.app.vault.getFileByPath(path)
+      return file ? projectDisplayName(plugin, file) : undefined
+    },
+    createProject: (onCreated) => openCreateProject(plugin, (file) => onCreated(file.path)),
+    openNote: (path) => {
+      const file = plugin.app.vault.getFileByPath(path)
+      if (file) void plugin.app.workspace.getLeaf("tab").openFile(file)
+      else new Notice(t("aiChat.noteGone", "This note no longer exists."))
+    },
+    editProject: (path) => {
+      const file = plugin.app.vault.getFileByPath(path)
+      if (file) void openProjectInstructionsEditor(plugin, file)
+    },
+    bots: () => plugin.bots?.chats,
+    sharedChats: () => plugin.sharedChats,
+  }
+  plugin.registerView(VIEW_TYPE_AI_CHAT, (leaf) => new ChatView(leaf, chatHost))
   const sharedChats = new SharedChatStore(
     plugin.app,
     () => `${plugin.pathManager.getAiPath?.() ?? "TaskChute/AI"}/Chats`,
@@ -314,7 +311,7 @@ export async function bootstrapPlugin(
   // Before the views that Obsidian brings back.
   const bots = new BotService(plugin)
   plugin.bots = bots
-  plugin.registerView(VIEW_TYPE_BOT, (leaf) => new BotView(leaf, plugin, bots))
+  plugin.registerView(VIEW_TYPE_BOT, (leaf) => new BotView(leaf, plugin, bots, (chatLeaf, bot) => new ChatView(chatLeaf, chatHost, bot)))
   plugin.app.workspace.onLayoutReady(() => {
     if (!unloaded) plugin.register(bots.start())
   })
