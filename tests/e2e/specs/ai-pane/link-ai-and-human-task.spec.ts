@@ -6,6 +6,7 @@ import {
   createLinkedPair,
   enableAiTasks,
   openTaskChute,
+  showBoard,
   readRunningTaskPaths,
   rowState,
   taskRow,
@@ -22,6 +23,7 @@ test.describe("human task and linked AI routine", () => {
   ) {
     const { page } = obsidian
     await enableAiTasks(page, writeFakeAgent(home).cli)
+    await showBoard(page, "mixed")
     const pair = await createLinkedPair(page)
     await openTaskChute(page)
     const human = taskRow(page, pair.humanPath)

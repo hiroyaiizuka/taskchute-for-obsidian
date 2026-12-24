@@ -3168,19 +3168,20 @@ body.is-phone .taskchute-modal .modal-button-container {
     display: none;
   }
 
-  /* The way to the Bots and the optional terminal action (off by default) have
-     no room left on the top row, so they take the far end of the second one.
-     The filter starts at column 2, which leaves this cell free. */
+  /* The ways to the other screens and the optional terminal action (off by
+     default) have no room left on the top row, so they take the far end of
+     the second one. They span the row: in column 1 alone they would widen it and
+     push the date off centre and the add action out of a narrow pane. */
   .top-bar-container.has-board-view-switch .robot-terminal-button,
-  .top-bar-container.has-board-view-switch .bot-button {
-    grid-column: 1;
+  .top-bar-container.has-board-view-switch .taskchute-screen-buttons {
+    grid-column: 1 / -1;
     grid-row: 2;
     justify-self: start;
   }
 
   .top-bar-container.has-board-view-switch
     .robot-terminal-button
-    ~ .bot-button {
+    ~ .taskchute-screen-buttons {
     margin-inline-start: 38px;
   }
 }
@@ -3256,6 +3257,11 @@ body.is-phone .taskchute-modal .modal-button-container {
 .navigation-nav-item.active {
   background: var(--background-modifier-active);
   font-weight: 500;
+}
+
+.navigation-nav-item.is-apart {
+  margin-top: 8px;
+  border-top: 1px solid var(--background-modifier-border);
 }
 
 .navigation-nav-icon {
@@ -13912,9 +13918,25 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   display: none;
 }
 
-.bot-button {
+.taskchute-screen-buttons {
+  --taskchute-icon-size: 18px;
+
+  display: flex;
   flex: 0 0 auto;
-  gap: 5px;
+  align-items: center;
+  gap: 4px;
+}
+
+.taskchute-screen-buttons:empty {
+  display: none;
+}
+
+.taskchute-screen-buttons > button {
+  gap: 4px;
+}
+
+.taskchute-screen-heading > .taskchute-screen-buttons {
+  margin-inline-start: auto;
 }
 
 .bot-view__main {
