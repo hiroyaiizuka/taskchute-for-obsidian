@@ -4681,10 +4681,22 @@ body.is-phone .taskchute-modal .modal-button-container {
    below only says what changes. The container is `.task-list`, so a row
    responds to the pane it is in rather than to the window. */
 @container taskchute-list (max-width: 900px) {
-  /* The project is the first thing to go: it is context for the name, and the
-     name is what the row is for. */
-  .task-item .taskchute-project-display,
+  /* The project is the first thing to give way: it is context for the name, and
+     the name is what the row is for. Every pixel the list is short of 901 comes
+     off the project's 220 (901 - 220 = 681), so the name keeps the room it has
+     there. At 760px that leaves the folder and the link. */
+  .task-item .taskchute-project-display {
+    max-width: min(160px, 100cqi - 681px);
+  }
+
+  /* Unseen without a hover, but a finger would still press it. */
   .task-item .taskchute-project-placeholder {
+    display: none;
+  }
+}
+
+@container taskchute-list (max-width: 759px) {
+  .task-item .taskchute-project-display {
     display: none;
   }
 }
