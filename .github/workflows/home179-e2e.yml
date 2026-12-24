@@ -7,16 +7,19 @@ permissions:
   contents: read
 jobs:
   obsidian:
-    name: lev676 ${{ matrix.shard }} of 4
+    name: reorder ${{ matrix.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        include:
+          - name: base
+            subject: cb7457ab5668dfaff3cf18cd8b6d4d0d84e6d2db
+          - name: tip
+            subject: 516e50e643fb8802b0fd3f30b067a831e71de243
     env:
-      SUBJECT: 516e50e643fb8802b0fd3f30b067a831e71de243
-      SHARD: ${{ matrix.shard }}
+      SUBJECT: ${{ matrix.subject }}
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -45,11 +48,11 @@ jobs:
           nice -n 15 npm ci --no-fund --no-audit --ignore-scripts
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
           grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
-          nice -n 15 xvfb-run -a npm run test:e2e -- --shard="$SHARD/4" --reporter=list |& tee e2e.log
+          nice -n 15 xvfb-run -a npm run test:e2e -- specs/recipes/reorder-steps.spec.ts --repeat-each=15 --reporter=list |& tee e2e.log
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: home179-e2e-lev676-${{ matrix.shard }}
+          name: home179-e2e-reorder-${{ matrix.name }}
           path: |
             e2e.log
             e2e-results/output/**/error-context.md
