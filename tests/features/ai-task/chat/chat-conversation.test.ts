@@ -82,6 +82,21 @@ describe('ChatConversation', () => {
     expect(JSON.stringify(clients[0].prompts[1])).toContain('second')
   })
 
+  test('a message that was on its way when the reply was stopped is told of again', async () => {
+    const { chat, clients } = await started({
+      setUp: (client) => (client.steering = async () => {
+        chat.stopReply()
+        await flush()
+        return true
+      }),
+    })
+    chat.send(text('second'))
+    await chat.sendNow(chat.queue[0].id)
+    chat.send(text('third'))
+    await flush()
+    expect(JSON.stringify(clients[0].prompts[1])).toContain('second')
+  })
+
   test('a message that comes too late for the turn is sent after it, and one that fails waits', async () => {
     const { chat, clients } = await started()
     const [client] = clients

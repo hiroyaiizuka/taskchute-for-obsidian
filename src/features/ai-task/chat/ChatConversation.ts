@@ -116,7 +116,7 @@ export class ChatConversation {
   /** What happened beside the chat since the last message. */
   private mentions: string[] = []
   /** What was handed over in the middle of this turn: after a stop nobody knows whether the agent read it. */
-  private steered: string[] = []
+  private steered: { texts: string[]; stopped?: true } = { texts: [] }
   private commands_: readonly AvailableCommand[] = []
   private options_: readonly SessionConfigOption[] = []
   /** Answers of the questions that are open, by the item that shows them. */
@@ -238,6 +238,7 @@ export class ChatConversation {
     const { client } = this
     const draft = this.queue_.find((queued) => queued.id === id)
     if (!client || !draft || !this.canSendNow(draft)) return
+    const turn = this.steered
     // Out of the queue at once: the turn may end meanwhile, and would send it too.
     this.unqueue(id)
     let taken: boolean | undefined
@@ -250,13 +251,20 @@ export class ChatConversation {
     if (taken) {
       this.finishReply()
       this.show(draft)
-      if (this.phase_.kind === 'working') this.steered.push(draft.text)
+      // Stopped before the agent said that it has the message.
+      if (turn.stopped) this.mentionUnread([draft.text])
+      else turn.texts.push(draft.text)
       return
     }
     this.queue_ = [draft, ...this.queue_]
     this.changed()
     // The turn ended just before: it goes out as the next message.
     if (taken === false) this.sendQueued()
+  }
+
+  private mentionUnread(texts: readonly string[]): void {
+    const unread = texts.filter(Boolean)
+    if (unread.length > 0) this.mention(`Before stopping you, the user also wrote this, which you may not have read:\n${unread.join('\n')}`)
   }
 
   /** Stops the reply that is being written; the conversation goes on. */
@@ -523,7 +531,7 @@ export class ChatConversation {
     this.unsent = draft
     this.transcript.endPlan()
     this.replyText = ''
-    this.steered = []
+    this.steered = { texts: [] }
     this.setPhase({ kind: 'working' })
     const wasBlank = this.isBlank
     // A command only runs when nothing follows it: they wait for the next message.
@@ -575,8 +583,8 @@ export class ChatConversation {
     this.deps.onEvent?.({ kind: 'result', subtype: reason, isError: false })
     if (reason === 'cancelled') {
       this.addNotice('stopped')
-      const unread = this.steered.filter(Boolean)
-      if (unread.length > 0) this.mention(`Before stopping you, the user also wrote this, which you may not have read:\n${unread.join('\n')}`)
+      this.steered.stopped = true
+      this.mentionUnread(this.steered.texts)
     } else if (reason === 'refusal') this.addNotice('refused')
     else if (reason === 'max_tokens' || reason === 'max_turn_requests') this.addNotice('limit')
     this.setPhase({ kind: 'idle' })
