@@ -3,7 +3,7 @@ import type { Page } from "@playwright/test"
 // Measuring only. Says on the console (debug, so it is no error) when a process or a socket of the
 // vault window starts and what Node.js told of it, to see which of these never arrived.
 export async function probeNode(page: Page): Promise<void> {
-  if (!process.env.LEV749_EVENTS) return
+  if (!process.env.LEV749_PROBE) return
   await page.evaluate(() => {
     type Emitter = { on(name: string, cb: () => void): void; pid?: number; spawnargs?: string[]; stdout?: Emitter | null; stderr?: Emitter | null }
     type Proto = Record<string, (this: Emitter, ...args: unknown[]) => unknown>

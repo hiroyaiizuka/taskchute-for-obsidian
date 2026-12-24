@@ -1,5 +1,6 @@
-name: LEV-749 on Linux Obsidian
-# Measures one test that fails now and then. Lives on ci/lev-749-terminal-tabs only.
+name: LEV-749 on real Obsidian
+# Measures what is lost when a window of Obsidian closes. Lives on ci/lev-749-terminal-tabs only.
+# A throwaway home, a throwaway vault with made-up notes, and no secrets.
 on:
   push:
     branches: [ci/lev-749-terminal-tabs]
@@ -10,16 +11,23 @@ concurrency:
   cancel-in-progress: false
 jobs:
   measure:
-    name: part ${{ matrix.part }}
-    runs-on: ubuntu-latest
+    name: ${{ matrix.part }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
-        part: [1, 2]
+        include:
+          - { part: macos, os: macos-15-intel }
+          - { part: linux, os: ubuntu-latest }
+          - { part: windows, os: windows-latest }
+          - { part: more, os: ubuntu-latest }
     env:
       PART: ${{ matrix.part }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
         with:
@@ -30,20 +38,40 @@ jobs:
           node-version: "22"
           package-manager-cache: false
       - name: Install display and libraries
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
-      - name: Run
-        shell: bash
+      - name: Install Obsidian
+        if: runner.os != 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OBSIDIAN: 1.13.7
         run: |
           set -euo pipefail
+          mkdir "$RUNNER_TEMP/installer"
+          cd "$RUNNER_TEMP/installer"
+          if [ "$RUNNER_OS" = macOS ]; then
+            gh release download "v$OBSIDIAN" --repo obsidianmd/obsidian-releases --pattern "Obsidian-$OBSIDIAN.dmg"
+            hdiutil attach -nobrowse -mountpoint "$PWD/image" "Obsidian-$OBSIDIAN.dmg"
+            cp -R "image/Obsidian.app" /Applications/
+          else
+            gh release download "v$OBSIDIAN" --repo obsidianmd/obsidian-releases --pattern "Obsidian-$OBSIDIAN.exe"
+            MSYS_NO_PATHCONV=1 "./Obsidian-$OBSIDIAN.exe" /S
+          fi
+      - name: Run
+        run: |
+          set -euo pipefail
+          native() { if [ "$RUNNER_OS" = Windows ]; then cygpath -w "$1"; else echo "$1"; fi; }
           mkdir -p proof
-          export PROOF="$PWD/proof"
+          PROOF=$(native "$PWD/proof")
+          export PROOF
           export REAL_HOME="$HOME"
-          HOME=$(mktemp -d)
-          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          HOME=$(native "$(mktemp -d)")
+          export HOME USERPROFILE="$HOME" LANG=C.UTF-8
+          if [ "$RUNNER_OS" = Linux ]; then export SHELL=/bin/bash; fi
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
-          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
           bash ci-proof/run.sh
       - uses: actions/upload-artifact@v7

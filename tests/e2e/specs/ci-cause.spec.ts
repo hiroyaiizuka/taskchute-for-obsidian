@@ -1,65 +1,73 @@
 import fs from "node:fs"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../fixtures"
+import { MOMENTS, closeSettingsWith } from "./closeSettings"
 
-// Measuring only, on ci/lev-749-terminal-tabs. TaskChute's AI is off here: a program of our own
-// counts up in the vault window while a second window opens and closes. Does the vault window
-// throw "illegal access", and does it lose what the program wrote?
+// Measuring only. TaskChute's AI is off here: a program of our own counts in the vault window
+// while a second window opens and closes. Does the vault window throw "illegal access", does it
+// lose what the program wrote, and does it help to stop reading while the window closes?
 
 const TIMES = 25
 
-type Counter = { text: string; stop(): void; ended: boolean }
+type Counter = { text: string; stop(): void; pause(): void; resume(): void }
+type SettingsApp = { setting: { open(): void; close(): void; containerEl?: HTMLElement; activeTab?: { containerEl?: HTMLElement }; openTabById(id: string): void; settingTabs?: { id: string }[] }; workspace: { on(name: string, cb: () => void): unknown; openPopoutLeaf(): { detach(): void } } }
+interface Child { stdout: { on(name: "data", cb: (data: unknown) => void): void; pause(): void; resume(): void }; on(name: string, cb: () => void): void; kill(): void; pid?: number }
 declare global {
-  interface Window { lev749?: Counter }
+  interface Window { lev749?: Counter; lev749Leaf?: { detach(): void }; lev749Seen?: string[] }
 }
 
 async function startCounting(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    interface Child { stdout: { on(name: "data", cb: (data: unknown) => void): void }; on(name: "close", cb: () => void): void; kill(): void }
+  await page.evaluate((node) => {
     const { spawn } = (window as unknown as { require(id: string): { spawn(cmd: string, args: string[]): Child } }).require("child_process")
-    const child = spawn("/bin/bash", ["-c", "i=0; while :; do i=$((i+1)); echo $i; sleep 0.003; done"])
-    const counter: Counter = { text: "", ended: false, stop: () => child.kill() }
+    const child = spawn(node, ["-e", "let i = 0; setInterval(() => process.stdout.write(++i + '\\n'), 3)"])
+    const counter: Counter = { text: "", stop: () => child.kill(), pause: () => child.stdout.pause(), resume: () => child.stdout.resume() }
     child.stdout.on("data", (data) => { counter.text += String(data) })
-    child.on("close", () => { counter.ended = true })
     window.lev749 = counter
-  })
+  }, process.execPath)
   await expect.poll(() => page.evaluate(() => window.lev749!.text.length)).toBeGreaterThan(20)
 }
 
-/** How many numbers are missing from what arrived. */
-async function missing(page: Page): Promise<{ last: number; missing: number; broken: number }> {
+async function missing(page: Page): Promise<{ last: number; missing: number }> {
+  await page.waitForTimeout(500)
   await page.evaluate(() => window.lev749!.stop())
   await page.waitForTimeout(500)
-  const text = await page.evaluate(() => window.lev749!.text)
-  const numbers = text.split("\n").slice(0, -1).map(Number)
+  const numbers = (await page.evaluate(() => window.lev749!.text)).split("\n").slice(0, -1).map(Number)
   let gaps = 0
-  let broken = 0
-  for (let i = 1; i < numbers.length; i++) {
-    const step = numbers[i] - numbers[i - 1]
-    if (step > 1) gaps += step - 1
-    else if (step < 1 || Number.isNaN(step)) broken++
-  }
-  return { last: numbers[numbers.length - 1], missing: gaps, broken }
+  for (let i = 1; i < numbers.length; i++) gaps += Math.max(0, numbers[i] - numbers[i - 1] - 1)
+  return { last: numbers[numbers.length - 1], missing: gaps }
 }
 
-const ways = {
-  nothing: async (page: Page) => { await page.waitForTimeout(400) },
-  settings: async (page: Page) => {
-    const opened = page.context().waitForEvent("page", { timeout: 3_000 }).catch(() => null)
-    await page.evaluate(() => window.app.setting.open())
-    const own = await opened
-    await page.waitForTimeout(200)
-    const closed = own?.waitForEvent("close", { timeout: 5_000 }).catch(() => undefined)
-    await page.evaluate(() => window.app.setting.close())
-    await closed
-    return own ? "own window" : "in the vault window"
-  },
-  popout: async (page: Page) => {
-    const opened = page.context().waitForEvent("page", { timeout: 3_000 })
-    await page.evaluate(() => {
-      const workspace = window.app.workspace as unknown as { openPopoutLeaf(): unknown }
-      window.lev749Leaf = workspace.openPopoutLeaf() as { detach(): void }
-    })
+async function openAndCloseSettings(page: Page, pausing = false): Promise<string> {
+  const opened = page.context().waitForEvent("page", { timeout: 1_500 }).catch(() => null)
+  await page.evaluate(() => {
+    const { setting } = window.app as unknown as SettingsApp
+    setting.open()
+  })
+  const own = await opened
+  await page.waitForTimeout(200)
+  const closed = own?.waitForEvent("close", { timeout: 5_000 }).catch(() => undefined)
+  await page.evaluate((pause) => {
+    const { setting } = window.app as unknown as SettingsApp
+    const other = (setting.activeTab?.containerEl ?? setting.containerEl)?.ownerDocument.defaultView
+    if (other && other !== window) {
+      for (const name of ["beforeunload", "pagehide", "unload"]) other.addEventListener(name, () => console.debug(`[lev749] ${Date.now()} settings ${name}`))
+    }
+    if (pause) window.lev749!.pause()
+    setting.close()
+    if (pause) setTimeout(() => window.lev749!.resume(), 700)
+  }, pausing)
+  await closed
+  if (pausing) await page.waitForTimeout(900)
+  return own ? "own window" : "vault window"
+}
+
+const ways: Record<string, (page: Page) => Promise<string>> = {
+  nothing: async (page) => { await page.waitForTimeout(400); return "" },
+  settings: (page) => openAndCloseSettings(page),
+  "settings, reading paused": (page) => openAndCloseSettings(page, true),
+  "note in a window of its own": async (page) => {
+    const opened = page.context().waitForEvent("page", { timeout: 5_000 })
+    await page.evaluate(() => { window.lev749Leaf = (window.app as unknown as SettingsApp).workspace.openPopoutLeaf() })
     const own = await opened
     await page.waitForTimeout(200)
     const closed = own.waitForEvent("close", { timeout: 5_000 }).catch(() => undefined)
@@ -68,28 +76,55 @@ const ways = {
     return "own window"
   },
 }
-declare global {
-  interface Window { lev749Leaf?: { detach(): void } }
-}
+
+const keep = (result: Record<string, unknown>) =>
+  fs.appendFileSync(`${process.env.PROOF}/cause.jsonl`, `${JSON.stringify({ os: process.platform, obsidian: process.env.TASKCHUTE_E2E_OBSIDIAN_VERSION ?? "1.13.7", ...result })}\n`)
 
 for (const [name, act] of Object.entries(ways)) {
-  for (const counting of [true, false]) {
-    test(`cause: ${name}, ${counting ? "a program is writing" : "no program"}`, async ({ obsidian }) => {
-      test.setTimeout(180_000)
-      const { page, errors } = obsidian
-      if (counting) await startCounting(page)
-      const seen: string[] = []
-      for (let i = 0; i < TIMES; i++) seen.push(String(await act(page)))
-      await page.waitForTimeout(500)
-      const result = {
-        name, counting, times: TIMES, where: [...new Set(seen)],
-        illegalAccess: errors.filter((e) => e.includes("illegal access")).length,
-        otherErrors: [...new Set(errors.filter((e) => !e.includes("illegal access")))],
-        ...(counting ? await missing(page) : {}),
+  test(`cause: ${name}`, async ({ obsidian }) => {
+    test.setTimeout(180_000)
+    const { page, errors } = obsidian
+    await page.evaluate(() => {
+      for (const event of ["window-open", "window-close"]) {
+        ;(window.app as unknown as SettingsApp).workspace.on(event, () => {
+          ;(window.lev749Seen ??= []).push(event)
+          console.debug(`[lev749] ${Date.now()} workspace ${event}`)
+        })
       }
-      fs.appendFileSync(`${process.env.PROOF}/cause.jsonl`, `${JSON.stringify(result)}\n`)
-      console.log(JSON.stringify(result))
-      errors.length = 0
     })
-  }
+    await startCounting(page)
+    const where = new Set<string>()
+    for (let i = 0; i < TIMES; i++) where.add(await act(page))
+    const lost = await missing(page)
+    keep({
+      name, times: TIMES, where: [...where], ...lost,
+      illegalAccess: errors.filter((e) => e.includes("illegal access")).length,
+      otherErrors: [...new Set(errors.filter((e) => !e.includes("illegal access")))],
+      workspaceEvents: (await page.evaluate(() => window.lev749Seen ?? [])).length,
+    })
+    errors.length = 0
+  })
 }
+
+test("cause: the end of a program, at each moment of the closing", async ({ obsidian }, info) => {
+  test.setTimeout(180_000)
+  const { page, errors } = obsidian
+  for (const [i, moment] of [...MOMENTS, ...MOMENTS].entries()) {
+    const file = info.outputPath(`hold-${i}`)
+    await page.evaluate(([node, path]) => {
+      window.lev749Seen = []
+      const { spawn } = (window as unknown as { require(id: string): { spawn(cmd: string, args: string[]): Child } }).require("child_process")
+      const source = "const fs=require('fs');const t=setInterval(()=>{if(fs.existsSync(process.argv[1])){clearInterval(t);process.stdout.write('last words')}},1)"
+      const child = spawn(node, ["-e", source, path])
+      child.stdout.on("data", () => window.lev749Seen!.push("data"))
+      child.on("exit", () => window.lev749Seen!.push("exit"))
+      child.on("close", () => window.lev749Seen!.push("close"))
+    }, [process.execPath, file] as const)
+    await page.waitForTimeout(300)
+    const before = errors.length
+    const where = await closeSettingsWith(page, file, moment)
+    await page.waitForTimeout(2_000)
+    keep({ name: "end of a program", moment, where, arrived: await page.evaluate(() => window.lev749Seen), illegalAccess: errors.length - before })
+  }
+  errors.length = 0
+})

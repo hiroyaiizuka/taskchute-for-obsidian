@@ -15,6 +15,8 @@ export type FakeStep =
   /** Asks to be allowed something; the turn goes on with whatever is answered. */
   | { ask: string }
   | { waitMs: number }
+  /** Goes on at once when this file is there. */
+  | { hold: string }
   /** Works until the turn is stopped. */
   | "until-stopped"
   /** The process ends in the middle of the turn, with `stderr` as its last words. */
@@ -30,6 +32,8 @@ export interface FakeAgentOptions {
   /** What it answers to a message that has a text in it, whichever message that is. */
   answersTo?: Readonly<Record<string, string>>
   signedIn?: boolean
+  /** Answers "initialize" once this file is there. */
+  holdStart?: string
   /** Conversations it knows from before, by id. */
   past?: Readonly<Record<string, readonly SessionUpdate[]>>
   /** The models it offers, the first one chosen. */
@@ -80,7 +84,7 @@ export const writes = (file: string, text: string): FakeStep[] => [
 const AGENT_SOURCE = String.raw`
 const fs = require("node:fs")
 const path = require("node:path")
-const { turns, answersTo, signedIn, steers, log, sessions, projects, models, quota } = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
+const { turns, answersTo, signedIn, steers, log, sessions, projects, models, quota, holdStart } = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
 const record = (entry) => fs.appendFileSync(log, JSON.stringify(entry) + "\n")
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n")
 record({
@@ -110,6 +114,9 @@ if (process.argv.includes("login")) {
     const id = "fake-" + nextId++
     waiting.set(id, resolve)
     send({ id, method, params })
+  })
+  const fileThere = (name) => new Promise((resolve) => {
+    const look = setInterval(() => { if (fs.existsSync(name)) { clearInterval(look); resolve() } }, 1)
   })
   const turn = async (sessionId, prompt) => {
     const stopped = new Promise((resolve) => { stopTurn = () => resolve("cancelled") })
@@ -145,12 +152,16 @@ if (process.argv.includes("login")) {
         process.stderr.write(step.crash)
         process.exit(1)
       }
+      if (step.hold) {
+        const over = await Promise.race([stopped, fileThere(step.hold)])
+        if (over) return over
+      }
       if (step.waitMs) {
         const over = await Promise.race([stopped, new Promise((resolve) => setTimeout(resolve, step.waitMs))])
         if (over) return over
       }
       if (step.ask) {
-        const { outcome } = await ask("session/request_permission", {
+        const { outcome } = await Promise.race([stopped.then(() => ({ outcome: { outcome: "cancelled" } })), ask("session/request_permission", {
           sessionId,
           toolCall: { toolCallId: "ask-" + nextId, title: step.ask },
           options: [
@@ -158,7 +169,7 @@ if (process.argv.includes("login")) {
             { optionId: "always", name: "Always allow", kind: "allow_always" },
             { optionId: "reject", name: "Reject", kind: "reject_once" },
           ],
-        })
+        })])
         record({ method: "answered", params: outcome })
         if (outcome.outcome === "cancelled") return "cancelled"
       }
@@ -167,6 +178,7 @@ if (process.argv.includes("login")) {
   }
   const commands = [{ name: "review", description: "Reviews the changes" }, { name: "compact", description: "Shortens the conversation" }]
   const answer = async ({ method, params }) => {
+    if (method === "initialize" && holdStart) await fileThere(holdStart)
     if (method === "initialize") return {
       protocolVersion: 1,
       agentInfo: { name: "fake-agent", version: "0.119.0" },
@@ -242,6 +254,7 @@ export function writeFakeAgent(home: string, options: FakeAgentOptions = {}): Fa
       steers: options.steers ?? false,
       models: options.models ?? ["opus", "sonnet"],
       quota: options.quota,
+      holdStart: options.holdStart,
       version: options.version ?? "2.9.0",
       log,
       sessions,
