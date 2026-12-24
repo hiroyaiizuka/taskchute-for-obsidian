@@ -12,6 +12,8 @@ concurrency:
   cancel-in-progress: false
 env:
   BASE: 7ffd273d1d23dfecf156c4e585f7de1ef7c8a7e2
+  # As it was reviewed
+  FIRST: bea1e36b2e4b94eee1ff4b3bd93b13ef765e471a
   TZ: Asia/Tokyo
 jobs:
   obsidian:
@@ -59,11 +61,35 @@ jobs:
           }
           failed_of() { node -p 'const s=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).stats; s.unexpected+s.flaky' "$PROOF/$1.json"; }
 
-          # Before, and 20 times after: run 51597775101. Its whole suite failed in one test
-          # that breaks from 22:00 on (estimate-task-and-see-day-end), so this one runs by day.
-          npm run build
-          TZ=UTC e2e all
+          units() { # name
+            local name=$1
+            npx jest --runInBand --json --outputFile="$PROOF/jest-$name.json" tests/features/ai-task/chat/waiting-messages.test.ts tests/features/ai-task/chat/chat-conversation.test.ts > "$PROOF/jest-$name.log" 2>&1 || true
+            node -e 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); console.log("jest", process.argv[2], JSON.stringify({passed:r.numPassedTests,failed:r.numFailedTests,suitesThatDidNotRun:r.numRuntimeErrorTestSuites})); for (const t of r.testResults.flatMap((s)=>s.assertionResults)) if (t.status==="failed") console.log("  failed:", t.fullName)' "$PROOF/jest-$name.json" "$name" | tee -a "$PROOF/summary.txt"
+          }
+          failed_units() { node -p 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); r.numFailedTests+r.numRuntimeErrorTestSuites' "$PROOF/jest-$1.json"; }
+          use() { # commit
+            git checkout -q "$1" -- src styles.css
+            git diff --exit-code --stat "$1" -- src styles.css
+          }
+
+          for step in "before $BASE 5" "first $FIRST 5" "after $HEAD_SHA 20"; do
+            read -r name commit times <<< "$step"
+            use "$commit"
+            units "$name"
+            npm run build
+            e2e "$name" "$SPEC" --repeat-each="$times"
+          done
+          # One test of the whole suite breaks from 22:00 on (estimate-task-and-see-day-end).
           date -u
+          TZ=UTC e2e all
+          cat "$PROOF/summary.txt"
+          test "$(failed_units before)" -gt 0
+          test "$(failed_units first)" -gt 0
+          test "$(failed_units after)" = 0
+          # What stays as it was passes before too; what the review found is the only one that broke then.
+          test "$(failed_of before)" = 20
+          test "$(failed_of first)" = 5
+          test "$(failed_of after)" = 0
           test "$(failed_of all)" = 0
       - name: Keep what failed
         if: always()
