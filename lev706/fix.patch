@@ -204,6 +204,26 @@ index d4e42bca..dd78d187 100644
    assignNumber('endedAt')
    assignNumber('exitCode')
    assignNumber('cols')
+diff --git a/src/features/ai-task/services/AiTaskAmbientCandidateFinder.ts b/src/features/ai-task/services/AiTaskAmbientCandidateFinder.ts
+index 1efdd0fd..24a1aa23 100644
+--- a/src/features/ai-task/services/AiTaskAmbientCandidateFinder.ts
++++ b/src/features/ai-task/services/AiTaskAmbientCandidateFinder.ts
+@@ -1,5 +1,6 @@
+ import type { App, TFile } from 'obsidian'
+ 
++import { isSessionTaskNote } from '@/features/goal/sessionTaskNote'
+ import { RoutineService } from '@/features/routine/services/RoutineService'
+ import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
+ import { getScheduledTime } from '@/utils/fieldMigration'
+@@ -76,7 +77,7 @@ export function findAiTaskAmbientCandidates(
+       if (!rawFrontmatter || typeof rawFrontmatter !== 'object') continue
+       const frontmatter = rawFrontmatter as Record<string, unknown>
+ 
+-      if (!readAiTaskConfig(frontmatter)) continue
++      if (!readAiTaskConfig(frontmatter) || isSessionTaskNote(frontmatter)) continue
+       if (readObsidianTaskLinkConfig(frontmatter)) continue
+ 
+       if (frontmatter['isRoutine'] === true) {
 diff --git a/src/features/ai-task/services/AiTaskAmbientScheduler.ts b/src/features/ai-task/services/AiTaskAmbientScheduler.ts
 index 27c0fea6..cbe81d7f 100644
 --- a/src/features/ai-task/services/AiTaskAmbientScheduler.ts
@@ -967,6 +987,18 @@ index d15fe7fd..6ac9e59b 100644
 +    expect(await days.timedDays()).toEqual([await todayKey(page)])
    })
  })
+diff --git a/tests/features/ai-task/ai-task-ambient-candidate-finder.test.ts b/tests/features/ai-task/ai-task-ambient-candidate-finder.test.ts
+index f7e2f8cf..38335ae5 100644
+--- a/tests/features/ai-task/ai-task-ambient-candidate-finder.test.ts
++++ b/tests/features/ai-task/ai-task-ambient-candidate-finder.test.ts
+@@ -110,6 +110,7 @@ describe('AiTaskAmbientCandidateFinder', () => {
+ 
+   test.each([
+     ['human task', { ai_task: false }],
++    ['goal or project session, whose row reopens its chat', { ai_task_session: true }],
+     ['disabled routine', { routine_enabled: false }],
+     ['missing time', { scheduled_time: undefined }],
+     ['malformed time', { scheduled_time: '8' }],
 diff --git a/tests/features/ai-task/ai-task-ambient-scheduler.test.ts b/tests/features/ai-task/ai-task-ambient-scheduler.test.ts
 index 941581d7..0dce09e5 100644
 --- a/tests/features/ai-task/ai-task-ambient-scheduler.test.ts
@@ -1044,10 +1076,10 @@ index e588c4e5..d23a0d1f 100644
    const until = {
 diff --git a/tests/features/ai-task/ai-task-next-day.test.ts b/tests/features/ai-task/ai-task-next-day.test.ts
 new file mode 100644
-index 00000000..4ff0def3
+index 00000000..3e3f14ac
 --- /dev/null
 +++ b/tests/features/ai-task/ai-task-next-day.test.ts
-@@ -0,0 +1,476 @@
+@@ -0,0 +1,494 @@
 +/**
 + * An AI task with a start time whose chat of an earlier day was left open
 + * (LEV-706). The numbers are those of the lines the change is held to.
@@ -1330,6 +1362,24 @@ index 00000000..4ff0def3
 +      await days.check()
 +      expect(days.onScreen()).toHaveLength(4)
 +    })
++  })
++
++  test('it is of a goal or project session, whose row reopens it: it goes on with its timer, and no AI starts', async () => {
++    days.app.aiTask('Report', 'tc-report', days.daily({ ai_task_session: true, scheduled_time: '08:30' }))
++    await days.app.openView()
++    const { instanceId, task } = days.app.row(REPORT)
++    await days.app.startElsewhere(REPORT)
++    await days.app.manager.startRun(task.file!, { mode: 'chat', instanceId })
++    await flush()
++    await days.leave('after the reply')
++    const [session] = days.live()
++    await days.nextDay()
++    await days.check()
++    expect(days.live().map(({ id }) => id)).toEqual([session.id])
++    expect(days.prompts()).toEqual([1])
++    expect(days.timers()).toEqual(['Report 16 09:00'])
++    expect(days.logged()).toEqual([])
++    expect(days.notices()).toEqual([])
 +  })
 +
 +  test('4. the human task it is linked to is still timed', async () => {
@@ -2398,10 +2448,10 @@ index 8f44a9ff..8f088730 100644
      await flush()
 diff --git a/tests/features/ai-task/uri/start-ai-left-timer.test.ts b/tests/features/ai-task/uri/start-ai-left-timer.test.ts
 new file mode 100644
-index 00000000..60ce3a82
+index 00000000..85d36910
 --- /dev/null
 +++ b/tests/features/ai-task/uri/start-ai-left-timer.test.ts
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,134 @@
 +/**
 + * What `start-ai` answers for a task whose timer of today is on (LEV-706):
 + * `aiRunning: false` only when it is certain that its AI is over.
@@ -2410,6 +2460,7 @@ index 00000000..60ce3a82
 +import { createAiRequestHost } from '@/features/ai-task/uri/aiRequestHost'
 +import { flush } from '../aiRunTurnsHarness'
 +import { EarlierChat, REPORT, TIMERS } from '../earlierChatHarness'
++import { TASKS } from '../renamedNoteHarness'
 +
 +let days: EarlierChat
 +
@@ -2494,12 +2545,13 @@ index 00000000..60ce3a82
 +    for (const answer of answers) expect(answer).not.toHaveProperty('aiRunning')
 +  })
 +
-+  test('at any step while its start time starts the AI of a copy of the note, which has the same taskId', async () => {
++  test.each(['▶', 'its start time'])('at any step while %s starts the AI of a copy of the note, which has the same taskId', async (how) => {
 +    await days.startAndLeave()
-+    await days.reopen(10)
 +    days.app.aiTask('Copy', 'tc-report', days.daily({ scheduled_time: '08:30' }))
++    await days.reopen(10)
 +    const asked = askOnceTimed('Copy 16 09:10')
-+    await days.check()
++    if (how === '▶') await days.app.play(`${TASKS}/Copy.md`)
++    else await days.check()
 +    const answers = await asked
 +    expect(days.timers()).toEqual(['Copy 16 09:10', 'Report 16 09:00'])
 +    expect(answers.length).toBeGreaterThan(5)

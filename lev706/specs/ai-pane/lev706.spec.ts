@@ -3,6 +3,7 @@ import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, aiRuns, enableAiTasks, openTaskChute, rowState, showBoard, taskRow, todayKey } from "../../helpers/aiTask"
+import { menuRow } from "../../helpers/aiLaunchMenu"
 import { reply, writeFakeAgent, type FakeAgent, type FakeStep } from "../../helpers/fakeAgent"
 import { NoonClock } from "../../helpers/noonClock"
 import { readJsonFile } from "../../helpers/readJsonFile"
@@ -20,6 +21,7 @@ const AI_ID = "tc-task-e2e-morning"
 const HUMAN = `${TASK_FOLDER}/週報を書く.md`
 /** Named otherwise than its title, which is what the list shows and the AI is linked to. */
 const HUMAN_WITH_TITLE = `${TASK_FOLDER}/週報-2026.md`
+const GOAL = "Goals/講座を公開する.md"
 
 /** What ▶ said before the change, whatever the reason. */
 const BEFORE = "「朝の下調べ」は始めていません。前の日の会話が開いたままです。終わっていたら × で閉じて、もう一度 ▶ を押してください。"
@@ -46,6 +48,8 @@ class Scene {
   private readonly seen: unknown[] = []
   private readonly clock = new NoonClock()
   firstDay = ""
+  /** The task the pictures and the numbers are about. */
+  task = AI
 
   constructor(
     private readonly obsidian: ObsidianSession,
@@ -78,6 +82,56 @@ class Scene {
     if (human) await showBoard(page, "human")
     await openTaskChute(page)
   }
+
+  /** A conversation about a goal, started from the goal tree; its note becomes a daily routine with a start time. */
+  async startGoalSession(startTime: string): Promise<void> {
+    const { page } = this
+    await page.setViewportSize({ width: 1360, height: 820 })
+    await this.clock.set(page)
+    await enableAiTasks(page, this.agent.cli)
+    this.firstDay = await todayKey(page)
+    await page.evaluate((id) => {
+      const { settings } = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+      settings.goalFeatureEnabled = true
+      settings.goalsFolder = "Goals"
+      settings.goalTreeFilter = { states: ["todo", "in-progress", "done"], due: [], kind: [] }
+    }, PLUGIN_ID)
+    await createNotes(page, { [GOAL]: "---\nstatus: in-progress\n---\n" })
+    await openTaskChute(page)
+    await page.locator('.taskchute-view-root [data-screen="tree"]').click()
+    const row = page.locator(`.goal-tree__item[data-goal-path="${GOAL}"] > .goal-tree__row`)
+    await row.hover()
+    await row.locator(".goal-tree__ai").click()
+    await menuRow(page, "壁打ち").click()
+    // Off until its CLI is found.
+    await expect(menuRow(page, "Claude Code")).not.toHaveClass(/is-disabled/)
+    await menuRow(page, "Claude Code").click()
+    await expect.poll(async () => (await aiRuns(page)).length, { timeout: 30_000 }).toBe(1)
+    this.task = (await aiRuns(page))[0].taskPath
+    await this.replied("材料は3つあります。")
+
+    // What "make it a routine" writes in the list (RoutineController.setRoutineTaskWithDetails).
+    await page.evaluate(async ([task, start, time]) => {
+      const app = window.app as unknown as {
+        vault: { getAbstractFileByPath(path: string): unknown }
+        fileManager: { processFrontMatter(file: unknown, change: (note: Record<string, unknown>) => void): Promise<void> }
+      }
+      await app.fileManager.processFrontMatter(app.vault.getAbstractFileByPath(task), (note) => {
+        delete note.target_date
+        Object.assign(note, {
+          isRoutine: true, routine_type: "daily", routine_enabled: true, routine_interval: 1, routine_start: start, scheduled_time: time,
+        })
+      })
+    }, [this.task, this.firstDay, startTime] as const)
+    await expect.poll(() => this.note()).toMatchObject({ ai_task: true, ai_task_session: true, isRoutine: true, scheduled_time: startTime })
+    await openTaskChute(page)
+  }
+
+  /** The properties of the task's note, as Obsidian has read them. */
+  private note = () => this.page.evaluate((task) => {
+    const app = window.app as unknown as { metadataCache: { getCache(path: string): { frontmatter?: Record<string, unknown> } | null } }
+    return app.metadataCache.getCache(task)?.frontmatter ?? {}
+  }, this.task)
 
   press = (task = AI) => taskRow(this.page, task).locator(".play-stop-button").click()
 
@@ -138,7 +192,7 @@ class Scene {
     if (!fs.existsSync(file)) return []
     const { taskExecutions } = await readJsonFile<{ taskExecutions?: Record<string, Entry[]> }>(file)
     return (taskExecutions?.[this.firstDay] ?? [])
-      .filter(({ taskPath }) => taskPath === AI)
+      .filter(({ taskPath }) => taskPath === this.task)
       .map(({ taskPath, startTime, stopTime, durationSec }) => ({ taskPath, startTime, stopTime, durationSec }))
   }
 
@@ -183,7 +237,7 @@ class Scene {
     const now = {
       step,
       today: await todayKey(page),
-      row: await rowState(taskRow(page, AI)),
+      row: await rowState(taskRow(page, this.task)),
       timers: await this.timers(),
       logged: await this.logged(),
       runs: (await aiRuns(page)).map(({ status }) => status),
@@ -313,6 +367,34 @@ test("b-replying", async ({ obsidian, home }) => {
   } else {
     expect(later).toMatchObject({ row: "idle", asked: 1, timers: held.timers, logged: [] })
   }
+})
+
+// The same before and after the change: the row reopens a conversation, and is nothing to start at its time.
+test("b-session", async ({ obsidian, home }) => {
+  test.setTimeout(150_000)
+  const scene = new Scene(obsidian, writeFakeAgent(home!, { turns: [DONE] }), "b-session")
+  await scene.startGoalSession("12:30")
+  const { page } = scene
+  const timers = [`${path.basename(scene.task, ".md")} ${scene.firstDay}`]
+  const front = page.locator(".ai-chat__open-tab.is-active")
+  await expect.poll(() => rowState(taskRow(page, scene.task)), { timeout: 20_000 }).toBe("running")
+  await expect(front).toHaveCount(1)
+  const inFront = await front.allInnerTexts()
+  expect(scene.asked).toBe(1)
+  expect(await scene.timers()).toEqual(timers)
+
+  await scene.nextDay()
+  // On the list of the new day, so it is due.
+  await expect.poll(() => rowState(taskRow(page, scene.task))).toBe("idle")
+  await scene.noticesGone()
+  await scene.wait(1, 40)
+  await scene.check()
+  await page.waitForTimeout(5_000)
+  await scene.check()
+  await page.waitForTimeout(3_000)
+  const later = await scene.look("start-time")
+  expect(later).toMatchObject({ row: "idle", asked: 1, timers, logged: [], runs: ["running"], notices: [], front: inFront })
+  await expect(page.locator(".ai-chat__reply").last()).toContainText("材料は3つあります。")
 })
 
 const LEFT: [name: string, turn: FakeStep[], said: string | null][] = [
