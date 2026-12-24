@@ -216,6 +216,7 @@ export default class TaskChutePlusPlugin extends Plugin {
     }
 
     // Clean up views
+    this.viewController?.dispose?.()
     this.app.workspace.getLeavesOfType(VIEW_TYPE_TASKCHUTE).forEach((leaf) => {
       if (leaf.view && leaf.view.onunload) {
         leaf.view.onunload()

@@ -419,6 +419,12 @@ class RendererLeaseChangedError extends Error {
   }
 }
 
+class ShutdownClosedEarlyError extends Error {
+  constructor() {
+    super('Terminal broker shutdown connection closed early')
+  }
+}
+
 function sameRendererLease(
   a: RendererLeaseIdentity,
   b: RendererLeaseIdentity,
@@ -648,6 +654,8 @@ export class TerminalSessionBrokerClient {
    * cleanUpOrphanedSessions.
    */
   private readonly orphanedSessions = new Map<string, BrokerDescriptor>()
+  /** The sessions being shut down, for a later attempt: detach() forgets the rest. */
+  private readonly endingSessions = new Map<string, BrokerDescriptor>()
   private orphanCleanupTimer: StableTimeoutId | null = null
   private orphanCleanupRunning = false
   /**
@@ -1292,10 +1300,15 @@ export class TerminalSessionBrokerClient {
     )
   }
 
-  shutdown(): Promise<void> {
+  /**
+   * `onSessionsEnded` gets this client's sessions on the broker once that
+   * broker acknowledged the shutdown, which it does when all their processes
+   * are gone. Settling alone does not say so: the broker may have died first.
+   */
+  shutdown(onSessionsEnded?: (sessionIds: string[]) => void): Promise<void> {
     if (this.shutdownCompletion) return this.shutdownCompletion
     this.closing = true
-    const attempt = this.performShutdown()
+    const attempt = this.performShutdown(onSessionsEnded)
     this.shutdownCompletion = attempt
     void attempt.catch(() => {
       // A timeout/authentication failure is truthful but not terminal: app
@@ -1305,7 +1318,9 @@ export class TerminalSessionBrokerClient {
     return attempt
   }
 
-  private async performShutdown(): Promise<void> {
+  private async performShutdown(
+    onSessionsEnded?: (sessionIds: string[]) => void,
+  ): Promise<void> {
     // A spawn request can be between spawnBroker() and descriptor discovery.
     // Wait for that generation before deciding there is nothing to stop;
     // send() re-checks closing afterwards and never emits the spawn frame.
@@ -1330,21 +1345,42 @@ export class TerminalSessionBrokerClient {
     const childPids = Array.from(this.sessionRecords.values())
       .map((record) => record.pid)
       .filter((pid): pid is number => pid !== undefined)
+    for (const [sessionId, { descriptor }] of this.sessionRecords) {
+      if (descriptor) this.endingSessions.set(sessionId, descriptor)
+    }
     const timeoutMs =
       this.options.shutdownTimeoutMs ?? BROKER_SHUTDOWN_TIMEOUT_MS
     let requestError: unknown
-    try {
+    const request = async (): Promise<void> => {
       try {
         await this.requestAuthenticatedBrokerShutdown(target, timeoutMs)
+        requestError = undefined
+        const ended = Array.from(this.endingSessions.keys()).filter((sessionId) =>
+          descriptorsEqual(this.endingSessions.get(sessionId) ?? null, target))
+        onSessionsEnded?.(ended)
       } catch (error) {
         requestError = error
       }
-
+    }
+    try {
+      await request()
+      // The broker drops a request after 1.5 s, but takes a new one while it
+      // goes on ending its sessions (Note F in the broker source).
+      let waiting = true
+      const askAgain = async (): Promise<void> => {
+        while (waiting && requestError instanceof ShutdownClosedEarlyError) {
+          await request()
+          await wait(10)
+        }
+      }
+      const asking = askAgain()
       const stopped = await this.waitForBrokerStopped(
         target,
         childPids,
         timeoutMs,
       )
+      waiting = false
+      if (stopped) await asking
       if (!stopped) {
         const detail =
           requestError === undefined
@@ -3077,7 +3113,7 @@ export class TerminalSessionBrokerClient {
       socket.on('error', fail)
       socket.on('close', () => {
         if (!settled) {
-          fail(new Error('Terminal broker shutdown connection closed early'))
+          fail(new ShutdownClosedEarlyError())
         }
       })
     })

@@ -139,7 +139,7 @@ export default class RecipeManagerModal extends Modal {
       })
       const createButton = toolbar.createEl('button', {
         cls: 'form-button create',
-        text: t('recipes.manager.createButton', 'New'),
+        text: t('recipes.manager.createButton', 'Create recipe'),
         attr: { type: 'button' },
       })
       createButton.addEventListener('click', () => {

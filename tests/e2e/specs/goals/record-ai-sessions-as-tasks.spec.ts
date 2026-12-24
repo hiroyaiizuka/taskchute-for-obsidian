@@ -137,6 +137,10 @@ async function setUp(page: Page, cli: string): Promise<void> {
 async function openFromMenu(page: Page, section: "tree" | "goals" | "projects"): Promise<void> {
   await openTaskChute(page)
   const view = page.locator(".taskchute-view-root")
+  if (section === "tree") {
+    await view.locator('[data-screen="tree"]').click()
+    return
+  }
   await view.locator(".drawer-toggle").click()
   await view.locator(`.navigation-nav-item[data-section="${section}"]`).click()
 }

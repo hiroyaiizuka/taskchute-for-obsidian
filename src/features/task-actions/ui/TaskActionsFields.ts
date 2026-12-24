@@ -6,6 +6,7 @@ import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
 import type { AiTaskAvailability } from '@/features/ai-task/availability'
 import { renderProUpgradePrompt } from '@/features/license/ui/ProUpgradePrompt'
+import { createAddRowButton, createRemoveRowButton } from '@/ui/components/rowButtons'
 import {
   isOpenableTaskActionUrl,
   readOpenIn,
@@ -108,11 +109,7 @@ export function createTaskActionsFields(
     })
   }
   const list = root.createDiv({ cls: 'task-actions-list' })
-  const addButton = root.createEl('button', {
-    cls: 'task-actions-add',
-    text: t('taskActions.add', 'Add action'),
-    attr: { type: 'button' },
-  })
+  const addButton = createAddRowButton(root, t('taskActions.add', 'Add action'))
 
   const render = () => {
     list.replaceChildren()
@@ -220,22 +217,10 @@ export function createTaskActionsFields(
       })
     }
 
-    const controls = rowEl.createDiv({ cls: 'task-actions-row-controls' })
-    const addControl = (label: string, text: string, disabled: boolean, onClick: () => void) => {
-      const button = controls.createEl('button', {
-        cls: 'clickable-icon task-actions-row-button',
-        text,
-        attr: { type: 'button', 'aria-label': label, title: label },
-      })
-      button.disabled = disabled
-      button.addEventListener('click', (event) => {
-        event.preventDefault()
-        onClick()
-        render()
-      })
-    }
-    addControl(t('taskActions.remove', 'Remove'), '✕', false, () => {
+    createRemoveRowButton(rowEl, t('taskActions.remove', 'Remove')).addEventListener('click', (event) => {
+      event.preventDefault()
       rows.splice(index, 1)
+      render()
     })
   }
 

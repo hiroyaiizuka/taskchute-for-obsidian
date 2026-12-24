@@ -123,6 +123,7 @@ describePosix('ids read by the processes of AI tasks', () => {
         },
         metadataCache: { getFileCache: () => ({ frontmatter }) },
         fileManager: {},
+        workspace: { onLayoutReady: (ready: () => void) => ready() },
       },
       settings: { aiTaskEnabled: true, aiTaskClaudePath: cli },
       pathManager: {

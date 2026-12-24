@@ -8,33 +8,33 @@ export interface NavigationItem {
   key: NavigationSection
   label: string
   icon: string
+  /** Set apart from the places above it. */
+  apart?: true
 }
 
 type Label = (key: ScopedKey<'taskChuteView'>, fallback: string) => string
 
-/** The ☰ menu's places, in its order: shared by the today list's drawer and the other screens' ☰. */
+/**
+ * The ☰ menu's places, in its order: shared by the today list's drawer and the
+ * other screens' ☰. The Bots and the tree are reached from the top right (screenButtons).
+ */
 export function navigationItems(
   settings: Pick<TaskChuteSettings, 'goalFeatureEnabled' | 'recipeFeatureEnabled'>,
   label: Label,
-  /** Whether there are Bots to go to (hasBots). */
-  withBots = false,
 ): NavigationItem[] {
   return [
-    ...(withBots ? [{ key: 'bots' as const, label: label('navigation.bots', 'Bot'), icon: VIEW_EMOJI.bots }] : []),
+    { key: 'today', label: label('navigation.today', 'Today'), icon: VIEW_EMOJI.today },
     { key: 'routine', label: label('navigation.routine', 'Routine'), icon: '🔄' },
     { key: 'review', label: label('navigation.review', 'Review'), icon: '📋' },
     { key: 'log', label: label('navigation.log', 'Log'), icon: '📊' },
-    // LEV-426: Goals, then Projects, then Recipes. LEV-507: the tree sits right under Goals.
+    // LEV-426: Goals, then Projects, then Recipes.
     ...(isGoalFeatureEnabled(settings)
-      ? [
-          { key: 'goals' as const, label: label('navigation.goals', 'Goals'), icon: VIEW_EMOJI.goals },
-          { key: 'tree' as const, label: label('navigation.tree', 'Tree'), icon: VIEW_EMOJI.tree },
-        ]
+      ? [{ key: 'goals' as const, label: label('navigation.goals', 'Goals'), icon: VIEW_EMOJI.goals }]
       : []),
     { key: 'projects', label: label('navigation.projects', 'Projects'), icon: VIEW_EMOJI.projects },
     ...(settings.recipeFeatureEnabled === true
       ? [{ key: 'recipes' as const, label: label('navigation.recipes', 'Recipes'), icon: '🍽' }]
       : []),
-    { key: 'settings', label: label('navigation.settings', 'Settings'), icon: '⚙️' },
+    { key: 'settings', label: label('navigation.settings', 'Settings'), icon: '⚙️', apart: true },
   ]
 }

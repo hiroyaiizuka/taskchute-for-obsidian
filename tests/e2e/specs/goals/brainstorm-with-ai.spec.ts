@@ -50,8 +50,7 @@ async function turnGoalsOn(page: Page): Promise<void> {
 async function openGoalTree(page: Page): Promise<void> {
   await openTaskChute(page)
   const view = page.locator(".taskchute-view-root")
-  await view.locator(".drawer-toggle").click()
-  await view.locator('.navigation-nav-item[data-section="tree"]').click()
+  await view.locator('.taskchute-screen-buttons [data-screen="tree"]').click()
   await expect(page.locator(".goal-tree-view")).toBeVisible()
 }
 

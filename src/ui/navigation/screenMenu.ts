@@ -1,15 +1,12 @@
 import { setIcon } from 'obsidian'
 import { t } from '@/i18n'
-import { VIEW_TYPE_TASKCHUTE } from '@/types'
+import { VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } from '@/types'
 import { revealView } from '@/utils/showLeaf'
-import { VIEW_EMOJI } from '@/ui/viewIcons'
-import { openGoalScreen, openGoalTree } from '@/features/goal/registerGoalCommands'
-import { hasBots, type BotPlugin } from '@/features/bot/BotService'
-import { openBotScreen } from '@/features/bot/openBotScreen'
-import { navigationItems } from './navigationItems'
+import { openGoalScreen } from '@/features/goal/registerGoalCommands'
+import { navigationItems, type NavigationItem } from './navigationItems'
 import type { NavigationSection } from './NavigationSectionController'
 
-type ScreenMenuPlugin = Pick<BotPlugin, 'app' | 'settings' | 'licenseManager' | 'bots'>
+type ScreenMenuPlugin = Pick<TaskChutePluginLike, 'app' | 'settings'>
 
 interface TaskChuteNavigation {
   navigationController?: { handleNavigationItemClick(section: NavigationSection): Promise<void> }
@@ -17,8 +14,7 @@ interface TaskChuteNavigation {
 
 /**
  * The ☰ beside a screen's heading (goals, tree, projects): the same side panel
- * as the today list's ☰ (NavigationController), with the today list itself at
- * the top, so every screen reaches every other in one step. `current` is
+ * as the today list's ☰ (NavigationController). `current` is
  * marked as the active item; a screen the ☰ does not list passes null. The panel and its dimmed overlay live in the
  * screen's own content, as the today list's do.
  */
@@ -51,9 +47,11 @@ export function createScreenMenuButton(
     overlay.addEventListener('click', close)
     panel = host.createDiv({ cls: 'navigation-panel taskchute-screen-menu__panel' })
     const nav = panel.createEl('nav', { cls: 'navigation-nav' })
-    const addItem = (icon: string, text: string, active: boolean, go: () => Promise<unknown>) => {
+    const addItem = ({ key, icon, label: text, apart }: NavigationItem) => {
+      const active = key === current
       // Reached by Tab and taken with Enter or Space, as well as by a click.
       const item = nav.createDiv({ cls: 'navigation-nav-item', attr: { role: 'button', tabindex: '0' } })
+      if (apart) item.addClass('is-apart')
       if (active) {
         item.addClass('active')
         item.setAttribute('aria-current', 'page')
@@ -63,7 +61,7 @@ export function createScreenMenuButton(
       const choose = () => {
         close()
         button.focus()
-        if (!active) void go()
+        if (!active) void openPlace(plugin, key)
       }
       item.addEventListener('click', choose)
       item.addEventListener('keydown', (event: KeyboardEvent) => {
@@ -72,12 +70,7 @@ export function createScreenMenuButton(
         choose()
       })
     }
-    addItem(VIEW_EMOJI.today, t('taskChuteView.navigation.today', 'Today'), false, () =>
-      revealView(plugin.app.workspace, VIEW_TYPE_TASKCHUTE),
-    )
-    for (const place of navigationItems(plugin.settings, (key, fallback) => t(`taskChuteView.${key}`, fallback), hasBots(plugin))) {
-      addItem(place.icon, place.label, place.key === current, () => openPlace(plugin, place.key))
-    }
+    navigationItems(plugin.settings, (key, fallback) => t(`taskChuteView.${key}`, fallback)).forEach(addItem)
     panel.addEventListener('keydown', (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       event.preventDefault()
@@ -107,8 +100,6 @@ function removeStalePanels(host: HTMLElement): void {
 async function openPlace(plugin: ScreenMenuPlugin, section: NavigationSection): Promise<void> {
   try {
     if (section === 'goals') return await openGoalScreen(plugin)
-    if (section === 'bots') return await openBotScreen(plugin)
-    if (section === 'tree') return await openGoalTree(plugin)
     // Everything else is the today list's own ☰ item (dialogs, settings, the project board or base).
     const leaf = await revealView(plugin.app.workspace, VIEW_TYPE_TASKCHUTE)
     await (leaf.view as TaskChuteNavigation).navigationController?.handleNavigationItemClick(section)
