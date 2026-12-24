@@ -56,7 +56,7 @@ async function runningSession(options: { persistent?: boolean; conversation?: ()
   const ledgerFile = Object.assign(new TFile(), { path: LEDGER, basename: 'running-task', extension: 'json' })
   const setLedger = (timers: AiRequestRunningTimer[]) => h.files.set(LEDGER, { file: ledgerFile, content: JSON.stringify(timers) })
   const ledger = () => JSON.parse(h.files.get(LEDGER)!.content) as AiRequestRunningTimer[]
-  setLedger([{ taskPath: note.path, taskTitle: note.name, taskId: note.taskId!, instanceId: 'row-1', startTime: new Date(STARTED).toISOString(), date: '2026-12-18' } as AiRequestRunningTimer])
+  setLedger([{ taskPath: note.path, taskTitle: note.name, taskId: note.taskId!, instanceId: 'row-1', startTime: new Date(STARTED).toISOString(), date: '2026-12-18' }])
   const stops: Array<Date | undefined> = []
   const view = {
     hasRunningTimerOnScreen: (path: string) => ledger().some((timer) => timer.taskPath === path),
@@ -237,7 +237,7 @@ test('tco start-ai after the CLI ended does not answer with the shell left as th
 
 test('tco stop-timer after the CLI ended names no run for a timer started again', async () => {
   const { note, ask, setLedger } = await cliEndedSession()
-  setLedger([{ taskPath: note.path, taskTitle: note.name, taskId: note.taskId!, instanceId: 'row-2', startTime: new Date(LATER).toISOString(), date: '2026-12-18' } as AiRequestRunningTimer])
+  setLedger([{ taskPath: note.path, taskTitle: note.name, taskId: note.taskId!, instanceId: 'row-2', startTime: new Date(LATER).toISOString(), date: '2026-12-18' }])
   await expect(ask({ op: 'stop-timer' })).resolves.toMatchObject({ ok: true, runs: [], timers: [{ instanceId: 'row-2' }] })
 })
 
@@ -605,7 +605,7 @@ test('closing the shell afterwards does not make the run the owner of a timer st
 /** The view keeps its timers in the session's ledger, and a task from another day moves to today. */
 function readsTheLedger(h: Harness, view: TaskChuteView) {
   const { ledger, setLedger } = session!
-  jest.spyOn(view.runningTasksService, 'loadAll').mockImplementation(async () => ledger() as never)
+  jest.spyOn(view.runningTasksService, 'loadAll').mockImplementation(async () => ledger())
   jest.spyOn(view.runningTasksService, 'deleteByInstanceOrPathStrict').mockImplementation(async (target, before) => {
     await before?.()
     setLedger(ledger().filter((timer) => timer.taskPath !== target.taskPath))
