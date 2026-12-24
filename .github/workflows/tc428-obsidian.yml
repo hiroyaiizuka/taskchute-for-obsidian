@@ -1,0 +1,42 @@
+name: Proposal save in Obsidian (throwaway)
+
+# Lives on this branch only: the four tests of #428 in the real Obsidian, on its
+# tip and on what GitHub would merge into the release branch.
+on:
+  push:
+    branches: [ci/tc428-obsidian]
+
+permissions:
+  contents: read
+
+jobs:
+  obsidian:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: tip, ref: 27c8d5b5877bb57e34acfb87a486659a14153358 }
+          - { name: merged, ref: refs/pull/428/merge }
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 2
+          persist-credentials: false
+      - run: git log -1 --format='%H %P %s'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: xvfb-run -a npm run test:e2e -- specs/goals/review-ai-proposal.spec.ts --reporter=list
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: obsidian-${{ matrix.name }}
+          path: e2e-results/output/*/error-context.md
+          if-no-files-found: ignore
+          retention-days: 7
