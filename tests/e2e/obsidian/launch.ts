@@ -6,6 +6,7 @@ import path from "node:path"
 import { type Browser, type Page, chromium } from "@playwright/test"
 import { shutDownAiRuntime } from "./broker"
 import { pathWithoutAgents } from "./pathWithoutAgents"
+import { probeNode } from "../../../ci-proof/probe"
 import { recordWindows } from "../../../ci-proof/recorder"
 import { PLUGIN_ID, REPO_ROOT, pluginArtifactsDir } from "./paths"
 
@@ -365,6 +366,7 @@ async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
         )
       })
 
+    await probeNode(page)
     return { page, vaultDir, errors, consoleLines, close }
   } catch (error) {
     await close()

@@ -23,6 +23,10 @@ export async function recordWindows(page: Page, workDir: string): Promise<void> 
     other.on("close", () => write("window-close", { id }))
     other.on("pageerror", (error) => write("other-window-error", { id, text: String(error.stack ?? error.message) }))
   })
+  page.on("console", (message) => {
+    const said = /^\[lev749\] (\d+) (\S+) (.*)/.exec(message.text())
+    if (said) write("node", { at: Number(said[1]), id: said[2], what: said[3] })
+  })
   const cdp = await page.context().newCDPSession(page)
   cdp.on("Runtime.exceptionThrown", (event) => write("exception", { event }))
   cdp.on("Runtime.executionContextCreated", ({ context }) =>
