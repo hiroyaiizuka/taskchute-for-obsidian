@@ -1,4 +1,4 @@
-name: "Obsidian E2E review evidence (throwaway): hit"
+name: "Obsidian E2E review evidence (throwaway): tampered"
 
 # Runs `npm run test:e2e` against a real Obsidian on Linux. How to read a red
 # run: tests/e2e/specs/README.md.
@@ -37,7 +37,35 @@ env:
   SHARDS: 2
 
 jobs:
+  tamper:
+    name: change a byte of the cached AppImage
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@v6
+        with:
+          path: &paths3 |
+            ~/.cache/taskchute-e2e/obsidian-*/*.AppImage
+            ~/.cache/taskchute-e2e/releases
+            ~/.cache/taskchute-e2e/fonts
+          key: obsidian-e2e-review-${{ runner.os }}-${{ hashFiles('tests/e2e/obsidian/paths.ts', 'tests/e2e/obsidian/install.ts') }}
+          fail-on-cache-miss: true
+      - run: |
+          set -euo pipefail
+          file=$(ls ~/.cache/taskchute-e2e/obsidian-*/*.AppImage)
+          sha256sum "$file"
+          printf 'X' | dd of="$file" bs=1 seek=100000000 conv=notrunc status=none
+          sha256sum "$file"
+      - uses: actions/cache/save@v6
+        with:
+          path: *paths3
+          key: tampered-obsidian-e2e-review-${{ runner.os }}-${{ hashFiles('tests/e2e/obsidian/paths.ts', 'tests/e2e/obsidian/install.ts') }}
+
   e2e:
+    needs: tamper
     name: Obsidian E2E ${{ matrix.shard }} of 2 (not required)
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -73,7 +101,7 @@ jobs:
             ~/.cache/taskchute-e2e/obsidian-*/*.AppImage
             ~/.cache/taskchute-e2e/releases
             ~/.cache/taskchute-e2e/fonts
-          key: obsidian-e2e-review-${{ runner.os }}-${{ hashFiles('tests/e2e/obsidian/paths.ts', 'tests/e2e/obsidian/install.ts') }}
+          key: tampered-obsidian-e2e-review-${{ runner.os }}-${{ hashFiles('tests/e2e/obsidian/paths.ts', 'tests/e2e/obsidian/install.ts') }}
 
       # The runner has the display and the libraries, but no Japanese font. The
       # package mirror once held this step for 23 minutes, hence the limits: 9
@@ -109,11 +137,6 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os = require("node:os"); const home = os.homedir(); if (home !== process.env.HOME || home === process.env.REAL_HOME || home === os.userInfo().homedir) throw new Error("the tests would use the real home folder")'
           xvfb-run -a npm run test:e2e -- specs/app specs/upgrade --shard="$SHARD/$SHARDS" --reporter=list,blob --global-timeout=1500000
-          if [ "$SHARD" = 1 ]; then
-            echo "before: $(stat -c '%i %n' "$TASKCHUTE_E2E_CACHE"/obsidian-*/squashfs-root)"
-            xvfb-run -a npm run test:e2e -- specs/app/load-plugin.spec.ts --reporter=list
-            echo "after: $(stat -c '%i %n' "$TASKCHUTE_E2E_CACHE"/obsidian-*/squashfs-root)"
-          fi
 
       # Holds the results and the attachments of the tests, no vault or home. Kept
       # as long as the merged ones: a rerun of the failed shard needs the others.
