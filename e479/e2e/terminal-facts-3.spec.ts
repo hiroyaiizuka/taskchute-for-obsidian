@@ -6,6 +6,7 @@ import { TASK_FOLDER, openTaskChute, taskRow, todayKey, writeNodeCli } from "../
 import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
 import {
   NEW_PLUGIN,
+  OLD_PLUGIN,
   type Rig,
   answers,
   askOnly,
@@ -56,6 +57,8 @@ const pathOf = (name: string) => [`/bin/${name}`, `/usr/bin/${name}`, `/usr/loca
 const NAMED = process.env.TF_SHELL_NAME ?? (isWindows ? "powershell" : isMac ? "zsh" : "bash")
 const SHELL = isWindows ? undefined : pathOf(NAMED)
 const VERSION = process.env.VERSION || "subject"
+/** The release people have now, when the workflow put it there: the last one with a screen of terminals. */
+const PLUGIN = OLD_PLUGIN || NEW_PLUGIN
 
 test.beforeEach(() => {
   test.skip(!isWindows && SHELL === undefined, `needs ${NAMED}`)
@@ -132,7 +135,7 @@ test("R2 fresh: a crash soon after Obsidian was opened", async () => {
   try {
     for (const delay of [4_000, 10_000, 30_000]) {
       await attempt(`R2 ${VERSION} fresh ${delay / 1000} s`, async () => {
-        const place = makePlace(NEW_PLUGIN, SHELL, `fresh${delay}`)
+        const place = makePlace(PLUGIN, SHELL, `fresh${delay}`)
         const rig = await openFirst(place)
         await turnOn(rig.page, writeFakeAgent(place.home).cli)
         const crashed = await crash(rig, `R2 ${VERSION} opened just now, crash ${delay / 1000} s after the shell`, delay)
@@ -175,7 +178,7 @@ test("R2 aged: a crash when Obsidian has been open for a while", async () => {
 
 test("B1 before: a broken connection and a reload, in the screen of before", async () => {
   test.setTimeout(300_000)
-  const place = makePlace(NEW_PLUGIN, SHELL)
+  const place = makePlace(PLUGIN, SHELL)
   const rig = await openFirst(place)
   const { page } = rig
   try {
