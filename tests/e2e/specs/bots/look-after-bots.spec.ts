@@ -69,6 +69,7 @@ test("a Bot is made for a project, and its question is answered", async ({ obsid
   await view(page).locator(".bot-goal").click()
   await page.locator(".menu-item", { hasText: "Publish the course" }).click()
   await expect(card).toBeVisible()
+  await expect(view(page).locator(".bot-goal__name")).toHaveText("🎯 Publish the course")
 
   await card.getByRole("button", { name: "This week" }).click()
   await expect(card.locator(".bot-card__state")).toBeVisible()

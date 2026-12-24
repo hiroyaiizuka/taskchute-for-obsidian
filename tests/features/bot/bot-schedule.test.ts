@@ -41,8 +41,8 @@ describe('when a job runs', () => {
   })
 
   test('in words', () => {
-    expect(jobText({ ...patrol, problem: null }, NOW)).toBe('Weekdays 8, 12, 16, 20:00 · next Today 16:00')
-    expect(jobText({ ...meeting, on: false, problem: null }, NOW)).toBe('Monday 9:00 · Off')
+    expect(jobText({ ...patrol, problem: null })).toBe('Weekdays 8, 12, 16, 20:00')
+    expect(jobText({ ...meeting, on: false, problem: null })).toBe('Monday 9:00 · Off')
     expect(scheduleText({ days: [0, 1, 2, 3, 4, 5, 6], times: ['09:30'] })).toBe('Every morning 9:30')
     expect(scheduleText({ days: [0, 3], times: ['09:00'] })).toBe('Wed, Sun 9:00')
   })

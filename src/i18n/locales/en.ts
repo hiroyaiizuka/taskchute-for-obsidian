@@ -2011,7 +2011,7 @@ export const en = {
       memory: "Nightly memory tidy-up",
       patrol: "Patrol",
     },
-    makeTask: "Make it a task",
+    makeTask: "Make it a task for today",
     memo: {
       gone: "The bot was deleted, so the note was not saved.",
       changed: "The note was changed elsewhere. What you wrote was saved as \"{path}\".",
@@ -2028,6 +2028,7 @@ export const en = {
     received: "Waiting for the bot",
     rename: "Rename",
     run: {
+      openLast: "Read the last result",
       open: "Read",
       host: "A bot needs Claude Code or Codex",
       cards: "waiting for you {count}",
@@ -2046,7 +2047,7 @@ export const en = {
       here: "Use this computer",
       none: "No computer is chosen for the bots to work on.",
     },
-    runs: "Runs",
+    runs: "Last run",
     runsToday: "Runs today {count} / {limit}",
     saveFailed: "Could not save it.",
     schedule: {
@@ -2061,6 +2062,8 @@ export const en = {
       needsTimes: "Choose the days and enter the times.",
       needsWhat: "Enter what to do.",
       removeTime: "Remove this time",
+      pause: "Pause",
+      resume: "Resume",
       sameId: "There is another note with the same ID",
       times: "Times",
       unreadable: "Its days or times cannot be read",
@@ -2069,7 +2072,6 @@ export const en = {
       everyMorning: "Every morning",
       everyNight: "Every night",
       hours: "{hours}:00",
-      next: "next {time}",
       off: "Off",
       separator: ", ",
       title: "Schedule",

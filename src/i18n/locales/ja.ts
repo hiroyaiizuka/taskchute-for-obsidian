@@ -2007,7 +2007,7 @@ export const ja = {
       memory: "夜の記憶の整理",
       patrol: "見回り",
     },
-    makeTask: "タスクにする",
+    makeTask: "今日のタスクにする",
     memo: {
       gone: "Bot が削除されているため、メモは保存していません。",
       changed: "ほかの場所でノートが変わっていたため、書いた内容は「{path}」に保存しました。",
@@ -2024,6 +2024,7 @@ export const ja = {
     received: "受け取り待ち",
     rename: "名前を変更",
     run: {
+      openLast: "前回の結果を読む",
       open: "読む",
       host: "Bot には Claude Code か Codex が必要です",
       cards: "あなた待ち {count}",
@@ -2042,7 +2043,7 @@ export const ja = {
       here: "このパソコンで動かす",
       none: "Bot を動かすパソコンが決まっていません。",
     },
-    runs: "実行の記録",
+    runs: "前回の実行",
     runsToday: "今日の実行 {count} / {limit} 回",
     saveFailed: "保存できませんでした。",
     schedule: {
@@ -2057,6 +2058,8 @@ export const ja = {
       needsTimes: "曜日を選び、時刻を入れてください。",
       needsWhat: "何をするかを入れてください。",
       removeTime: "この時刻を外す",
+      pause: "止める",
+      resume: "再開する",
       sameId: "同じ id のノートがあります",
       times: "時刻",
       unreadable: "曜日か時刻を読めません",
@@ -2065,7 +2068,6 @@ export const ja = {
       everyMorning: "毎朝",
       everyNight: "毎晩",
       hours: "{hours} 時",
-      next: "次は {time}",
       off: "止めています",
       separator: "・",
       title: "スケジュール",

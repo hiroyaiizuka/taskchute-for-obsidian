@@ -1,3 +1,5 @@
+import fs from "node:fs"
+import path from "node:path"
 import { expect, type Locator, type Page } from "@playwright/test"
 import { PLUGIN_ID, openTaskChute } from "./aiTask"
 import { createNotes } from "./vault"
@@ -42,6 +44,9 @@ export async function makePatrolDue(page: Page): Promise<void> {
     window.dispatchEvent(new Event("focus"))
   }, PLUGIN_ID)
 }
+
+/** How many times it worked: only the last one is on the screen. */
+export const runNotes = (vaultDir: string): number => fs.readdirSync(path.join(vaultDir, "TaskChute/AI/Bots/Course site/runs")).length
 
 /** Starts the patrol from its menu. */
 export async function runNow(page: Page): Promise<void> {
