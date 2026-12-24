@@ -80,7 +80,7 @@ test("closing a chat's tab leaves its AI task going, and closing a terminal that
   await tab(page, "sleep").click()
   await tab(page, "sleep").locator(".ai-chat__open-tab-close").click()
   await page.locator(".taskchute-confirm-modal").getByRole("button", { name: "Stop and close" }).click()
-  await expect(tab(page, "sleep")).toHaveCount(0)
+  await expect(tab(page, "sleep"), "it has its tab and its name until it has stopped").toHaveCount(0, { timeout: 15_000 })
 
   await tab(page, "Terminal").click()
   await expect.poll(() => screen(page), { timeout: 20_000 }).toContain("echo")

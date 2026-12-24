@@ -98,6 +98,8 @@ interface ChatTab {
 interface TerminalTab {
   kind: 'terminal'
   id: string
+  /** As it was while its shell ran: the program that gave the name is the first to end. */
+  name?: Pick<PaneTab, 'title' | 'tooltip'>
 }
 
 /** From this width on, the list and the chat are side by side. */
@@ -381,13 +383,14 @@ export class ChatView extends ItemView {
     }
     if (this.closing.has(id)) return
     this.closing.add(id)
-    const isWanted = await this.askToStop(id).finally(() => this.closing.delete(id))
+    const isWanted = await this.askToStop(tab).finally(() => this.closing.delete(id))
     // The tab stays until it has ended, for × to be pressed again when it does not.
     if (isWanted) this.manager?.stopRun(id)
   }
 
   /** Asks when something runs in the terminal; false when it is to go on. */
-  private async askToStop(id: string): Promise<boolean> {
+  private async askToStop(tab: TerminalTab): Promise<boolean> {
+    const { id } = tab
     // It was asked about before.
     const isStopping = this.manager?.getRun(id)?.status === 'stopping'
     const sample = isStopping ? { program: null } : await this.manager?.probeShell(id)
@@ -399,7 +402,7 @@ export class ChatView extends ItemView {
     // The label is of what is, or was a moment ago, in the foreground.
     const label = sample?.background ? undefined : terminalLabel?.trim()
     return showConfirmModal(this.host.app, {
-      title: t('aiChat.closeTerminalConfirm', 'Stop “{name}” and close?', { name: label || program.name || this.drawnTerminal(id).title }),
+      title: t('aiChat.closeTerminalConfirm', 'Stop “{name}” and close?', { name: label || program.name || this.drawnTerminal(tab).title }),
       message: t('aiChat.closeTerminalStops', 'It is still running in this terminal. Closing stops it.'),
       confirmText: t('aiChat.close', 'Stop and close'),
       cancelText: t('aiChat.cancel', 'Cancel'),
@@ -480,7 +483,7 @@ export class ChatView extends ItemView {
 
   private drawTabs(): void {
     this.strip?.render(
-      this.tabs.map((tab): PaneTab => (tab.kind === 'chat' ? this.drawnChat(tab) : this.drawnTerminal(tab.id))),
+      this.tabs.map((tab): PaneTab => (tab.kind === 'chat' ? this.drawnChat(tab) : this.drawnTerminal(tab))),
       this.selectedTab(),
     )
   }
@@ -493,10 +496,16 @@ export class ChatView extends ItemView {
     return { id: tab.id, title: tab.title, tooltip: `${tab.title}\n${chatAgentName(tab.host)}`, state }
   }
 
-  private drawnTerminal(id: string): PaneTab {
+  private drawnTerminal(tab: TerminalTab): PaneTab {
     const names = { terminal: t('aiChat.terminal', 'Terminal'), untitled: '' }
-    const record = this.manager?.getRun(id)
-    return { id, title: record ? runTabLabel(record, names) : names.terminal, tooltip: record ? runTabTooltip(record, names) : names.terminal }
+    const record = this.manager?.getRun(tab.id)
+    const isRunning = record?.status === 'running' || record?.status === 'starting'
+    if (isRunning || !tab.name) {
+      tab.name = { title: record ? runTabLabel(record, names) : names.terminal, tooltip: record ? runTabTooltip(record, names) : names.terminal }
+    }
+    const { title, tooltip } = tab.name
+    if (isRunning) return { id: tab.id, title, tooltip }
+    return { id: tab.id, title, tooltip: `${tooltip}\n${t('taskChuteView.aiTask.status.stopping', 'Stopping')}`, isStopping: true }
   }
 
   // --- the terminals ---

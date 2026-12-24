@@ -468,6 +468,29 @@ describe('a terminal that is being stopped', () => {
     expect(said()).toEqual([])
   })
 
+  test('shows that it is, under the name of what ran in it, until it has ended', async () => {
+    const tab = (): Element | null => pane.view.contentEl.querySelector('.ai-chat__open-tab[data-tab="shell 1"]')
+    const label = (): string | null | undefined => tab()?.querySelector('[role="tab"]')?.getAttribute('aria-label')
+    pane.programs.set('shell 1', { name: 'sleep' })
+    await pane.change('shell 1', { terminalLabel: 'sleep' })
+    expect(label()).toBe('sleep')
+    expect(tab()?.querySelector('.is-in_progress')).toBeNull()
+
+    pane.stubborn.add('shell 1')
+    await pane.press('sleep', 'close')
+    await pane.change('shell 1', { terminalLabel: undefined })
+    expect(pane.tabs).toEqual(['A', 'sleep'])
+    expect(label()).toBe('sleep\nStopping')
+    expect(tab()?.querySelector('.is-in_progress')).not.toBeNull()
+
+    // The chat under it is drawn before the tab goes.
+    void pane.change('shell 1', { status: 'stopped', exitCode: null })
+    await settle(100)
+    expect(pane.tabs).toEqual(['A', 'sleep'])
+    await settle(300)
+    expect(pane.tabs).toEqual(['A'])
+  })
+
   test('that does not end keeps it, and × can be pressed again', async () => {
     pane.stubborn.add('shell 1')
     pane.programs.set('shell 1', { name: 'make' })

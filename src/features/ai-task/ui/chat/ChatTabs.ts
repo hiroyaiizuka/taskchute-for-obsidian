@@ -9,6 +9,8 @@ export interface PaneTab {
   tooltip: string
   /** Of a chat; a terminal has an icon instead. */
   state?: 'waiting' | 'working' | 'idle' | 'none'
+  /** Of a terminal. */
+  isStopping?: boolean
 }
 
 export interface ChatTabsHost {
@@ -48,14 +50,15 @@ export class ChatTabs {
     this.tabsEl.querySelector('.is-active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }
 
-  private drawTab({ id, title, tooltip, state }: PaneTab, selected: boolean): void {
+  private drawTab({ id, title, tooltip, state, isStopping }: PaneTab, selected: boolean): void {
     const el = this.tabsEl.createDiv({ cls: 'ai-chat__open-tab', attr: { 'data-tab': id } })
     el.toggleClass('is-active', selected)
     const button = el.createEl('button', {
       cls: 'clickable-icon ai-chat__open-tab-button',
       attr: { type: 'button', role: 'tab', 'aria-selected': String(selected), 'aria-label': tooltip },
     })
-    if (state === undefined) applyIcon(button.createSpan({ cls: 'ai-chat__open-tab-icon' }), 'square-terminal')
+    if (isStopping) applyIcon(button.createSpan({ cls: 'ai-chat__open-tab-icon ai-chat__tool-status is-in_progress' }), 'loader')
+    else if (state === undefined) applyIcon(button.createSpan({ cls: 'ai-chat__open-tab-icon' }), 'square-terminal')
     else button.createSpan({ cls: `ai-chat__state is-${state}` })
     button.createSpan({ cls: selected ? 'ai-chat__open-tab-name ai-chat__name' : 'ai-chat__open-tab-name', text: title })
     button.addEventListener('click', () => this.host.open(id))
