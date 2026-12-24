@@ -1,4 +1,4 @@
-name: "Obsidian E2E review evidence (throwaway): missing"
+name: "Obsidian E2E review evidence (throwaway): noresult"
 
 # Runs `npm run test:e2e` against a real Obsidian on Linux. How to read a red
 # run: tests/e2e/specs/README.md.
@@ -44,9 +44,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1]
+        shard: [1, 2]
 
     steps:
+      - name: Break the second shard
+        if: ${{ matrix.shard == 2 }}
+        run: exit 1
+
       - name: Checkout
         uses: actions/checkout@v7
         with:
