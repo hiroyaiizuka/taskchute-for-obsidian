@@ -8,6 +8,7 @@
  */
 import { TFile } from 'obsidian'
 import { AiTaskLinkSync } from '@/features/ai-task/services/AiTaskLinkSync'
+import { CLI_ENDED_AT } from '@/features/ai-task/services/cliExit'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import { createAiRequestHost } from '@/features/ai-task/uri/aiRequestHost'
 import { AiRequestHandler } from '@/features/ai-task/uri/AiRequestHandler'
@@ -16,6 +17,7 @@ import { TaskExecutionService } from '@/features/core/services/TaskExecutionServ
 import { TaskChuteView } from '@/features/core/views/TaskChuteView'
 import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
 import type { TaskChutePluginLike, TaskInstance } from '@/types'
+import TaskTimeController from '@/ui/time/TaskTimeController'
 import { Device, flush, TASK_ID, taskFile, type Child, type Window } from '../aiRunTurnsHarness'
 
 const NOTE = 'TaskChute/Task/Report.md'
@@ -334,6 +336,18 @@ describe('stop-timer with runId', () => {
     expect(left()).toEqual([[TODAY, 'iB', iso(90)]])
   })
 
+  test('the same row played again while A is logged is left alone', async () => {
+    show(A)
+    now(90)
+    during.append = () => play('iA')
+    expect(await stopTimer()).toMatchObject({
+      ok: true, runs: [{ runId: run.id, status: 'stopping' }], timers: [{ instanceId: 'iA', startedAt: iso(0) }],
+    })
+    expect(childA.killed).toEqual(['SIGTERM'])
+    expect(left()).toEqual([[TODAY, 'iA', iso(90)]])
+    expect(logged()).toEqual([['iA', 90]])
+  })
+
   test('a run that takes over while a view is prepared goes on', async () => {
     save(A)
     now(90)
@@ -508,6 +522,97 @@ describe('stop-timer with runId', () => {
       expect(window.last.killed).toEqual([])
       expect(left()).toEqual([[TODAY, 'iB', iso(95)]])
       expect(logged()).toEqual([['iA', 90]])
+    })
+
+    /** The row went back to idle, which stops its AI, and is played again before that AI is gone. */
+    async function replayA(): Promise<void> {
+      save()
+      window.manager.stopRun(run.id)
+      now(32)
+      await play('iA')
+      now(34)
+    }
+
+    test('the same row played again is left alone', async () => {
+      save(A)
+      now(30)
+      await replayA()
+      expect(await stopTimer()).toMatchObject(REPLACED)
+      expect(await stopRunTimer({ timerStartedAt: iso(32) })).toMatchObject(REPLACED)
+      expect(left()).toEqual([[TODAY, 'iA', iso(32)]])
+      expect(logged()).toEqual([])
+    })
+
+    test('the same row played again while the timers are read is left alone', async () => {
+      save(A)
+      now(30)
+      during.read = replayA
+      expect(await stopTimer()).toMatchObject(REPLACED)
+      expect(left()).toEqual([[TODAY, 'iA', iso(32)]])
+      expect(logged()).toEqual([])
+    })
+
+    test('the same row reset and played again on its board is left alone', async () => {
+      const view = show(A)
+      const [inst] = view.taskInstances
+      inst.task.file = taskFile(NOTE)
+      const coordinator = { handleSourceStarted: async () => undefined, handleSourceStopped: async () => undefined }
+      Object.assign(view, { aiTaskObsidianLinkCoordinator: coordinator, linkedAiTaskCandidates: [] })
+      const controller = new TaskTimeController({
+        tv: (_key: string, fallback: string) => fallback, getInstanceDisplayTitle: () => 'Report', renderTaskList: () => undefined,
+        captureAiStop: (row: TaskInstance) => view['captureAiStop'](row),
+        saveRunningTasksState: (next?: TaskInstance, previous?: TaskInstance) => view.saveRunningTasksState(next, previous),
+        removeTaskLogForInstanceOnCurrentDate: async () => undefined,
+      } as unknown as ConstructorParameters<typeof TaskTimeController>[0])
+      now(30)
+      await controller.resetTaskToIdle(inst)
+      expect([left(), run.status]).toEqual([[], 'stopping'])
+      now(32)
+      await view.startInstance(inst)
+      await flush()
+      expect(window.children).toHaveLength(1)
+      now(34)
+      expect(await stopTimer()).toMatchObject(REPLACED)
+      expect(inst.state).toBe('running')
+      expect(left()).toEqual([[TODAY, 'iA', iso(32)]])
+      expect(logged()).toEqual([])
+    })
+
+    test('a run that took over its row goes on while the shell it left is closing', async () => {
+      run[CLI_ENDED_AT] = at(20)
+      now(30)
+      const childB = await playAi('iA')
+      window.manager.stopRun(run.id)
+      now(40)
+      during.background = async () => {
+        childA.exit(null, 'SIGTERM')
+        await flush()
+      }
+      expect(await stopTimer()).toMatchObject(REPLACED)
+      expect(childB.killed).toEqual([])
+      expect(left()).toEqual([[TODAY, 'iA', iso(30)]])
+      expect(logged()).toEqual([])
+    })
+
+    test('the same row played again while its timer is logged is left alone', async () => {
+      show(A)
+      await stopAi()
+      now(90)
+      during.append = () => play('iA')
+      expect(await stopTimer()).toMatchObject({ ...OK, runs: [{ runId: run.id, status: 'stopping' }] })
+      expect(childA.killed).toEqual(['SIGTERM'])
+      expect(left()).toEqual([[TODAY, 'iA', iso(90)]])
+      expect(logged()).toEqual([['iA', 90]])
+    })
+
+    // Nothing saved tells an edited start from a row played again.
+    test('its timer is left to the user with its start edited to after the AI’s', async () => {
+      show(timer('iA', at(20)))
+      await stopAi()
+      now(90)
+      expect(await stopTimer()).toMatchObject(REPLACED)
+      expect(left()).toEqual([[TODAY, 'iA', iso(20)]])
+      expect(logged()).toEqual([])
     })
 
     test('says so when its timer could not be removed', async () => {

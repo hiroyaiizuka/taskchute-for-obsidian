@@ -261,6 +261,8 @@ export class AiRequestHandler {
     // An AI told to stop may be gone before its timer is stopped.
     const atWork = () => currentRunId(run) === runId && (holdsTask(run) || run.status === 'stopped')
     const aiAtWork = () => atWork() && holdsTask(run) && run.status !== 'stopping'
+    // A row can be played again while its AI stops: a run's own timer starts before its AI.
+    if (!aiAtWork() && Date.parse(timer.startTime) > currentTurnStartedAt(run)) return replaced()
     let timerStopped = false
     const stopped = () => {
       timerStopped = true
@@ -269,7 +271,7 @@ export class AiRequestHandler {
     if ((await this.host.stopTaskTimers(task.path, { timer, atWork, stopped })) === 'no-view') {
       return failure('view_unavailable', 'Could not open a TaskChute view.', task)
     }
-    const left = (await this.timersOf(task.path)).some((entry) => entry.date === timer.date && sameTimer(entry, timer))
+    const left = (await this.timersOf(task.path)).some((entry) => entry.date === timer.date && entry.startTime === timer.startTime && sameTimer(entry, timer))
     if (aiAtWork() || (left && atWork())) return failure('stop_failed', 'The timer or its AI is still running.', task)
     if (!timerStopped || currentRunId(run) !== runId) return replaced()
     return { ok: true, task: taskInfo(task), runs: [this.runInfo(run, manager)], timers: [this.timerInfo(timer)] }
