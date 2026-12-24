@@ -1,0 +1,76 @@
+name: Home179 the chat pane with one scroll a frame
+# Real Obsidian, fake AI, made-up notes.
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [.github/workflows/home179-743-e2e.yml]
+permissions:
+  contents: read
+env:
+  TIP: adc0e450b27048ff7ceb1164495e6140b0a9bdbb
+jobs:
+  obsidian:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: pane 1.13.7, obsidian: "1.13.7", subject: adc0e450b27048ff7ceb1164495e6140b0a9bdbb, tests: specs/ai-pane }
+          - { name: pane 1.16.2, obsidian: "1.16.2", subject: adc0e450b27048ff7ceb1164495e6140b0a9bdbb, tests: specs/ai-pane }
+          - { name: follow after 1.13.7, obsidian: "1.13.7", subject: adc0e450b27048ff7ceb1164495e6140b0a9bdbb, tests: specs/ai-pane/follow-long-chat --repeat-each=10 }
+          - { name: follow after 1.16.2, obsidian: "1.16.2", subject: adc0e450b27048ff7ceb1164495e6140b0a9bdbb, tests: specs/ai-pane/follow-long-chat --repeat-each=10 }
+          - { name: follow before 1.13.7, obsidian: "1.13.7", subject: 4ed041c7e757ae404f2e50931d2f75b51f23929c, tests: specs/ai-pane/follow-long-chat --repeat-each=10 }
+    env:
+      SUBJECT: ${{ matrix.subject }}
+      TESTS: ${{ matrix.tests }}
+      TASKCHUTE_E2E_OBSIDIAN_VERSION: ${{ matrix.obsidian }}
+      TZ: Asia/Tokyo
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: tip
+          ref: ${{ env.TIP }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.SUBJECT }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run
+        working-directory: subject
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SUBJECT"
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          cp ../tip/tests/e2e/specs/ai-pane/follow-long-chat.spec.ts tests/e2e/specs/ai-pane/follow-long-chat.spec.ts
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          read -r -a tests <<< "$TESTS"
+          xvfb-run -a npm run test:e2e -- "${tests[@]}" --reporter=list |& tee e2e.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            subject/e2e.log
+            subject/e2e-results/output/**/error-context.md
+          retention-days: 14
+          if-no-files-found: warn
