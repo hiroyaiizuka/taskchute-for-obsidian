@@ -15,7 +15,7 @@ export interface ProjectEditModalOptions {
   projectName?: string
   /** 'edit' mode: its AGENTS.md as written. Left out, there is no instructions field (not Pro). */
   instructions?: string
-  /** One-line note shown near the instructions field (e.g. loaded from an unlinked same-name folder). */
+  /** One-line note shown near the instructions field (e.g. loaded from an unlinked same-name folder), or in place of it. */
   instructionsHint?: string
   /** 'edit' mode: the project's tasks with their subtasks, each renamable and removable. */
   tasks?: readonly ProjectEditTask[]
@@ -165,7 +165,7 @@ export class ProjectEditModal extends Modal {
       if (current) this.goalRow.set(current)
     }
 
-    if (mode === 'edit' && this.options.instructions !== undefined) this.renderInstructions(form)
+    if (mode === 'edit' && (this.options.instructions ?? this.options.instructionsHint) !== undefined) this.renderInstructions(form)
     if (mode === 'edit' && this.options.tasks) this.renderTasks(form, this.options.tasks)
 
     // Pro: "Create with AI" / "Brainstorm with AI" on the left, apart from Cancel and Create / Save.
@@ -363,6 +363,7 @@ export class ProjectEditModal extends Modal {
         text: this.options.instructionsHint,
       })
     }
+    if (this.options.instructions === undefined) return
     this.instructionsInput = group.createEl('textarea', {
       cls: 'form-input project-instructions-input',
       attr: {
@@ -373,7 +374,7 @@ export class ProjectEditModal extends Modal {
         ),
       },
     })
-    this.instructionsInput.value = this.options.instructions ?? ''
+    this.instructionsInput.value = this.options.instructions
   }
 
   /** Escape with the AI picker or the goal dropdown open closes only that. */

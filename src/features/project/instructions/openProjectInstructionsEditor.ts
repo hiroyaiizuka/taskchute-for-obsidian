@@ -7,6 +7,7 @@ import {
   ProjectInstructionsStore,
   aiRoomsRoot,
   projectsFolderOf,
+  type ShownInstructions,
   type UnlinkedRoomInstructions,
 } from './ProjectInstructionsStore'
 import { parentPath } from './roomFiles'
@@ -114,8 +115,15 @@ export async function openProjectInstructionsEditor(
       }
     } catch (error) {
       console.error('[ProjectInstructions] Failed to read project instructions', error)
+      // No field: an empty one would look like a project without instructions, and could be saved over them.
+      instructions = undefined
+      instructionsHint = t(
+        'projectInstructions.readFailed',
+        'Could not read the AI instructions. Saving here leaves them as they are. To try again, open this again.',
+      )
     }
   }
+  const shown: ShownInstructions = { text: instructions ?? '', linksMoved: false }
   const currentName = options.projectName ?? projectDisplayName(plugin, projectFile)
   const tasks = readProjectTasks(app, plugin.pathManager, projectFile.path, new Date())
   const addableTasks = listAddableTasks(plugin, projectFile)
@@ -188,16 +196,19 @@ export async function openProjectInstructionsEditor(
         madeFolder = adopted.folder
         unlinked = null
       } else {
-        note = next === null ? store.findNote(projectFile) : await store.save(projectFile, next)
+        note = next === null ? store.findNote(projectFile) : await store.save(projectFile, next, shown)
         if (!hadNote && note && store.isRoomNote(note)) madeFolder = parentPath(note.path)
       }
+      // A failure below keeps the dialog open: its next save starts from what this one wrote.
+      if (next !== null && !unlinked) shown.text = next
+      if (target || taskRenames.length > 0) shown.linksMoved = true
       await saveProjectGoal(app, plugin.settings, projectFile, goalPath)
     } catch (error) {
       if (error instanceof InstructionsChangedError) {
         new Notice(
           t(
             'projectInstructions.changedExternally',
-            'AGENTS.md was changed outside this dialog. Reopen to see the latest text without overwriting it.',
+            'AGENTS.md was changed outside this dialog, so nothing was saved. What you wrote is still here. Copy it, then open this again to see the latest text.',
           ),
         )
         throw error
