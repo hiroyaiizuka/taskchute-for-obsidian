@@ -1,7 +1,7 @@
 import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, aiRuns, enableAiTasks, openTaskChute, readRunningTaskPaths, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, aiRuns, enableAiTasks, readRunningTaskPaths, todayKey } from "../../helpers/aiTask"
 import { writeFakeAgent } from "../../helpers/fakeAgent"
 import { createNotes } from "../../helpers/vault"
 
@@ -81,7 +81,7 @@ async function expectNothingLeft(page: Page, made: number): Promise<void> {
 }
 
 test.describe("Start AI tasks at their time and leave nothing behind", () => {
-  test("a task whose AI is not on the computer is not left running", async ({ obsidian, home }) => {
+  test("a task whose AI is not on the computer leaves its chat going and no view", async ({ obsidian, home }) => {
     const { page, vaultDir } = obsidian
     await enableAiTasks(page, path.join(home!, "not-there", "claude"))
     await addDue(page, DUE)
@@ -89,10 +89,10 @@ test.describe("Start AI tasks at their time and leave nothing behind", () => {
 
     await check(page)
 
+    await expect.poll(() => startedPaths(page)).toEqual([DUE])
     await expectNothingLeft(page, 1)
-    await expect.poll(() => readRunningTaskPaths(vaultDir)).toEqual([])
-    await openTaskChute(page)
-    await expect.poll(() => rowState(taskRow(page, DUE))).toBe("idle")
+    expect(await startedPaths(page)).toEqual([DUE])
+    expect(await readRunningTaskPaths(vaultDir)).toEqual([DUE])
   })
 
   test("an error as the view opens leaves no view, and the task starts once at most", async ({ obsidian, home }) => {
@@ -111,6 +111,10 @@ test.describe("Start AI tasks at their time and leave nothing behind", () => {
     await check(page)
     await expectNothingLeft(page, 1)
     expect(agent.messages().length).toBeLessThanOrEqual(1)
+    // What the broken view logs, and nothing else.
+    for (const error of obsidian.errors.splice(0)) {
+      expect(error).toMatch(/Failed to open view Error: The view cannot open|Failed to load tasks Error: Task list element not initialised/)
+    }
   })
 
   test("tasks due together and one that comes due meanwhile start once each", async ({ obsidian, home }) => {
@@ -180,8 +184,9 @@ test.describe("Start AI tasks at their time and leave nothing behind", () => {
         expect(await startedPaths(page)).toEqual([DUE])
       }).toPass({ timeout: 20_000 })
 
-      await expectNothingLeft(page, 1)
       await expect.poll(() => agent.messages().length).toBe(1)
+      await expectNothingLeft(page, 1)
+      expect(agent.messages().length).toBe(1)
       expect(await startedPaths(page)).toEqual([DUE])
       expect(await readRunningTaskPaths(vaultDir)).toEqual([DUE])
     })

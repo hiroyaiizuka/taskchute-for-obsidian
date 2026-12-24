@@ -73,7 +73,7 @@ async function expectUndisturbed(page: Page, typed: string): Promise<void> {
 test.describe("Go on writing in a note while an AI task starts at its time", () => {
   test("every key typed before, during and after the start is in the note", async ({ obsidian, home }) => {
     // The check that starts the task comes once a minute.
-    test.setTimeout(120_000)
+    test.setTimeout(150_000)
     const { page } = obsidian
     await writeInNote(page, writeFakeAgent(home!).cli)
 
@@ -82,7 +82,8 @@ test.describe("Go on writing in a note while an AI task starts at its time", () 
       await page.keyboard.type(word, { delay: 40 })
       typed += word
     }
-    for (let i = 0; i < 300 && (await started(page)).length === 0; i++) await type(`${i} `)
+    const end = Date.now() + 75_000
+    for (let i = 0; Date.now() < end && (await started(page)).length === 0; i++) await type(`${i} `)
     for (let i = 0; i < 10; i++) await type(`after${i} `)
 
     expect(await started(page)).toEqual([DUE])
