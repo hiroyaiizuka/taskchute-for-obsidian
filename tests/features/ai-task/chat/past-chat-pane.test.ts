@@ -1051,6 +1051,93 @@ describe('the chats with a Bot, in the middle', () => {
     expect(at(right).tabs).toEqual([])
     expect(middleTabs()).toEqual(['New chat'])
   })
+
+  describe('one that goes on in one pane, and is sent a message in the other', () => {
+    const image = { kind: 'image', name: 'chart.png', data: 'AAAA', mimeType: 'image/png' } as const
+    /** What the AI does as the message comes. */
+    const doing: Record<string, () => void> = {
+      'is done': () => pane.agents[0].finish(),
+      'answers': () => undefined,
+      'waits for an answer': () => {
+        const request = { sessionId: chats.A.id, toolCall: { toolCallId: 't1', title: 'Look' }, options: [{ optionId: 'yes', name: 'Yes', kind: 'allow_once' }] } as const
+        void pane.agents[0].events.onPermission({ ...request, options: [...request.options] }, new AbortController().signal)
+      },
+    }
+    const goOn = async (first: ChatView, second: ChatView): Promise<void> => {
+      at(first)
+      await pane.send('one')
+      pane.write('half of the first pane')
+      at(second)
+    }
+    const both = async (): Promise<void> => {
+      await begin('A', 'B')
+      at(right)
+      await pane.openPast('A')
+    }
+
+    test.each(Object.keys(doing))('its AI is not started again, and gets the message and the image once, when it %s', async (what) => {
+      await both()
+      await goOn(middle, right)
+      expect((right as unknown as { shown: { kind: string } }).shown.kind).toBe('past')
+      doing[what]()
+      await settle(500)
+      const { screen } = right as unknown as { screen: { composer: ChatComposer } }
+      screen.composer.restore({ text: '', attachments: [image] })
+      await pane.send('two')
+      await settle(500)
+      expect((right as unknown as { shown: { runId: string } }).shown.runId).toBe(pane.runOf('A'))
+      expect([pane.agents.length, found(), pane.input.value]).toEqual([1, ['one', 'two'], ''])
+      expect([at(middle).input.value, found()]).toEqual(['half of the first pane', ['one', 'two']])
+
+      pane.agents[0].finish()
+      await settle(500)
+      expect(pane.agents.length).toBe(1)
+      expect(pane.given).toEqual(['one', 'two'])
+      expect(pane.agents[0].prompts[1].filter(({ type }) => type === 'image')).toEqual([{ type: 'image', data: 'AAAA', mimeType: 'image/png' }])
+      expect(pane.input.value).toBe('half of the first pane')
+    })
+
+    test('another chat that is on screen in the first pane stays as it is, with what is written in it', async () => {
+      await both()
+      await goOn(middle, right)
+      await tab('B')
+      at(middle)
+      pane.write('for B')
+      at(right)
+      await pane.send('two')
+      await settle(500)
+      at(middle)
+      expect([middleTabs(), pane.input.value, found(), pane.agents.length]).toEqual([['A', 'B'], 'for B', [], 1])
+      await tab('A')
+      expect(pane.input.value).toBe('half of the first pane')
+    })
+
+    test('the middle goes over to it by itself once it goes on on the right, with what is written there', async () => {
+      await both()
+      at(middle)
+      pane.write('half of the middle')
+      await goOn(right, middle)
+      await settle(500)
+      expect([pane.input.value, found()]).toEqual(['half of the middle', ['one']])
+      await pane.send('two')
+      await settle(500)
+      expect([pane.agents.length, found()]).toEqual([1, ['one', 'two']])
+      expect(at(right).input.value).toBe('half of the first pane')
+    })
+
+    test.each(['right', 'middle'])('it is in the input again, once, where the %s pane cannot go over to that AI', async (which) => {
+      await both()
+      const [first, second] = which === 'right' ? [middle, right] : [right, middle]
+      Object.assign(middle, { followRuns: () => undefined })
+      await goOn(first, second)
+      const open = jest.spyOn(second, 'openRun').mockImplementation(() => undefined)
+      await pane.send('two')
+      await settle(500)
+      expect(open).toHaveBeenCalledTimes(1)
+      expect([pane.input.value, pane.agents.length, pane.given]).toEqual(['two', 1, ['one']])
+      expect(at(first).input.value).toBe('half of the first pane')
+    })
+  })
 })
 
 describe('a waiting message that is handed over in the middle of a reply is in one place', () => {

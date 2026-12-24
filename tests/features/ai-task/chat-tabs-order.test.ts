@@ -90,6 +90,7 @@ const FAMILIES: Record<string, { first: Step[]; actions: Step[] }> = {
   'a chat with the Bot in both': { first: ['middle', 'new', 'write', 'open', 'bot'], actions: ['write', 'send', 'pane:other', 'new', 'new:codex', 'tab:0', 'x:0'] },
   'commands of the middle': { first: ['row:a', 'write', 'middle', 'past', 'past:first'], actions: ['put', 'write', 'pane:other', 'tab:0', 'term', 'new', 'close'] },
   'past chats in the middle and on the right, without their AIs': { first: ['files', 'row:a', 'write', 'middle', 'past', 'past:first'], actions: ['write', 'send', 'pane:other', 'new', 'reply', 'tab:0', 'x:0'] },
+  'one past chat in both, without its AI': { first: ['files', 'row:bot', 'write', 'middle', 'past', 'past:first', 'write', 'send'], actions: ['pane:other', 'send', 'write', 'reply', 'x:0', 'row:live', 'row:bot'] },
   'a message to a Bot that is sent late': { first: ['files', 'middle', 'past', 'past:first', 'write', '~send'], actions: ['close', 'middle', 'new', 'tab:0', 'write', 'disk', 'disk:no'] },
   'AIs that go on': { first: ['new', 'write', 'send'], actions: ['reply', 'x:0', 'row:live', 'row:close', 'yes', 'row:b', 'close', 'open'] },
 }

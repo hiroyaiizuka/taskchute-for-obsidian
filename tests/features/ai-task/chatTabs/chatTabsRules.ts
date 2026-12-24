@@ -274,6 +274,7 @@ class Run {
     for (const process of world.processes) {
       const chat = process.session?.id
       if (!process.isAlive || chat === undefined) continue
+      if (world.processes.some((other) => other !== process && other.isAlive && !other.isNew && other.session?.id === chat && other.sent.length > 0)) this.tell('2:two AIs in one chat', chat, chat)
       if (process.sent.length > 0) {
         const isListed = world.rightPanes.every((pane) =>
           Array.from(pane.el.querySelectorAll<HTMLElement>('[data-run]')).some((row) => this.chatOf(row.dataset['run'] ?? '') === chat),

@@ -1048,7 +1048,7 @@ export class ChatView extends ItemView {
     }
     if (!isShown) return true
     // Its AI may have been started meanwhile.
-    const live = manager.getRuns().find(({ id, mode, status, host }) => mode === 'chat' && LIVE.has(status) && host === item.host && manager.getConversation(id)?.sessionId === item.id)
+    const live = this.liveRun(item.host, item.id)
     if (live) {
       this.openRun(live.id)
       return true
@@ -1059,6 +1059,10 @@ export class ChatView extends ItemView {
     this.hasViewed = true
     this.show({ kind: 'past', chat }, conversation)
     return true
+  }
+
+  private liveRun(host: AiTaskHost, sessionId: string): AiRunRecord | undefined {
+    return this.manager?.getRuns().find((run) => run.mode === 'chat' && LIVE.has(run.status) && run.host === host && this.manager?.getConversation(run.id)?.sessionId === sessionId)
   }
 
   private async closeChat({ runId, title }: ActiveChat): Promise<void> {
@@ -1380,6 +1384,12 @@ export class ChatView extends ItemView {
     if (sessionId === undefined) {
       this.screen?.composer.restore(draft)
       return
+    }
+    // Another pane may have gone on with it meanwhile.
+    const live = shown.kind === 'past' ? this.liveRun(conversation.host, sessionId) : undefined
+    if (live) {
+      this.openRun(live.id)
+      return this.shown === shown ? this.screen?.composer.restore(draft) : this.send(draft)
     }
     const record = this.shownRecord()
     const first = conversation.items.find((item) => item.kind === 'user')
