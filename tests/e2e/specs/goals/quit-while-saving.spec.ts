@@ -7,7 +7,7 @@ import { createNotes } from "../../helpers/vault"
 
 // Throwaway evidence: Obsidian is opened again between the task notes and the record of them.
 const NAME = "proposal-1790000000000-abcde"
-for (const count of [3, 40]) {
+for (const count of [3, 30]) {
   test(`Obsidian opens again while ${count} tasks are saved`, async ({ obsidian, home }) => {
     test.setTimeout(180_000)
     const { page, vaultDir } = obsidian

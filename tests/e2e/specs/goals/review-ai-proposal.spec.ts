@@ -171,7 +171,7 @@ test.describe("Review what the AI proposes for a goal or a project", () => {
     const sent = fs.readFileSync(proposalPath, "utf8")
     const review = page.locator(".taskchute-proposal-confirm")
     await expect(review.locator("input")).toHaveCount(2, { timeout: 20_000 })
-    await review.locator(".modal-close-button").click()
+    await page.keyboard.press("Escape")
     await expect(review).toHaveCount(0)
 
     await page.reload()

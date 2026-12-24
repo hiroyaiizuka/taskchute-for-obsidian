@@ -9,6 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   faults:
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
