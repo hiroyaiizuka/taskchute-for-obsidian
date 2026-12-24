@@ -23,9 +23,9 @@ async function assertSha256(file: string, expected: string): Promise<void> {
  * pinned AppImage on first use. The AppImage is extracted rather than run so
  * FUSE is not required.
  *
- * The AppImage is what stays in the cache: every run checks it and extracts it
- * again (a few seconds), so nothing runs that was not checked, wherever the
- * cache came from.
+ * What is extracted already is used as it is, and never replaced: another run
+ * on this machine may be using it. CI caches the AppImage alone, so there every
+ * run checks it and extracts it again.
  */
 export async function ensureObsidian(): Promise<string> {
   if (process.platform !== "linux" || process.arch !== "x64") {
@@ -36,6 +36,8 @@ export async function ensureObsidian(): Promise<string> {
 
   const dir = path.join(cacheRoot(), `obsidian-${OBSIDIAN_VERSION}`)
   const executable = path.join(dir, "squashfs-root", "obsidian")
+  if (fs.existsSync(executable)) return executable
+
   const appImage = path.join(dir, `Obsidian-${OBSIDIAN_VERSION}.AppImage`)
   if (!fs.existsSync(appImage)) {
     fs.mkdirSync(dir, { recursive: true })
