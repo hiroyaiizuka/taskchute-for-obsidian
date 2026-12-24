@@ -123,6 +123,7 @@ import { readTaskActions } from "@/features/task-actions/TaskActionsConfig"
 import { TaskActionsModal } from "@/features/task-actions/ui/TaskActionsModal"
 import { ESTIMATE_FIELD, normalizeEstimate } from "@/features/estimate/estimateMinutes"
 import { DayForecastController } from "@/features/estimate/DayForecastController"
+import { averageMinutes } from "@/features/estimate/pastMinutes"
 import { TaskGoalController } from "@/features/goal/ui/TaskGoalController"
 import { shouldOfferProUpgrade } from "@/features/license/ui/ProUpgradePrompt"
 import { ProUpgradeModal } from "@/features/license/ui/ProUpgradeModal"
@@ -625,6 +626,8 @@ export class TaskChuteView
       getCurrentDate: () => this.currentDate,
       getBoardView: () => this.getAiTaskBoardView(),
       getDesiredEndTimes: () => this.plugin.settings.desiredEndTimes,
+      getPastMinutes: async (inst) =>
+        averageMinutes((await this.executionLogService.loggedRuns()).get(inst.task.path ?? "") ?? []),
       renderTaskList: () => this.renderTaskList(),
       registerDisposer: (cleanup) => this.registerManagedDisposer(cleanup),
     })

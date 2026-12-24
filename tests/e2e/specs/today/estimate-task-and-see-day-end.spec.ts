@@ -26,7 +26,7 @@ async function createTask(page: Page, name: string, extra: string[]): Promise<st
   return file
 }
 
-test("an estimate moves today's end time and shows the overflow", async ({ obsidian }) => {
+test("an estimate moves today's end time and shows the overflow", async ({ obsidian }, testInfo) => {
   const { page, vaultDir } = obsidian
   // Wanted done 1 minute from now, every weekday: any estimate runs over.
   await page.evaluate(async () => {
@@ -56,8 +56,8 @@ test("an estimate moves today's end time and shows the overflow", async ({ obsid
   await input.fill("1h30")
   await input.press("Enter")
 
-  await expect(taskRow(page, review).getByTestId("tc-estimate")).toHaveText("1h30m")
-  await expect(taskRow(page, write).getByTestId("tc-estimate")).toHaveText("30m")
+  await expect(taskRow(page, review).getByTestId("tc-estimate")).toHaveText("01:30")
+  await expect(taskRow(page, write).getByTestId("tc-estimate")).toHaveText("00:30")
   await expect
     .poll(() => fs.readFileSync(path.join(vaultDir, review), "utf8"))
     .toMatch(/estimatedMinutes: 90/)
@@ -71,6 +71,12 @@ test("an estimate moves today's end time and shows the overflow", async ({ obsid
   )
   await expect.poll(() => page.getByTestId("tc-forecast-end").textContent()).toMatch(new RegExp(`^(${candidates.join("|")})$`))
   await expect(page.getByTestId("tc-forecast-overflow")).toBeVisible()
+
+  // One of the usual ones takes one press.
+  await chip.click()
+  await page.screenshot({ path: testInfo.outputPath("estimate-box.png") })
+  await page.locator(".tc-estimate-editor").getByRole("button", { name: "15 min" }).click()
+  await expect(chip).toHaveText("00:15")
 
   // Off, neither is shown, and what was entered stays.
   await page.evaluate(() => {
@@ -87,5 +93,5 @@ test("an estimate moves today's end time and shows the overflow", async ({ obsid
   await expect(page.getByTestId("tc-estimate")).toHaveCount(0)
   await enable(true)
   await expect(forecast).toBeVisible()
-  await expect(taskRow(page, review).getByTestId("tc-estimate")).toHaveText("1h30m")
+  await expect(taskRow(page, review).getByTestId("tc-estimate")).toHaveText("00:15")
 })

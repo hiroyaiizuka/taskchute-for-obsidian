@@ -278,7 +278,10 @@ export const ja = {
   taskChuteView: {
     estimate: {
       tooltip: "見積もり",
-      placeholder: "45 / 1h30",
+      placeholder: "45 / 1:30",
+      minutes: "{count}分",
+      fromPast: "実績から設定",
+      clear: "クリア",
       endAt: "終了予定",
       nextDay: "翌 {time}",
       daysLater: "{days}日後 {time}",

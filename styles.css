@@ -11700,7 +11700,24 @@ button.goals-view__to-tree:hover {
 }
 
 .tc-estimate-editor__input {
-  width: 110px;
+  width: 100%;
+}
+
+.tc-estimate-editor__choices {
+  display: grid;
+  grid-template-columns: repeat(5, auto);
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.tc-estimate-editor__choices > button {
+  padding: 0 8px;
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+}
+
+.tc-estimate-editor__choices > button.is-wide {
+  grid-column: 1 / -1;
 }
 
 .tc-estimate-editor__input.is-invalid {

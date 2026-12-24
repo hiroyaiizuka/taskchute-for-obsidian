@@ -281,7 +281,10 @@ export const en = {
   taskChuteView: {
     estimate: {
       tooltip: "Estimate",
-      placeholder: "45 / 1h30",
+      placeholder: "45 / 1:30",
+      minutes: "{count} min",
+      fromPast: "From past runs",
+      clear: "Clear",
       endAt: "Ends at",
       nextDay: "{time} (next day)",
       daysLater: "{time} (+{days} days)",
