@@ -124,10 +124,12 @@ describe('a message that starts a past chat again', () => {
       await pane.send('for A')
     })
 
-    test('comes back before what was written since', async () => {
+    test('comes back before what was written since, and is not in the chat any more', async () => {
       pane.write('half')
+      expect(pane.talk).toEqual(['A', '', 'for A', 'Starting Claude'])
       await fail()
       expect(pane.input.value).toBe('for A\nhalf')
+      expect(pane.talk).toEqual(['A', ''])
     })
 
     test.each(places)('waits in its own tab while %s is on screen', async (place) => {
@@ -160,6 +162,98 @@ describe('a message that starts a past chat again', () => {
     await start()
     expect(sentTo('run of A')).toEqual(['for A'])
     await pane.open()
+  })
+})
+
+describe('a chat whose AI starts while the chat is opened again', () => {
+  test.each([
+    ['its file is looked for', 'A'],
+    ['it is read', 'read A'],
+  ])('goes on there, when that is while %s', async (_when, wait) => {
+    await pane.openPast('A')
+    const start = pane.waits.hold('resume A')
+    await pane.send('for A')
+    await pane.openPast('B')
+    const looked = pane.looked.length
+    const load = pane.waits.hold(wait)
+    await pane.press('A')
+    await start()
+    await load()
+    expect(pane.screen).toBe('chat A')
+    expect(pane.talk).toContain('for A')
+    expect(pane.looked).toHaveLength(looked)
+
+    await pane.send('more')
+    expect(Array.from(pane.talks, ([run, { sent }]) => [run, sent])).toEqual([['run of A', ['for A', 'more']]])
+  })
+
+  test('leaves on screen what was pressed since', async () => {
+    await pane.openPast('A')
+    const start = pane.waits.hold('resume A')
+    await pane.send('for A')
+    await pane.openPast('B')
+    const load = pane.waits.hold('A')
+    await pane.press('A')
+    await pane.press('B')
+    await start()
+    await load()
+    expect(pane.screen).toBe('chat B')
+  })
+})
+
+describe('a past chat that can be read without its AI', () => {
+  beforeEach(() => ['A', 'B'].forEach((id) => pane.recorded.add(id)))
+  const running = (): number => pane.looked.filter(({ isAlive }) => isAlive).length
+
+  test('is on screen at once, and nothing is said of an AI that starts', async () => {
+    await pane.openPast('A')
+    expect(pane.screen).toBe('chat A')
+    expect(pane.talk).toEqual(['A', ''])
+    expect(running()).toBe(0)
+  })
+
+  test('starts no AI when its tab is pressed again, or closed', async () => {
+    await pane.openPast('A')
+    await pane.openPast('B')
+    for (const tab of ['A', 'B', 'A']) {
+      await pane.press(tab)
+      expect(pane.screen).toBe(`chat ${tab}`)
+      expect(pane.talk).toEqual([tab, ''])
+      expect(running()).toBe(0)
+    }
+    await pane.press('A', 'close')
+    expect(pane.screen).toBe('chat B')
+    await pane.press('B', 'close')
+    expect(pane.screen).toBe('list')
+    expect(running()).toBe(0)
+    expect(pane.runs.size).toBe(0)
+  })
+
+  test('is not shown when something else was pressed while it was read', async () => {
+    await pane.openPast('B')
+    const read = pane.waits.hold('read A')
+    await pane.openPast('A')
+    await pane.pick('New terminal')
+    await read()
+    expect(pane.screen).toBe('terminal Terminal')
+    expect(pane.looked.map(({ sessionId }) => sessionId)).toEqual(['B'])
+  })
+
+  test('shows what is sent before its AI is started, also after another tab, and once when it is there', async () => {
+    await pane.openPast('A')
+    const start = pane.waits.hold('resume A')
+    await pane.send('go on')
+    const sent = ['A', '', 'go on', 'Starting Claude']
+    expect(pane.talk).toEqual(sent)
+    expect(pane.input.value).toBe('')
+    await pane.openPast('B')
+    expect(pane.talk).toEqual(['B', ''])
+    await pane.press('A')
+    expect(pane.talk).toEqual(sent)
+
+    await start()
+    expect(pane.talk).toEqual(['A', 'go on', 'Starting Claude'])
+    expect(pane.talks.get('run of A')?.sent).toEqual(['go on'])
   })
 })
 

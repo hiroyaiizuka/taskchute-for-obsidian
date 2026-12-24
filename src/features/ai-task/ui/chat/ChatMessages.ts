@@ -2,7 +2,7 @@ import { Component, Keymap, MarkdownRenderer, Platform, type App } from 'obsidia
 import type { PlanEntry, ToolCallContent, ToolKind } from '@agentclientprotocol/sdk'
 import { t } from '@/i18n'
 import { createIconSpan } from '@/ui/icons'
-import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
+import type { ChatConversation, ChatDraft } from '@/features/ai-task/chat/ChatConversation'
 import type { ChatAttachment, ChatItem, ChatToolStatus } from '@/features/ai-task/chat/ChatTranscript'
 import { splitReply, type ReplyBlock } from '@/features/ai-task/chat/replyBlocks'
 import { chatAgentName, permissionText, toolTitle } from '@/features/ai-task/chat/chatWording'
@@ -148,6 +148,13 @@ export class ChatMessages extends Component {
   showEnd(): void {
     this.atEnd = true
     this.follow()
+  }
+
+  /** A message on its way to an agent that is being started, looking as it will among the items. */
+  drawSent(parent: HTMLElement, { text, attachments }: ChatDraft): void {
+    const el = parent.createDiv({ cls: 'ai-chat__item', attr: { 'data-kind': 'user' } })
+    this.unfolded.delete(-1)
+    this.fillUser(el, { id: -1, kind: 'user', text, attachments })
   }
 
   private draw(item: ChatItem): void {
@@ -418,9 +425,9 @@ export function workingRow(parent: HTMLElement, conversation: ChatConversation):
   const agent = chatAgentName(conversation.host)
   row.createSpan({
     text:
-      conversation.phase.kind === 'opening'
-        ? t('aiChat.opening', 'Starting {agent}', { agent })
-        : t('aiChat.working', '{agent} is working', { agent }),
+      conversation.phase.kind === 'working'
+        ? t('aiChat.working', '{agent} is working', { agent })
+        : t('aiChat.opening', 'Starting {agent}', { agent }),
   })
 }
 
