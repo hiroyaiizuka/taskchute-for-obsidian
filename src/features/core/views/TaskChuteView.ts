@@ -49,6 +49,7 @@ import {
   type TaskTimerChangeOutcome,
 } from "@/features/core/services/RequestedTaskChange"
 import type { RunningTaskRecord } from "@/features/core/services/RunningTasksService"
+import type { OnlyTimer } from "@/features/ai-task/uri/AiRequestHandler"
 import NavigationController from "@/ui/navigation/NavigationController"
 import ProjectController from "@/ui/project/ProjectController"
 import { GoogleCalendarService } from "@/features/calendar/services/GoogleCalendarService"
@@ -3798,9 +3799,9 @@ export class TaskChuteView
    * `stop-timer` of obsidian://taskchute (LEV-459): ■ on every running timer
    * of the note, the rows this view shows and the timers of another day.
    * With `endedAt` (a session whose AI CLI ended then, LEV-607), only the
-   * timers started by then, stopped at it.
+   * timers started by then, stopped at it. With `only`, that one timer.
    */
-  async stopTaskTimersForRequest(taskPath: string, endedAt?: Date): Promise<void> {
+  async stopTaskTimersForRequest(taskPath: string, endedAt?: Date, only?: OnlyTimer): Promise<void> {
     const startedBy = (start: number | undefined) =>
       endedAt === undefined || (start !== undefined && start <= endedAt.getTime())
     // Freeze both sets before the first stop. A later start during a log
@@ -3811,14 +3812,19 @@ export class TaskChuteView
       inst, date: inst.date ?? this.getCurrentDateString(), id: inst.instanceId, start: inst.startTime?.getTime(),
     }))
     const pending = new Set((await this.runningTasksService.loadAll()).filter(record =>
-      record.taskPath === taskPath && startedBy(Date.parse(record.startTime)),
+      record.taskPath === taskPath && startedBy(Date.parse(record.startTime)) &&
+      (!only || (record.date === only.timer.date && record.instanceId === only.timer.instanceId &&
+        record.startTime === only.timer.startTime)),
     ))
     const stop = async (inst: TaskInstance): Promise<void> => {
+      if (only && !only.atWork()) return
       // One failing must not leave the note's other timers running.
-      const stopped = endedAt === undefined ? this.stopInstance(inst) : this.stopInstanceFor('cli-ended', inst, endedAt)
+      // `only` stops its own AI: the coupling of ■ goes by the note.
+      const stopped = !only && endedAt === undefined ? this.stopInstance(inst) : this.stopInstanceFor('cli-ended', inst, endedAt)
       await stopped.catch((error: unknown) => {
         console.error('[TaskChuteView] Failed to stop a timer for an outside request', error)
       })
+      if (inst.state === 'done') only?.stopped()
     }
     for (const { inst, date, id, start } of onScreen) {
       if (inst.state !== 'running' || inst.instanceId !== id || inst.task.path !== taskPath ||
@@ -3830,6 +3836,7 @@ export class TaskChuteView
         if (!Number.isFinite(savedStart)) continue
         if (savedStart !== start) inst.startTime = new Date(savedStart)
       }
+      if (only && !saved) continue
       const match = saved ?? [...pending].find(record =>
         record.date === date && !record.instanceId && Date.parse(record.startTime) === start,
       )

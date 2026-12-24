@@ -711,7 +711,7 @@ describe('recipe UI helpers', () => {
     expect(saveButton?.disabled).toBe(false)
     expect(document.querySelectorAll('.recipe-step-drag-handle')).toHaveLength(1)
 
-    document.querySelector<HTMLButtonElement>('.recipe-add-step-button')?.click()
+    document.querySelector<HTMLButtonElement>('.recipe-steps-group > .taskchute-add-row')?.click()
     const stepInputs = Array.from(document.querySelectorAll<HTMLInputElement>('.recipe-step-input'))
     expect(stepInputs).toHaveLength(2)
     stepInputs[1].value = '散歩する'
