@@ -23,6 +23,31 @@ async function startAi() {
   return answer!
 }
 
+/** Asks at every step from now on until the AI is there, and once more. */
+async function askUntilAtWork() {
+  const asked: Array<ReturnType<typeof startAi>> = []
+  for (let step = 1; days.live().length === 0 && step < 2000; step += 1) {
+    asked.push(startAi())
+    await (step % 20 === 0 ? new Promise((resolve) => setTimeout(resolve, 0)) : undefined)
+  }
+  expect(days.live()).toHaveLength(1)
+  return Promise.all([...asked, startAi()])
+}
+
+/** The same, from the moment the timer of today is saved: before that, asking starts the AI. */
+function askOnceTimed() {
+  const { adapter } = days.app.vault
+  const { write } = adapter
+  return new Promise<Awaited<ReturnType<typeof askUntilAtWork>>>((resolve) => {
+    adapter.write = async (path, text) => {
+      await write(path, text)
+      if (path !== TIMERS || !days.timers().some((timer) => timer.startsWith('Report 17'))) return
+      adapter.write = write
+      resolve(askUntilAtWork())
+    }
+  })
+}
+
 test('Obsidian was closed and opened with the timer on: the AI does not run', async () => {
   await days.startAndLeave()
   await days.reopen(10)
@@ -38,27 +63,43 @@ describe('it is not said', () => {
     expect(answer).not.toHaveProperty('aiRunning')
   })
 
-  test('while the chat that was cut off is on its way to go on', async () => {
+  test.each(['Continue', 'a message'])('at any step while %s goes on with the chat that was cut off', async (how) => {
     await days.startAndLeave()
     await days.reopen(10)
-    const goesOn = days.goOn()
-    const answers = []
-    for (let look = 0; look < 40 && days.live().length === 0; look += 1) answers.push(await startAi())
+    expect(await startAi()).toHaveProperty('aiRunning', false)
+    const goesOn = days.goOn().then(async () => {
+      if (how === 'a message') days.chat().send({ text: 'And the rest?', attachments: [] })
+      await flush()
+    })
+    const answers = await askUntilAtWork()
     await goesOn
-    answers.push(await startAi())
-    expect(answers.length).toBeGreaterThan(1)
+    expect(answers.length).toBeGreaterThan(20)
+    for (const answer of [...answers, await startAi()]) expect(answer).not.toHaveProperty('aiRunning')
+  })
+
+  test.each(['▶', 'its start time'])('at any step while %s starts today’s AI beside a timer that was left the day before', async (how) => {
+    days.app.aiTask('Report', 'tc-report', days.daily({ scheduled_time: '08:30' }))
+    await days.startAndLeave('in the middle of a reply')
+    await days.reopen()
+    const asked = askOnceTimed()
+    if (how === '▶') await days.app.play(REPORT)
+    else await days.check()
+    const answers = await asked
+    expect(days.timers()).toEqual(['Report 16 09:00', 'Report 17 09:00'])
+    expect(answers.length).toBeGreaterThan(5)
     for (const answer of answers) expect(answer).not.toHaveProperty('aiRunning')
   })
 
-  test('while another row of the task is on its way to start', async () => {
+  test('at any step while another row of the task is on its way to start', async () => {
     await days.startAndLeave()
     await days.reopen(10)
     const copy = await days.app.duplicate(REPORT)
     const starts = days.app.views[0].startInstance(copy)
-    const answer = await startAi()
+    const answers = await askUntilAtWork()
     await starts
     await flush()
-    expect(answer).not.toHaveProperty('aiRunning')
+    expect(answers.length).toBeGreaterThan(20)
+    for (const answer of answers) expect(answer).not.toHaveProperty('aiRunning')
   })
 
   test('for a timer that another device started in the same row while Obsidian was closed', async () => {
