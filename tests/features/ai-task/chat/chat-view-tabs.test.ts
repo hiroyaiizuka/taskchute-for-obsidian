@@ -567,6 +567,7 @@ describe('a command after another one', () => {
 describe('the button that puts a command in a terminal', () => {
   test.each([
     ['of a console, only what was typed at its prompt', '```console\n$ npm install\nadded 120 packages\n$ npm test\n```', 'npm install\nnpm test'],
+    ['of fish', '```fish\nset -x A 1\n```', 'set -x A 1\n'],
     ['of another shell, all of it', '```bash\necho $HOME\n$ odd\n```', 'echo $HOME\n$ odd\n'],
   ])('puts, %s', async (_what, reply, put) => {
     pane.replies.set('A', reply)
