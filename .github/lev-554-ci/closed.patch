@@ -1,5 +1,5 @@
 diff --git a/src/main.ts b/src/main.ts
-index a112f3e..3409019 100644
+index 74425b82..8d02dfa7 100644
 --- a/src/main.ts
 +++ b/src/main.ts
 @@ -102,6 +102,8 @@ export default class TaskChutePlusPlugin extends Plugin {
@@ -12,7 +12,7 @@ index a112f3e..3409019 100644
        // Switched off during the wait: leave the old runtime to its own timer. Loaded again: to that start.
        if (!current()) return
 diff --git a/src/types/obsidian-augment.d.ts b/src/types/obsidian-augment.d.ts
-index e619d54..b5db152 100644
+index e619d541..b5db1521 100644
 --- a/src/types/obsidian-augment.d.ts
 +++ b/src/types/obsidian-augment.d.ts
 @@ -11,6 +11,7 @@ declare module 'obsidian' {

@@ -1,13 +1,13 @@
 """Counts and judges the runs of JUDGE.md, which says what counts as what.
 
-  judge.py lost <run.log>    only what went missing in one job; ends with 1 if anything did
+  judge.py lost <run.log>    what went missing in one job, and TaskChute's settings; ends with 1 if anything is wrong
   judge.py table <dir>       the counts of the stage in plan.json, without a verdict
   judge.py judge <dir>       the counts and the verdict of the full measurement
 
 <dir> holds one folder per job, as the workflow names its artifacts:
 update-crash-<linux|macos>-<job>-attempt-<n>/{run.log,host.txt}
 """
-import collections, json, math, pathlib, re, sys
+import base64, collections, json, math, pathlib, re, sys
 
 VERSIONS = ("current", "closed")
 LINE = re.compile(r"^CHECK (\d+) (current|closed|forced) ([A-Z-]+) (\{.*\})$")
@@ -16,6 +16,7 @@ FEW = 3
 UNCOUNTED_LIMIT = 0.05
 IGNORED = {"updatedAt", "lastUpdated"}
 CRASHED, FINE = "crashed", "fine"
+DATA = ".obsidian/plugins/taskchute-plus/data.json"
 
 
 # ---- what went missing ----
@@ -70,6 +71,45 @@ def losses(turn):
     for name, held in before["files"].items():
         lost += missing_in_file(name, held, after["files"][name])
     return lost
+
+
+# ---- TaskChute's settings ----
+
+def settings_of(turn):
+    """How data.json could not be read, and which settings of the seed it no longer holds.
+
+    After a crash it is looked at twice: opening Obsidian again may write a cut file anew."""
+    looks = [(when, turn[kind][files][DATA])
+             for kind, files, when in (("CRASH", "disk", "before Obsidian was opened again"), ("AFTER", "files", "at the end")) if kind in turn]
+    unreadable = [f"{when}: {held['bad']}, content {base64.b64decode(held.get('raw', ''))!r}" for when, held in looks if "bad" in held]
+    changed = []
+    for when, held in looks:
+        if "bad" in held:
+            continue
+        now = held["ok"] if isinstance(held["ok"], dict) else {}
+        for key, seed in turn["SEED"].items():
+            text = lambda value: json.dumps(value, ensure_ascii=False)
+            default = text(seed["default"]) if "default" in seed else "not set"
+            if key not in now:
+                changed.append(f"{when}: {key}: {text(seed['value'])} -> gone (default: {default})")
+            elif text(now[key]) != text(seed["value"]):
+                changed.append(f"{when}: {key}: {text(seed['value'])} -> {text(now[key])} " + ("(BACK TO THE DEFAULT)" if text(now[key]) == default else f"(default: {default})"))
+    return unreadable, changed
+
+
+def settings_report(named):
+    """Prints both numbers for the pressed turns, given as (name, turn), and says whether both are 0."""
+    found = [(name, *settings_of(turn)) for name, turn in named]
+    for title, at in (("UNREADABLE", 1), ("CHANGED", 2)):
+        for one in found:
+            if one[at]:
+                print(f"  SETTINGS {title} {one[0]}: {'; '.join(one[at])}")
+    unreadable, changed = (sum(bool(one[at]) for one in found) for at in (1, 2))
+    print(f"TaskChute's data.json: unreadable in {unreadable} turns, readable with a seeded setting changed or gone in {changed} turns, "
+          f"of {len(found)} turns, {sum('AFTER' not in turn for _, turn in named)} of them not looked at in the end")
+    if unreadable or changed:
+        print("SETTINGS DAMAGED. Tell the coordinator at once, whatever the counts say.")
+    return not unreadable and not changed
 
 
 # ---- the turns ----
@@ -165,7 +205,7 @@ def report(root, plan, judged):
         counts = {}
         for version in VERSIONS:
             planned = plan[os]["turns"][version]
-            all_turns, uncounted, wrong, unchecked, lost = [], collections.Counter(), 0, 0, []
+            all_turns, uncounted, wrong, unchecked, lost, pressed = [], collections.Counter(), 0, 0, [], []
             for number, (turns, host) in mine.items():
                 chosen = [(n, turn) for n, turn in turns.items() if turn["version"] == version]
                 ends = [outcome(turn) for _, turn in chosen]
@@ -178,6 +218,8 @@ def report(root, plan, judged):
                     wrong += end == FINE and wrong_build(turn)
                     gone = losses(turn) if "CLICK" in turn else []
                     unchecked += gone is None
+                    if "CLICK" in turn:
+                        pressed.append((f"{os} job {number} turn {n}", turn))
                     if gone:
                         lost.append(f"{os} job {number} turn {n}: {'; '.join(gone)}")
             total = planned * plan[os]["jobs"]
@@ -189,6 +231,7 @@ def report(root, plan, judged):
             print(f"{version}: planned {total}, counted {crashed + fine}, crashed {crashed}{rate}, could not be counted {total - crashed - fine} {dict(uncounted) or ''}, lost something {len(lost)}, not compared {unchecked}")
             for item in lost:
                 print(f"  LOST {item}")
+            settings_report(pressed)
             if wrong:
                 print(f"  WRONG BUILD in {wrong} turns")
         (x0, n0, u0, w0, lost0, _, total0), (x1, n1, u1, w1, lost1, _, total1) = counts["current"], counts["closed"]
@@ -217,7 +260,8 @@ def main(mode, where):
             if gone:
                 print(f"LOST turn {n} {turns[n]['version']}: {'; '.join(gone)}")
         print(f"compared {sum(gone is not None for gone in found.values())}, not compared {sum(gone is None for gone in found.values())}")
-        return int(any(found.values()))
+        whole = settings_report([(f"turn {n} {turn['version']}", turn) for n, turn in turns.items()])
+        return int(any(found.values()) or not whole)
     plan = json.loads((pathlib.Path(__file__).parent / "plan.json").read_text())
     if mode == "judge" and plan["stage"] != "full":
         raise SystemExit("Only the full measurement is judged")

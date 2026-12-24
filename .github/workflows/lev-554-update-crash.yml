@@ -17,8 +17,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PRODUCT_SHA: 185e9044a200d70412e20c301d823881df272c91
-  PRODUCT_TREE: cce0bf5abacbeeb2a83fd0ca1b0a1d99e672f62f
+  PRODUCT_SHA: b234fbaf3bd81d5564710822327e2aaa208385a5
+  PRODUCT_TREE: f9159b35020ec8f25b10f3c9df12dd5f865f928c
 
 jobs:
   plan:
@@ -153,7 +153,7 @@ jobs:
             TURNS="$TURNS" FORCED="$FORCED" \
             bash "$d/run-e2e.sh" "$SYSTEM"
       # Says nothing about how many turns crashed: nobody looks at that before the end.
-      - name: Nothing went missing
+      - name: Nothing went missing, and TaskChute's settings are whole
         if: always()
         shell: bash
         run: python3 -I "$ISOLATED/judge.py" lost "$ISOLATED/run.log"

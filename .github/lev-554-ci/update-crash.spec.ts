@@ -6,6 +6,7 @@ import path from "node:path"
 import { chromium, expect, test, type Browser, type Page, type TestInfo } from "@playwright/test"
 import { PLUGIN_ID, activateProLicense, openTaskChute, rowState, writeFakeClaude } from "../helpers/aiTask"
 import { launchObsidian, type ObsidianSession } from "../obsidian/launch"
+import { DEFAULT_SETTINGS } from "../../../src/settings/defaults"
 
 // LEV-554: how often Obsidian's page crashes when 3.1.12 is updated to 3.2.0
 // with the settings screen's own "Update" button. Copied into the CI runner's
@@ -46,9 +47,17 @@ function inTurn(): Version[] {
 const RUNNING = "check-running"
 const DONE = "check-done"
 const COPY = "check-copy"
+const DATA = `.obsidian/plugins/${PLUGIN_ID}/data.json`
+
+/** TaskChute's settings before the update. None may be its default, or a reset to the defaults would not show. */
+const seededSettings = (claude: string): Record<string, unknown> => ({
+  aiTaskEnabled: true, aiTaskClaudePath: claude, aiTaskLogRetentionDays: 45,
+  dayCommentsEnabled: true, rowCommentsEnabled: true, defaultReminderMinutes: 7,
+  goalTitlePrefix: "目標 - ", backupRetentionDays: 3,
+})
 
 /** The files a user would miss: two other plugins, the settings, and today's tasks and records. */
-function seed(now: Date, claude: string): Record<string, string> {
+function seed(now: Date, settings: Record<string, unknown>): Record<string, string> {
   const pad = (n: number) => String(n).padStart(2, "0")
   const month = `${now.getFullYear()}-${pad(now.getMonth() + 1)}`
   const today = `${month}-${pad(now.getDate())}`
@@ -62,11 +71,7 @@ function seed(now: Date, claude: string): Record<string, string> {
     ".obsidian/core-plugins.json": JSON.stringify({ graph: false, "word-count": false, "file-explorer": true }),
     ".obsidian/app.json": JSON.stringify({ nativeMenus: false, alwaysUpdateLinks: true, tabSize: 3 }),
     ".obsidian/appearance.json": JSON.stringify({ baseFontSize: 18, accentColor: "#336699" }),
-    [`.obsidian/plugins/${PLUGIN_ID}/data.json`]: JSON.stringify({
-      aiTaskEnabled: true, aiTaskClaudePath: claude, aiTaskLogRetentionDays: 45,
-      dayCommentsEnabled: true, rowCommentsEnabled: true, defaultReminderMinutes: 7,
-      goalTitlePrefix: "目標 - ", backupRetentionDays: 3,
-    }),
+    [DATA]: JSON.stringify(settings),
     // GitHub's newest release is 3.1.12 itself. Only with an older number does Obsidian offer an update.
     [`.obsidian/plugins/${PLUGIN_ID}/manifest.json`]: JSON.stringify(
       { ...(JSON.parse(fs.readFileSync(bundle("old", "manifest.json"), "utf8")) as object), version: "3.1.11" }, null, 2),
@@ -105,22 +110,22 @@ function seed(now: Date, claude: string): Record<string, string> {
   return files
 }
 
-/** What a file holds: its JSON or text, or that it is gone or cut. */
-type Held = { ok: unknown } | { bad: string }
+/** What a file holds: its JSON or text, or that it is gone or cut, then with every byte of it in base64. */
+type Held = { ok: unknown } | { bad: string; raw?: string }
 
 function snapshot(vaultDir: string, watched: string[]): Record<string, Held> {
   return Object.fromEntries(watched.map((name): [string, Held] => {
-    let raw: string
+    let raw: Buffer
     try {
-      raw = fs.readFileSync(path.join(vaultDir, name), "utf8")
+      raw = fs.readFileSync(path.join(vaultDir, name))
     } catch (error) {
       return [name, { bad: (error as NodeJS.ErrnoException).code ?? "unreadable" }]
     }
-    if (!name.endsWith(".json")) return [name, { ok: raw }]
+    if (!name.endsWith(".json")) return [name, { ok: raw.toString("utf8") }]
     try {
-      return [name, { ok: JSON.parse(raw) as unknown }]
+      return [name, { ok: JSON.parse(raw.toString("utf8")) as unknown }]
     } catch {
-      return [name, { bad: `not JSON, ${raw.length} characters` }]
+      return [name, { bad: `not JSON, ${raw.length} bytes`, raw: raw.toString("base64") }]
     }
   }))
 }
@@ -366,7 +371,11 @@ async function update(turn: number, version: Version, info: TestInfo): Promise<v
   let again: { page: Page; close(): Promise<void> } | undefined
   try {
     fs.mkdirSync(home, { recursive: true })
-    const vault = seed(new Date(), writeFakeClaude(path.join(home, "bin"), "runs-until-killed"))
+    const settings = seededSettings(writeFakeClaude(path.join(home, "bin"), "runs-until-killed"))
+    const defaults = DEFAULT_SETTINGS as unknown as Record<string, unknown>
+    note("SEED", Object.fromEntries(Object.entries(settings).map(([key, value]) => [key, { value, default: defaults[key] }])))
+    for (const [key, value] of Object.entries(settings)) expect(value, key).not.toEqual(defaults[key])
+    const vault = seed(new Date(), settings)
     // All but the manifest, which the update is there to replace.
     const watched = Object.keys(vault).filter((name) => name !== `.obsidian/plugins/${PLUGIN_ID}/manifest.json`)
     process.env.TASKCHUTE_E2E_PLUGIN_DIR = path.dirname(bundle("old", "main.js"))
@@ -400,6 +409,7 @@ async function update(turn: number, version: Version, info: TestInfo): Promise<v
     note("BEFORE", { ...before, manager, ownWindow: screen !== page, app: await page.title() })
     expect(before.loaded).toEqual([...OTHERS, PLUGIN_ID].sort())
     expect(Object.entries(before.files).filter(([, held]) => "bad" in held)).toEqual([])
+    expect((before.files[DATA] as { ok: unknown }).ok).toMatchObject(settings)
 
     // The button is pressed by the page itself, once no debugger is attached any more.
     const port = debuggingPort(configDir)
