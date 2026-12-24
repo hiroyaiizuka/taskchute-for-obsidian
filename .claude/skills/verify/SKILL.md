@@ -22,8 +22,8 @@ npm ci
 - Read the operator's rules before you start Obsidian on a personal machine. Where that is
   not allowed, run the same commands on a disposable Linux runner under `xvfb-run -a`.
 - Every command in the map builds the plugin first. For the next ones you may set
-  `TASKCHUTE_E2E_SKIP_BUILD=1`, but only until you change `src/` or `styles.css`, committed
-  or not. Nothing warns you that an old `main.js` is being tested. Unset it after an edit.
+  `TASKCHUTE_E2E_SKIP_BUILD=1`, but only until you change `src/`, `styles.css`, a
+  dependency or the build settings, committed or not. Nothing warns you that an old `main.js` is being tested. Unset it after an edit.
 
 ## Doctor
 
@@ -66,8 +66,8 @@ The next run replaces `e2e-results/`. Copy what you want to keep before that.
 ## Helper
 
 `check-map.mjs` compares the map with the repository. It fails when a feature file is not in
-the index (or the reverse), a section is missing, a spec has no place in the map, or a
-command names a spec or title that does not exist. It starts no Obsidian. It looks at whole
+the index (or the reverse), a section is missing, a link or a spec the text names is gone, a spec
+has no place in the map, or a command names a spec or title that does not exist. It starts no Obsidian. It looks at whole
 spec files, so it does not notice a new test in a spec that the map already runs.
 
 ```bash

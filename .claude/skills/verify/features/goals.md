@@ -43,6 +43,6 @@ Preconditions: goals are on and the goal folder is `Goals`. Each spec sets both 
 
 - New notes get the file name prefix `Goal - `. The screens show the name without it.
 - Text is saved when the field is left, dates and parents at once. Leave the field, then poll the note.
-- A wide screen shows the first goal before anything is clicked. Under 560px of screen width the list and the details take turns, and both stay in the page. Check what is visible.
+- A wide pane shows the first goal before anything is clicked. When the pane, not the window, is 560px wide or less, the list and the details take turns, and both stay in the page. Check what is visible.
 - The specs set the goal settings in memory only. The switch to the phone layout reloads the plugin, so set them after it.
 - After a rename the test vault asks whether to update links. Press `Just once`, or the other notes keep the old name.
