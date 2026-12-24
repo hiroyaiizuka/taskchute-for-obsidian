@@ -20,11 +20,22 @@ const EXPECTED = {
   // The new rows, each a line of its own again.
   "fault-columns": { [MOUSE]: ["columns in a 1100px list"], [FINGER]: ["columns in a 1100px list"] },
   // The badges follow the name instead of sitting at the end of its column.
-  "fault-badges": { [MOUSE]: ["columns in a 575px list", "badgesEnd"], [FINGER]: ["columns in a 575px list", "badgesEnd"] },
+  "fault-badges": {
+    [MOUSE]: ["columns in a 840px list", "columns in a 575px list", "badgesEnd"],
+    [FINGER]: ["columns in a 840px list", "columns in a 575px list", "badgesEnd"],
+  },
   // The badges that do not fit are drawn over the clock.
   "fault-clip": { [MOUSE]: ["overlaps in a 480px list", "time over badge"], [FINGER]: ["overlaps in a 521px list", "time over badge"] },
   // A finger gets one line at 480px, where the badges do not fit.
   "fault-finger": { [FINGER]: ["cut badges in a 480px list"] },
+  // The estimates keep their place while they are off.
+  "fault-estimate": Object.fromEntries(
+    [MOUSE, FINGER].map((title) => [title, [1100, 840, 760, 575].map((width) => `room the names gained in a ${width}px list`)]),
+  ),
+  // The grip has no place until the mouse is on its row.
+  "fault-grip": { [MOUSE]: ["pointing at a grip in a 1100px list", "pointing at a grip in a 575px list"] },
+  // The project's box is as wide in a 901px list as in a 1100px one.
+  "fault-project": { [FINGER]: ["short names cut in a 901px list"] },
 }
 const expected = EXPECTED[piece]
 if (!expected) throw new Error(`unknown piece: ${piece}`)

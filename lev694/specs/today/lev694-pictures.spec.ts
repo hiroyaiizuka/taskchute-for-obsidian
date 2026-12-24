@@ -3,7 +3,7 @@ import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { enableAiTasks, writeFakeClaude } from "../../helpers/aiTask"
-import { misaligned, openMixedDay, readRows, setListWidth, useFinger } from "../../helpers/taskRows"
+import { misaligned, openMixedDay, readRows, setEstimates, setListWidth, useFinger } from "../../helpers/taskRows"
 
 // LEV-694: the same day at the same list widths, before and after, in a real
 // Obsidian. It writes pictures and tables; it judges nothing.
@@ -67,9 +67,12 @@ test.describe("Japanese", () => {
     await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed"))
     await openMixedDay(page)
     await scheme(page, false)
-    await record(page, "mouse-light", [1100, 901, 900, 899, 840, 800, 760, 700, 640, 575, 480, 441, 430])
+    await record(page, "mouse-light", [1100, 960, 930, 901, 900, 840, 760, 640, 575, 480, 441, 430])
     await scheme(page, true)
     await record(page, "mouse-dark", [1100, 840, 575])
+    await scheme(page, false)
+    await setEstimates(page, false)
+    await record(page, "mouse-no-estimates", [1100, 901, 840, 575])
   })
 
   test("a finger", async ({ obsidian }) => {
@@ -78,7 +81,9 @@ test.describe("Japanese", () => {
     await useFinger(page, { width: 1100, height: 1100 })
     await openMixedDay(page)
     await scheme(page, false)
-    await record(page, "finger-light", [1100, 901, 900, 899, 840, 800, 760, 700, 640, 575, 549, 521, 480, 430, 390])
+    await record(page, "finger-light", [1100, 960, 930, 901, 900, 840, 760, 640, 575, 549, 521, 480, 430, 390])
+    await setEstimates(page, false)
+    await record(page, "finger-no-estimates", [901, 480])
   })
 })
 

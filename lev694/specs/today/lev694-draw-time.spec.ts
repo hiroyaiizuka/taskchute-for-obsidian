@@ -14,39 +14,15 @@ const WIDTHS = [1100, 575]
 /** Draws per round and width; the first two only warm up. */
 const DRAWS = 5
 
-/** Parts of the new look taken out one at a time, to see which one costs the time. */
-const SHARED = "@supports (grid-template-columns: subgrid) {"
-const ROW_TRACKS = `[time] auto [estimate] auto [measured] auto`
-const INNER = "grid-template-columns: var(--tc-main-columns, subgrid);"
-const PARTS: Record<string, Array<[string, string]>> = {
-  "after, no shared columns": [[SHARED, "@supports (display: no-such-thing) {"]],
-  "after, clock and times of fixed widths": [[ROW_TRACKS, "[time] 115px [estimate] 72px [measured] 72px"]],
-  "after, columns inside the row not shared": [
-    [
-      INNER,
-      "grid-template-columns: var(--tc-main-columns, [name] minmax(0, 1fr) [badges] auto [project] auto [time] auto [estimate] auto [measured] auto [comment]);",
-    ],
-  ],
-}
-
 type Version = { name: string; js: string; css: string; newRows: boolean }
 
 function versions(): Version[] {
   const read = (build: string, file: string) => fs.readFileSync(path.join(BUILDS, build, file), "utf8")
   const js = read("after", "main.js")
   const css = read("after", "styles.css")
-  const parts = Object.entries(PARTS).map(([name, changes]) => {
-    let text = css
-    for (const [from, to] of changes) {
-      expect(text.split(from).length - 1, `${name}: ${from}`).toBe(1)
-      text = text.replace(from, () => to)
-    }
-    return { name, js, css: text, newRows: true }
-  })
   return [
     { name: "before", js: read("before", "main.js"), css: read("before", "styles.css"), newRows: false },
     { name: "after", js, css, newRows: true },
-    ...parts,
   ]
 }
 

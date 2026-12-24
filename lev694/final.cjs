@@ -2,7 +2,7 @@
 const m = require('./page.cjs')
 const [repo, css, rows, bcss, brows, scenes, widths] = process.argv.slice(2)
 // From here up the badges have a column of their own.
-const OWN_COLUMN = Number(process.env.OWN_COLUMN || 760)
+const OWN_COLUMN = Number(process.env.OWN_COLUMN || 901)
 ;(async () => {
   const b = await m.launch(repo, process.env.ENGINE), ws = widths.split(',').map(Number)
   let wrong = 0

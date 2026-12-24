@@ -9,8 +9,8 @@ permissions:
   contents: read
 env:
   # The release branch, and the fix.
-  BASE: 1402ab3b3ff121c898a810871ccd543a813b58cc
-  FIXED: 6d24e4a76b68af2fe805ab64c01bfb14bf284dd5
+  BASE: 7c4cb0f4a0734394153175de0c49c9bc76da51a2
+  FIXED: ec59b27582bff112e40c7bfb1f816d0abe8c50ec
 jobs:
   obsidian:
     name: ${{ matrix.job }} ${{ matrix.piece }}
@@ -26,9 +26,11 @@ jobs:
           - { job: spec, piece: fault-badges }
           - { job: spec, piece: fault-clip }
           - { job: spec, piece: fault-finger }
+          - { job: spec, piece: fault-estimate }
+          - { job: spec, piece: fault-grip }
+          - { job: spec, piece: fault-project }
           - { job: pictures, piece: before }
           - { job: pictures, piece: after }
-          - { job: pictures, piece: upto900 }
           - { job: draw, piece: both }
           - { job: today, piece: after }
     env:
@@ -72,8 +74,6 @@ jobs:
           grep -F '"--use-mock-keychain"' tests/e2e/obsidian/launch.ts
           case "$PIECE" in
             before) git restore --source="$BASE" -- src styles.css ;;
-            # Not decided yet: the badges at the end of the name's column up to 900px.
-            upto900) node "$GITHUB_WORKSPACE/scene/lev694/proposal.mjs" styles.css tests/e2e/helpers/taskRows.ts ;;
             fault-*) node "$GITHUB_WORKSPACE/scene/lev694/fault.mjs" "${PIECE#fault-}" styles.css ;;
           esac
           git diff --stat
@@ -158,7 +158,7 @@ jobs:
           git show "$BASE:styles.css" > "$out/before.css"
           status=0
           for engine in webkit chromium; do
-            ENGINE="$engine" CHECK=1 node "$scene/final.cjs" "$PWD" styles.css "$scene/rows-after.json" "$out/before.css" "$scene/rows-before.json" mixed,typical,en 1100,900,840,760,700,640,575,430 | tee "$out/$engine.txt" || status=1
+            ENGINE="$engine" CHECK=1 node "$scene/final.cjs" "$PWD" styles.css "$scene/rows-after.json" "$out/before.css" "$scene/rows-before.json" mixed,typical,en,off 1100,960,930,901,900,840,760,700,640,575,430 | tee "$out/$engine.txt" || status=1
             ENGINE="$engine" CHECK=overlaps node "$scene/final.cjs" "$PWD" styles.css "$scene/rows-after.json" "$out/before.css" "$scene/rows-before.json" mixed,en 549,548,540,530,521,520,488,480,470,460,450,441 | tee "$out/$engine-tight.txt" || status=1
             ENGINE="$engine" node "$scene/final.cjs" "$PWD" styles.css "$scene/rows-after.json" "$out/before.css" "$scene/rows-before.json" mixed 460,390 | tee "$out/$engine-known-limits.txt"
           done
