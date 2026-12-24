@@ -41,14 +41,14 @@ async function stopTask(page: Page): Promise<void> {
   await expect.poll(() => rowState(taskRow(page, TASK))).toBe("done")
 }
 
-/** Tasks do not start until what this returns is called: on a slow device the person has the time for more. */
+/** Chats of a task do not start again until what this returns is called: on a slow device the person has the time for more. */
 async function holdStarts(page: Page): Promise<() => Promise<void>> {
   await page.evaluate((id) => {
     type Start = (...args: unknown[]) => Promise<unknown>
-    const { aiTaskManager: manager } = window.app.plugins.plugins[id] as { aiTaskManager: { startRun: Start } }
-    const start = manager.startRun.bind(manager)
+    const { aiTaskManager: manager } = window.app.plugins.plugins[id] as { aiTaskManager: { prepareSessionRun: Start } }
+    const start = manager.prepareSessionRun.bind(manager)
     const isLetGo = new Promise<void>((resolve) => window.addEventListener("e2e:start", () => resolve(), { once: true }))
-    manager.startRun = async (...args) => {
+    manager.prepareSessionRun = async (...args) => {
       await isLetGo
       return start(...args)
     }

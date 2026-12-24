@@ -80,11 +80,12 @@ async function stopRun(): Promise<void> {
 function holdOpening(what: 'newSession' | 'resumeSession'): () => void {
   let open!: () => void
   const isOpen = new Promise<void>((resolve) => (open = resolve))
-  const real = AgentProcess.prototype[what] as (...args: unknown[]) => Promise<unknown>
-  const spy = jest.spyOn(AgentProcess.prototype, what as 'newSession').mockImplementation(async function (this: AgentProcess, ...args: unknown[]) {
+  const real = AgentProcess.prototype[what] as (this: AgentProcess, id: string) => Promise<unknown>
+  async function held(this: AgentProcess, id: string): Promise<unknown> {
     await isOpen
-    return real.apply(this, args) as Promise<string>
-  })
+    return real.call(this, id)
+  }
+  const spy = jest.spyOn(AgentProcess.prototype, what as 'newSession').mockImplementation(held as () => Promise<string>)
   return () => {
     spy.mockRestore()
     open()
@@ -95,7 +96,7 @@ function holdOpening(what: 'newSession' | 'resumeSession'): () => void {
 async function finish(): Promise<void> {
   await world.pass(500)
   for (let turn = 0; turn < 4; turn += 1) {
-    ACTIONS.reply(world, pane())
+    ACTIONS.reply(world)
     await world.pass(500)
   }
 }
