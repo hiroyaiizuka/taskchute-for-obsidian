@@ -54,7 +54,7 @@ test.describe("human task and linked AI routine", () => {
     await expect.poll(() => rowState(ai)).toBe("done")
     await expect.poll(() => aiRunLogStatuses(vaultDir)).toEqual({ [aiPath]: "stopped" })
     await expect.poll(() => readRunningTaskPaths(vaultDir)).toEqual([])
-    expect((await completedTaskPaths(vaultDir)).sort()).toEqual([aiPath, humanPath].sort())
+    await expect.poll(async () => (await completedTaskPaths(vaultDir)).sort()).toEqual([aiPath, humanPath].sort())
   })
 
   test("starting the AI routine and closing its run drives the human task", async ({ obsidian, home }) => {
@@ -79,7 +79,7 @@ test.describe("human task and linked AI routine", () => {
     await expect.poll(() => rowState(human)).toBe("done")
     await expect.poll(() => aiRunLogStatuses(vaultDir)).toEqual({ [aiPath]: "stopped" })
     await expect.poll(() => readRunningTaskPaths(vaultDir)).toEqual([])
-    expect((await completedTaskPaths(vaultDir)).sort()).toEqual([aiPath, humanPath].sort())
+    await expect.poll(async () => (await completedTaskPaths(vaultDir)).sort()).toEqual([aiPath, humanPath].sort())
   })
 
   test("the AI finishing its answer leaves both tasks running until the person stops them", async ({ obsidian, home }) => {
