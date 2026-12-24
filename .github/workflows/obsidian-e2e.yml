@@ -61,20 +61,30 @@ jobs:
       - name: Install deps
         run: npm ci --ignore-scripts
 
-      - name: Install a display and Japanese fonts
-        run: |
-          sudo apt-get -o Acquire::Retries=3 update -qq
-          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
-
       # Pull requests only read this cache. They see the one of their base
-      # branch, and saving 140 MB for each of them would push the other
+      # branch, and saving some 200 MB for each of them would push the other
       # workflows' caches out of the repository's limit.
-      - name: Restore Obsidian
+      - name: Restore Obsidian and the fonts
         id: obsidian
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/taskchute-e2e
           key: obsidian-e2e-${{ runner.os }}-${{ hashFiles('tests/e2e/obsidian/paths.ts', 'tests/e2e/obsidian/install.ts') }}
+
+      # The runner has the display and the libraries, but no Japanese font. The
+      # package mirror once held this step for 23 minutes, hence the limits.
+      - name: Install a Japanese font
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.cache/taskchute-e2e/fonts
+          cd ~/.cache/taskchute-e2e/fonts
+          for try in 1 2 3; do
+            # Reads the whole package, so a cut-off download does not count.
+            if dpkg-deb --contents fonts-noto-cjk_*.deb > /dev/null 2>&1; then break; fi
+            echo "Downloading fonts-noto-cjk, try $try"
+            sudo timeout 120 apt-get update -qq && timeout 120 apt-get download fonts-noto-cjk || true
+          done
+          sudo dpkg -i fonts-noto-cjk_*.deb
 
       # The home folder is a throwaway one, and the step stops if it is not.
       # --global-timeout ends a stuck run while it can still report.
@@ -104,8 +114,9 @@ jobs:
           path: e2e-results/blob
           retention-days: 1
 
-      - name: Save Obsidian
-        if: ${{ !cancelled() && github.event_name == 'push' && matrix.shard == 1 && steps.obsidian.outputs.cache-hit != 'true' }}
+      # After a green run only, so a broken download is never kept.
+      - name: Save Obsidian and the fonts
+        if: ${{ github.event_name == 'push' && matrix.shard == 1 && steps.obsidian.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/taskchute-e2e
