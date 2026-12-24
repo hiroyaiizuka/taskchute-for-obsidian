@@ -15,8 +15,9 @@
  * 5: A chat knows its project (getChatThreads, startAgentSession's project).
  * 6: ask.
  * 7: Chats with a Bot (startAgentSession's bot).
+ * 8: probeShell.
  */
-export const AI_TASK_MANAGER_API_VERSION = 7
+export const AI_TASK_MANAGER_API_VERSION = 8
 
 /** Whether a retained manager satisfies this bundle's execution contract. */
 export function speaksCurrentManagerApi(manager: object): boolean {
