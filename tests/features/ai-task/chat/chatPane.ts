@@ -308,6 +308,7 @@ export class ChatPane {
   private host(): ChatViewHost {
     return {
       app: this.app,
+      recordsFolder: () => 'TaskChute/Log',
       manager: () => this.manager,
       settings: () => ({ aiTaskEnabledHosts: ['claude'] }) as ReturnType<ChatViewHost['settings']>,
       resumeTask: async () => {
