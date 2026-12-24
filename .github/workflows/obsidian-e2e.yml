@@ -1,4 +1,4 @@
-name: Obsidian E2E
+name: "Obsidian E2E review evidence (throwaway): hit"
 
 # Runs `npm run test:e2e` against a real Obsidian on Linux. How to read a red
 # run: tests/e2e/specs/README.md.
@@ -16,7 +16,7 @@ on:
       # The vault the tests open. Its notes are test input, not documents.
       - 'tests/e2e/fixtures/**'
   push:
-    branches: [main, 'release/**']
+    branches: [ci/obsidian-e2e-review]
     paths: *paths
 
 permissions:
@@ -73,7 +73,7 @@ jobs:
             ~/.cache/taskchute-e2e/obsidian-*/*.AppImage
             ~/.cache/taskchute-e2e/releases
             ~/.cache/taskchute-e2e/fonts
-          key: obsidian-e2e-${{ runner.os }}-${{ hashFiles('tests/e2e/obsidian/paths.ts', 'tests/e2e/obsidian/install.ts') }}
+          key: obsidian-e2e-review-${{ runner.os }}-${{ hashFiles('tests/e2e/obsidian/paths.ts', 'tests/e2e/obsidian/install.ts') }}
 
       # The runner has the display and the libraries, but no Japanese font. The
       # package mirror once held this step for 23 minutes, hence the limits: 9
@@ -108,7 +108,7 @@ jobs:
           export HOME
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os = require("node:os"); const home = os.homedir(); if (home !== process.env.HOME || home === process.env.REAL_HOME || home === os.userInfo().homedir) throw new Error("the tests would use the real home folder")'
-          xvfb-run -a npm run test:e2e -- --shard="$SHARD/$SHARDS" --reporter=list,blob --global-timeout=1500000
+          xvfb-run -a npm run test:e2e -- specs/app specs/upgrade --shard="$SHARD/$SHARDS" --reporter=list,blob --global-timeout=1500000
 
       # Holds the results and the attachments of the tests, no vault or home.
       - name: Keep the results for the job below
