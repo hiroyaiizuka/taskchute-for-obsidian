@@ -914,13 +914,12 @@ describe('style regressions', () => {
     expect(composite).toMatch(/padding:\s*var\(--input-padding\);/)
   })
 
-  test('the task row is one flex line with a symmetric gutter', () => {
+  test('the task row outside the shared columns is one flex line with a symmetric gutter', () => {
     const css = styles()
     const rule = readRule(css, '.task-item {')
 
-    // A grid reserved a track whether or not anything filled it, which is how
-    // a phone ended up with a spare column to the right of the settings
-    // button. Flex gives width only to what renders.
+    // The row is a line of its own where subgrid is missing and while it
+    // follows the pointer in a drag, away from the list's columns.
     expect(rule).toMatch(/display:\s*flex;/)
     expect(rule).not.toMatch(/grid-template/)
 
