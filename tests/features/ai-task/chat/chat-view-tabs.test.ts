@@ -302,6 +302,32 @@ describe('what was pressed last is on screen', () => {
     expect(pane.screen).toBe('chat B')
   })
 
+  test('the list, though the tab of a chat is closed there and a terminal was open before', async () => {
+    await pane.press('Terminal')
+    await pane.showList()
+    await pane.press('A', 'close')
+    expect(pane.screen).toBe('list')
+  })
+
+  test.each([
+    ['another tab', ['B', 'A'], 'chat A'],
+    ['the list', ['A'], 'list'],
+  ] as const)('%s, when a terminal is closed and the chat beside it is gone', async (_what, chats, screen) => {
+    await pane.close()
+    pane.runs.clear()
+    await pane.open()
+    for (const id of [...chats].reverse()) await pane.openPast(id)
+    await pane.pick('New terminal')
+    pane.gone.add(chats[0])
+    await pane.openElsewhere('far')
+    await pane.press('Terminal')
+    await pane.changeShared([])
+    await pane.press('Terminal', 'close')
+    await settle(1000)
+    expect(pane.screen).toBe(screen)
+    expect(pane.tabs).toEqual(chats.slice(1))
+  })
+
   test('something is on screen when a chat that was pressed is gone, and the one before was closed', async () => {
     const load = pane.waits.hold('B')
     pane.gone.add('B')
