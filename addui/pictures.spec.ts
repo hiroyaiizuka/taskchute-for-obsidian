@@ -250,4 +250,38 @@ test("the add controls, before and after", async ({ obsidian, home }) => {
     ".goal-tree__row--task", ".goal-tree__toggle", ".goal-tree__add-child", ".goal-tree__add-child svg", ".goal-tree__add-task",
     ".goal-tree__add-task svg", ".goal-tree__today-button", ".goal-tree__more", ".goal-tree__name",
   ], [".goal-tree__add-child", ".goal-tree__add-task", ".goal-tree-view__create"])
+
+  if (process.env.PIECE !== "after") return
+  await look(page, LOOKS[0])
+  await go("projects")
+  const column = (status: string) => page.locator(`.project-board-column[data-status="${status}"]`)
+  const card = column("todo").locator(".project-board-card", { hasText: "メルマガ" })
+  await expect(card).toBeVisible()
+  let frame = 0
+  const film = async (hold: number) => {
+    const shot = await page.screenshot()
+    for (let i = 0; i < hold; i++) fs.writeFileSync(path.join(OUT, `film-${String(frame++).padStart(3, "0")}.png`), shot)
+  }
+  const from = (await card.boundingBox())!
+  const to = (await column("in-progress").locator(".taskchute-add-row").boundingBox())!
+  const [x0, y0, x1, y1] = [from.x + 60, from.y + from.height / 2, to.x + to.width / 2, to.y + to.height / 2]
+  await film(5)
+  await page.mouse.move(x0, y0)
+  await page.mouse.down()
+  for (let i = 1; i <= 10; i++) {
+    await page.mouse.move(x0 + ((x1 - x0) * i) / 10, y0 + ((y1 - y0) * i) / 10, { steps: 3 })
+    await film(1)
+  }
+  await page.waitForTimeout(400)
+  await film(6)
+  await page.mouse.up()
+  await expect(column("todo").locator(".project-board-card", { hasText: "メルマガ" })).toHaveCount(0)
+  await page.waitForTimeout(500)
+  await film(3)
+  const list = column("in-progress").locator(".project-board-column__cards")
+  const more = list.locator(".project-board-column__load-more")
+  if ((await more.count()) > 0) await more.click()
+  await list.locator(".project-board-card", { hasText: "メルマガ" }).scrollIntoViewIfNeeded()
+  await page.waitForTimeout(400)
+  await film(8)
 })

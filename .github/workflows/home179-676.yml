@@ -1,5 +1,5 @@
-name: Home179 LEV-676 open beside
-# The split-right specs on Linux and macOS, and pictures before and after.
+name: Home179 LEV-677 on macOS
+# The specs of the add buttons, the project cards and the action dialog on macOS.
 # A throwaway vault with made-up notes and a local page only: no secrets.
 on:
   push:
@@ -15,11 +15,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15-intel]
-        side: [before, after]
+        os: [macos-15-intel]
+        side: [after]
     env:
       SIDE: ${{ matrix.side }}
-      SUBJECT: ${{ matrix.side == 'before' && 'cb7457ab5668dfaff3cf18cd8b6d4d0d84e6d2db' || '516e50e643fb8802b0fd3f30b067a831e71de243' }}
+      SUBJECT: ${{ matrix.side == 'before' && 'cb7457ab5668dfaff3cf18cd8b6d4d0d84e6d2db' || '29f89c1b55bc3b21900883d695e577b9d878401d' }}
       TZ: Asia/Tokyo
     defaults:
       run:
@@ -72,11 +72,10 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
-          cp "$GITHUB_WORKSPACE/scene/lev676/shots.spec.ts" tests/e2e/specs/today/lev676-shots.spec.ts
           perl -pi -e 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
           grep -F '"--use-mock-keychain"' tests/e2e/obsidian/launch.ts
           export SHOTS_OUT="$GITHUB_WORKSPACE/out" SHOTS_ATOM="$GITHUB_WORKSPACE/atom/obsidian.css"
-          files=(specs/today/lev676-shots.spec.ts specs/today/run-task-actions.spec.ts)
+          files=(specs/app/add-row-to-list.spec.ts specs/projects/move-project-card.spec.ts specs/projects/project-screen.spec.ts specs/recipes/reorder-steps.spec.ts specs/today/run-task-actions.spec.ts)
           if [ "$SIDE" = after ]; then files+=(specs/today/open-action-page-beside-list.spec.ts); fi
           run=(npm run test:e2e -- "${files[@]}" --grep-invert probe --reporter=list)
           if [ "$RUNNER_OS" = Linux ]; then run=(xvfb-run -a --server-args="-screen 0 1600x1000x24" "${run[@]}"); fi
@@ -84,7 +83,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: lev676-${{ matrix.side }}-${{ matrix.os }}
+          name: lev677-${{ matrix.side }}-${{ matrix.os }}
           path: |
             out/**
             subject/run.log

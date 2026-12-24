@@ -17,11 +17,9 @@ jobs:
       matrix:
         include:
           - piece: before
-            subject: 1b4c5043ba3c2bdff5f80337cc91f4126ecd6ffc
+            subject: 516e50e643fb8802b0fd3f30b067a831e71de243
           - piece: after
-            subject: 12e651dd02c638debcf4bbbbc6d4eb13c9f3856c
-          - piece: specs
-            subject: 12e651dd02c638debcf4bbbbc6d4eb13c9f3856c
+            subject: 29f89c1b55bc3b21900883d695e577b9d878401d
     env:
       PIECE: ${{ matrix.piece }}
       SUBJECT: ${{ matrix.subject }}
