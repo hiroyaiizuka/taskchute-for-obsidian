@@ -1,0 +1,61 @@
+name: Home179 LEV-706 start on the next day with the chat left open
+# What the start button of today's row does while the AI of the day before is still open, in a real Obsidian.
+# A throwaway vault with made-up notes and a fake AI only: no secrets, no real AI.
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [.github/workflows/home179-706-play.yml, lev706-play/**]
+permissions:
+  contents: read
+jobs:
+  ubuntu:
+    name: ${{ matrix.piece }} ${{ matrix.obsidian }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The version people have now: its AI is a terminal under the list.
+          - { piece: v3113, kind: terminal, obsidian: "1.16.2", sha: af9ccf03f60cd68bf530e72046856792d91b1314 }
+          - { piece: v320, kind: chat, obsidian: "1.16.2", sha: ff1a6d3ddbf0794729691d677420ff97ce2a4886 }
+          - { piece: v515, kind: chat, obsidian: "1.16.2", sha: 6693a665da9eb9ca08a3d92893896b3f5957c833 }
+    env:
+      PIECE: ${{ matrix.piece }}
+      KIND: ${{ matrix.kind }}
+      SHA: ${{ matrix.sha }}
+      TASKCHUTE_E2E_OBSIDIAN_VERSION: ${{ matrix.obsidian }}
+      TZ: Asia/Tokyo
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run
+        run: bash scene/lev706-play/run.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev706-play-${{ matrix.piece }}
+          path: |
+            out/**
+            subject/e2e-results/output/**/*.png
+            subject/e2e-results/output/**/error-context.md
+          retention-days: 14
+          if-no-files-found: warn
