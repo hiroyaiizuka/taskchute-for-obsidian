@@ -1,0 +1,71 @@
+name: Home179 LEV-540 keep the timer of an AI task when Obsidian closes
+# Today's lists before and after Obsidian is reloaded, closed or killed while an AI task is timed, in a real Obsidian.
+# A throwaway vault with made-up notes and a fake AI only: no secrets, no real AI.
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [.github/workflows/home179-540.yml, lev540/**]
+permissions:
+  contents: read
+env:
+  # release/3.2.0 with 3.1.13 and the start of AI tasks on no screen (LEV-689).
+  BASE: b234fbaf3bd81d5564710822327e2aaa208385a5
+jobs:
+  ubuntu:
+    name: ${{ matrix.piece }} ${{ matrix.group }} ${{ matrix.obsidian }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { piece: base, group: pictures, obsidian: "1.16.2" }
+          - { piece: fix, group: pictures, obsidian: "1.13.7" }
+          - { piece: fix, group: pictures, obsidian: "1.16.2" }
+          - { piece: fix, group: product, obsidian: "1.13.7" }
+          - { piece: fix, group: product, obsidian: "1.16.2" }
+          - { piece: fix, group: existing-1, obsidian: "1.16.2" }
+          - { piece: fix, group: existing-2, obsidian: "1.16.2" }
+          - { piece: fix, group: existing-3, obsidian: "1.16.2" }
+          - { piece: fix, group: unit, obsidian: "1.13.7" }
+          # The tests of the change on the code without it: red is right here.
+          - { piece: reverted, group: product, obsidian: "1.16.2" }
+    env:
+      PIECE: ${{ matrix.piece }}
+      GROUP: ${{ matrix.group }}
+      TASKCHUTE_E2E_OBSIDIAN_VERSION: ${{ matrix.obsidian }}
+      TZ: Asia/Tokyo
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.BASE }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run
+        run: bash scene/lev540/run.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev540-${{ matrix.piece }}-${{ matrix.group }}-${{ matrix.obsidian }}
+          path: |
+            out/**
+            subject/e2e-results/output/**/*.png
+            subject/e2e-results/output/**/error-context.md
+          retention-days: 14
+          if-no-files-found: warn
