@@ -1,4 +1,4 @@
-name: "Obsidian E2E review evidence (throwaway): noresult"
+name: "Obsidian E2E review evidence (throwaway): timeout"
 
 # Runs `npm run test:e2e` against a real Obsidian on Linux. How to read a red
 # run: tests/e2e/specs/README.md.
@@ -47,10 +47,6 @@ jobs:
         shard: [1, 2]
 
     steps:
-      - name: Break the second shard
-        if: ${{ matrix.shard == 2 }}
-        run: exit 1
-
       - name: Checkout
         uses: actions/checkout@v7
         with:
@@ -112,7 +108,7 @@ jobs:
           export HOME
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os = require("node:os"); const home = os.homedir(); if (home !== process.env.HOME || home === process.env.REAL_HOME || home === os.userInfo().homedir) throw new Error("the tests would use the real home folder")'
-          xvfb-run -a npm run test:e2e -- specs/app specs/upgrade --shard="$SHARD/$SHARDS" --reporter=list,blob --global-timeout=1500000
+          xvfb-run -a npm run test:e2e -- specs/today --shard="$SHARD/$SHARDS" --reporter=list,blob --global-timeout=45000
 
       # Holds the results and the attachments of the tests, no vault or home.
       - name: Keep the results for the job below
