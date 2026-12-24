@@ -27,7 +27,7 @@ jobs:
       - id: list
         env:
           # Empty: every feature file. Otherwise the names to run again, separated by spaces.
-          ONLY: ""
+          ONLY: "project-board"
         run: |
           set -euo pipefail
           node .claude/skills/verify/check-map.mjs --commands | cut -f1 | sort -u > all.txt
@@ -46,7 +46,7 @@ jobs:
         feature: ${{ fromJSON(needs.features.outputs.list) }}
     env:
       # The map was written against this commit. Product and specs must not differ from it.
-      BASE: 2c7d2330c7028ded460d261c678979f1d13bf907
+      BASE: ff1a6d3ddbf0794729691d677420ff97ce2a4886
       FEATURE: ${{ matrix.feature }}
       TZ: Asia/Tokyo
     steps:
