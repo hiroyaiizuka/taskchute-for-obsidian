@@ -6,6 +6,7 @@ import ScheduledTimeModal from '../modals/ScheduledTimeModal'
 import { createTimePicker } from './TimePickerFactory'
 import { resolveStopTimeDate } from '@/utils/resolveStopTimeDate'
 import type { ScopedTranslator } from '@/i18n'
+import { timerSaveErrorMessage } from '@/features/core/services/RunningTasksService'
 
 export interface TaskTimeControllerHost {
   tv: ScopedTranslator<'taskChuteView'>
@@ -18,7 +19,8 @@ export interface TaskTimeControllerHost {
     saveTaskLog: (inst: TaskInstance, durationSec: number, options?: { preserveProject?: boolean }) => Promise<void>
   }
   calculateCrossDayDuration: (start?: Date, stop?: Date) => number
-  saveRunningTasksState: () => Promise<void>
+  captureAiStop?: (inst: TaskInstance) => () => Promise<void>
+  saveRunningTasksState: (next: TaskInstance | undefined, previous: TaskInstance) => Promise<void>
   stopInstance: (inst: TaskInstance, stopTime?: Date) => Promise<void>
   confirmStopNextDay: () => Promise<boolean>
   setCurrentInstance: (inst: TaskInstance | null) => void
@@ -284,6 +286,8 @@ export default class TaskTimeController {
     const wasRunning = previousState === 'running'
     try {
       const displayTitle = this.host.getInstanceDisplayTitle(inst)
+      const stopAi = wasRunning ? this.host.captureAiStop?.(inst) : undefined
+      await this.host.saveRunningTasksState(undefined, inst)
       inst.state = 'idle'
       inst.startTime = undefined
       inst.stopTime = undefined
@@ -291,13 +295,13 @@ export default class TaskTimeController {
       inst.focusLevel = undefined
       inst.energyLevel = undefined
       inst.estimatedMinutes = undefined
+      if (stopAi) await stopAi()
       await this.host.onInstanceResetToIdle?.(inst, { wasRunning, previousState })
 
       if (inst.instanceId) {
         await this.host.removeTaskLogForInstanceOnCurrentDate(inst.instanceId, inst.task?.taskId)
       }
 
-      await this.host.saveRunningTasksState()
       this.host.renderTaskList()
 
       if (!options.quiet) {
@@ -337,6 +341,18 @@ export default class TaskTimeController {
     await this.updateInstanceTimes(inst, startStr, stopStr)
   }
 
+  private async persistTimerChange(inst: TaskInstance, next?: TaskInstance): Promise<boolean> {
+    try {
+      await this.host.saveRunningTasksState(next, inst)
+      return true
+    } catch (error) {
+      console.error('[TaskTimeController] Timer change failed', error)
+      new Notice(timerSaveErrorMessage((key, fallback) => this.host.tv(key, fallback), error)
+        ?? this.host.tv('notices.runningTaskSaveFailed', 'Failed to save running task'))
+      return false
+    }
+  }
+
   private async updateInstanceTimes(
     inst: TaskInstance,
     startStr: string,
@@ -346,6 +362,8 @@ export default class TaskTimeController {
     const displayTitle = this.host.getInstanceDisplayTitle(inst)
     const wasRunning = inst.state === 'running'
     const wasDone = inst.state === 'done'
+    const stopAi = wasRunning ? this.host.captureAiStop?.(inst) : undefined
+    if (wasRunning && !await this.persistTimerChange(inst)) return
     if (inst.state === 'idle' || inst.state === 'running') inst.state = 'done'
     const base = inst.startTime || this.cloneCurrentDate()
     const [sh, sm] = startStr.split(':').map((n) => parseInt(n, 10))
@@ -379,18 +397,11 @@ export default class TaskTimeController {
     let lifecycleError: unknown
     if (wasRunning) {
       try {
-        await this.host.saveRunningTasksState()
+        if (stopAi) await stopAi()
+        await this.host.onInstanceStopped?.(inst)
       } catch (error) {
         lifecycleFailed = true
         lifecycleError = error
-      }
-      try {
-        await this.host.onInstanceStopped?.(inst)
-      } catch (error) {
-        if (!lifecycleFailed) {
-          lifecycleFailed = true
-          lifecycleError = error
-        }
       }
     }
 
@@ -418,15 +429,15 @@ export default class TaskTimeController {
     const displayTitle = this.host.getInstanceDisplayTitle(inst)
     const base = inst.startTime || this.cloneCurrentDate()
     const [sh, sm] = startStr.split(':').map((n) => parseInt(n, 10))
-    inst.startTime = new Date(base.getFullYear(), base.getMonth(), base.getDate(), sh, sm, 0, 0)
-
-    const newSlot = this.host.getSectionConfig().getSlotFromTime(startStr)
-    if (inst.slotKey !== newSlot) {
-      inst.slotKey = newSlot
+    const startTime = new Date(base.getFullYear(), base.getMonth(), base.getDate(), sh, sm, 0, 0)
+    const slotKey = this.host.getSectionConfig().getSlotFromTime(startStr)
+    if (!await this.persistTimerChange(inst, { ...inst, startTime, slotKey })) return
+    inst.startTime = startTime
+    if (inst.slotKey !== slotKey) {
+      inst.slotKey = slotKey
       this.host.persistSlotAssignment(inst)
     }
 
-    await this.host.saveRunningTasksState()
     this.host.renderTaskList()
     new Notice(
       this.host.tv('notices.runningStartUpdated', 'Updated start time for "{title}"', {
@@ -448,23 +459,25 @@ export default class TaskTimeController {
     if (inst.state !== 'done' && inst.state !== 'idle') return
     const displayTitle = this.host.getInstanceDisplayTitle(inst)
 
-    if (inst.state !== 'idle' && inst.instanceId) {
-      // A timer moved to another board still logged its stop on the start day.
-      await this.host.removeTaskLogForInstanceOnCurrentDate(inst.instanceId, inst.task?.taskId, inst.startTime)
-    }
-
-    inst.state = 'running'
-    inst.startTime = startTime
-    inst.stopTime = undefined
-
     const pad = (value: number) => String(value).padStart(2, '0')
-    const newSlot = this.host
+    const slotKey = this.host
       .getSectionConfig()
       .getSlotFromTime(`${pad(startTime.getHours())}:${pad(startTime.getMinutes())}`)
-    if (inst.slotKey !== newSlot) {
-      inst.slotKey = newSlot
-      this.host.persistSlotAssignment(inst)
+    const next: TaskInstance = { ...inst, state: 'running', startTime, stopTime: undefined, slotKey }
+    if (!await this.persistTimerChange(inst, next)) return
+    if (inst.state === 'done' && inst.instanceId) {
+      // A timer moved to another board still logged its stop on the start day.
+      try {
+        await this.host.removeTaskLogForInstanceOnCurrentDate(inst.instanceId, inst.task?.taskId, inst.startTime)
+      } catch (error) {
+        await this.persistTimerChange(next)
+        throw error
+      }
     }
+
+    const changedSlot = inst.slotKey !== slotKey
+    Object.assign(inst, next)
+    if (changedSlot) this.host.persistSlotAssignment(inst)
 
     const viewDate = this.host.getCurrentDate()
     const isTodayView = this.isSameDay(viewDate, new Date())
@@ -472,30 +485,7 @@ export default class TaskTimeController {
       this.host.setCurrentInstance(inst)
     }
 
-    let persistenceFailed = false
-    let persistenceError: unknown
-    try {
-      await this.host.saveRunningTasksState()
-    } catch (error) {
-      persistenceFailed = true
-      persistenceError = error
-    }
-
-    let lifecycleFailed = false
-    let lifecycleError: unknown
-    try {
-      await this.host.onInstanceStarted?.(inst)
-    } catch (error) {
-      lifecycleFailed = true
-      lifecycleError = error
-    }
-
-    // Once the human task has transitioned to running, linkage must observe
-    // that transition even if running-state persistence fails. Preserve the
-    // original rejection contract after the lifecycle hook has run.
-    if (persistenceFailed) throw persistenceError
-    if (lifecycleFailed) throw lifecycleError
-
+    await this.host.onInstanceStarted?.(inst)
     this.host.renderTaskList()
 
     if (isTodayView) {

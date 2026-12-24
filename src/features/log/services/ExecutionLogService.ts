@@ -20,6 +20,7 @@ import {
 } from './ExecutionLogDeltaWriter';
 import { RecordsRebuilder, type RecordsRebuildStats } from './RecordsRebuilder';
 import { LogReconciler } from './LogReconciler';
+import { MonthSyncCoordinator } from './MonthSyncCoordinator';
 import {
   buildExecutionEntryKey,
   parseDeltaFilePath,
@@ -226,6 +227,10 @@ export class ExecutionLogService {
       return;
     }
 
+    await MonthSyncCoordinator.withRenameLock(() => this.renameLogEntries(normalizedOld, normalizedNew));
+  }
+
+  private async renameLogEntries(normalizedOld: string, normalizedNew: string): Promise<void> {
     const snapshotsByMonth = new Map<string, MonthSnapshotSource>();
     const logBase = this.plugin.pathManager.getLogDataPath();
     const files = this.collectLogFiles();
@@ -308,7 +313,7 @@ export class ExecutionLogService {
           dateKey: target.dateKey,
           entry: updatedEntry,
           operation: 'upsert',
-        });
+        }, 'rename');
         renamedKeys.add(key);
         appended += 1;
       }
@@ -522,14 +527,14 @@ export class ExecutionLogService {
     dateKey: string;
     entry: ExecutionLogDeltaPayloadEntry;
     operation?: ExecutionLogDeltaOperation;
-  }): Promise<void> {
+  }, source?: 'rename'): Promise<void> {
     try {
       await this.deltaWriter.appendEntry({
         monthKey: payload.monthKey,
         dateKey: payload.dateKey,
         entry: payload.entry,
         operation: payload.operation,
-      });
+      }, source);
     } catch (error) {
       console.warn('[ExecutionLogService] Failed to append delta record', error);
     }
