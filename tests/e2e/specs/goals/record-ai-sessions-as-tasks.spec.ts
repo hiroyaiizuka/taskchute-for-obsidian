@@ -322,7 +322,7 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     await expect(list.locator(".ai-chat__row:visible")).toHaveCount(1)
     await page.screenshot({ path: testInfo.outputPath("chats-of-a-goal.png") })
 
-    await goal.getByRole("button", { name: "New chat" }).click()
+    await goal.getByRole("button", { name: "New chat", exact: true }).click()
     await expect(page.locator(".menu .menu-item-title")).toHaveText(["Brainstorm", "Advance"])
     await page.locator(".menu .menu-item", { hasText: "Advance" }).click()
     await expect.poll(() => agent.messages().length, { timeout: 30_000 }).toBe(2)

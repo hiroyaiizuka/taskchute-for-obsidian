@@ -12464,7 +12464,8 @@ button.goals-view__to-tree:hover {
   align-items: center;
   justify-content: space-between;
   min-height: 28px;
-  padding: 0 var(--size-4-2);
+  /* Its + is above those of the groups. */
+  padding: 0 0 0 var(--size-4-2);
   color: var(--text-muted);
   font-size: var(--font-ui-small);
 }
