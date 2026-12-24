@@ -1,8 +1,12 @@
 import { DayComment, DayState, DeletedInstance, HiddenRoutine, DayStateServiceAPI, RecipeProgressEntry } from '../types';
-import { generateCommentId, visibleComments } from './dayState/comments';
+import { generateCommentId, mergeDayComments, visibleComments } from './dayState/comments';
 import { renamePathsInDayState } from './dayState/pathRename';
 import { DayStateUnreadableError } from './dayState/DayStateUnreadableError';
 import { getEffectiveDeletedAt, isDeleted as isDeletedEntry, isHidden as isHiddenEntry, isLegacyDeletionEntry, mergeDeletedInstances } from './dayState/conflictResolver';
+import { sleepWithStableTimer } from '../utils/stableTimer';
+
+/** A save takes milliseconds. Past this, a day is read without it, so a save that never ends does not keep the list from loading. */
+const SAVE_WAIT_LIMIT_MS = 3_000;
 
 export interface DayStateStoreServiceOptions {
   dayStateService: DayStateServiceAPI;
@@ -65,6 +69,9 @@ export class DayStateStoreService {
     }
 
     const generation = this.cacheGeneration;
+    // Until the month's saves end, the file may lack what was just written.
+    const saving = cached ? undefined : this.monthOperationQueues.get(key.slice(0, 7));
+    if (saving) await Promise.race([saving, sleepWithStableTimer(SAVE_WAIT_LIMIT_MS)]);
     const loaded = cached ?? (await this.options.dayStateService.loadDay(this.options.parseDateString(key)));
     if (generation !== this.cacheGeneration) {
       return this.ensure(key, makeCurrent);
@@ -516,6 +523,9 @@ export class DayStateStoreService {
           this.options.parseDateString(dateKey),
         );
         const syncedState = this.cloneState(this.normalizeState(loaded));
+        // Comments written since the merged days were taken are not in the file yet.
+        const live = this.cache.get(dateKey)?.comments;
+        if (live) syncedState.comments = mergeDayComments(syncedState.comments, live).merged;
         this.cache.set(dateKey, syncedState);
         if (this.currentKey === dateKey) {
           this.currentState = syncedState;
