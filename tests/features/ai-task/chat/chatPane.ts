@@ -9,6 +9,7 @@ import type { PassedNote } from '@/features/ai-task/chat/ChatThreadStore'
 import type { SharedChat, SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import type { AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
+import { getAiQuotas } from '@/features/ai-task/quota/AiQuotas'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import { ChatView, type ChatViewHost } from '@/features/ai-task/ui/chat/ChatView'
 
@@ -153,6 +154,11 @@ export class ChatPane {
     return Array.from(this.view.contentEl.querySelectorAll<HTMLElement>('.ai-chat__to-terminal'))
   }
 
+  /** What is said to be left of the AI's plan, over the box of the chat. */
+  get left(): string | null | undefined {
+    return this.view.contentEl.querySelector('.ai-chat__body .ai-chat__quota')?.textContent
+  }
+
   // --- what the person does ---
 
   async press(tab: string, what: 'button' | 'close' = 'button'): Promise<void> {
@@ -226,6 +232,12 @@ export class ChatPane {
     if (!record) throw new Error(`No run ${id}`)
     Object.assign(record, changes)
     this.tell(record)
+    await settle(400)
+  }
+
+  /** An agent tells how much of the plan is used up, in percent. */
+  async use(usedPercent: number): Promise<void> {
+    getAiQuotas(app).set('claude', { pools: [{ poolId: 'plan', state: 'available', meters: [{ meterId: 'week', window: 'P7D', usedPercent }] }] })
     await settle(400)
   }
 
@@ -462,7 +474,8 @@ export function fakeObsidian(shared: Record<string, unknown>): Record<string, un
     disconnect = (): void => undefined
   }
   class ItemView {
-    readonly contentEl = document.body.createDiv()
+    readonly containerEl = document.body.createDiv()
+    readonly contentEl = this.containerEl.createDiv()
     private readonly cleanups: (() => void)[] = []
     readonly addChild = <T>(child: T): T => child
     readonly removeChild = <T>(child: T): T => child
@@ -474,7 +487,7 @@ export function fakeObsidian(shared: Record<string, unknown>): Record<string, un
     }
     unload(): void {
       for (const cleanup of this.cleanups) cleanup()
-      this.contentEl.remove()
+      this.containerEl.remove()
     }
   }
   class Menu {

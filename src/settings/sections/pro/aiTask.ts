@@ -179,6 +179,7 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
           })
         }
 
+        const quotaEl = textEl.createDiv({ cls: "taskchute-ai-agent-row__sub", attr: { "data-ai-quota": agent.id } })
         const actionsEl = textEl.createDiv({ cls: "taskchute-ai-agent-row__actions" })
 
         const checkButton = mainEl.createEl("button", {
@@ -307,7 +308,7 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
           text: t(agent.pathSetting.desc.key, agent.pathSetting.desc.fallback),
         })
         const itemsEl = drawerEl.createDiv({ cls: "taskchute-ai-agent-row__setup" })
-        setupRows.set(agent.id, { statusEl, actionsEl, itemsEl, checkButton })
+        setupRows.set(agent.id, { statusEl, quotaEl, actionsEl, itemsEl, checkButton })
 
         const setDrawerOpen = (nextOpen: boolean): void => {
           drawerOverrides.set(agent.id, nextOpen)

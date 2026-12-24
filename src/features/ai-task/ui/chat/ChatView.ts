@@ -15,9 +15,11 @@ import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import type { AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
 import type { AiRunRecord, AiTaskHost } from '@/features/ai-task/types'
 import { getEnabledAiHosts, resolveDefaultAiHost } from '@/features/ai-task/config/enabledAgents'
+import { getAiQuotas } from '@/features/ai-task/quota/AiQuotas'
 import { createIconSpan } from '@/ui/icons'
 import { runTabLabel, runTabTooltip } from '../runTabLabel'
 import { hasUnseen, visibleText } from '../visibleText'
+import { ChatQuota } from './ChatQuota'
 import { AcpSetupModal } from '../setup/AcpSetupModal'
 import { FoldedProjects } from './foldedProjects'
 import { interruptedCard, setupCard, signInCard, type ChatCardHost } from './ChatCards'
@@ -155,7 +157,7 @@ export class ChatView extends ItemView {
   /** The chat of another device on screen, instead of `shown`. */
   private elsewhere: SharedChat | null = null
   /** What is on screen of `conversation`. */
-  private screen: { messages: ChatMessages; composer: ChatComposer; queueEl: HTMLElement; drawnStart: string | null; drawnEnd: string } | null = null
+  private screen: { messages: ChatMessages; composer: ChatComposer; queueEl: HTMLElement; quota: ChatQuota; drawnStart: string | null; drawnEnd: string } | null = null
   private manager: AiTaskManager | undefined
   private unwatchManager: (() => void) | null = null
   private unwatchConversation: (() => void) | null = null
@@ -250,6 +252,7 @@ export class ChatView extends ItemView {
       this.followElsewhere()
     })
     if (unwatchShared) this.register(unwatchShared)
+    this.register(getAiQuotas(this.host.app).onChange(() => this.scheduleDraw()))
     this.watchManager()
     this.showList()
     await this.list.refresh()
@@ -1120,6 +1123,7 @@ export class ChatView extends ItemView {
     this.chatTab = null
     this.elsewhere = null
     this.chatEl.empty()
+    this.containerEl.removeClass('has-quota')
   }
 
   private buildChat(conversation: ChatConversation): void {
@@ -1128,8 +1132,9 @@ export class ChatView extends ItemView {
     const messages = this.addChild(new ChatMessages(this.chatEl, this.host.app, conversation, drawBlock, toTerminal))
     const bottom = this.chatEl.createDiv({ cls: 'ai-chat__bottom' })
     const queueEl = bottom.createDiv({ cls: 'ai-chat__queue' })
+    const quota = new ChatQuota(bottom, getAiQuotas(this.host.app))
     const composer = new ChatComposer(bottom, this.composerOptions(conversation))
-    this.screen = { messages, composer, queueEl, drawnStart: null, drawnEnd: '' }
+    this.screen = { messages, composer, queueEl, quota, drawnStart: null, drawnEnd: '' }
   }
 
   private shownOrigin(): ChatOrigin {
@@ -1250,6 +1255,7 @@ export class ChatView extends ItemView {
     screen.messages.render()
     this.drawQueue(conversation, screen.queueEl)
     this.drawEnd(conversation)
+    this.containerEl.toggleClass('has-quota', screen.quota.draw(conversation))
     screen.composer.setOptions(this.composerOptions(conversation))
     screen.messages.follow()
   }

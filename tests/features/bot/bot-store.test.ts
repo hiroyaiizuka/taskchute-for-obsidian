@@ -1,4 +1,5 @@
-import { BotNameTakenError, BotStore } from '@/features/bot/BotStore'
+import { BotNameTakenError, BotStore, JobNameTakenError } from '@/features/bot/BotStore'
+import { originalJobs } from '@/features/bot/botJobs'
 import { DEFAULT_BOT_SCHEDULE } from '@/features/bot/botSchedule'
 import { BotVault } from './botVault'
 
@@ -30,7 +31,8 @@ describe('the rooms of the Bots', () => {
     const elsewhere = new BotStore(vault.app, vault.paths)
     await elsewhere.reload()
     expect(elsewhere.bots).toEqual([bot])
-    expect(bot).toMatchObject({ name: 'Bot 1', projects: [COURSE], archived: false, schedule: DEFAULT_BOT_SCHEDULE })
+    expect(bot).toMatchObject({ name: 'Bot 1', projects: [COURSE], archived: false, hasJobNotes: true })
+    expect(bot.jobs).toEqual(originalJobs().map((job) => ({ ...job, path: `${BOTS}/Bot 1/schedules/${job.name}.md` })))
   })
 
   test('a name is taken in any case, but not by itself', async () => {
@@ -66,9 +68,9 @@ describe('the rooms of the Bots', () => {
     const { vault, store, bot } = await setUp()
     vault.write(`${BOTS}/Bot 1/bot.json`, JSON.stringify({ ...settingsOf(vault, 'Bot 1'), later: 'kept' }))
 
-    await store.setJob(bot, 'memory', { ...bot.schedule.memory, on: true })
+    await store.setArchived(bot, true)
 
-    expect(settingsOf(vault, 'Bot 1')).toMatchObject({ later: 'kept', schedule: { memory: { on: true }, patrol: { on: true } } })
+    expect(settingsOf(vault, 'Bot 1')).toMatchObject({ later: 'kept', archived: true })
   })
 
   test('its projects are followed when they or their folder are renamed', async () => {
@@ -103,6 +105,94 @@ describe('the rooms of the Bots', () => {
 
     expect(store.bots).toEqual([])
     expect(vault.text(vault.only(ITEMS))).toContain('status: canceled')
+  })
+})
+
+describe('its schedules', () => {
+  const JOBS = `${BOTS}/Bot 1/schedules`
+  const old = { ...DEFAULT_BOT_SCHEDULE, patrol: { on: false, days: [1], times: ['07:30'] } }
+
+  /** As a plugin of before made it: the schedules are in bot.json. */
+  async function setUpOld() {
+    const made = await setUp()
+    for (const job of made.bot.jobs) await made.vault.app.fileManager.trashFile(made.vault.app.vault.getAbstractFileByPath(job.path!)!)
+    const settings = { ...settingsOf(made.vault, 'Bot 1'), schemaVersion: 1, schedule: old }
+    made.vault.write(`${BOTS}/Bot 1/bot.json`, JSON.stringify(settings))
+    await made.store.reload()
+    return { ...made, bot: made.store.bot(made.bot.id)! }
+  }
+
+  test('those of bot.json are only read, until they become notes on the computer the Bots work on', async () => {
+    const { vault, store, bot } = await setUpOld()
+    expect(bot.jobs[0]).toMatchObject({ id: 'patrol', ...old.patrol, path: null })
+    expect([...vault.texts.keys()].filter((path) => path.startsWith(JOBS))).toEqual([])
+
+    await store.settleJobs(bot.id)
+    await store.settleJobs(bot.id)
+
+    const { jobs } = store.bot(bot.id)!
+    expect(jobs.map(({ id }) => id)).toEqual(['patrol', 'meeting', 'memory'])
+    expect(jobs[0]).toMatchObject({ ...old.patrol, path: `${JOBS}/${jobs[0].name}.md` })
+    expect(jobs[2].kind).toBe('memory')
+    // A plugin of before goes on reading its own.
+    expect(settingsOf(vault, 'Bot 1')).toMatchObject({ schemaVersion: 2, schedule: old })
+  })
+
+  test('changed by hand before that, they become notes too', async () => {
+    const { store, bot } = await setUpOld()
+    await store.changeJob(bot, bot.jobs[0], { on: true })
+    expect(store.bot(bot.id)?.jobs.map(({ on }) => on)).toEqual([true, true, false])
+  })
+
+  test('one is added, given another name and deleted, and what else its note says stays', async () => {
+    const { vault, store, bot } = await setUp()
+    const input = { name: 'Friday', prompt: 'Write what was done.', on: true, days: [5], times: ['17:00'] }
+    await store.addJob(bot, input)
+    await expect(store.addJob(bot, { ...input, name: 'friday' })).rejects.toBeInstanceOf(JobNameTakenError)
+    const added = store.bot(bot.id)!.jobs[3]
+    expect(added).toMatchObject({ ...input, kind: 'look', problem: null })
+    expect(vault.text(`${JOBS}/Friday.md`)).toContain('days:\n  - fri\n')
+
+    vault.write(`${JOBS}/Friday.md`, vault.text(`${JOBS}/Friday.md`).replace('enabled: true', 'enabled: true\ntags: mine'))
+    await expect(store.changeJob(bot, added, { name: added.name, prompt: '' })).resolves.toBeUndefined()
+    await expect(store.changeJob(bot, added, { name: bot.jobs[0].name })).rejects.toBeInstanceOf(JobNameTakenError)
+    await store.changeJob(bot, added, { name: 'Weekend', days: [6], prompt: 'Rest.' })
+    expect(vault.text(`${JOBS}/Weekend.md`)).toContain('tags: mine')
+    expect(store.bot(bot.id)!.jobs[3]).toMatchObject({ id: added.id, name: 'Weekend', days: [6], prompt: 'Rest.' })
+
+    await store.removeJob(bot, store.bot(bot.id)!.jobs[0])
+    await store.settleJobs(bot.id)
+    expect(store.bot(bot.id)!.jobs.map(({ id }) => id)).toEqual(['meeting', 'memory', added.id])
+  })
+
+  test('one written by hand gets its id; a copy and one without a time are not run', async () => {
+    const { vault, store, bot } = await setUp()
+    vault.add(`${JOBS}/By hand.md`, '---\nenabled: true\ndays: [Monday, fri]\ntimes: "8:05"\n---\nLook at the mail.\n')
+    vault.add(`${JOBS}/Later.md`, 'Only words so far')
+    vault.add(`${JOBS}/${bot.jobs[0].name} 1.md`, vault.text(bot.jobs[0].path!))
+    await store.reload()
+    await store.settleJobs(bot.id)
+
+    const of = (name: string) => store.bot(bot.id)!.jobs.find((job) => job.name === name)!
+    expect(of('By hand')).toMatchObject({ on: true, days: [1, 5], times: ['08:05'], prompt: 'Look at the mail.', problem: null })
+    expect(of('By hand').id).toMatch(/^job-/)
+    expect(of('Later')).toMatchObject({ id: '', prompt: 'Only words so far', problem: 'times' })
+    expect(vault.text(`${JOBS}/Later.md`)).toBe('Only words so far')
+    expect(of(`${bot.jobs[0].name} 1`).problem).toBe('sameId')
+    expect(of(bot.jobs[0].name).problem).toBeNull()
+  })
+
+  test('what was agreed on in a chat is done at once', async () => {
+    const { store, bot } = await setUp()
+    const [patrol, meeting] = bot.jobs
+    const after = { name: patrol.name, prompt: 'Look.', on: true, days: [2], times: ['10:00'] }
+    await store.applyJobChanges(bot, [
+      { id: meeting.id, before: meeting, after: null },
+      { id: patrol.id, before: patrol, after },
+      { id: null, before: null, after },
+    ])
+    expect(store.bot(bot.id)!.jobs.map(({ name }) => name)).toEqual([patrol.name, bot.jobs[2].name, `${patrol.name} 2`])
+    expect(store.bot(bot.id)!.jobs[0]).toMatchObject(after)
   })
 })
 

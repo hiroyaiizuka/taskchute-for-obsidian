@@ -1,6 +1,6 @@
 import { plain, readJsonObject, textOf } from '@/utils/aiAnswer'
 import { formatDate } from '@/utils/date'
-import { BOT_RULES, MAX_CARDS, MAX_MEMORY, MAX_OPTION, MAX_SUGGESTIONS, type BotRule } from './botPrompt'
+import { MAX_CARDS, MAX_MEMORY, MAX_OPTION, MAX_REPORT, MAX_SUGGESTIONS } from './botPrompt'
 import type { DigestTarget } from './botDigest'
 import type { NewBotItem, NewBotSuggestion } from './BotStore'
 import { targetOf, type BotItem, type BotSuggestion } from './botTypes'
@@ -12,6 +12,8 @@ const MAX_TEXT = 200
 export interface LookAroundResult {
   cards: Omit<NewBotItem, 'bot'>[]
   suggestions: NewBotSuggestion[]
+  /** What it wrote, when it was asked for a text. */
+  report: string
 }
 
 /**
@@ -20,15 +22,16 @@ export interface LookAroundResult {
  */
 export function readLookAround(
   answer: string,
-  known: { targets: ReadonlyMap<string, DigestTarget>; items: readonly BotItem[]; suggestions: readonly BotSuggestion[]; now: Date },
+  known: { job: string; targets: ReadonlyMap<string, DigestTarget>; items: readonly BotItem[]; suggestions: readonly BotSuggestion[]; now: Date },
 ): LookAroundResult | null {
   const value = readJsonObject(answer)
-  if (!value || (!Array.isArray(value['cards']) && !Array.isArray(value['suggestions']))) return null
+  const report = typeof value?.['report'] === 'string' ? value['report'].trim() : ''
+  if (!value || (!Array.isArray(value['cards']) && !Array.isArray(value['suggestions']) && report === '')) return null
   const taken = new Set(known.items.filter((item) => isStillClosed(item, known.now)).map(targetOf))
   const cards: LookAroundResult['cards'] = []
   for (const entry of listOf(value['cards'])) {
-    const card = readCard(entry, known.targets)
-    // One question about a thing at a time, whatever the rule.
+    const card = readCard(entry, known.job, known.targets)
+    // One question about a thing at a time, whichever job asks it.
     if (!card || taken.has(targetOf(card)) || cards.length === MAX_CARDS) continue
     taken.add(targetOf(card))
     cards.push(card)
@@ -42,7 +45,7 @@ export function readLookAround(
     const project = typeof entry['project'] === 'string' ? known.targets.get(entry['project']) : undefined
     suggestions.push({ title, project: project?.project ?? null, reason: textOf(entry['reason'], MAX_TEXT) ?? '' })
   }
-  return { cards, suggestions }
+  return { cards, suggestions, report: report.slice(0, MAX_REPORT) }
 }
 
 export interface TakenAnswer {
@@ -81,23 +84,22 @@ function isStillClosed(item: BotItem, now: Date): boolean {
   return now.getTime() - closed < COOLDOWN_MS
 }
 
-function readCard(entry: Record<string, unknown>, targets: ReadonlyMap<string, DigestTarget>): Omit<NewBotItem, 'bot'> | null {
-  const { rule, target, options } = entry
-  const found = typeof target === 'string' ? targets.get(target) : undefined
+function readCard(entry: Record<string, unknown>, job: string, targets: ReadonlyMap<string, DigestTarget>): Omit<NewBotItem, 'bot'> | null {
+  const { target, options } = entry
   const question = textOf(entry['question'], MAX_TEXT)
-  if (typeof rule !== 'string' || !isRule(rule) || !found || !question || !Array.isArray(options)) return null
+  if (!question || !Array.isArray(options)) return null
+  // About none of the notes, it is known by its words.
+  const isAboutNone = target === undefined || target === null || target === ''
+  const about = isAboutNone ? plain(question) : typeof target === 'string' ? targets.get(target)?.key : undefined
   const answers = [...new Set(options.flatMap((option) => shortOf(option, MAX_OPTION) ?? []))].slice(0, 3)
-  if (answers.length < 2) return null
-  return { dedupeKey: `${rule}:${found.key}`, question, options: answers, reason: textOf(entry['reason'], MAX_TEXT) ?? '' }
+  if (about === undefined || answers.length < 2) return null
+  // The target is what follows the first colon.
+  return { dedupeKey: `${job.replaceAll(':', '-')}:${about}`, question, options: answers, reason: textOf(entry['reason'], MAX_TEXT) ?? '' }
 }
 
 function isDay(date: string): boolean {
   const [year, month, day] = date.split('-').map(Number)
   return /^\d{4}-\d{2}-\d{2}$/u.test(date) && formatDate(new Date(year, month - 1, day)) === date
-}
-
-function isRule(rule: string): rule is BotRule {
-  return Object.prototype.hasOwnProperty.call(BOT_RULES, rule)
 }
 
 function listOf(value: unknown): Record<string, unknown>[] {

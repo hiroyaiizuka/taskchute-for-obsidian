@@ -32,7 +32,8 @@ class Menu {
 }
 
 class ItemView {
-  readonly contentEl = document.body.createDiv()
+  readonly containerEl = document.body.createDiv()
+  readonly contentEl = this.containerEl.createDiv()
   readonly app: unknown
   private readonly cleanups: (() => void)[] = []
 
@@ -59,7 +60,7 @@ class ItemView {
   /** What Obsidian does with a pane that is closed. */
   unload(): void {
     for (const cleanup of this.cleanups.splice(0)) cleanup()
-    this.contentEl.remove()
+    this.containerEl.remove()
   }
 }
 

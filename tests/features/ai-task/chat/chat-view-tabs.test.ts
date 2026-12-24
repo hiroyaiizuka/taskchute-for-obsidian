@@ -884,6 +884,46 @@ describe('what is said to be given to the AI', () => {
   })
 })
 
+describe('that little is left of the plan of the AI', () => {
+  afterEach(() => pane.use(0))
+
+  test('is told in every chat, also after a terminal was over it, and until there is enough again', async () => {
+    pane.addRun('A')
+    pane.addRun('B')
+    await pane.openRun('A')
+    expect(pane.left).toBe('')
+    await pane.use(88)
+    expect(pane.left).toBe('12% left')
+    await pane.openRun('B')
+    await settle(400)
+    expect(pane.left).toBe('12% left')
+
+    await pane.pick('New terminal')
+    expect(pane.screen).toBe('terminal Terminal')
+    await pane.use(95)
+    await pane.press('B')
+    expect(pane.screen).toBe('chat B')
+    expect(pane.left).toBe('5% left')
+    await pane.use(10)
+    expect(pane.left).toBe('')
+  })
+
+  test('is told by the chat in the middle, and what is beside that knows it only while it is', async () => {
+    const isTold = (): boolean => pane.view.containerEl.classList.contains('has-quota')
+    await pane.close()
+    pane.withBot.push('A')
+    await pane.use(88)
+    await pane.open(['A'])
+    await settle(400)
+    expect(pane.left).toBe('12% left')
+    expect(isTold()).toBe(true)
+    pane.view.contentEl.querySelector<HTMLElement>('[data-chat="A"] > .ai-chat__tab-close')?.click()
+    await settle(400)
+    expect(pane.view.contentEl.querySelector('.ai-chat__start-button')).not.toBeNull()
+    expect(isTold()).toBe(false)
+  })
+})
+
 describe('the chats with a Bot, in the middle', () => {
   const tab = (id: string, part = 'open'): HTMLElement => {
     const button = pane.view.contentEl.querySelector<HTMLElement>(`[data-chat="${id}"] > .ai-chat__tab-${part}`)

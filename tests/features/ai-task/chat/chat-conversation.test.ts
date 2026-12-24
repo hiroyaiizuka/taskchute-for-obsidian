@@ -26,6 +26,19 @@ const withModes = (client: FakeAcpClient) => {
 }
 
 describe('ChatConversation', () => {
+  test('says what is left of the plan once it is open and when that changes, unless there is nothing in it', async () => {
+    const onQuota = jest.fn()
+    const status = (usedPercent: number) => ({ pools: [{ poolId: 'plan', state: 'available', meters: [{ meterId: 'weekly', usedPercent }] }] })
+    const { clients } = await started({ onQuota, setUp: (client) => (client.quota = status(10)) })
+    expect(onQuota.mock.calls).toEqual([[status(10)]])
+    clients[0].events.onQuota?.(status(20))
+    expect(onQuota).toHaveBeenLastCalledWith(status(20))
+
+    onQuota.mockClear()
+    await started({ onQuota, setUp: (client) => (client.quota = { pools: [] }) })
+    expect(onQuota).not.toHaveBeenCalled()
+  })
+
   test('shows the message at once, sends it when the agent is up, and logs what was said', async () => {
     const events: AiStreamEvent[] = []
     const { chat, clients } = fakeConversation({ onEvent: (event) => events.push(event) })

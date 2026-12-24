@@ -1,9 +1,10 @@
 /**
  * Checks, one after another, what an agent needs before it can chat. Only
- * looks: nothing is installed, no conversation is opened. What a state means
+ * looks: nothing is installed, nothing is said to the agent. What a state means
  * to the user, and the command that solves it, is up to the screens.
  */
 
+import type { QuotaStatusResponse } from '@agentclientprotocol/sdk/unstable'
 import { stableTimeoutSource } from '@/utils/stableTimer'
 import type { AiTaskHost } from '../types'
 import { AiBinaryNotFoundError, type AiCliLaunchSpec, type LocatableId } from '../services/BinaryLocator'
@@ -36,10 +37,13 @@ export interface AcpSetupDeps extends AcpLaunchDeps {
   /** Where the agent is started; any folder that exists. */
   cwd: string
   clientVersion: string
+  /** Hears what is left of the account's plan, from an agent that can say so. */
+  onQuota?(host: AiTaskHost, status: QuotaStatusResponse): void
 }
 
 /** The first start of an adapter reads many files, slowly on some disks. */
 const START_TIMEOUT_MS = 45_000
+const QUOTA_TIMEOUT_MS = 5_000
 
 /** The items of an agent, in the order they are checked. */
 export function acpSetupItems(host: AiTaskHost): AcpSetupItemId[] {
@@ -103,6 +107,7 @@ export async function checkAcpSetup(
         (error: unknown) => (error instanceof AcpAuthRequiredError ? 'signedOut' : 'unknown'),
       )
       version = client.agentVersion
+      if (signIn !== 'signedOut') await withTimeout(tellQuota(host, client, deps), QUOTA_TIMEOUT_MS).catch(() => undefined)
       return { kind: 'ok' }
     } finally {
       client.stop()
@@ -119,6 +124,18 @@ export async function checkAcpSetup(
     return signIn === 'signedIn' ? { kind: 'ok' } : { kind: signIn }
   })
   return items
+}
+
+async function tellQuota(host: AiTaskHost, client: AcpClient, deps: AcpSetupDeps): Promise<void> {
+  if (!deps.onQuota) return
+  let status = await client.readQuota()
+  const meta = getAcpAgent(host).replyOnly?.meta?.({ isOnce: true })
+  if (status?.pools.length === 0 && meta) {
+    // Claude Code needs an open conversation to look. This one is not kept, and nothing is sent in it.
+    await client.newSession(meta)
+    status = await client.readQuota()
+  }
+  if (status && status.pools.length > 0) deps.onQuota(host, status)
 }
 
 /** Runs the agent's first sign-in without a conversation, until the browser is done with it. */
