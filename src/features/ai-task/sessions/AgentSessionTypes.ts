@@ -8,6 +8,7 @@
  * for the list, and lets the CLI resume the session itself.
  */
 
+import type { SessionUpdate } from '@agentclientprotocol/sdk'
 import type { AiTaskHost } from '../types'
 
 /** The few file operations the history needs, all read-only. */
@@ -80,6 +81,12 @@ export interface AgentSessionSource {
    * was started with). null when the file cannot be read as a session.
    */
   conversationMessages?(fs: SessionFileSystem, file: AgentSessionFile): Promise<string[] | null>
+  /**
+   * The updates the agent sends when it replays the session in `cwd`, taken
+   * from the file. null when the file holds something the reader does not
+   * know: then only the agent can show the conversation.
+   */
+  conversationUpdates?(fs: SessionFileSystem, file: AgentSessionFile, cwd: string): Promise<SessionUpdate[] | null>
   /** The CLI arguments that resume the session in a terminal. */
   resumeArgs(id: string): string[]
 }

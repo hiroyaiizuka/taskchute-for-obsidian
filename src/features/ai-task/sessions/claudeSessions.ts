@@ -6,11 +6,14 @@
  * `cwd` the lines carry instead. Only `user`, `assistant`, `ai-title` and
  * `custom-title` lines are read; every other line type (there are dozens,
  * and new ones appear) is skipped. Full-text search reads the user's and the
- * agent's words only, never tool results. Verified on 2.1.296.
+ * agent's words only, never tool results. Showing a conversation reads every
+ * line (see claudeConversation). Verified on 2.1.296.
  */
 
 import type { AgentSessionFile, AgentSessionSource, AgentSessionSummary, SessionFileSystem } from './AgentSessionTypes'
 import { checkedSessionId, isAgentSessionId, joinSessionPath } from './AgentSessionTypes'
+import { claudeUpdates } from './claudeConversation'
+import { readConversation } from './conversationRecords'
 import { isRecord, readJsonLineEnds, type JsonRecord } from './jsonLines'
 import { lastMessage, sessionSummary } from './sessionSummary'
 import { forEachJsonLine, joinMessages, lastJsonLine, lineTime } from './sessionText'
@@ -122,6 +125,12 @@ export const claudeSessions: AgentSessionSource = {
   },
 
   conversationMessages: conversationMessagesOf,
+
+  async conversationUpdates(fs, file, cwd) {
+    // Says where the session was rewound to, which the adapter follows.
+    const rewind = await fs.stat(joinSessionPath(file.path.slice(0, -'.jsonl'.length), 'rewind.json'))
+    return rewind ? null : readConversation(fs, file, (rows) => claudeUpdates(rows, cwd))
+  },
 
   resumeArgs: (id) => ['--resume', checkedSessionId(id)],
 }

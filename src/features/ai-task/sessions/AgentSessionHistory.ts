@@ -17,6 +17,7 @@
  * search does not wait for it. A search still extracts whatever is missing.
  */
 
+import type { SessionUpdate } from '@agentclientprotocol/sdk'
 import type { AiTaskHost } from '../types'
 import type { AgentSessionFile, AgentSessionSource, AgentSessionSummary, SessionFileSystem } from './AgentSessionTypes'
 import { SessionArchiveStore, sessionArchiveKey } from './SessionArchiveStore'
@@ -58,6 +59,14 @@ interface ConversationText {
   lower: string
 }
 
+/** A session as its file holds it. */
+export interface RecordedConversation {
+  /** Another one when the file has changed. */
+  version: string
+  /** What the agent would replay; null when only the agent can tell. */
+  updates: readonly SessionUpdate[] | null
+}
+
 export interface AgentSessionPage {
   items: AgentSessionListItem[]
   /** null when there is nothing more to list. */
@@ -86,6 +95,10 @@ async function mapLimited<T, R>(items: readonly T[], limit: number, map: (item: 
   }
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, work))
   return results
+}
+
+function versionOf({ size, mtimeMs }: { size: number; mtimeMs: number }): string {
+  return `${size}:${mtimeMs}`
 }
 
 /** Folder paths compared the way the OS does: `\\` as `/`, case-blind on Windows drives. */
@@ -241,6 +254,21 @@ export class AgentSessionHistory {
     } catch {
       return null
     }
+  }
+
+  /** The conversation of a session as its agent replays it, read from its file; null when the file is gone. */
+  async recordOf(session: Pick<AgentSessionSummary, 'host' | 'id' | 'path' | 'cwd'>): Promise<RecordedConversation | null> {
+    const stat = await this.fs.stat(session.path)
+    if (stat === null || stat.isDirectory) return null
+    const file = { host: session.host, id: session.id, path: session.path, size: stat.size, mtimeMs: stat.mtimeMs }
+    const updates = await this.sources.get(session.host)?.conversationUpdates?.(this.fs, file, session.cwd)
+    return { version: versionOf(stat), updates: updates ?? null }
+  }
+
+  /** The `version` recordOf gives now, without reading the file; null when it is gone. */
+  async recordVersion(session: Pick<AgentSessionSummary, 'path'>): Promise<string | null> {
+    const stat = await this.fs.stat(session.path)
+    return stat === null || stat.isDirectory ? null : versionOf(stat)
   }
 
   /**
