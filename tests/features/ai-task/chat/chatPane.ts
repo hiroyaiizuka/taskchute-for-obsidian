@@ -83,6 +83,10 @@ export class ChatPane {
   /** The notes of each project that a new chat about it hands over. */
   readonly handed = new Map<string, string[]>()
   shared: SharedChat[] = []
+  /** The chats with the Bot, by the agent's id, which is their own here. */
+  readonly withBot: string[] = []
+  /** What was written with a Bot outlives its pane. */
+  private readonly bot = `bot-${(panes += 1)}`
   shells: 'supported' | 'unsupported' = 'supported'
   readonly replies = new Map<string, string>()
   /** What becomes of the task a past chat was of: undefined when it was of none, null when it did not start. */
@@ -93,14 +97,17 @@ export class ChatPane {
   private count = 0
 
   constructor() {
+    stored.clear()
     Object.defineProperty(window.navigator, 'clipboard', {
       configurable: true,
       value: { writeText: (text: string) => Promise.resolve(void this.copied.push(text)) },
     })
   }
 
-  async open(): Promise<this> {
-    this.view = new ChatView({ app } as unknown as WorkspaceLeaf, this.host())
+  /** With `openTabs`, the chats with the Bot in the middle, of which these are open. */
+  async open(openTabs?: string[]): Promise<this> {
+    if (openTabs && !stored.has(BOT_TABS)) stored.set(BOT_TABS, { [this.bot]: { ids: openTabs, active: openTabs[0] } })
+    this.view = new ChatView({ app } as unknown as WorkspaceLeaf, this.host(), openTabs && { id: this.bot, room: BOT })
     void this.view.onOpen()
     await settle()
     return this
@@ -316,7 +323,13 @@ export class ChatPane {
         await this.waits.of('instructions')
         if (origin) origin.passed = this.passedOf(origin.project)
       },
-      getChatThreads: () => undefined,
+      getChatThreads: () =>
+        this.withBot.length === 0
+          ? undefined
+          : {
+              list: () => this.withBot.map((id) => ({ id, host: 'claude', sessionId: id, name: id, bot: BOT })),
+              find: (_host: string, id: string) => (this.withBot.includes(id) ? { id, host: 'claude', sessionId: id, name: id, bot: BOT } : undefined),
+            },
       supportsShellSessions: () => this.shells === 'supported',
       settleShellSessionSupport: () => this.waits.of('shell support'),
       getTerminalWindowsPty: () => undefined,
@@ -353,6 +366,12 @@ export class ChatPane {
   }
 }
 
+const BOT = 'Bots/Coach'
+let panes = 0
+const BOT_TABS = 'taskchute-plus.bot-chat-tabs.v1'
+/** What is kept on this device. */
+const stored = new Map<string, unknown>()
+
 /** Told when a note was written. */
 const notesChanged = new Set<() => void>()
 
@@ -360,8 +379,8 @@ const app = {
   vault: { adapter: {} },
   metadataCache: { on: (_name: string, listener: () => void) => (notesChanged.add(listener), () => notesChanged.delete(listener)) },
   workspace: { on: () => ({}), offref: () => undefined, getMostRecentLeaf: () => null, iterateAllLeaves: () => undefined },
-  loadLocalStorage: () => null,
-  saveLocalStorage: () => undefined,
+  loadLocalStorage: (key: string) => stored.get(key) ?? null,
+  saveLocalStorage: (key: string, value: unknown) => void stored.set(key, value),
 } as unknown as App
 
 /** The entries of the menu that was opened last. */
@@ -429,6 +448,13 @@ export function fakeObsidian(shared: Record<string, unknown>): Record<string, un
       this.classList.add(...names)
     },
     scrollIntoView: () => undefined,
+  })
+  // The row of tabs in the middle draws nothing where it has no room.
+  Object.defineProperty(Element.prototype, 'clientWidth', {
+    configurable: true,
+    get(this: Element) {
+      return this.classList.contains('ai-chat__tab-row') ? 2000 : 0
+    },
   })
   window.ResizeObserver = class {
     observe = (): void => undefined

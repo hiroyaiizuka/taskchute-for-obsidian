@@ -32,6 +32,7 @@ import { ChatTabs, type ChatTab } from './ChatTabs'
 import { PastChatsModal } from './PastChatsModal'
 import { openMenuAt } from './chatPicker'
 import { drawSharedChat } from './sharedChatPane'
+import { showAiChats } from './showAiChat'
 
 /** A past conversation, as much of it as is needed to go on with it. */
 export interface PastChat {
@@ -197,12 +198,6 @@ export class ChatView extends ItemView {
   async onOpen(): Promise<void> {
     this.contentEl.empty()
     this.contentEl.addClass('ai-chat')
-    this.strip = new PaneTabs(this.contentEl, {
-      showList: () => this.showList(),
-      open: (id) => void this.openPaneTab(id),
-      close: (id) => void this.closePaneTab(id),
-      add: (button) => this.openAddMenu(button),
-    })
     this.registerEvent(this.host.app.metadataCache.on('changed', () => this.rereadPassed()))
     openViews.add(this)
     if (this.onlyBot !== undefined) {
@@ -221,6 +216,12 @@ export class ChatView extends ItemView {
       this.showList()
       return
     }
+    this.strip = new PaneTabs(this.contentEl, {
+      showList: () => this.showList(),
+      open: (id) => void this.openPaneTab(id),
+      close: (id) => void this.closePaneTab(id),
+      add: (button) => this.openAddMenu(button),
+    })
     this.list = new ChatList(this.contentEl, {
       active: () => this.activeChats(),
       history: () => this.manager?.getSessionHistory(),
@@ -507,7 +508,7 @@ export class ChatView extends ItemView {
   private fillScreen(at = this.paneTabs.length): void {
     const next = this.paneTabs[at] ?? this.paneTabs[at - 1]
     const isEmpty = this.contentEl.hasClass('is-chat') && !this.terminal && !this.conversation && !this.elsewhere
-    if (!isEmpty || this.opening) this.drawTabs()
+    if (!isEmpty || this.opening || this.onlyBot !== undefined) this.drawTabs()
     else if (next) void this.openPaneTab(next.id)
     else this.toList()
   }
@@ -540,6 +541,7 @@ export class ChatView extends ItemView {
 
   /** A terminal is there while its shell runs, also one that ran on while Obsidian was closed. */
   private followTerminals(): void {
+    if (this.onlyBot !== undefined) return
     const shells = (this.manager?.getRuns() ?? []).filter(({ host, mode }) => host === 'shell' && mode === 'terminal')
     const running = new Set(shells.filter(({ status }) => LIVE.has(status)).map(({ id }) => id))
     for (const tab of this.paneTabs.filter(({ kind, id }) => kind === 'terminal' && !running.has(id))) this.dropTab(tab)
@@ -651,8 +653,12 @@ export class ChatView extends ItemView {
     return undefined
   }
 
-  /** Puts the command in a terminal that is free, or a new one. */
-  private async toTerminal(command: string): Promise<void> {
+  /** Puts the command in a terminal that is free, or a new one. They are only on the right. */
+  async toTerminal(command: string): Promise<void> {
+    if (this.onlyBot !== undefined) {
+      await (await showAiChats(this.host.app))?.toTerminal(command)
+      return
+    }
     const isLast = this.press()
     const id = (await this.freeTerminal()) ?? this.startTerminal()
     const isShown = isLast()
@@ -697,7 +703,7 @@ export class ChatView extends ItemView {
   }
 
   /** The id of a chat stays when it is gone on with in another run. */
-  private chatIdOf(record: AiRunRecord | undefined, { host, sessionId }: ChatConversation): string {
+  private chatIdOf(record: AiRunRecord | undefined, { host, sessionId }: Pick<PaneChat, 'host' | 'sessionId'>): string {
     return this.manager?.getChatThreads()?.find(host, sessionId)?.id ?? record?.id ?? NEW_CHAT
   }
 
@@ -789,6 +795,7 @@ export class ChatView extends ItemView {
     if (id === undefined || !draft || !this.screen) return
     this.drafts.delete(id)
     this.screen.composer.restore(draft)
+    this.screen.composer.focus()
   }
 
   private lastChatWith(room: string, isShown: (status: AiRunRecord['status']) => boolean): AiRunRecord | undefined {
@@ -1090,8 +1097,9 @@ export class ChatView extends ItemView {
     this.hasViewed = false
   }
 
-  /** Whether it is the chat on screen here. */
+  /** Whether it is the chat on screen here, or something is being written in it. */
   isShowing(runId: string): boolean {
+    if (this.drafts.has(runId) || this.chatTabOf(runId)?.draft) return true
     return this.shown?.kind === 'run' && this.shown.runId === runId
   }
 
@@ -1360,7 +1368,9 @@ export class ChatView extends ItemView {
       text: [draft.text, tab.draft?.text].filter(Boolean).join('\n'),
       attachments: [...draft.attachments, ...(tab.draft?.attachments ?? [])],
     }
-    if (!this.closed.includes(tab)) return
+    const id = this.chatIdOf(undefined, tab)
+    if (this.openTabs) this.drafts.set(id, tab.draft)
+    if (!this.closed.includes(tab) && this.openTabs?.ids.includes(id) !== false) return
     new Notice(t('aiChat.notSent', 'Your message to “{name}” was not sent. It is still there when you open the chat again.', { name: tab.title }))
   }
 

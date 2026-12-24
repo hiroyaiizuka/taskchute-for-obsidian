@@ -28,6 +28,10 @@ const OFTEN: Partial<Record<ActionName, number>> = {
   'program ends': 2,
   'card:list': 3,
   'card:go on': 2,
+  middle: 4,
+  'pane:other': 4,
+  past: 3,
+  'past:first': 4,
 }
 /** Those the disk, or a timer that is saved, may answer late. */
 const LATE: ReadonlySet<ActionName> = new Set(['row:a', 'row:b', 'new:course', 'send', 'yes', 'tab:0', 'tab:1', 'tab:2'])

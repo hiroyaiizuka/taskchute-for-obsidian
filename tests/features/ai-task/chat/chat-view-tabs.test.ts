@@ -883,3 +883,78 @@ describe('what is said to be given to the AI', () => {
     await pane.open()
   })
 })
+
+describe('the chats with a Bot, in the middle', () => {
+  const tab = (id: string, part = 'open'): HTMLElement => {
+    const button = pane.view.contentEl.querySelector<HTMLElement>(`[data-chat="${id}"] > .ai-chat__tab-${part}`)
+    if (!button) throw new Error(`No tab "${id}"`)
+    return button
+  }
+
+  beforeEach(async () => {
+    await pane.close()
+    pane.withBot.push('A', 'B')
+    await pane.open(['A', 'B'])
+  })
+
+  test('have no row of the right pane over them', () => {
+    expect(pane.view.contentEl.querySelector('.ai-chat__pane-tabs')).toBeNull()
+    expect(tab('A').getAttribute('aria-selected')).toBe('true')
+  })
+
+  test('a message that could not be sent is in its own chat again, with what was written since', async () => {
+    const start = pane.waits.hold('resume A')
+    await pane.send('to A')
+    pane.write('more for A')
+    tab('B').click()
+    await settle()
+    pane.write('for B')
+    await start(new Error('No agent'))
+    expect(pane.input.value).toBe('for B')
+    tab('A').click()
+    await settle()
+    expect(pane.input.value).toBe('to A\nmore for A')
+    tab('B').click()
+    await settle()
+    expect(pane.input.value).toBe('for B')
+    expect(said()).not.toContainEqual(expect.stringContaining('was not sent'))
+  })
+
+  test('one whose tab was closed meanwhile is told about', async () => {
+    const start = pane.waits.hold('resume A')
+    await pane.send('to A')
+    tab('A', 'close').click()
+    await settle()
+    await start(new Error('No agent'))
+    expect(pane.input.value).toBe('')
+    expect(said()).toContainEqual(expect.stringContaining('was not sent'))
+  })
+
+  test('the terminals are left to the right pane, which says why one ended', async () => {
+    pane.manager.startShellSession({ name: 'Terminal' })
+    await pane.change('shell 1', { status: 'failed', exitCode: null, terminalNotice: { kind: 'start-failed', message: 'Node.js was not found.', seq: 1 } })
+    expect(said()).toEqual([])
+    await pane.close()
+    await pane.open()
+    expect(said()).toEqual(['Node.js was not found.'])
+  })
+
+  test('a new chat that could not be started brings back none that was closed', async () => {
+    tab('B', 'close').click()
+    tab('A', 'close').click()
+    await settle()
+    const start = pane.waits.hold('start')
+    pane.view.contentEl.querySelector<HTMLElement>('.ai-chat__start-button')?.click()
+    await start(new Error('No agent'))
+    expect(said()).toContainEqual(expect.stringContaining('Could not start the chat'))
+    expect(pane.view.contentEl.querySelector('.ai-chat__start-button')).not.toBeNull()
+  })
+
+  test('the cursor is in what was being written, once the Bot is looked at again', async () => {
+    pane.write('half a message')
+    await pane.close()
+    await pane.open(['A', 'B'])
+    expect(pane.input.value).toBe('half a message')
+    expect(document.activeElement).toBe(pane.input)
+  })
+})
