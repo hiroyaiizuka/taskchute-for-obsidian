@@ -10911,6 +10911,10 @@ button.goals-view__to-tree:hover {
   .taskchute-tree__children > .taskchute-tree__item > .goal-tree__row::before {
     height: calc(4px + var(--goal-tree-line) / 2 + 1px);
   }
+
+  .goal-tree .taskchute-tree__children > .goal-tree__item.taskchute-tree__item > .goal-tree__row--goal::before {
+    height: calc(var(--goal-tree-above) + 4px + var(--goal-tree-line) / 2 + 1px);
+  }
 }
 
 /* LEV-495: the filter, one icon at the top right. It lights while the tree
@@ -11079,10 +11083,24 @@ button.goals-view__to-tree:hover {
   --goal-tree-fill-start: var(--taskchute-tree-content);
 }
 
+/* A goal starts a group: some room above it, and a name larger than what is in it. */
 .goal-tree__row--goal {
+  --goal-tree-above: 12px;
+  margin-top: var(--goal-tree-above);
+  font-size: calc(1em + 1px);
   font-weight: 600;
   /* The row itself is dragged with a mouse; a press-and-move must not select its text. */
   user-select: none;
+}
+
+.goal-tree__row--goal > .goal-tree__name {
+  font-weight: inherit;
+}
+
+/* The line down to it bridges the room. */
+.goal-tree .taskchute-tree__children > .taskchute-tree__item > .goal-tree__row--goal::before {
+  top: calc(-1 * var(--goal-tree-above));
+  height: calc(50% + var(--goal-tree-above) + var(--taskchute-tree-line-width) / 2);
 }
 
 /* LEV-507: the row the goal screen's "Break it down in the tree" came to, marked for a moment. */
@@ -11134,10 +11152,13 @@ button.goals-view__to-tree:hover {
    recipes) is for a finger: it shows always where there is no hover,
    Obsidian's mobile app (phones and tablets, `.is-mobile`) or a touch-only
    screen (`hover: none`). With a mouse the row itself drags, so the grip
-   stays out of sight even on hover (飯塚さん 12/12), keeping its place so
-   the rows do not shift. */
+   stays out of sight even on hover (飯塚さん 12/12). The day's list shows it
+   on hover all the same (飯塚さん 12/23). */
 @media (hover: hover) {
-  body:not(.is-mobile) .task-item .drag-handle,
+  body:not(.is-mobile) .goal-tree .goal-tree__grip {
+    display: none;
+  }
+
   body:not(.is-mobile) .goal-tree__grip,
   body:not(.is-mobile) .project-board-card__grip {
     visibility: hidden;
@@ -11202,6 +11223,13 @@ button.goals-view__to-tree:hover {
   display: flex;
   align-items: center;
   gap: var(--size-4-1);
+}
+
+/* With a mouse they stand back until the row is pointed at. ☀ on a task of today stays, as it says so. */
+@media (hover: hover) {
+  body:not(.is-mobile) .goal-tree__row:not(:hover, :focus-within) .goal-tree__actions > :not(.is-today) {
+    opacity: 0.35;
+  }
 }
 
 .goal-tree__slot {
@@ -11364,14 +11392,19 @@ button.goals-view__to-tree:hover {
   white-space: nowrap;
 }
 
+/* A dot and the word: a filled mark on every project drew the eye from the names. */
 .goal-tree__status.is-in-progress {
-  padding: 1px 8px;
-  border-radius: 999px;
+  background: transparent;
+}
+
+.goal-tree__status.is-in-progress::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-inline-end: 5px;
+  border-radius: 50%;
   background: var(--interactive-accent);
-  color: var(--text-on-accent);
-  font-size: var(--font-ui-smaller);
-  font-weight: 400;
-  white-space: nowrap;
 }
 
 /* "☀ Today" beside a task's name: an outline, so the filled ☀ button stays the one to press (plan 2). */
@@ -12631,7 +12664,8 @@ button.goals-view__to-tree:hover {
   min-height: 0;
   overflow-y: auto;
   padding: var(--size-4-8) var(--ai-chat-gutter) var(--size-4-6);
-  font-size: var(--font-ui-medium);
+  /* As large as the user reads notes. */
+  font-size: var(--font-text-size);
   line-height: var(--line-height-tight);
   user-select: text;
 }
@@ -13022,7 +13056,7 @@ button.goals-view__to-tree:hover {
   border: none;
   background: transparent;
   box-shadow: none;
-  font-size: var(--font-ui-medium);
+  font-size: var(--font-text-size);
   line-height: var(--line-height-normal);
   resize: none;
 }
@@ -13044,9 +13078,24 @@ button.goals-view__to-tree:hover {
   border-radius: var(--tc-radius-lg);
 }
 
+/* The stop button. */
+.ai-chat button.ai-chat__send[data-icon="square"] {
+  width: 24px;
+  height: 24px;
+  margin: 4px;
+  border-radius: var(--tc-radius-sm);
+  background-color: var(--background-modifier-border);
+  color: var(--text-muted);
+}
+
+.ai-chat button.ai-chat__send[data-icon="square"]:hover {
+  background-color: var(--background-modifier-border-hover);
+  color: var(--text-normal);
+}
+
 .ai-chat__send[data-icon="square"] svg {
-  width: 14px;
-  height: 14px;
+  width: 10px;
+  height: 10px;
   fill: currentcolor;
 }
 
