@@ -14,8 +14,8 @@ export type AiExecModeId = (typeof AI_EXEC_MODE_IDS)[number]
 
 /**
  * The mode a new AI task starts in, for every agent. A task that already
- * exists keeps what its note says: no execution-mode arguments read as
- * manual, so opening and saving it never widens what it may do.
+ * exists keeps what its note says; see `leavesExecMode` for one that says
+ * nothing.
  */
 export const DEFAULT_AI_EXEC_MODE: AiExecModeId = 'auto'
 
@@ -55,7 +55,7 @@ export interface DecodedAiTaskArgs {
   execModeId: AiExecModeId
   /**
    * The execution-mode tokens exactly as the note has them: the mode's own,
-   * an older spelling of it, or none (a note without any reads as manual).
+   * an older spelling of it, or none (reads as manual; see `leavesExecMode`).
    * Saving with the mode untouched writes these back, so nothing changes.
    */
   execModeTokens: readonly string[]
@@ -66,6 +66,15 @@ export interface DecodedAiTaskArgs {
   reasoningBudget: AiReasoningBudget
   /** Arguments not represented by the modal, retained in their input order. */
   passthroughArgs: string[]
+}
+
+/**
+ * The note names no execution mode, and the agent has arguments for each: it
+ * is left to the user's own settings of that agent, as its CLI does. Of an
+ * agent whose manual mode has no arguments, such a note says manual.
+ */
+export function leavesExecMode(host: AiTaskHost, { execModeTokens }: Pick<DecodedAiTaskArgs, 'execModeTokens'>): boolean {
+  return execModeTokens.length === 0 && getAiAgent(host).execModes.manual.length > 0
 }
 
 export type IsSelectableModelId = (modelId: string) => boolean

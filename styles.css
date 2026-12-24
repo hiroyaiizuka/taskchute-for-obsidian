@@ -827,6 +827,14 @@ body.is-mobile .modal-container.taskchute-name-modal-container .taskchute-name-m
   color: var(--text-normal);
 }
 
+.ai-task-field > button.ai-task-use-auto {
+  align-self: flex-start;
+}
+
+.ai-task-field > button.ai-task-use-auto.hidden {
+  display: none;
+}
+
 .ai-task-field-description {
   color: var(--text-muted);
   font-size: 11px;

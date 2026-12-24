@@ -740,6 +740,8 @@ export const en = {
       aiExecModeManual: 'Manual',
       aiExecModeAuto: 'Auto mode',
       aiExecModeSkipPermissions: 'Skip permissions',
+      aiExecModeUnset: 'Not set (as in the settings of {agent})',
+      aiExecModeUseAuto: 'Change to auto mode',
       aiModeNoteDismiss: 'Dismiss',
       aiAutoModeAsks: '{agent} asks for permission in the chat in auto mode too.',
       aiModelLabel: 'AI model:',

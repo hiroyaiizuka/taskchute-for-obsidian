@@ -734,6 +734,8 @@ export const ja = {
       aiExecModeManual: "マニュアル",
       aiExecModeAuto: "オートモード",
       aiExecModeSkipPermissions: "権限スキップ",
+      aiExecModeUnset: "指定なし（{agent} の設定に合わせる）",
+      aiExecModeUseAuto: "オートに変える",
       aiModeNoteDismiss: "閉じる",
       aiAutoModeAsks: "{agent} は、オートモードでも許可をチャットの中で聞きます。",
       aiModelLabel: "AIモデル:",

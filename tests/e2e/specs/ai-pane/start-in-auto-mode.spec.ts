@@ -5,7 +5,8 @@ import { TASK_FOLDER, enableAiTasks, openTaskChute, taskRow, todayKey } from "..
 import { writeFakeAgent } from "../../helpers/fakeAgent"
 
 // LEV-315: every agent offers manual / auto / skip permissions. A new AI task
-// starts in auto; a task that already exists keeps what its note says.
+// starts in auto; a task that already exists keeps what its note says, and one
+// that says nothing runs as the user set the agent itself.
 
 const readNote = (vaultDir: string, taskPath: string) => fs.readFileSync(path.join(vaultDir, taskPath), "utf8")
 /** The note's properties block, where the execution mode lives. */
@@ -34,7 +35,8 @@ test("a new AI task starts in auto mode", async ({ obsidian, home }) => {
 
 test("an existing AI task without execution-mode arguments is unchanged after opening and saving it", async ({ obsidian, home }) => {
   const { page, vaultDir } = obsidian
-  await enableAiTasks(page, writeFakeAgent(home!).cli)
+  const agent = writeFakeAgent(home!)
+  await enableAiTasks(page, agent.cli)
   const today = await todayKey(page)
   const taskPath = `${TASK_FOLDER}/Older AI task.md`
   await page.evaluate(
@@ -66,7 +68,7 @@ test("an existing AI task without execution-mode arguments is unchanged after op
   await taskRow(page, taskPath).locator(".ai-task-edit-button").click()
   const modal = page.locator(".modal-container")
   await modal.locator(".ai-task-advanced > summary").click()
-  await expect(modal.locator(".ai-task-exec-mode")).toHaveValue("manual")
+  await expect(modal.locator(".ai-task-exec-mode")).toHaveValue("")
   await modal.locator("form").evaluate((form: HTMLFormElement) => form.requestSubmit())
   await expect(modal).toHaveCount(0)
 
@@ -75,4 +77,8 @@ test("an existing AI task without execution-mode arguments is unchanged after op
   const after = frontmatterOf(readNote(vaultDir, taskPath))
   expect(after).not.toContain("ai_task_args")
   expect(after).toBe(before)
+
+  await taskRow(page, taskPath).locator(".play-stop-button").click()
+  await expect.poll(() => agent.messages().length, { timeout: 20_000 }).toBe(1)
+  expect(agent.chosen("mode")).toEqual([])
 })
