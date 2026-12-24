@@ -30,7 +30,7 @@ concurrency:
   group: obsidian-e2e-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Two shards take about 12 minutes and four about 8. Two, because runners are
+# Two shards take about 15 minutes and four about 8. Two, because runners are
 # shared with the checks people wait for (Test, Lint), and those come first.
 # Changing it means the matrix and the job name below too.
 env:
@@ -40,7 +40,7 @@ jobs:
   e2e:
     name: Obsidian E2E ${{ matrix.shard }} of 2 (not required)
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -63,16 +63,21 @@ jobs:
 
       # Pull requests only read this cache. They see the one of their base
       # branch, and saving some 200 MB for each of them would push the other
-      # workflows' caches out of the repository's limit.
+      # workflows' caches out of the repository's limit. Obsidian is kept as its
+      # AppImage, which the suite checks against the pinned SHA-256 every time.
       - name: Restore Obsidian and the fonts
         id: obsidian
         uses: actions/cache/restore@v6
         with:
-          path: ~/.cache/taskchute-e2e
+          path: &cached |
+            ~/.cache/taskchute-e2e/obsidian-*/*.AppImage
+            ~/.cache/taskchute-e2e/releases
+            ~/.cache/taskchute-e2e/fonts
           key: obsidian-e2e-${{ runner.os }}-${{ hashFiles('tests/e2e/obsidian/paths.ts', 'tests/e2e/obsidian/install.ts') }}
 
       # The runner has the display and the libraries, but no Japanese font. The
-      # package mirror once held this step for 23 minutes, hence the limits.
+      # package mirror once held this step for 23 minutes, hence the limits: 9
+      # minutes here and 25 for the suite stay within the job's 40.
       - name: Install a Japanese font
         run: |
           set -euo pipefail
@@ -82,7 +87,7 @@ jobs:
             # Reads the whole package, so a cut-off download does not count.
             if dpkg-deb --contents fonts-noto-cjk_*.deb > /dev/null 2>&1; then break; fi
             echo "Downloading fonts-noto-cjk, try $try"
-            sudo timeout 120 apt-get update -qq && timeout 120 apt-get download fonts-noto-cjk || true
+            sudo timeout 60 apt-get update -qq && timeout 120 apt-get download fonts-noto-cjk || true
           done
           sudo dpkg -i fonts-noto-cjk_*.deb
 
@@ -114,12 +119,13 @@ jobs:
           path: e2e-results/blob
           retention-days: 1
 
-      # After a green run only, so a broken download is never kept.
+      # After a green run only, so a broken download is never kept. By the second
+      # shard, which has specs/upgrade and the old release that it downloads.
       - name: Save Obsidian and the fonts
-        if: ${{ github.event_name == 'push' && matrix.shard == 1 && steps.obsidian.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'push' && matrix.shard == 2 && steps.obsidian.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
-          path: ~/.cache/taskchute-e2e
+          path: *cached
           key: ${{ steps.obsidian.outputs.cache-primary-key }}
 
   # One summary, one JSON file and one page of failures for the whole suite.
@@ -159,14 +165,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p e2e-results/blobs
-          found=$(find e2e-results/blobs -name '*.zip' | wc -l)
-          if [ "$found" -ne "$SHARDS" ]; then
-            echo "⚠️ Only $found of $SHARDS shards left results. The numbers below miss the others." >> "$GITHUB_STEP_SUMMARY"
-            echo >> "$GITHUB_STEP_SUMMARY"
+          SHARDS_FOUND=$(find e2e-results/blobs -name '*.zip' | wc -l)
+          export SHARDS_FOUND
+          if [ "$SHARDS_FOUND" -eq 0 ]; then
+            echo "❌ No shard left results. The logs of the shards say why." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
-          if [ "$found" -gt 0 ]; then
-            npx --no-install playwright merge-reports --reporter=github,./tests/e2e/ci/summaryReporter.ts e2e-results/blobs
-          fi
+          npx --no-install playwright merge-reports --reporter=github,./tests/e2e/ci/summaryReporter.ts e2e-results/blobs
 
       - name: Keep the results, screenshots and error-context.md
         id: results
@@ -201,5 +206,9 @@ jobs:
             if [ -n "$PAGE_URL" ]; then echo "- [Screenshots of the failures on one page]($PAGE_URL)"; fi
             if [ -n "$RESULTS_URL" ]; then echo "- [results.json, screenshots and error-context.md (zip)]($RESULTS_URL)"; fi
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "Shards: $SHARDS_RESULT"
+          # Shards are green even when they found no test to run, so the merged
+          # status counts too: every shard is in it, and some test passed.
+          status=$(jq -r .status e2e-results/ci/results.json)
+          echo "Shards: $SHARDS_RESULT, tests: $status"
           test "$SHARDS_RESULT" = success
+          test "$status" = passed

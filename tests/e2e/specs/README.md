@@ -50,7 +50,8 @@ npm run test:e2e -- specs/goals/edit-goal.spec.ts
 `.github/workflows/obsidian-e2e.yml` runs every screen on Linux for each pull request,
 stacked ones included, and for each push to `main` and `release/**`. A change that touches
 only documents (`*.md` outside `tests/e2e/fixtures/`, `LICENSE`) does not start it. The
-checks are named `(not required)`: red means a test failed, and does not block the merge.
+checks are named `(not required)`: red means a test failed or the run was not complete, and
+does not block the merge.
 
 When it is red, open the run's **Summary** page from the check:
 

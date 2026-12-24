@@ -13,6 +13,9 @@ import { REPO_ROOT } from "../obsidian/paths"
  *   console, error-context.md). Only attachments, never the vault or the home.
  * - obsidian-e2e-failures.html: the same on one page, to open in a browser.
  * - the job summary: counts, and the failed tests by name.
+ *
+ * The status it writes is the one the workflow goes by. A run that lacks a
+ * shard, or in which no test passed, is a failed one.
  */
 const OUT_DIR = path.join(REPO_ROOT, "e2e-results", "ci")
 /** Keeps the summary to one screen; the artifacts hold every failure. */
@@ -35,6 +38,8 @@ interface TestRecord {
 }
 
 function outcomeOf(test: TestCase): Outcome {
+  // Playwright calls the test that was running when the time ran out "skipped".
+  if (test.results.some(({ status }) => status === "interrupted")) return "failed"
   switch (test.outcome()) {
     case "expected":
       return "passed"
@@ -98,9 +103,13 @@ function failuresPage(failures: TestRecord[]): string {
   ].join("\n")
 }
 
-/** One line of a Markdown table cell or list item. */
+/**
+ * One line of a Markdown table cell or list item. Written as entities, the
+ * characters that make HTML, links, images and code are only characters.
+ */
 function cell(text: string): string {
-  return escapeHtml(text.split("\n")[0].slice(0, 200)).replace(/\|/g, "\\|")
+  const line = text.split("\n")[0].slice(0, 200)
+  return line.replace(/[&<>"|\\`*_~[\]!:#]|(?<=www)\./gi, (char) => `&#${char.charCodeAt(0)};`)
 }
 
 /** What failed and what was expected; Playwright's call log stays in the page of failures. */
@@ -166,22 +175,31 @@ export default class SummaryReporter implements Reporter {
         skipReason: test.annotations.find(({ type }) => type === "skip" || type === "fixme")?.description,
       }
       if (record.outcome === "failed" || record.outcome === "flaky") {
-        const failed = test.results.find(({ errors }) => errors.length > 0)
+        const failed = test.results.find(({ errors }) => errors.length > 0) ?? test.results.at(-1)
         failures.push(record)
-        record.error = failed?.errors.map(errorText).join("\n\n")
+        record.error = failed?.errors.map(errorText).join("\n\n") || "Still running when the run was stopped"
         record.files = saveAttachments(failed?.attachments ?? [], `${failures.length}-${slug(test.title)}`)
       }
       return record
     })
 
+    const { SHARDS, SHARDS_FOUND } = process.env
+    if (SHARDS_FOUND !== SHARDS) {
+      this.outsideTests.push(`Only ${SHARDS_FOUND} of ${SHARDS} shards left results. The others are missing here.`)
+    }
+    if (!tests.some(({ outcome }) => outcome === "passed" || outcome === "flaky")) {
+      this.outsideTests.push("No test passed.")
+    }
+    const status = result.status === "passed" && this.outsideTests.length > 0 ? "failed" : result.status
+
     fs.writeFileSync(
       path.join(OUT_DIR, "results.json"),
-      JSON.stringify({ commit: process.env.E2E_COMMIT, status: result.status, outsideTests: this.outsideTests, tests }, null, 2),
+      JSON.stringify({ commit: process.env.E2E_COMMIT, status, outsideTests: this.outsideTests, tests }, null, 2),
     )
     if (failures.length > 0) {
       fs.writeFileSync(path.join(OUT_DIR, "obsidian-e2e-failures.html"), failuresPage(failures))
     }
-    const text = summary(tests, failures, this.outsideTests, result.status === "passed")
+    const text = summary(tests, failures, this.outsideTests, status === "passed")
     if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, text)
     console.log(text)
   }
