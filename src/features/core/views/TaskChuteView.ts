@@ -1498,7 +1498,7 @@ export class TaskChuteView
         continue
       }
 
-      const startedRun = await this.startAmbientAiInstance(target, manager)
+      const startedRun = await whileStarting(() => this.startAmbientAiInstance(target, manager))
       if (startedRun) satisfied.push(path)
       if (startedRun && startedRun !== 'held-by-another-note') startedRuns.push(startedRun)
     }

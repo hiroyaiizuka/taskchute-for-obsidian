@@ -34,14 +34,14 @@ async function askUntilAtWork() {
   return Promise.all([...asked, startAi()])
 }
 
-/** The same, from the moment the timer of today is saved: before that, asking starts the AI. */
-function askOnceTimed() {
+/** The same, from the moment that timer is saved: before the one of today is, asking starts the AI. */
+function askOnceTimed(timer: string) {
   const { adapter } = days.app.vault
   const { write } = adapter
   return new Promise<Awaited<ReturnType<typeof askUntilAtWork>>>((resolve) => {
     adapter.write = async (path, text) => {
       await write(path, text)
-      if (path !== TIMERS || !days.timers().some((timer) => timer.startsWith('Report 17'))) return
+      if (path !== TIMERS || !days.timers().includes(timer)) return
       adapter.write = write
       resolve(askUntilAtWork())
     }
@@ -81,11 +81,23 @@ describe('it is not said', () => {
     days.app.aiTask('Report', 'tc-report', days.daily({ scheduled_time: '08:30' }))
     await days.startAndLeave('in the middle of a reply')
     await days.reopen()
-    const asked = askOnceTimed()
+    const asked = askOnceTimed('Report 17 09:00')
     if (how === '▶') await days.app.play(REPORT)
     else await days.check()
     const answers = await asked
     expect(days.timers()).toEqual(['Report 16 09:00', 'Report 17 09:00'])
+    expect(answers.length).toBeGreaterThan(5)
+    for (const answer of answers) expect(answer).not.toHaveProperty('aiRunning')
+  })
+
+  test('at any step while its start time starts the AI of a copy of the note, which has the same taskId', async () => {
+    await days.startAndLeave()
+    await days.reopen(10)
+    days.app.aiTask('Copy', 'tc-report', days.daily({ scheduled_time: '08:30' }))
+    const asked = askOnceTimed('Copy 16 09:10')
+    await days.check()
+    const answers = await asked
+    expect(days.timers()).toEqual(['Copy 16 09:10', 'Report 16 09:00'])
     expect(answers.length).toBeGreaterThan(5)
     for (const answer of answers) expect(answer).not.toHaveProperty('aiRunning')
   })
