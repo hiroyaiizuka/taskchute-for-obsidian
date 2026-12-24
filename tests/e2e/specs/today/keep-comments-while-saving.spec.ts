@@ -112,11 +112,11 @@ async function finishWrites(page: Page): Promise<void> {
 
 /** On screen, in the file, and on screen once the list is opened anew. */
 async function expectKept(page: Page, vaultDir: string, texts: string[]): Promise<void> {
-  await expect(comments(page)).toHaveText([...texts].reverse())
+  await expect(comments(page)).toHaveText(texts)
   await expect.poll(() => savedComments(vaultDir)).toEqual(texts)
   await page.evaluate(() => window.app.workspace.detachLeavesOfType("taskchute-view"))
   await openComments(page)
-  await expect(comments(page)).toHaveText([...texts].reverse())
+  await expect(comments(page)).toHaveText(texts)
 }
 
 test.describe("Keep comments while the list is read again", () => {
@@ -129,7 +129,7 @@ test.describe("Keep comments while the list is read again", () => {
     // Long enough for the list to read the file, had it not waited for the save.
     await page.waitForTimeout(500)
     await finishWrites(page)
-    await expect(comments(page)).toHaveText(["Called the bank", "Slept well"])
+    await expect(comments(page)).toHaveText(["Slept well", "Called the bank"])
 
     await writeComment(page, "Took a walk")
     await expectKept(page, vaultDir, ["Slept well", "Called the bank", "Took a walk"])
