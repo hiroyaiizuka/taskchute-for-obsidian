@@ -42,11 +42,11 @@ describe('the note about an old Obsidian installer', () => {
   })
 
   test.each([
-    ['30.1.2', true],
+    ['39.5.1', true],
     ['43.3.0', true],
-    ['43.7.4', true],
-    ['43.7.5', false],
-    ['43.7.6', false],
+    ['43.7.6', true],
+    ['43.7.7', false],
+    ['43.7.8', false],
     ['43.7.10', false],
     ['43.8.9', false],
     ['43.10.0', false],

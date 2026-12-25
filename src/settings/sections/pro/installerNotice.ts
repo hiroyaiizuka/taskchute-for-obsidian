@@ -3,8 +3,8 @@ import { t } from "@/i18n"
 
 declare const process: { versions: { electron?: string } }
 
-/** The first Electron that loses nothing an AI sends while a window closes. Only Obsidian's installer brings a new one. */
-const FIRST_FIXED_ELECTRON = "43.7.5"
+/** The oldest Electron measured to lose nothing an AI sends while a window closes. Only an installer brings a new one. */
+const FIRST_FIXED_ELECTRON = "43.7.7"
 
 /** A version that is missing or not three numbers is never called outdated. */
 function isInstallerOutdated(): boolean {
