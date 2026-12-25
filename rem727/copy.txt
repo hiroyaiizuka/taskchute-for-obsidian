@@ -88,6 +88,7 @@ test("a started copy of a waiting task", async ({ obsidian }) => {
   const { page } = obsidian
   const file = `${TASK_FOLDER}/Write report.md`
   const diary = "Notes/Diary.md"
+  page.setDefaultTimeout(20_000)
   await watch(page)
   const { time, at } = await minuteAhead(page, 45)
   await createNotes(page, {
@@ -102,7 +103,7 @@ test("a started copy of a waiting task", async ({ obsidian }) => {
   }
   await pick(0, "Duplicate task")
   await expect(rows).toHaveCount(2)
-  await pick(1, "Set reminder")
+  await pick(1, "⏰")
   const box = page.locator(".taskchute-reminder-settings-modal")
   await box.locator("input[type=time]").fill(time)
   await box.locator(".form-button.create").click()

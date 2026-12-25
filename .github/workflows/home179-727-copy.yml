@@ -1,6 +1,6 @@
 name: Home179 reminder of a started copy
 # LEV-727: the new specs against the product before and after, and the words in both languages.
-# A throwaway vault with made-up notes. No secrets, and nothing of the product is changed.
+# Third try: a copy already has a time, so its menu says so. A throwaway vault with made-up notes. No secrets, and nothing of the product is changed.
 on:
   push:
     branches: [ci/home179-obsidian]
