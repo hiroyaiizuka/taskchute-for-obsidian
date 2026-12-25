@@ -1,3 +1,4 @@
+import type { TaskChuteView } from '@/features/core/views/TaskChuteView'
 import type { TaskInstance } from '@/types'
 import { flush } from './aiRunTurnsHarness'
 import { Obsidian, TASKS } from './renamedNoteHarness'
@@ -20,6 +21,15 @@ describe('dual-running AI task timers after the AI finishes on its own (LEV-590)
 
   const stopInstance = async (inst: TaskInstance, view = obsidian.views[0]): Promise<void> => {
     await view.stopInstance(inst)
+    await flush()
+  }
+
+  /** Yesterday's AI is still at work, and only the timer of today is made: with a start time typed in. */
+  const startOnlyTodaysTimer = async (path: string, view: TaskChuteView): Promise<void> => {
+    const { taskTimeController } = view as unknown as {
+      taskTimeController: { transitionToRunningWithStart(inst: TaskInstance, time: string): Promise<void> }
+    }
+    await taskTimeController.transitionToRunningWithStart(obsidian.row(path, view), new Date().toTimeString().slice(0, 5))
     await flush()
   }
 
@@ -96,7 +106,7 @@ describe('dual-running AI task timers after the AI finishes on its own (LEV-590)
 
       const todayView = await obsidian.openView(new Date())
       expect(obsidian.states(todayView)).toEqual({ DailyAI: 'idle' })
-      await obsidian.play(note, todayView)
+      await startOnlyTodaysTimer(note, todayView)
       expect(obsidian.children).toHaveLength(1)
       obsidian.wait(5)
 
