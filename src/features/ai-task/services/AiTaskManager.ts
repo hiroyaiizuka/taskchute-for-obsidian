@@ -465,7 +465,7 @@ export type ChatSetupCheck = (
 /** What a conversation is made from; the rest of its deps are the same for all. */
 export type ChatConversationOptions = Pick<
   ChatConversationDeps,
-  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'isOnce' | 'instructions' | 'sessionId' | 'shown' | 'onEvent'
+  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'isOnce' | 'instructions' | 'sessionId' | 'shown' | 'onEvent' | 'onUsed'
 >
 
 /**
@@ -1674,17 +1674,23 @@ export class AiTaskManager {
       sessionId,
       shown: viewed,
       onEvent: (event) => this.handleEvent(internal, event),
+      onUsed: () => (internal.record.usedAt = Date.now()),
     })
     if (sessionId !== undefined) internal.record.sessionId = sessionId
     internal.chat = conversation
     internal.handle = runHandle(conversation, (outcome) => this.handleExit(internal, outcome))
     // Whoever lists the runs hears when one starts or stops waiting for the user.
     let shown = ''
+    let wasWorking = false
     const recorder = this.deps.recordChat?.(conversation, () => this.deps.chatThreads?.find(host, conversation.sessionId))
     conversation.onChange(() => {
       const now = `${conversation.phase.kind} ${conversation.needsUser} ${conversation.sessionId ?? ''}`
       this.keepThread(internal.record, conversation, sessionId === undefined)
       recorder?.look()
+      const { kind } = conversation.phase
+      if (kind === 'working') internal.record.replyEndedAt = undefined
+      else if (wasWorking && kind === 'idle') internal.record.replyEndedAt = Date.now()
+      wasWorking = kind === 'working'
       if (now === shown || conversation.phase.kind === 'ended') return
       shown = now
       this.notifyChange(internal.record)

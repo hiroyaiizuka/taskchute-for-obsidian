@@ -560,7 +560,9 @@ describe('stop-timer with runId', () => {
       const [inst] = view.taskInstances
       inst.task.file = taskFile(NOTE)
       const coordinator = { handleSourceStarted: async () => undefined, handleSourceStopped: async () => undefined }
-      Object.assign(view, { aiTaskObsidianLinkCoordinator: coordinator, linkedAiTaskCandidates: [] })
+      Object.assign(view, {
+        aiTaskObsidianLinkCoordinator: coordinator, linkedAiTaskCandidates: [], taskReloadCoordinator: { settled: async () => undefined },
+      })
       const controller = new TaskTimeController({
         tv: (_key: string, fallback: string) => fallback, getInstanceDisplayTitle: () => 'Report', renderTaskList: () => undefined,
         captureAiStop: (row: TaskInstance) => view['captureAiStop'](row),

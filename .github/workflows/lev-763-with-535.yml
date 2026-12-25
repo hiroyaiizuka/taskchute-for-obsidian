@@ -1,0 +1,61 @@
+name: LEV-763 together with 535
+# Two changes on one throwaway branch: what they do to each other on the next
+# day. Lives on ci/lev-763-with-535 only.
+on:
+  push:
+    branches: [ci/lev-763-with-535]
+    paths: [.github/workflows/lev-763-with-535.yml]
+permissions:
+  contents: read
+concurrency:
+  group: lev-763-chat-escape
+  cancel-in-progress: false
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      TZ: Asia/Tokyo
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run
+        shell: bash
+        run: |
+          set -euo pipefail
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          mkdir -p proof
+          git rev-parse HEAD | tee proof/head.txt
+          failed=""
+          npm run typecheck > proof/types.log 2>&1 || failed="$failed types"
+          STUCK_ROWS="$PWD/proof/rows.jsonl" npx jest tests/features/ai-task/stuck-chat-next-day.test.ts > proof/orders.log 2>&1 || failed="$failed orders"
+          npm run test:unit > proof/unit.log 2>&1 || failed="$failed unit"
+          tail -6 proof/unit.log
+          npm run build
+          TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e -- specs/ai-pane/leave-stuck-start.spec.ts specs/ai-pane/start-with-earlier-chat-open.spec.ts specs/ai-pane/stuck-chat-next-day.spec.ts 2>&1 | tee proof/e2e.log || failed="$failed e2e"
+          cp -r e2e-results/report proof/report || true
+          echo "failed:$failed" | tee proof/failed.txt
+          [ -z "$failed" ]
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev-763-with-535
+          path: proof/
+          retention-days: 30
+          if-no-files-found: error
