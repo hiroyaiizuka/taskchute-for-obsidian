@@ -1,0 +1,81 @@
+name: LEV-763 way out on Linux Obsidian
+# The same specs on the plugin before and after the fix, in a real Obsidian with
+# a stand-in for the AI. Lives on ci/lev-763-chat-escape only.
+on:
+  push:
+    branches: [ci/lev-763-chat-escape]
+    paths: [.github/workflows/lev-763-chat-escape.yml]
+permissions:
+  contents: read
+concurrency:
+  group: lev-763-chat-escape
+  cancel-in-progress: false
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      BASE: a89e6024c619cf9d614046f242fb9d9e3cec4f70
+      # compare: the new spec before and after, and pictures. full: every spec, once.
+      MODE: compare
+      BEFORE_TIMES: "3"
+      AFTER_TIMES: "3"
+      TZ: Asia/Tokyo
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run
+        shell: bash
+        run: |
+          set -euo pipefail
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          mkdir -p proof
+          git rev-parse HEAD | tee proof/head.txt
+          npm run build
+          if [ "$MODE" = full ]; then
+            TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e -- --reporter=list 2>&1 | tee proof/full.log
+            exit 0
+          fi
+          # The plugin before the fix is built from its own commit; the specs are the same.
+          git worktree add --detach "$RUNNER_TEMP/before" "$BASE"
+          ln -s "$PWD/node_modules" "$RUNNER_TEMP/before/node_modules"
+          (cd "$RUNNER_TEMP/before" && npm run build)
+          if cmp -s main.js "$RUNNER_TEMP/before/main.js"; then echo "Both builds are the same" >&2; exit 1; fi
+          spec=specs/ai-pane/leave-stuck-start.spec.ts
+          cp ci-proof/pictures.spec.ts tests/e2e/specs/ai-pane/pictures.spec.ts
+          for side in before after; do
+            dir="$PWD"
+            if [ "$side" = before ]; then dir="$RUNNER_TEMP/before"; fi
+            mkdir -p "proof/$side"
+            PROOF="$PWD/proof/$side" TASKCHUTE_E2E_PLUGIN_DIR="$dir" xvfb-run -a npm run test:e2e -- specs/ai-pane/pictures.spec.ts --reporter=list 2>&1 | tee "proof/$side/pictures.log"
+          done
+          status=0
+          TASKCHUTE_E2E_PLUGIN_DIR="$RUNNER_TEMP/before" xvfb-run -a npm run test:e2e -- "$spec" --repeat-each="$BEFORE_TIMES" --reporter=list 2>&1 | tee proof/before.log || status=$?
+          echo "before the fix: exit $status" | tee -a proof/before.log
+          TASKCHUTE_E2E_PLUGIN_DIR="$PWD" xvfb-run -a npm run test:e2e -- "$spec" --repeat-each="$AFTER_TIMES" --reporter=list 2>&1 | tee proof/after.log
+          # They are of use only if they fail without the fix.
+          if [ "$status" = 0 ] || grep -Eq '^ +[0-9]+ passed' proof/before.log; then echo "A test passes without the fix" >&2; exit 1; fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev-763-chat-escape
+          path: proof/
+          retention-days: 30
+          if-no-files-found: error
