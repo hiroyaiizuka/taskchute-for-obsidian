@@ -46,7 +46,7 @@ module.exports = {
   },
   // The agent logos are imported straight from this package's .svg files.
   transformIgnorePatterns: ['/node_modules/(?!@lobehub/icons-static-svg/)'],
-  setupFiles: ['<rootDir>/tests/setup/isolated-home.ts'],
+  setupFiles: ['<rootDir>/tests/setup/isolated-home.ts', '<rootDir>/tests/setup/needed-env-only.ts'],
   setupFilesAfterEnv: [
     '<rootDir>/tests/setup/web-platform-globals.ts',
     '<rootDir>/tests/setup/obsidian-dom-globals.ts',

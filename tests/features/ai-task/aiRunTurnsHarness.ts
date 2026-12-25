@@ -41,14 +41,15 @@ export interface Answer {
 }
 
 export class Child {
-  readonly env: Record<string, string | undefined>
+  /** Only what the tests read: a failed assertion on the children prints it. */
+  readonly env: { TCO_TASK_ID?: string; TCO_RUN_ID?: string }
   killed: string[] = []
   onExit: (code: number | null, signal: string | null) => void = () => undefined
   onStdout: (text: string) => void = () => undefined
   onLaunchError: (error: { code?: string; message: string }) => void = () => undefined
 
-  constructor(readonly request: SpawnProcessRequest) {
-    this.env = request.env ?? {}
+  constructor({ env }: SpawnProcessRequest) {
+    this.env = { TCO_TASK_ID: env?.TCO_TASK_ID, TCO_RUN_ID: env?.TCO_RUN_ID }
   }
 
   get runId(): string | undefined {
