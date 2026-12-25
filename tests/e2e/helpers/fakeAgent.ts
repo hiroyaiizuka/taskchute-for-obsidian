@@ -54,7 +54,7 @@ export interface FakeAgent {
   /** The options a permission question was answered with. */
   answers(): string[]
   /** The agent's processes: where they ran, and the ids TaskChute handed them. */
-  starts(): { pid: number; cwd: string; taskId: string | null; runId: string | null }[]
+  starts(): { cwd: string; taskId: string | null; runId: string | null }[]
   /** What the settings of the conversations were changed to, in order. */
   chosen(setting: "model" | "effort" | "mode"): string[]
 }
@@ -87,7 +87,7 @@ const record = (entry) => fs.appendFileSync(log, JSON.stringify(entry) + "\n")
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n")
 record({
   method: "started",
-  params: { pid: process.pid, cwd: fs.realpathSync(process.cwd()), taskId: process.env.TCO_TASK_ID ?? null, runId: process.env.TCO_RUN_ID ?? null },
+  params: { cwd: fs.realpathSync(process.cwd()), taskId: process.env.TCO_TASK_ID ?? null, runId: process.env.TCO_RUN_ID ?? null },
 })
 if (process.argv.includes("login")) {
   setTimeout(() => process.exit(0), 300)
