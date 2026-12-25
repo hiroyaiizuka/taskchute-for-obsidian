@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
-      BASE: a89e6024c619cf9d614046f242fb9d9e3cec4f70
+      BASE: f7e32f867102219958692f89c73755cb57475c86
       # steer: one older spec, before and after in turns. all: the new spec, the unit tests and every spec.
       MODE: all
       BEFORE_TIMES: "1"
