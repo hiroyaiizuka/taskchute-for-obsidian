@@ -62,11 +62,14 @@ test("an estimate moves today's end time and shows the overflow", async ({ obsid
     .poll(() => fs.readFileSync(path.join(vaultDir, review), "utf8"))
     .toMatch(/estimatedMinutes: 90/)
 
-  // 30 + 90 minutes from now, against a desired end one minute away.
+  // 30 + 90 minutes from now, against a desired end one minute away. From 22:00
+  // on that is past midnight, and the end is marked as the next day.
   const candidates = await page.evaluate(() =>
     [-1, 0, 1].map((offset) => {
-      const d = new Date(Date.now() + (120 + offset) * 60_000)
-      return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`
+      const now = new Date()
+      const d = new Date(now.getTime() + (120 + offset) * 60_000)
+      const time = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`
+      return d.getDate() === now.getDate() ? time : `${time} \\(next day\\)`
     }),
   )
   await expect.poll(() => page.getByTestId("tc-forecast-end").textContent()).toMatch(new RegExp(`^(${candidates.join("|")})$`))
