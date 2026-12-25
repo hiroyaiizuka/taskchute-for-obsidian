@@ -1,0 +1,70 @@
+name: Home179 records of a linked pair that was stopped
+# The full suite of #537 failed twice on one read of the finished tasks.
+# Same order as there, with and without the change: is a record late, or lost?
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [.github/workflows/home179-737-link.yml]
+permissions:
+  contents: read
+jobs:
+  link:
+    name: ${{ matrix.side }} machine ${{ matrix.machine }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [base, head]
+        machine: [1, 2, 3, 4]
+    env:
+      SUBJECT: ${{ matrix.side == 'base' && '7dde0d86cd3e6f3421baf30277fb43c48f804e8e' || 'b70fa86bb7f2203e20824443e26ebacbc3407a55' }}
+      TZ: Asia/Tokyo
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.SUBJECT }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run
+        working-directory: subject
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SUBJECT"
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
+          nice -n 15 npm ci --no-fund --no-audit --ignore-scripts > /dev/null
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          node ../scene/link737/patch.mjs
+          mkdir -p "$GITHUB_WORKSPACE/proof"
+          export PROOF="$GITHUB_WORKSPACE/proof" TASKCHUTE_E2E_SKIP_BUILD=1
+          npm run build > /dev/null
+          failed=0
+          PART=suite xvfb-run -a npm run test:e2e -- specs/ai-pane --reporter=list 2>&1 | tee ../proof/suite.log || failed=1
+          PART=alone xvfb-run -a npm run test:e2e -- specs/ai-pane/link-ai-and-human-task.spec.ts --grep "starting and stopping the human" --repeat-each=20 --reporter=list 2>&1 | tee ../proof/alone.log || failed=1
+          cat ../proof/gap.jsonl
+          exit "$failed"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: link737-${{ matrix.side }}-${{ matrix.machine }}
+          path: proof/**
+          retention-days: 14
+          if-no-files-found: warn
