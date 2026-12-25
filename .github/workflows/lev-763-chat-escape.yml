@@ -16,6 +16,8 @@ jobs:
     timeout-minutes: 180
     env:
       BASE: a89e6024c619cf9d614046f242fb9d9e3cec4f70
+      # steer: one older spec, before and after in turns. all: the new spec, the unit tests and every spec.
+      MODE: steer
       BEFORE_TIMES: "1"
       AFTER_TIMES: "20"
       TZ: Asia/Tokyo
@@ -52,6 +54,17 @@ jobs:
           ln -s "$PWD/node_modules" "$RUNNER_TEMP/before/node_modules"
           (cd "$RUNNER_TEMP/before" && npm run build)
           if cmp -s main.js "$RUNNER_TEMP/before/main.js"; then echo "Both builds are the same" >&2; exit 1; fi
+          if [ "$MODE" = steer ]; then
+            # One spec that failed once in the full run, in turns on the same machine.
+            for round in 1 2 3 4; do
+              for side in before after; do
+                dir="$PWD"
+                if [ "$side" = before ]; then dir="$RUNNER_TEMP/before"; fi
+                TASKCHUTE_E2E_PLUGIN_DIR="$dir" xvfb-run -a npm run test:e2e -- specs/ai-pane/chat-with-ai.spec.ts -g "a waiting message reaches the AI while it works" --repeat-each=10 --reporter=list 2>&1 | tee "proof/steer-$side-$round.log" || true
+              done
+            done
+            exit 0
+          fi
           # The unit tests on the code before the fix: for the log only.
           cp -r tests/. "$RUNNER_TEMP/before/tests/"
           (cd "$RUNNER_TEMP/before" && npx jest tests/features/ai-task/chat/stop-while-starting.test.ts tests/features/ai-task/chat/waiting-messages.test.ts tests/features/goal/session-task-resume.test.ts tests/features/ai-task/ai-timer-outlives-obsidian.test.ts) > proof/before-jest.log 2>&1 || true
