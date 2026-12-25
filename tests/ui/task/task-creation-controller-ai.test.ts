@@ -374,6 +374,9 @@ beforeEach(() => {
   document.body.replaceChildren()
 })
 
+/** The dialog hands over what it opened with, so that a change made elsewhere is found. */
+const OPENED = [undefined, expect.objectContaining({ shown: expect.anything() as unknown })] as const
+
 describe('AI task edit modal', () => {
   test('preserves an unchanged recipe assignment with the undefined tri-state', async () => {
     const recipe = makeRecipe()
@@ -447,6 +450,7 @@ describe('AI task edit modal', () => {
       file,
       '08:45',
       expect.objectContaining({ recipePath: null }),
+      ...OPENED,
     )
   })
 
@@ -467,6 +471,7 @@ describe('AI task edit modal', () => {
       file,
       undefined,
       expect.objectContaining({ args: ['--model=claude-fable-5'] }),
+      ...OPENED,
     )
   })
 
@@ -482,7 +487,7 @@ describe('AI task edit modal', () => {
     expect(button?.classList.contains('hidden')).toBe(true)
     await submit(modal)
 
-    expect(aiTaskEditService.save).toHaveBeenCalledWith(file, undefined, expect.objectContaining({ args: ['--permission-mode', 'auto'] }))
+    expect(aiTaskEditService.save).toHaveBeenCalledWith(file, undefined, expect.objectContaining({ args: ['--permission-mode', 'auto'] }), ...OPENED)
   })
 
   test('where manual has no arguments of its own, a task without any shows manual', async () => {
@@ -521,6 +526,7 @@ describe('AI task edit modal', () => {
       file,
       undefined,
       expect.objectContaining({ args: ['--model=groq/llama-3.3-70b:versatile_x', '--effort=high'] }),
+      ...OPENED,
     )
   })
 
@@ -635,6 +641,7 @@ describe('AI task edit modal', () => {
         cwd: '/Users/me/updated-project',
         prompt: 'Updated review prompt',
       },
+      ...OPENED,
     )
     expect(host.reloadTasksAndRestore).toHaveBeenCalledWith({
       runBoundaryCheck: true,
@@ -1781,6 +1788,7 @@ describe('changing a task between human and AI (#182)', () => {
         args: ['--permission-mode', 'auto'],
         prompt: "Draft the report from yesterday's notes",
       }),
+      ...OPENED,
     )
     const identity = resolveAiTaskAmbientIdentity({ path: file.path })!
     expect(
@@ -1871,6 +1879,7 @@ describe('an AI that asks in auto mode too', () => {
     await submit(modal)
     expect(aiTaskEditService.save).toHaveBeenCalledWith(
       file, undefined, expect.objectContaining({ args: ['--sandbox', 'disabled'] }),
+      ...OPENED,
     )
   })
 })
@@ -1997,6 +2006,7 @@ describe('approving the working folder on this device', () => {
       file,
       '08:45',
       expect.objectContaining({ cwd: undefined, args: ['--sandbox', 'disabled'] }),
+      ...OPENED,
     )
     expect(saved(saveLocalStorage, APPROVED)).toEqual([['/vault']])
     expect(saved(saveLocalStorage, TRUSTED)).toEqual([])
@@ -2038,6 +2048,7 @@ describe('approving the working folder on this device', () => {
       file,
       '08:45',
       expect.objectContaining({ cwd: '/srv/repo', args: ['--sandbox', 'disabled'] }),
+      ...OPENED,
     )
     expect(saved(saveLocalStorage, APPROVED)).toEqual([])
     expect(saved(saveLocalStorage, TRUSTED)).toEqual([])
@@ -2211,6 +2222,7 @@ describe('LEV-509: enabled agents filtering, default AI initial selection, and A
         host: 'cursor',
         args: ['--sandbox', 'disabled'],
       }),
+      ...OPENED,
     )
   })
 })

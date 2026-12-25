@@ -202,6 +202,43 @@ describe('TaskCompletionController', () => {
     )
   })
 
+  test('a record changed elsewhere while the dialog is open: what was edited in both stops the save, the rest stays (LEV-734)', async () => {
+    const { host, storage, appendCommentDelta } = createHost()
+    const controller = new TaskCompletionController(host)
+    const inst = {
+      instanceId: 'inst-1',
+      state: 'done',
+      task: { path: 'TASKS/sample.md', name: 'sample' },
+      startTime: new Date(2025, 9, 9, 8),
+      stopTime: new Date(2025, 9, 9, 9),
+    } as unknown as TaskInstance
+    const record = (executionComment: string, focusLevel: number) => storage.set('LOGS/2025-10-tasks.json', JSON.stringify({
+      taskExecutions: { '2025-10-09': [{ instanceId: 'inst-1', executionComment, focusLevel, energyLevel: 2 }] },
+    }))
+    record('Went well', 3)
+    await controller.showTaskCompletionModal(inst)
+    const comment = document.querySelector<HTMLTextAreaElement>('.taskchute-comment-setting textarea')!
+    const save = async () => {
+      modalButton(document, 'Save')!.click()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+
+    comment.value = 'Went very well'
+    record('Too long', 5)
+    await save()
+    expect(appendCommentDelta).not.toHaveBeenCalled()
+    expect(comment.isConnected).toBe(true)
+    expect(comment.value).toBe('Went very well')
+
+    comment.value = 'Went well'
+    await save()
+    expect(appendCommentDelta).toHaveBeenCalledWith(
+      '2025-10-09',
+      expect.objectContaining({ executionComment: 'Too long', focusLevel: 5, energyLevel: 2 }),
+    )
+    expect(comment.isConnected).toBe(false)
+  })
+
   test('showTaskCompletionModal wires save handler and emits notice', async () => {
     const { host } = createHost()
     const controller = new TaskCompletionController(host)

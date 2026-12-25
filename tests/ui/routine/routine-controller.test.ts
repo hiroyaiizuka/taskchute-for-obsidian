@@ -264,6 +264,41 @@ describe('RoutineController', () => {
     expect(document.body.querySelector('.obsidian-task-link-fields')).toBeNull()
   })
 
+  describe('when the note changed elsewhere while the dialog was open', () => {
+    const open = (elsewhere: Record<string, unknown>) => {
+      const { host, frontmatterStore } = createHost()
+      const frontmatter = { isRoutine: true, routine_type: 'daily', routine_interval: 1, routine_enabled: true, scheduled_time: '09:00' }
+      frontmatterStore.set('TASKS/sample.md', { ...frontmatter, ...elsewhere })
+      new RoutineController(host).showRoutineEditModal(createTask({ isRoutine: true, frontmatter }))
+      const time = document.body.querySelector<HTMLInputElement>('input[type="time"]')!
+      time.value = '10:00'
+      return {
+        now: () => frontmatterStore.get('TASKS/sample.md'),
+        isOpen: () => document.body.querySelector('.modal-container') !== null,
+        save: async () => {
+          document.body.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+          await new Promise((resolve) => setTimeout(resolve, 0))
+        },
+      }
+    }
+
+    it('keeps what was not edited in it', async () => {
+      const dialog = open({ routine_end: '2026-12-31' })
+      await dialog.save()
+      expect(dialog.now()).toMatchObject({ scheduled_time: '10:00', routine_end: '2026-12-31' })
+      expect(dialog.isOpen()).toBe(false)
+    })
+
+    it('saves nothing and stays open when that was edited in it', async () => {
+      const dialog = open({ scheduled_time: '11:00' })
+      const before = { ...dialog.now() }
+      await dialog.save()
+      expect(dialog.now()).toEqual(before)
+      expect(dialog.isOpen()).toBe(true)
+      expect(noticeMock).toHaveBeenCalledWith(expect.stringContaining('This was changed elsewhere, so nothing was saved.'))
+    })
+  })
+
   it('prefills routine start date using the task target date', () => {
     const { host } = createHost()
     const controller = new RoutineController(host)

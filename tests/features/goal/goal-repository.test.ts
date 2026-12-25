@@ -1,3 +1,4 @@
+import { ChangedElsewhereError } from '@/utils/changedElsewhere'
 import { TFile, TFolder, type App } from 'obsidian'
 import { GoalNameTakenError, GoalRepository } from '@/features/goal/GoalRepository'
 import { goalFileName, goalName, setGoalTitlePrefix } from '@/features/goal/GoalConfig'
@@ -296,5 +297,50 @@ describe('GoalRepository', () => {
       await repository.setDue(goal, null)
       expect(vault.notes.get('Goals/集客する.md')!.frontmatter).not.toHaveProperty('due')
     })
+  })
+})
+
+describe('a goal that changed elsewhere while its dialog was open', () => {
+  const shown = { parent: null, status: 'todo', due: null } as const
+
+  test('what was not edited stays as it is now', async () => {
+    const { app, notes } = createVault({ Course: null, Launch: null })
+    const goal = notes.get('Goals/Launch.md')!
+    Object.assign(goal.frontmatter, { parent_goal: '[[Course]]', due: '2027-01-31' })
+    await new GoalRepository(app, 'Goals').update(goal.file, { ...shown, status: 'done' }, shown)
+    expect(goal.frontmatter).toMatchObject({ parent_goal: '[[Course]]', due: '2027-01-31', status: 'done' })
+  })
+
+  test('what was edited in both saves nothing', async () => {
+    const { app, notes } = createVault({ Course: null, Book: null, Launch: null })
+    const goal = notes.get('Goals/Launch.md')!
+    const repository = new GoalRepository(app, 'Goals')
+    goal.frontmatter.parent_goal = '[[Course]]'
+    const book = notes.get('Goals/Book.md')!.file
+    await expect(repository.update(goal.file, { ...shown, status: 'done', parent: book }, shown)).rejects.toBeInstanceOf(ChangedElsewhereError)
+    await expect(repository.setParent(goal.file, book, shown)).rejects.toBeInstanceOf(ChangedElsewhereError)
+    expect(goal.frontmatter).toEqual({ parent_goal: '[[Course]]' })
+  })
+})
+
+describe('a goal that changed elsewhere while its dialog was open', () => {
+  const shown = { parent: null, status: 'todo', due: null } as const
+
+  test('what was not edited stays as it is now', async () => {
+    const { app, notes } = createVault({ Course: null, Launch: null })
+    const goal = notes.get('Goals/Launch.md')!
+    Object.assign(goal.frontmatter, { parent_goal: '[[Course]]', due: '2027-01-31' })
+    await new GoalRepository(app, 'Goals').update(goal.file, { ...shown, status: 'done' }, shown)
+    expect(goal.frontmatter).toMatchObject({ parent_goal: '[[Course]]', due: '2027-01-31', status: 'done' })
+  })
+
+  test('what was edited in both saves nothing', async () => {
+    const { app, notes, file } = createVault({ Course: null, Book: null, Launch: null })
+    const goal = notes.get('Goals/Launch.md')!
+    const repository = new GoalRepository(app, 'Goals')
+    goal.frontmatter.parent_goal = '[[Course]]'
+    await expect(repository.update(goal.file, { ...shown, status: 'done', parent: file('Book') }, shown)).rejects.toBeInstanceOf(ChangedElsewhereError)
+    await expect(repository.setParent(goal.file, file('Book'), shown)).rejects.toBeInstanceOf(ChangedElsewhereError)
+    expect(goal.frontmatter).toEqual({ parent_goal: '[[Course]]' })
   })
 })

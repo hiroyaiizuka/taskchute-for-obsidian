@@ -1,3 +1,4 @@
+import { ChangedElsewhereError, mergeEdit, noticeChangedElsewhere } from '@/utils/changedElsewhere'
 import { App, Modal, Notice, Scope, Setting, TFile } from 'obsidian'
 import { t, type ScopedKey, type ScopedTranslator } from '@/i18n'
 import { createModalFooter } from '../components/modalFooter'
@@ -49,6 +50,12 @@ class TaskCompletionModal extends Modal {
  */
 const savedHere = new WeakSet<TaskInstance>()
 
+interface CompletionValue {
+  comment: string
+  energy: number
+  focus: number
+}
+
 export default class TaskCompletionController {
   constructor(private readonly host: TaskCompletionControllerHost) {}
 
@@ -58,6 +65,7 @@ export default class TaskCompletionController {
     modal.open()
 
     const existingComment = await this.getExistingTaskComment(inst)
+    const shown = this.completionOf(existingComment)
     const displayTitle = this.host.getInstanceDisplayTitle(inst)
     const { contentEl } = modal
 
@@ -95,13 +103,13 @@ export default class TaskCompletionController {
     const focusRating = this.createRatingGroup(contentEl, {
       labelKey: 'comment.focusLabel',
       fallback: 'Focus:',
-      initial: this.convertToFiveScale(existingComment?.focusLevel ?? 0),
+      initial: shown.focus,
     })
 
     const energyRating = this.createRatingGroup(contentEl, {
       labelKey: 'comment.energyLabel',
       fallback: 'Energy:',
-      initial: this.convertToFiveScale(existingComment?.energyLevel ?? 0),
+      initial: shown.energy,
     })
 
     this.renderRunningComments(contentEl, inst, (cancel) => this.holdEscape(modal, cancel))
@@ -128,11 +136,17 @@ export default class TaskCompletionController {
         role: 'primary',
         onClick: () => {
           void (async () => {
-            await this.saveTaskComment(inst, {
-              comment: commentInput.value,
-              energy: parseInt(energyRating.getAttribute('data-rating') || '0', 10),
-              focus: parseInt(focusRating.getAttribute('data-rating') || '0', 10),
-            })
+            try {
+              await this.saveTaskComment(inst, {
+                comment: commentInput.value,
+                energy: parseInt(energyRating.getAttribute('data-rating') || '0', 10),
+                focus: parseInt(focusRating.getAttribute('data-rating') || '0', 10),
+              }, shown)
+            } catch (error) {
+              if (!(error instanceof ChangedElsewhereError)) throw error
+              noticeChangedElsewhere()
+              return
+            }
             modal.close()
             this.host.renderTaskList()
           })()
@@ -238,12 +252,24 @@ export default class TaskCompletionController {
     }
   }
 
-  private async saveTaskComment(
-    inst: TaskInstance,
-    data: { comment: string; energy: number; focus: number },
-  ): Promise<void> {
+  /** What the dialog shows of a record. */
+  private completionOf(entry: TaskLogEntry | null): CompletionValue {
+    return {
+      comment: (entry?.executionComment ?? '').toString().trim(),
+      energy: this.convertToFiveScale(entry?.energyLevel ?? 0),
+      focus: this.convertToFiveScale(entry?.focusLevel ?? 0),
+    }
+  }
+
+  /**
+   * With `shown` (what the dialog opened with), what changed in the record since stays;
+   * throws ChangedElsewhereError, with nothing saved, when it was edited too.
+   */
+  private async saveTaskComment(inst: TaskInstance, entered: CompletionValue, shown?: CompletionValue): Promise<void> {
     const { dateKey } = this.getLogPaths(inst.startTime)
     const previousEntry = await this.getExistingTaskComment(inst)
+    const trimmed = { ...entered, comment: entered.comment.trim() }
+    const data = shown ? mergeEdit(shown, trimmed, this.completionOf(previousEntry)) : trimmed
     const verified = await refreshTaskProject(this.host, inst.task)
 
     const startTime = this.toTimeString(inst.startTime)
@@ -258,7 +284,7 @@ export default class TaskCompletionController {
       taskId: inst.task?.taskId,
       taskPath: inst.task?.path || '',
       taskName: inst.task?.name || '',
-      executionComment: data.comment.trim(),
+      executionComment: data.comment,
       focusLevel: data.focus,
       energyLevel: data.energy,
       startTime,

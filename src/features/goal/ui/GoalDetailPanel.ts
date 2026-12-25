@@ -1,3 +1,5 @@
+import { ChangedElsewhereError } from '@/utils/changedElsewhere'
+import { hideLatestButton, showLatestButton } from '@/ui/components/unsavedText'
 import { Menu, setIcon, type App } from 'obsidian'
 import { t } from '@/i18n'
 import { createLinkRow, type LinkCandidate } from '@/ui/task/AiTaskLinkRows'
@@ -8,7 +10,10 @@ export interface GoalDetailHandlers {
   rename: (name: string) => Promise<void>
   setParent: (parentPath: string) => Promise<void>
   setDue: (due: string | null) => Promise<void>
-  setSection: (key: GoalSectionKey, value: string) => Promise<void>
+  /** Resolves to the section as the note has it now. */
+  setSection: (key: GoalSectionKey, value: string) => Promise<string>
+  /** Gives up a section's unsaved text for what the note says. */
+  showLatest: (key: GoalSectionKey) => void
   brainstorm: (button: HTMLElement) => void
   openNote: () => void
   /** Deletes the goal, after asking (confirmAndDeleteGoal). */
@@ -23,6 +28,8 @@ export interface GoalDetailInput {
   app: App
   goal: GoalNote
   sections: GoalSections
+  /** What was typed into a section and not saved, as the note changed elsewhere. */
+  unsaved: (key: GoalSectionKey) => string | undefined
   /**
    * The goals this one may sit under (never itself or one below it), each
    * with the goals above it as context, as the other goal fields offer them.
@@ -38,7 +45,7 @@ export interface GoalDetailInput {
  * lists, changed); a field that fails to save goes back to what the note has.
  */
 export function renderGoalDetail(parent: HTMLElement, input: GoalDetailInput, handlers: GoalDetailHandlers): void {
-  const { goal, sections } = input
+  const { goal } = input
   const root = parent.createDiv({ cls: 'goals-view__detail-body', attr: { 'data-goal-path': goal.file.path } })
 
   const top = root.createDiv({ cls: 'goals-view__detail-top' })
@@ -94,9 +101,9 @@ export function renderGoalDetail(parent: HTMLElement, input: GoalDetailInput, ha
   due.value = goal.due ?? ''
   commitOnChange(due, goal.due ?? '', (value) => handlers.setDue(value || null), { event: 'change' })
 
-  textField(root, 'purpose', t('goals.template.purpose', 'Purpose'), sections.purpose, handlers)
-  textField(root, 'successLine', t('goals.template.successLine', 'Success line'), sections.successLine, handlers)
-  textField(root, 'notes', t('goals.template.notes', 'Notes'), sections.notes, handlers)
+  textField(root, 'purpose', t('goals.template.purpose', 'Purpose'), input, handlers)
+  textField(root, 'successLine', t('goals.template.successLine', 'Success line'), input, handlers)
+  textField(root, 'notes', t('goals.template.notes', 'Notes'), input, handlers)
 
   const actions = root.createDiv({ cls: 'goals-view__detail-actions' })
   const brainstorm = actions.createEl('button', { cls: 'goals-view__brainstorm', attr: { type: 'button', 'aria-haspopup': 'menu' } })
@@ -158,16 +165,23 @@ function textField(
   parent: HTMLElement,
   key: GoalSectionKey,
   label: string,
-  value: string,
+  input: GoalDetailInput,
   handlers: GoalDetailHandlers,
 ): void {
+  const value = input.sections[key]
   const wrap = field(parent, label)
   const area = wrap.createEl('textarea', {
     cls: `goals-view__text goals-view__text--${key}`,
     attr: { rows: key === 'purpose' ? '3' : key === 'notes' ? '8' : '4', 'data-section': key },
   })
-  area.value = value
-  commitOnChange(area, value, (next) => handlers.setSection(key, next))
+  const unsaved = input.unsaved(key)
+  const showLatest = () => showLatestButton(area, () => handlers.showLatest(key))
+  area.value = unsaved ?? value
+  if (unsaved !== undefined) showLatest()
+  commitOnChange(area, area.value, (next) => handlers.setSection(key, next), {
+    onChangedElsewhere: showLatest,
+    onSaved: () => hideLatestButton(area),
+  })
 }
 
 /**
@@ -175,18 +189,22 @@ function textField(
  * once ('change', for lists and dates). Saves run one after another, each for
  * the value asked last, so going back to the first value while a save is on
  * its way is saved too. A failed save puts back the last value the note had,
- * so the field never shows what was not written.
+ * so the field never shows what was not written, except one that stopped
+ * because the note changed elsewhere: what was typed stays (`onChangedElsewhere`).
+ * `save` may resolve to what the note has instead of the value, and it is shown.
  */
 function commitOnChange(
   el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
   initial: string,
-  save: (value: string) => Promise<void>,
-  options: { event?: 'blur' | 'change'; required?: boolean } = {},
+  save: (value: string) => Promise<string | void>,
+  options: { event?: 'blur' | 'change'; required?: boolean; onChangedElsewhere?: () => void; onSaved?: () => void } = {},
 ): void {
   /** What the note has. */
   let saved = initial
   /** What the field last asked for. */
   let requested = initial
+  /** The note changed elsewhere: it no longer has `saved`. */
+  let isChangedElsewhere = false
   let queue = Promise.resolve()
   el.addEventListener(options.event ?? 'blur', () => {
     const value = el.value
@@ -198,11 +216,21 @@ function commitOnChange(
     requested = value
     queue = queue.then(async () => {
       // A later change asked for another value: its own turn saves that.
-      if (requested !== value || value === saved) return
+      if (requested !== value || (value === saved && !isChangedElsewhere)) return
       try {
-        await save(value)
-        saved = value
-      } catch {
+        saved = (await save(value)) ?? value
+        isChangedElsewhere = false
+        if (requested === value && el.value === value) {
+          requested = saved
+          if (saved !== value) el.value = saved
+        }
+        options.onSaved?.()
+      } catch (error) {
+        if (options.onChangedElsewhere && error instanceof ChangedElsewhereError) {
+          isChangedElsewhere = true
+          options.onChangedElsewhere()
+          return
+        }
         if (requested === value) {
           requested = saved
           el.value = saved

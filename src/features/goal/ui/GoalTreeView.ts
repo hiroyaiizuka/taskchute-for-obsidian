@@ -1,3 +1,4 @@
+import { ChangedElsewhereError, noticeChangedElsewhere, settleEdit } from '@/utils/changedElsewhere'
 import { chatScreenChanged, type ChatScope } from '@/features/ai-task/chat/chatScreen'
 import { viewIconId } from '@/ui/viewIcons'
 import { createScreenButtons } from '@/ui/navigation/screenButtons'
@@ -49,7 +50,7 @@ import { ExecutionLogService, type LoggedRun } from '@/features/log/services/Exe
 import { currentProjectTaskNames, openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { goalStatusLabel } from './GoalFormModal'
 import { confirmAndDeleteGoal, confirmAndTrash } from './deleteGoal'
-import { TaskEditModal } from './TaskEditModal'
+import { TaskEditModal, type TaskEditValue } from './TaskEditModal'
 import { TASK_STATUS_KEY, applyTaskDate } from '../taskDate'
 import { askNewProjectTask } from '@/features/project/addProjectTask'
 import { readTaskCardFacts } from '@/features/project/board/readTaskCards'
@@ -392,22 +393,39 @@ export class GoalTreeView extends ItemView {
     const target = typeof frontmatter?.['target_date'] === 'string' ? frontmatter['target_date'] : null
     // The state written on the note first: the one read from the records may not have loaded yet.
     const initialStatus = this.statusSetByHand(task.path) ?? this.taskStates?.get(task.path) ?? 'todo'
+    const initial: TaskEditValue = {
+      date: task.isToday ? { kind: 'today' } : target ? { kind: 'date', date: target } : { kind: 'none' },
+      status: initialStatus,
+    }
+    const shown = { target_date: frontmatter?.['target_date'] as unknown, [TASK_STATUS_KEY]: frontmatter?.[TASK_STATUS_KEY] as unknown }
     new TaskEditModal({
       app: this.app,
       taskName: task.name,
-      initial: {
-        date: task.isToday ? { kind: 'today' } : target ? { kind: 'date', date: target } : { kind: 'none' },
-        status: initialStatus,
-      },
+      initial,
       onSubmit: async ({ date, status }) => {
         const today = formatDate(new Date())
         try {
           await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
-            applyTaskDate(fm, date, file.stat.ctime, today)
+            const dated = { ...fm }
+            applyTaskDate(dated, date, file.stat.ctime, today)
+            const day = settleEdit({
+              shown: shown['target_date'],
+              entered: dated['target_date'],
+              now: fm['target_date'],
+              edited: JSON.stringify(date) !== JSON.stringify(initial.date),
+            })
+            const isStatusEdited = status !== initialStatus
+            const state = settleEdit({ shown: shown[TASK_STATUS_KEY], entered: status, now: fm[TASK_STATUS_KEY], edited: isStatusEdited })
+            if (day === undefined) delete fm['target_date']
+            else fm['target_date'] = day
             // Set by hand: kept on the note, and shown in place of what the records say.
-            if (status !== initialStatus) fm[TASK_STATUS_KEY] = status
+            if (isStatusEdited) fm[TASK_STATUS_KEY] = state
           })
         } catch (error) {
+          if (error instanceof ChangedElsewhereError) {
+            noticeChangedElsewhere()
+            throw error
+          }
           console.error('[GoalTree] Could not save the task', error)
           new Notice(t('goals.taskEdit.failed', 'Could not save the task.'))
           throw error

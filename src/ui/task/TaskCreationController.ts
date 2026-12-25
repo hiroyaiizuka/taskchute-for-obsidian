@@ -1,3 +1,4 @@
+import { ChangedElsewhereError, noticeChangedElsewhere } from "@/utils/changedElsewhere"
 import { renderProUpgradePrompt, shouldOfferProUpgrade } from "@/features/license/ui/ProUpgradePrompt"
 import { describeTaskGoalPath } from "@/features/goal/GoalPath"
 import { goalFolderForUi, setNoteGoal } from "@/features/goal/GoalLinks"
@@ -612,6 +613,14 @@ export default class TaskCreationController {
       }
     })
 
+    const opened = editTarget && aiControls
+      ? {
+          shown: editTarget,
+          scheduledTime: aiControls.getScheduledTime(),
+          aiTask: aiControls.getAiTaskOptions(),
+        }
+      : undefined
+
     form.addEventListener("submit", (event) => {
       void (async () => {
         event.preventDefault()
@@ -664,6 +673,8 @@ export default class TaskCreationController {
               editTarget.file,
               aiControls.getScheduledTime(),
               aiControls.getAiTaskOptions(),
+              undefined,
+              opened,
             )
             aiControls.commit()
             if (typeChange?.currentType === "human") {
@@ -678,8 +689,12 @@ export default class TaskCreationController {
             )
             close()
           } catch (error) {
-            console.error("[TaskCreationController] Failed to save AI task", error)
             saveButton.disabled = false
+            if (error instanceof ChangedElsewhereError) {
+              noticeChangedElsewhere()
+              return
+            }
+            console.error("[TaskCreationController] Failed to save AI task", error)
             new Notice(
               this.host.tv(
                 "aiTask.notices.editFailed",

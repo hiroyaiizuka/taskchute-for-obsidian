@@ -1,3 +1,4 @@
+import { mergeEdit } from '@/utils/changedElsewhere'
 import { Notice, TFile, normalizePath } from 'obsidian'
 import type { TaskChutePluginLike, TaskInstance } from '@/types'
 import { t } from '@/i18n'
@@ -97,6 +98,16 @@ function normalizeItemInputs<TInput extends RecipeStepInput | RecipeQualityCheck
   }))
 }
 
+/** What the editor shows of a recipe besides its title. */
+function editableParts({ goal, steps, qualityChecks, constraints }: Pick<Recipe, 'goal' | 'steps' | 'qualityChecks' | 'constraints'>) {
+  return {
+    goal: goal.trim(),
+    steps: steps.map(({ id, text }) => ({ id, text })),
+    qualityChecks: qualityChecks.map(({ id, text }) => ({ id, text })),
+    constraints: constraints.map(({ text }) => text),
+  }
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
 }
@@ -158,7 +169,12 @@ export class RecipeService {
     return this.documentCodec.parse(markdown).steps
   }
 
-  async saveRecipe(input: RecipeSaveInput): Promise<Recipe> {
+  /**
+   * With `shown` (the recipe as the editor opened it), a part changed in the
+   * note since then stays unless it was edited too, which throws
+   * ChangedElsewhereError with nothing saved.
+   */
+  async saveRecipe(input: RecipeSaveInput, shown?: Recipe): Promise<Recipe> {
     const title = input.title.trim()
     if (!title) {
       throw new Error('Recipe title is required')
@@ -172,29 +188,40 @@ export class RecipeService {
     const path = resolvedExisting?.path ?? this.createUniqueRecipePath(title)
     await this.plugin.pathManager.ensureFolderExists(this.getRecipeFolderPath())
     const existing = resolvedExisting?.file ?? this.plugin.app.vault.getAbstractFileByPath(path)
-    const existingContent = existing instanceof TFile ? await this.plugin.app.vault.read(existing) : undefined
-    const existingDocument = existingContent === undefined ? undefined : this.documentCodec.parse(existingContent)
-    const steps = normalizeItemInputs(input.steps, existingDocument?.steps ?? [], 'step') as RecipeStep[]
-    const qualityChecks = normalizeItemInputs(
-      input.qualityChecks ?? [],
-      existingDocument?.qualityChecks ?? [],
-      'quality',
-    ) as RecipeQualityCheck[]
-    if (goal.length === 0 && steps.length === 0 && qualityChecks.length === 0 && constraints.length === 0) {
-      throw new Error('Recipe requires at least one content field')
+    const compose = (existingContent: string | undefined): string => {
+      const existingDocument = existingContent === undefined ? undefined : this.documentCodec.parse(existingContent)
+      const entered = {
+        title,
+        goal,
+        steps: normalizeItemInputs(input.steps, existingDocument?.steps ?? [], 'step') as RecipeStep[],
+        qualityChecks: normalizeItemInputs(
+          input.qualityChecks ?? [],
+          existingDocument?.qualityChecks ?? [],
+          'quality',
+        ) as RecipeQualityCheck[],
+        constraints,
+      }
+      const recipe = shown && existingDocument
+        ? mergeEdit(
+            { ...editableParts(shown), title: shown.title },
+            entered,
+            { ...editableParts(existingDocument), title: existingDocument.title ?? shown.title },
+          )
+        : entered
+      if (
+        recipe.goal.length === 0
+        && recipe.steps.length === 0
+        && recipe.qualityChecks.length === 0
+        && recipe.constraints.length === 0
+      ) {
+        throw new Error('Recipe requires at least one content field')
+      }
+      return this.documentCodec.stringify(existingContent, recipe)
     }
-
-    const content = this.documentCodec.stringify(existingContent, {
-      title,
-      goal,
-      steps,
-      qualityChecks,
-      constraints,
-    })
     if (existing instanceof TFile) {
-      await this.plugin.app.vault.modify(existing, content)
+      await this.plugin.app.vault.process(existing, compose)
     } else {
-      await this.plugin.app.vault.create(path, content)
+      await this.plugin.app.vault.create(path, compose(undefined))
     }
     return this.loadRecipe(path)
   }
