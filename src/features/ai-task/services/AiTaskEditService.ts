@@ -1,7 +1,9 @@
+import { ChangedElsewhereError, settleEdit } from '@/utils/changedElsewhere'
 import type { App, TFile } from 'obsidian'
 import type { CreateTaskFileAiTaskOptions } from '@/features/core/services/TaskCreationService'
 import { getScheduledTime } from '@/utils/fieldMigration'
 import type { AiTaskHost } from '../types'
+import { parseFrontmatterRecord } from '@/features/project/instructions/roomFolder'
 import { readAiTaskConfig } from './AiTaskFrontmatterReader'
 import {
   EXACT_PROMPT_END_MARKER,
@@ -23,6 +25,17 @@ export interface AiTaskEditValue {
   prompt: string
   scheduledTime?: string
   recipePath?: string
+  /** Whether the note is an AI task: a human task is loaded with the defaults of one. */
+  isAiTask?: boolean
+}
+
+/** For {@link AiTaskEditService.save} from a dialog: what it opened with. */
+export interface AiTaskEditOpened {
+  /** The note as it was loaded for the dialog. */
+  shown: AiTaskEditValue
+  /** The dialog's own fields right after it opened, which may word the same settings otherwise. */
+  scheduledTime: string | undefined
+  aiTask: CreateTaskFileAiTaskOptions
 }
 
 const FRONTMATTER_FENCE = /^(?:\uFEFF)?---[ \t]*(?:\r?\n|$)/u
@@ -283,12 +296,62 @@ export class AiTaskEditService {
     return {
       file,
       taskName,
+      isAiTask: true,
       host: config.host,
       args: [...config.args],
       cwd: config.cwd,
       prompt: extractPromptSection(content) ?? '',
       scheduledTime: getScheduledTime(frontmatter),
       ...(recipePath ? { recipePath } : {}),
+    }
+  }
+
+  /** The settings to write: those that changed in the note since the dialog opened stay, unless edited too. */
+  private settle(
+    content: string,
+    scheduledTime: string | undefined,
+    aiTask: CreateTaskFileAiTaskOptions,
+    { shown, scheduledTime: openedTime, aiTask: openedTask }: AiTaskEditOpened,
+  ): { scheduledTime: string | undefined; aiTask: CreateTaskFileAiTaskOptions } {
+    const { frontmatter } = parseFrontmatterRecord(content)
+    if (!frontmatter) throw new ChangedElsewhereError()
+    const config = readAiTaskConfig(frontmatter)
+    // Turned into, or back from, an AI task meanwhile.
+    if ((config !== null) !== (shown.isAiTask === true)) throw new ChangedElsewhereError()
+    const agentOf = ({ host, args }: { host: AiTaskHost; args?: readonly string[] }) => ({ host, args: [...(args ?? [])] })
+    const isEdited = (a: unknown, b: unknown) => JSON.stringify(a ?? null) !== JSON.stringify(b ?? null)
+    const agent = settleEdit({
+      shown: agentOf(shown),
+      entered: agentOf(aiTask),
+      now: agentOf(config ?? shown),
+      edited: isEdited(agentOf(openedTask), agentOf(aiTask)),
+    })
+    if (aiTask.recipePath !== undefined) {
+      settleEdit({
+        shown: shown.recipePath ?? null,
+        entered: aiTask.recipePath,
+        now: normalizeRecipeReference(frontmatter.recipe) ?? null,
+        edited: true,
+      })
+    }
+    return {
+      scheduledTime: settleEdit({
+        shown: shown.scheduledTime,
+        entered: scheduledTime,
+        now: getScheduledTime(frontmatter),
+        edited: isEdited(openedTime, scheduledTime),
+      }),
+      aiTask: {
+        ...aiTask,
+        ...agent,
+        cwd: settleEdit({ shown: shown.cwd, entered: aiTask.cwd, now: config?.cwd, edited: isEdited(openedTask.cwd, aiTask.cwd) }),
+        prompt: settleEdit({
+          shown: shown.prompt,
+          entered: aiTask.prompt,
+          now: extractPromptSection(content) ?? '',
+          edited: isEdited(openedTask.prompt, aiTask.prompt),
+        }),
+      },
     }
   }
 
@@ -342,11 +405,17 @@ export class AiTaskEditService {
     await this.writeIfChanged(file, original, updated)
   }
 
+  /**
+   * With `opened`, what changed in the note since the dialog opened stays, and
+   * ChangedElsewhereError is thrown, with nothing saved, when that was edited
+   * in the dialog too.
+   */
   async save(
     file: TFile,
     scheduledTime: string | undefined,
     aiTask: CreateTaskFileAiTaskOptions,
     beforeWrite?: () => boolean,
+    opened?: AiTaskEditOpened,
   ): Promise<string | undefined> {
     const resolvedRecipePath = aiTask.recipePath === undefined
       ? undefined
@@ -354,16 +423,20 @@ export class AiTaskEditService {
     if (aiTask.recipePath !== undefined && !this.recipeAssignments) {
       throw new Error('Recipe assignment service is unavailable')
     }
+    const update = (content: string): string => {
+      const value = opened ? this.settle(content, scheduledTime, aiTask, opened) : { scheduledTime, aiTask }
+      const withFrontmatter = updateFrontmatter(content, value.scheduledTime, value.aiTask, resolvedRecipePath)
+      return updatePrompt(withFrontmatter, value.aiTask.prompt, file.path)
+    }
     const original = await this.app.vault.read(file)
     if (beforeWrite && !beforeWrite()) return undefined
-    const withFrontmatter = updateFrontmatter(
-      original,
-      scheduledTime,
-      aiTask,
-      resolvedRecipePath,
-    )
-    const updated = updatePrompt(withFrontmatter, aiTask.prompt, file.path)
-    await this.writeIfChanged(file, original, updated)
+    let updated = update(original)
+    if (updated === original) return updated
+    if (opened) {
+      await this.app.vault.process(file, (content) => (updated = update(content)))
+    } else {
+      await this.writeIfChanged(file, original, updated)
+    }
     // The note as this save left it, so a caller can tell a later edit from its own write.
     return updated
   }

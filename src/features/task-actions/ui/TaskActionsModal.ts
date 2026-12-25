@@ -1,9 +1,10 @@
+import { ChangedElsewhereError, noticeChangedElsewhere, settleEdit } from '@/utils/changedElsewhere'
 import { Modal, Notice, TFile, type App } from 'obsidian'
 import { t } from '@/i18n'
 import { createModalFooter } from '@/ui/components/modalFooter'
 import { processFrontMatterAndWaitForCache } from '@/utils/metadataSync'
 import type { AiTaskAvailability } from '@/features/ai-task/availability'
-import { applyTaskActionsToFrontmatter } from '../TaskActionsConfig'
+import { applyTaskActionsToFrontmatter, readTaskActions, type TaskAction } from '../TaskActionsConfig'
 import {
   createTaskActionsFields,
   type TaskActionsFieldsController,
@@ -23,6 +24,7 @@ export interface TaskActionsModalOptions {
 /** The task menu's "⚡ Actions" dialog (LEV-338). */
 export class TaskActionsModal extends Modal {
   private fields: TaskActionsFieldsController | null = null
+  private shown: Record<'onNote' | 'onScreen', readonly TaskAction[]> = { onNote: [], onScreen: [] }
 
   constructor(private readonly options: TaskActionsModalOptions) {
     super(options.app)
@@ -38,16 +40,18 @@ export class TaskActionsModal extends Modal {
       }),
     )
     const form = this.contentEl.createDiv({ cls: 'task-form' })
+    const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter
     this.fields = createTaskActionsFields({
       parent: form,
       app,
-      frontmatter: app.metadataCache.getFileCache(file)?.frontmatter,
+      frontmatter,
       aiAvailability: this.options.aiAvailability,
       taskFolderPath: this.options.taskFolderPath,
       excludePath: file.path,
       startWithEmptyRow: true,
       proUpgrade: this.options.proUpgrade ?? null,
     })
+    this.shown = { onNote: readTaskActions(frontmatter), onScreen: this.fields.getValue() }
     createModalFooter(this.contentEl, [
       {
         text: t('taskActions.cancel', 'Cancel'),
@@ -92,9 +96,18 @@ export class TaskActionsModal extends Modal {
       await processFrontMatterAndWaitForCache(
         this.options.app,
         this.options.file,
-        (frontmatter) => applyTaskActionsToFrontmatter(frontmatter, actions),
+        (frontmatter) => applyTaskActionsToFrontmatter(frontmatter, settleEdit({
+          shown: this.shown.onNote,
+          entered: actions,
+          now: readTaskActions(frontmatter),
+          edited: JSON.stringify(actions) !== JSON.stringify(this.shown.onScreen),
+        })),
       )
     } catch (saveError) {
+      if (saveError instanceof ChangedElsewhereError) {
+        noticeChangedElsewhere()
+        return
+      }
       console.error('[TaskActionsModal] save failed', saveError)
       new Notice(t('taskActions.notices.saveFailed', 'Could not save the actions.'))
       return

@@ -1,3 +1,4 @@
+import { ChangedElsewhereError } from '@/utils/changedElsewhere'
 import type { App } from 'obsidian'
 import { TFile } from 'obsidian'
 import { parse as parseYaml } from 'yaml'
@@ -36,12 +37,14 @@ function createHarness(initial: string, cachedReadError?: Error) {
   const modify = jest.fn(async (_file: TFile, updated: string) => {
     content = updated
   })
+  const process = jest.fn(async (_file: TFile, change: (current: string) => string) => (content = change(content)))
   const recipeFile = makeFile('TaskChute/Recipes/Publish.md')
   const app = {
     vault: {
       cachedRead,
       read,
       modify,
+      process,
       getAbstractFileByPath: jest.fn((path: string) =>
         path === recipeFile.path ? recipeFile : null,
       ),
@@ -59,6 +62,9 @@ function createHarness(initial: string, cachedReadError?: Error) {
     read,
     modify,
     getContent: () => content,
+    changeOutside: (from: string, to: string) => {
+      content = content.replace(from, to)
+    },
     recipeFile,
   }
 }
@@ -91,6 +97,7 @@ describe('AiTaskEditService', () => {
       ).resolves.toEqual({
         file: harness.file,
         taskName: 'AI CEO Review',
+        isAiTask: true,
         host: 'codex',
         args: [
           '--model=gpt-5.6-sol',
@@ -173,6 +180,37 @@ describe('AiTaskEditService', () => {
         recipePath: null,
       })
       expect(parseFrontmatter(harness.getContent())).not.toHaveProperty('recipe')
+    })
+
+    describe('from a dialog, when the note changed elsewhere since it opened', () => {
+      async function openDialog() {
+        const harness = createHarness([
+          '---', 'ai_task: true', 'ai_task_host: claude', 'scheduled_time: "07:00"', '---',
+          '## Prompt', EXACT_PROMPT_START_MARKER, 'Review.', EXACT_PROMPT_END_MARKER,
+        ].join('\n'))
+        const shown = (await harness.service.load(harness.file, parseFrontmatter(harness.getContent()), 'AI Review'))!
+        const aiTask = { host: 'claude' as const, args: [], prompt: 'Review.' }
+        return { ...harness, aiTask, opened: { shown, scheduledTime: '07:00', aiTask } }
+      }
+
+      test('what was not edited stays as it is now', async () => {
+        const { service, file, aiTask, opened, changeOutside, getContent } = await openDialog()
+        changeOutside('Review.', 'Review it all.')
+        await service.save(file, '08:00', aiTask, undefined, opened)
+        expect(extractPromptSection(getContent())).toBe('Review it all.')
+        expect(parseFrontmatter(getContent()).scheduled_time).toBe('08:00')
+      })
+
+      test.each([
+        ['the prompt', 'Review.', 'Review it all.'],
+        ['its kind', 'ai_task: true\nai_task_host: claude\n', ''],
+      ])('%s was edited in both: nothing is saved', async (_what, from, to) => {
+        const { service, file, aiTask, opened, changeOutside, getContent } = await openDialog()
+        changeOutside(from, to)
+        const before = getContent()
+        await expect(service.save(file, '08:00', { ...aiTask, prompt: 'Review half.' }, undefined, opened)).rejects.toBeInstanceOf(ChangedElsewhereError)
+        expect(getContent()).toBe(before)
+      })
     })
 
     test('updates only managed frontmatter and marked prompt while preserving task metadata and custom Markdown', async () => {
