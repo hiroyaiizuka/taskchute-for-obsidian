@@ -231,6 +231,12 @@ function rectToObj(el) {
 let autocompleteInstance = null;
 let ready = false;
 
+// The header's top padding is env(safe-area-inset-top).
+function safeAreaTop() {
+  const header = document.querySelector(".obsidian-app-header");
+  return header ? Number.parseFloat(getComputedStyle(header).paddingTop) || 0 : 0;
+}
+
 function collectMetrics() {
   const input = document.getElementById("task-name-input");
   const modal = document.querySelector(".taskchute-name-modal");
@@ -265,6 +271,7 @@ function collectMetrics() {
     listPositionCss: list ? getComputedStyle(list).position : "",
     modalRect: rectToObj(modal),
     inputRect: rectToObj(input),
+    safeAreaTopCss: safeAreaTop(),
     listRect: rectToObj(list),
     firstItemRect: rectToObj(firstItem),
     lastItemRect: rectToObj(lastItem),
@@ -368,6 +375,15 @@ function boot() {
   window.addEventListener("scroll", () => scheduleMetrics(60), true);
   window.visualViewport?.addEventListener("resize", () => scheduleMetrics(60));
   window.visualViewport?.addEventListener("scroll", () => scheduleMetrics(60));
+
+  // A late safe-area-inset-top moves the input without any event or DOM change.
+  let lastSafeAreaTop = safeAreaTop();
+  setInterval(() => {
+    const top = safeAreaTop();
+    if (top === lastSafeAreaTop) return;
+    lastSafeAreaTop = top;
+    postMetrics();
+  }, 100);
 
   const mo = new MutationObserver(() => scheduleMetrics(60));
   mo.observe(document.body, { childList: true, attributes: true, attributeFilter: ["style", "class"] });
