@@ -45,6 +45,8 @@ export interface AiTaskAmbientSchedulerOptions {
     candidates: readonly AiTaskAmbientCandidate[],
     now: Date,
   ): Promise<ReadonlySet<string> | readonly string[]>
+  /** After executeCandidates: one it left out that has not failed. It is looked at again at the next check. */
+  isWaiting?(candidate: AiTaskAmbientCandidate): boolean
   stateStore: Pick<
     AiTaskAmbientScheduleStateStore,
     'isExecuted' | 'markExecuted' | 'prune'
@@ -189,7 +191,7 @@ export class AiTaskAmbientScheduler {
       const completed: AiTaskAmbientCandidate[] = []
       for (const candidate of pending) {
         if (!succeeded.has(candidate.identity)) {
-          this.recordFailure(candidate, now)
+          if (!this.options.isWaiting?.(candidate)) this.recordFailure(candidate, now)
           continue
         }
         this.failureBackoff.delete(candidate.identity)
