@@ -1,0 +1,73 @@
+name: Home179 how often two row tests fail
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [.github/workflows/home179-rows.yml]
+permissions:
+  contents: read
+jobs:
+  obsidian:
+    name: ${{ matrix.version }} ${{ matrix.machine }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [before, reminder]
+        machine: [1, 2, 3, 4]
+        include:
+          - { version: before, sha: 7dde0d86cd3e6f3421baf30277fb43c48f804e8e }
+          - { version: reminder, sha: e5d868ff6c9af6930c045c418635d8e1d79d8c7a }
+    env:
+      SUBJECT: ${{ matrix.sha }}
+      TZ: Asia/Tokyo
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SUBJECT }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run the full suite on the PR commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          date
+          test "$(git rev-parse HEAD)" = "$SUBJECT"
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
+          nice -n 15 npm ci --no-fund --no-audit --ignore-scripts
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          export TASKCHUTE_E2E_SKIP_BUILD=1
+          npm run build
+          node scene/rows727/patch.mjs
+          code=0
+          xvfb-run -a npm run test:e2e -- specs/today/align-task-rows.spec.ts --grep "with a mouse" --repeat-each=12 --reporter=list |& tee e2e.log || code=1
+          xvfb-run -a npm run test:e2e -- specs/recipes/reorder-steps.spec.ts --repeat-each=40 --reporter=list |& tee reorder.log || code=1
+          exit "$code"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: rows-${{ matrix.version }}-${{ matrix.machine }}
+          path: |
+            e2e.log
+            reorder.log
+            e2e-results/output/**/error-context.md
+            e2e-results/output/**/attachments/**
+          retention-days: 14
+          if-no-files-found: error
