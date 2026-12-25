@@ -1,0 +1,99 @@
+import fs from "node:fs"
+import path from "node:path"
+import type { Locator } from "@playwright/test"
+import { expect, test } from "../../fixtures"
+import { PLUGIN_ID, TASK_FOLDER, openTaskChute, taskRow, todayKey } from "../../helpers/aiTask"
+import { createNotes } from "../../helpers/vault"
+
+// What the export of a routine shows, and the address it would open (LEV-737, 775, 776).
+// window.open only writes the address down, so nothing reaches Google.
+const OUT = process.env.PROOF!
+type Win = Window & { opened?: string[] }
+
+test.use({ language: "ja" })
+
+test("export routines", async ({ obsidian }) => {
+  test.setTimeout(240_000)
+  const { page, vaultDir } = obsidian
+  const readNote = (file: string) => fs.readFileSync(path.join(vaultDir, file), "utf8")
+  const day = await page.evaluate((id) => {
+    const plugin = window.app.plugins.plugins[id] as unknown as { settings: { googleCalendar?: Record<string, unknown> } }
+    plugin.settings.googleCalendar = { ...plugin.settings.googleCalendar, enabled: true }
+    const seen: string[] = []
+    ;(window as Win).opened = seen
+    window.open = (url) => {
+      seen.push(String(url))
+      return null
+    }
+    const d = new Date()
+    return { week: Math.ceil(d.getDate() / 7), weekday: d.getDay(), date: d.getDate(), year: d.getFullYear() }
+  }, PLUGIN_ID)
+  expect(day.weekday, "run on Monday to Saturday").toBeGreaterThan(0)
+  const other = day.weekday - 1
+  const start = await todayKey(page)
+  const later = `routine_end: "${day.year + 1}-03-31"`
+  const monthly = (...lines: string[]) => ["routine_type: monthly", `routine_week: ${day.week}`, ...lines]
+  const kinds: Record<string, string[]> = {
+    "講座の振り返り": monthly(`routine_weekday: ${day.weekday}`),
+    "週の当番": monthly(`routine_weeks: [${day.week}]`, `routine_weekdays: [${other}, ${day.weekday}]`),
+    "朝の片付け": ["routine_type: daily", later],
+    "春までの体操": ["routine_type: weekly", `routine_weekday: ${day.weekday}`, later],
+    "春までの会計": monthly(`routine_weeks: [${day.week}]`, `routine_weekdays: [${day.weekday}]`, `routine_weekday: ${day.weekday}`, later),
+    "春までの家賃": ["routine_type: monthly_date", `routine_monthday: ${day.date}`, later],
+    "今日で終わる会": ["routine_type: weekly", `weekdays: [${other}, ${day.weekday}]`, `routine_end: "${start}"`],
+    "週2回の体操": ["routine_type: weekly", `weekdays: [${other}, ${day.weekday}]`],
+    "終わりの無い片付け": ["routine_type: daily"],
+  }
+  const at = (name: string) => `${TASK_FOLDER}/${name}.md`
+  await createNotes(page, Object.fromEntries(Object.entries(kinds).map(([name, lines]) => [at(name), [
+    "---", "tags:", "  - task", "isRoutine: true", "routine_interval: 1", "routine_enabled: true",
+    `routine_start: "${start}"`, 'scheduled_time: "10:00"', ...lines, "---", "",
+  ].join("\n")])))
+  await openTaskChute(page)
+
+  // LEV-775 by the screen alone: a monthly routine is changed to one weekday of every week.
+  const duty = taskRow(page, at("週の当番"))
+  await duty.locator(".routine-button").click()
+  const editor = page.locator(".routine-edit-modal")
+  await editor.locator("select.form-input").selectOption("weekly")
+  const chips = editor.locator(".routine-weekly-group label.routine-chip")
+  await expect(chips).toHaveCount(7)
+  for (let i = 0; i < 7; i += 1) {
+    const chip: Locator = chips.nth(i)
+    const box = chip.locator("input")
+    const wanted = Number(await box.getAttribute("value")) === day.weekday
+    if ((await box.isChecked()) !== wanted) await chip.click()
+    expect(await box.isChecked()).toBe(wanted)
+  }
+  await editor.screenshot({ path: path.join(OUT, `${process.env.VERSION}-editor.png`) })
+  await editor.locator('button[type="submit"]').click()
+  await expect(editor).toHaveCount(0)
+  await expect.poll(() => readNote(at("週の当番"))).toContain("routine_type: weekly")
+  await expect(duty).toBeVisible()
+  await page.waitForTimeout(1000)
+  const saved = readNote(at("週の当番"))
+
+  const facts: unknown[] = []
+  for (const name of Object.keys(kinds)) {
+    await taskRow(page, at(name)).locator(".settings-task-button").click()
+    await page.locator(".task-settings-tooltip .tooltip-item", { hasText: "Googleカレンダーに登録" }).click()
+    const modal = page.locator(".taskchute-calendar-export-modal")
+    await expect(modal.locator("input").first()).toHaveValue("10:00")
+    await page.waitForTimeout(300)
+    await modal.screenshot({ path: path.join(OUT, `${process.env.VERSION}-${name}.png`) })
+    const shown = (await modal.locator(".setting-item:visible .setting-item-info").allInnerTexts()).map((text) => text.replaceAll("\n", " / "))
+    const before = await page.evaluate(() => (window as Win).opened!.length)
+    await modal.locator(".form-button.create").click()
+    await expect.poll(() => page.evaluate(() => (window as Win).opened!.length)).toBe(before + 1)
+    const url = new URL(await page.evaluate(() => (window as Win).opened!.at(-1)!))
+    expect(url.hostname).toBe("calendar.google.com")
+    if (await modal.count()) await page.keyboard.press("Escape")
+    await expect(modal).toHaveCount(0)
+    const fact = { version: process.env.VERSION, name, day, recur: url.searchParams.get("recur"), dates: url.searchParams.get("dates"), shown }
+    facts.push(fact)
+    console.log(`FACT ${JSON.stringify(fact)}`)
+  }
+  console.log(`SAVED ${JSON.stringify(saved)}`)
+  fs.writeFileSync(path.join(OUT, "facts.json"), JSON.stringify({ saved, facts }, null, 1))
+  expect(facts).toHaveLength(9)
+})

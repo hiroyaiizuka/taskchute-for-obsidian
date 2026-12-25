@@ -1,5 +1,5 @@
 name: Home179 a monthly routine sent to a calendar
-# LEV-737, second try: the address the export would open, before and after. window.open is replaced, so nothing reaches Google.
+# LEV-737, 775 and 776: the address the export would open, before and after. window.open is replaced, so nothing reaches Google.
 # A throwaway vault with made-up notes. No secrets, and nothing of the product is changed.
 on:
   push:
@@ -19,7 +19,7 @@ jobs:
       matrix:
         include:
           - { version: before, sha: 7dde0d86cd3e6f3421baf30277fb43c48f804e8e }
-          - { version: after, sha: b70fa86bb7f2203e20824443e26ebacbc3407a55 }
+          - { version: after, sha: 4235a11b3b6a32e0a38e7e4d9211bba2eaf7cf66 }
     env:
       VERSION: ${{ matrix.version }}
       SUBJECT: ${{ matrix.sha }}
@@ -62,7 +62,7 @@ jobs:
           export PROOF
           npm run build > /dev/null
           export TASKCHUTE_E2E_SKIP_BUILD=1
-          cp ../scene/cal737/probe.txt tests/e2e/specs/today/zz-calendar.spec.ts
+          cp ../scene/cal737/probe2.txt tests/e2e/specs/today/zz-calendar.spec.ts
           if [ "$RUNNER_OS" = Linux ]; then
             perl -pi -e 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
             grep -F '"--use-mock-keychain", "--no-sandbox"' tests/e2e/obsidian/launch.ts
