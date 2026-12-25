@@ -17,7 +17,7 @@ jobs:
     env:
       BASE: a89e6024c619cf9d614046f242fb9d9e3cec4f70
       # steer: one older spec, before and after in turns. all: the new spec, the unit tests and every spec.
-      MODE: steer
+      MODE: all
       BEFORE_TIMES: "1"
       AFTER_TIMES: "20"
       TZ: Asia/Tokyo
