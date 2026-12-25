@@ -4319,6 +4319,7 @@ export class TaskChuteView
       const viewingDate = this.getCurrentDateString()
       const todayDate = this.getActualTodayString()
       if (viewingDate === todayDate) {
+        if (this.taskInstances.includes(inst)) this.buildReminderSchedules()
         this.plugin.reminderManager?.onTaskReminderTimeChanged(
           inst.task.path,
           time,
