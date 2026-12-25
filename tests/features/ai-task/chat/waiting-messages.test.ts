@@ -4,6 +4,7 @@
  * ends the run. The real ChatView, AiTaskManager and ChatConversation; the
  * orders within one moment are in chat-conversation.test.ts.
  */
+import { Notice } from 'obsidian'
 import type { ChatAttachment } from '@/features/ai-task/chat/ChatTranscript'
 import { ACTIONS } from '../chatTabs/chatTabsActions'
 import { AgentProcess, World, type Pane } from '../chatTabs/chatTabsWorld'
@@ -389,5 +390,91 @@ describe('after ■, the messages that waited', () => {
     await stopRun()
     expect(now().sent).toEqual(['one'])
     expect([...waiting(), pane().input?.value].filter(Boolean)).toEqual(['waits', 'two'])
+  })
+})
+
+describe('while the AI does not finish starting (LEV-763)', () => {
+  let opened: () => void
+  beforeEach(async () => {
+    opened = holdOpening('newSession')
+    await world.pass(500)
+    await does('new')
+  })
+
+  const button = (): string => pane().find('.ai-chat__send')?.getAttribute('aria-label') ?? ''
+  const card = (): string => pane().find('.ai-chat__card')?.textContent ?? ''
+  const hasBox = (): boolean => pane().input?.closest('.is-hidden') === null
+  const notices = (): string[] => jest.mocked(Notice).mock.calls.map(([message]) => String(message))
+  /** The chat is one of a task, as far as the pane sees. */
+  const ofTask = (): void => {
+    const run = world.manager?.getRuns().find(({ status }) => status === 'running')
+    if (!run) throw new Error('Nothing runs')
+    Object.assign(run, { taskPath: 'Tasks/Draft.md', taskName: 'Draft' })
+  }
+
+  test('there is no Stop before something was sent', async () => {
+    expect(button()).toBe('Send')
+    await say('one')
+    expect(button()).toBe('Stop')
+  })
+
+  test('Stop, then Continue: the first message is sent once, and the second waits until it is sent', async () => {
+    await say('one')
+    await say('two')
+    await stopReply()
+    expect(card()).toContain('It stopped on the way')
+    expect(card()).not.toContain('The connection was lost')
+    expect(world.processes.filter(({ isAlive }) => isAlive)).toEqual([])
+
+    opened()
+    await does('card:go on')
+    await finish()
+    expect(now()).toEqual({ sent: ['one'], waiting: ['two'] })
+    expect(labels()).toEqual(['Not sent'])
+    expect(texts('.ai-chat__user-text')).toEqual(['one'])
+    await press('Send now')
+    expect(now()).toEqual({ sent: ['one', 'two'], waiting: [] })
+  })
+
+  test('its task is stopped: the chat keeps its box, what waits and what is half written, also over another chat', async () => {
+    await say('one')
+    await say('two')
+    ofTask()
+    await stopRun()
+    expect(hasBox()).toBe(true)
+    const { input } = pane()
+    if (input) input.value = 'half'
+    await does('row:a')
+    expect(waiting()).toEqual([])
+    await does('tab:0')
+    expect({ ...now(), box: pane().input?.value, hasBox: hasBox() }).toEqual({ sent: [], waiting: ['one', 'two'], box: 'half', hasBox: true })
+    await press('Edit')
+    expect(waiting()).toEqual(['two'])
+    expect(pane().input?.value).toBe('one\nhalf')
+  })
+
+  test.each([
+    ['its note is gone, which nothing else says', false, ['The task could not be started again, so your message was not sent.']],
+    ['the start was refused, which says why', true, []],
+  ])('its task does not start again as %s: the message is in the box again', async (_why, isRefused, expected) => {
+    await say('one')
+    ofTask()
+    await stopRun()
+    jest.mocked(Notice).mockClear()
+    if (isRefused) world.holding = 'send'
+    await say('two')
+    world.holding = null
+    if (isRefused) await does('disk:no')
+    expect(notices()).toEqual(expected)
+    expect({ ...now(), box: pane().input?.value }).toEqual({ sent: [], waiting: ['one'], box: 'two' })
+  })
+
+  test('a chat of no task that ended has no box, so no message is taken into one', async () => {
+    await say('one')
+    await stopRun()
+    expect(hasBox()).toBe(false)
+    expect(waiting()).toEqual(['one'])
+    expect(buttonOf('Edit')).toBeUndefined()
+    expect(buttonOf('Remove')).toBeDefined()
   })
 })

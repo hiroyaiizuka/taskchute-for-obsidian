@@ -71,6 +71,42 @@ test('opening the conversation again adds a run with a new run_id to the same ta
   }
 })
 
+/** The vault finds the task by its path, as the chat view asks for it. */
+const findable = (h: Awaited<ReturnType<typeof resumable>>['h'], file: { path: string }): void =>
+  void Object.assign(h.plugin.app.vault, { getFileByPath: (path: string) => (path === file.path ? file : null) })
+
+test.each(['the history', 'the chat'])('a conversation with an id is started from %s with that id and no message', async (from) => {
+  const { h, file } = await resumable()
+  findable(h, file)
+  try {
+    if (from === 'the history') await resumeSessionTask(h.plugin as never, item())
+    else await resumeChatTask(h.plugin as never, { host: 'codex', sessionId: item().id, cwd: VAULT, title: 'Brainstorm', taskPath: file.path, firstMessage: 'Hello' })
+    expect(h.startPickedAiTask.mock.calls[1][3]).toEqual({
+      host: 'codex', modelId: '', effort: 'automatic', mode: 'brainstorm', session: { prompt: '', cwd: VAULT, resumeSessionId: item().id },
+    })
+  } finally {
+    h.manager.dispose()
+  }
+})
+
+test("a session's task whose AI never got a message starts anew with the message its chat shows (LEV-763)", async () => {
+  const { h, file } = await resumable()
+  findable(h, file)
+  const firstMessage = (h.start.mock.calls[0][0] as { prompt: string }).prompt
+  const watch = jest.spyOn(goalSession, 'watchSessionProposals')
+  try {
+    const runId = await resumeChatTask(h.plugin as never, { host: 'codex', cwd: VAULT, title: 'Brainstorm', taskPath: file.path, firstMessage })
+    expect(h.startPickedAiTask.mock.calls[1][3]).toEqual({
+      host: 'codex', modelId: '', effort: 'automatic', mode: 'brainstorm', session: { prompt: firstMessage, cwd: VAULT },
+    })
+    expect(h.start.mock.calls[1][0]).toMatchObject({ prompt: firstMessage })
+    // What the AI proposes is written, as in its first run.
+    expect(watch.mock.calls.map(([, , id]) => id)).toEqual([runId])
+  } finally {
+    h.manager.dispose()
+  }
+})
+
 test('the session is found by the proposal file wherever it ran', async () => {
   let prompt: string | null = null
   const { h, firstRun } = await startedSession(() => prompt)

@@ -1,0 +1,204 @@
+/**
+ * Stop and "Continue" while the AI still starts (LEV-763), in the orders that
+ * can fall in one moment. The real ChatConversation and AcpClient; the agent's
+ * process is made up, and answers a request when the test says so.
+ */
+import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
+import type { SpawnedProcessHandle } from '@/features/ai-task/services/NodeProcessGateway'
+import { fakeConversation } from './fakeAcpClient'
+
+type Method = 'initialize' | 'session/new' | 'session/set_config_option' | 'session/prompt'
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+const text = (value: string) => ({ text: value, attachments: [] })
+const MODES = ['default', 'auto'].map((value) => ({ value, name: value }))
+const RESULTS: Record<Method, unknown> = {
+  initialize: { protocolVersion: 1, agentCapabilities: {} },
+  'session/new': { sessionId: 'new', configOptions: [{ id: 'mode', category: 'mode', name: 'Mode', type: 'select', currentValue: 'default', options: MODES }] },
+  'session/set_config_option': { configOptions: [{ id: 'mode', category: 'mode', name: 'Mode', type: 'select', currentValue: 'auto', options: MODES }] },
+  'session/prompt': { stopReason: 'end_turn' },
+}
+
+class AgentProcess {
+  isAlive = true
+  readonly asked: Method[] = []
+  /** The messages it got. */
+  readonly got: string[] = []
+  private readonly ids: number[] = []
+  private write: (chunk: string) => void = () => undefined
+
+  readonly handle: SpawnedProcessHandle = {
+    onStdout: (listener) => {
+      this.write = listener
+    },
+    onStderr: () => undefined,
+    onExit: (listener) => {
+      if (!this.isAlive) listener(null, 'SIGTERM')
+    },
+    kill: () => {
+      this.isAlive = false
+    },
+    writeStdin: (line) => {
+      const { id, method, params } = JSON.parse(line) as { id?: number; method: Method; params: { prompt?: { text: string }[] } }
+      if (id === undefined) return
+      this.ids.push(id)
+      this.asked.push(method)
+      if (params.prompt) this.got.push(params.prompt.map((block) => block.text).join('\n'))
+    },
+  }
+
+  /** Answers what it was asked last; what follows from it comes in a later tick. */
+  answer(): void {
+    const at = this.asked.length - 1
+    this.write(`${JSON.stringify({ jsonrpc: '2.0', id: this.ids[at], result: RESULTS[this.asked[at]] })}\n`)
+  }
+
+  async answerUntil(method: Method): Promise<void> {
+    await flush()
+    for (let step = 0; step < 4 && this.asked[this.asked.length - 1] !== method; step += 1) {
+      this.answer()
+      await flush()
+    }
+    expect(this.asked[this.asked.length - 1]).toBe(method)
+  }
+}
+
+let agents: AgentProcess[]
+let chat: ChatConversation
+
+beforeEach(() => {
+  agents = []
+  chat = fakeConversation({
+    settings: { mode: 'auto' },
+    createClient: undefined,
+    gateway: {
+      spawnProcess: () => {
+        const agent = new AgentProcess()
+        agents.push(agent)
+        return agent.handle
+      },
+    },
+  }).chat
+})
+
+afterEach(() => chat.end())
+
+const said = () => chat.items.map((item) => ('text' in item ? `${item.kind}: ${item.text}` : item.kind))
+const waiting = () => chat.queue.map(({ text: words, isHeld }) => [words, isHeld ? 'held' : 'goes out'])
+const alive = () => agents.filter(({ isAlive }) => isAlive).length
+
+const MOMENTS: [string, () => Promise<void>][] = [
+  ['before its process is there', async () => undefined],
+  ['while it does not answer', flush],
+  ['as its first answer arrives', async () => {
+    await agents[0].answerUntil('initialize')
+    agents[0].answer()
+  }],
+  ['while it opens the conversation', () => agents[0].answerUntil('session/new')],
+  ['as the conversation is there', async () => {
+    await agents[0].answerUntil('session/new')
+    agents[0].answer()
+  }],
+  ['while the mode is being set', () => agents[0].answerUntil('session/set_config_option')],
+  ['as the mode is set', async () => {
+    await agents[0].answerUntil('session/set_config_option')
+    agents[0].answer()
+  }],
+]
+
+test.each(MOMENTS)('Stop %s ends the AI, and Continue sends the first message once and no other', async (moment, until) => {
+  chat.start(text('first'))
+  if (moment !== 'before its process is there') await flush()
+  await until()
+  chat.send(text('second'))
+  expect(chat.canStop).toBe(true)
+  chat.stopReply()
+  await flush()
+  expect(chat.phase).toEqual({ kind: 'interrupted' })
+  expect(chat.canStop).toBe(false)
+  expect(alive()).toBe(0)
+  expect(waiting()).toEqual([['second', 'held']])
+
+  chat.goOn('Go on')
+  await flush()
+  const next = agents[agents.length - 1]
+  await next.answerUntil('session/prompt')
+  next.answer()
+  await flush()
+  expect(chat.phase.kind).toBe('idle')
+  expect(agents.map(({ got }) => got).flat()).toEqual(['first'])
+  expect(said()).toEqual(['user: first'])
+  expect(waiting()).toEqual([['second', 'held']])
+  expect(alive()).toBe(1)
+})
+
+test('an answer of the AI that was stopped changes nothing for the one that starts', async () => {
+  chat.start(text('first'))
+  await flush()
+  await agents[0].answerUntil('session/new')
+  chat.stopReply()
+  chat.goOn('Go on')
+  agents[0].answer()
+  await flush()
+  agents[0].answer()
+  await agents[1].answerUntil('session/prompt')
+  expect(agents[0].asked).toEqual(['initialize', 'session/new'])
+  expect(agents.map(({ got }) => got)).toEqual([[], ['first']])
+  expect(alive()).toBe(1)
+})
+
+test('it can be stopped again and again', async () => {
+  chat.start(text('first'))
+  for (let time = 0; time < 3; time += 1) {
+    await flush()
+    chat.stopReply()
+    chat.goOn('Go on')
+  }
+  await flush()
+  await agents[agents.length - 1].answerUntil('session/prompt')
+  expect(agents.map(({ got }) => got).flat()).toEqual(['first'])
+  expect(alive()).toBe(1)
+})
+
+test('in a new chat, Continue sends the first of the messages typed so far, and the others wait', async () => {
+  chat.start()
+  await flush()
+  expect(chat.canStop).toBe(false)
+  chat.stopReply()
+  expect(chat.phase.kind).toBe('opening')
+
+  chat.send(text('first'))
+  chat.send(text('second'))
+  expect(chat.canStop).toBe(true)
+  chat.stopReply()
+  expect(waiting()).toEqual([['first', 'goes out'], ['second', 'held']])
+  chat.goOn('Go on')
+  await flush()
+  await agents[1].answerUntil('session/prompt')
+  agents[1].answer()
+  await flush()
+  expect(agents[1].got).toEqual(['first'])
+  expect(said()).toEqual(['user: first'])
+  expect(waiting()).toEqual([['second', 'held']])
+
+  chat.sendQueued()
+  await flush()
+  expect(agents[1].got).toEqual(['first', 'second'])
+})
+
+test('one that ends before its AI got a message has no conversation to go on with', async () => {
+  chat.start(text('first'))
+  await flush()
+  await agents[0].answerUntil('session/set_config_option')
+  expect(chat.sessionId).toBe('new')
+  chat.end()
+  expect(chat.sessionId).toBeUndefined()
+})
+
+test('one that ends after its AI got a message can be gone on with', async () => {
+  chat.start(text('first'))
+  await flush()
+  await agents[0].answerUntil('session/prompt')
+  chat.end()
+  expect(chat.sessionId).toBe('new')
+})

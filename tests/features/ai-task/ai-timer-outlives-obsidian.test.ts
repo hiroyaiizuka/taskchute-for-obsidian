@@ -3,6 +3,7 @@
  * task does (LEV-540). It ends with ■, with the ■ of the human task it is
  * linked to, or with the × of its chat.
  */
+import { Notice } from 'obsidian'
 import { TaskChuteViewController } from '@/app/taskchute/TaskChuteViewController'
 import { createAiTaskAmbientScheduler } from '@/features/ai-task/AiTaskAmbientRuntime'
 import { AiRequestHandler, type AiRequestHost } from '@/features/ai-task/uri/AiRequestHandler'
@@ -15,6 +16,7 @@ import { resumeChatTask } from '@/features/goal/resumeSessionTask'
 import { watchSessionTaskEnds } from '@/features/goal/sessionTaskEnd'
 import { VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike, type TaskInstance } from '@/types'
 import { flush } from './aiRunTurnsHarness'
+import { FakeAcpClient } from './chat/fakeAcpClient'
 import { Obsidian, TASKS } from './renamedNoteHarness'
 
 const HOUR = 60
@@ -843,5 +845,86 @@ describe('the timer of a chat Obsidian cut off is told from others of its row', 
       expect(timers()).toEqual([])
       expect(live()).toEqual([])
     })
+  })
+})
+
+describe('a task whose AI does not finish starting (LEV-763)', () => {
+  let startsAgain: () => void
+  beforeEach(() => {
+    const spy = jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementation(() => new Promise(() => undefined))
+    startsAgain = () => spy.mockRestore()
+  })
+
+  /** A message to its chat once the task was stopped, as the chat view does it. */
+  async function anew({ host, taskName, taskPath }: Pick<AiRunRecord, 'host' | 'taskName'> & { taskPath?: string }): Promise<string | null | undefined> {
+    const runId = await resumeChatTask(app.plugin, { host: host as never, cwd: '/vault', title: taskName, taskPath, firstMessage: 'Do the thing' })
+    await flush()
+    return runId
+  }
+  async function stopRunning(): Promise<void> {
+    const row = app.views[0].taskInstances.find((inst) => inst.state === 'running')
+    if (!row) throw new Error('No row is timed')
+    await app.views[0].stopInstance(row)
+    await flush()
+  }
+  /** The first line of each message, of all the agents there were. */
+  const got = () => app.agents.flatMap(({ prompts }) => prompts).map(([block]) => (block.type === 'text' ? block.text : ''))
+  const agentsAtWork = () => app.agents.filter(({ stopped }) => !stopped).length
+
+  test('is stopped, and started again from its chat: one timer, one AI, what its note says once', async () => {
+    await startReport()
+    const [first] = live()
+    await app.stop(REPORT)
+    expect(agentsAtWork()).toBe(0)
+    startsAgain()
+    const runId = await anew(first)
+    expect(live().map(({ id, taskPath }) => [id, taskPath])).toEqual([[runId, REPORT]])
+    expect(timers()).toHaveLength(1)
+    expect(agentsAtWork()).toBe(1)
+    expect(got()).toEqual([expect.stringContaining('Do the thing')])
+    // As many as when it is started again from its row.
+    expect(logged()).toHaveLength(1)
+  })
+
+  test('is stopped once more while it starts again, and then started', async () => {
+    await startReport()
+    const [first] = live()
+    await app.stop(REPORT)
+    await anew(first)
+    const [second] = live()
+    await stopRunning()
+    expect([live(), timers(), agentsAtWork()]).toEqual([[], [], 0])
+
+    startsAgain()
+    await anew(second)
+    expect([live().length, timers().length, agentsAtWork()]).toEqual([1, 1, 1])
+    expect(got()).toHaveLength(1)
+  })
+
+  test('runs again already: it is not started twice, and the person is told why', async () => {
+    await startReport()
+    const [first] = live()
+    await app.stop(REPORT)
+    startsAgain()
+    await timeACopy()
+    expect(live()).toHaveLength(1)
+    jest.mocked(Notice).mockClear()
+    await expect(anew(first)).resolves.toBeNull()
+    expect(jest.mocked(Notice).mock.calls).toEqual([['An AI run is already in progress for this task.']])
+    expect([live().length, timers().length, agentsAtWork(), got().length]).toEqual([1, 1, 1, 1])
+  })
+
+  test('is not mixed up with another one that has no conversation either', async () => {
+    app.aiTask('Review', 'tc-review')
+    await startReport()
+    const [report] = live()
+    await app.play(REVIEW)
+    await app.stop(REPORT)
+    // The other one has no id either: a chat of no task is not taken for it.
+    await expect(anew({ ...report, taskPath: undefined })).resolves.toBeUndefined()
+    startsAgain()
+    const runId = await anew(report)
+    expect(app.manager.getRun(runId ?? '')?.taskPath).toBe(REPORT)
+    expect(timers().map((timer) => timer.split(' ')[0])).toEqual(['Report', 'Review'])
   })
 })
