@@ -179,6 +179,11 @@ test.describe("escape", () => {
 
   test("E: quit Obsidian and start it again", async ({ obsidian, home, language }, info) => {
     const scene = await stuck(obsidian, home!, `e-${info.repeatEachIndex}`)
+    // Leaving asks the page first; a user is not held up by that.
+    scene.page.on("dialog", (dialog) => {
+      scene.steps.push({ when: "a dialog as Obsidian quits", type: dialog.type(), text: dialog.message() })
+      dialog.accept().catch(() => undefined)
+    })
     const gone = new Promise<string>((resolve) => obsidian.child.once("exit", () => resolve("quit by itself")))
     await scene.page.evaluate(() => {
       const { remote } = (window as unknown as { require(id: string): { remote: { app: { quit(): void } } } }).require("electron")

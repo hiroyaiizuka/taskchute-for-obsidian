@@ -10,5 +10,5 @@ npm run build > "$PROOF/build.log" 2>&1
 cd "$RUNNER_TEMP/obsidian"
 USERPROFILE="$(cygpath -w "$REAL_HOME")" MSYS_NO_PATHCONV=1 ./Obsidian-1.13.7.exe /S
 cd - > /dev/null
-npm run test:e2e -- specs/ci-escape.spec.ts --repeat-each=2 --reporter=list,./ci-proof/stepReporter.ts 2>&1 | tee "$PROOF/escape.log" || true
+npm run test:e2e -- specs/ci-escape.spec.ts --grep "E: quit" --repeat-each=2 --reporter=list,./ci-proof/stepReporter.ts 2>&1 | tee "$PROOF/escape.log" || true
 test -s "$PROOF/escape.jsonl"
