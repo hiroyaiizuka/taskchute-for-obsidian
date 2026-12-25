@@ -290,7 +290,7 @@ export class BotHome {
       openNote,
       save: async (input) => {
         try {
-          if (job) await store.changeJob(bot, job, input)
+          if (job) await store.changeJob(bot, job, input, true)
           else await store.addJob(bot, { ...input, on: true })
           return true
         } catch (error) {

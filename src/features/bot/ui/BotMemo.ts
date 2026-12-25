@@ -1,3 +1,5 @@
+import { ChangedElsewhereError, noticeChangedElsewhere } from '@/utils/changedElsewhere'
+import { dropUnsavedText, hideLatestButton, keepUnsavedText, showLatestButton, unsavedText } from '@/ui/components/unsavedText'
 import { Notice } from 'obsidian'
 import { t } from '@/i18n'
 import { iconButton } from '@/features/ai-task/ui/chat/chatDom'
@@ -60,14 +62,34 @@ export class BotMemo {
     return `${(this.store.bot(this.bot.id) ?? this.bot).room}/${name}`
   }
 
-  private async save(name: string, text: string, before: string): Promise<void> {
-    const path = await this.store.saveTyped(this.bot.id, name, text, before)
-    if (path === null) {
-      new Notice(t('bot.memo.gone', 'The bot was deleted, so the note was not saved.'))
-    } else if (path !== this.pathOf(name)) {
-      new Notice(t('bot.memo.changed', 'The note was changed elsewhere. What you wrote was saved as "{path}".', { path }))
-      await this.update()
+  private async save(field: HTMLTextAreaElement, name: string, text: string, before: string): Promise<void> {
+    const file = this.store.noteFile(this.pathOf(name))
+    try {
+      const path = await this.store.saveTyped(this.bot.id, name, text, before)
+      if (path === null) new Notice(t('bot.memo.gone', 'The bot was deleted, so the note was not saved.'))
+      if (file) dropUnsavedText(file, name)
+      hideLatestButton(field)
+    } catch (error) {
+      if (!(error instanceof ChangedElsewhereError) || !file) throw error
+      // Given up for the latest, or typed on, while it was being saved.
+      if (field.value !== text) return
+      field.dataset.saved = before
+      const isTold = unsavedText(file, name)?.text === text
+      keepUnsavedText(file, name, { text, shown: before })
+      this.offerLatest(field, name)
+      if (!isTold) noticeChangedElsewhere()
     }
+  }
+
+  private offerLatest(field: HTMLTextAreaElement, name: string): void {
+    showLatestButton(field, () => {
+      const file = this.store.noteFile(this.pathOf(name))
+      if (file) dropUnsavedText(file, name)
+      hideLatestButton(field)
+      field.value = ''
+      field.dataset.saved = ''
+      void this.update()
+    })
   }
 
   private note(name: string, about: string): void {
@@ -80,14 +102,18 @@ export class BotMemo {
       void this.store.changeText(this.pathOf(name), (text) => text).then(() => this.openNote(this.pathOf(name)))
     })
     const field = this.el.createEl('textarea', { cls: 'bot-memo__text', attr: { 'data-note': name, 'aria-label': name, spellcheck: 'false' } })
-    field.dataset.saved = ''
+    const file = this.store.noteFile(this.pathOf(name))
+    const unsaved = file ? unsavedText(file, name) : undefined
+    field.value = unsaved?.text ?? ''
+    field.dataset.saved = unsaved?.shown ?? ''
+    if (unsaved) this.offerLatest(field, name)
     void this.update()
     field.addEventListener('change', () => {
       const text = field.value
       const before = field.dataset.saved ?? ''
       if (text === before) return
       field.dataset.saved = text
-      this.save(name, text, before).catch((error: unknown) => {
+      this.save(field, name, text, before).catch((error: unknown) => {
         console.error('[Bot] Could not save the note', error)
         field.dataset.saved = before
         new Notice(t('bot.memo.failed', 'Could not save the note.'))
