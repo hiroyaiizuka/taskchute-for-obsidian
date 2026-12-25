@@ -1,0 +1,136 @@
+import fs from "node:fs"
+import path from "node:path"
+import type { Page } from "@playwright/test"
+import { expect, test } from "../../fixtures"
+import { PLUGIN_ID, TASK_FOLDER, openTaskChute, taskRow, todayKey } from "../../helpers/aiTask"
+import { createNotes } from "../../helpers/vault"
+
+// What a person sees of a reminder at its time. The facts are written down, not judged:
+// a test fails only when the steps before the reminder did not happen.
+const OUT = process.env.PROOF!
+const TASK = `${TASK_FOLDER}/Write report.md`
+
+interface Dialog { at: number; text: string; name: string; together: number }
+interface Watch { dialogs: Dialog[]; system: { at: number; body: string }[]; permission: string }
+type Win = Window & { rem727?: Watch }
+
+/** Notes every reminder dialog as it appears, and every system notification asked for. */
+async function watch(page: Page, permission?: "denied"): Promise<void> {
+  await page.evaluate((forced) => {
+    const real = window.Notification
+    const seen: Watch = { dialogs: [], system: [], permission: real.permission }
+    ;(window as Win).rem727 = seen
+    window.Notification = new Proxy(real, {
+      get: (target, key) => {
+        if (key === "permission" && forced) return forced
+        const value = Reflect.get(target, key) as unknown
+        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value
+      },
+      construct: (target, args: [string, NotificationOptions]) => {
+        seen.system.push({ at: Date.now(), body: args[1]?.body ?? "" })
+        return new target(...args)
+      },
+    })
+    const known = new WeakSet<Element>()
+    window.setInterval(() => {
+      const open = Array.from(document.querySelectorAll(".taskchute-reminder-modal"))
+      for (const el of open) {
+        if (known.has(el)) continue
+        known.add(el)
+        seen.dialogs.push({
+          at: Date.now(),
+          name: el.querySelector(".modal-message")?.textContent ?? "",
+          text: el.querySelector(".modal-description")?.textContent ?? "",
+          together: open.length,
+        })
+      }
+    }, 100)
+  }, permission)
+}
+
+/** The first whole minute at least `lead` seconds from now. */
+async function minuteAhead(page: Page, lead: number): Promise<{ time: string; at: number }> {
+  return page.evaluate((seconds) => {
+    const at = Math.ceil((Date.now() + seconds * 1000) / 60_000) * 60_000
+    const d = new Date(at)
+    return { at, time: `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}` }
+  }, lead)
+}
+
+const until = (page: Page, at: number) => page.waitForTimeout(Math.max(0, at - Date.now()))
+
+async function note(page: Page, extra: string[]): Promise<string> {
+  return ["---", "tags:", "  - task", `target_date: "${await todayKey(page)}"`, ...extra, "---", ""].join("\n")
+}
+
+async function record(page: Page, name: string, at: number, more: Record<string, unknown> = {}): Promise<void> {
+  const seen = await page.evaluate(() => (window as Win).rem727!)
+  const about = await page.evaluate((id) => ({
+    plugin: (window.app.plugins.plugins[id] as unknown as { manifest: { version: string } }).manifest.version,
+    electron: (window as unknown as { process: { versions: Record<string, string> } }).process.versions.electron,
+  }), PLUGIN_ID)
+  const fact = {
+    name, os: process.platform, version: process.env.VERSION, ...about, permission: seen.permission,
+    dialogs: seen.dialogs.map(({ at: shown, ...rest }) => ({ afterSec: Math.round((shown - at) / 100) / 10, ...rest })),
+    system: seen.system.map((one) => ({ afterSec: Math.round((one.at - at) / 100) / 10, body: one.body })),
+    ...more,
+  }
+  fs.appendFileSync(path.join(OUT, "facts.jsonl"), `${JSON.stringify(fact)}\n`)
+  console.log(`FACT ${JSON.stringify(fact)}`)
+}
+
+const shoot = (page: Page, name: string) => page.screenshot({ path: path.join(OUT, `${process.env.VERSION}-${process.platform}-${name}.png`) })
+const dialogs = (page: Page) => page.locator(".taskchute-reminder-modal")
+
+
+test("a started copy of a waiting task", async ({ obsidian }) => {
+  test.setTimeout(300_000)
+  const { page } = obsidian
+  const file = `${TASK_FOLDER}/Write report.md`
+  const diary = "Notes/Diary.md"
+  await watch(page)
+  const { time, at } = await minuteAhead(page, 45)
+  await createNotes(page, {
+    [file]: await note(page, ['scheduled_time: "23:30"', `reminder_time: "${time}"`]),
+    [diary]: "Today\n",
+  })
+  await openTaskChute(page)
+  const rows = page.locator(`.taskchute-view-root .task-item[data-task-path="${file}"]`)
+  const pick = async (row: number, label: string) => {
+    await rows.nth(row).locator(".settings-task-button").click()
+    await page.locator(".task-settings-tooltip .tooltip-item", { hasText: label }).click()
+  }
+  await pick(0, "Duplicate task")
+  await expect(rows).toHaveCount(2)
+  await pick(1, "Set reminder")
+  const box = page.locator(".taskchute-reminder-settings-modal")
+  await box.locator("input[type=time]").fill(time)
+  await box.locator(".form-button.create").click()
+  await expect(box).toHaveCount(0)
+  await expect(rows.nth(1).locator(".reminder-icon")).toBeVisible()
+  await rows.nth(1).locator(".play-stop-button").click()
+  const states = () => rows.evaluateAll((all) => all.map((one) => one.querySelector(".play-stop-button")!.getAttribute("class")))
+  await page.waitForTimeout(1500)
+  const started = await states()
+  await page.evaluate(async (target) => {
+    const { workspace, vault } = window.app as unknown as {
+      workspace: { getLeaf(kind: string): { openFile(file: unknown, state: unknown): Promise<void> } }
+      vault: { getAbstractFileByPath(path: string): unknown }
+    }
+    await workspace.getLeaf("tab").openFile(vault.getAbstractFileByPath(target), { active: true, state: { mode: "source" } })
+  }, diary)
+  await page.locator(".workspace-leaf.mod-active .cm-content").click()
+  expect(Date.now()).toBeLessThan(at)
+  while (Date.now() < at + 75_000) {
+    await page.keyboard.type("a")
+    await page.waitForTimeout(3_000)
+  }
+  await page.waitForTimeout(20_000)
+  let closed = 0
+  while ((await dialogs(page).count()) > 0 && closed < 4) {
+    await dialogs(page).last().getByRole("button", { name: "Close" }).click()
+    closed += 1
+    await page.waitForTimeout(1_000)
+  }
+  await record(page, "started copy", at, { closed, started })
+})
