@@ -9,13 +9,11 @@ import { Notice } from 'obsidian'
 import { openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { saveProjectGoal } from '@/features/project/instructions/projectGoalField'
 import { startProjectSession } from '@/features/goal/goalSession'
-import { aiRow } from '@tests/support/obsidianMenu'
 import { laggingVault } from './instructions/laggingVault'
 
 jest.mock('obsidian', () => ({
   ...jest.requireActual('obsidian'),
   FileSystemAdapter: class {},
-  Menu: jest.requireActual('@tests/support/obsidianMenu').FakeMenu,
 }))
 jest.mock('@/features/ai-task/services/detectAgentCli', () => ({
   createAgentCliDetector: () => ({ detect: async () => true }),
@@ -91,7 +89,7 @@ async function openEdit(initial: Record<string, string> = {}, prepare: (vault: R
     brainstorm: async () => {
       find<HTMLButtonElement>('.project-edit-ai')!.click()
       await flush()
-      aiRow('antigravity').click()
+      document.querySelector<HTMLButtonElement>('[data-ai-start="antigravity"]')!.click()
       await flush()
     },
     isOpen: () => document.querySelector('.project-edit-modal') !== null,
