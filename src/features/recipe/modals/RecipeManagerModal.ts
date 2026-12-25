@@ -1,3 +1,4 @@
+import { ChangedElsewhereError, noticeChangedElsewhere } from '@/utils/changedElsewhere'
 import { App, Modal, Notice, setIcon } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
 import { Recipe, RecipeService, normalizeRecipeReference } from '../services/RecipeService'
@@ -301,7 +302,7 @@ export default class RecipeManagerModal extends Modal {
       if (!editor.validate() || !saveButton) return
       const button = saveButton
       button.disabled = true
-      void this.saveCurrentRecipe(recipe?.path, editor.getValue())
+      void this.saveCurrentRecipe(recipe, editor.getValue())
         .finally(() => {
           button.disabled = false
         })
@@ -395,9 +396,9 @@ export default class RecipeManagerModal extends Modal {
     }
   }
 
-  private async saveCurrentRecipe(path: string | undefined, value: RecipeEditorValue): Promise<void> {
+  private async saveCurrentRecipe(shown: Recipe | null, value: RecipeEditorValue): Promise<void> {
     try {
-      await this.service.saveRecipe({ path, ...value })
+      await this.service.saveRecipe({ path: shown?.path, ...value }, shown ?? undefined)
       new Notice(t('recipes.manager.notices.saved', 'Recipe saved'))
       // Opened from a task's ⚙ menu: saving is the end of it, so close and let
       // the task list catch up instead of moving on to the recipe list.
@@ -411,6 +412,10 @@ export default class RecipeManagerModal extends Modal {
       this.editing = null
       await this.reload()
     } catch (error) {
+      if (error instanceof ChangedElsewhereError) {
+        noticeChangedElsewhere()
+        return
+      }
       console.error('[RecipeManagerModal] Failed to save recipe', error)
       new Notice(error instanceof Error ? error.message : t('recipes.manager.notices.saveFailed', 'Failed to save recipe'))
     }
