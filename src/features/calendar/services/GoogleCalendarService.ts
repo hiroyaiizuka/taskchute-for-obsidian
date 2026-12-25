@@ -1,5 +1,6 @@
 import { App } from 'obsidian'
 import type { GoogleCalendarSettings, TaskInstance } from "@/types"
+import { RoutineService } from "@/features/routine/services/RoutineService"
 import { readEstimateMinutes } from "@/features/estimate/estimateMinutes"
 import { ensureFrontmatterObject } from "@/utils/frontmatter"
 import { isTimeString } from "@/types/TaskFields"
@@ -62,10 +63,23 @@ export class GoogleCalendarService {
     }
 
     const recurrence = this.buildRecurrenceRule(inst)
+    const exportDateKey = dateKey
 
     if (recurrence.alignWeekday !== undefined) {
       const aligned = this.alignDateToWeekday(dateKey, recurrence.alignWeekday)
       dateKey = aligned
+    }
+
+    const routineEnd = RoutineService.parseFrontmatter(inst.task.frontmatter)?.end
+    if (routineEnd && recurrence.rule) {
+      const until = this.toDate(routineEnd, "23:59")
+      until.setSeconds(59)
+      if (this.toDate(dateKey, startTime) > until) {
+        dateKey = exportDateKey
+        recurrence.rule = null
+      } else {
+        recurrence.rule += `;UNTIL=${this.formatDateTime(until)}`
+      }
     }
 
     const durationMinutes = this.resolveDuration(
