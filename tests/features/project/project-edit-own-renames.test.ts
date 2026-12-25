@@ -128,7 +128,7 @@ function world(notes: Record<string, string>, { goals = false, settings = {} }: 
         folder.path = target
         folders.set(target, folder)
       }),
-      adapter: { exists: async (path: string) => path.endsWith('inbox') },
+      adapter: { exists: async (path: string) => path.endsWith('inbox'), list: async () => ({ files: [], folders: [] }) },
     },
     metadataCache: {
       getFileCache: (file: TFile) => ({ frontmatter: properties(file) }),
