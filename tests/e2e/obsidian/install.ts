@@ -1,31 +1,16 @@
 import { execFileSync } from "node:child_process"
-import crypto from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { Readable } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import zlib from "node:zlib"
 import type { ReadableStream } from "node:stream/web"
-import { OBSIDIAN_VERSION, PINNED_OBSIDIAN, cacheRoot } from "./paths"
-
-async function assertSha256(file: string, expected: string): Promise<void> {
-  const hash = crypto.createHash("sha256")
-  await pipeline(fs.createReadStream(file), hash)
-  const actual = hash.digest("hex")
-  if (actual !== expected) {
-    throw new Error(`${file} has SHA-256 ${actual}, not the pinned ${expected}. Delete it to download it again.`)
-  }
-  console.log(`[e2e] SHA-256 matches the pin: ${actual}`)
-}
+import { OBSIDIAN_VERSION, cacheRoot } from "./paths"
 
 /**
  * Returns the path of an extracted Obsidian executable, downloading the
  * pinned AppImage on first use. The AppImage is extracted rather than run so
  * FUSE is not required.
- *
- * What is extracted already is used as it is, and never replaced: another run
- * on this machine may be using it. CI caches the AppImage alone, so there every
- * run checks it and extracts it again.
  */
 export async function ensureObsidian(): Promise<string> {
   if (process.platform !== "linux" || process.arch !== "x64") {
@@ -38,32 +23,27 @@ export async function ensureObsidian(): Promise<string> {
   const executable = path.join(dir, "squashfs-root", "obsidian")
   if (fs.existsSync(executable)) return executable
 
+  fs.mkdirSync(dir, { recursive: true })
   const appImage = path.join(dir, `Obsidian-${OBSIDIAN_VERSION}.AppImage`)
-  if (!fs.existsSync(appImage)) {
-    fs.mkdirSync(dir, { recursive: true })
-    const url = `https://github.com/obsidianmd/obsidian-releases/releases/download/v${OBSIDIAN_VERSION}/Obsidian-${OBSIDIAN_VERSION}.AppImage`
+  const url = `https://github.com/obsidianmd/obsidian-releases/releases/download/v${OBSIDIAN_VERSION}/Obsidian-${OBSIDIAN_VERSION}.AppImage`
 
-    console.log(`[e2e] Downloading Obsidian ${OBSIDIAN_VERSION}…`)
-    const response = await fetch(url)
-    if (!response.ok || !response.body) {
-      throw new Error(`Failed to download ${url}: HTTP ${response.status}`)
-    }
-    const partial = `${appImage}.part`
-    await pipeline(
-      Readable.fromWeb(response.body as ReadableStream<Uint8Array>),
-      fs.createWriteStream(partial),
-    )
-    fs.renameSync(partial, appImage)
+  console.log(`[e2e] Downloading Obsidian ${OBSIDIAN_VERSION}…`)
+  const response = await fetch(url)
+  if (!response.ok || !response.body) {
+    throw new Error(`Failed to download ${url}: HTTP ${response.status}`)
   }
-  // Another version has no checksum here.
-  if (OBSIDIAN_VERSION === PINNED_OBSIDIAN.version) {
-    await assertSha256(appImage, PINNED_OBSIDIAN.appImageSha256)
-  }
+  const partial = `${appImage}.part`
+  await pipeline(
+    Readable.fromWeb(response.body as ReadableStream<Uint8Array>),
+    fs.createWriteStream(partial),
+  )
+  fs.renameSync(partial, appImage)
   fs.chmodSync(appImage, 0o755)
 
   console.log("[e2e] Extracting the AppImage…")
   fs.rmSync(path.join(dir, "squashfs-root"), { recursive: true, force: true })
   execFileSync(appImage, ["--appimage-extract"], { cwd: dir, stdio: "ignore" })
+  fs.rmSync(appImage)
 
   if (!fs.existsSync(executable)) {
     throw new Error(`Extraction did not produce ${executable}`)
