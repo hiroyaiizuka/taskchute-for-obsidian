@@ -27,12 +27,12 @@ jobs:
       - id: list
         env:
           # Empty: every feature file. Otherwise the names to run again, separated by spaces.
-          ONLY: "ai-tasks ai-chat bots"
+          ONLY: "none"
         run: |
           set -euo pipefail
           node .claude/skills/verify/check-map.mjs --commands | cut -f1 | sort -u > all.txt
-          if [ -n "$ONLY" ]; then tr ' ' '\n' <<< "$ONLY" | grep -Fxf - all.txt > run.txt; else cp all.txt run.txt; fi
-          echo probe >> run.txt
+          if [ -n "$ONLY" ]; then tr ' ' '\n' <<< "$ONLY" | { grep -Fxf - all.txt || true; } > run.txt; else cp all.txt run.txt; fi
+          printf "probe\nprobe-before\n" >> run.txt
           echo "list=$(node -p 'JSON.stringify(require("node:fs").readFileSync("run.txt","utf8").trim().split("\n"))')" >> "$GITHUB_OUTPUT"
 
   drive:
@@ -75,13 +75,15 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
+          # The product as it was before #516 and #523.
+          if [ "$FEATURE" = probe-before ]; then git archive ff1a6d3ddbf0794729691d677420ff97ce2a4886 src | tar -x; git diff --stat; fi
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
           grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
           mkdir -p proof
           node .claude/skills/verify/check-map.mjs --commands | awk -F'\t' -v f="$FEATURE" '$1 == f { print $2 }' > proof/commands.txt
-          if [ "$FEATURE" = probe ]; then
+          if [[ "$FEATURE" = probe* ]]; then
             cp ci-proof/probe.spec.ts tests/e2e/specs/ai-pane/probe.spec.ts
             echo 'npm run test:e2e -- specs/ai-pane/probe.spec.ts' > proof/commands.txt
           fi
@@ -104,7 +106,7 @@ jobs:
             IFS=$'\t' read -r passed broken skipped <<< "$counts"
             total=$((total + passed))
             # A skipped command proves nothing. It is listed as such, and the feature needs another one that passes.
-            if [ "$FEATURE" = probe ]; then mkdir -p proof/pictures; cp -R e2e-results/output proof/pictures/ || true; find proof/pictures -type d \( -name run -o -name home \) -prune -exec rm -rf {} +; fi
+            if [[ "$FEATURE" = probe* ]]; then mkdir -p proof/pictures; cp -R e2e-results/output proof/pictures/ || true; find proof/pictures -type d \( -name run -o -name home \) -prune -exec rm -rf {} +; fi
             if [ "$broken" != 0 ] || [ "$((passed + skipped))" = 0 ]; then
               failed=1
               mkdir -p "proof/failed-$n"

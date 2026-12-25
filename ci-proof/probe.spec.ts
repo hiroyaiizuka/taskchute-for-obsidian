@@ -2,9 +2,8 @@ import fs from "node:fs"
 import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, aiRuns, createLinkedPair, enableAiTasks, openTaskChute, readRunningTaskPaths, rowState, showBoard, taskRow, todayKey } from "../../helpers/aiTask"
-import { botView, makeBot } from "../../helpers/bots"
-import { reply, writeFakeAgent, type FakeStep } from "../../helpers/fakeAgent"
+import { PLUGIN_ID, TASK_FOLDER, aiRuns, completedTaskPaths, enableAiTasks, openTaskChute, readRunningTaskPaths, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { writeFakeAgent } from "../../helpers/fakeAgent"
 import { createNotes } from "../../helpers/vault"
 
 // Looks at what no spec of the repository looks at yet. Lives on ci/verify-map only.
@@ -13,10 +12,10 @@ test.use({ isolatedHome: true })
 const AI = `${TASK_FOLDER}/Morning summary.md`
 const OTHER = `${TASK_FOLDER}/Inbox review.md`
 
-async function twoTasks(page: Page): Promise<void> {
+async function twoTasks(page: Page, at: string): Promise<void> {
   const head = ["---", "tags:", "  - task", `target_date: "${await todayKey(page)}"`]
   await createNotes(page, {
-    [AI]: [...head, 'scheduled_time: "23:59"', "ai_task: true", "ai_task_host: claude", "---", "", "## Prompt", "", "Summarize the notes.", ""].join("\n"),
+    [AI]: [...head, `scheduled_time: "${at}"`, "ai_task: true", "ai_task_host: claude", "---", "", "## Prompt", "", "Summarize the notes.", ""].join("\n"),
     [OTHER]: [...head, "---", ""].join("\n"),
   })
 }
@@ -43,101 +42,58 @@ async function slowPreparation(page: Page, waitMs: number, changed?: string): Pr
 }
 const preparing = (page: Page) => page.evaluate(() => (window as unknown as { preparing?: boolean }).preparing)
 
-async function linked(page: Page, home: string) {
-  const agent = writeFakeAgent(home, { turns: [["until-stopped"]] })
-  await enableAiTasks(page, agent.cli)
-  await showBoard(page, "mixed")
-  const pair = await createLinkedPair(page)
-  await twoTasks(page)
-  await openTaskChute(page)
-  await expect(taskRow(page, pair.humanPath)).toBeVisible()
-  return { agent, ...pair }
+
+for (const entry of ["play", "time"] as const) {
+  test(`a task deleted while its AI is prepared (${entry})`, async ({ obsidian, home }, testInfo) => {
+    const { page, vaultDir } = obsidian
+    const agent = writeFakeAgent(home!, { turns: [["until-stopped"]] })
+    await enableAiTasks(page, agent.cli)
+    await twoTasks(page, entry === "play" ? "23:59" : "00:00")
+    await slowPreparation(page, 8_000)
+    await openTaskChute(page)
+    if (entry === "play") await taskRow(page, AI).locator(".play-stop-button").click()
+    else await page.evaluate(() => void window.dispatchEvent(new Event("focus")))
+    await expect.poll(() => preparing(page), { timeout: 15_000 }).toBe(true)
+    await taskRow(page, AI).click({ button: "right" })
+    await page.locator(".menu .menu-item", { hasText: "Delete task" }).click()
+    await page.locator(".modal-container .mod-warning").click()
+    await expect(taskRow(page, AI)).toHaveCount(0)
+    expect(await preparing(page)).toBe(true)
+    await expect.poll(() => preparing(page), { timeout: 15_000 }).toBe(false)
+    await page.waitForTimeout(5_000)
+    const see = async () => ({
+      runs: (await aiRuns(page)).map(({ status }) => status), row: await rowState(taskRow(page, AI)), messages: agent.messages().length,
+      timers: await readRunningTaskPaths(vaultDir), note: fs.existsSync(path.join(vaultDir, AI)), logged: await completedTaskPaths(vaultDir),
+    })
+    await page.screenshot({ path: testInfo.outputPath("deleted.png") })
+    console.log(`SEEN ${entry} after the deletion ${JSON.stringify(await see())}`)
+    if ((await aiRuns(page)).length === 0) return
+    await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+    await page.waitForTimeout(1_000)
+    if (await page.locator(".ai-chat__back").isVisible()) await page.locator(".ai-chat__back").click()
+    await page.screenshot({ path: testInfo.outputPath("list.png") })
+    await page.locator(".ai-chat__row", { hasText: "Morning summary" }).getByRole("button", { name: "Stop and close" }).click()
+    await page.locator(".modal-container .taskchute-confirm-modal").getByRole("button", { name: "Stop and close" }).click()
+    await page.waitForTimeout(4_000)
+    await page.screenshot({ path: testInfo.outputPath("closed.png") })
+    console.log(`SEEN ${entry} after Stop and close ${JSON.stringify(await see())}`)
+  })
 }
 
-test("linked: both run though another note changes meanwhile", async ({ obsidian, home }, testInfo) => {
-  const { page, vaultDir } = obsidian
-  const { agent, humanPath, aiPath } = await linked(page, home!)
-  await slowPreparation(page, 3_000, OTHER)
-  await taskRow(page, humanPath).locator(".play-stop-button").click()
-  await expect.poll(() => aiRuns(page), { timeout: 20_000 }).toEqual([{ taskPath: aiPath, status: "running" }])
-  await expect.poll(() => rowState(taskRow(page, aiPath))).toBe("running")
-  expect(await rowState(taskRow(page, humanPath))).toBe("running")
-  await expect.poll(async () => (await readRunningTaskPaths(vaultDir)).sort()).toEqual([aiPath, humanPath].sort())
-  await expect.poll(() => agent.messages().length).toBe(1)
-  await page.screenshot({ path: testInfo.outputPath("linked.png") })
-})
-
-test("linked: the AI does not start when the human task was stopped meanwhile", async ({ obsidian, home }, testInfo) => {
+test("how long the preparation takes by itself", async ({ obsidian, home }) => {
   const { page } = obsidian
-  const { agent, humanPath, aiPath } = await linked(page, home!)
-  await slowPreparation(page, 5_000, OTHER)
-  await taskRow(page, humanPath).locator(".play-stop-button").click()
-  await expect.poll(() => preparing(page), { timeout: 15_000 }).toBe(true)
-  await expect.poll(() => rowState(taskRow(page, humanPath))).toBe("running")
-  await taskRow(page, humanPath).locator(".play-stop-button").click()
-  await expect.poll(() => rowState(taskRow(page, humanPath))).toBe("done")
-  expect(await preparing(page)).toBe(true)
-  await expect.poll(() => preparing(page), { timeout: 15_000 }).toBe(false)
-  await page.waitForTimeout(4_000)
-  await page.screenshot({ path: testInfo.outputPath("stopped.png") })
-  expect({ runs: await aiRuns(page), ai: await rowState(taskRow(page, aiPath)), messages: agent.messages().length }).toEqual({ runs: [], ai: "idle", messages: 0 })
-})
-
-test("a task deleted while its AI is prepared does not start", async ({ obsidian, home }, testInfo) => {
-  const { page, vaultDir } = obsidian
-  const agent = writeFakeAgent(home!, { turns: [["until-stopped"]] })
-  await enableAiTasks(page, agent.cli)
-  await twoTasks(page)
+  await enableAiTasks(page, writeFakeAgent(home!, { turns: [["until-stopped"]] }).cli)
+  await twoTasks(page, "23:59")
   await openTaskChute(page)
-  await slowPreparation(page, 8_000)
+  await page.evaluate((id) => {
+    const { aiTaskManager: manager } = window.app.plugins.plugins[id] as { aiTaskManager: { prepareRun(...args: unknown[]): Promise<unknown> } }
+    const prepare = manager.prepareRun.bind(manager)
+    manager.prepareRun = async (...args) => {
+      const from = performance.now()
+      try { return await prepare(...args) } finally { (window as unknown as { took: number }).took = performance.now() - from }
+    }
+  }, PLUGIN_ID)
   await taskRow(page, AI).locator(".play-stop-button").click()
-  await expect.poll(() => preparing(page), { timeout: 15_000 }).toBe(true)
-  await taskRow(page, AI).click({ button: "right" })
-  await page.locator(".menu .menu-item", { hasText: "Delete task" }).click()
-  await page.locator(".modal-container .mod-warning").click()
-  await expect(taskRow(page, AI)).toHaveCount(0)
-  expect(await preparing(page)).toBe(true)
-  await expect.poll(() => preparing(page), { timeout: 15_000 }).toBe(false)
-  await page.waitForTimeout(5_000)
-  await page.screenshot({ path: testInfo.outputPath("deleted.png") })
-  const seen = {
-    runs: await aiRuns(page), row: await rowState(taskRow(page, AI)), messages: agent.messages().length,
-    timers: await readRunningTaskPaths(vaultDir), note: fs.existsSync(path.join(vaultDir, AI)),
-  }
-  console.log(`SEEN deleted ${JSON.stringify(seen)}`)
-  expect(seen).toEqual({ runs: [], row: "missing", messages: 0, timers: [], note: false })
-})
-
-test("artifacts: the guide has no row, and a page changed from its file keeps its title", async ({ obsidian, home }, testInfo) => {
-  const { page } = obsidian
-  const URL = "https://claude.ai/artifact/J2jZzqxCzNJcgB48Gm8hja"
-  const tool = (toolCallId: string, input: object, text: string): FakeStep => ({
-    update: { sessionUpdate: "tool_call", toolCallId, title: "Artifact", kind: "other", status: "completed", rawInput: input, content: [{ type: "content", content: { type: "text", text } }], _meta: { claudeCode: { toolName: "Artifact" } } },
-  })
-  const agent = writeFakeAgent(home!, {
-    turns: [
-      [
-        tool("q", { action: "quickstart", intent: "other" }, 'Quickstart. This one result stands in for listing the Artifact types … publish with type_url: "https://claude.ai/artifact/GZLZthZ2sQjn7T16skfdeF" …'),
-        tool("p1", { file_path: "/tmp/test.html", title: "Compare the prices" }, `Published /tmp/test.html at ${URL}`),
-        reply("Here it is."),
-      ],
-      [tool("p2", { file_path: "/tmp/test.html", edits: [] }, `Published /tmp/test.html at ${URL} (Version 2)`), reply("Changed.")],
-    ],
-  })
-  await enableAiTasks(page, agent.cli)
-  await makeBot(page)
-  await botView(page).getByRole("button", { name: "Talk to the bot" }).click()
-  const chat = page.locator(".ai-chat")
-  const say = async (text: string) => {
-    await chat.locator("textarea").fill(text)
-    await chat.locator("textarea").press("Enter")
-  }
-  await say("Compare them")
-  const products = chat.locator(".ai-chat__products")
-  await expect(products.locator(".ai-product")).toHaveText(["Compare the pricesArtifact"])
-  await say("Change it")
-  await expect(products.last().locator(".ai-product")).toHaveText(["Compare the pricesArtifact · Updated, version 2"])
-  await botView(page).locator('.bot-view__tabs [data-tab="outputs"]').click()
-  await expect(botView(page).locator(".bot-view__content .ai-product")).toHaveText([/^Compare the pricesArtifact · today/])
-  await page.screenshot({ path: testInfo.outputPath("artifacts.png") })
+  await expect.poll(() => rowState(taskRow(page, AI))).toBe("running")
+  console.log(`SEEN preparation ${await page.evaluate(() => (window as unknown as { took: number }).took)} ms`)
 })
