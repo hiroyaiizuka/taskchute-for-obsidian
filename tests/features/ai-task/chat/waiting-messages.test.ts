@@ -506,7 +506,6 @@ describe('while the AI does not finish starting (LEV-763)', () => {
     await stopRun()
     const { start, resumeTask } = holdTask()
     await say('two')
-    expect(resumeTask).toHaveBeenCalledWith(expect.objectContaining({ sessionId: undefined, record: expect.objectContaining({ id: first }) as unknown }))
     await does('row:a')
     start()
     await world.pass(500)
@@ -516,6 +515,8 @@ describe('while the AI does not finish starting (LEV-763)', () => {
     expect(pane().tabs).toHaveLength(2)
     expect(texts('.ai-chat__user-text')).toEqual(['one'])
     expect({ ...now(), hasBox: hasBox() }).toEqual({ sent: [], waiting: ['one', 'two'], hasBox: true })
+    // By which the timer that is left is found.
+    expect(resumeTask).toHaveBeenCalledWith(expect.objectContaining({ sessionId: undefined, record: expect.objectContaining({ id: first }) as unknown }))
   })
 
   test('a chat of no task that ended has no box, so no message is taken into one', async () => {
