@@ -347,7 +347,12 @@ export class GoogleCalendarService {
     if (type === "monthly") {
       const weekEntries = this.getMonthlyByDayEntries(
         inst.task.routine_weeks ?? inst.task.routine_week ?? fm.routine_weeks ?? fm.routine_week,
-        inst.task.routine_weekdays ?? inst.task.weekdays ?? fm.routine_weekdays ?? fm.weekdays,
+        inst.task.routine_weekdays ??
+          inst.task.weekdays ??
+          fm.routine_weekdays ??
+          fm.weekdays ??
+          inst.task.routine_weekday ??
+          fm.routine_weekday,
       )
       if (!weekEntries.length) return { rule: null }
       return {
