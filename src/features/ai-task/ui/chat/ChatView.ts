@@ -109,6 +109,8 @@ interface PaneChat {
   title: string
   runId?: string
   sessionId?: string
+  /** What was on screen of it last. The manager forgets one that was stopped, and messages may still wait there. */
+  conversation?: ChatConversation
   /** Of a past chat. */
   item?: AgentSessionListItem
   /** What was being written when another tab was opened. */
@@ -466,6 +468,8 @@ export class ChatView extends ItemView {
       this.openRun(tab.runId)
       return
     }
+    // It may have got its id after another tab was opened.
+    tab.sessionId ??= tab.conversation?.sessionId
     const isLast = this.press({ tab })
     const opened = tab.item
       ? await this.openPast(tab.item, isLast)
@@ -526,7 +530,10 @@ export class ChatView extends ItemView {
     } else {
       if (this.opening?.tab === tab) this.opening = null
       if (tab === this.chatTab) this.leaveChat()
-      if (tab.resuming || tab.draft) this.closed.push(tab)
+      // A run that goes on without its tab keeps what waits itself.
+      const run = tab.runId === undefined ? undefined : this.manager?.getRun(tab.runId)
+      if (run && LIVE.has(run.status)) tab.conversation = undefined
+      if (tab.resuming || tab.draft || tab.conversation?.queue.length) this.closed.push(tab)
       // The AI that was started to look at a past chat is needed only with its tab.
       if (!this.conversation) this.closeViewed()
     }
@@ -560,7 +567,7 @@ export class ChatView extends ItemView {
   private tabOf(shown: Shown, conversation: ChatConversation): PaneChat {
     const runId = shown.kind === 'run' ? shown.runId : undefined
     const sessionId = conversation.sessionId ?? (shown.kind === 'past' ? shown.chat.sessionId : undefined)
-    const isIt = (tab: PaneChat): boolean => (runId !== undefined && tab.runId === runId) || (sessionId !== undefined && tab.host === conversation.host && tab.sessionId === sessionId)
+    const isIt = (tab: PaneChat): boolean => (runId !== undefined && tab.runId === runId) || (sessionId !== undefined && tab.host === conversation.host && (tab.sessionId ?? tab.conversation?.sessionId) === sessionId)
     let tab = [...this.paneTabs, ...this.closed].find((each): each is PaneChat => each.kind === 'chat' && isIt(each))
     tab ??= { kind: 'chat', id: runId ?? `${conversation.host}:${sessionId ?? ''}`, host: conversation.host, title: '' }
     if (!this.paneTabs.includes(tab)) this.paneTabs.push(tab)
@@ -1062,8 +1069,14 @@ export class ChatView extends ItemView {
       return false
     }
     if (!isShown) return true
-    const title = manager.getChatThreads()?.find(item.host, item.id)?.name || item.title
-    const chat: PastChat = { host: item.host, sessionId: item.id, cwd: item.cwd, title, item }
+    const thread = manager.getChatThreads()?.find(item.host, item.id)
+    // It may have been started again meanwhile. What waits is its run's then, and is not taken from it.
+    const live = thread && manager.liveRunOf(thread.id)
+    if (live) {
+      this.openRun(live.id)
+      return true
+    }
+    const chat: PastChat = { host: item.host, sessionId: item.id, cwd: item.cwd, title: thread?.name || item.title, item }
     const conversation = manager.viewConversation(chat)
     this.hasViewed = true
     this.show({ kind: 'past', chat }, conversation)
@@ -1136,6 +1149,8 @@ export class ChatView extends ItemView {
       this.leaveChat()
       this.conversation = conversation
       this.chatTab = tab
+      if (tab.conversation) conversation.takeQueue(tab.conversation)
+      tab.conversation = conversation
       this.unwatchConversation = conversation.onChange(() => this.scheduleDraw())
       this.shown = shown
       this.openTabs?.show(this.chatIdOf(this.shownRecord(), conversation))
@@ -1177,6 +1192,8 @@ export class ChatView extends ItemView {
     this.screen = null
     this.conversation = null
     this.shown = null
+    const last = this.chatTab?.conversation
+    if (this.chatTab && last?.phase.kind === 'ended' && last.queue.length === 0) this.chatTab.conversation = undefined
     this.chatTab = null
     this.elsewhere = null
     this.chatEl.empty()
@@ -1350,15 +1367,16 @@ export class ChatView extends ItemView {
   }
 
   private drawQueue(conversation: ChatConversation, el: HTMLElement): void {
+    // A past chat has no run to send them in: they go along when it goes on.
+    const waits = conversation.queue.length > 0 && conversation.phase.kind === 'idle' && this.shown?.kind === 'run'
     // Left alone while it stays the same, so that its buttons can be pressed.
-    const waits = conversation.queue.length > 0 && conversation.phase.kind === 'idle'
-    const state = JSON.stringify([conversation.queue.map((draft) => [draft.id, conversation.canSendNow(draft)]), waits])
+    const state = JSON.stringify([conversation.queue.map((draft) => [draft.id, draft.isHeld, conversation.canSendNow(draft)]), waits])
     if (state === el.dataset['drawn']) return
     el.dataset['drawn'] = state
     el.empty()
     for (const draft of conversation.queue) {
       const row = el.createDiv({ cls: 'ai-chat__queued' })
-      row.createSpan({ cls: 'ai-chat__queued-label', text: t('aiChat.sendLater', 'Send later') })
+      row.createSpan({ cls: 'ai-chat__queued-label', text: draft.isHeld ? t('aiChat.held', 'Not sent') : t('aiChat.sendLater', 'Send later') })
       row.createSpan({ cls: 'ai-chat__queued-text', text: draft.text || draft.attachments.map(({ name }) => name).join(', ') })
       if (conversation.canSendNow(draft)) {
         textButton(row, t('aiChat.sendNow', 'Send now'), () => void conversation.sendNow(draft.id), 'ai-chat__queued-send')
@@ -1408,10 +1426,16 @@ export class ChatView extends ItemView {
       next = ofTask === undefined ? await this.resumeAlone(chat) : ofTask
       started = next === null || tab.isEnded ? undefined : manager.getConversation(next)
       if (next !== null && started) {
-        started.send(draft)
-        if (record?.status === 'interrupted') manager.releaseRun(record.id)
-        Object.assign(tab, { runId: next, item: undefined })
-        if (tab === this.chatTab) this.fill(tab, { kind: 'run', runId: next, record: manager.getRun(next) }, started)
+        // Stopped already, it takes no message: all of them stay in the chat as it was.
+        if (started.phase.kind === 'ended') started = undefined
+        else {
+          // Another tab may have been opened and this one again: they wait in what it showed last.
+          started.takeQueue(tab.conversation ?? conversation)
+          started.send(draft)
+          if (record?.status === 'interrupted') manager.releaseRun(record.id)
+          Object.assign(tab, { runId: next, item: undefined, conversation: started })
+          if (tab === this.chatTab) this.fill(tab, { kind: 'run', runId: next, record: manager.getRun(next) }, started)
+        }
       }
     } catch (error) {
       notifyFailure(error)

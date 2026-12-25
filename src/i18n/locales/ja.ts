@@ -1887,6 +1887,7 @@ export const ja = {
     stop: "停止",
     sendLater: "あとで送る",
     sendNow: "今すぐ送る",
+    held: "未送信",
     edit: "編集",
     remove: "外す",
     add: "追加",

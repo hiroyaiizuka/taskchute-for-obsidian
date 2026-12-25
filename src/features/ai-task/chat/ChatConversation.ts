@@ -38,6 +38,8 @@ export interface ChatDraft {
 
 export interface QueuedDraft extends ChatDraft {
   id: number
+  /** It waited when the AI was stopped: it goes out only when the user says so. */
+  isHeld: boolean
 }
 
 /** What the conversation is doing. */
@@ -119,7 +121,7 @@ export class ChatConversation {
   /** What happened beside the chat since the last message. */
   private mentions: string[] = []
   /** What was handed over in the middle of this turn: after a stop nobody knows whether the agent read it. */
-  private steered: { texts: string[]; stopped?: true } = { texts: [] }
+  private steered: { texts: string[]; stopped?: true; isHeld?: true } = { texts: [] }
   private commands_: readonly AvailableCommand[] = []
   private options_: readonly SessionConfigOption[] = []
   /** Answers of the questions that are open, by the item that shows them. */
@@ -204,7 +206,7 @@ export class ChatConversation {
       void this.run(draft)
       return
     }
-    this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++ }]
+    this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++, isHeld: false }]
     this.changed()
   }
 
@@ -221,14 +223,36 @@ export class ChatConversation {
     return draft
   }
 
-  /** Sends the first waiting message, after a stop or an error left them waiting. */
+  /** The user sends what a stop or an error left waiting: the first one now, the others after the replies. */
   sendQueued(): void {
     if (this.phase_.kind !== 'idle' || !this.client) return
-    const [next, ...rest] = this.queue_
+    this.queue_ = this.queue_.map((draft) => ({ ...draft, isHeld: false }))
+    this.sendNext()
+  }
+
+  private sendNext(): void {
+    if (this.phase_.kind !== 'idle' || !this.client) return
+    const next = this.queue_.find(({ isHeld }) => !isHeld)
     if (!next) return
-    this.queue_ = rest
+    this.queue_ = this.queue_.filter((queued) => queued !== next)
     this.show(next)
     void this.run(next)
+  }
+
+  /** What waits now was written for the reply that is stopped. */
+  private holdQueue(): void {
+    this.steered.isHeld = true
+    this.queue_ = this.queue_.map((draft) => ({ ...draft, isHeld: true }))
+    this.changed()
+  }
+
+  /** Takes over what waits in the conversation that this one goes on from. */
+  takeQueue(from: ChatConversation): void {
+    if (from === this || from.queue_.length === 0) return
+    this.queue_ = [...from.queue_.map((draft) => ({ ...draft, id: this.nextDraftId++, isHeld: true })), ...this.queue_]
+    from.queue_ = []
+    from.changed()
+    this.changed()
   }
 
   /** Whether a waiting message can go out while the agent works. A command runs only by itself. */
@@ -250,7 +274,7 @@ export class ChatConversation {
     } catch (error) {
       if (this.client === client) this.addError(error)
     }
-    if (this.ended) return
+    if (this.ended && taken) return
     if (taken) {
       this.finishReply()
       this.show(draft)
@@ -259,10 +283,10 @@ export class ChatConversation {
       else turn.texts.push(draft.text)
       return
     }
-    this.queue_ = [draft, ...this.queue_]
+    this.queue_ = [{ ...draft, isHeld: this.ended || turn.isHeld === true }, ...this.queue_]
     this.changed()
     // The turn ended just before: it goes out as the next message.
-    if (taken === false) this.sendQueued()
+    if (taken === false) this.sendNext()
   }
 
   private mentionUnread(texts: readonly string[]): void {
@@ -272,7 +296,9 @@ export class ChatConversation {
 
   /** Stops the reply that is being written; the conversation goes on. */
   stopReply(): void {
-    if (this.phase_.kind === 'working') this.client?.cancelTurn()
+    if (this.phase_.kind !== 'working') return
+    this.holdQueue()
+    this.client?.cancelTurn()
   }
 
   answer(itemId: number, optionId: string): void {
@@ -349,6 +375,7 @@ export class ChatConversation {
     this.finishReply()
     this.leaveClient()
     this.transcript.failOpenTools()
+    this.holdQueue()
     this.setPhase({ kind: 'ended' })
   }
 
@@ -391,7 +418,7 @@ export class ChatConversation {
     if (first) void this.run(first)
     else {
       this.setPhase({ kind: 'idle' })
-      this.sendQueued()
+      this.sendNext()
     }
   }
 
@@ -596,12 +623,13 @@ export class ChatConversation {
     if (reason === 'cancelled') {
       this.addNotice('stopped')
       this.steered.stopped = true
+      // The agent may also have stopped by itself.
+      if (!this.steered.isHeld) this.holdQueue()
       this.mentionUnread(this.steered.texts)
     } else if (reason === 'refusal') this.addNotice('refused')
     else if (reason === 'max_tokens' || reason === 'max_turn_requests') this.addNotice('limit')
     this.setPhase({ kind: 'idle' })
-    // After a stop the waiting messages stay, so nothing goes out that the user did not mean to send.
-    if (reason !== 'cancelled') this.sendQueued()
+    this.sendNext()
   }
 
   /** Whether the reply only says that nobody is signed in; one that mentions it is an answer like any other. */

@@ -53,6 +53,7 @@ function talk(sessionId: string, items: readonly unknown[]): FakeTalk {
     host: 'claude', sessionId, items: [...items], phase: { kind: 'idle' }, queue: [] as ChatDraft[], options: [], commands: [], needsUser: false,
     sent: [] as string[], isAlive: true,
     onChange: (listener: () => void) => (changed.add(listener), () => changed.delete(listener)),
+    takeQueue: () => undefined,
     send(draft: ChatDraft) {
       made.sent.push(draft.text)
       made.items.push({ id: made.items.length + 1, kind: 'user', text: draft.text, attachments: [] })
@@ -359,6 +360,8 @@ export class ChatPane {
               list: () => this.withBot.map((id) => ({ id, host: 'claude', sessionId: id, name: id, bot: BOT })),
               find: (_host: string, id: string) => (this.withBot.includes(id) ? { id, host: 'claude', sessionId: id, name: id, bot: BOT } : undefined),
             },
+      liveRunOf: (id: string) =>
+        [...this.runs.values()].find((run) => ['starting', 'running', 'stopping'].includes(run.status) && this.talks.get(run.id)?.sessionId === id),
       supportsShellSessions: () => this.shells === 'supported',
       settleShellSessionSupport: () => this.waits.of('shell support'),
       getTerminalWindowsPty: () => undefined,
