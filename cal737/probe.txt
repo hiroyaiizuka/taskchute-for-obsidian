@@ -53,7 +53,7 @@ test("export monthly routines", async ({ obsidian }) => {
     await modal.screenshot({ path: path.join(OUT, `${process.env.VERSION}-${name}.png`) })
     const shown = (await modal.locator(".setting-item:visible .setting-item-info").allInnerTexts()).map((text) => text.replaceAll("\n", " / "))
     const before = await page.evaluate(() => (window as Win).opened!.length)
-    await modal.locator(".mod-cta").click()
+    await modal.locator(".form-button.create").click()
     await expect.poll(() => page.evaluate(() => (window as Win).opened!.length)).toBe(before + 1)
     const url = new URL(await page.evaluate(() => (window as Win).opened!.at(-1)!))
     expect(url.hostname).toBe("calendar.google.com")

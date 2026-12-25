@@ -178,7 +178,7 @@ test.describe("reminders", () => {
       const box = page.locator(".taskchute-reminder-settings-modal input[type=time]")
       const offered = await box.inputValue()
       await box.fill(time)
-      await page.locator(".taskchute-reminder-settings-modal .mod-cta").click()
+      await page.locator(".taskchute-reminder-settings-modal .form-button.create").click()
       await expect(taskRow(page, file).locator(".reminder-icon")).toBeVisible()
       await until(page, at + 12_000)
       await shoot(page, "B")

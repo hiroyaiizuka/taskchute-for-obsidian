@@ -1,5 +1,5 @@
 name: Home179 a monthly routine sent to a calendar
-# LEV-737: the address the export would open, before and after. window.open is replaced, so nothing reaches Google.
+# LEV-737, second try: the address the export would open, before and after. window.open is replaced, so nothing reaches Google.
 # A throwaway vault with made-up notes. No secrets, and nothing of the product is changed.
 on:
   push:
