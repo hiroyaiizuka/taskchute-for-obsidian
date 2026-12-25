@@ -96,6 +96,6 @@ describe('the note about an old Obsidian installer', () => {
     const button = container.querySelector('button')!
     expect(button.textContent).toBe('Open the download page')
     button.click()
-    expect(open).toHaveBeenCalledWith('https://obsidian.md/download')
+    expect(open).toHaveBeenCalledWith('https://obsidian.md/download', '_blank', 'noopener')
   })
 })

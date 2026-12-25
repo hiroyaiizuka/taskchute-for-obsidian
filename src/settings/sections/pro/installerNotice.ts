@@ -19,7 +19,7 @@ export function installerNoticeRow(isAiEnabled: () => boolean): SettingDefinitio
     visible: () => isAiEnabled() && isInstallerOutdated(),
     render: (setting) => {
       const label = t("settings.aiTask.installerDownload", "Open the download page")
-      setting.addButton((button) => button.setButtonText(label).onClick(() => activeWindow.open("https://obsidian.md/download")))
+      setting.addButton((button) => button.setButtonText(label).onClick(() => activeWindow.open("https://obsidian.md/download", "_blank", "noopener")))
     },
   }
 }
