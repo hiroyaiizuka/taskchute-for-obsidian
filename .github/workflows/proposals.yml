@@ -19,6 +19,8 @@ on:
       - '.claude/skills/proposal-inbox/**'
       - '.github/workflows/proposals.yml'
   workflow_dispatch:
+  push:
+    branches: [ci/proposal-inbox-baseline]
 
 permissions:
   contents: read
