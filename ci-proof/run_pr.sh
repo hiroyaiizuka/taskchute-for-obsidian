@@ -33,6 +33,15 @@ case "$PART" in
   pr-tokyo) drive "$dir" after-tokyo Asia/Tokyo "$SPEC" --repeat-each=20 ;;
   pr-utc) drive "$dir" after-utc UTC "$SPEC" --repeat-each=20 ;;
   pr-full) drive "$dir" full Asia/Tokyo ;;
+  pr-pairs-*)
+    before="$RUNNER_TEMP/before"
+    checkout "$before" "$BASE"
+    build "$before" before
+    for i in 1 2 3 4; do
+      drive "$before" "before-$i" Asia/Tokyo "$SPEC" --grep "$NAME" --repeat-each=12
+      drive "$dir" "after-$i" Asia/Tokyo "$SPEC" --grep "$NAME" --repeat-each=12
+    done
+    ;;
   pr-proofs)
     before="$RUNNER_TEMP/before"
     checkout "$before" "$BASE"
