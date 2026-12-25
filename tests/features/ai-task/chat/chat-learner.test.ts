@@ -1,6 +1,6 @@
 import { ChatLearner } from '@/features/ai-task/chat/ChatLearner'
 import type { ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
-import { fakeConversation } from './fakeAcpClient'
+import { fakeConversation, type FakeAcpClient } from './fakeAcpClient'
 
 const THREAD: ChatThread = { id: 'one', host: 'claude', sessionId: 's', name: 'Draft', project: 'Projects/Course.md' }
 
@@ -121,6 +121,54 @@ describe('what is learned from', () => {
     chat.end()
 
     expect(learn).toHaveBeenCalledWith(expect.anything(), 'User: One\n\nAI: First reply')
+  })
+
+  describe('a chat that was learned from before and is opened again', () => {
+    const history = [
+      { sessionUpdate: 'user_message_chunk' as const, content: { type: 'text' as const, text: 'Before' } },
+      { sessionUpdate: 'agent_message_chunk' as const, content: { type: 'text' as const, text: 'Old reply' } },
+    ]
+
+    test('only the new part, when it was stopped while it opened and then gone on with (LEV-763)', async () => {
+      let starts = 0
+      const setUpClient = (client: FakeAcpClient): void => {
+        starts += 1
+        if (starts === 1) client.start = () => new Promise(() => undefined)
+      }
+      const { chat, clients, learn } = await setUp({ learned: 1 }, { sessionId: 's', history, setUp: setUpClient })
+      chat.start()
+      chat.send({ text: 'More', attachments: [] })
+      await settle()
+      chat.stopReply()
+      expect(chat.phase.kind).toBe('interrupted')
+      chat.goOn('Go on')
+      await settle()
+      clients[1].say('New reply')
+      clients[1].finish()
+      await settle()
+      chat.end()
+
+      expect(learn.mock.calls.map(([, talk]) => talk)).toEqual(['User: More\n\nAI: New reply'])
+    })
+
+    test('all of the new part, when its agent ended in the middle of a reply and it was gone on with', async () => {
+      const { chat, clients, learn } = await setUp({ learned: 1 }, { sessionId: 's', history })
+      chat.start()
+      await settle()
+      chat.send({ text: 'More', attachments: [] })
+      await settle()
+      clients[0].say('Half of')
+      clients[0].die()
+      await settle()
+      chat.goOn('Go on')
+      await settle()
+      clients[1].say('The rest')
+      clients[1].finish()
+      await settle()
+      chat.end()
+
+      expect(learn.mock.calls.map(([, talk]) => talk)).toEqual(['User: More\n\nAI: Half of\n\nUser: Go on\n\nAI: The rest'])
+    })
   })
 
   test('what could not be learned now is not marked as learned', async () => {

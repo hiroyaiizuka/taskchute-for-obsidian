@@ -864,9 +864,12 @@ describe('a task whose AI does not finish starting (LEV-763)', () => {
     startsAgain = () => spy.mockRestore()
   })
 
-  /** A message to its chat once the task was stopped, as the chat view does it. */
-  async function anew({ host, taskName, taskPath }: Pick<AiRunRecord, 'host' | 'taskName'> & { taskPath?: string }): Promise<string | null | undefined> {
-    const runId = await resumeChatTask(app.plugin, { host: host as never, cwd: '/vault', title: taskName, taskPath, firstMessage: 'Do the thing' })
+  /** A message to its chat once the task was stopped, or "Continue" once Obsidian was opened again, as the chat view does it. */
+  async function anew({ taskPath, ...record }: Omit<AiRunRecord, 'taskPath'> & { taskPath?: string }): Promise<string | null | undefined> {
+    const runId = await resumeChatTask(app.plugin, {
+      host: record.host as never, cwd: '/vault', title: record.taskName, taskPath, firstMessage: 'Do the thing', record,
+    })
+    if (runId && record.status === 'interrupted') app.manager.releaseRun(record.id)
     await flush()
     return runId
   }
@@ -910,17 +913,17 @@ describe('a task whose AI does not finish starting (LEV-763)', () => {
     expect(got()).toHaveLength(1)
   })
 
-  test('runs again already: it is not started twice, and the person is told why', async () => {
+  test.each([['its AI answers', 1], ['its AI does not finish starting either', 0]])('runs again already, and %s: it is not started twice, and the person is told why', async (_what, messages) => {
     await startReport()
     const [first] = live()
     await app.stop(REPORT)
-    startsAgain()
+    if (messages > 0) startsAgain()
     await timeACopy()
     expect(live()).toHaveLength(1)
     jest.mocked(Notice).mockClear()
     await expect(anew(first)).resolves.toBeNull()
     expect(jest.mocked(Notice).mock.calls).toEqual([['An AI run is already in progress for this task.']])
-    expect([live().length, timers().length, agentsAtWork(), got().length]).toEqual([1, 1, 1, 1])
+    expect([live().length, timers().length, agentsAtWork(), got().length]).toEqual([1, 1, 1, messages])
   })
 
   test('is not mixed up with another one that has no conversation either', async () => {
@@ -935,5 +938,64 @@ describe('a task whose AI does not finish starting (LEV-763)', () => {
     const runId = await anew(report)
     expect(app.manager.getRun(runId ?? '')?.taskPath).toBe(REPORT)
     expect(timers().map((timer) => timer.split(' ')[0])).toEqual(['Report', 'Review'])
+  })
+
+  test('has another task’s note at its path by now: that one is not started', async () => {
+    await startReport()
+    const [first] = live()
+    await app.stop(REPORT)
+    await app.vault.rename(REPORT, RENAMED)
+    app.aiTask('Report', 'tc-other')
+    startsAgain()
+    await expect(anew({ ...first, taskPath: REPORT })).resolves.toBeUndefined()
+    expect([live(), timers(), got()]).toEqual([[], [], []])
+  })
+
+  test.each([
+    ['the same day', 60, () => ({})],
+    ['the next day', DAY, () => ({})],
+    ['the next day, a routine', DAY, daily],
+  ])('is cut off as Obsidian closes, and gone on with %s: the timer that was left goes on, and no other', async (_when, minutes, more) => {
+    const first = app.today
+    await startReport(more())
+    await reopen(minutes)
+    const left = cutOff()
+    expect(left.sessionId).toBeUndefined()
+    expect(timers()).toEqual(['Report 16 09:00'])
+
+    startsAgain()
+    const runId = await anew(left)
+    expect(live().map(({ id, taskPath }) => [id, taskPath])).toEqual([[runId, REPORT]])
+    expect(timers()).toEqual(['Report 16 09:00'])
+    expect(agentsAtWork()).toBe(1)
+    expect(got()).toEqual([expect.stringContaining('Do the thing')])
+
+    app.wait(10)
+    await closeChat(live()[0])
+    expect([live(), timers(), agentsAtWork()]).toEqual([[], [], 0])
+    expect(logged(first)).toEqual([`Report ${minutes + 10}`])
+  })
+
+  test('is cut off as Obsidian closes, and its timer is stopped: its chat starts it with a timer of its own', async () => {
+    await startReport()
+    await reopen(60)
+    const left = cutOff()
+    await app.stop(REPORT)
+    app.wait(10)
+    startsAgain()
+    await anew(left)
+    expect(timers()).toEqual(['Report 16 10:10'])
+    expect([live().length, agentsAtWork(), got().length]).toEqual([1, 1, 1])
+  })
+
+  test('is cut off as Obsidian closes: a start from the goals does not take the timer that was left', async () => {
+    await startReport()
+    await reopen(60)
+    startsAgain()
+    const { file } = app.vault.files.get(REPORT)!
+    const choice = { host: 'claude', modelId: '', effort: 'automatic', mode: 'advance' } as const
+    await expect(app.views[0].startPickedAiTask(file, REPORT, 'tc-report', choice)).resolves.toBe('already-running')
+    expect(timers()).toEqual(['Report 16 09:00'])
+    expect(live()).toEqual([])
   })
 })

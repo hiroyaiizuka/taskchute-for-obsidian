@@ -80,7 +80,7 @@ test.each(['the history', 'the chat'])('a conversation with an id is started fro
   findable(h, file)
   try {
     if (from === 'the history') await resumeSessionTask(h.plugin as never, item())
-    else await resumeChatTask(h.plugin as never, { host: 'codex', sessionId: item().id, cwd: VAULT, title: 'Brainstorm', taskPath: file.path, firstMessage: 'Hello' })
+    else await resumeChatTask(h.plugin as never, { host: 'codex', sessionId: item().id, cwd: VAULT, title: 'Brainstorm', taskPath: file.path, firstMessage: 'Hello', record: { id: 'run-before', taskId: 'tc-other' } })
     expect(h.startPickedAiTask.mock.calls[1][3]).toEqual({
       host: 'codex', modelId: '', effort: 'automatic', mode: 'brainstorm', session: { prompt: '', cwd: VAULT, resumeSessionId: item().id },
     })
@@ -95,9 +95,9 @@ test("a session's task whose AI never got a message starts anew with the message
   const firstMessage = (h.start.mock.calls[0][0] as { prompt: string }).prompt
   const watch = jest.spyOn(goalSession, 'watchSessionProposals')
   try {
-    const runId = await resumeChatTask(h.plugin as never, { host: 'codex', cwd: VAULT, title: 'Brainstorm', taskPath: file.path, firstMessage })
+    const runId = await resumeChatTask(h.plugin as never, { host: 'codex', cwd: VAULT, title: 'Brainstorm', taskPath: file.path, firstMessage, record: { id: 'run-before' } })
     expect(h.startPickedAiTask.mock.calls[1][3]).toEqual({
-      host: 'codex', modelId: '', effort: 'automatic', mode: 'brainstorm', session: { prompt: firstMessage, cwd: VAULT },
+      host: 'codex', modelId: '', effort: 'automatic', mode: 'brainstorm', session: { prompt: firstMessage, cwd: VAULT }, cutOffRunId: 'run-before',
     })
     expect(h.start.mock.calls[1][0]).toMatchObject({ prompt: firstMessage })
     // What the AI proposes is written, as in its first run.
