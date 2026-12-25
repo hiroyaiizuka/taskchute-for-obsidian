@@ -469,6 +469,30 @@ describe('while the AI does not finish starting (LEV-763)', () => {
     expect({ ...now(), box: pane().input?.value }).toEqual({ sent: [], waiting: ['one'], box: 'two' })
   })
 
+  test('its task starts again as another conversation while another chat is on screen: the tab goes on with that one', async () => {
+    opened()
+    await world.pass(500)
+    ofTask()
+    await stopRun()
+    const { manager } = world
+    if (!manager) throw new Error('No manager')
+    let start!: () => void
+    const isStarted = new Promise<void>((resolve) => (start = resolve))
+    jest.spyOn(pane().view['host'], 'resumeTask').mockImplementation(async () => {
+      await isStarted
+      return (await manager.startAgentSession({ host: 'claude', cwd: '/vault', name: 'Draft', prompt: 'one' })).id
+    })
+    await say('two')
+    await does('row:a')
+    start()
+    await finish()
+    expect(now().sent).toEqual(['one', 'two'])
+    await stopRun()
+    await does('tab:0')
+    expect(pane().tabs).toHaveLength(2)
+    expect(texts('.ai-chat__user-text')).toEqual(['one', 'two'])
+  })
+
   test('a chat of no task that ended has no box, so no message is taken into one', async () => {
     await say('one')
     await stopRun()

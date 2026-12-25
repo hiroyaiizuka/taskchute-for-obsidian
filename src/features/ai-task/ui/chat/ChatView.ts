@@ -1445,7 +1445,7 @@ export class ChatView extends ItemView {
           started.takeQueue(tab.conversation ?? conversation)
           started.send(draft)
           if (record?.status === 'interrupted') manager.releaseRun(record.id)
-          Object.assign(tab, { runId: next, item: undefined, conversation: started })
+          Object.assign(tab, { runId: next, sessionId: started.sessionId, item: undefined, conversation: started })
           if (tab === this.chatTab) this.fill(tab, { kind: 'run', runId: next, record: manager.getRun(next) }, started)
         }
       }
