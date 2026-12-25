@@ -82,14 +82,16 @@ export class BotMemo {
   }
 
   private offerLatest(field: HTMLTextAreaElement, name: string): void {
-    showLatestButton(field, () => {
-      const file = this.store.noteFile(this.pathOf(name))
-      if (file) dropUnsavedText(file, name)
-      hideLatestButton(field)
-      field.value = ''
-      field.dataset.saved = ''
-      void this.update()
-    })
+    showLatestButton(field, () => this.showLatest(field, name))
+  }
+
+  private showLatest(field: HTMLTextAreaElement, name: string): void {
+    const file = this.store.noteFile(this.pathOf(name))
+    if (file) dropUnsavedText(file, name)
+    hideLatestButton(field)
+    field.value = ''
+    field.dataset.saved = ''
+    void this.update()
   }
 
   private note(name: string, about: string): void {
@@ -111,7 +113,12 @@ export class BotMemo {
     field.addEventListener('change', () => {
       const text = field.value
       const before = field.dataset.saved ?? ''
-      if (text === before) return
+      if (text === before) {
+        // What could not be saved was taken back.
+        const kept = this.store.noteFile(this.pathOf(name))
+        if (kept && unsavedText(kept, name)) this.showLatest(field, name)
+        return
+      }
       field.dataset.saved = text
       this.save(field, name, text, before).catch((error: unknown) => {
         console.error('[Bot] Could not save the note', error)

@@ -2,7 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import type { Locator, Page, TestInfo } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, showBoard, taskRow, todayKey } from "../../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, rowState, showBoard, taskRow, todayKey } from "../../helpers/aiTask"
 import { botView, makeBot } from "../../helpers/bots"
 import { writeFakeAgent } from "../../helpers/fakeAgent"
 import { createNotes } from "../../helpers/vault"
@@ -127,6 +127,21 @@ test.describe("Save a note that changed elsewhere while it was open", () => {
     await latest.click()
     await expect(purpose).toHaveValue("Sell the course")
     await expect(latest).toHaveCount(0)
+
+    // Typed, stopped, and taken back by hand: the latest is shown, and stays.
+    const success = page.locator(".goals-view__text--successLine")
+    await success.fill("50 students")
+    await changeOutside(page, vaultDir, GOAL, "30 students", "40 students")
+    await purpose.click()
+    await expect(latest).toBeVisible()
+    await success.fill("30 students")
+    await purpose.click()
+    await expect(success).toHaveValue("40 students")
+    await expect(latest).toHaveCount(0)
+    await page.locator(".goals-view__item", { hasText: "Blog" }).click()
+    await goal.click()
+    await expect(success).toHaveValue("40 students")
+    expect(read(vaultDir, GOAL)).toContain("40 students")
     await purpose.fill("Sell and teach")
     await page.locator(".goals-view__text--notes").click()
     await expect.poll(() => read(vaultDir, GOAL)).toContain("Sell and teach")
@@ -259,6 +274,48 @@ test.describe("Save a note that changed elsewhere while it was open", () => {
     await expect(actions.locator(".task-actions-url").first()).toHaveValue("https://example.com/mine")
   })
 
+  test("the comment of a finished task", async ({ obsidian }, testInfo) => {
+    const { page, vaultDir } = obsidian
+    const today = await todayKey(page)
+    const log = `TaskChute/Logs/${today.slice(0, 7)}-tasks.json`
+    await createNotes(page, { [TASK]: `---\ntags:\n  - task\ntarget_date: "${today}"\n---\n` })
+    await openTaskChute(page)
+    const row = taskRow(page, TASK)
+    await row.locator(".play-stop-button").click()
+    await expect.poll(() => rowState(row)).toBe("running")
+    await row.locator(".play-stop-button").click()
+    await expect.poll(() => rowState(row)).toBe("done")
+    const dialog = page.locator(".taskchute-comment-modal")
+    const comment = dialog.locator(".taskchute-comment-setting textarea")
+    const save = dialog.getByRole("button", { name: "Save", exact: true })
+    await row.locator(".comment-button").click()
+    await comment.fill("Went well")
+    await save.click()
+    await expect(dialog).toHaveCount(0)
+    // Opened again, the list is read from the log.
+    await page.evaluate(() => window.app.workspace.detachLeavesOfType("taskchute-view"))
+    await openTaskChute(page)
+    await expect.poll(() => read(vaultDir, log)).toContain("Went well")
+
+    await row.locator(".comment-button").click()
+    await expect(comment).toHaveValue("Went well")
+    await comment.fill("Went very well")
+    fs.writeFileSync(path.join(vaultDir, log), read(vaultDir, log).replace("Went well", "Took too long"))
+    await save.click()
+    await expect(stopped(page)).toBeVisible()
+    await picture(page, testInfo, "comment-stopped")
+    await expect(comment).toHaveValue("Went very well")
+    expect(read(vaultDir, log)).toContain("Took too long")
+
+    await comment.fill("Went well")
+    await dialog.locator(".star-rating").first().locator(".star").nth(3).click()
+    await save.click()
+    await expect(dialog).toHaveCount(0)
+    await row.locator(".comment-button").click()
+    await expect(comment).toHaveValue("Took too long")
+    await expect(dialog.locator(".star-rating").first()).toHaveAttribute("data-rating", "4")
+  })
+
   test("a Bot's memo and schedule", async ({ obsidian, home }, testInfo) => {
     const { page, vaultDir } = obsidian
     const room = "TaskChute/AI/Bots/Course site"
@@ -281,6 +338,17 @@ test.describe("Save a note that changed elsewhere while it was open", () => {
     await expect(memo).toHaveValue("Do small things.")
     await botView(page).getByRole("button", { name: "Show the latest" }).click()
     await expect(memo).toHaveValue("Ask first.")
+    await stopped(page).click()
+    await expect(stopped(page)).toHaveCount(0)
+    // Typed, stopped, and taken back by hand.
+    await memo.fill("Do it all.")
+    await changeOutside(page, vaultDir, `${room}/AGENTS.md`, "Ask first.", "Ask twice.")
+    await memo.blur()
+    await expect(stopped(page)).toBeVisible()
+    await memo.fill("Ask first.")
+    await memo.blur()
+    await expect(memo).toHaveValue("Ask twice.")
+    await expect(botView(page).getByRole("button", { name: "Show the latest" })).toHaveCount(0)
     await stopped(page).click()
 
     await botView(page).locator('[data-tab="home"]').click()

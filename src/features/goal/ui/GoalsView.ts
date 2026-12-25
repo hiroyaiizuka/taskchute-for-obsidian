@@ -549,16 +549,19 @@ export class GoalsView extends ItemView {
           return saveDetail(() => repository.setParent(file, parent instanceof TFile ? parent : null))
         },
         setDue: (due) => saveDetail(() => repository.setDue(file, due)),
-        setSection: (key, value) => saveDetail(async () => {
-          const shown = unsavedText(file, key)?.shown ?? sections[key]
-          try {
-            sections[key] = await this.writeSection(file, key, value, shown)
-          } catch (error) {
-            if (error instanceof ChangedElsewhereError && !givenUp.has(key)) keepUnsavedText(file, key, { text: value, shown })
-            throw error
-          }
-          dropUnsavedText(file, key)
-        }, (error) => (error instanceof ChangedElsewhereError ? changedElsewhereText() : null)),
+        setSection: async (key, value) => {
+          await saveDetail(async () => {
+            const shown = unsavedText(file, key)?.shown ?? sections[key]
+            try {
+              sections[key] = await this.writeSection(file, key, value, shown)
+            } catch (error) {
+              if (error instanceof ChangedElsewhereError && !givenUp.has(key)) keepUnsavedText(file, key, { text: value, shown })
+              throw error
+            }
+            dropUnsavedText(file, key)
+          }, (error) => (error instanceof ChangedElsewhereError ? changedElsewhereText() : null))
+          return sections[key]
+        },
         showLatest: (key) => {
           givenUp.add(key)
           dropUnsavedText(file, key)

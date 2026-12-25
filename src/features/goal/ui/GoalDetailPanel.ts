@@ -1,5 +1,5 @@
 import { ChangedElsewhereError } from '@/utils/changedElsewhere'
-import { showLatestButton } from '@/ui/components/unsavedText'
+import { hideLatestButton, showLatestButton } from '@/ui/components/unsavedText'
 import { Menu, setIcon, type App } from 'obsidian'
 import { t } from '@/i18n'
 import { createLinkRow, type LinkCandidate } from '@/ui/task/AiTaskLinkRows'
@@ -10,7 +10,8 @@ export interface GoalDetailHandlers {
   rename: (name: string) => Promise<void>
   setParent: (parentPath: string) => Promise<void>
   setDue: (due: string | null) => Promise<void>
-  setSection: (key: GoalSectionKey, value: string) => Promise<void>
+  /** Resolves to the section as the note has it now. */
+  setSection: (key: GoalSectionKey, value: string) => Promise<string>
   /** Gives up a section's unsaved text for what the note says. */
   showLatest: (key: GoalSectionKey) => void
   brainstorm: (button: HTMLElement) => void
@@ -177,7 +178,10 @@ function textField(
   const showLatest = () => showLatestButton(area, () => handlers.showLatest(key))
   area.value = unsaved ?? value
   if (unsaved !== undefined) showLatest()
-  commitOnChange(area, area.value, (next) => handlers.setSection(key, next), { onChangedElsewhere: showLatest })
+  commitOnChange(area, area.value, (next) => handlers.setSection(key, next), {
+    onChangedElsewhere: showLatest,
+    onSaved: () => hideLatestButton(area),
+  })
 }
 
 /**
@@ -187,17 +191,20 @@ function textField(
  * its way is saved too. A failed save puts back the last value the note had,
  * so the field never shows what was not written, except one that stopped
  * because the note changed elsewhere: what was typed stays (`onChangedElsewhere`).
+ * `save` may resolve to what the note has instead of the value, and it is shown.
  */
 function commitOnChange(
   el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
   initial: string,
-  save: (value: string) => Promise<void>,
-  options: { event?: 'blur' | 'change'; required?: boolean; onChangedElsewhere?: () => void } = {},
+  save: (value: string) => Promise<string | void>,
+  options: { event?: 'blur' | 'change'; required?: boolean; onChangedElsewhere?: () => void; onSaved?: () => void } = {},
 ): void {
   /** What the note has. */
   let saved = initial
   /** What the field last asked for. */
   let requested = initial
+  /** The note changed elsewhere: it no longer has `saved`. */
+  let isChangedElsewhere = false
   let queue = Promise.resolve()
   el.addEventListener(options.event ?? 'blur', () => {
     const value = el.value
@@ -209,12 +216,18 @@ function commitOnChange(
     requested = value
     queue = queue.then(async () => {
       // A later change asked for another value: its own turn saves that.
-      if (requested !== value || value === saved) return
+      if (requested !== value || (value === saved && !isChangedElsewhere)) return
       try {
-        await save(value)
-        saved = value
+        saved = (await save(value)) ?? value
+        isChangedElsewhere = false
+        if (requested === value && el.value === value) {
+          requested = saved
+          if (saved !== value) el.value = saved
+        }
+        options.onSaved?.()
       } catch (error) {
         if (options.onChangedElsewhere && error instanceof ChangedElsewhereError) {
+          isChangedElsewhere = true
           options.onChangedElsewhere()
           return
         }
