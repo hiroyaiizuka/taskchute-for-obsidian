@@ -1,0 +1,276 @@
+import fs from "node:fs"
+import path from "node:path"
+import type { Locator, Page } from "@playwright/test"
+import { expect, test } from "../../fixtures"
+import { PLUGIN_ID, TASK_FOLDER, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { createNotes } from "../../helpers/vault"
+
+// What a person sees of a reminder at its time. The facts are written down, not judged:
+// a test fails only when the steps before the reminder did not happen.
+const OUT = process.env.PROOF!
+const TASK = `${TASK_FOLDER}/Write report.md`
+
+interface Dialog { at: number; text: string; name: string; together: number }
+interface Watch { dialogs: Dialog[]; system: { at: number; body: string }[]; permission: string }
+type Win = Window & { rem727?: Watch }
+
+/** Notes every reminder dialog as it appears, and every system notification asked for. */
+async function watch(page: Page, permission?: "denied"): Promise<void> {
+  await page.evaluate((forced) => {
+    const real = window.Notification
+    const seen: Watch = { dialogs: [], system: [], permission: real.permission }
+    ;(window as Win).rem727 = seen
+    window.Notification = new Proxy(real, {
+      get: (target, key) => {
+        if (key === "permission" && forced) return forced
+        const value = Reflect.get(target, key) as unknown
+        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value
+      },
+      construct: (target, args: [string, NotificationOptions]) => {
+        seen.system.push({ at: Date.now(), body: args[1]?.body ?? "" })
+        return new target(...args)
+      },
+    })
+    const known = new WeakSet<Element>()
+    window.setInterval(() => {
+      const open = Array.from(document.querySelectorAll(".taskchute-reminder-modal"))
+      for (const el of open) {
+        if (known.has(el)) continue
+        known.add(el)
+        seen.dialogs.push({
+          at: Date.now(),
+          name: el.querySelector(".modal-message")?.textContent ?? "",
+          text: el.querySelector(".modal-description")?.textContent ?? "",
+          together: open.length,
+        })
+      }
+    }, 100)
+  }, permission)
+}
+
+/** The first whole minute at least `lead` seconds from now. */
+async function minuteAhead(page: Page, lead: number): Promise<{ time: string; at: number }> {
+  return page.evaluate((seconds) => {
+    const at = Math.ceil((Date.now() + seconds * 1000) / 60_000) * 60_000
+    const d = new Date(at)
+    return { at, time: `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}` }
+  }, lead)
+}
+
+const until = (page: Page, at: number) => page.waitForTimeout(Math.max(0, at - Date.now()))
+
+async function note(page: Page, extra: string[]): Promise<string> {
+  return ["---", "tags:", "  - task", `target_date: "${await todayKey(page)}"`, ...extra, "---", ""].join("\n")
+}
+
+async function record(page: Page, name: string, at: number, more: Record<string, unknown> = {}): Promise<void> {
+  const seen = await page.evaluate(() => (window as Win).rem727!)
+  const about = await page.evaluate((id) => ({
+    plugin: (window.app.plugins.plugins[id] as unknown as { manifest: { version: string } }).manifest.version,
+    electron: (window as unknown as { process: { versions: Record<string, string> } }).process.versions.electron,
+  }), PLUGIN_ID)
+  const fact = {
+    name, os: process.platform, version: process.env.VERSION, ...about, permission: seen.permission,
+    dialogs: seen.dialogs.map(({ at: shown, ...rest }) => ({ afterSec: Math.round((shown - at) / 100) / 10, ...rest })),
+    system: seen.system.map((one) => ({ afterSec: Math.round((one.at - at) / 100) / 10, body: one.body })),
+    ...more,
+  }
+  fs.appendFileSync(path.join(OUT, "facts.jsonl"), `${JSON.stringify(fact)}\n`)
+  console.log(`FACT ${JSON.stringify(fact)}`)
+}
+
+const shoot = (page: Page, name: string) => page.screenshot({ path: path.join(OUT, `${process.env.VERSION}-${process.platform}-${name}.png`) })
+const dialogs = (page: Page) => page.locator(".taskchute-reminder-modal")
+
+async function menuItem(page: Page, row: Locator, label: string): Promise<void> {
+  await row.locator(".settings-task-button").click()
+  await page.locator(".task-settings-tooltip .tooltip-item", { hasText: label }).click()
+}
+
+async function runToDone(page: Page, row: Locator): Promise<void> {
+  await row.locator(".play-stop-button").click()
+  await expect.poll(() => rowState(row), { timeout: 20_000 }).toBe("running")
+  await page.waitForTimeout(1200)
+  await row.locator(".play-stop-button").click()
+  await expect.poll(() => rowState(row), { timeout: 20_000 }).toBe("done")
+}
+
+async function reopenList(page: Page): Promise<void> {
+  await page.evaluate(() => window.app.workspace.detachLeavesOfType("taskchute-view"))
+  await openTaskChute(page)
+}
+
+test.describe("reminders", () => {
+  test.beforeEach(() => test.setTimeout(330_000))
+
+  test("C0 a task not started", async ({ obsidian }) => {
+    const { page } = obsidian
+    await watch(page)
+    const { time, at } = await minuteAhead(page, 20)
+    await createNotes(page, { [TASK]: await note(page, ['scheduled_time: "23:30"', `reminder_time: "${time}"`]) })
+    await openTaskChute(page)
+    await expect(taskRow(page, TASK)).toBeVisible()
+    await until(page, at + 12_000)
+    await shoot(page, "C0")
+    await until(page, at + 20_000)
+    await record(page, "C0", at)
+  })
+
+  for (const how of ["nothing", "list opened again", "a task added", "Obsidian started again"] as const) {
+    test(`A finished before the time, then ${how}`, async ({ obsidian }) => {
+      const { page } = obsidian
+      await watch(page)
+      const { time, at } = await minuteAhead(page, how === "Obsidian started again" ? 50 : 30)
+      await createNotes(page, { [TASK]: await note(page, ['scheduled_time: "23:30"', `reminder_time: "${time}"`]) })
+      await openTaskChute(page)
+      await runToDone(page, taskRow(page, TASK))
+      const doneBefore = Math.round((at - Date.now()) / 1000)
+      expect(doneBefore).toBeGreaterThan(5)
+      if (how === "list opened again") await reopenList(page)
+      if (how === "a task added") {
+        const other = `${TASK_FOLDER}/Water the plants.md`
+        await createNotes(page, { [other]: await note(page, []) })
+        await expect(taskRow(page, other)).toBeVisible()
+      }
+      if (how === "Obsidian started again") {
+        await obsidian.reopen()
+        await watch(obsidian.page)
+        await openTaskChute(obsidian.page)
+      }
+      const now = obsidian.page
+      expect(Date.now()).toBeLessThan(at)
+      await expect.poll(() => rowState(taskRow(now, TASK)), { timeout: 20_000 }).toBe("done")
+      await until(now, at + 12_000)
+      await shoot(now, `A-${how.replaceAll(" ", "-")}`)
+      await until(now, at + 20_000)
+      await record(now, `A ${how}`, at, { doneBefore, row: await rowState(taskRow(now, TASK)) })
+    })
+  }
+
+  test("A5 told, then done, and the list opened again within the minute", async ({ obsidian }) => {
+    const { page } = obsidian
+    await watch(page)
+    const { time, at } = await minuteAhead(page, 20)
+    await createNotes(page, { [TASK]: await note(page, ['scheduled_time: "23:30"', `reminder_time: "${time}"`]) })
+    await openTaskChute(page)
+    await expect(dialogs(page)).toHaveCount(1, { timeout: at - Date.now() + 20_000 })
+    await dialogs(page).getByRole("button", { name: "Close" }).click()
+    await expect(dialogs(page)).toHaveCount(0)
+    await runToDone(page, taskRow(page, TASK))
+    await reopenList(page)
+    await expect.poll(() => rowState(taskRow(page, TASK)), { timeout: 20_000 }).toBe("done")
+    const openedAfter = Math.round((Date.now() - at) / 1000)
+    await page.waitForTimeout(12_000)
+    await shoot(page, "A5")
+    await record(page, "A5", at, { openedAfter })
+  })
+
+  test.describe("in Japanese", () => {
+    test.use({ language: "ja" })
+    test("B no start time, set from the menu", async ({ obsidian }) => {
+      const { page } = obsidian
+      const file = `${TASK_FOLDER}/講座の資料を読む.md`
+      await watch(page)
+      await createNotes(page, { [file]: await note(page, []) })
+      await openTaskChute(page)
+      const { time, at } = await minuteAhead(page, 15)
+      await menuItem(page, taskRow(page, file), "リマインダーを設定")
+      const box = page.locator(".taskchute-reminder-settings-modal input[type=time]")
+      const offered = await box.inputValue()
+      await box.fill(time)
+      await page.locator(".taskchute-reminder-settings-modal .mod-cta").click()
+      await expect(taskRow(page, file).locator(".reminder-icon")).toBeVisible()
+      await until(page, at + 12_000)
+      await shoot(page, "B")
+      await until(page, at + 20_000)
+      await record(page, "B", at, { offered })
+    })
+  })
+
+  test("D notifications refused", async ({ obsidian }) => {
+    const { page } = obsidian
+    // How a browser would refuse them; written down whether this Obsidian listens to it.
+    const cdp = await page.context().newCDPSession(page)
+    const origin = await page.evaluate(() => location.origin)
+    const asked = await cdp
+      .send("Browser.setPermission", { origin, permission: { name: "notifications" }, setting: "denied" })
+      .then(() => "accepted", (error: Error) => error.message.split("\n")[0])
+    const afterAsking = await page.evaluate(() => Notification.permission)
+    await watch(page, "denied")
+    const { time, at } = await minuteAhead(page, 20)
+    await createNotes(page, { [TASK]: await note(page, ['scheduled_time: "23:30"', `reminder_time: "${time}"`]) })
+    await openTaskChute(page)
+    await expect(taskRow(page, TASK)).toBeVisible()
+    await until(page, at + 12_000)
+    await shoot(page, "D")
+    const open = await dialogs(page).count()
+    const presses: number[] = []
+    while ((await dialogs(page).count()) > 0 && presses.length < 4) {
+      await dialogs(page).last().getByRole("button", { name: "Close" }).click()
+      await page.waitForTimeout(500)
+      presses.push(await dialogs(page).count())
+    }
+    await record(page, "D", at, { asked, afterAsking, open, leftAfterEachClose: presses })
+  })
+
+  for (const stopAfter of [40, 75]) {
+    test(`E typing until ${stopAfter}s after the time`, async ({ obsidian }) => {
+      const { page } = obsidian
+      await watch(page)
+      const { time, at } = await minuteAhead(page, 30)
+      await createNotes(page, {
+        [TASK]: await note(page, ['scheduled_time: "23:30"', `reminder_time: "${time}"`]),
+        "Notes/Diary.md": ["---", "kind: diary", "---", "", "Today", ""].join("\n"),
+      })
+      await openTaskChute(page)
+      await expect(taskRow(page, TASK)).toBeVisible()
+      await page.evaluate(async () => {
+        const { workspace, vault } = window.app as unknown as {
+          workspace: { getLeaf(kind: string): { openFile(file: unknown, state: unknown): Promise<void> } }
+          vault: { getAbstractFileByPath(path: string): unknown }
+        }
+        await workspace.getLeaf("tab").openFile(vault.getAbstractFileByPath("Notes/Diary.md"), { active: true, state: { mode: "source" } })
+      })
+      const editor = page.locator(".workspace-leaf.mod-active .cm-content")
+      await editor.click()
+      let keys = 0
+      expect(Date.now()).toBeLessThan(at - 5_000)
+      while (Date.now() < at + stopAfter * 1000) {
+        await page.keyboard.type("a")
+        keys += 1
+        await page.waitForTimeout(3_000)
+      }
+      const duringTyping = await page.evaluate(() => (window as Win).rem727!.dialogs.length)
+      expect(await editor.innerText()).toContain("a".repeat(keys))
+      await page.waitForTimeout(25_000)
+      await shoot(page, `E-${stopAfter}`)
+      await record(page, `E typing until ${stopAfter}s`, at, { keys, duringTyping })
+    })
+  }
+
+  for (const kind of ["routine", "one day only"] as const) {
+    test(`F deleted before the time, ${kind}`, async ({ obsidian }) => {
+      const { page } = obsidian
+      await watch(page)
+      const { time, at } = await minuteAhead(page, 25)
+      const reminder = ['scheduled_time: "23:30"', `reminder_time: "${time}"`]
+      const routine = ["isRoutine: true", "routine_type: daily", "routine_interval: 1", "routine_enabled: true", `routine_start: "${await todayKey(page)}"`]
+      await createNotes(page, {
+        [TASK]: kind === "routine"
+          ? ["---", "tags:", "  - task", ...routine, ...reminder, "---", ""].join("\n")
+          : await note(page, reminder),
+      })
+      await openTaskChute(page)
+      await expect(taskRow(page, TASK)).toBeVisible()
+      await menuItem(page, taskRow(page, TASK), "Delete task")
+      await page.locator(".modal-container .mod-warning").click()
+      await expect(taskRow(page, TASK)).toHaveCount(0)
+      const deletedBefore = Math.round((at - Date.now()) / 1000)
+      expect(deletedBefore).toBeGreaterThan(3)
+      await until(page, at + 12_000)
+      await shoot(page, `F-${kind.replaceAll(" ", "-")}`)
+      await until(page, at + 20_000)
+      await record(page, `F ${kind}`, at, { deletedBefore, rows: await taskRow(page, TASK).count() })
+    })
+  }
+})
