@@ -1,6 +1,8 @@
 import type { SettingDefinitionRender } from "obsidian"
 import { t } from "@/i18n"
 
+declare const process: { versions: { electron?: string } }
+
 /** The first Electron that loses nothing an AI sends while a window closes. Only Obsidian's installer brings a new one. */
 const FIRST_FIXED_ELECTRON = "43.7.5"
 
