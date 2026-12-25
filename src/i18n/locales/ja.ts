@@ -10,6 +10,8 @@ export const ja = {
     delete: "削除する",
     expand: "開く",
     collapse: "たたむ",
+    changedElsewhere: "ほかの場所で変更されていたため、何も保存していません。書いた内容はこの画面に残っています。コピーしてから開き直すと、最新の内容を見られます。",
+    showLatest: "最新の内容を表示",
   },
   settings: {
     heading: "タスクシュートのファイルパス",
@@ -2050,7 +2052,6 @@ export const ja = {
     memo: {
       agents: "進め方と、守ること",
       gone: "Bot が削除されているため、メモは保存していません。",
-      changed: "ほかの場所でノートが変わっていたため、書いた内容は「{path}」に保存しました。",
       failed: "ノートを保存できませんでした。",
       memory: "この Bot が覚えていること。夜の記憶の整理で書き直します",
       open: "ノートを開く",

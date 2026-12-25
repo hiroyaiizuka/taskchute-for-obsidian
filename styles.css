@@ -10992,6 +10992,11 @@ textarea.goals-view__text {
   resize: vertical;
 }
 
+/* Under a text field that was not saved because its note changed elsewhere. */
+.taskchute-show-latest {
+  align-self: flex-start;
+}
+
 .goals-view__brainstorm,
 .goals-view__to-tree {
   display: inline-flex;
@@ -14707,6 +14712,10 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   min-height: 140px;
   margin-bottom: 12px;
   resize: vertical;
+}
+
+.bot-memo__text + .taskchute-show-latest {
+  margin: -6px 0 12px;
 }
 
 .bot-projects__choice {
