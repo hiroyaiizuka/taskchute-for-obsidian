@@ -95,6 +95,10 @@ export const en = {
       enable: "Enable AI tasks",
       enableDesc:
         "Hand tasks to an AI (Claude Code, Codex, Cursor, or Antigravity) and chat with it in the AI run pane (desktop only).",
+      installerOldName: "Your Obsidian installer is out of date",
+      installerOldDesc:
+        "When you close the settings, part of an AI's reply can go missing, or the reply can stop. Updating inside the app does not fix this. Download the latest installer from the Obsidian website and run it. You do not need to uninstall Obsidian first.",
+      installerDownload: "Open the download page",
       enabledAgentsName: "Enabled AI agents",
       enabledAgentsDesc:
         "Choose the model and effort for each agent. Only enabled agents appear in task and goal menus. Set a location only when it is not found automatically.",
