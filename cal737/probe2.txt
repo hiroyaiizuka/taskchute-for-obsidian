@@ -66,7 +66,7 @@ test("export routines", async ({ obsidian }) => {
     expect(await box.isChecked()).toBe(wanted)
   }
   await editor.screenshot({ path: path.join(OUT, `${process.env.VERSION}-editor.png`) })
-  await editor.locator('button[type="submit"]').click()
+  await editor.locator(".modal-button-container .form-button.create").click()
   await expect(editor).toHaveCount(0)
   await expect.poll(() => readNote(at("週の当番"))).toContain("routine_type: weekly")
   await expect(duty).toBeVisible()

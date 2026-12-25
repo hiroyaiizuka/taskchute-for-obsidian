@@ -1,6 +1,6 @@
 name: Home179 a monthly routine sent to a calendar
 # LEV-737, 775 and 776: the address the export would open, before and after. window.open is replaced, so nothing reaches Google.
-# A throwaway vault with made-up notes. No secrets, and nothing of the product is changed.
+# Second try: the save button is found by its class. A throwaway vault with made-up notes. No secrets, and nothing of the product is changed.
 on:
   push:
     branches: [ci/home179-obsidian]
