@@ -1,5 +1,5 @@
 name: LEV-762 on real Obsidian
-# Lives on ci/lev-762-installer-notice only. One job at a time; ci-proof/run.sh says what runs.
+# Lives on ci/lev-762-installer-notice only. ci-proof/run.sh says what each part runs.
 on:
   push:
     branches: [ci/lev-762-installer-notice]
@@ -11,10 +11,16 @@ concurrency:
   cancel-in-progress: false
 jobs:
   obsidian:
+    name: ${{ matrix.part }}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [before, after-20, obsidian-1.14.4, obsidian-1.16.2, whole-suite-1, whole-suite-2]
     env:
       TZ: Asia/Tokyo
+      PART: ${{ matrix.part }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -38,7 +44,6 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
-          npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
           grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
@@ -47,7 +52,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: lev-762
+          name: lev-762-${{ matrix.part }}
           path: proof/
           retention-days: 14
           if-no-files-found: error

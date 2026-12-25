@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One part of the check of the pull request's head; the workflow runs the parts side by side.
+# One part (PART) of the check of the pull request head; the workflow runs the parts side by side.
 set -euo pipefail
 BASE=4ed041c7e757ae404f2e50931d2f75b51f23929c
 SPEC=specs/settings/show-old-installer.spec.ts
