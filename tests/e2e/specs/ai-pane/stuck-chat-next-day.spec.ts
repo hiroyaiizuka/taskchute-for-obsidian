@@ -59,6 +59,9 @@ async function reopenNextDay(obsidian: ObsidianSession, clock: NoonClock, agent:
   await clock.set(page, { days: 1 })
   await enableAiTasks(page, agent.cli)
   await openTaskChute(page)
+  // The list was opened before the clock was set: it is at the day before, with the timer that was left.
+  await expect.poll(() => rowState(taskRow(page, TASK)), { timeout: 20_000 }).toBe("running")
+  await page.locator(".taskchute-view-root .date-nav-arrow").last().click()
   await expect.poll(() => rowState(taskRow(page, TASK)), { timeout: 20_000 }).toBe("idle")
   return page
 }

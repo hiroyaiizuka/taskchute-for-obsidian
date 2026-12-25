@@ -24,6 +24,13 @@ beforeEach(() => {
   days.app.aiTask('Report', 'tc-report', days.daily({ scheduled_time: '08:30' }))
   const spy = jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementation(() => new Promise(() => undefined))
   heal = () => spy.mockRestore()
+  // Each new conversation has an id of its own, as with a real AI.
+  let ids = 0
+  jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementation(async function (this: FakeAcpClient) {
+    this.sessions.push('new')
+    this.events.onConfig?.(this.configOptions)
+    return `session-${++ids}`
+  })
   earlier = []
 })
 
@@ -139,13 +146,16 @@ describe.each(kinds)('Obsidian was closed on it and opened the next day, %s', (_
     })
   })
 
-  test('E. "Continue" and its start time in one moment', async () => {
+  test.each([['"Continue"', ''], ['a message', 'And the rest?']])('E. %s and its start time in one moment', async (_what, text) => {
     await firstDay(hasId)
     const left = await reopenNextDay()
     heal()
-    await Promise.all([goOn(left, hasId ? 'Continue' : ''), days.check()])
+    const [id] = await Promise.all([goOn(left, text || (hasId ? 'Continue' : '')), days.check()])
     await flush()
-    expect(look('after both')).toMatchObject({ runs: ['Report'], agents: 1 })
+    const [run] = days.live()
+    const isOfToday = run.sessionId !== left.sessionId || !hasId
+    const came = id === run.id ? `the chat there is${isOfToday ? ', a new conversation' : ', the one of the day before'}` : String(id)
+    expect(look(`after both; what was asked for came as: ${came}`)).toMatchObject({ runs: ['Report'], agents: 1 })
   })
 })
 

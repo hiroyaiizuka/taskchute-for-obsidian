@@ -1,6 +1,7 @@
 name: LEV-763 together with 535
 # Two changes on one throwaway branch: what they do to each other on the next
-# day. Lives on ci/lev-763-with-535 only.
+# day. Lives on ci/lev-763-with-535 only. Second look: each new conversation has
+# an id of its own, and the list is put to the next day.
 on:
   push:
     branches: [ci/lev-763-with-535]
