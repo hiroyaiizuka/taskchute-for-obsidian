@@ -3,6 +3,8 @@
  * open (LEV-726). The numbers are those of the lines the change is held to.
  */
 import { Notice } from 'obsidian'
+import type { RunningTasksService } from '@/features/core/services/RunningTasksService'
+import type { TaskInstance } from '@/types'
 import { setObsidianLanguage } from '@tests/utils/locale'
 import { flush } from './aiRunTurnsHarness'
 import { DAY, EarlierChat, HOUR, REPORT, TIMERS } from './earlierChatHarness'
@@ -274,6 +276,61 @@ describe('what stays as it was', () => {
     await flush()
     expect(copy.state).toBe('running')
     expect(refused()).toEqual([])
+  })
+
+  /** The list is loaded again while ▶ reads the timers, and then `more` happens. */
+  const reloadMeanwhile = (more: () => Promise<void> = async () => undefined) => {
+    const [view] = app.views
+    const { runningTasksService: timers } = view as unknown as { runningTasksService: RunningTasksService }
+    const read = timers.loadAll.bind(timers)
+    jest.spyOn(timers, 'loadAll').mockImplementationOnce(async () => {
+      const saved = await read()
+      await view.reloadTasksAndRestore()
+      await more()
+      return saved
+    })
+  }
+  const rowNow = ({ instanceId }: TaskInstance) => app.views[0].taskInstances.find((row) => row.instanceId === instanceId)!
+
+  test.each([['stays', false], ['is loaded again meanwhile', true]])('3. that second row is timed when the list %s', async (_list, reloads) => {
+    await days.startAndLeave()
+    app.wait(30)
+    const copy = await app.duplicate(REPORT)
+    days.forget()
+    if (reloads) reloadMeanwhile()
+    await app.views[0].startInstance(copy)
+    await flush()
+    expect(days.timers()).toEqual(['Report 16 09:00', 'Report 16 09:30'])
+    expect(rowNow(copy).state).toBe('running')
+    expect(rowNow(copy) === copy).toBe(!reloads)
+    expect(days.notices()).toEqual(['Started Report'])
+    expect(days.prompts()).toEqual([1])
+  })
+
+  test('3. it is not timed again when it was started and stopped on the list loaded meanwhile', async () => {
+    await days.startAndLeave()
+    const copy = await app.duplicate(REPORT)
+    days.forget()
+    reloadMeanwhile(async () => {
+      await app.views[0].startInstance(rowNow(copy))
+      await app.views[0].stopInstance(rowNow(copy))
+    })
+    await app.views[0].startInstance(copy)
+    await flush()
+    expect(days.timers()).toEqual(['Report 16 09:00'])
+    expect(rowNow(copy).state).toBe('done')
+    expect(days.notices().filter((text) => text === 'Started Report')).toHaveLength(1)
+  })
+
+  test('3. a task without an AI starts at once, while the list is loaded', async () => {
+    app.humanTask('Write', 'tc-write')
+    await app.openView()
+    const row = app.row(WRITE)
+    Object.assign(app.views[0], { loadTasks: () => new Promise(() => undefined) })
+    void app.views[0].reloadTasksAndRestore()
+    void app.views[0].startInstance(row)
+    await flush()
+    expect(days.timers()).toEqual(['Write 16 09:00'])
   })
 
   test('3. `start-ai` answers that it is running, and says and times nothing', async () => {

@@ -3848,7 +3848,7 @@ export class TaskChuteView
 
     try {
       // A stop or a newer play action that happened during preflight wins.
-      const row = preflight.kind === 'ready' ? await this.currentRowForAiStart(inst) : inst
+      const row = manager && readAiTaskConfig(inst.task.frontmatter) ? await this.currentRowForAiStart(inst) : inst
       if (!row || !this.isCurrentAiStartAttempt(inst, startGeneration)) return null
       if (row !== inst) {
         inst = row
