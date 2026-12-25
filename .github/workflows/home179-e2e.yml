@@ -7,15 +7,15 @@ permissions:
   contents: read
 jobs:
   obsidian:
-    name: full suite ${{ matrix.shard }} of 4
+    name: full suite ${{ matrix.shard }} of 2
     runs-on: ubuntu-latest
     timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2]
     env:
-      SUBJECT: 883c733a87a64a7e0e209d59e03fcd8dd725fc30
+      SUBJECT: 47a9b0dd3a1b7246d57f398c610e8bbef1794773
       SHARD: ${{ matrix.shard }}
       TZ: Asia/Tokyo
     steps:
@@ -45,13 +45,17 @@ jobs:
           nice -n 15 npm ci --no-fund --no-audit --ignore-scripts
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
           grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
-          nice -n 15 xvfb-run -a npm run test:e2e -- --shard="$SHARD/4" --reporter=list |& tee e2e.log
+          export TASKCHUTE_E2E_SKIP_BUILD=1
+          npm run build
+          export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/results.json"
+          xvfb-run -a npm run test:e2e -- --shard="$SHARD/2" --reporter=list,json |& tee e2e.log
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: home179-e2e-${{ matrix.shard }}
           path: |
             e2e.log
+            results.json
             e2e-results/output/**/error-context.md
             e2e-results/output/**/attachments/**
           retention-days: 14
