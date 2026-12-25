@@ -157,6 +157,7 @@ test("turning AI off asks first while something runs in a terminal, and AI stays
     await expect.poll(async () => settings.isClosed() || !(await enabled.isVisible().catch(() => false))).toBe(true)
     await openSettings()
   }
+  const isStopping = () => page.evaluate((id) => (window.app.plugins.plugins[id] as { aiTaskManagersPendingDisposal: Set<unknown> }).aiTaskManagersPendingDisposal.size > 0, PLUGIN_ID)
   const isAiThere = () => page.evaluate((id) => Boolean((window.app.plugins.plugins[id] as { aiTaskManager?: unknown }).aiTaskManager), PLUGIN_ID)
   await openSettings(true)
   await expect(enabled).toHaveClass(/is-enabled/)
@@ -179,6 +180,8 @@ test("turning AI off asks first while something runs in a terminal, and AI stays
   await (await question()).getByRole("button", { name: "Stop and turn off" }).click()
   await expect(enabled).not.toHaveClass(/is-enabled/)
   await expect(page.locator(".ai-chat__open-tab")).toHaveCount(0)
+  // Obsidian drops what reaches it while a window closes, here the word that the terminals ended (LEV-753).
+  await expect.poll(isStopping, "the terminals have ended").toBe(false)
   await openSettingsAgain()
   await expect(enabled, "it is still off when the settings are opened again").not.toHaveClass(/is-enabled/)
   expect(await isAiThere()).toBe(false)
