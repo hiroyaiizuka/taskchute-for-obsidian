@@ -97,6 +97,7 @@ import { watchSessionTaskEnds } from "@/features/goal/sessionTaskEnd"
 import { evaluateAiTaskAvailability, isAiTaskFeatureAvailable } from "@/features/ai-task/availability"
 import { chatScreenChanged, type ChatScope } from "@/features/ai-task/chat/chatScreen"
 import { showAiChatRun } from "@/features/ai-task/ui/chat/showAiChat"
+import { endEarlierDayRun, endEarlierDayRuns, type EarlierChatHold } from "@/features/goal/endEarlierDayRuns"
 import {
   AiPromptNotFoundError,
   AiRunAlreadyActiveError,
@@ -104,7 +105,7 @@ import {
 } from "@/features/ai-task/services/AiTaskManager"
 import { AiBinaryNotFoundError } from "@/features/ai-task/services/BinaryLocator"
 import { readAiTaskConfig } from "@/features/ai-task/services/AiTaskFrontmatterReader"
-import { holdsTask, isTimerOfRun, isTimerTakenOver } from "@/features/ai-task/services/taskRunOwner"
+import { holdsTask, isTimerOfRun, isTimerTakenOver, whileStarting } from "@/features/ai-task/services/taskRunOwner"
 import {
   isSkipPermissionsAllowedOnThisDevice,
   resolveSkipPermissionsForRun,
@@ -191,6 +192,8 @@ const folderNotApprovedNotified = new Set<string>()
 export interface AmbientAiTaskRunResult {
   satisfiedPaths: string[]
   startedRuns: AmbientAiTaskStartedRun[]
+  /** Held back by the chat of an earlier day, which is still needed. */
+  waiting?: Array<EarlierChatHold & { path: string; name: string }>
 }
 
 /** Authoritative timer state produced by the background Ambient view. */
@@ -527,6 +530,13 @@ export class TaskChuteView
       onInstanceStopped: async (inst) => {
         await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst)
         await this.aiTaskLinkSync.afterStopped(inst)
+      },
+      canStart: async (inst) => {
+        if (isSessionTaskNote(inst.task.frontmatter)) return true
+        const run = readAiTaskConfig(inst.task.frontmatter) && this.plugin.aiTaskManager?.getActiveRunForTask(inst.task.path)
+        // On the list of an earlier day the timer is of that day, as its AI is.
+        return !run || this.getCurrentDateString() !== this.formatDateKey(new Date()) ||
+          !(await this.isRunOfEarlierDay(run)) || this.endEarlierChat(inst, run, 'manual')
       },
       onInstanceStarted: async (inst) => {
         this.maybeStartAiRunForInstance(inst)
@@ -1142,8 +1152,7 @@ export class TaskChuteView
     const active = manager.getActiveRunForTask(inst.task.path)
     if (active) {
       if (!(await this.isRunOfEarlierDay(active))) return { kind: 'not-needed' }
-      this.notifyEarlierChatOpen(inst, active, trigger)
-      return { kind: 'failed' }
+      if (!(await this.endEarlierChat(inst, active, trigger))) return { kind: 'failed' }
     }
 
     // Older injected test doubles intentionally implement only startRun.
@@ -1237,17 +1246,22 @@ export class TaskChuteView
     return (days.pop() ?? this.formatDateKey(new Date(run.startedAt))) < today
   }
 
-  private notifyEarlierChatOpen(inst: TaskInstance, run: AiRunRecord, trigger: AiRunTrigger): void {
+  /** For the AI of today to start; false, and says why, when that chat is still needed. */
+  private async endEarlierChat(inst: TaskInstance, run: AiRunRecord, trigger: AiRunTrigger): Promise<boolean> {
+    const outcome = await endEarlierDayRun(this.plugin, run, { evenIfUsedToday: true })
+    if (outcome === 'ended') return true
+    const { reason, human = '' }: Omit<EarlierChatHold, 'runId'> = outcome === 'failed' ? { reason: 'open' } : outcome
     new Notice(
       this.tv(
-        "aiTask.notices.earlierChatOpen",
+        reason === 'open' ? "aiTask.notices.earlierChatOpen" : `aiTask.notices.earlierChatNeeded.${reason}`,
         '"{name}" was not started. Its chat from an earlier day is still open. If you are done with it, close it with × and press ▶ again.',
-        { name: this.getInstanceDisplayTitle(inst) },
+        { name: this.getInstanceDisplayTitle(inst), human },
       ),
       10_000,
     )
     // Where the AI of today would have come up.
     if (trigger === 'manual' || this.app.workspace.getMostRecentLeaf?.() === this.leaf) void showAiChatRun(this.app, run.id)
+    return false
   }
 
   private reservePreparedAiRun(
@@ -1425,7 +1439,8 @@ export class TaskChuteView
    *
    * Returned satisfied paths are safe for the scheduler to persist for the day
    * (newly launched, already running/completed, intentionally hidden, or
-   * refused, with a notice, for another note with the same taskId).
+   * refused, with a notice, for another note with the same taskId). A
+   * candidate in `waiting` is neither done for the day nor failed.
    * Newly launched runs also carry the exact timer snapshot for visible-view
    * mirroring. Transient failures and candidates that became linked/ineligible
    * are omitted so a later tick may retry or re-evaluate them.
@@ -1462,6 +1477,7 @@ export class TaskChuteView
 
     const satisfied: string[] = []
     const startedRuns: AmbientAiTaskStartedRun[] = []
+    const waiting: NonNullable<AmbientAiTaskRunResult['waiting']> = []
     for (const path of uniquePaths) {
       const pathInstances = this.taskInstances.filter(
         (instance) => instance.task?.path === path,
@@ -1484,9 +1500,11 @@ export class TaskChuteView
       const manager = this.plugin.aiTaskManager
       if (!manager || this.plugin.aiTaskLifecycleActive === false) break
 
+      const active = manager.getActiveRunForTask(path)
+      const isSession = isSessionTaskNote(representative.task.frontmatter)
       const alreadySatisfied = pathInstances.some(
         (instance) => instance.state !== 'idle',
-      ) || Boolean(manager.getActiveRunForTask(path))
+      ) || (active !== undefined && (isSession || !(await this.isRunOfEarlierDay(active))))
       if (alreadySatisfied) {
         satisfied.push(path)
         continue
@@ -1501,11 +1519,17 @@ export class TaskChuteView
         continue
       }
 
-      const startedRun = await this.startAmbientAiInstance(target, manager)
+      const earlier = isSession ? 'ended' : await endEarlierDayRuns(this.plugin, path, active)
+      if (earlier !== 'ended') {
+        if (earlier !== 'failed') waiting.push({ ...earlier, path, name: this.getInstanceDisplayTitle(target) })
+        continue
+      }
+
+      const startedRun = await whileStarting(() => this.startAmbientAiInstance(target, manager))
       if (startedRun) satisfied.push(path)
       if (startedRun && startedRun !== 'held-by-another-note') startedRuns.push(startedRun)
     }
-    return { satisfiedPaths: satisfied, startedRuns }
+    return { satisfiedPaths: satisfied, startedRuns, ...(waiting.length > 0 ? { waiting } : {}) }
   }
 
   /** Mirror newly auto-started timers into an already-open visible view. */
@@ -2009,11 +2033,11 @@ export class TaskChuteView
     }
   }
 
-  /** Stops the timer a chat was started with, also one of another day. */
-  async stopTaskOfRun(record: AiRunRecord): Promise<void> {
+  /** Stops the timer a chat was started with, also one of another day; with `endedAt`, that one alone, as of then. */
+  async stopTaskOfRun(record: AiRunRecord, endedAt?: Date): Promise<void> {
     const own = await this.timerOfRun(record)
-    if (own) await this.stopInstance(own)
-    if (own || !holdsTask(record)) return
+    if (own) await (endedAt ? this.stopInstanceFor('cli-ended', own, endedAt) : this.stopInstance(own))
+    if (own || endedAt || !holdsTask(record)) return
     const visibleTarget = this.findRunningInstanceForAiRun(record)
     if (visibleTarget) {
       await this.stopInstance(visibleTarget)
@@ -2943,7 +2967,7 @@ export class TaskChuteView
   /** Opens the last conversation of a session's task again; false when it did not start. */
   private async reopenSessionOf(file: TFile): Promise<boolean> {
     try {
-      const runId = await resumeSessionOfTask(this.plugin, file, VIEW_TYPE_TASKCHUTE)
+      const runId = await whileStarting(() => resumeSessionOfTask(this.plugin, file, VIEW_TYPE_TASKCHUTE))
       if (runId) void showAiChatRun(this.app, runId)
       return runId !== null
     } catch (error: unknown) {
@@ -3524,7 +3548,7 @@ export class TaskChuteView
     // A start mirrored from a linked AI routine (AiTaskLinkSync) is not the
     // user's own start, so it does not run the task's actions (LEV-338).
     const isMirroredStart = this.aiTaskLinkSync.isSyncing(inst)
-    const startedInstance = await this.startInstanceCore(inst)
+    const startedInstance = await whileStarting(() => this.startInstanceCore(inst))
     if (startedInstance && !isMirroredStart) {
       await this.runTaskActions(startedInstance)
     }
@@ -3579,6 +3603,7 @@ export class TaskChuteView
     // ■ may have been pressed meanwhile.
     if (preflight.kind !== 'ready' || !await this.isTimerSaved(row)) return 'not-started'
     const record = await this.startAiRunWithManager(row, manager, { show: true }, preflight.prepared)
+    if (record) record.replyEndedAt ??= cutOff.replyEndedAt
     if (record && cutOff.linkedInstanceId) manager.linkTimer?.(record.id, cutOff.linkedInstanceId)
     return record ? 'started' : 'not-started'
   }
@@ -3823,7 +3848,7 @@ export class TaskChuteView
 
     try {
       // A stop or a newer play action that happened during preflight wins.
-      const row = preflight.kind === 'ready' ? await this.currentRowForAiStart(inst) : inst
+      const row = manager && readAiTaskConfig(inst.task.frontmatter) ? await this.currentRowForAiStart(inst) : inst
       if (!row || !this.isCurrentAiStartAttempt(inst, startGeneration)) return null
       if (row !== inst) {
         inst = row
