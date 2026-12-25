@@ -27,12 +27,11 @@ jobs:
       - id: list
         env:
           # Empty: every feature file. Otherwise the names to run again, separated by spaces.
-          ONLY: "none"
+          ONLY: "ai-chat ai-history ai-proposals ai-setup ai-tasks bots dates estimates goal-sessions phone project-instructions settings tasks tco terminal timer today-list"
         run: |
           set -euo pipefail
           node .claude/skills/verify/check-map.mjs --commands | cut -f1 | sort -u > all.txt
           if [ -n "$ONLY" ]; then tr ' ' '\n' <<< "$ONLY" | { grep -Fxf - all.txt || true; } > run.txt; else cp all.txt run.txt; fi
-          printf "probe\nprobe-before\n" >> run.txt
           echo "list=$(node -p 'JSON.stringify(require("node:fs").readFileSync("run.txt","utf8").trim().split("\n"))')" >> "$GITHUB_OUTPUT"
 
   drive:
@@ -47,7 +46,7 @@ jobs:
         feature: ${{ fromJSON(needs.features.outputs.list) }}
     env:
       # The map was written against this commit. Product and specs must not differ from it.
-      BASE: caa9f1b22007596741964692c5d69c4cd85e8182
+      BASE: 7dde0d86cd3e6f3421baf30277fb43c48f804e8e
       FEATURE: ${{ matrix.feature }}
       TZ: Asia/Tokyo
     steps:
