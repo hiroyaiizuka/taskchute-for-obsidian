@@ -1,9 +1,8 @@
-import { execFileSync } from "node:child_process"
 import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import type { ObsidianSession } from "../../obsidian/launch"
-import { TASK_FOLDER, aiRuns, enableAiTasks, openTaskChute, readRunningTaskPaths, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { TASK_FOLDER, aiRuns, enableAiTasks, openTaskChute, processAlive, readRunningTaskPaths, rowState, taskRow, todayKey } from "../../helpers/aiTask"
 import { reply, writeFakeAgent, type FakeAgent } from "../../helpers/fakeAgent"
 import { createNotes } from "../../helpers/vault"
 
@@ -20,14 +19,8 @@ const labels = (page: Page) => page.locator(".ai-chat__queued-label")
 const said = (page: Page) => page.locator(".ai-chat__user-text")
 const answer = (page: Page, text: string) => page.locator(".ai-chat__reply", { hasText: text })
 const sendNow = (page: Page) => page.locator(".ai-chat__queue-send").getByRole("button", { name: "Send now" })
-
-/** How many processes of the AI there are, as the system lists them. Windows has no `ps`. */
-async function expectAgents(home: string, count: number): Promise<void> {
-  if (process.platform === "win32") return
-  const script = path.join(home, ".local", "bin", "claude-agent-acp.js")
-  const agents = () => execFileSync("ps", ["-A", "-ww", "-o", "args="], { encoding: "utf8" }).split("\n").filter((args) => args.includes(script))
-  await expect.poll(() => agents().length).toBe(count)
-}
+/** How many of the AI's processes are still there. */
+const working = (agent: FakeAgent) => agent.received().filter(({ method, params }) => method === "started" && processAlive(Number(params.pid))).length
 
 async function say(page: Page, text: string): Promise<void> {
   await box(page).fill(text)
@@ -45,7 +38,7 @@ async function startStuck({ page }: ObsidianSession, home: string): Promise<Fake
   await taskRow(page, TASK).locator(".play-stop-button").click()
   await expect.poll(() => agent.received().filter(({ method }) => method === "initialize").length, { timeout: 30_000 }).toBe(1)
   await expect(page.locator(".ai-chat__working")).toBeVisible()
-  await expectAgents(home, 1)
+  expect(working(agent)).toBe(1)
   return agent
 }
 
@@ -66,10 +59,10 @@ async function openAnotherChat(page: Page): Promise<void> {
 }
 
 /** One timer and one AI, of the task. */
-async function expectOneRun({ page, vaultDir }: ObsidianSession, home: string): Promise<void> {
+async function expectOneRun({ page, vaultDir }: ObsidianSession, agent: FakeAgent): Promise<void> {
   await expect.poll(() => readRunningTaskPaths(vaultDir)).toEqual([TASK])
   await expect.poll(async () => (await aiRuns(page)).filter(({ status }) => status === "running").map(({ taskPath }) => taskPath)).toEqual([TASK])
-  await expectAgents(home, 1)
+  await expect.poll(() => working(agent)).toBe(1)
 }
 
 test.describe("Leave a chat whose AI does not finish starting", () => {
@@ -82,7 +75,7 @@ test.describe("Leave a chat whose AI does not finish starting", () => {
     await expect(page.locator(".ai-chat__card")).toContainText("It stopped on the way")
     await expect(page.locator(".ai-chat__card")).not.toContainText("The connection was lost")
     await expect(labels(page)).toHaveText("Not sent")
-    await expectAgents(home!, 0)
+    await expect.poll(() => working(agent)).toBe(0)
 
     heal(home!)
     await page.locator(".ai-chat__card").getByRole("button", { name: "Continue" }).click()
@@ -92,7 +85,7 @@ test.describe("Leave a chat whose AI does not finish starting", () => {
     await expect(labels(page)).toHaveText("Not sent")
     await expect(said(page)).toHaveText(["Draft it."])
     expect(agent.messages()).toEqual(["Draft it."])
-    await expectOneRun(obsidian, home!)
+    await expectOneRun(obsidian, agent)
 
     await sendNow(page).click()
     await expect(answer(page, "Second answer.")).toBeVisible()
@@ -106,7 +99,7 @@ test.describe("Leave a chat whose AI does not finish starting", () => {
     await expect(waiting(page)).toHaveText("Keep it short.")
     await stopTask(page)
     await expect(labels(page)).toHaveText("Not sent")
-    await expectAgents(home!, 0)
+    await expect.poll(() => working(agent)).toBe(0)
 
     heal(home!)
     await say(page, "Add a table.")
@@ -117,7 +110,7 @@ test.describe("Leave a chat whose AI does not finish starting", () => {
     await expect(said(page)).toHaveText(["Draft it.", "Add a table."])
     expect(agent.messages()).toEqual(["Draft it.", "Add a table."])
     await expect(page.locator(".ai-chat__open-tab-button")).toHaveCount(1)
-    await expectOneRun(obsidian, home!)
+    await expectOneRun(obsidian, agent)
 
     await sendNow(page).click()
     await expect(answer(page, "Third answer.")).toBeVisible()

@@ -87,7 +87,7 @@ const record = (entry) => fs.appendFileSync(log, JSON.stringify(entry) + "\n")
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n")
 record({
   method: "started",
-  params: { cwd: fs.realpathSync(process.cwd()), taskId: process.env.TCO_TASK_ID ?? null, runId: process.env.TCO_RUN_ID ?? null },
+  params: { pid: process.pid, cwd: fs.realpathSync(process.cwd()), taskId: process.env.TCO_TASK_ID ?? null, runId: process.env.TCO_RUN_ID ?? null },
 })
 if (process.argv.includes("login")) {
   setTimeout(() => process.exit(0), 300)
@@ -292,7 +292,7 @@ export function writeFakeAgent(home: string, options: FakeAgentOptions = {}): Fa
           .join("\n"),
       ),
     answers: () => of("answered").map(({ params }) => String(params.optionId ?? params.outcome)),
-    starts: () => of("started").map(({ params }) => params as ReturnType<FakeAgent["starts"]>[number]),
+    starts: () => of("started").map(({ params: { cwd, taskId, runId } }) => ({ cwd, taskId, runId }) as ReturnType<FakeAgent["starts"]>[number]),
     chosen: (setting) =>
       of("session/set_config_option")
         .filter(({ params }) => params.configId === setting)
