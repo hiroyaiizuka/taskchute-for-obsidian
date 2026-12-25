@@ -33,20 +33,20 @@ function createHost(
 
 describe('AiTaskRowRenderer', () => {
   let taskItem: HTMLElement
-  let nameContainer: HTMLElement
+  let badges: HTMLElement
 
   beforeEach(() => {
     document.body.replaceChildren()
     ;(setIcon as jest.MockedFunction<typeof setIcon>).mockClear()
     taskItem = document.body.createDiv({ cls: 'task-item' })
-    nameContainer = taskItem.createSpan({ cls: 'task-name-container' })
+    badges = taskItem.createSpan({ cls: 'task-name-badges' })
   })
 
   test('renders nothing when the feature is disabled', () => {
     const host = createHost({ isAiTaskFeatureEnabled: () => false })
-    new AiTaskRowRenderer(host).render(nameContainer, createInstance())
+    new AiTaskRowRenderer(host).render(badges, createInstance())
 
-    expect(nameContainer.children).toHaveLength(0)
+    expect(badges.children).toHaveLength(0)
     expect(taskItem.querySelector('.ai-task-edit-button')).toBeNull()
   })
 
@@ -55,15 +55,15 @@ describe('AiTaskRowRenderer', () => {
     ['ai_task is not strictly true', { ai_task: 'yes' }],
   ])('renders nothing when %s', (_label, frontmatter) => {
     const host = createHost()
-    new AiTaskRowRenderer(host).render(nameContainer, createInstance(frontmatter))
+    new AiTaskRowRenderer(host).render(badges, createInstance(frontmatter))
 
-    expect(nameContainer.children).toHaveLength(0)
+    expect(badges.children).toHaveLength(0)
   })
 
   test('renders a link-2 status icon for an enabled valid Obsidian-linked AI task', () => {
     const host = createHost()
     new AiTaskRowRenderer(host).render(
-      nameContainer,
+      badges,
       createInstance({
         ai_task: true,
         obsidian_sync: {
@@ -90,7 +90,7 @@ describe('AiTaskRowRenderer', () => {
   ])('omits the link status icon for an inactive config: %#', (obsidianSync) => {
     const host = createHost()
     new AiTaskRowRenderer(host).render(
-      nameContainer,
+      badges,
       createInstance({ ai_task: true, obsidian_sync: obsidianSync }),
     )
 
@@ -100,14 +100,13 @@ describe('AiTaskRowRenderer', () => {
 
   test('appends the controls inside the given container, never as a direct child of the task item', () => {
     const host = createHost()
-    new AiTaskRowRenderer(host).render(nameContainer, createInstance())
+    new AiTaskRowRenderer(host).render(badges, createInstance())
 
     const controls = taskItem.querySelector('.ai-task-controls')
     expect(controls).not.toBeNull()
-    // The .task-item grid has a fixed column template; adding a direct child
-    // would shift every subsequent column. Controls must live inside the
-    // task name container instead.
-    expect(controls?.parentElement).toBe(nameContainer)
+    // Every row shares one set of columns; adding a direct child would shift
+    // every subsequent column.
+    expect(controls?.parentElement).toBe(badges)
     expect(
       Array.from(taskItem.children).some((el) =>
         el.classList.contains('ai-task-controls'),
@@ -122,7 +121,7 @@ describe('AiTaskRowRenderer', () => {
     const parentClick = jest.fn()
     document.body.addEventListener('click', parentClick)
 
-    new AiTaskRowRenderer(host).render(nameContainer, inst)
+    new AiTaskRowRenderer(host).render(badges, inst)
     const button = taskItem.querySelector<HTMLButtonElement>('.ai-task-edit-button')
     button?.click()
 
@@ -135,7 +134,7 @@ describe('AiTaskRowRenderer', () => {
     const host = createHost()
     const inst = createInstance()
     inst.state = state
-    new AiTaskRowRenderer(host).render(nameContainer, inst)
+    new AiTaskRowRenderer(host).render(badges, inst)
 
     const button = taskItem.querySelector<HTMLButtonElement>(
       '.ai-task-edit-button',
