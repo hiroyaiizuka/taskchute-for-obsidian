@@ -1,0 +1,38 @@
+# Take in what the AI proposes
+
+An AI that works on a goal or a project hands back a proposal, and TaskChute writes it into the notes. New things are saved at once, and text the person already has is replaced only after a review.
+
+## Sub-features
+
+- Save new tasks, child goals, log lines and empty goal sections at once.
+- Review a change to a written goal section, a project's note or its AI instructions.
+- Find a proposal that was left over, then apply parts of it or discard it.
+- Send the same proposal again without making things twice.
+
+## How to get to it (user POV)
+
+- There is no command or menu for it. Start a session from `AI` on a goal or project row of [the tree](./goal-tree.md), or in one of the other ways in [Work on a goal or project with AI](./goal-sessions.md), and agree with the AI on what to write.
+- The dialog `Review goal changes` or `Review project changes` then opens by itself. Its buttons are `Cancel` and `Save selected changes`.
+- For a proposal left over after its session, a notice shows up with the button `Review proposal`. It opens `Review proposal for “<name>”` with `Cancel`, `Apply selected items` and `Discard this proposal`.
+- To get a leftover back in its chat, open that chat again ([past chats](./ai-history.md)) and ask the AI to send the same proposal.
+
+## Driving it with Playwright
+
+Preconditions: AI tasks, Pro and goals are on. The spec makes a goal with a written purpose and an empty success line, and a project of that goal. It starts `Advance` from the tree with the synthetic Claude CLI. That stand-in proposes nothing. The spec reads the file name from the first message and writes the proposal to `.taskchute/inbox/` itself.
+
+- **Take in a goal's proposal.** The proposal has a task, a purpose and a success line. Tick the purpose and press `Save selected changes`. Run `npm run test:e2e -- specs/goals/review-ai-proposal.spec.ts -g "written to its empty sections"`. The dialog has one checkbox. Before anything is ticked, the task's note exists, the success line is in the goal's note and the old purpose is still there. After saving, the dialog closes, the new purpose has replaced the old one and the proposal file is gone.
+- **Review a project's note and AI instructions.** The proposal has a task and new text for both. Tick the project note only and save. Run `npm run test:e2e -- specs/goals/review-ai-proposal.spec.ts -g "project note and its instructions waits"`. The dialog has two checkboxes. The task's note exists while both texts are unchanged. After saving, the project's note has the new text and the AI instructions keep the old one.
+- **Not covered yet: the rest of the review dialog.** Nothing is ticked at first, and `Save selected changes` is off until something is. No spec checks that, reads the old and new lines, presses `Cancel` (which drops the changes), or closes the dialog undecided (which keeps the proposal and says so in a notice).
+- **Not covered yet: a proposal left over after its session.** No spec waits for the notice, applies some items and then the rest, sees `Already applied` on a saved item, or discards the proposal.
+- **Not covered yet: the same proposal sent again.** What was saved should not be made twice, in the same chat or after opening it again. No spec sends a second proposal or looks for the notice about an earlier one.
+- **Not covered yet: child goals, log lines and what is in a new task.** The spec only checks that the task's note exists, not its day, memo or link to the goal or project.
+- **Not covered yet: a proposal that cannot be saved.** Examples are a wrong shape, another goal's name, a note edited during the review, and AI instructions kept in a note other than `AGENTS.md`. Each should end in a notice.
+- **Not covered yet: written notes open in tabs beside the tree.** Only the check with the real Claude Code in `brainstorm-with-ai.spec.ts` looks at this, and it is skipped by default.
+
+## Gotchas
+
+- Write the proposal under another name and rename it, as the spec does. Its `target.name` must be the note's file name, with a prefix such as `Goal - ` if it has one.
+- The inbox is a dot folder, so Obsidian does not show it. Read it from disk. A running session looks at its file every 1.5 seconds.
+- After a session's review the proposal file goes away only if all of it was saved or `Cancel` was pressed. After a partial save it stays, and that is correct. In the dialog for a leftover, `Cancel` keeps the file and `Discard this proposal` removes it.
+- Leftovers are looked for at start and every 30 seconds, and never while a session holds the file. The first notice stays 15 seconds. It does not come again for the same text until Obsidian starts again or the chat is opened again.
+- Tasks are saved before the review opens. `Cancel` does not take them back.
