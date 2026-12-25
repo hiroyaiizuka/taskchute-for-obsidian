@@ -1222,8 +1222,10 @@ export const en = {
     notification: {
       title: "Reminder",
       startingSoon: "Starting soon ({time})",
+      startingSoonNoTime: "Starting soon",
       openFile: "Open file",
       body: "{name} - starting soon ({time})",
+      bodyNoTime: "{name} - starting soon",
     },
   },
   license: {

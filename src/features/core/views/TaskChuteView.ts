@@ -1550,6 +1550,8 @@ export class TaskChuteView
     }
 
     if (!changed) return
+    // The background view handed over its own rows, which nobody starts from here on.
+    this.buildReminderSchedules()
     this.startGlobalTimer()
     this.restartTimerService()
     this.renderTaskList()
@@ -2694,6 +2696,7 @@ export class TaskChuteView
           filePath: inst.task.path,
           ...(isDuplicate && inst.instanceId ? { instanceId: inst.instanceId } : {}),
           ...(isDuplicate ? { inheritsBaseReminder: duplicateEntry?.reminderTime === undefined } : {}),
+          row: inst,
           task: {
             name: inst.task.name || inst.task.displayTitle || 'Task',
             scheduledTime: inst.task.scheduledTime || '',

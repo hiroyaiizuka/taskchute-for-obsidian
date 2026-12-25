@@ -5,6 +5,7 @@ import {
   TaskData,
   HiddenRoutine,
   DeletedInstance,
+  ReminderManagerLike,
   SlotOverrideEntry,
 } from '@/types'
 import type DayStateStoreService from '@/services/DayStateStoreService'
@@ -12,6 +13,7 @@ import { isHidden as isHiddenEntry } from '@/services/dayState/conflictResolver'
 import type { SectionConfigService } from '@/services/SectionConfigService'
 import { timerSelector, type RunningTaskDeletion, type RunningTasksService } from './RunningTasksService'
 import type { ScopedTranslator } from '@/i18n'
+import { getToday } from '@/utils/date'
 
 type HiddenRoutineEntry = HiddenRoutine | string
 
@@ -56,6 +58,7 @@ export interface TaskMutationHost {
       getLogDataPath: () => string
       ensureFolderExists: (path: string) => Promise<void>
     }
+    reminderManager?: Pick<ReminderManagerLike, 'onTaskComplete'>
   }
   taskInstances: TaskInstance[]
   tasks: TaskData[]
@@ -427,6 +430,7 @@ export default class TaskMutationService {
       previousDeletedEntries = [...deletedEntries]
       previousDuplicatedInstances = [...dayState.duplicatedInstances]
       let isDuplicate = this.isDuplicatedTask(inst)
+      const reminderInstanceId = isDuplicate || inst.isDuplicate ? inst.instanceId : undefined
       const inferredDuplicate =
         !isDuplicate && !inst.task.isRoutine && hadSiblingWithSamePath
 
@@ -513,6 +517,9 @@ export default class TaskMutationService {
         )
       }
 
+      if (dateKey === getToday()) {
+        this.host.plugin.reminderManager?.onTaskComplete(inst.task.path, reminderInstanceId)
+      }
       this.safeRenderTaskList()
       return true
     } catch (error) {

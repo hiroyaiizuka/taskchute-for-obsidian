@@ -583,7 +583,7 @@ export interface ReminderManagerLike {
   ): void
 
   /**
-   * Called when a task is completed.
+   * Called when a task is completed or deleted.
    * Removes the reminder schedule for the task.
    */
   onTaskComplete(taskPath: string, instanceId?: string): void
