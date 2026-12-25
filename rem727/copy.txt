@@ -92,7 +92,7 @@ test("a started copy of a waiting task", async ({ obsidian }) => {
   const { time, at } = await minuteAhead(page, 45)
   await createNotes(page, {
     [file]: await note(page, ['scheduled_time: "23:30"', `reminder_time: "${time}"`]),
-    [diary]: "Today\n",
+    [diary]: ["---", "kind: diary", "---", "", "Today", ""].join("\n"),
   })
   await openTaskChute(page)
   const rows = page.locator(`.taskchute-view-root .task-item[data-task-path="${file}"]`)
