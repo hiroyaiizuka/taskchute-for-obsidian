@@ -93,6 +93,10 @@ export const ja = {
       enable: "AIタスクを有効化",
       enableDesc:
         `AI（${CLAUDE_CODE_NAME} / Codex / Cursor / Antigravity）にタスクを頼み、AI 実行ペインのチャットに表示します（デスクトップ専用）。`,
+      installerOldName: "Obsidian のインストーラーが古くなっています",
+      installerOldDesc:
+        "設定を閉じた時に、AI の返事の一部が抜けたり、返事が止まったりする事があります。アプリの中の更新だけでは直りません。Obsidian の公式サイトから新しいインストーラーをダウンロードして、入れ直してください。今の Obsidian を先に消す必要はありません。",
+      installerDownload: "ダウンロードのページを開く",
       enabledAgentsName: "使う AI",
       enabledAgentsDesc:
         "オンにした AI だけがタスク追加やゴールの選択肢に出ます。各 AI のモデルと思考量を設定できます。場所は自動で見つからないときだけ指定します。",
