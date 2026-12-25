@@ -20,10 +20,10 @@ import { RecordsRebuilder, type RecordsRebuildStats } from './RecordsRebuilder';
 import { LogReconciler } from './LogReconciler';
 import { MonthSyncCoordinator } from './MonthSyncCoordinator';
 import {
-  buildExecutionEntryKey,
   parseDeltaFilePath,
   resolveEffectiveRenameTargetsForMonth,
   type DeltaFileSource,
+  type EffectiveRenameTarget,
   type MonthSnapshotSource,
 } from './ExecutionLogRenameResolver';
 import { LOG_INBOX_FOLDER, LOG_INBOX_LEGACY_FOLDER } from '../constants';
@@ -188,11 +188,13 @@ export class ExecutionLogService {
     await MonthSyncCoordinator.withRenameLock(() => this.renameLogEntries(normalizedOld, normalizedNew));
   }
 
-  private async renameLogEntries(normalizedOld: string, normalizedNew: string): Promise<void> {
+  /** Skips a file it cannot read, or fails on it when asked for a single month, unless the file is gone. */
+  private async readRenameTargets(normalizedOld: string, seen: Map<string, boolean>, month?: string): Promise<Map<string, EffectiveRenameTarget[]>> {
     const snapshotsByMonth = new Map<string, MonthSnapshotSource>();
     const logBase = this.plugin.pathManager.getLogDataPath();
     const files = this.collectLogFiles();
     for (const file of files) {
+      if (month && normalizePath(file.path) !== normalizePath(`${logBase}/${month}-tasks.json`)) continue;
       try {
         const raw = await this.plugin.app.vault.read(file);
         const snapshot = raw ? parseTaskLogSnapshot(raw) : createEmptyTaskLogSnapshot();
@@ -212,18 +214,19 @@ export class ExecutionLogService {
           snapshotsByMonth.set(monthKey, { monthKey, snapshot, hasMetaInRaw });
         }
       } catch (error) {
+        if (month && !isMissingPathError(error)) throw error;
         console.warn('[ExecutionLogService] Failed to rename task path in log', file.path, error);
       }
     }
 
     const deltasByMonth = new Map<string, DeltaFileSource[]>();
-    const deltaFiles = await this.collectDeltaFiles();
+    const deltaFiles = new Set([...(await this.collectDeltaFiles()), ...seen.keys()]);
     for (const deltaPath of deltaFiles) {
       const { monthKey, deviceId, isArchived } = parseDeltaFilePath(deltaPath);
-      if (!monthKey) {
+      if (!monthKey || (month && monthKey !== month)) {
         continue;
       }
-      const records = await this.readDeltaRecords(deltaPath);
+      const records = await this.readDeltaRecords(deltaPath, seen, !!month);
       const list = deltasByMonth.get(monthKey);
       const source: DeltaFileSource = {
         filePath: deltaPath,
@@ -244,20 +247,25 @@ export class ExecutionLogService {
       ...deltasByMonth.keys(),
     ]);
 
-    let appended = 0;
-    const renamedKeys = new Set<string>();
+    const targetsByMonth = new Map<string, EffectiveRenameTarget[]>();
     for (const monthKey of allMonths) {
       const targets = resolveEffectiveRenameTargetsForMonth(
         snapshotsByMonth.get(monthKey),
         deltasByMonth.get(monthKey) ?? [],
         normalizedOld,
       );
-      for (const target of targets) {
-        const key = this.buildRenameKey(target.dateKey, target.entry);
-        if (renamedKeys.has(key)) {
-          continue;
-        }
-        const targetMonthKey = target.dateKey.slice(0, 7);
+      if (targets.length > 0) targetsByMonth.set(monthKey, targets);
+    }
+    return targetsByMonth;
+  }
+
+  private async renameLogEntries(normalizedOld: string, normalizedNew: string): Promise<void> {
+    // Each delta, and whether every read found it missing. One that was there may hold a newer comment, so its month must wait.
+    const seen = new Map<string, boolean>();
+    // Read each month again just before its rows, so that a save made since is not put back.
+    const readAgain = async (monthKey: string) => {
+      const targets = (await this.readRenameTargets(normalizedOld, seen, monthKey)).get(monthKey) ?? [];
+      return targets.map((target) => {
         const updatedEntry: TaskLogEntry = {
           ...target.entry,
           taskPath: normalizedNew,
@@ -265,15 +273,18 @@ export class ExecutionLogService {
         delete updatedEntry.entryId;
         delete updatedEntry.deviceId;
         delete updatedEntry.recordedAt;
+        return { monthKey, dateKey: target.dateKey, entry: updatedEntry };
+      });
+    };
 
-        await this.appendDeltaRecord({
-          monthKey: targetMonthKey,
-          dateKey: target.dateKey,
-          entry: updatedEntry,
-          operation: 'upsert',
-        }, 'rename');
-        renamedKeys.add(key);
-        appended += 1;
+    let appended = 0;
+    const months = [...(await this.readRenameTargets(normalizedOld, seen)).keys()];
+    for (const [index, monthKey] of months.entries()) {
+      try {
+        appended += await this.deltaWriter.append(monthKey, () => readAgain(monthKey), normalizedOld);
+      } catch (error) {
+        if (months.indexOf(monthKey) === index) months.push(monthKey); // Try once more after the other months.
+        console.warn('[ExecutionLogService] Failed to rename task path in log', monthKey, error);
       }
     }
 
@@ -444,13 +455,15 @@ export class ExecutionLogService {
     return Array.from(files);
   }
 
-  private async readDeltaRecords(path: string): Promise<ExecutionLogDeltaRecord[]> {
+  private async readDeltaRecords(path: string, seen: Map<string, boolean>, strict: boolean): Promise<ExecutionLogDeltaRecord[]> {
     const adapter = this.plugin.app.vault.adapter as
       | { read?: (path: string) => Promise<string> }
       | undefined;
     if (!adapter || typeof adapter.read !== 'function') {
       return [];
     }
+    const missingSoFar = seen.get(path) ?? !strict;
+    seen.set(path, false);
     try {
       const content = await adapter.read(path);
       if (!content) {
@@ -468,13 +481,11 @@ export class ExecutionLogService {
       }
       return records;
     } catch (error) {
+      if (missingSoFar && isMissingPathError(error)) seen.set(path, true);
+      else if (strict) throw error;
       console.warn('[ExecutionLogService] Failed to read delta file', path, error);
       return [];
     }
-  }
-
-  private buildRenameKey(dateKey: string, entry: TaskLogEntry): string {
-    return buildExecutionEntryKey(dateKey, entry);
   }
 
   private async appendDeltaRecord(payload: {
@@ -482,14 +493,14 @@ export class ExecutionLogService {
     dateKey: string;
     entry: ExecutionLogDeltaPayloadEntry;
     operation?: ExecutionLogDeltaOperation;
-  }, source?: 'rename'): Promise<void> {
+  }): Promise<void> {
     try {
       await this.deltaWriter.appendEntry({
         monthKey: payload.monthKey,
         dateKey: payload.dateKey,
         entry: payload.entry,
         operation: payload.operation,
-      }, source);
+      });
     } catch (error) {
       console.warn('[ExecutionLogService] Failed to append delta record', error);
     }

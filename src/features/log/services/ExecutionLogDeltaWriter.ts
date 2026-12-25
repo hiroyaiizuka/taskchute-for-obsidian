@@ -35,6 +35,11 @@ export interface ExecutionLogDeltaPayload {
 
 const DEFAULT_SCHEMA_VERSION = 1
 
+/** New path of each renamed execution, for a save prepared before the rename that still has the old one. */
+const renamedPaths = new WeakMap<TaskChutePluginLike, Map<string, string>>()
+
+const executionKey = (dateKey: string, entry: TaskLogEntry, path?: string) => JSON.stringify([dateKey, entry.instanceId, path])
+
 /**
  * Whether a rename read the latest of the `saved` rows of its execution. A rename
  * that missed it would put the older comment back.
@@ -55,7 +60,13 @@ export class ExecutionLogDeltaWriter {
     private readonly deviceIdentity: DeviceIdentityService,
   ) {}
 
-  async appendEntry(payload: ExecutionLogDeltaPayload, source: 'edit' | 'rename' = 'edit'): Promise<void> {
+  async appendEntry(payload: ExecutionLogDeltaPayload): Promise<void> {
+    await this.append(payload.monthKey, () => Promise.resolve([payload]))
+  }
+
+  /** Writes the rows of `load`, which runs under the inbox lock so that no save lands in between. Returns their number. */
+  async append(monthKey: string, load: () => Promise<ExecutionLogDeltaPayload[]>, renamedFrom?: string): Promise<number> {
+    // Taken together with the place in the queue, so that rows are written in the order of their times.
     const recordedAt = new Date().toISOString()
     const adapter = this.plugin.app.vault.adapter as
       | ({ append?: (path: string, data: string) => Promise<void> } & {
@@ -67,46 +78,68 @@ export class ExecutionLogDeltaWriter {
 
     if (!adapter) {
       console.warn('[ExecutionLogDeltaWriter] Vault adapter unavailable; skip delta append')
-      return
+      return 0
     }
 
-    const deviceId = await this.deviceIdentity.getOrCreateDeviceId()
-    const directory = await this.ensureDeviceInbox(deviceId)
-    const deltaPath = normalizePath(`${directory}/${payload.monthKey}.jsonl`)
-
-    const currentWrite = MonthSyncCoordinator.withInboxLock(payload.monthKey, async () => {
+    const currentWrite = MonthSyncCoordinator.withInboxLock(monthKey, async () => {
+      const payloads = await load()
+      if (payloads.length === 0) return 0
+      const deviceId = await this.deviceIdentity.getOrCreateDeviceId()
+      const directory = await this.ensureDeviceInbox(deviceId)
+      const deltaPath = normalizePath(`${directory}/${monthKey}.jsonl`)
       await this.ensureFileExists(deltaPath, adapter)
 
-      const record: ExecutionLogDeltaRecord = {
+      const records = payloads.map((payload): ExecutionLogDeltaRecord => ({
         schemaVersion: DEFAULT_SCHEMA_VERSION,
         op: payload.operation ?? 'upsert',
         entryId: this.generateEntryId(deviceId),
         deviceId,
-        monthKey: payload.monthKey,
+        monthKey,
         dateKey: payload.dateKey,
         recordedAt,
-        payload: { ...payload.entry },
-      }
+        payload: renamedFrom ? payload.entry : this.withRenamedPath(payload),
+      }))
 
-      const line = JSON.stringify(record)
+      const text = records.map(record => JSON.stringify(record) + '\n').join('')
       if (typeof adapter.append === 'function') {
-        await adapter.append(deltaPath, line + '\n')
+        await adapter.append(deltaPath, text)
       } else {
         const existing = await adapter.read(deltaPath)
-        await adapter.write(deltaPath, `${existing}${line}\n`)
+        await adapter.write(deltaPath, `${existing}${text}`)
       }
-      // A rename of a pre-restore row is not a new completion.
-      MonthSyncCoordinator.recordAppend(payload.monthKey, line,
-        source === 'rename' ? saved => carriesLatestSave(record, saved) : undefined)
+      for (const record of records) {
+        // A rename of a pre-restore row is not a new completion.
+        MonthSyncCoordinator.recordAppend(monthKey, JSON.stringify(record),
+          renamedFrom ? saved => carriesLatestSave(record, saved) : undefined)
+        if (renamedFrom) this.rememberRename(record.dateKey, record.payload as TaskLogEntry, renamedFrom)
+      }
+      return records.length
     })
 
     // Propagate error to caller while logging it
     try {
-      await currentWrite
+      return await currentWrite
     } catch (err) {
-      console.error('[ExecutionLogDeltaWriter] Write failed', deltaPath, err)
+      console.error('[ExecutionLogDeltaWriter] Write failed', monthKey, err)
       throw err
     }
+  }
+
+  private rememberRename(dateKey: string, entry: TaskLogEntry, from: string): void {
+    const paths = renamedPaths.get(this.plugin) ?? new Map<string, string>()
+    renamedPaths.set(this.plugin, paths)
+    paths.delete(executionKey(dateKey, entry, entry.taskPath))
+    paths.set(executionKey(dateKey, entry, from), entry.taskPath ?? '')
+  }
+
+  private withRenamedPath({ dateKey, entry }: ExecutionLogDeltaPayload): ExecutionLogDeltaPayloadEntry {
+    const saved = entry as TaskLogEntry
+    const paths = renamedPaths.get(this.plugin)
+    let renamed = saved.taskPath
+    // Ends because each rename drops the key of its new path.
+    for (let next = renamed; next; next = paths?.get(executionKey(dateKey, saved, next))) renamed = next
+    // With no view open, a note gets its old name back without a rename in the log.
+    return renamed !== saved.taskPath && !this.plugin.app.vault.getAbstractFileByPath(saved.taskPath ?? '') ? { ...entry, taskPath: renamed } : entry
   }
 
   private async ensureDeviceInbox(deviceId: string): Promise<string> {
