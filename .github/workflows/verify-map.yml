@@ -27,11 +27,12 @@ jobs:
       - id: list
         env:
           # Empty: every feature file. Otherwise the names to run again, separated by spaces.
-          ONLY: "project-board"
+          ONLY: "ai-tasks ai-chat bots"
         run: |
           set -euo pipefail
           node .claude/skills/verify/check-map.mjs --commands | cut -f1 | sort -u > all.txt
           if [ -n "$ONLY" ]; then tr ' ' '\n' <<< "$ONLY" | grep -Fxf - all.txt > run.txt; else cp all.txt run.txt; fi
+          echo probe >> run.txt
           echo "list=$(node -p 'JSON.stringify(require("node:fs").readFileSync("run.txt","utf8").trim().split("\n"))')" >> "$GITHUB_OUTPUT"
 
   drive:
@@ -46,7 +47,7 @@ jobs:
         feature: ${{ fromJSON(needs.features.outputs.list) }}
     env:
       # The map was written against this commit. Product and specs must not differ from it.
-      BASE: ff1a6d3ddbf0794729691d677420ff97ce2a4886
+      BASE: caa9f1b22007596741964692c5d69c4cd85e8182
       FEATURE: ${{ matrix.feature }}
       TZ: Asia/Tokyo
     steps:
@@ -80,6 +81,10 @@ jobs:
           grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
           mkdir -p proof
           node .claude/skills/verify/check-map.mjs --commands | awk -F'\t' -v f="$FEATURE" '$1 == f { print $2 }' > proof/commands.txt
+          if [ "$FEATURE" = probe ]; then
+            cp ci-proof/probe.spec.ts tests/e2e/specs/ai-pane/probe.spec.ts
+            echo 'npm run test:e2e -- specs/ai-pane/probe.spec.ts' > proof/commands.txt
+          fi
           test -s proof/commands.txt
           failed=0
           total=0
@@ -99,6 +104,7 @@ jobs:
             IFS=$'\t' read -r passed broken skipped <<< "$counts"
             total=$((total + passed))
             # A skipped command proves nothing. It is listed as such, and the feature needs another one that passes.
+            if [ "$FEATURE" = probe ]; then mkdir -p proof/pictures; cp -R e2e-results/output proof/pictures/ || true; find proof/pictures -type d \( -name run -o -name home \) -prune -exec rm -rf {} +; fi
             if [ "$broken" != 0 ] || [ "$((passed + skipped))" = 0 ]; then
               failed=1
               mkdir -p "proof/failed-$n"
