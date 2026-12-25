@@ -92,10 +92,10 @@ test.describe("Read a day of mixed rows down its columns", () => {
       await openMixedDay(page)
       // The grip is read as soon as the mouse is on it, not while it fades in.
       await page.addStyleTag({ content: ".drag-handle { transition: none !important; }" })
-      const names = await expectAligned(page, [1100, 960, 930, 901, 900.5, 900, 840, 760, 640.5, 640, 480, 441, 440.5, 430, 575], {
+      const names = await expectAligned(page, [1100, 960, 930, 901, 900.5, 900, 840, 760, 640.5, 640, 521, 520, 480, 441, 440.5, 430, 575], {
         mouse: true,
-        twoLines: [430],
-        tight: [480, 441, 440.5],
+        twoLines: [520, 480, 441, 440.5, 430],
+        tight: [521],
       })
 
       // At 575px a finished row has no room for its measured time, so the estimate's label says it.
@@ -114,9 +114,9 @@ test.describe("Read a day of mixed rows down its columns", () => {
     const { page } = obsidian
     await useFinger(page, { width: 1100, height: 900 })
     await openMixedDay(page)
-    const names = await expectAligned(page, [1100, 960, 930, 901, 900.5, 900, 840, 760, 640.5, 640, 575, 549, 521, 480, 441, 440.5, 430], {
+    const names = await expectAligned(page, [1100, 960, 930, 901, 900.5, 900, 840, 760, 640.5, 640, 575, 549, 521, 520, 480, 441, 440.5, 430], {
       mouse: false,
-      twoLines: [480, 441, 440.5, 430],
+      twoLines: [520, 480, 441, 440.5, 430],
       tight: [549, 521],
     })
     await expectAlignedWithoutEstimates(page, false, names)

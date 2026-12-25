@@ -4807,7 +4807,7 @@ body.is-phone .taskchute-modal .modal-button-container {
   }
 }
 
-@container taskchute-list (width > 440px) and (max-width: 640px) {
+@container taskchute-list (width > 520px) and (max-width: 640px) {
   .task-item .tc-estimate-actual {
     display: none;
   }
@@ -4962,28 +4962,14 @@ body.is-phone .taskchute-modal .modal-button-container {
     }
   }
 
-  /* Two lines: the clock and the estimate side by side under the name. Under
-     401px there is no room for both, and each row wraps them as above. */
-  @container taskchute-list (width > 400px) and (max-width: 440px) {
+  /* Two lines: the clock and the estimate side by side under the name. One line
+     leaves the name a few characters here. Under 401px there is no room for
+     both, and each row wraps them as above. */
+  @container taskchute-list (width > 400px) and (max-width: 520px) {
     .task-list__rows {
       --tc-main-columns: [name time] 104px [estimate] minmax(0, 1fr) [project comment];
       --tc-cell-gap: 0px;
       --tc-estimate-display: flex;
-    }
-  }
-
-  /* A finger's bigger controls leave no name on one line here. */
-  @media (pointer: coarse) {
-    @container taskchute-list (width > 440px) and (max-width: 520px) {
-      .task-list__rows > .task-item {
-        --tc-main-columns: [name time] 104px [estimate] minmax(0, 1fr) [project comment];
-        --tc-cell-gap: 0px;
-        --tc-estimate-display: flex;
-      }
-
-      .task-list__rows .tc-estimate-actual {
-        display: inline;
-      }
     }
   }
 }
