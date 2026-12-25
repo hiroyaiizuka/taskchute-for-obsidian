@@ -17,7 +17,7 @@ jobs:
     env:
       BASE: f7e32f867102219958692f89c73755cb57475c86
       # probe: the new tests on the code as it is here. all: the new spec, the unit tests and every spec.
-      MODE: probe
+      MODE: all
       BEFORE_TIMES: "1"
       AFTER_TIMES: "20"
       TZ: Asia/Tokyo
@@ -62,7 +62,7 @@ jobs:
           fi
           # The unit tests on the code before the fix: for the log only.
           cp -r tests/. "$RUNNER_TEMP/before/tests/"
-          (cd "$RUNNER_TEMP/before" && npx jest tests/features/ai-task/chat/stop-while-starting.test.ts tests/features/ai-task/chat/waiting-messages.test.ts tests/features/goal/session-task-resume.test.ts tests/features/ai-task/ai-timer-outlives-obsidian.test.ts) > proof/before-jest.log 2>&1 || true
+          (cd "$RUNNER_TEMP/before" && npx jest tests/features/ai-task/chat/chat-learner.test.ts tests/features/ai-task/chat/stop-while-starting.test.ts tests/features/ai-task/chat/waiting-messages.test.ts tests/features/goal/session-task-resume.test.ts tests/features/ai-task/ai-timer-outlives-obsidian.test.ts) > proof/before-jest.log 2>&1 || true
           tail -5 proof/before-jest.log
           spec=specs/ai-pane/leave-stuck-start.spec.ts
           cp ci-proof/pictures.spec.ts tests/e2e/specs/ai-pane/pictures.spec.ts
