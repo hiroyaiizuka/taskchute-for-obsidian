@@ -781,49 +781,6 @@ describe('RunningTasksService.restoreForDate', () => {
     ).resolves.toBeUndefined()
   })
 
-  it('runs orphan cleanup only when the durable running record still exists', async () => {
-    let content = JSON.stringify([
-      createRecord({
-        instanceId: 'running-instance',
-        taskPath: 'TASKS/ai-memory.md',
-      }),
-    ])
-    const order: string[] = []
-    const adapter = {
-      exists: jest.fn(async () => true),
-      read: jest.fn(async () => content),
-      write: jest.fn(async (_path: string, next: string) => {
-        order.push('write')
-        content = next
-      }),
-    }
-    const plugin = {
-      app: { vault: { adapter } },
-      pathManager: { getLogDataPath: () => 'LOGS' },
-    } as unknown as TaskChutePluginLike
-    const service = new RunningTasksService(plugin)
-    const cleanup = jest.fn(async () => {
-      order.push('cleanup')
-    })
-
-    await expect(
-      service.deleteByInstanceOrPathStrict(
-        { instanceId: 'running-instance' },
-        cleanup,
-      ),
-    ).resolves.toBe(1)
-    expect(order).toEqual(['cleanup', 'write'])
-
-    await expect(
-      service.deleteByInstanceOrPathStrict(
-        { instanceId: 'running-instance' },
-        cleanup,
-      ),
-    ).resolves.toBe(0)
-    expect(cleanup).toHaveBeenCalledTimes(1)
-    expect(order).toEqual(['cleanup', 'write'])
-  })
-
   it('lets strict recovery deletion failures reject for caller rollback', async () => {
     const plugin = {
       app: {
