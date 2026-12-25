@@ -815,7 +815,7 @@ export class ChatView extends ItemView {
     const id = this.openTabs?.active
     const draft = this.screen?.composer.draft
     if (id === undefined || !draft) return
-    if (draft.text !== '' || draft.attachments.length > 0) this.drafts.set(id, draft)
+    if (draft.text.trim() !== '' || draft.attachments.length > 0) this.drafts.set(id, draft)
     else this.drafts.delete(id)
   }
 
@@ -907,12 +907,16 @@ export class ChatView extends ItemView {
     const leaves = same?.id !== shownId && unsent.some(({ id }) => id === shownId)
     const left = this.chatTab
     const isLast = this.press({ runId: same?.id })
-    const open = (runId: string): void => {
+    const open = (runId: string): boolean => {
       this.openRun(runId)
+      // It may have ended meanwhile: what was written stays where it is.
+      if (this.shown?.kind !== 'run' || this.shown.runId !== runId) return false
+      if (leaves && shownId !== undefined) this.drafts.delete(shownId)
       const written = leaves ? left?.draft : draft
       if (leaves && left) left.draft = undefined
       if (written) this.screen?.composer.restore(written)
       this.screen?.composer.focus()
+      return true
     }
     if (same) {
       // They may have been written or changed since it was opened.
@@ -935,14 +939,16 @@ export class ChatView extends ItemView {
           if (send === undefined && !isWanted) manager.stopRun(record.id)
           return
         }
-        open(record.id)
+        if (!open(record.id)) {
+          this.fillScreen()
+          return
+        }
         // The other empty chat is of no use any more.
         for (const { id } of unsent) {
           const tab = this.chatTabOf(id)
-          if (tab?.draft || isShownElsewhere(id, this)) continue
+          if (tab?.draft || isShownElsewhere(id, this) || isHalfWritten(id)) continue
           manager.stopRun(id)
           this.openTabs?.close(id)
-          this.drafts.delete(id)
           if (tab) this.dropTab(tab)
         }
         this.tabs?.render()
@@ -1161,7 +1167,7 @@ export class ChatView extends ItemView {
   private leaveChat(): void {
     this.keepDraft()
     const draft = this.screen?.composer.draft
-    if (this.chatTab && draft && (draft.text !== '' || draft.attachments.length > 0)) this.chatTab.draft = draft
+    if (this.chatTab && draft && (draft.text.trim() !== '' || draft.attachments.length > 0)) this.chatTab.draft = draft
     this.unwatchConversation?.()
     this.unwatchConversation = null
     if (this.screen) {
@@ -1507,6 +1513,11 @@ export class ChatView extends ItemView {
 
 function isShownElsewhere(runId: string, here: ChatView): boolean {
   return [...openViews].some((view) => view !== here && view.isShowing(runId))
+}
+
+/** To a Bot, in a chat that may be on no screen now. */
+function isHalfWritten(runId: string): boolean {
+  return [...draftsOf.values()].some((drafts) => drafts.has(runId))
 }
 
 function stateOf(record: AiRunRecord, conversation: ChatConversation): ActiveChat['state'] {
