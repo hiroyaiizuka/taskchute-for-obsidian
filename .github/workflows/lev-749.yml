@@ -1,13 +1,13 @@
-name: LEV-749 on real Obsidian
-# Measures what is lost when a window of Obsidian closes. Lives on ci/lev-749-terminal-tabs only.
+name: LEV-753 on real Obsidian
+# Measures what is lost when a window of Obsidian closes. Lives on ci/lev-753-closing-windows only.
 # A throwaway home, a throwaway vault with made-up notes, and no secrets.
 on:
   push:
-    branches: [ci/lev-749-terminal-tabs]
+    branches: [ci/lev-753-closing-windows]
 permissions:
   contents: read
 concurrency:
-  group: lev-749
+  group: lev-753
   cancel-in-progress: false
 jobs:
   parts:

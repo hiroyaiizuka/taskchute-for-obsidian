@@ -37,6 +37,8 @@ export interface LaunchOptions {
    * folders: vault-relative path → content, or null for an empty folder.
    */
   seedVault?: Record<string, string | null>
+  /** Starts on the folders an earlier launch left, as a user who starts Obsidian again. */
+  again?: boolean
 }
 
 export interface ObsidianSession {
@@ -47,6 +49,7 @@ export interface ObsidianSession {
   /** Every console line, for attaching to a failed test. */
   consoleLines: string[]
   close(): Promise<void>
+  child: ChildProcess
 }
 
 // Fixed so the trust flag below can be keyed by it.
@@ -282,7 +285,9 @@ function windowWasClosed(error: unknown): boolean {
 
 async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
   const home = homeEnv(options.home)
-  const { configDir, vaultDir } = prepareDirectories(options.workDir, options.appAsar)
+  const { configDir, vaultDir } = options.again
+    ? { configDir: path.join(options.workDir, "config"), vaultDir: path.join(options.workDir, "vault") }
+    : prepareDirectories(options.workDir, options.appAsar)
   seedVaultFiles(vaultDir, options.seedVault ?? {})
   linkUserFonts(home.HOME)
   const port = await freePort()
@@ -347,7 +352,7 @@ async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
     })
 
     await recordWindows(page, options.workDir)
-    await page.reload()
+    if (!options.again) await page.reload()
     await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, {
       timeout: READY_TIMEOUT_MS,
     })
@@ -367,7 +372,7 @@ async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
       })
 
     await probeNode(page)
-    return { page, vaultDir, errors, consoleLines, close }
+    return { page, vaultDir, errors, consoleLines, close, child }
   } catch (error) {
     await close()
     throw error
