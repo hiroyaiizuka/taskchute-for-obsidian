@@ -1,9 +1,10 @@
+import { ChangedElsewhereError, noticeChangedElsewhere } from '@/utils/changedElsewhere'
 import { Notice, TFile, type Plugin } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, type TaskChutePluginLike } from '@/types'
 import { revealView } from '@/utils/showLeaf'
 import { getGoalFolderPath, goalName, isGoalFeatureEnabled } from './GoalConfig'
-import { GoalRepository } from './GoalRepository'
+import { GoalRepository, type GoalNote } from './GoalRepository'
 import { GoalFormModal, type GoalFormProject, type GoalFormValue } from './ui/GoalFormModal'
 import { aiTemplateFile, offersCreateWithAi, readAiTemplate } from './createWithAi'
 import { goalSessionUnavailableReason, startGoalCreateSession } from './goalSession'
@@ -161,6 +162,7 @@ export function openEditGoal(plugin: TaskChutePluginLike, goal: TFile, onSaved?:
   // Projects made by an earlier Save that failed later on: the dialog stays
   // open with the same names, so Save again links these instead of making copies.
   const madeProjects = new Map<string, TFile>()
+  let shown: Pick<GoalNote, 'parent' | 'status' | 'due'> = current
   new GoalFormModal({
     app: plugin.app,
     mode: 'edit',
@@ -172,13 +174,17 @@ export function openEditGoal(plugin: TaskChutePluginLike, goal: TFile, onSaved?:
     projects,
     initialProjectPaths: linkedPaths,
     onSubmit: async (value) => {
+      const entered = { parent: resolveGoal(plugin, value.parentPath), status: value.status, due: value.due }
       try {
-        await repository.update(goal, {
-          parent: resolveGoal(plugin, value.parentPath),
-          status: value.status,
-          due: value.due,
-        })
+        if (value.projectPaths) assertProjectsAsShown(plugin, goal, folder, projects, linkedPaths, value.projectPaths)
+        await repository.update(goal, entered, shown)
+        // Projects that fail below keep the dialog open: its next save starts from here.
+        shown = entered
       } catch (error) {
+        if (error instanceof ChangedElsewhereError) {
+          noticeChangedElsewhere()
+          throw error
+        }
         console.error('[Goals] Failed to save the goal', error)
         new Notice(t('goals.notices.editFailed', 'Could not save the goal.'))
         throw error
@@ -220,6 +226,24 @@ export function openEditGoal(plugin: TaskChutePluginLike, goal: TFile, onSaved?:
   }).openWithFocus()
 }
 
+/** Throws when a project added or taken off in the dialog was moved to another goal since the dialog opened. */
+function assertProjectsAsShown(
+  plugin: GoalHost,
+  goal: TFile,
+  goalFolder: string,
+  shown: readonly GoalFormProject[],
+  shownLinked: readonly string[],
+  chosen: readonly string[],
+): void {
+  const { projects: now, linkedPaths: nowLinked } = readGoalProjects(plugin, goal, goalFolder)
+  for (const { path, otherGoalName } of shown) {
+    const wanted = chosen.includes(path)
+    if (wanted === shownLinked.includes(path) || wanted === nowLinked.includes(path)) continue
+    const project = now.find((candidate) => candidate.path === path)
+    if (project && project.otherGoalName !== otherGoalName) throw new ChangedElsewhereError()
+  }
+}
+
 /** Every project note, with the ones linked to `goal` now and the other goal of the rest. */
 function readGoalProjects(
   plugin: GoalHost,
@@ -251,8 +275,12 @@ function openChangeParent(plugin: GoalHost, repository: GoalRepository, goal: TF
     initialParentPath: current?.parent?.path ?? '',
     onSubmit: async (value) => {
       try {
-        await repository.setParent(goal, resolveGoal(plugin, value.parentPath))
+        await repository.setParent(goal, resolveGoal(plugin, value.parentPath), { parent: current?.parent ?? null })
       } catch (error) {
+        if (error instanceof ChangedElsewhereError) {
+          noticeChangedElsewhere()
+          throw error
+        }
         console.error('[Goals] Failed to change the parent goal', error)
         new Notice(t('goals.notices.parentFailed', 'Could not change the parent goal.'))
         throw error
