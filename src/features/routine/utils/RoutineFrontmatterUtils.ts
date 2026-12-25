@@ -1,3 +1,4 @@
+import type { FrontmatterSetting } from '@/utils/changedElsewhere'
 import type { RoutineFrontmatter } from '@/types';
 import { RoutineService } from '../services/RoutineService';
 
@@ -75,4 +76,42 @@ export function resolveTargetDateOnDisable(
   const rule = RoutineService.parseFrontmatter(fmForCheck);
   if (!rule) return undefined;
   return RoutineService.isDue(viewDate, rule) ? viewDate : undefined;
+}
+
+/** What a routine dialog shows, each as one setting (see `guardFrontmatter`). */
+export interface RoutineDialogValues {
+  /** The type and the days that go with it. */
+  recurrence: unknown
+  interval: unknown
+  time: unknown
+  start: unknown
+  end: unknown
+  enabled: unknown
+  taskLink?: unknown
+  actions?: unknown
+}
+
+const RECURRENCE_KEYS = [
+  'routine_type',
+  'routine_weekday', 'routine_weekdays', 'weekday', 'weekdays',
+  'routine_week', 'routine_weeks',
+  'monthly_week', 'monthly_weeks', 'monthly_weekday', 'monthly_weekdays',
+  'routine_monthday', 'routine_monthdays',
+]
+
+/** Which settings of a routine dialog were edited: `opened` and `entered` are both read from its fields. */
+export function editedRoutineSettings(opened: RoutineDialogValues, entered: RoutineDialogValues): FrontmatterSetting[] {
+  const edited = (key: keyof RoutineDialogValues) => JSON.stringify(opened[key] ?? null) !== JSON.stringify(entered[key] ?? null)
+  // Saving another rule, or turning the routine off, also writes the day the task is moved to.
+  const movedTo = ['target_date', 'temporary_move_date', 'routine_disabled_without_target_date']
+  return [
+    { edited: edited('recurrence'), keys: RECURRENCE_KEYS, alongside: edited('enabled') ? [] : movedTo },
+    { edited: edited('interval'), keys: ['routine_interval'] },
+    { edited: edited('time'), keys: ['scheduled_time', '開始時刻'] },
+    { edited: edited('start'), keys: ['routine_start'] },
+    { edited: edited('end'), keys: ['routine_end'] },
+    { edited: edited('enabled'), keys: ['routine_enabled'], alongside: movedTo },
+    { edited: edited('taskLink'), keys: ['obsidian_sync'] },
+    { edited: edited('actions'), keys: ['task_actions'] },
+  ]
 }

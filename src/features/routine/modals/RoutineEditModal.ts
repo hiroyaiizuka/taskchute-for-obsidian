@@ -1,3 +1,4 @@
+import { ChangedElsewhereError, guardFrontmatter, noticeChangedElsewhere } from "@/utils/changedElsewhere"
 import { App, Modal, Notice, TFile } from 'obsidian'
 
 import { t, getCurrentLocale, type ScopedKey, type Variables } from "@/i18n"
@@ -16,7 +17,7 @@ import {
   setScheduledTime,
 } from "@/utils/fieldMigration"
 import { getToday } from "@/utils/date"
-import { applyRoutineFrontmatterMerge, resolveTargetDateOnDisable } from "../utils/RoutineFrontmatterUtils"
+import { applyRoutineFrontmatterMerge, editedRoutineSettings, resolveTargetDateOnDisable, type RoutineDialogValues } from "../utils/RoutineFrontmatterUtils"
 import { attachCalendarButtonIcon } from "@/ui/components/iconUtils"
 import { createModalFooter } from "@/ui/components/modalFooter"
 import {
@@ -430,6 +431,24 @@ export default class RoutineEditModal extends Modal {
           : null,
     })
 
+    const readValues = (): RoutineDialogValues => ({
+      recurrence: [
+        this.normalizeRoutineType(typeSelect.value),
+        this.getCheckedDays(weekdayInputs),
+        this.getCheckedWeeks(monthlyWeekInputs),
+        this.getCheckedDays(monthlyWeekdayInputs),
+        this.getCheckedMonthdays(monthdayCheckboxes),
+      ],
+      interval: intervalInput.value,
+      time: timeInput.value,
+      start: startInput.value,
+      end: endInput.value,
+      enabled: enabledToggle.checked,
+      taskLink: this.obsidianTaskLinkFields?.getValue(),
+      actions: this.taskActionsFields?.getValue(),
+    })
+    const opened = readValues()
+
     // Cancel is declared first so the row reads Cancel-then-Save like every
     // other dialog; this one used to build them the other way round.
     let saveButton!: HTMLButtonElement
@@ -545,6 +564,14 @@ export default class RoutineEditModal extends Modal {
         await this.app.fileManager.processFrontMatter(
           this.file,
           (fm: RoutineFrontmatter) => {
+            const keepOthers = guardFrontmatter(
+              frontmatter,
+              fm,
+              [
+                ...editedRoutineSettings(opened, readValues()),
+                { edited: false, keys: ["isRoutine"] },
+              ],
+            )
             // Prepare changes
             const changes: Record<string, unknown> = {
               routine_type: routineType,
@@ -670,6 +697,8 @@ export default class RoutineEditModal extends Modal {
               )
             }
 
+            keepOthers()
+
             // Notify only when target_date is truly removed from final frontmatter
             const finalTargetDate = fmRecord["target_date"]
             const hasFinalTargetDate =
@@ -691,7 +720,10 @@ export default class RoutineEditModal extends Modal {
         await this.handlePostSave(updatedFrontmatter)
         new Notice(this.tv("notices.saved", "Saved."), 1500)
         this.close()
-      })()
+      })().catch((error: unknown) => {
+        if (!(error instanceof ChangedElsewhereError)) throw error
+        noticeChangedElsewhere()
+      })
     })
 
     cancelButton.addEventListener("click", () => this.close())
