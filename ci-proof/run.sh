@@ -1,37 +1,38 @@
 #!/usr/bin/env bash
-# Final round, on the head of the pull request: before, 20 times after, the fixed installers, then the whole suite.
+# One part of the check of the pull request's head; the workflow runs the parts side by side.
 set -euo pipefail
 BASE=4ed041c7e757ae404f2e50931d2f75b51f23929c
 SPEC=specs/settings/show-old-installer.spec.ts
-status=0
-grep -F 'FIRST_FIXED_ELECTRON = "43.7.7"' src/settings/sections/pro/installerNotice.ts
+export LEV762_SCREENSHOT_DIR="$PWD/proof/shots"
+export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/results.json"
 
-run() { # name, then the arguments of Playwright
-  local name=$1
-  shift
-  mkdir -p "proof/$name"
+run() {
   local result=0
-  PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/$name/results.json" \
-    xvfb-run -a npm run test:e2e -- "$@" --reporter=list,json 2>&1 | tee "proof/$name/log.txt" || result=1
+  xvfb-run -a npm run test:e2e -- "$@" --reporter=list,json 2>&1 | tee proof/log.txt || result=1
   node -p 'const s=JSON.parse(require("node:fs").readFileSync(process.argv[2],"utf8")).stats;`${process.argv[1]}\tpassed ${s.expected}\tfailed ${s.unexpected}\tflaky ${s.flaky}\tskipped ${s.skipped}`' \
-    "$name" "$PWD/proof/$name/results.json" | tee -a proof/summary.tsv
+    "$PART" "$PLAYWRIGHT_JSON_OUTPUT_NAME" | tee proof/summary.tsv
   return "$result"
 }
 
-git worktree add -q --detach ../before "$BASE"
-ln -s "$PWD/node_modules" ../before/node_modules
-(cd ../before && npm run build)
-
-export TASKCHUTE_E2E_OBSIDIAN_VERSION=1.13.7
-if TASKCHUTE_E2E_PLUGIN_DIR="$(realpath ../before)" run before "$SPEC"; then
-  echo "The tests pass without the change" >&2
-  status=1
+if [ "$PART" = before ]; then
+  # The product before the change, under the tests of now.
+  git worktree add -q --detach ../before "$BASE"
+  ln -s "$PWD/node_modules" ../before/node_modules
+  (cd ../before && npm run build)
+  TASKCHUTE_E2E_PLUGIN_DIR="$(realpath ../before)"
+  export TASKCHUTE_E2E_PLUGIN_DIR
+  if run "$SPEC"; then
+    echo "The tests pass without the change" >&2
+    exit 1
+  fi
+  grep -q $'passed 2\tfailed 2\t' proof/summary.tsv
+  exit 0
 fi
-run after-20 "$SPEC" --repeat-each=20 || status=1
-for version in 1.14.4 1.15.1 1.16.2; do
-  TASKCHUTE_E2E_OBSIDIAN_VERSION=$version run "obsidian-$version" "$SPEC" || status=1
-done
-unset TASKCHUTE_E2E_OBSIDIAN_VERSION
-run whole-suite || status=1
-cat proof/summary.tsv
-exit "$status"
+
+npm run build
+case "$PART" in
+  after-20) run "$SPEC" --repeat-each=20 ;;
+  obsidian-*) TASKCHUTE_E2E_OBSIDIAN_VERSION="${PART#obsidian-}" run "$SPEC" ;;
+  whole-suite-*) run --shard="${PART#whole-suite-}/2" ;;
+  *) echo "Unknown part: $PART" >&2; exit 1 ;;
+esac
