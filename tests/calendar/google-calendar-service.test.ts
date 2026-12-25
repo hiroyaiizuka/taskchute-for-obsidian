@@ -150,6 +150,41 @@ describe("GoogleCalendarService", () => {
     expect(url).toContain("recur=RRULE%3AFREQ%3DWEEKLY%3BINTERVAL%3D1%3BBYDAY%3DSU")
   })
 
+  test.each<[string, Record<string, unknown>, string, string]>([
+    [
+      "one weekday, monthly weekdays left over",
+      { routine_weekday: 1, routine_weeks: [2], routine_weekdays: [3] },
+      "MO",
+      "2025-12-22",
+    ],
+    [
+      "several weekdays, monthly weekdays left over",
+      { weekdays: [1, 5], routine_weekday: 1, routine_weekdays: [3] },
+      "MO,FR",
+      "2025-12-22",
+    ],
+    ["an empty weekday list", { weekdays: [], routine_weekday: 1 }, "MO", "2025-12-22"],
+    ["several weekdays", { weekdays: [1, 3] }, "MO,WE", "2025-12-22"],
+    ["only monthly weekdays", { routine_weekdays: [3] }, "WE", "2025-12-17"],
+  ])("weekly RRULE uses the weekdays the task list shows: %s", async (_shape, fields, byDay, dateKey) => {
+    const { service } = createService("")
+    const inst = createInstance({
+      task: {
+        isRoutine: true,
+        ...fields,
+        frontmatter: { routine_type: "weekly", ...fields },
+      },
+    })
+
+    const event = await service.buildEventFromTask(inst, settings, {
+      viewDate: new Date("2025-12-17T00:00:00"),
+      defaultDurationMinutes: 30,
+    })
+
+    expect(event.recurrenceRule).toBe(`FREQ=WEEKLY;INTERVAL=1;BYDAY=${byDay}`)
+    expect(event.dateKey).toBe(dateKey)
+  })
+
   test.each<[string, Partial<TaskData>, string]>([
     ["one weekday on the task", { routine_week: 2, routine_weekday: 3 }, "2WE"],
     [

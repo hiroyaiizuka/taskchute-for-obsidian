@@ -329,15 +329,14 @@ export class GoogleCalendarService {
     }
 
     if (type === "weekly") {
-      const days = this.getWeekdayCodes(
-        inst.task.routine_weekdays ??
-          inst.task.weekdays ??
-          inst.task.routine_weekday ??
-          fm.routine_weekdays ??
-          fm.weekdays ??
-          fm.routine_weekday,
-      )
-      if (!days.length) return { rule: null }
+      const days = [
+        inst.task.weekdays, fm.weekdays,
+        inst.task.routine_weekday, fm.routine_weekday,
+        inst.task.routine_weekdays, fm.routine_weekdays,
+      ]
+        .map((value) => this.getWeekdayCodes(value))
+        .find((codes) => codes.length > 0)
+      if (!days) return { rule: null }
       return {
         rule: `FREQ=WEEKLY;INTERVAL=${interval};BYDAY=${days.join(",")}`,
         alignWeekday: this.dayCodeToNumber(days[0]),
