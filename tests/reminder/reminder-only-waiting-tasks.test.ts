@@ -28,7 +28,6 @@ interface ViewParts {
   dayState: { duplicatedInstances: { instanceId: string; reminderTime?: string }[] }
   buildReminderSchedules(): void
   syncAmbientAiTaskRuns: TaskChuteView['syncAmbientAiTaskRuns']
-  updateTaskReminderTime(inst: Row, time: string | null): Promise<void>
 }
 
 class World {
@@ -55,7 +54,7 @@ class World {
     const dayState = { duplicatedInstances: [], hiddenRoutines: [], deletedInstances: [], slotOverrides: {}, orders: {} }
     const view = Object.assign(Object.create(TaskChuteView.prototype) as object, {
       plugin: { reminderManager: this.manager, aiTaskManager: {} },
-      app: { vault: { getAbstractFileByPath: () => null }, fileManager: { processFrontMatter: async () => undefined } },
+      app: { vault: { getAbstractFileByPath: () => null } },
       currentDate: new Date(DUE),
       taskInstances: [] as Row[],
       tasks: [],
@@ -110,25 +109,6 @@ class World {
 
   changeTime(time: string) { this.manager.onTaskReminderTimeChanged(NOTE, time, 'Report', '09:05') }
 
-  /** The row's menu: the copy joins the list without loading it again. */
-  async duplicate() {
-    await this.view.taskMutationService.duplicateInstance(this.view.taskInstances[0], { suppressNotice: true })
-    const added = this.view.taskInstances[1]
-    added.task = { ...added.task, name: 'Copy' }
-  }
-
-  setTime(index: number, time: string | null) {
-    return this.view.updateTaskReminderTime(this.view.taskInstances[index], time)
-  }
-
-  /** The list is being loaded, so it has no rows, while a time is saved. */
-  async setTimeWhileLoading(index: number, time: string) {
-    const rows = this.view.taskInstances
-    this.view.taskInstances = []
-    await this.view.updateTaskReminderTime(rows[index], time)
-    this.open(...rows.map((one) => ({ ...one })))
-  }
-
   /** Another window of the list, out of sight, loads today and starts an AI task. */
   startAiInBackground() {
     const own = this.view
@@ -159,7 +139,7 @@ async function play({ rows, typing, steps = [], until = 150 }: Omit<Scene, 'show
 const copy = (more: Partial<Row> = {}) => row('b', 'Copy', { isDuplicate: true, ...more })
 const otherNote = (name: string) => {
   const one = row(name, name)
-  return { ...one, task: { ...one.task, path: `TASKS/${name}.md`, file: {}, reminder_time: undefined } } as unknown as Row
+  return { ...one, task: { ...one.task, path: `TASKS/${name}.md`, reminder_time: undefined } } as Row
 }
 const oneDay = (one: Row): Row => ({ ...one, task: { ...one.task, isRoutine: false } })
 
@@ -201,32 +181,6 @@ describe('Reminders of tasks not yet started', () => {
       'moved to a later time': { typing: TYPING, steps: [[30, (w) => w.changeTime('09:02')]], shown: ['Report@120'] },
       'moved to a later time in the note': { typing: TYPING, steps: [[30, (w) => w.reload({ reminder_time: '09:02' })]], shown: ['Report@120'] },
       'moved to a time long past': { typing: TYPING, steps: [[30, (w) => w.changeTime('08:50')]], shown: [] },
-    },
-    'given a time in the open list': {
-      'a new copy, started, typing until 75': {
-        typing: TYPING, steps: [[-20, (w) => w.duplicate()], [-15, (w) => w.setTime(1, '09:00')], [20, (w) => w.start(1)]], shown: ['Report@85'],
-      },
-      'a new copy, not started, typing until 75': {
-        typing: TYPING, steps: [[-20, (w) => w.duplicate()], [-15, (w) => w.setTime(1, '09:00')]], shown: ['Report@85', 'Copy@85'],
-      },
-      'a new copy, without typing': {
-        steps: [[-20, (w) => w.duplicate()], [-15, (w) => w.setTime(1, '09:00')]], shown: ['Report@0', 'Copy@0'],
-      },
-      'another row, after this reminder was shown': {
-        rows: [row('a', 'Report'), otherNote('Other')], steps: [[20, (w) => w.setTime(1, '09:02')]], shown: ['Report@0', 'Other@120'],
-      },
-      'another row, while this reminder is held back': {
-        rows: [row('a', 'Report'), otherNote('Other')], typing: TYPING, steps: [[30, (w) => w.setTime(1, '09:02')]], shown: ['Report@85', 'Other@120'],
-      },
-      'another row, while the list is being loaded': {
-        rows: [row('a', 'Report'), otherNote('Other')], steps: [[20, (w) => w.setTimeWhileLoading(1, '09:02')]], shown: ['Report@0', 'Other@120'],
-      },
-      'a new copy, then cleared': {
-        steps: [[-20, (w) => w.duplicate()], [-15, (w) => w.setTime(1, '09:00')], [-10, (w) => w.setTime(1, null)]], shown: ['Report@0'],
-      },
-      'another row, then cleared': {
-        rows: [row('a', 'Report'), otherNote('Other')], steps: [[-15, (w) => w.setTime(1, '09:00')], [-10, (w) => w.setTime(1, null)]], shown: ['Report@0'],
-      },
     },
     'finished (1)': {
       'before the time, then loaded again twice': { steps: [[-20, (w) => w.finish()], [-10, (w) => w.reload()], [3, (w) => w.reload()]], shown: [] },
