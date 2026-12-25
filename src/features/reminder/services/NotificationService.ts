@@ -119,6 +119,7 @@ export class NotificationService {
    * Format the notification body text.
    */
   formatNotificationBody(taskName: string, scheduledTime: string): string {
+    if (!scheduledTime) return t('reminder.notification.bodyNoTime', '{name} - starting soon', { name: taskName });
     return t('reminder.notification.body', '{name} - starting soon ({time})', {
       name: taskName,
       time: scheduledTime,
