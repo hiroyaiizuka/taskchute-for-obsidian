@@ -79,7 +79,7 @@ async function startConversation(
   plugin: GoalSessionPlugin,
   { manager, starter, views }: { manager: ResumingManager; starter: SessionTaskManager; views: SessionTaskViews },
   { file, taskId, proposalPath }: { file: TFile; taskId: string; proposalPath?: string },
-  { host, id, cwd, prompt }: Pick<AgentSessionListItem, 'host' | 'cwd'> & { id?: string; prompt?: string },
+  { host, id, cwd, prompt, cutOffRunId }: Pick<AgentSessionListItem, 'host' | 'cwd'> & { id?: string; prompt?: string; cutOffRunId?: string },
   hostView: string,
 ): Promise<string | null> {
   const { adapter } = plugin.app.vault
@@ -104,7 +104,7 @@ async function startConversation(
     const before = runIdsOf(starter)
     const session = id !== undefined ? { prompt: '', cwd, resumeSessionId: id } : prompt === undefined ? undefined : { prompt, cwd }
     const outcome = await startInView(views, file, taskId, {
-      host, modelId: '', effort: 'automatic', mode: session ? 'brainstorm' : 'advance', ...(session ? { session } : {}),
+      host, modelId: '', effort: 'automatic', mode: session ? 'brainstorm' : 'advance', ...(session ? { session } : {}), ...(id === undefined ? { cutOffRunId } : {}),
     })
     const runId = newestRun(starter, file.path, before)
     if (!runId) {
@@ -140,8 +140,10 @@ export async function resumeChatTask(plugin: GoalSessionPlugin, chat: ChatToResu
     starter.getRuns().find((record) => chat.sessionId !== undefined && record.host === chat.host && record.sessionId === chat.sessionId && record.taskPath !== '')?.taskPath
   const file = taskPath ? plugin.app.vault.getFileByPath(taskPath) : null
   const frontmatter = file ? plugin.app.metadataCache.getFileCache(file)?.frontmatter : undefined
-  if (file && readAiTaskConfig(frontmatter) && getEnabledAiHosts(plugin.settings).includes(chat.host)) {
-    const item = { host: chat.host, id: chat.sessionId, cwd: chat.cwd, prompt: isSessionTaskNote(frontmatter) ? chat.firstMessage : undefined }
+  // Without an id the note says what to do, and that of another task may be at its path by now.
+  const isOther = chat.sessionId === undefined && chat.record?.taskId !== undefined && chat.record.taskId !== extractTaskIdFromFrontmatter(frontmatter)
+  if (file && !isOther && readAiTaskConfig(frontmatter) && getEnabledAiHosts(plugin.settings).includes(chat.host)) {
+    const item = { host: chat.host, id: chat.sessionId, cwd: chat.cwd, prompt: isSessionTaskNote(frontmatter) ? chat.firstMessage : undefined, cutOffRunId: chat.record?.id }
     const active = manager.getActiveRunForTask?.(file.path)
     if (active) return sameConversation(active, item)
     // A note written by hand has no taskId yet, and the start finds the task by it.

@@ -3565,9 +3565,9 @@ export class TaskChuteView
       && checkPickedEffort(choice, manager)
     const sessionId = isSessionChoice(choice) ? choice.session.resumeSessionId : undefined
     const runs = this.plugin.aiTaskManager?.getRuns() ?? []
-    const cutOff = sessionId === undefined ? undefined : runs.find((record) =>
+    const cutOff = runs.find((record) =>
       record.status === 'interrupted' && record.taskPath === path && record.host === choice.host &&
-      record.sessionId === sessionId && !isTimerTakenOver(record, runs))
+      (sessionId === undefined ? record.id === choice.cutOffRunId : record.sessionId === sessionId) && !isTimerTakenOver(record, runs))
     const own = cutOff && await this.timerOfRun(cutOff)
     if (!own) return this.aiTaskStarter.start(taskId, choice, { file, path, current })
     // Obsidian closing left this timer without its AI. A timer of another day comes without its note.
