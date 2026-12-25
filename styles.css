@@ -3376,11 +3376,8 @@ body.is-phone .taskchute-modal .modal-button-container {
 }
 
 /* The row is a flex line: grip, play, the text column, then the trailing
-   controls. It used to be a grid with a fixed column template per breakpoint,
-   which meant a track was reserved whether or not anything filled it -- an
-   idle row rendered an empty span just to hold its place, and a phone kept a
-   whole spare column to the right of the settings button. Only the text column
-   grows now, and an element that is not rendered costs no width.
+   controls. Only the text column grows. In the list the row takes the shared
+   columns instead: see `.task-list__rows` below.
 
    Row controls (play/stop, routine, settings) are square boxes of
    `--tc-row-control-size`; the comment button keeps the height but doubles the
@@ -3391,10 +3388,11 @@ body.is-phone .taskchute-modal .modal-button-container {
   --tc-row-comment-width: calc(var(--tc-row-control-size) * 2);
   --tc-row-grip-width: 24px;
   --tc-row-grip-height: 24px;
+  --tc-row-gap: 8px;
 
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--tc-row-gap);
   padding: 4px 8px;
   cursor: default;
   border-bottom: 1px solid var(--background-modifier-border);
@@ -3915,6 +3913,7 @@ body.is-phone .taskchute-modal .modal-button-container {
   color: var(--text-muted);
   font-size: 13px;
   min-width: 100px;
+  white-space: nowrap;
 }
 
 /* Content text is now provided from TS with i18n; pseudo-element removed */
@@ -4778,17 +4777,26 @@ body.is-phone .taskchute-modal .modal-button-container {
    below only says what changes. The container is `.task-list`, so a row
    responds to the pane it is in rather than to the window. */
 @container taskchute-list (max-width: 900px) {
-  /* The project is the first thing to go: it is context for the name, and the
-     name is what the row is for. */
-  .task-item .taskchute-project-display,
+  .task-item .taskchute-project-name,
+  /* Not offered at this width, not even on hover: unseen, a finger would still press it. */
   .task-item .taskchute-project-placeholder {
+    display: none;
+  }
+
+  .task-item .task-name-badges {
+    margin-left: auto;
+  }
+}
+
+@container taskchute-list (max-width: 759px) {
+  .task-item .taskchute-project-display {
     display: none;
   }
 }
 
 @container taskchute-list (max-width: 640px) {
   .task-item {
-    gap: 6px;
+    --tc-row-gap: 6px;
   }
 
   /* Elapsed and measured time go next. Both are readable in the log, and the
@@ -4799,9 +4807,15 @@ body.is-phone .taskchute-modal .modal-button-container {
   }
 }
 
+@container taskchute-list (width > 440px) and (max-width: 640px) {
+  .task-item .tc-estimate-actual {
+    display: none;
+  }
+}
+
 @container taskchute-list (max-width: 520px) {
   .task-item {
-    gap: 4px;
+    --tc-row-gap: 4px;
   }
 
   .task-item .task-time-range {
@@ -4821,8 +4835,6 @@ body.is-phone .taskchute-modal .modal-button-container {
     /* On its own again, so it no longer needs the double width it had when it
        shared the trailing run of buttons. */
     --tc-row-comment-width: var(--tc-row-control-size);
-
-    gap: 4px;
   }
 
   .task-item__main {
@@ -4844,6 +4856,135 @@ body.is-phone .taskchute-modal .modal-button-container {
      hidden clock goes last, so the estimate starts at the left edge. */
   .task-item__main > .task-time-range.time-hidden {
     order: 1;
+  }
+}
+
+/* One set of columns for the whole day, so everything but the name starts at
+   the same place in every row, whether or not the row has it. A column is as
+   wide as its widest cell, and the cells carry the gaps, so a column that
+   nothing fills takes no room. A row stays the flex line above where subgrid
+   is missing, and while it follows the pointer in a drag. */
+.task-list__rows {
+  display: grid;
+  grid-template-columns:
+    [grip] auto [play] auto [name] minmax(0, 1fr) [badges] auto [project] auto
+    [time] auto [estimate] auto [measured] auto [comment] auto [routine] auto
+    [settings] auto;
+}
+
+.task-list__rows > * {
+  grid-column: 1 / -1;
+}
+
+@supports (grid-template-columns: subgrid) {
+  .task-list__rows > .task-item {
+    display: grid;
+    grid-template-columns: subgrid;
+    gap: 0;
+  }
+
+  .task-list__rows > .task-item > :not(.drag-handle) {
+    margin-left: var(--tc-row-gap);
+  }
+
+  .task-list__rows .task-item__main {
+    grid-column: name / comment;
+  }
+
+  .task-list__rows .routine-button {
+    grid-column: routine;
+  }
+
+  @container taskchute-list (width > 400px) {
+    .task-list__rows .task-item__main {
+      display: grid;
+      grid-template-columns: var(--tc-main-columns, subgrid);
+      grid-auto-flow: dense;
+      gap: 0;
+    }
+
+    .task-list__rows .task-name-container {
+      grid-column: name / project;
+      margin-right: -3px;
+      padding-right: 3px;
+      overflow-x: clip;
+    }
+
+    .task-list__rows :is(.taskchute-project-display, .tc-estimate) {
+      margin-left: var(--tc-cell-gap, 8px);
+    }
+
+    .task-list__rows .task-time-range {
+      grid-column: time;
+      margin-left: var(--tc-cell-gap, 8px);
+    }
+
+    .task-list__rows .tc-estimate-cell {
+      display: var(--tc-estimate-display, grid);
+      flex-wrap: wrap;
+      grid-column: estimate / comment;
+      grid-template-columns: subgrid;
+      gap: 0;
+      width: auto;
+    }
+
+    .task-list__rows :is(.task-duration, .task-timer-display, .tc-estimate-actual) {
+      grid-column: measured;
+      margin-left: 8px;
+    }
+  }
+
+  @container taskchute-list (width > 640px) {
+    .task-list__rows :is(.tc-estimate-cell, .task-duration, .task-timer-display, .tc-estimate-actual) {
+      grid-row: 1;
+      text-align: right;
+    }
+  }
+
+  @container taskchute-list (width > 900px) {
+    .task-list__rows .task-name-container {
+      display: grid;
+      grid-template-columns: subgrid;
+    }
+
+    .task-list__rows .task-name {
+      justify-self: start;
+      max-width: 100%;
+    }
+
+    .task-list__rows .taskchute-project-display {
+      /* 136px in a 901px list: a short name fits before it, and "Set project" in it. */
+      width: min(100cqw - 765px, 190px);
+    }
+
+    .task-list__rows .taskchute-project-button {
+      flex: 1;
+    }
+  }
+
+  /* Two lines: the clock and the estimate side by side under the name. Under
+     401px there is no room for both, and each row wraps them as above. */
+  @container taskchute-list (width > 400px) and (max-width: 440px) {
+    .task-list__rows {
+      --tc-main-columns: [name time] 104px [estimate] minmax(0, 1fr) [project comment];
+      --tc-cell-gap: 0px;
+      --tc-estimate-display: flex;
+    }
+  }
+
+  /* A finger's bigger controls leave no name on one line here. */
+  @media (pointer: coarse) {
+    @container taskchute-list (width > 440px) and (max-width: 520px) {
+      .task-list__rows > .task-item {
+        --tc-main-columns: [name time] 104px [estimate] minmax(0, 1fr) [project comment];
+        --tc-cell-gap: 0px;
+        --tc-estimate-display: flex;
+      }
+
+      .task-list__rows .tc-estimate-actual {
+        display: inline;
+      }
+    }
   }
 }
 
@@ -5249,6 +5390,11 @@ body.is-phone .taskchute-modal .modal-button-container {
   align-items: center;
   flex: 1;
   min-width: 0;
+}
+
+.task-name-badges {
+  display: flex;
+  align-items: center;
   gap: 4px;
 }
 
@@ -5831,7 +5977,7 @@ body.is-phone .taskchute-modal .modal-button-container {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  margin-left: 4px;
+  padding-left: 6px;
   color: #f5c842;
   cursor: default;
   opacity: 0.9;
@@ -5856,11 +6002,6 @@ body.is-phone .taskchute-modal .modal-button-container {
 .reminder-icon-svg {
   width: 14px;
   height: 14px;
-}
-
-/* Position reminder icon after task name */
-.task-item .task-name + .reminder-icon {
-  margin-left: 6px;
 }
 
 /* ===== Recipe v1 ===== */
@@ -7171,7 +7312,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 
 /* ===== AI Task ===== */
 
-/* Row controls. Rendered inside .task-name-container, beside the name itself
+/* Row controls. Rendered inside .task-name-badges, beside the name itself
    -- put them in the row's text column instead and a phone would stack them
    under the name along with the clock. Spacing comes from the container's
    gap. */
