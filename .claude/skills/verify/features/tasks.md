@@ -43,5 +43,5 @@ Preconditions: each spec makes its own notes and sets the project folder, goals 
 ## Gotchas
 
 - Enter in the name box of the add-task dialog does not save. Press `Save`.
-- A narrow pane hides the project column. Widen the window to 1440 before you look for a project on a row.
+- A narrow pane hides the project's name, then the whole project. Widen the window to 1440 before you look for a project on a row.
 - The start time on a row not started yet starts the task when you save it. Only `🕐 Set start time` plans it.

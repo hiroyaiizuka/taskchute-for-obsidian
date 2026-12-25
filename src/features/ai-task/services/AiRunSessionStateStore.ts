@@ -55,8 +55,6 @@ export interface AiRunSessionSnapshot {
    * what a release before LEV-562 saved.
    */
   unloggedEvents?: number
-  /** Survives repeated reloads until TaskChute running state is reconciled. */
-  needsTaskStateReconciliation?: boolean
 }
 
 interface AiRunSessionState {
@@ -419,17 +417,11 @@ function normalizeSnapshot(value: unknown): AiRunSessionSnapshot | null {
       : {}),
     extraArgs,
     ...(unloggedEvents !== undefined ? { unloggedEvents } : {}),
-    ...(source.needsTaskStateReconciliation === true
-      ? { needsTaskStateReconciliation: true }
-      : {}),
   }
 }
 
 function isCriticalSnapshot(snapshot: AiRunSessionSnapshot): boolean {
-  return (
-    ACTIVE_STATUSES.has(snapshot.record.status) ||
-    snapshot.needsTaskStateReconciliation === true
-  )
+  return ACTIVE_STATUSES.has(snapshot.record.status)
 }
 
 function normalizeSnapshots(value: unknown): AiRunSessionSnapshot[] {
@@ -438,8 +430,7 @@ function normalizeSnapshots(value: unknown): AiRunSessionSnapshot[] {
   const history: AiRunSessionSnapshot[] = []
   const seen = new Set<string>()
   // Do not slice before normalization: a long-running task may be older than
-  // many completed/shell history entries, but its reconciliation marker is
-  // more important than every disposable history item.
+  // many completed/shell history entries, and matters more than all of them.
   for (const candidate of value) {
     const snapshot = normalizeSnapshot(candidate)
     if (!snapshot || seen.has(snapshot.record.id)) continue
@@ -461,9 +452,8 @@ function fitStateToSerializedLimit(
     version: AI_RUN_SESSION_STATE_VERSION,
     runs: normalizeSnapshots(snapshots),
   }
-  // Capacity pressure evicts disposable finished history first. Critical
-  // active/reconciliation records are never shifted out: losing one would
-  // leave its TaskChute timer permanently running after a restart. Each
+  // Capacity pressure evicts disposable finished history first. Active
+  // records are never shifted out: a restart would lose their chats. Each
   // snapshot is serialized once and evictions adjust a running total, so
   // shedding N snapshots no longer re-stringifies the whole state N times.
   const wrapperLength = JSON.stringify({

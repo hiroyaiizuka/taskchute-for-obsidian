@@ -60,7 +60,7 @@ export interface ChatViewHost {
   settings(): TaskChuteSettings
   /** Opens the conversation as the next run of the task it was of; undefined when it was of none, null when that did not start. */
   resumeTask(chat: PastChat): Promise<string | null | undefined>
-  /** Ends the run, and the timer of its task as ■ does. */
+  /** Ends the run, or lets go of one that was cut off, and the timer of its task as ■ does. */
   stop(record: AiRunRecord): Promise<void>
   openSettings(): void
   /** The projects a chat can be started in. */
@@ -101,7 +101,7 @@ export interface OnlyBot {
 
 type Shown = { kind: 'run'; runId: string; record?: AiRunRecord } | { kind: 'past'; chat: PastChat }
 
-/** A chat that was opened in the pane. It goes on without its tab. */
+/** A chat that was opened in the pane. Its × ends it, as that of the list does. */
 interface PaneChat {
   kind: 'chat'
   id: string
@@ -109,12 +109,16 @@ interface PaneChat {
   title: string
   runId?: string
   sessionId?: string
+  /** What was on screen of it last. The manager forgets one that was stopped, and messages may still wait there. */
+  conversation?: ChatConversation
   /** Of a past chat. */
   item?: AgentSessionListItem
   /** What was being written when another tab was opened. */
   draft?: ChatDraft
   /** While a past chat is being started again. */
   resuming?: boolean
+  /** × was pressed meanwhile: it is ended once it has started, as its timer is that run's by then. */
+  isEnded?: boolean
 }
 
 /** A terminal that runs; its id is that of its run. */
@@ -242,7 +246,7 @@ export class ChatView extends ItemView {
       openActive: (runId) => this.openRun(runId),
       openPast: (item) => void this.openPast(item).then((opened) => opened || this.fillScreen()),
       openElsewhere: (id) => this.openElsewhere(id),
-      close: (chat) => void this.closeChat(chat),
+      close: ({ runId, title }) => void this.closeChat(title, runId),
       create: () => this.createHere(),
       createIn: (project) => this.openNew({ project }),
       createForGoal: (goal, button) => this.chooseForGoal(goal, button),
@@ -464,6 +468,8 @@ export class ChatView extends ItemView {
       this.openRun(tab.runId)
       return
     }
+    // It may have got its id after another tab was opened.
+    tab.sessionId ??= tab.conversation?.sessionId
     const isLast = this.press({ tab })
     const opened = tab.item
       ? await this.openPast(tab.item, isLast)
@@ -475,7 +481,9 @@ export class ChatView extends ItemView {
     const tab = this.paneTabs.find((each) => each.id === id)
     if (!tab) return
     if (tab.kind === 'chat') {
-      this.dropTab(tab)
+      // One that nothing was sent in is there again, with what is being written, for the next new chat.
+      if (this.unsentRuns().some((record) => record.id === tab.runId)) this.dropTab(tab)
+      else await this.closeChat(tab.title, tab.runId, tab)
       return
     }
     if (this.closing.has(id)) return
@@ -522,7 +530,10 @@ export class ChatView extends ItemView {
     } else {
       if (this.opening?.tab === tab) this.opening = null
       if (tab === this.chatTab) this.leaveChat()
-      if (tab.resuming || tab.draft) this.closed.push(tab)
+      // A run that goes on without its tab keeps what waits itself.
+      const run = tab.runId === undefined ? undefined : this.manager?.getRun(tab.runId)
+      if (run && LIVE.has(run.status)) tab.conversation = undefined
+      if (tab.resuming || tab.draft || tab.conversation?.queue.length) this.closed.push(tab)
       // The AI that was started to look at a past chat is needed only with its tab.
       if (!this.conversation) this.closeViewed()
     }
@@ -556,11 +567,12 @@ export class ChatView extends ItemView {
   private tabOf(shown: Shown, conversation: ChatConversation): PaneChat {
     const runId = shown.kind === 'run' ? shown.runId : undefined
     const sessionId = conversation.sessionId ?? (shown.kind === 'past' ? shown.chat.sessionId : undefined)
-    const isIt = (tab: PaneChat): boolean => (runId !== undefined && tab.runId === runId) || (sessionId !== undefined && tab.host === conversation.host && tab.sessionId === sessionId)
+    const isIt = (tab: PaneChat): boolean => (runId !== undefined && tab.runId === runId) || (sessionId !== undefined && tab.host === conversation.host && (tab.sessionId ?? tab.conversation?.sessionId) === sessionId)
     let tab = [...this.paneTabs, ...this.closed].find((each): each is PaneChat => each.kind === 'chat' && isIt(each))
     tab ??= { kind: 'chat', id: runId ?? `${conversation.host}:${sessionId ?? ''}`, host: conversation.host, title: '' }
     if (!this.paneTabs.includes(tab)) this.paneTabs.push(tab)
     this.closed = this.closed.filter((each) => each !== tab)
+    tab.isEnded = false
     return Object.assign(tab, { runId, sessionId, item: shown.kind === 'past' ? shown.chat.item : undefined })
   }
 
@@ -787,7 +799,7 @@ export class ChatView extends ItemView {
     this.openTabs?.close(tab.id)
     this.drafts.delete(tab.id)
     if (wasShown) this.openTab(this.openTabs?.active ?? NEW_CHAT)
-    if (record) await this.endRun(record)
+    if (record) await this.endRun(record.id)
     this.tabs?.render()
   }
 
@@ -810,7 +822,7 @@ export class ChatView extends ItemView {
     const id = this.openTabs?.active
     const draft = this.screen?.composer.draft
     if (id === undefined || !draft) return
-    if (draft.text !== '' || draft.attachments.length > 0) this.drafts.set(id, draft)
+    if (draft.text.trim() !== '' || draft.attachments.length > 0) this.drafts.set(id, draft)
     else this.drafts.delete(id)
   }
 
@@ -902,12 +914,16 @@ export class ChatView extends ItemView {
     const leaves = same?.id !== shownId && unsent.some(({ id }) => id === shownId)
     const left = this.chatTab
     const isLast = this.press({ runId: same?.id })
-    const open = (runId: string): void => {
+    const open = (runId: string): boolean => {
       this.openRun(runId)
+      // It may have ended meanwhile: what was written stays where it is.
+      if (this.shown?.kind !== 'run' || this.shown.runId !== runId) return false
+      if (leaves && shownId !== undefined) this.drafts.delete(shownId)
       const written = leaves ? left?.draft : draft
       if (leaves && left) left.draft = undefined
       if (written) this.screen?.composer.restore(written)
       this.screen?.composer.focus()
+      return true
     }
     if (same) {
       // They may have been written or changed since it was opened.
@@ -930,14 +946,16 @@ export class ChatView extends ItemView {
           if (send === undefined && !isWanted) manager.stopRun(record.id)
           return
         }
-        open(record.id)
+        if (!open(record.id)) {
+          this.fillScreen()
+          return
+        }
         // The other empty chat is of no use any more.
         for (const { id } of unsent) {
           const tab = this.chatTabOf(id)
-          if (tab?.draft || isShownElsewhere(id, this)) continue
+          if (tab?.draft || isShownElsewhere(id, this) || isHalfWritten(id)) continue
           manager.stopRun(id)
           this.openTabs?.close(id)
-          this.drafts.delete(id)
           if (tab) this.dropTab(tab)
         }
         this.tabs?.render()
@@ -1051,33 +1069,52 @@ export class ChatView extends ItemView {
       return false
     }
     if (!isShown) return true
-    const title = manager.getChatThreads()?.find(item.host, item.id)?.name || item.title
-    const chat: PastChat = { host: item.host, sessionId: item.id, cwd: item.cwd, title, item }
+    const thread = manager.getChatThreads()?.find(item.host, item.id)
+    // It may have been started again meanwhile. What waits is its run's then, and is not taken from it.
+    const live = thread && manager.liveRunOf(thread.id)
+    if (live) {
+      this.openRun(live.id)
+      return true
+    }
+    const chat: PastChat = { host: item.host, sessionId: item.id, cwd: item.cwd, title: thread?.name || item.title, item }
     const conversation = manager.viewConversation(chat)
     this.hasViewed = true
     this.show({ kind: 'past', chat }, conversation)
     return true
   }
 
-  private async closeChat({ runId, title }: ActiveChat): Promise<void> {
-    const { manager } = this
-    const record = manager?.getRun(runId)
-    if (!manager || !record) return
-    if (LIVE.has(record.status) && !(await this.confirmStop(record, title))) return
-    const tab = this.paneTabs.find((each) => each.kind === 'chat' && each.runId === runId)
-    if (tab) this.dropTab(tab)
-    if (this.shown?.kind === 'run' && this.shown.runId === runId) this.leaveChat()
-    const isLive = LIVE.has(record.status)
-    if (!isLive) manager.releaseRun(runId)
-    this.showList()
-    if (isLive) await this.host.stop(record)
+  /** × of a chat, in the list or on `pressed`, its tab: its AI ends, and its timer with it. */
+  private async closeChat(title: string, runId = '', pressed?: PaneChat): Promise<void> {
+    const tab = pressed ?? this.chatTabOf(runId)
+    const run = (): AiRunRecord | undefined => this.manager?.getRun(tab?.runId ?? runId)
+    const record = run()
+    const isAtWork = tab?.resuming === true || (record !== undefined && LIVE.has(record.status))
+    if (isAtWork && !(await this.confirmStop(record, title))) return
+    // It may have started again meanwhile.
+    const last = tab?.resuming ? undefined : run()
+    const conversation = last && this.manager?.getConversation(last.id)
+    if (tab) {
+      tab.isEnded = tab.resuming
+      this.dropTab(tab)
+      if (conversation?.sessionId !== undefined) this.keepQueue(tab, conversation.queue)
+    }
+    if (!pressed) this.showList()
+    if (last) await this.host.stop(last)
+    this.list?.render()
   }
 
-  private confirmStop({ taskPath }: AiRunRecord, name: string): Promise<boolean> {
+  /** What the AI did not get yet is in the chat when it is opened again. */
+  private keepQueue(tab: PaneChat, queue: readonly ChatDraft[]): void {
+    if (queue.length === 0) return
+    if (!this.closed.includes(tab)) this.closed.push(tab)
+    this.giveBack(tab, { text: queue.map(({ text }) => text).join('\n'), attachments: queue.flatMap(({ attachments }) => attachments) })
+  }
+
+  private confirmStop(record: AiRunRecord | undefined, name: string): Promise<boolean> {
     return showConfirmModal(this.host.app, {
       title: t('aiChat.closeConfirm', 'Stop the AI and close?'),
       message:
-        taskPath === ''
+        !record?.taskPath
           ? t('aiChat.closeStops', 'The AI of “{name}” is still running. Closing stops it.', { name })
           : t('aiChat.closeStopsTimer', 'The AI of “{name}” is still running. Closing stops it, and the timer.', { name }),
       confirmText: t('aiChat.close', 'Stop and close'),
@@ -1085,11 +1122,9 @@ export class ChatView extends ItemView {
     })
   }
 
-  private async endRun({ id }: AiRunRecord): Promise<void> {
+  private async endRun(id: string): Promise<void> {
     const record = this.manager?.getRun(id)
-    if (!record) return
-    if (LIVE.has(record.status)) await this.host.stop(record)
-    else this.manager?.releaseRun(id)
+    if (record) await this.host.stop(record)
   }
 
   // --- the chat ---
@@ -1114,6 +1149,8 @@ export class ChatView extends ItemView {
       this.leaveChat()
       this.conversation = conversation
       this.chatTab = tab
+      if (tab.conversation) conversation.takeQueue(tab.conversation)
+      tab.conversation = conversation
       this.unwatchConversation = conversation.onChange(() => this.scheduleDraw())
       this.shown = shown
       this.openTabs?.show(this.chatIdOf(this.shownRecord(), conversation))
@@ -1145,7 +1182,7 @@ export class ChatView extends ItemView {
   private leaveChat(): void {
     this.keepDraft()
     const draft = this.screen?.composer.draft
-    if (this.chatTab && draft && (draft.text !== '' || draft.attachments.length > 0)) this.chatTab.draft = draft
+    if (this.chatTab && draft && (draft.text.trim() !== '' || draft.attachments.length > 0)) this.chatTab.draft = draft
     this.unwatchConversation?.()
     this.unwatchConversation = null
     if (this.screen) {
@@ -1155,6 +1192,8 @@ export class ChatView extends ItemView {
     this.screen = null
     this.conversation = null
     this.shown = null
+    const last = this.chatTab?.conversation
+    if (this.chatTab && last?.phase.kind === 'ended' && last.queue.length === 0) this.chatTab.conversation = undefined
     this.chatTab = null
     this.elsewhere = null
     this.chatEl.empty()
@@ -1328,15 +1367,16 @@ export class ChatView extends ItemView {
   }
 
   private drawQueue(conversation: ChatConversation, el: HTMLElement): void {
+    // A past chat has no run to send them in: they go along when it goes on.
+    const waits = conversation.queue.length > 0 && conversation.phase.kind === 'idle' && this.shown?.kind === 'run'
     // Left alone while it stays the same, so that its buttons can be pressed.
-    const waits = conversation.queue.length > 0 && conversation.phase.kind === 'idle'
-    const state = JSON.stringify([conversation.queue.map((draft) => [draft.id, conversation.canSendNow(draft)]), waits])
+    const state = JSON.stringify([conversation.queue.map((draft) => [draft.id, draft.isHeld, conversation.canSendNow(draft)]), waits])
     if (state === el.dataset['drawn']) return
     el.dataset['drawn'] = state
     el.empty()
     for (const draft of conversation.queue) {
       const row = el.createDiv({ cls: 'ai-chat__queued' })
-      row.createSpan({ cls: 'ai-chat__queued-label', text: t('aiChat.sendLater', 'Send later') })
+      row.createSpan({ cls: 'ai-chat__queued-label', text: draft.isHeld ? t('aiChat.held', 'Not sent') : t('aiChat.sendLater', 'Send later') })
       row.createSpan({ cls: 'ai-chat__queued-text', text: draft.text || draft.attachments.map(({ name }) => name).join(', ') })
       if (conversation.canSendNow(draft)) {
         textButton(row, t('aiChat.sendNow', 'Send now'), () => void conversation.sendNow(draft.id), 'ai-chat__queued-send')
@@ -1379,16 +1419,23 @@ export class ChatView extends ItemView {
     this.draw()
     // What is on screen by the time it has started may be another tab.
     let started: ChatConversation | undefined
+    let next: string | null = null
     try {
       // The task it was of runs again, with its timer; otherwise it goes on by itself.
       const ofTask = this.shownOrigin().bot === undefined ? await this.host.resumeTask(chat) : undefined
-      const next = ofTask === undefined ? await this.resumeAlone(chat) : ofTask
-      started = next === null ? undefined : manager.getConversation(next)
+      next = ofTask === undefined ? await this.resumeAlone(chat) : ofTask
+      started = next === null || tab.isEnded ? undefined : manager.getConversation(next)
       if (next !== null && started) {
-        started.send(draft)
-        if (record?.status === 'interrupted') manager.releaseRun(record.id)
-        Object.assign(tab, { runId: next, item: undefined })
-        if (tab === this.chatTab) this.fill(tab, { kind: 'run', runId: next, record: manager.getRun(next) }, started)
+        // Stopped already, it takes no message: all of them stay in the chat as it was.
+        if (started.phase.kind === 'ended') started = undefined
+        else {
+          // Another tab may have been opened and this one again: they wait in what it showed last.
+          started.takeQueue(tab.conversation ?? conversation)
+          started.send(draft)
+          if (record?.status === 'interrupted') manager.releaseRun(record.id)
+          Object.assign(tab, { runId: next, item: undefined, conversation: started })
+          if (tab === this.chatTab) this.fill(tab, { kind: 'run', runId: next, record: manager.getRun(next) }, started)
+        }
       }
     } catch (error) {
       notifyFailure(error)
@@ -1397,6 +1444,7 @@ export class ChatView extends ItemView {
     if (!started) this.giveBack(tab, draft)
     this.draw()
     this.drawTabs()
+    if (tab.isEnded) for (const id of [next, record?.id]) if (id) await this.endRun(id)
   }
 
   /** A message that was not sent is in its own chat again. */
@@ -1489,6 +1537,11 @@ export class ChatView extends ItemView {
 
 function isShownElsewhere(runId: string, here: ChatView): boolean {
   return [...openViews].some((view) => view !== here && view.isShowing(runId))
+}
+
+/** To a Bot, in a chat that may be on no screen now. */
+function isHalfWritten(runId: string): boolean {
+  return [...draftsOf.values()].some((drafts) => drafts.has(runId))
 }
 
 function stateOf(record: AiRunRecord, conversation: ChatConversation): ActiveChat['state'] {

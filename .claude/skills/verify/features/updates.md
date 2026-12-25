@@ -30,7 +30,7 @@ All seven tests are partly by code in the same way: the spec copies `main.js` in
 - **Turn it off, update, turn it on.** Partly by code: the spec does all three by calls, with 12 seconds in between. Run `npm run test:e2e -- specs/upgrade/hand-over-terminals-on-update.spec.ts -g "handoff expired while the plugin was off"`. The window reloads and the listener gets nothing.
 - **Not covered yet: a real update.** No spec presses anything in `Community plugins` or uses BRAT, or updates from a release other than 3.0.1.
 - **Not covered yet: today's list after the update.** No spec looks at the row or timer of an AI task whose terminal was let go, or waits until the old terminal process has ended.
-- **Not covered yet: running things when the plugin is turned off and on.** No spec does it with a task, chat, reminder or Bot schedule running and checks that each is there once. The closest reload Obsidian instead: [timer](./timer.md), [chat](./ai-chat.md), [Bots](./bots.md) and [goal sessions](./goal-sessions.md).
+- **Not covered yet: running things when the plugin is turned off and on.** No spec does it with a task, chat, reminder or Bot schedule running and checks that each is there once. The closest reload or close Obsidian instead: [timer](./timer.md), [AI tasks](./ai-tasks.md), [chat](./ai-chat.md), [Bots](./bots.md) and [goal sessions](./goal-sessions.md).
 - **Not covered yet: the `Version` line.** Only the unit test `tests/settings/settings-version.test.ts` reads it.
 - **Not covered yet: other things carried over.** Separate folder paths from an old `data.json`, estimates that stay on for a person who had set an end time, and a start time under its old name `開始時刻`.
 

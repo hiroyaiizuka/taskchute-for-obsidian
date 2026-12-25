@@ -1,3 +1,4 @@
+import type { TaskChuteView } from '@/features/core/views/TaskChuteView'
 import type { TaskInstance } from '@/types'
 import { flush } from './aiRunTurnsHarness'
 import { Obsidian, TASKS } from './renamedNoteHarness'
@@ -23,14 +24,13 @@ describe('dual-running AI task timers after the AI finishes on its own (LEV-590)
     await flush()
   }
 
-  const duplicateOn = async (path: string, view = obsidian.views[0]): Promise<TaskInstance> => {
-    const second = await (
-      view as unknown as {
-        duplicateInstance(inst: TaskInstance, quiet: boolean): Promise<TaskInstance | undefined>
-      }
-    ).duplicateInstance(obsidian.row(path, view), true)
-    if (!second) throw new Error('No duplicate row created')
-    return second
+  /** Yesterday's AI is still at work, and only the timer of today is made: with a start time typed in. */
+  const startOnlyTodaysTimer = async (path: string, view: TaskChuteView): Promise<void> => {
+    const { taskTimeController } = view as unknown as {
+      taskTimeController: { transitionToRunningWithStart(inst: TaskInstance, time: string): Promise<void> }
+    }
+    await taskTimeController.transitionToRunningWithStart(obsidian.row(path, view), new Date().toTimeString().slice(0, 5))
+    await flush()
   }
 
   const rowsFor = (path: string, view = obsidian.views[0]): TaskInstance[] =>
@@ -106,7 +106,7 @@ describe('dual-running AI task timers after the AI finishes on its own (LEV-590)
 
       const todayView = await obsidian.openView(new Date())
       expect(obsidian.states(todayView)).toEqual({ DailyAI: 'idle' })
-      await obsidian.play(note, todayView)
+      await startOnlyTodaysTimer(note, todayView)
       expect(obsidian.children).toHaveLength(1)
       obsidian.wait(5)
 
@@ -204,73 +204,8 @@ describe('dual-running AI task timers after the AI finishes on its own (LEV-590)
     )
   })
 
-  describe('boundary cases: true orphans, interruptions, renames, and older manager', () => {
-    test.each(['valid-first', 'orphan-first'] as const)(
-      'cleans up only a true post-exit orphan while keeping the legitimate timer and yesterday timer (%s)',
-      async (order) => {
-        obsidian = new Obsidian('terminal')
-        const yesterdayKey = obsidian.today
-        const yesterdayDate = new Date()
-        const note = obsidian.aiTask('DailyAI', 'tc-daily', {
-          isRoutine: true,
-          routine_type: 'daily',
-          routine_interval: 1,
-          routine_enabled: true,
-          routine_start: yesterdayKey,
-        })
-        const yesterdayView = await obsidian.openView(yesterdayDate)
-        await obsidian.play(note, yesterdayView)
-
-        obsidian.wait(16 * 60)
-        const todayKey = obsidian.today
-        const todayView = await obsidian.openView(new Date())
-        const dup = await duplicateOn(note, todayView)
-        const todayOrig = rowsFor(note, todayView).find((inst) => inst !== dup)!
-        const validToday = order === 'valid-first' ? todayOrig : dup
-        const orphanToday = order === 'valid-first' ? dup : todayOrig
-
-        await playInstance(validToday, todayView)
-        obsidian.wait(3)
-        obsidian.children[0].exit(0)
-        await flush()
-
-        // Forge a post-exit orphan timer started after the AI had already ended.
-        obsidian.wait(5)
-        const orphanStart = new Date()
-        const existingTimers = obsidian.timers()
-        await obsidian.vault.adapter.write(
-          'TaskChute/Log/running-task.json',
-          JSON.stringify([
-            ...existingTimers,
-            {
-              date: todayKey,
-              taskTitle: 'DailyAI',
-              taskPath: note,
-              startTime: orphanStart.toISOString(),
-              slotKey: orphanToday.slotKey,
-              instanceId: orphanToday.instanceId,
-              isRoutine: true,
-              taskId: 'tc-daily',
-            },
-          ]),
-        )
-
-        await obsidian.reload()
-        const reloadedToday = obsidian.views[0]
-        const todayRows = rowsFor(note, reloadedToday)
-        expect(todayRows.filter((inst) => inst.state === 'running')).toHaveLength(1)
-        expect(todayRows.filter((inst) => inst.state === 'idle')).toHaveLength(1)
-        expect(todayRows.find((inst) => inst.state === 'running')?.instanceId).toBe(validToday.instanceId)
-        expect(todayRows.find((inst) => inst.state === 'idle')?.instanceId).toBe(orphanToday.instanceId)
-
-        // Yesterday's legitimate timer must remain untouched in running-task.json.
-        expect(obsidian.timers().map((timer) => timer.date).sort()).toEqual([yesterdayKey, todayKey])
-        const reloadedYesterday = await obsidian.openView(yesterdayDate)
-        expect(obsidian.states(reloadedYesterday)).toEqual({ DailyAI: 'running' })
-      },
-    )
-
-    test('interrupted AI run still resets both dual-running rows to idle', async () => {
+  describe('boundary cases: interruptions, renames, and older manager', () => {
+    test.each([{}, { loseAiRuns: true }])('both timers go on when the AI is cut off (%j)', async (how) => {
       obsidian = new Obsidian('headless')
       const note = obsidian.aiTask('Report', 'tc-report')
       await obsidian.openView()
@@ -281,26 +216,10 @@ describe('dual-running AI task timers after the AI finishes on its own (LEV-590)
       obsidian.wait(2)
       await playInstance(duplicate)
 
-      // Headless reload turns the active run into interrupted.
-      await obsidian.reload()
-      expect(rowsFor(note).map((inst) => inst.state)).toEqual(['idle', 'idle'])
-      expect(obsidian.timers()).toEqual([])
-    })
-
-    test('lost AI run snapshot still resets both dual-running rows to idle', async () => {
-      obsidian = new Obsidian('terminal')
-      const note = obsidian.aiTask('Report', 'tc-report')
-      await obsidian.openView()
-      const duplicate = await obsidian.duplicate(note)
-      const original = rowsFor(note).find((inst) => inst !== duplicate)!
-
-      await playInstance(original)
-      obsidian.wait(2)
-      await playInstance(duplicate)
-
-      await obsidian.reload({ loseAiRuns: true })
-      expect(rowsFor(note).map((inst) => inst.state)).toEqual(['idle', 'idle'])
-      expect(obsidian.timers()).toEqual([])
+      const timers = obsidian.timers()
+      await obsidian.reload(how)
+      expect(rowsFor(note).map((inst) => inst.state)).toEqual(['running', 'running'])
+      expect(obsidian.timers()).toEqual(timers)
     })
 
     test('both timers survive rename after AI ends, and a new note at the old path does not inherit the run', async () => {
@@ -313,7 +232,6 @@ describe('dual-running AI task timers after the AI finishes on its own (LEV-590)
       await playInstance(original)
       obsidian.wait(2)
       await playInstance(duplicate)
-      const secondStartedAt = duplicate.startTime!.getTime()
       obsidian.wait(2)
       obsidian.children[0].exit(0)
       await flush()
@@ -324,22 +242,10 @@ describe('dual-running AI task timers after the AI finishes on its own (LEV-590)
 
       // A brand-new note created at the old path must never adopt the ended run.
       obsidian.aiTask('Report', 'tc-new')
-      expect(
-        obsidian.manager.hasTaskRunLifecycle(note, {
-          instanceId: 'new-note-orphan',
-          timerStartedAt: secondStartedAt,
-          taskId: 'tc-new',
-        }),
-      ).toBe(false)
-      expect(
-        obsidian.manager.hasTaskRunLifecycle(note, {
-          instanceId: 'new-note-orphan',
-          timerStartedAt: secondStartedAt,
-        }),
-      ).toBe(false)
+      expect(obsidian.manager.hasTaskRunLifecycle(note)).toBe(false)
     })
 
-    test('an older AiTaskManager kept across hot reload raises no errors during reconciliation', async () => {
+    test('an older AiTaskManager kept across hot reload raises no errors when the rows are read again', async () => {
       obsidian = new Obsidian('headless')
       const note = obsidian.aiTask('Report', 'tc-report')
       await obsidian.openView()
@@ -354,48 +260,6 @@ describe('dual-running AI task timers after the AI finishes on its own (LEV-590)
 
       obsidian.keepOlderManager()
       await expect(obsidian.views[0].reloadTasksAndRestore()).resolves.toBeUndefined()
-    })
-
-    test('two mounted views reconcile a mixed valid + orphan pair without idling the valid row', async () => {
-      obsidian = new Obsidian('terminal')
-      const note = obsidian.aiTask('Report', 'tc-report')
-      const view1 = await obsidian.openView()
-      const dup = await obsidian.duplicate(note)
-      const orig = rowsFor(note, view1).find((inst) => inst !== dup)!
-
-      await playInstance(orig, view1)
-      obsidian.wait(2)
-      obsidian.children[0].exit(0)
-      await flush()
-
-      obsidian.wait(3)
-      const existingTimers = obsidian.timers()
-      await obsidian.vault.adapter.write(
-        'TaskChute/Log/running-task.json',
-        JSON.stringify([
-          ...existingTimers,
-          {
-            date: obsidian.today,
-            taskTitle: 'Report',
-            taskPath: note,
-            startTime: new Date().toISOString(),
-            slotKey: dup.slotKey,
-            instanceId: dup.instanceId,
-            isRoutine: false,
-            taskId: 'tc-report',
-          },
-        ]),
-      )
-
-      const view2 = await obsidian.openView()
-      await Promise.all([view1.reloadTasksAndRestore(), view2.reloadTasksAndRestore()])
-
-      for (const view of [view1, view2]) {
-        const rows = rowsFor(note, view)
-        expect(rows.find((inst) => inst.instanceId === orig.instanceId)?.state).toBe('running')
-        expect(rows.find((inst) => inst.instanceId === dup.instanceId)?.state).toBe('idle')
-      }
-      expect(obsidian.timers().map((timer) => timer.instanceId)).toEqual([orig.instanceId])
     })
   })
 })

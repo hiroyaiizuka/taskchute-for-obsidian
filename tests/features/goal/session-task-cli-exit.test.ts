@@ -79,7 +79,6 @@ async function runningSession(options: { persistent?: boolean; conversation?: ()
     isRunOfTask: (run, path) => run.taskPath === path,
     loadRunningTimers: async () => ledger(),
     startAiTask,
-    reconcileInterruptedRuns: async () => undefined,
     stopTaskTimers: async (path) => {
       setLedger(ledger().filter((timer) => timer.taskPath !== path))
       return 'done'
@@ -187,9 +186,6 @@ test('once the CLI ended, the task can start again: ▶, reopening, or tco start
   expect(h.manager.getActiveRunForTask(note.path)).toBeUndefined()
   expect(h.manager.isHeldByAnotherNote(copy)).toBe(false)
   expect(h.manager.hasTaskRunLifecycle(note.path)).toBe(false)
-  // The timer it started is still its own until stopped; one started since is not.
-  expect(h.manager.hasTaskRunLifecycle(note.path, { instanceId: 'row-1', timerStartedAt: STARTED, taskId: note.taskId! })).toBe(true)
-  expect(h.manager.hasTaskRunLifecycle(note.path, { instanceId: 'row-1', timerStartedAt: CLI_ENDED + 1, taskId: note.taskId! })).toBe(false)
   await expect(ask({ op: 'start-ai' })).resolves.toMatchObject({ ok: true, task: { taskId: note.taskId } })
   expect(startAiTask).toHaveBeenCalledWith(note.taskId)
 })
@@ -395,10 +391,7 @@ function taskChuteView(
     // Its load restores the rows from the ledger.
     taskReloadCoordinator: { reloadTasksAndRestore: async () => { view.taskInstances = instances } },
   })
-  const idled = jest.spyOn(view.runningTasksService, 'deleteByInstanceOrPathStrict').mockImplementation(async (_owner, before) => {
-    await before?.()
-    return 1
-  })
+  const idled = jest.spyOn(view.runningTasksService, 'deleteByInstanceOrPathStrict').mockResolvedValue(1)
   jest.spyOn(view.runningTasksService, 'loadAll').mockResolvedValue([])
   jest.spyOn(view, 'removeTaskLogForInstanceOnDate').mockResolvedValue(undefined)
   const outcome = () => ({
@@ -588,26 +581,11 @@ test('with no TaskChute view showing them, the CLI ending stops a duplicate row 
   })
 })
 
-test('closing the shell afterwards does not make the run the owner of a timer started after its CLI ended', async () => {
-  const { h, note } = await cliEndedSession()
-  const sameRow = { instanceId: 'row-1', timerStartedAt: CLI_ENDED + 1, taskId: note.taskId! }
-  const otherRow = { instanceId: 'row-9', timerStartedAt: LATER, taskId: note.taskId! }
-  expect(h.manager.hasTaskRunLifecycle(note.path, sameRow)).toBe(false)
-  expect(h.manager.hasTaskRunLifecycle(note.path, otherRow)).toBe(false)
-
-  jest.setSystemTime(LATER + 60_000)
-  h.exit(0, { status: 'succeeded', exitCode: 0, signal: null })
-  await flush()
-  expect(h.manager.hasTaskRunLifecycle(note.path, sameRow)).toBe(false)
-  expect(h.manager.hasTaskRunLifecycle(note.path, otherRow)).toBe(false)
-})
-
 /** The view keeps its timers in the session's ledger, and a task from another day moves to today. */
 function readsTheLedger(h: Harness, view: TaskChuteView) {
   const { ledger, setLedger } = session!
   jest.spyOn(view.runningTasksService, 'loadAll').mockImplementation(async () => ledger())
-  jest.spyOn(view.runningTasksService, 'deleteByInstanceOrPathStrict').mockImplementation(async (target, before) => {
-    await before?.()
+  jest.spyOn(view.runningTasksService, 'deleteByInstanceOrPathStrict').mockImplementation(async (target) => {
     setLedger(ledger().filter((timer) => timer.taskPath !== target.taskPath))
     return 1
   })
@@ -616,7 +594,7 @@ function readsTheLedger(h: Harness, view: TaskChuteView) {
     .mockImplementation(async () => h.taskNotes()[0].file.stat?.mtime)
 }
 
-test('a conversation cut off while its CLI ran, reopened from the history on a later day, starts again and idles the timer it left on its day', async () => {
+test('a conversation cut off while its CLI ran, reopened from the history on a later day, goes on with the timer it left on its day', async () => {
   let conversation: string | null = null
   session = await runningSession({ persistent: true, conversation: () => conversation })
   const { h, runId, note, ledger } = session
@@ -638,10 +616,8 @@ test('a conversation cut off while its CLI ran, reopened from the history on a l
   expect(resumed).not.toBe(runId)
   expect(reloaded.getRun(resumed!)).toMatchObject({ taskPath: note.path, status: 'running' })
   expect(h.start).toHaveBeenCalledTimes(2)
-  expect(ledger()).toEqual([])
-  // Idled, not completed: none of it is logged as done.
-  expect(outcome()).toMatchObject({ idled: 1, stopped: [] })
-  expect(view.removeTaskLogForInstanceOnDate).toHaveBeenCalledWith('row-1', '2026-12-18', note.taskId, note.path)
+  expect(ledger()).toMatchObject([{ instanceId: 'row-1', date: '2026-12-18', startTime: new Date(STARTED).toISOString() }])
+  expect(outcome()).toMatchObject({ idled: 0, stopped: [] })
 })
 
 test('a conversation reopened from the history while TaskChute still times its task says once that it did not start', async () => {
@@ -665,7 +641,7 @@ test('a conversation reopened from the history while TaskChute still times its t
   expect(outcome()).toEqual({ states: { 'row-1': 'running' }, idled: 0, stopped: [] })
 })
 
-test('a session whose CLI ended with its timers left running, cut off when Obsidian opens again, idles its row and the duplicate alike', async () => {
+test('a session whose CLI ended with its timers left running, cut off when Obsidian opens again, leaves them on for ■', async () => {
   session = await runningSession({ persistent: true })
   const { h, note, setLedger, cliExits } = session
   setLedger([timerOf(note, 'row-1', STARTED), timerOf(note, 'row-2', STARTED + 60_000)])
@@ -681,10 +657,10 @@ test('a session whose CLI ended with its timers left running, cut off when Obsid
   ])
   await view.reloadTasksAndRestore()
 
-  expect(outcome()).toEqual({ states: { 'row-1': 'idle', 'row-2': 'idle' }, idled: 2, stopped: [] })
+  expect(outcome()).toEqual({ states: { 'row-1': 'running', 'row-2': 'running' }, idled: 0, stopped: [] })
 })
 
-test('reopening a conversation on a later day leaves another conversation cut off with it alone: its timer and its hold on its task', async () => {
+test('reopening a conversation on a later day leaves the timer of another conversation cut off with it alone', async () => {
   let conversation: string | null = null
   session = await runningSession({ persistent: true, conversation: () => conversation })
   const { h, note, ledger, setLedger } = session
@@ -696,7 +672,6 @@ test('reopening a conversation on a later day leaves another conversation cut of
   setLedger([...ledger(), { ...timerOf(note, 'row-b', STARTED), taskPath: otherFile.path }])
   const reloaded = await openAgain(h)
   expect(reloaded.getRun(other.id)?.status).toBe('interrupted')
-  expect(reloaded.hasTaskRunLifecycle(otherFile.path)).toBe(true)
   jest.setSystemTime(NEXT_DAY)
   const { view, resume } = reopeningView(h, reloaded, note, [])
   readsTheLedger(h, view)
@@ -704,8 +679,7 @@ test('reopening a conversation on a later day leaves another conversation cut of
   const resumed = await resume()
 
   expect(reloaded.getRun(resumed!)).toMatchObject({ taskPath: note.path, status: 'running' })
-  expect(ledger().map((timer) => [timer.instanceId, timer.taskPath])).toEqual([['row-b', otherFile.path]])
-  expect(reloaded.hasTaskRunLifecycle(otherFile.path)).toBe(true)
+  expect(ledger().map((timer) => [timer.instanceId, timer.taskPath])).toEqual([['row-1', note.path], ['row-b', otherFile.path]])
 })
 
 /**

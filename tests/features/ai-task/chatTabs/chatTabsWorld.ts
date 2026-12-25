@@ -328,7 +328,8 @@ export class World {
       resumeTask: async () => ((await this.wait('task start')) ? undefined : null),
       stop: async (record) => {
         await this.wait('task stop')
-        this.manager?.stopRun(record.id)
+        if (record.status === 'interrupted') this.manager?.releaseRun(record.id)
+        else this.manager?.stopRun(record.id)
       },
       openSettings: () => undefined,
       projects: () => [{ path: COURSE, name: 'Course' }],
@@ -408,7 +409,10 @@ export class World {
           await this.wait('instructions')
           return { projectName: 'Course', text: 'Be brief.', notePath: COURSE }
         },
-        getBotInstructions: () => Promise.resolve('You are a coach.'),
+        getBotInstructions: async () => {
+          await this.wait('instructions')
+          return 'You are a coach.'
+        },
       },
     }
     return new AiTaskManager(deps)
