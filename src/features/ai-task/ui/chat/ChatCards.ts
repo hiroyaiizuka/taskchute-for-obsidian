@@ -54,9 +54,9 @@ export function signInCard(parent: HTMLElement, conversation: ChatConversation, 
   if (methods.length === 0) textButton(buttons, t('aiChat.recheck', 'Check again'), () => void conversation.recheckSignIn())
 }
 
-export function interruptedCard(parent: HTMLElement, message: string, goOn: () => void, host: ChatCardHost): void {
+export function interruptedCard(parent: HTMLElement, message: string | undefined, goOn: () => void, host: ChatCardHost): void {
   const card = cardWith(parent, null, t('aiChat.interrupted.title', 'It stopped on the way'), 'is-interrupted')
-  card.createDiv({ text: t('aiChat.interrupted.cause', 'The connection was lost and the AI stopped.') })
+  if (message !== undefined) card.createDiv({ text: t('aiChat.interrupted.cause', 'The connection was lost and the AI stopped.') })
   if (message) card.createDiv({ cls: 'ai-chat__card-cause', text: message })
   card.createDiv({ text: t('aiChat.interrupted.body', 'The conversation so far is kept. “Continue” goes on from here.') })
   const buttons = card.createDiv({ cls: 'ai-chat__card-buttons' })

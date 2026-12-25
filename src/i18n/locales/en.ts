@@ -1885,6 +1885,7 @@ export const en = {
     noteGone: "This note no longer exists.",
     gone: "This chat can no longer be found (its file or folder is gone).",
     startFailed: "Could not start the chat: {error}",
+    notStartedAnew: "The task could not be started again, so your message was not sent.",
     you: "You",
     copy: "Copy",
     copied: "Copied",

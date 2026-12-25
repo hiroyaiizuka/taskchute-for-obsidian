@@ -30,6 +30,8 @@ export interface FakeAgentOptions {
   /** What it answers to a message that has a text in it, whichever message that is. */
   answersTo?: Readonly<Record<string, string>>
   signedIn?: boolean
+  /** Answers nothing before this file is there: the chat stays at its start. */
+  startsWith?: string
   /** Conversations it knows from before, by id. */
   past?: Readonly<Record<string, readonly SessionUpdate[]>>
   /** The models it offers, the first one chosen. */
@@ -80,12 +82,12 @@ export const writes = (file: string, text: string): FakeStep[] => [
 const AGENT_SOURCE = String.raw`
 const fs = require("node:fs")
 const path = require("node:path")
-const { turns, answersTo, signedIn, steers, log, sessions, projects, models, quota } = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
+const { turns, answersTo, signedIn, steers, log, sessions, projects, models, quota, startsWith } = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
 const record = (entry) => fs.appendFileSync(log, JSON.stringify(entry) + "\n")
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n")
 record({
   method: "started",
-  params: { cwd: fs.realpathSync(process.cwd()), taskId: process.env.TCO_TASK_ID ?? null, runId: process.env.TCO_RUN_ID ?? null },
+  params: { pid: process.pid, cwd: fs.realpathSync(process.cwd()), taskId: process.env.TCO_TASK_ID ?? null, runId: process.env.TCO_RUN_ID ?? null },
 })
 if (process.argv.includes("login")) {
   setTimeout(() => process.exit(0), 300)
@@ -167,6 +169,7 @@ if (process.argv.includes("login")) {
   }
   const commands = [{ name: "review", description: "Reviews the changes" }, { name: "compact", description: "Shortens the conversation" }]
   const answer = async ({ method, params }) => {
+    if (method === "initialize" && startsWith) while (!fs.existsSync(startsWith)) await new Promise((resolve) => setTimeout(resolve, 20))
     if (method === "initialize") return {
       protocolVersion: 1,
       agentInfo: { name: "fake-agent", version: "0.119.0" },
@@ -242,6 +245,7 @@ export function writeFakeAgent(home: string, options: FakeAgentOptions = {}): Fa
       steers: options.steers ?? false,
       models: options.models ?? ["opus", "sonnet"],
       quota: options.quota,
+      startsWith: options.startsWith,
       version: options.version ?? "2.9.0",
       log,
       sessions,
@@ -288,7 +292,7 @@ export function writeFakeAgent(home: string, options: FakeAgentOptions = {}): Fa
           .join("\n"),
       ),
     answers: () => of("answered").map(({ params }) => String(params.optionId ?? params.outcome)),
-    starts: () => of("started").map(({ params }) => params as ReturnType<FakeAgent["starts"]>[number]),
+    starts: () => of("started").map(({ params: { cwd, taskId, runId } }) => ({ cwd, taskId, runId }) as ReturnType<FakeAgent["starts"]>[number]),
     chosen: (setting) =>
       of("session/set_config_option")
         .filter(({ params }) => params.configId === setting)
