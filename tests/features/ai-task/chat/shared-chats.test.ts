@@ -159,4 +159,60 @@ describe('what is written of a chat', () => {
     expect((await setUp({ project: undefined })).store.list()).toEqual([])
     expect((await setUp({ bot: 'TaskChute/AI/Bots/Bot 1' })).store.list()).toEqual([])
   })
+
+  const publish = (client: Awaited<ReturnType<typeof setUp>>['client'], callId: string, input: object): void =>
+    client.events.onUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: callId,
+      title: 'Artifact',
+      status: 'completed',
+      rawInput: input,
+      content: [{ type: 'content', content: { type: 'text', text: 'Published at https://claude.ai/code/artifact/Ab-1 (version 2)' } }],
+      _meta: { claudeCode: { toolName: 'Artifact' } },
+    })
+
+  test('a page on claude.ai once, with the title it was given first', async () => {
+    const { store, client } = await setUp()
+    publish(client, '1', { title: 'Prices' })
+    await settle()
+    publish(client, '2', {})
+    await settle()
+    expect(store.list()[0].artifacts).toEqual([{ url: 'https://claude.ai/code/artifact/Ab-1', title: 'Prices', at: expect.any(Number) as number }])
+  })
+
+  test('the title stays when the page is changed from its file', async () => {
+    const { store, client } = await setUp()
+    publish(client, '1', { file_path: '/tmp/test.html', title: 'Prices' })
+    publish(client, '2', { file_path: '/tmp/test.html', edits: [] })
+    await settle()
+    publish(client, '3', { file_path: '/tmp/test.html', edits: [] })
+    await settle()
+    expect(store.list()[0].artifacts).toMatchObject([{ title: 'Prices' }])
+  })
+
+  test('a chat with a Bot is kept once it made something, with the Bot instead of a project', async () => {
+    const { store, edit } = await setUp({ project: undefined, bot: 'TaskChute/Bots/Manager' })
+    expect(store.list()).toEqual([])
+    edit('1', '/vault/Docs/a.md')
+    await settle()
+    expect(store.list()[0]).toMatchObject({ bot: 'TaskChute/Bots/Manager', outputs: [{ path: 'Docs/a.md' }] })
+    expect(store.list()[0].project).toBeUndefined()
+    await store.rename('TaskChute/Bots/Manager', 'TaskChute/Bots/Boss')
+    expect(store.list()[0].bot).toBe('TaskChute/Bots/Boss')
+    await store.reload()
+    expect(store.list()[0].bot).toBe('TaskChute/Bots/Boss')
+  })
+})
+
+test('a synced file does not bring a link to anywhere else', async () => {
+  const vault = new BotVault()
+  await vault.paths.ensureFolderExists(FOLDER)
+  const artifacts = [
+    { url: 'https://claude.ai/artifact/a', title: 'A', at: 1 },
+    { url: 'https://example.com/artifact/b', title: 'B', at: 1 },
+  ]
+  vault.add(`${FOLDER}/one.json`, JSON.stringify({ version: 1, ...chat(), artifacts }))
+  const store = storeOf(vault)
+  await store.reload()
+  expect(store.list()[0].artifacts).toEqual([artifacts[0]])
 })

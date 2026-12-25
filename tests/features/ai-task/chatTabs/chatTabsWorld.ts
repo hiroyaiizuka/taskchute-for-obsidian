@@ -339,7 +339,7 @@ export class World {
       createProject: () => undefined,
       openNote: () => undefined,
       editProject: () => undefined,
-      bots: () => ({ name: (room) => (room === BOT ? 'Coach' : undefined), lastRun: () => '', drawBlock: () => undefined }),
+      bots: () => ({ host: () => undefined, name: (room) => (room === BOT ? 'Coach' : undefined), lastRun: () => '', drawBlock: () => undefined }),
       sharedChats: () => ({ list: () => [this.far], onChange: () => () => undefined }) as unknown as SharedChatStore,
     }
   }
@@ -409,7 +409,10 @@ export class World {
           await this.wait('instructions')
           return { projectName: 'Course', text: 'Be brief.', notePath: COURSE }
         },
-        getBotInstructions: () => Promise.resolve('You are a coach.'),
+        getBotInstructions: async () => {
+          await this.wait('instructions')
+          return 'You are a coach.'
+        },
       },
     }
     return new AiTaskManager(deps)

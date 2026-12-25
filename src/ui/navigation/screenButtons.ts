@@ -35,7 +35,7 @@ export function createScreenButtons(
   add('today', 'house', t('taskChuteView.navigation.today', 'Today'), () => revealView(plugin.app.workspace, VIEW_TYPE_TASKCHUTE))
   const { bots } = plugin
   if (bots && hasBots(plugin)) {
-    const button = add('bots', 'tower-control', t('bot.title', 'Bot'), () => openBotScreen(plugin))
+    const button = add('bots', 'tower-control', t('bot.screen', 'Command center'), () => openBotScreen(plugin))
     if (button) {
       const badge = button.createSpan({ cls: 'bot-badge' })
       const draw = (): void => drawBadge(badge, bots.store.waiting())

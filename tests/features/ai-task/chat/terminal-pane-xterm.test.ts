@@ -11,6 +11,23 @@ jest.mock('@xterm/xterm', () =>
 let pane: TerminalPane
 let sent: string[]
 let write: (output: string) => void
+/** What the terminal wrote before the pane opened; the manager hands it over at once. */
+let kept: string
+let windowsPty: { backend: 'conpty' } | undefined
+
+function open(record: Partial<AiRunRecord> = { transcriptPath: 'transcript.log' }): TerminalPane {
+  const manager = {
+    getTerminalWindowsPty: () => windowsPty,
+    resizeTerminal: () => undefined,
+    onTerminalData: (_id: string, listener: (output: string) => void) => {
+      write = listener
+      if (kept) listener(kept)
+      return () => undefined
+    },
+    sendTerminalInput: (_id: string, data: string) => void sent.push(data),
+  }
+  return new TerminalPane(document.body.createDiv(), manager as unknown as AiTaskManager, { id: 'shell', ...record } as AiRunRecord)
+}
 
 beforeEach(() => {
   jest.useFakeTimers()
@@ -22,13 +39,9 @@ beforeEach(() => {
   window.matchMedia = () => ({ addListener: () => undefined, removeListener: () => undefined }) as unknown as MediaQueryList
   jest.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
   sent = []
-  const manager = {
-    getTerminalWindowsPty: () => undefined,
-    resizeTerminal: () => undefined,
-    onTerminalData: (_id: string, listener: (output: string) => void) => ((write = listener), () => undefined),
-    sendTerminalInput: (_id: string, data: string) => void sent.push(data),
-  }
-  pane = new TerminalPane(document.body.createDiv(), manager as unknown as AiTaskManager, { id: 'shell' } as AiRunRecord)
+  kept = ''
+  windowsPty = undefined
+  pane = open()
 })
 
 afterEach(() => {
@@ -113,4 +126,73 @@ test.each([
   keys().dispatchEvent(new KeyboardEvent('keydown', { ...key, bubbles: true }))
   expect(sent).toHaveLength(1)
   expect(pane.holdsCommand).toBe(true)
+})
+
+// LEV-690: an answer to a program that is long gone was typed into the shell.
+describe('a terminal that is opened again', () => {
+  const QUESTIONS = '\x1b[c\x1b[>c\x1b[5n\x1b[6n\x1b[?6n\x1b[?12$p\x1b[4$p\x1bP$qm\x1b\\\x1b]10;?\x1b\\\x1b]11;?\x07'
+
+  const reopen = (output: string, record?: Partial<AiRunRecord>): void => {
+    pane.destroy()
+    sent = []
+    kept = output
+    pane = open(record)
+  }
+
+  const press = (key: string): void => {
+    keys().dispatchEvent(new KeyboardEvent('keydown', { key, keyCode: key.toUpperCase().charCodeAt(0), bubbles: true }))
+  }
+
+  const paste = (text: string): void => {
+    const event = Object.assign(new Event('paste', { bubbles: true }), { clipboardData: { getData: () => text } })
+    keys().dispatchEvent(event)
+  }
+
+  test('all of these are answered in a terminal that is open', async () => {
+    await shell(QUESTIONS)
+    expect(sent).toHaveLength(10)
+  })
+
+  test('nothing is typed into the shell for what its programs asked before', async () => {
+    reopen(`$ vim\r\n${QUESTIONS}$ `)
+    await jest.advanceTimersByTimeAsync(200)
+    expect(sent).toEqual([])
+    expect(pane.holdsCommand).toBe(false)
+  })
+
+  test('nor on Windows, where a program that asks now gets its answer too', async () => {
+    windowsPty = { backend: 'conpty' }
+    reopen(`PS> codex\r\n${QUESTIONS}PS> `)
+    await jest.advanceTimersByTimeAsync(200)
+    expect(sent).toEqual([])
+    await shell(QUESTIONS)
+    expect(sent).toHaveLength(10)
+  })
+
+  test('nor when that comes from the broker after a restart, with the pane already open', async () => {
+    reopen('', {})
+    await shell(`$ vim\r\n${QUESTIONS}$ `)
+    expect(sent).toEqual([])
+    await shell('\x1b[6n')
+    expect(sent).toHaveLength(1)
+  })
+
+  test('what is typed and pasted while its screen is drawn arrives, in order', async () => {
+    reopen(`$ vim\r\n${QUESTIONS}$ `)
+    press('a')
+    paste('rgb:1;2c')
+    press('b')
+    await jest.advanceTimersByTimeAsync(200)
+    press('c')
+    expect(sent).toEqual(['a', 'rgb:1;2c', 'b', 'c'])
+  })
+
+  test('a program that asks while its screen is drawn, or later, gets its answer', async () => {
+    reopen(`$ vim\r\n${QUESTIONS}`)
+    write('\x1b[?12$p')
+    await jest.advanceTimersByTimeAsync(200)
+    expect(sent).toHaveLength(1)
+    await shell('\x1b[6n')
+    expect(sent).toHaveLength(2)
+  })
 })

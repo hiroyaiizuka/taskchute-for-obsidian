@@ -1,11 +1,14 @@
 import { Notice } from 'obsidian'
 import { t } from '@/i18n'
-import { MEMORY_NOTE, SOUL_NOTE, type BotStore } from '../BotStore'
+import { iconButton } from '@/features/ai-task/ui/chat/chatDom'
+import type { BotStore } from '../BotStore'
+import { AGENTS_NOTE, MEMORY_NOTE, SOUL_NOTE } from '../botNoteNames'
 import type { Bot } from '../botTypes'
 
-/** The two notes a Bot goes by, written in place. */
+/** The notes a Bot goes by, written in place, and its skills. */
 export class BotMemo {
   private disposed = false
+  private readonly skillsEl: HTMLElement
 
   constructor(
     private readonly el: HTMLElement,
@@ -13,8 +16,11 @@ export class BotMemo {
     private readonly store: BotStore,
     private readonly openNote: (path: string) => void,
   ) {
-    this.note(SOUL_NOTE, t('bot.memo.soul', 'What this bot is for, and what it keeps to'))
+    this.note(SOUL_NOTE, t('bot.memo.soul', 'Who this bot is, and what it does'))
+    this.note(AGENTS_NOTE, t('bot.memo.agents', 'How it works, and what it keeps to'))
     this.note(MEMORY_NOTE, t('bot.memo.memory', 'What this bot remembers. The nightly tidy-up rewrites it'))
+    this.skillsEl = this.el.createDiv({ cls: 'bot-memo__skills' })
+    this.drawSkills()
   }
 
   /** What is being written is saved. */
@@ -25,12 +31,27 @@ export class BotMemo {
 
   /** Shows what was written elsewhere, except over what is being typed here. */
   async update(): Promise<void> {
+    this.drawSkills()
     for (const field of Array.from(this.el.querySelectorAll('textarea'))) {
       const text = await this.store.readNote(this.pathOf(field.dataset.note ?? ''))
       if (this.disposed) return
       if (field.value !== field.dataset.saved || text === field.dataset.saved) continue
       field.value = text
       field.dataset.saved = text
+    }
+  }
+
+  private drawSkills(): void {
+    // Not there yet while the notes above are made.
+    if (!this.skillsEl) return
+    this.skillsEl.empty()
+    const files = this.store.skills(this.pathOf('').slice(0, -1))
+    if (files.length === 0) return
+    this.skillsEl.createSpan({ cls: 'bot-section__title', text: t('bot.memo.skills', 'Skills') })
+    for (const { basename, path } of files) {
+      const row = this.skillsEl.createDiv({ cls: 'bot-memo__head' })
+      row.createSpan({ cls: 'bot-memo__skill', text: basename })
+      iconButton(row, 'file-text', t('bot.memo.open', 'Open note'), () => this.openNote(path))
     }
   }
 
@@ -54,7 +75,10 @@ export class BotMemo {
     head.createSpan({ cls: 'bot-section__title', text: name })
     head.createSpan({ cls: 'bot-memo__about', text: about })
     const open = head.createEl('button', { text: t('bot.memo.open', 'Open note'), attr: { type: 'button' } })
-    open.addEventListener('click', () => this.openNote(this.pathOf(name)))
+    open.addEventListener('click', () => {
+      // A Bot made before may be without it.
+      void this.store.changeText(this.pathOf(name), (text) => text).then(() => this.openNote(this.pathOf(name)))
+    })
     const field = this.el.createEl('textarea', { cls: 'bot-memo__text', attr: { 'data-note': name, 'aria-label': name, spellcheck: 'false' } })
     field.dataset.saved = ''
     void this.update()

@@ -1,4 +1,4 @@
-import type { App } from 'obsidian'
+import { MarkdownRenderer, type App } from 'obsidian'
 import { ChatList, type ActiveChat, type ChatListHost, type ChatPlace } from '@/features/ai-task/ui/chat/ChatList'
 import { ChatMessages } from '@/features/ai-task/ui/chat/ChatMessages'
 import { interruptedCard, setupCard, signInCard } from '@/features/ai-task/ui/chat/ChatCards'
@@ -73,6 +73,153 @@ describe('what was said', () => {
     expect(reply?.textContent).toBe('Hello')
   })
 
+  describe('scrolling', () => {
+    /** As a browser lays it out: 100 for each letter of the replies, in a pane of 300. */
+    async function laidOut() {
+      const { client, el, screen } = await drawn()
+      const list = el.querySelector<HTMLElement>('.ai-chat__messages') as HTMLElement
+      const heights = () => Array.from(list.querySelectorAll('.ai-chat__reply'), ({ textContent }) => 100 * (textContent ?? '').length)
+      const height = () => heights().reduce((sum, each) => sum + each, 0)
+      let top = 0
+      let above = 0
+      let moved = false
+      let scrolls = 0
+      const moveTo = (value: number) => {
+        const next = Math.max(0, Math.min(value, height() - 300))
+        moved ||= next !== top
+        top = next
+      }
+      /** What is on screen stays there when a reply over it grows: the browser scrolls on by as much. */
+      const layOut = () => {
+        const grown = heights().slice(0, -1).reduce((sum, each) => sum + each, -above)
+        above += grown
+        moveTo(top === 0 ? 0 : top + grown)
+      }
+      const scrollTo = (value: number) => {
+        layOut()
+        moveTo(value)
+      }
+      const topNow = () => {
+        layOut()
+        return top
+      }
+      Object.defineProperties(list, {
+        clientHeight: { get: () => 300 },
+        scrollHeight: { get: () => (layOut(), height()) },
+        scrollTop: {
+          get: topNow,
+          set: (value: number) => {
+            scrolls += 1
+            scrollTo(value)
+          },
+        },
+      })
+      const draw = async () => {
+        screen.render()
+        await flush()
+      }
+      return {
+        screen,
+        draw,
+        top: topNow,
+        scrolls: () => scrolls,
+        scrollTo,
+        /** The browser tells of the scrolling first, and calls the frames after it. */
+        paint: async () => {
+          layOut()
+          if (moved) list.dispatchEvent(new Event('scroll'))
+          moved = false
+          await new Promise((resolve) => window.requestAnimationFrame(resolve))
+        },
+        say: async (text: string) => {
+          client.say(text)
+          await draw()
+        },
+        /** A reply each, with a tool between them. */
+        replies: (texts: readonly string[]) =>
+          texts.forEach((text, index) => {
+            client.say(text)
+            client.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: `t${index}`, title: 'Look', status: 'completed' })
+          }),
+      }
+    }
+    afterEach(() => jest.restoreAllMocks())
+
+    test('follows the end while a reply is written', async () => {
+      const { say, paint, top } = await laidOut()
+      await say('12345')
+      await paint()
+      expect(top()).toBe(200)
+      // What it scrolled to is told when the reply is longer already.
+      await say('67890')
+      await paint()
+      expect(top()).toBe(700)
+    })
+
+    test('stays where the user reads, until they go back to the end', async () => {
+      const { say, paint, top, scrollTo } = await laidOut()
+      await say('1234567890')
+      await paint()
+      scrollTo(300)
+      await paint()
+      await say('1')
+      await paint()
+      expect(top()).toBe(300)
+
+      scrollTo(9999)
+      await paint()
+      await say('2')
+      await paint()
+      expect(top()).toBe(900)
+    })
+
+    test('the user going up stays there when a reply over the screen was drawn just before', async () => {
+      const { replies, draw, paint, top, scrollTo } = await laidOut()
+      let finish = () => {}
+      jest.spyOn(MarkdownRenderer, 'render').mockImplementationOnce(
+        (_app, text, el) =>
+          new Promise((resolve) => {
+            finish = () => {
+              el.textContent = text
+              resolve()
+            }
+          }),
+      )
+      replies(['123', '1234567890'])
+      await draw()
+      await paint()
+      await paint()
+      expect(top()).toBe(700)
+      finish()
+      await flush()
+      scrollTo(top() - 150)
+      await paint()
+      expect(top()).toBe(1000 - 150)
+    })
+
+    test('scrolls once for all the replies that are drawn together', async () => {
+      const { replies, draw, scrolls, paint, top } = await laidOut()
+      replies(Array.from({ length: 50 }, () => 'reply'))
+      await draw()
+      await paint()
+      expect(top()).toBe(50 * 500 - 300)
+      expect(scrolls()).toBeLessThanOrEqual(2)
+    })
+
+    test('follows the replies that take longer to draw than those before them', async () => {
+      const { replies, draw, paint, top } = await laidOut()
+      let count = 0
+      jest.spyOn(MarkdownRenderer, 'render').mockImplementation(async (_app, text, el) => {
+        for (let turns = count++; turns > 0; turns -= 1) await Promise.resolve()
+        el.textContent = text
+      })
+      replies(['reply', 'reply', 'reply', 'reply'])
+      await draw()
+      await paint()
+      expect(top()).toBe(4 * 500 - 300)
+    })
+  })
+
   test('a tool shows what it changes, and stays open when it is drawn again', async () => {
     const { client, el, draw } = await drawn()
     client.events.onUpdate({
@@ -93,6 +240,32 @@ describe('what was said', () => {
     await draw()
     expect(el.querySelector('.ai-chat__tool-status')?.classList.contains('is-completed')).toBe(true)
     expect(el.querySelector<HTMLDetailsElement>('details.ai-chat__tool')?.open).toBe(true)
+  })
+
+  test('what a reply made is below it once the reply is over, and says when it was written again', async () => {
+    const { chat, client, el, draw } = await drawn()
+    const write = (toolCallId: string, path: string) =>
+      client.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId, title: 'Write', kind: 'edit', status: 'completed', content: [{ type: 'diff', path, newText: 'x' }] })
+    const cards = () => Array.from(el.querySelectorAll('.ai-chat__products'), (group) => Array.from(group.querySelectorAll('.ai-product__text'), (row) => row.textContent))
+    write('1', 'Docs/Plan.md')
+    write('2', 'Docs/Plan.md')
+    write('3', '.taskchute/inbox/proposal.json')
+    client.say('Done')
+    await draw()
+    expect(cards()).toEqual([])
+    client.finish()
+    await flush()
+    await draw()
+    expect(cards()).toEqual([['PlanNote']])
+    expect(el.querySelector('.ai-chat__products')?.previousElementSibling?.querySelector('.ai-chat__reply')).not.toBeNull()
+
+    chat.send({ text: 'again', attachments: [] })
+    await flush()
+    write('4', 'Docs/Plan.md')
+    client.finish()
+    await flush()
+    await draw()
+    expect(cards()).toEqual([['PlanNote'], ['PlanNote · Updated, version 2']])
   })
 
   test('a permission is answered with its buttons, which are gone then', async () => {

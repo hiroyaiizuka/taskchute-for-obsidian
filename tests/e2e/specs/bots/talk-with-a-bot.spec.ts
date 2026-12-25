@@ -3,8 +3,9 @@ import path from "node:path"
 import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
-import { TASK, botView, makeBot, runNotes, runNow } from "../../helpers/bots"
-import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
+import { TASK, botView, createBot, makeBot, runNotes, runNow } from "../../helpers/bots"
+import { reply, writeFakeAgent, writes, type FakeStep } from "../../helpers/fakeAgent"
+import { createNotes } from "../../helpers/vault"
 
 test.use({ isolatedHome: true })
 
@@ -58,6 +59,49 @@ test("the schedule is changed in a chat, once the user says so on the card", asy
   expect(JSON.stringify(last[last.length - 1].params)).toContain("The user applied this change")
   await expect(chat(page).locator('[data-kind="user"]').last()).toHaveText("Thanks")
   await expect(card).toContainText("Changed to this")
+})
+
+test("what a Bot made is below its reply, and among its outputs", async ({ obsidian, home }, testInfo) => {
+  const { page, vaultDir } = obsidian
+  const publish = (toolCallId: string, input: object): FakeStep => ({
+    update: {
+      sessionUpdate: "tool_call",
+      toolCallId,
+      title: "Artifact",
+      kind: "other",
+      status: "completed",
+      rawInput: input,
+      content: [{ type: "content", content: { type: "text", text: "Published https://claude.ai/code/artifact/0a1b2c" } }],
+      _meta: { claudeCode: { toolName: "Artifact" } },
+    },
+  })
+  const agent = writeFakeAgent(home!, {
+    turns: [
+      [...writes(path.join(vaultDir, "Prices.md"), "10\n"), publish("p1", { title: "Compare the prices" }), reply("Here they are.")],
+      [publish("p2", {}), reply("Changed.")],
+    ],
+  })
+  await enableAiTasks(page, agent.cli)
+  await makeBot(page)
+  await startChat(page)
+  const say = async (text: string) => {
+    await chat(page).locator("textarea").fill(text)
+    await chat(page).locator("textarea").press("Enter")
+  }
+  await say("Compare them")
+  const products = chat(page).locator(".ai-chat__products")
+  await expect(products.locator(".ai-product")).toHaveText(["PricesNote", "Compare the pricesArtifact"])
+  await say("Change it")
+  await expect(products.last().locator(".ai-product")).toHaveText(["Compare the pricesArtifact · Updated, version 2"])
+
+  await botView(page).locator('.bot-view__tabs [data-tab="outputs"]').click()
+  const outputs = botView(page).locator(".bot-view__content .ai-product")
+  await expect(outputs).toHaveText([/^Compare the pricesArtifact · today/, /^PricesNote · today/])
+  await page.screenshot({ path: testInfo.outputPath("outputs.png") })
+  await outputs.last().click()
+  await expect
+    .poll(() => page.evaluate(() => (window.app.workspace as unknown as { getActiveFile(): { path: string } | null }).getActiveFile()?.path))
+    .toBe("Prices.md")
 })
 
 test("a Bot uses its tools for what the user asks, once the user allows it", async ({ obsidian, home }) => {
@@ -353,4 +397,44 @@ test("no agent starts before the user wants to talk, and the chats on the right 
   await right.locator("textarea").press("Enter")
   await expect(right.locator(".ai-chat__reply")).toHaveText("Hello.")
   await expect(middle.locator('[data-kind="user"]')).toHaveText("How are things?")
+})
+
+test("what is half written to a Bot is still there after a new chat on the right", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  await enableAiTasks(page, writeFakeAgent(home!).cli)
+  await makeBot(page)
+  await page.setViewportSize({ width: 1920, height: 900 })
+  const middle = botView(page).locator(".ai-chat")
+  const input = middle.locator("textarea")
+  await startChat(page)
+  await input.fill("Half written to the first one")
+  await middle.locator('input[type="file"]').setInputFiles({
+    name: "plan.png",
+    mimeType: "image/png",
+    buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"),
+  })
+  await expect(middle.getByRole("img", { name: "plan.png" })).toBeVisible()
+
+  await createNotes(page, { "Projects/Newsletter.md": "---\nstatus: in-progress\n---\n" })
+  await botView(page).getByRole("button", { name: "Create a bot" }).click()
+  await createBot(page, "Newsletter")
+  await expect(botView(page).locator(".bot-view__bot-name")).toHaveText("🤖 Newsletter")
+  // A chat with it begins by itself.
+  await expect(middle.locator('[data-kind="user"]')).toHaveText("Let’s settle your role")
+  await expect(input).toHaveValue("")
+
+  await page.evaluate(async () => {
+    const { workspace } = window.app as unknown as { workspace: { getRightLeaf(split: boolean): { setViewState(state: object): Promise<void> }; revealLeaf(leaf: object): Promise<void> } }
+    const leaf = workspace.getRightLeaf(false)
+    await leaf.setViewState({ type: "taskchute-ai-chat", active: true })
+    await workspace.revealLeaf(leaf)
+  })
+  const right = page.locator(".mod-right-split .ai-chat")
+  await right.locator(".ai-chat__list-nav").getByRole("button", { name: "New chat" }).click()
+  await expect(right.locator("textarea")).toHaveValue("")
+
+  await botView(page).locator(".bot-view__row", { hasText: "Course site" }).first().getByRole("button").first().click()
+  await expect(botView(page).locator(".bot-view__bot-name")).toHaveText("🤖 Course site")
+  await expect(input).toHaveValue("Half written to the first one")
+  await expect(middle.getByRole("img", { name: "plan.png" })).toBeVisible()
 })
