@@ -19,6 +19,8 @@ export type FakeStep =
   | { hold: string }
   /** Goes on at the time (ms) this file says, to the millisecond. Its last answer is sent once more when the file "again" is there. */
   | { at: string }
+  /** Answers for `ms`, one word every `every` ms, by the clock: w0w w1w ... */
+  | { stream: { ms: number; every: number } }
   /** Works until the turn is stopped. */
   | "until-stopped"
   /** The process ends in the middle of the turn, with `stderr` as its last words. */
@@ -89,7 +91,7 @@ const AGENT_SOURCE = String.raw`
 const fs = require("node:fs")
 const path = require("node:path")
 const { turns, answersTo, signedIn, steers, log, sessions, projects, models, quota, holdStart, startAt } = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
-const record = (entry) => fs.appendFileSync(log, JSON.stringify(entry) + "\n")
+const record = (entry) => fs.appendFileSync(log, JSON.stringify({ time: Date.now(), ...entry }) + "\n")
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n")
 record({
   method: "started",
@@ -178,6 +180,17 @@ if (process.argv.includes("login")) {
       if (step.hold) {
         const over = await Promise.race([stopped, fileThere(step.hold)])
         if (over) return over
+      }
+      if (step.stream) {
+        const { ms, every } = step.stream
+        const began = Date.now()
+        record({ method: "streaming", params: { began } })
+        for (let k = 0; k * every < ms; k++) {
+          const over = await Promise.race([stopped, new Promise((resolve) => setTimeout(resolve, Math.max(0, began + k * every - Date.now())))])
+          if (over) return over
+          send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "w" + k + "w " } } } })
+        }
+        await new Promise((resolve) => setTimeout(resolve, Math.max(0, began + ms - Date.now())))
       }
       if (step.at) {
         const over = await Promise.race([stopped, timeIn(step.at)])
