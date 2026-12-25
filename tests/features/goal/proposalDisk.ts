@@ -73,7 +73,7 @@ export function proposalDisk(kind: 'project' | 'goal') {
       read: async (f: TFile) => files.get(f.path)!,
       process: async (f: TFile, change: (raw: string) => string) => {
         const next = change(files.get(f.path)!)
-        await hook.on?.({ op: 'process', path: f.path, text: next })
+        if (hook.on) await hook.on({ op: 'process', path: f.path, text: next }) // Otherwise in one go, as in Obsidian.
         files.set(f.path, next)
       },
     },

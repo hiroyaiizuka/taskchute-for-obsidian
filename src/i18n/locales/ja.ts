@@ -93,6 +93,10 @@ export const ja = {
       enable: "AIタスクを有効化",
       enableDesc:
         `AI（${CLAUDE_CODE_NAME} / Codex / Cursor / Antigravity）にタスクを頼み、AI 実行ペインのチャットに表示します（デスクトップ専用）。`,
+      installerOldName: "Obsidian のインストーラーが古くなっています",
+      installerOldDesc:
+        "設定を閉じたときに、AI の返事の一部が抜けたり、返事が止まったりすることがあります。アプリの中の更新だけでは直りません。Obsidian の公式サイトから新しいインストーラーをダウンロードして、入れ直してください。今の Obsidian を先に消す必要はありません。",
+      installerDownload: "ダウンロードのページを開く",
       enabledAgentsName: "使う AI",
       enabledAgentsDesc:
         "オンにした AI だけがタスク追加やゴールの選択肢に出ます。各 AI のモデルと思考量を設定できます。場所は自動で見つからないときだけ指定します。",
@@ -466,6 +470,8 @@ export const ja = {
         binaryNotFound:
           "AI CLIが見つかりません: {host}。インストール状態とPATHを確認し、独自の配置だけ詳細設定の予備パスを使用してください。",
         alreadyRunning: "このタスクのAI実行はすでに進行中です。",
+        earlierChatOpen:
+          "「{name}」は始めていません。前の日の会話が開いたままです。終わっていたら × で閉じて、もう一度 ▶ を押してください。",
         startFailed: "AI実行の開始に失敗しました: {message}",
         followUpFailed: "フォローアップの送信に失敗しました: {message}",
         sessionUnavailable: "この実行には再開できるセッションがありません。",
@@ -1672,7 +1678,8 @@ export const ja = {
     roomFailed: "プロジェクトの AI フォルダーを用意できませんでしたが、このまま始めます。",
     existingFolderHint: "同じ名前のフォルダーにあった指示です。保存するとこのプロジェクトに結び付きます。",
     existingLinkedFolderHint: "{path} にあった指示です。保存するとこのプロジェクトに結び付きます。",
-    changedExternally: "AGENTS.md がこの画面の外で変更されたため、上書きせずに保存を止めました。編集画面を開き直してください。",
+    changedExternally: "AGENTS.md がこの画面の外で変更されたため、何も保存していません。書いた文はこの画面に残っています。コピーしてから開き直すと、最新の内容を見られます。",
+    readFailed: "AI への指示を読み込めませんでした。ここで保存しても、指示は元のまま残ります。開き直すと、もう一度読み込みます。",
   },
   // LEV-422: 会話でわかったことを、プロジェクトの MEMORY.md に足す。
   projectMemory: {
@@ -1887,6 +1894,7 @@ export const ja = {
     stop: "停止",
     sendLater: "あとで送る",
     sendNow: "今すぐ送る",
+    held: "未送信",
     edit: "編集",
     remove: "外す",
     add: "追加",

@@ -1,7 +1,6 @@
 import { TFile } from 'obsidian'
 
 import {
-  AiRunAlreadyActiveError,
   AiTaskManager,
   INTERRUPTED_RUN_ERROR_MESSAGE,
   type AiTaskManagerDeps,
@@ -150,9 +149,6 @@ describe('AiTaskManager persisted session restore', () => {
       terminalSessionId: 'restored-run',
     })
     expect(manager.getRun('restored-run')?.transcriptPath).toBeUndefined()
-    expect(
-      manager.claimInterruptedTaskStateReconciliation('restored-run'),
-    ).toBe(false)
 
     captured.callbacks?.onAttached?.(4242, '/tmp/broker-confirmed-transcript')
     captured.callbacks?.onData('broker replay\r\n')
@@ -241,9 +237,6 @@ describe('AiTaskManager persisted session restore', () => {
     expect(manager.getRun('restored-run')?.terminalSessionId).toBeUndefined()
     expect(manager.getRun('restored-run')?.transcriptPath).toBeUndefined()
     expect(readAndDeleteFile).not.toHaveBeenCalled()
-    expect(
-      manager.claimInterruptedTaskStateReconciliation('restored-run'),
-    ).toBe(true)
     const chunks: string[] = []
     manager.onTerminalData('restored-run', (chunk) => chunks.push(chunk))
     expect(chunks.join('')).toContain('restored terminal')
@@ -398,18 +391,15 @@ describe('AiTaskManager persisted session restore', () => {
     expect(record?.pid).toBeUndefined()
     expect(record?.transcriptPath).toBeUndefined()
     expect(manager.getActiveRunForTask('TaskChute/Task/AI task.md')).toBeUndefined()
-    expect(manager.hasTaskRunLifecycle('TaskChute/Task/AI task.md')).toBe(true)
+    expect(manager.hasTaskRunLifecycle('TaskChute/Task/AI task.md')).toBe(false)
 
     const chunks: string[] = []
     manager.onTerminalData('restored-run', (chunk) => chunks.push(chunk))
     expect(chunks.join('')).toContain('restored terminal')
 
-    expect(manager.claimInterruptedTaskStateReconciliation('restored-run')).toBe(true)
-    expect(manager.claimInterruptedTaskStateReconciliation('restored-run')).toBe(false)
     expect(deps.sessionState.saveNow).toHaveBeenCalledWith([
       expect.objectContaining({
         record: expect.objectContaining({ status: 'interrupted' }),
-        needsTaskStateReconciliation: true,
       }),
     ])
   })
@@ -467,90 +457,7 @@ describe('AiTaskManager persisted session restore', () => {
     expect(record?.terminalLabel).toBeUndefined()
   })
 
-  test('shares one interrupted timer repair promise with every mounted view', async () => {
-    const deps = createDeps([restoredSnapshot()])
-    const manager = new AiTaskManager(deps)
-    let finishRepair: () => void = () => undefined
-    const repair = jest.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          finishRepair = resolve
-        }),
-    )
-
-    const first = manager.coordinateInterruptedTaskStateReconciliation(
-      'restored-run',
-      { instanceId: 'timer-instance', timerStartedAt: 500 },
-      repair,
-    )
-    const second = manager.coordinateInterruptedTaskStateReconciliation(
-      'restored-run',
-      { instanceId: 'timer-instance', timerStartedAt: 500 },
-      repair,
-    )
-    await Promise.resolve()
-
-    expect(repair).toHaveBeenCalledTimes(1)
-    expect(manager.hasTaskRunLifecycle('TaskChute/Task/AI task.md')).toBe(true)
-    await expect(manager.startRun(makeTaskFile())).rejects.toBeInstanceOf(
-      AiRunAlreadyActiveError,
-    )
-
-    finishRepair()
-    await expect(Promise.all([first, second])).resolves.toEqual([true, true])
-    expect(manager.hasTaskRunLifecycle('TaskChute/Task/AI task.md')).toBe(false)
-
-    const lateRepair = jest.fn(async () => undefined)
-    await expect(
-      manager.coordinateInterruptedTaskStateReconciliation(
-        'restored-run',
-        { instanceId: 'timer-instance', timerStartedAt: 500 },
-        lateRepair,
-      ),
-    ).resolves.toBe(true)
-    expect(lateRepair).not.toHaveBeenCalled()
-    const newTimerRepair = jest.fn(async () => undefined)
-    const restoredEndedAt = manager.getRun('restored-run')?.endedAt
-    if (restoredEndedAt === undefined) throw new Error('missing restored cutoff')
-    await expect(
-      manager.coordinateInterruptedTaskStateReconciliation(
-        'restored-run',
-        {
-          instanceId: 'timer-instance',
-          timerStartedAt: restoredEndedAt + 1,
-        },
-        newTimerRepair,
-      ),
-    ).resolves.toBe(false)
-    expect(newTimerRepair).not.toHaveBeenCalled()
-    await expect(manager.startRun(makeTaskFile())).rejects.not.toBeInstanceOf(
-      AiRunAlreadyActiveError,
-    )
-  })
-
-  test('keeps the reconciliation marker across repeated reloads without a mounted view', () => {
-    const firstDeps = createDeps([restoredSnapshot()])
-    new AiTaskManager(firstDeps)
-    const persisted = (firstDeps.sessionState.saveNow as jest.Mock).mock
-      .calls[0]?.[0] as AiRunSessionSnapshot[]
-
-    const secondDeps = createDeps(persisted)
-    const secondManager = new AiTaskManager(secondDeps)
-
-    expect(secondManager.getRun('restored-run')?.status).toBe('interrupted')
-    expect(
-      secondManager.claimInterruptedTaskStateReconciliation('restored-run'),
-    ).toBe(true)
-    secondManager.completeInterruptedTaskStateReconciliation('restored-run')
-    expect(
-      secondManager.hasTaskRunLifecycle('TaskChute/Task/AI task.md'),
-    ).toBe(false)
-    expect(secondDeps.sessionState.saveNow).toHaveBeenLastCalledWith([
-      expect.not.objectContaining({ needsTaskStateReconciliation: true }),
-    ])
-  })
-
-  test('keeps a completed run completed and does not request timer reconciliation', () => {
+  test('keeps a completed run completed', () => {
     const finished = restoredSnapshot({
       record: {
         ...restoredSnapshot().record,
@@ -564,7 +471,6 @@ describe('AiTaskManager persisted session restore', () => {
 
     expect(manager.getRun('restored-run')?.status).toBe('succeeded')
     expect(manager.hasTaskRunLifecycle('TaskChute/Task/AI task.md')).toBe(false)
-    expect(manager.claimInterruptedTaskStateReconciliation('restored-run')).toBe(false)
     // No active status needed normalization, so construction is read-only.
     expect(deps.sessionState.saveNow).not.toHaveBeenCalled()
   })

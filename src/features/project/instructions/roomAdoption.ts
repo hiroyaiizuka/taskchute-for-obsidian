@@ -21,7 +21,7 @@ export interface UnlinkedRoomInstructions {
   fromBrokenLink: boolean
 }
 
-/** Thrown when an unlinked AGENTS.md changed outside the edit dialog before saving. */
+/** Thrown when AGENTS.md changed outside the edit dialog before saving. */
 export class InstructionsChangedError extends Error {
   readonly name = 'InstructionsChangedError'
 }

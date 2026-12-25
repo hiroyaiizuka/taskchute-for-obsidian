@@ -52,7 +52,11 @@ const KEPT: readonly (readonly Step[])[] = [
   ['row:b', 'put', 'x:1'],
   ['row:b', 'term:plain', 'tab:0', 'put'],
   ['row:a', 'write', 'row:b', 'write', 'tab:0', 'send', 'tab:1', 'send', 'reply'],
-  ['new', 'write', 'send', 'x:0', 'reply', 'row:live', 'write', 'send', 'reply'],
+  ['new', 'write', 'send', 'list', 'reply', 'row:live', 'write', 'send', 'reply'],
+  ['new', 'write', 'send', 'x:0', 'no', 'reply', 'write', 'send', 'x:0', 'yes'],
+  ['new', 'write', 'send', 'agent ends', 'x:0', 'yes'],
+  ['new', 'write', 'send', 'reload', 'row:live', 'x:0'],
+  ['row:b', 'row:a', 'write', '~send', 'x:1', 'yes', 'disk', 'row:a', 'send', 'reply'],
   ['new', 'write', 'send', 'agent ends', 'write', 'row:a', 'tab:0', 'card:go on', 'reply', 'send'],
   ['new', 'write', 'send', 'agent ends', 'card:list'],
   ['new', 'write', 'send', 'reload', 'row:live', 'write', 'send', 'reply'],
@@ -71,6 +75,9 @@ const KEPT: readonly (readonly Step[])[] = [
   ['middle', 'past', 'past:first', 'write', 'new', 'write', 'tab:0', 'send', 'reply', 'tab:1', 'new:codex', 'send'],
   ['row:a', 'write', 'middle', 'past', 'past:first', 'write', 'put', 'pane:other', 'enter', 'tab:0', 'send', 'reply'],
   ['middle', 'past', 'past:first', 'put', 'reload', 'close', 'middle', 'write', 'send'],
+  // The chat that is to come on screen ends before it does: what is being written stays where it is.
+  ['new', 'write', '~new:course', 'middle', 'new', 'disk'],
+  ['middle', 'new', 'pane:other', 'bot', 'new:codex', 'pane:other', 'past', 'past:first', 'tab:0', 'write', '~new:codex', '~tab:1', 'pane:other', 'new:course', 'disk', 'disk'],
 ]
 
 const env = (name: string, otherwise: number): number => Number(process.env[`CHAT_TABS_${name}`] ?? otherwise)
@@ -84,14 +91,15 @@ const known = new Set(process.env.CHAT_TABS_KNOWN === 'none' ? [] : KNOWN.map(({
 const FAMILIES: Record<string, { first: Step[]; actions: Step[] }> = {
   'what was pressed last': { first: ['row:b'], actions: ['~row:a', '~tab:0', '~new:course', 'term', 'list', 'disk', 'disk:last'] },
   'what is being written': { first: ['new', 'write'], actions: ['row:a', 'new:codex', 'new:course', 'row:far', 'tab:0', 'write', 'term'] },
-  'a message that is sent late': { first: ['row:a', 'write', '~send'], actions: ['term', 'row:b', 'tab:0', 'write', 'x:0', 'disk', 'disk:no'] },
+  'a message that is sent late': { first: ['row:a', 'write', '~send'], actions: ['term', 'row:b', 'tab:0', 'write', 'x:0', 'yes', 'disk', 'disk:no'] },
   'chats that are only looked at': { first: ['row:a'], actions: ['row:b', 'tab:0', 'x:1', 'close', 'open', 'list'] },
   'commands for a terminal': { first: ['row:b', 'term:plain'], actions: ['tab:0', 'put', 'row:a', '!sleep', 'enter', 'program ends'] },
   'terminals that end': { first: ['row:a', 'term:lingers', 'sleep', 'wait'], actions: ['x:1', 'yes', 'no', 'tab:0', 'put', 'program ends', 'exit', 'reload'] },
   'chats in the middle and on the right': { first: ['new', 'write', 'row:a', 'write', 'middle'], actions: ['new', 'write', 'pane:other', 'new:course', 'tab:0', 'x:0', 'send'] },
   'a chat with the Bot in both': { first: ['middle', 'new', 'write', 'open', 'bot'], actions: ['write', 'send', 'pane:other', 'new', 'new:codex', 'tab:0', 'x:0'] },
+  'back to an empty chat with the Bot': { first: ['middle', 'new', 'pane:other', 'bot', 'new:codex', 'pane:other', 'write', '~new:codex'], actions: ['write', 'new', 'tab:0', '~new:codex', 'disk'] },
   'commands of the middle': { first: ['row:a', 'write', 'middle', 'past', 'past:first'], actions: ['put', 'write', 'pane:other', 'tab:0', 'term', 'new', 'close'] },
-  'AIs that go on': { first: ['new', 'write', 'send'], actions: ['reply', 'x:0', 'row:live', 'row:close', 'yes', 'row:b', 'close', 'open'] },
+  'AIs that go on until they are closed': { first: ['new', 'write', 'send'], actions: ['reply', 'x:0', 'row:live', 'row:close', 'yes', 'row:b', 'close', 'open'] },
 }
 
 const later = window.setTimeout.bind(window)

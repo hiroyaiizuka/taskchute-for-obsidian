@@ -90,6 +90,7 @@ export class ChatMessages extends Component {
   private readonly products = new Map<number, { el: HTMLElement; drawn: string }>()
   private readonly unfolded = new Set<number>()
   private atEnd = true
+  private willFollow = false
 
   constructor(
     parent: HTMLElement,
@@ -130,6 +131,16 @@ export class ChatMessages extends Component {
   /** Shows the end, unless the user is reading further up. */
   follow(): void {
     if (this.atEnd) this.el.scrollTop = this.el.scrollHeight
+  }
+
+  /** Once for all the replies drawn together, as each follow() lays the chat out again; still before the user can scroll. */
+  private followSoon(): void {
+    if (this.willFollow) return
+    this.willFollow = true
+    window.queueMicrotask(() => {
+      this.willFollow = false
+      this.follow()
+    })
   }
 
   showEnd(): void {
@@ -263,7 +274,7 @@ export class ChatMessages extends Component {
         this.terminalButton(pre)
       }
       body.replaceChildren(...Array.from(next.childNodes))
-      this.follow()
+      this.followSoon()
     })
   }
 

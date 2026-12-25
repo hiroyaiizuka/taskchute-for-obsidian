@@ -181,6 +181,17 @@ export const PTY_SUPERVISOR =
   'trap "trap - HUP TERM; kill -9 0" HUP TERM; ' +
   'exec 7<&0; "$0" "$@" <&7 7<&- & child=$!; exec 7<&-; wait "$child"'
 
+/**
+ * A shell starts what it runs with `&` with SIGINT ignored, and bash hands that
+ * on: Ctrl+C stopped nothing in a bash terminal (LEV-579). bash and dash cannot
+ * undo it themselves, so a program that can does, and becomes the shell.
+ */
+const MACOS_DEFAULT_SIGINT = `/bin/zsh -fc 'trap - INT; exec "$0" "$@"'`
+/** Empty where env cannot do it (coreutils before 8.31, busybox). */
+const LINUX_DEFAULT_SIGINT =
+  '_taskchute_sigint="/usr/bin/env --default-signal=INT"; ' +
+  '$_taskchute_sigint true 2>/dev/null || _taskchute_sigint='
+
 /** Names makeTempFilePath tries before giving up on taken ones */
 const MAX_TEMP_FILE_ATTEMPTS = 8
 
@@ -1942,7 +1953,7 @@ export class NodeProcessGateway implements ProcessGateway, WorkspaceFileGateway 
           '-c',
           wrap(
             `TASKCHUTE_AI_TTY_PATH="$0.tty" /usr/bin/script -q -F "$0" ` +
-              `/bin/sh -c '${ptyPreamble}; ${ptySupervisor}' "$@"`,
+              `/bin/sh -c '${ptyPreamble}; ${ptySupervisor}' ${MACOS_DEFAULT_SIGINT} "$@"`,
             'cat',
           ),
           request.transcriptPath,
@@ -1982,8 +1993,8 @@ export class NodeProcessGateway implements ProcessGateway, WorkspaceFileGateway 
             'TASKCHUTE_ORIGINAL_SHELL=${SHELL-}; export TASKCHUTE_ORIGINAL_SHELL; ' +
               'TASKCHUTE_AI_TTY_PATH="$0.tty" SHELL=/bin/sh /usr/bin/script -qefc ' +
               `${shellQuote(
-                `${restoreShell}; ${ptyPreamble}; ` +
-                  ptySupervisor.replace('"$0" "$@"', execCommand),
+                `${restoreShell}; ${ptyPreamble}; ${LINUX_DEFAULT_SIGINT}; ` +
+                  ptySupervisor.replace('"$0" "$@"', `$_taskchute_sigint ${execCommand}`),
               )} "$0"`,
             LINUX_STDIN_PUMP,
           ),

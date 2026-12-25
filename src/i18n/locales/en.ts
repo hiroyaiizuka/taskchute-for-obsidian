@@ -95,6 +95,10 @@ export const en = {
       enable: "Enable AI tasks",
       enableDesc:
         "Hand tasks to an AI (Claude Code, Codex, Cursor, or Antigravity) and chat with it in the AI run pane (desktop only).",
+      installerOldName: "Your Obsidian installer is out of date",
+      installerOldDesc:
+        "When you close the settings, part of an AI's reply can go missing, or the reply can stop. Updating inside the app does not fix this. Download the latest installer from the Obsidian website and run it. You do not need to uninstall Obsidian first.",
+      installerDownload: "Open the download page",
       enabledAgentsName: "Enabled AI agents",
       enabledAgentsDesc:
         "Choose the model and effort for each agent. Only enabled agents appear in task and goal menus. Set a location only when it is not found automatically.",
@@ -472,6 +476,8 @@ export const en = {
         binaryNotFound:
           "AI CLI was not found: {host}. Install it or check PATH; use the advanced path fallback only for a custom location.",
         alreadyRunning: "An AI run is already in progress for this task.",
+        earlierChatOpen:
+          '"{name}" was not started. Its chat from an earlier day is still open. If you are done with it, close it with × and press ▶ again.',
         startFailed: "Failed to start AI run: {message}",
         followUpFailed: "Failed to send follow-up: {message}",
         sessionUnavailable: "This run has no session to resume.",
@@ -1676,7 +1682,8 @@ export const en = {
     roomFailed: "Could not prepare the project AI folder. Starting the session anyway.",
     existingFolderHint: "Found in a folder with the same name. Saving links it to this project.",
     existingLinkedFolderHint: "Found in {path}. Saving links it to this project.",
-    changedExternally: "AGENTS.md was changed outside this dialog. Reopen to see the latest text without overwriting it.",
+    changedExternally: "AGENTS.md was changed outside this dialog, so nothing was saved. What you wrote is still here. Copy it, then open this again to see the latest text.",
+    readFailed: "Could not read the AI instructions. Saving here leaves them as they are. To try again, open this again.",
   },
   // LEV-422: what was learned in a chat, added to the project's MEMORY.md.
   projectMemory: {
@@ -1891,6 +1898,7 @@ export const en = {
     stop: "Stop",
     sendLater: "Send later",
     sendNow: "Send now",
+    held: "Not sent",
     edit: "Edit",
     remove: "Remove",
     add: "Add",
