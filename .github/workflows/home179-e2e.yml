@@ -7,15 +7,15 @@ permissions:
   contents: read
 jobs:
   obsidian:
-    name: full suite ${{ matrix.shard }} of 2
+    name: full suite ${{ matrix.shard }} of 4
     runs-on: ubuntu-latest
     timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     env:
-      SUBJECT: 47a9b0dd3a1b7246d57f398c610e8bbef1794773
+      SUBJECT: c4c3f0dee42c311150527c5ce57fa188959888d0
       SHARD: ${{ matrix.shard }}
       TZ: Asia/Tokyo
     steps:
@@ -48,7 +48,7 @@ jobs:
           export TASKCHUTE_E2E_SKIP_BUILD=1
           npm run build
           export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/results.json"
-          xvfb-run -a npm run test:e2e -- --shard="$SHARD/2" --reporter=list,json |& tee e2e.log
+          xvfb-run -a npm run test:e2e -- --shard="$SHARD/4" --reporter=list,json |& tee e2e.log
       - uses: actions/upload-artifact@v7
         if: always()
         with:
