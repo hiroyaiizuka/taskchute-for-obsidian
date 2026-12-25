@@ -38,7 +38,7 @@ Preconditions: no spec runs the real `tco`. One writes files the way it does, on
 - **Not covered yet: a human task started or stopped from outside.** No spec writes its timer or log entry and looks at the row or the log. The closest, `specs/ai-pane/stop-one-row-of-note.spec.ts`, adds an AI task's timer to `running-task.json` and sees it after going to that day.
 - **Not covered yet: the log after `stop-timer`.** The specs check the answer, the timers and, for `stop-run-timer`, the row.
 - **Not covered yet: the rest of the ledger.** No spec sees `waiting`, looks for names that must not be in it, opens the vault twice, or makes the file impossible to write.
-- **Not covered yet: the rest of the requests.** No spec opens a real link through the system, closes a finished tab, names a run to `stop-ai`, or gets `ambiguous` with two AI tasks running.
+- **Not covered yet: the rest of the requests.** No spec opens a real link through the system, closes a finished tab, names a run to `stop-ai`, or gets `ambiguous` with two AI tasks running. None sends one after Obsidian closed on a running AI task. In the code `close-ai-tabs` then leaves the timer on, and a timer of another day does not hold back `start-ai`.
 - **Not covered yet: one note renamed on the disk.** Only a folder is. The rename of a single note is done in Obsidian.
 
 ## Gotchas
