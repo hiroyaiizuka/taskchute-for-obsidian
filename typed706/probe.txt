@@ -1,0 +1,88 @@
+import fs from "node:fs"
+import { expect, test } from "../../fixtures"
+import { TASK_FOLDER, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
+import { NoonClock } from "../../helpers/noonClock"
+import { createNotes } from "../../helpers/vault"
+
+const TASK = `${TASK_FOLDER}/Morning briefing.md`
+const DAYS = 12
+
+interface Row { state: string; instanceId: string; task: { path: string } }
+interface View {
+  taskInstances: Row[]
+  runningTasksService: { loadAll(): Promise<{ date: string }[]> }
+  taskReloadCoordinator: { reloadTasksAndRestore(options?: unknown): Promise<void> }
+  taskTimeController: { transitionToRunningWithStart(row: Row, start: string): Promise<void>; host: { canStart(row: Row): Promise<boolean> } }
+}
+
+// Each day the start time is typed while the chat of the day before waits. On the last two days the list is loaded meanwhile.
+test("typed start times", async ({ obsidian, home }) => {
+  test.setTimeout(600_000)
+  const { page } = obsidian
+  const clock = new NoonClock()
+  await clock.set(page)
+  const agent = writeFakeAgent(home!, { turns: [[reply("Three things today.")]] })
+  await enableAiTasks(page, agent.cli)
+  await createNotes(page, {
+    [TASK]: ["---", "tags: [task]", "isRoutine: true", "routine_type: daily", "routine_interval: 1", "routine_enabled: true",
+      `routine_start: "${await todayKey(page)}"`, "ai_task: true", "ai_task_host: claude", "---", "", "## Prompt", "", "Brief me.", ""].join("\n"),
+  })
+  await openTaskChute(page)
+  await taskRow(page, TASK).locator(".play-stop-button").click()
+  await expect.poll(() => agent.messages().length, { timeout: 30_000 }).toBe(1)
+  await expect(page.locator(".ai-chat__reply").last()).toHaveText("Three things today.", { timeout: 20_000 })
+  const seen: unknown[] = []
+  for (let day = 1; day <= DAYS; day += 1) {
+    await clock.set(page, { days: day })
+    await page.locator(".taskchute-view-root .date-nav-arrow").last().click()
+    await expect.poll(() => rowState(taskRow(page, TASK)), { timeout: 20_000 }).toBe("idle")
+    await page.waitForTimeout(1500)
+    const isForced = day > DAYS - 2
+    const got = await page.evaluate(async ([path, forced]) => {
+      const { view } = (window.app.workspace as unknown as { getLeavesOfType(type: string): { view: unknown }[] }).getLeavesOfType("taskchute-view")[0] as { view: View }
+      const row = view.taskInstances.find((one) => one.task.path === path)!
+      const coordinator = view.taskReloadCoordinator
+      const { host } = view.taskTimeController
+      const load = coordinator.reloadTasksAndRestore.bind(coordinator)
+      const can = host.canStart
+      let from = 0
+      const reloads: { at: number; took: number }[] = []
+      coordinator.reloadTasksAndRestore = async (options) => {
+        const at = performance.now()
+        await load(options)
+        reloads.push({ at: Math.round(at - from), took: Math.round(performance.now() - at) })
+      }
+      let canStartMs = -1
+      host.canStart = async (one) => {
+        const at = performance.now()
+        const answer = await can(one)
+        canStartMs = Math.round(performance.now() - at)
+        return answer
+      }
+      from = performance.now()
+      const typed = view.taskTimeController.transitionToRunningWithStart(row, "08:00")
+      if (forced) void coordinator.reloadTasksAndRestore({ runBoundaryCheck: false })
+      await typed
+      const typedMs = Math.round(performance.now() - from)
+      await new Promise((done) => setTimeout(done, 3000))
+      coordinator.reloadTasksAndRestore = load
+      host.canStart = can
+      const now = view.taskInstances.find((one) => one.instanceId === row.instanceId)
+      return { canStartMs, typedMs, reloads, isSameRow: now === row, state: now?.state, timers: (await view.runningTasksService.loadAll()).map(({ date }) => date) }
+    }, [TASK, isForced] as const)
+    await expect.poll(() => agent.messages().length, { timeout: 30_000 }).toBe(day + 1)
+    const shown = await rowState(taskRow(page, TASK))
+    seen.push({ day, isForced, today: await todayKey(page), ...got, shown })
+    console.log(`TYPED ${JSON.stringify(seen.at(-1))}`)
+    if (isForced) {
+      await page.screenshot({ path: `${process.env.PROOF}/forced-${day}.png` })
+      // Brings the row and its timer together for the next day.
+      await page.evaluate(() => (window.app.workspace as unknown as { getLeavesOfType(type: string): { view: unknown }[] }).getLeavesOfType("taskchute-view")
+        .map(({ view }) => (view as View).taskReloadCoordinator.reloadTasksAndRestore({})).at(0))
+    }
+    await page.waitForTimeout(1500)
+  }
+  fs.writeFileSync(`${process.env.PROOF}/seen.json`, JSON.stringify(seen, null, 1))
+  expect(seen).toHaveLength(DAYS)
+})
