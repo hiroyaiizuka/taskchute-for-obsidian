@@ -65,7 +65,7 @@ for (const suite of JSON.parse(stdout).suites) collect(suite, [])
 
 for (const file of [path.join(here, "SKILL.md"), ...["README.md", ...files].map((name) => path.join(features, name))]) {
   const text = fs.readFileSync(file, "utf8")
-  const links = [...text.matchAll(/\]\((\.[^)#]+)[^)]*\)/g)].map((match) => match[1])
+  const links = [...text.matchAll(/\]\((?!https?:|#)([^)#]+)[^)]*\)/g)].map((match) => match[1])
   for (const link of links) if (!fs.existsSync(path.resolve(file, "..", link))) problems.push(`${path.basename(file)}: broken link ${link}`)
   for (const [spec] of text.matchAll(/specs\/[\w./-]+\.spec\.ts/g)) if (!titles.has(spec)) problems.push(`${path.basename(file)}: no such spec: ${spec}`)
 }

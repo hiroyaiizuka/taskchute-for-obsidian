@@ -180,6 +180,16 @@ describe('what is written of a chat', () => {
     expect(store.list()[0].artifacts).toEqual([{ url: 'https://claude.ai/code/artifact/Ab-1', title: 'Prices', at: expect.any(Number) as number }])
   })
 
+  test('the title stays when the page is changed from its file', async () => {
+    const { store, client } = await setUp()
+    publish(client, '1', { file_path: '/tmp/test.html', title: 'Prices' })
+    publish(client, '2', { file_path: '/tmp/test.html', edits: [] })
+    await settle()
+    publish(client, '3', { file_path: '/tmp/test.html', edits: [] })
+    await settle()
+    expect(store.list()[0].artifacts).toMatchObject([{ title: 'Prices' }])
+  })
+
   test('a chat with a Bot is kept once it made something, with the Bot instead of a project', async () => {
     const { store, edit } = await setUp({ project: undefined, bot: 'TaskChute/Bots/Manager' })
     expect(store.list()).toEqual([])

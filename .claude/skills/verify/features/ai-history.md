@@ -16,7 +16,8 @@ A person finds every chat with an AI in one list, those going on and the past on
 - Run the command `Open AI chats`. The list opens in the right sidebar on `All`. Without AI there is only the notice `Turn on AI tasks to chat with an AI.`
 - Once opened, the list stays in the right sidebar as the tab `AI chats`. In a narrow pane, press `Back to the list` in an open chat.
 - Press `Talk` at the top of the [project screen](./project-screen.md). It opens a new chat of that project.
-- Over the list: `New chat`, `Search`, `Archive` and two tabs. The first has the name of the screen beside the list, such as `Today's tasks` or `📁 <project>`, and the second is `All`. Without a TaskChute screen there are no tabs.
+- Over the list: `New chat`, `Search`, `Archive` and two tabs. The first has the name of the screen beside the list, such as `Today's tasks` or `📁 <project>`, and the second is `All`. There are no tabs without a TaskChute screen, or beside a Bot in the `Command center`.
+- Under the first tab, `New chat` starts one in the project of that screen, if it shows one.
 - Under `All`, `New chat` starts one in no project. The ＋ (`New chat`) beside `Projects` asks for a project, the ＋ beside a project's name starts one there, and the ＋ beside a goal's name asks for `Brainstorm` or `Advance`.
 - On a row: click it to open the chat. A chat going on has `Stop and close`, a past one `Archive` or `Take out of the archive`.
 - A task card on the project screen opens the chats of its task. Past chats with a Bot are also on [its own screen](./bots.md).
@@ -37,6 +38,7 @@ Preconditions: each spec has a home folder of its own, puts the synthetic Claude
 - **Not covered yet: the ＋ beside a project's name, `Past 2 weeks` and `Older`, and more than 50 chats under `Sessions`.** The specs use the `New chat` over the list, the ＋ beside `Projects` and the ＋ beside a goal.
 - **Not covered yet: what stays after Obsidian reloads.** No spec looks at the archive or at folded projects after a reload.
 - **Not covered yet: when something is missing.** No spec opens a chat whose file or folder is gone, runs the command without AI, or presses `Cancel` in the dialog of `Stop and close`.
+- **Not covered yet: the heading `Tasks`.** No spec looks under `All` for the chat of a task without a project or goal.
 - **Not covered yet: the screen's tab beside the goals, the goal tree, the project board and a past day.** The specs stay on the project screen and today's list.
 
 ## Gotchas

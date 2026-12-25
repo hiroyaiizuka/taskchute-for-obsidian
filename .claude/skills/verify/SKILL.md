@@ -76,4 +76,4 @@ node .claude/skills/verify/check-map.mjs --commands   # list each file's command
 node .claude/skills/verify/check-map.mjs --gaps       # list what no test covers yet
 ```
 
-Run it after you rename a test, move a spec or edit the map.
+Run it after you add, rename or remove a test, move a spec or edit the map.
