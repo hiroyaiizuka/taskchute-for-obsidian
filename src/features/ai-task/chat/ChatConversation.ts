@@ -51,8 +51,8 @@ export type ChatPhase =
   | { kind: 'signIn'; methods: readonly AcpSignInMethod[]; state: 'choosing' | 'inBrowser' | 'checking'; problem?: SignInProblem }
   | { kind: 'idle' }
   | { kind: 'working' }
-  /** The agent's process ended by itself. */
-  | { kind: 'interrupted'; message: string }
+  /** The agent's process ended by itself; without a message, the user stopped it while it started. */
+  | { kind: 'interrupted'; message?: string }
   /** The conversation is over; nothing can be sent to it. */
   | { kind: 'ended' }
 
@@ -179,6 +179,12 @@ export class ChatConversation {
     return this.questions.size > 0 || this.phase_.kind === 'signIn' || this.phase_.kind === 'setup' || this.phase_.kind === 'interrupted'
   }
 
+  /** Whether it answers something the user sent, or starts to. */
+  get canStop(): boolean {
+    if (this.phase_.kind === 'opening') return this.unsent !== null || this.queue_.some(({ isHeld }) => !isHeld)
+    return this.phase_.kind === 'working'
+  }
+
   onChange(listener: () => void): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
@@ -294,9 +300,17 @@ export class ChatConversation {
     if (unread.length > 0) this.mention(`Before stopping you, the user also wrote this, which you may not have read:\n${unread.join('\n')}`)
   }
 
-  /** Stops the reply that is being written; the conversation goes on. */
+  /** Stops the reply that is being written; the conversation goes on. One that starts is started again by `goOn`. */
   stopReply(): void {
-    if (this.phase_.kind !== 'working') return
+    if (!this.canStop) return
+    if (this.phase_.kind === 'opening') {
+      this.leaveClient()
+      // Only the first message goes out by itself then.
+      const first = this.unsent ?? this.queue_.find(({ isHeld }) => !isHeld)
+      this.queue_ = this.queue_.map((draft) => ({ ...draft, isHeld: draft !== first }))
+      this.setPhase({ kind: 'interrupted' })
+      return
+    }
     this.holdQueue()
     this.client?.cancelTurn()
   }
@@ -376,6 +390,8 @@ export class ChatConversation {
     this.leaveClient()
     this.transcript.failOpenTools()
     this.holdQueue()
+    // An agent does not keep a conversation in which nothing was said.
+    if (this.isBlank) this.sessionId_ = undefined
     this.setPhase({ kind: 'ended' })
   }
 

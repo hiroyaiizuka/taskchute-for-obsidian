@@ -4,7 +4,7 @@ import { getEnabledAiHosts } from '@/features/ai-task/config/enabledAgents'
 import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
 import type { AgentSessionHistory, AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
 import { isAgentSessionId } from '@/features/ai-task/sessions/AgentSessionTypes'
-import type { PastChat } from '@/features/ai-task/ui/chat/ChatView'
+import type { ChatToResume } from '@/features/ai-task/ui/chat/ChatView'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import { t } from '@/i18n'
 import { extractTaskIdFromFrontmatter, TaskIdManager } from '@/services/TaskIdManager'
@@ -17,6 +17,7 @@ import { claimSession, findSessionProposal } from './proposal/ProposalInbox'
 import { proposalRetry } from './proposal/proposalRetry'
 import { indexedTaskId, newestRun, notifyNotStarted, runIdsOf, sessionTaskStarter, startInView, type SessionTaskManager, type SessionTaskViews } from './sessionTask'
 import { watchSessionTaskEnds } from './sessionTaskEnd'
+import { isSessionTaskNote } from './sessionTaskNote'
 
 interface ResumingManager {
   getSessionHistory?():
@@ -62,14 +63,15 @@ export async function resumeSessionTask(
 }
 
 /** The task's run when it is this conversation, open already; null, said so, when the task is busy with another one. */
-function sameConversation(active: AiRunRecord, { host, id }: Pick<AgentSessionListItem, 'host' | 'id'>): string | null {
-  if (active.host === host && active.sessionId === id) return active.id
+function sameConversation(active: AiRunRecord, { host, id }: Pick<AgentSessionListItem, 'host'> & { id?: string }): string | null {
+  if (id !== undefined && active.host === host && active.sessionId === id) return active.id
   new Notice(t('taskChuteView.aiTask.notices.alreadyRunning', 'An AI run is already in progress for this task.'))
   return null
 }
 
 /**
- * Runs the task again with its past conversation; null when it did not start,
+ * Runs the task again with its past conversation, or without an id anew: with
+ * `prompt`, or else with what its note says. Null when it did not start,
  * which was said. What the AI proposes from now on at `proposalPath` is
  * written, as in its first run.
  */
@@ -77,7 +79,7 @@ async function startConversation(
   plugin: GoalSessionPlugin,
   { manager, starter, views }: { manager: ResumingManager; starter: SessionTaskManager; views: SessionTaskViews },
   { file, taskId, proposalPath }: { file: TFile; taskId: string; proposalPath?: string },
-  { host, id, cwd }: Pick<AgentSessionListItem, 'host' | 'id' | 'cwd'>,
+  { host, id, cwd, prompt }: Pick<AgentSessionListItem, 'host' | 'cwd'> & { id?: string; prompt?: string },
   hostView: string,
 ): Promise<string | null> {
   const { adapter } = plugin.app.vault
@@ -100,9 +102,9 @@ async function startConversation(
       return null
     }
     const before = runIdsOf(starter)
+    const session = id !== undefined ? { prompt: '', cwd, resumeSessionId: id } : prompt === undefined ? undefined : { prompt, cwd }
     const outcome = await startInView(views, file, taskId, {
-      host, modelId: '', effort: 'automatic', mode: 'brainstorm',
-      session: { prompt: '', cwd, resumeSessionId: id },
+      host, modelId: '', effort: 'automatic', mode: session ? 'brainstorm' : 'advance', ...(session ? { session } : {}),
     })
     const runId = newestRun(starter, file.path, before)
     if (!runId) {
@@ -128,18 +130,18 @@ async function startConversation(
  * whose run is still known, or a goal or project session (see above).
  * Undefined when it is of no task, and goes on by itself.
  */
-export async function resumeChatTask(plugin: GoalSessionPlugin, chat: PastChat): Promise<string | null | undefined> {
+export async function resumeChatTask(plugin: GoalSessionPlugin, chat: ChatToResume): Promise<string | null | undefined> {
   const manager = plugin.aiTaskManager as (ResumingManager & object) | undefined
   const starter = sessionTaskStarter(plugin, manager)
   const views = plugin.taskChuteViews
   if (!manager || !starter || !views) return undefined
   const taskPath =
     chat.taskPath ??
-    starter.getRuns().find((record) => record.host === chat.host && record.sessionId === chat.sessionId && record.taskPath !== '')?.taskPath
+    starter.getRuns().find((record) => chat.sessionId !== undefined && record.host === chat.host && record.sessionId === chat.sessionId && record.taskPath !== '')?.taskPath
   const file = taskPath ? plugin.app.vault.getFileByPath(taskPath) : null
   const frontmatter = file ? plugin.app.metadataCache.getFileCache(file)?.frontmatter : undefined
   if (file && readAiTaskConfig(frontmatter) && getEnabledAiHosts(plugin.settings).includes(chat.host)) {
-    const item = { host: chat.host, id: chat.sessionId, cwd: chat.cwd }
+    const item = { host: chat.host, id: chat.sessionId, cwd: chat.cwd, prompt: isSessionTaskNote(frontmatter) ? chat.firstMessage : undefined }
     const active = manager.getActiveRunForTask?.(file.path)
     if (active) return sameConversation(active, item)
     // A note written by hand has no taskId yet, and the start finds the task by it.

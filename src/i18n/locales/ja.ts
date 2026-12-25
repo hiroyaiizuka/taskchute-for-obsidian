@@ -1876,6 +1876,7 @@ export const ja = {
     noteGone: "このノートはもうありません。",
     gone: "この会話はもう見つかりません（ファイルかフォルダがありません）。",
     startFailed: "会話を始められませんでした: {error}",
+    notStartedAnew: "タスクをもう一度始められなかったので、書いた文は送っていません。",
     you: "自分",
     copy: "コピー",
     copied: "コピーしました",

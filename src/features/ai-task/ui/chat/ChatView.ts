@@ -51,6 +51,9 @@ export interface PastChat {
   item?: AgentSessionListItem
 }
 
+/** A chat to go on with; without an id its AI knows nothing of it, and its task starts anew. */
+export type ChatToResume = Omit<PastChat, 'sessionId'> & Partial<Pick<PastChat, 'sessionId'>>
+
 export interface ChatViewHost {
   app: App
   /** Where TaskChute writes what it recorded. */
@@ -59,7 +62,7 @@ export interface ChatViewHost {
   manager(): AiTaskManager | undefined
   settings(): TaskChuteSettings
   /** Opens the conversation as the next run of the task it was of; undefined when it was of none, null when that did not start. */
-  resumeTask(chat: PastChat): Promise<string | null | undefined>
+  resumeTask(chat: ChatToResume): Promise<string | null | undefined>
   /** Ends the run, or lets go of one that was cut off, and the timer of its task as ■ does. */
   stop(record: AiRunRecord): Promise<void>
   openSettings(): void
@@ -108,6 +111,8 @@ interface PaneChat {
   host: AiTaskHost
   title: string
   runId?: string
+  /** Its run, also once the manager has let go of it. */
+  record?: AiRunRecord
   sessionId?: string
   /** What was on screen of it last. The manager forgets one that was stopped, and messages may still wait there. */
   conversation?: ChatConversation
@@ -466,6 +471,10 @@ export class ChatView extends ItemView {
     }
     if (tab.runId !== undefined && this.manager?.getConversation(tab.runId)) {
       this.openRun(tab.runId)
+      return
+    }
+    if (tab.record?.taskPath && tab.conversation?.phase.kind === 'ended' && tab.conversation.sessionId === undefined) {
+      this.show({ kind: 'run', runId: tab.record.id, record: tab.record }, tab.conversation)
       return
     }
     // It may have got its id after another tab was opened.
@@ -1162,6 +1171,7 @@ export class ChatView extends ItemView {
       if (hadFocus) this.screen?.composer.focus()
     }
     this.shown = shown
+    tab.record = this.shownRecord()
     // The history on screen is of a chat that ended: its agent is not needed.
     if (shown.kind === 'run') this.closeViewed()
   }
@@ -1193,7 +1203,7 @@ export class ChatView extends ItemView {
     this.conversation = null
     this.shown = null
     const last = this.chatTab?.conversation
-    if (this.chatTab && last?.phase.kind === 'ended' && last.queue.length === 0) this.chatTab.conversation = undefined
+    if (this.chatTab && last?.phase.kind === 'ended' && last.queue.length === 0 && last.sessionId !== undefined) this.chatTab.conversation = undefined
     this.chatTab = null
     this.elsewhere = null
     this.chatEl.empty()
@@ -1293,6 +1303,7 @@ export class ChatView extends ItemView {
       app: this.host.app,
       recordsFolder: () => this.host.recordsFolder(),
       conversation,
+      isOver: conversation.phase.kind === 'ended' && conversation.sessionId === undefined && !record?.taskPath,
       hosts: fresh ? getEnabledAiHosts(this.host.settings()) : [],
       ...(bot ? { placeholder: t('aiChat.messageBot', 'Talk to the bot') } : {}),
       onSend: (draft) => void this.send(draft),
@@ -1363,14 +1374,15 @@ export class ChatView extends ItemView {
     } else if (phase.kind === 'setup') setupCard(endEl, conversation, phase, cards)
     else if (phase.kind === 'signIn') signInCard(endEl, conversation, phase, cards)
     else if (phase.kind === 'interrupted') interruptedCard(endEl, phase.message, () => conversation.goOn(ask), cards)
-    else if (cutOff) interruptedCard(endEl, '', () => void this.send({ text: ask, attachments: [] }), cards)
+    else if (cutOff) interruptedCard(endEl, '', () => void this.send({ text: conversation.sessionId === undefined ? '' : ask, attachments: [] }), cards)
   }
 
   private drawQueue(conversation: ChatConversation, el: HTMLElement): void {
     // A past chat has no run to send them in: they go along when it goes on.
     const waits = conversation.queue.length > 0 && conversation.phase.kind === 'idle' && this.shown?.kind === 'run'
     // Left alone while it stays the same, so that its buttons can be pressed.
-    const state = JSON.stringify([conversation.queue.map((draft) => [draft.id, draft.isHeld, conversation.canSendNow(draft)]), waits])
+    const { isOver } = this.composerOptions(conversation)
+    const state = JSON.stringify([conversation.queue.map((draft) => [draft.id, draft.isHeld, conversation.canSendNow(draft)]), waits, isOver])
     if (state === el.dataset['drawn']) return
     el.dataset['drawn'] = state
     el.empty()
@@ -1381,7 +1393,7 @@ export class ChatView extends ItemView {
       if (conversation.canSendNow(draft)) {
         textButton(row, t('aiChat.sendNow', 'Send now'), () => void conversation.sendNow(draft.id), 'ai-chat__queued-send')
       }
-      iconButton(row, 'pencil', t('aiChat.edit', 'Edit'), () => {
+      if (!isOver) iconButton(row, 'pencil', t('aiChat.edit', 'Edit'), () => {
         const taken = conversation.unqueue(draft.id)
         if (!taken) return
         this.screen?.composer.restore(taken)
@@ -1404,14 +1416,14 @@ export class ChatView extends ItemView {
       return
     }
     const { sessionId } = conversation
-    if (tab.resuming || sessionId === undefined) {
+    const record = this.shownRecord()
+    if (tab.resuming || (sessionId === undefined && !record?.taskPath)) {
       this.screen?.composer.restore(draft)
       return
     }
-    const record = this.shownRecord()
     const first = conversation.items.find((item) => item.kind === 'user')
     const firstMessage = first?.kind === 'user' ? first.text : ''
-    const chat: PastChat =
+    const chat: ChatToResume =
       shown.kind === 'past'
         ? { ...shown.chat, firstMessage }
         : { firstMessage,  host: conversation.host, sessionId, cwd: record?.cwd ?? manager.getSessionHistory()?.folder ?? '', title: titleOf(record?.taskName ?? '', conversation), ...(record?.taskPath ? { taskPath: record.taskPath } : {}) }
@@ -1464,8 +1476,12 @@ export class ChatView extends ItemView {
     new Notice(t('aiChat.notSent', 'Your message to “{name}” was not sent. It is still there when you open the chat again.', { name: tab.title }))
   }
 
-  private async resumeAlone(chat: PastChat): Promise<string | null> {
-    const record = await this.manager?.resumeAgentSession({ host: chat.host, sessionId: chat.sessionId, cwd: chat.cwd, name: chat.title })
+  private async resumeAlone({ host, sessionId, cwd, title }: ChatToResume): Promise<string | null> {
+    if (sessionId === undefined) {
+      new Notice(t('aiChat.notStartedAnew', 'The task could not be started again, so your message was not sent.'))
+      return null
+    }
+    const record = await this.manager?.resumeAgentSession({ host, sessionId, cwd, name: title })
     return record?.id ?? null
   }
 
