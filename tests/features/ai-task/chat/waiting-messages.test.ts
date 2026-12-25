@@ -412,6 +412,19 @@ describe('while the AI does not finish starting (LEV-763)', () => {
     Object.assign(run, { taskPath: 'Tasks/Draft.md', taskName: 'Draft' })
   }
 
+  /** Its task starts anew with "one", once what this returns is called. */
+  const holdTask = (): { start: () => void; resumeTask: jest.SpyInstance } => {
+    const { manager } = world
+    if (!manager) throw new Error('No manager')
+    let start!: () => void
+    const isStarted = new Promise<void>((resolve) => (start = resolve))
+    const resumeTask = jest.spyOn(pane().view['host'], 'resumeTask').mockImplementation(async () => {
+      await isStarted
+      return (await manager.startAgentSession({ host: 'claude', cwd: '/vault', name: 'Draft', prompt: 'one' })).id
+    })
+    return { start, resumeTask }
+  }
+
   test('there is no Stop before something was sent', async () => {
     expect(button()).toBe('Send')
     await say('one')
@@ -474,14 +487,7 @@ describe('while the AI does not finish starting (LEV-763)', () => {
     await world.pass(500)
     ofTask()
     await stopRun()
-    const { manager } = world
-    if (!manager) throw new Error('No manager')
-    let start!: () => void
-    const isStarted = new Promise<void>((resolve) => (start = resolve))
-    jest.spyOn(pane().view['host'], 'resumeTask').mockImplementation(async () => {
-      await isStarted
-      return (await manager.startAgentSession({ host: 'claude', cwd: '/vault', name: 'Draft', prompt: 'one' })).id
-    })
+    const { start } = holdTask()
     await say('two')
     await does('row:a')
     start()
@@ -491,6 +497,25 @@ describe('while the AI does not finish starting (LEV-763)', () => {
     await does('tab:0')
     expect(pane().tabs).toHaveLength(2)
     expect(texts('.ai-chat__user-text')).toEqual(['one', 'two'])
+  })
+
+  test('its task starts again while another chat is on screen, and is stopped again before its AI started: it is still one tab', async () => {
+    await say('one')
+    ofTask()
+    const first = world.manager?.getRuns().find(({ status }) => status === 'running')?.id
+    await stopRun()
+    const { start, resumeTask } = holdTask()
+    await say('two')
+    expect(resumeTask).toHaveBeenCalledWith(expect.objectContaining({ sessionId: undefined, record: expect.objectContaining({ id: first }) as unknown }))
+    await does('row:a')
+    start()
+    await world.pass(500)
+    ofTask()
+    await stopRun()
+    await does('tab:0')
+    expect(pane().tabs).toHaveLength(2)
+    expect(texts('.ai-chat__user-text')).toEqual(['one'])
+    expect({ ...now(), hasBox: hasBox() }).toEqual({ sent: [], waiting: ['one', 'two'], hasBox: true })
   })
 
   test('a chat of no task that ended has no box, so no message is taken into one', async () => {

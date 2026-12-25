@@ -2,8 +2,9 @@ import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import type { ObsidianSession } from "../../obsidian/launch"
-import { TASK_FOLDER, aiRuns, enableAiTasks, openTaskChute, processAlive, readRunningTaskPaths, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, aiRuns, enableAiTasks, openTaskChute, processAlive, readRunningTaskPaths, rowState, taskRow, todayKey } from "../../helpers/aiTask"
 import { reply, writeFakeAgent, type FakeAgent } from "../../helpers/fakeAgent"
+import { readJsonFile } from "../../helpers/readJsonFile"
 import { createNotes } from "../../helpers/vault"
 
 // LEV-763: an AI that never answers its start leaves the chat at "Starting
@@ -142,6 +143,35 @@ test.describe("Leave a chat whose AI does not finish starting", () => {
     await box(page).press("Enter")
     await expect(answer(page, "Second answer.")).toBeVisible({ timeout: 20_000 })
     expect(agent.messages()).toEqual(["Draft it.", "Keep it short.\nAdd a"])
+  })
+
+  test("after Obsidian was closed on it and opened again, Continue goes on with the same timer and the first message is answered once", async ({ obsidian, home }) => {
+    test.setTimeout(180_000)
+    const agent = await startStuck(obsidian, home!)
+    const starts = async () => {
+      const timers = await readJsonFile<{ taskPath: string; startTime: string }[]>(path.join(obsidian.vaultDir, "TaskChute", "Logs", "running-task.json"))
+      return timers.map(({ taskPath, startTime }) => [taskPath, startTime])
+    }
+    await expect.poll(() => readRunningTaskPaths(obsidian.vaultDir)).toEqual([TASK])
+    const before = await starts()
+
+    await obsidian.reopen()
+    const { page } = obsidian
+    heal(home!)
+    await enableAiTasks(page, agent.cli)
+    await openTaskChute(page)
+    await expect.poll(() => rowState(taskRow(page, TASK)), { timeout: 20_000 }).toBe("running")
+    await expect.poll(() => aiRuns(page)).toEqual([{ taskPath: TASK, status: "interrupted" }])
+    await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+    await page.locator(".ai-chat__row[data-run]", { hasText: "Draft the page" }).click()
+    await expect(said(page)).toHaveText(["Draft it."])
+    await page.getByRole("button", { name: "Continue", exact: true }).click()
+
+    await expect(answer(page, "First answer.")).toBeVisible({ timeout: 20_000 })
+    await expect(said(page)).toHaveText(["Draft it."])
+    expect(agent.messages()).toEqual(["Draft it."])
+    await expectOneRun(obsidian, agent)
+    expect(await starts()).toEqual(before)
   })
 
   test("a new chat in which nothing was sent has no Stop while its AI starts", async ({ obsidian, home }) => {

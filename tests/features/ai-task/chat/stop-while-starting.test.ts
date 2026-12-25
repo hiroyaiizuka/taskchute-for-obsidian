@@ -156,6 +156,7 @@ test('it can be stopped again and again', async () => {
   }
   await flush()
   await agents[agents.length - 1].answerUntil('session/prompt')
+  expect(agents).toHaveLength(4)
   expect(agents.map(({ got }) => got).flat()).toEqual(['first'])
   expect(alive()).toBe(1)
 })
