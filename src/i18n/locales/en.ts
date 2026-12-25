@@ -476,6 +476,8 @@ export const en = {
         binaryNotFound:
           "AI CLI was not found: {host}. Install it or check PATH; use the advanced path fallback only for a custom location.",
         alreadyRunning: "An AI run is already in progress for this task.",
+        earlierChatOpen:
+          '"{name}" was not started. Its chat from an earlier day is still open. If you are done with it, close it with × and press ▶ again.',
         startFailed: "Failed to start AI run: {message}",
         followUpFailed: "Failed to send follow-up: {message}",
         sessionUnavailable: "This run has no session to resume.",
