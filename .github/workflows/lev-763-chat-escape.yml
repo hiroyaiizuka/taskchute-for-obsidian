@@ -85,7 +85,10 @@ jobs:
           if [ "$status" = 0 ] || grep -Eq '^ +[0-9]+ passed' proof/before.log; then echo "A test passes without the fix" >&2; exit 1; fi
           # Every spec once, without the one that only takes pictures.
           rm tests/e2e/specs/ai-pane/pictures.spec.ts
-          TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e -- --reporter=list 2>&1 | tee proof/full.log
+          TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e 2>&1 | tee proof/full.log || status=failed
+          # With the picture of what was on screen, if one fails.
+          cp -r e2e-results/report proof/report
+          if [ "$status" = failed ]; then exit 1; fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:
