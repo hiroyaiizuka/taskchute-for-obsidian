@@ -1,0 +1,67 @@
+import { expect, test } from "../../fixtures"
+import { enableAiTasks, showBoard, writeFakeClaude } from "../../helpers/aiTask"
+import { mixedDayRow, openMixedDay, setListWidth } from "../../helpers/taskRows"
+
+test("what is left of the grip under a mouse that stays, when the list is drawn again", async ({ obsidian }, testInfo) => {
+  test.setTimeout(4 * 60_000)
+  const { page } = obsidian
+  await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed"))
+  await showBoard(page, "mixed")
+  await openMixedDay(page)
+  await page.addStyleTag({ content: ".drag-handle { transition: none !important; }" })
+  const cdp = await page.context().newCDPSession(page)
+  await page.evaluate(() => {
+    const w = window as unknown as { redraws: number }
+    w.redraws = 0
+    const root = document.querySelector(".taskchute-view-root")
+    if (!root) throw new Error("no list")
+    new MutationObserver((all) => {
+      const isRow = (n: Node): boolean => n instanceof HTMLElement && (n.matches(".task-item") || n.querySelector(".task-item") !== null)
+      if (all.some((m) => Array.from(m.addedNodes).some(isRow))) w.redraws += 1
+    }).observe(root, { childList: true, subtree: true })
+  })
+  const redraws = () => page.evaluate(() => (window as unknown as { redraws: number }).redraws)
+  const row = mixedDayRow(page, "shortWithGoal")
+  const grip = row.locator(".drag-handle")
+  const read = () =>
+    grip.evaluate((el) => {
+      const box = el.getBoundingClientRect()
+      const at = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+      return `${getComputedStyle(el).opacity}/row:${el.closest(".task-item")?.matches(":hover")}/under:${at === el || el.contains(at)}`
+    })
+  for (const width of [1100, 901, 900.5, 900, 760]) {
+    const before = await redraws()
+    await setListWidth(page, cdp, width)
+    await page.waitForTimeout(1500)
+    console.log("PROBE resize", width, "redraws", (await redraws()) - before)
+  }
+  await setListWidth(page, cdp, 900.5)
+  await page.mouse.move(2, 2)
+  await page.waitForTimeout(400)
+  await row.hover()
+  await grip.hover()
+  const start = await redraws()
+  await page.waitForTimeout(65_000)
+  console.log("PROBE a minute at rest: redraws", (await redraws()) - start, "grip", await read())
+  for (let i = 0; i < 8; i++) {
+    await page.mouse.move(2, 2)
+    await page.waitForTimeout(200)
+    await row.hover()
+    await grip.hover()
+    await expect(grip).toHaveCSS("opacity", "1")
+    await page.evaluate(() => {
+      const { view } = window.app.workspace.getLeavesOfType("taskchute-view")[0] as unknown as { view: { renderTaskList(): void } }
+      view.renderTaskList()
+    })
+    const seen: string[] = []
+    for (const wait of [50, 450, 1500, 3000]) {
+      await page.waitForTimeout(wait)
+      seen.push(await read())
+    }
+    const box = await grip.boundingBox()
+    if (!box) throw new Error("no grip")
+    await page.mouse.move(box.x + box.width / 2 + 1, box.y + box.height / 2)
+    await page.waitForTimeout(200)
+    console.log("PROBE redraw", i, seen.join(" "), "after a move", await read())
+  }
+})
