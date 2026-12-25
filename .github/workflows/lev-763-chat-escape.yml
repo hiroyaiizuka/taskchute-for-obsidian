@@ -16,10 +16,8 @@ jobs:
     timeout-minutes: 180
     env:
       BASE: a89e6024c619cf9d614046f242fb9d9e3cec4f70
-      # compare: the new spec before and after, and pictures. full: every spec, once.
-      MODE: compare
-      BEFORE_TIMES: "3"
-      AFTER_TIMES: "3"
+      BEFORE_TIMES: "1"
+      AFTER_TIMES: "20"
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -49,15 +47,15 @@ jobs:
           mkdir -p proof
           git rev-parse HEAD | tee proof/head.txt
           npm run build
-          if [ "$MODE" = full ]; then
-            TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e -- --reporter=list 2>&1 | tee proof/full.log
-            exit 0
-          fi
           # The plugin before the fix is built from its own commit; the specs are the same.
           git worktree add --detach "$RUNNER_TEMP/before" "$BASE"
           ln -s "$PWD/node_modules" "$RUNNER_TEMP/before/node_modules"
           (cd "$RUNNER_TEMP/before" && npm run build)
           if cmp -s main.js "$RUNNER_TEMP/before/main.js"; then echo "Both builds are the same" >&2; exit 1; fi
+          # The unit tests on the code before the fix: for the log only.
+          cp -r tests/. "$RUNNER_TEMP/before/tests/"
+          (cd "$RUNNER_TEMP/before" && npx jest tests/features/ai-task/chat/stop-while-starting.test.ts tests/features/ai-task/chat/waiting-messages.test.ts tests/features/goal/session-task-resume.test.ts tests/features/ai-task/ai-timer-outlives-obsidian.test.ts) > proof/before-jest.log 2>&1 || true
+          tail -5 proof/before-jest.log
           spec=specs/ai-pane/leave-stuck-start.spec.ts
           cp ci-proof/pictures.spec.ts tests/e2e/specs/ai-pane/pictures.spec.ts
           for side in before after; do
@@ -72,6 +70,9 @@ jobs:
           TASKCHUTE_E2E_PLUGIN_DIR="$PWD" xvfb-run -a npm run test:e2e -- "$spec" --repeat-each="$AFTER_TIMES" --reporter=list 2>&1 | tee proof/after.log
           # They are of use only if they fail without the fix.
           if [ "$status" = 0 ] || grep -Eq '^ +[0-9]+ passed' proof/before.log; then echo "A test passes without the fix" >&2; exit 1; fi
+          # Every spec once, without the one that only takes pictures.
+          rm tests/e2e/specs/ai-pane/pictures.spec.ts
+          TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e -- --reporter=list 2>&1 | tee proof/full.log
       - uses: actions/upload-artifact@v7
         if: always()
         with:
