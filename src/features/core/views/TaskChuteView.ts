@@ -1139,7 +1139,12 @@ export class TaskChuteView
   > {
     if (!readAiTaskConfig(inst.task.frontmatter)) return { kind: 'not-needed' }
     if (!inst.task.file || !inst.task.path) return { kind: 'not-needed' }
-    if (manager.getActiveRunForTask(inst.task.path)) return { kind: 'not-needed' }
+    const active = manager.getActiveRunForTask(inst.task.path)
+    if (active) {
+      if (!(await this.isRunOfEarlierDay(active))) return { kind: 'not-needed' }
+      this.notifyEarlierChatOpen(inst, active, trigger)
+      return { kind: 'failed' }
+    }
 
     // Older injected test doubles intentionally implement only startRun.
     // Production managers always expose prepareRun; keep the legacy fallback
@@ -1217,6 +1222,32 @@ export class TaskChuteView
       this.notifyAiRunError(error)
       return { kind: 'failed', heldByAnotherNote: isHeldByAnotherNote(error) }
     }
+  }
+
+  /** Rows of one day share the AI of their note. One left open since an earlier day is not today's. */
+  private async isRunOfEarlierDay(run: AiRunRecord): Promise<boolean> {
+    const today = this.formatDateKey(new Date())
+    // A start from the list of a later day is refused for that.
+    if (this.getCurrentDateString() > today) return false
+    // Two days can hold one id: the later one decides.
+    const days = (await this.runningTasksService.loadAll())
+      .filter((timer) => isTimerOfRun(timer, run, []))
+      .map((timer) => timer.date)
+      .sort()
+    return (days.pop() ?? this.formatDateKey(new Date(run.startedAt))) < today
+  }
+
+  private notifyEarlierChatOpen(inst: TaskInstance, run: AiRunRecord, trigger: AiRunTrigger): void {
+    new Notice(
+      this.tv(
+        "aiTask.notices.earlierChatOpen",
+        '"{name}" was not started. Its chat from an earlier day is still open. If you are done with it, close it with × and press ▶ again.',
+        { name: this.getInstanceDisplayTitle(inst) },
+      ),
+      10_000,
+    )
+    // Where the AI of today would have come up.
+    if (trigger === 'manual' || this.app.workspace.getMostRecentLeaf?.() === this.leaf) void showAiChatRun(this.app, run.id)
   }
 
   private reservePreparedAiRun(
