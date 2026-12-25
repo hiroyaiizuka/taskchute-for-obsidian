@@ -9,7 +9,7 @@ import { fakeConversation } from './fakeAcpClient'
 
 type Method = 'initialize' | 'session/new' | 'session/set_config_option' | 'session/prompt'
 
-const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 const text = (value: string) => ({ text: value, attachments: [] })
 const MODES = ['default', 'auto'].map((value) => ({ value, name: value }))
 const RESULTS: Record<Method, unknown> = {

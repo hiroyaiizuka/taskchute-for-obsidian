@@ -404,7 +404,7 @@ describe('while the AI does not finish starting (LEV-763)', () => {
   const button = (): string => pane().find('.ai-chat__send')?.getAttribute('aria-label') ?? ''
   const card = (): string => pane().find('.ai-chat__card')?.textContent ?? ''
   const hasBox = (): boolean => pane().input?.closest('.is-hidden') === null
-  const notices = (): string[] => jest.mocked(Notice).mock.calls.map(([message]) => String(message))
+  const notices = (): unknown[] => jest.mocked(Notice).mock.calls.map(([message]) => message)
   /** The chat is one of a task, as far as the pane sees. */
   const ofTask = (): void => {
     const run = world.manager?.getRuns().find(({ status }) => status === 'running')
