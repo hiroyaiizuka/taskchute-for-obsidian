@@ -17,6 +17,8 @@ export type FakeStep =
   | { waitMs: number }
   /** Goes on at once when this file is there. */
   | { hold: string }
+  /** Goes on at the time (ms) this file says, to the millisecond. Its last answer is sent once more when the file "again" is there. */
+  | { at: string }
   /** Works until the turn is stopped. */
   | "until-stopped"
   /** The process ends in the middle of the turn, with `stderr` as its last words. */
@@ -34,6 +36,8 @@ export interface FakeAgentOptions {
   signedIn?: boolean
   /** Answers "initialize" once this file is there. */
   holdStart?: string
+  /** Answers "initialize" at the time (ms) this file says, and takes the file away. */
+  startAt?: string
   /** Conversations it knows from before, by id. */
   past?: Readonly<Record<string, readonly SessionUpdate[]>>
   /** The models it offers, the first one chosen. */
@@ -84,7 +88,7 @@ export const writes = (file: string, text: string): FakeStep[] => [
 const AGENT_SOURCE = String.raw`
 const fs = require("node:fs")
 const path = require("node:path")
-const { turns, answersTo, signedIn, steers, log, sessions, projects, models, quota, holdStart } = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
+const { turns, answersTo, signedIn, steers, log, sessions, projects, models, quota, holdStart, startAt } = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
 const record = (entry) => fs.appendFileSync(log, JSON.stringify(entry) + "\n")
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n")
 record({
@@ -118,6 +122,25 @@ if (process.argv.includes("login")) {
   const fileThere = (name) => new Promise((resolve) => {
     const look = setInterval(() => { if (fs.existsSync(name)) { clearInterval(look); resolve() } }, 1)
   })
+  const timeIn = (name) => new Promise((resolve) => {
+    const look = setInterval(() => {
+      const text = fs.existsSync(name) ? fs.readFileSync(name, "utf8") : ""
+      if (!text.endsWith(";")) return
+      clearInterval(look)
+      const time = Number(text.slice(0, -1))
+      setTimeout(() => {
+        while (Date.now() < time);
+        resolve()
+      }, Math.max(0, time - Date.now() - 25))
+    }, 2)
+  })
+  let lastAnswer = null
+  const again = path.join(path.dirname(log), "again")
+  setInterval(() => {
+    if (!lastAnswer || !fs.existsSync(again)) return
+    fs.unlinkSync(again)
+    send(lastAnswer)
+  }, 50).unref()
   const turn = async (sessionId, prompt) => {
     const stopped = new Promise((resolve) => { stopTurn = () => resolve("cancelled") })
     const steered = new Promise((resolve) => { steerTurn = resolve })
@@ -156,6 +179,10 @@ if (process.argv.includes("login")) {
         const over = await Promise.race([stopped, fileThere(step.hold)])
         if (over) return over
       }
+      if (step.at) {
+        const over = await Promise.race([stopped, timeIn(step.at)])
+        if (over) return over
+      }
       if (step.waitMs) {
         const over = await Promise.race([stopped, new Promise((resolve) => setTimeout(resolve, step.waitMs))])
         if (over) return over
@@ -179,6 +206,10 @@ if (process.argv.includes("login")) {
   const commands = [{ name: "review", description: "Reviews the changes" }, { name: "compact", description: "Shortens the conversation" }]
   const answer = async ({ method, params }) => {
     if (method === "initialize" && holdStart) await fileThere(holdStart)
+    if (method === "initialize" && startAt) {
+      await timeIn(startAt)
+      fs.unlinkSync(startAt)
+    }
     if (method === "initialize") return {
       protocolVersion: 1,
       agentInfo: { name: "fake-agent", version: "0.119.0" },
@@ -220,7 +251,11 @@ if (process.argv.includes("login")) {
       }
       record({ method: message.method, params: message.params })
       if (message.method === "session/cancel") stopTurn?.()
-      if (message.id !== undefined) void answer(message).then((result) => send({ id: message.id, result }))
+      if (message.id !== undefined) void answer(message).then((result) => {
+        lastAnswer = { id: message.id, result }
+        send(lastAnswer)
+        record({ method: "sent", params: { to: message.method, at: Date.now() } })
+      })
     }
   })
   process.stdin.on("end", () => process.exit(0))
@@ -255,6 +290,7 @@ export function writeFakeAgent(home: string, options: FakeAgentOptions = {}): Fa
       models: options.models ?? ["opus", "sonnet"],
       quota: options.quota,
       holdStart: options.holdStart,
+      startAt: options.startAt,
       version: options.version ?? "2.9.0",
       log,
       sessions,

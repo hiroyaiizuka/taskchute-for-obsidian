@@ -1,4 +1,8 @@
 [
+  { "part": "plain-windows-1", "os": "windows-latest", "script": "run_plain.sh", "installers": "1.13.7/Obsidian-1.13.7.exe" },
+  { "part": "plain-macos-1", "os": "macos-15-intel", "script": "run_plain.sh", "installers": "1.16.2/obsidian-1.16.2.asar.gz 1.13.7/Obsidian-1.13.7.dmg 1.16.2/Obsidian-1.16.2.dmg" },
+  { "part": "plain-windows-2", "os": "windows-latest", "script": "run_plain.sh", "installers": "1.13.7/Obsidian-1.13.7.exe" },
+  { "part": "plain-macos-2", "os": "macos-15-intel", "script": "run_plain.sh", "installers": "1.16.2/obsidian-1.16.2.asar.gz 1.13.7/Obsidian-1.13.7.dmg" },
   { "part": "pr-pairs-1", "os": "ubuntu-latest", "script": "run_pr.sh", "installers": "" },
   { "part": "pr-pairs-2", "os": "ubuntu-latest", "script": "run_pr.sh", "installers": "" }
 ]
