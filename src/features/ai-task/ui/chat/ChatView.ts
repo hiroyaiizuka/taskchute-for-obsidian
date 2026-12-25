@@ -51,8 +51,8 @@ export interface PastChat {
   item?: AgentSessionListItem
 }
 
-/** A chat to go on with; without an id its AI knows nothing of it, and its task starts anew. */
-export type ChatToResume = Omit<PastChat, 'sessionId'> & Partial<Pick<PastChat, 'sessionId'>>
+/** A chat to go on with; without an id its AI knows nothing of it, and the task of its run, the `record`, starts anew. */
+export type ChatToResume = Omit<PastChat, 'sessionId'> & Partial<Pick<PastChat, 'sessionId'>> & { record?: Pick<AiRunRecord, 'id' | 'taskId'> }
 
 export interface ChatViewHost {
   app: App
@@ -1426,7 +1426,7 @@ export class ChatView extends ItemView {
     const chat: ChatToResume =
       shown.kind === 'past'
         ? { ...shown.chat, firstMessage }
-        : { firstMessage,  host: conversation.host, sessionId, cwd: record?.cwd ?? manager.getSessionHistory()?.folder ?? '', title: titleOf(record?.taskName ?? '', conversation), ...(record?.taskPath ? { taskPath: record.taskPath } : {}) }
+        : { firstMessage, record, host: conversation.host, sessionId, cwd: record?.cwd ?? manager.getSessionHistory()?.folder ?? '', title: titleOf(record?.taskName ?? '', conversation), ...(record?.taskPath ? { taskPath: record.taskPath } : {}) }
     tab.resuming = true
     this.draw()
     // What is on screen by the time it has started may be another tab.
@@ -1445,7 +1445,7 @@ export class ChatView extends ItemView {
           started.takeQueue(tab.conversation ?? conversation)
           started.send(draft)
           if (record?.status === 'interrupted') manager.releaseRun(record.id)
-          Object.assign(tab, { runId: next, sessionId: started.sessionId, item: undefined, conversation: started })
+          Object.assign(tab, { runId: next, record: manager.getRun(next), sessionId: started.sessionId, item: undefined, conversation: started })
           if (tab === this.chatTab) this.fill(tab, { kind: 'run', runId: next, record: manager.getRun(next) }, started)
         }
       }
