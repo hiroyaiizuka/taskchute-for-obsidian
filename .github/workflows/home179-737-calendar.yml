@@ -1,0 +1,82 @@
+name: Home179 a monthly routine sent to a calendar
+# LEV-737: the address the export would open, before and after. window.open is replaced, so nothing reaches Google.
+# A throwaway vault with made-up notes. No secrets, and nothing of the product is changed.
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [.github/workflows/home179-737-calendar.yml]
+permissions:
+  contents: read
+env:
+  TZ: Asia/Tokyo
+jobs:
+  see:
+    name: ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { version: before, sha: 7dde0d86cd3e6f3421baf30277fb43c48f804e8e }
+          - { version: after, sha: b70fa86bb7f2203e20824443e26ebacbc3407a55 }
+    env:
+      VERSION: ${{ matrix.version }}
+      SUBJECT: ${{ matrix.sha }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.SUBJECT }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run
+        working-directory: subject
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SUBJECT"
+          export REAL_HOME="$HOME"
+          native() { if [ "$RUNNER_OS" = Windows ]; then cygpath -w "$1"; else echo "$1"; fi; }
+          HOME=$(native "$(mktemp -d)")
+          export HOME USERPROFILE="$HOME" LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts > /dev/null
+          mkdir -p "$GITHUB_WORKSPACE/proof"
+          PROOF=$(native "$GITHUB_WORKSPACE/proof")
+          export PROOF
+          npm run build > /dev/null
+          export TASKCHUTE_E2E_SKIP_BUILD=1
+          cp ../scene/cal737/probe.txt tests/e2e/specs/today/zz-calendar.spec.ts
+          if [ "$RUNNER_OS" = Linux ]; then
+            perl -pi -e 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+            grep -F '"--use-mock-keychain", "--no-sandbox"' tests/e2e/obsidian/launch.ts
+            screen=(xvfb-run -a --server-args="-screen 0 1600x1000x24")
+          else
+            screen=(env)
+          fi
+          "${screen[@]}" npm run test:e2e -- specs/today/zz-calendar.spec.ts --reporter=list 2>&1 | tee ../proof/run.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: cal737-${{ matrix.version }}
+          path: |
+            proof/**
+            subject/e2e-results/output/**/error-context.md
+          retention-days: 14
+          if-no-files-found: warn

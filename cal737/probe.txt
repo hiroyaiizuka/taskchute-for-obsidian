@@ -1,0 +1,68 @@
+import fs from "node:fs"
+import path from "node:path"
+import { expect, test } from "../../fixtures"
+import { PLUGIN_ID, TASK_FOLDER, openTaskChute, taskRow, todayKey } from "../../helpers/aiTask"
+import { createNotes } from "../../helpers/vault"
+
+// What the export of a monthly routine shows, and the address it would open.
+// window.open only writes the address down, so nothing reaches Google.
+const OUT = process.env.PROOF!
+type Win = Window & { opened?: string[] }
+
+test.use({ language: "ja" })
+
+test("export monthly routines", async ({ obsidian }) => {
+  test.setTimeout(180_000)
+  const { page } = obsidian
+  const day = await page.evaluate((id) => {
+    const plugin = window.app.plugins.plugins[id] as unknown as { settings: { googleCalendar?: Record<string, unknown> } }
+    plugin.settings.googleCalendar = { ...plugin.settings.googleCalendar, enabled: true }
+    const seen: string[] = []
+    ;(window as Win).opened = seen
+    window.open = (url) => {
+      seen.push(String(url))
+      return null
+    }
+    const d = new Date()
+    const end = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()
+    return { week: Math.ceil(d.getDate() / 7), weekday: d.getDay(), isLast: d.getDate() + 7 > end }
+  }, PLUGIN_ID)
+  expect(day.isLast, "run in the last week of a month").toBe(true)
+  expect(day.week).toBeLessThanOrEqual(5)
+  const other = (day.weekday + 1) % 7
+  const start = await todayKey(page)
+  const kinds: Record<string, string[]> = {
+    "講座の振り返り": [`routine_week: ${day.week}`, `routine_weekday: ${day.weekday}`],
+    "月末の棚卸し": ["routine_week: last", `routine_weekday: ${day.weekday}`],
+    "週2回の当番": [`routine_week: ${day.week}`, `routine_weekdays: [${day.weekday}, ${other}]`],
+    "画面で保存した会": [`routine_weeks: [${day.week}]`, `routine_week: ${day.week}`, `routine_weekdays: [${day.weekday}]`, `routine_weekday: ${day.weekday}`],
+  }
+  const at = (name: string) => `${TASK_FOLDER}/${name}.md`
+  await createNotes(page, Object.fromEntries(Object.entries(kinds).map(([name, lines]) => [at(name), [
+    "---", "tags:", "  - task", "isRoutine: true", "routine_type: monthly", "routine_interval: 1", "routine_enabled: true",
+    `routine_start: "${start}"`, 'scheduled_time: "10:00"', ...lines, "---", "",
+  ].join("\n")])))
+  await openTaskChute(page)
+  const facts: unknown[] = []
+  for (const name of Object.keys(kinds)) {
+    await taskRow(page, at(name)).locator(".settings-task-button").click()
+    await page.locator(".task-settings-tooltip .tooltip-item", { hasText: "Googleカレンダーに登録" }).click()
+    const modal = page.locator(".taskchute-calendar-export-modal")
+    await expect(modal.locator("input").first()).toHaveValue("10:00")
+    await page.waitForTimeout(300)
+    await modal.screenshot({ path: path.join(OUT, `${process.env.VERSION}-${name}.png`) })
+    const shown = (await modal.locator(".setting-item:visible .setting-item-info").allInnerTexts()).map((text) => text.replaceAll("\n", " / "))
+    const before = await page.evaluate(() => (window as Win).opened!.length)
+    await modal.locator(".mod-cta").click()
+    await expect.poll(() => page.evaluate(() => (window as Win).opened!.length)).toBe(before + 1)
+    const url = new URL(await page.evaluate(() => (window as Win).opened!.at(-1)!))
+    expect(url.hostname).toBe("calendar.google.com")
+    if (await modal.count()) await page.keyboard.press("Escape")
+    await expect(modal).toHaveCount(0)
+    const fact = { version: process.env.VERSION, name, day, recur: url.searchParams.get("recur"), dates: url.searchParams.get("dates"), shown }
+    facts.push(fact)
+    console.log(`FACT ${JSON.stringify(fact)}`)
+  }
+  fs.writeFileSync(path.join(OUT, "facts.json"), JSON.stringify(facts, null, 1))
+  expect(facts).toHaveLength(4)
+})
