@@ -77,7 +77,7 @@ async function tryToGoOn(scene: Scene): Promise<void> {
 function keep(scene: Scene, more: Record<string, unknown>): void {
   const { errors, name, notes } = scene
   fs.appendFileSync(path.join(process.env.PROOF!, "consequence.jsonl"), `${JSON.stringify({
-    os: process.platform, name, ...more,
+    os: process.platform, cell: process.env.LEV749_CELL, name, ...more,
     illegalAccess: errors.filter((e) => e.includes("illegal access")).length,
     otherErrors: [...new Set(errors.filter((e) => !e.includes("illegal access")))], notes,
   })}\n`)
@@ -141,48 +141,60 @@ test.describe("consequence", () => {
     keep(scene, { ...outcome, answers: agent.answers() })
   })
 
-  test("a part of an answer is lost", async ({ obsidian, home }, info) => {
+  test("parts of an answer are lost", async ({ obsidian, home }, info) => {
     const { page, vaultDir, errors } = obsidian
-    const turns: FakeStep[][] = numbers.map((i): FakeStep[] => [reply(`start ${i}. `), { hold: HOLD(home!, i) }, reply(`middle-${i} `), { waitMs: 700 }, reply(`end ${i}.`)])
-    const agent = writeFakeAgent(home!, { turns })
+    const words = Array.from({ length: 600 }, (_, k) => `w${k}w`)
+    const agent = writeFakeAgent(home!, { turns: [[...words.flatMap((word): FakeStep[] => [reply(`${word} `), { waitMs: 12 }]), { waitMs: 1_000 }, reply("the last word.")], [reply("later answer.")]] })
     const scene: Scene = { page, vaultDir, errors, agent, home: home!, name: `text-${info.repeatEachIndex}`, notes: [] }
     await start(page, agent)
-    const outcome = await untilLost(scene,
-      async (i) => { await expect(page.locator(".ai-chat")).toContainText(`start ${i}.`, { timeout: 20_000 }) },
-      async (i) => (await chatText(page)).includes(`middle-${i}`),
-      (i) => say(page, `Message ${i + 1}`))
-    const back: Record<string, unknown> = {}
-    if (outcome.lostAt) {
-      const has = async () => (await chatText(page)).includes(`middle-${outcome.lostAt}`)
-      await look(scene, "lost")
-      const tab = page.locator(".ai-chat__open-tab", { hasText: "Draft" })
-      await tab.locator(".ai-chat__open-tab-close").click({ timeout: 5_000 }).catch(() => undefined)
-      await page.locator(".ai-chat__row:not(.is-hidden)", { hasText: "Draft" }).first().click({ timeout: 5_000 }).catch(() => undefined)
-      await page.waitForTimeout(3_000)
-      back.afterClosingTheTabAndOpeningIt = await has()
-      await look(scene, "tab closed and opened")
-      await page.reload()
-      await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
-      await enableAiTasks(page, agent.cli)
-      await openTaskChute(page)
-      await page.evaluate(async () => {
-        interface Leaf { setViewState(state: { type: string }): Promise<void> }
-        const workspace = window.app.workspace as unknown as { getLeavesOfType(type: string): Leaf[]; getRightLeaf(split: boolean): Leaf; revealLeaf(leaf: Leaf): Promise<void> }
-        const leaf = workspace.getLeavesOfType("taskchute-ai-chat")[0] ?? workspace.getRightLeaf(false)
-        await leaf.setViewState({ type: "taskchute-ai-chat" })
-        await workspace.revealLeaf(leaf)
-      })
-      await page.waitForTimeout(3_000)
-      if (!(await has())) await page.locator(".ai-chat__row:not(.is-hidden)", { hasText: "Draft" }).first().click({ timeout: 5_000 }).catch(() => undefined)
-      await page.waitForTimeout(5_000)
-      back.afterReloadingObsidianAndOpeningTheChat = await has()
-      await look(scene, "Obsidian reloaded")
-      await say(page, "Go on").catch(() => undefined)
-      await page.waitForTimeout(6_000)
-      back.afterAMessageToIt = await has()
-      await look(scene, "a message after the reload")
+    await expect(page.locator(".ai-chat")).toContainText("w5w", { timeout: 20_000 })
+    const written = () => {
+      const folder = path.join(home!, ".fake-claude", "sessions")
+      return fs.readdirSync(folder).map((name) => fs.readFileSync(path.join(folder, name), "utf8")).join("")
     }
-    keep(scene, { ...outcome, back })
+    let closed = 0
+    while (!written().includes("w560w")) {
+      await closeSettingsWith(page, HOLD(home!, 1), { kind: "plain", atMs: 80 })
+      closed++
+    }
+    await expect.poll(written, { timeout: 30_000 }).toContain("the last word.")
+    await page.waitForTimeout(3_000)
+    const missingNow = async () => {
+      const text = await chatText(page)
+      return { missing: words.filter((word) => !text.includes(word)).length, shown: words.filter((word) => text.includes(word)).length, last: text.includes("the last word."), working: await working(page) }
+    }
+    const back: Record<string, unknown> = { closed, inTheRecordOfTheAi: words.filter((word) => written().includes(word)).length, rightAfter: await missingNow() }
+    await look(scene, "lost")
+    const row = page.locator(".ai-chat__row:not(.is-hidden)", { hasText: "Draft" }).first()
+    await page.locator(".ai-chat__open-tab", { hasText: "Draft" }).locator(".ai-chat__open-tab-close").click({ timeout: 5_000 }).catch(() => undefined)
+    await row.click({ timeout: 5_000 }).catch(() => undefined)
+    await page.waitForTimeout(3_000)
+    back.tabClosedAndOpened = await missingNow()
+    await look(scene, "tab closed and opened")
+    await taskRow(page, TASK).locator(".play-stop-button").click({ timeout: 3_000 }).catch(() => undefined)
+    await page.waitForTimeout(3_000)
+    await say(page, "Go on").catch(() => undefined)
+    await page.waitForTimeout(6_000)
+    back.taskStoppedAndAMessage = await missingNow()
+    await look(scene, "task stopped and a message")
+    await page.reload()
+    await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
+    await enableAiTasks(page, agent.cli)
+    await openTaskChute(page)
+    await page.evaluate(async () => {
+      interface Leaf { setViewState(state: { type: string }): Promise<void> }
+      const workspace = window.app.workspace as unknown as { getLeavesOfType(type: string): Leaf[]; getRightLeaf(split: boolean): Leaf; revealLeaf(leaf: Leaf): Promise<void> }
+      const leaf = workspace.getLeavesOfType("taskchute-ai-chat")[0] ?? workspace.getRightLeaf(false)
+      await leaf.setViewState({ type: "taskchute-ai-chat" })
+      await workspace.revealLeaf(leaf)
+    })
+    await page.waitForTimeout(4_000)
+    back.reloaded = await missingNow()
+    await row.click({ timeout: 5_000 }).catch(() => undefined)
+    await page.waitForTimeout(5_000)
+    back.reloadedAndOpened = await missingNow()
+    await look(scene, "Obsidian reloaded and the chat opened")
+    keep(scene, { back })
   })
 
   for (const n of [0, 1, 2, 3]) {

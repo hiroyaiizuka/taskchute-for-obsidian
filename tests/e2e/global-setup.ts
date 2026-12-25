@@ -25,5 +25,5 @@ export default async function globalSetup(): Promise<void> {
   const { executable, ldLibraryPath, appAsar } = await locateObsidian()
   process.env.TASKCHUTE_E2E_OBSIDIAN = executable
   process.env.TASKCHUTE_E2E_LD_LIBRARY_PATH = ldLibraryPath
-  process.env.TASKCHUTE_E2E_APP_ASAR = appAsar
+  process.env.TASKCHUTE_E2E_APP_ASAR = process.env.LEV749_APP_ASAR ?? appAsar
 }

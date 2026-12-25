@@ -1,0 +1,10 @@
+[
+  { "part": "versions-macos", "os": "macos-15-intel", "script": "run6.sh", "installers": "1.16.2/obsidian-1.16.2.asar.gz 1.13.7/Obsidian-1.13.7.dmg 1.16.2/Obsidian-1.16.2.dmg" },
+  { "part": "pr-proofs", "os": "ubuntu-latest", "script": "run_pr.sh", "installers": "" },
+  { "part": "pr-tokyo", "os": "ubuntu-latest", "script": "run_pr.sh", "installers": "" },
+  { "part": "versions-linux", "os": "ubuntu-latest", "script": "run6.sh", "installers": "1.16.2/obsidian-1.16.2.asar.gz" },
+  { "part": "pr-utc", "os": "ubuntu-latest", "script": "run_pr.sh", "installers": "" },
+  { "part": "link-20", "os": "ubuntu-latest", "script": "run_link.sh", "installers": "" },
+  { "part": "link-broken", "os": "ubuntu-latest", "script": "run_link.sh", "installers": "" },
+  { "part": "pr-full", "os": "ubuntu-latest", "script": "run_pr.sh", "installers": "" }
+]
