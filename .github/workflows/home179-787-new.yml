@@ -15,7 +15,7 @@ jobs:
       matrix:
         product: [before, after]
     env:
-      SUBJECT: 74eeb816aebc21a712636243f735b55c33623780
+      SUBJECT: 91fd7baa15a1616539c4096ff03c378e9a579b1e
       BASE: 734fc321531db07ba19ae72fa2d5714be8704406
       PRODUCT: ${{ matrix.product }}
       TZ: Asia/Tokyo
@@ -51,6 +51,8 @@ jobs:
           if [ "$PRODUCT" = before ]; then git restore --source "$BASE" -- src; git diff --stat "$BASE" -- src; fi
           npm run build
           export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/results.json"
+          sed -i -e 's/expect(await task.record())/expect.soft(await task.record())/' -e 's/await expect(task\./await expect.soft(task./' tests/e2e/specs/app/keep-comment-changed-elsewhere.spec.ts
+          test "$(grep -c 'expect.soft(' tests/e2e/specs/app/keep-comment-changed-elsewhere.spec.ts)" = 4
           specs=(specs/app/keep-comment-changed-elsewhere.spec.ts)
           if [ "$PRODUCT" = after ]; then specs+=(specs/app/keep-what-changed-elsewhere.spec.ts specs/today/write-comments.spec.ts specs/today/edit-and-delete-comments.spec.ts specs/running-project.spec.ts); fi
           xvfb-run -a npm run test:e2e -- "${specs[@]}" --reporter=list,json |& tee e2e.log
@@ -63,5 +65,6 @@ jobs:
             results.json
             e2e-results/output/**/error-context.md
             e2e-results/output/**/attachments/**
+            e2e-results/output/**/*.png
           retention-days: 14
           if-no-files-found: error
