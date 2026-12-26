@@ -27,11 +27,12 @@ jobs:
       - id: list
         env:
           # Empty: every feature file. Otherwise the names to run again, separated by spaces.
-          ONLY: "ai-chat ai-history ai-proposals ai-setup ai-tasks bots dates estimates goal-sessions phone project-instructions settings tasks tco terminal timer today-list"
+          ONLY: "actions ai-tasks bots comments goal-sessions goal-tree goals project-instructions project-screen recipes routines"
         run: |
           set -euo pipefail
           node .claude/skills/verify/check-map.mjs --commands | cut -f1 | sort -u > all.txt
           if [ -n "$ONLY" ]; then tr ' ' '\n' <<< "$ONLY" | { grep -Fxf - all.txt || true; } > run.txt; else cp all.txt run.txt; fi
+          echo probe-539 >> run.txt
           echo "list=$(node -p 'JSON.stringify(require("node:fs").readFileSync("run.txt","utf8").trim().split("\n"))')" >> "$GITHUB_OUTPUT"
 
   drive:
@@ -46,7 +47,7 @@ jobs:
         feature: ${{ fromJSON(needs.features.outputs.list) }}
     env:
       # The map was written against this commit. Product and specs must not differ from it.
-      BASE: 7dde0d86cd3e6f3421baf30277fb43c48f804e8e
+      BASE: 734fc321531db07ba19ae72fa2d5714be8704406
       FEATURE: ${{ matrix.feature }}
       TZ: Asia/Tokyo
     steps:
@@ -83,7 +84,7 @@ jobs:
           mkdir -p proof
           node .claude/skills/verify/check-map.mjs --commands | awk -F'\t' -v f="$FEATURE" '$1 == f { print $2 }' > proof/commands.txt
           if [[ "$FEATURE" = probe* ]]; then
-            cp ci-proof/probe.spec.ts tests/e2e/specs/ai-pane/probe.spec.ts
+            cp ci-proof/probe-539.spec.ts tests/e2e/specs/ai-pane/probe.spec.ts
             echo 'npm run test:e2e -- specs/ai-pane/probe.spec.ts' > proof/commands.txt
           fi
           test -s proof/commands.txt
