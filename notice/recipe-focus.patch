@@ -1,0 +1,11 @@
+diff --git a/tests/e2e/specs/app/keep-what-changed-elsewhere.spec.ts b/tests/e2e/specs/app/keep-what-changed-elsewhere.spec.ts
+--- a/tests/e2e/specs/app/keep-what-changed-elsewhere.spec.ts
++++ b/tests/e2e/specs/app/keep-what-changed-elsewhere.spec.ts
+@@ -78,6 +78,7 @@
+     const save = page.locator(".modal").getByRole("button", { name: "Save", exact: true })
+
+     await edit.click()
++    await expect(page.locator(".recipe-title-input")).toBeFocused()
+     await steps.first().fill("Stretch")
+     const changed = await changeOutside(page, vaultDir, RECIPE, "Warm up", "Run")
+     await save.click()
