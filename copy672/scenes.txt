@@ -1,0 +1,151 @@
+import fs from "node:fs"
+import path from "node:path"
+import type { Locator, Page } from "@playwright/test"
+import { expect, test } from "../../fixtures"
+import { TASK_FOLDER, openTaskChute, todayKey } from "../../helpers/aiTask"
+import { readJsonFile } from "../../helpers/readJsonFile"
+import { createNotes } from "../../helpers/vault"
+
+// LEV-672: what a person sees after two everyday operations. Facts are written down, not
+// judged: a test fails only when the steps before the check did not happen.
+const OUT = process.env.PROOF!
+const TASK = `${TASK_FOLDER}/Write report.md`
+const rows = (page: Page) => page.locator(`.taskchute-view-root .task-item[data-task-path="${TASK}"]`)
+const rowOf = (page: Page, id: string) => page.locator(`.taskchute-view-root .task-item[data-instance-id="${id}"]`)
+
+function fact(name: string, data: Record<string, unknown>): void {
+  const line = JSON.stringify({ version: process.env.VERSION, name, ...data })
+  fs.appendFileSync(path.join(OUT, "facts.jsonl"), `${line}\n`)
+  console.log(`FACT ${line}`)
+}
+const shoot = (page: Page, name: string) =>
+  page.locator(".taskchute-view-root").screenshot({ path: path.join(OUT, `${process.env.VERSION}-${name}.png`) })
+
+async function menuItem(page: Page, row: Locator, label: string): Promise<void> {
+  await row.locator(".settings-task-button").click()
+  await page.locator(".task-settings-tooltip .tooltip-item", { hasText: label }).click()
+}
+
+async function note(page: Page, kind: "plain" | "routine", daysAgo: number): Promise<string> {
+  const day = await page.evaluate((ago) => {
+    const d = new Date()
+    d.setDate(d.getDate() - ago)
+    const pad = (n: number) => String(n).padStart(2, "0")
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+  }, daysAgo)
+  const lines = kind === "plain"
+    ? [`target_date: "${day}"`]
+    : ["isRoutine: true", "routine_type: daily", "routine_interval: 1", "routine_enabled: true", `routine_start: "${day}"`]
+  await createNotes(page, { [TASK]: ["---", "tags:", "  - task", ...lines, "---", ""].join("\n") })
+  return day
+}
+
+async function reopen(page: Page): Promise<void> {
+  await page.evaluate(() => window.app.workspace.detachLeavesOfType("taskchute-view"))
+  await openTaskChute(page)
+}
+
+async function dragToSlot(page: Page, row: Locator, slot: string): Promise<void> {
+  const header = page.locator(".taskchute-view-root .time-slot-header", { hasText: slot })
+  const from = (await row.locator(".drag-handle").boundingBox())!
+  const to = (await header.boundingBox())!
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(from.x + 20, from.y + 20, { steps: 4 })
+  await page.mouse.move(to.x + 60, to.y + to.height / 2, { steps: 12 })
+  await page.mouse.up()
+}
+
+for (const kind of ["plain", "routine"] as const) {
+  test(`move a copy ${kind}`, async ({ obsidian }) => {
+    const { page, vaultDir } = obsidian
+    const today = await note(page, kind, 0)
+    await openTaskChute(page)
+    await expect(rows(page)).toHaveCount(1)
+    const original = (await rows(page).getAttribute("data-instance-id"))!
+    await menuItem(page, rowOf(page, original), "Duplicate task")
+    await expect(rows(page)).toHaveCount(2)
+    const ids = await rows(page).evaluateAll((all) => all.map((one) => one.getAttribute("data-instance-id")!))
+    const copy = ids.find((id) => id !== original)!
+    const slots = async () => ({
+      original: await rowOf(page, original).getAttribute("data-slot"),
+      copy: await rowOf(page, copy).getAttribute("data-slot"),
+    })
+    const saved = async () => {
+      const { days } = await readJsonFile<{ days?: Record<string, { slotOverrides?: Record<string, string>; duplicatedInstances?: { slotKey?: string }[] }> }>(
+        path.join(vaultDir, "TaskChute", "Logs", `${today.slice(0, 7)}-state.json`))
+      return { overrides: Object.values(days?.[today]?.slotOverrides ?? {}), copies: (days?.[today]?.duplicatedInstances ?? []).map((one) => one.slotKey) }
+    }
+    const start = await slots()
+    await dragToSlot(page, rowOf(page, copy), "16:00-0:00")
+    await expect(rowOf(page, copy)).toHaveAttribute("data-slot", "16:00-0:00")
+    await page.waitForTimeout(3_000)
+    const moved = await slots()
+    const savedAfterMove = await saved()
+    await shoot(page, `copy-${kind}-1-moved`)
+    await reopen(page)
+    await expect(rows(page)).toHaveCount(2)
+    await page.waitForTimeout(1_000)
+    const reopened = await slots()
+    await shoot(page, `copy-${kind}-2-opened-again`)
+    // Does a row that had already moved come back by hand, and stay?
+    await dragToSlot(page, rowOf(page, original), "8:00-12:00")
+    await expect(rowOf(page, original)).toHaveAttribute("data-slot", "8:00-12:00")
+    await page.waitForTimeout(3_000)
+    await reopen(page)
+    await expect(rows(page)).toHaveCount(2)
+    await page.waitForTimeout(1_000)
+    fact(`move a copy ${kind}`, { start, moved, savedAfterMove, reopened, originalMovedByHandThenReopened: await slots() })
+  })
+
+  for (const from of ["yesterday", "today"] as const) {
+    test(`delete a done row of yesterday ${kind} from ${from}`, async ({ obsidian }) => {
+      const { page, vaultDir } = obsidian
+      const yesterday = await note(page, kind, 1)
+      const today = await todayKey(page)
+      const log = async () => {
+        const file = path.join(vaultDir, "TaskChute", "Logs", `${today.slice(0, 7)}-tasks.json`)
+        if (!fs.existsSync(file)) return { entries: -1 }
+        const data = await readJsonFile<{ taskExecutions?: Record<string, { instanceId?: string }[]>; dailySummary?: Record<string, { completedTasks?: number }> }>(file)
+        return {
+          entries: data.taskExecutions?.[today]?.length ?? 0,
+          completed: data.dailySummary?.[today]?.completedTasks ?? null,
+          ofYesterday: data.taskExecutions?.[yesterday]?.length ?? 0,
+        }
+      }
+      await openTaskChute(page)
+      await page.locator(".taskchute-view-root .date-nav-arrow").first().click()
+      await expect(rows(page)).toHaveCount(1)
+      const id = (await rows(page).getAttribute("data-instance-id"))!
+      const play = () => rows(page).first().locator(".play-stop-button")
+      await play().click()
+      await expect(play()).toHaveClass(/stop/)
+      await page.waitForTimeout(1_500)
+      await play().click()
+      await expect(rows(page).first()).toHaveClass(/completed/)
+      await expect.poll(async () => (await log()).entries, { timeout: 20_000 }).toBe(1)
+      const finished = await log()
+      if (from === "today") {
+        await page.locator(".taskchute-view-root .date-nav-arrow").last().click()
+        await reopen(page)
+      }
+      const shown = await rows(page).evaluateAll((all) => all.map((one) => `${one.getAttribute("data-instance-id") ?? ""} ${one.className}`))
+      const done = page.locator(`.taskchute-view-root .task-item.completed[data-task-path="${TASK}"]`)
+      await expect(done).toHaveCount(1)
+      await shoot(page, `delete-${kind}-${from}-1-finished`)
+      const sameRow = (await done.getAttribute("data-instance-id")) === id
+      await menuItem(page, done, "Delete task")
+      await page.locator(".modal-container .mod-warning").click()
+      await expect(done).toHaveCount(0)
+      await page.waitForTimeout(6_000)
+      const deleted = await log()
+      await reopen(page)
+      await page.waitForTimeout(3_000)
+      const reopened = await log()
+      await shoot(page, `delete-${kind}-${from}-2-opened-again`)
+      fact(`delete a done row of yesterday ${kind} from ${from}`, {
+        sameRow, rowsBefore: shown.length, finished, deleted, reopened, rowsToday: await rows(page).count(),
+      })
+    })
+  }
+}
