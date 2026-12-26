@@ -1,0 +1,54 @@
+name: How often the chat list test fails
+# Throwaway. Lives on ci/align-rows-640 only.
+on:
+  push:
+    branches: [ci/align-rows-640]
+    paths: [.github/workflows/chat-list-order.yml]
+permissions:
+  contents: read
+jobs:
+  repeat:
+    name: ${{ matrix.code }} ${{ matrix.load }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [base, pr, one-clock]
+        load: [alone, busy]
+        include:
+          - { code: base, ref: 734fc321531db07ba19ae72fa2d5714be8704406 }
+          - { code: pr, ref: 69fa09ea840a9b6bbe8fcbc344f77341e52315c7 }
+          - { code: one-clock, ref: 734fc321531db07ba19ae72fa2d5714be8704406 }
+    env:
+      CODE: ${{ matrix.code }}
+      LOAD: ${{ matrix.load }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - run: npm ci --no-fund --no-audit
+      - name: Run the file 40 times
+        shell: bash
+        run: |
+          set +e -uo pipefail
+          file=tests/features/ai-task/chat/chat-screen.test.ts
+          if [ "$CODE" = one-clock ]; then
+            sed -i 's/^  const past = (id: string/  const threeHoursAgo = Date.now() - 3 * 3_600_000\n&/; s/updatedAt: Date.now() - 3 \* 3_600_000, ...over/updatedAt: threeHoursAgo, ...over/' "$file"
+            git diff --stat --exit-code && exit 1
+          fi
+          if [ "$LOAD" = busy ]; then
+            for _ in 1 2 3 4 5 6; do (while :; do :; done) & done
+          fi
+          failed=0
+          for i in $(seq 40); do
+            npx jest "$file" -t "all chats are listed once" > out.txt 2>&1 || { failed=$((failed + 1)); grep -E '^ +[-+]  ' out.txt; echo "-- try $i"; }
+            grep -qE 'Tests: .*(1 passed|1 failed)' out.txt || { cat out.txt; exit 1; }
+          done
+          echo "RESULT $CODE $LOAD: $failed of 40 failed"
+          kill $(jobs -p) 2>/dev/null || true
