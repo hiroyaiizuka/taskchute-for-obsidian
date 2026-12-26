@@ -28,7 +28,7 @@ Preconditions: the spec turns estimates on, sets every weekday's end to one minu
 - **Not covered yet: the `Day end` fields.** The spec writes the times into the settings itself. No spec types one, leaves one empty, or tries `25:00` or a wrong time.
 - **Not covered yet: `From past runs`.** No spec makes past runs. In the code it is the average of the task's last 10 finished runs, and the button stays disabled when there are none.
 - **Not covered yet: the rest of the box.** `Clear`, Escape, a click outside, text it cannot read, and the phone's box, which asks for minutes only.
-- **Not covered yet: what a finished or running task counts.** In the code a finished row shows estimate → measured time in a wide list, the estimate in red when it took longer. The run in `TaskChute/Logs/<month>-tasks.json` keeps `estimatedMinutes`, and the bar counts only what is left of a running task. [Time a task](./timer.md) covers the timer without estimates.
+- **Not covered yet: what a finished or running task counts.** In the code a finished row shows estimate → measured time, except in a list 521 to 640 px wide, the estimate in red when it took longer. The run in `TaskChute/Logs/<month>-tasks.json` keeps `estimatedMinutes`, and the bar counts only what is left of a running task. [Time a task](./timer.md) covers the timer without estimates.
 - **Not covered yet: how the bar treats other cases.** A task with a start time, a day that ends after midnight, another day, and AI tasks. The unit tests in `tests/estimate/` check most of this without Obsidian.
 
 ## Gotchas
