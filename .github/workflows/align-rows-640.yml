@@ -1,0 +1,88 @@
+name: Rows at 640.5px in other fonts
+# Throwaway. Lives on ci/align-rows-640 only.
+on:
+  push:
+    branches: [ci/align-rows-640]
+    paths: [.github/workflows/align-rows-640.yml]
+permissions:
+  contents: read
+jobs:
+  fonts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      TZ: Asia/Tokyo
+      BASE: 734fc321531db07ba19ae72fa2d5714be8704406
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install the display, libraries and every font
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth libnss3 libasound2t64
+          fc-list | sort > "$RUNNER_TEMP/fonts-runner.txt"
+          # What `playwright install-deps chromium` installs, and others a person may have.
+          sudo apt-get -o Acquire::Retries=3 install -y -qq fonts-noto-cjk fonts-noto-color-emoji fonts-unifont \
+            fonts-wqy-zenhei fonts-tlwg-loma-otf fonts-freefont-ttf fonts-ipafont-gothic fonts-liberation \
+            fonts-dejavu-core fonts-dejavu-extra fonts-roboto-unhinted fonts-inter
+          fc-list | cut -d: -f1 | xargs -n1 dirname | sort | uniq -c
+      - name: Run the finger test and the probe in each set of fonts
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code --stat "$BASE" HEAD -- src tests styles.css package.json package-lock.json
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          npm run build
+          export TASKCHUTE_E2E_SKIP_BUILD=1
+          cp ci-proof/fonts.spec.ts tests/e2e/specs/today/fonts-probe.spec.ts
+          mkdir -p proof
+          cp "$RUNNER_TEMP/fonts-runner.txt" proof/
+          T=/usr/share/fonts/truetype
+          O=/usr/share/fonts/opentype
+          run() {
+            local name=$1; shift
+            local dir="$PWD/proof/$name"
+            mkdir -p "$dir"
+            {
+              echo '<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig>'
+              for d in "$@"; do test -e "$d" || echo "missing $d" >&2; echo "<dir>$d</dir>"; done
+              echo "<include ignore_missing=\"yes\">/etc/fonts/conf.d</include><cachedir>$RUNNER_TEMP/fc-$name</cachedir></fontconfig>"
+            } > "$dir/fonts.conf"
+            export FONTCONFIG_FILE="$dir/fonts.conf" PROBE_DIR="$dir"
+            { fc-match sans-serif; fc-match monospace; fc-match sans-serif:lang=ja; } | tee "$dir/match.txt"
+            for n in 1 2; do
+              echo "::group::$name finger $n"
+              xvfb-run -a npm run test:e2e -- specs/today/align-task-rows.spec.ts -g "with a finger" --reporter=list 2>&1 | tee "$dir/finger-$n.log" || true
+              echo "::endgroup::"
+              cp -R e2e-results/output "$dir/output-$n" || true
+              find "$dir" -type d \( -name run -o -name home \) -prune -exec rm -rf {} +
+            done
+            echo "::group::$name probe"
+            xvfb-run -a npm run test:e2e -- specs/today/fonts-probe.spec.ts --reporter=list 2>&1 | tee "$dir/probe.log" || true
+            echo "::endgroup::"
+          }
+          run dejavu-noto $T/dejavu $O/noto
+          run dejavu-only $T/dejavu
+          run liberation-only $T/liberation
+          run playwright-deps $T/noto/NotoColorEmoji.ttf $T/unifont $O/unifont $T/wqy $O/tlwg $T/freefont $O/ipafont-gothic $T/liberation
+          run playwright-deps-dejavu $T/noto/NotoColorEmoji.ttf $T/unifont $O/unifont $T/wqy $O/tlwg $T/freefont $O/ipafont-gothic $T/liberation $T/dejavu
+          run roboto-noto $T/roboto $O/roboto $O/noto $T/dejavu
+          run everything /usr/share/fonts
+          for log in proof/*/finger-*.log; do echo "$log: $(grep -cE '^ +✓' "$log" || true) passed"; done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: rows-640
+          path: proof/
+          retention-days: 14
