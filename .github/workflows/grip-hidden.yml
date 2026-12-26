@@ -1,0 +1,66 @@
+name: A grip that stays hidden under the mouse
+# Throwaway. Lives on ci/align-rows-640 only.
+on:
+  push:
+    branches: [ci/align-rows-640]
+    paths: [.github/workflows/grip-hidden.yml]
+permissions:
+  contents: read
+env:
+  TZ: Asia/Tokyo
+  BASE: 734fc321531db07ba19ae72fa2d5714be8704406
+jobs:
+  linux:
+    name: ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [test-1, test-2, test-3, test-4, test-5, test-6, test-7, test-8, test-9, test-10, dense-1, dense-2, dense-3, dense-4]
+    env:
+      PART: ${{ matrix.part }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install the display, libraries and fonts
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth libnss3 libasound2t64 \
+            fonts-noto-cjk fonts-noto-color-emoji fonts-liberation fonts-dejavu-core
+      - name: Repeat
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code --stat "$BASE" HEAD -- src styles.css package.json package-lock.json
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          npm run build
+          export TASKCHUTE_E2E_SKIP_BUILD=1 PROBE_DIR="$PWD/proof"
+          mkdir -p proof
+          cp ci-proof/gripWatch.ts tests/e2e/helpers/gripWatch.ts
+          case "$PART" in
+            test-*)
+              node ci-proof/watch-align.mjs
+              xvfb-run -a npm run test:e2e -- specs/today/align-task-rows.spec.ts -g "with a mouse" --repeat-each=20 --reporter=list 2>&1 | tee proof/run.log || true ;;
+            dense-*)
+              cp ci-proof/grip-probe.spec.ts tests/e2e/specs/today/grip-probe.spec.ts
+              xvfb-run -a npm run test:e2e -- specs/today/grip-probe.spec.ts --reporter=list 2>&1 | tee proof/run.log || true ;;
+          esac
+          grep -E "HIDDEN|RESULT|^ +[0-9]+ (passed|failed)" proof/run.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: grip-${{ matrix.part }}
+          path: proof/
+          retention-days: 14
