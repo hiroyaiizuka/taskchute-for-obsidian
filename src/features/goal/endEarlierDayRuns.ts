@@ -73,9 +73,18 @@ export async function endEarlierDayRun(
     const isKnown = own.length < 2 && own.every(({ startTime }) => Date.parse(startTime) <= reply)
     return isKnown ? reply : { runId: run.id, reason: 'open' }
   }
+  /** The row that started the AI was stopped, and a second one of that day shares it. Nobody knows when that one ended. */
+  const isShared = (timers: readonly RunningTaskRecord[]): boolean => {
+    const runs = manager.getRuns()
+    return ACTIVE_STATUSES.has(run.status) && !timers.some((timer) => isTimerOfRun(timer, run, runs)) &&
+      timers.some((timer) => timer.taskPath === run.taskPath && timer.date < formatDate(new Date()) &&
+        !runs.some((other) => isTimerOfRun(timer, other, runs)))
+  }
   try {
-    const reply = look(await readTimers())
+    const timers = await readTimers()
+    const reply = look(timers)
     if (typeof reply !== 'number') return reply
+    if (isShared(timers)) return { runId: run.id, reason: 'open' }
     await stopTaskOfRun(plugin, run, new Date(reply))
     const left = await readTimers()
     if (left.some((timer) => isTimerOfRun(timer, run, manager.getRuns()))) return 'failed'

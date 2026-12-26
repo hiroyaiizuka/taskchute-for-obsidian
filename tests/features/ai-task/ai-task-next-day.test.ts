@@ -322,6 +322,31 @@ describe('a chat that is still needed', () => {
     expect(days.timers()).toEqual(['Report 16 09:30'])
     expect(held()).toHaveLength(1)
   })
+
+  test.each(['the start time', '▶'])('6. a second row still timed shares it, and the one that started it was stopped: %s', async (how) => {
+    const earlier = await firstDay()
+    const [view] = days.app.views
+    const first = days.app.row(REPORT)
+    const copy = await days.app.duplicate(REPORT)
+    await view.startInstance(copy)
+    days.app.wait(5)
+    await view.stopInstance(first)
+    await flush()
+    expect(days.live().map(({ id }) => id)).toEqual([earlier.id])
+    await days.nextDay()
+
+    const start = () => how === '▶' ? days.app.play(REPORT) : days.check()
+    await start()
+    expect(days.live().map(({ id }) => id)).toEqual([earlier.id])
+    expect(days.timers()).toEqual(['Report 16 09:10'])
+    expect(days.notices().filter((text) => /has not started|was not started/u.test(text))).toHaveLength(1)
+
+    await days.close(earlier)
+    days.app.wait(1)
+    await start()
+    expect(days.prompts()).toEqual([1, 1])
+    expect(days.timers()).toEqual(['Report 17 09:16'])
+  })
 })
 
 describe('the row of a goal or project session', () => {
