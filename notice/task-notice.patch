@@ -1,0 +1,17 @@
+diff --git a/src/features/goal/ui/GoalTreeView.ts b/src/features/goal/ui/GoalTreeView.ts
+--- a/src/features/goal/ui/GoalTreeView.ts
++++ b/src/features/goal/ui/GoalTreeView.ts
+@@ -1,4 +1,4 @@
+-import { ChangedElsewhereError, noticeChangedElsewhere, settleEdit } from '@/utils/changedElsewhere'
++import { ChangedElsewhereError, settleEdit } from '@/utils/changedElsewhere'
+ import { chatScreenChanged, type ChatScope } from '@/features/ai-task/chat/chatScreen'
+ import { viewIconId } from '@/ui/viewIcons'
+ import { createScreenButtons } from '@/ui/navigation/screenButtons'
+@@ -423,7 +423,6 @@
+           })
+         } catch (error) {
+           if (error instanceof ChangedElsewhereError) {
+-            noticeChangedElsewhere()
+             throw error
+           }
+           console.error('[GoalTree] Could not save the task', error)

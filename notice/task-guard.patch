@@ -1,0 +1,38 @@
+diff --git a/src/features/goal/ui/GoalTreeView.ts b/src/features/goal/ui/GoalTreeView.ts
+--- a/src/features/goal/ui/GoalTreeView.ts
++++ b/src/features/goal/ui/GoalTreeView.ts
+@@ -1,4 +1,4 @@
+-import { ChangedElsewhereError, noticeChangedElsewhere, settleEdit } from '@/utils/changedElsewhere'
++import { ChangedElsewhereError, noticeChangedElsewhere } from '@/utils/changedElsewhere'
+ import { chatScreenChanged, type ChatScope } from '@/features/ai-task/chat/chatScreen'
+ import { viewIconId } from '@/ui/viewIcons'
+ import { createScreenButtons } from '@/ui/navigation/screenButtons'
+@@ -397,7 +397,6 @@
+       date: task.isToday ? { kind: 'today' } : target ? { kind: 'date', date: target } : { kind: 'none' },
+       status: initialStatus,
+     }
+-    const shown = { target_date: frontmatter?.['target_date'] as unknown, [TASK_STATUS_KEY]: frontmatter?.[TASK_STATUS_KEY] as unknown }
+     new TaskEditModal({
+       app: this.app,
+       taskName: task.name,
+@@ -408,18 +407,12 @@
+           await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+             const dated = { ...fm }
+             applyTaskDate(dated, date, file.stat.ctime, today)
+-            const day = settleEdit({
+-              shown: shown['target_date'],
+-              entered: dated['target_date'],
+-              now: fm['target_date'],
+-              edited: JSON.stringify(date) !== JSON.stringify(initial.date),
+-            })
++            const day = dated['target_date']
+             const isStatusEdited = status !== initialStatus
+-            const state = settleEdit({ shown: shown[TASK_STATUS_KEY], entered: status, now: fm[TASK_STATUS_KEY], edited: isStatusEdited })
+             if (day === undefined) delete fm['target_date']
+             else fm['target_date'] = day
+             // Set by hand: kept on the note, and shown in place of what the records say.
+-            if (isStatusEdited) fm[TASK_STATUS_KEY] = state
++            if (isStatusEdited) fm[TASK_STATUS_KEY] = status
+           })
+         } catch (error) {
+           if (error instanceof ChangedElsewhereError) {

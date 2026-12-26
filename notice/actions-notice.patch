@@ -1,0 +1,17 @@
+diff --git a/src/features/task-actions/ui/TaskActionsModal.ts b/src/features/task-actions/ui/TaskActionsModal.ts
+--- a/src/features/task-actions/ui/TaskActionsModal.ts
++++ b/src/features/task-actions/ui/TaskActionsModal.ts
+@@ -1,4 +1,4 @@
+-import { ChangedElsewhereError, noticeChangedElsewhere, settleEdit } from '@/utils/changedElsewhere'
++import { ChangedElsewhereError, settleEdit } from '@/utils/changedElsewhere'
+ import { Modal, Notice, TFile, type App } from 'obsidian'
+ import { t } from '@/i18n'
+ import { createModalFooter } from '@/ui/components/modalFooter'
+@@ -105,7 +105,6 @@
+       )
+     } catch (saveError) {
+       if (saveError instanceof ChangedElsewhereError) {
+-        noticeChangedElsewhere()
+         return
+       }
+       console.error('[TaskActionsModal] save failed', saveError)

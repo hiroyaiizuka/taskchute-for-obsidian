@@ -1,4 +1,5 @@
 name: Home179 how often the changed-elsewhere test fails
+# The same test file over and over in a throwaway vault, and once more on a product broken on purpose. No secrets.
 on:
   push:
     branches: [ci/home179-obsidian]
@@ -7,24 +8,42 @@ permissions:
   contents: read
 jobs:
   obsidian:
-    name: ${{ matrix.version }} ${{ matrix.machine }}
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        version: [before, copyslot]
-        machine: [1, 2, 3]
         include:
-          - { version: before, sha: 734fc321531db07ba19ae72fa2d5714be8704406 }
-          - { version: copyslot, sha: d8c99062ecf04a2577743fc8d89067d7fd17ca9b }
+          - { name: tree 1, spec: after, broken: "", times: 40, only: "a goal and a task edited in the tree" }
+          - { name: tree 2, spec: after, broken: "", times: 40, only: "a goal and a task edited in the tree" }
+          - { name: tree 3, spec: after, broken: "", times: 40, only: "a goal and a task edited in the tree" }
+          - { name: others 1, spec: after, broken: "", times: 20, only: "a routine, from|an AI task's settings|a Bot's memo" }
+          - { name: others 2, spec: after, broken: "", times: 20, only: "a routine, from|an AI task's settings|a Bot's memo" }
+          - { name: task-guard, spec: after, broken: task-guard, times: 5, only: "Save a note" }
+          - { name: task-notice, spec: after, broken: task-notice, times: 5, only: "Save a note" }
+          - { name: routine-notice, spec: after, broken: routine-notice, times: 5, only: "Save a note" }
+          - { name: actions-notice, spec: after, broken: actions-notice, times: 5, only: "Save a note" }
+          - { name: bot-job-notice, spec: after, broken: bot-job-notice, times: 5, only: "Save a note" }
+          - { name: old test task-notice, spec: before, broken: task-notice, times: 20, only: "a goal and a task edited in the tree" }
+          - { name: old test actions-notice, spec: before, broken: actions-notice, times: 20, only: "an AI task's settings" }
     env:
-      SUBJECT: ${{ matrix.sha }}
+      BEFORE: 734fc321531db07ba19ae72fa2d5714be8704406
+      AFTER: 540a11de39e1b6780933b26f86e85ed249d24837
+      SPEC: ${{ matrix.spec }}
+      BROKEN: ${{ matrix.broken }}
+      TIMES: ${{ matrix.times }}
+      ONLY: ${{ matrix.only }}
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.SUBJECT }}
+          path: ci
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ matrix.spec == 'before' && '734fc321531db07ba19ae72fa2d5714be8704406' || '540a11de39e1b6780933b26f86e85ed249d24837' }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -34,31 +53,31 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
-      - name: Run the full suite on the PR commit
+      - name: Run
         shell: bash
+        working-directory: subject
         run: |
           set -euo pipefail
-          git rev-parse HEAD
-          date
-          test "$(git rev-parse HEAD)" = "$SUBJECT"
+          if [ "$SPEC" = before ]; then test "$(git rev-parse HEAD)" = "$BEFORE"; else test "$(git rev-parse HEAD)" = "$AFTER"; fi
           export REAL_HOME="$HOME"
           HOME=$(mktemp -d)
           export HOME SHELL=/bin/bash LANG=C.UTF-8
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
           nice -n 15 npm ci --no-fund --no-audit --ignore-scripts
+          if [ -n "$BROKEN" ]; then git apply "../ci/notice/$BROKEN.patch"; git diff --stat; fi
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
           grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
           export TASKCHUTE_E2E_SKIP_BUILD=1
           npm run build
-          xvfb-run -a npm run test:e2e -- specs/app/keep-what-changed-elsewhere.spec.ts --grep "a goal and a task edited in the tree" --repeat-each=40 --reporter=list |& tee e2e.log
+          xvfb-run -a npm run test:e2e -- specs/app/keep-what-changed-elsewhere.spec.ts --grep "$ONLY" --repeat-each="$TIMES" --reporter=list |& tee e2e.log
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: elsewhere-${{ matrix.version }}-${{ matrix.machine }}
+          name: elsewhere-${{ strategy.job-index }}
           path: |
-            e2e.log
-            e2e-results/output/**/error-context.md
-            e2e-results/output/**/attachments/**
+            subject/e2e.log
+            subject/e2e-results/output/**/error-context.md
+            subject/e2e-results/output/**/*.png
           retention-days: 14
           if-no-files-found: error

@@ -1,0 +1,17 @@
+diff --git a/src/features/routine/modals/RoutineEditModal.ts b/src/features/routine/modals/RoutineEditModal.ts
+--- a/src/features/routine/modals/RoutineEditModal.ts
++++ b/src/features/routine/modals/RoutineEditModal.ts
+@@ -1,4 +1,4 @@
+-import { ChangedElsewhereError, guardFrontmatter, noticeChangedElsewhere } from "@/utils/changedElsewhere"
++import { ChangedElsewhereError, guardFrontmatter } from "@/utils/changedElsewhere"
+ import { App, Modal, Notice, TFile } from 'obsidian'
+ 
+ import { t, getCurrentLocale, type ScopedKey, type Variables } from "@/i18n"
+@@ -722,7 +722,6 @@
+         this.close()
+       })().catch((error: unknown) => {
+         if (!(error instanceof ChangedElsewhereError)) throw error
+-        noticeChangedElsewhere()
+       })
+     })
+ 
