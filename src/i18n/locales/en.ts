@@ -10,6 +10,8 @@ export const en = {
     delete: "Delete",
     expand: "Expand",
     collapse: "Collapse",
+    changedElsewhere: "This was changed elsewhere, so nothing was saved. What you wrote is still here. Copy it, then open this again to see the latest.",
+    showLatest: "Show the latest",
   },
   settings: {
     heading: "TaskChute file paths",
@@ -2054,7 +2056,6 @@ export const en = {
     memo: {
       agents: "How it works, and what it keeps to",
       gone: "The bot was deleted, so the note was not saved.",
-      changed: "The note was changed elsewhere. What you wrote was saved as \"{path}\".",
       failed: "Could not save the note.",
       memory: "What this bot remembers. The nightly tidy-up rewrites it",
       open: "Open note",

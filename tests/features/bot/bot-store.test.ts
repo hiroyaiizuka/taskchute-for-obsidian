@@ -1,3 +1,4 @@
+import { ChangedElsewhereError } from '@/utils/changedElsewhere'
 import { BotNameTakenError, BotStore, JobNameTakenError } from '@/features/bot/BotStore'
 import { newBotJobs } from '@/features/bot/botJobs'
 import { DEFAULT_BOT_SCHEDULE } from '@/features/bot/botSchedule'
@@ -178,6 +179,21 @@ describe('its schedules', () => {
     expect(store.bot(bot.id)!.jobs.map(({ id }) => id)).toEqual(['memory', added.id])
   })
 
+  test('one that changed elsewhere while its dialog was open keeps that, unless it was edited there too', async () => {
+    const { vault, store, bot } = await setUp()
+    await store.addJob(bot, { name: 'Friday', prompt: 'Write what was done.', on: true, days: [5], times: ['17:00'] })
+    const shown = store.bot(bot.id)!.jobs[2]
+    const asShown = { name: shown.name, prompt: shown.prompt, days: shown.days, times: shown.times }
+    vault.write(`${JOBS}/Friday.md`, vault.text(`${JOBS}/Friday.md`).replace('Write what was done.', 'Write it short.'))
+    const changed = vault.text(`${JOBS}/Friday.md`)
+
+    await expect(store.changeJob(bot, shown, { ...asShown, days: [6], prompt: 'Write it long.' }, true)).rejects.toBeInstanceOf(ChangedElsewhereError)
+    expect(vault.text(`${JOBS}/Friday.md`)).toBe(changed)
+
+    await store.changeJob(bot, shown, { ...asShown, days: [6] }, true)
+    expect(store.bot(bot.id)!.jobs[2]).toMatchObject({ days: [6], prompt: 'Write it short.' })
+  })
+
   test('one written by hand gets its id; a copy and one without a time are not run', async () => {
     const { vault, store, bot } = await setUp()
     vault.add(`${JOBS}/By hand.md`, '---\nenabled: true\ndays: [Monday, fri]\ntimes: "8:05"\n---\nLook at the mail.\n')
@@ -321,14 +337,14 @@ describe('what can go wrong around the notes', () => {
     expect([...vault.texts.keys()].filter((path) => path.startsWith(BOTS))).toEqual([])
   })
 
-  test('what was typed goes beside a note that changed meanwhile', async () => {
+  test('what was typed is not saved over a note that changed meanwhile, nor beside it', async () => {
     const { vault, store, bot } = await setUp()
     vault.write(`${ROOM}/MEMORY.md`, 'From the phone')
+    const notes = [...vault.texts.keys()]
 
-    const path = await store.saveTyped(bot.id, 'MEMORY.md', 'From here', '')
+    await expect(store.saveTyped(bot.id, 'MEMORY.md', 'From here', '')).rejects.toBeInstanceOf(ChangedElsewhereError)
 
-    expect(path).toMatch(/\/MEMORY \(\d{4}-\d\d-\d\d \d{4}\)\.md$/)
-    expect(vault.text(path!)).toBe('From here')
     expect(vault.text(`${ROOM}/MEMORY.md`)).toBe('From the phone')
+    expect([...vault.texts.keys()]).toEqual(notes)
   })
 })

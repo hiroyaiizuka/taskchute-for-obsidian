@@ -1,3 +1,4 @@
+import { ChangedElsewhereError, mergeEdit } from '@/utils/changedElsewhere'
 import { TFile, TFolder, normalizePath, type App, type TAbstractFile } from 'obsidian'
 import { t } from '@/i18n'
 import { AI_TASK_HOSTS, type AiTaskHost } from '@/features/ai-task/types'
@@ -223,8 +224,12 @@ export class BotStore {
     await this.reload()
   }
 
-  /** Throws when another schedule of the Bot has the name. */
-  async changeJob(bot: Bot, job: BotJob, change: Partial<JobInput>): Promise<void> {
+  /**
+   * Throws when another schedule of the Bot has the name. With `asShown`, `job`
+   * is what a dialog showed: what changed in the note since then stays, and
+   * ChangedElsewhereError is thrown when that was edited in the dialog too.
+   */
+  async changeJob(bot: Bot, job: BotJob, change: Partial<JobInput>, asShown = false): Promise<void> {
     const current = await this.withJobNotes(bot)
     const file = this.jobFile(current, job)
     const { name = job.name, ...rest } = change
@@ -232,7 +237,7 @@ export class BotStore {
     if (name !== job.name && this.isTaken(path, file)) throw new JobNameTakenError(name)
     this.read.delete(file.path)
     await this.app.vault.process(file, (text) => {
-      const changed = changeJobNote(text, rest)
+      const changed = changeJobNote(text, asShown ? mergeEdit<Partial<JobInput>>(job, rest, readJobNote(text, file.path)) : rest)
       if (changed === null) throw new Error(`The properties of ${file.path} cannot be read`)
       return changed
     })
@@ -482,6 +487,11 @@ export class BotStore {
     if (file) await this.app.fileManager.trashFile(file)
   }
 
+  noteFile(path: string): TFile | null {
+    const file = this.app.vault.getAbstractFileByPath(path)
+    return file instanceof TFile ? file : null
+  }
+
   async readNote(path: string): Promise<string> {
     const file = this.app.vault.getAbstractFileByPath(path)
     return file instanceof TFile ? this.app.vault.read(file) : ''
@@ -489,28 +499,23 @@ export class BotStore {
 
   /**
    * Saves what the user typed over `before` in a note of a Bot, wherever its
-   * room is by now. Changed elsewhere meanwhile, the note stays and the text
-   * goes beside it. The path that was written, or null when the Bot is gone.
+   * room is by now. The path that was written, or null when the Bot is gone.
+   * Throws ChangedElsewhereError, with the note as it is, when it changed meanwhile.
    */
   async saveTyped(botId: string, note: string, text: string, before: string): Promise<string | null> {
     const bot = this.bot(botId)
     if (!bot) return null
     const path = `${bot.room}/${note}`
-    const now = new Date()
-    const beside = `${path.slice(0, -'.md'.length)} (${formatDate(now)} ${formatTime(now).replace(':', '')}).md`
     const file = this.app.vault.getAbstractFileByPath(path)
     if (!(file instanceof TFile)) {
       await this.writeNote(path, text)
       return path
     }
-    let isChanged = false
     await this.app.vault.process(file, (current) => {
-      isChanged = current !== before && current !== text
-      return isChanged ? current : text
+      if (current !== before && current !== text) throw new ChangedElsewhereError()
+      return text
     })
-    if (!isChanged) return path
-    await this.writeNote(beside, text)
-    return beside
+    return path
   }
 
   async writeNote(path: string, text: string): Promise<void> {

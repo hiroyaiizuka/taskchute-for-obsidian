@@ -1,3 +1,5 @@
+import { ChangedElsewhereError, changedElsewhereText, settleEdit } from '@/utils/changedElsewhere'
+import { dropUnsavedText, keepUnsavedText, unsavedText } from '@/ui/components/unsavedText'
 import { chatScreenChanged, type ChatScope } from '@/features/ai-task/chat/chatScreen'
 import { viewIconId } from '@/ui/viewIcons'
 import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
@@ -485,6 +487,8 @@ export class GoalsView extends ItemView {
     let pendingPath: string | undefined
     const saves = new Set<Promise<void>>()
     const sections = readGoalSections(content)
+    /** Fields whose unsaved text was given up: a save still on its way must not bring it back. */
+    const givenUp = new Set<GoalSectionKey>()
     const sameGoal = () => token === this.renderToken && this.selectedPath === file.path
       && (file.path === path || file.path === pendingPath) && this.app.vault.getAbstractFileByPath(file.path) === file
     // Blur saves and a rename can still be in flight when the picker opens.
@@ -514,6 +518,7 @@ export class GoalsView extends ItemView {
         app: this.app,
         goal,
         sections,
+        unsaved: (key) => unsavedText(file, key)?.text,
         parents: goalNoteCandidates(
           goals,
           repository
@@ -544,10 +549,24 @@ export class GoalsView extends ItemView {
           return saveDetail(() => repository.setParent(file, parent instanceof TFile ? parent : null))
         },
         setDue: (due) => saveDetail(() => repository.setDue(file, due)),
-        setSection: (key, value) => saveDetail(async () => {
-          await this.writeSection(file, key, value)
-          sections[key] = value.trim()
-        }),
+        setSection: async (key, value) => {
+          await saveDetail(async () => {
+            const shown = unsavedText(file, key)?.shown ?? sections[key]
+            try {
+              sections[key] = await this.writeSection(file, key, value, shown)
+            } catch (error) {
+              if (error instanceof ChangedElsewhereError && !givenUp.has(key)) keepUnsavedText(file, key, { text: value, shown })
+              throw error
+            }
+            dropUnsavedText(file, key)
+          }, (error) => (error instanceof ChangedElsewhereError ? changedElsewhereText() : null))
+          return sections[key]
+        },
+        showLatest: (key) => {
+          givenUp.add(key)
+          dropUnsavedText(file, key)
+          this.refresh(true)
+        },
         brainstorm: (button) => {
           const folder = getGoalFolderPath(this.plugin.settings)
           const current = () => !this.closed && sameGoal() && (saves.size > 0 || file.stat?.mtime === version)
@@ -590,9 +609,16 @@ export class GoalsView extends ItemView {
     )
   }
 
-  private async writeSection(file: TFile, key: GoalSectionKey, value: string): Promise<void> {
+  /** Resolves to the section as the note has it now. Throws when it is no longer the `shown` one. */
+  private async writeSection(file: TFile, key: GoalSectionKey, value: string, shown: string): Promise<string> {
     const heading = goalTemplateHeadings()[key]
-    await this.app.vault.process(file, (content) => writeGoalSection(content, key, value, heading))
+    let written = ''
+    await this.app.vault.process(file, (content) => {
+      const next = writeGoalSection(content, key, settleEdit({ shown, entered: value.trim(), now: readGoalSections(content)[key] }), heading)
+      written = readGoalSections(next)[key]
+      return next
+    })
+    return written
   }
 
   /** Runs a save; on failure says so (with `describe`'s words when it has some) and rejects. */
@@ -600,7 +626,7 @@ export class GoalsView extends ItemView {
     try {
       await run()
     } catch (error) {
-      console.error('[Goals] Could not save the goal', error)
+      if (!(error instanceof ChangedElsewhereError)) console.error('[Goals] Could not save the goal', error)
       new Notice(describe?.(error) ?? t('goals.notices.editFailed', 'Could not save the goal.'))
       throw error
     }
