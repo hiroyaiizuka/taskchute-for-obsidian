@@ -18,7 +18,7 @@ The main screen: the tasks of the day in time slots, with a menu and icons that 
 - On the list, ☰ shows `Today`, `Routine`, `Review`, `Log`, `Projects` and `Settings`. `Goals` needs `Enable goal feature`, and `Recipes` needs `Enable recipe feature`.
 - At the top right, the icon `Command center` needs AI tasks and Pro, and the icon `Tree` needs `Enable goal feature`. With AI tasks on, `Human` and `AI` beside them choose [whose tasks show](./ai-tasks.md).
 - Drag a row by its grip (`Drag to move`), or with a mouse by the row itself. Click a row to select it for `Duplicate selected task`, `Delete selected task` or `Reset selected task`.
-- Press 🔗 (`Open project note`) beside the project name of a row.
+- Press 🔗 (`Open project note`) beside the project of a row. A list of 900px or less shows 📁 and 🔗 without the name, and one under 760px shows neither.
 - Under `Advanced settings`, `Section` changes the slots, and `Collapsible time slots` lets a click on a slot's heading fold it.
 
 ## Driving it with Playwright
@@ -32,18 +32,20 @@ Preconditions: none. Each spec opens the list and makes the notes and settings i
 - **Go between the list and a note.** Press the ribbon's daily note and TaskChute buttons in turn, several times. Run `npm run test:e2e -- specs/app/return-from-ribbon.spec.ts`. Each press puts its own screen in front, and TaskChute is then Obsidian's current tab.
 - **Read the menu.** Turn `Enable goal feature` on and off in the settings while the list is open. Run `npm run test:e2e -- specs/tree/browse-goal-tree.spec.ts -g "the menu and the way to the tree follow"`. `Goals` comes in between `Log` and `Projects`, the icon `Tree` comes to the top right, and both go away again.
 - **Go round the screens.** Press ☰ on the goal screen and the project board, then the icons `Tree` and `Today` at the top right. Run `npm run test:e2e -- specs/goals/edit-goal.spec.ts -g "the menu icon beside each screen"`. The goal screen is marked in its menu, a click outside closes the menu, and `Today` shows the list both ways.
-- **See the project link.** Start a task whose project has a long name. Run `npm run test:e2e -- specs/today/show-project-link.spec.ts`. The name is cut short, and 🔗 stays in its box, left of the start time, with nothing over it. The spec does not press it.
+- **See the project link.** Start a task whose project has a long name, in a window 1300px wide. Run `npm run test:e2e -- specs/today/show-project-link.spec.ts -g "leaves the link icon clear"`. The name is cut short, and 🔗 stays in its box, left of the start time, with nothing over it.
+- **Tap the project link.** Touch on, list 440 to 1100px wide. Run `npm run test:e2e -- specs/today/show-project-link.spec.ts -g "on a touch screen"`. From 760px a tap on 🔗 opens the project's note. At 440 and 600px the project is left out. Up to 900px a tap on the empty part of a row without a project opens nothing.
+- **Read the rows down their columns.** Partly by code: the spec sets the list's width and the running times. It makes ten rows, with and without a project, estimate, badges and AI, some running and some done. Run `npm run test:e2e -- specs/today/align-task-rows.spec.ts`. With a mouse and with a finger, from 1100 to 430px, the columns start at the same place in every row and nothing overlaps. The passing time and the grip move nothing. A row is one line, and two from 520px down. With estimates off the names get their room.
 - **Show the list inside another plugin's screen.** Partly by code: the spec builds a host that makes the list again whenever Obsidian has read the notes. Run `npm run test:e2e -- specs/app/settle-on-view-rebuild.spec.ts`. After 3 seconds one list is shown, made at most 3 times, with at most 3 file changes.
 - **Keep Obsidian's styles.** Partly by code: the spec adds an empty `is-hidden` element and turns the plugin off by a call. Run `npm run test:e2e -- specs/app/keep-obsidian-styles.spec.ts`. The element's `display` is the same with the plugin on and off. No other style is compared.
 - **Not covered yet: drag a row to another place or slot.** The drag specs move goals, project cards and recipe steps, never a row of this list. The order kept in `TaskChute/Logs/<month>-state.json` is not checked either.
 - **Not covered yet: which slot a row is in.** No spec checks that unfinished rows of past slots move to the current one, or that done rows come first. Only a spec for [outside changes](./tco.md) sees a 23:00 task in the last slot. Own slots and folding have no spec.
 - **Not covered yet: `Reorganize idle tasks to current slot`.** Only its registration is checked. In the code it moves nothing and shows two notices, one saying it is under construction.
 - **Not covered yet: select a row and run a command on it.** The three commands for the selected task are only checked as registered.
-- **Not covered yet: come back on the next day.** No spec moves the clock or runs `Show today's tasks`. In the code, a list left open past midnight stays on its old day.
-- **Not covered yet: the other ways out.** No spec presses 🔗, or `Routine` or `Review` in the menu.
+- **Not covered yet: come back on the next day.** No spec looks at what an open list shows once midnight has passed, or runs `Show today's tasks`. In the code, a list left open past midnight stays on its old day.
+- **Not covered yet: the other ways out.** No spec presses `Routine` or `Review` in the menu, or 🔗 with a mouse.
 
 ## Gotchas
 
-- The project hides when the list is 900 px wide or less. Set a wide window, as `show-project-link.spec.ts` does.
+- The project's name hides when the list, not the window, is 900px wide or less, and 📁 and 🔗 hide below 760px. Set a wide window, as the first test of `show-project-link.spec.ts` does.
 - Unfinished rows move to the slot of the current hour when the list opens. Do not expect a morning task under 8:00-12:00 in the afternoon.
 - A new command fails "registers its commands" until its id is in that spec's list.

@@ -46,7 +46,7 @@ saved, and on no other. It is not a required check. It holds the version and che
 
 ## Which code a step stands for
 
-Synced with `c1a89466`. Paths are under `src/features/goal/`.
+Synced with `7dde0d86`. Paths are under `src/features/goal/`.
 
 | Step | Code |
 | --- | --- |
@@ -72,6 +72,9 @@ checks let only such a task be made twice, and fail when it no longer is.
   after a restart a task may be made twice.
 - A proposal the person turns down: "Discard" in the list, or a review in the conversation saved with
   nothing chosen, removes the file with what is not saved.
+- A project's AI instructions (`AGENTS.md`). Both checks replace only the text of the project's note.
+  `ProjectInstructionsStore.ts` compares and saves the instructions with code of its own, which
+  `tests/features/goal/project-update-confirm.test.ts` covers.
 - Child goals, log lines and the sections of a goal. The unit tests in `tests/features/goal/` cover them.
 - Two plugin bundles at once (`proposal-reload.test.ts`), and the shell after the AI's CLI ended
   (`session-proposal-shell.test.ts`).

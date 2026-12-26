@@ -14,7 +14,7 @@ A person puts a task on the day's list by name, then changes it from its row: co
 - Run the command `Open TaskChute` and press + (`Add new task`). The [goal tree](./goal-tree.md) and the [project screen](./project-screen.md) have their own +.
 - Press ⋯ (`Task settings`) on a row: `Duplicate task`, `Delete task`, `📁 Set project`, `🎯 Set goal` or `🎯 Change goal`, `🕐 Set start time`, `🗓️ Register calendar`.
 - Right-click a row: `Start` or `Stop`, `Reset to not started`, `Duplicate task`, `Delete task`.
-- On the row itself, press `Set project`, the project's name or 🎯. Pressing the task's name opens its note, where it is renamed.
+- On the row itself, press `Set project`, the project's name or 🎯. A list of 900px or less has no `Set project`, and shows a project without its name: press 📁 instead. Under 760px neither is there. Pressing the task's name opens its note, where it is renamed.
 - Click an empty part of a row, then run `Duplicate selected task`, `Delete selected task` or `Reset selected task`.
 - Settings: `Enable goal feature` for goals, `Show advanced settings in the task creation modal` for the start time, reminder and calendar in the dialog, the switch for calendar registration for `🗓️ Register calendar`.
 
@@ -43,5 +43,5 @@ Preconditions: each spec makes its own notes and sets the project folder, goals 
 ## Gotchas
 
 - Enter in the name box of the add-task dialog does not save. Press `Save`.
-- A narrow pane hides the project column. Widen the window to 1440 before you look for a project on a row.
+- A narrow pane hides the project's name, then the whole project. Widen the window to 1440 before you look for a project on a row.
 - The start time on a row not started yet starts the task when you save it. Only `🕐 Set start time` plans it.

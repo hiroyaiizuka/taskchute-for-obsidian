@@ -32,7 +32,7 @@ Preconditions: each spec makes its own task for today. The two with an AI use th
 - **Not covered yet: coming back to today in one step.** `specs/app/load-plugin.spec.ts` only checks that `Show today's tasks` exists. No spec presses `Today` in the calendar, or `Open ↗` in the log.
 - **Not covered yet: what a future day allows.** No spec checks that the row's button is a dash and cannot be pressed, that a start time is refused with `Cannot start a future task.`, or that a task added there gets that day.
 - **Not covered yet: starting a task on a past day.** In the code the task gets today's date and the list jumps to today. The closest spec only stops a row there.
-- **Not covered yet: midnight.** No spec moves the clock. The closest ones date a timer back a day, as above and in [a chat cut off by a restart](./goal-sessions.md).
+- **Not covered yet: midnight.** No spec looks at what an open list shows once midnight has passed. The closest one moves the clock on a day and presses › ([a daily AI task](./ai-tasks.md)). Others date a timer back a day, as above and in [a chat cut off by a restart](./goal-sessions.md).
 
 ## Gotchas
 
