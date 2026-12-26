@@ -480,13 +480,16 @@ describe('TaskCompletionController', () => {
         await nextMillisecond()
         await service.saveTaskLog(inst, seconds)
       }
-      /** As a sync brings it: the other device's own record, and the month's log with it folded in. */
-      const otherDevice = async (change: TaskLogEntry) => {
+      /**
+       * As a sync brings it: the other device's own record, and the month's log with it folded in.
+       * `had` is the record as that device had it, when it was behind this one.
+       */
+      const otherDevice = async (change: TaskLogEntry, had?: TaskLogEntry) => {
         await service.ensureReconciled()
         await nextMillisecond()
         const all = snapshot()
         const changed = {
-          ...all.taskExecutions[day][0], ...change,
+          ...(had ?? all.taskExecutions[day][0]), ...change,
           recordedAt: new Date().toISOString(), deviceId: 'other', entryId: 'other:1',
         }
         all.taskExecutions[day][0] = changed
@@ -555,6 +558,48 @@ describe('TaskCompletionController', () => {
         executionComment: 'Went well', startTime: '08:10:00', stopTime: '08:40:00', durationSec: 1800, isCompleted: true,
       })
       expect((await log.record())?.duration ?? 1800).toBe(1800)
+    })
+
+    describe.each([
+      { saved: 'the first comment', earlier: [], since: [] },
+      { saved: 'a rewritten comment', earlier: ['Before'], since: [] },
+      { saved: 'the second of two comments it had not received', earlier: [], since: ['Before'] },
+    ])('$saved, saved here before a device that had not received it corrects only the times', ({ earlier, since }) => {
+      const times = { startTime: '08:10:00', stopTime: '08:40:00', durationSec: 1800 }
+      const rate = (input: HTMLTextAreaElement) =>
+        input.closest('.modal')!.querySelectorAll<HTMLElement>('.star-rating .star')[3].click()
+
+      test.each([
+        ['before the dialog opens', 'Went well'],
+        ['while the dialog is open', 'Went very well'],
+      ])('stays, with those times, when they arrive %s', async (when, text) => {
+        const log = setup()
+        const inst = finished()
+        await log.finish(inst, 3600)
+        for (const before of earlier) await log.comment(inst, before)
+        const had = await log.record()
+        for (const before of [...since, 'Went well']) await log.comment(inst, before)
+
+        if (when === 'before the dialog opens') await log.otherDevice(times, had)
+        const input = await log.open(inst)
+        expect(input.value).toBe('Went well')
+        if (when === 'while the dialog is open') await log.otherDevice(times, had)
+        rate(input)
+        expect(await log.save(input, text)).toContain('Comment saved')
+        expect(await log.record()).toMatchObject({ executionComment: text, focusLevel: 4, ...times })
+      })
+    })
+
+    test('a comment removed on a device that had received it does not come back', async () => {
+      const log = setup()
+      const inst = finished()
+      await log.finish(inst, 3600)
+      await log.comment(inst, 'Went well')
+      await log.otherDevice({ executionComment: '', timestamp: new Date().toISOString() })
+      const input = await log.open(inst)
+      expect(input.value).toBe('')
+      await log.save(input, '')
+      expect(await log.record()).toMatchObject({ executionComment: '' })
     })
 
     test('times edited here right before a comment are the ones kept', async () => {

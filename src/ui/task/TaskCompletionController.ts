@@ -20,7 +20,6 @@ export interface TaskCompletionControllerHost {
     pathManager: Pick<PathManagerLike, 'getLogDataPath' | 'ensureFolderExists' | 'getProjectFolderPath' | 'getTaskFolderPath' | 'getReviewDataPath' | 'getLogYearPath' | 'ensureYearFolder' | 'validatePath'>
   }
   appendCommentDelta?: (dateKey: string, entry: TaskLogEntry) => Promise<void>
-  /** The run's record with every saved change folded in. */
   loggedEntry: (instanceId: string, startTime: Date) => Promise<TaskLogEntry | null>
   /** Comments written while the task ran (#181), listed under the ratings. */
   getRunningComments?: (inst: TaskInstance) => DayComment[]
@@ -46,8 +45,8 @@ class TaskCompletionModal extends Modal {
 }
 
 /**
- * Instances whose comment this window saved, and when: their fields are newer than the
- * log, whose deltas are folded in later. Any other instance holds what was
+ * Instances whose comment this window saved, and when: their fields are newer than a
+ * log that does not have that save. Any other instance holds what was
  * read at load, which another pane or device may have changed since.
  */
 const savedHere = new WeakMap<TaskInstance, string>()
@@ -254,11 +253,11 @@ export default class TaskCompletionController {
     }
   }
 
-  /** Unlike getExistingTaskComment, folds the log first: for the dialog, not for every row. */
+  /** For the dialog, not for every row: folds the log first. Only a comment save writes `timestamp`. */
   private async getCurrentRecord(inst: TaskInstance): Promise<TaskLogEntry | null> {
     if (!inst.instanceId) return null
     const logged = await this.host.loggedEntry(inst.instanceId, inst.startTime ?? this.host.getCurrentDate()).catch(() => null)
-    if (logged && (logged.recordedAt ?? '') >= (savedHere.get(inst) ?? '')) return logged
+    if (logged && (logged.timestamp as string ?? '') >= (savedHere.get(inst) ?? '')) return logged
     const onHand = await this.getExistingTaskComment(inst)
     return logged ? { ...logged, ...onHand } : onHand
   }
