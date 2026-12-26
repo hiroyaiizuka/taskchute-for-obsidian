@@ -56,6 +56,22 @@ async function dragToSlot(page: Page, row: Locator, slot: string): Promise<void>
   await page.mouse.up()
 }
 
+// When the day's state file is written, in milliseconds: [start, end] of each write.
+async function recordWrites(page: Page): Promise<() => Promise<number[][]>> {
+  await page.evaluate(() => {
+    const vault = window.app.vault as unknown as { modify(file: { path: string }, text: string): Promise<void> }
+    const seen: number[][] = []
+    ;(window as unknown as { stateWrites: number[][] }).stateWrites = seen
+    const modify = vault.modify.bind(vault)
+    vault.modify = async (file, text) => {
+      const start = performance.now()
+      await modify(file, text)
+      if (file.path.endsWith("-state.json")) seen.push([start, performance.now()])
+    }
+  })
+  return () => page.evaluate(() => (window as unknown as { stateWrites: number[][] }).stateWrites.splice(0))
+}
+
 for (const kind of ["plain", "routine"] as const) {
   test(`move a copy ${kind}`, async ({ obsidian }) => {
     const { page, vaultDir } = obsidian
@@ -148,4 +164,49 @@ for (const kind of ["plain", "routine"] as const) {
       })
     })
   }
+}
+
+// LEV-782: a routine's own row, moved with no other operation before the view opens again.
+for (const usual of ["none", "8:00-12:00"] as const) {
+  test(`move a routine, usual slot ${usual}`, async ({ obsidian }) => {
+    const { page, vaultDir } = obsidian
+    const today = await todayKey(page)
+    await createNotes(page, {
+      [TASK]: ["---", "tags:", "  - task", "isRoutine: true", "routine_type: daily", "routine_interval: 1", "routine_enabled: true",
+        `routine_start: "${today}"`, ...(usual === "none" ? [] : ['scheduled_time: "09:00"']), "---", ""].join("\n"),
+    })
+    await openTaskChute(page)
+    await expect(rows(page)).toHaveCount(1)
+    const saved = async () => {
+      const file = path.join(vaultDir, "TaskChute", "Logs", `${today.slice(0, 7)}-state.json`)
+      if (!fs.existsSync(file)) return null
+      const { days } = await readJsonFile<{ days?: Record<string, { slotOverrides?: Record<string, string> }> }>(file)
+      return Object.values(days?.[today]?.slotOverrides ?? {})
+    }
+    const drag = async (slot: string) => {
+      await dragToSlot(page, rows(page), slot === "none" ? "No time" : slot)
+      await expect(rows(page)).toHaveAttribute("data-slot", slot)
+      await page.waitForTimeout(3_000)
+      const all = await writes()
+      gaps.push({ writes: all.length, betweenMs: all.slice(1).map(([begin], i) => Math.round((begin! - all[i]![1]!) * 10) / 10) })
+      return saved()
+    }
+    const openAgain = async () => {
+      await reopen(page)
+      await expect(rows(page)).toHaveCount(1)
+      await page.waitForTimeout(1_000)
+      return rows(page).getAttribute("data-slot")
+    }
+    const writes = await recordWrites(page)
+    const gaps: { writes: number; betweenMs: number[] }[] = []
+    const start = await rows(page).getAttribute("data-slot")
+    const awayFile = await drag("16:00-0:00")
+    const away = await openAgain()
+    await shoot(page, `routine-${usual === "none" ? "none" : "0900"}-opened-again`)
+    // Away once more, then back with no opening in between: the way back starts from another slot in every version.
+    await drag("12:00-16:00")
+    const backFile = await drag(usual)
+    const back = await openAgain()
+    fact(`move a routine, usual slot ${usual}`, { start, awayFile, away, backFile, back, gaps })
+  })
 }

@@ -20,10 +20,10 @@ jobs:
       matrix:
         version: [before, after]
         os: [ubuntu-latest]
-        part: [move a copy, delete a done row]
+        part: [move a copy, delete a done row, move a routine]
         include:
           - { version: before, product: 734fc321531db07ba19ae72fa2d5714be8704406 }
-          - { version: after, product: d8c99062ecf04a2577743fc8d89067d7fd17ca9b }
+          - { version: after, product: 99fface1dfe715b0eb3dbc07b7b27f5dc2da9581 }
     env:
       VERSION: ${{ matrix.version }}
       PRODUCT: ${{ matrix.product }}
