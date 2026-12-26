@@ -352,8 +352,10 @@ export class GoogleCalendarService {
         .map((value) => this.getWeekdayCodes(value))
         .find((codes) => codes.length > 0)
       if (!days) return { rule: null }
+      // The weeks of the task list start on Sunday; a rule's start on Monday unless it says so.
+      const weekStart = interval > 1 && days.length > 1 && days.includes("SU") ? ";WKST=SU" : ""
       return {
-        rule: `FREQ=WEEKLY;INTERVAL=${interval};BYDAY=${days.join(",")}`,
+        rule: `FREQ=WEEKLY;INTERVAL=${interval}${weekStart};BYDAY=${days.join(",")}`,
         weekdays: days.map((day) => this.dayCodeToNumber(day)),
         interval,
       }

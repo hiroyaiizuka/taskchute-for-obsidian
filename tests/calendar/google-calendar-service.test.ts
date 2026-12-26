@@ -309,6 +309,7 @@ describe("GoogleCalendarService", () => {
     test.each<[string, Record<string, unknown>, string, string, string, string | null]>([
       ["daily", daily, "2026-03-31", "2025-12-17", "2025-12-17", "FREQ=DAILY;INTERVAL=1"],
       ["weekly", monWedFri, "2026-03-31", "2025-12-17", "2025-12-17", "FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,WE,FR"],
+      ["every two weeks with a Sunday", { routine_type: "weekly", routine_interval: 2, routine_start: "2025-12-14", weekdays: [0, 3] }, "2026-03-31", "2025-12-17", "2025-12-17", "FREQ=WEEKLY;INTERVAL=2;WKST=SU;BYDAY=SU,WE"],
       ["monthly weekday", secondWednesday, "2026-03-31", "2025-12-10", "2025-12-10", "FREQ=MONTHLY;INTERVAL=1;BYDAY=2WE"],
       ["monthly date", the17th, "2026-03-31", "2025-12-17", "2025-12-17", "FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=17"],
       ["every two days, no start date", { ...daily, routine_interval: 2 }, "2026-03-31", "2025-12-17", "2025-12-17", "FREQ=DAILY;INTERVAL=2"],
