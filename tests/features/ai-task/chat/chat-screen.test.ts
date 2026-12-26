@@ -417,7 +417,7 @@ describe('the list', () => {
 
   test('a chat of another computer stands among the past ones, and is found by its name', async () => {
     const elsewhere = { id: 'far', host: 'codex' as const, title: 'Compare the prices', updatedAt: Date.now() - 4 * 3_600_000, onScreen: false }
-    const { list, titles, host } = setUp([past('b'), past('c', { updatedAt: 1 })], { active: () => [], elsewhere: () => [elsewhere] })
+    const { list, titles, host } = setUp([past('b'), past('c', { updatedAt: Date.now() - 5 * 3_600_000 })], { active: () => [], elsewhere: () => [elsewhere] })
     await list.refresh()
     expect(titles()).toEqual(['Past b', 'Compare the prices', 'Past c'])
     const row = list.el.querySelector<HTMLElement>('[data-elsewhere="far"]')
@@ -523,7 +523,7 @@ describe('the list', () => {
     const row = list.el.querySelector('.ai-chat__row')
     await list.refresh()
     expect(list.el.querySelector('.ai-chat__row')).toBe(row)
-    items.unshift(past('new'))
+    items.unshift(past('new', { updatedAt: Date.now() }))
     await list.refresh()
     expect(titles()).toEqual(['Past new', 'Past b'])
   })
