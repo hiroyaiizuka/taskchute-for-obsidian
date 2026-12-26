@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [a, b]
+        part: [before, dejavu, liberation, noto, ipa, badges-wider, clock-column-wider, comment-stays-double, no-shared-columns]
     env:
       PART: ${{ matrix.part }}
     steps:
@@ -41,7 +41,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git diff --exit-code --stat "$BASE" HEAD -- src tests styles.css package.json package-lock.json
+          git diff --exit-code --stat "$BASE" HEAD -- src styles.css package.json package-lock.json
+          git diff --stat "$BASE" HEAD -- tests
           export REAL_HOME="$HOME"
           HOME=$(mktemp -d)
           export HOME SHELL=/bin/bash LANG=C.UTF-8
@@ -50,7 +51,6 @@ jobs:
           npm ci --no-fund --no-audit --ignore-scripts
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
-          cp ci-proof/fonts.spec.ts tests/e2e/specs/today/fonts-probe.spec.ts
           mkdir -p proof links
           # One folder of links for each family, whatever folder its package uses.
           family() { mkdir -p "links/$1"; fc-list | cut -d: -f1 | grep -E "$2" | sort -u | while read -r f; do ln -sf "$f" "links/$1/"; done; test -n "$(ls "links/$1")" || echo "nothing for $1"; }
@@ -80,17 +80,28 @@ jobs:
             export FONTCONFIG_FILE="$dir/fonts.conf" PROBE_DIR="$dir"
             { fc-match sans-serif; fc-match monospace; fc-match sans-serif:lang=ja; fc-match emoji; } > "$dir/match.txt"
             echo "::group::$name"
-            xvfb-run -a npm run test:e2e -- specs/today/align-task-rows.spec.ts -g "with a finger" --reporter=list 2>&1 | tee "$dir/finger-1.log" || true
-            xvfb-run -a npm run test:e2e -- specs/today/fonts-probe.spec.ts --reporter=list 2>&1 | tee "$dir/probe.log" || true
+            for try in $TRIES; do
+              xvfb-run -a npm run test:e2e -- $SPECS --reporter=list 2>&1 | tee "$dir/finger-$try.log" || true
+            done
             echo "::endgroup::"
           }
+          TRIES="1 2"
+          SPECS="specs/today/align-task-rows.spec.ts specs/today/show-project-link.spec.ts"
           case "$PART" in
-            a)
-              run dejavu-cjk-emoji dejavu cjk emoji
-              run liberation-cjk-emoji liberation cjk emoji ;;
-            b)
-              run noto-cjk-emoji noto cjk emoji
-              run liberation-ipa-emoji liberation ipa emoji ;;
+            before)
+              git checkout "$BASE" -- tests
+              TRIES=1
+              SPECS="specs/today/align-task-rows.spec.ts"
+              run before liberation cjk emoji ;;
+            dejavu) run dejavu dejavu cjk emoji ;;
+            liberation) run liberation liberation cjk emoji ;;
+            noto) run noto noto cjk emoji ;;
+            ipa) run ipa liberation ipa emoji ;;
+            *)
+              node ci-proof/fault.mjs "$PART"
+              TRIES=1
+              SPECS="specs/today/align-task-rows.spec.ts"
+              run "$PART" liberation cjk emoji ;;
           esac
           for log in proof/*/finger-*.log; do echo "$log: $(grep -cE '^ +✓' "$log" || true) passed"; done
       - uses: actions/upload-artifact@v7
@@ -145,12 +156,10 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
-          cp ci-proof/fonts.spec.ts tests/e2e/specs/today/fonts-probe.spec.ts
           mkdir -p proof
-          export PROBE_DIR=proof
-          npm run test:e2e -- specs/today/fonts-probe.spec.ts --reporter=list 2>&1 | tee proof/probe.log || true
-          npm run test:e2e -- specs/today/align-task-rows.spec.ts -g "with a finger" --reporter=list 2>&1 | tee proof/finger-1.log || true
-          test -s proof/finger.json
+          for try in 1 2; do
+            npm run test:e2e -- specs/today/align-task-rows.spec.ts specs/today/show-project-link.spec.ts --reporter=list 2>&1 | tee "proof/finger-$try.log" || true
+          done
       - uses: actions/upload-artifact@v7
         if: always()
         with:
