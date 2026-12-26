@@ -357,8 +357,10 @@ describe('the cards', () => {
 })
 
 describe('the list', () => {
+  // One time for them all: a millisecond between two chats would change their order.
+  const threeHoursAgo = Date.now() - 3 * 3_600_000
   const past = (id: string, over: Partial<AgentSessionListItem> = {}) =>
-    ({ id, host: 'claude', title: `Past ${id}`, cwd: '/vault', archived: false, updatedAt: Date.now() - 3 * 3_600_000, ...over }) as AgentSessionListItem
+    ({ id, host: 'claude', title: `Past ${id}`, cwd: '/vault', archived: false, updatedAt: threeHoursAgo, ...over }) as AgentSessionListItem
   const running: ActiveChat = { runId: 'run', host: 'codex', title: 'Running', snippet: 'on it', startedAt: Date.now(), state: 'waiting', sessionId: 'a', onScreen: true }
 
   function setUp(items: AgentSessionListItem[], over: Partial<ChatListHost> = {}) {
