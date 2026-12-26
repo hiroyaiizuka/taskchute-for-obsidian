@@ -21,19 +21,20 @@ A recipe is a reusable way to do a task: when it is done, its steps, its quality
 
 ## Driving it with Playwright
 
-Preconditions: both specs turn the feature on by writing the setting, and make the recipe note and the tasks they need. No AI runs.
+Preconditions: each spec turns the feature on by writing the setting, and makes the recipe note and the tasks it needs. No AI runs.
 
 - **Reorder steps on a phone.** In the phone layout, open ☰, `Recipes`, then the pencil. Drag a step by its grip with a finger, up and back down, then swipe over the step boxes. Run `npm run test:e2e -- specs/recipes/reorder-steps.spec.ts`. Step 4 moves to place 2 and back to place 4, and the dialog does not scroll. The swipe scrolls the dialog and leaves the order alone. Nothing is saved.
 - **See where `Add step` stands.** Open the editor from the pencil. Run `npm run test:e2e -- specs/app/add-row-to-list.spec.ts -g "in the Actions dialog and in the recipe editor"`. It is as wide and as high as the step boxes above it. The same test looks at the [Actions](./actions.md) dialog.
 - **Edit the recipe of a task.** Choose `Change or remove recipe` in ⋯, press `Add step`, type a step and press `Save`. Run `npm run test:e2e -- specs/today/set-recipe-on-task.spec.ts -g "saving rewrites the recipe"`. The dialog `Edit recipe` opens with the name, the definition of done and both steps, and the buttons `Remove recipe`, `Cancel`, `Save`. The recipe note then holds the new step.
 - **Take the recipe off a task.** Press `Remove recipe` in that dialog. Run `npm run test:e2e -- specs/today/set-recipe-on-task.spec.ts -g "takes the recipe off the task"`. The dialog closes, the icon leaves the row and `recipe` leaves the task note. The recipe note is still there.
 - **Edit from the row's icon.** Press the recipe icon, then the pencil in the popover. Run `npm run test:e2e -- specs/today/set-recipe-on-task.spec.ts -g "opens the same dialog without Remove recipe"`. The dialog `Edit recipe` has only `Cancel` and `Save`.
+- **A recipe changed elsewhere meanwhile.** Open ☰, `Recipes`, then the pencil. The spec changes the note on the disk. Change a step and press `Save`. Run `npm run test:e2e -- specs/app/keep-what-changed-elsewhere.spec.ts -g "a recipe: a step changed in both"`. The note keeps the other step, a notice says `This was changed elsewhere, so nothing was saved.`, and the dialog stays with the typed one. Put the step back, fill in the definition of done and press `Save` again. The note has it, with the step and the name from elsewhere.
 - **Open the picker.** Choose `Set recipe` in ⋯ on a task without a recipe. Run `npm run test:e2e -- specs/today/set-recipe-on-task.spec.ts -g "still opens the picker"`. The dialog `Set recipe` has the search box and no `Remove recipe`. The spec stops there.
 - **Not covered yet: setting a recipe on a task.** No spec picks one in the search box, or makes one with `Create a new recipe`, and saves. The picker spec only opens the dialog. The `Recipe` row of an AI task's dialog is not pressed either.
 - **Not covered yet: ticking steps while the task runs.** No spec presses a checkbox or reorders in the popover, or looks at `recipeProgress` in `TaskChute/Logs/<month>-state.json`. The closest one opens the popover only to press its pencil.
 - **Not covered yet: making, finding and deleting a recipe on the recipes screen.** `specs/docs/take-docs-screenshots.spec.ts` fills in a new recipe for a picture and never saves it. Nothing checks the search box, `Open recipe source`, `Delete recipe` (which also takes it off its tasks), or the messages for a missing name or empty content.
 - **Not covered yet: reordering with a mouse or the keyboard, and saving the new order.** The phone spec is the only one that drags. Alt+↑ and Alt+↓ on a grip, and moving quality checks, have no spec.
-- **Not covered yet: removing a step, and leaving with unsaved changes.** No spec presses `Remove step`, edits the other fields, or answers `Discard your unsaved changes?`.
+- **Not covered yet: removing a step, and leaving with unsaved changes.** No spec presses `Remove step`, edits the name, the quality checks or the rules, or answers `Discard your unsaved changes?`.
 - **Not covered yet: the `Enable recipe feature` switch.** Every spec writes the setting. `specs/tree/browse-goal-tree.spec.ts` checks that ☰ lists `Recipes` once it is on.
 
 ## Gotchas

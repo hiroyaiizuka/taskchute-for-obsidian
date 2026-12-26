@@ -1310,9 +1310,10 @@ describe('recipe UI helpers', () => {
           getMarkdownFiles: jest.fn(() => [file]),
           getAbstractFileByPath: createRecipeFolderLookup(files),
           read: jest.fn(async (target: TFile) => files.get(target.path)?.content ?? ''),
-          modify: jest.fn(async (target: TFile, content: string) => {
-            const entry = files.get(target.path)
-            if (entry) entry.content = content
+          process: jest.fn(async (target: TFile, change: (content: string) => string) => {
+            const entry = files.get(target.path)!
+            entry.content = change(entry.content)
+            return entry.content
           }),
           create: jest.fn(),
         },
@@ -1479,7 +1480,7 @@ describe('recipe UI helpers', () => {
             getMarkdownFiles: jest.fn(() => [recipeFile, taskFile]),
             getAbstractFileByPath: createRecipeFolderLookup(files),
             read: jest.fn(async (target: TFile) => files.get(target.path)?.content ?? ''),
-            modify: jest.fn(),
+            process: jest.fn(async (target: TFile, change: (content: string) => string) => change(files.get(target.path)?.content ?? '')),
             create: jest.fn(),
           },
           metadataCache: {
@@ -1544,7 +1545,7 @@ describe('recipe UI helpers', () => {
       document.querySelector<HTMLButtonElement>('.recipe-edit-form button[type="submit"]')!.click()
       await new Promise((resolve) => setTimeout(resolve, 0))
       await new Promise((resolve) => setTimeout(resolve, 0))
-      expect(plugin.app.vault.modify).toHaveBeenCalled()
+      expect(plugin.app.vault.process).toHaveBeenCalled()
       expect(document.querySelector('.recipe-modal-content')).toBeNull()
       expect(onRecipesChanged).toHaveBeenCalledTimes(1)
     })

@@ -1,3 +1,4 @@
+import { settleEdit } from '@/utils/changedElsewhere'
 import { TFile, type App } from 'obsidian'
 import { listGoalPickerItems, type GoalPickerItem } from '@/features/goal/goalPickerItems'
 import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
@@ -33,18 +34,24 @@ export function projectGoalFieldOptions(
  * `undefined` means the dialog had no goal field, so the goal is left alone.
  * A chosen goal that no longer exists (renamed or deleted while the dialog
  * was open) also leaves the link alone instead of removing it.
+ *
+ * With `shown` (the goal the dialog opened with), a goal that was not changed
+ * in the dialog is not written, and ChangedElsewhereError is thrown when the
+ * project was moved to another one meanwhile.
  */
 export async function saveProjectGoal(
   app: App,
   settings: GoalSettings,
   project: TFile,
   goalPath: string | null | undefined,
+  shown?: TFile | null,
 ): Promise<void> {
   if (goalPath === undefined) return
   const folder = goalFolderForUi(settings)
   if (!folder) return
-  const current = readLinkedGoal(app, project.path, app.metadataCache.getFileCache(project)?.frontmatter, folder)
-  if ((current?.path ?? null) === goalPath) return
+  const current = linkedGoal(app, project, folder)?.path ?? null
+  if (current === goalPath) return
+  if (shown !== undefined && settleEdit({ shown: shown?.path ?? null, entered: goalPath, now: current }) === current) return
   if (goalPath === null) {
     await setNoteGoal(app, project, null)
     return
@@ -52,4 +59,21 @@ export async function saveProjectGoal(
   const goal = app.vault.getAbstractFileByPath(goalPath)
   if (!(goal instanceof TFile)) return
   await setNoteGoal(app, project, goal)
+}
+
+function linkedGoal(app: App, project: TFile, folder: string): TFile | null {
+  return readLinkedGoal(app, project.path, app.metadataCache.getFileCache(project)?.frontmatter, folder)
+}
+
+/** Throws ChangedElsewhereError when saving `goalPath` would (see {@link saveProjectGoal}); writes nothing. */
+export function assertProjectGoalAsShown(
+  app: App,
+  settings: GoalSettings,
+  project: TFile,
+  goalPath: string | null | undefined,
+  shown: TFile | null,
+): void {
+  const folder = goalFolderForUi(settings)
+  if (goalPath === undefined || !folder) return
+  settleEdit({ shown: shown?.path ?? null, entered: goalPath, now: linkedGoal(app, project, folder)?.path ?? null })
 }

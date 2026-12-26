@@ -1,3 +1,4 @@
+import { ChangedElsewhereError, noticeChangedElsewhere } from '@/utils/changedElsewhere'
 import { Modal, Notice, type App } from 'obsidian'
 import { getCurrentLocale, t } from '@/i18n'
 import { iconButton } from '@/features/ai-task/ui/chat/chatDom'
@@ -71,6 +72,7 @@ export class BotJobModal extends Modal {
           else this.wrong(t('bot.schedule.nameTaken', 'There is a schedule with this name already.'), name)
         },
         (error: unknown) => {
+          if (error instanceof ChangedElsewhereError) return noticeChangedElsewhere()
           console.error('[Bot] Could not save the schedule', error)
           new Notice(t('bot.saveFailed', 'Could not save it.'))
         },

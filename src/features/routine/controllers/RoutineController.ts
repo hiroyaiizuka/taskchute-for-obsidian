@@ -1,8 +1,9 @@
+import { ChangedElsewhereError, guardFrontmatter, noticeChangedElsewhere } from '@/utils/changedElsewhere'
 import { Modal, Notice, TFile } from 'obsidian'
 import type { App } from 'obsidian'
 import { getCurrentLocale, t, type ScopedKey, type ScopedTranslator, type Variables } from '@/i18n'
 import { DATE_FORMAT_DISPLAY } from '@/constants'
-import { applyRoutineFrontmatterMerge, resolveTargetDateOnDisable } from '../utils/RoutineFrontmatterUtils'
+import { applyRoutineFrontmatterMerge, editedRoutineSettings, resolveTargetDateOnDisable, type RoutineDialogValues } from '../utils/RoutineFrontmatterUtils'
 import { TaskValidator } from '@/features/core/services/TaskValidator'
 import type { RoutineFrontmatter, TaskChutePluginLike, TaskData } from '@/types'
 import type { RoutineMonthday, RoutineWeek } from '@/types/TaskFields'
@@ -395,6 +396,32 @@ export default class RoutineController {
       })
     }
 
+    const readValues = (): RoutineDialogValues => {
+      const checked = (boxes: HTMLInputElement[]) => boxes.filter((box) => box.checked).map((box) => box.value)
+      return {
+        recurrence: [
+          typeSelect.value,
+          checked(weekdayCheckboxes),
+          checked(monthWeekCheckboxes),
+          checked(monthlyWeekdayCheckboxes),
+          checked(monthdayCheckboxes),
+        ],
+        interval: intervalInput.value,
+        time: timeInput.value,
+        start: startInput.value,
+        end: endInput.value,
+        enabled: enabledToggle.checked,
+        taskLink: obsidianTaskLinkFields?.getValue(),
+      }
+    }
+    const opened = readValues()
+    const shownFrontmatter = { ...((task.frontmatter ?? {})) }
+    const wasRoutine = task.isRoutine === true
+    const guard = (now: Record<string, unknown>) => guardFrontmatter(shownFrontmatter, now, [
+      ...editedRoutineSettings(opened, readValues()),
+      { edited: !wasRoutine, keys: ['isRoutine'] },
+    ])
+
     modal.cleanup = () => {
       modalDocument.removeEventListener('click', handleMonthdayOutsideClick)
       obsidianTaskLinkFields?.destroy()
@@ -540,8 +567,10 @@ export default class RoutineController {
         detailPayload.monthly_monthday = normalizedMonthdays.length === 1 ? normalizedMonthdays[0] : undefined
       }
 
-      await this.setRoutineTaskWithDetails(task, anchor ?? modalContent, scheduledTime, routineType, detailPayload)
-      closeModal()
+      const isChangedElsewhere = !(await this.setRoutineTaskWithDetails(
+        task, anchor ?? modalContent, scheduledTime, routineType, detailPayload, task.frontmatter ? guard : undefined,
+      ))
+      if (!isChangedElsewhere) closeModal()
       })()
     })
 
@@ -586,21 +615,27 @@ export default class RoutineController {
     }
   }
 
+  /**
+   * Resolves to false, with nothing saved, when `guard` (see `guardFrontmatter`)
+   * finds that what was edited changed elsewhere meanwhile.
+   */
   async setRoutineTaskWithDetails(
     task: RoutineTaskShape,
     button: HTMLElement,
     scheduledTime: string,
     routineType: RoutineKind,
     details: RoutineDetailsInput,
-  ): Promise<void> {
+    guard?: (now: Record<string, unknown>) => () => void,
+  ): Promise<boolean> {
     try {
       const fallbackTitle = this.getTaskTitle(task)
       const file = this.resolveTaskFile(task)
       if (!file) {
         this.notifyFileMissing(task, fallbackTitle)
-        return
+        return true
       }
-      await this.host.app.fileManager.processFrontMatter(file, (frontmatter) => {
+      await this.host.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+        const keepOthers = guard?.(frontmatter)
         const changes: Record<string, unknown> = {
           isRoutine: true,
           routine_type: routineType,
@@ -765,6 +800,7 @@ export default class RoutineController {
         } else {
           delete routineFrontmatterRecord.routine_disabled_without_target_date
         }
+        keepOthers?.()
         return routineFrontmatter
       })
       task.isRoutine = true
@@ -789,6 +825,10 @@ export default class RoutineController {
         }),
       )
     } catch (error) {
+      if (error instanceof ChangedElsewhereError) {
+        noticeChangedElsewhere()
+        return false
+      }
       console.error('Failed to set routine task:', error)
       const message = error instanceof Error ? error.message : String(error)
       new Notice(
@@ -797,6 +837,7 @@ export default class RoutineController {
         }),
       )
     }
+    return true
   }
 
   private tv(key: ScopedKey<'taskChuteView'>, fallback: string, vars?: Variables): string {

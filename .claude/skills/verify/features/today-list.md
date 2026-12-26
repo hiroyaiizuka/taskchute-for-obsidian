@@ -41,7 +41,7 @@ Preconditions: none. Each spec opens the list and makes the notes and settings i
 - **Not covered yet: which slot a row is in.** No spec checks that unfinished rows of past slots move to the current one, or that done rows come first. Only a spec for [outside changes](./tco.md) sees a 23:00 task in the last slot. Own slots and folding have no spec.
 - **Not covered yet: `Reorganize idle tasks to current slot`.** Only its registration is checked. In the code it moves nothing and shows two notices, one saying it is under construction.
 - **Not covered yet: select a row and run a command on it.** The three commands for the selected task are only checked as registered.
-- **Not covered yet: come back on the next day.** No spec leaves the list open past midnight or runs `Show today's tasks`. In the code, a list left open past midnight stays on its old day.
+- **Not covered yet: come back on the next day.** No spec looks at what an open list shows once midnight has passed, or runs `Show today's tasks`. In the code, a list left open past midnight stays on its old day.
 - **Not covered yet: the other ways out.** No spec presses `Routine` or `Review` in the menu, or 🔗 with a mouse.
 
 ## Gotchas
