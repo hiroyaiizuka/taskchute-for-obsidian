@@ -6,13 +6,14 @@ on:
     paths: [.github/workflows/align-rows-640.yml]
 permissions:
   contents: read
+env:
+  TZ: Asia/Tokyo
+  BASE: 734fc321531db07ba19ae72fa2d5714be8704406
+  OBSIDIAN: 1.13.7
 jobs:
-  fonts:
+  linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    env:
-      TZ: Asia/Tokyo
-      BASE: 734fc321531db07ba19ae72fa2d5714be8704406
     steps:
       - uses: actions/checkout@v7
         with:
@@ -22,16 +23,16 @@ jobs:
         with:
           node-version: "22"
           package-manager-cache: false
-      - name: Install the display, libraries and every font
+      - name: Install the display, libraries and fonts
         run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
-          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth libnss3 libasound2t64
-          fc-list | sort > "$RUNNER_TEMP/fonts-runner.txt"
-          # What `playwright install-deps chromium` installs, and others a person may have.
-          sudo apt-get -o Acquire::Retries=3 install -y -qq fonts-noto-cjk fonts-noto-color-emoji fonts-unifont \
-            fonts-wqy-zenhei fonts-tlwg-loma-otf fonts-freefont-ttf fonts-ipafont-gothic fonts-liberation \
-            fonts-dejavu-core fonts-dejavu-extra fonts-roboto-unhinted fonts-inter
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth libnss3 libasound2t64 \
+            fonts-noto-cjk fonts-noto-color-emoji fonts-noto-core fonts-noto-mono fonts-unifont fonts-wqy-zenhei \
+            fonts-tlwg-loma-otf fonts-freefont-ttf fonts-ipafont-gothic fonts-liberation fonts-dejavu-core \
+            fonts-dejavu-extra fonts-roboto-unhinted fonts-inter fonts-symbola fonts-cantarell
+          sudo apt-get -o Acquire::Retries=3 install -y -qq fonts-ubuntu || true
           fc-list | cut -d: -f1 | xargs -n1 dirname | sort | uniq -c
+          fc-list | grep -iE "emoji|symbola|inter|cantarell|ubuntu"
       - name: Run the finger test and the probe in each set of fonts
         shell: bash
         run: |
@@ -46,43 +47,116 @@ jobs:
           npm run build
           export TASKCHUTE_E2E_SKIP_BUILD=1
           cp ci-proof/fonts.spec.ts tests/e2e/specs/today/fonts-probe.spec.ts
-          mkdir -p proof
-          cp "$RUNNER_TEMP/fonts-runner.txt" proof/
-          T=/usr/share/fonts/truetype
-          O=/usr/share/fonts/opentype
+          mkdir -p proof links
+          # One folder of links for each family, whatever folder its package uses.
+          family() { mkdir -p "links/$1"; fc-list | cut -d: -f1 | grep -E "$2" | sort -u | while read -r f; do ln -sf "$f" "links/$1/"; done; test -n "$(ls "links/$1")" || echo "nothing for $1"; }
+          family dejavu '/dejavu/'
+          family liberation '/liberation/'
+          family cjk 'NotoSansCJK'
+          family emoji 'NotoColorEmoji'
+          family noto '/NotoSans(Mono)?-|/NotoSansSymbols2?-|/NotoSansMath-|/NotoMono-'
+          family ipa '/ipafont-gothic/'
+          family wqy '/wqy/'
+          family loma '/tlwg/'
+          family free '/freefont/'
+          family unifont '/unifont/'
+          family inter '/[Ii]nter'
+          family roboto '/roboto/'
+          family symbola 'Symbola'
+          family cantarell '[Cc]antarell'
+          family ubuntu '/ubuntu/'
           run() {
             local name=$1; shift
             local dir="$PWD/proof/$name"
             mkdir -p "$dir"
             {
               echo '<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig>'
-              for d in "$@"; do test -e "$d" || echo "missing $d" >&2; echo "<dir>$d</dir>"; done
+              for d in "$@"; do echo "<dir>$PWD/links/$d</dir>"; done
               echo "<include ignore_missing=\"yes\">/etc/fonts/conf.d</include><cachedir>$RUNNER_TEMP/fc-$name</cachedir></fontconfig>"
             } > "$dir/fonts.conf"
             export FONTCONFIG_FILE="$dir/fonts.conf" PROBE_DIR="$dir"
-            { fc-match sans-serif; fc-match monospace; fc-match sans-serif:lang=ja; } | tee "$dir/match.txt"
-            for n in 1 2; do
-              echo "::group::$name finger $n"
-              xvfb-run -a npm run test:e2e -- specs/today/align-task-rows.spec.ts -g "with a finger" --reporter=list 2>&1 | tee "$dir/finger-$n.log" || true
-              echo "::endgroup::"
-              cp -R e2e-results/output "$dir/output-$n" || true
-              find "$dir" -type d \( -name run -o -name home \) -prune -exec rm -rf {} +
-            done
-            echo "::group::$name probe"
+            { fc-match sans-serif; fc-match monospace; fc-match sans-serif:lang=ja; fc-match emoji; } > "$dir/match.txt"
+            echo "::group::$name"
+            xvfb-run -a npm run test:e2e -- specs/today/align-task-rows.spec.ts -g "with a finger" --reporter=list 2>&1 | tee "$dir/finger-1.log" || true
             xvfb-run -a npm run test:e2e -- specs/today/fonts-probe.spec.ts --reporter=list 2>&1 | tee "$dir/probe.log" || true
             echo "::endgroup::"
           }
-          run dejavu-noto $T/dejavu $O/noto
-          run dejavu-only $T/dejavu
-          run liberation-only $T/liberation
-          run playwright-deps $T/noto/NotoColorEmoji.ttf $T/unifont $O/unifont $T/wqy $O/tlwg $T/freefont $O/ipafont-gothic $T/liberation
-          run playwright-deps-dejavu $T/noto/NotoColorEmoji.ttf $T/unifont $O/unifont $T/wqy $O/tlwg $T/freefont $O/ipafont-gothic $T/liberation $T/dejavu
-          run roboto-noto $T/roboto $O/roboto $O/noto $T/dejavu
-          run everything /usr/share/fonts
+          run dejavu-cjk-emoji dejavu cjk emoji
+          run liberation-cjk-emoji liberation cjk emoji
+          run liberation-dejavu-cjk-emoji liberation dejavu cjk emoji
+          run liberation-ipa-emoji liberation ipa emoji
+          run liberation-wqy-emoji liberation wqy emoji
+          run noto-cjk-emoji noto cjk emoji
+          run free-wqy-emoji free wqy emoji
+          run inter-dejavu-cjk-emoji inter dejavu cjk emoji
+          run roboto-dejavu-cjk-emoji roboto dejavu cjk emoji
+          run cantarell-dejavu-cjk-emoji cantarell dejavu cjk emoji
+          run ubuntu-cjk-emoji ubuntu cjk emoji
+          run symbola-dejavu-cjk symbola dejavu cjk
+          run playwright-deps loma unifont wqy free ipa liberation emoji
+          run cjk-emoji cjk emoji
           for log in proof/*/finger-*.log; do echo "$log: $(grep -cE '^ +✓' "$log" || true) passed"; done
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: rows-640
+          name: rows-640-linux
+          path: proof/
+          retention-days: 14
+
+  desktop:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install Obsidian
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir ../installer
+          cd ../installer
+          if [ "$RUNNER_OS" = macOS ]; then
+            gh release download "v$OBSIDIAN" --repo obsidianmd/obsidian-releases --pattern "Obsidian-$OBSIDIAN.dmg"
+            hdiutil attach -nobrowse -mountpoint "$PWD/image" "Obsidian-$OBSIDIAN.dmg"
+            cp -R "image/Obsidian.app" /Applications/
+          else
+            gh release download "v$OBSIDIAN" --repo obsidianmd/obsidian-releases --pattern "Obsidian-$OBSIDIAN.exe"
+            MSYS_NO_PATHCONV=1 "./Obsidian-$OBSIDIAN.exe" /S
+          fi
+      - name: Run the finger test and the probe
+        run: |
+          set -euo pipefail
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          if [ "$RUNNER_OS" = Windows ]; then HOME=$(cygpath -w "$HOME"); fi
+          export HOME USERPROFILE="$HOME" LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          cp ci-proof/fonts.spec.ts tests/e2e/specs/today/fonts-probe.spec.ts
+          mkdir -p proof
+          export PROBE_DIR=proof
+          npm run test:e2e -- specs/today/align-task-rows.spec.ts --reporter=list 2>&1 | tee proof/finger-1.log || true
+          npm run test:e2e -- specs/today/fonts-probe.spec.ts --reporter=list 2>&1 | tee proof/probe.log || true
+          test -s proof/readings.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: rows-640-${{ matrix.os }}
           path: proof/
           retention-days: 14

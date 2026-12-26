@@ -23,6 +23,19 @@ test("readings near 640.5px", async ({ obsidian }) => {
     }
     fonts[selector] = [...seen].map(([name, count]) => `${name}:${count}`).join(" ")
   }
+  // Each badge of the row that has four: its text, its width and its font.
+  const badges = []
+  const four = page.locator(".task-item", { hasText: "4" }).first()
+  for (const selector of [".reminder-icon", ".recipe-task-badge", ".task-actions-badge", ".task-goal-badge"]) {
+    const shown = await four.locator(selector).first().evaluate((el) => {
+      el.setAttribute("data-probe", "1")
+      const style = getComputedStyle(el)
+      return { text: el.textContent, html: el.innerHTML.slice(0, 80), width: el.getBoundingClientRect().width, padding: style.paddingLeft, margin: style.marginLeft, size: style.fontSize }
+    })
+    const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector: `${selector}[data-probe]` })
+    const { fonts: used } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId })
+    badges.push({ selector, ...shown, font: used.map((f) => f.familyName).join("+") })
+  }
   const readings = []
   for (const width of [901, 900.5, 760, 720, 700, 680, 670, 660, 655, 650, 645, 641, 640.5, 640, 600, 575]) {
     await setListWidth(page, cdp, width)
@@ -39,6 +52,6 @@ test("readings near 640.5px", async ({ obsidian }) => {
     }
     if ([641, 640.5, 640].includes(width)) await page.screenshot({ path: path.join(process.env.PROBE_DIR!, `${width}.png`) })
   }
-  fs.writeFileSync(path.join(process.env.PROBE_DIR!, "readings.json"), JSON.stringify({ fonts, readings }, null, 1))
+  fs.writeFileSync(path.join(process.env.PROBE_DIR!, "readings.json"), JSON.stringify({ fonts, badges, readings }, null, 1))
   expect(readings.length).toBeGreaterThan(0)
 })
