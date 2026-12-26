@@ -3,7 +3,8 @@ import type { DayState, TaskData, TaskInstance, DeletedInstance } from '@/types'
 import type DayStateStoreService from '@/services/DayStateStoreService';
 import { createRoutineLoadContext } from '../utils/taskViewTestUtils';
 import { SectionConfigService } from '@/services/SectionConfigService';
-import { Obsidian } from '@tests/features/ai-task/renamedNoteHarness';
+import { DayStatePersistenceService } from '@/services/DayStatePersistenceService';
+import { Obsidian, Vault } from '@tests/features/ai-task/renamedNoteHarness';
 import { flush } from '@tests/features/ai-task/aiRunTurnsHarness';
 
 function createDayState(partial?: Partial<DayState>): DayState {
@@ -282,8 +283,6 @@ describe.each(['task', 'routine'] as const)('a duplicated %s', (kind) => {
 
   test('stays where it is when the original moves', async () => {
     await move(original, NOON);
-    // The slot of a routine reaches the file with the next save of the day.
-    await view().saveTaskOrders();
 
     expect(await slotsLater()).toEqual(always({ original: NOON, copy: MORNING }));
   });
@@ -292,7 +291,6 @@ describe.each(['task', 'routine'] as const)('a duplicated %s', (kind) => {
     await move(original, EVENING);
     await move(copy, NOON);
     await move(copy, slot);
-    await view().saveTaskOrders();
 
     expect(await slotsLater()).toEqual(always({ original: EVENING, copy: slot }));
   });
@@ -321,7 +319,6 @@ describe.each(['task', 'routine'] as const)('a duplicated %s', (kind) => {
 
     expect(savedDay().duplicatedInstances).toEqual([expect.objectContaining({ instanceId: copy, slotKey: NIGHT })]);
     expect(savedDay().slotOverrides).toEqual({});
-    await view().saveTaskOrders();
     expect(await slotsLater()).toEqual(always({ original: MORNING, copy: NIGHT }));
   });
 
@@ -352,7 +349,6 @@ describe.each(['task', 'routine'] as const)('a duplicated %s', (kind) => {
     expect(slots()).toEqual({ original: NOON, copy: MORNING });
 
     await move(original, MORNING);
-    await view().saveTaskOrders();
 
     expect(await slotsLater()).toEqual(always({ original: MORNING, copy: MORNING }));
   });
@@ -367,4 +363,190 @@ describe.each(['task', 'routine'] as const)('a duplicated %s', (kind) => {
       expect(await slotsLater()).toEqual(always({ original: MORNING, copy: EVENING }));
     });
   }
+});
+
+describe.each([['with a task ID', 'tc-work'], ['without a task ID', undefined]])('a routine %s', (_kind, taskId) => {
+  const MORNING = '8:00-12:00';
+  const NOON = '12:00-16:00';
+  const EVENING = '16:00-0:00';
+  const STATE = 'TaskChute/Log/2026-12-state.json';
+
+  interface Internals {
+    taskMutationService: TaskMutationService;
+    taskReloadCoordinator: { checkBoundaryTasks(): Promise<void> };
+    runningTasksService: { updateTimer(): Promise<void> };
+    taskTimeController: {
+      completeWithTimes(inst: TaskInstance, start: string, stop: string): Promise<void>;
+      restoreTimer(inst: TaskInstance, start: Date): Promise<void>;
+      updateRunningInstanceStartTime(inst: TaskInstance, start: string): Promise<void>;
+    };
+  }
+  type Month = { days: Record<string, DayState> };
+
+  let app: Obsidian;
+  let note: string;
+  let key: string;
+
+  function addRoutine(name: string, id: string | undefined): string {
+    const path = app.humanRoutine(name, id ?? '');
+    const frontmatter = app.vault.frontmatter(path);
+    if (!id) delete frontmatter.taskId;
+    app.vault.note(path, { ...frontmatter, scheduled_time: '09:00' });
+    return path;
+  }
+
+  beforeEach(async () => {
+    app = new Obsidian();
+    note = addRoutine('Work', taskId);
+    key = taskId ?? note;
+    await app.openView();
+    expect(app.row(note).task.taskId).toBe(taskId);
+  });
+
+  afterEach(() => {
+    app.closeViews();
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  const view = () => app.views[0];
+  const internals = () => view() as unknown as Internals;
+  const slot = () => app.row(note).slotKey;
+  const stateText = () => app.vault.files.get(STATE)?.text;
+  const savedSlots = () => (JSON.parse(stateText()!) as Month).days[app.today].slotOverrides;
+
+  async function move(to: string): Promise<void> {
+    await internals().taskMutationService.moveInstanceToSlot(app.row(note), to);
+    await flush();
+  }
+
+  /** Runs `write` in place of each write of the day state; it is told which one it is. */
+  function onStateWrite(write: (count: number, save: () => void) => void): void {
+    const put = app.vault.put.bind(app.vault);
+    let count = 0;
+    app.vault.put = (path, text) => {
+      if (path !== STATE) return put(path, text);
+      write(++count, () => void put(path, text));
+      return app.vault.files.get(path)!.file;
+    };
+  }
+
+  async function slotsLater() {
+    app.closeViews();
+    await app.openView();
+    const reopened = slot();
+    await app.reload();
+    return { reopened, restarted: slot() };
+  }
+
+  test('moved to another slot stays there with nothing else saved', async () => {
+    await move(NOON);
+
+    expect(savedSlots()).toEqual({ [key]: NOON });
+    expect(await slotsLater()).toEqual({ reopened: NOON, restarted: NOON });
+  });
+
+  test('moved back to its own time of day leaves no earlier slot behind', async () => {
+    await move(EVENING);
+    expect(savedSlots()).toEqual({ [key]: EVENING });
+    await move(MORNING);
+
+    expect(savedSlots()).toEqual({});
+    expect(await slotsLater()).toEqual({ reopened: MORNING, restarted: MORNING });
+  });
+
+  test('moved while running stays there', async () => {
+    await app.play(note);
+    await move(NOON);
+
+    expect(savedSlots()).toEqual({ [key]: NOON });
+    expect(await slotsLater()).toEqual({ reopened: NOON, restarted: NOON });
+  });
+
+  test.each(['idle', 'running'])('stays where it was when its move cannot be saved while %s', async (state) => {
+    if (state === 'running') await app.play(note);
+    await move(EVENING);
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    onStateWrite((count, save) => {
+      if (count === 1) throw new Error('disk full');
+      save();
+    });
+
+    await move(NOON);
+
+    expect(slot()).toBe(EVENING);
+    expect(view().getCurrentDayState().slotOverrides).toEqual({ [key]: EVENING });
+    expect(savedSlots()).toEqual({ [key]: EVENING });
+    expect(await slotsLater()).toEqual({ reopened: EVENING, restarted: EVENING });
+  });
+
+  test('stays where it was when its timer cannot be updated', async () => {
+    await app.play(note);
+    await move(EVENING);
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    jest.spyOn(internals().runningTasksService, 'updateTimer').mockRejectedValueOnce(new Error('timer'));
+
+    await move(NOON);
+
+    expect(slot()).toBe(EVENING);
+    expect(view().getCurrentDayState().slotOverrides).toEqual({ [key]: EVENING });
+    expect(savedSlots()).toEqual({ [key]: EVENING });
+    expect(await slotsLater()).toEqual({ reopened: EVENING, restarted: EVENING });
+  });
+
+  test.each<[string, () => Promise<void>]>([
+    ['finished with times of its own', () => internals().taskTimeController.completeWithTimes(app.row(note), '13:00', '13:30')],
+    ['put back to running', () => internals().taskTimeController.restoreTimer(app.row(note), new Date(2026, 11, 16, 13))],
+    ['given another start while running', async () => {
+      await app.play(note);
+      app.wait(5 * 60);
+      await internals().taskTimeController.updateRunningInstanceStartTime(app.row(note), '13:00');
+    }],
+  ])('%s has its new slot saved', async (_what, act) => {
+    await act();
+    await flush();
+
+    expect(savedSlots()).toEqual({ [key]: NOON });
+  });
+
+  test('carried over with others is saved in one write', async () => {
+    const others = ['A', 'B'].map((name) => addRoutine(name, taskId && `tc-${name}`));
+    await view().reloadTasksAndRestore({ runBoundaryCheck: false });
+    app.wait(4 * 60);
+    let writes = 0;
+    onStateWrite((count, save) => {
+      writes = count;
+      save();
+    });
+
+    await internals().taskReloadCoordinator.checkBoundaryTasks();
+    await flush();
+
+    expect(writes).toBe(1);
+    const keys = [key, ...others.map((path) => app.row(path).task.taskId ?? path)];
+    expect(savedSlots()).toEqual(Object.fromEntries(keys.map((name) => [name, NOON])));
+  });
+
+  test('moved as a change of another device arrives between its two saves keeps both once the devices have met', async () => {
+    await move(EVENING);
+    const farVault = new Vault();
+    farVault.put(STATE, stateText()!);
+    const far = new DayStatePersistenceService({ ...app.plugin, app: farVault.app });
+    await far.updateDay(new Date(2026, 11, 16), (day) => {
+      day.slotOverrides['tc-other'] = EVENING;
+      day.slotOverridesMeta = { ...day.slotOverridesMeta, 'tc-other': { slotKey: EVENING, updatedAt: Date.now() } };
+    });
+    onStateWrite((count, save) => {
+      save();
+      if (count === 1) app.vault.files.get(STATE)!.text = farVault.files.get(STATE)!.text;
+    });
+
+    await move(NOON);
+    farVault.put(STATE, stateText()!);
+    await far.mergeExternalChange('2026-12');
+    app.vault.files.get(STATE)!.text = farVault.files.get(STATE)!.text;
+    await (app.plugin.dayStateService as DayStatePersistenceService).mergeExternalChange('2026-12');
+
+    expect(savedSlots()).toEqual({ [key]: NOON, 'tc-other': EVENING });
+  });
 });

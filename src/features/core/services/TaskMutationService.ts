@@ -584,7 +584,6 @@ export default class TaskMutationService {
     const scheduledTime = this.getScheduledTime(inst.task)
     // A copy keeps its slot in its own entry; an original saved among the copies is read from the override.
     const isCopy = (inst.isDuplicate || this.isDuplicatedTask(inst)) && !inst.instanceId.endsWith('_base')
-    let shouldPersistDayState = isCopy
 
     const overrideKey = isCopy ? undefined : taskId ?? taskPath
 
@@ -635,11 +634,10 @@ export default class TaskMutationService {
         if (taskId && taskPath && overrideKey !== taskPath) {
           delete dayState.slotOverridesMeta[taskPath]
         }
-        shouldPersistDayState = true
       }
     }
 
-    if (shouldPersistDayState) {
+    if (isCopy || overrideKey) {
       const dateKey = this.host.getCurrentDateString()
       void this.host.persistDayState(dateKey).catch((error) => {
         console.warn('[TaskMutationService] persistSlotAssignment persistDayState failed', error)
