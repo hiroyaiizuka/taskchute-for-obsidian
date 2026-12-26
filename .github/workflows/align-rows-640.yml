@@ -12,8 +12,15 @@ env:
   OBSIDIAN: 1.13.7
 jobs:
   linux:
+    name: linux ${{ matrix.part }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [a, b, c, d]
+    env:
+      PART: ${{ matrix.part }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -30,9 +37,6 @@ jobs:
             fonts-noto-cjk fonts-noto-color-emoji fonts-noto-core fonts-noto-mono fonts-unifont fonts-wqy-zenhei \
             fonts-tlwg-loma-otf fonts-freefont-ttf fonts-ipafont-gothic fonts-liberation fonts-dejavu-core \
             fonts-dejavu-extra fonts-roboto-unhinted fonts-inter fonts-symbola fonts-cantarell
-          sudo apt-get -o Acquire::Retries=3 install -y -qq fonts-ubuntu || true
-          fc-list | cut -d: -f1 | xargs -n1 dirname | sort | uniq -c
-          fc-list | grep -iE "emoji|symbola|inter|cantarell|ubuntu"
       - name: Run the finger test and the probe in each set of fonts
         shell: bash
         run: |
@@ -64,7 +68,6 @@ jobs:
           family roboto '/roboto/'
           family symbola 'Symbola'
           family cantarell '[Cc]antarell'
-          family ubuntu '/ubuntu/'
           run() {
             local name=$1; shift
             local dir="$PWD/proof/$name"
@@ -81,32 +84,36 @@ jobs:
             xvfb-run -a npm run test:e2e -- specs/today/fonts-probe.spec.ts --reporter=list 2>&1 | tee "$dir/probe.log" || true
             echo "::endgroup::"
           }
-          run dejavu-cjk-emoji dejavu cjk emoji
-          run liberation-cjk-emoji liberation cjk emoji
-          run liberation-dejavu-cjk-emoji liberation dejavu cjk emoji
-          run liberation-ipa-emoji liberation ipa emoji
-          run liberation-wqy-emoji liberation wqy emoji
-          run noto-cjk-emoji noto cjk emoji
-          run free-wqy-emoji free wqy emoji
-          run inter-dejavu-cjk-emoji inter dejavu cjk emoji
-          run roboto-dejavu-cjk-emoji roboto dejavu cjk emoji
-          run cantarell-dejavu-cjk-emoji cantarell dejavu cjk emoji
-          run ubuntu-cjk-emoji ubuntu cjk emoji
-          run symbola-dejavu-cjk symbola dejavu cjk
-          run playwright-deps loma unifont wqy free ipa liberation emoji
-          run cjk-emoji cjk emoji
+          case "$PART" in
+            a)
+              run dejavu-cjk-emoji dejavu cjk emoji
+              run liberation-cjk-emoji liberation cjk emoji
+              run liberation-dejavu-cjk-emoji liberation dejavu cjk emoji ;;
+            b)
+              run liberation-ipa-emoji liberation ipa emoji
+              run liberation-wqy-emoji liberation wqy emoji
+              run noto-cjk-emoji noto cjk emoji ;;
+            c)
+              run free-wqy-emoji free wqy emoji
+              run inter-dejavu-cjk-emoji inter dejavu cjk emoji
+              run roboto-dejavu-cjk-emoji roboto dejavu cjk emoji ;;
+            d)
+              run cantarell-dejavu-cjk-emoji cantarell dejavu cjk emoji
+              run symbola-dejavu-cjk symbola dejavu cjk
+              run playwright-deps loma unifont wqy free ipa liberation emoji ;;
+          esac
           for log in proof/*/finger-*.log; do echo "$log: $(grep -cE '^ +✓' "$log" || true) passed"; done
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: rows-640-linux
+          name: rows-640-linux-${{ matrix.part }}
           path: proof/
           retention-days: 14
 
   desktop:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -138,7 +145,7 @@ jobs:
             gh release download "v$OBSIDIAN" --repo obsidianmd/obsidian-releases --pattern "Obsidian-$OBSIDIAN.exe"
             MSYS_NO_PATHCONV=1 "./Obsidian-$OBSIDIAN.exe" /S
           fi
-      - name: Run the finger test and the probe
+      - name: Run the probe
         run: |
           set -euo pipefail
           export REAL_HOME="$HOME"
@@ -151,9 +158,9 @@ jobs:
           cp ci-proof/fonts.spec.ts tests/e2e/specs/today/fonts-probe.spec.ts
           mkdir -p proof
           export PROBE_DIR=proof
-          npm run test:e2e -- specs/today/align-task-rows.spec.ts --reporter=list 2>&1 | tee proof/finger-1.log || true
           npm run test:e2e -- specs/today/fonts-probe.spec.ts --reporter=list 2>&1 | tee proof/probe.log || true
-          test -s proof/readings.json
+          npm run test:e2e -- specs/today/align-task-rows.spec.ts -g "with a finger" --reporter=list 2>&1 | tee proof/finger-1.log || true
+          test -s proof/finger.json
       - uses: actions/upload-artifact@v7
         if: always()
         with:
