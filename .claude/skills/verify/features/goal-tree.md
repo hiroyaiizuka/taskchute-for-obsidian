@@ -39,7 +39,7 @@ Preconditions: each spec turns goals on by a setting and makes its own notes in 
 - **Use it on a phone.** Run `npm run test:e2e -- specs/tree/browse-goal-tree.spec.ts -g "phone layout too"` and `npm run test:e2e -- specs/tree/filter-tree.spec.ts -g "on a phone"`. The goal's row shows. At 390 px wide the filter icon and its panel stay on the screen, and a chip can be pressed.
 - **Not covered yet: drag a project or a task.** Only goals are dragged, and only with a mouse. No spec makes a subtask, moves a row to another goal or project, or drags by the grip with a finger.
 - **Not covered yet: the rest of a task's menu.** No spec chooses `Delete`, `☀ Put on today` or `Take off today` there, or picks `No date` in `Edit`. Routine rows, which have no ☀, are not made either.
-- **Not covered yet: a goal's parent, state or projects, or a task's state, changed elsewhere while its dialog is open.** Unit tests look at the goal's parent. No test looks at the state of a task, or at a project that was linked to another goal meanwhile.
+- **Not covered yet: a goal's parent, state or projects, or a task's state, changed elsewhere while its dialog is open.** Unit tests look at the goal's parent. No test looks at a task whose state changed elsewhere, or at a project that was linked to another goal meanwhile.
 - **Not covered yet: save a project from its row, and see the tree with goals off.** The spec closes the project's dialog unsaved. Other screens save it, see [project instructions](./project-instructions.md). With goals off, `specs/goals/brainstorm-with-ai.spec.ts` sees that a message shows, but not its words. Nothing opens the tree with a missing goal folder.
 
 ## Gotchas
