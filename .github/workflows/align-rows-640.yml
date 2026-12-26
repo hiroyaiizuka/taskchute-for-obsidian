@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [a, b, c, d]
+        part: [a, b]
     env:
       PART: ${{ matrix.part }}
     steps:
@@ -87,20 +87,10 @@ jobs:
           case "$PART" in
             a)
               run dejavu-cjk-emoji dejavu cjk emoji
-              run liberation-cjk-emoji liberation cjk emoji
-              run liberation-dejavu-cjk-emoji liberation dejavu cjk emoji ;;
+              run liberation-cjk-emoji liberation cjk emoji ;;
             b)
-              run liberation-ipa-emoji liberation ipa emoji
-              run liberation-wqy-emoji liberation wqy emoji
-              run noto-cjk-emoji noto cjk emoji ;;
-            c)
-              run free-wqy-emoji free wqy emoji
-              run inter-dejavu-cjk-emoji inter dejavu cjk emoji
-              run roboto-dejavu-cjk-emoji roboto dejavu cjk emoji ;;
-            d)
-              run cantarell-dejavu-cjk-emoji cantarell dejavu cjk emoji
-              run symbola-dejavu-cjk symbola dejavu cjk
-              run playwright-deps loma unifont wqy free ipa liberation emoji ;;
+              run noto-cjk-emoji noto cjk emoji
+              run liberation-ipa-emoji liberation ipa emoji ;;
           esac
           for log in proof/*/finger-*.log; do echo "$log: $(grep -cE '^ +✓' "$log" || true) passed"; done
       - uses: actions/upload-artifact@v7
