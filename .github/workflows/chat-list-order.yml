@@ -17,9 +17,9 @@ jobs:
         code: [fixed, unsorted, oldest-first]
         load: [alone, busy]
         include:
-          - { code: fixed, ref: 4ddbfca74e52b17cd6dab7e51aebc9fb4ecbee33 }
-          - { code: unsorted, ref: 4ddbfca74e52b17cd6dab7e51aebc9fb4ecbee33 }
-          - { code: oldest-first, ref: 4ddbfca74e52b17cd6dab7e51aebc9fb4ecbee33 }
+          - { code: fixed, ref: 0028051e79beb09198a372a06168ce040b09a8e7 }
+          - { code: unsorted, ref: 0028051e79beb09198a372a06168ce040b09a8e7 }
+          - { code: oldest-first, ref: 0028051e79beb09198a372a06168ce040b09a8e7 }
     env:
       CODE: ${{ matrix.code }}
       LOAD: ${{ matrix.load }}
