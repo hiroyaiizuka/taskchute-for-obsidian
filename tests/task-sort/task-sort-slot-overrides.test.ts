@@ -3,6 +3,8 @@ import type { DayState, TaskData, TaskInstance, DeletedInstance } from '@/types'
 import type DayStateStoreService from '@/services/DayStateStoreService';
 import { createRoutineLoadContext } from '../utils/taskViewTestUtils';
 import { SectionConfigService } from '@/services/SectionConfigService';
+import { Obsidian } from '@tests/features/ai-task/renamedNoteHarness';
+import { flush } from '@tests/features/ai-task/aiRunTurnsHarness';
 
 function createDayState(partial?: Partial<DayState>): DayState {
   return {
@@ -207,4 +209,162 @@ describe('Task sort slot overrides', () => {
       expect(context.taskInstances[0].slotKey).toBe('8:00-12:00');
     });
   });
+});
+
+describe.each(['task', 'routine'] as const)('a duplicated %s', (kind) => {
+  const NIGHT = '0:00-8:00';
+  const MORNING = '8:00-12:00';
+  const NOON = '12:00-16:00';
+  const EVENING = '16:00-0:00';
+
+  interface Internals {
+    taskMutationService: TaskMutationService;
+    taskReloadCoordinator: { checkBoundaryTasks(): Promise<void> };
+    taskTimeController: {
+      completeWithTimes(inst: TaskInstance, start: string, stop: string): Promise<void>;
+      restoreTimer(inst: TaskInstance, start: Date): Promise<void>;
+      updateRunningInstanceStartTime(inst: TaskInstance, start: string): Promise<void>;
+    };
+  }
+
+  let app: Obsidian;
+  let original: string;
+  let copy: string;
+
+  beforeEach(async () => {
+    app = new Obsidian();
+    const note = kind === 'routine' ? app.humanRoutine('Work', 'tc-work') : app.humanTask('Work', 'tc-work');
+    app.vault.note(note, { ...app.vault.frontmatter(note), scheduled_time: '09:00' });
+    await app.openView();
+    original = app.row(note).instanceId;
+    copy = (await app.duplicate(note)).instanceId;
+  });
+
+  afterEach(() => {
+    app.closeViews();
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  const view = () => app.views[0];
+  const internals = () => view() as unknown as Internals;
+  const row = (id: string): TaskInstance => view().taskInstances.find((inst) => inst.instanceId === id)!;
+  const slots = () => ({ original: row(original).slotKey, copy: row(copy).slotKey });
+  const STATE = 'TaskChute/Log/2026-12-state.json';
+  const savedDay = () =>
+    (JSON.parse(app.vault.files.get(STATE)!.text) as { days: Record<string, DayState> }).days[app.today];
+
+  async function move(id: string, slot: string): Promise<void> {
+    await internals().taskMutationService.moveInstanceToSlot(row(id), slot);
+    await flush();
+  }
+
+  /** The slots after the list reloads, after TaskChute opens again, and after Obsidian restarts. */
+  async function slotsLater() {
+    await view().reloadTasksAndRestore({ runBoundaryCheck: false, clearDayStateCache: 'all' });
+    const reloaded = slots();
+    app.closeViews();
+    await app.openView();
+    const reopened = slots();
+    await app.reload();
+    return { reloaded, reopened, restarted: slots() };
+  }
+
+  const always = (expected: ReturnType<typeof slots>) =>
+    ({ reloaded: expected, reopened: expected, restarted: expected });
+
+  test('moved to other slots leaves the original where it was', async () => {
+    await move(copy, EVENING);
+    await move(copy, NOON);
+
+    expect(await slotsLater()).toEqual(always({ original: MORNING, copy: NOON }));
+  });
+
+  test('stays where it is when the original moves', async () => {
+    await move(original, NOON);
+    // The slot of a routine reaches the file with the next save of the day.
+    await view().saveTaskOrders();
+
+    expect(await slotsLater()).toEqual(always({ original: NOON, copy: MORNING }));
+  });
+
+  test.each([NOON, MORNING])('moved to %s keeps the slot the original was given before', async (slot) => {
+    await move(original, EVENING);
+    await move(copy, NOON);
+    await move(copy, slot);
+    await view().saveTaskOrders();
+
+    expect(await slotsLater()).toEqual(always({ original: EVENING, copy: slot }));
+  });
+
+  test('carried over to the current slot leaves the original in its later one', async () => {
+    await move(original, EVENING);
+    app.wait(4 * 60);
+
+    await internals().taskReloadCoordinator.checkBoundaryTasks();
+    await flush();
+
+    expect(await slotsLater()).toEqual(always({ original: EVENING, copy: NOON }));
+  });
+
+  const at = (hour: number) => new Date(2026, 11, 16, hour);
+  test.each<[string, () => Promise<void>]>([
+    ['finished with times of its own', () => internals().taskTimeController.completeWithTimes(row(copy), '06:00', '07:00')],
+    ['put back to running', () => internals().taskTimeController.restoreTimer(row(copy), at(7))],
+    ['given an earlier start while running', async () => {
+      await view().startInstance(row(copy));
+      await internals().taskTimeController.updateRunningInstanceStartTime(row(copy), '07:00');
+    }],
+  ])('%s leaves the original where it was, and its own slot is saved', async (_what, act) => {
+    await act();
+    await flush();
+
+    expect(savedDay().duplicatedInstances).toEqual([expect.objectContaining({ instanceId: copy, slotKey: NIGHT })]);
+    expect(savedDay().slotOverrides).toEqual({});
+    await view().saveTaskOrders();
+    expect(await slotsLater()).toEqual(always({ original: MORNING, copy: NIGHT }));
+  });
+
+  test('moved while the day is being read again leaves the original where it was', async () => {
+    const moved = row(copy);
+    const reload = view().reloadTasksAndRestore({ clearDayStateCache: 'all' });
+    for (let i = 0; view().isDuplicateInstance(moved); i++) {
+      if (i > 1000) throw new Error('The day was not read again');
+      await Promise.resolve();
+    }
+
+    moved.slotKey = EVENING;
+    view().persistSlotAssignment(moved);
+    await reload;
+    await flush();
+
+    expect((await slotsLater()).restarted.original).toBe(MORNING);
+  });
+
+  test('that took the original along in an older version lets it be moved back', async () => {
+    const state = JSON.parse(app.vault.files.get(STATE)!.text) as { days: Record<string, DayState> };
+    Object.assign(state.days[app.today], {
+      slotOverrides: { 'tc-work': NOON },
+      slotOverridesMeta: { 'tc-work': { slotKey: NOON, updatedAt: Date.now() } },
+    });
+    app.vault.put(STATE, JSON.stringify(state));
+    await app.reload();
+    expect(slots()).toEqual({ original: NOON, copy: MORNING });
+
+    await move(original, MORNING);
+    await view().saveTaskOrders();
+
+    expect(await slotsLater()).toEqual(always({ original: MORNING, copy: MORNING }));
+  });
+
+  if (kind === 'task') {
+    test('given another start time leaves the original where it was', async () => {
+      await internals().taskMutationService.syncDuplicateSlotWithScheduledTime(row(copy), {
+        previousScheduledTime: '09:00', nextScheduledTime: '17:00',
+      });
+      await flush();
+
+      expect(await slotsLater()).toEqual(always({ original: MORNING, copy: EVENING }));
+    });
+  }
 });
