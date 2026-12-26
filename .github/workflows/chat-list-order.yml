@@ -14,12 +14,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        code: [base, pr, one-clock]
+        code: [fixed, unsorted, oldest-first]
         load: [alone, busy]
         include:
-          - { code: base, ref: 734fc321531db07ba19ae72fa2d5714be8704406 }
-          - { code: pr, ref: 69fa09ea840a9b6bbe8fcbc344f77341e52315c7 }
-          - { code: one-clock, ref: 734fc321531db07ba19ae72fa2d5714be8704406 }
+          - { code: fixed, ref: 4ddbfca74e52b17cd6dab7e51aebc9fb4ecbee33 }
+          - { code: unsorted, ref: 4ddbfca74e52b17cd6dab7e51aebc9fb4ecbee33 }
+          - { code: oldest-first, ref: 4ddbfca74e52b17cd6dab7e51aebc9fb4ecbee33 }
     env:
       CODE: ${{ matrix.code }}
       LOAD: ${{ matrix.load }}
@@ -38,9 +38,15 @@ jobs:
         run: |
           set +e -uo pipefail
           file=tests/features/ai-task/chat/chat-screen.test.ts
-          if [ "$CODE" = one-clock ]; then
-            sed -i 's/^  const past = (id: string/  const threeHoursAgo = Date.now() - 3 * 3_600_000\n&/; s/updatedAt: Date.now() - 3 \* 3_600_000, ...over/updatedAt: threeHoursAgo, ...over/' "$file"
-            git diff --stat --exit-code && exit 1
+          list=src/features/ai-task/ui/chat/ChatList.ts
+          case "$CODE" in
+            unsorted) sed -i 's/    \].sort((left, right) => right.at - left.at)/    ]/' "$list" ;;
+            oldest-first) sed -i 's/    \].sort((left, right) => right.at - left.at)/    ].sort((left, right) => left.at - right.at)/' "$list" ;;
+          esac
+          if [ "$CODE" != fixed ]; then
+            git diff --exit-code && exit 1
+            npx jest "$file" 2>&1 | grep -E '●|^Tests:' | sort -u
+            exit 0
           fi
           if [ "$LOAD" = busy ]; then
             for _ in 1 2 3 4 5 6; do (while :; do :; done) & done
