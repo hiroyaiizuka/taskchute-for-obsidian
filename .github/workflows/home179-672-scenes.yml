@@ -18,11 +18,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [before]
+        version: [before, after]
         os: [ubuntu-latest]
         part: [move a copy, delete a done row]
         include:
           - { version: before, product: 734fc321531db07ba19ae72fa2d5714be8704406 }
+          - { version: after, product: d8c99062ecf04a2577743fc8d89067d7fd17ca9b }
     env:
       VERSION: ${{ matrix.version }}
       PRODUCT: ${{ matrix.product }}
