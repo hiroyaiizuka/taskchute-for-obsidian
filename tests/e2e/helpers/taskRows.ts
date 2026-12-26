@@ -38,6 +38,9 @@ export async function useFinger(page: Page, size: { width: number; height: numbe
       !!(window.app.plugins?.plugins?.[id] as { settings?: unknown } | undefined)?.settings,
     PLUGIN_ID,
   )
+  // The emulation keeps the scrollbar of the computer it runs on, 12 to 15px. With these classes
+  // Obsidian's own styles draw Android's, 5px, the widest a phone or tablet has.
+  await page.evaluate(() => document.body.classList.add("is-android", "styled-scrollbars"))
   return cdp
 }
 

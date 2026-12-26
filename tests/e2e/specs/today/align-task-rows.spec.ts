@@ -114,6 +114,8 @@ test.describe("Read a day of mixed rows down its columns", () => {
     const { page } = obsidian
     await useFinger(page, { width: 1100, height: 900 })
     await openMixedDay(page)
+    const scrollbar = await page.locator(".taskchute-view-root .task-list").evaluate((el: HTMLElement) => el.offsetWidth - el.clientWidth - 2 * el.clientLeft)
+    expect(scrollbar, "the list's scrollbar is as wide as Android's").toBe(5)
     const names = await expectAligned(page, [1100, 960, 930, 901, 900.5, 900, 840, 760, 640.5, 640, 575, 549, 521, 520, 480, 441, 440.5, 430], {
       mouse: false,
       twoLines: [520, 480, 441, 440.5, 430],
