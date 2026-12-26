@@ -31,7 +31,9 @@ export interface CalendarEventBuildResult {
 
 interface RecurrenceBuildResult {
   rule: string | null
-  alignWeekday?: number
+  /** Weekly only: the first event is on one of these. */
+  weekdays?: number[]
+  interval?: number
 }
 
 export class GoogleCalendarService {
@@ -65,9 +67,8 @@ export class GoogleCalendarService {
     const recurrence = this.buildRecurrenceRule(inst)
     const exportDateKey = dateKey
 
-    if (recurrence.alignWeekday !== undefined) {
-      const aligned = this.alignDateToWeekday(dateKey, recurrence.alignWeekday)
-      dateKey = aligned
+    if (recurrence.weekdays) {
+      dateKey = this.firstDateOf(dateKey, recurrence.weekdays, recurrence.interval ?? 1, inst.task.frontmatter)
     }
 
     const routineEnd = RoutineService.parseFrontmatter(inst.task.frontmatter)?.end
@@ -353,7 +354,8 @@ export class GoogleCalendarService {
       if (!days) return { rule: null }
       return {
         rule: `FREQ=WEEKLY;INTERVAL=${interval};BYDAY=${days.join(",")}`,
-        alignWeekday: this.dayCodeToNumber(days[0]),
+        weekdays: days.map((day) => this.dayCodeToNumber(day)),
+        interval,
       }
     }
 
@@ -515,17 +517,26 @@ export class GoogleCalendarService {
     return Math.min(5, Math.floor((day - 1) / 7) + 1)
   }
 
-  private alignDateToWeekday(dateKey: string, weekday: number): string {
+  /** The first day from `dateKey` on that the task list shows the weekly routine; without one, the next of its weekdays. */
+  private firstDateOf(
+    dateKey: string,
+    weekdays: readonly number[],
+    interval: number,
+    frontmatter: TaskInstance["task"]["frontmatter"],
+  ): string {
     const date = this.parseDateKey(dateKey)
     if (!date) return dateKey
-    const target = weekday % 7
-    let current = date.getDay()
-    let offset = 0
-    while (current !== target && offset < 7) {
+    const routine = RoutineService.parseFrontmatter(frontmatter)
+    const rule = routine && { ...routine, end: undefined }
+    let next: string | undefined
+    for (let offset = 0; offset < 7 * (interval + 1); offset += 1) {
+      if (weekdays.includes(date.getDay())) {
+        const key = this.formatDateKey(date)
+        if (RoutineService.isDue(key, rule)) return key
+        next ??= key
+      }
       date.setDate(date.getDate() + 1)
-      current = date.getDay()
-      offset += 1
     }
-    return this.formatDateKey(date)
+    return next ?? dateKey
   }
 }

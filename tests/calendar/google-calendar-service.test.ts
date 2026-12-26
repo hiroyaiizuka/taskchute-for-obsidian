@@ -161,10 +161,10 @@ describe("GoogleCalendarService", () => {
       "several weekdays, monthly weekdays left over",
       { weekdays: [1, 5], routine_weekday: 1, routine_weekdays: [3] },
       "MO,FR",
-      "2025-12-22",
+      "2025-12-19",
     ],
     ["an empty weekday list", { weekdays: [], routine_weekday: 1 }, "MO", "2025-12-22"],
-    ["several weekdays", { weekdays: [1, 3] }, "MO,WE", "2025-12-22"],
+    ["several weekdays", { weekdays: [1, 3] }, "MO,WE", "2025-12-17"],
     ["only monthly weekdays", { routine_weekdays: [3] }, "WE", "2025-12-17"],
   ])("weekly RRULE uses the weekdays the task list shows: %s", async (_shape, fields, byDay, dateKey) => {
     const { service } = createService("")
@@ -182,6 +182,31 @@ describe("GoogleCalendarService", () => {
     })
 
     expect(event.recurrenceRule).toBe(`FREQ=WEEKLY;INTERVAL=1;BYDAY=${byDay}`)
+    expect(event.dateKey).toBe(dateKey)
+  })
+
+  // Weeks start on Sunday, as in the task list: those of the 14th and the 28th have it.
+  test.each([
+    ["in the middle of its week", [1, 3, 5], "2025-12-17", "2025-12-17"],
+    ["moved to a day after its last one", [1, 3], "2025-12-18", "2025-12-29"],
+    ["moved into the week between", [1, 3], "2025-12-23", "2025-12-29"],
+  ])("a routine of every two weeks begins in a week that has it: %s", async (_case, weekdays, date, dateKey) => {
+    const { service } = createService("")
+    const inst = createInstance({
+      date,
+      task: {
+        isRoutine: true,
+        frontmatter: {
+          isRoutine: true, routine_type: "weekly", routine_interval: 2, routine_start: "2025-12-15", weekdays,
+        },
+      },
+    })
+
+    const event = await service.buildEventFromTask(inst, settings, {
+      viewDate: new Date(`${date}T00:00:00`),
+      defaultDurationMinutes: 30,
+    })
+
     expect(event.dateKey).toBe(dateKey)
   })
 
@@ -283,13 +308,14 @@ describe("GoogleCalendarService", () => {
 
     test.each<[string, Record<string, unknown>, string, string, string, string | null]>([
       ["daily", daily, "2026-03-31", "2025-12-17", "2025-12-17", "FREQ=DAILY;INTERVAL=1"],
-      ["weekly", monWedFri, "2026-03-31", "2025-12-17", "2025-12-22", "FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,WE,FR"],
+      ["weekly", monWedFri, "2026-03-31", "2025-12-17", "2025-12-17", "FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,WE,FR"],
       ["monthly weekday", secondWednesday, "2026-03-31", "2025-12-10", "2025-12-10", "FREQ=MONTHLY;INTERVAL=1;BYDAY=2WE"],
       ["monthly date", the17th, "2026-03-31", "2025-12-17", "2025-12-17", "FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=17"],
       ["every two days, no start date", { ...daily, routine_interval: 2 }, "2026-03-31", "2025-12-17", "2025-12-17", "FREQ=DAILY;INTERVAL=2"],
       ["first event on the last day", daily, "2025-12-17", "2025-12-17", "2025-12-17", "FREQ=DAILY;INTERVAL=1"],
-      ["first event moved up to the last day", monWedFri, "2025-12-22", "2025-12-17", "2025-12-22", "FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,WE,FR"],
-      ["next first weekday is past the end", monWedFri, "2025-12-19", "2025-12-17", "2025-12-17", null],
+      ["first event moved up to the last day", monWedFri, "2025-12-22", "2025-12-20", "2025-12-22", "FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,WE,FR"],
+      ["days left before the end of the week", monWedFri, "2025-12-19", "2025-12-17", "2025-12-17", "FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,WE,FR"],
+      ["none of its days left", monWedFri, "2025-12-19", "2025-12-20", "2025-12-20", null],
       ["moved past the end, weekly", monday, "2025-12-15", "2025-12-17", "2025-12-17", null],
       ["moved past the end, monthly", secondWednesday, "2025-12-10", "2025-12-12", "2025-12-12", null],
     ])("ends the exported routine on its last day: %s", async (_case, fields, end, date, dateKey, rule) => {
