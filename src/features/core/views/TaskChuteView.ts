@@ -626,6 +626,7 @@ export class TaskChuteView
       plugin: this.plugin,
       appendCommentDelta: (dateKey, entry) =>
         this.executionLogService.appendCommentDelta(dateKey, entry),
+      loggedEntry: (instanceId, startTime) => this.executionLogService.loggedEntry(instanceId, startTime),
       getRunningComments: (inst) =>
         inst.instanceId ? this.commentsController?.commentsFor(inst.instanceId) ?? [] : [],
       deleteRunningComment: (_inst, comment, redraw) => void this.commentsController?.deleteRunningComment(comment, redraw),

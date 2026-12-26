@@ -20,6 +20,8 @@ export interface TaskCompletionControllerHost {
     pathManager: Pick<PathManagerLike, 'getLogDataPath' | 'ensureFolderExists' | 'getProjectFolderPath' | 'getTaskFolderPath' | 'getReviewDataPath' | 'getLogYearPath' | 'ensureYearFolder' | 'validatePath'>
   }
   appendCommentDelta?: (dateKey: string, entry: TaskLogEntry) => Promise<void>
+  /** The run's record with every saved change folded in. */
+  loggedEntry: (instanceId: string, startTime: Date) => Promise<TaskLogEntry | null>
   /** Comments written while the task ran (#181), listed under the ratings. */
   getRunningComments?: (inst: TaskInstance) => DayComment[]
   /** Deletes one of them, asking first; `redraw` redraws the list once it is gone. */
@@ -44,11 +46,11 @@ class TaskCompletionModal extends Modal {
 }
 
 /**
- * Instances whose comment this window saved: their fields are newer than the
+ * Instances whose comment this window saved, and when: their fields are newer than the
  * log, whose deltas are folded in later. Any other instance holds what was
  * read at load, which another pane or device may have changed since.
  */
-const savedHere = new WeakSet<TaskInstance>()
+const savedHere = new WeakMap<TaskInstance, string>()
 
 interface CompletionValue {
   comment: string
@@ -64,7 +66,7 @@ export default class TaskCompletionController {
     modal.modalEl.addClass('taskchute-modal', 'taskchute-modal--no-close', 'taskchute-comment-modal')
     modal.open()
 
-    const existingComment = await this.getExistingTaskComment(inst)
+    const existingComment = await this.getCurrentRecord(inst)
     const shown = this.completionOf(existingComment)
     const displayTitle = this.host.getInstanceDisplayTitle(inst)
     const { contentEl } = modal
@@ -252,6 +254,15 @@ export default class TaskCompletionController {
     }
   }
 
+  /** Unlike getExistingTaskComment, folds the log first: for the dialog, not for every row. */
+  private async getCurrentRecord(inst: TaskInstance): Promise<TaskLogEntry | null> {
+    if (!inst.instanceId) return null
+    const logged = await this.host.loggedEntry(inst.instanceId, inst.startTime ?? this.host.getCurrentDate()).catch(() => null)
+    if (logged && (logged.recordedAt ?? '') >= (savedHere.get(inst) ?? '')) return logged
+    const onHand = await this.getExistingTaskComment(inst)
+    return logged ? { ...logged, ...onHand } : onHand
+  }
+
   /** What the dialog shows of a record. */
   private completionOf(entry: TaskLogEntry | null): CompletionValue {
     return {
@@ -267,7 +278,7 @@ export default class TaskCompletionController {
    */
   private async saveTaskComment(inst: TaskInstance, entered: CompletionValue, shown?: CompletionValue): Promise<void> {
     const { dateKey } = this.getLogPaths(inst.startTime)
-    const previousEntry = await this.getExistingTaskComment(inst)
+    const previousEntry = await this.getCurrentRecord(inst)
     const trimmed = { ...entered, comment: entered.comment.trim() }
     const data = shown ? mergeEdit(shown, trimmed, this.completionOf(previousEntry)) : trimmed
     const verified = await refreshTaskProject(this.host, inst.task)
@@ -278,6 +289,9 @@ export default class TaskCompletionController {
       ? Math.floor(this.host.calculateCrossDayDuration(inst.startTime, inst.stopTime) / 1000)
       : 0
     const nowIso = new Date().toISOString()
+    // Times changed elsewhere stay. Written again, as a device may rebuild the row from this record alone.
+    const kept = previousEntry?.startTime && previousEntry.stopTime &&
+      (previousEntry.startTime !== startTime || previousEntry.stopTime !== stopTime) ? previousEntry : null
 
     const payload: TaskLogEntry = {
       instanceId: inst.instanceId,
@@ -290,7 +304,8 @@ export default class TaskCompletionController {
       startTime,
       stopTime,
       duration: durationSec,
-      isCompleted: inst.state === 'done',
+      ...(kept && { startTime: kept.startTime, stopTime: kept.stopTime, duration: kept.duration, durationSec: kept.durationSec }),
+      isCompleted: inst.state === 'done' || !!kept,
       ...(verified ? projectLogFields(inst.task) : {}),
       timestamp: nowIso,
     }
@@ -322,7 +337,7 @@ export default class TaskCompletionController {
     inst.comment = payload.executionComment ?? ''
     inst.focusLevel = payload.focusLevel
     inst.energyLevel = payload.energyLevel
-    savedHere.add(inst)
+    savedHere.set(inst, nowIso)
 
     new Notice(this.host.tv('comment.saved', 'Comment saved'))
   }
