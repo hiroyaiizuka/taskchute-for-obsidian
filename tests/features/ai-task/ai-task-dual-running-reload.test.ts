@@ -24,14 +24,8 @@ describe('dual-running AI task timers after the AI finishes on its own (LEV-590)
     await flush()
   }
 
-  /** Yesterday's AI is still at work, and only the timer of today is made: with a start time typed in. */
-  const startOnlyTodaysTimer = async (path: string, view: TaskChuteView): Promise<void> => {
-    const { taskTimeController } = view as unknown as {
-      taskTimeController: { transitionToRunningWithStart(inst: TaskInstance, time: string): Promise<void> }
-    }
-    await taskTimeController.transitionToRunningWithStart(obsidian.row(path, view), new Date().toTimeString().slice(0, 5))
-    await flush()
-  }
+  /** Yesterday's AI is still at work here, and only the timer of today is made: on another device. */
+  const startOnlyTodaysTimer = (path: string, view: TaskChuteView): Promise<void> => obsidian.startElsewhere(path, view)
 
   const rowsFor = (path: string, view = obsidian.views[0]): TaskInstance[] =>
     view.taskInstances.filter((inst) => inst.task.path === path)

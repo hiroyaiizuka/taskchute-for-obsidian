@@ -181,6 +181,23 @@ describe('AiTaskAmbientScheduler', () => {
     )
   })
 
+  test('one that waits is not done for the day, and is asked about at every check', async () => {
+    const item = candidate('taskId:waits')
+    const store = createStore()
+    const executeCandidates = jest.fn(async () => [] as string[])
+    const scheduler = new AiTaskAmbientScheduler({
+      findCandidates: () => [item],
+      executeCandidates,
+      isWaiting: ({ identity }) => identity === item.identity,
+      stateStore: store,
+    })
+    for (let minute = 0; minute < 10; minute += 1) {
+      await scheduler.checkNow(new Date(NOW.getTime() + minute * 60_000))
+    }
+    expect(executeCandidates).toHaveBeenCalledTimes(10)
+    expect(store.isExecuted(item.identity, item.dateKey)).toBe(false)
+  })
+
   test('escalates backoff for consecutive failures up to the cap and skips the executor while backed off', async () => {
     const item = candidate('taskId:always-fails')
     const executeCandidates = jest.fn(async () => [] as string[])
