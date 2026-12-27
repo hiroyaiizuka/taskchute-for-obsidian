@@ -1,0 +1,174 @@
+import fs from "node:fs"
+import path from "node:path"
+import type { Page } from "@playwright/test"
+import { expect, test } from "../../fixtures"
+import { openTaskChute, todayKey } from "../../helpers/aiTask"
+import { reindexVault } from "../../helpers/vault"
+
+// LEV-730: pictures of picking another year while one is still being read, and
+// a month that cannot be read. Every record here is made up.
+
+const LOGS = "TaskChute/Logs"
+const PRODUCT = ({ before: "直す前", previous: "1回目の直し", after: "直した後" } as Record<string, string>)[process.env.PRODUCT ?? ""] ?? "?"
+
+const stats = (done: number, total: number) => ({
+  totalTasks: total, completedTasks: done, procrastinatedTasks: total - done, completionRate: done / total,
+})
+const two = (n: number) => String(n).padStart(2, "0")
+
+/** One month of made-up days, with a repeating share of tasks done. */
+function month(year: number, number: number): string {
+  const taskExecutions: Record<string, unknown> = {}
+  const dailySummary: Record<string, unknown> = {}
+  for (let d = 1; d <= new Date(year, number, 0).getDate(); d += 1) {
+    const day = `${year}-${two(number)}-${two(d)}`
+    const done = 1 + ((d + number) % 4)
+    taskExecutions[day] = Array.from({ length: done }, (_, n) => ({
+      taskTitle: `Sample task ${n + 1}`, taskPath: `TaskChute/Tasks/Sample task ${n + 1}.md`, instanceId: `s-${day}-${n}`,
+      startTime: `0${n + 1}:00:00`, stopTime: `0${n + 1}:30:00`, durationSec: 1800,
+    }))
+    dailySummary[day] = stats(done, 4)
+  }
+  return JSON.stringify({ taskExecutions, dailySummary })
+}
+
+async function writeFiles(page: Page, files: [string, string][]): Promise<void> {
+  await reindexVault(page)
+  await page.evaluate(async (entries) => {
+    const vault = window.app.vault as any
+    for (const [file, text] of entries) {
+      const folders = file.split("/").slice(0, -1)
+      for (let depth = 1; depth <= folders.length; depth += 1) {
+        const folder = folders.slice(0, depth).join("/")
+        if (vault.getAbstractFileByPath(folder)) continue
+        await vault.createFolder(folder).catch((error: unknown) => {
+          if (!/already exists/i.test(String(error))) throw error
+        })
+      }
+      await vault.create(file, text)
+    }
+  }, files)
+}
+
+/** Makes reading a file whose path has `part` slow, or fail while `window.broken` is set. */
+async function touchReads(page: Page, part: string, delay: number): Promise<void> {
+  await page.evaluate(([text, ms]) => {
+    const vault = window.app.vault as any
+    const read = vault.read.bind(vault)
+    vault.read = async (file: { path: string }) => {
+      if (file.path.includes(text as string)) {
+        if ((window as any).broken) throw new Error("made-up read failure")
+        await new Promise((done) => setTimeout(done, ms as number))
+      }
+      return read(file)
+    }
+  }, [part, delay] as const)
+}
+
+async function openLog(page: Page) {
+  await page.locator(".taskchute-view-root .drawer-toggle").click()
+  await page.locator('.navigation-nav-item[data-section="log"]').click()
+  const log = page.locator(".taskchute-log-modal")
+  await expect(log.locator(".heatmap-cell[data-selected='true']")).toHaveCount(1)
+  return log
+}
+
+test("the year picked last is the one shown", async ({ obsidian }, testInfo) => {
+  test.setTimeout(120_000)
+  const { page } = obsidian
+  await openTaskChute(page)
+  const now = Number((await todayKey(page)).slice(0, 4))
+  const [slow, picked] = [now - 1, now - 2]
+  await writeFiles(page, [
+    ...Array.from({ length: 12 }, (_, n): [string, string] => [`${LOGS}/${slow}-${two(n + 1)}-tasks.json`, month(slow, n + 1)]),
+    [`${LOGS}/${picked}-02-tasks.json`, month(picked, 2)],
+  ])
+  await touchReads(page, `${slow}-`, 200)
+  const log = await openLog(page)
+
+  await page.evaluate(() => {
+    const note = document.body.createDiv()
+    note.id = "scene-note"
+    note.setAttribute("style", "position:fixed;left:0;right:0;bottom:0;z-index:99999;background:#111;color:#fff;font:600 20px/1.5 'Noto Sans CJK JP',sans-serif;padding:12px 20px;white-space:pre-line")
+    document.querySelector<HTMLElement>(".taskchute-log-modal .year-selector")!.style.outline = "3px solid #e5484d"
+  })
+  const say = (text: string) => page.evaluate((line) => {
+    document.getElementById("scene-note")!.textContent = line
+  }, `${PRODUCT}　${text}\n見本の記録です。${slow}年の読み込みを、試験の側で約2.4秒に延ばしています。`)
+  const shown = () => log.locator(".heatmap-cell:not(.empty)").evaluateAll((cells) => {
+    const count: Record<string, number> = {}
+    for (const cell of cells) {
+      const year = (cell as HTMLElement).dataset.date?.slice(0, 4)
+      if (year) count[year] = (count[year] ?? 0) + 1
+    }
+    return Object.entries(count).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "なし"
+  })
+
+  const times: string[] = []
+  let going = true
+  await say(`${now}年を表示中`)
+  const camera = (async () => {
+    for (let n = 0; going; n += 1) {
+      const name = `frame-${String(n).padStart(3, "0")}.png`
+      const at = Date.now()
+      await page.screenshot({ path: testInfo.outputPath("frames", name) })
+      times.push(`${name}\t${at}`)
+      await new Promise((done) => setTimeout(done, 80))
+    }
+  })()
+  const years = log.locator(".year-selector")
+  await page.waitForTimeout(1_200)
+  await years.selectOption(String(slow))
+  await say(`① ${slow}年を選ぶ（まだ読み込み中）`)
+  await page.waitForTimeout(900)
+  await years.selectOption(String(picked))
+  await say(`② 続けて ${picked}年を選ぶ`)
+  await page.waitForTimeout(1_000)
+  await say(`② ${picked}年を選んだ直後：マスは ${await shown()}年`)
+  await page.waitForTimeout(3_500)
+  const last = await shown()
+  await say(`③ 読み込みが全部終わった後：選んだ年は ${await years.inputValue()}年、マスは ${last}年`)
+  await page.waitForTimeout(2_500)
+  going = false
+  await camera
+  fs.writeFileSync(testInfo.outputPath("frames", "times.tsv"), times.join("\n"))
+  console.log("YEAR SHOWN", process.env.PRODUCT, "picked", await years.inputValue(), "cells", last)
+  expect(last).toBe(String(picked))
+})
+
+test("a month that cannot be read keeps its own old days only", async ({ obsidian }, testInfo) => {
+  test.setTimeout(120_000)
+  const { page, vaultDir } = obsidian
+  await openTaskChute(page)
+  const year = Number((await todayKey(page)).slice(0, 4)) - 1
+  const files = [2, 3, 4].map((n): [string, string] => [`${LOGS}/${year}-${two(n)}-tasks.json`, month(year, n)])
+  // What finishing tasks left: 1 of 1, where the logs have 1, 1 and 3 of 4. The other days are missing.
+  const old = { [`${year}-02-02`]: stats(1, 1), [`${year}-03-01`]: stats(1, 1), [`${year}-04-02`]: stats(1, 1) }
+  await writeFiles(page, [...files, [`${LOGS}/heatmap/${year}/yearly-heatmap.json`, JSON.stringify({ year, days: old, metadata: { version: "1.0" } })]])
+  await touchReads(page, `${year}-03-tasks`, 0)
+  const levels = async (log: Awaited<ReturnType<typeof openLog>>) => {
+    await log.locator(".year-selector").selectOption(String(year))
+    const cell = (day: string) => log.locator(`.heatmap-cell[data-date="${year}-${day}"]`)
+    await expect(cell("02-02")).toHaveAttribute("data-level", /./, { timeout: 20_000 })
+    await page.waitForTimeout(1_000)
+    const found: Record<string, string | null> = {}
+    for (const day of ["02-02", "03-01", "03-02", "04-01", "04-02"]) found[day] = await cell(day).getAttribute("data-level")
+    return found
+  }
+  await page.evaluate(() => { (window as any).broken = true })
+  const failing = await levels(await openLog(page))
+  await page.screenshot({ path: testInfo.outputPath("unreadable-month.png") })
+  console.log("MONTH UNREADABLE", process.env.PRODUCT, JSON.stringify(failing))
+
+  await page.evaluate(() => { (window as any).broken = false })
+  await page.keyboard.press("Escape")
+  await expect(page.locator(".taskchute-log-modal")).toHaveCount(0)
+  const readable = await levels(await openLog(page))
+  await page.screenshot({ path: testInfo.outputPath("readable-again.png") })
+  console.log("MONTH READABLE AGAIN", process.env.PRODUCT, JSON.stringify(readable))
+  for (const [file, text] of files) expect.soft(fs.readFileSync(path.join(vaultDir, file), "utf8") === text, file).toBe(true)
+
+  const right = { "02-02": "0", "04-01": "2", "04-02": "3" }
+  expect.soft(failing).toEqual({ ...right, "03-01": "4", "03-02": null })
+  expect.soft(readable).toEqual({ ...right, "03-01": "0", "03-02": "2" })
+})

@@ -13,10 +13,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        product: [before, after]
+        product: [before, previous, after]
     env:
-      SUBJECT: 5381852c8821b0a74b06d8c7161e317073de5beb
+      SUBJECT: 5d2811764707d1101da185e4e2e5e675b026b8de
       BASE: 734fc321531db07ba19ae72fa2d5714be8704406
+      PREVIOUS: 5381852c8821b0a74b06d8c7161e317073de5beb
       PRODUCT: ${{ matrix.product }}
       TZ: Asia/Tokyo
     defaults:
@@ -59,12 +60,14 @@ jobs:
           grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
           export TASKCHUTE_E2E_SKIP_BUILD=1
           if [ "$PRODUCT" = before ]; then git restore --source "$BASE" -- src styles.css; git diff --stat "$BASE" -- src styles.css; fi
+          if [ "$PRODUCT" = previous ]; then git restore --source "$PREVIOUS" -- src styles.css; git diff --stat "$PREVIOUS" -- src styles.css; fi
           npm run build
           export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/results.json"
           sed -i -e 's/await expect(cell(/await expect.soft(cell(/' tests/e2e/specs/log/show-past-year.spec.ts
           test "$(grep -c 'expect.soft(cell(' tests/e2e/specs/log/show-past-year.spec.ts)" = 3
           cp ../scene/year730/cross.txt tests/e2e/specs/log/zz-cross-new-year.spec.ts
-          specs=(specs/log/show-past-year.spec.ts specs/log/zz-cross-new-year.spec.ts)
+          cp ../scene/year730/switch.txt tests/e2e/specs/log/zz-switch-year.spec.ts
+          specs=(specs/log/show-past-year.spec.ts specs/log/zz-cross-new-year.spec.ts specs/log/zz-switch-year.spec.ts)
           if [ "$PRODUCT" = after ]; then specs+=(specs/today/edit-and-delete-comments.spec.ts specs/settings/restore-backup.spec.ts specs/settings/keep-restorable-backup.spec.ts); fi
           xvfb-run -a npm run test:e2e -- "${specs[@]}" --workers=1 --reporter=list,json |& tee e2e.log
       - uses: actions/upload-artifact@v7
@@ -77,5 +80,6 @@ jobs:
             subject/e2e-results/output/**/error-context.md
             subject/e2e-results/output/**/attachments/**
             subject/e2e-results/output/**/*.png
+            subject/e2e-results/output/**/times.tsv
           retention-days: 14
           if-no-files-found: error
