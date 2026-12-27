@@ -106,7 +106,7 @@ jobs:
           mkdir -p proof
           node .claude/skills/verify/check-map.mjs --commands | awk -F'\t' -v f="$FEATURE" '$1 == f { print $2 }' > proof/commands.txt
           if [[ "$FEATURE" = probe* ]]; then
-            cp ci-proof/probe-1228.spec.ts tests/e2e/specs/ai-pane/probe.spec.ts
+            cp ci-proof/probe-1228b.spec.ts tests/e2e/specs/ai-pane/probe.spec.ts
             echo 'npm run test:e2e -- specs/ai-pane/probe.spec.ts' > proof/commands.txt
           fi
           test -s proof/commands.txt
