@@ -208,10 +208,9 @@ export class HeatmapService {
         const file = this.plugin.app.vault.getAbstractFileByPath(logFilePath)
         if (!file || !(file instanceof TFile)) continue
 
-        const content = await this.plugin.app.vault.read(file)
         let raw: RawMonthlyLog
         try {
-          raw = JSON.parse(content) as RawMonthlyLog
+          raw = JSON.parse(await this.plugin.app.vault.read(file)) as RawMonthlyLog
         } catch {
           continue
         }

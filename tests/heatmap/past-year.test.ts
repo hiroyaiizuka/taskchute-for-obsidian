@@ -101,6 +101,31 @@ describe('a past year with a heatmap file', () => {
     expect(vault.store.get(yearFile(2026))).toBe(file)
   })
 
+  test('has the months around one that could not be read as they are, and that month once it can be', async () => {
+    const vault = createVault()
+    const days = ['2026-05-01', '2026-06-01', '2026-07-01', '2026-12-01']
+    for (const key of days) {
+      vault.seed(`LOGS/${key.slice(0, 7)}-tasks.json`, JSON.stringify({ taskExecutions: { [key]: [run('a'), run('b')] }, dailySummary: { [key]: { totalTasks: 4, completedTasks: 2 } } }))
+    }
+    vault.seed(yearFile(2026), saved(Object.fromEntries(days.map((key) => [key, day(1, 1)]))))
+    const months = vault.months()
+    const shown = (log: Awaited<ReturnType<typeof vault.openLog>>) => days.map((key) => [log.level(key), counts(vault.savedYear(2026), key)])
+    const files = vault.plugin.app.vault
+    const read = files.read
+    files.read = async (file) => {
+      if (file.path === MONTH) throw new Error('could not be read')
+      return read(file)
+    }
+
+    const unread = await vault.openLog(2026)
+    expect(shown(unread)).toEqual([['2', '2/4'], ['4', '1/1'], ['2', '2/4'], ['2', '2/4']])
+    unread.close()
+
+    files.read = read
+    expect(shown(await vault.openLog(2026))).toEqual(days.map(() => ['2', '2/4']))
+    expect(vault.months()).toEqual(months)
+  })
+
   test('is not read again when it is picked again in the same log', async () => {
     const vault = createVault()
     vault.seed(MONTH, JSON.stringify({ taskExecutions: { '2026-06-01': [run('a')] }, dailySummary: {} }))
