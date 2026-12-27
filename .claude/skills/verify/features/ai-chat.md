@@ -1,6 +1,6 @@
 # Chat with an AI
 
-A person talks with an AI in a pane in the right sidebar, with or without a task behind it. The task of a chat runs until the person stops it or closes the chat, whatever the AI does meanwhile.
+A person talks with an AI in a pane in the right sidebar, with or without a task behind it. The task of a chat runs until the person stops it or closes the chat, whatever the AI does meanwhile. One exception: a chat left open since an earlier day ends when [today's AI of that task](./ai-tasks.md) starts.
 
 ## Sub-features
 
