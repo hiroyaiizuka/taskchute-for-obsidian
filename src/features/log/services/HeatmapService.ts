@@ -185,17 +185,14 @@ export class HeatmapService {
   }
 
   async loadYearlyData(year: number): Promise<HeatmapYearData> {
-    const existing = await this.loadExistingYearlyData(year)
-    if (existing) {
-      return existing
-    }
-    return await this.generateYearlyData(year)
+    return await this.generateYearlyData(year, await this.loadExistingYearlyData(year))
   }
 
-  async generateYearlyData(year: number): Promise<HeatmapYearData> {
+  /** Corrects `existing` from the month files, which are then only read. */
+  async generateYearlyData(year: number, existing: HeatmapYearData | null = null): Promise<HeatmapYearData> {
     const yearlyData: HeatmapYearData = {
       year,
-      days: {},
+      days: { ...existing?.days },
       metadata: {
         version: '1.0',
         lastUpdated: new Date().toISOString(),
@@ -312,13 +309,15 @@ export class HeatmapService {
           }
         }
 
-        if (monthlyChanged) {
+        if (monthlyChanged && !existing) {
           await this.plugin.app.vault.modify(file, JSON.stringify(raw, null, 2))
         }
       }
 
       // Save generated file
-      await this.persistYearlyData(year, yearlyData)
+      if (!existing || JSON.stringify(existing.days) !== JSON.stringify(yearlyData.days)) {
+        await this.persistYearlyData(year, yearlyData)
+      }
     } catch {
       // ignore generation errors; return current yearlyData (may be partial)
     }

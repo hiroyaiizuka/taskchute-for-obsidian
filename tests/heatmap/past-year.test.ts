@@ -1,0 +1,163 @@
+import { Notice } from 'obsidian'
+import { HeatmapService } from '@/features/log/services/HeatmapService'
+import type { HeatmapYearData } from '@/types'
+import { createVault, yearFile } from './yearOfWork'
+
+jest.mock('obsidian', () => ({ ...jest.requireActual<object>('obsidian'), Notice: jest.fn() }))
+
+// LEV-730: a past year was shown from what was left in its heatmap file, not from the month files.
+
+const june = (day: number) => new Date(2026, 5, day)
+const MONTH = 'LOGS/2026-06-tasks.json'
+const counts = (data: HeatmapYearData | null, day: string) => {
+  const stats = data?.days[day]
+  return stats ? `${stats.completedTasks}/${stats.totalTasks}` : null
+}
+
+beforeEach(() => {
+  jest.useFakeTimers()
+  jest.spyOn(window, 'requestAnimationFrame').mockImplementation((frame) => { frame(0); return 0 })
+})
+afterEach(() => {
+  jest.restoreAllMocks()
+  jest.useRealTimers()
+  document.body.innerHTML = ''
+})
+
+const newYear = () => jest.setSystemTime(new Date(2027, 0, 1, 9, 0))
+
+test.each([
+  ['the log was last opened in the middle of it', true],
+  ['the log was never opened in it', false],
+])('a past year shows every day as its month file has it when %s', async (_, opened) => {
+  const vault = createVault()
+  const here = vault.device('device-a')
+  const elsewhere = vault.device('device-b', true)
+  await here.work(june(1), 4, 2)
+  if (opened) (await vault.openLog()).close()
+  await here.work(june(2), 4, 2)
+  await elsewhere.work(june(3), 4, 3)
+  await here.work(june(4), 4, 0)
+  newYear()
+  const months = vault.months()
+
+  const log = await vault.openLog(2026)
+
+  expect(['01', '02', '03', '04'].map((day) => [log.level(`2026-06-${day}`), counts(vault.savedYear(2026), `2026-06-${day}`)]))
+    .toEqual([['2', '2/4'], ['2', '2/4'], ['3', '3/4'], [undefined, '0/4']])
+  expect(vault.months()).toEqual(months)
+})
+
+test('a past year is right again after a backup was restored and one more day was finished', async () => {
+  const vault = createVault()
+  const here = vault.device('device-a')
+  await here.work(june(1), 4, 2)
+  vault.trash(yearFile(2026))
+  await here.work(june(2), 4, 2)
+  newYear()
+
+  const log = await vault.openLog(2026)
+
+  expect([log.level('2026-06-01'), log.level('2026-06-02')]).toEqual(['2', '2'])
+})
+
+describe('a past year with a heatmap file', () => {
+  const day = (completedTasks: number, totalTasks: number) => ({
+    totalTasks, completedTasks, procrastinatedTasks: totalTasks - completedTasks, completionRate: completedTasks / totalTasks,
+  })
+  const run = (id: string) => ({ taskTitle: 'Sample', instanceId: id, startTime: '09:00:00', stopTime: '09:30:00', durationSec: 1800 })
+  const saved = (days: HeatmapYearData['days']) =>
+    JSON.stringify({ year: 2026, days, metadata: { version: '1.0', lastUpdated: '2026-06-30T00:00:00.000Z' } })
+
+  beforeEach(newYear)
+
+  test('only writes its heatmap file, and only when a day changed', async () => {
+    const vault = createVault()
+    // The totals of this month file are out of date: rebuilding this year's heatmap would correct them.
+    vault.seed(MONTH, JSON.stringify({ taskExecutions: { '2026-06-01': [run('a'), run('b')] }, dailySummary: { '2026-06-01': { totalTasks: 2, completedTasks: 1 } } }))
+    vault.seed(yearFile(2026), saved({ '2026-06-01': day(1, 1) }))
+    const months = vault.months()
+    // Opening the log writes this year's heatmap file; only what 2026 writes counts here.
+    const writes = () => vault.writes.filter((path) => path !== yearFile(2027))
+
+    ;(await vault.openLog(2026)).close()
+    expect(counts(vault.savedYear(2026), '2026-06-01')).toBe('2/2')
+    expect(writes()).toEqual([yearFile(2026)])
+
+    ;(await vault.openLog(2026)).close()
+    expect(writes()).toEqual([yearFile(2026)])
+    expect(vault.months()).toEqual(months)
+  })
+
+  test('keeps the days whose month file is gone or cannot be read', async () => {
+    const vault = createVault()
+    const file = saved({ '2026-05-01': day(1, 2), '2026-06-01': day(2, 2) })
+    vault.seed(MONTH, '{"taskExecutions": {"2026-06-01"')
+    vault.seed(yearFile(2026), file)
+
+    const log = await vault.openLog(2026)
+
+    expect([log.level('2026-05-01'), log.level('2026-06-01')]).toEqual(['2', '4'])
+    expect(vault.store.get(yearFile(2026))).toBe(file)
+  })
+
+  test('is not read again when it is picked again in the same log', async () => {
+    const vault = createVault()
+    vault.seed(MONTH, JSON.stringify({ taskExecutions: { '2026-06-01': [run('a')] }, dailySummary: {} }))
+    vault.seed(yearFile(2026), saved({}))
+    const log = await vault.openLog(2026)
+    await log.pick(2027)
+    const reads = vault.reads.length
+
+    await log.pick(2026)
+
+    expect(log.level('2026-06-01')).toBe('4')
+    expect(vault.reads).toHaveLength(reads)
+  })
+})
+
+// The number is which of the picks is read to its end next; a minus sign means that read fails.
+test.each([
+  { picks: [2026, 2025], ends: [2, 1], shown: 2025 },
+  { picks: [2026, 2025], ends: [2, -1], shown: 2025 },
+  { picks: [2026, 2025], ends: [-1, 2], shown: 2025 },
+  { picks: [2026, 2025, 2026], ends: [3, 2, 1], shown: 2026 },
+  { picks: [2026, 2025, 2026], ends: [1, 3, -2], shown: 2026 },
+])('the year picked last is the one shown ($picks, read in the order $ends)', async ({ picks, ends, shown }) => {
+  newYear()
+  const log = await createVault().openLog()
+  const reads: { end(): void; fail(): void }[] = []
+  jest.spyOn(HeatmapService.prototype, 'loadYearlyData').mockImplementation((year) => new Promise((resolve, reject) => {
+    reads.push({ end: () => resolve({ year, days: {} }), fail: () => reject(new Error('unreadable')) })
+  }))
+  jest.mocked(Notice).mockClear()
+  for (const year of picks) log.choose(year)
+
+  for (const pick of ends) {
+    const read = reads[Math.abs(pick) - 1]
+    if (pick > 0) read.end()
+    else read.fail()
+    await jest.advanceTimersByTimeAsync(0)
+  }
+
+  const { container } = log
+  expect(container.querySelectorAll('.heatmap-container')).toHaveLength(1)
+  expect(container.querySelectorAll('.heatmap-loading, .heatmap-error')).toHaveLength(0)
+  expect(container.querySelector(`.heatmap-cell[data-date="${shown}-06-15"]`)).not.toBeNull()
+  expect(jest.mocked(Notice)).not.toHaveBeenCalled()
+})
+
+test('the last day of a year that touches 54 weeks has a cell', async () => {
+  jest.setSystemTime(new Date(2028, 11, 31, 9, 0))
+  const vault = createVault()
+  const log = await vault.openLog()
+  const weeks = () => [
+    log.container.querySelectorAll('.heatmap-cell').length / 7,
+    log.container.querySelector<HTMLElement>('.heatmap-container')!.style.getPropertyValue('--heatmap-total-weeks'),
+  ]
+
+  expect(log.container.querySelector('[data-date="2028-12-31"]')).not.toBeNull()
+  expect(weeks()).toEqual([54, '54'])
+  await log.pick(2027)
+  expect(weeks()).toEqual([53, ''])
+})
