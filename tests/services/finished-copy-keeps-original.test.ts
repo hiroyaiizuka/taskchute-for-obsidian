@@ -4,6 +4,7 @@
  */
 import { Obsidian } from '@tests/features/ai-task/renamedNoteHarness'
 import { flush } from '@tests/features/ai-task/aiRunTurnsHarness'
+import type TaskMutationService from '@/features/core/services/TaskMutationService'
 import type { DayState, TaskInstance } from '@/types'
 
 const LOG_FOLDER = 'TaskChute/Log/'
@@ -140,4 +141,18 @@ test('a finished original saved among the copies gets no second row after its no
   await flush()
 
   expect(await rowsLater()).toEqual(always(`${original} done`, `${first} idle`, `${second} idle`))
+})
+
+test('an original saved among the copies stays in the slot it is moved to', async () => {
+  const { original, first } = await originalWithCopies()
+  recordOriginal(original)
+  await app.reload()
+
+  const { taskMutationService } = view() as unknown as { taskMutationService: TaskMutationService }
+  await taskMutationService.moveInstanceToSlot(row(original), '16:00-0:00')
+  await flush()
+  await app.reload()
+
+  expect(row(original).slotKey).toBe('16:00-0:00')
+  expect(row(first).slotKey).toBe('none')
 })

@@ -1564,7 +1564,7 @@ describe('TaskChuteView duplication and deletion', () => {
     );
     expect(persistSpy).toHaveBeenCalledWith('2025-01-01');
     expect(deleteInstanceSpy).toHaveBeenCalledWith(instance);
-    expect(deleteLogsSpy).toHaveBeenCalledWith('ROUTINE/base.md', 'routine-1');
+    expect(deleteLogsSpy).toHaveBeenCalledWith('ROUTINE/base.md', 'routine-1', instance);
 
     deleteLogsSpy.mockRestore();
     deleteInstanceSpy.mockRestore();
