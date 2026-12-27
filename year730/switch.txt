@@ -9,7 +9,7 @@ import { reindexVault } from "../../helpers/vault"
 // a month that cannot be read. Every record here is made up.
 
 const LOGS = "TaskChute/Logs"
-const PRODUCT = ({ before: "直す前", previous: "1回目の直し", after: "直した後" } as Record<string, string>)[process.env.PRODUCT ?? ""] ?? "?"
+const PRODUCT = ({ before: "直す前", previous: "2回目の直し", after: "直した後" } as Record<string, string>)[process.env.PRODUCT ?? ""] ?? "?"
 
 const stats = (done: number, total: number) => ({
   totalTasks: total, completedTasks: done, procrastinatedTasks: total - done, completionRate: done / total,
@@ -104,6 +104,7 @@ test("the year picked last is the one shown", async ({ obsidian }, testInfo) => 
     return Object.entries(count).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "なし"
   })
 
+  await page.mouse.move(500, 640)
   const times: string[] = []
   let going = true
   await say(`${now}年を表示中`)
@@ -122,12 +123,13 @@ test("the year picked last is the one shown", async ({ obsidian }, testInfo) => 
   await say(`① ${slow}年を選ぶ（まだ読み込み中）`)
   await page.waitForTimeout(900)
   await years.selectOption(String(picked))
-  await say(`② 続けて ${picked}年を選ぶ`)
-  await page.waitForTimeout(1_000)
-  await say(`② ${picked}年を選んだ直後：マスは ${await shown()}年`)
-  await page.waitForTimeout(3_500)
+  // The line follows what is drawn, so it never lags behind the picture.
+  for (let n = 0; n < 18; n += 1) {
+    await say(`② 続けて ${picked}年を選ぶ：表示中のマスは ${await shown()}年`)
+    await page.waitForTimeout(250)
+  }
   const last = await shown()
-  await say(`③ 読み込みが全部終わった後：選んだ年は ${await years.inputValue()}年、マスは ${last}年`)
+  await say(`③ 読み込みが全部終わった後：選んだ年は ${await years.inputValue()}年、表示中のマスは ${last}年`)
   await page.waitForTimeout(2_500)
   going = false
   await camera
@@ -171,4 +173,38 @@ test("a month that cannot be read keeps its own old days only", async ({ obsidia
   const right = { "02-02": "0", "04-01": "2", "04-02": "3" }
   expect.soft(failing).toEqual({ ...right, "03-01": "4", "03-02": null })
   expect.soft(readable).toEqual({ ...right, "03-01": "0", "03-02": "2" })
+})
+
+test("a yearly file that cannot be read is not written over", async ({ obsidian }) => {
+  test.setTimeout(120_000)
+  const { page, vaultDir } = obsidian
+  await openTaskChute(page)
+  const year = Number((await todayKey(page)).slice(0, 4)) - 1
+  const heatmap = `${LOGS}/heatmap/${year}/yearly-heatmap.json`
+  // Twelve days in March that no month file has any more.
+  const kept = Array.from({ length: 12 }, (_, n) => `${year}-03-${two(n + 1)}`)
+  const text = JSON.stringify({ year, days: Object.fromEntries(kept.map((day) => [day, stats(1, 1)])), metadata: { version: "1.0" } })
+  await writeFiles(page, [[`${LOGS}/${year}-06-tasks.json`, month(year, 6)], [`${LOGS}/${year}-07-tasks.json`, month(year, 7)], [heatmap, text]])
+  await touchReads(page, `${year}-06-tasks`, 0)
+  await touchReads(page, `heatmap/${year}/`, 0)
+  await page.evaluate(() => { (window as any).broken = true })
+  const log = await openLog(page)
+  await log.locator(".year-selector").selectOption(String(year))
+  await expect(log.locator(`.heatmap-cell[data-date="${kept[0]}"]`)).toHaveCount(1, { timeout: 20_000 })
+  await page.waitForTimeout(1_500)
+  const after = fs.readFileSync(path.join(vaultDir, heatmap), "utf8")
+  const days = Object.keys((JSON.parse(after) as { days: object }).days)
+  console.log("YEARLY FILE UNREADABLE", process.env.PRODUCT, "same bytes", after === text, "days of March left", days.filter((day) => kept.includes(day)).length)
+
+  await page.evaluate(() => { (window as any).broken = false })
+  await page.keyboard.press("Escape")
+  await expect(page.locator(".taskchute-log-modal")).toHaveCount(0)
+  const again = await openLog(page)
+  await again.locator(".year-selector").selectOption(String(year))
+  await expect(again.locator(`.heatmap-cell[data-date="${kept[0]}"]`)).toHaveCount(1, { timeout: 20_000 })
+  await page.waitForTimeout(1_500)
+  const shown = await again.locator(`.heatmap-cell[data-date^="${year}-03-"][data-level="4"]`).count()
+  console.log("YEARLY FILE READABLE AGAIN", process.env.PRODUCT, "days of March shown", shown)
+  expect.soft(after === text).toBe(true)
+  expect.soft(shown).toBe(12)
 })

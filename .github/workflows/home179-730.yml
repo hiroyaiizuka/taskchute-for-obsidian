@@ -15,9 +15,9 @@ jobs:
       matrix:
         product: [before, previous, after]
     env:
-      SUBJECT: 5d2811764707d1101da185e4e2e5e675b026b8de
+      SUBJECT: b66eabbc9f81a702f6309ea2f856e6364b923f2b
       BASE: 734fc321531db07ba19ae72fa2d5714be8704406
-      PREVIOUS: 5381852c8821b0a74b06d8c7161e317073de5beb
+      PREVIOUS: 5d2811764707d1101da185e4e2e5e675b026b8de
       PRODUCT: ${{ matrix.product }}
       TZ: Asia/Tokyo
     defaults:
