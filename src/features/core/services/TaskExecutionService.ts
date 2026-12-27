@@ -5,6 +5,7 @@ import type { TaskInstance, TaskChutePluginLike } from '@/types'
 import type { SectionConfigService } from '@/services/SectionConfigService'
 import { DayStateUnreadableError } from '@/services/dayState/DayStateUnreadableError'
 import type { ScopedTranslator } from '@/i18n'
+import { getToday } from '@/utils/date'
 import { timerSaveErrorMessage, timerSelector, TimerWriteUnconfirmedError, type RunningTaskDeletion } from './RunningTasksService'
 
 export interface CrossDayStartPayload {
@@ -319,10 +320,12 @@ export class TaskExecutionService {
     }
   }
 
+  /** Goes by the row alone: the list may have moved to another day while the run was saved. */
   private endReminder(inst: TaskInstance): void {
+    if ((inst.date ?? this.host.getCurrentDateString()) !== getToday()) return
     this.host.plugin.reminderManager?.onTaskComplete(
       inst.task.path,
-      this.host.isDuplicateInstance?.(inst) === true ? inst.instanceId : undefined,
+      inst.isDuplicate || this.host.isDuplicateInstance?.(inst) ? inst.instanceId : undefined,
     )
   }
 

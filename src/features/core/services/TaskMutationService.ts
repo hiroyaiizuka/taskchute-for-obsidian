@@ -58,7 +58,7 @@ export interface TaskMutationHost {
       getLogDataPath: () => string
       ensureFolderExists: (path: string) => Promise<void>
     }
-    reminderManager?: Pick<ReminderManagerLike, 'onTaskComplete'>
+    reminderManager?: Omit<ReminderManagerLike, 'buildTodaySchedules'>
   }
   taskInstances: TaskInstance[]
   tasks: TaskData[]
@@ -130,6 +130,9 @@ export default class TaskMutationService {
       this.host.taskInstances.push(newInstance)
       materialized = { instance: newInstance, dateKey, dayState }
       this.duplicateRollbackContext.set(newInstance, { dateKey, dayState })
+      if (dateKey === getToday()) {
+        this.host.plugin.reminderManager?.onTaskDuplicated(newInstance, resolvedOptions.reminderTime === undefined)
+      }
 
       if (!dayState.duplicatedInstances.some((dup) => dup.instanceId === newInstance.instanceId)) {
         dayState.duplicatedInstances.push({
@@ -265,6 +268,7 @@ export default class TaskMutationService {
     dayState: MutationDayState | undefined,
   ): void {
     const instanceId = inst.instanceId
+    this.host.plugin.reminderManager?.onTaskReminderTimeChanged(inst.task.path, null, undefined, undefined, instanceId)
     this.host.taskInstances = this.host.taskInstances.filter(
       (candidate) =>
         candidate !== inst &&

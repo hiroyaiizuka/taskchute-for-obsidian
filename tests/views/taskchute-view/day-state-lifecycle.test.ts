@@ -377,6 +377,7 @@ describe('TaskChuteView reminder scheduling', () => {
       buildTodaySchedules,
       onTaskReminderTimeChanged: jest.fn(),
       onTaskComplete: jest.fn(),
+      onTaskDuplicated: jest.fn(),
     };
     jest
       .spyOn(view as unknown as { getActualTodayString: () => string }, 'getActualTodayString')
@@ -419,6 +420,7 @@ describe('TaskChuteView reminder scheduling', () => {
       buildTodaySchedules,
       onTaskReminderTimeChanged: jest.fn(),
       onTaskComplete: jest.fn(),
+      onTaskDuplicated: jest.fn(),
     };
     jest
       .spyOn(view as unknown as { getActualTodayString: () => string }, 'getActualTodayString')
@@ -858,6 +860,7 @@ describe('TaskChuteView duplication and deletion', () => {
       buildTodaySchedules: jest.fn(),
       onTaskReminderTimeChanged: jest.fn(),
       onTaskComplete: jest.fn(),
+      onTaskDuplicated: jest.fn(),
     };
     const persistSpy = jest
       .spyOn(view as unknown as { persistDayState: (date: string) => Promise<void> }, 'persistDayState')
@@ -996,6 +999,7 @@ describe('TaskChuteView duplication and deletion', () => {
       buildTodaySchedules: jest.fn(),
       onTaskReminderTimeChanged: jest.fn(),
       onTaskComplete: jest.fn(),
+      onTaskDuplicated: jest.fn(),
     };
     jest
       .spyOn(view as unknown as { getActualTodayString: () => string }, 'getActualTodayString')
