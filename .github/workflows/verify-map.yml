@@ -27,13 +27,34 @@ jobs:
       - id: list
         env:
           # Empty: every feature file. Otherwise the names to run again, separated by spaces.
-          ONLY: "actions ai-tasks bots comments goal-sessions goal-tree goals project-instructions project-screen recipes routines"
+          ONLY: "ai-chat ai-history ai-tasks dates goal-sessions reminders routines tasks tco timer"
         run: |
           set -euo pipefail
           node .claude/skills/verify/check-map.mjs --commands | cut -f1 | sort -u > all.txt
           if [ -n "$ONLY" ]; then tr ' ' '\n' <<< "$ONLY" | { grep -Fxf - all.txt || true; } > run.txt; else cp all.txt run.txt; fi
-          echo probe-539 >> run.txt
+          echo probe-1228 >> run.txt
           echo "list=$(node -p 'JSON.stringify(require("node:fs").readFileSync("run.txt","utf8").trim().split("\n"))')" >> "$GITHUB_OUTPUT"
+
+  # The same steps as proposals.yml, on the product of BASE.
+  proposal-save:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - name: Get TLC
+        run: |
+          curl -fsSL --retry 2 -o "$RUNNER_TEMP/tla2tools.jar" \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c -
+      - name: Check the model and the code, with and without faults
+        run: TLA2TOOLS="$RUNNER_TEMP/tla2tools.jar" node .claude/skills/proposal-inbox/check.mjs
 
   drive:
     name: ${{ matrix.feature }}
@@ -47,7 +68,7 @@ jobs:
         feature: ${{ fromJSON(needs.features.outputs.list) }}
     env:
       # The map was written against this commit. Product and specs must not differ from it.
-      BASE: 734fc321531db07ba19ae72fa2d5714be8704406
+      BASE: bbab5b15d313b53e93f9bd89533789b2919d407c
       FEATURE: ${{ matrix.feature }}
       TZ: Asia/Tokyo
     steps:
@@ -84,7 +105,7 @@ jobs:
           mkdir -p proof
           node .claude/skills/verify/check-map.mjs --commands | awk -F'\t' -v f="$FEATURE" '$1 == f { print $2 }' > proof/commands.txt
           if [[ "$FEATURE" = probe* ]]; then
-            cp ci-proof/probe-539.spec.ts tests/e2e/specs/ai-pane/probe.spec.ts
+            cp ci-proof/probe-1228.spec.ts tests/e2e/specs/ai-pane/probe.spec.ts
             echo 'npm run test:e2e -- specs/ai-pane/probe.spec.ts' > proof/commands.txt
           fi
           test -s proof/commands.txt
