@@ -208,9 +208,11 @@ export class HeatmapService {
         const file = this.plugin.app.vault.getAbstractFileByPath(logFilePath)
         if (!file || !(file instanceof TFile)) continue
 
+        // '' does not parse, so the month is skipped; without `existing` that would save the year without it.
+        const content = await this.plugin.app.vault.read(file).catch((error: unknown) => { if (existing) return ''; throw error })
         let raw: RawMonthlyLog
         try {
-          raw = JSON.parse(await this.plugin.app.vault.read(file)) as RawMonthlyLog
+          raw = JSON.parse(content) as RawMonthlyLog
         } catch {
           continue
         }

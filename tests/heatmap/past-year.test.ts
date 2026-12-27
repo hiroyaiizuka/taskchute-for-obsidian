@@ -126,6 +126,32 @@ describe('a past year with a heatmap file', () => {
     expect(vault.months()).toEqual(months)
   })
 
+  test('is not written over while neither it nor a month file can be read', async () => {
+    const vault = createVault()
+    // Twelve days that only the heatmap file still has, and two months with a file.
+    const kept = Array.from({ length: 12 }, (_, n) => `2026-03-${String(n + 1).padStart(2, '0')}`)
+    const file = saved(Object.fromEntries(kept.map((key) => [key, day(1, 2)])))
+    vault.seed(yearFile(2026), file)
+    for (const key of ['2026-06-01', '2026-07-01']) {
+      vault.seed(`LOGS/${key.slice(0, 7)}-tasks.json`, JSON.stringify({ taskExecutions: { [key]: [run('a')] }, dailySummary: {} }))
+    }
+    const files = vault.plugin.app.vault
+    const read = files.read
+    files.read = async (target) => {
+      if (target.path === yearFile(2026) || target.path === MONTH) throw new Error('could not be read')
+      return read(target)
+    }
+
+    ;(await vault.openLog(2026)).close()
+    expect(vault.store.get(yearFile(2026))).toBe(file)
+    expect(vault.writes).not.toContain(yearFile(2026))
+
+    files.read = read
+    const log = await vault.openLog(2026)
+    expect(kept.map(log.level)).toEqual(kept.map(() => '2'))
+    expect([log.level('2026-06-01'), log.level('2026-07-01')]).toEqual(['4', '4'])
+  })
+
   test('is not read again when it is picked again in the same log', async () => {
     const vault = createVault()
     vault.seed(MONTH, JSON.stringify({ taskExecutions: { '2026-06-01': [run('a')] }, dailySummary: {} }))
