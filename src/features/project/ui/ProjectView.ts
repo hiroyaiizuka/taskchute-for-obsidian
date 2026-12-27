@@ -667,6 +667,7 @@ export class ProjectView extends ItemView {
       app: this.app,
       plugin: this.plugin,
       appendCommentDelta: (dateKey, entry) => this.logs.appendCommentDelta(dateKey, entry),
+      loggedEntry: (instanceId, startTime) => this.logs.loggedEntry(instanceId, startTime),
       getRunningComments: () => written,
       deleteRunningComment: (_row, comment, redraw) => remove(comment, redraw),
       updateRunningComment: (_row, comment, text, redraw) =>

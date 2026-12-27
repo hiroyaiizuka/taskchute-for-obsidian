@@ -63,7 +63,7 @@ function board(current: string, cached?: Record<string, unknown>) {
   Object.assign(view, { app: plugin.app, plugin, runningTasksService: service, taskInstances: [], stopInstance })
   const appendCommentDelta = jest.fn()
   const completion = new TaskCompletionController({
-    app: plugin.app, plugin, appendCommentDelta, getCurrentDate: () => new Date(2025, 8, 24),
+    app: plugin.app, plugin, appendCommentDelta, loggedEntry: async () => null, getCurrentDate: () => new Date(2025, 8, 24),
     calculateCrossDayDuration: () => 120000, tv: (_key, fallback) => fallback,
     getInstanceDisplayTitle: () => 'Draft', renderTaskList: jest.fn(),
   })
