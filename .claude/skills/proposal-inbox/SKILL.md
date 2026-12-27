@@ -46,7 +46,7 @@ saved, and on no other. It is not a required check. It holds the version and che
 
 ## Which code a step stands for
 
-Synced with `7dde0d86`. Paths are under `src/features/goal/`.
+Synced with `bbab5b15`. Paths are under `src/features/goal/`.
 
 | Step | Code |
 | --- | --- |
