@@ -1237,8 +1237,10 @@ export const ja = {
     notification: {
       title: "リマインダー",
       startingSoon: "まもなく開始 ({time})",
+      startingSoonNoTime: "まもなく開始",
       openFile: "ファイルを開く",
       body: "{name} - まもなく開始 ({time})",
+      bodyNoTime: "{name} - まもなく開始",
     },
   },
   license: {
