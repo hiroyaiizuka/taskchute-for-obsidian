@@ -1,0 +1,68 @@
+import { execFileSync } from "node:child_process"
+import fs from "node:fs"
+import path from "node:path"
+import { expect, test } from "../../fixtures"
+import { TASK_FOLDER, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { createNotes } from "../../helpers/vault"
+
+// LEV-730 probe: New Year is really crossed, by the clock of the machine.
+
+const REPORT = `${TASK_FOLDER}/Write report.md`
+const PLANTS = `${TASK_FOLDER}/Water the plants.md`
+
+const setClock = (ms: number) => execFileSync("sudo", ["-n", "date", "-s", `@${Math.floor(ms / 1000)}`])
+
+const read = (file: string): Record<string, any> | null => {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, any>
+  } catch {
+    return null
+  }
+}
+
+test("a day finished before New Year has its own color after it", async ({ obsidian }, testInfo) => {
+  test.setTimeout(180_000)
+  const { page, vaultDir } = obsidian
+  const day = await todayKey(page)
+  const year = Number(day.slice(0, 4))
+  const note = ["---", "tags:", "  - task", `target_date: "${day}"`, "---", ""].join("\n")
+  await createNotes(page, { [REPORT]: note, [PLANTS]: note })
+  await openTaskChute(page)
+  await expect(taskRow(page, PLANTS)).toHaveCount(1)
+  await taskRow(page, REPORT).locator(".play-stop-button").click()
+  await expect.poll(() => rowState(taskRow(page, REPORT)), { timeout: 20_000 }).toBe("running")
+  await taskRow(page, REPORT).locator(".play-stop-button").click()
+  await expect.poll(() => rowState(taskRow(page, REPORT)), { timeout: 20_000 }).toBe("done")
+
+  const month = path.join(vaultDir, `TaskChute/Logs/${day.slice(0, 7)}-tasks.json`)
+  const heatmap = path.join(vaultDir, `TaskChute/Logs/heatmap/${year}/yearly-heatmap.json`)
+  await expect.poll(() => read(month)?.taskExecutions?.[day]?.length, { timeout: 30_000 }).toBe(1)
+  await expect.poll(() => read(month)?.dailySummary?.[day]?.totalTasks, { timeout: 30_000 }).toBe(2)
+  await expect.poll(() => fs.existsSync(heatmap), { timeout: 30_000 }).toBe(true)
+  console.log("HEATMAP AS FINISHING LEFT IT", JSON.stringify(read(heatmap)?.days))
+
+  const real = Date.now()
+  const started = process.hrtime.bigint()
+  try {
+    setClock(new Date(`${year + 1}-01-02T09:00:00`).getTime())
+    await expect.poll(() => todayKey(page)).toBe(`${year + 1}-01-02`)
+    await page.waitForTimeout(5_000)
+    const monthBefore = fs.readFileSync(month, "utf8")
+
+    await page.locator(".taskchute-view-root .drawer-toggle").click()
+    await page.locator('.navigation-nav-item[data-section="log"]').click()
+    const log = page.locator(".taskchute-log-modal")
+    await expect(log.locator(".year-selector")).toHaveValue(String(year + 1))
+    await expect(log.locator(".heatmap-cell[data-selected='true']")).toHaveCount(1)
+    await log.locator(".year-selector").selectOption(String(year))
+    const cell = log.locator(`.heatmap-cell[data-date="${day}"]`)
+    await expect(cell).toHaveCount(1)
+    await page.waitForTimeout(3_000)
+    console.log("LEVEL", await cell.getAttribute("data-level"), "TOOLTIP", await cell.getAttribute("data-tooltip"))
+    await page.screenshot({ path: testInfo.outputPath("after-new-year.png") })
+    expect.soft(fs.readFileSync(month, "utf8")).toBe(monthBefore)
+    await expect(cell).toHaveAttribute("data-level", "2")
+  } finally {
+    setClock(real + Number((process.hrtime.bigint() - started) / 1_000_000n))
+  }
+})
