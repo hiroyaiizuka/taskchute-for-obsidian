@@ -2,7 +2,7 @@ import { formatDate } from '@/utils/date'
 import type { AiRunRecord } from '../types'
 import { currentRunId, currentTurnStartedAt, hadRunId } from '../services/aiRunTurns'
 import { CLI_ENDED_AT } from '../services/cliExit'
-import { findActiveRunByTaskId, holdsTask, isTimerOfRun } from '../services/taskRunOwner'
+import { findActiveRunByTaskId, holdsTask, isStartOnTheWay, isTimerOfRun } from '../services/taskRunOwner'
 import {
   AI_REQUEST_SCHEMA_VERSION,
   type AiRequest,
@@ -152,13 +152,20 @@ export class AiRequestHandler {
     // Of this note, or of another one with its taskId: the task has one AI.
     const activeRun = () =>
       manager.getActiveRunForTask(task.path) ?? findActiveRunByTaskId(manager.getRuns(), taskId)
-    const alreadyRunning = (): Outcome => {
+    const alreadyRunning = async (): Promise<Outcome> => {
+      const timers = await this.timersOf(task.path)
       const active = activeRun()
+      const runs = manager.getRuns()
+      const isOver = !active && !manager.hasTaskRunLifecycle(task.path) && !isStartOnTheWay() && timers.length > 0 &&
+        timers.every((timer) => runs.some((run) => !ACTIVE_STATUSES.has(run.status) && isTimerOfRun(timer, run, runs) &&
+          // Another device that starts the same row again uses the same id.
+          Date.parse(timer.startTime) <= run.startedAt))
       return {
         ok: true,
         reason: 'already_running',
         task: taskInfo(task),
         runs: active ? [this.runInfo(active, manager)] : [],
+        ...(isOver ? { aiRunning: false } : {}),
       }
     }
     if (

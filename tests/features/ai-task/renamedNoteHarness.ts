@@ -233,6 +233,7 @@ interface ViewInternals {
   duplicateInstance(inst: TaskInstance, quiet: boolean): Promise<TaskInstance | undefined>
   resetTaskToIdle(inst: TaskInstance): Promise<void>
   deleteTask(inst: TaskInstance): Promise<void>
+  taskTimeController: { transitionToRunningWithStart(inst: TaskInstance, time: string): Promise<void> }
   taskScheduleController: { moveTaskToDate(inst: TaskInstance, date: string): Promise<boolean> }
 }
 
@@ -412,6 +413,23 @@ export class Obsidian {
 
   async play(path: string, view = this.views[0]): Promise<void> {
     await view.startInstance(this.row(path, view))
+    await flush()
+  }
+
+  /** A start time is typed into the row. */
+  async type(row: TaskInstance, time: string): Promise<void> {
+    await (this.views[0] as unknown as ViewInternals).taskTimeController.transitionToRunningWithStart(row, time)
+    await flush()
+  }
+
+  /** Another device starts the timer of the row, whose AI is not on this one. */
+  async startElsewhere(path: string, view = this.views[0], start = new Date()): Promise<void> {
+    const { instanceId, task } = this.row(path, view)
+    const timer: RunningTaskRecord = {
+      date: this.today, taskTitle: task.name, taskPath: path, taskId: task.taskId, instanceId, startTime: start.toISOString(),
+    }
+    this.vault.put(`${LOG_DATA}/running-task.json`, JSON.stringify([...this.timers(), timer]))
+    await view.reloadTasksAndRestore()
     await flush()
   }
 
