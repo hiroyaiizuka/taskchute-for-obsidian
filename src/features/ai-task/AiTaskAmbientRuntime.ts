@@ -1,3 +1,6 @@
+import { Notice } from 'obsidian'
+import { isStillHeld, type EarlierChatHold } from '@/features/goal/endEarlierDayRuns'
+import { t } from '@/i18n'
 import type { TaskChutePluginLike } from '@/types'
 import type { TaskChuteViewController } from '@/app/taskchute/TaskChuteViewController'
 import { isAiTaskFeatureAvailable } from './availability'
@@ -18,6 +21,10 @@ export function createAiTaskAmbientScheduler(
   viewController: TaskChuteViewController,
 ): AiTaskAmbientScheduler {
   const stateStore = getSharedAiTaskAmbientScheduleStateStore(plugin.app)
+  /** What holds back a task, by its identity, and the day that was told. */
+  const waiting = new Map<string, EarlierChatHold>()
+  const toldOn = new Map<string, string>()
+  const notices: Array<{ identity: string; runId: string; notice: Notice }> = []
 
   return new AiTaskAmbientScheduler({
     stateStore,
@@ -27,9 +34,14 @@ export function createAiTaskAmbientScheduler(
         plugin.app,
         plugin.pathManager.getTaskFolderPath(),
         now,
-      )
+      ).filter(({ identity, dateKey }) => {
+        const hold = waiting.get(identity)
+        return !hold || toldOn.get(identity) !== dateKey || !plugin.aiTaskManager || !isStillHeld(hold, plugin.aiTaskManager)
+      })
     },
+    isWaiting: ({ identity }) => waiting.has(identity),
     executeCandidates: async (candidates, now) => {
+      for (const { identity } of candidates) waiting.delete(identity)
       if (!plugin.aiTaskManager || candidates.length === 0) {
         return []
       }
@@ -47,6 +59,21 @@ export function createAiTaskAmbientScheduler(
           now,
         )
         const satisfiedPaths = new Set(result.satisfiedPaths)
+        for (const hold of result.waiting ?? []) {
+          for (const { identity, dateKey } of candidates.filter(({ path }) => path === hold.path)) {
+            waiting.set(identity, hold)
+            if (toldOn.get(identity) === dateKey) continue
+            toldOn.set(identity, dateKey)
+            const text = t(`taskChuteView.aiTask.notices.todayHeld.${hold.reason}`, undefined, { name: hold.name, human: hold.human ?? '' })
+            notices.push({ identity, runId: hold.runId, notice: new Notice(text, 0) })
+          }
+        }
+        for (const { identity, runId, notice } of notices) {
+          const path = candidates.find((candidate) => candidate.identity === identity)?.path
+          const run = path === undefined ? undefined : plugin.aiTaskManager?.getActiveRunForTask(path)
+          // With today's row deleted, the chat that held it back may be the one still open.
+          if (run && run.id !== runId) notice.hide()
+        }
 
         // All finder candidates currently belong to local "today", but group
         // by date key defensively so this composition remains correct if a

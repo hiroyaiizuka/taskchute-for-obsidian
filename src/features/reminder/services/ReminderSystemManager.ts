@@ -38,6 +38,8 @@ export interface TaskInstanceForReminder {
   filePath: string;
   instanceId?: string;
   inheritsBaseReminder?: boolean;
+  /** The row itself, not a copy: it is started and finished after the list is loaded. */
+  row?: { state: string };
   task: {
     name?: string;
     scheduledTime?: string;
@@ -250,6 +252,7 @@ export class ReminderSystemManager {
         ...existingSchedule,
         reminderTime: reminderDate,
         fired: false,
+        heldByEditing: false,
         ...(instanceId ? { inheritsBaseReminder: false } : {}),
       });
     } else {
@@ -349,6 +352,7 @@ export class ReminderSystemManager {
         ...schedule,
         reminderTime: new Date(reminderDate.getTime()),
         fired: false,
+        heldByEditing: false,
       });
     }
   }
@@ -448,6 +452,11 @@ export class ReminderSystemManager {
 
     this.isShowingNotification = true;
     const schedule = this.pendingNotifications.shift()!;
+    const state = this.todayTasksByScheduleKey.get(getReminderScheduleKey(schedule))?.row?.state ?? 'idle';
+    if (state === 'done' || (schedule.heldByEditing && state !== 'idle')) {
+      this.processNotificationQueue();
+      return;
+    }
 
    this.notificationService.notify({
       taskName: schedule.taskName,

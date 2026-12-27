@@ -152,6 +152,8 @@ export interface AiRequestResponse {
    * the tabs closed. ai-status: the runs it reports.
    */
   runs: AiRequestRunInfo[]
+  /** start-ai, already_running: only there when it is certain that the AI of the timer that is on is over on this device. */
+  aiRunning?: false
   /** stop-timer: the timers stopped. ai-status: the AI tasks' running timers. */
   timers?: AiRequestTimerInfo[]
   /** ambiguous: the tasks to choose from. */

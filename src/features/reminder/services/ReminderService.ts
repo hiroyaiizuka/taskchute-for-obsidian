@@ -59,11 +59,7 @@ export class ReminderService {
       return;
     }
 
-    // Skip if user is editing
-    if (this.editDetector.isEditing()) {
-      return;
-    }
-
+    const editing = this.editDetector.isEditing();
     this.intervalTaskRunning = true;
 
     try {
@@ -72,6 +68,11 @@ export class ReminderService {
 
       for (const schedule of pendingSchedules) {
         if (this.shouldFireReminder(schedule, now)) {
+          if (editing) {
+            schedule.heldByEditing = true;
+            continue;
+          }
+
           // Mark as fired first to prevent re-firing
           this.scheduleManager.markAsFired(schedule.taskPath, schedule.instanceId);
 
@@ -102,7 +103,7 @@ export class ReminderService {
     }
 
     // Reminder time is too far in the past (stale)
-    if (currentTime - reminderTime > MAX_REMINDER_AGE_MS) {
+    if (!schedule.heldByEditing && currentTime - reminderTime > MAX_REMINDER_AGE_MS) {
       return false;
     }
 
@@ -110,9 +111,11 @@ export class ReminderService {
   }
 
   /**
-   * Called when a task is completed - removes the reminder from schedule.
+   * Called when a task is completed or deleted - removes the reminder from schedule.
+   * One already shown stays, so that a task put back is not reminded of again.
    */
   onTaskComplete(taskPath: string, instanceId?: string): void {
+    if (this.getScheduleByPath(taskPath, instanceId)?.fired) return;
     this.scheduleManager.removeSchedule(taskPath, instanceId);
   }
 

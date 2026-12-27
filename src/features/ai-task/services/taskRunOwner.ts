@@ -43,6 +43,20 @@ export function isTimerOfRun(
   return run.status !== 'interrupted' || Date.parse(timer.startTime) <= (run.endedAt ?? run.startedAt)
 }
 
+let startsOnTheWay = 0
+
+/** Whether a chat is about to go on in a new run, or a row to start: no run and no reservation tells of it yet. */
+export const isStartOnTheWay = (): boolean => startsOnTheWay > 0
+
+export async function whileStarting<T>(start: () => Promise<T>): Promise<T> {
+  startsOnTheWay += 1
+  try {
+    return await start()
+  } finally {
+    startsOnTheWay -= 1
+  }
+}
+
 /**
  * Whether the note at `taskPath` is the one `owner` was made from, renamed
  * since or not. A copy of a note has the same taskId, so the taskId counts
