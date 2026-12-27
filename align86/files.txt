@@ -1,0 +1,16 @@
+specs/projects/record-comments-in-project-note.spec.ts
+specs/projects/use-bases-kanban.spec.ts
+specs/projects/write-project-instructions.spec.ts
+specs/real-ai/carry-goal-to-claude-code.spec.ts
+specs/recipes/reorder-steps.spec.ts
+specs/running-project.spec.ts
+specs/settings/choose-ai-agents.spec.ts
+specs/settings/choose-folders.spec.ts
+specs/settings/keep-restorable-backup.spec.ts
+specs/settings/move-license-to-device.spec.ts
+specs/settings/restore-backup.spec.ts
+specs/settings/show-old-installer.spec.ts
+specs/settings/switch-language.spec.ts
+specs/settings/turn-on-goals.spec.ts
+specs/settings/upgrade-to-pro.spec.ts
+specs/today/align-task-rows.spec.ts
