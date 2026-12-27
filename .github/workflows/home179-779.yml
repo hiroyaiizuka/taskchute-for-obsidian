@@ -56,8 +56,10 @@ jobs:
           export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/results.json"
           sed -i -e 's/await expect(dialogs(page)).toHaveCount(1, /await expect.soft(dialogs(page)).toHaveCount(1, /' tests/e2e/specs/today/reminders.spec.ts
           specs=(specs/today/reminders.spec.ts)
-          if [ "$PRODUCT" = after ]; then specs+=(specs/today/duplicate-and-delete-task.spec.ts specs/today/finish-copy-keeps-original.spec.ts specs/today/run-task-from-another-screen.spec.ts); fi
-          xvfb-run -a npm run test:e2e -- "${specs[@]}" --workers=1 --reporter=list,json |& tee e2e.log
+          # Pictures only: what is on the screen after each Close.
+          sed -i -e 's|^    await page.waitForTimeout(500)$|    await page.waitForTimeout(500); await page.screenshot({ path: test.info().outputPath(`closed-${shown.length}.png`) })|' tests/e2e/specs/today/reminders.spec.ts
+          test "$(grep -c 'closed-' tests/e2e/specs/today/reminders.spec.ts)" = 1
+          xvfb-run -a npm run test:e2e -- "${specs[@]}" --grep "copy made in the open list" --workers=1 --reporter=list,json |& tee e2e.log
       - uses: actions/upload-artifact@v7
         if: always()
         with:
