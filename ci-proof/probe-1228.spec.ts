@@ -139,7 +139,7 @@ test("a start time typed into the row ends yesterday's chat that waits, and star
   await days.nextDay()
   await row.locator(".task-time-start").click()
   await page.locator(".taskchute-time-popup-input").fill("11:30")
-  await page.locator(".taskchute-time-popup-btn-save").click()
+  await page.locator(".taskchute-time-popup-input").press("Enter")
   await expect.poll(days.asked, { timeout: 20_000 }).toBe(2)
   await expect.poll(() => rowState(row)).toBe("running")
   const seen = { timers: await days.timers(), logged: await days.logged(), time: await row.locator(".task-time-start").innerText() }

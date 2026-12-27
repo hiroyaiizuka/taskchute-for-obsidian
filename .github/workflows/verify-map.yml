@@ -27,7 +27,8 @@ jobs:
       - id: list
         env:
           # Empty: every feature file. Otherwise the names to run again, separated by spaces.
-          ONLY: "ai-chat ai-history ai-tasks dates goal-sessions reminders routines tasks tco timer"
+          # "none" runs the probe alone.
+          ONLY: "none"
         run: |
           set -euo pipefail
           node .claude/skills/verify/check-map.mjs --commands | cut -f1 | sort -u > all.txt
