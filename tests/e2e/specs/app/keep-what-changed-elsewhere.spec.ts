@@ -51,6 +51,11 @@ async function changeOutside(page: Page, vaultDir: string, file: string, from: s
   return text
 }
 
+async function closeStopped(page: Page): Promise<void> {
+  await stopped(page).click()
+  await expect(stopped(page)).toHaveCount(0)
+}
+
 const picture = (page: Page, testInfo: TestInfo, name: string) => page.screenshot({ path: testInfo.outputPath(`${name}.png`) })
 
 async function openFromMenu(page: Page, section: string): Promise<void> {
@@ -174,7 +179,7 @@ test.describe("Save a note that changed elsewhere while it was open", () => {
     expect(read(vaultDir, GOAL)).toBe(changed)
     await expect(due).toHaveValue("2027-02-01")
     await goalDialog.getByRole("button", { name: "Cancel" }).click()
-    await stopped(page).click()
+    await closeStopped(page)
 
     const taskDialog = page.locator(".modal.task-edit-modal")
     const row = page.locator(".goal-tree__row--task", { hasText: "Write report" })
@@ -223,7 +228,7 @@ test.describe("Save a note that changed elsewhere while it was open", () => {
       await expect(stopped(page)).toBeVisible()
       expect(read(vaultDir, TASK)).toBe(changed)
       await expect(time).toHaveValue(mine)
-      await stopped(page).click()
+      await closeStopped(page)
 
       // Not edited here any more: what changed elsewhere stays, and the rest is saved.
       await time.fill(now)
@@ -255,7 +260,7 @@ test.describe("Save a note that changed elsewhere while it was open", () => {
     await picture(page, testInfo, "ai-task-stopped")
     expect(read(vaultDir, TASK)).toBe(changed)
     await expect(prompt).toHaveValue("Review half.")
-    await stopped(page).click()
+    await closeStopped(page)
     await prompt.fill("Review.")
     await ai.locator('input[type="time"]').fill("23:45")
     await ai.getByRole("button", { name: "Save" }).click()
@@ -269,7 +274,7 @@ test.describe("Save a note that changed elsewhere while it was open", () => {
     await actions.locator(".task-actions-url").first().fill("https://example.com/mine")
     changed = await changeOutside(page, vaultDir, TASK, "https://example.com/a", "https://example.com/theirs")
     await actions.getByRole("button", { name: "Save" }).click()
-    await expect(stopped(page).last()).toBeVisible()
+    await expect(stopped(page)).toBeVisible()
     expect(read(vaultDir, TASK)).toBe(changed)
     await expect(actions.locator(".task-actions-url").first()).toHaveValue("https://example.com/mine")
   })
@@ -338,8 +343,7 @@ test.describe("Save a note that changed elsewhere while it was open", () => {
     await expect(memo).toHaveValue("Do small things.")
     await botView(page).getByRole("button", { name: "Show the latest" }).click()
     await expect(memo).toHaveValue("Ask first.")
-    await stopped(page).click()
-    await expect(stopped(page)).toHaveCount(0)
+    await closeStopped(page)
     // Typed, stopped, and taken back by hand.
     await memo.fill("Do it all.")
     await changeOutside(page, vaultDir, `${room}/AGENTS.md`, "Ask first.", "Ask twice.")
@@ -349,7 +353,7 @@ test.describe("Save a note that changed elsewhere while it was open", () => {
     await memo.blur()
     await expect(memo).toHaveValue("Ask twice.")
     await expect(botView(page).getByRole("button", { name: "Show the latest" })).toHaveCount(0)
-    await stopped(page).click()
+    await closeStopped(page)
 
     await botView(page).locator('[data-tab="home"]').click()
     await botView(page).locator('[data-job="patrol"]').getByRole("button", { name: "More" }).click()
