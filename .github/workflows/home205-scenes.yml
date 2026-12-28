@@ -1,5 +1,5 @@
 name: Home205 past chats opened, stopped and closed, before and after
-# Throwaway. Lives on ci/home205-past-chats only. Made-up chats, a stand-in AI, no secrets.
+# Throwaway. Lives on ci/home205-past-chats only. Made-up chats, a stand-in AI, no secrets. Run 2: Continue after the stop.
 on:
   push:
     branches: [ci/home205-past-chats]
