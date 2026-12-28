@@ -405,6 +405,13 @@ export class ChatView extends ItemView {
     return undefined
   }
 
+  private focusedListRow(): HTMLElement | null {
+    const focused = this.contentEl.doc.activeElement
+    return focused?.matches('.ai-chat__row-self') && this.contentEl.contains(focused)
+      ? focused.closest<HTMLElement>('.ai-chat__row')
+      : null
+  }
+
   private openElsewhere(id: string): void {
     const chat = this.sharedChat(id)
     if (!chat) {
@@ -413,10 +420,14 @@ export class ChatView extends ItemView {
       return
     }
     this.opening = null
+    const fromList = this.focusedListRow()?.dataset['elsewhere'] === id
     this.fillElsewhere(chat)
     this.hideTerminal()
     this.contentEl.addClass('is-chat')
     this.drawTabs()
+    if (fromList && this.contentEl.matches('.is-wide.is-list-closed')) {
+      this.contentEl.querySelector<HTMLButtonElement>('.ai-chat__toggle-list')?.focus()
+    }
     this.list?.render()
   }
 
@@ -1226,10 +1237,7 @@ export class ChatView extends ItemView {
     this.opening = null
     const tab = this.tabOf(shown, conversation)
     const isBeingWritten = tab.draft !== undefined
-    const focused = this.contentEl.doc.activeElement
-    const row = focused?.matches('.ai-chat__row-self') && this.contentEl.contains(focused)
-      ? focused.closest<HTMLElement>('.ai-chat__row')
-      : null
+    const row = this.focusedListRow()
     const fromList = row && (shown.kind === 'run'
       ? row.dataset['run'] === shown.runId
       : row.dataset['key'] === threadKey(shown.chat.host, shown.chat.sessionId))
