@@ -140,6 +140,31 @@ describe('IssueRepository.trash', () => {
     expect(vault.text('Tasks/new.md')).toBe('')
   })
 
+  test.each([
+    ['a moment ago', 0],
+    ['just under a minute ago', 59_000],
+    ['by a clock that is ahead', -3_600_000],
+  ])('a task linked %s is found though the cache has it without the link', async (_name, ago) => {
+    const { vault, issues, trash } = open()
+    const linked = '---\nestimate: 5\nissue: "[[Hypothesis - low]]"\n---\n'
+    vault.indexing = false
+    vault.write('Tasks/plain.md', linked)
+    vault.writtenAgo('Tasks/plain.md', ago)
+    const backup = await trash(LOW)
+    expect(vault.text('Tasks/plain.md')).toBe('---\nestimate: 5\n---\n')
+    await issues.restore(backup)
+    expect(vault.text('Tasks/plain.md')).toBe(linked)
+  })
+
+  test('tasks written longer ago are not read again: there can be thousands', async () => {
+    const { vault, trash } = open()
+    for (const path of Object.keys(NOTES).filter((each) => each.startsWith('Tasks/'))) vault.writtenAgo(path, 61_000)
+    const read = jest.spyOn(vault.app.vault, 'read')
+    await trash(LOW)
+    expect(read.mock.calls.map(([file]) => file.path).filter((path) => path.startsWith('Tasks/'))).toEqual([])
+    expect(vault.text('Tasks/for low.md')).toBe('')
+  })
+
   test('one note of a loop can go alone, and so can both, but not one with a note under it', async () => {
     const loop = {
       'Issues/Issue - a.md': '---\nparent_issue: "[[Issue - b]]"\n---\n',
@@ -246,6 +271,100 @@ describe('IssueRepository.restore', () => {
     await expect(issues.restore(backup)).rejects.toThrow('create failed')
     await issues.restore(backup)
     expect(vault.snapshot()).toEqual(NOTES)
+  })
+
+  test('what a note is linked to is found by its new name when it was renamed meanwhile', async () => {
+    const notes = {
+      'Goals/g.md': '',
+      'Projects/p.md': '',
+      [MIDDLE]: '',
+      [LOW]: '---\nissue_type: hypothesis\nparent_issue: "[[Issue - middle]]"\ngoal: "[[g]]"\nproject: Projects/p.md\nmeasure: 日数\n---\n本文\n',
+    }
+    const { vault, issues, trash } = open(notes)
+    const backup = await trash(LOW)
+    await issues.rename(vault.file(MIDDLE), 'center')
+    await vault.app.fileManager.renameFile(vault.file('Goals/g.md'), 'Goals/g new.md')
+    await vault.app.fileManager.renameFile(vault.file('Projects/p.md'), 'Projects/p new.md')
+    await issues.restore(backup)
+    expect(vault.text(LOW)).toBe(
+      '---\nissue_type: hypothesis\nparent_issue: "[[Issue - center]]"\ngoal: "[[g new]]"\nproject: "[[p new]]"\nmeasure: 日数\n---\n本文\n',
+    )
+  })
+
+  test('a parent trashed on its own and back under a number has its note under it again, not an issue made in its place', async () => {
+    const { vault, issues, trash } = open({ [MIDDLE]: 'the first', [LOW]: NOTES[LOW] })
+    const low = await trash(LOW)
+    const middle = await trash(MIDDLE)
+    vault.add(MIDDLE, 'another issue')
+    await issues.restore(middle)
+    await issues.restore(low)
+    expect(vault.text('Issues/Issue - middle 2.md')).toBe('the first')
+    expect(issues.read(vault.file(LOW)).parent?.file?.path).toBe('Issues/Issue - middle 2.md')
+  })
+
+  test('a parent trashed and restored twice is still followed', async () => {
+    const { vault, issues, trash } = open({ [MIDDLE]: 'the first', [LOW]: NOTES[LOW] })
+    const low = await trash(LOW)
+    await issues.restore(await trash(MIDDLE))
+    await issues.rename(vault.file(MIDDLE), 'center')
+    await issues.restore(await trash('Issues/Issue - center.md'))
+    await issues.restore(low)
+    expect(issues.read(vault.file(LOW)).parent?.file?.path).toBe('Issues/Issue - center.md')
+  })
+
+  test('a note whose parent is still in the trash comes back as it was written', async () => {
+    const { vault, issues, trash } = open({ [MIDDLE]: '', [LOW]: NOTES[LOW] })
+    const low = await trash(LOW)
+    await trash(MIDDLE)
+    await issues.restore(low)
+    expect(vault.snapshot()).toEqual({ [LOW]: NOTES[LOW] })
+  })
+
+  test('a task of a note that did not go and was renamed is linked to its new name', async () => {
+    const { vault, issues, trash } = open()
+    vault.failOnce('trash', LOW)
+    const backup = await stopped(trash(LOW))
+    await issues.rename(vault.file(LOW), 'lower')
+    await issues.restore(backup)
+    expect(vault.fields('Tasks/for low.md')).toEqual({ issue: '[[Hypothesis - lower]]' })
+  })
+
+  test('a note made under a number although making it reported a failure is not made twice', async () => {
+    const { vault, issues, trash } = open({ [TOP]: '', [MIDDLE]: NOTES[MIDDLE] })
+    const backup = await trash(TOP, MIDDLE)
+    vault.add(TOP, 'a new one')
+    vault.add(MIDDLE, 'another')
+    vault.failOnce('create', 'Issues/Issue - top 2.md', true)
+    await expect(issues.restore(backup)).rejects.toThrow('create failed')
+    vault.failOnce('create', 'Issues/Issue - middle 2.md', true)
+    await expect(issues.restore(backup)).rejects.toThrow('create failed')
+    // Its first name is free by now, and it is back all the same.
+    vault.remove(TOP)
+    await issues.restore(backup)
+    expect(vault.snapshot()).toEqual({
+      [MIDDLE]: 'another',
+      'Issues/Issue - top 2.md': '',
+      'Issues/Issue - middle 2.md': '---\nparent_issue: "[[Issue - top 2]]"\n---\n',
+    })
+  })
+
+  test('two notes with the same text both come back, together or one by one, and one like them that stayed is neither', async () => {
+    const same = { 'Issues/Issue - a.md': '同じ\n', 'Issues/Issue - a 2.md': '同じ\n' }
+    const { vault, issues, trash } = open(same)
+    await issues.restore(await trash('Issues/Issue - a.md', 'Issues/Issue - a 2.md'))
+    expect(vault.snapshot()).toEqual(same)
+
+    const first = await trash('Issues/Issue - a.md')
+    vault.add('Issues/Issue - a.md', 'a new one')
+    await issues.restore(first)
+    expect(vault.snapshot()).toEqual({ ...same, 'Issues/Issue - a.md': 'a new one', 'Issues/Issue - a 3.md': '同じ\n' })
+
+    const one = await trash('Issues/Issue - a 2.md')
+    vault.add('Issues/Issue - a 2.md', '同じ\n')
+    const other = await trash('Issues/Issue - a 2.md')
+    await issues.restore(other)
+    await issues.restore(one)
+    expect(Object.values(vault.snapshot()).filter((text) => text === '同じ\n')).toHaveLength(3)
   })
 
   test('pressed twice, at once and later, it restores once', async () => {

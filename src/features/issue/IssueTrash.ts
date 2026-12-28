@@ -4,28 +4,37 @@
  * The tasks for a trashed note stay, without their link to it: a link left
  * there would quietly lead to the next note made with the same title.
  */
-import { getFrontMatterInfo, stringifyYaml, TFile } from 'obsidian'
+import { getFrontMatterInfo, normalizePath, stringifyYaml, TFile } from 'obsidian'
 import { parseFrontmatterFromContent, readTaskFrontmatter } from '@/utils/taskFrontmatter'
 import { isFileInFolder, listFilesInFolder } from '@/utils/vaultFiles'
 import { readWikilinkPath } from '@/utils/wikilink'
-import { ISSUE_PARENT_KEY, readIssueFields, TASK_ISSUE_KEY } from './IssueConfig'
+import { ISSUE_GOAL_KEY, ISSUE_PARENT_KEY, ISSUE_PROJECT_KEY, readIssueFields, TASK_ISSUE_KEY } from './IssueConfig'
 import { createNumbered, folderOf, inTurn, linkTo, resolveLink, type IssueApp } from './IssueNoteFiles'
 import { readFreshTree } from './IssueNoteReader'
 import { ancestors, type IssueNode } from './IssueTreeModel'
 
+/** The note a link led to. The file has its name of today; `path` is the one the link was written for. */
+interface LinkedFile {
+  file: TFile
+  path: string
+}
+
+const LINK_KEYS = [ISSUE_PARENT_KEY, ISSUE_GOAL_KEY, ISSUE_PROJECT_KEY] as const
+
 export interface TrashedIssue {
+  file: TFile
   path: string
   content: string
-  /** The note its `parent_issue` led to. */
-  parentPath: string | null
-  /** Set once it is back. */
-  restored?: TFile
+  /** Where its links led. */
+  links: Partial<Record<(typeof LINK_KEYS)[number], LinkedFile>>
+  /** The last write that reported a failure: the note may be there all the same. */
+  tried?: { path: string; content: string }
 }
 
 export interface UnlinkedTask {
   file: TFile
   /** The issue or hypothesis it was for, and its `issue` as it was written. */
-  issuePath: string
+  issue: LinkedFile
   value: unknown
   /** Set once its link is back, or was found replaced by hand. */
   settled?: boolean
@@ -43,6 +52,17 @@ export interface IssueRestoreResult {
   /** Paths of tasks that are gone, so their link could not be put back. */
   missingTasks: string[]
 }
+
+/**
+ * How long Obsidian's cache may still have a task as it was before its last
+ * write. Reading every task instead would be slow on a phone with thousands.
+ */
+const CACHE_MAY_LAG_MS = 60_000
+
+/** Each trashed file and the one it came back as, for every backup: its notes may be trashed and restored on their own. */
+const cameBackAs = new WeakMap<TFile, TFile>()
+/** Those files: two notes with the same text never come back as one. */
+const cameBack = new WeakSet<TFile>()
 
 /** Notes that would lose the issue they are under. */
 export class IssueHasChildrenError extends Error {
@@ -111,7 +131,8 @@ function linkedIssue(app: IssueApp, task: TFile, frontmatter: Record<string, unk
 /**
  * The tasks of each issue: those in the task folder, and notes elsewhere that
  * Obsidian's link index has. Not found, and left as it is: a note outside the
- * task folder whose `issue` is a plain path, which the index does not have.
+ * task folder whose `issue` is a plain path, which the index does not have, or
+ * a link written a moment ago, which it does not have yet.
  */
 async function findTasks(
   app: IssueApp,
@@ -128,7 +149,9 @@ async function findTasks(
   for (const task of candidates) {
     if (isFileInFolder(task, folders.issues)) continue
     const cache = app.metadataCache.getFileCache(task)
-    const issue = linkedIssue(app, task, cache ? cache.frontmatter : await readTaskFrontmatter(app, task))
+    // A clock ahead of this one counts as just now.
+    const justWritten = Date.now() - task.stat.mtime < CACHE_MAY_LAG_MS
+    const issue = linkedIssue(app, task, cache && !justWritten ? cache.frontmatter : await readTaskFrontmatter(app, task))
     if (issue && issues.has(issue)) found.set(issue, [...(found.get(issue) ?? []), task])
   }
   return found
@@ -137,7 +160,7 @@ async function findTasks(
 async function unlinkTask(app: IssueApp, task: TFile, issue: TFile, backup: IssueTrashBackup): Promise<void> {
   await app.fileManager.processFrontMatter(task, (frontmatter: Record<string, unknown>) => {
     if (linkedIssue(app, task, frontmatter) !== issue) return
-    backup.tasks.push({ file: task, issuePath: issue.path, value: frontmatter[TASK_ISSUE_KEY] })
+    backup.tasks.push({ file: task, issue: { file: issue, path: issue.path }, value: frontmatter[TASK_ISSUE_KEY] })
     delete frontmatter[TASK_ISSUE_KEY]
   })
 }
@@ -145,8 +168,13 @@ async function unlinkTask(app: IssueApp, task: TFile, issue: TFile, backup: Issu
 async function trashNote(app: IssueApp, file: TFile, backup: IssueTrashBackup): Promise<void> {
   const { path } = file
   const content = await app.vault.read(file)
-  const { parentLink } = readIssueFields(parseFrontmatterFromContent(content))
-  const trashed: TrashedIssue = { path, content, parentPath: resolveLink(app, parentLink, path)?.path ?? null }
+  const { parentLink, goalLink, projectLink } = readIssueFields(parseFrontmatterFromContent(content))
+  const linked = (link: string | null): LinkedFile | undefined => {
+    const to = resolveLink(app, link, path)
+    return to ? { file: to, path: to.path } : undefined
+  }
+  const links = { [ISSUE_PARENT_KEY]: linked(parentLink), [ISSUE_GOAL_KEY]: linked(goalLink), [ISSUE_PROJECT_KEY]: linked(projectLink) }
+  const trashed: TrashedIssue = { file, path, content, links }
   try {
     await app.fileManager.trashFile(file)
   } catch (error) {
@@ -159,17 +187,19 @@ async function trashNote(app: IssueApp, file: TFile, backup: IssueTrashBackup): 
 
 /**
  * Brings the notes back, the upper ones first, and then the links of their
- * tasks. A note whose place is taken gets a number, and the notes and tasks
- * of the same backup are pointed at its new name. After a failure, or a
+ * tasks. A note whose place is taken gets a number. Links are pointed at the
+ * name their note has now, renamed or numbered; one whose note is gone, or
+ * still in the trash, comes back as it was written. After a failure, or a
  * second press, the same backup restores only what is still missing.
  */
 export function restoreIssues(app: IssueApp, backup: IssueTrashBackup): Promise<IssueRestoreResult> {
   return inTurn(app, async () => {
-    const restoredAt = (path: string | null) => backup.issues.find((issue) => issue.path === path)?.restored ?? null
     const files: TFile[] = []
     for (const issue of [...backup.issues].reverse()) {
-      issue.restored ??= await restoreNote(app, issue, restoredAt(issue.parentPath))
-      files.push(issue.restored)
+      const back = cameBackAs.get(issue.file) ?? (await restoreNote(app, issue))
+      cameBackAs.set(issue.file, back)
+      cameBack.add(back)
+      files.push(back)
     }
 
     const missingTasks: string[] = []
@@ -183,7 +213,7 @@ export function restoreIssues(app: IssueApp, backup: IssueTrashBackup): Promise<
         continue
       }
       try {
-        await relinkTask(app, file, task, restoredAt(task.issuePath))
+        await relinkTask(app, file, task)
         task.settled = true
       } catch (error) {
         failures.push(error)
@@ -194,40 +224,60 @@ export function restoreIssues(app: IssueApp, backup: IssueTrashBackup): Promise<
   })
 }
 
-async function restoreNote(app: IssueApp, issue: TrashedIssue, parent: TFile | null): Promise<TFile> {
-  // Back already, from the trash by hand or by a write that reported a failure.
-  const there = app.vault.getAbstractFileByPath(issue.path)
-  if (there instanceof TFile && (await app.vault.read(there)) === issue.content) return there
+async function restoreNote(app: IssueApp, issue: TrashedIssue): Promise<TFile> {
+  // Back already: from the trash by hand, or by a write that reported a failure.
+  for (const { path, content } of [issue, ...(issue.tried ? [issue.tried] : [])]) {
+    const there = app.vault.getAbstractFileByPath(path)
+    if (there instanceof TFile && !cameBack.has(there) && (await app.vault.read(there)) === content) return there
+  }
   const folder = folderOf(issue.path)
   const base = issue.path.slice(folder === '' ? 0 : folder.length + 1).replace(/\.md$/, '')
-  const nameOf = (number?: number) => (number === undefined ? `${base}.md` : `${base} ${number}.md`)
-  return createNumbered(app, folder, nameOf, withParent(app, issue, parent))
+  const content = withLinks(app, issue)
+  let name = ''
+  const nameOf = (number?: number) => (name = number === undefined ? `${base}.md` : `${base} ${number}.md`)
+  try {
+    return await createNumbered(app, folder, nameOf, content)
+  } catch (error) {
+    issue.tried = { path: normalizePath(`${folder}/${name}`), content }
+    throw error
+  }
 }
 
-/** The note's text, its `parent_issue` pointed at `parent` where the link as written no longer leads there. */
-function withParent(app: IssueApp, issue: TrashedIssue, parent: TFile | null): string {
-  const { content, path, parentPath } = issue
+/** The note's text, each link that no longer leads to its note pointed at it. */
+function withLinks(app: IssueApp, { content, path, links }: TrashedIssue): string {
   const frontmatter = parseFrontmatterFromContent(content) as Record<string, unknown> | undefined
-  const link = currentLink(app, frontmatter?.[ISSUE_PARENT_KEY], path, parentPath, parent)
-  if (link === frontmatter?.[ISSUE_PARENT_KEY]) return content
+  const changed: Record<string, unknown> = {}
+  for (const key of LINK_KEYS) {
+    const link = currentLink(app, frontmatter?.[key], path, links[key])
+    if (link !== frontmatter?.[key]) changed[key] = link
+  }
+  if (Object.keys(changed).length === 0) return content
   const { from, to } = getFrontMatterInfo(content)
-  const yaml = stringifyYaml({ ...frontmatter, [ISSUE_PARENT_KEY]: link }).trimEnd()
+  const yaml = stringifyYaml({ ...frontmatter, ...changed }).trimEnd()
   return `${content.slice(0, from)}${yaml}\n${content.slice(to).replace(/^\r?\n/, '')}`
 }
 
-async function relinkTask(app: IssueApp, file: TFile, task: UnlinkedTask, issue: TFile | null): Promise<void> {
+async function relinkTask(app: IssueApp, file: TFile, task: UnlinkedTask): Promise<void> {
   await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
     const now = frontmatter[TASK_ISSUE_KEY]
     // Linked again by hand since: that choice stays.
     if (now !== undefined && now !== null && now !== '') return
-    frontmatter[TASK_ISSUE_KEY] = currentLink(app, task.value, file.path, task.issuePath, issue)
+    frontmatter[TASK_ISSUE_KEY] = currentLink(app, task.value, file.path, task.issue)
   })
 }
 
-/** `value` as it was written, or a new link when `target`, once at `path`, moved or `value` now leads to another note. */
-function currentLink(app: IssueApp, value: unknown, sourcePath: string, path: string | null, target: TFile | null): unknown {
+/** `value` as it was written, or a new link when its note has another name now, or `value` leads to another note. */
+function currentLink(app: IssueApp, value: unknown, sourcePath: string, linked: LinkedFile | undefined): unknown {
+  const target = linked && fileToday(app, linked.file)
   if (!target) return value
   const leadsTo = resolveLink(app, readWikilinkPath(value), sourcePath)
-  const same = target.path === path && (leadsTo === null || leadsTo === target)
+  const same = target.path === linked.path && (leadsTo === null || leadsTo === target)
   return same ? value : linkTo(app, target, sourcePath)
+}
+
+/** `file`, or the one it came back as; null while it is in the trash, or gone. */
+function fileToday(app: IssueApp, file: TFile): TFile | null {
+  let at = file
+  for (let back = cameBackAs.get(at); back && back !== at; back = cameBackAs.get(at)) at = back
+  return app.vault.getAbstractFileByPath(at.path) === at ? at : null
 }

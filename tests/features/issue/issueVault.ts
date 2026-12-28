@@ -113,7 +113,13 @@ export class IssueVault {
 
   write(path: string, text: string): void {
     this.disk.set(path, text)
+    this.writtenAgo(path, 0)
     if (this.indexing) this.index(path)
+  }
+
+  /** Makes the note's last write that long ago; less than nothing is a clock ahead of this one. */
+  writtenAgo(path: string, milliseconds: number): void {
+    this.file(path).stat = { ctime: 0, mtime: Date.now() - milliseconds, size: 0 }
   }
 
   remove(path: string): void {
