@@ -235,8 +235,10 @@ describe('a message to a past chat is in one place, whatever happens until its A
     const [inChat, inInput] = places()
     expect(inChat + inInput).toBe(1)
     // On its way only while the AI may still start.
-    expect(inInput).toBe(run || (outcome === 'gives no answer' && !action.includes('off')) ? 0 : 1)
-    expect(sentTo('run of A') ?? []).toEqual(run ? ['for A'] : [])
+    const stopped = action === 'the tab is closed' && order === 'before' && run
+    if (stopped) expect(pane.stopAsked).toContain('run of A')
+    expect(inInput).toBe((run && !stopped) || (outcome === 'gives no answer' && !action.includes('off')) ? 0 : 1)
+    expect(sentTo('run of A') ?? []).toEqual(run && !stopped ? ['for A'] : [])
     // Whoever did not see it come back was told once where it is.
     const isOnScreen = order === 'after' || ['nothing is done', 'the pane and the chat are closed and opened', 'the tab is closed and opened', 'another tab is opened, and it again'].includes(action)
     const sawIt = isOnScreen && (outcome === 'fails' || outcome === 'is busy')

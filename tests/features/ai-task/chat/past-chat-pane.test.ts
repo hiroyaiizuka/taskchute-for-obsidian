@@ -148,6 +148,12 @@ class RealPane extends ChatPane {
     return [...said, ...(contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')?.value.split('\n') ?? [])].filter((text) => text !== '')
   }
 
+  /** After a stop the first message can be back in the box, ahead of those still waiting. */
+  get afterStop(): string[] {
+    const queued = Array.from(this.view.contentEl.querySelectorAll('.ai-chat__queued-text'), (el) => el.textContent ?? '')
+    return [...this.talk, ...this.input.value.split('\n'), ...queued]
+  }
+
   /** What the agents were given, in this order. */
   get given(): string[] {
     return this.agents.flatMap(({ prompts }) => prompts.map(([block]) => (block.type === 'text' ? block.text : block.type)))
@@ -260,7 +266,11 @@ describe('messages to a past chat are each in one place, in their order, whateve
   test.each(cases)('%s; that %s this: %s (sent: %s)', async (moment, end, action, texts) => {
     const { name, begin } = moments[moment]
     const sent = texts.split(' ')
-    const found = (): string[] => pane.words.filter((text) => sent.includes(text))
+    const found = (): string[] => {
+      // A confirmed close stops the run. The fake history file has no new lines for what was already sent.
+      const given = action.startsWith('the tab is closed') && pane.runOf(name) === undefined ? pane.given : []
+      return [...given, ...pane.words.filter((text) => sent.includes(text))]
+    }
     const { well, badly } = await begin()
     for (const text of sent) await pane.send(text)
     await settle(100)
@@ -294,7 +304,7 @@ describe('messages to a past chat are each in one place, in their order, whateve
   })
 
   /** How the chat is over, and whether what its AI never got is in the input at once. */
-  const overs: Record<string, { isWritten?: true; end(name: Name): Promise<void> }> = {
+  const overs: Record<string, { isWritten?: true; holdsQueue?: true; end(name: Name): Promise<void> }> = {
     'AI was turned off and on': {
       async end(name) {
         await pane.turnOff()
@@ -302,9 +312,10 @@ describe('messages to a past chat are each in one place, in their order, whateve
         await pane.openRun(pane.runOf(name) ?? '')
       },
     },
-    'it was stopped': { end: (name) => pane.stop(name) },
+    'it was stopped': { holdsQueue: true, end: (name) => pane.stop(name) },
     'it was stopped, and another tab was opened': {
       isWritten: true,
+      holdsQueue: true,
       async end(name) {
         await pane.stop(name)
         await pane.openPast('B')
@@ -313,17 +324,20 @@ describe('messages to a past chat are each in one place, in their order, whateve
     },
     'it was stopped under another tab': {
       isWritten: true,
+      holdsQueue: true,
       async end(name) {
         await pane.openPast('B')
         await pane.stop(name)
         await pane.press(name)
       },
     },
-    'its tab was closed, and it was stopped': {
+    'it was stopped by closing its tab': {
       isWritten: true,
       async end(name) {
         await pane.press(name, 'close')
-        await pane.stop(name)
+        await pane.onceStopped()
+        await settle(400)
+        expect(pane.runOf(name)).toBeUndefined()
         await pane.openPast(name)
       },
     },
@@ -336,6 +350,7 @@ describe('messages to a past chat are each in one place, in their order, whateve
     },
     'it was stopped, and AI was turned off and on': {
       isWritten: true,
+      holdsQueue: true,
       async end(name) {
         await pane.stop(name)
         await pane.turnOff()
@@ -371,7 +386,8 @@ describe('messages to a past chat are each in one place, in their order, whateve
     await settle(200)
     const before = pane.given
     const kept = sent.filter((text) => !before.includes(text))
-    const found = (): string[] => pane.words.filter((text) => kept.includes(text))
+    const held = overs[over].holdsQueue && sent.includes('two')
+    const found = (): string[] => (held ? pane.afterStop : pane.words).filter((text) => kept.includes(text))
 
     await overs[over].end(name)
     await settle(100)
@@ -389,26 +405,35 @@ describe('messages to a past chat are each in one place, in their order, whateve
     }
     // They are to be sent again, or not, by the user.
     expect(found()).toEqual(kept)
-    expect(pane.input.value).toBe(kept.join('\n'))
+    expect(pane.input.value).toBe(kept.filter((text) => !held || text !== 'two').join('\n'))
+    if (held) {
+      expect(pane.view.contentEl.querySelector('.ai-chat__queued-label')?.textContent).toBe('Not sent')
+      expect(pane.view.contentEl.querySelector('.ai-chat__queued-text')?.textContent).toBe('two')
+    }
     expect(pane.given).toEqual(overs[over].isWritten ? before : [...before, 'three'])
   })
 })
 
 describe('a chat whose tab is closed is stopped', () => {
   const ways: Record<string, () => Promise<void>> = {
-    'on its task': async () => {
+    'with its tab': async () => {
       await pane.press('A', 'close')
-      await pane.stop('A')
+      await settle(400)
+      expect(pane.runOf('A')).toBeUndefined()
     },
     'in the list': () => pane.stop('A', 'list'),
   }
 
-  test.each(Object.keys(ways))('%s: its tab is back, and that is said, when its AI never got a message', async (way) => {
+  test.each(Object.keys(ways))('%s: what its AI never got is there when its tab is back, and that is said', async (way) => {
     await pane.openPast('B')
     await pane.openPast('A')
     await pane.send('one')
     await pane.send('two')
     await ways[way]()
+    if (way === 'with its tab') {
+      expect(pane.tabs).toEqual(['B'])
+      await pane.openPast('A')
+    }
     expect(pane.tabs).toEqual(['B', 'A'])
     expect(jest.mocked(Notice).mock.calls).toEqual([[expect.stringContaining('“A” was not sent. It is still there')]])
     await pane.press('A')
@@ -1011,6 +1036,32 @@ describe('the chats with a Bot, in the middle', () => {
     expect(pane.agents).toHaveLength(0)
   })
 
+  test.each(['right', 'middle'])('a run stopped with both panes on it leaves one queue when the %s is opened again first', async (first) => {
+    await begin('A', 'B')
+    await at(right).openPast('A')
+    expect(pane.agents.length).toBe(0)
+    await pane.send('one')
+    await pane.send('two')
+    await settle(500)
+    at(middle).write('half')
+    await pane.stop('A')
+    const held = () => [right, middle].flatMap((view) =>
+      Array.from(view.contentEl.querySelectorAll('.ai-chat__queued-text'), (el) => el.textContent),
+    )
+    expect(held()).toEqual(['two'])
+    await at(right).openPast('B')
+    await tab('B')
+    const openRight = () => at(right).openPast('A')
+    const openMiddle = () => tab('A')
+    for (const open of first === 'right' ? [openRight, openMiddle] : [openMiddle, openRight]) await open()
+    await settle(500)
+    expect(held()).toEqual(['two'])
+    expect(at(right).input.value).toBe('')
+    expect(at(middle).input.value).toBe('half')
+    expect(pane.agents.length).toBe(1)
+    expect(pane.given).toEqual(['one'])
+  })
+
   const loads = { 'its AI got the first': 'A', 'its AI got none': 'Closed' } as const
   const ends: Record<string, (id: string) => Promise<void>> = {
     'closed in the list': async (id) => {
@@ -1043,7 +1094,12 @@ describe('the chats with a Bot, in the middle', () => {
     ;(middle as unknown as { openTab(id: string): void }).openTab(name)
     await settle(500)
     const kept = sent.filter((text) => !given.includes(text))
-    const inMiddle = found().filter((text) => kept.includes(text))
+    const stopped = end.startsWith('stopped')
+    const inMiddle = (stopped ? pane.afterStop : found()).filter((text) => kept.includes(text))
+    if (stopped) {
+      expect(pane.input.value).toBe(given.length ? '' : 'one')
+      expect(middle.contentEl.querySelector('.ai-chat__queued-text')?.textContent).toBe('two')
+    }
     at(right)
     const rightTabs = pane.tabs
     const run = pane.runOf(name)
@@ -1279,7 +1335,11 @@ describe('the chats with a Bot, in the middle', () => {
       const run = pane.runOf('A') ?? ''
       await pane.openRun(run)
       if (isRight === 'under another tab') await pane.openPast('B')
-      if (isRight === 'without its tab') right.contentEl.querySelector<HTMLElement>('.ai-chat__open-tab-close')?.click()
+      if (isRight === 'without its tab') {
+        // Closing the tab would stop the run before the action under test.
+        await right.onClose()
+        right = (await pane.open()).view
+      }
       if (isRight === 'closed') await right.onClose()
       if (isMiddle === 'with another Bot') await pane.open([], { id: 'another', room: 'Bots/Another' })
       else if (isMiddle !== 'closed') await pane.open({ 'without its tab': ['B'], 'not opened since': ['B', 'A'] }[isMiddle as string] ?? ['A', 'B'])
@@ -1503,7 +1563,7 @@ describe('a waiting message that is handed over in the middle of a reply is in o
     expect([pane.input.value, pane.words.filter((text) => text === 'three')]).toEqual(['three', ['three']])
   })
 
-  test('when it is stopped under another tab: it is in the input, and that is said', async () => {
+  test('when it is stopped under another tab: it is held, and that is said', async () => {
     const steer = await begin()
     await pane.openPast('B')
     await pane.stop('A')
@@ -1511,7 +1571,8 @@ describe('a waiting message that is handed over in the middle of a reply is in o
     expect(jest.mocked(Notice).mock.calls).toEqual([[expect.stringContaining('was not sent. It is still there')]])
     await pane.press('A')
     await settle(400)
-    expect([places(), pane.input.value]).toEqual([['two'], 'two'])
+    expect([places(), pane.input.value]).toEqual([['two'], ''])
+    expect(pane.view.contentEl.querySelector('.ai-chat__queued-label')?.textContent).toBe('Not sent')
   })
 
   test('when AI is turned off and on: it is in the chat, and in the input once that is gone on with', async () => {

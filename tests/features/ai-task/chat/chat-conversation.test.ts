@@ -227,6 +227,35 @@ describe('ChatConversation', () => {
     expect(chat.queue).toEqual([])
   })
 
+  test('the first message of a task resumed off screen is removable when stopped during opening', async () => {
+    const { chat, clients } = fakeConversation({ sessionId: 'past' })
+    chat.start(undefined, true)
+    chat.send(text('first'))
+    chat.stopReply()
+    expect(chat.queue.map((draft) => draft.text)).toEqual(['first'])
+    expect(chat.unqueue(chat.queue[0].id)?.text).toBe('first')
+    chat.goOn('Continue')
+    await flush()
+    expect(clients.flatMap(({ prompts }) => prompts.map(([block]) => block.type))).toEqual([])
+    expect(shown(chat)).not.toContain('user: first')
+  })
+
+  test.each(['queue first', 'draft first'])('the first draft and the waiting messages are handed over once, %s', (order) => {
+    const { chat } = fakeConversation({ sessionId: 'past' })
+    const next = fakeConversation({ sessionId: 'past' }).chat
+    chat.start()
+    chat.send(text('first'))
+    chat.send(text('second'))
+    chat.send(text('third'))
+    chat.end()
+    if (order === 'queue first') next.takeQueue(chat)
+    expect(chat.takeUndelivered(true)).toEqual(text('first'))
+    next.takeQueue(chat)
+    expect(chat.takeUndelivered()).toBeUndefined()
+    expect(next.queue.map(({ text, isHeld }) => [text, isHeld])).toEqual([['second', true], ['third', true]])
+    expect(next.takeUndelivered(true)).toBeUndefined()
+  })
+
   test('a message that waited for a stopped reply is not sent when the reply was over at that moment', async () => {
     const { chat, clients } = await started()
     chat.send(text('second'))

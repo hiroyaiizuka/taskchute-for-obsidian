@@ -1657,6 +1657,7 @@ export class AiTaskManager {
     const { chat } = this.deps
     if (!chat) throw new Error('Chats are not available')
     const { host, args, prompt, sessionId, withInstructions } = options
+    const viewed = sessionId === undefined ? {} : this.takeViewed(host, sessionId)
     const conversation: ChatConversation = chat.createConversation({
       host,
       cwd: internal.cwd ?? this.getVaultBasePath() ?? '',
@@ -1672,7 +1673,7 @@ export class AiTaskManager {
           }
         : undefined,
       sessionId,
-      ...(sessionId === undefined ? {} : this.takeViewed(host, sessionId)),
+      ...viewed,
       onEvent: (event) => this.handleEvent(internal, event),
       onUsed: () => (internal.record.usedAt = Date.now()),
     })
@@ -1695,7 +1696,8 @@ export class AiTaskManager {
       shown = now
       this.notifyChange(internal.record)
     })
-    conversation.start(prompt.trim().length > 0 ? { text: prompt, attachments: [] } : undefined)
+    const queueFirst = !!internal.record.taskPath && viewed.shown === undefined
+    conversation.start(prompt.trim().length > 0 ? { text: prompt, attachments: [] } : undefined, queueFirst)
   }
 
   /** What a chat hands over of its project now; its origin says from which notes. */
@@ -1774,12 +1776,13 @@ export class AiTaskManager {
    * something is sent. One is open at a time. Its agent is started only when
    * `found` does not hold what was said.
    */
-  viewConversation(options: { host: AiTaskHost; sessionId: string; cwd: string }, found: PastRecord | null = null): ChatConversation {
+  viewConversation(options: { host: AiTaskHost; sessionId: string; cwd: string }, found: PastRecord | null = null, current = this.viewed): ChatConversation {
     this.throwIfDisposed()
     const { chat } = this.deps
     if (!chat) throw new Error('Chats are not available')
     const isViewed = this.viewed?.host === options.host && this.viewed.sessionId === options.sessionId
-    if (this.viewed && isViewed && this.pastChats.isShown(this.viewed, found)) return this.viewed
+    // Two panes can read the same items, but each tab can bring back its own queue.
+    if (this.viewed && this.viewed === current && isViewed && this.pastChats.isShown(this.viewed, found)) return this.viewed
     // What it showed stays until its agent has said it again.
     const before = this.takeViewed(options.host, options.sessionId)
     this.viewed?.end()

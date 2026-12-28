@@ -133,6 +133,8 @@ export class ChatConversation {
   private nextDraftId = 1
   /** Sent, but the agent never got to see it: it goes first once the agent can. */
   private unsent: ChatDraft | null = null
+  /** A task resumed without its chat on screen keeps the first message editable while it starts. */
+  private queueFirst = false
   /** Handed to the agent, which has it in its own history. */
   private given: ChatDraft | null = null
   /** Sent for the user, who did not write it. */
@@ -237,7 +239,8 @@ export class ChatConversation {
   }
 
   /** Starts the agent and opens the conversation; `draft` is its first message, which the user did not write. */
-  start(draft?: ChatDraft): void {
+  start(draft?: ChatDraft, queueFirst = false): void {
+    this.queueFirst = queueFirst
     if (draft) this.show(draft)
     this.unsent = this.automatic = draft ?? null
     void this.open()
@@ -253,7 +256,7 @@ export class ChatConversation {
       return
     }
     // The first one goes out as soon as the agent is there: it is part of the chat already.
-    if (this.phase_.kind === 'opening' && this.deps.sessionId !== undefined && !this.unsent && this.queue_.length === 0) {
+    if (this.phase_.kind === 'opening' && this.deps.sessionId !== undefined && !this.queueFirst && !this.unsent && this.queue_.length === 0) {
       this.unsent = draft
       this.show(draft)
       return
