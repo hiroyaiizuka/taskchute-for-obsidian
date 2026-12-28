@@ -49,6 +49,16 @@ async function receiveGoal(before: string, fields: Partial<typeof update> = upda
   return { ...s, result, atReview, pending: (await retry.read())(proposal)?.proposal.update }
 }
 
+test.each(['目的', '達成ライン'])('checks the result of adding a blank field under # %s before saving either field', async heading => {
+  const before = '# ' + heading + '\n\nBuild'
+  const s = await receiveGoal(before)
+  expect(s.files.get(s.note)).toBe(before)
+  expect(s.atReview).toEqual([])
+  expect(s.notify).toHaveBeenCalledTimes(1)
+  expect(s.result?.updatedFields).toEqual([])
+  expect(s.pending).toEqual(update)
+})
+
 test.each(['目的', '達成ライン'])('checks %s before filling its missing sibling from a conversation', async heading => {
   const before = '# ' + heading + '\n\nBuild\n\n## メモ\n\nFriday'
   const s = await receiveGoal(before)

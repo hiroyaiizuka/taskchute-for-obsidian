@@ -488,6 +488,8 @@ export class GoalsView extends ItemView {
     let pendingPath: string | undefined
     const saves = new Set<Promise<void>>()
     const sections = readGoalSections(content)
+    /** Fields whose unsaved text was given up: a save still on its way must not bring it back. */
+    const givenUp = new Set<GoalSectionKey>()
     const sameGoal = () => token === this.renderToken && this.selectedPath === file.path
       && (file.path === path || file.path === pendingPath) && this.app.vault.getAbstractFileByPath(file.path) === file
     // Blur saves and a rename can still be in flight when the picker opens.
@@ -549,26 +551,31 @@ export class GoalsView extends ItemView {
         },
         setDue: (due) => saveDetail(() => repository.setDue(file, due)),
         setSection: async (key, value) => {
-          await saveDetail(async () => {
-            const shown = unsavedText(file, key)?.shown ?? sections[key]
-            if (value === shown) {
+          if (givenUp.has(key)) return sections[key]
+          const previous = unsavedText(file, key)
+          const shown = previous?.shown ?? sections[key]
+          // The detail panel can be reopened before vault.process finishes.
+          const draft = { text: value, shown }
+          keepUnsavedText(file, key, draft)
+          try {
+            await saveDetail(async () => {
+              sections[key] = value === shown
+                ? readGoalSections(await this.app.vault.cachedRead(file))[key]
+                : await this.writeSection(file, key, value, shown)
+              if (unsavedText(file, key) === draft) dropUnsavedText(file, key)
+            }, (error) => (error instanceof ChangedElsewhereError ? changedElsewhereText() : null))
+          } catch (error) {
+            if (!(error instanceof ChangedElsewhereError) && unsavedText(file, key) === draft) {
+              // saveDetail already reported the failure. Keep the newest text on a retry.
+              if (previous) throw Object.assign(new ChangedElsewhereError(), { cause: error })
               dropUnsavedText(file, key)
-              return
             }
-            // The detail panel can be reopened before vault.process finishes.
-            const draft = { text: value, shown }
-            keepUnsavedText(file, key, draft)
-            try {
-              sections[key] = await this.writeSection(file, key, value, shown)
-            } catch (error) {
-              if (!(error instanceof ChangedElsewhereError) && unsavedText(file, key) === draft) dropUnsavedText(file, key)
-              throw error
-            }
-            if (unsavedText(file, key) === draft) dropUnsavedText(file, key)
-          }, (error) => (error instanceof ChangedElsewhereError ? changedElsewhereText() : null))
+            throw error
+          }
           return sections[key]
         },
         showLatest: (key) => {
+          givenUp.add(key)
           dropUnsavedText(file, key)
           this.refresh(true)
         },

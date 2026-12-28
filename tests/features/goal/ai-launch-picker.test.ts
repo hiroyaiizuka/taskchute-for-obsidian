@@ -941,7 +941,7 @@ const unfinishedList = '## 目的\n\n- 手順\n  ```sh\n  npm run dev\n\n## 達�
 const repairedList = unfinishedList.replace('npm run dev', 'npm run dev\n  ```')
 
 async function sectionEditor(initial = unfinishedList) {
-  const { app, host, mount, file, folder, note } = goalHost()
+  const { app, host, mount, file, folder, note, changed } = goalHost()
   const other = note('Other')
   folder.children.push(other)
   let body = initial
@@ -950,8 +950,10 @@ async function sectionEditor(initial = unfinishedList) {
     expect(target).toBe(file)
     if (gate) await gate
     body = edit(body)
+    changed(file)
   })
-  Object.assign(app.vault, { cachedRead: async (target: TFile) => target === file ? body : '## Purpose\n\nSeparate', process })
+  const cachedRead = jest.fn(async (target: TFile) => target === file ? body : '## Purpose\n\nSeparate')
+  Object.assign(app.vault, { cachedRead, process })
   const view = new GoalsView({ app } as never, host as never)
   await mount(view)
   const flush = async () => { for (let i = 0; i < 10; i++) await tick() }
@@ -961,7 +963,7 @@ async function sectionEditor(initial = unfinishedList) {
   await select(file)
   jest.mocked(Notice).mockClear()
   return {
-    area, latest, file, other, select, flush, process,
+    area, latest, file, other, select, flush, process, cachedRead,
     text: () => body,
     sync: (value: string) => { body = value },
     delay: () => {
@@ -1061,6 +1063,109 @@ describe('a goal edit that could change another section', () => {
     expect(s.area('purpose').value).toBe(shown)
     expect(s.text()).toBe(unfinishedList)
     await s.close()
+  })
+
+  test.each([false, true])('takes back a conflicting edit without writing (read fails: %s)', async failRead => {
+    const before = '## Purpose\n\nBuild\n\n## Success line\n\n30 students\n'
+    const synced = before.replace('30 students', '40 students')
+    const s = await sectionEditor(before)
+    const success = s.area('successLine')
+    success.focus()
+    success.value = '50 students'
+    s.sync(synced)
+    s.area('purpose').focus()
+    await s.flush()
+    expect(success.value).toBe('50 students')
+    expect(s.latest('successLine')).toBeTruthy()
+    const failure = new Error('Read failed')
+    const log = jest.spyOn(console, 'error')
+    if (failRead) s.cachedRead.mockRejectedValueOnce(failure)
+    success.focus()
+    success.value = '30 students'
+    s.area('purpose').focus()
+    await s.flush()
+    expect(s.process).toHaveBeenCalledTimes(1)
+    expect(s.text()).toBe(synced)
+    expect(s.area('purpose').value).toBe('Build')
+    const expected = failRead ? '30 students' : '40 students'
+    expect(s.area('successLine').value).toBe(expected)
+    expect(!!s.latest('successLine')).toBe(failRead)
+    expect(Notice).toHaveBeenCalledTimes(failRead ? 2 : 1)
+    await s.select(s.other)
+    await s.select(s.file)
+    expect(s.area('successLine').value).toBe(expected)
+    expect(!!s.latest('successLine')).toBe(failRead)
+    if (failRead) {
+      expect(Notice).toHaveBeenLastCalledWith('Could not save the goal.')
+      expect(log).toHaveBeenCalledWith('[Goals] Could not save the goal', failure)
+      s.latest('successLine')!.click()
+      await s.flush()
+      expect(s.area('successLine').value).toBe('40 students')
+      expect(s.latest('successLine')).toBeNull()
+      expect(s.text()).toBe(synced)
+    }
+    await s.close()
+  })
+
+  test.each([true, false])('a failed write keeps the latest input and button across goals only with a prior draft (%s)', async draft => {
+    const s = await sectionEditor()
+    const shown = s.area('purpose').value
+    if (draft) await s.edit('purpose', 'Preview')
+    const failure = new Error('Write failed')
+    const log = jest.spyOn(console, 'error')
+    s.process.mockRejectedValueOnce(failure)
+    await s.edit('purpose', 'Preview 2')
+    expect(log).toHaveBeenCalledWith('[Goals] Could not save the goal', failure)
+    expect(Notice).toHaveBeenCalledTimes(draft ? 2 : 1)
+    expect(Notice).toHaveBeenLastCalledWith('Could not save the goal.')
+    expect(s.text()).toBe(unfinishedList)
+    expect(s.area('purpose').value).toBe(draft ? 'Preview 2' : shown)
+    expect(!!s.latest('purpose')).toBe(draft)
+    await s.select(s.other)
+    await s.select(s.file)
+    expect(s.area('purpose').value).toBe(draft ? 'Preview 2' : shown)
+    expect(!!s.latest('purpose')).toBe(draft)
+    await s.close()
+  })
+
+  test('discard also cancels a second edit queued on the old panel', async () => {
+    const s = await sectionEditor()
+    const shown = s.area('purpose').value
+    await s.edit('purpose', 'Preview')
+    const finish = s.delay()
+    await s.edit('purpose', 'Retry')
+    await s.edit('purpose', 'Queued')
+    expect(s.process).toHaveBeenCalledTimes(2)
+    s.latest('purpose')!.click()
+    await finish()
+    await s.select(s.other)
+    await s.select(s.file)
+    expect(s.area('purpose').value).toBe(shown)
+    expect(s.latest('purpose')).toBeNull()
+    expect(Notice).toHaveBeenCalledTimes(1)
+    expect(s.text()).toBe(unfinishedList)
+    await s.close()
+  })
+
+  test('a successful save clears the draft after returning before it finishes', async () => {
+    jest.useFakeTimers()
+    try {
+      const s = await sectionEditor('## Purpose\n\nBuild\n')
+      const finish = s.delay()
+      await s.edit('purpose', 'Preview')
+      await s.select(s.other)
+      await s.select(s.file)
+      expect(s.area('purpose').value).toBe('Preview')
+      await finish()
+      await jest.advanceTimersByTimeAsync(300)
+      expect(s.text()).toBe('## Purpose\n\nPreview\n')
+      expect(s.area('purpose').value).toBe('Preview')
+      expect(s.latest('purpose')).toBeNull()
+      expect(Notice).not.toHaveBeenCalled()
+      await s.close()
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   test('does not resurrect discarded text after a delayed retry', async () => {

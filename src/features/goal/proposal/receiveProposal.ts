@@ -247,12 +247,15 @@ export async function receiveProposal(
     // Text typed since the read above must not be replaced without a review.
     checkGoalContent: goal && (raw => {
       if (replacesGoalText(raw, goal.blank)) throw new StaleTargetError(target.path)
-      // Check both fields against this write's snapshot before filling either one.
+      // Filling a blank can put a new heading inside the section awaiting review.
       if (!review) return
       try {
-        for (const field of GOAL_FIELDS) {
-          const value = kept.update?.[field]
-          if (value) replaceSection(raw, GOAL_HEADINGS[field], deps.headings[field], value)
+        let next = raw
+        for (const part of [goal.blank, goal.replacing]) {
+          for (const field of GOAL_FIELDS) {
+            const value = part[field]
+            if (value) next = replaceSection(next, GOAL_HEADINGS[field], deps.headings[field], value)
+          }
         }
       } catch (error) {
         unsafePair = error instanceof GoalBoundaryError

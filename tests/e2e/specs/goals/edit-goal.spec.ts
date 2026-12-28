@@ -312,13 +312,14 @@ test("editing a purpose keeps later sections or warns when the fence has no clea
 
   for (const { path, field, lines } of ambiguous) {
     await open(path)
-    const previous = await failure.count()
+    await expect(failure).toHaveCount(0)
     expect(obsidian.errors).toEqual([])
     const input = page.locator(`.goals-view__text--${field}`)
     await input.fill("Trace a path")
     await input.blur()
-    await check(failure).toHaveCount(previous + 1)
-    await check(failure.last()).toBeVisible()
+    await check(failure).toHaveCount(1)
+    await check(failure).toBeVisible()
+    await failure.click()
     await check(input).toHaveValue("Trace a path")
     const original = lines.join("\n")
     check(await readNote(page, path)).toBe(original)
