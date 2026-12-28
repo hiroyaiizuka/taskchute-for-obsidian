@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 env:
-  SUBJECT: 8c0f950fd733ba4c349b859c311b302c362fd3f9
+  SUBJECT: 9a8059ebd8882918689db0aa2eeb8a855c7705b3
   TZ: Asia/Tokyo
 jobs:
   issue-notes:

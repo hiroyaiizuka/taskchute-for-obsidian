@@ -9,6 +9,13 @@ export interface ProbeNote {
   aim: string | number | null
 }
 
+export interface ProbeRestored {
+  files: string[]
+  missingIssues: string[]
+  missingTasks: string[]
+  unsureIssues: string[]
+}
+
 export interface ProbeApi {
   /** The path of the new note. */
   create(type: "question" | "hypothesis", title: string, parent?: string): Promise<string>
@@ -19,13 +26,18 @@ export interface ProbeApi {
   sections(path: string): Promise<Partial<Record<string, string>>>
   /** Saves "why we think so" as a screen does, that had shown `shown`. */
   writeReason(path: string, text: string, shown: string): Promise<void>
+  /** The same for the background of an issue. */
+  writeBackground(path: string, text: string, shown: string): Promise<void>
   /** The tree by the metadata cache: a file name on each line, two spaces for each level. */
   outline(): string
   move(source: string, target: string, position: "before" | "after" | "inside"): Promise<void>
   /** Trashes the note with everything under it, and keeps the backup for `restore`. */
   trash(path: string): Promise<void>
+  /** Tries that while Obsidian cannot trash anything, and keeps the backup of the failure for `restoreFailed`. */
+  failToTrash(path: string): Promise<void>
   /** Links a task to the note and trashes the note at once. Whether Obsidian's cache knew of the link by then. */
   linkAndTrash(task: string, path: string): Promise<{ cacheKnew: boolean }>
   /** Restores the last trash; called again, it gets the same backup. */
-  restore(): Promise<{ files: string[]; missingTasks: string[] }>
+  restore(): Promise<ProbeRestored>
+  restoreFailed(): Promise<ProbeRestored>
 }

@@ -209,6 +209,26 @@ test("a section with subheadings, tags and rules saved twice keeps its form, and
   expect(await call(page, "sections", file)).toEqual({ reason: twice, plan: "", learning: "夜はだめ" })
 })
 
+test("saving a background with code in one line that starts like a fence leaves the answer and the fields", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  const file = question("手で書いたコードのある問い")
+  const code = "```npm run dev```"
+  const noteWith = (background: string) =>
+    note(
+      ["issue_type: question", "status: waiting # 返事", "measure: 申し込みの数", "due: 2027-01-15"],
+      `## 背景\n\n${background}\n\n## 答え\n\n大事な答え\n`,
+    )
+  await createNotes(page, { [file]: noteWith(code) })
+  expect(await call(page, "sections", file)).toEqual({ background: code, answer: "大事な答え" })
+
+  const longer = `朝に打つ\n\n${code}\n\n続き`
+  await call(page, "writeBackground", file, longer, code)
+  expectSameTexts(vaultDir, { [file]: noteWith(longer) })
+  await call(page, "writeBackground", file, "朝", longer)
+  expectSameTexts(vaultDir, { [file]: noteWith("朝") })
+  expect(await call(page, "sections", file)).toEqual({ background: "朝", answer: "大事な答え" })
+})
+
 test("renaming an issue points the notes under it at the new name, and the tree keeps its shape", async ({ obsidian }) => {
   const { page, vaultDir } = obsidian
   await alwaysUpdateLinks(page)
@@ -277,6 +297,52 @@ test("a new note with the name of a trashed one stays, and the restored one gets
     [TOP_TASK]: pointed(TOP_TASK),
   })
   await expectTree(page, "Issue - 講座に来る人は、なぜ増えない？ 2.md", ...TREE.slice(1), TREE[0])
+})
+
+test("a note put back by hand goes under its own issue, not under a new one of the same title", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  const before = await trashFamily(page, vaultDir)
+  expect(await call(page, "create", "question", "講座に来る人は、なぜ増えない？")).toBe(TOP)
+  const inItsPlace = text(vaultDir, TOP)
+  await createNotes(page, { [MIDDLE]: before[MIDDLE] })
+  await expectTree(page, TREE[4], TREE[0], TREE[1])
+
+  const numbered = question("講座に来る人は、なぜ増えない？ 2")
+  expect(await call(page, "restore")).toMatchObject({ missingIssues: [], missingTasks: [], unsureIssues: [] })
+  expect(issueFiles(vaultDir)).toEqual([...FAMILY, OTHER, numbered].sort())
+  expectSameTexts(vaultDir, {
+    [TOP]: inItsPlace,
+    [numbered]: before[TOP],
+    [MIDDLE]: before[MIDDLE].replace(link(TOP), link(numbered)),
+    [LOW]: before[LOW],
+  })
+  await expectTree(page, "Issue - 講座に来る人は、なぜ増えない？ 2.md", ...TREE.slice(1), TREE[0])
+})
+
+test("the backup of a failed trash does not link its task to a new issue of the same title", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  const before = await startWithNotes(page, vaultDir)
+  const unlinked = before[OTHER_TASK].replace(`issue: ${link(OTHER)}\n`, "")
+  await call(page, "failToTrash", OTHER)
+  expectSameTexts(vaultDir, { ...before, [OTHER_TASK]: unlinked })
+
+  await call(page, "trash", OTHER)
+  expect(await call(page, "create", "question", "受講した人は、なぜ途中で来なくなるのか")).toBe(OTHER)
+  const inItsPlace = text(vaultDir, OTHER)
+  await expectTree(page, ...TREE)
+  expect(await call(page, "restoreFailed")).toEqual({ files: [], missingIssues: [OTHER], missingTasks: [], unsureIssues: [] })
+  expectSameTexts(vaultDir, { ...before, [OTHER]: inItsPlace, [OTHER_TASK]: unlinked })
+
+  // Its own issue comes back under a number, and then the same backup links the task to that.
+  const numbered = question("受講した人は、なぜ途中で来なくなるのか 2")
+  expect(await call(page, "restore")).toMatchObject({ files: [numbered] })
+  expect(await call(page, "restoreFailed")).toMatchObject({ missingIssues: [] })
+  expectSameTexts(vaultDir, {
+    ...before,
+    [OTHER]: inItsPlace,
+    [numbered]: before[OTHER],
+    [OTHER_TASK]: before[OTHER_TASK].replace(link(OTHER), link(numbered)),
+  })
 })
 
 test("a task linked to another issue after the trash keeps that link", async ({ obsidian }) => {

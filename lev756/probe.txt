@@ -3,10 +3,10 @@
 // It decides nothing itself; every rule is in src/features/issue/.
 import { Plugin, TFile } from 'obsidian'
 import { IssueRepository } from '@/features/issue/IssueRepository'
-import type { IssueTrashBackup } from '@/features/issue/IssueTrash'
+import { IssueTrashError, type IssueTrashBackup } from '@/features/issue/IssueTrash'
 import { planIssueMove, type IssueDropPosition } from '@/features/issue/IssueTreeMove'
 import { subtree, type IssueNode } from '@/features/issue/IssueTreeModel'
-import type { ProbeApi, ProbeNote } from './api'
+import type { ProbeApi, ProbeNote, ProbeRestored } from './api'
 
 const ISSUES = 'TaskChute/Issues'
 const TASKS = 'TaskChute/Tasks'
@@ -14,6 +14,7 @@ const TASKS = 'TaskChute/Tasks'
 export default class Lev756Probe extends Plugin implements ProbeApi {
   private readonly issues = new IssueRepository(this.app, ISSUES)
   private backup: IssueTrashBackup | null = null
+  private failed: IssueTrashBackup | null = null
 
   async create(type: 'question' | 'hypothesis', title: string, parent?: string): Promise<string> {
     const under = parent === undefined ? null : this.file(parent)
@@ -46,6 +47,10 @@ export default class Lev756Probe extends Plugin implements ProbeApi {
     return this.issues.writeSection(this.file(path), 'reason', text, 'なぜそう思うか', shown)
   }
 
+  writeBackground(path: string, text: string, shown: string): Promise<void> {
+    return this.issues.writeSection(this.file(path), 'background', text, '背景', shown)
+  }
+
   outline(): string {
     const lines = (nodes: IssueNode[], indent: string): string[] =>
       nodes.flatMap(({ issue, children }) => [`${indent}${issue.path.slice(ISSUES.length + 1)}`, ...lines(children, `${indent}  `)])
@@ -59,9 +64,27 @@ export default class Lev756Probe extends Plugin implements ProbeApi {
   }
 
   async trash(path: string): Promise<void> {
-    const node = this.issues.readTree().byPath.get(path)
-    if (!node) throw new Error(`Not in the tree: ${path}`)
-    this.backup = await this.issues.trash(subtree(node).map(({ issue }) => this.file(issue.path)), TASKS)
+    this.backup = await this.issues.trash(this.withAllUnder(path), TASKS)
+  }
+
+  /** The failure is made here, in what the product's code is given; that code is as it ships. */
+  async failToTrash(path: string): Promise<void> {
+    const { vault, metadataCache, fileManager } = this.app
+    const trashFile = (): Promise<void> => Promise.reject(new Error('The check lets no note go'))
+    const failing = new Proxy(fileManager, {
+      get: (target, name) => {
+        if (name === 'trashFile') return trashFile
+        const value: unknown = Reflect.get(target, name)
+        return typeof value === 'function' ? (value.bind(target) as unknown) : value
+      },
+    })
+    const issues = new IssueRepository({ vault, metadataCache, fileManager: failing }, ISSUES)
+    const error: unknown = await issues.trash(this.withAllUnder(path), TASKS).then(
+      () => null,
+      (reason: unknown) => reason,
+    )
+    if (!(error instanceof IssueTrashError)) throw new Error(`Trashing did not stop as it has to: ${String(error)}`)
+    this.failed = error.backup
   }
 
   async linkAndTrash(task: string, path: string): Promise<{ cacheKnew: boolean }> {
@@ -74,10 +97,24 @@ export default class Lev756Probe extends Plugin implements ProbeApi {
     return { cacheKnew }
   }
 
-  async restore(): Promise<{ files: string[]; missingTasks: string[] }> {
-    if (!this.backup) throw new Error('Nothing was trashed')
-    const { files, missingTasks } = await this.issues.restore(this.backup)
-    return { files: files.map((file) => file.path), missingTasks }
+  restore(): Promise<ProbeRestored> {
+    return this.restoreFrom(this.backup)
+  }
+
+  restoreFailed(): Promise<ProbeRestored> {
+    return this.restoreFrom(this.failed)
+  }
+
+  private async restoreFrom(backup: IssueTrashBackup | null): Promise<ProbeRestored> {
+    if (!backup) throw new Error('Nothing was trashed')
+    const { files, ...rest } = await this.issues.restore(backup)
+    return { files: files.map((file) => file.path), ...rest }
+  }
+
+  private withAllUnder(path: string): TFile[] {
+    const node = this.issues.readTree().byPath.get(path)
+    if (!node) throw new Error(`Not in the tree: ${path}`)
+    return subtree(node).map(({ issue }) => this.file(issue.path))
   }
 
   private file(path: string): TFile {
