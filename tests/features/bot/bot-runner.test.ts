@@ -1,3 +1,4 @@
+import { getAiQuotas } from '@/features/ai-task/quota/AiQuotas'
 import { BotRunner } from '@/features/bot/BotRunner'
 import type { BotPlugin } from '@/features/bot/BotService'
 import { BotStore } from '@/features/bot/BotStore'
@@ -36,19 +37,75 @@ test('the eleventh patrol of the day runs once even when started twice together'
   expect(ask).toHaveBeenCalledTimes(1)
 })
 
-test('a reply after ten runs today is received once', async () => {
-  const { store, bot, runner, ask } = await afterTenRuns()
+async function waitingForReply() {
+  const { store, bot, runner, ask, plugin } = await afterTenRuns()
   await store.addItem({ bot: bot.id, question: 'Go on?', options: ['Yes', 'No'], reason: '', dedupeKey: 'stalled:Course' })
   await store.reload()
   const [{ itemId }] = store.items(bot.id)
   await store.answer(itemId, 'Yes')
-  ask.mockResolvedValue('{"answers":[{"item":"A1","reply":"Noted.","date":null}]}')
   const runs = jest.spyOn(runner, 'run')
   const check = () => runner['runDue']({ ...bot, jobs: [] })
+  return { store, itemId, ask, runs, check, plugin }
+}
+
+test('a reply after ten runs today is received once', async () => {
+  const { store, itemId, ask, runs, check } = await waitingForReply()
+  ask.mockResolvedValue('{"answers":[{"item":"A1","reply":"Noted.","date":null}]}')
   await check()
   await runs.mock.results[0]?.value
   expect(store.item(itemId)?.status).toBe('done')
   await check()
   expect(runs).toHaveBeenCalledTimes(1)
   expect(ask).toHaveBeenCalledTimes(1)
+})
+
+function setQuota(plugin: BotPlugin, usedPercent: number) {
+  const meter = { meterId: 'week', usedPercent, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }
+  getAiQuotas(plugin.app).set('claude', { pools: [{ poolId: 'plan', state: 'available', meters: [meter] }] })
+}
+
+test('an answer waits for AI quota and resumes when it returns', async () => {
+  const { plugin, check, runs, ask, store, itemId } = await waitingForReply()
+  setQuota(plugin, 100)
+  await check()
+  expect(runs).not.toHaveBeenCalled()
+  expect(store.item(itemId)?.status).toBe('in_progress')
+  setQuota(plugin, 20)
+  ask.mockResolvedValue('{"answers":[{"item":"A1","reply":"Noted."}]}')
+  await check()
+  await runs.mock.results[0]?.value
+  expect(store.item(itemId)?.status).toBe('done')
+})
+
+test('an unanswered reply waits an hour and stops after three attempts', async () => {
+  const { check, runs, ask } = await waitingForReply()
+  jest.useFakeTimers()
+  try {
+    ask.mockResolvedValue('{"answers":[]}')
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await check()
+      await runs.mock.results[attempt - 1]?.value
+      await check()
+      expect(runs).toHaveBeenCalledTimes(attempt)
+      jest.setSystemTime(Date.now() + 61 * 60_000)
+    }
+    await check()
+    expect(runs).toHaveBeenCalledTimes(3)
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test('only the chosen computer can run the nightly tidy-up, even manually with no quota left', async () => {
+  const { plugin, store, bot, runner, ask } = await afterTenRuns()
+  const old = await store.addRun(bot, { kind: 'patrol', status: 'skipped', skipped: 'limit' })
+  setQuota(plugin, 100)
+  ask.mockResolvedValue('{"memory":"FAQ updated."}')
+  plugin.settings.activeRunnerMachineId = 'elsewhere'
+  await runner.run(bot, bot.jobs[1])
+  expect(ask).not.toHaveBeenCalled()
+  plugin.settings.activeRunnerMachineId = 'here'
+  await runner.run(bot, bot.jobs[1])
+  expect((await store.notesOf(bot.room)).memory.trim()).toBe('FAQ updated.')
+  expect(store.runs(bot.id).find((run) => run.runId === old)).toMatchObject({ status: 'skipped', skipped: 'limit' })
 })

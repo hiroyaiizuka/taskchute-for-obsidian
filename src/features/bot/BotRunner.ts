@@ -13,12 +13,11 @@ import { showUndoNotice } from '@/ui/components/undoNotice'
 import { formatDate } from '@/utils/date'
 import type { BotStore } from './BotStore'
 import { MEMORY_NOTE } from './botNoteNames'
-import { RUNS_PER_DAY, hasBots, type BotPlugin } from './BotService'
+import { hasBots, type BotPlugin } from './BotService'
 import { readBotDigest } from './botDigest'
 import { answerPrompt, lookAroundPrompt, memoryPrompt } from './botPrompt'
 import { readLookAround, readMemory, readTakenAnswers } from './botReply'
 import { lastTime } from './botSchedule'
-import { runsOfDay } from './botRuns'
 import { findTarget } from './botScope'
 import { targetOf, type Bot, type BotItem, type BotJob, type BotRun } from './botTypes'
 
@@ -229,8 +228,7 @@ export class BotRunner {
 
   private hasNewAnswers(bot: Bot, now: Date): boolean {
     const answered = this.store.items(bot.id).filter((item) => item.status === 'in_progress')
-    // Over a limit they wait until it is over, without a record of it each time.
-    if (answered.length === 0 || runsOfDay(this.store.runs(bot.id), now) >= RUNS_PER_DAY || this.isOutOfQuota(bot, now)) return false
+    if (answered.length === 0 || this.isOutOfQuota(bot, now)) return false
     const left = this.answersLeft.get(bot.id)
     return (
       left === undefined ||
@@ -245,10 +243,6 @@ export class BotRunner {
     try {
       await this.readChosen()
       if (!this.canRun) return
-      if (runsOfDay(this.store.runs(bot.id), new Date()) >= RUNS_PER_DAY) {
-        await this.store.addRun(bot, { ...what, status: 'skipped', skipped: 'limit' })
-        return
-      }
       const runId = await this.store.addRun(bot, { ...what, status: 'running', skipped: null })
       try {
         const { text = '', ...counts } = await doIt()
