@@ -6,67 +6,36 @@ permissions:
   contents: read
 jobs:
   chat:
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: [d4b5497707b1baca0027521d8e4e7c93fc990918, 89a6082a09ebb9bd7a0bc3b95d61b298f3b8f3db]
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 89a6082a09ebb9bd7a0bc3b95d61b298f3b8f3db
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.revision }}
+          path: app
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
       - run: npm ci
-      - name: Capture chat and terminal clicks
+        working-directory: app
+      - name: Build and check selected cases
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 89a6082a09ebb9bd7a0bc3b95d61b298f3b8f3db
+          cp tests/e2e/specs/ai-pane/fit-tabs-over-chat.spec.ts app/tests/e2e/specs/ai-pane/fit-tabs-over-chat.spec.ts
+          cd app
+          git rev-parse HEAD
           npm run build
           export HOME="$(mktemp -d)"
           node -e 'if (require("node:os").homedir() !== process.env.HOME) process.exit(1)'
-          node --input-type=module <<'JS'
-          import fs from 'node:fs'
-          const spec = 'tests/e2e/specs/ai-pane/fit-tabs-over-chat.spec.ts'
-          const original = fs.readFileSync(spec, 'utf8')
-          const frames = `
-              const snap = (n: number) => pane.screenshot({ path: testInfo.outputPath("frame-" + n + ".png") })
-              const press = async (target: typeof pane, n: number) => {
-                await target.hover()
-                const box = (await target.boundingBox())!
-                const x = box.x + box.width / 2
-                const y = box.y + box.height / 2
-                await page.mouse.move(x, y)
-                await snap(n)
-                await page.evaluate(({ x, y }) => {
-                  const dot = document.createElement("div")
-                  dot.id = "pointer-mark"
-                  dot.style.cssText = "position:fixed;z-index:2147483647;width:26px;height:26px;pointer-events:none;border:3px solid #dc4c2c;background:#ff6e4222;border-radius:50%;transform:translate(-50%,-50%)"
-                  dot.style.left = x + "px"
-                  dot.style.top = y + "px"
-                  document.body.append(dot)
-                }, { x, y })
-                await page.mouse.down()
-                await snap(n + 1)
-                await page.mouse.up()
-                await page.evaluate(() => document.getElementById("pointer-mark")?.remove())
-              }
-              await press(add, 1)
-              const menu = page.locator(".menu-item", { hasText: "New terminal" })
-              await expect(menu).toBeVisible()
-              await snap(3)
-              await press(menu, 4)
-          `
-          const start = original.lastIndexOf('    await add.click()')
-          const end = original.indexOf('    const terminal =', start)
-          if (start < 0 || end < start) throw Error('Unexpected test')
-          const capture = (original.slice(0, start) + frames + original.slice(end))
-            .replace('await tabs.getByRole("tab").first().click()', `await expect(terminal.locator(".xterm-rows")).toContainText(/\\S/)
-              await snap(6)
-              await press(tabs.getByRole("tab").first(), 7)`)
-            .replace('toHaveText(topics[0])', 'toHaveText(topics[0])\n    await snap(9)')
-          fs.writeFileSync(spec, capture)
-          JS
           targets=(specs/ai-pane/fit-tabs-over-chat.spec.ts)
           npm run test:e2e -- "${targets[@]}" --list --reporter=list | tee cases.txt
           grep -F 'fit-tabs-over-chat.spec.ts:' cases.txt
@@ -75,11 +44,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: chat-tabs
+          name: chat-tabs-${{ matrix.revision }}
           retention-days: 5
           path: |
-            cases.txt
-            e2e-results/output/*/chats.png
-            e2e-results/output/*/frame-*.png
-            e2e-results/output/*/error-context.md
-            e2e-results/output/*/attachments/screenshot*.png
+            app/cases.txt
+            app/e2e-results/output/*/*.png
+            app/e2e-results/output/*/error-context.md
