@@ -1601,7 +1601,10 @@ export class ChatView extends ItemView {
     if (!draft && !conversation.queue.length) return
     const tab = this.tabOf({ kind: 'run', runId: record.id, record }, conversation)
     tab.title ||= this.botOf(tab.origin ?? {})?.name ?? titleOf(record.taskName, conversation)
-    if (keepQueue) tab.conversation = conversation
+    if (keepQueue) {
+      if (tab.conversation) conversation.takeQueue(tab.conversation)
+      tab.conversation = conversation
+    }
     if (conversation.isBlank) tab.sessionId = undefined
     if (!draft && !this.openTabs) notifyNotSent(tab)
     else this.giveBack(tab, draft)

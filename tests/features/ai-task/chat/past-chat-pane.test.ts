@@ -414,6 +414,44 @@ describe('messages to a past chat are each in one place, in their order, whateve
   })
 })
 
+test('two stops from different right panes keep both queues in order in the remaining tab', async () => {
+  await pane.openPast('A')
+  await pane.send('first')
+  await pane.send('earlier')
+  pane.write('half')
+  await pane.stop('A')
+  await pane.openPast('B')
+  const first = pane.view
+  await pane.open()
+  await pane.openPast('A')
+  await pane.send('next')
+  await pane.send('later')
+  await pane.close()
+  pane.view = first
+  pane.isOpen = true
+  await pane.stop('A')
+  await pane.press('A')
+  await settle(500)
+
+  const messages = () => pane.words.filter((word) => ['earlier', 'later', 'half'].includes(word))
+  expect(messages()).toEqual(['earlier', 'later', 'half'])
+  expect(pane.input.value).toBe('half')
+  expect(pane.given).toEqual(['first', 'next'])
+  await pane.send('resume')
+  await settle(500)
+  const agent = pane.agents[pane.agents.length - 1]
+  agent.finish()
+  await settle(500)
+  expect(messages()).toEqual(['earlier', 'later'])
+  expect(pane.given).toEqual(['first', 'next', 'resume'])
+  first.contentEl.querySelector<HTMLButtonElement>('.ai-chat__queue-send button')?.click()
+  await settle(500)
+  agent.finish()
+  await settle(500)
+  expect(pane.given).toEqual(['first', 'next', 'resume', 'earlier', 'later'])
+  expect(first.contentEl.querySelector('.ai-chat__queued-text')).toBeNull()
+})
+
 describe('a chat whose tab is closed is stopped', () => {
   const ways: Record<string, () => Promise<void>> = {
     'with its tab': async () => {
