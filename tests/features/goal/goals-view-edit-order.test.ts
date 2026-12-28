@@ -23,7 +23,8 @@ async function editor() {
   const other = goal('Other')
   const folder = Object.assign(new TFolder(), { path: 'Goals', children: [file, other] })
   let body = note()
-  let changed!: (target: TFile) => void
+  const listeners: Array<(target: TFile) => void> = []
+  const changed = (target: TFile) => listeners.forEach(listener => listener(target))
   let read: ReturnType<typeof gate> | undefined
   const writes: Array<() => void> = []
   let delay: 'before' | 'after' | 'fail' | undefined
@@ -61,7 +62,7 @@ async function editor() {
   }
   const app = {
     vault,
-    metadataCache: { getFileCache: () => ({ frontmatter: {} }), on: (_: string, fn: typeof changed) => { changed = fn } },
+    metadataCache: { getFileCache: () => ({ frontmatter: {} }), on: (_: string, fn: typeof changed) => { listeners.push(fn) } },
     workspace: { onLayoutReady: jest.fn(), on: jest.fn() },
   }
   const host = {
@@ -100,9 +101,15 @@ async function editor() {
       const panel = await mount()
       panel.select(file.path)
       await flush()
+      const current = () => panel.contentEl.querySelector<HTMLTextAreaElement>('[data-section="successLine"]')!
+      const button = () => panel.contentEl.querySelector<HTMLButtonElement>('.taskchute-show-latest')
       return {
-        area: panel.contentEl.querySelector<HTMLTextAreaElement>('[data-section="successLine"]')!,
-        latest: () => panel.contentEl.querySelector('.taskchute-show-latest'),
+        area: current(),
+        latest: button,
+        check: (count: number, draft = false) => {
+          expect(current().value).toBe(count + ' students')
+          expect(!!button()).toBe(draft)
+        },
         close: () => GoalsView.prototype.onClose.call(panel),
       }
     },
@@ -413,4 +420,100 @@ test.each(['reread', 'write'])('another panel cannot accept an unseen %s', async
   expect(second.latest()).toBeTruthy()
   await second.close()
   await s.close()
+})
+
+describe('two panels during a pending save', () => {
+  test.each([[30, 45], [40, 40], [40, 45]])('after discard the editor sees %i and the other panel sees %i', async (shown, synced) => {
+    const s = await editor()
+    const second = await s.secondPanel()
+    second.check(30)
+    s.delay('before')
+    await s.edit('50 students', 'successLine')
+    await s.revisit()
+    s.check('S', 50, 0, true, note())
+    second.check(30)
+    s.sync(shown)
+    await s.discard()
+    s.check('S', shown)
+    second.check(30)
+
+    const input = s.area('successLine')
+    input.focus()
+    input.value = '35 students'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    s.sync(synced)
+    await s.redraw()
+    expect(document.activeElement).toBe(input)
+    s.check('S', 35, 0, false, note('S', synced))
+    second.check(synced)
+    input.blur()
+    await flush()
+    await s.drain()
+    if (synced !== shown) {
+      s.check('S', 35, 1, true, note('S', synced))
+      second.check(synced)
+    } else {
+      await s.redraw()
+      s.check('S', 35)
+      second.check(35)
+    }
+    await second.close()
+    await s.close()
+  })
+
+  test('discard from the second panel cancels the first edit in both panels', async () => {
+    const s = await editor()
+    s.delay('before')
+    await s.edit('50 students', 'successLine')
+    const second = await s.secondPanel()
+    second.check(50, true)
+    second.latest()!.click()
+    await flush()
+    second.check(30)
+    await s.redraw()
+    s.check('S')
+    await s.drain()
+    await s.redraw()
+    s.check('S')
+    second.check(30)
+    await second.close()
+    await s.close()
+  })
+
+  test('a reread shown only in the first panel cannot advance the second editor', async () => {
+    const s = await editor()
+    s.sync(40)
+    const finish = s.pauseRead()
+    await s.edit('30 students\n', 'successLine')
+    const second = await s.secondPanel()
+    second.area.focus()
+    expect(second.area.value.trim()).toBe('30 students')
+    await finish()
+    s.check('S', 40)
+    expect(second.area.value.trim()).toBe('30 students')
+    second.area.value = '35 students'
+    second.area.blur()
+    await flush()
+    s.check('S', 40, 1)
+    second.check(35, true)
+    await second.close()
+    await s.close()
+  })
+
+  test('the editor follows its own prepared save across a redraw of both panels', async () => {
+    const s = await editor()
+    const second = await s.secondPanel()
+    s.delay('after')
+    await s.edit('50 students', 'successLine')
+    await s.redraw()
+    s.check('S', 50, 0, true, note())
+    second.check(50, true)
+    await s.edit('35 students', 'successLine')
+    await s.drain()
+    await s.redraw()
+    s.check('S', 35)
+    second.check(35)
+    await second.close()
+    await s.close()
+  })
 })
