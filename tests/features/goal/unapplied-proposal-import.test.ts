@@ -82,6 +82,32 @@ test.each([
   expect(s.pending).toEqual(fields)
 })
 
+test.each(['目的', '達成ライン'])('a fenced example under %s keeps both updates pending on receipt and retry', async heading => {
+  const before = '## ' + heading + '\n\nBuild\n\n```md\n## メモ\nExample\n```\n'
+  const s = await receiveGoal(before)
+  expect(s.files.get(s.note)).toBe(before)
+  expect(s.result?.updatedFields).toEqual([])
+  expect(s.result?.failed).toMatchObject([{ kind: 'target' }])
+  expect(s.pending).toEqual(update)
+  const proposal = s.files.get(path)
+  const stop = s.start()
+  try {
+    await s.review()
+    check('purpose').click()
+    check('successLine').click()
+    expect(save().disabled).toBe(false)
+    await submit()
+    expect(modal()).toBeNull()
+    expect(s.files.get(s.note)).toBe(before)
+    expect(s.files.get(path)).toBe(proposal)
+    await s.review()
+    expect(check('purpose').disabled).toBe(false)
+    expect(check('successLine').disabled).toBe(false)
+  } finally {
+    stop()
+  }
+})
+
 test('a safe blank field is filled before reviewing the replacement', async () => {
   const s = await receiveGoal('## 目的\n\nBuild\n')
   expect(s.atReview).toEqual(['## 目的\n\nBuild\n\n## 達成ライン\n\nTwo\n'])

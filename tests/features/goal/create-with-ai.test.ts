@@ -72,10 +72,10 @@ describe('replaceSection', () => {
     )
   })
 
-  test('a heading inside a fenced code block does not end the section', () => {
+  test('a goal heading in fenced code prevents replacing its section or appending a duplicate', () => {
     const note = '## 目的\n\n```md\n## Notes\n```\n\n## 達成ライン\n\n残す\n'
-    expect(replaceSection(note, ['目的'], '目的', '新しい')).toBe('## 目的\n\n新しい\n\n## 達成ライン\n\n残す\n')
-    expect(replaceSection('```\n## 目的\n```\n', ['目的'], '目的', '新しい')).toBe('```\n## 目的\n```\n\n## 目的\n\n新しい\n')
+    expect(() => replaceSection(note, ['目的'], '目的', '新しい')).toThrow('Ambiguous goal section boundary')
+    expect(() => replaceSection('```\n## 目的\n```\n', ['目的'], '目的', '新しい')).toThrow('Ambiguous goal section boundary')
   })
 })
 

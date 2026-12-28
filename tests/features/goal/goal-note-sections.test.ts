@@ -61,13 +61,59 @@ describe('code in goal sections', () => {
     ].join('\n')
   }
 
-  test.each(['## メモ', '## 見出し'])('keeps a closed code example containing %s editable', heading => {
+  test.each(['  ## メモ', '## 見出し'])('keeps a closed code example containing %s editable', heading => {
     const code = '```md\n' + heading + '\n```'
     const before = { ...fields, purpose: 'Build\n' + code }
     const expected = { ...before, purpose: 'Preview\n' + code }
     const next = writeGoalSection(note(before), 'purpose', expected.purpose, 'Purpose')
     expect(next).toBe(note(expected))
     expect(readGoalSections(next)).toEqual(expected)
+  })
+
+  const pasted = '- ```sh\nnpm ci\n\nnpm run build\n```'
+  const numbered = '1. ```sh\n  npm ci\n\n  npm run build\n  ```'
+  const notes = '\n\n## メモ\n\nFriday\n'
+  const listGoal = '## 目的\n\n' + numbered + '\n\n## 達成ライン\n\n1. ```sh\n  npm test\n  ```' + notes
+  const example = '## 目的\n\n初稿。\n\n```md\n## 達成ライン\n\n10人\n```'
+  describe.each([
+    ['pasted commands', '## 目的\n\n' + pasted + '\n\n## 達成ライン\n\n' + pasted + '\n\n30人' + notes],
+    ['a numbered list with two spaces', listGoal],
+    ['a fenced example only', example + notes],
+  ])('a hidden success line in %s', (_, before) => {
+    test.each(['replace', 'clear', 'edit one sentence'])('cannot %s in purpose', operation => {
+      const purpose = readGoalSections(before).purpose
+      const edit = purpose.replace(/npm ci|初稿。/, 'Preview')
+      const value = operation === 'replace' ? 'Preview' : operation === 'clear' ? '' : edit
+      expect(value).not.toBe(purpose)
+      expect(() => writeGoalSection(before, 'purpose', value, '目的')).toThrow('Ambiguous goal section boundary')
+    })
+
+    test('cannot append a duplicate success line', () => {
+      expect(readGoalSections(before).successLine).toBe('')
+      expect(() => writeGoalSection(before, 'successLine', 'Two', '達成ライン')).toThrow('Ambiguous goal section boundary')
+    })
+  })
+
+  describe.each([
+    ['numbered list', listGoal + '\n## 達成ライン\n\nTwo\n', 'Two'],
+    ['success line example', example + '\n\n## 達成ライン\n\n30人' + notes, '30人'],
+    ['notes example', '---\nstatus: todo\n---\n## 目的\n\n初稿。\n```md\n## メモ\nexample\n```\n\n## 達成ライン\n\n30人' + notes, '30人'],
+  ])('the same heading inside and outside a %s', (_, before, success) => {
+    test('protects the example in purpose', () => {
+      expect(() => writeGoalSection(before, 'purpose', 'Preview', '目的')).toThrow('Ambiguous goal section boundary')
+    })
+
+    test.each(['successLine', 'notes'] as const)('allows editing the outer %s', key => {
+      const next = writeGoalSection(before, key, 'Updated', headings[key])
+      expect(next).toBe(before.replace(key === 'notes' ? 'Friday' : success, 'Updated'))
+      expect(readGoalSections(next)).toEqual({ ...readGoalSections(before), [key]: 'Updated' })
+    })
+  })
+
+  test.each(['## メモ', '### nOTes', '# PuRPoSe', '## SUCCESS LINE'])('protects a fenced %s regardless of case', heading => {
+    const code = '\n```md\n' + heading + '\n```'
+    const before = note({ ...fields, purpose: 'Build' + code })
+    expect(() => writeGoalSection(before, 'purpose', 'Preview' + code, 'Purpose')).toThrow('Ambiguous goal section boundary')
   })
 
   test.each([...NOTES_HEADINGS, 'NOTES', 'SuCcEsS LiNe', 'PURPOSE'])('protects a nested %s regardless of case', name => {

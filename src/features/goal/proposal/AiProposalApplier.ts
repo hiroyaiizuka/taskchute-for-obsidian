@@ -108,10 +108,10 @@ export function replaceSection(content: string, names: readonly string[], fallba
   const ambiguous = headingLines(lines, 'legacy').some(h => !start || h.index < start.index
     ? wanted.includes(h.text.toLowerCase())
     : h.index > start.index && h.index < to && boundary(h)) || headingLines(section, 'legacy').some(boundary)
-  const crosses = possibleHeadings(lines).some(({ index, level, text }) => start
-    ? index > start.index && index < to && (level === start.level || namedSections.includes(text.toLowerCase()))
-    : wanted.includes(text.toLowerCase()))
-  const hidden = unclear && headingLines(section, 'raw').some(h => namedSections.includes(h.text.toLowerCase()))
+  const crosses = start && possibleHeadings(lines).some(h => h.index > start.index && h.index < to && h.level === start.level)
+  // Even a closed code example can contain a section the author meant to keep.
+  const protectedNames = start ? namedSections : wanted
+  const hidden = headingLines(start ? section : lines, 'raw').some(h => protectedNames.includes(h.text.toLowerCase()))
   if (ambiguous || crosses || hidden || (!start && endsInOpenFence(lines))) throw new GoalBoundaryError()
   if (!start) return `${content.replace(/\n*$/, '\n')}\n## ${fallback}\n\n${text}\n`
   lines.splice(start.index + 1, to - start.index - 1, '', text, '')

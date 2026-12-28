@@ -986,6 +986,39 @@ async function sectionEditor(initial = unfinishedList) {
 describe('a goal edit that could change another section', () => {
   beforeEach(() => setObsidianLanguage('en'))
 
+  test.each(['purpose', 'successLine'] as const)('keeps the draft across goals when a fenced example blocks %s', async key => {
+    const example = '## Purpose\n\nDraft\n\n```md\n## Success line\n\nTen\n```\n'
+    const before = key === 'purpose' ? example + '\n## Success line\n\nThirty\n' : example
+    const s = await sectionEditor(before)
+    await s.edit(key, 'Preview')
+    expect(s.text()).toBe(before)
+    expect(s.area(key).value).toBe('Preview')
+    expect(Notice).toHaveBeenCalledWith(expect.stringContaining('Open the note'), 15000)
+    await s.select(s.other)
+    expect(s.area(key).value).not.toBe('Preview')
+    await s.select(s.file)
+    expect(s.area(key).value).toBe('Preview')
+    expect(s.latest(key)).toBeTruthy()
+    expect(s.text()).toBe(before)
+    expect(Notice).toHaveBeenCalledTimes(1)
+    await s.close()
+  })
+
+  test('checks a fenced example synced just before appending a missing section', async () => {
+    const s = await sectionEditor('## Purpose\n\nDraft\n')
+    const finish = s.delay()
+    await s.edit('successLine', 'Two')
+    const synced = '## Purpose\n\nDraft\n\n```md\n## SuCcEsS LiNe\nOne\n```\n'
+    s.sync(synced)
+    await finish()
+    expect(s.text()).toBe(synced)
+    expect(s.area('successLine').value).toBe('Two')
+    expect(s.latest('successLine')).toBeTruthy()
+    expect(Notice).toHaveBeenCalledTimes(1)
+    expect(Notice).toHaveBeenCalledWith(expect.stringContaining('Open the note'), 15000)
+    await s.close()
+  })
+
   test.each([
     ['unclosed list', unfinishedList, 'purpose', 'Preview'],
     ['one sentence', unfinishedList, 'purpose', unfinishedList.slice('## 目的\n\n'.length).replace('手順', '更新')],

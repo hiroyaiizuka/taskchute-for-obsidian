@@ -281,6 +281,7 @@ test("editing a purpose keeps later sections or warns when the fence has no clea
     [`${GOALS}/Trail.md`, "```x```\n```\n# c\n```", "```"],
   ]
   const ambiguous = [
+    { path: `${GOALS}/Example.md`, field: "purpose", lines: note("Draft\n\n```md\n## Success line\n\nOne route\n```") },
     { path: draft, field: "purpose", lines: note("```\nnpm run dev\n``` ここまで") },
     { path: `${GOALS}/Sketch.md`, field: "purpose", lines: note("```\n```x```\n## c\n```") },
     { path: `${GOALS}/Route.md`, field: "successLine", lines: note("```npm run dev```", "Friday", "```\nrun\n``` ここまで") },
@@ -319,6 +320,7 @@ test("editing a purpose keeps later sections or warns when the fence has no clea
     await input.blur()
     await check(failure).toHaveCount(1)
     await check(failure).toBeVisible()
+    await check(failure).toContainText("Open the note")
     await failure.click()
     await check(input).toHaveValue("Trace a path")
     const original = lines.join("\n")
