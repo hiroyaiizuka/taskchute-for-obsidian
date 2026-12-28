@@ -23,6 +23,7 @@ import {
 } from './IssueConfig'
 import { issueFileName, splitIssueName, titlePrefix } from './IssueFileName'
 import { isGoalOfOwnProject, pickOwnLink, type GoalOfProject, type OwnLink } from './IssueLinks'
+import { moveIssue } from './IssueMove'
 import {
   createNumbered,
   folderOf,
@@ -36,6 +37,7 @@ import { listIssueFiles, readIssueNote, type IssueNote } from './IssueNoteReader
 import { hasSection, readSections, sectionsTemplate, writeSection, type SectionKey, type TypeAndHeadings } from './IssueNoteSections'
 import { restoreIssues, trashIssues, type IssueRestoreResult, type IssueTrashBackup } from './IssueTrash'
 import { buildIssueTree, compareIssues, type IssueTree } from './IssueTreeModel'
+import type { IssueMovePlan } from './IssueTreeMove'
 
 /** The goal or project an issue is for. */
 export interface IssueTarget {
@@ -202,6 +204,11 @@ export class IssueRepository {
       }
       return writeSection(content, key, value, heading)
     })
+  }
+
+  /** See {@link moveIssue}. */
+  move(plan: IssueMovePlan): Promise<void> {
+    return moveIssue(this.app, this.folder, plan)
   }
 
   /** See {@link trashIssues}. */
