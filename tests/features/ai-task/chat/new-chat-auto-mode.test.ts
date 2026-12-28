@@ -2754,7 +2754,7 @@ describe('permission choices during recovery', () => {
   const work = { text: 'Work', attachments: [] }
   const planContinue = [{ ...manualContinue[0], mode: 'plan' }]
 
-  async function notifiedPlanAfterManualRefusal() {
+  async function notifiedPlanAfterManualRefusal(withEdits = false) {
     const opened = await openChat('claude', 'right sidebar + menu', { loadInAuto: true })
     const { chat, peer, view } = opened
     chat.send(work)
@@ -2767,6 +2767,9 @@ describe('permission choices during recovery', () => {
     await drawPickers(view)
     openModePicker(view)
     const stale = mockMenu.get('Plan')!
+    if (withEdits) {
+      peer['options'] = [select('mode', 'auto', { default: 'Manual', auto: 'Auto', plan: 'Plan', acceptEdits: 'Accept edits' })]
+    }
     peer.reportMode('plan')
     await drawPickers(view)
     expect(pickerLabels(view)).toContain('Mode: Plan')
@@ -2775,6 +2778,43 @@ describe('permission choices during recovery', () => {
     openModePicker(view)
     return { ...opened, choosePlan: mockMenu.get('Plan')! }
   }
+
+  test.each([
+    ['Auto', 'Plan first'], ['Auto', 'refusal first'], ['Auto', 'late application'],
+    ['Accept edits', 'Plan first'], ['Accept edits', 'refusal first'], ['Accept edits', 'late application'],
+    ['Manual', 'Plan first'], ['Manual', 'refusal first'], ['Auto', 'removed choice'], ['Auto', 'changed mode'],
+  ])('restores the confirmed choice after reselecting Plan and refusing %s (%s)', async (label, order) => {
+    const { chat, peer, peers, view, choosePlan } = await notifiedPlanAfterManualRefusal(label === 'Accept edits')
+    peer.delayNextMode = true
+    choosePlan()
+    await drawPickers(view)
+    peer.rejectNextConfig = true
+    pickMode(view, label)
+    const later = label === 'Auto' ? 'auto' : label === 'Manual' ? 'default' : 'acceptEdits'
+    expect(peer.setConfigCalls.map(({ value }) => value)).toEqual(['auto', 'default', 'plan', later])
+    if (order !== 'late application') peer.applyMode()
+    const refusalFirst = order === 'refusal first' || order === 'late application'
+    if (refusalFirst) peer.releaseRejection()
+    else peer.releaseConfig()
+    await settle()
+    if (order === 'removed choice') {
+      peer['options'] = [select('mode', 'plan', { default: 'Manual', auto: 'Auto' })]
+      peer.reportMode('plan')
+    }
+    if (order === 'changed mode') peer.reportMode('auto')
+    if (order === 'late application') peer.applyMode()
+    if (refusalFirst) peer.releaseConfig()
+    else peer.releaseRejection()
+    await settle()
+    peer.disconnect()
+    await settle()
+    chat.goOn('Continue')
+    await settle()
+    const manual = label === 'Manual' || order === 'removed choice' || order === 'changed mode'
+    expect(peers[1].setConfigCalls).toEqual([{ configId: 'mode', value: manual ? 'default' : 'plan' }])
+    expect(peers[1].prompts).toEqual(manual ? manualContinue : planContinue)
+    expect(chat.queue).toMatchObject([{ text: 'Waiting', isHeld: true }])
+  })
 
   test.each(['confirmed', 'refused', 'disconnected', 'conflict'])(
     'checks a notified Plan chosen after Manual was refused (%s)', async (result) => {

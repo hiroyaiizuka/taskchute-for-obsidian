@@ -48,6 +48,8 @@ interface OpeningMode {
 
 interface ModeChange extends OpeningMode {
   outcome?: 'confirmed' | 'refused'
+  /** The exact Manual restriction still in force while confirming a notified Plan. */
+  replacesManual?: OpeningMode
   /** A later choice can arrive before a refused Plan has finished checking earlier writes. */
   beforePlan?: ModeChange[]
   previous: string | boolean
@@ -707,6 +709,7 @@ export class ChatConversation {
     const earlier = reports.length
     const pick: ModeChange = {
       value, previous, sendFrom: previousPick?.sendFrom, reports, conflict: false,
+      replacesManual: this.manualRefusal === 'checking' && value === 'plan' ? previousRestriction : undefined,
     }
     const restriction = this.canRetryMode(value)
     if (previousPick?.beforePlan && (!restriction || value === 'plan')) {
@@ -753,6 +756,12 @@ export class ChatConversation {
           const applied = new Set(modes.filter((mode) => mode !== undefined))
           if (this.needsModeCheck || applied.has(null) || applied.size > 1) this.modeUnconfirmed = true
           if (priorWrites && !this.openingMode) this.restoreBeforePlan(id, priorWrites, applied)
+          if (refused && (value === 'auto' || value === 'acceptEdits') && !pick.conflict &&
+              previousPick?.replacesManual && previousPick.replacesManual === this.openingMode &&
+              previousPick.outcome === 'confirmed' && applied.has('plan') && this.canRestoreMode(id, 'plan')) {
+            this.wantedSettings.mode = 'plan'
+            this.openingMode = undefined
+          }
           this.holdQueue()
           this.changingMode = undefined
           this.changed()
@@ -779,15 +788,19 @@ export class ChatConversation {
     let value: string | undefined
     if (!writes.length && previous === this.wantedSettings.mode) value = previous
     if (writes.length === 1 && choice.outcome === 'confirmed') value = choice.value
-    const mode = this.options_.find((option) => option.id === id && option.category === 'mode')
-    if (value && !this.modeUnconfirmed && (!applied.size || applied.has(value)) &&
-        !this.pendingModeWrites.size && !this.settingReports.size && mode?.currentValue === value &&
-        choicesOf(mode).some((item) => item.value === value)) {
+    if (value && (!applied.size || applied.has(value)) && this.canRestoreMode(id, value)) {
       this.wantedSettings.mode = value
     } else {
       this.modeUnconfirmed = true
       delete this.wantedSettings.mode
     }
+  }
+
+  private canRestoreMode(id: string, value: string): boolean {
+    const mode = this.options_.find((option) => option.id === id && option.category === 'mode')
+    return !this.modeUnconfirmed && !this.pendingModeWrites.size && !this.settingReports.size &&
+      mode?.currentValue === value &&
+      choicesOf(mode).some((item) => item.value === value)
   }
 
   private async confirmMode(client: AcpClient, id: string, pick: ModeChange, earlier: number, rechecking: boolean): Promise<void> {
