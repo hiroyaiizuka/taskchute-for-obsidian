@@ -618,6 +618,11 @@ export class ChatConversation {
   async setOption(id: string, value: string): Promise<void> {
     const option = this.options_.find((candidate) => candidate.id === id)
     if (option === MANUAL_MODE_OPTION || (option?.category === 'mode' && this.deps.isReplyOnly)) return
+    // A slash-menu retry must use the same pending selection and confirmation as the model picker.
+    if (option?.category === 'model' && this.recoveryModel !== undefined) {
+      if (choicesOf(option).some((choice) => choice.value === value)) this.setWantedSettings({ model: value })
+      return
+    }
     if (option?.category === 'mode') this.modeSelection++
     const client = this.client
     // Sign-in requested by a prompt can still have a live session accepting settings.
@@ -676,6 +681,7 @@ export class ChatConversation {
     try {
       await request
     } catch (error) {
+      this.pendingModeWrites.delete(pick)
       // A refused Plan must not discard a pending Manual choice. A disconnect still needs a Plan retry.
       if (this.openingMode === pick && value === 'plan' && error instanceof AcpRequestError) {
         this.openingMode = previousRestriction
@@ -702,7 +708,6 @@ export class ChatConversation {
       }
       return
     } finally {
-      this.pendingModeWrites.delete(pick)
       this.settingReports.delete(report)
     }
     const settled = this.confirmMode(client, id, pick, earlier, rechecking)
@@ -720,6 +725,8 @@ export class ChatConversation {
       if (index < earlier && this.canRetryMode(value)) repeat = true
       else pick.conflict = true
     }
+    // A successful write is still unresolved on disconnect until competing reports have settled.
+    this.pendingModeWrites.delete(pick)
     if (this.client !== client) return
     const actual = this.options_.find((item) => item.id === id)
     const selected = actual?.currentValue === value && choicesOf(actual).some((choice) => choice.value === value)
@@ -1070,12 +1077,17 @@ export class ChatConversation {
           unavailable = true
         }
         if (this.client !== client) return
-        if (category === 'model' && this.recoveryModel && pick === this.modelPending) {
-          if (client.configOptions.find((entry) => entry.id === next.id)?.currentValue !== next.value) {
-            throw new Error(this.deps.noticeText('modelUnchanged'))
-          }
-          this.recoveryModel = next.value
+      }
+      if (category === 'model' && this.recoveryModel && pick === this.modelPending) {
+        const actual = client.configOptions.find((entry) => entry.category === 'model')
+        // Without a write, nextSetting found a current match. It must belong to the field we display.
+        const matches = next
+          ? actual?.id === next.id && actual.currentValue === next.value
+          : actual && missingSettings([actual], wanted).length === 0
+        if (unavailable || !matches || typeof actual?.currentValue !== 'string') {
+          throw new Error(this.deps.noticeText('modelUnchanged'))
         }
+        this.recoveryModel = actual.currentValue
       }
       if (unavailable) {
         if (pick !== this.modelPending) return

@@ -104,6 +104,7 @@ interface AcpPeerOptions {
   loadInAuto?: boolean
   loadWithoutEdits?: boolean
   loadWithoutMode?: boolean
+  currentOpusId?: string
   history?: string[]
   refuseFirstLoad?: boolean
   modeByModel?: Record<string, string>
@@ -143,6 +144,9 @@ class FakeAcpPeer {
     this.holdNextConfig = config.firstConfig === 'hold'
     this.rejectNextConfig = config.firstConfig === 'refuse'
     this.options = initialOptionsFor(host)
+    if (config.currentOpusId && this.options) {
+      this.options[0] = select('model', config.currentOpusId, { [config.currentOpusId]: 'Opus' })
+    }
     if (config.effort) this.options?.push(select('thought_level', 'low', { low: 'Low', high: 'High' }))
     const mode = this.options?.find((option) => option.category === 'mode')
     if (mode?.type === 'select' && config.noAuto) mode.options = [{ value: 'default', name: 'Manual' }]
@@ -991,6 +995,48 @@ describe('permission recovery after a connection change', () => {
     expect(next.prompts).toEqual(['After', 'Waiting', 'New'].map(manual))
   })
 
+  test('an accepted mode still awaiting a model report survives a later refusal as unconfirmed', async () => {
+    const { chat, peer, peers, view } = await openChat('claude')
+    chat.send({ text: 'Work', attachments: [] })
+    await settle()
+    peer.holdNextConfig = true
+    chat.setWantedSettings({ model: 'opus' })
+    await drawPickers(view)
+    pickMode(view, 'Accept edits')
+    await drawPickers(view)
+    expect(peer.mode).toBe('edits')
+    peer.rejectNextConfig = true
+    pickMode(view, 'Bypass permissions')
+    chat.send({ text: 'Waiting', attachments: [] })
+    peer.releaseRejection()
+    await settle()
+    peer.disconnect()
+    await settle()
+    chat.goOn('Continue')
+    await drawPickers(view)
+    const next = peers[1]
+    expect(next.prompts).toEqual([])
+    expect(next.setConfigCalls).toEqual([{ configId: 'model', value: 'opus' }])
+    expect(pickerLabels(view)).toContain('Mode: Unconfirmed — select again')
+    next['config'].askPermissionOnPrompt = false
+    chat.send({ text: 'New', attachments: [] })
+    chat.sendQueued()
+    next.holdNextConfig = true
+    pickMode(view, 'Manual')
+    peer.releaseConfig()
+    await settle()
+    expect(next.prompts).toEqual([])
+    next.releaseConfig()
+    await settle()
+    chat.send({ text: 'After', attachments: [] })
+    await settle()
+    expect(next.prompts).toEqual([manual('After')])
+    chat.sendQueued()
+    await settle()
+    expect(next.prompts).toEqual(['After', 'Waiting', 'New'].map(manual))
+    expect(next.receivedModels).toEqual(['opus', 'opus', 'opus'])
+  })
+
   test('a pending model alone does not turn a permission refusal into an unknown write', async () => {
     const { chat, peer, peers } = await openChat('claude')
     chat.send({ text: 'Work', attachments: [] })
@@ -1061,6 +1107,120 @@ describe('permission recovery after a connection change', () => {
     expect(peers[4].prompts).toEqual([manual('Continue')])
     const recorded = manager.getRuns()[0].events.flatMap((event) => event.kind === 'user-text' ? [event.text] : [])
     expect(recorded).toEqual(['Work', 'A', 'Next', 'Continue'])
+  })
+
+  async function interruptedWithoutModes(options: AcpPeerOptions = {}) {
+    const { chat, peer, peers } = await openChat('claude', 'right sidebar + menu', {
+      askPermissionOnPrompt: false, loadWithoutMode: true, ...options,
+    })
+    chat.send({ text: 'First', attachments: [] })
+    await settle()
+    peer.disconnect()
+    await settle()
+    await chat.setOption('mode', 'edits')
+    chat.send({ text: 'Waiting', attachments: [] })
+    for (let i = 0; i < 2; i++) {
+      chat.goOn('Continue')
+      await settle()
+      expect(chat.phase.kind).toBe('interrupted')
+    }
+    return { chat, next: peers[2], peers }
+  }
+
+  test.each(['opus', 'opus[1m]'])('an effort-only pick keeps the resolved current model %s', async (currentOpusId) => {
+    const { chat, next, peers } = await interruptedWithoutModes({ effort: true, currentOpusId })
+    chat.setWantedSettings({ model: 'opus', modelSource: 'current', thought_level: 'high', effortSource: 'explicit' })
+    next['config'].loadWithoutMode = false
+    chat.goOn('Continue')
+    await settle()
+    const restored = peers[3]
+    expect(restored.setConfigCalls).toEqual([{ configId: 'thought_level', value: 'high' }])
+    await chat.setOption('mode', 'default')
+    expect(restored.prompts).toEqual([])
+    chat.send({ text: 'Fresh', attachments: [] })
+    await settle()
+    expect(restored.prompts).toEqual([manual('Fresh')])
+    chat.sendQueued()
+    await settle()
+    expect(restored.prompts).toEqual(['Fresh', 'Waiting'].map(manual))
+    expect(restored.receivedModels).toEqual([currentOpusId, currentOpusId])
+  })
+
+  test('a match on another model field cannot confirm the model used for sending', async () => {
+    const { chat, next } = await interruptedWithoutModes({ effort: true })
+    chat.setWantedSettings({ model: 'opus', modelSource: 'current', thought_level: 'high', effortSource: 'explicit' })
+    next['options'] = [
+      select('model', 'sonnet', { sonnet: 'Sonnet' }),
+      { ...select('model', 'opus[1m]', { 'opus[1m]': 'Opus' }), id: 'secondary' },
+      select('thought_level', 'low', { low: 'Low', high: 'High' }),
+    ]
+    next.restoreMode()
+    await settle()
+    await chat.setOption('mode', 'default')
+    chat.send({ text: 'Fresh', attachments: [] })
+    chat.sendQueued()
+    await settle()
+    expect(next.prompts).toEqual([])
+    expect(chat.queue.map(({ text }) => text)).toEqual(['Waiting', 'Fresh'])
+  })
+
+  test.each(['refusal', 'mismatch'])('a slash model pick after %s waits for confirmation', async (failure) => {
+    const { chat, next } = await interruptedWithoutModes()
+    chat.setWantedSettings({ model: 'opus' })
+    next.rejectNextConfig = failure === 'refusal'
+    next.ignoreModel = failure === 'mismatch'
+    next.restoreMode()
+    await settle()
+    expect(next.setConfigCalls).toEqual([{ configId: 'model', value: 'opus' }])
+    if (failure === 'refusal') next.releaseRejection()
+    await settle()
+    await chat.setOption('mode', 'default')
+    next.ignoreModel = false
+    next.holdNextConfig = true
+    void chat.setOption('model', 'opus')
+    await settle()
+    expect(next.setConfigCalls.at(-1)).toEqual({ configId: 'model', value: 'opus' })
+    chat.send({ text: 'Fresh', attachments: [] })
+    chat.sendQueued()
+    await settle()
+    expect(next.prompts).toEqual([])
+    next.releaseConfig()
+    await settle()
+    expect(next.prompts).toEqual([manual('Fresh')])
+    chat.sendQueued()
+    await settle()
+    expect(next.prompts).toEqual(['Fresh', 'Waiting'].map(manual))
+    expect(next.receivedModels).toEqual(['opus', 'opus'])
+  })
+
+  test('an older slash response cannot release a newer model selection', async () => {
+    const { chat, next } = await interruptedWithoutModes()
+    chat.setWantedSettings({ model: 'opus' })
+    next.ignoreModel = true
+    next.restoreMode()
+    await settle()
+    await chat.setOption('mode', 'default')
+    next.ignoreModel = false
+    next.holdNextConfig = true
+    void chat.setOption('model', 'opus')
+    await settle()
+    const releaseOpus = next.releaseConfig
+    void chat.setOption('model', 'sonnet')
+    next.holdNextConfig = true
+    chat.send({ text: 'Fresh', attachments: [] })
+    releaseOpus()
+    await settle()
+    expect(next.setConfigCalls.at(-1)).toEqual({ configId: 'model', value: 'sonnet' })
+    chat.sendQueued()
+    await settle()
+    expect(next.prompts).toEqual([])
+    next.releaseConfig()
+    await settle()
+    expect(next.prompts).toEqual([manual('Fresh')])
+    chat.sendQueued()
+    await settle()
+    expect(next.prompts).toEqual(['Fresh', 'Waiting'].map(manual))
+    expect(next.receivedModels).toEqual(['sonnet', 'sonnet'])
   })
 
   test.each(['success', 'refusal', 'mismatch', 'newer pick'])('checks the pending model on a mode notification (%s)', async (result) => {
