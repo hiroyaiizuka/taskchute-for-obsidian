@@ -117,6 +117,53 @@ test("the menu's Goals lists every goal, nested, and shows the chosen one's fiel
   await expect(parentGoalInput(page.locator(".goals-view__detail-body"))).toHaveValue("Launch the course")
 })
 
+test("editing the purpose preserves every section after code on one line", async ({ obsidian }) => {
+  const { page } = obsidian
+  await setGoals(page)
+  const path = `${GOALS}/Map.md`
+  const original = "Atlas needs a map.\n```npm run dev```"
+  const note = (purpose: string) => [
+    "---", "status: todo", "---",
+    "## Purpose", "", purpose, "",
+    "## Success line", "", "Three trails marked", "",
+    "## Notes", "", "Start at the bridge", "",
+    "## References", "", "Trail guide", "",
+  ]
+  await createNotes(page, {
+    [path]: note(original),
+    [`${GOALS}/Compass.md`]: ["---", "status: todo", "---", ""],
+  })
+  await openGoalScreen(page)
+  const map = page.locator(".goals-view__item", { hasText: "Map" })
+  await map.click()
+  const detail = page.locator(`.goals-view__detail-body[data-goal-path="${path}"]`)
+  const purpose = detail.locator(".goals-view__text--purpose")
+  const success = detail.locator(".goals-view__text--successLine")
+  const check = expect.configure({ soft: true, timeout: 3000 })
+  const checkFields = async (text: string) => {
+    await check(purpose).toHaveValue(text)
+    await check(success).toHaveValue("Three trails marked")
+    await check(detail.locator(".goals-view__text--notes")).toHaveValue("Start at the bridge")
+  }
+  await checkFields(original)
+
+  await purpose.selectText()
+  await purpose.press("ArrowLeft")
+  await purpose.pressSequentially("Team ")
+  await success.click()
+  await check.poll(() => readNote(page, path)).toBe(note("Team " + original).join("\n"))
+
+  const replacement = "Mark the path to the lake."
+  await purpose.fill(replacement)
+  await success.click()
+  await expect.poll(() => readNote(page, path)).toBe(note(replacement).join("\n"))
+
+  await page.locator(".goals-view__item", { hasText: "Compass" }).click()
+  await expect(page.locator(".goals-view__name")).toHaveValue("Compass")
+  await map.click()
+  await checkFields(replacement)
+})
+
 test("changing a field writes the goal note; renaming goes through Obsidian's rename, links included", async ({ obsidian }) => {
   const { page } = obsidian
   await setGoals(page)

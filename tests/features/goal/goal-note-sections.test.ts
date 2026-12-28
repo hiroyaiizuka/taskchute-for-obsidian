@@ -38,3 +38,65 @@ describe('goal note sections (LEV-504)', () => {
     expect(readGoalSections(next).purpose).toBe('受講生を増やす')
   })
 })
+
+describe('code in goal sections', () => {
+  const inline = '```npm run dev```'
+  const block = '```sh\n# example\n```'
+  const fields = { purpose: 'Build', successLine: 'One demo', notes: 'Friday' }
+  const headings = { purpose: 'Purpose', successLine: 'Success line', notes: 'Notes' }
+  function note({ purpose, successLine, notes }: typeof fields): string {
+    return [
+      '---', 'status: todo', '---',
+      '## Purpose', '', purpose, '',
+      '## Success line', '', successLine, '',
+      '## Notes', '', notes, '',
+      '## References', '', 'Guide', '',
+    ].join('\n')
+  }
+
+  const withCode = { ...fields, purpose: 'Build\n' + inline }
+  test.each([
+    ['edit a sentence', withCode, 'purpose', 'Preview\n' + inline],
+    ['replace the purpose', withCode, 'purpose', 'Preview'],
+    ['clear the purpose', withCode, 'purpose', ''],
+    ['update the success line in place', withCode, 'successLine', 'Two demos'],
+    ['keep notes after the success line', { ...fields, successLine: inline }, 'successLine', 'Two demos'],
+    ['keep references after notes', { ...fields, notes: inline }, 'notes', 'Saturday'],
+    ['insert inline code followed by a block', fields, 'purpose', inline + '\n' + block],
+  ] as const)('%s', (_, before, key, value) => {
+    const next = writeGoalSection(note(before), key, value, headings[key])
+    const expected = { ...before, [key]: value }
+    expect(next).toBe(note(expected))
+    expect(readGoalSections(next)).toEqual(expected)
+    expect(readGoalSections(note(before))).toEqual(before)
+  })
+
+  test.each([
+    ['trailing text', inline + ' then preview'],
+    ['four backticks', '`' + inline + '`'],
+    ['one space', ' ' + inline],
+    ['two spaces', '  ' + inline],
+    ['three spaces', '   ' + inline],
+    ['plain text', 'Preview'],
+    ['single backticks', '`npm run dev`'],
+    ['a fenced heading', block],
+    ['inline code inside a fence', '```md\n' + inline + '\n# example\n```'],
+    ['a tilde fence with backticks in its info string', '~~~`md`\n# example\n~~~'],
+  ])('keeps the next section after %s', (_, code) => {
+    const before = { ...fields, purpose: 'Build\n' + code }
+    const expected = { ...before, purpose: 'Preview\n' + code }
+    const next = writeGoalSection(note(before), 'purpose', expected.purpose, 'Purpose')
+    expect(next).toBe(note(expected))
+    expect(readGoalSections(next)).toEqual(expected)
+    expect(readGoalSections(note(before))).toEqual(before)
+  })
+
+  test.each(['```sh', '~~~npm run dev~~~'])('an unclosed %s runs to the end', (marker) => {
+    const purpose = marker + '\n## Success line\n\nExample'
+    const before = '## Purpose\n\n' + purpose + '\n'
+    expect(readGoalSections(before)).toEqual({ purpose, successLine: '', notes: '' })
+    const next = writeGoalSection(before, 'purpose', 'Preview', 'Purpose')
+    expect(next).toBe('## Purpose\n\nPreview\n')
+    expect(readGoalSections(next)).toEqual({ purpose: 'Preview', successLine: '', notes: '' })
+  })
+})

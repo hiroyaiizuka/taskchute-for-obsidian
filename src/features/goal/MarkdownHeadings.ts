@@ -3,7 +3,8 @@
  * code block is code, not a section.
  */
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})/
+// Only backtick fences forbid backticks in the info string.
+const FENCE = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/
 
 /** Per line, whether it sits in a fenced code block (the fences included); an unclosed fence runs to the end. */
 export function fencedLines(lines: readonly string[]): boolean[] {
