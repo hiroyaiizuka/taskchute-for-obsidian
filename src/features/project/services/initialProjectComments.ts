@@ -28,6 +28,8 @@ export async function initializeProjectComments(plugin: TaskChutePluginLike, can
   // The user may have changed the switch while a note was being read.
   if (!canSave() || settings.projectCommentsEnabled !== undefined) return false
   settings.projectCommentsEnabled = enabled
-  await plugin.saveSettings()
+  // The default can go out with the next regular save. A separate startup
+  // write here can still be in flight when Obsidian reloads the window.
+  if (enabled) await plugin.saveSettings()
   return true
 }

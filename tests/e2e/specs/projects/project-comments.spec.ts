@@ -23,11 +23,20 @@ async function change(page: Page, key: "projectCommentsEnabled" | "dayCommentsEn
   const row = (name: string) => preferences.locator(".setting-item").filter({ has: preferences.getByText(name, { exact: true }) })
   await row("Advanced settings").click()
   const name = key === "dayCommentsEnabled" ? "Comments for the day" : "Show comments in the project list"
-  await row(name).locator(".checkbox-container").click()
+  const toggle = row(name).locator(".checkbox-container")
+  await toggle.click()
   await expect.poll(() => page.evaluate(([id, field]) => {
     const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
     return plugin.settings[field]
   }, [PLUGIN_ID, key] as const)).toBe(value)
+  if (value) await expect(toggle).toHaveClass(/is-enabled/)
+  else await expect(toggle).not.toHaveClass(/is-enabled/)
+  if (key === "projectCommentsEnabled") await expect(page.locator(button)).toHaveJSProperty("hidden", !value)
+  // Closing the popout during its redraw can raise "illegal access" even after the setting is saved.
+  await toggle.evaluate(async (el) => {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+    await Promise.all(el.getAnimations({ subtree: true }).map((animation) => animation.finished))
+  })
   await page.evaluate(() => window.app.setting.close())
   if (preferences !== page) await expect.poll(() => preferences.isClosed()).toBe(true)
 }
@@ -91,6 +100,30 @@ test.describe("project comments", () => {
     await change(page, "projectCommentsEnabled", true)
     await toggle.click()
     await expect(page.locator(panel).locator("textarea")).toHaveValue("Draft")
+  })
+})
+
+test.describe("no previous project posts", () => {
+  const previous = {
+    dayCommentsEnabled: true,
+    defaultReminderMinutes: 37,
+    folderNames: { task: "Tasks", log: "Logs", review: "Reviews", project: "Projects", goal: "Goals" },
+  }
+  test.use({ seedVault: { [project]: note, [settings]: JSON.stringify(previous) } })
+
+  test("an unset switch stays off across a restart without a settings write", async ({ obsidian }) => {
+    for (const restart of [false, true]) {
+      if (restart) await obsidian.reopen()
+      const { page, vaultDir } = obsidian
+      await expect.poll(() => page.evaluate((id) => {
+        const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+        return plugin.settings.projectCommentsEnabled
+      }, PLUGIN_ID)).toBe(false)
+      await openProject(page)
+      await expect(page.locator(button)).toHaveJSProperty("hidden", true)
+      expect(await readJsonFile(path.join(vaultDir, settings))).toEqual(previous)
+      expect(fs.readFileSync(path.join(vaultDir, project), "utf8")).toBe(note)
+    }
   })
 })
 

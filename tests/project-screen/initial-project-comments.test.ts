@@ -37,15 +37,17 @@ test('only a project post counts, even when another project cannot be read', asy
 })
 
 test('task comments, instructions and notes outside the folder do not count', async () => {
-  const { start, saved } = vault({ 'Projects/A.md': task, 'Projects/Instructions.md': post, 'Other/B.md': post })
+  const { plugin, start, saved } = vault({ 'Projects/A.md': task, 'Projects/Instructions.md': post, 'Other/B.md': post })
   await start()
-  expect(saved).toEqual([{ dayCommentsEnabled: true, projectCommentsEnabled: false }])
+  expect(plugin.settings.projectCommentsEnabled).toBe(false)
+  expect(saved).toEqual([])
 })
 
 test('never searches the entire vault when the folder is the root', async () => {
-  const { start, saved, cachedRead } = vault({ 'Other/B.md': post }, '/')
+  const { plugin, start, saved, cachedRead } = vault({ 'Other/B.md': post }, '/')
   await start()
-  expect(saved).toEqual([{ dayCommentsEnabled: true, projectCommentsEnabled: false }])
+  expect(plugin.settings.projectCommentsEnabled).toBe(false)
+  expect(saved).toEqual([])
   expect(cachedRead).not.toHaveBeenCalled()
 })
 
