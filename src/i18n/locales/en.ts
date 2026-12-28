@@ -2117,7 +2117,6 @@ export const en = {
       none: "No computer is chosen for the bots to work on.",
     },
     runs: "Last run",
-    runsToday: "Runs today {count} / {limit}",
     saveFailed: "Could not save it.",
     schedule: {
       add: "Add a schedule",

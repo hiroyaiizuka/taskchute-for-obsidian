@@ -248,6 +248,7 @@ export class BotView extends ItemView {
   private setListClosed(closed: boolean): void {
     this.app.saveLocalStorage(COLLAPSED_STORAGE_KEY, closed || null)
     this.bodyEl.toggleClass('is-list-closed', closed)
+    this.bodyEl.querySelector<HTMLElement>(closed ? '.bot-view__open-list' : '.bot-view__close-list')?.focus()
   }
 
   private draw(): void {
@@ -474,11 +475,13 @@ export class BotView extends ItemView {
     const bot = this.shownBot()
     const shown = this.projectPath !== null ? `project:${this.projectPath}` : bot ? `bot:${bot.room}:${this.service.chats.canOpen}` : 'none'
     if (shown !== this.built) {
+      const listFocused = this.mainEl.querySelector('.bot-view__open-list:focus')
       this.leaveMain()
       this.built = shown
       if (this.projectPath !== null) this.buildProject(this.projectPath)
       else if (bot) this.buildBot(bot)
       else this.buildNone()
+      if (listFocused) this.mainEl.querySelector<HTMLElement>('.bot-view__open-list')?.focus()
     }
     if (bot) {
       this.home?.draw(bot)
@@ -546,17 +549,18 @@ export class BotView extends ItemView {
   }
 
   private buildBot(bot: Bot): void {
-    const head = this.mainEl.createDiv({ cls: 'bot-view__bot' })
-    this.openListButton(head)
-    head.createEl('h2', { cls: 'bot-view__bot-name', text: `🤖 ${bot.name}`, attr: { title: bot.name } })
-    iconButton(head, 'more-horizontal', t('bot.more', 'More'), (button) => {
-      // Its name may have been changed since.
-      const current = this.service.store.bots.find(({ id }) => id === bot.id)
-      if (current) openMenuAt(this.botMenu(current), button)
-    })
+    const bar = this.mainEl.createDiv({ cls: 'bot-view__bar' })
+    this.openListButton(bar)
     const columns = this.mainEl.createDiv({ cls: 'bot-view__columns' })
     if (this.service.chats.canOpen) {
-      const chat = this.createChat(this.leaf, { id: bot.id, room: bot.room, drawEnd: (el) => this.drawSideButton(el) })
+      const chat = this.createChat(this.leaf, {
+        id: bot.id,
+        room: bot.room,
+        drawEnd: (end) => {
+          end.parentElement?.prepend(bar)
+          this.drawSideButton(end)
+        },
+      })
       this.chat = chat
       this.mainEl.addClass('is-bot')
       columns.appendChild(chat.containerEl)
@@ -570,7 +574,6 @@ export class BotView extends ItemView {
       if (event.key !== 'Escape' || !this.isDrawerOpen) return
       event.stopPropagation()
       this.toggleSide()
-      this.sideButton?.focus()
     })
     this.showSide()
     this.buildSide(bot)
@@ -593,6 +596,7 @@ export class BotView extends ItemView {
     if (this.isWide) this.app.saveLocalStorage(SIDE_CLOSED_STORAGE_KEY, this.isSideOpen || null)
     else this.isDrawerOpen = !this.isDrawerOpen
     this.showSide()
+    if (!this.isWide && !this.isDrawerOpen) this.sideButton?.focus()
   }
 
   private showSide(): void {
