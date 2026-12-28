@@ -66,7 +66,7 @@ const project = "TaskChute/Project"
 const notes = ["Sample.md", "Other.md"]
 const card = "---\nstatus: todo\n---\n"
 const mac = ["empty", "DS_Store", "ordinary"]
-const linux = ["remember", "unset", "rename", "retry", "arrival", "late", "close", "synthetic", "control", "fresh", "board", "settled"]
+const linux = ["remember", "unset", "rename", "retry", "arrival", "late", "close", "synthetic", "control", "fresh", "board", "settled", "closed-load", "dispose"]
 
 // A second plugin in the disposable vault observes the registered factories.
 // Attach counters before onOpen. Leave the TaskChute bundle byte-for-byte intact.
@@ -75,7 +75,7 @@ const {Plugin} = require("obsidian")
 module.exports = class extends Plugin {
   onload() {
     const {workspace:w,vault:v} = this.app
-    const stats = {order:[],lists:[],saves:[],applied:[],writes:0,checks:[],reconciles:0}
+    const stats = {order:[],lists:[],saves:[],applied:[],writes:0,checks:[],reconciles:0,renameRegistrations:0,renames:[]}
     const p = window.proof = {stats, fault:[], delay:[], hidden:[], release:[],views:{}}
     const mark = name => stats.order.push([name,w.layoutReady === true])
     mark("observer")
@@ -144,6 +144,21 @@ module.exports = class extends Plugin {
           return view
         }
         for (const method of ["loadInitialTasks","reloadTasksAndRestore","loadTasks","renderTaskList","setupEventListeners","handleFileRename"]) count(view,method)
+        count(view.taskListRenderer,"render","todayDraws")
+        const setup = view.setupEventListeners.bind(view)
+        view.setupEventListeners = () => {
+          const on = v.on
+          v.on = function(name,...args) {
+            if (name === "rename") stats.renameRegistrations++
+            return on.call(this,name,...args)
+          }
+          try { return setup() } finally { v.on = on }
+        }
+        const rename = view.handleFileRename.bind(view)
+        view.handleFileRename = (file,oldPath) => {
+          stats.renames.push([oldPath,file.path])
+          return rename(file,oldPath)
+        }
         count(view,"duplicateSelectedTask","keyboardCommand")
         count(view.taskKeyboardController,"initialize","keyboardInit")
         count(view.taskSelectionController,"handleContainerClick","selectionClick")
@@ -322,9 +337,12 @@ for (const scenario of process.platform === "darwin" ? mac : linux) {
         emit("restart-list",{listing:await list()})
         const again = await snapshot("restart")
         const expected = scenario==="ordinary"?"Task":"Tasks"
+        expect.soft(moved.stats.saves.length-first.stats.saves.length).toBe(expected==="Tasks"?1:0)
+        expect.soft(again.stats.saves).toHaveLength(0)
         for (const value of [moved,again]) {
           expect.soft(value.disk.task).toBe(expected)
-          expect.soft(value.rows.length).toBe(expected==="Tasks"?2:0)
+          expect.soft(value.paths[0]).toBe("TaskChute/"+expected)
+          expect.soft(value.rows.sort()).toEqual(expected==="Tasks"?notes.map(n=>task+"s/"+n).sort():[])
         }
         return
       }
@@ -448,14 +466,37 @@ for (const scenario of process.platform === "darwin" ? mac : linux) {
         await snapshot("board-after-write")
         return
       }
-      if (["close","synthetic","control"].includes(scenario)) {
+      if (["close","synthetic","control","closed-load","dispose"].includes(scenario)) {
         await display(page,board)
         await expect(page.locator(".project-board-card__title").first()).toBeVisible()
         await detach(page,today)
         await change(page,{pauseLoad:true})
         await display(page,today,false)
         await page.waitForFunction(()=>(window as any).proof.release.length>0,undefined,{timeout:7000})
-        await snapshot("initial-load-blocked")
+        const blocked = await snapshot("initial-load-blocked")
+        function expectInactive(value:typeof blocked) {
+          for (const field of ["setupEventListeners","keyboardInit","renameRegistrations","todayDraws"]) {
+            expect.soft(value.stats[field],field).toBe(blocked.stats[field])
+          }
+          expect.soft(value.stats.saves).toEqual(blocked.stats.saves)
+          expect.soft(value.disk).toEqual(blocked.disk)
+        }
+        if (scenario==="closed-load" || scenario==="dispose") {
+          if (scenario==="closed-load") await detach(page,today)
+          else await page.evaluate(()=>(window as any).proof.plugin.pathManager.dispose())
+          const stopped = await snapshot("stopped")
+          if (scenario==="closed-load") expect(stopped.stats["close:"+today]).toBe(blocked.stats["close:"+today]+1)
+          else expect(stopped.canVerify).toBe(false)
+          await resume(page)
+          await sleep(1700)
+          const late = await snapshot("late-load")
+          expect(late.stats.loadTasks).toBe(blocked.stats.loadTasks+1)
+          expectInactive(late)
+          await page.evaluate(()=>{window.dispatchEvent(new Event("pageshow"))})
+          await sleep(1200)
+          expectInactive(await snapshot("late-pageshow"))
+          return
+        }
         if (scenario==="close") {
           let dialogs = 0
           page.on("dialog",()=>{dialogs++})
@@ -481,14 +522,20 @@ for (const scenario of process.platform === "darwin" ? mac : linux) {
           await page.evaluate(()=>{window.dispatchEvent(new Event("beforeunload"))})
           await resume(page)
           await sleep(1000)
-          await snapshot("synthetic-leaving")
+          const leaving = await snapshot("synthetic-leaving")
+          expect(leaving.stats.loadTasks).toBe(blocked.stats.loadTasks+1)
+          expectInactive(leaving)
           await page.evaluate(()=>{window.dispatchEvent(new Event("pageshow"))})
         }
         await sleep(1200)
         const after = await snapshot("survived")
+        expect.soft(after.stats.setupEventListeners-blocked.stats.setupEventListeners).toBe(1)
+        expect.soft(after.stats.renameRegistrations-blocked.stats.renameRegistrations).toBe(3)
+        if (scenario==="synthetic") expect.soft(after.stats.todayDraws-blocked.stats.todayDraws).toBe(1)
         const row = taskRow(page,task+"/Sample.md")
+        await expect.soft(row).toBeVisible()
         if (await row.isVisible()) {
-          await row.click({position:{x:3,y:3},timeout:3000}).catch(()=>undefined)
+          await row.click({position:{x:3,y:3},timeout:3000})
           const selected = await row.evaluate(el=>el.classList.contains("keyboard-selected"))
           await page.evaluate(()=>{
             const p = (window as any).proof
@@ -500,8 +547,10 @@ for (const scenario of process.platform === "darwin" ? mac : linux) {
           await page.keyboard.press("Control+Shift+y")
           await sleep(800)
           const keys = await snapshot("after-keys")
-          emit("keystroke",{selected,commands:(keys.stats.keyboardCommand??0)-(after.stats.keyboardCommand??0),
-            visibleDelta:keys.rows.length-after.rows.length,events:keys.stats.keyEvents})
+          const key = {selected,commands:(keys.stats.keyboardCommand??0)-(after.stats.keyboardCommand??0),
+            visibleDelta:keys.rows.length-after.rows.length,events:keys.stats.keyEvents}
+          emit("keystroke",key)
+          expect.soft(key).toEqual({selected:true,commands:1,visibleDelta:1,events:1})
         }
         await rename(task)
         await sleep(2100)
@@ -510,6 +559,10 @@ for (const scenario of process.platform === "darwin" ? mac : linux) {
           reloads:renamed.stats.reloadTasksAndRestore-after.stats.reloadTasksAndRestore,
           renameEvents:(renamed.stats.handleFileRename??0)-(after.stats.handleFileRename??0)})
         expect.soft(after.stats.keyboardInit-first.stats.keyboardInit).toBe(1)
+        const events = renamed.stats.renames.slice(after.stats.renames.length)
+        expect.soft(events.filter(([from,to]:string[])=>from===task && to===task+"s")).toHaveLength(1)
+        expect.soft(renamed.stats.saves.length-after.stats.saves.length).toBe(1)
+        expect.soft(renamed.disk.task).toBe("Tasks")
         expect.soft(renamed.rows).toContain(task+"s/Sample.md")
         await rename(project)
         await saveBoth(true)

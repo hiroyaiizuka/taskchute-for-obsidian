@@ -10,11 +10,11 @@ test "$(id -u)" -ne 0
 node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME||os.homedir()===os.userInfo().homedir||Object.keys(process.env).some(k=>/KEY|TOKEN|SECRET|PASSWORD/i.test(k))) process.exit(1)'
 
 stage=restore
-ref=4da1c487583978a3e367c4ce9197b08926b68c8d
+ref=8697c101cca8ba6c927d46f0f5b0ae98c5b29750
 base=ff5af2b1f7119ca17c88683627a702113e51c410
 pr=192d4876257364a3beecb0e55956619bd500a2a1
-target=452945abb47bfcc2427fbd65fe8b660c25b08acb
-product=a57724a2849a57e03de47f163a527b19de16657a
+target=1dbdcb79398418a4c61d3e792f7b4d68d9c79394
+product=489c11f94bc243c7697c183290affe7b33e4abc4
 test "$(git merge-base "$ref" HEAD)" = "$ref"
 git diff --quiet "$ref" HEAD -- . \
   ':(exclude).github/workflows/tc266-e5055-linux.yml' \
@@ -31,7 +31,7 @@ case "$VARIANT" in
   integration)
     intermediate="$(git merge-tree --write-tree "$base" "$pr")"
     test "$intermediate" = 3fd63cd9db766b6d625f51588e351f6eaa918e53
-    tree=32532c5ada3800ddd3a969d959f149af55f29162
+    tree=3a124889307e46dd1d306a80da4c3d48e68d900b
     restore "$intermediate" "$tree" ;;
   product|macos) tree="$product" ;;
   *) exit 1 ;;
@@ -105,7 +105,7 @@ cp "$root/.github/tc266-e5055-adapter.ts" tests/e2e/specs/log/tc266-e5055-adapte
 stage=listing
 args=(specs/log/tc266-e5055-adapter.spec.ts --workers=1 --retries=0 --timeout=150000 --reporter=list)
 npm run test:e2e -- "${args[@]}" --list >"$HOME/list"
-count=12
+count=14
 if [ "$VARIANT" = macos ]; then count=3; fi
 grep -q "^Total: $count tests in 1 file" "$HOME/list"
 cat "$HOME/list" | tee -a "$TC266_RESULT"

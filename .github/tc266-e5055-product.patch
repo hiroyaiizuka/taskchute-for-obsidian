@@ -102,7 +102,7 @@ index 60e4976b7fd40b299e3e3eefc1894a69c33b0db1..44ff38a39d7a603e97c1690412725580
  
    private schedule(): void {
 diff --git a/src/features/core/views/TaskChuteView.ts b/src/features/core/views/TaskChuteView.ts
-index d80bcc406679851c46b381fac42ba1f520242f39..4d2193d2110139fc6bc63e873dd64eb59c710374 100644
+index d80bcc406679851c46b381fac42ba1f520242f39..ed33391e65ab4d1e5cfb218144726b9d852b9f56 100644
 --- a/src/features/core/views/TaskChuteView.ts
 +++ b/src/features/core/views/TaskChuteView.ts
 @@ -82,6 +82,7 @@ import TaskViewLayout from "@/ui/layout/TaskViewLayout"
@@ -113,15 +113,16 @@ index d80bcc406679851c46b381fac42ba1f520242f39..4d2193d2110139fc6bc63e873dd64eb5
  import { SectionConfigService } from "@/services/SectionConfigService"
  import { normalizeReminderTime } from "@/features/reminder/services/ReminderFrontmatterService"
  import { RecipeService, createRecipeProgressKeyForInstance } from "@/features/recipe/services/RecipeService"
-@@ -325,6 +326,7 @@ export class TaskChuteView
+@@ -325,6 +326,8 @@ export class TaskChuteView
    private pendingReloadAfterBarrier = false
    private pendingFullReloadAfterBarrier = false
    private isClosingOrClosed = false
 +  private retryInitialFolders?: () => Promise<boolean>
++  private initialWatch?: { active: () => boolean; needsRender: boolean }
  
    // Debug helper flag
    // Task Name Validator
-@@ -977,17 +979,23 @@ export class TaskChuteView
+@@ -977,17 +980,23 @@ export class TaskChuteView
      container.empty()
  
      this.setupUI(container)
@@ -150,7 +151,7 @@ index d80bcc406679851c46b381fac42ba1f520242f39..4d2193d2110139fc6bc63e873dd64eb5
  
      // Settle entitlement against the server now that the view is up. Opening
      // the task list is the most common way into the plugin, and this is the
-@@ -998,6 +1006,58 @@ export class TaskChuteView
+@@ -998,6 +1007,72 @@ export class TaskChuteView
      void checkSeatRegistration(this.plugin)
    }
  
@@ -201,15 +202,29 @@ index d80bcc406679851c46b381fac42ba1f520242f39..4d2193d2110139fc6bc63e873dd64eb5
 +        }
 +      }
 +    }
++    // The initial load can finish between beforeunload and a cancelled exit.
++    const initial = { active, needsRender: false }
++    this.initialWatch = initial
++    let loaded = false
++    const startWatching = () => {
++      if (!loaded || !active()) return
++      resumeWatch?.()
++      this.initialWatch = undefined
++      this.setupEventListeners()
++      if (initial.needsRender) this.renderTaskList()
++    }
++    const resumeWatch = paths.onWindowRestored?.(startWatching)
++    if (resumeWatch) this.registerManagedDisposer(resumeWatch)
 +    // During restoration bootstrap already checks both folders. A later open is itself a retry.
 +    if (!restored || !this.retryInitialFolders) await reload()
-+    if (active()) this.setupEventListeners()
++    loaded = true
++    startWatching()
 +  }
 +
    private getContentContainer(): HTMLElement {
      const content = this.containerEl.children.item(1)
      if (!content?.instanceOf(HTMLElement)) {
-@@ -2339,6 +2399,15 @@ export class TaskChuteView
+@@ -2339,6 +2414,15 @@ export class TaskChuteView
    public async reloadTasksAndRestore(
      options: { runBoundaryCheck?: boolean; clearDayStateCache?: DayStateCacheClearMode; queueIfInProgress?: boolean } = {},
    ): Promise<void> {
@@ -225,7 +240,18 @@ index d80bcc406679851c46b381fac42ba1f520242f39..4d2193d2110139fc6bc63e873dd64eb5
      await this.taskReloadCoordinator.reloadTasksAndRestore(options)
    }
  
-@@ -4561,6 +4630,12 @@ export class TaskChuteView
+@@ -2851,6 +2935,10 @@ export class TaskChuteView
+   }
+ 
+   renderTaskList(): void {
++    if (this.initialWatch) {
++      this.initialWatch.needsRender = !this.initialWatch.active()
++      if (this.initialWatch.needsRender) return
++    }
+     chatScreenChanged(this.app)
+     // Rebuilding replaces the comment inputs; keep the one being typed in.
+     preserveCommentFocus(this.taskListElement?.closest<HTMLElement>(".taskchute-view-root"), () => {
+@@ -4561,6 +4649,12 @@ export class TaskChuteView
          this.plugin.pathManager.peekGroupFolderPath
            ? this.plugin.pathManager.peekGroupFolderPath("task")
            : this.plugin.pathManager.getTaskFolderPath(),
@@ -274,7 +300,7 @@ index b791960e032876b7d049343c6c3985cc6fcdb7fa..60462b667650ea4a7be998190e684eae
          console.warn('[ExecutionLogService] Failed to reconcile logs', error);
        })
 diff --git a/src/services/PathService.ts b/src/services/PathService.ts
-index a01922b1917d3e7680da8fbfa52171ef8ef0b12d..5328af117d93a29b06a7c1b541a4a794c38766d5 100644
+index a01922b1917d3e7680da8fbfa52171ef8ef0b12d..c33baf2059d85c5aac55f298630056a761bcdef8 100644
 --- a/src/services/PathService.ts
 +++ b/src/services/PathService.ts
 @@ -1,5 +1,6 @@
@@ -387,7 +413,7 @@ index a01922b1917d3e7680da8fbfa52171ef8ef0b12d..5328af117d93a29b06a7c1b541a4a794
        this.rememberFolderName(kind, decision.name);
      }
      return this.join(group, decision.name);
-@@ -158,16 +173,89 @@ export class PathService {
+@@ -158,16 +173,92 @@ export class PathService {
  
    /** <base>/TaskChute/<Task|Tasks, …>, whichever this vault uses. Throws when held awaiting choice. */
    getGroupFolderPath(kind: FolderKind): string {
@@ -429,7 +455,10 @@ index a01922b1917d3e7680da8fbfa52171ef8ef0b12d..5328af117d93a29b06a7c1b541a4a794
 +    if (indexed.filled) return indexed;
 +    try {
 +      const { files, folders } = await this.plugin.app.vault.adapter.list(path);
-+      return { exists: true, filled: (files?.length ?? 0) + (folders?.length ?? 0) > 0 };
++      // Finder can leave this file behind after every note has moved.
++      const finderFile = `${path}/.DS_Store`;
++      const filled = (folders?.length ?? 0) > 0 || (files?.some(file => file !== finderFile && file !== '.DS_Store') ?? false);
++      return { exists: true, filled };
 +    } catch (error) {
 +      const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
 +      const missing = code === undefined
@@ -485,7 +514,7 @@ index a01922b1917d3e7680da8fbfa52171ef8ef0b12d..5328af117d93a29b06a7c1b541a4a794
    }
  
    /** Subscribes to explicit folder choices committed by the user. */
-@@ -233,11 +321,14 @@ export class PathService {
+@@ -233,11 +324,14 @@ export class PathService {
      name: string,
      beforeSave?: (chosenPath: string) => (() => void) | void,
    ): Promise<string> {
@@ -501,7 +530,7 @@ index a01922b1917d3e7680da8fbfa52171ef8ef0b12d..5328af117d93a29b06a7c1b541a4a794
      const hadEntry = Boolean(
        this.plugin.settings.folderNames &&
          Object.prototype.hasOwnProperty.call(this.plugin.settings.folderNames, kind),
-@@ -253,6 +344,7 @@ export class PathService {
+@@ -253,6 +347,7 @@ export class PathService {
        finish(true);
      } catch (error) {
        finish(false);
@@ -509,7 +538,7 @@ index a01922b1917d3e7680da8fbfa52171ef8ef0b12d..5328af117d93a29b06a7c1b541a4a794
        rollbackExtra?.();
        if (this.plugin.settings.folderNames?.[kind] === name) {
          const next = { ...this.plugin.settings.folderNames };
-@@ -265,6 +357,7 @@ export class PathService {
+@@ -265,6 +360,7 @@ export class PathService {
        }
        throw error;
      }
@@ -517,7 +546,7 @@ index a01922b1917d3e7680da8fbfa52171ef8ef0b12d..5328af117d93a29b06a7c1b541a4a794
      for (const listener of this.chosenListeners) {
        try {
          listener(kind, chosenPath);
-@@ -292,9 +385,14 @@ export class PathService {
+@@ -292,9 +388,14 @@ export class PathService {
        return null;
      }
  
@@ -533,7 +562,7 @@ index a01922b1917d3e7680da8fbfa52171ef8ef0b12d..5328af117d93a29b06a7c1b541a4a794
  
      const existing = this.pendingChoices.get(kind);
      if (existing) return existing;
-@@ -383,6 +481,8 @@ export class PathService {
+@@ -383,6 +484,8 @@ export class PathService {
      if (this.flushTimer !== null) window.clearTimeout(this.flushTimer);
      this.flushTimer = null;
      this.chosenListeners.clear();
@@ -646,7 +675,7 @@ index 4ba238f06961459e5cd145f4dbfcd6a581db47e8..aa0342dab3ec19a837adde3bac282339
      this.cancelCardDrag()
      this.containerEl.empty()
 diff --git a/tests/settings/storage-paths.test.ts b/tests/settings/storage-paths.test.ts
-index e745d6c55aacd0add089d08552ff63397ee3f0a4..7ccc0dd91ae833e8d86449c985ce09511bac50cb 100644
+index e745d6c55aacd0add089d08552ff63397ee3f0a4..735ab44e0fe8619fb4c80f792ae064051f3a1db8 100644
 --- a/tests/settings/storage-paths.test.ts
 +++ b/tests/settings/storage-paths.test.ts
 @@ -7,8 +7,11 @@ import { TaskReuseService } from '@/features/core/services/TaskReuseService'
@@ -669,7 +698,7 @@ index e745d6c55aacd0add089d08552ff63397ee3f0a4..7ccc0dd91ae833e8d86449c985ce0951
  import { ProjectFolderUnsetError, type TaskChutePluginLike, type TaskChuteSettings, type TaskInstance } from '@/types'
  import type { Plugin, WorkspaceLeaf } from 'obsidian'
  
-@@ -151,6 +155,647 @@ function trustedInput(type: 'keydown' | 'pointerdown'): Event {
+@@ -151,6 +155,776 @@ function trustedInput(type: 'keydown' | 'pointerdown'): Event {
    return Object.assign(new Event(type, { bubbles: true }), { __trusted: true })
  }
  
@@ -1197,7 +1226,7 @@ index e745d6c55aacd0add089d08552ff63397ee3f0a4..7ccc0dd91ae833e8d86449c985ce0951
 +      }
 +      return target
 +    }
-+    return { ...fixture, chosen, reconcile, reload, layout, view, path, changeFolder }
++    return { ...fixture, chosen, reconcile, reload, layout, view, path, changeFolder, renamed }
 +  }
 +
 +  test.each<[string, boolean]>([
@@ -1217,6 +1246,73 @@ index e745d6c55aacd0add089d08552ff63397ee3f0a4..7ccc0dd91ae833e8d86449c985ce0951
 +    expect(saveSettings).toHaveBeenCalledTimes(1)
 +    expect(chosen).not.toHaveBeenCalled()
 +    await TaskChuteView.prototype.onClose.call(view)
++  })
++
++  test('Today follows two moved notes when only .DS_Store remains in Task', async () => {
++    const { view, layout, path, files, folders, list, settings, saveSettings, chosen } = await openBeforeLayout(true)
++    const original = [path, 'TaskChute/Task/Second.md']
++    files[original[1]] = files[path]
++    await layout()
++    expect(view.taskInstances.map(row => row.task.path).sort()).toEqual(original)
++
++    folders['TaskChute/Tasks'] = 0
++    const moved = ['TaskChute/Tasks/Restored.md', 'TaskChute/Tasks/Second.md']
++    original.forEach((source, index) => {
++      files[moved[index]] = files[source]
++      delete files[source]
++    })
++    list.mockResolvedValueOnce({ files: ['TaskChute/Task/.DS_Store'], folders: [] })
++    await view.reloadTasksAndRestore()
++    await jest.advanceTimersByTimeAsync(2000)
++    expect(list).toHaveBeenCalledWith('TaskChute/Task')
++    expect(view.taskInstances.map(row => row.task.path).sort()).toEqual(moved)
++    expect(settings.folderNames?.task).toBe('Tasks')
++    expect(saveSettings).toHaveBeenCalledTimes(1)
++    expect(chosen).not.toHaveBeenCalled()
++    await TaskChuteView.prototype.onClose.call(view)
++  })
++
++  test.each<[string[], string[], string]>([
++    [[], [], 'Tasks'],
++    [['readme.md'], [], 'Task'],
++    [['.DS_Store', 'readme.md'], [], 'Task'],
++    [['.hidden'], [], 'Task'],
++    [['.DS_Store.bak'], [], 'Task'],
++    [['.ds_store'], [], 'Task'],
++    [['sub/.DS_Store'], [], 'Task'],
++    [[], ['.DS_Store'], 'Task'],
++  ])('checks files %j and directories %j before switching to %s', async (files, folders, expected) => {
++    const { plugin, pm, settings, saveSettings } = makePathService(
++      { folderNames: { task: 'Task' } }, { 'TaskChute/Task': 0, 'TaskChute/Tasks': 2 },
++    )
++    plugin.app.vault.adapter.list = async path => ({
++      files: files.map(file => path + '/' + file),
++      folders: folders.map(folder => path + '/' + folder),
++    })
++    await expect(pm.verifyGroupFolderPath('task')).resolves.toBe('TaskChute/' + expected)
++    expect(pm.getTaskFolderPath()).toBe('TaskChute/' + expected)
++    expect(settings.folderNames?.task).toBe(expected)
++    await pm.flushRememberedFolderNames()
++    expect(saveSettings).toHaveBeenCalledTimes(expected === 'Tasks' ? 1 : 0)
++  })
++
++  test('a failed listing holds the switch and a later .DS_Store result respects a manual choice', async () => {
++    const { pm, list, settings, saveSettings } = listedVault(
++      { 'TaskChute/Task': 0, 'TaskChute/Tasks': 2 }, { folderNames: { task: 'Task' } },
++    )
++    list.mockRejectedValueOnce({ code: 'EIO' })
++    await expect(pm.verifyGroupFolderPath('task')).resolves.toBeNull()
++    await pm.flushRememberedFolderNames()
++    expect(settings.folderNames?.task).toBe('Task')
++    expect(saveSettings).not.toHaveBeenCalled()
++
++    list.mockResolvedValueOnce({ files: ['TaskChute/Task/.DS_Store'], folders: [] })
++    const pending = pm.verifyGroupFolderPath('task')
++    await pm.chooseFolderName('task', 'Task')
++    await expect(pending).resolves.toBe('TaskChute/Task')
++    expect(pm.getTaskFolderPath()).toBe('TaskChute/Task')
++    await pm.flushRememberedFolderNames()
++    expect(saveSettings).toHaveBeenCalledTimes(1)
 +  })
 +
 +  test('Today holds a failed rename check and retries on the next reload', async () => {
@@ -1270,6 +1366,68 @@ index e745d6c55aacd0add089d08552ff63397ee3f0a4..7ccc0dd91ae833e8d86449c985ce0951
 +    expect(reconcile).toHaveBeenCalledTimes(1)
 +    expect(saveSettings).toHaveBeenCalledTimes(1)
 +    await TaskChuteView.prototype.onClose.call(view)
++  })
++
++  async function pauseInitialLoad() {
++    const fixture = await openBeforeLayout(true)
++    const { view, layout } = fixture
++    view.renderTaskList = TaskChuteView.prototype.renderTaskList
++    const draw = jest.spyOn(view.taskListRenderer, 'render').mockImplementation(() => {})
++    const load = view.loadTasks.bind(view)
++    let release!: () => void
++    const gate = new Promise<void>(resolve => { release = resolve })
++    const loading = jest.spyOn(view, 'loadTasks').mockImplementationOnce(async options => {
++      await gate
++      await load(options)
++    })
++    const ready = layout()
++    expect(loading).toHaveBeenCalledTimes(1)
++    return { ...fixture, draw, release, ready }
++  }
++
++  test.each([false, true])('Today watches renames once after the initial load (interrupted: %s)', async interrupted => {
++    const { view, renamed, draw, reload, ready, release, changeFolder, saveSettings } = await pauseInitialLoad()
++    if (interrupted) window.dispatchEvent(new Event('beforeunload'))
++    release()
++    await ready
++    if (interrupted) {
++      expect(renamed).toHaveLength(0)
++      window.dispatchEvent(new Event('pageshow'))
++      expect(renamed).toHaveLength(3)
++      expect(draw).toHaveBeenCalledTimes(1)
++    }
++    window.dispatchEvent(new Event('beforeunload'))
++    window.dispatchEvent(new Event('pageshow'))
++    window.dispatchEvent(new Event('pageshow'))
++    expect(renamed).toHaveLength(3)
++    expect(draw).toHaveBeenCalled()
++    expect(reload).toHaveBeenCalledTimes(1)
++    expect(saveSettings).not.toHaveBeenCalled()
++    reload.mockClear()
++    const target = changeFolder()
++    await jest.advanceTimersByTimeAsync(2000)
++    await view.taskReloadCoordinator.settled()
++    expect(reload).toHaveBeenCalledTimes(1)
++    expect(view.taskInstances.map(row => row.task.path)).toEqual([target])
++    expect(saveSettings).toHaveBeenCalledTimes(1)
++    await TaskChuteView.prototype.onClose.call(view)
++  })
++
++  test.each(['leaving', 'close', 'dispose'])('a late initial load does not watch, draw or save after %s', async action => {
++    const { pm, view, renamed, draw, ready, release, saveSettings } = await pauseInitialLoad()
++    if (action === 'close') await TaskChuteView.prototype.onClose.call(view)
++    else if (action === 'dispose') pm.dispose()
++    else window.dispatchEvent(new Event('beforeunload'))
++    release()
++    await ready
++    await jest.advanceTimersByTimeAsync(3000)
++    expect(renamed).toHaveLength(0)
++    expect(draw).not.toHaveBeenCalled()
++    expect(saveSettings).not.toHaveBeenCalled()
++    if (action !== 'close') await TaskChuteView.prototype.onClose.call(view)
++    window.dispatchEvent(new Event('pageshow'))
++    expect(renamed).toHaveLength(0)
++    expect(draw).not.toHaveBeenCalled()
 +  })
 +
 +  test.each([false, true])('restores Today once after layout (remembered: %s)', async remembered => {
