@@ -24,11 +24,11 @@ import {
 } from '../acp/AcpClient'
 import { AcpRequestError } from '../acp/AcpConnection'
 import { isAcpReady, type AcpSetupItem } from '../acp/acpSetup'
-import { getAcpAgent, type AcpLaunch } from '../acp/acpAgents'
+import { getAcpAgent, MANUAL_MODE_OPTION, type AcpLaunch } from '../acp/acpAgents'
 import type { AiStreamEvent, AiTaskHost } from '../types'
 import type { AiRunExitOutcome, AiRunProcessHandle } from '../services/dispatchers/Dispatcher'
 import { ChatTranscript, addEvents, type ChatAttachment, type ChatItem } from './ChatTranscript'
-import { missingSettings, nextSetting, type ChatLaunchSettings, type ChatSettingCategory } from './chatLaunchSettings'
+import { choicesOf, missingSettings, nextSetting, type ChatLaunchSettings, type ChatSettingCategory } from './chatLaunchSettings'
 import { unseen } from './unseen'
 
 type SettingSource = 'explicit' | 'current' | 'saved' | 'task'
@@ -163,6 +163,9 @@ export class ChatConversation {
   private steered: { texts: string[]; stopped?: true; isHeld?: true } = { texts: [] }
   private commands_: readonly AvailableCommand[] | null = null
   private options_: readonly SessionConfigOption[] = []
+  private openingMode?: { value: string; result?: Promise<void | { error: unknown }> }
+  /** Only the latest live mode request can release a send deferred by this choice. */
+  private changingMode?: { value: string; sendFrom?: number }
   /** Answers of the questions that are open, by the item that shows them. */
   private readonly questions = new Map<number, (outcome: RequestPermissionOutcome) => void>()
   /** The history is on screen already while a conversation is opened again. */
@@ -221,7 +224,16 @@ export class ChatConversation {
 
   /** What the user can choose: not the mode, where it may only answer. */
   get options(): readonly SessionConfigOption[] {
-    return this.deps.isReplyOnly ? this.options_.filter(({ category }) => category !== 'mode') : this.options_
+    if (this.deps.isReplyOnly) return this.options_.filter(({ category }) => category !== 'mode')
+    // The picker suppresses a repeat of the displayed value while the requested mode is being applied.
+    const restoring = this.phase_.kind === 'opening' || this.phase_.kind === 'interrupted' ||
+      (this.phase_.kind === 'signIn' && this.phase_.state === 'checking')
+    const mode = this.changingMode?.value ?? (restoring ? this.openingSettings.mode : undefined)
+    if (!mode) return this.options_
+    return this.options_.map((option) => {
+      if (option.category !== 'mode' || option.type !== 'select' || option === MANUAL_MODE_OPTION) return option
+      return choicesOf(option).some(({ value }) => value === mode) ? { ...option, currentValue: mode } : option
+    })
   }
 
   /** Whether it waits for the user: a question, a sign-in, or something to install. */
@@ -266,17 +278,18 @@ export class ChatConversation {
   send(draft: ChatDraft): void {
     if (this.ended || (draft.text.trim().length === 0 && draft.attachments.length === 0)) return
     this.deps.onUsed?.()
-    if (this.phase_.kind === 'idle' && this.client && !this.changingModel) {
+    if (this.phase_.kind === 'idle' && this.client && !this.changingModel && !this.changingMode) {
       this.show(draft)
       void this.run(draft)
       return
     }
     // The first one goes out as soon as the agent is there: it is part of the chat already.
-    if (this.phase_.kind === 'opening' && this.deps.sessionId !== undefined && !this.queueFirst && !this.unsent && this.queue_.length === 0) {
+    if (this.phase_.kind === 'opening' && !this.openingMode && this.deps.sessionId !== undefined && !this.queueFirst && !this.unsent && this.queue_.length === 0) {
       this.unsent = draft
       this.show(draft)
       return
     }
+    if (this.phase_.kind === 'idle' && this.changingMode) this.changingMode.sendFrom ??= this.nextDraftId
     if (this.phase_.kind === 'idle' && this.changingModel) this.changingModel.sendFrom ??= this.nextDraftId
     this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++, isHeld: false }]
     this.changed()
@@ -305,6 +318,10 @@ export class ChatConversation {
 
   private sendNext(fromId = 0): void {
     if (this.phase_.kind !== 'idle' || !this.client) return
+    if (this.changingMode) {
+      this.changingMode.sendFrom = fromId
+      return
+    }
     if (this.changingModel) {
       this.changingModel.sendFrom = fromId
       return
@@ -361,7 +378,7 @@ export class ChatConversation {
 
   /** Whether a waiting message can go out while the agent works. A command runs only by itself. */
   canSendNow(draft: ChatDraft): boolean {
-    return this.phase_.kind === 'working' && this.client?.canSteer === true && !this.isCommand(draft)
+    return !this.changingMode && this.phase_.kind === 'working' && this.client?.canSteer === true && !this.isCommand(draft)
   }
 
   /** Hands a waiting message to the agent without stopping it. */
@@ -473,8 +490,53 @@ export class ChatConversation {
 
   async setOption(id: string, value: string): Promise<void> {
     const option = this.options_.find((candidate) => candidate.id === id)
+    if (option === MANUAL_MODE_OPTION || (option?.category === 'mode' && this.deps.isReplyOnly)) return
+    const client = this.client
+    if (option?.category === 'mode' && this.phase_.kind !== 'idle' && this.phase_.kind !== 'working') {
+      if (this.ended) return
+      // A model may still be loading. Replace the old choice before restoration can send it.
+      const result = client?.currentSessionId
+        ? client.setConfigOption(id, value).catch((error: unknown) => ({ error }))
+        : undefined
+      this.openingMode = { value, result }
+      this.changed()
+      await result
+      return
+    }
+    if (option?.category === 'mode' && client) {
+      const pick = { value, sendFrom: this.changingMode?.sendFrom }
+      this.changingMode = pick
+      // A failed or interrupted restriction must be checked again before Continue.
+      if (this.canRetryMode(value)) this.openingMode = pick
+      this.changed()
+      try {
+        await client.setConfigOption(id, value)
+      } catch (error) {
+        if (this.changingMode !== pick) return
+        this.changingMode = undefined
+        this.holdQueue()
+        this.addError(error)
+        return
+      }
+      if (this.client !== client) return
+      const confirmed = this.options_.find((item) => item.id === id)?.currentValue === value
+      // An earlier success can survive a later refusal, but cannot release a waiting message.
+      if (confirmed && (this.changingMode === pick || this.openingMode === pick)) {
+        this.wantedSettings.mode = value
+        this.openingMode = undefined
+      }
+      if (this.changingMode !== pick) return
+      this.changingMode = undefined
+      if (!confirmed) {
+        this.holdQueue()
+        return
+      }
+      if (pick.sendFrom !== undefined) this.sendNext(pick.sendFrom)
+      this.changed()
+      return
+    }
     try {
-      await this.client?.setConfigOption(id, value)
+      await client?.setConfigOption(id, value)
       // Kept for when the agent has to be started again.
       const category = option?.category
       if (category === 'model' || category === 'thought_level' || category === 'mode') {
@@ -573,6 +635,7 @@ export class ChatConversation {
       } while (current() && this.modelPending)
     } catch (error) {
       if (!current()) return
+      if (this.openingMode) this.holdQueue()
       if (error instanceof AcpAuthRequiredError) {
         this.askSignIn(error, checkingSignIn)
       } else if (error instanceof AcpRequestError && this.client?.isRunning) {
@@ -609,9 +672,14 @@ export class ChatConversation {
     if (this.generation !== generation || this.ended) return
     const events: AcpClientEvents = {
       onUpdate: (update) => this.receive(client, update),
-      onConfig: (options) => {
+      onConfig: (options, changedMode) => {
         if (this.client !== client) return
         this.options_ = options
+        // Only a live agent's change supersedes the requested mode, never the opening snapshot.
+        const live = this.phase_.kind === 'idle' || this.phase_.kind === 'working'
+        if (live && !this.deps.isReplyOnly && this.wantedSettings.mode !== undefined && changedMode !== undefined) {
+          this.wantedSettings = { ...this.wantedSettings, mode: changedMode }
+        }
         this.changed()
       },
       onPermission: (request, signal) => this.ask(client, request, signal),
@@ -651,7 +719,8 @@ export class ChatConversation {
     this.muted = known
     this.replay = replay
     try {
-      const { replayed } = await client.resumeSession(this.sessionId_, meta)
+      const keepManualMode = this.deps.settings?.mode === undefined && this.options_.includes(MANUAL_MODE_OPTION)
+      const { replayed } = await client.resumeSession(this.sessionId_, meta, keepManualMode)
       if (this.client !== client) return
       if (replay) {
         this.transcript = replay
@@ -680,6 +749,15 @@ export class ChatConversation {
     this.transcript.replace(now)
     if (this.unsent) this.place(this.unsent)
     this.changed()
+  }
+
+  private canRetryMode(value: string): boolean {
+    const agent = getAcpAgent(this.host)
+    return value === agent.replyOnly?.mode || (value === agent.modes?.manual && this.wantedSettings.mode !== agent.replyOnly?.mode)
+  }
+
+  private get openingSettings(): ChatLaunchSettings {
+    return this.openingMode ? { ...this.wantedSettings, mode: this.openingMode.value } : this.wantedSettings
   }
 
   /** Only remember successful changes. A new model can replace the list of efforts. */
@@ -742,9 +820,10 @@ export class ChatConversation {
     }
     if (!opening) return
     const refused = new Set<ChatSettingCategory>()
-    let next = nextSetting(client.configOptions, this.wantedSettings, tried)
+    let next = nextSetting(client.configOptions, this.openingSettings, tried)
     while (next && this.client === client) {
       tried.add(next.category)
+      if (next.category === 'mode' && this.openingMode?.result) break
       try {
         await client.setConfigOption(next.id, next.value)
       } catch (error) {
@@ -753,13 +832,32 @@ export class ChatConversation {
       }
       // A later pick needs a fresh pass, even for a category already tried.
       if (this.modelPending) return
-      next = nextSetting(client.configOptions, this.wantedSettings, tried)
+      next = nextSetting(client.configOptions, this.openingSettings, tried)
     }
     if (this.client !== client) return
     const missing = new Set([
       ...refused,
-      ...missingSettings(client.configOptions, this.wantedSettings).filter((category) => !tried.has(category)),
+      ...missingSettings(client.configOptions, this.openingSettings).filter((category) => !tried.has(category)),
     ])
+    // Continue must use the last explicit choice, including one made during a settings RPC.
+    while (this.openingMode) {
+      const pick = this.openingMode
+      const failure = await pick.result
+      if (this.client !== client) return
+      if (pick !== this.openingMode) continue
+      if (failure) throw failure.error
+      const mode = client.configOptions.find((option) => option.category === 'mode')
+      if (mode === MANUAL_MODE_OPTION || mode?.currentValue !== pick.value) {
+        this.addNotice({ missing: 'mode' })
+        this.holdQueue()
+        this.leaveClient()
+        this.setPhase({ kind: 'interrupted', message: '' })
+        return
+      }
+      missing.delete('mode')
+      this.wantedSettings.mode = pick.value
+      this.openingMode = undefined
+    }
     if (this.deps.isReplyOnly && missing.has('mode')) throw new Error('The agent cannot be kept from changing files')
     for (const category of missing) this.addNotice({ missing: category })
     // Said once, not each time the agent is started again.
@@ -998,9 +1096,18 @@ export class ChatConversation {
 
   private leaveClient(): void {
     this.generation += 1
-    this.changingModel = false
     const { client } = this
     this.client = null
+    if (this.changingMode || this.changingModel) {
+      this.changingModel = false
+      this.changingMode = undefined
+      this.holdQueue()
+    }
+    if (client && !this.deps.isReplyOnly) {
+      // A new connection must confirm the restriction even if the old one already did.
+      const value = [this.openingMode?.value, this.wantedSettings.mode].find((mode) => mode && this.canRetryMode(mode))
+      this.openingMode = value ? { value } : undefined
+    }
     client?.stop()
   }
 
