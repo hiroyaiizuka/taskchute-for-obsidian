@@ -1,4 +1,4 @@
-name: Verify LEV-813 drafts
+name: Verify LEV-813 with release
 on:
   push:
     branches: [verify/lev-813-bot-item-card]
@@ -11,69 +11,26 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 009bd35c475761187e304c53392a042efd31a745
+          ref: 5b4cbebff9ef32ae7df50e613bd31f65f943b010
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: npm
-      - name: Check both item card scenarios on Linux Obsidian
+      - name: Check the exact merge parents and only the two card cases
         run: |
           set -euo pipefail
-          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "5b4cbebff9ef32ae7df50e613bd31f65f943b010"
+          git -c user.name=Verification -c user.email=verification@example.invalid merge --no-ff --no-commit 009bd35c475761187e304c53392a042efd31a745
+          git rev-parse HEAD MERGE_HEAD
+          test "$(git rev-parse MERGE_HEAD)" = "009bd35c475761187e304c53392a042efd31a745"
+          git write-tree
+          git diff --cached --stat
           sudo apt-get update -qq
-          sudo apt-get install -y xvfb xauth python3-pil
+          sudo apt-get install -y xvfb xauth
           npm ci
           spec=specs/bots/reply-on-item-card.spec.ts
           npx playwright test -c tests/e2e "$spec" --list --reporter=list | tee "$RUNNER_TEMP/list.txt"
           grep -q 'Total: 2 tests in 1 file' "$RUNNER_TEMP/list.txt"
           xvfb-run -a npm run test:e2e -- "$spec"
-      - name: Record the return to each draft and the result of sending
-        run: |
-          set -euo pipefail
-          mkdir evidence frames
-          python3 - <<'PY'
-          from pathlib import Path
-          f = Path('tests/e2e/specs/bots/reply-on-item-card.spec.ts')
-          source = f.read_text()
-          start = source.index('  test("the draft returns only')
-          prefix, case = source[:start], source[start:]
-          markers = [
-            '    await question.click()',
-            '    await input.fill(draft)',
-            '    await side.locator(\'[data-tab="memo"]\').click()',
-            '    await side.locator(\'[data-tab="home"]\').click()',
-            '    await side.locator(".tc-bot-item-card__back").click()',
-            '    await expect.soft(input).toHaveValue',
-            '    await input.fill("Monday morning")',
-            '    await openBot("Course site")\n    await question.click()\n    await expect(input).toHaveValue(draft)',
-            '    await side.locator(".tc-bot-item-card__send").click()',
-            '    await openBot("Newsletter")\n    await question.click()\n    await expect(input).toHaveValue("Monday morning")',
-            '    await expect(input).toHaveValue("Monday morning")',
-            '    await expect(side.locator(".tc-bot-item-card__turn.is-user"))',
-          ]
-          for i, marker in enumerate(markers):
-              assert marker in case, marker
-              capture = '    await view.screenshot({ path: "frames/%02d.png" })\n' % i
-              if i == 8:
-                  capture += '    await side.screenshot({ path: "evidence/after.png" })\n'
-              case = case.replace(marker, capture + marker, 1)
-          f.write_text(prefix + case)
-          PY
-          spec=specs/bots/reply-on-item-card.spec.ts
-          npx playwright test -c tests/e2e "$spec" -g 'the draft returns only' --list --reporter=list | tee "$RUNNER_TEMP/list.txt"
-          grep -q 'Total: 1 test in 1 file' "$RUNNER_TEMP/list.txt"
-          TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e -- "$spec" -g 'the draft returns only'
-          /usr/bin/python3 - <<'PY'
-          from PIL import Image
-          from pathlib import Path
-          frames = [Image.open(p).convert("RGB") for p in sorted(Path('frames').glob('*.png'))]
-          assert len(frames) == 12
-          frames[0].save('evidence/operation.gif', save_all=True, append_images=frames[1:], duration=[1000,900,1400,900,1100,1500,1000,1500,1900,1900,1600,1800], loop=0)
-          PY
-          sha256sum evidence/*
-      - uses: actions/upload-artifact@v4
-        with:
-          name: drafts
-          path: evidence/
-          if-no-files-found: error
