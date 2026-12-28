@@ -6,7 +6,7 @@ const pending = new WeakMap<TFile, Map<GoalSectionKey, GoalSectionEdits>>()
 /** Panels opened during a save share its queue and the revision it commits. */
 export class GoalSectionEdits {
   private tail = Promise.resolve()
-  private written?: string
+  private written?: { value: string }
 
   constructor(private readonly file: TFile, private readonly key: GoalSectionKey, public shown: string) {}
 
@@ -14,18 +14,20 @@ export class GoalSectionEdits {
     const panel = new GoalSectionEdits(file, key, shown)
     const field = pending.get(file)?.get(key)
     if (!field) return panel
+    const writtenAtOpen = field.written
     saves.add(field.tail)
     const done = () => {
       saves.delete(field.tail)
-      // Follow a pending write, never a reread visible only in the other panel.
-      if (field.written !== undefined) panel.recordWrite(field.written)
+      // Follow only writes since opening. A new write can repeat an earlier value.
+      if (field.written && field.written !== writtenAtOpen) panel.recordWrite(field.written.value)
     }
     void field.tail.then(done, done)
     return panel
   }
 
   recordWrite(value: string): void {
-    this.written = this.shown = value
+    this.written = { value }
+    this.shown = value
   }
 
   async run(save: () => Promise<void>): Promise<void> {
