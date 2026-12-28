@@ -8,15 +8,20 @@ jobs:
   obsidian:
     runs-on: ubuntu-latest
     timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [product, combined]
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 9814ea982c2bee88fcccf9bca7081d98979a995d
+          ref: dbaeb31300cb530621204a6836dc6dea4ff5304e
           fetch-depth: 0
           persist-credentials: false
       - name: Check both revisions and assemble only on this runner
+        if: matrix.target == 'combined'
         run: |
-          head=9814ea982c2bee88fcccf9bca7081d98979a995d
+          head=dbaeb31300cb530621204a6836dc6dea4ff5304e
           release=5923dbe0ea9adee265919909488dea045ddb1951
           test "$(git rev-parse HEAD)" = "$head"
           test "$(git rev-parse "$release^{commit}")" = "$release"
@@ -30,7 +35,7 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-      - run: npm ci --no-audit --no-fund
+      - run: git rev-parse HEAD && npm ci --no-audit --no-fund
       - run: npm run build
       - run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 update -qq
