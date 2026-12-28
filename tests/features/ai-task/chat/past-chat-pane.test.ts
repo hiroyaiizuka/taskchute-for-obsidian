@@ -555,10 +555,10 @@ describe('a chat whose tab is closed is stopped', () => {
     await pane.open()
     await pane.turnOff()
     await pane.turnOn()
-    expect(pane.tabs).toEqual([])
+    expect(pane.tabs).toEqual(['asked'])
     expect(jest.mocked(Notice)).not.toHaveBeenCalled()
     await pane.openPast('A')
-    expect(pane.tabs).toEqual(['A'])
+    expect(pane.tabs).toEqual(['asked', 'A'])
     expect(pane.input.value).toBe('')
   })
 })
@@ -576,7 +576,7 @@ describe.each(['from the list', 'on screen'])('a chat that was cut off is closed
 
   test('its tab is back, and that is said, when its AI never got a message', async () => {
     await cutOffAndClose('one', 'two')
-    expect([pane.screen, pane.tabs, pane.runOf('A')]).toEqual(['list', ['A'], undefined])
+    expect([pane.screen, pane.tabs, pane.runOf('A')]).toEqual(['list', ['New chat', 'A'], undefined])
     expect(jest.mocked(Notice).mock.calls).toEqual([[expect.stringContaining('“A” was not sent. It is still there')]])
     await pane.press('A')
     await settle(100)
@@ -586,7 +586,7 @@ describe.each(['from the list', 'on screen'])('a chat that was cut off is closed
 
   test('nothing is left of it when its AI got all', async () => {
     await cutOffAndClose('one')
-    expect([pane.screen, pane.tabs, pane.runOf('A')]).toEqual(['list', [], undefined])
+    expect([pane.screen, pane.tabs, pane.runOf('A')]).toEqual(['list', ['New chat'], undefined])
     expect(jest.mocked(Notice)).not.toHaveBeenCalled()
     await pane.openPast('A')
     expect(pane.input.value).toBe('')
@@ -807,6 +807,11 @@ describe('a past chat that went on elsewhere is shown as it is now', () => {
     goOn()
     const load = pane.waits.hold('load')
     await ways[way](name)
+    if (agents && way !== 'opened from the list') {
+      expect(pane.agents).toHaveLength(agents)
+      expect(said()).toEqual(expect.arrayContaining(before))
+      await pane.openPast(name)
+    }
     await settle(100)
     expect(pane.screen).toBe(`chat ${name}`)
     // Never empty while its agent says it again.
@@ -833,7 +838,7 @@ describe('a past chat that went on elsewhere is shown as it is now', () => {
     await pane.openPast('Closed')
     kinds['said by its agent'].goOn()
     const load = pane.waits.hold('load')
-    await pane.press('Closed')
+    await pane.openPast('Closed')
     await pane.send('one')
     await settle(100)
     expect(said()).toEqual(['asked', 'said again', 'one'])
@@ -850,10 +855,10 @@ describe('a past chat that went on elsewhere is shown as it is now', () => {
     const read = pane.waits.hold('read')
     await pane.press(name)
     await pane.press(name, 'close')
-    expect([pane.screen, pane.tabs]).toEqual(['list', []])
+    expect([pane.screen, pane.tabs]).toEqual(['chat New chat', ['New chat']])
     await read()
     await settle(100)
-    expect([pane.screen, pane.tabs]).toEqual(['list', []])
+    expect([pane.screen, pane.tabs]).toEqual(['chat New chat', ['New chat']])
     expect(pane.agents.map(({ stopped }) => stopped)).toEqual(Array.from({ length: agents }, () => true))
   })
 
@@ -925,6 +930,10 @@ describe('a new chat is stopped before its AI got a message, so that it cannot b
     list().createIn(PROJECT)
     await settle(100)
     if (reason === 'its note is read') pane.attach('Prices.md')
+    if (!sent.length) {
+      pane.write('x')
+      pane.write('')
+    }
     for (const text of sent) await pane.send(text)
     await settle(100)
     return chatRuns()[0].id
@@ -944,6 +953,9 @@ describe('a new chat is stopped before its AI got a message, so that it cannot b
       expect(pane.input.value).toBe('one\ntwo')
       expect(pane.words.filter((text) => ['one', 'two'].includes(text))).toHaveLength(2)
       expect(pane.tabs).toHaveLength(2)
+      expect(chatRuns()).toHaveLength(0)
+      pane.write(pane.input.value)
+      await settle(400)
       expect(chatRuns().map(({ status, origin }) => [status, origin?.project])).toEqual([['running', PROJECT]])
       expect(pane.given).toEqual([])
       expect(jest.mocked(Notice).mock.calls).toEqual(way.startsWith('and ') ? [] : [[expect.stringContaining('was not sent. It is still there')]])
@@ -961,7 +973,9 @@ describe('a new chat is stopped before its AI got a message, so that it cannot b
     // Neither is it anywhere else.
     await pane.close()
     await pane.open()
-    expect(pane.tabs).toEqual([])
+    expect(pane.tabs).toEqual(['asked', 'one'])
+    expect(pane.input.value).toBe('')
+    expect(pane.given).toEqual(['one'])
   })
 
   test('it stays in its tab while no new chat starts, or another tab is pressed meanwhile', async () => {
@@ -971,7 +985,10 @@ describe('a new chat is stopped before its AI got a message, so that it cannot b
     jest.spyOn(manager, 'startAgentSession').mockRejectedValueOnce(new Error('no such folder'))
     await pane.press(other())
     await settle(400)
-    expect([pane.screen, pane.tabs.length]).toEqual(['chat B', 2])
+    expect(pane.input.value).toBe('one')
+    pane.write('one')
+    await settle(400)
+    expect([pane.screen, pane.tabs.length]).toEqual(['chat New chat', 2])
 
     await Promise.all([pane.press(other()), pane.press('B')])
     await settle(400)
@@ -1002,7 +1019,10 @@ describe('a new chat is stopped before its AI got a message, so that it cannot b
     })
     await pane.press('B', 'close')
     await settle(400)
-    expect([starts, pane.screen, pane.tabs.length]).toEqual([1, 'list', 1])
+    expect([starts, pane.screen, pane.tabs.length]).toEqual([0, 'chat New chat', 1])
+    pane.write('one')
+    await settle(400)
+    expect([starts, pane.screen, pane.tabs.length]).toEqual([1, 'chat New chat', 1])
     expect(jest.mocked(Notice).mock.calls).toEqual([['Could not start the chat: no such folder']])
 
     start.mockRestore()
@@ -1021,7 +1041,7 @@ describe('a new chat is stopped before its AI got a message, so that it cannot b
     expect(pane.tabs).toEqual(['B'])
     await pane.close()
     await pane.open()
-    expect(pane.tabs).toEqual([])
+    expect(pane.tabs).toEqual(['asked'])
   })
 })
 
@@ -1035,21 +1055,23 @@ test('what was sent to a Bot is in a new chat with the same Bot', async () => {
   await pane.press(pane.tabs[0])
   await settle(400)
   expect(pane.input.value).toBe('one')
+  expect(pane.manager?.getRuns()).toHaveLength(0)
+  pane.write('one')
+  await settle(400)
   expect(pane.manager?.getRuns().map(({ origin }) => origin?.bot)).toEqual(['Bots/Rei'])
 })
 
-test.each([
-  ['the list', [], 'list'],
-  ['the tab beside it', ['A'] as const, 'chat A'],
-])('%s is on screen when a new chat does not start, and the chat on screen was closed meanwhile', async (_what, beside, screen) => {
+test.each([[[]], [['A']]] as const)('keeps the input beside %j when starting fails while another chat closes', async (beside) => {
   for (const name of [...beside, 'B']) await pane.openPast(name)
   let fail!: (error: Error) => void
   jest.spyOn(pane.manager as AiTaskManager, 'startAgentSession').mockReturnValue(new Promise((_resolve, reject) => (fail = reject)))
   await pane.pick('Claude')
+  pane.write('x')
   await pane.press('B', 'close')
   fail(new Error('no such folder'))
   await settle(400)
-  expect([pane.screen, pane.tabs]).toEqual([screen, beside])
+  expect([pane.screen, pane.tabs]).toEqual(['chat New chat', [...beside, 'New chat']])
+  expect(pane.input.value).toBe('x')
   expect(jest.mocked(Notice)).toHaveBeenCalledTimes(1)
 })
 
@@ -1062,7 +1084,7 @@ test('closed tabs of chats that can be opened otherwise do not come back with th
   await pane.press('New chat', 'close')
   await pane.close()
   await pane.open()
-  expect(pane.tabs).toEqual([])
+  expect(pane.tabs).toEqual(['New chat'])
   await pane.openPast('A')
   expect(pane.input.value).toBe('half')
   await pane.pick('Claude')
@@ -1340,7 +1362,8 @@ describe('the chats with a Bot, in the middle', () => {
     await tab(middle.contentEl.querySelector<HTMLElement>('.ai-chat__tab')?.dataset['chat'] ?? '')
     await talkToBot()
     expect(found()).toEqual(sent)
-    expect(at(right).tabs).toEqual([])
+    expect(at(right).tabs).toEqual(['New chat'])
+    expect(at(right).input.value).toBe('')
     expect(middleTabs()).toEqual(['New chat'])
   })
 
@@ -1386,7 +1409,7 @@ describe('the chats with a Bot, in the middle', () => {
         expect(notices()).toEqual([notSent])
         await openInMiddle('B')
         expect([found(), pane.input.value, pane.given]).toEqual([['two'], 'two', ['one']])
-        expect(at(right).tabs).toEqual([])
+        expect(at(right).tabs).toEqual(isRightOpen ? ['New chat'] : [])
       },
     )
   })

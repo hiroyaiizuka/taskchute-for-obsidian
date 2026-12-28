@@ -1,5 +1,6 @@
 import type { App } from 'obsidian'
 
+const RIGHT_TABS = 'taskchute-plus.right-chat-tabs.v1'
 const STORAGE_KEY = 'taskchute-plus.bot-chat-tabs.v1'
 
 interface OpenTabs {
@@ -16,10 +17,10 @@ export class OpenChatTabs {
 
   constructor(
     private readonly app: Pick<App, 'loadLocalStorage' | 'saveLocalStorage'>,
-    /** The Bot's id. */
-    private readonly owner: string,
+    /** Without a Bot id, the right sidebar. */
+    private readonly owner?: string,
   ) {
-    this.tabs = readTabs(this.all()[owner])
+    this.tabs = readTabs(owner === undefined ? app.loadLocalStorage(RIGHT_TABS) : this.all()[owner])
   }
 
   /** Nothing was opened or closed here yet. */
@@ -56,8 +57,15 @@ export class OpenChatTabs {
     this.set({ ids, active: this.active === id ? ids[Math.min(at, ids.length - 1)] : this.active })
   }
 
+  /** The sidebar also has terminals, which are kept separately. */
+  remember(ids: string[], active: string): void {
+    if (this.active === active && this.ids.length === ids.length && this.ids.every((id, index) => id === ids[index])) return
+    this.set({ ids, active })
+  }
+
   private set(tabs: OpenTabs): void {
     this.tabs = tabs
+    if (this.owner === undefined) return this.app.saveLocalStorage(RIGHT_TABS, tabs)
     this.app.saveLocalStorage(STORAGE_KEY, { ...this.all(), [this.owner]: tabs })
   }
 

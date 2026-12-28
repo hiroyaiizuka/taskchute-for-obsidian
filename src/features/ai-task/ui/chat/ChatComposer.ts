@@ -19,6 +19,7 @@ export interface ChatComposerOptions extends ChatModelPickerOptions {
   isOver: boolean
   /** Instead of "Message Claude". */
   placeholder?: string
+  onInput?(): void
   onSend(draft: ChatDraft): void
 }
 
@@ -63,6 +64,7 @@ export class ChatComposer {
     this.attachmentsEl = this.boxEl.createDiv({ cls: 'ai-chat__attachments is-hidden' })
     this.input = this.boxEl.createEl('textarea', { cls: 'ai-chat__input', attr: { rows: '1' } })
     this.input.addEventListener('input', () => {
+      if (this.input.value) this.options.onInput?.()
       this.changed()
       this.updateMenus()
     })

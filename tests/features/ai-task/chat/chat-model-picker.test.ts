@@ -250,6 +250,15 @@ describe('ChatModelPicker (LEV-818)', () => {
     jest.useRealTimers()
   })
 
+  const typeAndClear = async (pane: ChatView) => {
+    const input = pane.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
+    for (const value of ['x', '']) {
+      input.value = value
+      input.dispatchEvent(new Event('input'))
+    }
+    await settle()
+  }
+
   test('shows cached catalog models immediately on open, filters via search, swaps to live ACP options when startup finishes, and keeps mode as a separate button', async () => {
     stored.set(AI_MODEL_CATALOG_STORAGE_KEY, {
       version: 1,
@@ -287,6 +296,8 @@ describe('ChatModelPicker (LEV-818)', () => {
     const pane = await openView()
     pane.openNew({})
     await settle()
+    expect(runs.size).toBe(0)
+    await typeAndClear(pane)
 
     const trigger = pane.contentEl.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')
     expect(trigger).not.toBeNull()
@@ -331,9 +342,11 @@ describe('ChatModelPicker (LEV-818)', () => {
     const pane = await openView()
     pane.openNew({})
     await settle()
+    expect(runs.size).toBe(0)
+    await typeAndClear(pane)
     const trigger = pane.contentEl.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!
     const entry = runs.get('run-1')!
-    return { ...entry, client: entry.clients[0], trigger }
+    return { ...entry, client: entry.clients[0], trigger, pane }
   }
 
   const press = (selector: string) => pickerDialog()!.querySelector<HTMLButtonElement>(selector)!.click()
@@ -409,12 +422,14 @@ describe('ChatModelPicker (LEV-818)', () => {
       defaultOptionsFor(agent)[0],
       selectOption('effort', 'thought_level', 'low', [{ value: 'low', name: 'Low' }, { value: 'max', name: 'Max' }]),
     ]
-    const { trigger } = await startChat()
+    const { trigger, pane } = await startChat()
     trigger.click()
     press('[data-host="claude"]')
     press('[data-effort="max"]')
     press('[data-model-id="haiku"]')
     await settle()
+    expect(runs.has('run-2')).toBe(false)
+    await typeAndClear(pane)
     const second = runs.get('run-2')!
     second.chat.send({ text: 'Question', attachments: [] })
     second.releaseSession?.()
@@ -490,11 +505,30 @@ describe('ChatModelPicker (LEV-818)', () => {
     expect(chat.pendingSettings).toBeUndefined()
   })
 
+  test('applies a model and effort picked before typing to the first send without starting on selection', async () => {
+    const pane = await openView()
+    pane.contentEl.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!.click()
+    effortButtons().find((button) => button.dataset['effort'] === 'high')!.click()
+    pickerDialog()!.querySelector<HTMLButtonElement>('[data-model-id="opus"]')!.click()
+    expect(runs.size).toBe(0)
+    const input = pane.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
+    input.value = 'Hello'
+    input.dispatchEvent(new Event('input'))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    await settle()
+    expect(runs.size).toBe(1)
+    expect(runs.get('run-1')?.calls).toEqual([
+      'newSession:run-1', 'setConfig:model=opus', 'setConfig:thought_level=high', 'prompt:Hello',
+    ])
+  })
+
   test('holds model, effort, and user message chosen while opening and applies model settings before the first prompt', async () => {
     holdNextSession = true
     const pane = await openView()
     pane.openNew({})
     await settle()
+    expect(runs.size).toBe(0)
+    await typeAndClear(pane)
 
     const entry = runs.get('run-1')!
     expect(entry.chat.phase.kind).toBe('opening')
@@ -541,6 +575,8 @@ describe('ChatModelPicker (LEV-818)', () => {
     const pane = await openView()
     pane.openNew({})
     await settle()
+    expect(runs.size).toBe(0)
+    await typeAndClear(pane)
     const entry = runs.get('run-1')!
     const client = entry.clients[0]
     let release!: () => void
@@ -577,6 +613,12 @@ describe('ChatModelPicker (LEV-818)', () => {
     const pane = await openView()
     pane.openNew({})
     await settle()
+    expect(runs.size).toBe(0)
+    const before = pane.contentEl.querySelector<HTMLElement>('.ai-chat-model-picker__trigger')?.textContent
+    expect(before).toContain('Antigravity')
+    expect(before).toContain('Gemini 4 Carbon')
+    expect(before).toContain('High')
+    await typeAndClear(pane)
 
     const entry = runs.get('run-1')!
     expect(entry.record.host).toBe('antigravity')
@@ -596,6 +638,8 @@ describe('ChatModelPicker (LEV-818)', () => {
     const pane = await openView()
     pane.openNew({})
     await settle()
+    expect(runs.size).toBe(0)
+    await typeAndClear(pane)
     const trigger = pane.contentEl.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!
     trigger.click()
     const search = pickerDialog()!.querySelector('input')!
@@ -630,6 +674,8 @@ describe('ChatModelPicker (LEV-818)', () => {
     const pane = await openView()
     pane.openNew({})
     await settle()
+    expect(runs.size).toBe(0)
+    await typeAndClear(pane)
 
     const input = pane.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
     input.value = 'Keep this draft across AI switch'
@@ -641,6 +687,10 @@ describe('ChatModelPicker (LEV-818)', () => {
     pickerDialog()?.querySelector<HTMLButtonElement>('.ai-chat-model-picker__model[data-model-id="gpt-5.6-terra"]')?.click()
     await settle()
 
+    const switchedInput = pane.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
+    expect(switchedInput.value).toBe('Keep this draft across AI switch')
+    switchedInput.dispatchEvent(new Event('input'))
+    await settle()
     // Old empty run-1 was stopped and replaced by run-2 on codex
     expect(Array.from(runs.keys())).toEqual(['run-2'])
     const switched = runs.get('run-2')!
@@ -660,6 +710,8 @@ describe('ChatModelPicker (LEV-818)', () => {
     const pane = await openView()
     pane.openNew({})
     await settle()
+    expect(runs.size).toBe(0)
+    await typeAndClear(pane)
 
     const firstRun = runs.get('run-1')!
     const input = pane.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
@@ -688,6 +740,8 @@ describe('ChatModelPicker (LEV-818)', () => {
     pickerDialog()?.querySelector<HTMLButtonElement>('.ai-chat-model-picker__model[data-model-id="gpt-5.6-luna"]')?.click()
     await settle()
 
+    expect(Array.from(runs.keys())).toEqual(['run-1'])
+    await typeAndClear(pane)
     expect(Array.from(runs.keys())).toEqual(['run-1', 'run-2'])
     expect(firstRun.record.status).toBe('running')
     expect(firstRun.clients[0]?.stopped).toBe(false)
