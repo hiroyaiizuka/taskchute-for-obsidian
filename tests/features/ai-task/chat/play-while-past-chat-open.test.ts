@@ -102,12 +102,10 @@ async function refused(reason: string, task = REPORT) {
   expect(pane.screen).toBe('chat Report')
 }
 
-test('sending after a reload before the session id arrives recovers the original timer', async () => {
+async function recoverAfterReload() {
   const { app } = days
-  jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementationOnce(() => new Promise(() => undefined))
   await app.play(REPORT)
   const [run] = days.live()
-  expect(run.sessionId).toBeUndefined()
   await days.reopen(5)
   const cut = app.manager.getRun(run.id)
   expect(cut?.status).toBe('interrupted')
@@ -125,7 +123,36 @@ test('sending after a reload before the session id arrives recovers the original
   expect(days.live().map((record) => record.instanceId)).toEqual([run.instanceId])
   expect(days.timers()).toEqual(['Report 16 09:00'])
   expect(pane.input.value).toBe('')
+  return run
+}
+
+test('sending after a reload before the session id arrives recovers the original timer', async () => {
+  jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementationOnce(() => new Promise(() => undefined))
+  const run = await recoverAfterReload()
+  expect(run.sessionId).toBeUndefined()
   expect(days.chat().queue.map((draft) => draft.text)).toContain('Recover')
+})
+
+test.each(['working', 'idle'])('▶ shares the %s AI recovered with today’s original timer', async (state) => {
+  const original = await recoverAfterReload()
+  const [recovered] = days.live()
+  expect(original.sessionId).toBeDefined()
+  expect(recovered.sessionId).toBe(original.sessionId)
+  expect(days.prompts()).toEqual([1])
+  if (state === 'idle') await days.leave('after the reply')
+  expect(days.chat().phase.kind).toBe(state)
+  const { app } = days
+  const other = await app.duplicate(REPORT)
+  days.forget()
+  await app.views[0].startInstance(other)
+  await flush()
+  expect({
+    timers: days.timers(), live: days.live().map((run) => run.id), prompts: days.prompts(),
+  }).toEqual({
+    timers: ['Report 16 09:00', 'Report 16 09:05'], live: [recovered.id], prompts: [1],
+  })
+  expect(days.notices().join()).not.toContain('past chat')
+  expect(days.logged()).toEqual([])
 })
 
 test('▶ keeps yesterday’s ordinary draft while starting today’s AI', async () => {
