@@ -1,4 +1,5 @@
 import { registerViewIcons } from "@/ui/viewIcons"
+import { peekLogFolder } from "@/services/folderNames"
 import { goalName } from "@/features/goal/GoalConfig"
 import { startGoalSession } from "@/features/goal/goalSession"
 import { registerGoalCommands } from "@/features/goal/registerGoalCommands"
@@ -259,7 +260,7 @@ export async function bootstrapPlugin(
 
   const chatHost: ChatViewHost = {
     app: plugin.app,
-    recordsFolder: () => plugin.pathManager.getLogDataPath(),
+    recordsFolder: () => peekLogFolder(plugin.pathManager) ?? '',
     manager: () => plugin.aiTaskManager,
     settings: () => plugin.settings,
     resumeTask: (chat) => resumeChatTask(plugin, chat),

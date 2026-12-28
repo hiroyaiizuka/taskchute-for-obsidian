@@ -57,6 +57,7 @@ export interface TaskMutationHost {
     saveSettings: () => Promise<void>
     pathManager: {
       getLogDataPath: () => string
+      peekGroupFolderPath?: (kind: 'log') => string | null
       requireGroupFolderPath?: (kind: 'log') => Promise<string>
       ensureFolderExists: (path: string) => Promise<void>
     }
@@ -732,9 +733,10 @@ export default class TaskMutationService {
     const previousOrder = inst.order
     let ordersSaved = false
     try {
-      if (this.host.plugin.pathManager.requireGroupFolderPath) {
-        await this.host.plugin.pathManager.requireGroupFolderPath('log')
-      }
+      const { pathManager } = this.host.plugin
+      const held = pathManager.peekGroupFolderPath?.('log') === null
+      await pathManager.requireGroupFolderPath?.('log')
+      if (held) return
       await this.host.ensureDayStateForCurrentDate()
       const targetSlot = newSlot || 'none'
       const normalizedState = this.host.normalizeState(inst.state)
