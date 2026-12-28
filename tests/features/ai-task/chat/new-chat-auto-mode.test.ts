@@ -103,6 +103,7 @@ interface AcpPeerOptions {
   noAuto?: boolean
   loadInAuto?: boolean
   loadWithoutEdits?: boolean
+  loadWithoutMode?: boolean
   history?: string[]
   refuseFirstLoad?: boolean
   modeByModel?: Record<string, string>
@@ -207,6 +208,7 @@ class FakeAcpPeer {
             return this.send({ id, error: { code: -32602, message: 'Load refused' } })
           }
           if (method === 'session/load') {
+            if (this.config.loadWithoutMode) this.options = this.options?.filter((entry) => entry.category !== 'mode')
             if (this.config.loadWithoutEdits) {
               const mode = this.options?.find((entry) => entry.category === 'mode')
               if (mode?.type === 'select') mode.options = [{ value: 'default', name: 'Manual' }, { value: 'auto', name: 'Auto' }]
@@ -812,7 +814,7 @@ describe('conflicting permission reports', () => {
     expect(next.prompts).toEqual([{ mode: 'default', prompt: [{ type: 'text', text: 'Waiting' }] }])
   })
 
-  test.each(['success first', 'refusal first', 'disconnect'])('restores a confirmed advertised mode after overlap (%s)', async (order) => {
+  test.each(['success first', 'refusal first', 'disconnect'])('distinguishes refusal from an interrupted later selection (%s)', async (order) => {
     const { chat, peer, peers, view } = await openChat('claude')
     chat.send({ text: 'Work', attachments: [] })
     await drawPickers(view)
@@ -832,6 +834,16 @@ describe('conflicting permission reports', () => {
     await settle()
     chat.goOn('Continue')
     await settle()
+    if (order === 'disconnect') {
+      expect(peers[1].prompts).toEqual([])
+      expect(peers[1].setConfigCalls).toEqual([])
+      await drawPickers(view)
+      pickMode(view, 'Accept edits')
+      await settle()
+      expect(peers[1].prompts).toEqual([])
+      chat.send({ text: 'Continue', attachments: [] })
+      await settle()
+    }
     expect(peers[1].prompts).toEqual([{ mode: 'edits', prompt: [{ type: 'text', text: 'Continue' }] }])
   })
 
@@ -927,6 +939,136 @@ test.each(['sign-in', 'load failure'])('keeps an offline Manual selection throug
   chat.sendQueued()
   await settle()
   expect(peers[2].prompts).toEqual(['A', 'B', 'Fresh', 'Held'].map(prompt))
+})
+
+describe('permission recovery after a connection change', () => {
+  const manual = (text: string) => ({ mode: 'default', prompt: [{ type: 'text', text }] })
+
+  describe.each(['working', 'signIn'])('in %s', (phase) => {
+    test.each(['before apply', 'before reply', 'after notification'])(
+      'holds sends until a fresh selection (%s)', async (stage) => {
+        const signedOut = phase === 'signIn'
+        const { chat, peer, peers, view } = await openChat('claude', 'right sidebar + menu', { signIn: { ready: true } })
+        peer.requireSignIn = signedOut
+        chat.send({ text: 'Original', attachments: [] })
+        await drawPickers(view)
+        expect(chat.phase.kind).toBe(signedOut ? 'signIn' : 'working')
+        peer.delayNextMode = true
+        pickMode(view, 'Accept edits')
+        if (stage !== 'before apply') peer.applyMode()
+        if (stage === 'after notification') peer.reportMode('edits')
+        chat.send({ text: 'Waiting', attachments: [] })
+        await settle()
+        expect(peer.mode).toBe(stage === 'before apply' ? 'auto' : 'edits')
+        if (chat.phase.kind === 'signIn') await chat.signIn(chat.phase.methods[0])
+        else {
+          peer.disconnect()
+          await settle()
+          chat.goOn('Continue')
+        }
+        await drawPickers(view)
+        const next = peers[1]
+        expect(next.prompts).toEqual([])
+        expect(next.setConfigCalls).toEqual([])
+        expect(pickerLabels(view)).toContain('Mode: Unconfirmed — select again')
+        chat.send({ text: 'New', attachments: [] })
+        chat.sendQueued()
+        next.holdNextConfig = true
+        pickMode(view, 'Manual')
+        if (stage === 'before apply') peer.applyMode()
+        peer.releaseConfig()
+        chat.sendQueued()
+        await settle()
+        expect(next.prompts).toEqual([])
+        next.releaseConfig()
+        await drawPickers(view)
+        expect(pickerLabels(view)).toContain('Mode: Manual')
+        expect(next.prompts).toEqual([])
+        next['config'].askPermissionOnPrompt = false
+        chat.sendQueued()
+        await settle()
+        const texts = signedOut ? ['Original', 'Waiting', 'New'] : ['Waiting', 'New']
+        expect(next.prompts).toEqual(texts.map(manual))
+        expect(chat.queue).toEqual([])
+      },
+    )
+  })
+
+  test('a delivery warning stays with its draft and never consumes a later Continue', async () => {
+    const signIn = { ready: true }
+    const { chat, peers } = await openChat('claude', 'right sidebar + menu', {
+      signIn, replyText: 'Please run /login', askPermissionOnPrompt: false, holdReopen: 'initialize',
+    })
+    signIn.ready = false
+    chat.send({ text: 'Original', attachments: [] })
+    await settle()
+    if (chat.phase.kind !== 'signIn') throw new Error('Expected sign-in')
+    const login = chat.signIn(chat.phase.methods[0])
+    await settle()
+    const next = peers[1]
+    next.rejectNextConfig = true
+    await chat.setOption('mode', 'edits')
+    next.releaseOpening()
+    await settle()
+    next.releaseRejection()
+    await login
+    next['config'].holdReopen = undefined
+    next['config'].replyText = undefined
+    chat.goOn('Continue')
+    await settle()
+    const warning = 'Delivery unconfirmed. Check the history before resending.'
+    expect(noticeTexts(chat)).toContain(warning)
+    expect(peers.slice(1).flatMap((p) => p.prompts)).toEqual([])
+    await chat.setOption('mode', 'default')
+    peers[2]['config'].askPermissionOnPrompt = true
+    chat.send({ text: 'Work', attachments: [] })
+    await settle()
+    peers[2].disconnect()
+    await settle()
+    peers[2]['config'].askPermissionOnPrompt = false
+    chat.goOn('Continue')
+    await settle()
+    expect(peers[3].prompts).toEqual([manual('Continue')])
+    expect(noticeTexts(chat).filter((text) => text === warning)).toHaveLength(1)
+    expect(chat.queue).toMatchObject([{ text: 'Original', isHeld: true }])
+    chat.sendQueued()
+    await settle()
+    expect(peers[3].prompts).toEqual([manual('Continue'), manual('Original')])
+    expect(chat.items.filter((item) => item.kind === 'user' && item.text === 'Original')).toHaveLength(1)
+  })
+
+  test('missing mode keeps manual recovery available until choices return', async () => {
+    const { chat, peer, peers, view } = await openChat('claude', 'right sidebar + menu', {
+      askPermissionOnPrompt: false, loadWithoutMode: true,
+    })
+    chat.send({ text: 'First', attachments: [] })
+    await settle()
+    peer.disconnect()
+    await settle()
+    await chat.setOption('mode', 'edits')
+    chat.send({ text: 'Waiting', attachments: [] })
+    for (const count of [2, 3]) {
+      chat.goOn('Continue')
+      await settle()
+      chat.sendQueued()
+      await settle()
+      expect(peers).toHaveLength(count)
+      expect(chat.phase).toMatchObject({ kind: 'interrupted', message: 'Mode: Unconfirmed — select again' })
+      expect(peers.slice(1).flatMap((p) => p.prompts)).toEqual([])
+    }
+    peers[2]['config'].loadWithoutMode = false
+    chat.goOn('Continue')
+    await drawPickers(view)
+    chat.sendQueued()
+    await settle()
+    expect(peers[3].prompts).toEqual([])
+    pickMode(view, 'Manual')
+    await settle()
+    expect(peers[3].prompts).toEqual([])
+    chat.sendQueued()
+    await settle()
+    expect(peers[3].prompts).toEqual([manual('Waiting')])
+  })
 })
 
 test('asks before retrying a sign-in reply with unknown delivery', async () => {

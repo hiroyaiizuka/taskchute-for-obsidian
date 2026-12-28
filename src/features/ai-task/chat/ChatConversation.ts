@@ -45,6 +45,7 @@ interface OpeningMode {
 
 interface ModeChange {
   value: string
+  refused?: boolean
   previous: string | boolean
   sendFrom?: number
   reports: ModeReport[]
@@ -73,6 +74,8 @@ export interface QueuedDraft extends ChatDraft {
   isHeld: boolean
   /** Already shown and logged before sending was deferred. */
   shown?: true
+  /** The sign-in reply did not establish whether this prompt was processed. */
+  deliveryWarning?: string
   /** The previous run logged this draft, not the run that took over its queue. */
   transferred?: true
 }
@@ -177,7 +180,7 @@ export class ChatConversation {
   /** Sent for the user, who did not write it. */
   private automatic: ChatDraft | null = null
   private continuation?: ChatDraft
-  private signInHold?: 'permission' | 'delivery'
+  private signInHold?: { draft: ChatDraft; delivery?: true }
   /** On screen, but the agent never got it before the chat was over. */
   private left: ChatDraft | undefined
   private sessionId_: string | undefined
@@ -393,9 +396,18 @@ export class ChatConversation {
 
   private deferShown(draft: ChatDraft, isHeld: boolean): void {
     this.unsent = null
+    const hold = this.signInHold
+    this.signInHold = undefined
     if (isHeld && draft === this.continuation) return
     const id = this.nextDraftId++
-    this.queue_ = [{ text: draft.text, attachments: draft.attachments, id, isHeld, shown: true }, ...this.queue_]
+    const queued: QueuedDraft = { text: draft.text, attachments: draft.attachments, id, isHeld, shown: true }
+    this.queue_ = [queued, ...this.queue_]
+    if (hold?.draft === draft && hold.delivery) {
+      queued.deliveryWarning = getCurrentLocale() === 'ja'
+        ? '送信未確認。再送前に履歴を確認してください。'
+        : 'Delivery unconfirmed. Check the history before resending.'
+      this.addError(queued.deliveryWarning)
+    }
     if (!isHeld && this.changingMode) this.changingMode.sendFrom = id
   }
 
@@ -428,7 +440,7 @@ export class ChatConversation {
 
   /** What waits now was written for the reply that is stopped. */
   private holdQueue(): void {
-    if (this.phase_.kind === 'signIn' && this.modeUnconfirmed && this.unsent) this.signInHold ??= 'permission'
+    if (this.phase_.kind === 'signIn' && this.modeUnconfirmed && this.unsent) this.signInHold ??= { draft: this.unsent }
     this.steered.isHeld = true
     this.queue_ = this.queue_.map((draft) => ({ ...draft, isHeld: true }))
     this.changed()
@@ -649,6 +661,8 @@ export class ChatConversation {
         this.openingMode = previousRestriction
       }
       if (this.changingMode !== pick) return
+      pick.refused = error instanceof AcpRequestError || error instanceof AcpAuthRequiredError
+      if (!pick.refused && this.openingMode !== pick) this.requireModeSelection()
       if (rechecking || this.needsModeCheck) this.modeUnconfirmed = true
       this.holdQueue()
       this.addError(error)
@@ -773,7 +787,7 @@ export class ChatConversation {
   goOn(text: string): void {
     if (this.phase_.kind !== 'interrupted') return
     this.deps.onUsed?.()
-    if (this.wasCutOff && !this.modeUnconfirmed) {
+    if (this.wasCutOff && (!this.modeUnconfirmed || this.awaitingRestriction())) {
       this.unsent = this.automatic = this.continuation = { text, attachments: [] }
       this.show(this.unsent)
       this.wasCutOff = false
@@ -837,14 +851,11 @@ export class ChatConversation {
     if (!current()) return
     void this.readQuota()
     const first = this.unsent
-    if (first && (this.modeUnconfirmed || this.signInHold)) {
-      this.deferShown(first, true)
-      if (this.signInHold === 'delivery' && first !== this.continuation) {
-        this.addError(getCurrentLocale() === 'ja'
-          ? '送信未確認。再送前に履歴を確認してください。'
-          : 'Delivery unconfirmed. Check the history before resending.')
-      }
-      this.signInHold = undefined
+    if (first && (this.modeUnconfirmed || this.signInHold?.draft === first)) this.deferShown(first, true)
+    if (this.modeUnconfirmed && !this.hasModeChoices()) {
+      // Keep listening for options, but also let the user retry a session without a picker.
+      this.setPhase({ kind: 'interrupted', message: this.unconfirmedModeLabel })
+      return
     }
     if (this.unsent) void this.run(this.unsent)
     else {
@@ -869,6 +880,10 @@ export class ChatConversation {
       onConfig: (options, changedMode) => {
         if (this.client !== client) return
         this.options_ = options
+        if (this.phase_.kind === 'interrupted' && this.modeUnconfirmed && this.hasModeChoices()) {
+          this.setPhase({ kind: 'idle' })
+          return
+        }
         // Only a live agent's change supersedes the requested mode, never the opening snapshot.
         const live = this.phase_.kind === 'idle' || this.phase_.kind === 'working'
         if (live && !this.deps.isReplyOnly && this.wantedSettings.mode !== undefined && changedMode !== undefined &&
@@ -925,6 +940,13 @@ export class ChatConversation {
       this.checkTransferredDrafts()
       if (replay) {
         if (!replayed) this.addNotice('notReplayed')
+        // A load-capable agent can return an empty history. Never match drafts by text.
+        const hasUserHistory = replay.items.some((item) => item.kind === 'user')
+        for (const draft of this.queue_) {
+          if (!draft.deliveryWarning) continue
+          if (!hasUserHistory && draft.shown) this.place(draft)
+          this.transcript.add({ kind: 'notice', tone: 'error', text: draft.deliveryWarning })
+        }
         if (this.unsent) this.place(this.unsent)
         this.changed()
       }
@@ -968,6 +990,10 @@ export class ChatConversation {
 
   private awaitingRestriction(): boolean {
     return !!this.openingMode?.explicit && this.canRetryMode(this.openingMode.value)
+  }
+
+  private hasModeChoices(): boolean {
+    return this.options_.some((option) => option.category === 'mode' && option !== MANUAL_MODE_OPTION && choicesOf(option).length > 0)
   }
 
   private get unconfirmedModeLabel(): string {
@@ -1156,7 +1182,7 @@ export class ChatConversation {
 
   private askSignIn(error: AcpAuthRequiredError, stillSignedOut: boolean): void {
     this.given = null
-    if (this.modeUnconfirmed && this.unsent) this.signInHold ??= 'permission'
+    if (this.modeUnconfirmed && this.unsent) this.signInHold ??= { draft: this.unsent }
     this.setPhase({
       kind: 'signIn',
       methods: error.methods,
@@ -1256,7 +1282,7 @@ export class ChatConversation {
     // Some agents answer that nobody is signed in instead of failing.
     if (await this.saysSignedOut(client)) {
       if (this.client !== client) return
-      this.signInHold = 'delivery'
+      this.signInHold = { draft, delivery: true }
       this.transcript.takeLastReply()
       this.replyText = ''
       this.askSignIn(new AcpAuthRequiredError('', client.signInMethods), false)
@@ -1404,6 +1430,11 @@ export class ChatConversation {
     this.restoringMode = undefined
     const { client } = this
     this.client = null
+    // A live write (including one on the sign-in card) may have applied without a reply.
+    // Only a pending restriction can be checked again on the next connection.
+    if (!this.ended && this.changingMode && !this.changingMode.refused && this.openingMode !== this.changingMode && !this.openingMode?.explicit) {
+      this.requireModeSelection()
+    }
     if (this.changingMode || this.changingModel) {
       this.changingModel = false
       this.changingMode = undefined
