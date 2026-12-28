@@ -1,0 +1,480 @@
+import { execFileSync, spawn } from "node:child_process"
+import { once } from "node:events"
+import { readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import type { Locator, Page } from "@playwright/test"
+import { expect, test } from "../../fixtures"
+import { PLUGIN_ID, enableAiTasks, openTaskChute, writeNodeCli } from "../../helpers/aiTask"
+import { botView, makeBot } from "../../helpers/bots"
+import { reply, writeFakeAgent, type FakeStep } from "../../helpers/fakeAgent"
+import { createNotes } from "../../helpers/vault"
+
+const hosts = {
+  claude: { name: "Claude", old: "Manual", next: "Auto", mode: "auto", manual: "default" },
+  codex: { name: "Codex", old: "Workspace access", next: "Auto review", mode: "agent", manual: "workspace-write" },
+  cursor: { name: "Cursor", old: null, next: "Manual", mode: null, manual: null },
+  antigravity: { name: "Antigravity", old: null, next: "Manual", mode: null, manual: null },
+}
+type Host = keyof typeof hosts
+const candidate = process.env.EDITION === "candidate"
+type Scenario = Host | "claude-offline" | "claude-model"
+
+function configureClaude(home: string, scenario: "claude-offline" | "claude-model") {
+  const path = join(home, ".local", "bin", "claude-agent-acp.js")
+  const script = readFileSync(path, "utf8")
+  const offline = scenario === "claude-offline"
+  const anchor = offline ? "return { sessionId, configOptions: config }" : "return { configOptions: config }"
+  expect(script.split(anchor)).toHaveLength(2)
+  const change = offline
+    ? 'if (method === "session/load") mode.currentValue = "auto"'
+    : 'if (params.configId === "model" && params.value === "sonnet") mode.currentValue = "default"'
+  writeFileSync(path, script.replace(anchor, `
+      const mode = config.find(option => option.id === "mode")
+      ${change}
+      record({ method: "proof/response", params: { source: params.configId || method, mode: mode.currentValue } })
+      ${anchor}`))
+}
+
+function reportedMode(currentValue: "plan" | "default"): FakeStep {
+  return { update: { sessionUpdate: "config_option_update", configOptions: [{
+    id: "mode", category: "mode", name: "Mode", type: "select", currentValue,
+    options: [{ value: "default", name: "Manual" }, { value: "auto", name: "Auto" }, { value: "plan", name: "Plan" }],
+  }] } }
+}
+
+function fake(home: string, host: Host, reconnect: boolean, planning: boolean) {
+  const first: FakeStep[] = []
+  if (planning) first.push(reportedMode("plan"))
+  if (reconnect) first.push({ ask: "Review the outline" })
+  if (planning) first.push(reportedMode("default"))
+  const agent = writeFakeAgent(home, {
+    host: host === "codex" ? "claude" : host,
+    turns: [
+      [...first, reply("Outline ready.")],
+      [{ crash: "Sample disconnect" }],
+      [{ ask: "Review after reconnect" }, reply("Review complete.")],
+    ],
+  })
+  if (host === "claude") return agent
+  const bin = join(home, ".local", "bin")
+  const source = host === "codex" ? join(bin, "claude-agent-acp") : agent.cli
+  const script = readFileSync(source + ".js", "utf8")
+  const modeLine = /^ +\{ id: "mode", category: "mode", .*$/m
+  expect(script).toMatch(modeLine)
+  const mode = {
+    id: "mode", category: "mode", name: "Mode", type: "select", currentValue: "workspace-write",
+    options: [{ value: "workspace-write", name: "Workspace access" }, { value: "agent", name: "Auto review" }],
+  }
+  const adapted = script.replace(modeLine, host === "codex" ? JSON.stringify(mode) + "," : "")
+  if (host === "codex") writeNodeCli(bin, "codex-acp", adapted)
+  else writeFileSync(source + ".js", adapted)
+  return agent
+}
+
+const xdo = (...args: string[]) => execFileSync("xdotool", args, { encoding: "utf8" }).trim()
+
+async function frame(page: Page) {
+  const win = xdo("search", "--onlyvisible", "--class", "obsidian").split("\n").at(-1)!
+  expect(win).toMatch(/^\d+$/)
+  xdo("windowmove", win, "0", "0", "windowsize", win, "1440", "900", "windowfocus", win)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  xdo("mousemove", "0", "0")
+}
+
+async function record(page: Page) {
+  const origin = await page.evaluate(() => ({ x: window.screenX, y: window.screenY + window.outerHeight - window.innerHeight }))
+  xdo("mousemove", "1000", "370")
+  const video = spawn("ffmpeg", [
+    "-loglevel", "error", "-f", "x11grab", "-draw_mouse", "1", "-framerate", "24",
+    "-video_size", "760x900", "-i", process.env.DISPLAY + "+680,0",
+    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "chat.mkv",
+  ], { stdio: ["pipe", "ignore", "inherit"] })
+  const closed = once(video, "close")
+  let x = 1000, y = 370
+  await page.waitForTimeout(1500)
+  return {
+    async click(el: Locator) {
+      await expect(el).toBeVisible()
+      const r = (await el.boundingBox())!
+      const endX = Math.round(origin.x + r.x + r.width / 2)
+      const endY = Math.round(origin.y + r.y + r.height / 2)
+      for (let i = 1; i <= 14; i++) {
+        xdo("mousemove", String(Math.round(x + (endX - x) * i / 14)), String(Math.round(y + (endY - y) * i / 14)))
+        await page.waitForTimeout(27)
+      }
+      x = endX
+      y = endY
+      await page.waitForTimeout(330)
+      xdo("mousedown", "1")
+      await page.waitForTimeout(125)
+      xdo("mouseup", "1")
+      await page.waitForTimeout(850)
+    },
+    async stop() {
+      await page.waitForTimeout(1350)
+      video.stdin.end("q")
+      expect((await closed)[0]).toBe(0)
+    },
+  }
+}
+
+async function slash(root: Locator, value: string) {
+  const input = root.locator("textarea")
+  await input.pressSequentially("/mode", { delay: 100 })
+  const rows = root.locator(".ai-chat__slash-row:visible")
+  await rows.getByText("Mode", { exact: true }).click()
+  await root.page().waitForTimeout(700)
+  await rows.getByText(value, { exact: true }).click()
+  await expect(input).toHaveValue("")
+  await expect(rows).toHaveCount(0)
+}
+
+async function send(root: Locator, text: string) {
+  const input = root.locator("textarea")
+  await input.fill(text)
+  await input.press("Enter")
+}
+
+for (const surface of ["right", "project", "bot"]) {
+  const scenarios: Scenario[] = Object.keys(hosts) as Host[]
+  if (candidate && surface === "right") scenarios.push("claude-offline", "claude-model")
+  for (const scenario of scenarios) {
+    test(surface + " plus " + scenario, async ({ obsidian: { page }, home }) => {
+      const file = join(process.env.EVIDENCE!, [process.env.EDITION, surface, scenario].join("-"))
+      const offline = scenario === "claude-offline"
+      const modelChange = scenario === "claude-model"
+      const host = offline || modelChange ? "claude" : scenario
+      const { name, old, next, mode, manual } = hosts[host]
+      const planning = candidate && surface === "project" && host === "claude"
+      const reconnect = planning || (candidate && surface === "right" && host !== "codex")
+      const agent = fake(home!, host, reconnect, planning)
+      if (offline || modelChange) configureClaude(home!, scenario)
+      const claude = host === "claude" || host === "codex" ? agent.cli : writeFakeAgent(home!).cli
+      await frame(page)
+      await page.evaluate(([id, host]) => {
+        const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+        Object.assign(plugin.settings, { aiTaskDefaultHost: host, projectsFolder: "Projects" })
+      }, [PLUGIN_ID, host])
+      await enableAiTasks(page, claude)
+      const root = surface === "bot" ? botView(page) : page.locator(".mod-right-split .ai-chat")
+      const pickers = root.locator(".ai-chat__picker")
+      const picker = pickers.filter({ hasText: /^Mode: / })
+      const replies = root.locator(".ai-chat__reply")
+      const menu = (text: string) => page.locator(".menu .menu-item-title").filter({ hasText: text }).first()
+      if (surface === "bot") {
+        await makeBot(page)
+        await root.getByRole("button", { name: "Talk to the bot" }).click()
+        await send(root, "Plan the course")
+        await expect(replies).toHaveText("Outline ready.")
+      } else {
+        if (surface === "project") {
+          await createNotes(page, { "Projects/Course site.md": "---\nstatus: todo\n---\n" })
+          await openTaskChute(page)
+        }
+        await page.evaluate(id => window.app.commands.executeCommandById(id), PLUGIN_ID + ":open-session-history")
+        await expect(root.locator(".ai-chat__new")).toBeVisible()
+        await page.evaluate(() => {
+          const ws = window.app.workspace as unknown as { rightSplit: { setSize(n: number): void } }
+          ws.rightSplit.setSize(620)
+        })
+      }
+      const plus = surface === "bot" ? root.locator(".ai-chat__tabs").getByRole("button", { name: "New chat", exact: true })
+        : surface === "project" ? root.locator(".ai-chat__list-heading").getByRole("button", { name: "New chat" })
+        : root.locator(".ai-chat__new")
+      await expect(plus).toBeVisible()
+      await page.waitForTimeout(450)
+      const start = agent.received().length
+      const calls = () => agent.received().slice(start)
+      const modes = (requests: ReturnType<typeof calls>) => requests
+        .filter(r => r.method === "session/set_config_option" && r.params.configId === "mode")
+        .map(r => r.params.value)
+      const journal: unknown[] = []
+      async function measure(stage: string) {
+        const requests = calls()
+        const load = requests.findIndex(r => r.method === "session/load")
+        const firstPrompt = requests.find(r => r.method === "session/prompt")
+        const item = {
+          stage, pickers: await pickers.allTextContents(), modes: modes(requests),
+          models: agent.chosen("model"),
+          responses: requests.filter(r => r.method === "proof/response").map(r => r.params),
+          sameSession: load < 0 ? null : !!firstPrompt?.params.sessionId && requests[load].params.sessionId === firstPrompt.params.sessionId,
+          modesAfterLoad: load < 0 ? null : modes(requests.slice(load)),
+          opened: requests.map(r => r.method).filter(m => m === "session/new" || m === "session/load"),
+          notices: await root.locator(".ai-chat__notice").count(), answers: agent.answers(), replies: await replies.count(),
+        }
+        journal.push(item)
+        writeFileSync(file + ".json", JSON.stringify(journal, null, 2))
+        console.log(surface, scenario, JSON.stringify(item))
+        return item
+      }
+      const film = candidate && surface === "right" && scenario === "claude" ? await record(page) : null
+      const click = film?.click ?? ((el: Locator) => el.click({ timeout: 8000 }))
+      try {
+        await click(plus)
+        if (surface === "bot") await expect(root.getByRole("tab")).toHaveCount(2)
+        else await click(menu(surface === "project" ? "Course site" : name))
+        if (surface === "project") await expect(root.locator(".ai-chat__name")).toContainText("Course site")
+        await expect.poll(() => calls().some(r => r.method === "session/new")).toBe(true)
+        await expect(pickers.first()).toHaveText(name)
+        await expect(root.locator(".ai-chat__pickers")).toContainText("Opus")
+        await page.waitForTimeout(450)
+        const initial = await measure("new")
+        await root.screenshot({ path: file + ".png" })
+        expect(initial.opened).toEqual(["session/new"])
+        expect(initial.modes).toEqual(candidate && mode ? [mode] : [])
+        expect(initial.notices).toBe(0)
+        const label = candidate ? next : old
+        if (label) await expect(picker).toHaveText("Mode: " + label)
+        else await expect(picker).toHaveCount(0)
+        if (candidate && surface === "right" && scenario === host && mode && manual && old) {
+          await page.waitForTimeout(750)
+          await click(picker)
+          await click(menu(old))
+          await expect(picker).toHaveText("Mode: " + old)
+          expect((await measure("picker")).modes).toEqual([mode, manual])
+          await slash(root, next)
+          await expect(picker).toHaveText("Mode: " + next)
+          expect((await measure("slash")).modes).toEqual([mode, manual, mode])
+        }
+      } finally {
+        await film?.stop()
+      }
+      if (!reconnect) return
+      if (!planning && !offline && !modelChange) {
+        if (host === "claude") {
+          await picker.click()
+          await menu("Manual").click()
+        } else await slash(root, "Manual")
+        await expect(picker).toHaveText("Mode: Manual")
+      }
+      const expectedModes = planning || offline || modelChange ? ["auto"] : host === "claude" ? ["auto", "default", "auto", "default"] : []
+      const afterLoad = offline ? ["default"] : []
+      await test.step("Permission before disconnect", async () => {
+        await send(root, "Check the outline")
+        const card = root.locator(".ai-chat__card", { hasText: "Review the outline" })
+        await expect(card).toBeVisible()
+        await expect(picker).toHaveText(planning ? "Mode: Plan" : offline || modelChange ? "Mode: Auto" : "Mode: Manual")
+        const waiting = await measure("waiting")
+        expect(waiting.answers).toEqual([])
+        expect(waiting.modes).toEqual(expectedModes)
+        await card.getByRole("button", { name: "Allow", exact: true }).click()
+        await expect(replies).toHaveText("Outline ready.")
+        if (modelChange) {
+          const model = pickers.filter({ hasText: /^(Opus|Sonnet)$/ })
+          for (const choice of ["Sonnet", "Opus"]) {
+            await model.click()
+            await menu(choice).click()
+            await expect(model).toHaveText(choice)
+            await expect(picker).toHaveText("Mode: Manual")
+            await measure("model-" + choice)
+          }
+          expect(agent.chosen("model")).toEqual(["sonnet", "opus"])
+          await root.screenshot({ path: file + "-manual.png" })
+        }
+        await expect(picker).toHaveText(offline ? "Mode: Auto" : "Mode: Manual")
+        expect((await measure("before-disconnect")).answers).toEqual(["allow"])
+      })
+      await test.step("Manual still waits after Continue", async () => {
+        await send(root, "Review again")
+        const interrupted = root.locator(".ai-chat__card.is-interrupted")
+        await expect(interrupted).toContainText("Sample disconnect")
+        if (offline) {
+          await picker.click()
+          await menu("Manual").hover()
+          await root.screenshot({ path: file + "-choice.png" })
+          await menu("Manual").click()
+          await expect(interrupted).toBeVisible()
+          const chosen = await measure("manual-while-disconnected")
+          expect(chosen.opened).toEqual(["session/new"])
+          expect(chosen.modes).toEqual(["auto"])
+        }
+        await interrupted.getByRole("button", { name: "Continue" }).click()
+        const allow = root.locator(".ai-chat__card", { hasText: "Review after reconnect" })
+          .getByRole("button", { name: "Allow", exact: true })
+        await expect(allow).toBeVisible()
+        await page.waitForTimeout(600)
+        const pending = await measure("waiting-after-load")
+        await root.screenshot({ path: file + "-waiting.png" })
+        expect(pending.sameSession).toBe(true)
+        expect(pending.answers).toEqual(["allow"])
+        expect(pending.replies).toBe(1)
+        expect(pending.modesAfterLoad).toEqual(afterLoad)
+        if (offline) expect(pending.responses).toContainEqual({ source: "session/load", mode: "auto" })
+        if (modelChange) expect(pending.responses).toContainEqual({ source: "model", mode: "default" })
+        await expect(picker).toHaveText("Mode: Manual")
+        await allow.click()
+        await expect(replies).toHaveText(["Outline ready.", "Review complete."])
+        await expect(interrupted).toHaveCount(0)
+        const resumed = await measure("resumed")
+        expect(resumed.opened).toEqual(["session/new", "session/load"])
+        expect(resumed.modes).toEqual([...expectedModes, ...afterLoad])
+        expect(resumed.modesAfterLoad).toEqual(afterLoad)
+        expect(resumed.answers).toEqual(["allow", "allow"])
+        expect(resumed.notices).toBe(0)
+        await expect(picker).toHaveText("Mode: Manual")
+        await root.screenshot({ path: file + "-resumed.png" })
+      })
+    })
+  }
+}
+
+// Only the generated Claude process in this test's home waits for release files.
+function holdClaudeResponses(home: string) {
+  const script = join(home, ".local", "bin", "claude-agent-acp.js")
+  const source = readFileSync(script, "utf8")
+  const dispatch = "void answer(message).then((result) => send({ id: message.id, result }))"
+  expect(source.split(dispatch)).toHaveLength(2)
+  const send = "const send = (message) =>"
+  expect(source.split(send)).toHaveLength(2)
+  const wire = `
+const trace = (...parts) => record({ method: "proof", params: { parts } })
+const send = message => {
+  if (message.method === "session/update") trace("notification", message.params.update.sessionUpdate)
+  if (message.method === "session/request_permission") trace("permission", message.params.toolCall.title)
+  transmit(message)
+}
+const transmit = (message) =>`
+  const handler = `
+  const flag = name => fs.existsSync(path.join(path.dirname(CONFIG), name))
+  const hold = async name => {
+    trace("holding", name)
+    while (!flag("release-" + name)) await new Promise(resolve => setTimeout(resolve, 15))
+  }
+  const respond = async message => {
+    const { id, method, params } = message
+    const mode = config.find(option => option.id === "mode")
+    const choice = method === "session/set_config_option" && params.configId === "mode"
+    const stage = method === "session/load" ? "load" : method
+    if (method === "session/prompt") {
+      const body = params.prompt.map(block => block.text).join("")
+      const safe = ["Continue", "Check the outline", "Review again"].includes(body)
+      trace("prompt", mode.currentValue, safe ? body : "unexpected content")
+    } else trace("request", method, choice ? params.value : "")
+    if ((stage === "initialize" || stage === "load") && flag("wait-" + stage)) await hold(stage)
+    if (method === "session/load") mode.currentValue = "auto"
+    if (choice && flag("refuse") && params.value === "default") {
+      await hold("refusal")
+      trace("refusal", params.value, mode.currentValue)
+      send({ id, error: { code: -32602, message: "Mode refused" } })
+      return
+    }
+    const result = await answer(message)
+    if (choice && flag("refuse")) await hold("success")
+    if (choice && flag("wait-config")) await hold("config")
+    trace("response", method, mode.currentValue)
+    send({ id, result })
+  }
+  let buffer = ""`
+  expect(source.split('let buffer = ""')).toHaveLength(2)
+  writeFileSync(script, source.replace(send, wire).replace('let buffer = ""', handler).replace(dispatch, "void respond(message)"))
+}
+
+if (candidate) for (const scenario of ["initialize", "load", "success-first", "refusal-first"]) {
+  test("Claude " + scenario, async ({ obsidian: { page }, home }) => {
+    const file = join(process.env.EVIDENCE!, "timing-" + scenario)
+    const reopening = scenario === "initialize" || scenario === "load"
+    const agent = writeFakeAgent(home!, { turns: [
+      [reply("Outline ready.")], [{ crash: "Sample disconnect" }], [{ ask: "Review after reconnect" }, reply("Review complete.")],
+    ] })
+    holdClaudeResponses(home!)
+    const flag = (name: string) => writeFileSync(join(home!, ".fake-claude", name), "1")
+    const events = () => agent.received().flatMap(x => {
+      if (x.method === "proof") return [x.params.parts as string[]]
+      if (x.method === "answered") return [["consent", String(x.params.optionId)]]
+      return []
+    })
+    const held = async (name: string) => expect.poll(events).toContainEqual(["holding", name])
+    const pane = page.locator(".mod-right-split .ai-chat")
+    const picker = pane.locator(".ai-chat__picker").filter({ hasText: /^Mode: / })
+    const replies = pane.locator(".ai-chat__reply")
+    const snapshots: unknown[] = []
+    async function mark(stage: string) {
+      const labels = await picker.allTextContents()
+      snapshots.push({ stage, labels, eventCount: events().length, answers: agent.answers(), replies: await replies.count() })
+    }
+    async function pick(value: string) {
+      await picker.click()
+      const option = page.locator(".menu .menu-item-title").filter({ hasText: value }).first()
+      await option.hover()
+      if (reopening) await pane.screenshot({ path: file + "-select.png" })
+      await option.click()
+      await mark("picked " + value)
+    }
+    await frame(page)
+    await enableAiTasks(page, agent.cli)
+    await page.evaluate(id => window.app.commands.executeCommandById(id), PLUGIN_ID + ":open-session-history")
+    await expect(pane.locator(".ai-chat__new")).toBeVisible()
+    await page.evaluate(() => (window.app.workspace as unknown as { rightSplit: { setSize(n: number): void } }).rightSplit.setSize(620))
+    await pane.locator(".ai-chat__new").click()
+    await page.locator(".menu .menu-item-title").filter({ hasText: "Claude" }).first().click()
+    try {
+      await expect(picker).toHaveText("Mode: Auto")
+      if (!reopening) {
+        await pick("Manual")
+        await expect(picker).toHaveText("Mode: Manual")
+        flag("refuse")
+        await pick("Auto")
+        await held("success")
+        await slash(pane, "Manual")
+        await held("refusal")
+        await mark("both pending")
+        const notice = pane.locator(".ai-chat__notice", { hasText: "Mode refused" })
+        for (const outcome of scenario === "success-first" ? ["success", "refusal"] : ["refusal", "success"]) {
+          flag("release-" + outcome)
+          if (outcome === "success") await expect(picker).toHaveText("Mode: Auto")
+          else await expect(notice).toBeVisible()
+          await mark(outcome)
+        }
+        expect(agent.chosen("mode")).toEqual(["auto", "default", "auto", "default"])
+        expect(events()).toContainEqual(["refusal", "default", "auto"])
+        await expect(picker).toHaveText("Mode: Auto")
+        await pane.screenshot({ path: file + "-refused.png" })
+      }
+      await send(pane, "Check the outline")
+      await expect(replies).toHaveText("Outline ready.")
+      expect(events()).toContainEqual(["prompt", "auto", "Check the outline"])
+      if (!reopening) return
+
+      await send(pane, "Review again")
+      const interrupted = pane.locator(".ai-chat__card.is-interrupted")
+      await expect(interrupted).toContainText("Sample disconnect")
+      flag("wait-" + scenario)
+      flag("wait-config")
+      await interrupted.getByRole("button", { name: "Continue" }).click()
+      await held(scenario)
+      await pick("Manual")
+      expect(events().at(-1)).toEqual(["holding", scenario])
+      expect(agent.chosen("mode")).toEqual(["auto"])
+      flag("release-" + scenario)
+      await held("config")
+      expect(agent.chosen("mode")).toEqual(["auto", "default"])
+      await page.waitForTimeout(350)
+      expect(agent.messages()).toHaveLength(2)
+      await mark("config pending")
+      flag("release-config")
+      const allow = pane.locator(".ai-chat__card", { hasText: "Review after reconnect" })
+        .getByRole("button", { name: "Allow", exact: true })
+      await expect(allow).toBeVisible()
+      await expect(picker).toHaveText("Mode: Manual")
+      await page.waitForTimeout(600)
+      await mark("before consent")
+      await pane.screenshot({ path: file + "-waiting.png" })
+      const sequence = events().filter(([type, method]) => type !== "notification" && method !== "quota/status")
+      const applied = sequence.findIndex(([type, method, mode]) => type === "response" && method === "session/set_config_option" && mode === "default")
+      expect(applied).toBeGreaterThan(0)
+      expect(sequence.slice(applied + 1)).toEqual([["prompt", "default", "Continue"], ["permission", "Review after reconnect"]])
+      expect(agent.answers()).toEqual([])
+      await expect(replies).toHaveText("Outline ready.")
+      await allow.click()
+      await expect(replies).toHaveText(["Outline ready.", "Review complete."])
+      await expect(picker).toHaveText("Mode: Manual")
+      await expect(pane.locator(".ai-chat__notice")).toHaveCount(0)
+      expect(agent.answers()).toEqual(["allow"])
+      expect(events().filter(([type]) => type === "prompt")).toHaveLength(3)
+      await pane.screenshot({ path: file + "-allowed.png" })
+    } finally {
+      await mark("end")
+      writeFileSync(file + ".json", JSON.stringify({ snapshots, events: events() }, null, 2))
+    }
+  })
+}
