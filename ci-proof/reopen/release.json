@@ -102,5 +102,33 @@
     "before lost",
     "after lost",
     "half lost"
+  ],
+  "task A reload plain": [
+    "before lost",
+    "half lost"
+  ],
+  "task A reload stop": [
+    "before lost",
+    "after lost",
+    "half lost"
+  ],
+  "task B reload plain": [
+    "first shown but undelivered",
+    "before lost",
+    "half lost"
+  ],
+  "task B reload stop": [
+    "first shown but undelivered",
+    "before lost",
+    "after lost",
+    "half lost"
+  ],
+  "task C reload plain": [
+    "before lost",
+    "half lost"
+  ],
+  "task C reload stop": [
+    "before lost",
+    "half lost"
   ]
 }

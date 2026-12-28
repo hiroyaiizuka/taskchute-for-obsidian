@@ -123,10 +123,17 @@ test.each(cases)('%s', async name => {
   let opened = true
   let confirmed = false
   const issues: string[] = []
+  function checkNeighbor(screen: ReturnType<typeof read>) {
+    expect(screen.said).toContain('other')
+    for (const word of words.slice(0, 4)) {
+      if ([screen.box, ...screen.said, ...screen.waits.map(d => d.text)].some(text => text.includes(word))) issues.push(word + ' in neighbor')
+    }
+  }
   function snapshot(at: string, continued = false) {
     const screen = opened ? read(pane()) : null
+    const current = manager().getRuns().find(run => run.id !== other.id)
     const seen = {
-      screen, listed: bot ? null : !!row(id, session), opened, canStop, confirmed, continued,
+      screen, listed: bot ? null : !!row(current?.id ?? id, current?.sessionId ?? session), opened, canStop, confirmed, continued,
       unavailable: impossible ? 'no Stop' : !opened ? 'no row' : null,
       saved: saved(storage), got: agents.deliveries, counts: agents.counts(), side, target: session ?? null,
     }
@@ -164,7 +171,9 @@ test.each(cases)('%s', async name => {
         confirmed = true
       }
       expect(pane().tabs.some(tab => tab.id === id)).toBe(false)
-      note('neighbor after x', read(pane()))
+      const visible = read(pane())
+      note('neighbor after x', visible)
+      checkNeighbor(visible)
       await press('list')
     }
     opened = bot || await open(id, session)
@@ -202,13 +211,8 @@ test.each(cases)('%s', async name => {
   } else await open(other.id, side)
   const external = read(pane())
   note('neighbor', external)
-  expect(external.said).toContain('other')
+  checkNeighbor(external)
   const contents = (screen: typeof external | null) => [screen?.box, ...screen?.waits.map(d => d.text) ?? []].join('\n')
-  if (external.said.includes('other')) {
-    for (const word of words.slice(0, 4)) {
-      if (external.said.includes(word) || contents(external).includes(word)) issues.push(word + ' in neighbor')
-    }
-  }
   for (const { text, session: to } of agents.deliveries) {
     if (text === 'other' ? to !== side : to === side || to === '?' || (stage === 'C' && to !== session)) issues.push(text + ' wrong session')
   }
