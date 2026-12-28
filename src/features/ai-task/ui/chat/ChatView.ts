@@ -158,6 +158,9 @@ const closedTabs = new WeakMap<App | Map<string, ChatDraft>, Set<PaneChat>>()
 const openViews = new Set<ChatView>()
 /** By the Bot's id: another Bot can be looked at in between. */
 const draftsOf = new Map<string, Map<string, ChatDraft>>()
+/** Only the two runs of a completed AI change on the right share this identity. */
+const botHandoffs = new WeakMap<AiRunRecord, { manager: AiTaskManager }>()
+const terminalBot = new WeakMap<AiRunRecord, string>()
 
 /**
  * The chats with the AIs, in the right sidebar: the list, and one chat. As a
@@ -248,14 +251,15 @@ export class ChatView extends ItemView {
       this.contentEl.addClass('is-only-chat')
       this.tabs = new ChatTabs(this.contentEl, {
         tabs: () => this.chatTabs(),
-        active: () => this.openTabs?.active ?? NEW_CHAT,
+        active: () => this.terminal ?? this.openTabs?.active ?? NEW_CHAT,
         open: (id) => this.openTab(id),
         close: (tab) => void this.closeTab(tab),
-        create: () => this.createTab(),
-        history: () => void this.choosePast(),
+        add: (button) => this.openAddMenu(button),
         drawEnd: this.onlyBot.drawEnd?.bind(this.onlyBot),
       })
-      this.chatEl = this.contentEl.createDiv({ cls: 'ai-chat__chat' }).createDiv({ cls: 'ai-chat__body' })
+      const chat = this.contentEl.createDiv({ cls: 'ai-chat__chat' })
+      this.chatEl = chat.createDiv({ cls: 'ai-chat__body' })
+      this.terminalsEl = chat.createDiv({ cls: 'ai-chat__terminals' })
       this.watchManager()
       this.showList()
       return
@@ -472,7 +476,11 @@ export class ChatView extends ItemView {
         item
           .setTitle(chatAgentName(host))
           .setIcon('message-circle')
-          .onClick(() => (bot === undefined ? this.createHere(host) : this.openNew({ host, bot }))),
+          .onClick(() => {
+            if (this.onlyBot) this.createTab(host)
+            else if (bot === undefined) this.createHere(host)
+            else this.openNew({ host, bot })
+          }),
       )
     }
     if (this.manager?.supportsShellSessions()) {
@@ -691,7 +699,10 @@ export class ChatView extends ItemView {
     if (tab.kind === 'terminal') {
       this.terminals.get(tab.id)?.destroy()
       this.terminals.delete(tab.id)
-      if (this.terminal === tab.id) this.hideTerminal()
+      if (this.terminal === tab.id) {
+        this.hideTerminal()
+        if (this.openTabs && !this.shown) this.openTab(this.openTabs.active)
+      }
     } else {
       if (this.opening?.tab === tab) this.opening = null
       if (tab === this.chatTab) this.leaveChat()
@@ -750,8 +761,8 @@ export class ChatView extends ItemView {
 
   /** A terminal is there while its shell runs, also one that ran on while Obsidian was closed. */
   private followTerminals(): void {
-    if (this.onlyBot !== undefined) return
-    const shells = (this.manager?.getRuns() ?? []).filter(({ host, mode }) => host === 'shell' && mode === 'terminal')
+    const shells = (this.manager?.getRuns() ?? []).filter((run) =>
+      run.host === 'shell' && run.mode === 'terminal' && (!this.onlyBot || terminalBot.get(run) === this.onlyBot.id))
     const running = new Set(shells.filter(({ status }) => LIVE.has(status)).map(({ id }) => id))
     for (const tab of this.paneTabs.filter(({ kind, id }) => kind === 'terminal' && !running.has(id))) this.dropTab(tab)
     for (const id of running) if (!this.paneTabs.some((tab) => tab.id === id)) this.paneTabs.push({ kind: 'terminal', id })
@@ -808,9 +819,10 @@ export class ChatView extends ItemView {
     let count = 1
     while (taken.has(count === 1 ? name : `${name} ${count}`)) count += 1
     try {
-      const { id } = manager.startShellSession({ name: count === 1 ? name : `${name} ${count}` })
+      const record = manager.startShellSession({ name: count === 1 ? name : `${name} ${count}` })
+      if (this.onlyBot) terminalBot.set(record, this.onlyBot.id)
       this.followTerminals()
-      return id
+      return record.id
     } catch (error) {
       console.error('[ChatView] Could not start a terminal', error)
       new Notice(error instanceof Error ? error.message : String(error))
@@ -854,6 +866,9 @@ export class ChatView extends ItemView {
   private async freeTerminal(): Promise<string | undefined> {
     const ids = this.paneTabs.filter(({ kind }) => kind === 'terminal').map(({ id }) => id)
     for (const id of ids.sort((left, right) => Number(right === this.lastTerminal) - Number(left === this.lastTerminal))) {
+      // The Bot's terminal can have a command half typed in its other screen.
+      const record = this.manager?.getRun(id)
+      if (record && terminalBot.has(record)) continue
       const sample = await this.manager?.probeShell(id)
       if (sample?.program !== null || this.manager?.getRun(id)?.status !== 'running') continue
       const pane = this.terminalPane(id)
@@ -903,7 +918,7 @@ export class ChatView extends ItemView {
 
   private chatTabs(): ChatTab[] {
     const threads = this.manager?.getChatThreads()?.list() ?? []
-    return (this.openTabs?.ids ?? []).map((id): ChatTab => {
+    const chats = (this.openTabs?.ids ?? []).map((id): ChatTab => {
       const fresh = t('aiChat.newChat', 'New chat')
       const record = this.runOf(id)
       const conversation = record && this.manager?.getConversation(record.id)
@@ -911,6 +926,10 @@ export class ChatView extends ItemView {
       const isNew = !hasMessages(conversation)
       return { id, title: isNew ? fresh : titleOf(record.taskName, conversation), state: isNew ? 'none' : stateOf(record, conversation) }
     })
+    for (const tab of this.paneTabs) {
+      if (tab.kind === 'terminal') chats.push({ id: tab.id, title: this.drawnTerminal(tab).title, state: 'none' })
+    }
+    return chats
   }
 
   /** The id of a chat stays when it is gone on with in another run. */
@@ -930,6 +949,18 @@ export class ChatView extends ItemView {
   }
 
   private openTab(id: string): void {
+    if (this.paneTabs.some((tab) => tab.kind === 'terminal' && tab.id === id)) return this.showTerminal(id)
+    this.hideTerminal()
+    if (id.startsWith('new:') && this.onlyBot) {
+      const local = this.paneTabs.find((tab): tab is PaneChat => tab.kind === 'chat' && tab.id === id)
+      if (local?.local) this.show({ kind: 'new', tab: local }, local.local)
+      else {
+        const settings = this.host.settings()
+        const host = getEnabledAiHosts(settings).find((agent) => agent === id.split(':')[1]) ?? resolveDefaultAiHost(settings)
+        this.createTab(host, id)
+      }
+      return
+    }
     const run = this.runOf(id)
     if (run) this.openRun(run.id)
     else {
@@ -943,7 +974,7 @@ export class ChatView extends ItemView {
   }
 
   private async openPastTab(id: string): Promise<void> {
-    const isWanted = (): boolean => this.openTabs?.active === id && !this.shown
+    const isWanted = (): boolean => openViews.has(this) && this.openTabs?.active === id && !this.shown && !this.terminal
     const past = await this.pastOf(id)
     if (!isWanted()) return
     if (past) await this.openPast(past, isWanted)
@@ -956,17 +987,39 @@ export class ChatView extends ItemView {
     this.openTab(this.openTabs?.active ?? NEW_CHAT)
   }
 
-  private createTab(): void {
+  private createTab(host?: AiTaskHost, savedId?: string, selection?: ChatModelSelection): void {
     const room = this.onlyBot?.room
-    if (room === undefined) return
-    const unsent = this.unsentRuns().find(({ origin }) => origin?.bot === room)
-    if (unsent) {
-      this.openRun(unsent.id)
-      this.screen?.composer.focus()
-    } else this.openNew({ bot: room })
+    if (room === undefined || !this.openTabs || !this.manager) return
+    const agent = host ?? this.host.bots?.()?.host(room) ?? resolveDefaultAiHost(this.host.settings())
+    let id = savedId
+    if (!id) {
+      do id = `new:${agent}:${++this.nextLocal}`
+      while (this.openTabs.ids.includes(id))
+    }
+    const tab = this.blankTab(id, agent, { bot: room }, selection)
+    const previous = this.chatTab
+    if (selection && previous?.local && !previous.local.submitted.length) {
+      this.leaveChat()
+      this.paneTabs.splice(this.paneTabs.indexOf(previous), 1)
+      this.replaceBotTab(previous.id, id)
+    }
+    this.paneTabs.push(tab)
+    this.show({ kind: 'new', tab }, tab.local)
+    if (!savedId) this.screen?.composer.focus()
+  }
+
+  private replaceBotTab(before: string, after: string): void {
+    if (!this.openTabs) return
+    const { ids, active } = this.openTabs
+    this.openTabs.remember(ids.map((id) => id === before ? after : id), active === before ? after : active)
+    const draft = this.drafts.get(before)
+    if (draft) this.drafts.set(after, draft)
+    this.drafts.delete(before)
   }
 
   private async closeTab(tab: ChatTab): Promise<void> {
+    const pane = this.paneTabs.find((each) => each.id === tab.id)
+    if (pane?.kind === 'terminal') return this.closePaneTab(tab.id)
     const record = this.runOf(tab.id)
     const isAtWork = tab.state === 'working' || tab.state === 'waiting'
     if (record && isAtWork && !(await this.confirmStop(record, tab.title))) return
@@ -974,22 +1027,25 @@ export class ChatView extends ItemView {
     if (wasShown) this.leaveChat()
     this.openTabs?.close(tab.id)
     this.drafts.delete(tab.id)
-    if (wasShown) this.openTab(this.openTabs?.active ?? NEW_CHAT)
+    if (pane?.local) this.paneTabs.splice(this.paneTabs.indexOf(pane), 1)
+    if (wasShown && !this.terminal) this.openTab(this.openTabs?.active ?? NEW_CHAT)
     if (record) await this.endRun(record.id)
     this.tabs?.render()
   }
 
-  private async choosePast(): Promise<void> {
+  async choosePast(): Promise<void> {
     const { manager, onlyBot } = this
     const found = manager?.getSessionHistory()
     if (!found || !onlyBot) return
     const threads = new Map((manager?.getChatThreads()?.list() ?? []).flatMap((thread) => (thread.bot === onlyBot.room ? [[threadKey(thread.host, thread.sessionId), thread]] : [])))
     await found.history.refresh()
     const { items } = await found.history.page({ folder: found.folder, only: new Set(threads.keys()), limit: Infinity })
-    const choices = items.map((item) => ({ item, title: threads.get(threadKey(item.host, item.id))?.name || item.title, when: dayAndTime(item.updatedAt) }))
+    if (!openViews.has(this) || manager !== this.manager) return
+    const choices = items.filter((item) => threads.has(threadKey(item.host, item.id)))
+      .map((item) => ({ item, title: threads.get(threadKey(item.host, item.id))?.name || item.title, when: dayAndTime(item.updatedAt) }))
     new PastChatsModal(this.host.app, choices, (item) => {
       const id = threads.get(threadKey(item.host, item.id))?.id
-      if (id !== undefined) this.openTab(id)
+      if (id !== undefined && openViews.has(this) && manager === this.manager) this.openTab(id)
     }).open()
   }
 
@@ -1157,8 +1213,16 @@ export class ChatView extends ItemView {
       pane.drawTabs()
       return false
     }
+    const before = previous?.record
+    if (!pane.onlyBot && before?.origin?.bot && before.origin.bot === record.origin?.bot && before.host !== record.host &&
+      before.status === 'running' && record.status === 'running' && manager.getRun(before.id) === before && manager.getRun(record.id) === record) {
+      const handoff = { manager }
+      botHandoffs.set(before, handoff)
+      botHandoffs.set(record, handoff)
+    }
     tab.replaces = undefined
     if (local.pendingSettings) chat.setWantedSettings(local.pendingSettings)
+    if (pane.onlyBot) pane.replaceBotTab(tab.id, record.id)
     tab.local = undefined
     tab.id = tab.runId = record.id
     tab.record = record
@@ -1179,8 +1243,14 @@ export class ChatView extends ItemView {
     const settings = this.host.settings()
     const ofBot = bot === undefined ? undefined : this.host.bots?.()?.host(bot)
     const wanted = host ?? ofBot ?? resolveDefaultAiHost(settings)
+    const switching = this.onlyBot && pick && !pick.newTab
+    const source = switching ? this.chatTab?.record : undefined
     const unsent = pick?.newTab ? [] : this.unsentRuns()
-    const waiting = !starting && !from && !pick?.newTab && this.paneTabs.find((tab): tab is PaneChat =>
+    const handoff = source && botHandoffs.get(source)
+    const sharesDraft = (record: AiRunRecord): boolean =>
+      handoff?.manager === manager && botHandoffs.get(record) === handoff && record !== source &&
+      record.status === 'running' && record.origin?.bot === this.onlyBot?.room
+    const waiting = !this.onlyBot && !starting && !from && !pick?.newTab && this.paneTabs.find((tab): tab is PaneChat =>
       tab.kind === 'chat' && !!tab.local?.starting && tab.host === wanted && tab.origin?.project === project && tab.origin?.bot === bot)
     if (waiting && waiting.local) {
       this.show({ kind: 'new', tab: waiting }, waiting.local)
@@ -1188,6 +1258,8 @@ export class ChatView extends ItemView {
       return
     }
     const same = starting || (from && !this.onlyBot) ? undefined : unsent.find((record) =>
+      (!switching || sharesDraft(record)) &&
+      !(this.onlyBot && this.drafts.has(record.id)) &&
       (this.onlyBot || record.status !== 'stopping') && (host === undefined || record.host === host) &&
       record.origin?.project === project && record.origin?.bot === bot)
     if (!this.onlyBot && !starting && send === undefined && !same) {
@@ -1199,12 +1271,24 @@ export class ChatView extends ItemView {
     const leaves = from !== undefined || (same?.id !== shownId && unsent.some(({ id }) => id === shownId))
     const left = from ?? this.chatTab
     const isLast = starting ? () => true : this.press({ tab: from, runId: same?.id })
+    // Either side can send while the other AI starts or its instructions load.
+    const canSwitch = (): boolean => {
+      if (!switching) return true
+      if (!source || this.manager !== manager || this.chatTab !== left || source.status !== 'running') return false
+      const empty = this.unsentRuns()
+      if (!empty.includes(source)) return false
+      return !same || (empty.includes(same) && botHandoffs.get(source) === handoff && sharesDraft(same) && !this.drafts.has(same.id))
+    }
     const open = (runId: string): boolean => {
       const selection = pick?.settings ?? (!same ? chatModelDefaults(settings, wanted, manager.getModelCatalog?.()) : undefined)
       if (selection) manager.getConversation(runId)?.setWantedSettings(selection)
       this.openRun(runId)
       // It may have ended meanwhile: what was written stays where it is.
       if (this.shown?.kind !== 'run' || this.shown.runId !== runId) return false
+      if (switching && !same && leaves && this.openTabs) {
+        const ids = this.openTabs.ids.filter((id) => id !== runId)
+        this.openTabs.remember(ids.map((id) => id === shownId ? runId : id), runId)
+      }
       if (leaves && shownId !== undefined) this.drafts.delete(shownId)
       const written = leaves ? left?.draft : draft
       if (leaves && left) left.draft = undefined
@@ -1216,7 +1300,7 @@ export class ChatView extends ItemView {
     if (same) {
       // They may have been written or changed since it was opened.
       void manager.readInstructions(same).then(() => {
-        if (isLast()) open(same.id)
+        if (isLast() && canSwitch()) open(same.id)
         if (send !== undefined) manager.getConversation(same.id)?.send({ text: send, attachments: [] })
       })
       return
@@ -1229,7 +1313,7 @@ export class ChatView extends ItemView {
     }
     manager.startAgentSession({ host: wanted, cwd: folder, name: '', prompt: send ?? '', project, bot }).then(
       (record) => {
-        if (!isLast()) {
+        if (!isLast() || !canSwitch()) {
           // An empty chat that nobody sees is of no use. It may have been asked for twice.
           const isWanted = this.opening?.runId === record.id || this.chatTabOf(record.id)
           if (send === undefined && !isWanted) manager.stopRun(record.id)
@@ -1237,6 +1321,7 @@ export class ChatView extends ItemView {
         }
         if (starting) {
           if (!this.finishInput(starting, manager, record)) return
+          if (this.onlyBot) return
         } else if (!open(record.id)) {
           this.fillScreen()
           return
@@ -1246,7 +1331,8 @@ export class ChatView extends ItemView {
         // Until the project's instructions arrive, its input has no run id yet.
         const panes = this.onlyBot ? [this] : [...openViews].filter((view) => !view.onlyBot && view.manager === manager)
         for (const { id, host, origin } of unsent) {
-          if (panes.some((pane) => pane.paneTabs.some((tab) => tab.kind === 'chat' && tab.local?.starting && tab.host === host &&
+          if (switching && id !== shownId) continue
+          if (!switching && panes.some((pane) => pane.paneTabs.some((tab) => tab.kind === 'chat' && tab.local?.starting && tab.host === host &&
             tab.origin?.project === origin?.project && tab.origin?.bot === origin?.bot))) continue
           const tab = this.chatTabOf(id)
           if ((starting && tab === this.chatTab) || tab?.draft || !empty.has(id) || isShownElsewhere(id, this) || isHalfWritten(id)) continue
@@ -1502,7 +1588,7 @@ export class ChatView extends ItemView {
       this.unwatchConversation = conversation.onChange(changed)
       this.unwatchQueue = held?.onChange(() => this.scheduleDraw())
       this.shown = shown
-      this.openTabs?.show(this.chatIdOf(this.shownRecord(), conversation))
+      this.openTabs?.show(shown.kind === 'new' ? tab.id : this.chatIdOf(this.shownRecord(), conversation))
       this.buildChat(conversation)
       if (this.openTabs) this.bringDraftBack(conversation)
       else if (tab.draft) this.screen?.composer.restore(tab.draft)
@@ -1667,6 +1753,7 @@ export class ChatView extends ItemView {
       onOpenNewTab: (host, settings) => {
         if (this.conversation !== conversation || !getEnabledAiHosts(this.host.settings()).includes(host)) return
         const newTab = !fresh || hasMessages(conversation)
+        if (this.onlyBot && (this.chatTab?.local || newTab)) return this.createTab(host, undefined, settings)
         const origin = this.shownOrigin()
         this.openNew({
           host, pick: { settings, newTab }, draft: newTab ? undefined : this.screen?.composer.draft,
@@ -1849,7 +1936,7 @@ export class ChatView extends ItemView {
     if (tab.resuming?.draft === draft) tab.resuming = undefined
     // One that nothing was sent in is only known by its run.
     const run = tab.sessionId === undefined ? undefined : this.manager?.getRun(tab.runId ?? '')
-    const id = this.openTabs ? this.chatIdOf(run, tab) : undefined
+    const id = this.openTabs ? (tab.local ? tab.id : this.chatIdOf(run, tab)) : undefined
     if (tab === this.chatTab) this.screen?.composer.restore(draft)
     else {
       tab.draft = joinDrafts([draft, id === undefined ? tab.draft : this.drafts.get(id)])
@@ -1982,7 +2069,7 @@ export class ChatView extends ItemView {
   }
 
   private followRuns(): void {
-    if (!this.onlyBot || !this.openTabs || this.chatTab?.resuming || this.shown?.kind === 'run') return
+    if (!this.onlyBot || !this.openTabs || this.terminal || this.chatTab?.resuming || this.shown?.kind === 'run') return
     this.isFollowing = true
     if (this.openTabs.isUntouched) this.showTabs(this.onlyBot.room)
     else if (this.runOf(this.openTabs.active)) this.openTab(this.openTabs.active)

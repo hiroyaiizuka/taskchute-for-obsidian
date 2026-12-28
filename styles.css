@@ -15500,3 +15500,8 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
 .ai-chat-model-picker__footer .mod-cta {
   margin-inline-start: auto;
 }
+
+.bot-view__row.bot-view__past > .bot-view__open {
+  padding-inline-start: 32px;
+  color: var(--text-muted);
+}

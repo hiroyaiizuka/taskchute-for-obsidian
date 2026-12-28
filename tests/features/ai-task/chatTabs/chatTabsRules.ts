@@ -4,7 +4,7 @@
  * of its chat with the manager, as a chat's tab has either; nothing else of
  * the plugin's inside is read.
  */
-import { act, nameOf, type ActionName, type Done, type Step, type Wanted } from './chatTabsActions'
+import { act, botTerminals, nameOf, type ActionName, type Done, type Step, type Wanted } from './chatTabsActions'
 import { World, type AgentProcess, type Pane } from './chatTabsWorld'
 import { BOT, COURSE } from './chatTabsWorld'
 import type { FakeShell } from './fakeShells'
@@ -293,10 +293,19 @@ class Run {
   }
 
   /** 1: a tab for every terminal that runs, and none for another. */
-  private lookAtTerminals({ tabs, isMiddle, el }: Pane): void {
+  private lookAtTerminals(pane: Pane): void {
     if (!this.world.manager) return
+    const { tabs, isMiddle } = pane
     if (isMiddle) {
-      if (el.querySelector('.ai-chat__terminal')) this.tell('1:a terminal in the middle', '')
+      const picked = botTerminals.get(this.world.manager)
+      const expected = this.world.broker.alive.filter(({ id }) => picked?.has(id)).map(({ id }) => id)
+      const open = tabs.filter(({ id }) => this.world.shellOf(id)).map(({ id }) => id)
+      for (const id of expected) {
+        if (open.filter((tab) => tab === id).length !== 1) this.tell('1:missing or duplicate Bot terminal tab', id)
+      }
+      for (const id of open) if (!expected.includes(id)) this.tell('1:unrelated or ended terminal in the Bot', id)
+      if (pane.el.querySelectorAll('.ai-chat__terminal').length > expected.length) this.tell('1:extra terminal screen in the Bot', pane.shown)
+      if (pane.showsTerminal && (!expected.includes(pane.shown) || !pane.xterm)) this.tell('1:wrong terminal on the Bot screen', pane.shown)
       return
     }
     const { alive } = this.world.broker

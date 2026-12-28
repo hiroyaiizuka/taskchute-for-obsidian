@@ -82,9 +82,20 @@ const answerWait = (pick: 'first' | 'last', works: boolean): Act => ({ waits }) 
   return wait ? nothing : null
 }
 
+export const botTerminals = new WeakMap<NonNullable<World['manager']>, Set<string>>()
+
 const newTerminal = (stop: StopStyle, bracketed = true, startMs = 40): Act => (world, pane) => {
   world.broker.nextStyle = { stop, bracketed, startMs }
-  return pickInMenu(world, pane.find('.ai-chat__new'), 'New terminal', { wanted: { madeBy: 'terminal' } })
+  const before = world.broker.shells.length
+  const done = pickInMenu(world, pane.find('.ai-chat__new'), 'New terminal', { wanted: { madeBy: 'terminal' } })
+  if (done && pane.isMiddle && world.manager) {
+    const started = world.broker.shells.slice(before)
+    if (started.length !== 1) throw new Error(`Bot + started ${started.length} shells`)
+    const ids = botTerminals.get(world.manager) ?? new Set<string>()
+    ids.add(started[0].id)
+    botTerminals.set(world.manager, ids)
+  }
+  return done
 }
 
 const tab = (at: number): Act => (_world, pane) => {
@@ -107,10 +118,7 @@ export const ACTIONS = {
   'row:far': openRow('[data-elsewhere]', () => ({ tab: 'far' })),
   'row:close': (_world, pane) => press(pane.find('[data-run] [aria-label="Stop and close"]'), { closed: pane.find('[data-run]')?.dataset['run'] }),
   // What can be opened anew.
-  new: (world, pane) =>
-    pane.isMiddle
-      ? press(pane.find('.ai-chat__tab-row > [aria-label="New chat"]'), { wanted: { madeBy: 'new' } })
-      : pickInMenu(world, pane.find('.ai-chat__new'), 'Claude', { wanted: { madeBy: 'new' } }),
+  new: (world, pane) => pickInMenu(world, pane.find('.ai-chat__new'), 'Claude', { wanted: { madeBy: 'new' } }),
   // In the middle, the AI of a chat that nothing was sent in is changed.
   'new:codex': (world, pane) => {
     if (!pane.isMiddle) return pickInMenu(world, pane.find('.ai-chat__new'), 'Codex', { wanted: { madeBy: 'new' } })
@@ -131,7 +139,11 @@ export const ACTIONS = {
   'term:plain': newTerminal('quick', false),
   'term:slow': newTerminal('quick', true, 1200),
   // The past chats with the Bot, in the middle.
-  past: (_world, pane) => press(pane.find('.ai-chat__tab-row > [aria-label="Past chats"]'), nothing),
+  past: (_world, pane) => {
+    if (!pane.isMiddle) return null
+    void pane.view.choosePast()
+    return nothing
+  },
   'past:first': (_world, pane) => (pane.isMiddle && chooseFirst() ? { wanted: { tab: 'claude:past-bot' } } : null),
   // The tabs.
   'tab:0': tab(0),

@@ -334,6 +334,9 @@ export class BotView extends ItemView {
     row.dataset.bot = bot.id
     drawBadge(row.createSpan({ cls: 'bot-badge' }), this.service.store.waiting(bot.id))
     this.menuButton(row, () => this.botMenu(bot))
+    if (isShown && this.service.chats.canOpen) {
+      this.row(parent, t('aiChat.past', 'Past chats'), false, () => void this.chat?.choosePast()).addClass('bot-view__past')
+    }
   }
 
   private menuButton(row: HTMLElement, menu: () => Menu): void {
