@@ -105,7 +105,7 @@ cp "$root/.github/tc266-e5055-adapter.ts" tests/e2e/specs/log/tc266-e5055-adapte
 stage=listing
 args=(specs/log/tc266-e5055-adapter.spec.ts --workers=1 --retries=0 --timeout=150000 --reporter=list)
 npm run test:e2e -- "${args[@]}" --list >"$HOME/list"
-count=8
+count=12
 if [ "$VARIANT" = macos ]; then count=3; fi
 grep -q "^Total: $count tests in 1 file" "$HOME/list"
 cat "$HOME/list" | tee -a "$TC266_RESULT"

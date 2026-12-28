@@ -66,7 +66,7 @@ const project = "TaskChute/Project"
 const notes = ["Sample.md", "Other.md"]
 const card = "---\nstatus: todo\n---\n"
 const mac = ["empty", "DS_Store", "ordinary"]
-const linux = ["remember", "unset", "rename", "retry", "arrival", "late", "close", "synthetic"]
+const linux = ["remember", "unset", "rename", "retry", "arrival", "late", "close", "synthetic", "control", "fresh", "board", "settled"]
 
 // A second plugin in the disposable vault observes the registered factories.
 // Attach counters before onOpen. Leave the TaskChute bundle byte-for-byte intact.
@@ -144,6 +144,7 @@ module.exports = class extends Plugin {
           return view
         }
         for (const method of ["loadInitialTasks","reloadTasksAndRestore","loadTasks","renderTaskList","setupEventListeners","handleFileRename"]) count(view,method)
+        count(view,"duplicateSelectedTask","keyboardCommand")
         count(view.taskKeyboardController,"initialize","keyboardInit")
         count(view.taskSelectionController,"handleContainerClick","selectionClick")
         const load = view.loadTasks.bind(view)
@@ -156,7 +157,7 @@ module.exports = class extends Plugin {
         const apply = r.applyRecordsToSnapshot.bind(r)
         r.applyRecordsToSnapshot = (rows,...args)=>{
           const n = apply(rows,...args)
-          if (n) stats.applied.push([rows.map(row=>row.deviceId),n])
+          if (n) stats.applied.push({records:rows.map(row=>[row.dateKey.slice(0,7),row.op,row.deviceId]),n})
           return n
         }
         const writer = r.snapshotWriter
@@ -213,12 +214,17 @@ for (const scenario of process.platform === "darwin" ? mac : linux) {
     if (!home || !obsidianExecutable) throw Error("Missing isolated launch")
     const isMac = mac.includes(scenario)
     const logs = ["remember","unset"].includes(scenario)
-    const restoring = scenario === "retry" ? board : today
+    const restoring = ["retry","board"].includes(scenario) ? board : today
     let restores = 0
     let day = ""
     const emit = (stage:string, values:object) => emitObservation({scenario,stage,...values})
     const names:Record<string,string> = {task:"Task",project:"Project",log:"Logs",review:"Reviews",goal:"Goals"}
     if (scenario === "unset") delete names.log
+    if (scenario === "fresh") {
+      delete names.task
+      delete names.log
+    }
+    if (scenario === "board") delete names.project
     const options = {
       workDir:info.outputPath("proof"), home, language:"en" as const, obsidianExecutable,
       ldLibraryPath:process.env.TASKCHUTE_E2E_LD_LIBRARY_PATH ?? "",
@@ -242,6 +248,8 @@ for (const scenario of process.platform === "darwin" ? mac : linux) {
         if (logs) {
           for (const [i,root] of [LOG_REL,LOGS_REL].entries()) writeFilledLogDir(vault,root,"sample-"+i,i)
         }
+        if (scenario==="fresh") writeFilledLogDir(vault,LOG_REL,"sample-0",0)
+        write(".obsidian/hotkeys.json",JSON.stringify({"taskchute-plus:duplicate-selected-task":[{modifiers:["Mod","Shift"],key:"Y"}]}))
         const config = logs ? {hidden:[scenario==="remember"?LOGS_REL:LOG_REL],fault:[scenario==="remember"?LOGS_REL:LOG_REL]}
           : scenario==="retry" ? {fault:[project]} : {}
         if (scenario==="retry") fs.renameSync(path.join(vault,project),path.join(vault,project+"s"))
@@ -285,6 +293,9 @@ for (const scenario of process.platform === "darwin" ? mac : linux) {
       await persist()
       await s.reopen()
       await sleep(1600)
+      const version = await s.page.evaluate(()=>(window as any).require("electron").ipcRenderer.sendSync("version"))
+      emit("runtime",{version})
+      expect(version).toBe("1.13.7")
       const first = await snapshot("restored")
       expect(first.stats?.order.some(([key]:string[])=>key==="open:"+restoring)).toBe(true)
       expect(fs.readFileSync(file(".obsidian/plugins/"+PLUGIN_ID+"/main.js")).equals(fs.readFileSync("main.js"))).toBe(true)
@@ -344,7 +355,8 @@ for (const scenario of process.platform === "darwin" ? mac : linux) {
             expect(records[chosen].revision).toBe(1)
             expect(records[chosen].cursor["sample-"+chosen]).toBe(1)
             expect(value.stats.writes).toBe(1)
-            expect(value.stats.applied).toEqual([[["sample-"+chosen],1]])
+            const sample = value.stats.applied.filter((group:any)=>group.records.some(([month]:string[])=>month===MONTH))
+            expect(sample).toEqual([{records:[[MONTH,"upsert","sample-"+chosen]],n:1}])
             await expect(taskRow(page,task+"/Sample.md")).toBeVisible()
           }
         }
@@ -371,6 +383,19 @@ for (const scenario of process.platform === "darwin" ? mac : linux) {
         await inspect("confirmed",true)
         await reload(page)
         await inspect("again",true)
+        return
+      }
+      if (scenario==="fresh") {
+        expect(first.rows.length).toBe(2)
+        expect(first.disk.task).toBe("Task")
+        expect(first.disk.log).toBe("Log")
+        expect(first.stats.loadTasks).toBe(1)
+        expect(first.stats.writes).toBe(1)
+        return
+      }
+      if (scenario==="board") {
+        expect(first.cards).toContain("Course")
+        expect(first.disk.project).toBe("Project")
         return
       }
       if (scenario==="retry") {
@@ -410,7 +435,20 @@ for (const scenario of process.platform === "darwin" ? mac : linux) {
           expect.soft(fs.existsSync(file(target))).toBe(true)
         }
       }
-      if (scenario==="close" || scenario==="synthetic") {
+      if (scenario==="settled") {
+        await display(page,board)
+        await page.evaluate(()=>{
+          window.dispatchEvent(new Event("beforeunload"))
+          window.dispatchEvent(new Event("pageshow"))
+        })
+        await snapshot("synthetic-settled")
+        await saveBoth(false)
+        await detach(page,board)
+        await display(page,board)
+        await snapshot("board-after-write")
+        return
+      }
+      if (["close","synthetic","control"].includes(scenario)) {
         await display(page,board)
         await expect(page.locator(".project-board-card__title").first()).toBeVisible()
         await detach(page,today)
@@ -437,6 +475,8 @@ for (const scenario of process.platform === "darwin" ? mac : linux) {
           emit("window.close",{alive,dialogs,events:fs.existsSync(file(".events"))?read(".events"):""})
           if (!alive) return
           await resume(page)
+        } else if (scenario==="control") {
+          await resume(page)
         } else {
           await page.evaluate(()=>{window.dispatchEvent(new Event("beforeunload"))})
           await resume(page)
@@ -449,15 +489,28 @@ for (const scenario of process.platform === "darwin" ? mac : linux) {
         const row = taskRow(page,task+"/Sample.md")
         if (await row.isVisible()) {
           await row.click({position:{x:3,y:3},timeout:3000}).catch(()=>undefined)
-          await page.keyboard.press("Escape")
-          await snapshot("click-escape")
+          const selected = await row.evaluate(el=>el.classList.contains("keyboard-selected"))
+          await page.evaluate(()=>{
+            const p = (window as any).proof
+            p.stats.keyEvents = 0
+            window.addEventListener("keydown", e=>{
+              if (e.isTrusted && e.code==="KeyY") p.stats.keyEvents++
+            },true)
+          })
+          await page.keyboard.press("Control+Shift+y")
+          await sleep(800)
+          const keys = await snapshot("after-keys")
+          emit("keystroke",{selected,commands:(keys.stats.keyboardCommand??0)-(after.stats.keyboardCommand??0),
+            visibleDelta:keys.rows.length-after.rows.length,events:keys.stats.keyEvents})
         }
         await rename(task)
         await sleep(2100)
         const renamed = await snapshot("rename-after-exit")
         emit("resume-delta",{keyboardInit:after.stats.keyboardInit-first.stats.keyboardInit,
           reloads:renamed.stats.reloadTasksAndRestore-after.stats.reloadTasksAndRestore,
-          renameEvents:renamed.stats.handleFileRename-(after.stats.handleFileRename??0)})
+          renameEvents:(renamed.stats.handleFileRename??0)-(after.stats.handleFileRename??0)})
+        expect.soft(after.stats.keyboardInit-first.stats.keyboardInit).toBe(1)
+        expect.soft(renamed.rows).toContain(task+"s/Sample.md")
         await rename(project)
         await saveBoth(true)
         return
