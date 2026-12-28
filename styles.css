@@ -12558,6 +12558,7 @@ button.goals-view__to-tree:hover {
 }
 
 .ai-chat.is-wide.is-chat > .ai-chat__list {
+  grid-row: 1 / -1;
   border-inline-end: 1px solid var(--divider-color);
 }
 
@@ -12565,11 +12566,11 @@ button.goals-view__to-tree:hover {
   display: none;
 }
 
-/* What is open, over the list and the chat */
+/* Open chats and terminals */
 
 .ai-chat__pane-tabs {
   display: flex;
-  grid-column: 1 / -1;
+  grid-column: -2 / -1;
   align-items: center;
   gap: var(--size-2-2);
   height: 37px;
