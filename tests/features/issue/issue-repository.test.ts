@@ -232,6 +232,28 @@ describe('IssueRepository.rename', () => {
       'Issues/Issue - unseen.md': 'unseen',
     })
   })
+
+  test.each([
+    ['is too long with the number it was given', `Issues/Issue - ${'あ'.repeat(75)} 2.md`],
+    ['is too long, made by hand', `Issues/${'あ'.repeat(80)}.md`],
+    ['has what a new title would not keep', 'Issues/Issue - a  b #1.md'],
+  ])('a title saved as it is leaves a name that %s', async (_name, path) => {
+    const { vault, issues } = open({ [path]: '本文\n' })
+    const file = vault.file(path)
+    const { title } = issues.read(file)
+    await issues.rename(file, title)
+    await issues.rename(file, ` ${title}\n`)
+    expect(file.path).toBe(path)
+    expect(vault.snapshot()).toEqual({ [path]: '本文\n' })
+  })
+
+  test('a long title that was changed has to fit', async () => {
+    const path = `Issues/${'あ'.repeat(80)}.md`
+    const { vault, issues } = open({ [path]: '' })
+    await expect(issues.rename(vault.file(path), 'い'.repeat(76))).rejects.toBeInstanceOf(IssueTitleError)
+    await issues.rename(vault.file(path), 'い'.repeat(75))
+    expect(vault.snapshot()).toEqual({ [`Issues/${'い'.repeat(75)}.md`]: '' })
+  })
 })
 
 describe('IssueRepository.update', () => {

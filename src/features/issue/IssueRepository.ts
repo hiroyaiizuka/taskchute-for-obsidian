@@ -21,7 +21,7 @@ import {
   type IssueType,
   type IssueValue,
 } from './IssueConfig'
-import { issueFileName, splitIssueName, titlePrefix } from './IssueFileName'
+import { issueFileName, issueTitle, splitIssueName, titlePrefix } from './IssueFileName'
 import { isGoalOfOwnProject, pickOwnLink, type GoalOfProject, type OwnLink } from './IssueLinks'
 import { moveIssue } from './IssueMove'
 import {
@@ -154,8 +154,12 @@ export class IssueRepository {
     })
   }
 
-  /** Gives a note another title, with the prefix it has (or without one). */
+  /**
+   * Gives a note another title, with the prefix it has (or without one). The
+   * title it has already is no change, even one that a new note could not get.
+   */
   async rename(file: TFile, title: string): Promise<void> {
+    if (title.trim() === issueTitle(file.basename).trim()) return
     const name = issueFileName(splitIssueName(file.basename).prefix, title)
     const path = normalizePath(`${folderOf(file.path)}/${name}`)
     if (path === file.path.normalize('NFC')) return
