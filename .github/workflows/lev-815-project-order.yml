@@ -1,0 +1,71 @@
+name: LEV-815 Project order
+on:
+  push:
+    branches: [verify/lev-815-project-order]
+permissions:
+  contents: read
+jobs:
+  obsidian:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: before
+            ref: 5b4cbebff9ef32ae7df50e613bd31f65f943b010
+          - version: after
+            ref: 8eddef1755c0c968517f807d970f79bf33b8c5bc
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        if: matrix.version == 'before'
+        with:
+          ref: 8eddef1755c0c968517f807d970f79bf33b8c5bc
+          persist-credentials: false
+          sparse-checkout: tests/e2e/specs/projects
+          path: tmp/current
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+      - run: |
+          git rev-parse HEAD
+          npm ci
+          sudo apt-get update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64 imagemagick
+          npm run build
+      - name: Run project order spec only
+        env:
+          VERSION: ${{ matrix.version }}
+          TASKCHUTE_E2E_SKIP_BUILD: "1"
+        run: |
+          spec=specs/projects/order-projects.spec.ts
+          args=("$spec" --reporter=list)
+          if [[ "$VERSION" == before ]]; then
+            cp "tmp/current/tests/e2e/$spec" "tests/e2e/$spec"
+            args+=(-g 'opening the lists keeps pins')
+          fi
+          test -s "tests/e2e/$spec"
+          npm run test:e2e -- "${args[@]}" --list | tee "$RUNNER_TEMP/tests-list"
+          grep -E 'Total: [1-9][0-9]* tests? in 1 file' "$RUNNER_TEMP/tests-list"
+          xvfb-run -a -s '-screen 0 1600x1000x24' npm run test:e2e -- "${args[@]}"
+      - if: always()
+        run: |
+          mkdir -p shots
+          if [[ -d e2e-results/output ]]; then
+            find e2e-results/output -maxdepth 2 -type f \( -name '*.png' -o -name 'error-context.md' \) -exec cp {} shots/ \;
+          fi
+          if [[ -s shots/move-6.png ]]; then
+            cd shots
+            convert -delay 110 move-0.png -delay 30 move-{1..5}.png -delay 180 move-6.png -loop 0 -layers Optimize move.gif
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.version }}
+          path: shots/
+          retention-days: 5
