@@ -5,7 +5,7 @@
  *   issue_type: hypothesis           # question, anything else, or nothing: an issue
  *   status: testing                  # see QUESTION_STATUSES / HYPOTHESIS_STATUSES
  *   parent_issue: "[[Issue - …]]"    # the issue it is under
- *   project: "[[…]]"                 # or goal: "[[…]]"; the project wins
+ *   project: "[[…]]"                 # or goal: "[[…]]"; the project wins when it is there
  *   order: 3                         # optional: place among its siblings
  *   aim: 30                          # optional: text or a number
  *   result: 12                       # hypotheses only: text or a number
@@ -48,8 +48,9 @@ export type IssueTargetKind = 'goal' | 'project'
 interface SharedFields {
   /** Link path of the issue above, as written, or null. */
   parentLink: string | null
-  /** The project it is for, else the goal, as written, or null. */
-  target: { kind: IssueTargetKind; link: string } | null
+  /** What it is for, both as written: which one counts depends on where they lead (`pickOwnLink`). */
+  goalLink: string | null
+  projectLink: string | null
   order: number | null
   aim: IssueValue | null
   /** YYYY-MM-DD, or null. */
@@ -74,7 +75,8 @@ export function readIssueFields(frontmatter: Record<string, unknown> | null | un
   const fm = frontmatter && typeof frontmatter === 'object' ? frontmatter : {}
   const shared: SharedFields = {
     parentLink: readWikilinkPath(fm[ISSUE_PARENT_KEY]),
-    target: readTarget(fm),
+    goalLink: readWikilinkPath(fm[ISSUE_GOAL_KEY]),
+    projectLink: readWikilinkPath(fm[ISSUE_PROJECT_KEY]),
     order: readOrder(fm[ISSUE_ORDER_KEY]),
     aim: readValue(fm[ISSUE_AIM_KEY]),
     // A goal's due date is written the same way.
@@ -89,13 +91,6 @@ export function readIssueFields(frontmatter: Record<string, unknown> | null | un
     status: readStatus(HYPOTHESIS_STATUSES, fm[ISSUE_STATUS_KEY]),
     result: readValue(fm[ISSUE_RESULT_KEY]),
   }
-}
-
-function readTarget(fm: Record<string, unknown>): SharedFields['target'] {
-  const project = readWikilinkPath(fm[ISSUE_PROJECT_KEY])
-  if (project) return { kind: 'project', link: project }
-  const goal = readWikilinkPath(fm[ISSUE_GOAL_KEY])
-  return goal ? { kind: 'goal', link: goal } : null
 }
 
 function readStatus<T extends string>(statuses: readonly [T, ...T[]], value: unknown): T {

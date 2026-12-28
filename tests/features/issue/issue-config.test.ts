@@ -19,7 +19,8 @@ describe('readIssueFields', () => {
       type: 'hypothesis',
       status: 'testing',
       parentLink: 'Issue - なぜ続かない？',
-      target: { kind: 'goal', link: 'Goals/Goal - 講座' },
+      goalLink: 'Goals/Goal - 講座',
+      projectLink: null,
       order: 2,
       aim: 30,
       result: '12人',
@@ -33,17 +34,16 @@ describe('readIssueFields', () => {
       type: 'question',
       status: 'answered',
       parentLink: null,
-      target: null,
+      goalLink: null,
+      projectLink: null,
       order: null,
       aim: '3割が続く',
       due: '2026-12-31',
     })
   })
 
-  test('the project is used when a goal is written too', () => {
-    expect(readIssueFields({ goal: '[[A]]', project: '[[B]]' }).target).toEqual({ kind: 'project', link: 'B' })
-    // Not a link at all: as if there were no project.
-    expect(readIssueFields({ goal: '[[A]]', project: 3 }).target).toEqual({ kind: 'goal', link: 'A' })
+  test('both a goal and a project are read as written', () => {
+    expect(readIssueFields({ goal: '[[A]]', project: '[[B]]' })).toMatchObject({ goalLink: 'A', projectLink: 'B' })
   })
 
   test('a status of the other type, or an unknown one, is the first one', () => {
@@ -65,7 +65,8 @@ describe('readIssueFields', () => {
       type: 'question',
       status: 'open',
       parentLink: null,
-      target: null,
+      goalLink: null,
+      projectLink: null,
       order: null,
       aim: null,
       due: null,

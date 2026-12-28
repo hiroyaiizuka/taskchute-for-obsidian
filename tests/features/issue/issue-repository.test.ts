@@ -86,7 +86,33 @@ describe('IssueRepository.list and read', () => {
       outside: ['Memo', 'Memo.md'],
       手書き: ['Issues/sub/手書き.md', 'Issues/sub/手書き.md'],
     })
-    expect(issues.read(vault.file('Issues/Issue - broken.md')).target).toEqual({ kind: 'project', link: 'ない', file: null })
+    expect(issues.read(vault.file('Issues/Issue - broken.md'))).toMatchObject({ project: { link: 'ない', file: null }, link: null })
+    // Every one is in the tree too, with only the hypothesis under another note.
+    const { roots, byPath } = issues.readTree()
+    expect(byPath.size).toBe(6)
+    expect(roots.flatMap(({ children }) => children.map(({ issue }) => issue.title))).toEqual(['朝なら続く'])
+  })
+
+  test.each([
+    ['both are there', '[[A]]', '[[B]]', { kind: 'project', path: 'Projects/B.md' }],
+    ['the project is gone', '[[A]]', '[[gone]]', { kind: 'goal', path: 'Goals/A.md' }],
+    ['the project is an attachment', '[[A]]', '[[plan.pdf]]', { kind: 'goal', path: 'Goals/A.md' }],
+    ['the project is an issue', '[[A]]', '[[Issue - other]]', { kind: 'goal', path: 'Goals/A.md' }],
+    ['the project is no link', '[[A]]', '3', { kind: 'goal', path: 'Goals/A.md' }],
+    ['neither is there', '[[gone]]', '[[gone too]]', null],
+  ])('what a note is for when %s', (_name, goal, project, expected) => {
+    const { vault, issues } = open({
+      'Goals/A.md': '',
+      'Projects/B.md': '',
+      'Projects/plan.pdf': '',
+      'Issues/Issue - other.md': '',
+      [ISSUE]: `---\ngoal: "${goal}"\nproject: ${project === '3' ? 3 : `"${project}"`}\n---\n`,
+    })
+    const note = issues.read(vault.file(ISSUE))
+    expect(note.link).toEqual(expected)
+    // As written, so that a broken one can still be shown.
+    expect(note.goal?.link).toBe(goal.slice(2, -2))
+    expect(note.project?.link ?? null).toBe(project === '3' ? null : project.slice(2, -2))
   })
 
   test('saved places first, then by title', () => {
@@ -267,16 +293,18 @@ describe('IssueRepository.update', () => {
 
 describe('IssueRepository.link', () => {
   const PLACES = { 'Goals/A.md': '', 'Projects/B.md': '', 'Goals/C.md': '' }
+  /** The project B is for the goal A. */
+  const goalOf = (project: string) => (project === 'Projects/B.md' ? 'Goals/A.md' : null)
 
   test('one of the two at a time', async () => {
     const { vault, issues } = open({ ...PLACES, [ISSUE]: '---\ngoal: "[[A]]"\nstatus: open\n---\n' })
     const file = vault.file(ISSUE)
-    await issues.link(file, { kind: 'project', file: vault.file('Projects/B.md') })
+    await issues.link(file, { kind: 'project', file: vault.file('Projects/B.md') }, goalOf)
     expect(vault.fields(ISSUE)).toEqual({ status: 'open', project: '[[B]]' })
-    await issues.link(file, { kind: 'goal', file: vault.file('Goals/A.md') })
-    expect(vault.fields(ISSUE)).toEqual({ status: 'open', goal: '[[A]]' })
+    await issues.link(file, { kind: 'goal', file: vault.file('Goals/C.md') }, goalOf)
+    expect(vault.fields(ISSUE)).toEqual({ status: 'open', goal: '[[C]]' })
     vault.write(ISSUE, '---\ngoal: "[[A]]"\nproject: "[[B]]"\nstatus: open\n---\n')
-    await issues.link(file, null)
+    await issues.link(file, null, goalOf)
     expect(vault.fields(ISSUE)).toEqual({ status: 'open' })
   })
 
@@ -284,12 +312,33 @@ describe('IssueRepository.link', () => {
     const { vault, issues } = open({ ...PLACES, [ISSUE]: '---\ngoal: "[[A]]"\n---\n' })
     const shown = issues.read(vault.file(ISSUE))
     vault.write(ISSUE, '---\nproject: "[[B]]"\n---\n')
-    await issues.link(shown.file, { kind: 'goal', file: vault.file('Goals/A.md') }, shown)
+    await issues.link(shown.file, { kind: 'goal', file: vault.file('Goals/A.md') }, goalOf, shown)
     expect(vault.fields(ISSUE)).toEqual({ project: '[[B]]' })
     await expect(
-      issues.link(shown.file, { kind: 'goal', file: vault.file('Goals/C.md') }, shown),
+      issues.link(shown.file, { kind: 'goal', file: vault.file('Goals/C.md') }, goalOf, shown),
     ).rejects.toBeInstanceOf(ChangedElsewhereError)
     expect(vault.fields(ISSUE)).toEqual({ project: '[[B]]' })
+  })
+})
+
+describe('IssueRepository.link with the goal of the project', () => {
+  const NOTES = { 'Goals/A.md': '', 'Projects/B.md': '', [ISSUE]: '---\nproject: "[[B|仕事]]"\n---\n' }
+  const goalOf = () => 'Goals/A.md'
+
+  test('is no change, with and without what the screen showed', async () => {
+    const { vault, issues } = open(NOTES)
+    const file = vault.file(ISSUE)
+    const goal = { kind: 'goal' as const, file: vault.file('Goals/A.md') }
+    await issues.link(file, goal, goalOf)
+    await issues.link(file, goal, goalOf, issues.read(file))
+    expect(vault.snapshot()).toEqual(NOTES)
+  })
+
+  test('none takes a broken link out too', async () => {
+    const { vault, issues } = open({ [ISSUE]: '---\nstatus: open\nproject: "[[gone]]"\n---\n' })
+    const file = vault.file(ISSUE)
+    await issues.link(file, null, goalOf, issues.read(file))
+    expect(vault.fields(ISSUE)).toEqual({ status: 'open' })
   })
 })
 

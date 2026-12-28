@@ -1,8 +1,7 @@
 import { normalizePath, stringifyYaml, type TFile } from 'obsidian'
-import { compareOrder } from '@/features/goal/GoalConfig'
 import { ChangedElsewhereError, settleEdit } from '@/utils/changedElsewhere'
 import { parseFrontmatterFromContent } from '@/utils/taskFrontmatter'
-import { isFileInFolder, listFilesInFolder } from '@/utils/vaultFiles'
+import { isFileInFolder } from '@/utils/vaultFiles'
 import {
   HYPOTHESIS_STATUSES,
   ISSUE_AIM_KEY,
@@ -22,7 +21,8 @@ import {
   type IssueType,
   type IssueValue,
 } from './IssueConfig'
-import { issueFileName, issueTitle, splitIssueName, titlePrefix } from './IssueFileName'
+import { issueFileName, splitIssueName, titlePrefix } from './IssueFileName'
+import { isGoalOfOwnProject, pickOwnLink, type GoalOfProject, type OwnLink } from './IssueLinks'
 import {
   createNumbered,
   folderOf,
@@ -30,29 +30,12 @@ import {
   isNameTaken,
   linkTo,
   readFreshFields,
-  resolveLink,
   type IssueApp,
 } from './IssueNoteFiles'
+import { listIssueFiles, readIssueNote, type IssueNote } from './IssueNoteReader'
 import { hasSection, readSections, sectionsTemplate, writeSection, type SectionKey, type TypeAndHeadings } from './IssueNoteSections'
 import { restoreIssues, trashIssues, type IssueRestoreResult, type IssueTrashBackup } from './IssueTrash'
-
-/** A link as the note has it, and the note it leads to: null when it leads nowhere. */
-export interface LinkedNote {
-  link: string
-  file: TFile | null
-}
-
-type Resolved<Fields> = Fields extends IssueFields
-  ? Omit<Fields, 'parentLink' | 'target'> & {
-      file: TFile
-      title: string
-      /** Whatever note the link leads to: also a hypothesis, one outside the folder, or the note itself. */
-      parent: LinkedNote | null
-      target: (LinkedNote & { kind: IssueTargetKind }) | null
-    }
-  : never
-
-export type IssueNote = Resolved<IssueFields>
+import { buildIssueTree, compareIssues, type IssueTree } from './IssueTreeModel'
 
 /** The goal or project an issue is for. */
 export interface IssueTarget {
@@ -121,21 +104,18 @@ export class IssueRepository {
 
   /** Every note in the folder, also one whose links lead nowhere or to a wrong place. */
   list(): IssueNote[] {
-    return listFilesInFolder(this.app, this.folder, { markdownOnly: true })
+    return listIssueFiles(this.app, this.folder)
       .map((file) => this.read(file))
-      .sort((left, right) => compareOrder(left.order, right.order) || left.title.localeCompare(right.title, 'ja'))
+      .sort(compareIssues)
+  }
+
+  /** The same notes, nested. */
+  readTree(): IssueTree {
+    return buildIssueTree(this.list())
   }
 
   read(file: TFile, frontmatter: Record<string, unknown> | undefined = this.app.metadataCache.getFileCache(file)?.frontmatter): IssueNote {
-    const { parentLink, target, ...fields } = readIssueFields(frontmatter)
-    const linked = (link: string): LinkedNote => ({ link, file: resolveLink(this.app, link, file.path) })
-    return {
-      ...fields,
-      file,
-      title: issueTitle(file.basename),
-      parent: parentLink ? linked(parentLink) : null,
-      target: target ? { kind: target.kind, ...linked(target.link) } : null,
-    }
+    return readIssueNote(this.app, this.folder, file, frontmatter)
   }
 
   isIssue(file: TFile): boolean {
@@ -183,16 +163,21 @@ export class IssueRepository {
     })
   }
 
-  /** Sets the goal or project the note is for, in place of the one it had; null for none. `shown` is as in {@link update}. */
-  async link(file: TFile, target: IssueTarget | null, shown?: Pick<IssueNote, 'target'>): Promise<void> {
+  /**
+   * Sets the goal or project the note is for, in place of the one it had;
+   * null for none. The goal its own project is for already changes nothing:
+   * the project stays. `shown` is as in {@link update}.
+   */
+  async link(file: TFile, target: IssueTarget | null, goalOf: GoalOfProject, shown?: IssueNote): Promise<void> {
+    const chosen: OwnLink | null = target && { kind: target.kind, path: target.file.path }
     await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+      const now = this.read(file, frontmatter)
       if (shown) {
-        // Compared as notes: a goal renamed meanwhile is still the same one.
-        const id = (of: IssueNote['target']) => of && `${of.kind} ${of.file?.path ?? of.link}`
-        const entered = target && `${target.kind} ${target.file.path}`
-        if (entered === id(shown.target)) return
-        settleEdit({ shown: id(shown.target), entered, now: id(this.read(file, frontmatter).target) })
+        const entered = chosen && linkId(chosen)
+        if (entered === shownLinkId(shown) || isGoalOfOwnProject(ownLink(shown), chosen, goalOf)) return
+        settleEdit({ shown: shownLinkId(shown), entered, now: shownLinkId(now) })
       }
+      if (isGoalOfOwnProject(ownLink(now), chosen, goalOf)) return
       delete frontmatter[ISSUE_GOAL_KEY]
       delete frontmatter[ISSUE_PROJECT_KEY]
       if (target) frontmatter[target.kind] = linkTo(this.app, target.file, file.path)
@@ -239,6 +224,23 @@ export class IssueRepository {
 
 function typeOf(content: string): IssueType {
   return readIssueFields(parseFrontmatterFromContent(content)).type
+}
+
+/** Read from the notes, so a goal renamed since it was shown is still the same one. */
+function ownLink({ project, goal }: IssueNote): OwnLink | null {
+  return pickOwnLink(project?.file?.path ?? null, goal?.file?.path ?? null)
+}
+
+function linkId({ kind, path }: OwnLink): string {
+  return `${kind} ${path}`
+}
+
+/** A broken link is not the same as none: choosing none takes it out. */
+function shownLinkId(note: IssueNote): string | null {
+  const own = ownLink(note)
+  if (own) return linkId(own)
+  const broken = note.project ?? note.goal
+  return broken && `broken ${broken.link}`
 }
 
 function applyChanges(frontmatter: Record<string, unknown>, changes: IssueChanges, shown?: IssueNote): void {
