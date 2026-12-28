@@ -28,7 +28,7 @@ const LATE_MS = 60 * 60_000
 const DAY_MS = 86_400_000
 /** Answers that could not be taken are tried again after this. */
 const ANSWER_AGAIN_MS = 60 * 60_000
-/** Then they wait for the user, and leave the runs of the day to the schedule. */
+/** After this many attempts, wait for a new answer or a manual retry. */
 const ANSWER_TRIES = 3
 
 type Outcome = { cards?: number; suggestions?: number; text?: string }
@@ -39,8 +39,8 @@ export class BotRunner {
   private logService: ExecutionLogService | null = null
   private machineId: string | null = null
   private readonly atWork = new Set<string>()
-  /** When answers were given to a Bot last without all of them being taken, and how often in a row. */
-  private readonly answersLeft = new Map<string, { at: number; times: number }>()
+  /** A reply can come from a computer whose clock is ahead of this one. */
+  private readonly answersLeft = new Map<string, { at: number; times: number; sent: Map<string, string | null> }>()
   private readonly stopping = new AbortController()
   private isTicking = false
   /** Another computer had the Bots, or AI was off, since the last look. */
@@ -233,7 +233,7 @@ export class BotRunner {
     return (
       left === undefined ||
       (left.times < ANSWER_TRIES && now.getTime() - left.at > ANSWER_AGAIN_MS) ||
-      answered.some((item) => Date.parse(item.answeredAt ?? '') > left.at)
+      answered.some((item) => left.sent.get(item.itemId) !== item.answer)
     )
   }
 
@@ -290,7 +290,11 @@ export class BotRunner {
     const now = new Date()
     const items = this.store.items(bot.id).filter((item) => item.status === 'in_progress')
     if (items.length === 0) return {}
-    this.answersLeft.set(bot.id, { at: now.getTime(), times: (this.answersLeft.get(bot.id)?.times ?? 0) + 1 })
+    this.answersLeft.set(bot.id, {
+      at: now.getTime(),
+      times: (this.answersLeft.get(bot.id)?.times ?? 0) + 1,
+      sent: new Map(items.map((item) => [item.itemId, item.answer])),
+    })
     const digest = await readBotDigest(this.plugin, this.logs, bot, now)
     const taskOf = (item: BotItem): string | null =>
       [...digest.targets].find(([, target]) => target.kind === 'task' && target.hasDay && target.key === targetOf(item))?.[0] ?? null
