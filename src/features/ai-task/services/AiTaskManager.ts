@@ -1075,9 +1075,11 @@ export class AiTaskManager {
   async prepareRun(
     file: TFile,
     options?: Pick<AiRunStartOptions, 'mode' | 'allowSkipPermissions'>,
+    replacing?: AiRunRecord,
   ): Promise<PreparedAiRun> {
     this.throwIfDisposed()
-    this.assertCanStart({ taskPath: file.path, taskId: this.readTaskId(file) })
+    // Only read-only preparation may overlap the exact run ▶ is about to end.
+    this.assertCanStart({ taskPath: file.path, taskId: this.readTaskId(file) }, undefined, replacing)
     return this.prepareRunCore(
       file,
       options?.mode,
@@ -1296,8 +1298,10 @@ export class AiTaskManager {
   private assertCanStart(
     owner: TaskRunOwner,
     reservation?: AiTaskStartReservation,
+    replacing?: AiRunRecord,
   ): void {
     const { taskPath } = owner
+    const active = this.getActiveRunForTask(taskPath)
     const currentReservation = this.preparedStartReservations.get(taskPath)
     if (
       this.pendingStarts.has(taskPath) ||
@@ -1312,7 +1316,7 @@ export class AiTaskManager {
           currentReservation !== reservation
         )
       ) ||
-      this.getActiveRunForTask(taskPath)
+      (active && active !== replacing)
     ) {
       throw new AiRunAlreadyActiveError(taskPath)
     }

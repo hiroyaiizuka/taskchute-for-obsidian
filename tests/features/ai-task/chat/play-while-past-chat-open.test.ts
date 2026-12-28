@@ -112,8 +112,11 @@ test('sending after a reload before the session id arrives recovers the original
   const leaves = workspace.getLeavesOfType.bind(workspace)
   Object.assign(workspace, { getLeavesOfType: (type: string) => type === VIEW_TYPE_AI_CHAT ? [{ view: pane.view }] : leaves(type) })
   await pane.openRun(run.id)
+  const sent = jest.spyOn((pane.view as unknown as { host: ChatViewHost }).host, 'resumeTask')
   await pane.send('Recover')
+  await sent.mock.results[0].value
   await flush()
+  expect(days.notices()).toEqual([])
   expect(days.live().map((record) => record.instanceId)).toEqual([run.instanceId])
   expect(days.timers()).toEqual(['Report 16 09:00'])
   expect(pane.input.value).toBe('')

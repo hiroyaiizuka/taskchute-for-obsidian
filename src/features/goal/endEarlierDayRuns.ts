@@ -16,6 +16,8 @@ export interface EarlierChatHold {
   reason: 'open' | 'working' | 'asking' | 'unsent' | 'human'
   /** The human task that is still timed. */
   human?: string
+  /** A past chat in another tab already explained the refusal. */
+  notified?: boolean
 }
 
 /** When the last reply of a chat ended, or why the chat is still needed. */
@@ -48,7 +50,11 @@ export function isStillHeld({ runId, reason }: EarlierChatHold, manager: AiTaskM
 export async function endEarlierDayRun(
   plugin: SessionTaskEndPlugin,
   run: AiRunRecord,
-  { evenIfUsedToday = false, resumedToday = false } = {},
+  { evenIfUsedToday = false, resumedToday = false, beforeEnd }: {
+    evenIfUsedToday?: boolean
+    resumedToday?: boolean
+    beforeEnd?: () => boolean
+  } = {},
 ): Promise<'ended' | 'failed' | EarlierChatHold> {
   const manager = plugin.aiTaskManager as AiTaskManager
   const pressedAt = resumedToday ? Date.now() : undefined
@@ -88,6 +94,7 @@ export async function endEarlierDayRun(
     const reply = look(timers)
     if (typeof reply !== 'number') return reply
     if (isShared(timers)) return { runId: run.id, reason: 'open' }
+    if (beforeEnd && !beforeEnd()) return { runId: run.id, reason: 'open', notified: true }
     await stopTaskOfRun(plugin, run, new Date(reply))
     const left = await readTimers()
     if (left.some((timer) => isTimerOfRun(timer, run, manager.getRuns()))) return 'failed'

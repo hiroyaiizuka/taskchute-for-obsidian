@@ -1114,8 +1114,6 @@ export class TaskChuteView
       return null
     }
     try {
-      if (options.show && prepared && !prepared.session &&
-        manager.canPlayWithPastChats?.(this.app, file.path, this.getInstanceDisplayTitle(inst), { close: true }) === false) return null
       // instanceId retains the originating task instance for timer/run ownership.
       const record = prepared
         ? await manager.startPreparedRun(prepared, { instanceId: inst.instanceId }, reservation)
@@ -1146,7 +1144,7 @@ export class TaskChuteView
     guard?: { current: () => boolean; dateRevision: { mtime: number | undefined } },
   ): Promise<
     | { kind: 'not-needed' }
-    | { kind: 'ready'; prepared: PreparedAiRun }
+    | { kind: 'ready'; prepared: PreparedAiRun; beforeTimer?: () => boolean }
     | { kind: 'failed'; heldByAnotherNote?: boolean }
   > {
     if (!readAiTaskConfig(inst.task.frontmatter)) return { kind: 'not-needed' }
@@ -1155,15 +1153,12 @@ export class TaskChuteView
     const earlier = active && await this.isRunOfEarlierDay(active)
     const play = trigger === 'manual' && !choice && !!manager.canPlayWithPastChats &&
       this.getCurrentDateString() <= this.formatDateKey(new Date())
-    const canPlay = () => !play || manager.canPlayWithPastChats(
-      this.app, inst.task.path, this.getInstanceDisplayTitle(inst), { earlier: earlier ? active?.id : undefined },
-    ) !== false
-    if (!canPlay()) return { kind: 'failed' }
-    if (active) {
-      const resumedToday = !earlier && play && manager.isResumedChat(active.id)
-      if (!earlier && !resumedToday) return { kind: 'not-needed' }
-      if (!(await this.endEarlierChat(inst, active, trigger, resumedToday))) return { kind: 'failed' }
-    }
+    if (active && !earlier && !(play && manager.isResumedChat(active.id))) return { kind: 'not-needed' }
+    const canPlay = (close = false) => manager.canPlayWithPastChats(
+      this.app, inst.task.path, this.getInstanceDisplayTitle(inst), { close, earlier: earlier ? active?.id : undefined },
+    )
+    if (play && !canPlay()) return { kind: 'failed' }
+    if (active && !play && !(await this.endEarlierChat(inst, active, trigger))) return { kind: 'failed' }
 
     // Older injected test doubles intentionally implement only startRun.
     // Production managers always expose prepareRun; keep the legacy fallback
@@ -1183,7 +1178,7 @@ export class TaskChuteView
       // LEV-386: the note only asks for skip-permissions; this device decides.
       const prepare = async (allowSkipPermissions: boolean) => {
         const options = { mode: 'chat' as const, allowSkipPermissions }
-        if (!choice) return manager.prepareRun(file, options)
+        if (!choice) return play && active ? manager.prepareRun(file, options, active) : manager.prepareRun(file, options)
         if (!checkPickedEffort(choice, manager)) return null
         const run = session
           ? await manager.prepareSessionRun(file, session, guard)
@@ -1234,8 +1229,13 @@ export class TaskChuteView
         }
       }
       // A timer saved now would have the next copy of the plugin take the task for started.
-      if (this.plugin.aiTaskLifecycleActive === false || !canPlay()) return { kind: 'failed' }
+      if (this.plugin.aiTaskLifecycleActive === false) return { kind: 'failed' }
+      // Check drafts again immediately before the first timer changes, including after consent dialogs.
+      if (play && active && !(await this.endEarlierChat(inst, active, trigger, !earlier, () => canPlay(true)))) {
+        return { kind: 'failed' }
+      }
       this.notifyAiRunArgs(prepared, trigger)
+      if (play && !active) return { kind: 'ready', prepared, beforeTimer: () => canPlay(true) }
       return { kind: 'ready', prepared }
     } catch (error) {
       this.notifyAiRunError(error)
@@ -1257,14 +1257,18 @@ export class TaskChuteView
   }
 
   /** For the AI of today to start; false, and says why, when that chat is still needed. */
-  private async endEarlierChat(inst: TaskInstance, run: AiRunRecord, trigger: AiRunTrigger, resumedToday = false): Promise<boolean> {
-    const outcome = await endEarlierDayRun(this.plugin, run, { evenIfUsedToday: true, resumedToday })
+  private async endEarlierChat(
+    inst: TaskInstance, run: AiRunRecord, trigger: AiRunTrigger, resumedToday = false, beforeEnd?: () => boolean,
+  ): Promise<boolean> {
+    const outcome = await endEarlierDayRun(this.plugin, run, { evenIfUsedToday: true, resumedToday, beforeEnd })
     if (outcome === 'ended') return true
+    if (outcome !== 'failed' && outcome.notified) return false
     const { reason, human = '' }: Omit<EarlierChatHold, 'runId'> = outcome === 'failed' ? { reason: 'open' } : outcome
     new Notice(
       this.tv(
-        reason === 'open' ? "aiTask.notices.earlierChatOpen" : `aiTask.notices.earlierChatNeeded.${reason}`,
-        '"{name}" was not started. Its chat from an earlier day is still open. If you are done with it, close it with × and press ▶ again.',
+        resumedToday ? `aiTask.notices.pastChatNeeded.${reason}` :
+          reason === 'open' ? "aiTask.notices.earlierChatOpen" : `aiTask.notices.earlierChatNeeded.${reason}`,
+        '"{name}" was not started. Its chat is still open.',
         { name: this.getInstanceDisplayTitle(inst), human },
       ),
       10_000,
@@ -3879,6 +3883,7 @@ export class TaskChuteView
         originalSlotKey: inst.originalSlotKey,
         currentInstance: this.currentInstance,
       }
+      if (preflight.kind === 'ready' && preflight.beforeTimer?.() === false) return null
       const started = await this.taskExecutionService.startInstance(inst)
       // Fire the coupled AI run only when the human start actually happened
       // (the service resolves false on refusals like the future-date guard).

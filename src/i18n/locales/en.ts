@@ -481,6 +481,8 @@ export const en = {
         earlierChatOpen:
           '"{name}" was not started. Its chat from an earlier day is still open. If you are done with it, close it with × and press ▶ again.',
         pastChatNeeded: {
+          open: '"{name}" was not started. Its resumed chat is still open. Close it with × and press ▶ again.',
+          human: '"{name}" was not started. "{human}" is still being timed. Press ■ on its row to end both timers.',
           working: '"{name}" was not started. Its AI is still working in a past chat. Try again when it finishes.',
           asking: '"{name}" was not started. A past chat is waiting for your answer.',
           unsent: '"{name}" was not started. A message in a past chat was not sent yet.',
