@@ -4,9 +4,13 @@ import { ensureRequiredFolders } from '@/app/serviceFactory'
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
 import { TaskReuseService } from '@/features/core/services/TaskReuseService'
 import { RunningTasksService } from '@/features/core/services/RunningTasksService'
+import { TaskChuteView } from '@/features/core/views/TaskChuteView'
 import { listProjectTaskFiles } from '@/features/goal/GoalTreeData'
 import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
 import { createTodayTask } from '@/features/project/addProjectTask'
+import { confirmAndDeleteProject } from '@/features/project/deleteProject'
+import { openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
+import RecipeManagerModal from '@/features/recipe/modals/RecipeManagerModal'
 import { RoutineAliasService } from '@/features/routine/services/RoutineAliasService'
 import DayStatePersistenceService from '@/services/DayStatePersistenceService'
 import DayStateStoreService from '@/services/DayStateStoreService'
@@ -385,6 +389,7 @@ describe('PathService: where TaskChute keeps its folders', () => {
 
   describe('holding when both singular and plural folders hold files', () => {
     afterEach(() => {
+      jest.useRealTimers()
       document.body.innerHTML = ''
     })
 
@@ -480,6 +485,49 @@ describe('PathService: where TaskChute keeps its folders', () => {
       expect(reviewRow?.visible?.()).toBe(false)
     })
 
+    test.each(['boundary', 'drag'])('%s while log is held preserves saved slots and orders for the same tasks', async (action) => {
+      jest.useFakeTimers().setSystemTime(new Date(2026, 11, 28, 13))
+      const day = '2026-12-28'
+      const path = 'TaskChute/Log/2026-12-state.json'
+      const routine = 'TaskChute/Tasks/A.md'
+      const peer = 'TaskChute/Tasks/B.md'
+      const noon = '12:00-16:00'
+      const evening = '16:00-0:00'
+      const saved = {
+        slotOverrides: { [routine]: evening },
+        orders: { [`${routine}::${evening}`]: 700, [`${peer}::${noon}`]: 900 },
+      }
+      const files = { [path]: JSON.stringify({ days: { [day]: saved } }) }
+      const { pm, plugin } = makePathService(
+        { ...DEFAULT_SETTINGS },
+        { 'TaskChute/Log': 1, 'TaskChute/Logs': 1 },
+        { files },
+      )
+      const host = plugin as unknown as TaskChutePluginLike
+      host.dayStateService = new DayStatePersistenceService(host)
+      const view = new TaskChuteView({ containerEl: document.createElement('div') } as unknown as WorkspaceLeaf, host)
+      view.renderTaskList = jest.fn()
+      await view.ensureDayStateForCurrentDate()
+      view.taskInstances = [
+        { task: { path: routine, isRoutine: true, scheduledTime: '08:00' }, state: 'idle', slotKey: '8:00-12:00', order: 100 },
+        { task: { path: peer }, state: 'idle', slotKey: noon, order: 300 },
+      ] as TaskInstance[]
+
+      const operation = action === 'boundary'
+        ? view.taskReloadCoordinator.checkBoundaryTasks()
+        : view.taskMutationService.moveInstanceToSlot(view.taskInstances[0], noon)
+      await jest.advanceTimersByTimeAsync(0)
+      const choice = document.querySelector<HTMLButtonElement>('button[data-folder-choice="Log"]')
+      if (choice) choice.click()
+      await operation
+      if (!choice) await pm.chooseFolderName('log', 'Log')
+      await view.ensureDayStateForCurrentDate()
+      await view.persistDayState(day)
+      expect(JSON.parse(files[path]).days[day]).toMatchObject(saved)
+      expect(Boolean(choice)).toBe(action === 'drag')
+      expect(view.taskInstances[0].slotKey).toBe('8:00-12:00')
+    })
+
     test('loading day state while log is held never overwrites existing records in the chosen folder, nor across a folder change', async () => {
       const files: Record<string, string> = {
         'TaskChute/Log/2026-12-state.json': JSON.stringify({
@@ -544,6 +592,45 @@ describe('PathService: where TaskChute keeps its folders', () => {
       expect(savedInLog.duplicatedInstances).toHaveLength(1)
       // And TaskChute/Logs was never touched.
       expect(JSON.parse(files['TaskChute/Logs/2026-12-state.json']).days['2026-12-28']).toBeUndefined()
+    })
+
+    test.each(['edit', 'delete'])('project %s waits for the task folder and stops on cancel', async (action) => {
+      const { plugin, pm, processFrontMatter } = makePathService({}, { 'TaskChute/Task': 1, 'TaskChute/Tasks': 1 })
+      const project = Object.assign(new TFile(), { path: 'TaskChute/Projects/A.md', basename: 'A' })
+      const operation = action === 'edit'
+        ? openProjectInstructionsEditor(plugin as unknown as TaskChutePluginLike, project)
+        : confirmAndDeleteProject(plugin.app, pm, project, 'A')
+      const cancel = document.querySelector<HTMLButtonElement>('button.mod-cancel')
+      cancel?.click()
+      expect(await operation).toBe(action === 'edit' ? undefined : false)
+      expect(cancel).not.toBeNull()
+      expect(pm.peekGroupFolderPath('task')).toBeNull()
+      expect(processFrontMatter).not.toHaveBeenCalled()
+    })
+
+    test('recipe manager shows unknown usage and keeps the recipe when task folder choice is cancelled', async () => {
+      const path = 'TaskChute/Recipes/A.md'
+      const { plugin, processFrontMatter } = makePathService({}, { 'TaskChute/Task': 1, 'TaskChute/Tasks': 1 }, {
+        files: { [path]: '---\ntitle: A\n---\n- [ ] step' },
+      })
+      const { vault, fileManager } = plugin.app
+      const lookup = vault.getAbstractFileByPath
+      const recipes = Object.assign(new TFolder(), { children: [lookup(path)] })
+      vault.getAbstractFileByPath = (key) => key === 'TaskChute/Recipes' ? recipes : lookup(key)
+      fileManager.trashFile = jest.fn()
+      const modal = new RecipeManagerModal(plugin.app, plugin as unknown as TaskChutePluginLike)
+      modal.open()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(document.querySelector('.recipe-card-meta')?.textContent).toContain('—')
+      document.querySelector<HTMLButtonElement>('.recipe-card-delete-button')!.click()
+      document.querySelector<HTMLButtonElement>('.taskchute-confirm-modal .form-button.danger')!.click()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(document.querySelector('button[data-folder-choice="Task"]')).not.toBeNull()
+      document.querySelector<HTMLButtonElement>('button.mod-cancel')!.click()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(fileManager.trashFile).not.toHaveBeenCalled()
+      expect(processFrontMatter).not.toHaveBeenCalled()
+      modal.close()
     })
 
     test('review without template log token, project task creation, and read-only views do not crash while task or log is held', async () => {
