@@ -2,7 +2,7 @@ import type { ChatConversation, ChatPhase } from './ChatConversation'
 import type { ChatThread } from './ChatThreadStore'
 import type { ChatItem } from './ChatTranscript'
 
-const OPENING: ReadonlySet<ChatPhase['kind']> = new Set(['opening', 'setup', 'signIn'])
+const OPENING: ReadonlySet<ChatPhase['kind']> = new Set(['opening', 'setup', 'signIn', 'interrupted'])
 /** The longest one message, and all of them, get. The end of each is kept: a task's request comes after what it is given. */
 const MAX_MESSAGE = 3000
 const MAX_TALK = 16_000

@@ -6,7 +6,7 @@
  */
 
 import type { App, EventRef } from 'obsidian';
-import type { TaskChuteSettings } from '@/types';
+import type { TaskChuteSettings, TaskInstance } from '@/types';
 import { EditDetector } from './EditDetector';
 import { ReminderService } from './ReminderService';
 import { NotificationService, type ReminderNotificationOptions } from './NotificationService';
@@ -205,6 +205,18 @@ export class ReminderSystemManager {
    */
   onTaskComplete(taskPath: string, instanceId?: string): void {
     this.reminderService.onTaskComplete(taskPath, instanceId);
+  }
+
+  /** Adds this row alone. Made after its time, it gets no reminder: the person has just seen the original's. */
+  onTaskDuplicated(row: TaskInstance, inheritsBaseReminder: boolean): void {
+    const { instanceId, task, task: { path: taskPath, name: taskName, scheduledTime = '' } } = row;
+    const key = getReminderScheduleKey({ taskPath, instanceId });
+    this.todayTasksByScheduleKey.set(key, { filePath: taskPath, instanceId, inheritsBaseReminder, row, task });
+    const reminderTime = parseTimeToDate(normalizeReminderTime(task.reminder_time) ?? '');
+    if (!reminderTime || reminderTime.getTime() <= Date.now()) return;
+    this.reminderService.addScheduleDirectly({
+      taskPath, instanceId, inheritsBaseReminder, taskName, scheduledTime, reminderTime, fired: false, beingDisplayed: false,
+    });
   }
 
   /**

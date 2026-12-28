@@ -23,7 +23,7 @@ calculations belong in unit tests.
 | `upgrade/` | Updating the plugin from an older release with terminals running |
 | `docs/` | Screenshots for the documentation. Not a test; skipped unless its env vars are set |
 
-`routine/`, `review/`, `log/` and `recipes/` are created with their first spec.
+`routine/`, `review/` and `recipes/` are created with their first spec.
 
 ## Names
 

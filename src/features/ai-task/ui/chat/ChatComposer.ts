@@ -19,6 +19,8 @@ export interface ChatComposerOptions {
   conversation: ChatConversation
   /** The agents to choose from before anything is sent; empty once the chat has started. */
   hosts: readonly AiTaskHost[]
+  /** Nothing can be sent any more. */
+  isOver: boolean
   /** Instead of "Message Claude". */
   placeholder?: string
   onSend(draft: ChatDraft): void
@@ -135,10 +137,9 @@ export class ChatComposer {
   }
 
   render(): void {
-    const { conversation } = this.options
     this.renderPickers()
     this.slash.refresh()
-    this.boxEl.toggleClass('is-hidden', conversation.phase.kind === 'ended' && conversation.sessionId === undefined)
+    this.boxEl.toggleClass('is-hidden', this.options.isOver)
     this.changed()
   }
 
@@ -161,7 +162,7 @@ export class ChatComposer {
 
   /** Whether the button stops the reply instead of sending. */
   private stops(): boolean {
-    return this.isEmpty && this.options.conversation.phase.kind === 'working'
+    return this.isEmpty && this.options.conversation.canStop
   }
 
   private submit(): void {
