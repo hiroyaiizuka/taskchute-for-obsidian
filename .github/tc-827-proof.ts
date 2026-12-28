@@ -346,6 +346,8 @@ const transmit = (message) =>`
   const mode = config.find(option => option.id === "mode")
   mode.options.push({ value: "plan", name: "Plan" })
   const flag = name => fs.existsSync(path.join(path.dirname(CONFIG), name))
+  const model = config.find(option => option.id === "model")
+  const connection = flag("track-peer") ? String(fs.readFileSync(log, "utf8").split("\\n").filter(line => line && JSON.parse(line).method === "started").length) : ""
   if (flag("edits")) mode.options.push({ value: "acceptEdits", name: "Accept edits" })
   const hold = async name => {
     trace("holding", name, mode.currentValue)
@@ -360,6 +362,12 @@ const transmit = (message) =>`
       const body = params.prompt.map(block => block.text).join("")
       const safe = ["Continue", "Check the outline", "Review again", "Fresh", "Waiting", "New", "A", "B", "Draft it."].includes(body)
       trace("prompt", mode.currentValue, safe ? body : "unexpected content")
+      if (connection) trace("receipt", connection, mode.currentValue, model.currentValue, safe ? body : "unexpected content")
+      if (flag("cut-next") && body === "B") {
+        await hold("next")
+        trace("disconnect", mode.currentValue)
+        process.exit(1)
+      }
       if (flag("cut-empty") && body === "A") {
         await hold("turn")
         trace("disconnect", mode.currentValue)
@@ -429,7 +437,7 @@ const transmit = (message) =>`
       mode.options = mode.options.filter(option => option.value !== "acceptEdits")
       trace("removed", "acceptEdits")
     }
-    const explicit = setting === "mode" && flag("explicit") && ["acceptEdits", "bypassPermissions"].includes(params.value)
+    const explicit = setting === "mode" && flag("explicit") && ["acceptEdits", "bypassPermissions"].includes(params.value) && !flag("refuse-" + params.value)
     if (explicit) {
       await hold("choice")
       if (flag("choice-exit")) {
@@ -500,14 +508,26 @@ const transmit = (message) =>`
     }
     if (overlap && older) mode.currentValue = "auto"
     if (setting === "model" && ((flag("model-manual") && !flag("new-auto")) || flag("effort-check"))) mode.currentValue = "default"
+    const changing = setting === "model" && params.value === "opus" && flag("check-model") && !flag("second-pick")
+    if (changing) {
+      await hold("opus")
+      if (flag("deny-opus")) {
+        trace("refusal", "opus", model.currentValue)
+        send({ id, error: { code: -32602, message: "Model refused" } })
+        return
+      }
+    }
     // Freeze the response before a concurrent mode request can mutate the config.
-    const result = structuredClone(await answer(message))
+    const mismatch = changing && flag("ignore-opus")
+    const result = structuredClone(mismatch ? { configOptions: config } : await answer(message))
+    if (connection && setting === "model") trace(mismatch ? "mismatch" : "model-applied", connection, params.value, model.currentValue)
     const missing = method === "session/load" && flag("no-mode") && !flag("return-mode")
     if (missing) {
       result.configOptions = result.configOptions.filter(option => option.id !== "mode")
       trace("missing", "mode")
     }
-    if (setting && flag("measure")) trace("applied", params.value, mode.currentValue)
+    if (setting && flag("measure") && !mismatch) trace("applied", params.value, mode.currentValue)
+    if (changing) await hold("opus-reply")
     if (explicit) {
       if (flag("notify-choice")) send({ method: "session/update", params: { sessionId: params.sessionId,
         update: { sessionUpdate: "config_option_update", configOptions: config } } })
@@ -561,6 +581,8 @@ const transmit = (message) =>`
       const draft = params.prompt.map(block => block.text).join("") === "Draft it."
       trace("completed", result.stopReason, mode.currentValue, draft ? "Draft it." : "other")
     }
+    if (method === "session/prompt" && connection && params.prompt.map(block => block.text).join("") === "A")
+      trace("completed-A", connection, result.stopReason, mode.currentValue, model.currentValue)
     if (method === "_session/steering") trace("steered", mode.currentValue, result.outcome)
     if (setting && flag("wait-" + setting) && !flag("release-" + setting)) await hold(setting)
     const reported = result.configOptions?.find(option => option.id === "mode")?.currentValue
@@ -624,6 +646,9 @@ for (const scenario of candidate ? [
   ...["task", "plus", "restore"].flatMap(route => ["exit", "refused"].map(reason => "u2-" + route + "-" + reason)),
   ...["working", "login", "task"].flatMap(route => ["apply", "reply", "notify"].map(stage => "v1-" + route + "-" + stage)),
   "v1-working-bypass", "v1-login-bypass", "v2-refused", "v2-applied", "v3-persist", "v3-return", "v3-notify",
+  "w1-auth", "w1-unknown",
+  ...["plan", "bypass"].flatMap(last => ["apply", "reply", "later", "task"].map(stage => "w2-" + last + "-" + stage)),
+  ...["notify", "manual"].flatMap(route => ["success", "refusal", "mismatch"].map(result => "w3-" + route + "-" + result)),
 ] : ["parent-manual"]) {
   test("Claude " + scenario, async ({ obsidian: { page }, home }) => {
     const file = join(process.env.EVIDENCE!, "timing-" + scenario)
@@ -648,26 +673,30 @@ for (const scenario of candidate ? [
     const u1 = scenario.startsWith("u1-")
     const j4 = scenario.startsWith("j4-")
     const u2 = scenario.startsWith("u2-")
-    const v1 = scenario.startsWith("v1-")
+    const w1 = scenario.startsWith("w1-")
+    const w2 = scenario.startsWith("w2-")
+    const w3 = scenario.startsWith("w3-")
+    const wTask = w2 && scenario.endsWith("-task")
+    const v1 = scenario.startsWith("v1-") || w2
     const v2 = scenario.startsWith("v2-")
-    const v3 = scenario.startsWith("v3-")
-    const vLogin = v2 || (v1 && !scenario.startsWith("v1-working-"))
+    const v3 = scenario.startsWith("v3-") || w3
+    const vLogin = v2 || wTask || /^v1-(login|task)-/.test(scenario)
     const overlap = scenario.startsWith("s1-model-") || t3
     const recovering = scenario.startsWith("s1-model-restore-") || scenario.startsWith("t3-restore-")
     const retryOpening = scenario.startsWith("s2-")
     const blank = scenario === "t1-task"
     const past = scenario === "t2-past"
     const transfer = scenario === "s3-transfer" || blank || past
-    const task = scenario === "r3-task" || scenario.startsWith("s1-model-task-") || blank || scenario.startsWith("t3-task-") || scenario.startsWith("u2-task-") || scenario.startsWith("v1-task-")
+    const task = wTask || scenario === "r3-task" || scenario.startsWith("s1-model-task-") || blank || scenario.startsWith("t3-task-") || scenario.startsWith("u2-task-") || scenario.startsWith("v1-task-")
     const continuing = scenario === "r3-continue"
     const steer = scenario === "r1-steer"
     const lookup = scenario === "q3-lookup"
     const setup = scenario === "p3-setup"
     const signIn = scenario.startsWith("first-login-")
-    const agent = writeFakeAgent(home!, { steers: steer, turns:
+    const agent = writeFakeAgent(home!, { steers: steer, models: w1 || w2 || w3 ? ["sonnet", "opus"] : undefined, turns:
       steer ? [[reply("Working."), "until-stopped", reply("Done.")]]
       : continuing || scenario === "r1-restore" ? [[], [reply("Done.")]]
-      : auth || live || /^s[123]-/.test(scenario) || transfer || t3 || scenario === "guard-plan" || u1 || j4 || u2 || v1 || v2 || v3 ? [[reply("Done.")]]
+      : auth || live || /^s[123]-/.test(scenario) || transfer || t3 || scenario === "guard-plan" || u1 || j4 || u2 || v1 || v2 || v3 || w1 ? [[reply("Done.")]]
       : loginPlan ? [[{ ask: "Review after reconnect" }, reply("Review complete.")]]
       : scenario.startsWith("p2-") ? [[reply("First ready.")], [reply("Second ready.")]]
       : conflict ? [[reply("Fresh ready.")], [reply("First ready.")], [reply("Second ready.")]]
@@ -681,8 +710,9 @@ for (const scenario of candidate ? [
     const flag = (name: string) => writeFileSync(join(home!, ".fake-claude", name), "1")
     if (firstSend && scenario !== "first-bypass") flag("first-send")
     if (signIn) flag("mock-login")
-    if (edits || j4 || v1 || v2 || v3) flag("edits")
-    if (u1 || j4 || u2 || v1 || v2 || v3) flag("measure")
+    if (w1 || w2 || w3) flag("track-peer")
+    if (edits || j4 || v1 || v2 || v3 || w1) flag("edits")
+    if (u1 || j4 || u2 || v1 || v2 || v3 || w1) flag("measure")
     if (u2 && !scenario.includes("restore")) {
       flag("new-auto")
       flag("effort-check")
@@ -692,7 +722,7 @@ for (const scenario of candidate ? [
       flag("new-auto")
       flag("overlap")
     }
-    if (loginPlan || auth || transfer || scenario.endsWith("-auth") && t3 || vLogin) {
+    if (loginPlan || auth || transfer || scenario.endsWith("-auth") && t3 || vLogin || w1) {
       flag("mock-login")
       flag("expire-later")
     }
@@ -1148,6 +1178,147 @@ for (const scenario of candidate ? [
       if (screenshot) await pane.screenshot({ path: file + "-" + stage + ".png" })
       expect(agent.messages()).toEqual(expected)
     }
+    const receipts = () => events().filter(([kind]) => kind === "receipt").map(row => row.slice(1))
+    async function checkSkippedContinue() {
+      const unknown = scenario === "w1-unknown"
+      const warning = pane.locator(".ai-chat__notice", { hasText: "Delivery unconfirmed" })
+      const prior = ["Check the outline"]
+      await expect.poll(phase).toBe("idle")
+      flag("cut-turn")
+      flag("load-auto")
+      flag("explicit")
+      await send(pane, prior[0])
+      await held("turn")
+      await pick("Accept edits")
+      await held("choice")
+      flag("release-choice")
+      await held("choice-reply")
+      flag("release-turn")
+      await expect.poll(phase).toBe("interrupted")
+      flag("resumed")
+      await resume()
+      await expect.poll(phase).toBe("idle")
+      await expect(picker).toHaveText(unconfirmed)
+      await checkpoint("skipped", prior, true)
+      expect(agent.chosen("mode")).toEqual(["auto", "acceptEdits"])
+      await pick("Manual")
+      await expect.poll(events).toContainEqual(["response", "session/set_config_option", "default", "mode", "default"])
+      await expect(picker).toHaveText("Mode: Manual")
+      flag("expire-prompt")
+      if (unknown) flag("unknown-delivery")
+      await send(pane, "A")
+      await expect.poll(phase).toBe("choosing")
+      expect(events()).toContainEqual(unknown ? ["auth", "unknown", "end_turn"] : ["auth", "required"])
+      prior.push("A")
+      flag("fail-load")
+      await login()
+      await expect.poll(phase).toBe("interrupted")
+      expect(events().filter(([kind, key]) => kind === "refusal" && key === "load")).toHaveLength(1)
+      await checkpoint("load-refused", prior, true)
+      flag("retry")
+      await resume()
+      await expect.poll(phase).toBe("idle")
+      await expect(warning).toHaveCount(unknown ? 1 : 0)
+      if (unknown) {
+        await expect(queued).toHaveText("A")
+        await checkpoint("held", prior, true)
+        await sendHeld.click()
+      }
+      await expect.poll(events).toContainEqual(["completed-A", "4", "end_turn", "default", "sonnet"])
+      await expect.poll(phase).toBe("idle")
+      prior.push("A")
+      await checkpoint("delivered", prior, true)
+      await expect(queued).toHaveCount(0)
+      flag("cut-next")
+      await send(pane, "B")
+      await held("next")
+      flag("release-next")
+      await expect.poll(phase).toBe("interrupted")
+      await resume()
+      await expect.poll(phase).toBe("idle")
+      await checkpoint("independent", [...prior, "B", "Continue"], true)
+      expect(receipts()).toEqual([
+        ["1", "auto", "sonnet", prior[0]], ["2", "default", "sonnet", "A"],
+        ["4", "default", "sonnet", "A"], ["4", "default", "sonnet", "B"], ["5", "default", "sonnet", "Continue"],
+      ])
+      const recorded = await page.evaluate(id => {
+        const plugin = window.app.plugins.plugins[id] as { aiTaskManager: {
+          getRuns(): { events: { kind: string; text?: string }[] }[]
+        } }
+        return plugin.aiTaskManager.getRuns().flatMap(run => run.events)
+          .filter(event => event.kind === "user-text" && event.text === "A").length
+      }, PLUGIN_ID)
+      const displayed = await pane.locator(".ai-chat__user-text").filter({ hasText: /^A$/ }).count()
+      const completed = events().filter(([kind]) => kind === "completed-A").length
+      snapshots.push({ stage: "A", recorded, displayed, completed })
+      expect({ recorded, displayed, completed }).toEqual({ recorded: 1, displayed: 1, completed: 1 })
+    }
+    async function checkPendingModel(prior: string[]) {
+      const notification = scenario.startsWith("w3-notify-")
+      const peer = notification ? "3" : "4"
+      const refusal = scenario.endsWith("-refusal")
+      const failed = refusal || scenario.endsWith("-mismatch")
+      await expect(model).toContainText("Sonnet")
+      await chooseModel(pane, "Opus")
+      await checkpoint("picked-offline", prior, true)
+      expect(agent.chosen("model")).toEqual([])
+      flag("check-model")
+      if (failed) flag(refusal ? "deny-opus" : "ignore-opus")
+      if (notification) {
+        await held("offer")
+        flag("release-offer")
+      } else {
+        flag("return-mode")
+        await resume()
+      }
+      await held("opus")
+      expect(agent.chosen("model")).toEqual(["opus"])
+      await checkpoint("before-model", prior)
+      flag("release-opus")
+      if (!refusal) await held("opus-reply")
+      async function confirmPermission() {
+        await expect.poll(phase).toBe("idle")
+        await expect(picker).toHaveText(unconfirmed)
+        flag("wait-mode")
+        await pick("Manual")
+        await held("mode")
+        await sendHeld.click()
+        await checkpoint("pending-permission", prior)
+        await release("mode")
+        if (notification && !failed) await sendHeld.click()
+        await checkpoint("permission-answered", prior, true)
+      }
+      if (notification && !failed) await confirmPermission()
+      if (refusal) await expect.poll(events).toContainEqual(["refusal", "opus", "sonnet"])
+      else await release("model", "opus-reply")
+      if (!notification || failed) await confirmPermission()
+      await expect(picker).toHaveText("Mode: Manual")
+      const drafts = ["Waiting"]
+      if (failed) {
+        await expect(model).toContainText("Sonnet")
+        await send(pane, "New")
+        drafts.push("New")
+        await expect(queued).toHaveText(drafts)
+        await sendHeld.click()
+        await checkpoint("model-not-applied", prior, true)
+        flag("second-pick")
+        await chooseModel(pane, "Opus")
+      }
+      await expect.poll(events).toContainEqual(["model-applied", peer, "opus", "opus"])
+      await expect(model).toContainText("Opus")
+      await checkpoint("ready", prior, true)
+      await send(pane, "Fresh")
+      await expect.poll(phase).toBe("idle")
+      await expect(queued).toHaveText(drafts)
+      await checkpoint("before-resend", [...prior, "Fresh"])
+      await sendHeld.click()
+      await expect(queued).toHaveCount(0)
+      await expect.poll(phase).toBe("idle")
+      await checkpoint("resent", [...prior, "Fresh", ...drafts], true)
+      expect(agent.chosen("model")).toEqual(failed ? ["opus", "opus"] : ["opus"])
+      expect(receipts()).toEqual([["1", "auto", "sonnet", prior[0]],
+        ...["Fresh", ...drafts].map(body => [peer, "default", "opus", body])])
+    }
     async function checkConnectionChange() {
       const original = vLogin ? "Draft it." : "Check the outline"
       const prior = [original]
@@ -1175,7 +1346,7 @@ for (const scenario of candidate ? [
         await pick("Accept edits")
         await send(pane, "Waiting")
         for (let n = 1; n <= 2; n++) {
-          if (n === 2 && scenario === "v3-notify") flag("offer-mode")
+          if (n === 2 && (scenario === "v3-notify" || scenario.startsWith("w3-notify-"))) flag("offer-mode")
           await resume()
           await expect.poll(() => events().filter(([kind]) => kind === "missing").length).toBe(n)
           await expect.poll(phase).toBe("interrupted")
@@ -1185,6 +1356,7 @@ for (const scenario of candidate ? [
           await checkpoint("missing-" + n, prior, true)
           expect(agent.chosen("mode")).toEqual(before)
         }
+        if (w3) return checkPendingModel(prior)
         await send(pane, "New")
         drafts.push("New")
         await expect(queued).toHaveText(drafts)
@@ -1208,14 +1380,30 @@ for (const scenario of candidate ? [
         await pick(bypass ? "Bypass permissions" : "Accept edits")
         if (v2) flag("release-initialize")
         await held("choice")
-        if (!scenario.endsWith("-apply") && scenario !== "v2-refused") {
+        if (!scenario.endsWith("-apply") && !scenario.endsWith("-later") && scenario !== "v2-refused") {
           flag("release-choice")
           await held("choice-reply")
           expect(events()).toContainEqual(["applied", choice, choice])
           if (scenario.endsWith("-notify")) expect(events()).toContainEqual(["notification", "config_option_update"])
         } else expect(events().filter(([kind, value]) => kind === "applied" && value === choice)).toEqual([])
+        if (w2) {
+          const plan = scenario.startsWith("w2-plan-")
+          await expect(picker).toHaveText("Mode: Accept edits")
+          flag(plan ? "refuse-plan" : "refuse-bypassPermissions")
+          await pick(plan ? "Plan" : "Bypass permissions")
+          await held("refusal")
+        }
         await send(pane, "Waiting")
         await expect(queued).toContainText(["Waiting"])
+        if (w2) {
+          await release("refusal")
+          await expect(pane.locator(".ai-chat__notice", { hasText: "Mode refused" })).toBeVisible()
+          if (scenario.endsWith("-later")) {
+            flag("release-choice")
+            await held("choice-reply")
+          }
+          expect(events().filter(([type, , , key]) => type === "response" && key === "mode")).toHaveLength(before.length)
+        }
         await checkpoint("pending", prior, true)
         if (v2) flag(applied ? "release-choice-reply" : "release-choice")
         else if (vLogin) await login()
@@ -1238,6 +1426,7 @@ for (const scenario of candidate ? [
       await sendHeld.click()
       await checkpoint("unconfirmed", prior, true)
       const writes = v3 ? before : [...before, choice]
+      if (w2) writes.push(scenario.startsWith("w2-plan-") ? "plan" : "bypassPermissions")
       expect(agent.chosen("mode")).toEqual(writes)
       flag("wait-mode")
       await pick("Manual")
@@ -1273,6 +1462,8 @@ for (const scenario of candidate ? [
       await expect.poll(phase).toBe("idle")
       const all = [...prior, ...drafts]
       await checkpoint("resent", all, true)
+      if (w2) expect(receipts()).toEqual([["1", "auto", "sonnet", original],
+        ...all.slice(1).map(body => ["2", "default", "sonnet", body])])
       expect(events().filter(([kind]) => kind === "prompt").slice(1))
         .toEqual(all.slice(1).map(text => ["prompt", "default", text]))
       if (vLogin) {
@@ -2425,6 +2616,7 @@ for (const scenario of candidate ? [
     }
     try {
       if (!candidate) return await checkParent()
+      if (w1) return await checkSkippedContinue()
       if (v1 || v2 || v3) return await checkConnectionChange()
       if (u1) return await checkPendingMenu()
       if (j4) return await checkOpeningChoice()
