@@ -160,7 +160,6 @@ const openViews = new Set<ChatView>()
 const draftsOf = new Map<string, Map<string, ChatDraft>>()
 /** Only the two runs of a completed AI change on the right share this identity. */
 const botHandoffs = new WeakMap<AiRunRecord, { manager: AiTaskManager }>()
-const terminalBot = new WeakMap<AiRunRecord, string>()
 
 /**
  * The chats with the AIs, in the right sidebar: the list, and one chat. As a
@@ -697,8 +696,7 @@ export class ChatView extends ItemView {
     if (at < 0) return
     this.paneTabs.splice(at, 1)
     if (tab.kind === 'terminal') {
-      this.terminals.get(tab.id)?.destroy()
-      this.terminals.delete(tab.id)
+      this.releaseTerminal(tab.id)
       if (this.terminal === tab.id) {
         this.hideTerminal()
         if (this.openTabs && !this.shown) this.openTab(this.openTabs.active)
@@ -725,14 +723,14 @@ export class ChatView extends ItemView {
     const next = failed ? undefined : (this.paneTabs[at] ?? this.paneTabs[at - 1])
     const isEmpty = this.contentEl.hasClass('is-chat') && !this.terminal && !this.conversation && !this.elsewhere
     if (!isEmpty || this.opening || this.onlyBot !== undefined) this.drawTabs()
+    else if (next?.kind === 'terminal' && this.botTerminalOwner(next.id)) this.toList()
     else if (next) void this.openPaneTab(next.id)
     else if (this.manager && !failed) this.newInput()
     else this.toList()
   }
 
   private forgetTabs(): void {
-    for (const pane of this.terminals.values()) pane.destroy()
-    this.terminals.clear()
+    for (const id of this.terminals.keys()) this.releaseTerminal(id)
     for (const tab of this.paneTabs) if (tab.kind === 'chat') this.keepUnsent(tab)
     this.rightTabs = undefined
     this.paneTabs = []
@@ -762,7 +760,7 @@ export class ChatView extends ItemView {
   /** A terminal is there while its shell runs, also one that ran on while Obsidian was closed. */
   private followTerminals(): void {
     const shells = (this.manager?.getRuns() ?? []).filter((run) =>
-      run.host === 'shell' && run.mode === 'terminal' && (!this.onlyBot || terminalBot.get(run) === this.onlyBot.id))
+      run.host === 'shell' && run.mode === 'terminal' && (!this.onlyBot || run.terminalBotId === this.onlyBot.id))
     const running = new Set(shells.filter(({ status }) => LIVE.has(status)).map(({ id }) => id))
     for (const tab of this.paneTabs.filter(({ kind, id }) => kind === 'terminal' && !running.has(id))) this.dropTab(tab)
     for (const id of running) if (!this.paneTabs.some((tab) => tab.id === id)) this.paneTabs.push({ kind: 'terminal', id })
@@ -819,8 +817,7 @@ export class ChatView extends ItemView {
     let count = 1
     while (taken.has(count === 1 ? name : `${name} ${count}`)) count += 1
     try {
-      const record = manager.startShellSession({ name: count === 1 ? name : `${name} ${count}` })
-      if (this.onlyBot) terminalBot.set(record, this.onlyBot.id)
+      const record = manager.startShellSession({ name: count === 1 ? name : `${name} ${count}`, terminalBotId: this.onlyBot?.id })
       this.followTerminals()
       return record.id
     } catch (error) {
@@ -830,12 +827,48 @@ export class ChatView extends ItemView {
     }
   }
 
+  private botTerminalOwner(id: string): ChatView | undefined {
+    if (!this.manager?.getRun(id)?.terminalBotId) return undefined
+    return [...openViews].find((view) =>
+      view !== this && view.host.app === this.host.app && view.manager === this.manager && view.terminals.has(id))
+  }
+
+  /** Move the live screen with its grid, pending input and single subscription to the shell.
+   * On pane close, keep it hidden in another pane with this tab instead of replaying it there. */
+  private releaseTerminal(id: string, next?: ChatView): TerminalPane | undefined {
+    const screen = this.terminals.get(id)
+    if (!screen) return undefined
+    this.terminals.delete(id)
+    const leaving = !openViews.has(this)
+    if (leaving && this.manager?.getRun(id)?.terminalBotId) {
+      next = [...openViews].find((view) => view.host.app === this.host.app && view.manager === this.manager &&
+        view.paneTabs.some((tab) => tab.kind === 'terminal' && tab.id === id))
+    }
+    if (!next) {
+      screen.destroy()
+      return undefined
+    }
+    screen.show(false)
+    screen.moveTo(next.terminalsEl)
+    next.terminals.set(id, screen)
+    if (!leaving && this.terminal === id) {
+      this.hideTerminal()
+      if (this.openTabs && !this.shown) this.openTab(this.openTabs.active)
+      else if (!this.shown && !this.elsewhere) this.toList()
+      else this.drawTabs()
+    }
+    return screen
+  }
+
   /** Hidden until it is shown; undefined when it has ended. */
   private terminalPane(id: string): TerminalPane | undefined {
     const { manager } = this
     const record = manager?.getRun(id)
     const known = this.terminals.get(id)
-    if (known || !manager || !record) return known
+    if (!manager || !record || !LIVE.has(record.status)) return undefined
+    if (known) return known
+    const owner = this.botTerminalOwner(id)
+    if (owner) return owner.releaseTerminal(id, this)
     const pane = new TerminalPane(this.terminalsEl, manager, record)
     pane.show(false)
     this.terminals.set(id, pane)
@@ -868,7 +901,7 @@ export class ChatView extends ItemView {
     for (const id of ids.sort((left, right) => Number(right === this.lastTerminal) - Number(left === this.lastTerminal))) {
       // The Bot's terminal can have a command half typed in its other screen.
       const record = this.manager?.getRun(id)
-      if (record && terminalBot.has(record)) continue
+      if (record?.terminalBotId) continue
       const sample = await this.manager?.probeShell(id)
       if (sample?.program !== null || this.manager?.getRun(id)?.status !== 'running') continue
       const pane = this.terminalPane(id)

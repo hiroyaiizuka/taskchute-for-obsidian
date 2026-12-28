@@ -412,10 +412,11 @@ export class ChatPane {
       settleShellSessionSupport: () => this.waits.of('shell support'),
       getTerminalWindowsPty: () => undefined,
       getSessionHistory: () => ({ folder: '/vault', history }),
-      startShellSession: ({ name }: { name: string }) => {
+      startShellSession: ({ name, terminalBotId }: { name: string; terminalBotId?: string }) => {
         if (this.startError) throw this.startError
         this.count += 1
         const record: AiRunRecord = { id: `shell ${this.count}`, host: 'shell', mode: 'terminal', labelSource: 'program', status: 'running', taskName: name, taskPath: '', events: [], startedAt: 1 }
+        if (terminalBotId) record.terminalBotId = terminalBotId
         this.runs.set(record.id, record)
         return record
       },

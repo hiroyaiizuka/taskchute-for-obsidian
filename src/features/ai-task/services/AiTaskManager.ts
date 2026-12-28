@@ -625,6 +625,7 @@ export interface AiAgentSessionOptions {
 }
 
 export interface AiShellSessionOptions {
+  terminalBotId?: string
   /** PTY size derived from the pane panel; defaults apply when omitted */
   cols?: number
   rows?: number
@@ -2020,6 +2021,7 @@ export class AiTaskManager {
       id: this.createRunId(),
       taskPath: '',
       taskName: name !== undefined && name.length > 0 ? name : DEFAULT_SHELL_SESSION_NAME,
+      ...(options.terminalBotId ? { terminalBotId: options.terminalBotId } : {}),
       cwd: options.cwd ?? this.getVaultBasePath(),
       parentRunId: options.parentRunId,
       host: 'shell',
@@ -4088,6 +4090,7 @@ export class AiTaskManager {
       record.transcriptPath = undefined
       if (!canAttachLiveTerminal) {
         record.terminalSessionId = undefined
+        delete record.terminalBotId
       }
       // The store shortened the events; counting starts anew with what is left.
       record.omittedEventCount = undefined

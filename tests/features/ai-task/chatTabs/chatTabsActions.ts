@@ -82,7 +82,8 @@ const answerWait = (pick: 'first' | 'last', works: boolean): Act => ({ waits }) 
   return wait ? nothing : null
 }
 
-export const botTerminals = new WeakMap<NonNullable<World['manager']>, Set<string>>()
+/** A reload replaces the manager, but the same shells still belong to this Bot. */
+export const botTerminals = new WeakMap<World, Set<string>>()
 
 const newTerminal = (stop: StopStyle, bracketed = true, startMs = 40): Act => (world, pane) => {
   world.broker.nextStyle = { stop, bracketed, startMs }
@@ -91,9 +92,9 @@ const newTerminal = (stop: StopStyle, bracketed = true, startMs = 40): Act => (w
   if (done && pane.isMiddle && world.manager) {
     const started = world.broker.shells.slice(before)
     if (started.length !== 1) throw new Error(`Bot + started ${started.length} shells`)
-    const ids = botTerminals.get(world.manager) ?? new Set<string>()
+    const ids = botTerminals.get(world) ?? new Set<string>()
     ids.add(started[0].id)
-    botTerminals.set(world.manager, ids)
+    botTerminals.set(world, ids)
   }
   return done
 }

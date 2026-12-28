@@ -50,6 +50,7 @@ class Run {
   private isRefused = false
   private readonly wanted = new Map<Pane, Wanted>()
   private readonly wantedBy = new Map<Pane, string>()
+  private readonly underBotTerminal = new WeakMap<Pane, string>()
   private drafts: Draft[] = []
   private readonly chatIds = new Map<string, string>()
   private readonly commands: { text: string; at: number }[] = []
@@ -194,6 +195,10 @@ class Run {
 
   private before(): void {
     const { world } = this
+    const pane = world.pane
+    if (pane && (botTerminals.has(world) || this.action.startsWith('term')) && !pane.showsTerminal && pane.shown !== 'list') {
+      this.underBotTerminal.set(pane, pane.shown)
+    }
     this.aliveBefore = world.processes.filter(({ isAlive }) => isAlive)
     this.wasWaiting = world.waits.some(({ what }) => what !== 'steer')
     this.keysBefore = new Map(world.broker.shells.map((shell) => [shell, shell.keys.length]))
@@ -221,6 +226,15 @@ class Run {
     // A command of the middle goes to a terminal on the right.
     const at = pane.isMiddle && command !== undefined ? world.rightPanes[0] : pane
     if (at && wanted !== undefined && world.manager) {
+      // Moving a Bot shell reveals the chat it covered, or the list if the initial input was removed.
+      if (wanted && 'tab' in wanted && botTerminals.get(world)?.has(wanted.tab)) {
+        for (const [other, previous] of this.wanted) {
+          if (other === at || !previous || !('tab' in previous) || previous.tab !== wanted.tab) continue
+          const under = this.underBotTerminal.get(other)
+          const remains = under !== undefined && other.tabs.some(({ id }) => id === under)
+          this.wanted.set(other, { tab: remains ? under : other.isMiddle ? '' : 'list' })
+        }
+      }
       const isMade = wanted && 'madeBy' in wanted && wanted.madeBy === 'terminal' && at.showsTerminal
       this.wanted.set(at, isMade ? { tab: at.shown } : wanted)
       this.wantedBy.set(at, name)
@@ -296,8 +310,12 @@ class Run {
   private lookAtTerminals(pane: Pane): void {
     if (!this.world.manager) return
     const { tabs, isMiddle } = pane
+    const picked = botTerminals.get(this.world)
+    if (picked?.has(pane.shown) && pane.showsTerminal) {
+      const screens = this.world.panes.filter((other) => other.showsTerminal && other.shown === pane.shown)
+      if (screens.length !== 1 || !pane.xterm) this.tell('1:Bot shell needs a single screen', pane.shown)
+    }
     if (isMiddle) {
-      const picked = botTerminals.get(this.world.manager)
       const expected = this.world.broker.alive.filter(({ id }) => picked?.has(id)).map(({ id }) => id)
       const open = tabs.filter(({ id }) => this.world.shellOf(id)).map(({ id }) => id)
       for (const id of expected) {
