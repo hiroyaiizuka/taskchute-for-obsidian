@@ -1,0 +1,91 @@
+name: TC263 compare settings close after switching comments
+on:
+  push:
+    branches: [verify/tc263-toggle]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - name: Pin product and test revisions
+        shell: bash
+        run: |
+          set -euo pipefail
+          release=92a2ffecdbcf53e859026a23651084350e1537b6
+          original=0d72049d2d358b92ef556bbd0f5c22cf206e0946
+          base=6c689a240d45f944ecf898f3ecd0ec62b3521d21
+          head=05e6614fde940953c6ecb968bbac67ba0e31f7da
+          test "$(git rev-parse HEAD^)" = "$head"
+          test "$(git rev-parse "$head^")" = "$base"
+          test "$(git rev-parse "$base^1")" = "$original"
+          test "$(git rev-parse "$base^2")" = "$release"
+          test "$(git rev-parse refs/remotes/origin/hiroyaiizuka/lev-822-project-comments)" = "$original"
+          test "$(git rev-parse refs/remotes/origin/release/3.2.0)" = "$release"
+          test "$(git diff --name-only "$base" "$head")" = tests/e2e/specs/projects/project-comments.spec.ts
+          git diff --exit-code "$head" HEAD -- . ':(exclude).github'
+          mkdir -p tmp evidence
+          git rev-parse HEAD "$release" "$original" "$base" "$head" > evidence/versions.txt
+          node --check .github/tc263.observe.js
+          npm run build
+          for dir in base head; do
+            mkdir "$RUNNER_TEMP/$dir"
+            cp main.js styles.css manifest.json "$RUNNER_TEMP/$dir/"
+            cat .github/tc263.observe.js >> "$RUNNER_TEMP/$dir/main.js"
+          done
+          cmp "$RUNNER_TEMP/base/main.js" "$RUNNER_TEMP/head/main.js"
+          cp .github/tc263.toggle.ts tests/e2e/specs/settings/tc263-toggle.spec.ts
+          launch=tests/e2e/obsidian/launch.ts
+          sed -i -e 's/return launch(options)$/return launchOnce(options)/' -e 's/await launch(options, directories)/await launchOnce(options, directories)/' -e 's/return process.platform === "darwin" ? \["--use-mock-keychain"\] : \[\]/return ["--use-mock-keychain"]/' "$launch"
+          grep -Fq 'return launchOnce(options)' "$launch"
+          grep -Fq 'await launchOnce(options, directories)' "$launch"
+          grep -Fq 'return ["--use-mock-keychain"]' "$launch"
+          git diff --exit-code "$head" -- tests/e2e/specs/projects/project-comments.spec.ts
+      - name: Direct and visible close once each, then the unchanged candidate spec without instrumentation
+        shell: bash
+        env:
+          TZ: Asia/Tokyo
+          TASKCHUTE_E2E_SKIP_BUILD: '1'
+        run: |
+          set -euo pipefail
+          command -v xvfb-run
+          command -v xauth
+          real_home="$HOME"
+          unset ZDOTDIR HISTFILE XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          export HOME="$(mktemp -d)"
+          export USERPROFILE="$HOME" TCROOT="$RUNNER_TEMP"
+          node -e 'const h = require("os").homedir(); if(h !== process.env.HOME || h === process.argv[1] || process.platform !== "linux") process.exit(1)' "$real_home"
+          args=(--workers=1 --retries=0 --reporter=list)
+          failed=0
+          for kind in compare candidate; do
+            if [[ $kind == compare ]]; then
+              target=specs/settings/tc263-toggle.spec.ts
+              count=2
+            else
+              target=specs/projects/project-comments.spec.ts
+              count=4
+              export TASKCHUTE_E2E_PLUGIN_DIR="$PWD"
+            fi
+            list="$(nice -n 15 npm run test:e2e -- "$target" "${args[@]}" --list)"
+            echo "$list" | tee "evidence/$kind-list.txt"
+            grep -q "^Total: $count tests in 1 file" <<< "$list"
+            if ! xvfb-run -a -s "-screen 0 1600x1000x24" nice -n 15 npm run test:e2e -- "$target" "${args[@]}"; then
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tc263-toggle
+          path: evidence/
+          retention-days: 7
