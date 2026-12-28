@@ -127,7 +127,7 @@ export class BotHome {
     if (closedId === null) return
     this.selectedItemId = null
     if (this.lastBot) this.draw(this.lastBot)
-    if (!this.focusRow(closedId)) this.el.focus({ preventScroll: true })
+    this.focusRow(closedId)
   }
 
   private dismissFromCard(itemId: string): void {
@@ -137,11 +137,10 @@ export class BotHome {
     this.save(this.host.store.cancel(itemId))
   }
 
-  private focusRow(itemId: string): boolean {
+  private focusRow(itemId: string): void {
     const row = Array.from(this.el.querySelectorAll<HTMLElement>('.tc-bot-item-row')).find((candidate) => candidate.dataset.item === itemId)
-    if (!row) return false
-    row.focus({ preventScroll: true })
-    return true
+    row?.focus({ preventScroll: true })
+    if (this.el.ownerDocument.activeElement !== row) this.el.focus({ preventScroll: true })
   }
 
   /** Folded, only its heading is left, with what is counted there. */

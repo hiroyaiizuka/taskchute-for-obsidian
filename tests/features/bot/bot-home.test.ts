@@ -85,3 +85,36 @@ test('option, completed history, and free follow-up use the same item', async ()
   expect(store.item(itemId)?.status).toBe('in_progress')
   expect(el.textContent).toContain('After lunch')
 })
+
+test('two rapid clicks on one option submit one answer, even across a redraw', async () => {
+  const { store, itemId, row, find, draw } = await setup()
+  const answer = jest.spyOn(store, 'answer')
+  row().click()
+  find('.tc-bot-item-card__option').click()
+  draw()
+  find('.tc-bot-item-card__option').click()
+  await Promise.all(answer.mock.results.map((result) => result.value))
+  find('.tc-bot-item-card__option').click()
+  expect(store.item(itemId)?.exchanges).toHaveLength(1)
+  expect(answer).toHaveBeenCalledTimes(1)
+})
+
+test('Escape stays in the drawer if the completed row cannot take focus', async () => {
+  const { store, itemId, drawer, row, input, el } = await setup()
+  row().click()
+  await store.answer(itemId, 'Yes')
+  await store.received(itemId, { exchangeId: store.item(itemId)!.exchanges[0].id, reply: 'OK.' })
+  const close = jest.fn()
+  drawer.addEventListener('keydown', close)
+  input().focus()
+  // jsdom does not implement focus rejection for a display:none ancestor.
+  const focus = jest.spyOn(HTMLButtonElement.prototype, 'focus').mockImplementation(() => undefined)
+  try {
+    input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(document.activeElement).toBe(el)
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(close).toHaveBeenCalledTimes(1)
+  } finally {
+    focus.mockRestore()
+  }
+})

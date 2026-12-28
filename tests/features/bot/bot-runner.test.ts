@@ -9,7 +9,7 @@ jest.mock('obsidian', () => ({
   stringifyYaml: (value: unknown) => jest.requireActual<{ stringify: (value: unknown) => string }>('yaml').stringify(value),
 }))
 jest.mock('@/features/log/services/ExecutionLogService', () => ({ ExecutionLogService: jest.fn() }))
-jest.mock('@/features/bot/botDigest', () => ({ readBotDigest: async () => ({ text: '', targets: new Map() }) }))
+jest.mock('@/features/bot/botDigest', () => ({ readBotDigest: async () => ({ text: '', targets: new Map([['T1', { kind: 'task', hasDay: true, key: 'Course' }]]) }) }))
 
 async function afterTenRuns() {
   const vault = new BotVault()
@@ -45,7 +45,7 @@ async function waitingForReply() {
   await store.answer(itemId, 'Yes')
   const runs = jest.spyOn(runner, 'run')
   const check = () => runner['runDue']({ ...bot, jobs: [] })
-  return { store, bot, itemId, ask, runs, check, plugin }
+  return { store, bot, itemId, ask, runs, check, plugin, runner }
 }
 
 test('a reply after ten runs today is received once', async () => {
@@ -173,4 +173,41 @@ test('both an option and a free reply queued before a run reach the bot unchange
   expect(ask.mock.calls[0][0].message).toContain('A1 asked: Go on?\n  answered: Yes')
   expect(ask.mock.calls[0][0].message).toContain('A2 asked: Go on?\n  answered:   Monday\n午後  ')
   expect(store.item(itemId)).toMatchObject({ status: 'done', exchanges: [{ reply: 'OK.' }, { reply: 'Monday.' }] })
+})
+
+async function datedQuestion() {
+  const { runner, store, bot, itemId, ask } = await waitingForReply()
+  const move = jest.fn<Promise<void>, [string, string]>().mockResolvedValue(undefined)
+  runner['moveTask'] = move
+  const run = () => runner.run(bot, 'answer')
+  return { move, store, itemId, ask, run }
+}
+
+test.each(['before', 'during'])('a note added %s the run does not cancel a requested date', async (when) => {
+  const { move, store, itemId, ask, run } = await datedQuestion()
+  const add = () => store.answer(itemId, 'Also check the draft')
+  if (when === 'before') await add()
+  ask.mockImplementationOnce(async () => {
+    if (when === 'during') await add()
+    const answers = [{ item: 'A1', reply: 'Moved.', date: '2099-04-01' }]
+    return JSON.stringify({ answers: when === 'before' ? [{ item: 'A2', reply: 'Noted.' }, ...answers] : answers })
+  })
+  await run()
+  expect(move).toHaveBeenCalledWith('Course', '2099-04-01')
+  expect(store.item(itemId)?.status).toBe(when === 'before' ? 'done' : 'in_progress')
+})
+
+test.each([true, false])('a more recent date wins even when the old date arrives last, same batch: %s', async (together) => {
+  const { move, store, itemId, ask, run } = await datedQuestion()
+  await store.answer(itemId, 'Actually, next month')
+  const earlier = { item: 'A1', reply: 'First.', date: '2099-04-01' }
+  const later = { item: 'A2', reply: 'Second.', date: '2099-05-01' }
+  ask.mockResolvedValueOnce(JSON.stringify({ answers: together ? [later, earlier] : [later] }))
+  await run()
+  if (!together) {
+    ask.mockResolvedValueOnce(JSON.stringify({ answers: [earlier] }))
+    await run()
+  }
+  expect(move.mock.calls).toEqual([['Course', '2099-05-01']])
+  expect(store.item(itemId)?.status).toBe('done')
 })

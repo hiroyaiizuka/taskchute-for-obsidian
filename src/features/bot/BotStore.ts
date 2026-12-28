@@ -388,6 +388,7 @@ export class BotStore {
         pending: true,
         reply: null,
         repliedAt: null,
+        movedTo: null,
       }
       const exchanges = [...readItemExchanges(fields), exchange]
       return {
@@ -406,22 +407,34 @@ export class BotStore {
   }
 
   async cancel(itemId: string): Promise<void> {
-    await this.changeNote(this.itemPath(itemId), ({ fields, body }) =>
-      fields['status'] === 'needs_you' || fields['status'] === 'in_progress'
-        ? { fields: { ...fields, status: 'canceled', answer: null, answeredAt: null, answeredVia: null }, body }
-        : null,
-    )
+    await this.changeNote(this.itemPath(itemId), ({ fields, body }) => {
+      if (fields['status'] !== 'needs_you' && fields['status'] !== 'in_progress') return null
+      const exchanges = readItemExchanges(fields).filter((turn) => !turn.pending)
+      const last = exchanges.at(-1)
+      return {
+        fields: {
+          ...fields,
+          status: last ? 'done' : 'canceled',
+          answer: last?.answer ?? null,
+          answeredAt: last?.answeredAt ?? null,
+          answeredVia: last?.answeredVia ?? null,
+          exchanges,
+        },
+        body,
+      }
+    })
     await this.reload()
   }
 
   /** Match against the note inside vault.process: another answer can arrive while the Bot works. */
-  async received(itemId: string, taken: { exchangeId: string; reply: string }): Promise<void> {
+  async received(itemId: string, taken: { exchangeId: string; reply: string; movedTo?: string | null }): Promise<void> {
     await this.changeNote(this.itemPath(itemId), ({ fields, body }) => {
       if (fields['status'] !== 'in_progress' || !taken.reply.trim()) return null
       const exchanges = readItemExchanges(fields)
       const turn = exchanges.find((entry) => entry.id === taken.exchangeId)
       if (!turn?.pending) return null
       turn.pending = false
+      turn.movedTo = taken.movedTo ?? null
       turn.reply = taken.reply
       turn.repliedAt = new Date().toISOString()
       const status = exchanges.some((entry) => entry.pending) ? 'in_progress' : 'done'

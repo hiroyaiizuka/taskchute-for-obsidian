@@ -319,17 +319,18 @@ export class BotRunner {
     // A task may have been started or done meanwhile.
     const current = (await readBotDigest(this.plugin, this.logs, bot, now)).targets
     const canMove = new Set([...current.values()].flatMap((target) => (target.kind === 'task' && target.hasDay ? target.key : [])))
+    // A later comment need not change the date. Only a later move supersedes it.
+    const dated = new Set(taken.filter(({ date }) => date !== null).map(({ index }) => answers[index].exchange.id))
     for (const { index, reply, date } of taken) {
       const { item, exchange, task } = answers[index]
       const latest = this.store.item(item.itemId)
-      // Taken back by the user meanwhile.
       if (latest?.status !== 'in_progress') continue
-      const last = latest.exchanges.at(-1)
-      const isLatestPending = last?.pending && last.id === exchange.id
-      if (isLatestPending && date !== null && task !== null && canMove.has(targetOf(latest))) {
-        await this.moveTask(targetOf(latest), date)
-      }
-      await this.store.received(item.itemId, { exchangeId: exchange.id, reply })
+      const turn = latest.exchanges.findIndex((entry) => entry.id === exchange.id && entry.pending)
+      if (turn < 0) continue
+      const superseded = latest.exchanges.slice(turn + 1).some((entry) => entry.movedTo || dated.has(entry.id))
+      const movedTo = !superseded && task !== null && canMove.has(targetOf(latest)) ? date : null
+      if (movedTo) await this.moveTask(targetOf(latest), movedTo)
+      await this.store.received(item.itemId, { exchangeId: exchange.id, reply, movedTo })
     }
     if (taken.length === answers.length) this.answersLeft.delete(bot.id)
     return { text: taken.map(({ reply }) => reply).join(' ') }

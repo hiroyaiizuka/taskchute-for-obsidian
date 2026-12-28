@@ -51,6 +51,7 @@ export function viaField(fields: Record<string, unknown>): BotAnswerVia | null {
  * without guessing any Bot reply from `runs/*.md`.
  */
 export function readItemExchanges(fields: Record<string, unknown>): BotItemExchange[] {
+  const inProgress = fields['status'] === 'in_progress'
   const raw = fields['exchanges']
   const list: BotItemExchange[] = []
   if (Array.isArray(raw)) {
@@ -66,16 +67,16 @@ export function readItemExchanges(fields: Record<string, unknown>): BotItemExcha
         answer,
         answeredAt,
         answeredVia: viaField(record),
-        pending: record['pending'] === true && !textField(record, 'reply'),
+        pending: inProgress && record['pending'] === true && !textField(record, 'reply'),
         reply: textField(record, 'reply'),
         repliedAt: textField(record, 'repliedAt'),
+        movedTo: textField(record, 'movedTo'),
       })
     }
   }
   const topAnswer = textField(fields, 'answer')
   const last = list[list.length - 1]
   const answeredAt = textField(fields, 'answeredAt') ?? ''
-  const inProgress = fields['status'] === 'in_progress'
   if (topAnswer && (!last || (inProgress && (last.answer !== topAnswer || last.answeredAt !== answeredAt)))) {
     list.push({
       id: `legacy:${textField(fields, 'itemId') ?? ''}:${list.length}:${answeredAt}:${topAnswer}`,
@@ -85,6 +86,7 @@ export function readItemExchanges(fields: Record<string, unknown>): BotItemExcha
       pending: inProgress,
       reply: null,
       repliedAt: null,
+      movedTo: null,
     })
   }
   return list

@@ -31,6 +31,7 @@ export class BotItemCard {
   private readonly drafts = new Map<string, string>()
   private mounted: { id: string; body: HTMLElement } | null = null
   private readonly saving = new Set<string>()
+  private lastChoice: { itemId: string; option: string; at: number } | null = null
 
   constructor(
     private readonly parent: HTMLElement,
@@ -78,10 +79,7 @@ export class BotItemCard {
       if (send.disabled) return
       input.focus()
       const text = input.value
-      this.saving.add(itemId)
-      update()
       const saved = await this.answer(itemId, text)
-      this.saving.delete(itemId)
       if (saved && this.drafts.get(itemId) === text) this.drafts.delete(itemId)
       if (this.mounted?.id !== itemId) return
       const current = this.parent.querySelector('textarea')
@@ -97,7 +95,30 @@ export class BotItemCard {
     })
   }
 
+  private async choose(itemId: string, option: string): Promise<void> {
+    const last = this.lastChoice
+    const at = window.performance.now()
+    if (last?.itemId === itemId && last.option === option && at - last.at < 500) return
+    if (this.saving.has(itemId)) return
+    this.lastChoice = { itemId, option, at }
+    if (!(await this.answer(itemId, option))) this.lastChoice = null
+  }
+
+  private updateButtons(itemId: string): void {
+    if (this.mounted?.id !== itemId) return
+    const saving = this.saving.has(itemId)
+    this.parent.querySelectorAll<HTMLButtonElement>('.tc-bot-item-card__option').forEach((button) => {
+      button.disabled = saving
+    })
+    const send = this.parent.querySelector<HTMLButtonElement>('.tc-bot-item-card__send')
+    if (send) send.disabled = saving || !this.drafts.get(itemId)?.trim()
+  }
+
   private async answer(itemId: string, text: string): Promise<boolean> {
+    if (this.saving.has(itemId)) return false
+    this.saving.add(itemId)
+    if (this.mounted?.body.contains(this.parent.ownerDocument.activeElement)) this.parent.querySelector('textarea')?.focus({ preventScroll: true })
+    this.updateButtons(itemId)
     try {
       await this.callbacks.onAnswer(itemId, text)
       return true
@@ -105,6 +126,9 @@ export class BotItemCard {
       console.error('[Bot] Could not save', error)
       new Notice(t('bot.saveFailed', 'Could not save it.'))
       return false
+    } finally {
+      this.saving.delete(itemId)
+      this.updateButtons(itemId)
     }
   }
 
@@ -145,7 +169,8 @@ export class BotItemCard {
         const isChosen = item.exchanges.length > 0 && item.answer === option
         const isPrimary = item.status === 'needs_you' && index === 0
         const cls = ['tc-bot-item-card__option', isPrimary ? 'mod-cta' : '', isChosen ? 'is-chosen' : ''].filter(Boolean).join(' ')
-        const button = textButton(optionsEl, option, () => void this.answer(item.itemId, option), cls)
+        const button = textButton(optionsEl, option, () => void this.choose(item.itemId, option), cls)
+        button.disabled = this.saving.has(item.itemId)
         button.dataset.optionIndex = String(index)
         if (isChosen) button.setAttr('aria-pressed', 'true')
       })

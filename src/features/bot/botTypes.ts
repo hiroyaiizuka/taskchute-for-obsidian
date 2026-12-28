@@ -38,6 +38,7 @@ export interface BotItemExchange {
   pending: boolean
   reply: string | null
   repliedAt: string | null
+  movedTo: string | null
 }
 
 /** A question of a Bot: a note in `TaskChute/AI/Items`, shared by every Bot. */

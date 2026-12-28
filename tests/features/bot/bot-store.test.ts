@@ -378,3 +378,33 @@ describe('what can go wrong around the notes', () => {
     expect([...vault.texts.keys()]).toEqual(notes)
   })
 })
+
+test('a computer using the old format can complete the current answer without leaving it queued', async () => {
+  const { vault, store, bot } = await setUp()
+  await store.addItem({ bot: bot.id, ...question })
+  await store.reload()
+  const [{ itemId }] = store.items(bot.id)
+  await store.answer(itemId, 'Next week')
+  const path = vault.only(ITEMS)
+  vault.write(path, vault.text(path).replace('status: in_progress', 'status: done'))
+  await store.reload()
+  expect(store.item(itemId)?.exchanges[0].pending).toBe(false)
+  await store.answer(itemId, 'Friday')
+  expect(store.item(itemId)?.exchanges.filter((entry) => entry.pending).map((entry) => entry.answer)).toEqual(['Friday'])
+})
+
+test('dismissing a follow-up keeps the completed conversation and ignores the withdrawn reply', async () => {
+  const { store, bot } = await setUp()
+  await store.addItem({ bot: bot.id, ...question })
+  await store.reload()
+  const [{ itemId }] = store.items(bot.id)
+  await store.answer(itemId, 'Next week')
+  await store.received(itemId, { exchangeId: store.item(itemId)!.exchanges[0].id, reply: 'All set.' })
+  await store.answer(itemId, 'Tomorrow')
+  const withdrawn = store.item(itemId)!.exchanges[1].id
+  await store.cancel(itemId)
+  expect(store.item(itemId)).toMatchObject({ status: 'done', answer: 'Next week', exchanges: [{ reply: 'All set.' }] })
+  await store.answer(itemId, 'Friday')
+  await store.received(itemId, { exchangeId: withdrawn, reply: 'Too late.' })
+  expect(store.item(itemId)).toMatchObject({ status: 'in_progress', exchanges: [{ reply: 'All set.' }, { answer: 'Friday', reply: null }] })
+})
