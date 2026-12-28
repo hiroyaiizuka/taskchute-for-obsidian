@@ -170,6 +170,13 @@ if (isAll && known.size > 0) {
   })
 }
 
+;(isAll ? test : test.skip)('applying Codex again after sending keeps the same chat in the middle', async () => {
+  const steps: Step[] = ['middle', 'new', 'write', 'new:codex', 'send', 'new:codex']
+  const { did, broken } = await run(steps)
+  expect(did).toEqual(steps)
+  expect(broken).toEqual([])
+})
+
 ;(isAll ? test : test.skip)('orders that go well', async () => {
   for (const steps of KEPT) {
     const { broken, did } = await run(steps)
