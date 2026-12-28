@@ -310,6 +310,37 @@ for (const speed of ["quick", "slow"] as const) {
   })
 }
 
+for (const later of ["same", "changed"] as const) {
+  test(`given up while two saves wait and a sync came: ${later}`, async ({ obsidian }) => {
+    const { page } = obsidian
+    const s = await scene(page, `giveup-${later}`)
+    await setGate(page, { holdSaves: true })
+    await area(page, "successLine").click()
+    await modify(page, s.file, NOTE.replace("30人", "40人"))
+    await page.waitForTimeout(600)
+    await s.edit("successLine", "50人")
+    await s.edit("successLine", "60人")
+    await s.revisit()
+    await s.look("back")
+    const pressed = (await latest(page).count()) > 0
+    if (pressed) await latest(page).first().click()
+    await s.look("given up")
+    for (let i = 0; i < (await jobs(page)) && i < 6; i++) await letGo(page, i)
+    await setGate(page, { holdSaves: false })
+    await s.look("saves done")
+    if (later === "changed") {
+      // Another sync, while the field is in use, so the screen does not show it.
+      await area(page, "successLine").click()
+      await modify(page, s.file, NOTE.replace("30人", "45人"))
+      await page.waitForTimeout(600)
+    }
+    await s.edit("successLine", "35人")
+    await s.revisit()
+    await s.look("final")
+    await s.done({ pressed, logged: dropSaveErrors(obsidian.errors) })
+  })
+}
+
 test("renamed elsewhere, then the latest is shown and edited", async ({ obsidian }) => {
   const { page } = obsidian
   const s = await scene(page, "renamed")
