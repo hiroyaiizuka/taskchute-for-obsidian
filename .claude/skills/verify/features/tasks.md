@@ -14,7 +14,7 @@ A person puts a task on the day's list by name, then changes it from its row: co
 - Run the command `Open TaskChute` and press + (`Add new task`). The [goal tree](./goal-tree.md) and the [project screen](./project-screen.md) have their own +.
 - Press ⋯ (`Task settings`) on a row: `Duplicate task`, `Delete task`, `📁 Set project`, `🎯 Set goal` or `🎯 Change goal`, `🕐 Set start time`, `🗓️ Register calendar`.
 - Right-click a row: `Start` or `Stop`, `Reset to not started`, `Duplicate task`, `Delete task`.
-- On the row itself, press `Set project`, the project's name or 🎯. Pressing the task's name opens its note, where it is renamed.
+- On the row itself, press `Set project`, the project's name or 🎯. A list of 900px or less has no `Set project`, and shows a project without its name: press 📁 instead. Under 760px neither is there. Pressing the task's name opens its note, where it is renamed.
 - Click an empty part of a row, then run `Duplicate selected task`, `Delete selected task` or `Reset selected task`.
 - Settings: `Enable goal feature` for goals, `Show advanced settings in the task creation modal` for the start time, reminder and calendar in the dialog, the switch for calendar registration for `🗓️ Register calendar`.
 
@@ -35,7 +35,8 @@ Preconditions: each spec makes its own notes and sets the project folder, goals 
 - **Open the dialog from each list.** Press + in the AI list and in the human list. Run `npm run test:e2e -- specs/today/link-task-to-goal.spec.ts -g "opens a new task as an AI task"`. `AI task` is selected from the AI list, `Human task` from the other.
 - **Goals off.** Partly by code: the first spec turns goals off and redraws the list itself. Run `npm run test:e2e -- specs/today/link-task-to-goal.spec.ts -g "no goal menu or mark shows"`. 🎯 and its menu item are gone, and the note keeps its goal. For the dialog run `npm run test:e2e -- specs/today/link-task-to-goal.spec.ts -g "has no goal or project row"`. An AI task has neither box.
 - **Not covered yet: the rest of the add-task dialog.** No spec tries a refused name, `Cancel`, `Create new copy`, `Restore` for a task deleted that day, project names after @, or `Advanced settings`.
-- **Not covered yet: the scheduled start time and the calendar.** Specs write `scheduled_time` into the note instead of using `🕐 Set start time`. None opens the dialog behind `🗓️ Register calendar`.
+- **Not covered yet: the scheduled start time.** Specs write `scheduled_time` into the note instead of using `🕐 Set start time`.
+- **Not covered yet: the calendar.** No spec opens `Register to Google Calendar` behind `🗓️ Register calendar`. In the code, `Open calendar` opens an address of Google Calendar in the browser, filled in. For a routine its `recur` has the weekdays the list goes by and `UNTIL` for the end date, and a weekly one begins on the first day the list has it, from the shown day on. With none left before the end date, or in a note with the old `routine_type: weekdays` or `weekends`, there is no `recur`. `Recurrence` in the dialog names the weekdays of a weekly routine, but neither the interval nor the end date. No spec ticks `Register to calendar:` in the add-task dialog either. It appears under `Advanced settings` once `Start time:` is filled, with calendar registration on, and opens the address at once on `Save`, without that dialog. Unit tests look at the address. What Google Calendar makes of it is not looked at.
 - **Not covered yet: the right-click menu, and deleting a single human task for good.** The closest spec right-clicks an AI task to delete it, see [AI tasks](./ai-tasks.md).
 - **Not covered yet: the commands for the selected task.** `specs/app/load-plugin.spec.ts` only checks that they exist.
 - **Not covered yet: linking a project that already exists, and a new name on the row after a rename.** The project specs create or remove. The rename in `specs/today/see-notes-changed-outside.spec.ts` is of a note with its own `title`, which the row shows instead of the file name.
@@ -43,5 +44,6 @@ Preconditions: each spec makes its own notes and sets the project folder, goals 
 ## Gotchas
 
 - Enter in the name box of the add-task dialog does not save. Press `Save`.
-- A narrow pane hides the project column. Widen the window to 1440 before you look for a project on a row.
-- The start time on a row not started yet starts the task when you save it. Only `🕐 Set start time` plans it.
+- `Open calendar` in `Register to Google Calendar`, and `Save` with `Register to calendar:` ticked, leave Obsidian for the browser. In a test, put a stand-in for `window.open` in the page first and read the address from it. The 🗓️ and the date over the list have the same name but only pick a day, so look for the button inside the dialog.
+- A narrow pane hides the project's name, then the whole project. Widen the window to 1440 before you look for a project on a row.
+- The start time on a row not started yet starts the task when you save it. On a computer its box has no save button: press Enter or click outside it. Only `🕐 Set start time` plans the task.
