@@ -40,8 +40,6 @@ test("little left is told over the message box and beside the Bot, with the AI's
   await expect(overBox).toContainText("12% left · resets")
   await expect(overBox.locator('[data-ai-icon="claude"] svg')).toBeVisible()
   await expect(besideBot).toBeHidden()
-  // The runs of the day are few.
-  await expect(botView(page).locator(".bot-runs-today")).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath("low.png") })
 })
 

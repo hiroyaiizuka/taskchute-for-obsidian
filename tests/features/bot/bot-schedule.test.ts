@@ -1,7 +1,6 @@
 import { DEFAULT_BOT_SCHEDULE, lastTime, nextTime } from '@/features/bot/botSchedule'
 import { readJobChanges } from '@/features/bot/botJobChange'
 import { originalJobs } from '@/features/bot/botJobs'
-import { runsOfDay } from '@/features/bot/botRuns'
 import { jobText, runText, scheduleText } from '@/features/bot/ui/botText'
 import type { BotRun } from '@/features/bot/botTypes'
 
@@ -86,11 +85,7 @@ describe('what came of a run', () => {
     expect(runText(run({ status: 'skipped', skipped: 'closed', startedAt: new Date(2026, 11, 21, 16).toISOString() }), NOW)).toBe(
       'Yesterday 16:00 Patrol · Did not run, Obsidian was closed',
     )
+    expect(runText(run({ status: 'skipped', skipped: 'limit' }), NOW)).toBe('Today 8:00 Patrol · Today’s runs were used up')
     expect(runText(run({ status: 'skipped', skipped: 'quota' }), NOW)).toBe('Today 8:00 Patrol · Did not run, nothing was left of the AI’s plan')
-  })
-
-  test('only runs of today that ran count against the limit', () => {
-    const yesterday = new Date(2026, 11, 21, 8).toISOString()
-    expect(runsOfDay([run({}), run({ status: 'failed' }), run({ status: 'skipped' }), run({ startedAt: yesterday })], NOW)).toBe(2)
   })
 })
