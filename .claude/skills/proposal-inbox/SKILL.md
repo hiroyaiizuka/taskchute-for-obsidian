@@ -33,6 +33,29 @@ saved, and on no other. It is not a required check. It holds the version and che
   order of them, two disturbances in one save included.
 - [check.mjs](./check.mjs) also puts four faults in, one at a time, in both. Each has to break its rule.
 
+## Resume an interrupted save
+
+Check both ways to resume. Neither proves the other.
+
+- **Same window.** Toggle the plugin or resume the conversation without reloading. Pending writes
+  can finish. The window keeps track of who holds the proposal. The replay uses `disk.reload()`.
+- **Fresh start.** Reload the window or quit and reopen Obsidian. Only the files survive.
+  Pending writes never finish. The replay uses `disk.restart()`.
+
+For each, try both orders. First let the conversation save the proposal, then choose what to
+save from the list of leftover proposals. Repeat with the list first and the conversation second.
+Wait for the first to release the proposal before the second starts. The list cannot offer a
+proposal while the conversation holds it.
+
+After the second save in each case, count the task notes on disk and read back `.written.json`.
+Check for one note and one matching entry per task. Counting notes cannot tell you whether the
+record is complete. The record alone cannot reveal a second note. The restart replay counts
+repeated tasks but does not compare the final record. Check it separately.
+
+Report all four cases separately. Mark any case you skipped as unverified. If a window reload
+or restart repeats a task made before the plugin could record it, report the "Known gap" below.
+Never count that gap, a skipped case or anything under "Not covered" as a pass.
+
 ## When it fails
 
 1. `code as it is` failed: the list in the output has one entry for each step, in order. An entry

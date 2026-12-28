@@ -56,6 +56,12 @@ These commands are for looking at one feature. They do not replace the full
   `page.screenshot({ path: testInfo.outputPath("name.png") })`. It lands in the same folder.
 - The proof is what a person would see after doing the thing by hand: the row, the dialog,
   the note. Where a file is the result, read it back from the vault too.
+- If the version under test lacks the screen or entry point, look for another way a person
+  can make the same save. Report what you tried and what you read back after the save.
+  If you find no such action, mark the save as unverified.
+- Report the original entry point separately as unverified even if the other action passed.
+  A direct call to the plugin counts as **Partly by code** in the map. It cannot prove that
+  a person can take that step.
 
 ## Cleanup
 
