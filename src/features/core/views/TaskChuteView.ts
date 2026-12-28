@@ -1141,7 +1141,7 @@ export class TaskChuteView
     manager: AiTaskManager,
     trigger: AiRunTrigger,
     choice?: AiLaunchChoice,
-    guard?: { current: () => boolean; dateRevision: { mtime: number | undefined } },
+    guard?: { current: () => boolean; dateRevision?: { mtime: number | undefined } },
   ): Promise<
     | { kind: 'not-needed' }
     | { kind: 'ready'; prepared: PreparedAiRun; beforeTimer?: () => boolean }
@@ -1232,12 +1232,14 @@ export class TaskChuteView
       if (this.plugin.aiTaskLifecycleActive === false) return { kind: 'failed' }
       // Check drafts again immediately before the first timer changes, including after consent dialogs.
       if (play && active) {
+        if (guard) await this.taskReloadCoordinator.settled()
         let blockedByPastChat = false
         const ended = await this.endEarlierChat(inst, active, trigger, !earlier, () => {
-          blockedByPastChat = !canPlay(true)
+          blockedByPastChat = guard?.current() === false || !canPlay(true)
           return !blockedByPastChat
         })
-        if (!ended) return { kind: 'failed', blockedByPastChat }
+        // Today's active chat reaches here only when resumed, including a linked timer hold.
+        if (!ended) return { kind: 'failed', blockedByPastChat: !earlier || blockedByPastChat }
       }
       this.notifyAiRunArgs(prepared, trigger)
       if (play && !active) return { kind: 'ready', prepared, beforeTimer: () => canPlay(true) }
@@ -3855,15 +3857,34 @@ export class TaskChuteView
     return written
   }
 
+  /** ☑️ can use a reloaded completion, but never a different run of the same note. */
+  private remeasurementSource(inst: TaskInstance, manager: AiTaskManager | undefined) {
+    const { instanceId, date, task: { file, path, taskId } } = inst
+    return () => {
+      if (!instanceId || this.isClosingOrClosed || date !== this.getCurrentDateString() ||
+        this.plugin.aiTaskManager !== manager) return undefined
+      const rows = this.taskInstances.filter((row) => row.instanceId === instanceId)
+      const [row] = rows
+      if (rows.length !== 1 || row.state !== 'done' || row.date !== date ||
+        row.task.path !== path || row.task.taskId !== taskId || row.task.file !== file) return undefined
+      return row
+    }
+  }
+
   /** Resolves the running instance the start produced, or null when it did not start. */
   private async startInstanceCore(inst: TaskInstance, remeasure = false): Promise<TaskInstance | null> {
     let startGeneration = remeasure ? undefined : this.beginAiStartAttempt(inst)
     const manager = this.plugin.aiTaskManager
+    const source = remeasure ? this.remeasurementSource(inst, manager) : undefined
     const preflight = manager
-      ? await this.prepareAiRunForInstance(inst, manager, 'manual')
+      ? await this.prepareAiRunForInstance(inst, manager, 'manual', undefined, source && { current: () => !!source() })
       : { kind: 'not-needed' as const }
-    if (remeasure && (inst.state !== 'done' || inst.date !== this.getCurrentDateString() ||
-      !this.taskInstances.includes(inst) || this.plugin.aiTaskManager !== manager)) return null
+    if (source) {
+      await this.taskReloadCoordinator.settled()
+      const done = source()
+      if (!done) return null
+      inst = done
+    }
     // A broken/missing recipe must fail closed before timer persistence.
     if (preflight.kind === 'failed') {
       if (remeasure && !preflight.blockedByPastChat) await this.duplicateInstance(inst, true)
