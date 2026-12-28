@@ -86,6 +86,24 @@ async function notes(page: Page, tasks: Record<string, string[]>): Promise<Recor
   }))
 }
 
+/** Saves a timer of the task started at noon yesterday, and says what day that was. */
+async function leaveRunningYesterday(page: Page, task: string): Promise<string> {
+  return page.evaluate(async (taskPath) => {
+    const now = new Date()
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12)
+    const pad = (n: number) => String(n).padStart(2, "0")
+    const date = `${start.getFullYear()}-${pad(start.getMonth() + 1)}-${pad(start.getDate())}`
+    const { adapter } = window.app.vault as unknown as {
+      adapter: { exists(p: string): Promise<boolean>; mkdir(p: string): Promise<void>; write(p: string, data: string): Promise<void> }
+    }
+    if (!(await adapter.exists("TaskChute/Logs"))) await adapter.mkdir("TaskChute/Logs")
+    await adapter.write("TaskChute/Logs/running-task.json", JSON.stringify([{
+      date, taskTitle: "Morning walk", taskPath, startTime: start.toISOString(), slotKey: "none", instanceId: "yesterday-row", isRoutine: true,
+    }]))
+    return date
+  }, task)
+}
+
 test.describe("Be reminded of a task at its time", () => {
   test.beforeEach(() => test.setTimeout(240_000))
 
@@ -160,5 +178,52 @@ test.describe("Be reminded of a task at its time", () => {
     await page.waitForTimeout(7_000)
     await expect.soft(dialogs(page)).toHaveCount(0)
     expect(await systemReminders(page)).toEqual(["Write report - starting soon (23:30)"])
+  })
+
+  test("a routine left running yesterday and finished in yesterday's list still reminds today", async ({ obsidian }, testInfo) => {
+    const { page } = obsidian
+    await recordSystemReminders(page)
+    const { time, at } = await minuteAhead(page, 45)
+    const walk = (await notes(page, { [WALK]: [START, `reminder_time: "${time}"`] }))[WALK]
+    const yesterday = await leaveRunningYesterday(page, WALK)
+    await createNotes(page, { [WALK]: walk.replace(await todayKey(page), yesterday) })
+    await openTaskChute(page)
+    const row = taskRow(page, WALK)
+    const arrows = page.locator(".taskchute-view-root .date-nav-arrow")
+    await expect.poll(() => rowState(row), { timeout: 20_000 }).toBe("idle")
+    await arrows.first().click()
+    await expect.poll(() => rowState(row), { timeout: 20_000 }).toBe("running")
+    await row.locator(".play-stop-button").click()
+    await expect.poll(() => rowState(row), { timeout: 20_000 }).toBe("done")
+    expect(Date.now(), "the steps before the reminder took too long").toBeLessThan(at)
+
+    await expect(dialogs(page)).toHaveCount(1, { timeout: at - Date.now() + 20_000 })
+    await attachPicture(page, testInfo, "after-yesterday")
+    expect.soft(await closeReminders(page)).toEqual(["Morning walk: Starting soon (23:30)"])
+    await arrows.last().click()
+    await expect.poll(() => rowState(row), { timeout: 20_000 }).toBe("idle")
+    await page.waitForTimeout(7_000)
+    await expect.soft(dialogs(page)).toHaveCount(0)
+    expect(await systemReminders(page)).toEqual(["Morning walk - starting soon (23:30)"])
+  })
+
+  test("a copy made in the open list reminds as well as the first row, each once", async ({ obsidian }, testInfo) => {
+    const { page } = obsidian
+    await recordSystemReminders(page)
+    const { time, at } = await minuteAhead(page, 30)
+    await createNotes(page, await notes(page, { [REPORT]: [START, `reminder_time: "${time}"`] }))
+    await openTaskChute(page)
+    await taskRow(page, REPORT).locator(".settings-task-button").click()
+    await page.locator(".task-settings-tooltip .tooltip-item", { hasText: "Duplicate task" }).click()
+    await expect(page.locator(`.taskchute-view-root .task-item[data-task-path="${REPORT}"]`)).toHaveCount(2)
+    expect(Date.now(), "the steps before the reminder took too long").toBeLessThan(at)
+
+    await expect(dialogs(page)).toHaveCount(1, { timeout: at - Date.now() + 20_000 })
+    await attachPicture(page, testInfo, "copy")
+    expect.soft(await closeReminders(page)).toEqual(Array(2).fill("Write report: Starting soon (23:30)"))
+    await reopenList(page)
+    await page.waitForTimeout(7_000)
+    await expect.soft(dialogs(page)).toHaveCount(0)
+    expect(await systemReminders(page)).toEqual(Array(2).fill("Write report - starting soon (23:30)"))
   })
 })
