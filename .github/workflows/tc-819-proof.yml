@@ -1,0 +1,48 @@
+name: LEV-819 Bot tabs proof
+on:
+  push:
+    branches: [verify/lev-819-bot-tabs-proof-v4]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 16
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Extract only the two product revisions
+        run: |
+          set -euo pipefail
+          test "$(uname -sm)" = "Linux x86_64"
+          before=d5e88a5292e8c309469d01e99c78e57ac353bebc
+          after=da37ba5d9e12dfa2268e4a33c893b326ff8b39d8
+          git merge-base --is-ancestor "$after" HEAD
+          depth=$(git rev-list --first-parent --count "$after"..HEAD)
+          test "$(git rev-parse "HEAD~$depth")" = "$after"
+          test "$(git rev-parse "$after~6")" = "$before"
+          git diff --exit-code "$after" HEAD -- . ':!.github/workflows/tc-819-proof.yml' ':!.github/tc-819-proof.*'
+          mkdir -p evidence tmp/{before,after}
+          git archive "$before" | tar -x -C tmp/before
+          git archive "$after" | tar -x -C tmp/after
+          printf '%s\n' "$before" "$after" "$(git rev-parse HEAD)" > evidence/revisions.txt
+          cmp tmp/before/package-lock.json tmp/after/package-lock.json
+          npm ci
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth xdotool ffmpeg fonts-noto-cjk libnss3 libasound2t64
+      - name: Check candidate and compare in isolated Obsidian
+        run: |
+          env -i PATH="$PATH" CI=true LANG=C.UTF-8 TZ=Asia/Tokyo SHELL=/bin/bash \
+            HOME="$(mktemp -d)" nice -n 15 bash .github/tc-819-proof.sh "$HOME"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bot-tabs-proof
+          path: evidence/
+          retention-days: 14
+          if-no-files-found: error
