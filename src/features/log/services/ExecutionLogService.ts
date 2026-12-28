@@ -554,6 +554,7 @@ export class ExecutionLogService {
   }
 
   private enqueueReconcile(): void {
+    if (this.plugin.pathManager?.peekGroupFolderPath?.('log') === null) return;
     if (this.reconcilePromise) {
       this.reconcilePending = true;
       return;
