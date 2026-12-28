@@ -77,3 +77,12 @@ test('a choice made during the read wins and is not overwritten at the next star
   ])
   expect(plugin.settings.projectCommentsEnabled).toBe(false)
 })
+
+test('starting with no posts does not rewrite the settings file just to store the default', async () => {
+  const { plugin, start, saved } = vault({})
+  await start()
+  expect(plugin.settings.projectCommentsEnabled).toBe(false)
+  expect(saved).toEqual([])
+  await plugin.saveSettings()
+  expect(saved).toEqual([{ dayCommentsEnabled: true, projectCommentsEnabled: false }])
+})
