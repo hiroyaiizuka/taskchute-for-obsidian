@@ -1,0 +1,73 @@
+/** What making, renaming, trashing and restoring issue notes share. */
+import { normalizePath, TFile, TFolder, type App } from 'obsidian'
+import { parseFrontmatterFromContent } from '@/utils/taskFrontmatter'
+import { readIssueFields, type IssueFields } from './IssueConfig'
+
+export type IssueApp = Pick<App, 'vault' | 'metadataCache' | 'fileManager'>
+
+/** The fields as the note has them now; the metadata cache learns of a write only a moment later. */
+export async function readFreshFields(app: IssueApp, file: TFile): Promise<IssueFields> {
+  return readIssueFields(parseFrontmatterFromContent(await app.vault.read(file)))
+}
+
+export function resolveLink(app: IssueApp, link: string | null, sourcePath: string): TFile | null {
+  const file = link ? app.metadataCache.getFirstLinkpathDest(link, sourcePath) : null
+  return file instanceof TFile ? file : null
+}
+
+/** A wikilink Obsidian keeps up to date when `target` is renamed. */
+export function linkTo(app: IssueApp, target: TFile, sourcePath: string): string {
+  return `[[${app.metadataCache.fileToLinktext(target, sourcePath, true)}]]`
+}
+
+export function folderOf(path: string): string {
+  return path.slice(0, Math.max(0, path.lastIndexOf('/')))
+}
+
+/** Whether something other than `except` has this path, by the rules of a disk that ignores case and how letters are composed. */
+export function isNameTaken(app: IssueApp, path: string, except?: TFile): boolean {
+  const key = (each: string) => each.normalize('NFC').toLowerCase()
+  const folder = app.vault.getAbstractFileByPath(folderOf(path) || '/')
+  return folder instanceof TFolder && folder.children.some((child) => child !== except && key(child.path) === key(path))
+}
+
+/** What Obsidian says when the disk has a file it did not know of. */
+export function isAlreadyThere(error: unknown): boolean {
+  return error instanceof Error && /already exists/i.test(error.message)
+}
+
+/** Names lost to another writer before giving up. */
+const MAX_LOST_NAMES = 50
+
+/**
+ * Makes a note in one write, never over another one: `nameOf(2)`, `nameOf(3)`
+ * … are tried while the name is taken. Makes the folder when it is not there.
+ */
+export async function createNumbered(
+  app: IssueApp,
+  folder: string,
+  nameOf: (number?: number) => string,
+  content: string,
+): Promise<TFile> {
+  await ensureFolder(app, folder)
+  let lost = 0
+  for (let number = 1; ; number += 1) {
+    const path = normalizePath(`${folder}/${nameOf(number === 1 ? undefined : number)}`)
+    if (isNameTaken(app, path)) continue
+    try {
+      return await app.vault.create(path, content)
+    } catch (error) {
+      lost += 1
+      if (!isAlreadyThere(error) || lost > MAX_LOST_NAMES) throw error
+    }
+  }
+}
+
+async function ensureFolder(app: IssueApp, folder: string): Promise<void> {
+  if (!folder || app.vault.getAbstractFileByPath(folder)) return
+  try {
+    await app.vault.createFolder(folder)
+  } catch (error) {
+    if (!isAlreadyThere(error)) throw error
+  }
+}
