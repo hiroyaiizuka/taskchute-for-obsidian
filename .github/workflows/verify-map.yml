@@ -1,4 +1,4 @@
-name: Probe row width of the Bot question
+name: Probe redraws of the Bot question
 on:
   push:
     branches: [ci/verify-map-1229-probe]
@@ -7,16 +7,15 @@ permissions:
   contents: read
 jobs:
   width:
-    name: width (${{ matrix.fonts }})
+    name: redraw (${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        fonts: [plain, noto-cjk]
+        part: [1, 2, 3, 4]
     env:
       BASE: ff5af2b1f7119ca17c88683627a702113e51c410
-      FONTS: ${{ matrix.fonts }}
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -31,9 +30,7 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth
-          if [ "$FONTS" = noto-cjk ]; then sudo apt-get -o Acquire::Retries=3 install -y -qq fonts-noto-cjk; fi
-          fc-match sans-serif
-      - name: Measure and run the test three times
+      - name: Measure and run the test eight times
         shell: bash
         run: |
           set -euo pipefail
@@ -54,13 +51,15 @@ jobs:
           const line = "    expect(await title.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true)\n"
           const text = fs.readFileSync(f, "utf8")
           if (text.split(line).length !== 2) process.exit(1)
-          const measure = `    console.log("WIDTH " + JSON.stringify(await title.evaluate((el) => {
-                const range = document.createRange(); range.selectNodeContents(el)
-                const style = getComputedStyle(el)
-                return { room: el.clientWidth, scroll: el.scrollWidth, text: range.getBoundingClientRect().width, size: style.fontSize, family: style.fontFamily.slice(0, 120), row: el.parentElement!.textContent, side: el.closest(".bot-view__side")!.clientWidth }
-              })))\n`
+          const measure = `    const look = () => title.evaluate((el) => ({ shown: el.isConnected, room: el.clientWidth, scroll: el.scrollWidth }))
+              const first = await look()
+              const gone = []
+              const from = Date.now()
+              let looks = 0
+              while (Date.now() - from < 2500) { looks++; const now = await look(); if (!now.shown || now.scroll <= now.room) gone.push({ at: Date.now() - from, ...now }) }
+              console.log("WIDTH " + JSON.stringify({ first, looks, gone }))\n`
           fs.writeFileSync(f, text.replace(line, () => measure + line))
           JS
-          for n in 1 2 3; do
+          for n in 1 2 3 4 5 6 7 8; do
             xvfb-run -a npm run test:e2e -- specs/bots/reply-on-item-card.spec.ts -g "conversation reopens from Done" --reporter=list 2>&1 | grep -E 'WIDTH|passed|failed|✓|✘|Error:' || true
           done
