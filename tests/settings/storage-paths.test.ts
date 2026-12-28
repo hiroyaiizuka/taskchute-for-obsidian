@@ -679,7 +679,7 @@ describe('folder checks on startup and first use', () => {
       }
       return target
     }
-    return { ...fixture, chosen, reconcile, reload, layout, view, path, changeFolder }
+    return { ...fixture, chosen, reconcile, reload, layout, view, path, changeFolder, renamed }
   }
 
   test.each<[string, boolean]>([
@@ -819,6 +819,68 @@ describe('folder checks on startup and first use', () => {
     expect(reconcile).toHaveBeenCalledTimes(1)
     expect(saveSettings).toHaveBeenCalledTimes(1)
     await TaskChuteView.prototype.onClose.call(view)
+  })
+
+  async function pauseInitialLoad() {
+    const fixture = await openBeforeLayout(true)
+    const { view, layout } = fixture
+    view.renderTaskList = TaskChuteView.prototype.renderTaskList
+    const draw = jest.spyOn(view.taskListRenderer, 'render').mockImplementation(() => {})
+    const load = view.loadTasks.bind(view)
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const loading = jest.spyOn(view, 'loadTasks').mockImplementationOnce(async options => {
+      await gate
+      await load(options)
+    })
+    const ready = layout()
+    expect(loading).toHaveBeenCalledTimes(1)
+    return { ...fixture, draw, release, ready }
+  }
+
+  test.each([false, true])('Today watches renames once after the initial load (interrupted: %s)', async interrupted => {
+    const { view, renamed, draw, reload, ready, release, changeFolder, saveSettings } = await pauseInitialLoad()
+    if (interrupted) window.dispatchEvent(new Event('beforeunload'))
+    release()
+    await ready
+    if (interrupted) {
+      expect(renamed).toHaveLength(0)
+      window.dispatchEvent(new Event('pageshow'))
+      expect(renamed).toHaveLength(3)
+      expect(draw).toHaveBeenCalledTimes(1)
+    }
+    window.dispatchEvent(new Event('beforeunload'))
+    window.dispatchEvent(new Event('pageshow'))
+    window.dispatchEvent(new Event('pageshow'))
+    expect(renamed).toHaveLength(3)
+    expect(draw).toHaveBeenCalled()
+    expect(reload).toHaveBeenCalledTimes(1)
+    expect(saveSettings).not.toHaveBeenCalled()
+    reload.mockClear()
+    const target = changeFolder()
+    await jest.advanceTimersByTimeAsync(2000)
+    await view.taskReloadCoordinator.settled()
+    expect(reload).toHaveBeenCalledTimes(1)
+    expect(view.taskInstances.map(row => row.task.path)).toEqual([target])
+    expect(saveSettings).toHaveBeenCalledTimes(1)
+    await TaskChuteView.prototype.onClose.call(view)
+  })
+
+  test.each(['leaving', 'close', 'dispose'])('a late initial load does not watch, draw or save after %s', async action => {
+    const { pm, view, renamed, draw, ready, release, saveSettings } = await pauseInitialLoad()
+    if (action === 'close') await TaskChuteView.prototype.onClose.call(view)
+    else if (action === 'dispose') pm.dispose()
+    else window.dispatchEvent(new Event('beforeunload'))
+    release()
+    await ready
+    await jest.advanceTimersByTimeAsync(3000)
+    expect(renamed).toHaveLength(0)
+    expect(draw).not.toHaveBeenCalled()
+    expect(saveSettings).not.toHaveBeenCalled()
+    if (action !== 'close') await TaskChuteView.prototype.onClose.call(view)
+    window.dispatchEvent(new Event('pageshow'))
+    expect(renamed).toHaveLength(0)
+    expect(draw).not.toHaveBeenCalled()
   })
 
   test.each([false, true])('restores Today once after layout (remembered: %s)', async remembered => {
