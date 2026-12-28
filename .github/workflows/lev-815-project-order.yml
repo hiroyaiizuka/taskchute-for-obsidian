@@ -8,24 +8,11 @@ jobs:
   obsidian:
     runs-on: ubuntu-latest
     timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - version: control
-            ref: 8eddef1755c0c968517f807d970f79bf33b8c5bc
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ matrix.ref }}
+          ref: 9b5fa1bac631536ef99eda9a6cc0f583e913a662
           persist-credentials: false
-      - uses: actions/checkout@v7
-        if: matrix.version == 'before'
-        with:
-          ref: 8eddef1755c0c968517f807d970f79bf33b8c5bc
-          persist-credentials: false
-          sparse-checkout: tests/e2e/specs/projects
-          path: tmp/current
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
@@ -33,26 +20,26 @@ jobs:
       - run: |
           git rev-parse HEAD
           npm ci --no-audit --no-fund
+      - run: npm run build
       - run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64 imagemagick
-      - run: npm run build
-      - name: Run project order spec only
+          sudo apt-get -o Acquire::Retries=2 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64 imagemagick
+      - name: List and run only project ordering and the existing chat list spec
         env:
-          VERSION: ${{ matrix.version }}
           TASKCHUTE_E2E_SKIP_BUILD: "1"
         run: |
-          spec=specs/ai-pane/list-chats-by-project.spec.ts
-          args=("$spec" --reporter=list -g 'a chat about a project gets its instructions')
-          test -s "tests/e2e/$spec"
-          npm run test:e2e -- "${args[@]}" --list | tee "$RUNNER_TEMP/tests-list"
-          grep -E 'Total: [1-9][0-9]* tests? in 1 file' "$RUNNER_TEMP/tests-list"
-          xvfb-run -a -s '-screen 0 1600x1000x24' npm run test:e2e -- "${args[@]}"
+          specs=(specs/projects/order-projects.spec.ts specs/ai-pane/list-chats-by-project.spec.ts)
+          for spec in "${specs[@]}"; do
+            test -s "tests/e2e/$spec"
+            npm run test:e2e -- "$spec" --reporter=list --list | tee "$RUNNER_TEMP/tests-list"
+            grep -E 'Total: [1-9][0-9]* tests? in 1 file' "$RUNNER_TEMP/tests-list"
+          done
+          xvfb-run -a -s '-screen 0 1600x1000x24' npm run test:e2e -- "${specs[@]}" --reporter=list
       - if: always()
         run: |
           mkdir -p shots
           if [[ -d e2e-results/output ]]; then
-            find e2e-results/output -maxdepth 2 -type f \( -name '*.png' -o -name 'error-context.md' \) -exec cp {} shots/ \;
+            find e2e-results/output -maxdepth 2 -type f \( -name 'move-*.png' -o -name 'initial.png' -o -name 'error-context.md' \) -exec cp {} shots/ \;
           fi
           if [[ -s shots/move-6.png ]]; then
             cd shots
@@ -61,6 +48,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ matrix.version }}
+          name: after
           path: shots/
           retention-days: 5
