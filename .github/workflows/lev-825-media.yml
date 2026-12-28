@@ -1,0 +1,75 @@
+name: LEV-825 PR media
+on:
+  push:
+    branches: [verify/lev-825-checks]
+    paths: [.github/workflows/lev-825-media.yml]
+permissions: {}
+jobs:
+  playback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Check the public draft and play the MP4 from its link
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset HISTFILE ZDOTDIR
+          export HOME="$(mktemp -d)"
+          export USERPROFILE="$HOME"
+          node -e 'const os=require("os");if(os.homedir()!==process.env.HOME||os.homedir()===os.userInfo().homedir)process.exit(1)'
+          nice -n 15 npm install --ignore-scripts --no-audit --no-fund playwright-core@1.63.0
+          nice -n 15 node --input-type=module <<'JS'
+          import { chromium } from "playwright-core"
+          import assert from "node:assert/strict"
+          import fs from "node:fs"
+          import { pathToFileURL } from "node:url"
+          const base = "https://raw.githubusercontent.com/hiroyaiizuka/taskchute-for-obsidian/fd5303bb13c2e2b03727d239a45eb4e0b08ad222/pr-assets/lev-825-551-a00cd450/"
+          const browser = await chromium.launch({ channel: "chrome", headless: true, args:["--use-mock-keychain"] })
+          try {
+            const page = await browser.newPage({viewport:{width:1440,height:1100},acceptDownloads:true})
+            await page.goto("https://github.com/hiroyaiizuka/taskchute-for-obsidian/pull/551", {waitUntil:"domcontentloaded"})
+            const images = page.locator('img[src*="lev-825-551-a00cd450"]')
+            await images.first().waitFor({state:"attached"})
+            console.log("Media elements",await images.evaluateAll(nodes=>nodes.map(i=>[i.src.split("/").pop(),i.offsetWidth,i.alt])))
+            const detail = page.locator("details").filter({has:page.locator('img[src*="before.png"]')}).last()
+            if (await detail.count() && !(await detail.evaluate(d=>d.open))) await detail.locator("summary").first().click()
+            const files = ["before.png","after.png","before-narrow.png","after-narrow.png","wide.gif","narrow.gif"]
+            for (const file of files) {
+              const img=page.locator('img[src="'+base+file+'"]:visible').first()
+              await img.waitFor({state:"visible"})
+              await img.scrollIntoViewIfNeeded()
+              await img.evaluate(i=>i.decode())
+              assert(await img.isVisible())
+              console.log(await img.evaluate(i=>[i.alt,i.naturalWidth,i.naturalHeight]))
+            }
+            for(const file of files.filter(f=>f.endsWith(".gif"))){
+              const gif=page.locator('img[src="'+base+file+'"]:visible').first()
+              await gif.scrollIntoViewIfNeeded()
+              const one=await gif.screenshot()
+              let moved=false
+              for(let i=0;i<12;i++){
+                await page.waitForTimeout(720)
+                if(!one.equals(await gif.screenshot())){moved=true;break}
+              }
+              assert(moved,file)
+              console.log("GIF moved",file)
+            }
+            const link = page.locator('a[href="'+base+'compare.mp4"]').first()
+            assert(await link.isVisible())
+            const [file] = await Promise.all([page.waitForEvent("download"), link.click()])
+            await file.saveAs("comparison.mp4")
+            console.log("MP4 bytes",fs.statSync("comparison.mp4").size)
+            const video = await browser.newPage()
+            await video.goto(pathToFileURL(process.cwd()+"/comparison.mp4").href)
+            const v=video.locator("video")
+            await v.evaluate(async el=>{el.muted=true;el.currentTime=0;await el.play()})
+            await video.waitForFunction(()=>document.querySelector("video")?.ended===true, undefined, {timeout:90000})
+            const stats=await v.evaluate(el=>[el.currentTime,el.videoWidth,el.videoHeight,el.getVideoPlaybackQuality().totalVideoFrames])
+            console.log("Played to end",stats)
+            assert(Math.abs(stats[0]-33.416667)<0.3 && stats[1]===1396 && stats[2]===916 && stats[3]>60)
+          } finally { await browser.close() }
+          JS
