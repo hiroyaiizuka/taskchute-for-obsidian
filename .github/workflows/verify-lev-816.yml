@@ -1,0 +1,116 @@
+name: LEV-816 project tabs
+on:
+  push:
+    branches: [verify/lev-816-project-tabs-menu]
+permissions:
+  contents: read
+jobs:
+  projects:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 0bd13d3eab9c59fa423dda6a8750180b4103c255
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: d4b5497707b1baca0027521d8e4e7c93fc990918
+          persist-credentials: false
+          path: previous
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Build the two releases and check the selection
+        run: |
+          set -eu
+          git rev-parse HEAD
+          git -C previous rev-parse HEAD
+          npm ci
+          npm run build
+          (cd previous && npm ci && npm run build)
+          mkdir -p proof "$RUNNER_TEMP/frames"
+          for spec in specs/app/load-plugin.spec.ts specs/projects/open-project-tabs-from-menu.spec.ts specs/projects/project-screen.spec.ts; do
+            test -s "tests/e2e/$spec"
+            npm run test:e2e -- --list "$spec" > "$RUNNER_TEMP/list"
+            cat "$RUNNER_TEMP/list"
+            grep -Eq 'Total: [1-9][0-9]* tests?' "$RUNNER_TEMP/list"
+          done
+      - name: Load the plugin on Linux
+        run: TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e -- specs/app/load-plugin.spec.ts
+      - name: Check both project screens
+        run: TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e -- specs/projects/open-project-tabs-from-menu.spec.ts specs/projects/project-screen.spec.ts
+      - name: Capture both builds with the same fixture
+        run: |
+          set -eu
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("tests/e2e/specs/projects/open-project-tabs-from-menu.spec.ts")
+          s = p.read_text()
+          def insert(marker, code):
+              global s
+              assert marker in s, marker
+              s = s.replace(marker, marker + '\n' + code, 1)
+          insert('const PROJECTS = "Projects"', """
+          let frame = 0
+          async function shot(page: Page, name?: string) {
+            await page.waitForTimeout(320)
+            const out = process.env.RUNNER_TEMP
+            await page.screenshot({ path: name ? 'proof/' + name + '.png' : out + '/frames/' + String(frame++).padStart(3,'0') + '.png' })
+          }
+          """)
+          insert('await expect(projectRows(page).nth(1)).toContainText("Newsletter")', """
+              await projectRow(page, "Course site").locator(".bot-view__open").click()
+              await expect(botView(page).locator(".project-screen__card", { hasText: "Draft welcome post" })).toBeVisible()
+              await projectRow(page, "Newsletter").hover()
+              if (process.env.BASELINE === "yes") {
+                await shot(page, "before")
+                return
+              }
+              await shot(page)
+          """)
+          insert('await row.hover()', '  await shot(page)')
+          insert('await row.locator(".bot-view__more").click()', """
+            await page.locator(".menu .menu-item", { hasText: itemText }).hover()
+            await shot(page)
+          """)
+          for marker in [
+              'await expect.poll(readPins).toEqual(["Projects/Newsletter.md"])',
+              'expect(fs.existsSync(path.join(vaultDir, ROOM_NEWSLETTER))).toBe(false)',
+              'toContainText("No goal is linked to this project yet.")',
+              'toContainText("Short examples work best.")',
+              'toContainText("100 students enrolled")',
+              'await expect(screen.locator(".project-screen__card", { hasText: "Draft welcome post" })).toBeVisible()',
+              'await expect(screen.locator(".project-materials__row", { hasText: "Welcome outline" })).toBeVisible()',
+              'await expect.poll(readPins).toEqual([])',
+          ]:
+              insert(marker, '    await shot(page)')
+          insert('toContainText("Short examples work best.")', '    await shot(page, "after")')
+          p.write_text(s)
+          PY
+          spec=specs/projects/open-project-tabs-from-menu.spec.ts
+          npm run test:e2e -- --list "$spec" -g 'the menu pins' | tee "$RUNNER_TEMP/capture-list"
+          grep -Eq 'Total: 1 test ' "$RUNNER_TEMP/capture-list"
+          BASELINE=yes TASKCHUTE_E2E_PLUGIN_DIR="$PWD/previous" xvfb-run -a npm run test:e2e -- "$spec" -g 'the menu pins'
+          TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e -- "$spec" -g 'the menu pins'
+          python3 -m venv "$RUNNER_TEMP/image-tools"
+          "$RUNNER_TEMP/image-tools/bin/pip" install --quiet Pillow
+          "$RUNNER_TEMP/image-tools/bin/python" - <<'PY'
+          import os
+          from pathlib import Path
+          from PIL import Image
+          root = Path(os.environ['RUNNER_TEMP'])
+          frames = [Image.open(p).convert("RGB").resize((1120,700),Image.Resampling.LANCZOS) for p in sorted((root/'frames').glob('*.png'))]
+          assert len(frames) >= 15
+          frames[0].save(Path('proof/operation.gif'), save_all=True, append_images=frames[1:], duration=1300, loop=0, optimize=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: project-tabs
+          path: |
+            proof/
+            e2e-results/output/**/*.png
+            e2e-results/output/**/error-context.md
+          retention-days: 5
+          if-no-files-found: warn
