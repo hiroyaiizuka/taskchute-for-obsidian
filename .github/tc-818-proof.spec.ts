@@ -518,6 +518,10 @@ for (const pressed of [false, true]) {
   test("source check XHigh pressed=" + pressed, async ({ obsidian: { page }, home }) => {
     const codex = installCodex(home!, true)
     const { trigger, dialog, input, replies } = await chat(page, home!, { codex: true })
+    // The shared fake exposes Claude permission modes. Distinguish its startup notice from a failed pick.
+    const notices = page.locator(".ai-chat__notice")
+    const startup = await notices.allTextContents()
+    for (const text of startup) expect(text).toContain("The chosen way of asking for permission is not available.")
     await trigger.click()
     const level = dialog.locator('[data-effort="xhigh"]')
     await expect(level).toHaveAttribute("aria-pressed", "true")
@@ -540,9 +544,10 @@ for (const pressed of [false, true]) {
       expect(received(codex)).toEqual([model])
     } else {
       await expect(replies).toHaveText("Outline ready.")
-      await expect(page.locator(".ai-chat__notice")).toHaveCount(0)
+      await expect(notices).toHaveText(startup)
     }
     const initial = codex.messages().length
+    const afterPick = await notices.allTextContents()
     await trigger.click()
     const after = await dialog.locator("[data-effort]").allTextContents()
     expect(after).toEqual(["Low", "Medium", "High"])
@@ -558,7 +563,7 @@ for (const pressed of [false, true]) {
     await expect(queued).toHaveCount(0)
     expect(codex.messages()).toEqual([message])
     expect(received(codex)).toEqual([model, ...(held ? ["effort=high"] : []), "prompt"])
-    save("xhigh-" + pressed, { before, after, pressed, initial, userResent: held, order: received(codex), messages: codex.messages() })
+    save("xhigh-" + pressed, { before, after, startup, afterPick, pressed, initial, userResent: held, order: received(codex), messages: codex.messages() })
   })
 }
 
