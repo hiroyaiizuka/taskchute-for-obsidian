@@ -5,7 +5,7 @@ import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
 import { makeBot } from "../../helpers/bots"
-import { writeFakeAgent } from "../../helpers/fakeAgent"
+import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
 
 test.use({ isolatedHome: true })
 const after = process.env.EDITION === "after"
@@ -61,7 +61,7 @@ async function saved(page: Page) {
         ids: string[]; active: string; blanks?: Record<string, { selection?: object }>
       }>
     }).loadLocalStorage("taskchute-plus.bot-chat-tabs.v1")
-    return Object.values(all ?? {}).find(t => t.ids.some(Boolean)) ?? { ids: [], active: "" }
+    return Object.values(all ?? {})[0] ?? { ids: [], active: "" }
   })
 }
 
@@ -74,8 +74,7 @@ async function closePane(page: Page, index: number) {
   await page.waitForTimeout(400)
 }
 
-const cases = ["picker", "prepick", "closed", "preclose", "start", "close", "switch"]
-  .flatMap(path => [path + "-draft", path + "-sent"])
+const cases = ["Bclose", "Bsingle", "Bconfirm", "Bcancel", "Bscreen", "closeBview", "extra", "extraKeep", "Bclose-sent", "extra-sent"]
 const body = (who: Side) => ({ text: who + " only", files: [who + ".png"] })
 const ids = (chat: Locator) => chat.locator(".ai-chat__tab").evaluateAll(nodes => nodes.map(n => n.getAttribute("data-chat")))
 const closeTab = async (chat: Locator) => {
@@ -93,10 +92,13 @@ async function splitRight(page: Page, record = false) {
 }
 
 for (const key of cases) {
-  test("split chain " + key, async ({ obsidian: { page }, home }) => {
+  test("split removed " + key, async ({ obsidian: { page }, home }) => {
     test.setTimeout(65000)
     if (!home) throw Error("Missing isolated home")
-    const claude = writeFakeAgent(home)
+    const busy = key === "Bconfirm" || key === "Bcancel"
+    const claude = writeFakeAgent(home, busy ? {
+      turns: [[reply("Working"), { waitMs: 10500 }, reply("Done.")]], answersTo: { "B only": "Done." },
+    } : {})
     const agy = writeFakeAgent(home, { host: "antigravity", models: ["gemini-4-carbon"] })
     await enableAiTasks(page, claude.cli)
     await page.evaluate(([id, cli]) => {
@@ -137,7 +139,7 @@ for (const key of cases) {
     })
     const processes = () => messages().filter(m => m.method === "started").map(({ params, host }) => {
       const pid = Number(params.pid)
-      return { host, pid, alive: Number.isInteger(pid) && pid > 0 && existsSync("/proc/" + pid) }
+      return { host, pid, run: params.runId, alive: Number.isInteger(pid) && pid > 0 && existsSync("/proc/" + pid) }
     })
     const state = async (step: string, png = false) => {
       const views = []
@@ -151,8 +153,8 @@ for (const key of cases) {
           const workspace = window.app.workspace as unknown as { getLeavesOfType(type: string): Leaf[] }
           const view = workspace.getLeavesOfType("taskchute-bot").find(l => l.view.containerEl.contains(el))?.view
           const row = el.querySelector(".ai-chat__tab-row")!
-          return { width: row.clientWidth, narrow: !!row.querySelector(".ai-chat__tab-one"),
-            title: row.querySelector(".ai-chat__tab-one .ai-chat__tab-name, .is-active .ai-chat__tab-name")?.textContent,
+          return { width: row?.clientWidth, narrow: !!row?.querySelector(".ai-chat__tab-one"),
+            title: row?.querySelector(".ai-chat__tab-one .ai-chat__tab-name, .is-active .ai-chat__tab-name")?.textContent,
             current: view?.chat?.shown?.runId ?? view?.chat?.shown?.tab?.id, session: view?.chat?.conversation?.sessionId }
         })
         views.push({ ...shown, bot: await course(page).nth(i).getAttribute("data-bot"), id: await active(chat).count() ? await tabId(chat) : null, tabs: await ids(chat),
@@ -171,58 +173,108 @@ for (const key of cases) {
       expect(r.room).toBe("TaskChute/AI/Bots/Course site")
       return r
     }
-    const [path, variant] = key.split("-")
-    const record = after && key === "picker-sent"
-    const submit = variant === "sent"
-    const closeRun = path === "closed" || path === "preclose"
-    const secondPicker = closeRun || path === "picker" || path === "prepick"
-    const keepsA = path === "start" || path === "switch"
-    const start = async (chat: Locator, who: Side, host: string) => {
+    const extra = key.startsWith("extra")
+    const keep = key === "extraKeep"
+    const early = key.endsWith("-sent")
+    const record = after && key === "Bclose"
+    const start = async (chat: Locator, who: Side) => {
+      await attach(chat, who)
       await input(chat).fill(who + " only")
       await expect(active(chat)).toHaveAttribute("data-chat", /^ai-run-/)
       const run = await sessionFor((await tabId(chat))!)
-      expect(run.host).toBe(host)
+      expect(run.host).toBe("claude")
+      expect(await draft(chat)).toEqual(body(who))
       await state("started-" + who, true)
       return run
     }
-    const change = async (chat: Locator, who: Side) => {
-      await state("before-picker-" + who, true)
-      const trigger = chat.locator(".ai-chat-model-picker__trigger")
-      await trigger.click()
-      const picker = page.getByRole("dialog", { name: "Choose AI model" })
-      await picker.getByRole("button", { name: "Antigravity" }).click()
-      if (record) await page.waitForTimeout(700)
-      await picker.getByRole("button", { name: "Apply" }).click()
-      await expect(trigger).toContainText("Antigravity")
-      await expect(active(chat)).toHaveAttribute("data-chat", who === "A" && path === "switch" ? /^ai-run-/ : /^new:antigravity:/)
-      return state("changed-" + who, true)
-    }
-    const send = async (chat: Locator, who: Side, run: Awaited<ReturnType<typeof sessionFor>>) => {
-      const index = who === "A" ? 0 : 1
+    type Run = Awaited<ReturnType<typeof sessionFor>>
+    const send = async (chat: Locator, who: Side, run: Run) => {
+      const index = chat === left ? 0 : 1
       const ready = await state("before-send-" + who, true)
-      const view = ready.views[index]
-      expect(view).toMatchObject({ bot, current: run.id, session: run.session,
-        draft: { text: who + " only" }, sent: { texts: [], files: [] } })
-      const picture = view.draft!.files
-      if (after || who === "A" || !secondPicker) expect.soft(picture).toEqual([who + ".png"])
+      expect(ready.views[index]).toMatchObject({ bot, current: run.id, session: run.session,
+        draft: body(who), sent: { texts: [], files: [] } })
       expect(ready.received.some(r => r.session === run.session)).toBe(false)
-      if (record) await page.waitForTimeout(950)
+      if (record) await page.waitForTimeout(750)
       await input(chat).press("Enter")
       await expect.poll(() => prompts().length, { timeout: 15000 }).toBe(ready.received.length + 1)
-      await expect(chat.locator(".ai-chat__reply").last()).toContainText("Done.", { timeout: 10000 })
-      await page.waitForTimeout(450)
+      await expect(chat.locator(".ai-chat__reply").last()).toContainText(busy && who === "A" ? "Working" : "Done.")
+      await page.waitForTimeout(400)
       const sent = await state("sent-" + who, true)
       expect.soft(sent.received.filter(r => r.session === run.session)).toEqual([{
         host: run.host, session: run.session, A: +(who === "A"), B: +(who === "B"),
-        instruction: 1, memory: 1, images: picture.map(f => f[0]) }])
+        instruction: 1, memory: 1, images: [who] }])
       expect.soft(sent.views[index]).toMatchObject({ bot, current: run.id, draft: empty,
-        sent: { texts: [who + " only"], files: picture } })
-      expect.soft(sent.views[1 - index]).toMatchObject({
-        current: ready.views[1 - index].current, draft: ready.views[1 - index].draft, sent: ready.views[1 - index].sent })
-      if (record) await page.waitForTimeout(950)
+        sent: { texts: [who + " only"], files: [who + ".png"] } })
+      if (record) await page.waitForTimeout(750)
     }
-    await choose(left, "Claude")
-    const other = (await tabId(left))!
+    const past = async (who: Side, label: string, chooseItem: boolean) => {
+      await panes(page).nth(1).locator(".bot-view__rows").getByRole("button", { name: "Past chats" }).click()
+      await expect(page.locator(".prompt-input:visible, .ai-chat__past-choice:visible, .suggestion-empty:visible").first()).toBeVisible()
+      await page.waitForTimeout(450)
+      const entries = page.locator(".ai-chat__past-choice:visible")
+      const target = entries.filter({ hasText: who + " only" })
+      const found = await target.count()
+      log(key + " history-" + label, { titles: await entries.allTextContents(), who, found })
+      await state("past-" + label, true)
+      if (record) await page.waitForTimeout(700)
+      if (!chooseItem || found !== 1) {
+        await page.keyboard.press("Escape")
+        return found
+      }
+      await target.click()
+      await page.waitForTimeout(550)
+      await state("chosen-" + label, true)
+      return found
+    }
+    const pick = async (chat: Locator, target: string, label: string) => {
+      const open = chat.getByRole("button", { name: "Open chats", exact: true })
+      const popup = await open.isVisible()
+      if (popup) await open.click()
+      const rows = popup ? page.locator(".menu:visible .menu-item:visible") : chat.locator(".ai-chat__tab:visible")
+      await rows.first().waitFor({ state: "visible" })
+      const choices = await rows.evaluateAll(nodes => nodes.map(node => ({
+        title: (node.querySelector(".menu-item-title, .ai-chat__tab-name") ?? node).textContent?.trim(),
+        id: node.getAttribute("data-chat"),
+      })))
+      const list = await saved(page)
+      const index = popup ? list.ids.indexOf(target) : choices.findIndex(c => c.id === target)
+      log(key + " candidates-" + label, { popup, choices, target, index })
+      await state("choices-" + label, true)
+      if (index < 0 || index >= choices.length) {
+        if (popup) await page.keyboard.press("Escape")
+        return false
+      }
+      await rows.nth(index).locator(popup ? ".menu-item-title" : ".ai-chat__tab-open").click()
+      await page.waitForTimeout(500)
+      return true
+    }
+    const sideInput = async () => {
+      await page.keyboard.press("Control+p")
+      const search = page.locator(".prompt-input:visible")
+      await search.fill("Open AI chats", { timeout: 4000 })
+      const command = page.locator(".suggestion-item:visible", { hasText: "Open AI chats" })
+      await page.waitForTimeout(350)
+      await state("side-command", true)
+      await command.first().click({ timeout: 4000 })
+      const side = page.locator(".mod-right-split .ai-chat:visible")
+      await choose(side, "Antigravity")
+      await input(side).fill("Side only")
+      await expect.poll(async () => (await runs()).some(r => r.host === "antigravity" && !r.room && r.session)).toBe(true)
+      await page.waitForTimeout(850)
+      await state("side-typed", true)
+      const selected = page.locator(".mod-right-split .workspace-tabs").filter({ has: page.locator(".ai-chat:visible") })
+        .locator(".workspace-tab-header.is-active:visible")
+      log(key + " side-header", { types: await selected.evaluateAll(nodes => nodes.map(n => n.getAttribute("data-type"))) })
+      await selected.click({ button: "middle", timeout: 4000 })
+      await expect(side).toHaveCount(0)
+      await page.waitForTimeout(500)
+      return state("side-closed", true)
+    }
+    let other: string | undefined
+    if (key !== "Bsingle") {
+      await choose(left, "Claude")
+      other = (await tabId(left))!
+    }
     await choose(left, "Claude")
     const id = (await tabId(left))!
     expect(id).not.toBe(other)
@@ -249,116 +301,127 @@ for (const key of cases) {
       expect(both.views).toMatchObject([{ bot, id, draft: empty }, { bot, id, draft: empty }])
       expect(both.processes).toHaveLength(0)
       expect(both.received).toHaveLength(0)
-      let initial: string | undefined
-      if (closeRun || path === "switch") {
-        await attach(left, "A")
-        const run = await start(left, "A", "claude")
-        initial = run.id
-        expect(await draft(left)).toEqual(body("A"))
-        if (closeRun && submit) await send(left, "A", run)
+      const first = await start(left, "A")
+      const keepFirst = keep || key === "Bcancel"
+      const waitForFirstExit = async () => {
+        await expect.poll(() => processes().find(p => p.host === "claude")?.alive).toBe(false)
+        await expect.poll(async () => (await runs()).some(r => r.id === first.id)).toBe(false)
       }
-      if (path.startsWith("pre")) {
-        await attach(right, "B")
-        await state("early-image", true)
-      }
-      if (!closeRun) await change(left, "A")
-      if (path === "close" || closeRun) {
-        await closeTab(left)
-        await expect(active(left)).toHaveAttribute("data-chat", other)
-        if (initial) {
-          await expect.poll(() => processes().map(p => p.alive)).toEqual([false])
-          await expect.poll(() => page.evaluate(([id, run]) => {
-            const plugin = window.app.plugins.plugins[id] as { aiTaskManager: { getRun(runId: string): unknown } }
-            return plugin.aiTaskManager.getRun(run) === undefined
-          }, [PLUGIN_ID, initial!])).toBe(true)
+      if (extra) {
+        if (!keep) {
+          await left.locator(".ai-chat__attachment.is-image button").click()
+          await input(left).fill("")
+          expect(await draft(left)).toEqual(empty)
         }
-        await state("closed-first", true)
-      }
-      if (keepsA) {
-        if (path === "start") {
-          await attach(left, "A")
-          await start(left, "A", "antigravity")
-        } else {
-          await expect.poll(() => processes().filter(p => p.host === "claude").map(p => p.alive)).toEqual([false])
+        expect(await pick(left, other!, "sibling")).toBe(true)
+        await expect(active(left)).toHaveAttribute("data-chat", other!)
+        const sideClosed = await sideInput()
+        expect.soft(sideClosed.received).toHaveLength(0)
+        expect.soft(sideClosed.stored.ids).toContain(first.id)
+        expect(await pick(left, first.id, "old")).toBe(true)
+        await state("old-clicked", true)
+        if (!keep) await waitForFirstExit()
+        await expect(active(left)).toHaveAttribute("data-chat", keep ? first.id : other!)
+        const at = await state("reselected", true)
+        expect.soft(at.stored.ids.includes(first.id)).toBe(keep)
+        expect.soft(at.views[0].draft).toEqual(keep ? body("A") : empty)
+      } else {
+        await send(left, "A", first)
+        expect(await past("A", "first", true)).toBe(1)
+        await expect(active(right)).toHaveAttribute("data-chat", first.id)
+        await expect(right.locator(".ai-chat__user-text")).toHaveText("A only")
+        if (key === "Bscreen") {
+          await closePane(page, 1)
+          await splitRight(page)
+          const again = await state("screen-only", true)
+          expect(again.views).toMatchObject([{ current: first.id }, { current: first.id }])
+          expect(again.stored.ids).toEqual([other, first.id])
+          expect(again.processes.map(p => p.alive)).toEqual([true])
+          expect(again.received).toHaveLength(1)
+          return
         }
-        const run = await sessionFor((await tabId(left))!)
-        expect(run.host).toBe("antigravity")
-        expect(run.id).not.toBe(initial)
-        expect(await draft(left)).toEqual(body("A"))
-        if (submit) await send(left, "A", run)
+        await closeTab(right)
+        if (busy) {
+          const modal = page.locator(".modal", { hasText: "Stop the AI and close?" })
+          await expect(modal).toBeVisible()
+          await state("confirmation", true)
+          await modal.getByRole("button", { name: keepFirst ? "Cancel" : "Stop and close" }).click()
+          await expect(modal).toHaveCount(0)
+        }
+        if (keepFirst) {
+          const cancel = await state("cancel", true)
+          expect(cancel.views.map(v => v.current)).toEqual([first.id, first.id])
+          expect(cancel.processes.map(p => p.alive)).toEqual([true])
+          await expect(right.locator(".ai-chat__reply").last()).toContainText("Done.", { timeout: 18000 })
+          expect(await pick(right, id, "original")).toBe(true)
+        } else await waitForFirstExit()
       }
-
-      const first = (await tabId(left))!
-      const leading = first === other ? [other] : [other, first]
-      if (!path.startsWith("pre")) await attach(right, "B")
-      expect(await tabId(right)).toBe(id)
-      expect(await draft(right)).toEqual({ text: "", files: ["B.png"] })
-      const image = secondPicker ? (await change(right, "B")).views[1].draft : await draft(right)
-      const host = secondPicker ? "antigravity" : "claude"
-      const second = await start(right, "B", host)
-      const before = await state("independent", true)
-      const wanted = [...leading, second.id]
-      const firstSent = submit && (keepsA || closeRun)
-      expect.soft(before.received).toHaveLength(+firstSent)
-      expect.soft(before.views[0]).toMatchObject({ bot, current: first, draft: keepsA && !submit ? body("A") : empty })
-      expect.soft(before.stored.active).toBe(first)
-      const liveCount = keepsA ? 2 : 1
-      expect.soft(before.processes).toHaveLength(liveCount + (initial ? 1 : 0))
-      expect.soft(before.processes.filter(p => p.alive)).toHaveLength(liveCount)
-      expect.soft(before.views[1]).toMatchObject({ bot, current: second.id, session: second.session })
-      expect.soft(second.id).not.toBe(first)
-      if (after) {
-        expect.soft(image).toEqual({ text: "", files: ["B.png"] })
-        expect.soft(before.stored.ids).toEqual(wanted)
-        expect.soft(before.views[1].draft).toEqual(body("B"))
-      }
-      if (submit) await send(right, "B", second)
-      const final = await state("both", true)
-      expect.soft(final.received).toHaveLength(Number(firstSent) + Number(submit))
-      expect.soft(final.processes).toEqual(before.processes)
-      if (after) expect.soft(final.stored.ids).toEqual(wanted)
+      await expect(active(right)).toHaveAttribute("data-chat", id)
+      expect(await draft(right)).toEqual(empty)
+      const firstResult = await state("original", true)
+      expect.soft(firstResult.stored.ids.includes(first.id)).toBe(keepFirst)
+      expect.soft(firstResult.received).toHaveLength(extra ? 0 : 1)
+      const second = await start(right, "B")
+      expect(second.id).not.toBe(first.id)
+      expect(second.session).not.toBe(first.session)
+      if (early) await send(right, "B", second)
+      const bothDone = await state("both", true)
+      const wanted = [...(other ? [other] : []), ...(keepFirst ? [first.id] : []), second.id]
+      const expected = after || keepFirst
+      if (expected) expect.soft(bothDone.stored.ids).toEqual(wanted)
+      expect.soft(bothDone.views[0].draft).toEqual(firstResult.views[0].draft)
+      expect.soft(bothDone.received).toHaveLength(Number(!extra) + Number(early))
+      expect.soft(bothDone.processes.filter(p => p.host === "claude").map(p => p.alive)).toEqual([keepFirst, true])
+      if (extra) expect.soft(bothDone.processes.filter(p => p.host === "antigravity").map(p => p.alive)).toEqual([true])
 
       await closePane(page, 1)
-      await closePane(page, 0)
-      await state("closed")
-      await openCenter(page)
-      await expect(input(left)).toBeVisible()
-      await page.waitForTimeout(450)
+      if (key !== "closeBview") {
+        await closePane(page, 0)
+        await state("closed")
+        await openCenter(page)
+        await expect(course(page)).toHaveCount(1)
+        await page.waitForTimeout(550)
+      }
+      await state("one-pane", true)
+      await splitRight(page)
       const again = await state("reopened", true)
-      expect.soft(again.received).toEqual(final.received)
-      expect.soft(again.processes).toEqual(final.processes)
-      if (after) {
-        expect.soft(again.stored.ids).toEqual(wanted)
-        if (!submit) expect.soft(again.views[0]).toMatchObject({ bot, current: first, draft: keepsA ? body("A") : empty })
+      expect.soft(again.received).toEqual(bothDone.received)
+      expect.soft(again.processes).toEqual(bothDone.processes)
+      expect.soft(again.stored.ids.includes(first.id)).toBe(keepFirst)
+      expect.soft(again.runs.some(r => r.id === second.id && r.session === second.session && r.status === "running")).toBe(true)
+      if (expected) expect.soft(again.stored.ids).toEqual(wanted)
+      const found = await pick(right, second.id, "later")
+      if (expected) expect.soft(found).toBe(true)
+      if (found) {
+        const selected = await state("restored", true)
+        expect(selected.views[1]).toMatchObject({ bot, current: second.id, session: second.session,
+          draft: early ? empty : body("B"), sent: early ? { texts: ["B only"], files: ["B.png"] } : { texts: [], files: [] } })
+        expect.soft(selected.processes).toEqual(bothDone.processes)
+        expect.soft(selected.received).toEqual(bothDone.received)
+        if (!early) await send(right, "B", second)
       }
-      const open = left.getByRole("button", { name: "Open chats", exact: true })
-      const popup = await open.isVisible()
-      if (popup) await open.click()
-      const rows = popup ? page.locator(".menu:visible .menu-item:visible") : left.locator(".ai-chat__tab:visible")
-      await rows.first().waitFor({ state: "visible" })
-      const choices = await rows.evaluateAll(nodes => nodes.map(node => ({
-        title: (node.querySelector(".menu-item-title, .ai-chat__tab-name") ?? node).textContent?.trim(),
-        id: node.getAttribute("data-chat"),
-      })))
-      const index = popup ? again.stored.ids.indexOf(second.id) : choices.findIndex(c => c.id === second.id)
-      log(key + " candidates", { popup, choices, target: second.id, index, image,
-        listed: before.stored.ids.includes(second.id), received: final.received })
-      await state("choices", true)
-      if (after) {
-        expect.soft(choices).toHaveLength(wanted.length)
-        if (!popup) expect.soft(choices.map(c => c.id)).toEqual(wanted)
-        expect.soft(index).toBe(wanted.length - 1)
+      const listed = await state("before-history", true)
+      expect.soft(listed.processes).toEqual(bothDone.processes)
+      expect.soft(listed.stored.ids.includes(first.id)).toBe(keepFirst)
+      if (keep) expect.soft(listed.views[0].draft).toEqual(body("A"))
+      const delivered = early || found
+      expect.soft(listed.received).toHaveLength(Number(!extra) + Number(delivered))
+      const items = await past("B", "later", delivered)
+      expect.soft(items).toBe(Number(delivered))
+      const final = await state("final", true)
+      expect.soft(final.received).toEqual(listed.received)
+      expect.soft(final.processes).toEqual(listed.processes)
+      expect.soft(final.stored.ids.includes(first.id)).toBe(keepFirst)
+      if (items === 1 && delivered) {
+        expect.soft(final.views[1]).toMatchObject({ current: second.id, session: second.session,
+          draft: empty, sent: { texts: ["B only"], files: ["B.png"] } })
       }
-      if (index < 0 || index >= choices.length) return
-      await rows.nth(index).locator(popup ? ".menu-item-title" : ".ai-chat__tab-open").click()
-      await page.waitForTimeout(450)
-      const restored = await state("restored", true)
-      expect.soft(restored.views[0]).toMatchObject({ bot, current: second.id, session: second.session,
-        draft: submit ? empty : before.views[1].draft, sent: final.views[1].sent })
-      expect.soft(restored.received).toEqual(final.received)
-      expect.soft(restored.processes).toEqual(final.processes)
-      if (after) expect.soft(restored.stored.ids).toEqual(wanted)
     } catch (error) {
+      log(key + " visible-options", {
+        past: await page.locator(".ai-chat__past-choice:visible").allTextContents(),
+        openChats: await page.locator(".ai-chat__tab-item:visible").allTextContents(),
+        modal: await page.locator(".modal:visible button").allTextContents(),
+      })
       await state("interrupted", true).catch(() => log(key + " state unavailable", {}))
       throw error
     } finally {

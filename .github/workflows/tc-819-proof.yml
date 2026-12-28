@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 16
+          fetch-depth: 17
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -22,11 +22,11 @@ jobs:
           test "$(uname -sm)" = "Linux x86_64"
           base=d5e88a5292e8c309469d01e99c78e57ac353bebc
           pre=da37ba5d9e12dfa2268e4a33c893b326ff8b39d8
-          prior=1c13c97875d420e74032efe097007cc13d7a6fbe
-          before=c91fc0a655de1f9556c432a6c34365c8fe7028b7
-          after=e0ad13c90ea10ae5231e6ea409cca43be28a7d15
+          prior=002738c3fe0b4c7f6f02ac2d368512aebb7c1bad
+          before=e0ad13c90ea10ae5231e6ea409cca43be28a7d15
+          after=452cbde99ff98dfe4366542992fc0bfae42f8d6e
           git merge-base --is-ancestor "$prior" HEAD
-          test "$(git rev-parse "$prior~8")" = "$pre"
+          test "$(git rev-parse "$prior~9")" = "$pre"
           test "$(git rev-parse "$pre~6")" = "$base"
           git diff --exit-code "$pre" HEAD -- . ':!.github/workflows/tc-819-proof.yml' ':!.github/tc-819-proof.sh' ':!.github/tc-819-proof.spec.ts' ':!.github/tc-819-proof.patch' ':!.github/tc-819-proof.before.patch'
           mkdir -p evidence tmp/{before,after}
@@ -58,8 +58,8 @@ jobs:
             tests/features/ai-task/bot-terminal.test.ts \
             tests/features/ai-task/chat/openChatTabs.test.ts > tmp/after.paths
           cp tmp/after.paths tmp/before.paths
-          restore before "$before" f8b9b3083ea0f7a9855c426cad83b2e5b65a73f3 .github/tc-819-proof.before.patch
-          restore after "$after" 2977758e9f27294813c08b17de0729b358b2d53f .github/tc-819-proof.patch
+          restore before "$before" 2977758e9f27294813c08b17de0729b358b2d53f .github/tc-819-proof.before.patch
+          restore after "$after" a4caa008afffba4a86858f85f2f85a0898bd741a .github/tc-819-proof.patch
           npm ci
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth xdotool ffmpeg fonts-noto-cjk libnss3 libasound2t64

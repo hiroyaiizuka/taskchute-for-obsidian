@@ -17,10 +17,10 @@ export TASKCHUTE_E2E_OBSIDIAN_PATH="$PWD/tmp/obsidian"
 printf '%s\n' '#!/bin/bash' 'export LD_LIBRARY_PATH="$TC819_LIB"' 'exec "$TC819_APP" --use-mock-keychain "$@"' > "$TASKCHUTE_E2E_OBSIDIAN_PATH"
 chmod +x "$TASKCHUTE_E2E_OBSIDIAN_PATH"
 # Check both lists before launching either copy of Obsidian.
-cases=(picker-draft picker-sent prepick-draft prepick-sent closed-draft closed-sent preclose-draft preclose-sent start-draft start-sent close-draft close-sent switch-draft switch-sent)
+cases=(Bclose Bsingle Bconfirm Bcancel Bscreen closeBview extra extraKeep Bclose-sent extra-sent)
 count=${#cases[@]}
-test "$count" = 14
-args=(run test:e2e -- specs/bots/tc-819-proof.spec.ts --reporter=list --grep 'split chain ')
+test "$count" = 10
+args=(run test:e2e -- specs/bots/tc-819-proof.spec.ts --reporter=list --grep 'split removed ')
 for EDITION in before after; do
   export EDITION TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/$EDITION"
   cp .github/tc-819-proof.spec.ts "tmp/$EDITION/tests/e2e/specs/bots/"
@@ -30,7 +30,7 @@ for EDITION in before after; do
   grep -Fxq "Total: $count tests in 1 file" <<< "$list"
   test "$(grep -c 'bots/tc-819-proof.spec.ts:' <<< "$list")" = "$count"
   for name in "${cases[@]}"; do
-    grep -Eq "bots/tc-819-proof[.]spec[.]ts:[0-9]+:[0-9]+ › split chain $name$" <<< "$list"
+    grep -Eq "bots/tc-819-proof[.]spec[.]ts:[0-9]+:[0-9]+ › split removed $name$" <<< "$list"
   done
 done
 for EDITION in before after; do
@@ -45,10 +45,10 @@ for EDITION in before after; do
   grep -q "^  $count passed" "tmp/$EDITION.txt" || result=1
 done
 if test -s tmp/shared.mp4; then
-  ffmpeg -loglevel error -i tmp/shared.mp4 -filter_complex 'fps=10,split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=bayer' -loop 0 evidence/picker.gif
-  frames=$(ffprobe -v error -show_entries stream=nb_frames -of csv=p=0 evidence/picker.gif)
+  ffmpeg -loglevel error -i tmp/shared.mp4 -filter_complex 'fps=10,split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=bayer' -loop 0 evidence/past.gif
+  frames=$(ffprobe -v error -show_entries stream=nb_frames -of csv=p=0 evidence/past.gif)
   test "$frames" -gt 20
-  ffmpeg -loglevel error -i evidence/picker.gif -vf "select='eq(n,0)+eq(n,$((frames/2)))+eq(n,$((frames-1)))'" -vsync 0 evidence/frame-%d.png
+  ffmpeg -loglevel error -i evidence/past.gif -vf "select='eq(n,0)+eq(n,$((frames/2)))+eq(n,$((frames-1)))'" -vsync 0 evidence/frame-%d.png
 else
   result=1
 fi

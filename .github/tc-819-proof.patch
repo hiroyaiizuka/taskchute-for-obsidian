@@ -257,7 +257,7 @@ index e2ec0e853c900b5c8f699127f6e87260935acde2..c81c8f6d8d40b9b05d80b8c52543b93b
          project: typeof project === 'string' ? project : undefined,
          bot: typeof bot === 'string' ? bot : undefined,
 diff --git a/src/features/ai-task/ui/chat/ChatView.ts b/src/features/ai-task/ui/chat/ChatView.ts
-index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..432db38eeaee5f6a6bc004966a72a0060e376566 100644
+index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..d7f45e2a552d0438075720b4ea84264e4caa90bb 100644
 --- a/src/features/ai-task/ui/chat/ChatView.ts
 +++ b/src/features/ai-task/ui/chat/ChatView.ts
 @@ -5,7 +5,8 @@ import { showConfirmModal } from '@/ui/modals/ConfirmModal'
@@ -545,7 +545,14 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..432db38eeaee5f6a6bc004966a72a006
        if (id === NEW_CHAT) this.showStart()
        else void this.openPastTab(id)
      }
-@@ -1051,33 +1185,93 @@ export class ChatView extends ItemView {
+@@ -1045,39 +1179,104 @@ export class ChatView extends ItemView {
+     else if (this.manager?.getChatThreads()?.list().some((thread) => thread.id === id)) notifyGone()
+     // Its file is gone, or nothing was ever sent in it. Without AI there is nothing to say about it.
+     if (!isWanted() || !this.manager) return
+-    this.updateBotTabs(tabs => tabs.close(id))
++    this.removeBotTab(id)
+     this.giveBack({ kind: 'chat', id, host: resolveDefaultAiHost(this.host.settings()), title: t('aiChat.newChat', 'New chat') }, this.drafts.get(id))
+     this.drafts.delete(id)
      this.openTab(this.openTabs?.active ?? NEW_CHAT)
    }
  
@@ -632,6 +639,11 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..432db38eeaee5f6a6bc004966a72a006
 +    return this.draftPeers().flatMap(view => view.onlyBot?.room === this.onlyBot?.room ? [...view.botBlanks.values()] : [])
 +  }
 +
++  private removeBotTab(id: string): void {
++    // Past chats can open the replacement beside this pane's original blank.
++    this.updateBotTabs(tabs => tabs.close(id, [...this.botBlanks.values(), ...this.peerBlanks()]))
++  }
++
 +  private replaceBotTab(before: string, after: string, paneDraft: ChatDraft | undefined, ownChange: boolean): void {
      if (!this.openTabs) return
 -    const { ids, active } = this.openTabs
@@ -652,18 +664,18 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..432db38eeaee5f6a6bc004966a72a006
      if (draft) this.drafts.set(after, draft)
      this.drafts.delete(before)
    }
-@@ -1090,7 +1284,9 @@ export class ChatView extends ItemView {
+@@ -1090,7 +1289,9 @@ export class ChatView extends ItemView {
      if (record && isAtWork && !(await this.confirmStop(record, tab.title))) return
      const wasShown = this.openTabs?.active === tab.id
      if (wasShown) this.leaveChat()
 -    this.updateBotTabs(tabs => tabs.close(tab.id))
 +    this.botBlanks.delete(tab.id)
-+    this.updateBotTabs(tabs => tabs.close(tab.id, this.peerBlanks()))
++    this.removeBotTab(tab.id)
 +    this.supersedeDraft(tab.id)
      this.drafts.delete(tab.id)
      if (pane?.local) this.paneTabs.splice(this.paneTabs.indexOf(pane), 1)
      if (wasShown && !this.terminal) this.openTab(this.openTabs?.active ?? NEW_CHAT)
-@@ -1110,10 +1306,54 @@ export class ChatView extends ItemView {
+@@ -1110,10 +1311,54 @@ export class ChatView extends ItemView {
        .map((item) => ({ item, title: threads.get(threadKey(item.host, item.id))?.name || item.title, when: dayAndTime(item.updatedAt) }))
      new PastChatsModal(this.host.app, choices, (item) => {
        const id = threads.get(threadKey(item.host, item.id))?.id
@@ -719,7 +731,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..432db38eeaee5f6a6bc004966a72a006
    /** What is being written stays with its tab: called while that is the active one. */
    private keepDraft(draft: ChatDraft | undefined): void {
      const id = this.openTabs?.active
-@@ -1123,14 +1363,31 @@ export class ChatView extends ItemView {
+@@ -1123,14 +1368,31 @@ export class ChatView extends ItemView {
    }
  
    private bringDraftBack({ sessionId, isBlank }: ChatConversation): void {
@@ -757,7 +769,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..432db38eeaee5f6a6bc004966a72a006
    }
  
    private lastChatWith(room: string, isShown: (status: AiRunRecord['status']) => boolean): AiRunRecord | undefined {
-@@ -1294,14 +1551,22 @@ export class ChatView extends ItemView {
+@@ -1294,14 +1556,22 @@ export class ChatView extends ItemView {
      }
      tab.replaces = undefined
      if (local.pendingSettings) chat.setWantedSettings(local.pendingSettings)
@@ -782,7 +794,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..432db38eeaee5f6a6bc004966a72a006
      tab.title = titleOf(record.taskName, chat)
      pane.draw()
      pane.drawTabs()
-@@ -1354,12 +1619,16 @@ export class ChatView extends ItemView {
+@@ -1354,12 +1624,16 @@ export class ChatView extends ItemView {
      const open = (runId: string): boolean => {
        const selection = pick?.settings ?? (!same ? chatModelDefaults(settings, wanted, manager.getModelCatalog?.()) : undefined)
        if (selection) manager.getConversation(runId)?.setWantedSettings(selection)
@@ -802,7 +814,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..432db38eeaee5f6a6bc004966a72a006
        }
        if (leaves && shownId !== undefined) this.drafts.delete(shownId)
        const written = leaves ? left?.draft : draft
-@@ -1632,8 +1901,10 @@ export class ChatView extends ItemView {
+@@ -1632,8 +1906,10 @@ export class ChatView extends ItemView {
    private fill(tab: PaneChat, shown: Shown, conversation: ChatConversation): void {
      const changed = () => {
        // A live pick can finish before the next scheduled draw.
@@ -815,7 +827,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..432db38eeaee5f6a6bc004966a72a006
        this.scheduleDraw()
      }
      if (this.chatTab === tab && this.shown?.kind === 'new' && shown.kind === 'run' && this.screen) {
-@@ -1661,7 +1932,29 @@ export class ChatView extends ItemView {
+@@ -1661,7 +1937,29 @@ export class ChatView extends ItemView {
        this.unwatchConversation = conversation.onChange(changed)
        this.unwatchQueue = held?.onChange(() => this.scheduleDraw())
        this.shown = shown
@@ -846,7 +858,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..432db38eeaee5f6a6bc004966a72a006
        this.buildChat(conversation)
        if (this.openTabs) this.bringDraftBack(conversation)
        else if (tab.draft) this.screen?.composer.restore(tab.draft)
-@@ -1695,8 +1988,10 @@ export class ChatView extends ItemView {
+@@ -1695,8 +1993,10 @@ export class ChatView extends ItemView {
      const keepQueue = !closed && (this.conversation?.sessionId !== undefined || !!this.chatTab?.record?.taskPath)
      // Another stop can replace the tab's queue while the first unsent message is still on screen.
      const draft = joinDrafts([isGone && this.chatTab?.conversation ? this.conversation?.takeUndelivered(keepQueue) : null, this.screen?.composer.draft])
@@ -859,7 +871,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..432db38eeaee5f6a6bc004966a72a006
      if (this.chatTab && isGone && this.conversation?.isBlank) this.chatTab.sessionId = undefined
      this.unwatchConversation?.()
      this.unwatchConversation = null
-@@ -1711,6 +2006,7 @@ export class ChatView extends ItemView {
+@@ -1711,6 +2011,7 @@ export class ChatView extends ItemView {
      this.shown = null
      const last = this.chatTab?.conversation
      if (this.chatTab && last?.phase.kind === 'ended' && last.queue.length === 0 && last.sessionId !== undefined) this.chatTab.conversation = undefined
@@ -867,7 +879,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..432db38eeaee5f6a6bc004966a72a006
      this.chatTab = null
      this.elsewhere = null
      this.chatEl.empty()
-@@ -1813,14 +2109,18 @@ export class ChatView extends ItemView {
+@@ -1813,14 +2114,18 @@ export class ChatView extends ItemView {
      return {
        app: this.host.app,
        recordsFolder: () => this.host.recordsFolder(),
@@ -888,7 +900,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..432db38eeaee5f6a6bc004966a72a006
        } : undefined,
        onSend: (draft) => void this.send(draft),
        onOpenNewTab: (host, settings) => {
-@@ -1828,10 +2128,10 @@ export class ChatView extends ItemView {
+@@ -1828,10 +2133,10 @@ export class ChatView extends ItemView {
          const newTab = !fresh || hasMessages(conversation)
          if (this.onlyBot && (this.chatTab?.local || newTab)) return this.createTab(host, undefined, settings)
          const origin = this.shownOrigin()
@@ -903,7 +915,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..432db38eeaee5f6a6bc004966a72a006
          }
          this.openNew({
            host, pick: { settings, newTab }, draft: newTab ? undefined : this.screen?.composer.draft,
-@@ -1885,7 +2185,10 @@ export class ChatView extends ItemView {
+@@ -1885,7 +2190,10 @@ export class ChatView extends ItemView {
      const { phase } = conversation
      const record = this.shownRecord()
      const cutOff = record !== undefined && wasCutOff(record) && phase.kind === 'ended'
@@ -915,7 +927,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..432db38eeaee5f6a6bc004966a72a006
      if (state === screen.drawnEnd) return
      screen.drawnEnd = state
      const { endEl } = screen.messages
-@@ -1902,6 +2205,13 @@ export class ChatView extends ItemView {
+@@ -1902,6 +2210,13 @@ export class ChatView extends ItemView {
      }
      const ask = t('aiChat.interrupted.ask', 'Continue')
      if (this.chatTab?.resuming) screen.messages.drawSent(endEl, this.chatTab.resuming.draft)
@@ -929,7 +941,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..432db38eeaee5f6a6bc004966a72a006
      if (this.chatTab?.resuming || phase.kind === 'working' || (phase.kind === 'opening' && (this.shown?.kind === 'past' || hasMessages(conversation)))) {
        workingRow(endEl, conversation)
      } else if (phase.kind === 'setup') setupCard(endEl, conversation, phase, cards)
-@@ -1940,6 +2250,21 @@ export class ChatView extends ItemView {
+@@ -1940,6 +2255,21 @@ export class ChatView extends ItemView {
      }
    }
  
@@ -951,7 +963,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..432db38eeaee5f6a6bc004966a72a006
    private async send(draft: ChatDraft): Promise<void> {
      const { conversation, shown, manager, chatTab: tab } = this
      if (!conversation || !shown || !manager || !tab) return
-@@ -1952,11 +2277,17 @@ export class ChatView extends ItemView {
+@@ -1952,11 +2282,17 @@ export class ChatView extends ItemView {
        return
      }
      if (shown.kind === 'run' && conversation.phase.kind !== 'ended') {
@@ -969,7 +981,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..432db38eeaee5f6a6bc004966a72a006
      if (sessionId === undefined && !record?.taskPath) {
        this.screen?.composer.restore(draft)
        return
-@@ -2013,13 +2344,30 @@ export class ChatView extends ItemView {
+@@ -2013,13 +2349,30 @@ export class ChatView extends ItemView {
    private giveBack(tab: PaneChat, draft: ChatDraft | undefined): void {
      if (!draft) return
      if (tab.resuming?.draft === draft) tab.resuming = undefined
@@ -1001,7 +1013,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..432db38eeaee5f6a6bc004966a72a006
      }
      if (this.selectedTab() === tab.id) {
        this.screen?.composer.focus()
-@@ -2183,6 +2531,27 @@ function stateOf(record: AiRunRecord, conversation: ChatConversation): ActiveCha
+@@ -2183,6 +2536,27 @@ function stateOf(record: AiRunRecord, conversation: ChatConversation): ActiveCha
    return wasCutOff(record) || conversation.phase.kind === 'interrupted' ? 'interrupted' : chatActivity(conversation)
  }
  
@@ -1093,15 +1105,15 @@ index 6e9830636cf4e39addb6863a6ea1be8f542680a9..8b57a0d7020b36e0ba1898936dde5fcd
        body: "ここまでの会話は残っています。「続ける」を押すと、この会話の続きから始めます。",
 diff --git a/tests/features/ai-task/bot-draft-ownership.test.ts b/tests/features/ai-task/bot-draft-ownership.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..547c1957bf09b893fac7f40733449e3cd9040f11
+index 0000000000000000000000000000000000000000..de57422daca7ca5013a3a57aff49e56ff4baebdd
 --- /dev/null
 +++ b/tests/features/ai-task/bot-draft-ownership.test.ts
-@@ -0,0 +1,1160 @@
+@@ -0,0 +1,1244 @@
 +import { OpenChatTabs } from '@/features/ai-task/chat/openChatTabs'
 +import { chatPrompt } from '@/features/bot/botPrompt'
 +import { ACTIONS } from './chatTabs/chatTabsActions'
 +import { BOT, Pane, World } from './chatTabs/chatTabsWorld'
-+import { closeMenu, itemsOfMenu } from './chatTabs/fakeObsidian'
++import { chooseFirst, closeMenu, itemsOfMenu } from './chatTabs/fakeObsidian'
 +
 +jest.mock('obsidian', () =>
 +  jest.requireActual<typeof import('./chatTabs/fakeObsidian')>('./chatTabs/fakeObsidian').fakeObsidian(jest.requireActual('obsidian')),
@@ -2013,6 +2025,90 @@ index 0000000000000000000000000000000000000000..547c1957bf09b893fac7f40733449e3c
 +    expect(manager.getRun(later)?.status).toBe('running')
 +    expect(starts).toHaveBeenCalledTimes(expectedStarts)
 +    expect(world.processes.flatMap(p => p.prompts)).toEqual([])
++  },
++)
++
++test.each(['only tab', 'idle', 'confirm', 'cancel', 'no history'])(
++  'the split can restore and send its own draft after closing a past chat: %s', async action => {
++    world.canRead = true
++    const a = await openBot()
++    const sibling = action === 'only tab' ? undefined : await plus(a)
++    const shared = await plus(a)
++    const b = await openBot()
++    expect(b.shown).toBe(shared)
++    const manager = world.manager!
++    const stops = jest.spyOn(manager, 'stopRun')
++    const starts = jest.spyOn(manager, 'startAgentSession')
++    const saved = () => new OpenChatTabs(a.view.app, world.botId)
++    await type(a, 'X body')
++    const first = a.shown
++    const cancelled = action === 'cancel'
++    const empty = action === 'no history'
++    if (empty) {
++      await type(a, '')
++      await switchTo(a, sibling!)
++      world.openPane(false)
++      const side = world.pane!
++      await plus(side, 'Codex')
++      await type(side, 'side body')
++      world.closePane()
++      await world.pass(500)
++      expect(manager.getRun(first)).toBeUndefined()
++      expect(saved().ids).toContain(first)
++      a.tabs.find(tab => tab.id === first)!.button!.click()
++      await world.pass(500)
++      expect(a.shown).toBe(sibling)
++    } else {
++      await enter(a)
++      const busy = cancelled || action === 'confirm'
++      if (!busy) world.processes[0].reply()
++      await world.pass(500)
++      await b.view.choosePast()
++      expect(chooseFirst()).toBe(true)
++      await world.pass(500)
++      expect(b.shown).toBe(first)
++      expect(b.find('.ai-chat__user-text')?.textContent).toBe('X body')
++      await closeCurrent(b)
++      expect(Boolean(world.confirm)).toBe(busy)
++      if (busy) {
++        expect(ACTIONS[cancelled ? 'no' : 'yes'](world, b)).not.toBeNull()
++        await world.pass(500)
++      }
++      if (cancelled) {
++        expect(b.shown).toBe(first)
++        await switchTo(b, shared)
++      }
++      expect(a.shown).toBe(first)
++    }
++    expect(b.shown).toBe(shared)
++    expect(draft(b)).toEqual(['', []])
++    const kept = sibling ? [sibling] : []
++    if (cancelled) kept.push(first)
++    expect(saved().ids).toEqual(kept.length ? kept : [''])
++    await write(b, 'Y', true)
++    await type(b, 'Y body')
++    const later = b.shown
++    expectBotMessage(b, 'Y', false)
++    expect(saved().ids).toEqual([...kept, later])
++    expect(saved().active).toBe(cancelled ? first : sibling ?? later)
++    world.closePane()
++    const restored = await openBot()
++    expect(restored.tabs.map(tab => tab.id)).toEqual([...kept, later])
++    await switchTo(restored, later)
++    expectBotMessage(restored, 'Y', false)
++    const receiver = world.processes.find(client => client.session?.id === manager.getRun(later)?.sessionId)!
++    expect(manager.getRun(later)?.origin?.bot).toBe(BOT)
++    expect(receiver.isAlive).toBe(true)
++    expect(receiver.prompts).toHaveLength(0)
++    await enter(restored)
++    expect(receiver.prompts[0].slice(0, 2)).toEqual([
++      { type: 'text', text: 'Y body' },
++      { type: 'image', data: 'WQ==', mimeType: 'image/png' },
++    ])
++    expect(receiver.prompts).toHaveLength(1)
++    expect(world.processes.flatMap(client => client.prompts)).toHaveLength(empty ? 1 : 2)
++    expect(starts).toHaveBeenCalledTimes(empty ? 3 : 2)
++    expect(stops.mock.calls.map(call => call[0])).toEqual(cancelled ? [] : [first])
 +  },
 +)
 +
