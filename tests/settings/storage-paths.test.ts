@@ -1,7 +1,9 @@
-import { TFolder } from 'obsidian'
+import { TFile, TFolder } from 'obsidian'
+import { ensureRequiredFolders } from '@/app/serviceFactory'
 import { PathService } from '@/services/PathService'
-import type { TaskChuteSettings } from '@/types'
-import type { Plugin } from 'obsidian'
+import NavigationReviewController from '@/ui/navigation/NavigationReviewController'
+import type { TaskChutePluginLike, TaskChuteSettings } from '@/types'
+import type { Plugin, WorkspaceLeaf } from 'obsidian'
 
 /** Folders in the fake vault: path → number of things inside. */
 type Vault = Record<string, number>
@@ -19,20 +21,54 @@ afterEach(() => {
 
 function makePathService(settings: Partial<TaskChuteSettings>, vault: Vault = {}) {
   const saveSettings = jest.fn(() => Promise.resolve())
+  const createFolder = jest.fn((path: string) => {
+    vault[path] ??= 0
+    return Promise.resolve()
+  })
+  const create = jest.fn((path: string) =>
+    Promise.resolve(Object.assign(Object.create(TFile.prototype) as TFile, { path })),
+  )
   const plugin = {
     settings: settings as TaskChuteSettings,
     saveSettings,
     registerDomEvent(target: Window, type: string, handler: EventListener, capture = false) {
-      target.addEventListener(type, handler, capture)
-      listeners.push(() => target.removeEventListener(type, handler, capture))
+      const listener: EventListener = (event) => {
+        if ((event as Event & { __trusted?: boolean }).__trusted) {
+          handler(
+            new Proxy(event, {
+              get: (raw, prop) => (prop === 'isTrusted' ? true : Reflect.get(raw, prop, raw)),
+            }),
+          )
+          return
+        }
+        handler(event)
+      }
+      target.addEventListener(type, listener, capture)
+      listeners.push(() => target.removeEventListener(type, listener, capture))
     },
     app: {
       vault: {
         getAbstractFileByPath: (path: string) => (path in vault ? folder(vault[path]) : null),
+        createFolder,
+        create,
+        getMarkdownFiles: () => [],
+      },
+      workspace: {
+        layoutReady: true,
+        getLeaf: () => ({
+          openFile: jest.fn(() => Promise.resolve()),
+        }),
+        revealLeaf: jest.fn(() => Promise.resolve()),
       },
     },
-  } as unknown as Plugin & { settings: TaskChuteSettings }
-  return { pm: new PathService(plugin), settings: settings as TaskChuteSettings, saveSettings }
+  } as unknown as Plugin & { settings: TaskChuteSettings; saveSettings?: () => Promise<void>; pathManager?: PathService }
+  const pm = new PathService(plugin)
+  plugin.pathManager = pm
+  return { pm, plugin, settings: settings as TaskChuteSettings, saveSettings, createFolder, create }
+}
+
+function trustedInput(type: 'keydown' | 'pointerdown'): Event {
+  return Object.assign(new Event(type, { bubbles: true }), { __trusted: true })
 }
 
 describe('PathService: where TaskChute keeps its folders', () => {
@@ -139,6 +175,49 @@ describe('PathService: where TaskChute keeps its folders', () => {
       expect(saveSettings).toHaveBeenCalledTimes(1)
     })
 
+    test('trusted keydown or pointerdown after beforeunload never restarts a folder save', async () => {
+      for (const inputType of ['keydown', 'pointerdown'] as const) {
+        const scheduled = makePathService({}, { 'TaskChute/Review': 1 })
+        scheduled.pm.getReviewDataPath()
+        window.dispatchEvent(new Event('beforeunload'))
+        window.dispatchEvent(trustedInput(inputType))
+        await jest.runOnlyPendingTimersAsync()
+        expect(scheduled.saveSettings).not.toHaveBeenCalled()
+        scheduled.pm.dispose()
+
+        const direct = makePathService({}, { 'TaskChute/Review': 1 })
+        direct.pm.getReviewDataPath()
+        window.dispatchEvent(new Event('beforeunload'))
+        window.dispatchEvent(trustedInput(inputType))
+        await direct.pm.flushRememberedFolderNames()
+        expect(direct.saveSettings).not.toHaveBeenCalled()
+        direct.pm.dispose()
+      }
+    })
+
+    test('a manual settings save after beforeunload keeps 37 minutes and does not save twice on pageshow', async () => {
+      const { pm, plugin, settings, saveSettings } = makePathService(
+        { defaultReminderMinutes: 5 },
+        { 'TaskChute/Review': 1 },
+      )
+      pm.getReviewDataPath()
+      window.dispatchEvent(new Event('beforeunload'))
+      await jest.runOnlyPendingTimersAsync()
+      expect(saveSettings).not.toHaveBeenCalled()
+
+      settings.defaultReminderMinutes = 37
+      await plugin.saveSettings!()
+      expect(settings.defaultReminderMinutes).toBe(37)
+      expect(settings.folderNames).toEqual({ review: 'Review' })
+      expect(saveSettings).toHaveBeenCalledTimes(1)
+
+      window.dispatchEvent(new Event('pageshow'))
+      await jest.runOnlyPendingTimersAsync()
+      await pm.flushRememberedFolderNames()
+      expect(settings.defaultReminderMinutes).toBe(37)
+      expect(saveSettings).toHaveBeenCalledTimes(1)
+    })
+
     test('another window unloading does not block a main-window save', async () => {
       const { pm, saveSettings } = makePathService({}, { 'TaskChute/Task': 1 })
       pm.getTaskFolderPath()
@@ -191,5 +270,65 @@ describe('PathService: where TaskChute keeps its folders', () => {
   test('with no project folder chosen, nothing is reported as chosen', () => {
     const { pm } = makePathService({ projectsFolder: null })
     expect(pm.getChosenProjectFolderPath()).toBeNull()
+  })
+
+  describe('holding when both singular and plural folders hold files', () => {
+    afterEach(() => {
+      document.body.innerHTML = ''
+    })
+
+    test('when both Review and Reviews hold notes and none is saved, holds writes and settings until chosen', async () => {
+      const { pm, plugin, settings, saveSettings, create } = makePathService(
+        {},
+        {
+          'TaskChute/Tasks': 1,
+          'TaskChute/Logs': 1,
+          'TaskChute/Review': 1,
+          'TaskChute/Reviews': 1,
+        },
+      )
+
+      const controller = new NavigationReviewController({
+        app: plugin.app,
+        plugin: plugin as unknown as TaskChutePluginLike,
+        leaf: {} as WorkspaceLeaf,
+        navigationState: { selectedSection: null, isOpen: true },
+        getCurrentDateString: () => '2026-12-28',
+      })
+
+      await ensureRequiredFolders(pm)
+      saveSettings.mockClear()
+
+      // First attempt: user dismisses the choice modal with Cancel -> zero writes, zero saves, still held.
+      const firstOpen = controller.showReviewSection()
+      await Promise.resolve()
+      await Promise.resolve()
+      const firstModal = document.querySelector('.modal-container')
+      expect(create).not.toHaveBeenCalled()
+      expect(settings.folderNames?.review).toBeUndefined()
+      expect(firstModal).not.toBeNull()
+      expect(saveSettings).not.toHaveBeenCalled()
+      ;(firstModal!.querySelector('button.mod-cancel') as HTMLButtonElement).click()
+      await firstOpen
+      expect(create).not.toHaveBeenCalled()
+      expect(saveSettings).not.toHaveBeenCalled()
+      expect(settings.folderNames?.review).toBeUndefined()
+
+      // Second attempt: user chooses TaskChute/Review -> saved once and written only to TaskChute/Review.
+      const secondOpen = controller.showReviewSection()
+      await Promise.resolve()
+      const secondModal = document.querySelector('.modal-container')
+      expect(secondModal).not.toBeNull()
+      const chooseSingular = secondModal!.querySelector('button[data-folder-choice="Review"]') as HTMLButtonElement
+      expect(chooseSingular?.textContent).toBe('TaskChute/Review')
+      chooseSingular.click()
+      await secondOpen
+
+      expect(settings.folderNames?.review).toBe('Review')
+      expect(saveSettings).toHaveBeenCalledTimes(1)
+      expect(create).toHaveBeenCalledTimes(1)
+      expect(create).toHaveBeenCalledWith('TaskChute/Review/Review - 2026-12-28.md', '')
+      expect(pm.getReviewDataPath()).toBe('TaskChute/Review')
+    })
   })
 })
