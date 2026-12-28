@@ -10,24 +10,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        revision: [d4b5497707b1baca0027521d8e4e7c93fc990918, 5b4cbebff9ef32ae7df50e613bd31f65f943b010]
+        revision: [45f49c3988bc62f7d8c0eec2d6ed5b755f0b40d7]
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ matrix.revision }}
           persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          ref: 45f49c3988bc62f7d8c0eec2d6ed5b755f0b40d7
-          path: probe
-          sparse-checkout: tests/e2e/specs/ai-pane
-          persist-credentials: false
-      - name: Copy the probe only
-        run: |
-          git rev-parse HEAD
-          cp probe/tests/e2e/specs/ai-pane/fit-tabs-over-chat.spec.ts tests/e2e/specs/ai-pane/fit-tabs-over-chat.spec.ts
-          test -s tests/e2e/specs/ai-pane/fit-tabs-over-chat.spec.ts
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
