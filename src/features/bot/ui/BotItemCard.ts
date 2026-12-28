@@ -26,33 +26,50 @@ export function itemRowTimestamp(item: BotItem, now: Date): string {
   return item.changedAt > 0 ? dayAndClock(new Date(item.changedAt), now) : ''
 }
 
-/** Redraw only the body so the editor keeps its selection and IME composition. */
+interface ReplyState {
+  draft?: { text: string }
+  saving?: { refresh: () => void }
+  lastChoice?: { option: string; at: number }
+}
+
+// BotView recreates the side panel on tab and Bot changes, but the main element
+// lives for exactly one opening of the view.
+const repliesByView = new WeakMap<Element, Map<string, ReplyState>>()
+
 export class BotItemCard {
-  private readonly drafts = new Map<string, string>()
-  private mounted: { id: string; body: HTMLElement } | null = null
-  private readonly saving = new Set<string>()
-  private lastChoice: { itemId: string; option: string; at: number } | null = null
+  private readonly replies: Map<string, ReplyState>
+  private mounted: { state: ReplyState; body: HTMLElement } | null = null
 
   constructor(
     private readonly parent: HTMLElement,
     private readonly callbacks: BotItemCardCallbacks,
-  ) {}
+  ) {
+    const view = parent.closest('.bot-view__main') ?? parent
+    this.replies = repliesByView.get(view) ?? new Map<string, ReplyState>()
+    repliesByView.set(view, this.replies)
+  }
 
   draw(item: BotItem, now: Date): void {
-    if (this.mounted?.id === item.itemId) {
+    const key = JSON.stringify([item.bot, item.itemId])
+    let state = this.replies.get(key)
+    if (!state) {
+      state = {}
+      this.replies.set(key, state)
+    }
+    if (this.mounted?.state === state) {
       const { body } = this.mounted
       const restored = this.captureBodyFocus(body)
       body.empty()
-      this.drawBody(body, item, now)
+      this.drawBody(body, item, now, state)
       this.restoreBodyFocus(body, restored)
       return
     }
     this.parent.empty()
     const root = this.parent.createDiv({ cls: 'tc-bot-item-card', attr: { 'data-item': item.itemId } })
     const body = root.createDiv({ cls: 'tc-bot-item-card__body' })
-    this.mounted = { id: item.itemId, body }
-    this.drawBody(body, item, now)
-    this.drawComposer(root, item.itemId)
+    this.mounted = { state, body }
+    this.drawBody(body, item, now, state)
+    this.drawComposer(root, item.itemId, state)
     body.querySelector<HTMLElement>('.tc-bot-item-card__back')?.focus()
   }
 
@@ -60,75 +77,71 @@ export class BotItemCard {
     this.mounted = null
   }
 
-  private drawComposer(root: HTMLElement, itemId: string): void {
+  private drawComposer(root: HTMLElement, itemId: string, state: ReplyState): void {
     const composer = root.createDiv({ cls: 'tc-bot-item-card__composer' })
     const placeholder = t('bot.item.placeholder', 'Write a reply…')
     const input = composer.createEl('textarea', {
       cls: 'tc-bot-item-card__input',
       attr: { rows: '2', placeholder, 'aria-label': placeholder },
     })
-    input.value = this.drafts.get(itemId) ?? ''
+    input.value = state.draft?.text ?? ''
     const actions = composer.createDiv({ cls: 'tc-bot-item-card__composer-actions' })
-    const send = textButton(actions, t('bot.item.send', 'Send'), () => void submit(), 'tc-bot-item-card__send mod-cta')
-    const update = () => {
-      if (input.value === '') this.drafts.delete(itemId)
-      else this.drafts.set(itemId, input.value)
-      send.disabled = input.value.trim() === '' || this.saving.has(itemId)
-    }
-    const submit = async () => {
-      if (send.disabled) return
+    const submit = () => {
+      if (send.disabled || !state.draft) return
       input.focus()
-      const text = input.value
-      const saved = await this.answer(itemId, text)
-      if (saved && this.drafts.get(itemId) === text) this.drafts.delete(itemId)
-      if (this.mounted?.id !== itemId) return
-      const current = this.parent.querySelector('textarea')
-      if (current && saved && current.value === text) current.value = ''
-      current?.dispatchEvent(new Event('input'))
+      void this.answer(itemId, state, state.draft.text, state.draft)
     }
-    update()
-    input.addEventListener('input', update)
+    const send = textButton(actions, t('bot.item.send', 'Send'), submit, 'tc-bot-item-card__send mod-cta')
+    if (state.saving) state.saving.refresh = () => this.refresh(state)
+    this.refresh(state)
+    input.addEventListener('input', () => {
+      state.draft = input.value ? { text: input.value } : undefined
+      send.disabled = !input.value.trim() || !!state.saving
+    })
     input.addEventListener('keydown', (event) => {
       if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return
       event.preventDefault()
-      void submit()
+      submit()
     })
   }
 
-  private async choose(itemId: string, option: string): Promise<void> {
-    const last = this.lastChoice
+  private async choose(itemId: string, state: ReplyState, option: string): Promise<void> {
+    const last = state.lastChoice
     const at = window.performance.now()
-    if (last?.itemId === itemId && last.option === option && at - last.at < 500) return
-    if (this.saving.has(itemId)) return
-    this.lastChoice = { itemId, option, at }
-    if (!(await this.answer(itemId, option))) this.lastChoice = null
+    if (state.saving || (last?.option === option && at - last.at < 500)) return
+    state.lastChoice = { option, at }
+    if (!(await this.answer(itemId, state, option))) state.lastChoice = undefined
   }
 
-  private updateButtons(itemId: string): void {
-    if (this.mounted?.id !== itemId) return
-    const saving = this.saving.has(itemId)
+  private refresh(state: ReplyState): void {
+    if (this.mounted?.state !== state) return
+    const input = this.parent.querySelector('textarea')
+    if (input && !state.draft) input.value = ''
     this.parent.querySelectorAll<HTMLButtonElement>('.tc-bot-item-card__option').forEach((button) => {
-      button.disabled = saving
+      button.disabled = !!state.saving
     })
     const send = this.parent.querySelector<HTMLButtonElement>('.tc-bot-item-card__send')
-    if (send) send.disabled = saving || !this.drafts.get(itemId)?.trim()
+    if (send) send.disabled = !!state.saving || !state.draft?.text.trim()
   }
 
-  private async answer(itemId: string, text: string): Promise<boolean> {
-    if (this.saving.has(itemId)) return false
-    this.saving.add(itemId)
+  private async answer(itemId: string, state: ReplyState, text: string, submitted?: ReplyState['draft']): Promise<boolean> {
+    if (state.saving) return false
+    state.saving = { refresh: () => this.refresh(state) }
     if (this.mounted?.body.contains(this.parent.ownerDocument.activeElement)) this.parent.querySelector('textarea')?.focus({ preventScroll: true })
-    this.updateButtons(itemId)
+    this.refresh(state)
     try {
       await this.callbacks.onAnswer(itemId, text)
+      // Retyping the same words during the save also creates a new draft.
+      if (submitted && state.draft === submitted) state.draft = undefined
       return true
     } catch (error) {
       console.error('[Bot] Could not save', error)
       new Notice(t('bot.saveFailed', 'Could not save it.'))
       return false
     } finally {
-      this.saving.delete(itemId)
-      this.updateButtons(itemId)
+      const { refresh } = state.saving
+      state.saving = undefined
+      refresh()
     }
   }
 
@@ -152,7 +165,7 @@ export class BotItemCard {
       ?.focus({ preventScroll: true })
   }
 
-  private drawBody(body: HTMLElement, item: BotItem, now: Date): void {
+  private drawBody(body: HTMLElement, item: BotItem, now: Date, state: ReplyState): void {
     const top = body.createDiv({ cls: 'tc-bot-item-card__top' })
     const back = iconTextButton(top, 'arrow-left', t('bot.item.back', 'Home'), () => this.callbacks.onBack())
     back.addClass('tc-bot-item-card__back')
@@ -169,8 +182,8 @@ export class BotItemCard {
         const isChosen = item.exchanges.length > 0 && item.answer === option
         const isPrimary = item.status === 'needs_you' && index === 0
         const cls = ['tc-bot-item-card__option', isPrimary ? 'mod-cta' : '', isChosen ? 'is-chosen' : ''].filter(Boolean).join(' ')
-        const button = textButton(optionsEl, option, () => void this.choose(item.itemId, option), cls)
-        button.disabled = this.saving.has(item.itemId)
+        const button = textButton(optionsEl, option, () => void this.choose(item.itemId, state, option), cls)
+        button.disabled = !!state.saving
         button.dataset.optionIndex = String(index)
         if (isChosen) button.setAttr('aria-pressed', 'true')
       })
