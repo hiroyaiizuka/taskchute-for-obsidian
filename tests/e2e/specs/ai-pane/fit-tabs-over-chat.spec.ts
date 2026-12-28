@@ -32,13 +32,20 @@ test.describe("Open several chats beside the chat list", () => {
       await expect(chat.locator(".ai-chat__reply")).toHaveText("The outline is ready.")
     }
     const selected = tabs.locator(".ai-chat__open-tab.is-active")
+    await pane.evaluate(async (el) => {
+      const marker = document.createComment("pane")
+      el.replaceWith(marker)
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+      marker.replaceWith(el)
+    })
+    await expect(pane).toBeVisible()
     for (const width of [645, 630, 680]) {
       await resize(width)
       await expect(pane).toHaveCSS("width", width + "px")
       if (width < 640) await expect(list).toBeHidden()
       else await expect(list).toBeVisible()
       await expect(selected).toHaveText("Launch")
-      await expect(selected).toBeInViewport({ ratio: 1 })
+      await expect.soft(selected).toBeInViewport({ ratio: 1, timeout: 1500 })
       await expect(chat.locator(".ai-chat__user-text")).toHaveText("Launch")
     }
     await pane.screenshot({ path: testInfo.outputPath("chats.png") })
@@ -61,6 +68,7 @@ test.describe("Open several chats beside the chat list", () => {
 
     await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
     await expect(chat).toBeHidden()
+    await expect.soft(pane.locator(".ai-chat__back")).toBeHidden({ timeout: 1000 })
     expect(await bounds(list)).toEqual(sidebar)
     expect((await bounds(tabs)).left).toBe(sidebar.right)
     await tabs.getByRole("tab").last().click()

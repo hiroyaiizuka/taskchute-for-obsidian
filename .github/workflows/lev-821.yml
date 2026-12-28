@@ -6,97 +6,36 @@ permissions:
   contents: read
 jobs:
   chat:
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: [e19bf9cbbaddb3b996b490a79edf044ec0508c47]
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: e19bf9cbbaddb3b996b490a79edf044ec0508c47
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.revision }}
+          path: app
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
       - run: npm ci
+        working-directory: app
       - name: Build and check selected cases
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = e19bf9cbbaddb3b996b490a79edf044ec0508c47
+          cp tests/e2e/specs/ai-pane/fit-tabs-over-chat.spec.ts app/tests/e2e/specs/ai-pane/fit-tabs-over-chat.spec.ts
+          cd app
+          git rev-parse HEAD
           npm run build
           export HOME="$(mktemp -d)"
           node -e 'if (require("node:os").homedir() !== process.env.HOME) process.exit(1)'
-          targets=(
-            specs/ai-pane/fit-tabs-over-chat.spec.ts
-            specs/ai-pane/chat-with-ai.spec.ts
-            specs/ai-pane/resume-past-session.spec.ts
-            specs/ai-pane/terminal-tabs.spec.ts
-            specs/ai-pane/chat-density.spec.ts
-            specs/bots/chat-density.spec.ts
-            specs/bots/bot-header.spec.ts
-            --grep 'tabs and the new button stay above|narrow, the pane shows|Send and Stop stay equally|a past chat opens to be read|chat tabs start at the top|compact project rows and bot chat tabs|a long chat name fits|a command of a Bot in the middle'
-          )
-          npm run test:e2e -- "${targets[@]}" --list --reporter=list | tee cases.txt
-          grep -F 'fit-tabs-over-chat.spec.ts:' cases.txt
-          grep -F 'Total: 8 tests in 7 files' cases.txt
-          TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e -- "${targets[@]}" --reporter=list
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: results
-          retention-days: 5
-          path: |
-            cases.txt
-            e2e-results/output/*/chats.png
-            e2e-results/output/*/error-context.md
-            e2e-results/output/*/attachments/screenshot*.png
-      - name: Capture chat and terminal clicks
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = e19bf9cbbaddb3b996b490a79edf044ec0508c47
-          export HOME="$(mktemp -d)"
-          node -e 'if (require("node:os").homedir() !== process.env.HOME) process.exit(1)'
-          node --input-type=module <<'JS'
-          import fs from 'node:fs'
-          const spec = 'tests/e2e/specs/ai-pane/fit-tabs-over-chat.spec.ts'
-          const original = fs.readFileSync(spec, 'utf8')
-          const frames = `
-              const snap = (n: number) => pane.screenshot({ path: testInfo.outputPath("frame-" + n + ".png") })
-              const press = async (target: typeof pane, n: number) => {
-                await target.hover()
-                const box = (await target.boundingBox())!
-                const x = box.x + box.width / 2
-                const y = box.y + box.height / 2
-                await page.mouse.move(x, y)
-                await snap(n)
-                await page.evaluate(({ x, y }) => {
-                  const dot = document.createElement("div")
-                  dot.id = "pointer-mark"
-                  dot.style.cssText = "position:fixed;z-index:2147483647;width:26px;height:26px;pointer-events:none;border:3px solid #dc4c2c;background:#ff6e4222;border-radius:50%;transform:translate(-50%,-50%)"
-                  dot.style.left = x + "px"
-                  dot.style.top = y + "px"
-                  document.body.append(dot)
-                }, { x, y })
-                await page.mouse.down()
-                await snap(n + 1)
-                await page.mouse.up()
-                await page.evaluate(() => document.getElementById("pointer-mark")?.remove())
-              }
-              await press(add, 1)
-              const menu = page.locator(".menu-item", { hasText: "New terminal" })
-              await expect(menu).toBeVisible()
-              await snap(3)
-              await press(menu, 4)
-          `
-          const start = original.lastIndexOf('    await add.click()')
-          const end = original.indexOf('    const terminal =', start)
-          if (start < 0 || end < start) throw Error('Unexpected test')
-          const capture = (original.slice(0, start) + frames + original.slice(end))
-            .replace('await tabs.getByRole("tab").first().click()', `await expect(terminal.locator(".xterm-rows")).toContainText(/\\S/)
-              await snap(6)
-              await press(tabs.getByRole("tab").first(), 7)`)
-            .replace('toHaveText(topics[0])', 'toHaveText(topics[0])\n    await snap(9)')
-          fs.writeFileSync(spec, capture.replace('await expect(chat).toBeHidden()', 'await expect(chat).toBeHidden()\n    await pane.screenshot({ path: testInfo.outputPath("frame-history.png") })'))
-          JS
           targets=(specs/ai-pane/fit-tabs-over-chat.spec.ts)
           npm run test:e2e -- "${targets[@]}" --list --reporter=list | tee cases.txt
           grep -F 'fit-tabs-over-chat.spec.ts:' cases.txt
@@ -105,11 +44,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: operation
+          name: chat-tabs-${{ matrix.revision }}
           retention-days: 5
           path: |
-            cases.txt
-            e2e-results/output/*/chats.png
-            e2e-results/output/*/frame-*.png
-            e2e-results/output/*/error-context.md
-            e2e-results/output/*/attachments/screenshot*.png
+            app/cases.txt
+            app/e2e-results/output/*/*.png
+            app/e2e-results/output/*/error-context.md
