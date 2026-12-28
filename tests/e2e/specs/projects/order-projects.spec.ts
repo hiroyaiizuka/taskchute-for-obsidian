@@ -60,25 +60,61 @@ test("drag and keyboard moves persist across renaming and reopening, while searc
   const { page } = obsidian
   const groups = await openLists(page, home!)
   const handle = grip(page, "Podcast")
+  page.on("pageerror", error => console.log("TRACE exception", error.message, error.stack?.slice(0, 400)))
+  page.on("console", msg => {
+    if (msg.text().startsWith("TRACE") || msg.type() === "error") console.log(msg.text().slice(0, 550))
+  })
+  await handle.evaluate((el) => {
+    const parent = el.closest(".bot-view__rows")!
+    const row = el.closest(".bot-view__row")!
+    const log = (event: string) => {
+      const now = parent.querySelector('[data-project="Projects/Podcast.md"]')
+      console.log("TRACE", Math.round(performance.now()), event, "original", el.isConnected, row.className, "current", now?.className, "same", row === now)
+    }
+    log("start")
+    new MutationObserver(() => log("children changed")).observe(parent,{childList:true})
+    new MutationObserver(() => log("original class")).observe(row,{attributes:true,attributeFilter:["class"]})
+    for (const type of ["pointerdown","gotpointercapture","lostpointercapture","pointermove","pointerup","pointercancel","touchstart","touchend","touchcancel","contextmenu"]) {
+      document.addEventListener(type, (event) => {
+        const e = event as PointerEvent
+        const hit = document.elementFromPoint(e.clientX || 0, e.clientY || 0)
+        log([type,e.pointerType,e.isPrimary,e.button,e.clientX,e.clientY,(e.target as Element)?.tagName,(e.target as Element)?.closest?.("button")?.className,"hit",hit?.closest("button")?.className,hit?.closest("[data-project]")?.getAttribute("data-project")].join(" "))
+        if (type === "pointerup" || type === "pointermove") {
+          const r = hit?.closest("[data-project]")
+          console.log("TRACE dest",r?.outerHTML.slice(0,95),r?.parentElement === parent, r instanceof HTMLElement, parent.querySelector(".tc-project-order-moving")?.getAttribute("data-project"))
+        }
+        if (e.type === "pointerdown") {
+          for (const ms of [0,100,350,450,600]) window.setTimeout(()=>log("post-down "+ms+" capture "+el.hasPointerCapture(e.pointerId)),ms)
+        }
+      },true)
+    }
+  })
   await handle.hover()
   await expect(handle).toHaveCSS("opacity", "1")
+  await checkGrip(handle)
   const frame = (n: number) => page.screenshot({ path: info.outputPath(`move-${n}.png`) })
   await frame(0)
   const start = await center(handle)
   const end = await center(grip(page, "Course site"))
   await page.mouse.move(start.x, start.y)
   await page.mouse.down()
+  await createNotes(page, { "Notes/Update during drag.md": note })
   for (let i = 1; i <= 5; i++) {
     await page.mouse.move(start.x, start.y + (end.y - start.y) * i / 5)
     await frame(i)
   }
   await page.mouse.up()
+  console.log("TRACE after", await order(page), (await stored(page)).projectOrder)
   const moved = ["Workshop", "Podcast", "Course site", "Newsletter"].map(pathOf)
   await expect.poll(() => order(page)).toEqual(moved)
   await expect(groups).toHaveText(["📁 Podcast", "📁 Course site"])
   await expect.poll(async () => (await stored(page)).projectOrder).toEqual(moved)
   await expect(handle).toBeFocused()
   await frame(6)
+  const previous = await handle.elementHandle()
+  await createNotes(page, { "Notes/Update while focused.md": note })
+  await expect.poll(() => previous.evaluate((el) => el.isConnected)).toBe(false)
+  await expect(handle).toBeFocused()
   await page.keyboard.press("ArrowUp")
   expect(await order(page)).toEqual(moved)
   await page.keyboard.press("ArrowDown")
@@ -110,7 +146,19 @@ test("drag and keyboard moves persist across renaming and reopening, while searc
   await expect.poll(() => order(page)).toEqual([keyed[0], pathOf("Zoo"), ...keyed.slice(1)])
   expect((await stored(page)).projectOrder).toEqual(keyed)
   expect((await stored(page)).pinnedProjects).toEqual([keyed[0]])
+  await botView(page).getByRole("button", { name: "Create a project", exact: true }).click()
+  const modal = page.locator(".modal.project-edit-modal")
+  await modal.locator(".project-edit-title").fill("Travel")
+  await modal.getByRole("button", { name: "Create", exact: true }).click()
+  await expect.poll(() => order(page)).toEqual([keyed[0], pathOf("Travel"), pathOf("Zoo"), ...keyed.slice(1)])
 })
+
+async function checkGrip(handle: Locator) {
+  expect(await handle.evaluate((el) => {
+    const rect = el.getBoundingClientRect()
+    return el.contains(document.elementFromPoint(rect.right - 2, rect.top + rect.height / 2))
+  })).toBe(true)
+}
 
 function center(locator: Locator) {
   return locator.evaluate((el) => {
@@ -139,11 +187,15 @@ test("a phone grip needs a long press and then moves the project", async ({ obsi
   const handle = grip(page, "Podcast")
   await expect(handle).toHaveCSS("opacity", "1")
   await handle.click({ trial: true })
+  await checkGrip(handle)
   const from = await center(handle)
   const to = await center(grip(page, "Course site"))
   for (const hold of [false, true]) {
     await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [from] })
-    if (hold) await expect(rows(page).last()).toHaveClass(/tc-project-order-moving/)
+    if (hold) {
+      await createNotes(page, { "Notes/Update during touch.md": note })
+      await expect(rows(page).last()).toHaveClass(/tc-project-order-moving/)
+    }
     await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [to] })
     await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
     const expected = hold ? ["Podcast", "Course site"] : ["Course site", "Podcast"]

@@ -12384,7 +12384,7 @@ button.goals-view__to-tree:hover {
 .bot-view__row > button.tc-project-order-handle {
   flex: 0 0 22px;
   height: 26px;
-  margin-inline-end: -14px;
+  margin-inline-end: -6px;
   padding: 0;
   border: none;
   background: none;
@@ -12397,12 +12397,12 @@ button.goals-view__to-tree:hover {
   user-select: none;
 }
 
-.bot-view__row:is(:hover, :focus-within) > button.tc-project-order-handle,
-.is-mobile .bot-view__row > button.tc-project-order-handle {
+.bot-view__row:is(:hover, :focus-within) > button.tc-project-order-handle {
   opacity: 1;
 }
 
 .is-mobile .bot-view__row > button.tc-project-order-handle {
+  opacity: 1;
   flex-basis: 34px;
   height: 36px;
 }

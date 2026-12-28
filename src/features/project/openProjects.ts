@@ -1,16 +1,28 @@
 import { type Component, TFile, normalizePath, type App } from 'obsidian'
 import type { PathManagerLike, TaskChutePluginLike } from '@/types'
-import { listFilesInFolder } from '@/utils/vaultFiles'
+import { isFileInFolder, listFilesInFolder } from '@/utils/vaultFiles'
 import { isProjectInstructionsFrontmatter } from './instructions/ProjectInstructionsConfig'
 
 type PinnedPlugin = Pick<TaskChutePluginLike, 'settings' | 'saveSettings'>
 type OrderSettings = Pick<TaskChutePluginLike['settings'], 'projectOrder' | 'pinnedProjects'>
 
-const projectLists = new WeakMap<App, { plugin: PinnedPlugin; listeners: Set<() => void> }>()
+const projectLists = new WeakMap<App, { plugin: TaskChutePluginLike; listeners: Set<() => void> }>()
 
 export function chatProjectComparator(app: App): ((a: string, b: string) => number) | undefined {
   const source = projectLists.get(app)
-  return source && projectComparator(source.plugin.settings)
+  if (!source) return undefined
+  const compare = projectComparator(source.plugin.settings)
+  const folder = source.plugin.pathManager.getProjectFolderPath()
+  const open = new Map<string, boolean>()
+  const inList = (path: string): boolean => {
+    const cached = open.get(path)
+    if (cached !== undefined) return cached
+    const file = app.vault.getFileByPath(path)
+    const shown = !!file && isFileInFolder(file, folder, { markdownOnly: true }) && isOpenProject(app, file)
+    open.set(path, shown)
+    return shown
+  }
+  return (a, b) => Number(inList(b)) - Number(inList(a)) || compare(a, b)
 }
 
 export function onProjectOrderChange(app: App, listener: () => void): () => void {
@@ -184,11 +196,13 @@ export function listOpenProjects(
 ): TFile[] {
   const folder = pathManager.getProjectFolderPath()
   if (!folder) return []
-  const open = listFilesInFolder(app, folder, { markdownOnly: true }).filter((file) => {
-    const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter
-    if (isProjectInstructionsFrontmatter(frontmatter)) return false
-    const status: unknown = frontmatter?.status
-    return typeof status !== 'string' || !['done', 'completed'].includes(status.trim().toLowerCase())
-  })
+  const open = listFilesInFolder(app, folder, { markdownOnly: true }).filter((file) => isOpenProject(app, file))
   return sortProjectsWithPinnedFirst(open, pinnedPaths)
+}
+
+function isOpenProject(app: Pick<App, 'metadataCache'>, file: TFile): boolean {
+  const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter
+  if (isProjectInstructionsFrontmatter(frontmatter)) return false
+  const status: unknown = frontmatter?.status
+  return typeof status !== 'string' || !['done', 'completed'].includes(status.trim().toLowerCase())
 }

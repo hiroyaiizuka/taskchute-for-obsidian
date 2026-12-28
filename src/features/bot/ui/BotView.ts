@@ -76,6 +76,7 @@ export class BotView extends ItemView {
   private tab: BotTab = 'home'
   private isWide = true
   private query = ''
+  private projectDrag: 'idle' | 'held' | 'redraw' = 'idle'
   private bodyEl!: HTMLElement
   private listEl!: HTMLElement
   private rowsEl!: HTMLElement
@@ -280,8 +281,13 @@ export class BotView extends ItemView {
   }
 
   private drawList(): void {
+    if (this.projectDrag !== 'idle') {
+      this.projectDrag = 'redraw'
+      return
+    }
     const { store } = this.service
     const el = this.rowsEl
+    const focused = el.querySelector('.tc-project-order-handle:focus')?.parentElement?.dataset.project
     const shown = this.projectPath === null ? this.shownBot()?.id : undefined
     el.empty()
     this.heading(el, t('bot.title', 'Bot'), t('bot.create.title', 'Create a bot'), () => this.createBot())
@@ -297,6 +303,11 @@ export class BotView extends ItemView {
         this.showProject(file.path)
       }),
     )
+    const setHeld = (held: boolean): void => {
+      const redraw = this.projectDrag === 'redraw'
+      this.projectDrag = held ? 'held' : 'idle'
+      if (!held && redraw) this.drawList()
+    }
     const compare = projectComparator(this.plugin.settings)
     const projects = listOpenProjects(this.app, this.plugin.pathManager).sort((a, b) => compare(a.path, b.path))
     for (const file of projects) {
@@ -315,7 +326,7 @@ export class BotView extends ItemView {
       }
       if (!this.query) {
         const path = file.path
-        projectOrderHandle(row, name, (target) => {
+        const handle = projectOrderHandle(row, name, setHeld, (target) => {
           if (this.query || row.parentElement !== this.rowsEl) return
           const paths = listOpenProjects(this.app, this.plugin.pathManager).map((project) => project.path)
           const next = moveProject(this.plugin.settings, paths, path, target)
@@ -324,9 +335,8 @@ export class BotView extends ItemView {
           this.save(this.plugin.saveSettings())
           notifyProjectOrderChange(this.app)
           this.drawList()
-          const moved = Array.from(el.querySelectorAll<HTMLElement>('[data-project]')).find((item) => item.dataset.project === path)
-          moved?.querySelector<HTMLElement>('.tc-project-order-handle')?.focus()
         })
+        if (focused === path) handle.focus()
       }
       this.menuButton(row, () => this.projectMenu(file, name, pinned))
     }

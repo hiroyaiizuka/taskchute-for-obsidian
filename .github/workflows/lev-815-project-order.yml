@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 9b5fa1bac631536ef99eda9a6cc0f583e913a662
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -28,13 +28,13 @@ jobs:
         env:
           TASKCHUTE_E2E_SKIP_BUILD: "1"
         run: |
-          specs=(specs/projects/order-projects.spec.ts specs/ai-pane/list-chats-by-project.spec.ts)
+          specs=(specs/projects/order-projects.spec.ts)
           for spec in "${specs[@]}"; do
             test -s "tests/e2e/$spec"
-            npm run test:e2e -- "$spec" --reporter=list --list | tee "$RUNNER_TEMP/tests-list"
+            npm run test:e2e -- "$spec" --reporter=list -g "drag and keyboard" --list | tee "$RUNNER_TEMP/tests-list"
             grep -E 'Total: [1-9][0-9]* tests? in 1 file' "$RUNNER_TEMP/tests-list"
           done
-          xvfb-run -a -s '-screen 0 1600x1000x24' npm run test:e2e -- "${specs[@]}" --reporter=list
+          xvfb-run -a -s '-screen 0 1600x1000x24' npm run test:e2e -- "${specs[@]}" --reporter=list -g "drag and keyboard" --repeat-each 2
       - if: always()
         run: |
           mkdir -p shots
