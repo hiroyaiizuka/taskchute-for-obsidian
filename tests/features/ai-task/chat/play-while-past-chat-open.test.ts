@@ -4,6 +4,7 @@ import { claudeSessions } from '@/features/ai-task/sessions/claudeSessions'
 import { SessionArchiveStore } from '@/features/ai-task/sessions/SessionArchiveStore'
 import type { ChatComposer } from '@/features/ai-task/ui/chat/ChatComposer'
 import type { ChatViewHost } from '@/features/ai-task/ui/chat/ChatView'
+import { RunningTasksService } from '@/features/core/services/RunningTasksService'
 import { resumeChatTask } from '@/features/goal/resumeSessionTask'
 import { VIEW_TYPE_AI_CHAT } from '@/types'
 import { flush, type Window } from '../aiRunTurnsHarness'
@@ -95,6 +96,108 @@ async function refused(reason: string, task = REPORT) {
   expect(reveal).toHaveBeenCalledWith({ view: pane.view })
   expect(pane.screen).toBe('chat Report')
 }
+
+test('sending after a reload before the session id arrives recovers the original timer', async () => {
+  const { app } = days
+  jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementationOnce(() => new Promise(() => undefined))
+  await app.play(REPORT)
+  const [run] = days.live()
+  expect(run.sessionId).toBeUndefined()
+  await days.reopen(5)
+  const cut = app.manager.getRun(run.id)
+  expect(cut?.status).toBe('interrupted')
+  pane.manager = app.manager
+  pane.view.onAiTaskSettingsChanged()
+  const { workspace } = app.vault.app
+  const leaves = workspace.getLeavesOfType.bind(workspace)
+  Object.assign(workspace, { getLeavesOfType: (type: string) => type === VIEW_TYPE_AI_CHAT ? [{ view: pane.view }] : leaves(type) })
+  await pane.openRun(run.id)
+  await pane.send('Recover')
+  await flush()
+  expect(days.live().map((record) => record.instanceId)).toEqual([run.instanceId])
+  expect(days.timers()).toEqual(['Report 16 09:00'])
+  expect(pane.input.value).toBe('')
+  expect(days.chat().queue.map((draft) => draft.text)).toContain('Recover')
+})
+
+test('▶ keeps yesterday’s ordinary draft while starting today’s AI', async () => {
+  await days.app.play(REPORT)
+  await days.leave('after the reply')
+  const [old] = days.live()
+  pane.write('Yesterday')
+  await days.nextDay()
+  await days.app.play(REPORT)
+  expect(days.timers()).toEqual(['Report 17 09:00'])
+  expect(days.logged()).toContain('Report 16 09:00-09:00')
+  expect(days.prompts()).toEqual([1, 1, 1])
+  expect(pane.view.openChatTabs().find((tab) => tab.record?.id === old.id)?.draft?.text).toBe('Yesterday')
+})
+
+test('▶ only times a second row while today’s AI runs beside a past draft', async () => {
+  const { app } = days
+  await app.play(REPORT)
+  const [running] = days.live()
+  await openPast()
+  pane.write('Still here')
+  const other = await app.duplicate(REPORT)
+  await app.views[0].startInstance(other)
+  await flush()
+  expect(days.timers()).toHaveLength(2)
+  expect(days.live().map((run) => run.id)).toEqual([running.id])
+  expect(pane.input.value).toBe('Still here')
+})
+
+test('▶ leaves yesterday’s AI and timer alone if a past draft appears during preparation', async () => {
+  const { app } = days
+  await app.play(REPORT)
+  await days.leave('after the reply')
+  const [running] = days.live()
+  await days.nextDay()
+  await openPast()
+  const prepare = app.manager.prepareRun.bind(app.manager)
+  jest.spyOn(app.manager, 'prepareRun').mockImplementationOnce(async (...args) => {
+    const prepared = await prepare(...args)
+    pane.write('Late')
+    return prepared
+  })
+  await app.play(REPORT)
+  expect(days.notices()).toContainEqual(expect.stringContaining('not sent'))
+  expect(days.timers()).toEqual(['Report 16 09:00'])
+  expect(days.live().map((run) => run.id)).toEqual([running.id])
+  expect(days.logged()).toEqual([])
+  expect(pane.input.value).toBe('Late')
+})
+
+test('▶ does not call today’s resumed chat an earlier day when the timer cannot be checked', async () => {
+  const { app } = days
+  await resumeChatTask(app.plugin, { host: 'claude', sessionId: id, cwd: '/vault', title: 'Report', taskPath: REPORT })
+  await flush()
+  const other = await app.duplicate(REPORT)
+  days.forget()
+  jest.spyOn(console, 'error').mockImplementation(() => undefined)
+  jest.spyOn(RunningTasksService.prototype, 'findByInstanceOrPathStrict').mockRejectedValueOnce(new Error('offline'))
+  await app.views[0].startInstance(other)
+  expect(days.notices()).toContainEqual(expect.stringContaining('was not started'))
+  expect(days.notices().join()).not.toContain('earlier day')
+  expect(days.timers()).toEqual(['Report 16 09:00'])
+})
+
+test('▶ names today’s linked timer without directing the user to an earlier day', async () => {
+  const { app } = days
+  const human = app.humanTask('Write', 'tc-write')
+  await app.views[0].reloadTasksAndRestore()
+  await app.play(human)
+  const resumed = await resumeChatTask(app.plugin, { host: 'claude', sessionId: id, cwd: '/vault', title: 'Report', taskPath: REPORT })
+  await flush()
+  app.manager.linkTimer(resumed!, app.row(human).instanceId)
+  const other = await app.duplicate(REPORT)
+  days.forget()
+  await app.views[0].startInstance(other)
+  await flush()
+  expect(days.notices()).toContainEqual(expect.stringContaining('Write'))
+  expect(days.notices().join()).not.toContain('earlier day')
+  expect(days.timers()).toEqual(['Report 16 09:00', 'Write 16 09:00'])
+})
 
 test('▶ refuses a working reply resumed from history after ■', async () => {
   await resume()
