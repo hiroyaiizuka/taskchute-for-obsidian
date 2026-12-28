@@ -22,6 +22,8 @@ export interface ReminderSchedule {
   fired: boolean;
   /** Whether a notification modal is currently being displayed for this */
   beingDisplayed: boolean;
+  /** True once this came due while the user was typing: it then waits, however long. */
+  heldByEditing?: boolean;
 }
 
 /**
@@ -82,12 +84,13 @@ export class ReminderScheduleManager {
     const existing = this.getScheduleByExactKey(schedule.taskPath, schedule.instanceId);
 
     if (existing) {
-      // Preserve fired flag if reminder time is unchanged
+      // Preserve fired and held flags if reminder time is unchanged
       const sameTime =
         existing.reminderTime.getTime() === schedule.reminderTime.getTime();
       if (sameTime && existing.fired) {
         schedule.fired = true;
       }
+      schedule.heldByEditing = sameTime && existing.heldByEditing;
       this.removeScheduleByExactKey(schedule.taskPath, schedule.instanceId);
     }
 
@@ -159,6 +162,7 @@ export class ReminderScheduleManager {
       schedule.scheduledTime = newScheduledTime;
       schedule.reminderTime = newReminderTime;
       schedule.fired = false; // Reset fired flag when time changes
+      schedule.heldByEditing = false;
     }
   }
 

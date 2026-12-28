@@ -96,6 +96,8 @@ export interface ChatConversationDeps {
   shown?: readonly ChatItem[]
   /** What was said, for the log. */
   onEvent?(event: AiStreamEvent): void
+  /** The user did something in it; not what it does by itself, nor that it is read. */
+  onUsed?(): void
   /** What is left of the account's plan, each time the agent says so. */
   onQuota?(status: QuotaStatusResponse): void
   createClient?: (options: { launch: AcpLaunch; events: AcpClientEvents }) => AcpClient
@@ -207,6 +209,7 @@ export class ChatConversation {
   /** Sends a message, or keeps it until the agent is free. */
   send(draft: ChatDraft): void {
     if (this.ended || (draft.text.trim().length === 0 && draft.attachments.length === 0)) return
+    this.deps.onUsed?.()
     if (this.phase_.kind === 'idle' && this.client) {
       this.show(draft)
       void this.run(draft)
@@ -231,6 +234,7 @@ export class ChatConversation {
 
   /** The user sends what a stop or an error left waiting: the first one now, the others after the replies. */
   sendQueued(): void {
+    this.deps.onUsed?.()
     if (this.phase_.kind !== 'idle' || !this.client) return
     this.queue_ = this.queue_.map((draft) => ({ ...draft, isHeld: false }))
     this.sendNext()
@@ -271,6 +275,7 @@ export class ChatConversation {
     const { client } = this
     const draft = this.queue_.find((queued) => queued.id === id)
     if (!client || !draft || !this.canSendNow(draft)) return
+    this.deps.onUsed?.()
     const turn = this.steered
     // Out of the queue at once: the turn may end meanwhile, and would send it too.
     this.unqueue(id)
@@ -311,11 +316,13 @@ export class ChatConversation {
       this.setPhase({ kind: 'interrupted' })
       return
     }
+    this.deps.onUsed?.()
     this.holdQueue()
     this.client?.cancelTurn()
   }
 
   answer(itemId: number, optionId: string): void {
+    this.deps.onUsed?.()
     this.questions.get(itemId)?.({ outcome: 'selected', optionId })
   }
 
@@ -336,6 +343,7 @@ export class ChatConversation {
 
   /** Looks again at what the agent needs, and goes on when it is there. */
   async recheckSetup(): Promise<void> {
+    this.deps.onUsed?.()
     await this.checkSetup()
   }
 
@@ -366,6 +374,7 @@ export class ChatConversation {
   /** After a sign-in outside the plugin. A running agent may hold on to being signed out, so it is started anew. */
   async recheckSignIn(): Promise<void> {
     if (this.phase_.kind !== 'signIn') return
+    this.deps.onUsed?.()
     const { methods } = this.phase_
     this.setPhase({ kind: 'signIn', methods, state: 'checking' })
     await this.open({ checkingSignIn: true })
@@ -374,6 +383,7 @@ export class ChatConversation {
   /** Goes on after the agent's process ended by itself; `text` asks it to, when it was in the middle of something. */
   goOn(text: string): void {
     if (this.phase_.kind !== 'interrupted') return
+    this.deps.onUsed?.()
     if (this.wasCutOff) {
       this.unsent = { text, attachments: [] }
       this.show(this.unsent)

@@ -87,7 +87,7 @@ describe('TaskListRenderer AI task integration', () => {
     expect(host.taskList.querySelector('.ai-task-edit-button')).toBeNull()
   })
 
-  test('renders the AI controls inside the task name container, not as a task item column', () => {
+  test('renders the AI controls among the badges beside the name, not as a task item column', () => {
     const host = createBaseHost([createAiInstance()])
     host.isAiTaskFeatureEnabled = () => true
     host.editAiTask = jest.fn()
@@ -98,13 +98,13 @@ describe('TaskListRenderer AI task integration', () => {
     const button = taskItem.querySelector('.ai-task-edit-button')
     expect(button).not.toBeNull()
 
-    // The .task-item grid uses a fixed column template, so the AI controls
-    // must not become a direct child (extra grid cell) of the row. They live
-    // inside .task-name-container, like the reminder and recipe icons.
+    // Every row shares one set of columns, so the AI controls must not become
+    // a direct child (extra grid cell) of the row. They live inside
+    // .task-name-badges, like the reminder and recipe icons.
     const controls = taskItem.querySelector('.ai-task-controls')
     expect(controls).not.toBeNull()
     expect(
-      controls?.parentElement?.classList.contains('task-name-container'),
+      controls?.parentElement?.classList.contains('task-name-badges'),
     ).toBe(true)
     expect(
       Array.from(taskItem.children).some((el) =>

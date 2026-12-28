@@ -1,5 +1,6 @@
+import { ChangedElsewhereError } from '@/utils/changedElsewhere'
 import { TFile, type App } from 'obsidian'
-import { saveProjectGoal } from '@/features/project/instructions/projectGoalField'
+import { assertProjectGoalAsShown, saveProjectGoal } from '@/features/project/instructions/projectGoalField'
 import { setNoteGoal } from '@/features/goal/GoalLinks'
 
 jest.mock('@/features/goal/GoalLinks', () => ({
@@ -56,6 +57,14 @@ describe('saveProjectGoal', () => {
 
   test('the same goal changes nothing', async () => {
     await saveProjectGoal(createApp({ goal: '[[講座ローンチ]]' }), settings, project, goal.path)
+    expect(setNoteGoal).not.toHaveBeenCalled()
+  })
+
+  test('moved to a goal elsewhere since the dialog opened: stays when not changed in it, stops when changed', async () => {
+    const app = createApp({ goal: '[[講座ローンチ]]' })
+    await saveProjectGoal(app, settings, project, null, null)
+    await expect(saveProjectGoal(app, settings, project, 'Goals/本.md', null)).rejects.toBeInstanceOf(ChangedElsewhereError)
+    expect(() => assertProjectGoalAsShown(app, settings, project, 'Goals/本.md', null)).toThrow(ChangedElsewhereError)
     expect(setNoteGoal).not.toHaveBeenCalled()
   })
 })

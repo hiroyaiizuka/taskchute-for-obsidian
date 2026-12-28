@@ -1,3 +1,4 @@
+import { ChangedElsewhereError, noticeChangedElsewhere } from '@/utils/changedElsewhere'
 import { Notice, TFile, normalizePath, type App } from 'obsidian'
 import { t } from '@/i18n'
 import type { TaskChutePluginLike } from '@/types'
@@ -7,13 +8,14 @@ import {
   ProjectInstructionsStore,
   aiRoomsRoot,
   projectsFolderOf,
+  type ShownInstructions,
   type UnlinkedRoomInstructions,
 } from './ProjectInstructionsStore'
 import { parentPath } from './roomFiles'
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import { ProjectEditModal, type ProjectEditValue } from './ui/ProjectEditModal'
 import type { LinkCandidate } from '@/ui/task/AiTaskLinkRows'
-import { projectGoalFieldOptions, saveProjectGoal } from './projectGoalField'
+import { assertProjectGoalAsShown, projectGoalFieldOptions, saveProjectGoal } from './projectGoalField'
 import { ProjectRenameError, planProjectRename, renameProject } from './renameProject'
 import { applyProjectLink } from '../projectLink'
 import { projectName } from '../projectName'
@@ -114,9 +116,18 @@ export async function openProjectInstructionsEditor(
       }
     } catch (error) {
       console.error('[ProjectInstructions] Failed to read project instructions', error)
+      // No field: an empty one would look like a project without instructions, and could be saved over them.
+      instructions = undefined
+      instructionsHint = t(
+        'projectInstructions.readFailed',
+        'Could not read the AI instructions. Saving here leaves them as they are. To try again, open this again.',
+      )
     }
   }
+  const shown: ShownInstructions = { text: instructions ?? '', linksMoved: false }
   const currentName = options.projectName ?? projectDisplayName(plugin, projectFile)
+  const goalOptions = projectGoalFieldOptions(app, plugin.settings, projectFile)
+  let shownGoal = goalOptions.currentGoalPath ? app.vault.getFileByPath(goalOptions.currentGoalPath) : null
   const tasks = readProjectTasks(app, plugin.pathManager, projectFile.path, new Date())
   const addableTasks = listAddableTasks(plugin, projectFile)
   new ProjectEditModal({
@@ -127,7 +138,7 @@ export async function openProjectInstructionsEditor(
     instructionsHint,
     tasks,
     addableTasks,
-    ...projectGoalFieldOptions(app, plugin.settings, projectFile),
+    ...goalOptions,
     onSubmit: async (value) => {
       await save(value)
     },
@@ -137,13 +148,14 @@ export async function openProjectInstructionsEditor(
           withAiUnavailableReason: projectSessionUnavailableReason(plugin),
           chooseAi: (button: HTMLElement) => pickAiLaunch(button, plugin, 'project', true),
           onSubmitWithAi: async (value: ProjectEditValue, choice?: AiLaunchChoice) => {
+            const isGoalEdited = value.goalPath !== (shownGoal?.path ?? null)
             const saved = await save(value)
             // What was just saved, not the metadata cache, which may not have caught up
             // yet: only the task changes that went through, under the names they were saved as.
             const existingTasks = savedTaskNames(tasks, saved.applied, addableTasks)
             void startProjectBrainstorm(plugin, projectFile, {
               choice,
-              goal: savedGoal(plugin, projectFile, value.goalPath),
+              goal: savedGoal(plugin, projectFile, isGoalEdited ? value.goalPath : undefined),
               existingTasks,
               instructionsNote: saved.note,
             })
@@ -178,6 +190,7 @@ export async function openProjectInstructionsEditor(
     let note: TFile | null
     let madeFolder: string | null = null
     try {
+      assertProjectGoalAsShown(app, plugin.settings, projectFile, goalPath, shownGoal)
       if (unlinked && next !== null && next.trim() === '') {
         // Emptied the text found in a same-name folder: the user does not want
         // it. Leave that AGENTS.md and the folder alone, and link nothing.
@@ -188,16 +201,24 @@ export async function openProjectInstructionsEditor(
         madeFolder = adopted.folder
         unlinked = null
       } else {
-        note = next === null ? store.findNote(projectFile) : await store.save(projectFile, next)
+        note = next === null ? store.findNote(projectFile) : await store.save(projectFile, next, shown)
         if (!hadNote && note && store.isRoomNote(note)) madeFolder = parentPath(note.path)
       }
-      await saveProjectGoal(app, plugin.settings, projectFile, goalPath)
+      // A failure below keeps the dialog open: its next save starts from what this one wrote.
+      if (next !== null && !unlinked) shown.text = next
+      await saveProjectGoal(app, plugin.settings, projectFile, goalPath, shownGoal)
+      if (goalPath !== undefined) shownGoal = goalPath ? app.vault.getFileByPath(goalPath) : null
+      if (target || taskRenames.length > 0) shown.linksMoved = true
     } catch (error) {
+      if (error instanceof ChangedElsewhereError) {
+        noticeChangedElsewhere()
+        throw error
+      }
       if (error instanceof InstructionsChangedError) {
         new Notice(
           t(
             'projectInstructions.changedExternally',
-            'AGENTS.md was changed outside this dialog. Reopen to see the latest text without overwriting it.',
+            'AGENTS.md was changed outside this dialog, so nothing was saved. What you wrote is still here. Copy it, then open this again to see the latest text.',
           ),
         )
         throw error

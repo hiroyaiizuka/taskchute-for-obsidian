@@ -190,7 +190,9 @@ export default class ProjectController {
       const projectButton = projectDisplay.createSpan( {
         cls: 'taskchute-project-button',
         attr: {
+          role: 'button',
           title: this.host.tv('project.tooltipAssigned', 'Project: {title}', { title: displayName }),
+          'aria-label': this.host.tv('project.tooltipAssigned', 'Project: {title}', { title: displayName }),
         },
       })
       projectButton.createSpan( { cls: 'taskchute-project-icon', text: '📁' })

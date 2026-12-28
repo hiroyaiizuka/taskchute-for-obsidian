@@ -1,3 +1,4 @@
+import { ChangedElsewhereError } from '@/utils/changedElsewhere'
 import { TFile } from 'obsidian'
 import { RecipeService, createRecipeProgressKey, createRecipeProgressKeyForInstance, createRecipeStepId, normalizeRecipeReference } from '@/features/recipe/services/RecipeService'
 
@@ -31,6 +32,11 @@ function createPlugin(files: Map<string, { file: TFile; content: string; frontma
           if (entry) {
             entry.content = content
           }
+        }),
+        process: jest.fn(async (file: TFile, change: (content: string) => string) => {
+          const entry = files.get(file.path)!
+          entry.content = change(entry.content)
+          return entry.content
         }),
         create: jest.fn(async (path: string, content: string) => {
           const file = createFile(path)
@@ -408,5 +414,31 @@ describe('RecipeService', () => {
     } as never, 'TaskChute/Recipes/Gym.md')
 
     expect(key).toBe('dup-1::TaskChute/Recipes/Gym.md')
+  })
+})
+
+describe('a recipe that changed elsewhere while its editor was open', () => {
+  async function openEditor() {
+    const files = new Map<string, { file: TFile; content: string; frontmatter?: Record<string, unknown> }>()
+    const service = new RecipeService(createPlugin(files) as never)
+    const shown = await service.saveRecipe({ title: 'Gym', goal: 'Be fit', steps: ['Warm up'], constraints: ['30 min'] })
+    const entry = files.get(shown.path)!
+    return { service, shown, entry, typed: { path: shown.path, title: 'Gym', goal: 'Be fit', steps: shown.steps, constraints: ['30 min'] } }
+  }
+
+  test('parts that were not edited stay as they are now', async () => {
+    const { service, shown, entry, typed } = await openEditor()
+    entry.content = entry.content.replace('Be fit', 'Be strong')
+    const saved = await service.saveRecipe({ ...typed, steps: [...shown.steps, 'Stretch'] }, shown)
+    expect(saved.goal).toBe('Be strong')
+    expect(saved.steps.map(({ text }) => text)).toEqual(['Warm up', 'Stretch'])
+  })
+
+  test('a part edited in both saves nothing', async () => {
+    const { service, shown, entry, typed } = await openEditor()
+    entry.content = entry.content.replace('Warm up', 'Run')
+    const before = entry.content
+    await expect(service.saveRecipe({ ...typed, goal: 'Rest', steps: ['Stretch'] }, shown)).rejects.toBeInstanceOf(ChangedElsewhereError)
+    expect(entry.content).toBe(before)
   })
 })

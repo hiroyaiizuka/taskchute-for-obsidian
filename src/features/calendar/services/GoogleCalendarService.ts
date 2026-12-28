@@ -1,5 +1,6 @@
 import { App } from 'obsidian'
 import type { GoogleCalendarSettings, TaskInstance } from "@/types"
+import { RoutineService } from "@/features/routine/services/RoutineService"
 import { readEstimateMinutes } from "@/features/estimate/estimateMinutes"
 import { ensureFrontmatterObject } from "@/utils/frontmatter"
 import { isTimeString } from "@/types/TaskFields"
@@ -30,7 +31,9 @@ export interface CalendarEventBuildResult {
 
 interface RecurrenceBuildResult {
   rule: string | null
-  alignWeekday?: number
+  /** Weekly only: the first event is on one of these. */
+  weekdays?: number[]
+  interval?: number
 }
 
 export class GoogleCalendarService {
@@ -62,10 +65,22 @@ export class GoogleCalendarService {
     }
 
     const recurrence = this.buildRecurrenceRule(inst)
+    const exportDateKey = dateKey
 
-    if (recurrence.alignWeekday !== undefined) {
-      const aligned = this.alignDateToWeekday(dateKey, recurrence.alignWeekday)
-      dateKey = aligned
+    if (recurrence.weekdays) {
+      dateKey = this.firstDateOf(dateKey, recurrence.weekdays, recurrence.interval ?? 1, inst.task.frontmatter)
+    }
+
+    const routineEnd = RoutineService.parseFrontmatter(inst.task.frontmatter)?.end
+    if (routineEnd && recurrence.rule) {
+      const until = this.toDate(routineEnd, "23:59")
+      until.setSeconds(59)
+      if (this.toDate(dateKey, startTime) > until) {
+        dateKey = exportDateKey
+        recurrence.rule = null
+      } else {
+        recurrence.rule += `;UNTIL=${this.formatDateTime(until)}`
+      }
     }
 
     const durationMinutes = this.resolveDuration(
@@ -329,25 +344,32 @@ export class GoogleCalendarService {
     }
 
     if (type === "weekly") {
-      const days = this.getWeekdayCodes(
-        inst.task.routine_weekdays ??
-          inst.task.weekdays ??
-          inst.task.routine_weekday ??
-          fm.routine_weekdays ??
-          fm.weekdays ??
-          fm.routine_weekday,
-      )
-      if (!days.length) return { rule: null }
+      const days = [
+        inst.task.weekdays, fm.weekdays,
+        inst.task.routine_weekday, fm.routine_weekday,
+        inst.task.routine_weekdays, fm.routine_weekdays,
+      ]
+        .map((value) => this.getWeekdayCodes(value))
+        .find((codes) => codes.length > 0)
+      if (!days) return { rule: null }
+      // The weeks of the task list start on Sunday; a rule's start on Monday unless it says so.
+      const weekStart = interval > 1 && days.length > 1 && days.includes("SU") ? ";WKST=SU" : ""
       return {
-        rule: `FREQ=WEEKLY;INTERVAL=${interval};BYDAY=${days.join(",")}`,
-        alignWeekday: this.dayCodeToNumber(days[0]),
+        rule: `FREQ=WEEKLY;INTERVAL=${interval}${weekStart};BYDAY=${days.join(",")}`,
+        weekdays: days.map((day) => this.dayCodeToNumber(day)),
+        interval,
       }
     }
 
     if (type === "monthly") {
       const weekEntries = this.getMonthlyByDayEntries(
         inst.task.routine_weeks ?? inst.task.routine_week ?? fm.routine_weeks ?? fm.routine_week,
-        inst.task.routine_weekdays ?? inst.task.weekdays ?? fm.routine_weekdays ?? fm.weekdays,
+        inst.task.routine_weekdays ??
+          inst.task.weekdays ??
+          fm.routine_weekdays ??
+          fm.weekdays ??
+          inst.task.routine_weekday ??
+          fm.routine_weekday,
       )
       if (!weekEntries.length) return { rule: null }
       return {
@@ -497,17 +519,26 @@ export class GoogleCalendarService {
     return Math.min(5, Math.floor((day - 1) / 7) + 1)
   }
 
-  private alignDateToWeekday(dateKey: string, weekday: number): string {
+  /** The first day from `dateKey` on that the task list shows the weekly routine; without one, the next of its weekdays. */
+  private firstDateOf(
+    dateKey: string,
+    weekdays: readonly number[],
+    interval: number,
+    frontmatter: TaskInstance["task"]["frontmatter"],
+  ): string {
     const date = this.parseDateKey(dateKey)
     if (!date) return dateKey
-    const target = weekday % 7
-    let current = date.getDay()
-    let offset = 0
-    while (current !== target && offset < 7) {
+    const routine = RoutineService.parseFrontmatter(frontmatter)
+    const rule = routine && { ...routine, end: undefined }
+    let next: string | undefined
+    for (let offset = 0; offset < 7 * (interval + 1); offset += 1) {
+      if (weekdays.includes(date.getDay())) {
+        const key = this.formatDateKey(date)
+        if (RoutineService.isDue(key, rule)) return key
+        next ??= key
+      }
       date.setDate(date.getDate() + 1)
-      current = date.getDay()
-      offset += 1
     }
-    return this.formatDateKey(date)
+    return next ?? dateKey
   }
 }

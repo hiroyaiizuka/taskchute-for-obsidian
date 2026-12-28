@@ -25,13 +25,13 @@ export interface AiTaskRowRendererHost {
 export class AiTaskRowRenderer {
   constructor(private readonly host: AiTaskRowRendererHost) {}
 
-  /** @param taskNameContainer the .task-name-container span of the row */
-  render(taskNameContainer: HTMLElement, inst: TaskInstance): void {
+  /** @param badges the .task-name-badges span of the row */
+  render(badges: HTMLElement, inst: TaskInstance): void {
     if (!this.host.isAiTaskFeatureEnabled()) return
     const config = readAiTaskConfig(inst.task.frontmatter)
     if (!config) return
 
-    const container = taskNameContainer.createSpan({ cls: 'ai-task-controls' })
+    const container = badges.createSpan({ cls: 'ai-task-controls' })
     if (readObsidianTaskLinkConfig(inst.task.frontmatter)) {
       this.renderObsidianLinkStatus(container)
     }

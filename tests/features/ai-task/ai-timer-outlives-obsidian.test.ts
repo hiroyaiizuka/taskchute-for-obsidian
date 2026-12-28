@@ -135,13 +135,9 @@ async function startedLater(minutes: number, path = REPORT): Promise<void> {
   await app.views[0].saveRunningTasksState(row, previous)
 }
 
-/** Yesterday's AI is still at work, and only the timer of today is made: with a start time typed in. */
-async function startOnlyTodaysTimer(time: string): Promise<void> {
-  const { taskTimeController } = app.views[0] as unknown as {
-    taskTimeController: { transitionToRunningWithStart(inst: TaskInstance, time: string): Promise<void> }
-  }
-  await taskTimeController.transitionToRunningWithStart(app.row(REPORT), time)
-  await flush()
+/** Yesterday's AI is still at work here, and only the timer of today is made: on another device. */
+function startOnlyTodaysTimer(time: string): Promise<void> {
+  return app.startElsewhere(REPORT, app.views[0], new Date(`${app.today}T${time}`))
 }
 
 const clock = (time: string | number) => new Date(time).toTimeString().slice(0, 5)

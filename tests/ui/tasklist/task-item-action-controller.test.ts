@@ -70,7 +70,7 @@ const createHost = (overrides: Partial<TaskItemActionHost> = {}) => {
   })
 
   const base: TaskItemActionHost = {
-    tv: (_key, fallback) => fallback,
+    tv: (_key, fallback, vars) => fallback.replace('{title}', String(vars?.title ?? '')),
     app: {
       workspace: {
         openLinkText: jest.fn(),
@@ -121,6 +121,10 @@ describe('TaskItemActionController', () => {
 
     const button = container.querySelector('.taskchute-project-button') as HTMLElement
     expect(button).toBeTruthy()
+    // A narrow list shows the folder alone, so the name is in the label too.
+    expect(button.getAttribute('role')).toBe('button')
+    expect(button.getAttribute('aria-label')).toBe(button.title)
+    expect(button.getAttribute('aria-label')).toContain('Sample')
     button.dispatchEvent(new Event('click'))
     expect(host.showUnifiedProjectModal).toHaveBeenCalledWith(inst)
 

@@ -3,6 +3,7 @@ import { VIEW_TYPE_GOAL_TREE } from '@/types'
 import { getEnabledAiHosts } from '@/features/ai-task/config/enabledAgents'
 import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
 import type { AgentSessionHistory, AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
+import { whileStarting } from '@/features/ai-task/services/taskRunOwner'
 import { isAgentSessionId } from '@/features/ai-task/sessions/AgentSessionTypes'
 import type { ChatToResume } from '@/features/ai-task/ui/chat/ChatView'
 import type { AiRunRecord } from '@/features/ai-task/types'
@@ -130,7 +131,11 @@ async function startConversation(
  * whose run is still known, or a goal or project session (see above).
  * Undefined when it is of no task, and goes on by itself.
  */
-export async function resumeChatTask(plugin: GoalSessionPlugin, chat: ChatToResume): Promise<string | null | undefined> {
+export function resumeChatTask(plugin: GoalSessionPlugin, chat: ChatToResume): Promise<string | null | undefined> {
+  return whileStarting(() => goOnWithTaskOf(plugin, chat))
+}
+
+async function goOnWithTaskOf(plugin: GoalSessionPlugin, chat: ChatToResume): Promise<string | null | undefined> {
   const manager = plugin.aiTaskManager as (ResumingManager & object) | undefined
   const starter = sessionTaskStarter(plugin, manager)
   const views = plugin.taskChuteViews

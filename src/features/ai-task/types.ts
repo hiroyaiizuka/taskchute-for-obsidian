@@ -222,6 +222,10 @@ export interface AiRunRecord {
   startedAt: number
   /** Epoch milliseconds of the latest follow-up dispatch (startedAt is kept) */
   resumedAt?: number
+  /** Chats only: when the last reply ended; absent during one, and when that is not known. */
+  replyEndedAt?: number
+  /** Chats only: when the user last did something in it; absent when that was the start. */
+  usedAt?: number
   /** Epoch milliseconds; set when the run reaches a terminal status */
   endedAt?: number
   /** CLI session/thread id reported by the stream; enables resume follow-ups */

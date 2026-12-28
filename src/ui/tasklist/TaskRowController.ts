@@ -133,7 +133,7 @@ export default class TaskRowController {
   }
 
   /**
-   * Renders the task name and returns its container so callers can append
+   * Renders the task name and returns its box of badges so callers can append
    * inline companions (reminder/recipe/AI controls) to the name itself rather
    * than to the row's text column, where they would become siblings of the
    * clock and get stacked under it on a phone.
@@ -178,6 +178,8 @@ export default class TaskRowController {
       })()
     })
 
+    const badges = taskNameContainer.createSpan({ cls: 'task-name-badges' })
+
     // Render reminder icon after task name
     const reminderIconRenderer = new ReminderIconRenderer({
       tv: this.host.tv,
@@ -185,7 +187,7 @@ export default class TaskRowController {
         this.host.showReminderSettingsModal(instance)
       },
     })
-    reminderIconRenderer.render(taskNameContainer, inst)
+    reminderIconRenderer.render(badges, inst)
 
     if (
       (this.host.isRecipeFeatureEnabled?.() ?? true) &&
@@ -197,10 +199,10 @@ export default class TaskRowController {
         getSummary: (instance) => this.host.getRecipeProgressSummary!(instance),
         onClick: (instance, anchor) => this.host.showRecipeRunPopover!(instance, anchor),
       })
-      recipeIconRenderer.render(taskNameContainer, inst)
+      recipeIconRenderer.render(badges, inst)
     }
 
-    return taskNameContainer
+    return badges
   }
 
   /** @param parent the row's `.task-item__main` column. */
@@ -270,7 +272,7 @@ export default class TaskRowController {
    * The duration column: elapsed time while running, the measured total once
    * done, and nothing at all otherwise. An idle row used to render an empty
    * `.task-duration-placeholder` here to keep the grid's track count fixed;
-   * the row is a flex line now, so an absent element simply takes no width.
+   * the list's shared columns keep its place now.
    *
    * @param parent the row's `.task-item__main` column.
    */
@@ -300,7 +302,7 @@ export default class TaskRowController {
   }
 
   /**
-   * LEV-500: the estimate at the end of the text column. Pressing it opens the
+   * LEV-500: the estimate, between the clock and the duration. Pressing it opens the
    * box to type one. A finished row shows the estimate it was finished with and
    * the measured time beside it, and is no longer editable. AI tasks have no
    * estimate: they run beside the person's day, not in it.
@@ -313,6 +315,7 @@ export default class TaskRowController {
     const done = inst.state === 'done'
     if (done && !this.showsEstimateWithActual(inst)) return
 
+    const label = this.host.tv('estimate.tooltip', 'Estimate')
     const minutes = done ? inst.estimatedMinutes ?? null : readEstimateMinutes(inst)
     const cell = parent.createSpan({ cls: 'tc-estimate-cell' })
     const el = cell.createSpan({
@@ -323,6 +326,11 @@ export default class TaskRowController {
     if (done) {
       const actual = Math.floor(this.host.calculateCrossDayDuration(inst.startTime!, inst.stopTime!) / 60000)
       el.classList.toggle('is-exceeded', minutes !== null && actual > minutes)
+      // A narrow list has no room for the measured time beside it.
+      const both = `${label} ${el.textContent} → ${this.host.tv('tooltips.duration', 'Duration')} ${formatEstimate(actual)}`
+      el.setAttribute('role', 'img')
+      el.setAttribute('title', both)
+      el.setAttribute('aria-label', both)
       cell.createSpan({
         cls: 'tc-estimate-actual',
         text: `→ ${formatEstimate(actual)}`,
@@ -331,7 +339,6 @@ export default class TaskRowController {
       return
     }
 
-    const label = this.host.tv('estimate.tooltip', 'Estimate')
     el.setAttribute('role', 'button')
     el.setAttribute('tabindex', '0')
     el.setAttribute('title', label)

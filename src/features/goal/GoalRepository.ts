@@ -1,3 +1,4 @@
+import { settleEdit } from '@/utils/changedElsewhere'
 import { TFile, normalizePath, type App } from 'obsidian'
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import {
@@ -56,8 +57,8 @@ export class GoalRepository {
       .sort(compareGoals)
   }
 
-  read(file: TFile): GoalNote {
-    const fields = readGoalFields(this.app.metadataCache.getFileCache(file)?.frontmatter)
+  read(file: TFile, frontmatter: Record<string, unknown> | undefined = this.app.metadataCache.getFileCache(file)?.frontmatter): GoalNote {
+    const fields = readGoalFields(frontmatter)
     const parent = fields.parentLink
       ? this.app.metadataCache.getFirstLinkpathDest(fields.parentLink, file.path)
       : null
@@ -126,12 +127,16 @@ export class GoalRepository {
     return file
   }
 
-  /** Sets (or, with null, clears) `goal`'s parent. Refuses itself and its descendants. */
-  async setParent(goal: TFile, parent: TFile | null): Promise<void> {
+  /**
+   * Sets (or, with null, clears) `goal`'s parent. Refuses itself and its
+   * descendants. `shown` is as in {@link update}.
+   */
+  async setParent(goal: TFile, parent: TFile | null, shown?: Pick<GoalNote, 'parent'>): Promise<void> {
     if (parent && !this.selectableParents(goal).some((note) => note.file === parent)) {
       throw new Error('A goal cannot sit under itself or a goal below it')
     }
     await this.app.fileManager.processFrontMatter(goal, (frontmatter: Record<string, unknown>) => {
+      if (shown && this.settleParent(goal, frontmatter, shown.parent, parent) !== parent) return
       if (parent) {
         frontmatter[GOAL_PARENT_KEY] = this.linkTo(parent, goal)
       } else {
@@ -143,16 +148,27 @@ export class GoalRepository {
   /**
    * Saves what the goal's "Edit" dialog changes (LEV-426): its parent (null
    * for a top-level goal), status and due date (null clears it). Refuses a
-   * parent that is the goal itself or one below it.
+   * parent that is the goal itself or one below it. With `shown` (the goal as
+   * the dialog opened it), what changed since then stays unless it was edited
+   * too, which throws ChangedElsewhereError with nothing saved.
    */
   async update(
     goal: TFile,
-    value: { parent: TFile | null; status: GoalStatus; due: string | null },
+    entered: { parent: TFile | null; status: GoalStatus; due: string | null },
+    shown?: Pick<GoalNote, 'parent' | 'status' | 'due'>,
   ): Promise<void> {
-    if (value.parent && !this.selectableParents(goal).some((note) => note.file === value.parent)) {
+    if (entered.parent && !this.selectableParents(goal).some((note) => note.file === entered.parent)) {
       throw new Error('A goal cannot sit under itself or a goal below it')
     }
     await this.app.fileManager.processFrontMatter(goal, (frontmatter: Record<string, unknown>) => {
+      const now = this.read(goal, frontmatter)
+      const value = shown
+        ? {
+            parent: this.settleParent(goal, frontmatter, shown.parent, entered.parent),
+            status: settleEdit({ shown: shown.status, entered: entered.status, now: now.status }),
+            due: settleEdit({ shown: shown.due, entered: entered.due, now: now.due }),
+          }
+        : entered
       if (value.parent) {
         frontmatter[GOAL_PARENT_KEY] = this.linkTo(value.parent, goal)
       } else {
@@ -223,6 +239,13 @@ export class GoalRepository {
       if (due) frontmatter[GOAL_DUE_KEY] = due
       else delete frontmatter[GOAL_DUE_KEY]
     })
+  }
+
+  /** Compared as notes: a parent renamed meanwhile is still the same one. */
+  private settleParent(goal: TFile, frontmatter: Record<string, unknown>, shown: TFile | null, entered: TFile | null): TFile | null {
+    const { parent } = this.read(goal, frontmatter)
+    const path = settleEdit({ shown: shown?.path ?? null, entered: entered?.path ?? null, now: parent?.path ?? null })
+    return path === (entered?.path ?? null) ? entered : parent
   }
 
   /** A wikilink Obsidian keeps up to date when the parent is renamed. */
