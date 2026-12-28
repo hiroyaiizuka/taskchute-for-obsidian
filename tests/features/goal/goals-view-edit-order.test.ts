@@ -40,6 +40,9 @@ async function editor() {
     },
     process: async (target: TFile, edit: (content: string) => string) => {
       if (target !== file) throw new Error('Wrong goal')
+      // A pending blur takes either the read or write path. Let the following redraw read freely.
+      if (delay) read = undefined
+      const before = body
       const stage = delay
       if (stage) {
         delay = 'before'
@@ -53,7 +56,7 @@ async function editor() {
       } else {
         body = edit(body)
       }
-      changed(file)
+      if (body !== before) changed(file)
     },
   }
   const app = {
@@ -66,13 +69,17 @@ async function editor() {
     aiTaskManager: { onChange: jest.fn() },
     pathManager: { getTaskFolderPath: () => 'Tasks', getProjectFolderPath: () => 'Projects' },
   }
-  const root = document.body.createDiv()
-  const view = new GoalsView({ app } as never, host as never)
-  Object.assign(view, {
-    app, containerEl: root, contentEl: root.createDiv(), registerEvent: jest.fn(),
-    registerDomEvent: (el: HTMLElement, name: string, listener: EventListener) => el.addEventListener(name, listener),
-  })
-  await GoalsView.prototype.onOpen.call(view)
+  async function mount() {
+    const root = document.body.createDiv()
+    const view = new GoalsView({ app } as never, host as never)
+    Object.assign(view, {
+      app, containerEl: root, contentEl: root.createDiv(), registerEvent: jest.fn(),
+      registerDomEvent: (el: HTMLElement, name: string, listener: EventListener) => el.addEventListener(name, listener),
+    })
+    await GoalsView.prototype.onOpen.call(view)
+    return view
+  }
+  const view = await mount()
   const area = (key: GoalSectionKey) => view.contentEl.querySelector<HTMLTextAreaElement>('[data-section="' + key + '"]')!
   const latest = () => view.contentEl.querySelector<HTMLButtonElement>('.taskchute-show-latest')
   const select = async (target: TFile) => { view.select(target.path); await flush() }
@@ -88,6 +95,17 @@ async function editor() {
   check('S')
   return {
     check, area,
+    rename: () => Object.assign(file, { path: 'Goals/Renamed.md', basename: 'Renamed' }),
+    secondPanel: async () => {
+      const panel = await mount()
+      panel.select(file.path)
+      await flush()
+      return {
+        area: panel.contentEl.querySelector<HTMLTextAreaElement>('[data-section="successLine"]')!,
+        latest: () => panel.contentEl.querySelector('.taskchute-show-latest'),
+        close: () => GoalsView.prototype.onClose.call(panel),
+      }
+    },
     edit: async (value: string, key: GoalSectionKey = 'purpose') => {
       const input = area(key)
       input.focus()
@@ -307,5 +325,69 @@ test('typing the same text again after an intervening edit keeps the final value
   await s.edit('A')
   await s.drain()
   s.check('A')
+  await s.close()
+})
+
+test.each(['redraw', 'typing'])('whitespace cannot accept a hidden revision during %s', async route => {
+  const s = await editor()
+  s.sync()
+  s.delay('before')
+  const finishRead = s.pauseRead()
+  await s.edit('30 students\n', 'successLine')
+  if (route === 'redraw') await s.redraw()
+  const area = s.area('successLine')
+  const visible = area.value
+  if (route === 'typing') {
+    area.focus()
+    area.value = '35 students'
+  }
+  await finishRead()
+  await s.drain()
+  expect(visible.trim()).toBe('30 students')
+  if (route === 'typing') {
+    area.blur()
+    await flush()
+  } else {
+    await s.edit('35 students', 'successLine')
+  }
+  s.check('S', 35, 1, true, note('S', 40))
+  await s.close()
+})
+
+test('a visible reread after an external rename is the new baseline', async () => {
+  const s = await editor()
+  s.rename()
+  s.sync()
+  await s.edit('50 students', 'successLine')
+  s.check('S', 50, 1, true, note('S', 40))
+  await s.edit('30 students', 'successLine')
+  s.check('S', 40, 1)
+  await s.edit('35 students', 'successLine')
+  s.check('S', 35, 1)
+  await s.close()
+})
+
+test.each(['reread', 'write'])('another panel cannot accept an unseen %s', async route => {
+  const s = await editor()
+  if (route === 'reread') s.sync()
+  s.delay('before')
+  await s.edit('50 students', 'successLine')
+  const second = await s.secondPanel()
+  expect(second.area.value).toBe('50 students')
+  await s.drain()
+  await s.edit(route === 'reread' ? '30 students' : '40 students', 'successLine')
+  const notices = route === 'reread' ? 1 : 0
+  s.check('S', 40, notices)
+  second.area.focus()
+  await jest.advanceTimersByTimeAsync(300)
+  expect(second.area.isConnected).toBe(true)
+  expect(second.area.value).toBe('50 students')
+  second.area.value = '55 students'
+  second.area.blur()
+  await flush()
+  s.check('S', 40, notices + 1)
+  expect(second.area.value).toBe('55 students')
+  expect(second.latest()).toBeTruthy()
+  await second.close()
   await s.close()
 })

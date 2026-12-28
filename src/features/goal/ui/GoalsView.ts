@@ -521,7 +521,7 @@ export class GoalsView extends ItemView {
         sections,
         unsaved: (key) => {
           const draft = unsavedText(file, key)
-          edits.set(key, GoalSectionEdits.open(file, key, draft?.shown ?? sections[key]))
+          edits.set(key, GoalSectionEdits.open(file, key, draft?.shown ?? sections[key], saves))
           return draft?.text
         },
         parents: goalNoteCandidates(
@@ -555,24 +555,28 @@ export class GoalsView extends ItemView {
         },
         setDue: (due) => saveDetail(() => repository.setDue(file, due)),
         setSection: async (key, value) => {
-          const field = edits.get(key)!
+          // A second panel shares the edit it displayed, never this panel's later edits.
+          const prior = edits.get(key)!
+          const field = new GoalSectionEdits(file, key, prior.shown)
+          edits.set(key, field)
           const previous = unsavedText(file, key)
           const draft = { text: value, get shown() { return field.shown } }
           keepUnsavedText(file, key, draft)
           try {
-            await field.run(() => saveDetail(async () => {
+            await saveDetail(() => field.run(async () => {
+              field.shown = prior.shown
               if (unsavedText(file, key) !== draft) return
-              if (value === field.shown) {
+              if (value.trim() === field.shown) {
                 sections[key] = readGoalSections(await this.app.vault.cachedRead(file))[key]
                 // Only advance the comparison if this panel will actually show the read.
                 const area = detail.querySelector<HTMLTextAreaElement>(`[data-section="${key}"]`)
-                if (sameGoal() && unsavedText(file, key) === draft && area?.value === value) field.shown = sections[key]
+                if (token === this.renderToken && unsavedText(file, key) === draft && area?.value === value) field.shown = sections[key]
               } else {
                 const written = await this.writeSection(file, key, value, field.shown)
                 if (written !== undefined) field.shown = sections[key] = written
               }
               if (unsavedText(file, key) === draft) dropUnsavedText(file, key)
-            }, (error) => (error instanceof ChangedElsewhereError ? changedElsewhereText() : null)))
+            }), (error) => (error instanceof ChangedElsewhereError ? changedElsewhereText() : null))
           } catch (error) {
             if (!(error instanceof ChangedElsewhereError) && unsavedText(file, key) === draft) {
               // saveDetail already reported the failure. Keep the newest text on a retry.

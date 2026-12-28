@@ -1255,6 +1255,74 @@ test.each([
   }
 })
 
+test.each(['same panel', 'after returning', 'return only', 'two open panels'])('brainstorm waits for queued purpose edits: %s', async route => {
+  jest.useFakeTimers()
+  try {
+    const { app, host, mount, file, folder, note, changed } = goalHost()
+    const other = note('Other')
+    folder.children.push(other)
+    Object.assign(file, { stat: { mtime: 1 } })
+    let body = '## Purpose\n\nOriginal\n'
+    const writes: Array<() => void> = []
+    Object.assign(app.vault, {
+      cachedRead: async (target: TFile) => target === file ? body : '## Purpose\n\nOther\n',
+      process: async (_file: TFile, edit: (text: string) => string) => {
+        await new Promise<void>(resolve => { writes.push(resolve) })
+        const next = edit(body)
+        if (body !== next) {
+          body = next
+          file.stat.mtime++
+          changed(file)
+        }
+      },
+    })
+    const started: string[] = []
+    jest.spyOn(sessions, 'startGoalSession').mockImplementation(async () => { started.push(body); return null })
+    const view = new GoalsView({ app } as never, host as never)
+    await mount(view)
+    const first = route === 'two open panels' ? new GoalsView({ app } as never, host as never) : view
+    if (first !== view) await mount(first)
+    const flush = () => jest.advanceTimersByTimeAsync(0)
+    const edit = async (value: string, panel = view) => {
+      const area = panel.contentEl.querySelector<HTMLTextAreaElement>('[data-section="purpose"]')!
+      area.focus()
+      area.value = value
+      button('.goals-view__brainstorm').focus()
+      await flush()
+    }
+    jest.mocked(Notice).mockClear()
+    await edit('A', first)
+    if (route === 'after returning' || route === 'return only') {
+      view.select(other.path)
+      await flush()
+      view.select(file.path)
+      await flush()
+    }
+    const latest = route === 'return only' ? 'A' : route === 'same panel' ? 'B' : 'C'
+    if (route !== 'return only') await edit(latest)
+    button('.goals-view__brainstorm').click()
+    await flush()
+    aiRow('antigravity').click()
+    await flush()
+    expect(started).toEqual([])
+    while (writes.length) {
+      writes.shift()!()
+      await flush()
+    }
+    expect(body).toBe('## Purpose\n\n' + latest + '\n')
+    if (started.length) {
+      expect(started).toEqual([body])
+      expect(Notice).not.toHaveBeenCalled()
+    } else {
+      expect(Notice).toHaveBeenCalledTimes(1)
+    }
+    if (first !== view) await GoalsView.prototype.onClose.call(first)
+    await GoalsView.prototype.onClose.call(view)
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
 test.each(['open', 'delivery', 'local', 'pending', 'after save', 'verification'])(
   'a goal brainstorm only follows the displayed revision and its own edits (%s)', async route => {
     jest.useFakeTimers()

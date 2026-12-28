@@ -5,13 +5,16 @@ const pending = new WeakMap<TFile, Map<GoalSectionKey, GoalSectionEdits>>()
 
 /** Panels opened during a save share its queue and the revision it commits. */
 export class GoalSectionEdits {
-  private tail?: Promise<void>
+  private tail = Promise.resolve()
 
-  private constructor(private readonly file: TFile, private readonly key: GoalSectionKey, public shown: string) {}
+  constructor(private readonly file: TFile, private readonly key: GoalSectionKey, public shown: string) {}
 
-  static open(file: TFile, key: GoalSectionKey, shown: string): GoalSectionEdits {
+  static open(file: TFile, key: GoalSectionKey, shown: string, saves: Set<Promise<void>>): GoalSectionEdits {
     const field = pending.get(file)?.get(key)
     if (!field) return new GoalSectionEdits(file, key, shown)
+    saves.add(field.tail)
+    const done = () => saves.delete(field.tail)
+    void field.tail.then(done, done)
     field.shown = shown
     return field
   }
