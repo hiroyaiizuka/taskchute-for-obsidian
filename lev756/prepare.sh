@@ -10,7 +10,7 @@ cp "$scene/probe.txt" lev756-probe/main.ts
 cp "$scene/probe-api.txt" lev756-probe/api.ts
 cp "$scene/issue-notes.txt" tests/e2e/specs/lev756/issue-notes.spec.ts
 cp "$scene/feature-off.txt" tests/e2e/specs/lev756/feature-off.spec.ts
-echo '{ "extends": "../tsconfig.json", "compilerOptions": { "noEmit": true }, "include": ["main.ts"] }' > lev756-probe/tsconfig.json
+echo '{ "extends": "../tsconfig.json", "compilerOptions": { "noEmit": true }, "include": ["main.ts", "../src/**/*.d.ts"] }' > lev756-probe/tsconfig.json
 echo '{ "id": "lev756-probe", "name": "LEV-756 check", "version": "0.0.1", "minAppVersion": "1.0.0", "description": "Check only.", "isDesktopOnly": true }' > lev756-probe/dist/manifest.json
 
 node node_modules/typescript/bin/tsc -p lev756-probe/tsconfig.json

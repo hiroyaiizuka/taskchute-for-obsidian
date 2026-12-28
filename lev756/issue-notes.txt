@@ -47,7 +47,7 @@ async function call<Name extends keyof ProbeApi>(
   const result = await page.evaluate(
     ([id, method, given]) =>
       (window.app.plugins.plugins[id] as Record<string, (...given: unknown[]) => unknown>)[method](...given),
-    [PROBE_ID, name, args as unknown[]] as const,
+    [PROBE_ID, name as string, args as unknown[]] as const,
   )
   return result as Awaited<ReturnType<ProbeApi[Name]>>
 }
