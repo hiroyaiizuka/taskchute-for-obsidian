@@ -1,0 +1,16 @@
+{
+ "R5": "## 目的\n\n- ```sh\n  npm ci\n\n  npm run build\n  ```\n\n## 達成ライン\n\n- ```sh\n  npm ci\n\n  npm run build\n  ```\n\n30人\n\n## メモ\n\nFriday\n",
+ "R7": "## 目的\n\n1. ```sh\n   npm ci\n\n   npm run build\n   ```\n\n## 達成ライン\n\n1. ```sh\n   npm test\n   ```\n\n## メモ\n\nFriday\n",
+ "R5t": "## 目的\n\n- ```sh\n\tnpm ci\n\n\tnpm run build\n\t```\n\n## 達成ライン\n\n- ```sh\n\tnpm ci\n\n\tnpm run build\n\t```\n\n30人\n\n## メモ\n\nFriday\n",
+ "R7t": "## 目的\n\n1. ```sh\n\tnpm ci\n\n\tnpm run build\n\t```\n\n## 達成ライン\n\n1. ```sh\n\tnpm test\n\t```\n\n## メモ\n\nFriday\n",
+ "R5n": "## 目的\n\n- 手順\n  ```sh\n  npm ci\n\n  npm run build\n  ```\n\n## 達成ライン\n\n- 確認\n  ```sh\n  npm ci\n\n  npm run build\n  ```\n\n30人\n\n## メモ\n\nFriday\n",
+ "R7n": "## 目的\n\n1. 手順\n   ```sh\n   npm ci\n\n   npm run build\n   ```\n\n## 達成ライン\n\n1. 確認\n   ```sh\n   npm test\n   ```\n\n## メモ\n\nFriday\n",
+ "RP": "## 目的\n\n手順\n\n```sh\nnpm ci\n\nnpm run build\n```\n\n## 達成ライン\n\n確認\n\n```sh\nnpm test\n```\n\n30人\n\n## メモ\n\nFriday\n",
+ "R7p": "## 目的\n\n1. ```sh\n   npm ci\n\n   npm run build\n   ```\n\n## 達成ライン\n\n1. ```sh\n  npm test\n  ```\n\n## メモ\n\nFriday\n",
+ "R7o": "## 目的\n\n1. ```sh\n   npm ci\n\n   npm run build\n  ```\n\n## 達成ライン\n\n1. ```sh\n   npm test\n  ```\n\n## メモ\n\nFriday\n",
+ "R5o": "## 目的\n\n- ```sh\n  npm ci\n\n  npm run build\n```\n\n## 達成ライン\n\n- ```sh\n  npm ci\n\n  npm run build\n```\n\n30人\n\n## メモ\n\nFriday\n",
+ "K1": "## 目的\n\n初稿。\n\n```md\n## 達成ライン\n\n10人\n```\n\n## 達成ライン\n\n30人\n\n## メモ\n\nFriday\n",
+ "K2": "## 目的\n\n初稿。\n\n```md\n## 達成ライン\n\n10人\n```\n\n## メモ\n\nFriday\n",
+ "K4": "## 目的\n\n1. ```sh\n   npm ci\n   ```\n\nnpm run build\n\n```\n\n## 達成ライン\n\n1. ```sh\nnpm test\n```\n\n## メモ\n\nFriday\n",
+ "D7": "## 目的\n\n1. ```sh\n  npm ci\n\n  npm run build\n  ```\n\n## 達成ライン\n\n1. ```sh\n  npm test\n  ```\n\n## メモ\n\nFriday\n\n## 達成ライン\n\nTwo\n"
+}
