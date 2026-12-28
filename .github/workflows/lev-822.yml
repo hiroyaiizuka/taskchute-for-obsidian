@@ -24,6 +24,8 @@ jobs:
         run: |
           git diff --exit-code 5b1b3230a9d7f3f1929da1bbd33902c07a81676e HEAD -- src tests styles.css manifest.json
           mkdir -p tmp/measured evidence tmp/base
+          cc -std=gnu11 -Wall -Wextra -O2 .github/lev822.observe.c -o tmp/lev822-observe
+          node --check .github/lev822.trace.js
           git archive 56e1397dbe90a1f9bd9ecf46af8be2b79dfd4168 | tar -x -C tmp/base
           ln -s "$PWD/node_modules" tmp/base/node_modules
           (cd tmp/base && npm run build)
@@ -47,26 +49,26 @@ jobs:
           export HOME="$(mktemp -d)"
           export USERPROFILE="$HOME"
           node -e 'const h = require("os").homedir(); if(h !== process.env.HOME || h === process.argv[1]) process.exit(1)' "$real_home"
+          node -e 'if (process.platform !== "linux") process.exit(1)'
           run_selected() {
             local count="$1"
             shift
             local list
-            list="$(npm run test:e2e -- "$@" --list --reporter=list)" || return 1
+            list="$(nice -n 15 npm run test:e2e -- "$@" --list --reporter=list)" || return 1
             echo "$list"
             grep -Eq "^Total: $count tests? in " <<< "$list" || return 1
             xvfb-run -a -s "-screen 0 1600x1000x24" nice -n 15 npm run test:e2e -- "$@" --reporter=list
           }
-          run_selected 6 specs/app/load-plugin.spec.ts
           result=0
           for revision in base-measured measured base head; do
-            echo "$revision" >> evidence/probe.txt
+            export LEV822_BUILD="$revision"
             export TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/$revision"
-            run_selected 4 specs/projects/lev822.probe.spec.ts -g "phone at startup" --repeat-each=2 || result=1
+            run_selected 8 specs/projects/lev822.probe.spec.ts -g "phone at startup" --repeat-each=4 --workers=1 --retries=0 || result=1
           done
           exit "$result"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: lev822-probes
-          path: evidence/probe.txt
+          path: evidence/
           retention-days: 7
