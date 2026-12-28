@@ -1,0 +1,342 @@
+diff --git a/src/features/ai-task/ui/chat/ChatView.ts b/src/features/ai-task/ui/chat/ChatView.ts
+index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..95f45866019c2579f310ca2e0552a7690267d9c3 100644
+--- a/src/features/ai-task/ui/chat/ChatView.ts
++++ b/src/features/ai-task/ui/chat/ChatView.ts
+@@ -1051,19 +1051,26 @@ export class ChatView extends ItemView {
+     this.openTab(this.openTabs?.active ?? NEW_CHAT)
+   }
+ 
+-  private createTab(host?: AiTaskHost, savedId?: string, selection?: ChatModelSelection, interrupted = false): void {
+-    const room = this.onlyBot?.room
+-    if (room === undefined || !this.openTabs || !this.manager) return
++  private createTab(host?: AiTaskHost, savedId?: string, selection?: ChatModelSelection, interrupted?: { first?: ChatDraft }): void {
++    if (!this.onlyBot || !this.openTabs || !this.manager) return
++    const { room } = this.onlyBot
+     const agent = host ?? this.host.bots?.()?.host(room) ?? resolveDefaultAiHost(this.host.settings())
+     let id = savedId
+     if (!id) {
++      // Each view holds its own copy of the tab list, but drafts are shared by Bot.
++      const used = new Set(new OpenChatTabs(this.host.app, this.onlyBot.id).ids)
++      for (const tab of this.closed) used.add(tab.id)
++      for (const view of openViews) {
++        if (view.onlyBot?.id !== this.onlyBot.id) continue
++        for (const existing of view.openTabs?.ids ?? []) used.add(existing)
++      }
+       do id = `new:${agent}:${++this.nextLocal}`
+-      while (this.openTabs.ids.includes(id))
++      while (used.has(id) || this.drafts.has(id))
+     }
+     const tab = this.blankTab(id, agent, { bot: room }, selection)
+     const previous = this.chatTab
+-    if (selection && previous && (interrupted || (previous.local && !previous.local.submitted.length))) {
+-      tab.fromInterruptedBot = interrupted || previous.fromInterruptedBot
++    if (previous && (interrupted || (selection && previous.local && !previous.local.submitted.length))) {
++      tab.fromInterruptedBot = !!interrupted || previous.fromInterruptedBot
+       this.leaveChat()
+       this.paneTabs.splice(this.paneTabs.indexOf(previous), 1)
+       this.replaceBotTab(previous.id, id)
+@@ -1071,6 +1078,26 @@ export class ChatView extends ItemView {
+     this.paneTabs.push(tab)
+     this.show({ kind: 'new', tab }, tab.local)
+     if (!savedId) this.screen?.composer.focus()
++    if (interrupted?.first) this.startInput(tab, interrupted.first)
++  }
++
++  /** Reload keeps the run id in the Bot's tabs, but the first message has yet to create a thread. */
++  private isUnsentBotRun(record: AiRunRecord, conversation: ChatConversation): boolean {
++    const { onlyBot, manager, chatTab } = this
++    const threads = manager?.getChatThreads()
++    if (!onlyBot || !manager || !threads || manager !== this.host.manager() ||
++      manager.getRun(record.id) !== record || manager.getConversation(record.id) !== conversation) return false
++    if (this.openTabs?.active !== record.id || chatTab?.runId !== record.id || chatTab.host !== record.host ||
++      !new OpenChatTabs(this.host.app, onlyBot.id).ids.includes(record.id) || !this.botOf({ bot: onlyBot.room }) ||
++      (record.origin && record.origin.bot !== onlyBot.room)) return false
++    const { host, sessionId } = conversation
++    if (!sessionId || record.sessionId !== sessionId || record.host !== host || this.liveRun(host, sessionId) ||
++      threads.find(host, sessionId) || threads.list().some(thread => thread.id === record.id)) return false
++    const [init] = record.events
++    return record.mode === 'chat' && record.taskPath === '' && record.status === 'interrupted' &&
++      record.events.length === 1 && init.kind === 'init' && init.sessionId === sessionId &&
++      record.usedAt === undefined && record.replyEndedAt === undefined && !record.undelivered &&
++      conversation.phase.kind === 'ended' && !conversation.undelivered && !conversation.items.length && !conversation.queue.length
+   }
+ 
+   private replaceBotTab(before: string, after: string): void {
+@@ -1828,10 +1855,9 @@ export class ChatView extends ItemView {
+         const newTab = !fresh || hasMessages(conversation)
+         if (this.onlyBot && (this.chatTab?.local || newTab)) return this.createTab(host, undefined, settings)
+         const origin = this.shownOrigin()
+-        // Before the first message there is no thread yet. The Bot's saved tab owns the interrupted run.
+-        if (this.onlyBot && record?.status === 'interrupted' && this.openTabs?.active === record.id &&
+-          this.chatTab?.runId === record.id && (origin.bot === undefined || origin.bot === this.onlyBot.room)) {
+-          return this.createTab(host, undefined, settings, true)
++        if (this.onlyBot && record?.status === 'interrupted') {
++          if (this.isUnsentBotRun(record, conversation)) this.createTab(host, undefined, settings, {})
++          return
+         }
+         this.openNew({
+           host, pick: { settings, newTab }, draft: newTab ? undefined : this.screen?.composer.draft,
+@@ -1957,6 +1983,10 @@ export class ChatView extends ItemView {
+     }
+     const { sessionId } = conversation
+     const record = this.shownRecord()
++    if (this.onlyBot && record?.status === 'interrupted' && !hasMessages(conversation)) {
++      if (!this.isUnsentBotRun(record, conversation)) return this.giveBack(tab, draft)
++      return this.createTab(tab.host, undefined, conversation.pendingSettings, { first: draft })
++    }
+     if (sessionId === undefined && !record?.taskPath) {
+       this.screen?.composer.restore(draft)
+       return
+diff --git a/tests/features/ai-task/bot-draft-ownership.test.ts b/tests/features/ai-task/bot-draft-ownership.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..a954e24305f30bc0dada44ecc355a2274ea61de5
+--- /dev/null
++++ b/tests/features/ai-task/bot-draft-ownership.test.ts
+@@ -0,0 +1,247 @@
++import { OpenChatTabs } from '@/features/ai-task/chat/openChatTabs'
++import { chatPrompt } from '@/features/bot/botPrompt'
++import { BOT, type Pane, World } from './chatTabs/chatTabsWorld'
++import { closeMenu, itemsOfMenu } from './chatTabs/fakeObsidian'
++
++jest.mock('obsidian', () =>
++  jest.requireActual<typeof import('./chatTabs/fakeObsidian')>('./chatTabs/fakeObsidian').fakeObsidian(jest.requireActual('obsidian')),
++)
++
++let world: World
++beforeEach(() => {
++  jest.useFakeTimers()
++  world = new World()
++})
++afterEach(() => {
++  while (world.panes.length) world.closePane()
++  jest.restoreAllMocks()
++  jest.useRealTimers()
++})
++
++async function plus(pane: Pane, host = 'Claude') {
++  closeMenu()
++  pane.find('.ai-chat__new')!.click()
++  itemsOfMenu().find(item => item.title === host)!.press()
++  await world.pass(500)
++  return pane.shown
++}
++
++async function write(pane: Pane, who: string, image: boolean) {
++  if (image) {
++    const file = { name: who + '.png', type: 'image/png', size: 1, arrayBuffer: async () => new Uint8Array([who.charCodeAt(0)]).buffer }
++    pane.input!.dispatchEvent(Object.assign(new Event('paste'), { clipboardData: { files: [file] } }))
++  } else {
++    jest.spyOn(world.manager!, 'startAgentSession').mockRejectedValueOnce(new Error('No agent'))
++    pane.input!.value += who + ' only'
++    pane.input!.dispatchEvent(new Event('input'))
++  }
++  await world.pass(500)
++}
++
++async function enter(pane: Pane) {
++  pane.input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
++  await world.pass(500)
++}
++
++function draft(pane: Pane) {
++  return [pane.input!.value, Array.from(pane.el.querySelectorAll('.ai-chat__attachment.is-image img'), img => img.getAttribute('alt'))]
++}
++
++// Force two central views of the same Bot before either of them has created a tab.
++test.each([
++  ['A', 'Claude', true], ['B', 'Claude', true], ['A', 'Claude', false], ['B', 'Claude', false],
++  ['A', 'Codex', true], ['A', 'Codex', false],
++] as const)('draft from %s stays out of another pane opening %s (image %s)', async (first, host, image) => {
++  world.openPane(true)
++  world.openPane(true)
++  await world.pass(500)
++  const [source, other] = first === 'A' ? world.panes : [...world.panes].reverse()
++  const second = first === 'A' ? 'B' : 'A'
++  const id = await plus(source)
++  await write(source, first, image)
++  const expected = image ? ['', [first + '.png']] : [first + ' only', []]
++  expect(draft(source)).toEqual(expected)
++  await plus(source)
++  const next = await plus(other, host)
++  const before = draft(other)
++  await enter(other)
++  expect({ before, sent: world.processes.flatMap(agent => agent.prompts) }).toEqual({ before: ['', []], sent: [] })
++  expect(next).not.toBe(id)
++  await write(other, second, image)
++  await enter(other)
++  expect(world.processes.map(agent => agent.host)).toEqual([host.toLowerCase()])
++  const message = image ? { type: 'image', data: second === 'A' ? 'QQ==' : 'Qg==', mimeType: 'image/png' } : { type: 'text', text: second + ' only' }
++  expect(world.processes[0].prompts).toEqual([[message, { type: 'text', text: '\n\n<taskchute-context>\nYou are a coach.\n</taskchute-context>' }]])
++  source.tabs.find(tab => tab.id === id)!.button!.click()
++  await world.pass(500)
++  expect(draft(source)).toEqual(expected)
++})
++
++test('a restored Bot tab keeps its id and new tabs avoid saved and still open ids', async () => {
++  world.openPane(true)
++  world.openPane(true)
++  await world.pass(500)
++  const [older, newer] = world.panes
++  const saved = await plus(newer)
++  world.closePane()
++  const next = await plus(older)
++  expect(next).not.toBe(saved)
++  world.openPane(true)
++  await world.pass(500)
++  expect(world.pane!.shown).toBe(next)
++  const another = await plus(older)
++  const fresh = await plus(world.pane!)
++  expect([next, another]).not.toContain(fresh)
++  expect(world.processes).toHaveLength(0)
++})
++
++test('a draft left behind by an overwritten Bot tab list cannot be taken by a new tab', async () => {
++  world.openPane(true)
++  world.openPane(true)
++  await world.pass(500)
++  const [older, newer] = world.panes
++  const id = await plus(newer)
++  await write(newer, 'A', true)
++  world.closePane()
++  await plus(older, 'Codex')
++  world.closePane()
++  world.openPane(true)
++  await world.pass(500)
++  const next = await plus(world.pane!)
++  expect(draft(world.pane!)).toEqual(['', []])
++  expect(next).not.toBe(id)
++  expect(world.processes).toHaveLength(0)
++})
++
++async function type(pane: Pane, text: string) {
++  pane.input!.value = text
++  pane.input!.dispatchEvent(new Event('input'))
++  await world.pass(500)
++}
++
++async function interrupt(history?: 'sent' | 'queued' | 'answered') {
++  world.openPane(true)
++  await world.pass(500)
++  const original = world.pane!
++  await plus(original)
++  await type(original, 'before reload')
++  const id = original.shown
++  if (history) await enter(original)
++  if (history === 'answered') world.processes[0].reply()
++  if (history === 'queued') {
++    await type(original, 'waiting')
++    await enter(original)
++  }
++  const sibling = await plus(original, 'Codex')
++  original.tabs.find(tab => tab.id === id)!.button!.click()
++  await world.pass(500)
++  world.manager!.persistSessionStateForRendererReload()
++  world.reload()
++  await world.pass(500)
++  const pane = world.pane!
++  const manager = world.manager!
++  const record = manager.getRun(id)!
++  expect(record.status).toBe('interrupted')
++  expect(pane.shown).toBe(id)
++  expect(world.processes).toHaveLength(1)
++  return { pane, manager, record, sibling, resume: jest.spyOn(manager, 'resumeAgentSession') }
++}
++
++test.each(['send', 'retry', 'switch', 'close tab', 'close pane'])('first send to the same AI after interruption: %s', async path => {
++  const { pane, manager, sibling, resume } = await interrupt()
++  const prompt = chatPrompt({ notes: { soul: 'Coach', agents: 'RULE_819', memory: 'MEMORY_819', skills: [] },
++    digest: 'DIGEST_819', items: [], suggestions: [], jobs: [] })
++  const read = manager.readInstructions.bind(manager)
++  jest.spyOn(manager, 'readInstructions').mockImplementation(async record =>
++    record.origin?.bot === BOT && await read(record) === 'You are a coach.' ? prompt : undefined)
++  const start = manager.startAgentSession.bind(manager)
++  let release!: () => void
++  const gate = new Promise<void>(resolve => { release = resolve })
++  const starts = jest.spyOn(manager, 'startAgentSession').mockImplementationOnce(async options => {
++    if (path === 'retry') throw new Error('No agent')
++    await gate
++    return start(options)
++  })
++  await type(pane, 'current')
++  await write(pane, 'A', true)
++  expect(starts).not.toHaveBeenCalled()
++  expect(world.processes[0].prompts).toEqual([])
++  await enter(pane)
++  expect(resume).not.toHaveBeenCalled()
++  expect(starts).toHaveBeenCalledTimes(1)
++  expect(world.processes).toHaveLength(1)
++  if (path === 'retry') expect(draft(pane)).toEqual(['current', ['A.png']])
++  await enter(pane)
++  if (path === 'switch') pane.tabs[1].button!.click()
++  if (path === 'close tab') pane.tabs[0].close!.click()
++  if (path === 'close pane') world.closePane()
++  if (path === 'send') world.holding = 'instructions'
++  release()
++  await world.pass(500)
++  if (path === 'send') {
++    expect(world.processes.flatMap(agent => agent.prompts)).toEqual([])
++    expect(world.waits.map(wait => wait.what)).toContain('instructions')
++    world.holding = null
++    for (const wait of world.waits.splice(0)) wait.answer(true)
++    await world.pass(500)
++  }
++  expect(starts).toHaveBeenCalledTimes(path === 'retry' ? 2 : 1)
++  const received = world.processes.flatMap(agent => agent.prompts)
++  if (path.startsWith('close')) {
++    expect(received).toEqual([])
++    return
++  }
++  expect(pane.tabs.map(tab => tab.id)).toEqual([expect.any(String), sibling])
++  const run = manager.getRun(pane.tabs[0].id)!
++  expect(run.origin?.bot).toBe(BOT)
++  expect(world.processes.map(agent => agent.host)).toEqual(['claude', 'claude'])
++  expect(received).toEqual([[
++    { type: 'text', text: 'current' },
++    { type: 'image', data: 'QQ==', mimeType: 'image/png' },
++    { type: 'text', text: '\n\n<taskchute-context>\n' + prompt + '\n</taskchute-context>' },
++  ]])
++  expect(world.processes[1].prompts).toEqual(received)
++  if (path === 'switch') {
++    expect(pane.shown).toBe(sibling)
++    expect(draft(pane)).toEqual(['', []])
++    pane.tabs[0].button!.click()
++    await world.pass(500)
++  }
++  expect(pane.input!.value).toBe('')
++  expect(pane.input!.parentElement!.querySelectorAll('.ai-chat__attachment')).toHaveLength(0)
++  expect(draft(pane)[1]).toEqual(['A.png'])
++})
++
++test.each(['used', 'no init', 'different Bot', 'pending', 'no saved tab'])('uncertain interrupted Bot tab retains the draft: %s', async path => {
++  const { pane, manager, record, resume } = await interrupt()
++  if (path === 'used') record.usedAt = Date.now()
++  if (path === 'no init') record.events = []
++  if (path === 'different Bot') record.origin = { bot: 'Bots/Another' }
++  if (path === 'pending') record.undelivered = { text: 'held', attachments: [] }
++  if (path === 'no saved tab') new OpenChatTabs(pane.view.app, world.botId).close(record.id)
++  const start = jest.spyOn(manager, 'startAgentSession')
++  await type(pane, 'do not send')
++  await write(pane, 'B', true)
++  await enter(pane)
++  expect(resume).not.toHaveBeenCalled()
++  expect(start).not.toHaveBeenCalled()
++  expect(draft(pane)).toEqual(['do not send', ['B.png']])
++  expect(world.processes.flatMap(agent => agent.prompts)).toEqual([])
++})
++
++test.each(['sent', 'queued', 'answered'] as const)('an interrupted %s conversation keeps its history without replay', async path => {
++  const { manager, pane, record, resume } = await interrupt(path)
++  expect(world.processes[0].prompts).toHaveLength(1)
++  expect(manager.getChatThreads()?.find('claude', record.sessionId)?.bot).toBe(BOT)
++  expect(manager.getConversation(record.id)?.items).toContainEqual(expect.objectContaining({ kind: 'user', text: 'before reload' }))
++  if (path === 'queued') expect(record.undelivered?.text).toBe('waiting')
++  if (path !== 'answered') return
++  await type(pane, 'follow up')
++  await enter(pane)
++  expect(resume).toHaveBeenCalledTimes(1)
++  expect(world.processes[1].session?.id).toBe(record.sessionId)
++  expect(world.processes[1].prompts).toEqual([[
++    { type: 'text', text: 'follow up' },
++    { type: 'text', text: '\n\n<taskchute-context>\nYou are a coach.\n</taskchute-context>' },
++  ]])
++})

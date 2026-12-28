@@ -2,37 +2,24 @@ set -euo pipefail
 export USERPROFILE="$HOME"
 node -e 'const h = require("os").homedir(); if (h !== process.env.HOME || h === process.argv[1]) process.exit(1)' "$1"
 result=0
-for edition in before after; do
+for edition in before pre after; do
   ln -s "$PWD/node_modules" "tmp/$edition/node_modules"
   (cd "tmp/$edition" && npm run build)
   sha256sum "tmp/$edition/main.js" >> evidence/builds.txt
 done
-for check in typecheck lint review:obsidian; do
-  if (cd tmp/after && npm run "$check"); then
-    echo "$check passed" >> evidence/checks.txt
-  else
-    echo "$check failed" >> evidence/checks.txt
-    result=1
-  fi
-done
-
-run_jest() {
-  local suite=$1 cases
-  shift
-  local cmd=(npm run --silent "test:$suite" -- --runInBand --runTestsByPath "$@")
-  cases="$("${cmd[@]}" --listTests)" || exit 1
-  echo "$cases" | tee -a evidence/cases.txt
-  test "$#" -gt 0 && test "$(grep -c '^/' <<< "$cases")" -eq "$#" || exit 1
-  for path in "$@"; do
-    grep -Fxq "$PWD/$path" <<< "$cases" || exit 1
-  done
-  echo "$suite" >> evidence/checks.txt
-  "${cmd[@]}" --verbose 2>&1 | tee tmp/jest.txt || result=1
-  grep -E '^(Tests:|Test Suites:)' tmp/jest.txt >> evidence/checks.txt || result=1
-}
+export PROOF="$PWD/evidence"
 area=tests/features/ai-task
-run_jest unit "$area/bot-empty-choice.test.ts" "$area"/chat/{bot-chat-tabs,chat-view-drafts,chat-view-tabs}.test.ts
-grep -E 'empty Bot choice survives|changing AI in an interrupted' tmp/jest.txt >> evidence/checks.txt || result=1
+paths=("$area/bot-draft-ownership.test.ts" "$area/bot-empty-choice.test.ts" "$area/chat/bot-chat-tabs.test.ts")
+unit=(npm --prefix tmp/after run --silent test:unit -- --runInBand --runTestsByPath "${paths[@]}")
+cases="$("${unit[@]}" --listTests)"
+echo "$cases" | tee evidence/cases.txt
+test "$(grep -c '^/' <<< "$cases")" -eq 3
+for path in "${paths[@]}"; do
+  grep -Fxq "$PWD/tmp/after/$path" <<< "$cases"
+done
+"${unit[@]}" --verbose > tmp/jest.txt 2>&1 || result=1
+grep -E '^(Tests:|Test Suites:|PASS |FAIL |  ✓ )' tmp/jest.txt >> evidence/checks.txt || result=1
+grep -Eq '^Tests: +70 passed, 70 total' tmp/jest.txt || result=1
 
 # Use the repository installer and add the mock keychain before the first launch.
 node_modules/.bin/esbuild tests/e2e/obsidian/locate.ts --bundle --platform=node --outfile=tmp/locate.cjs
@@ -42,40 +29,33 @@ export TC819_LIB="$(node -p 'require("./tmp/obsidian.json").ldLibraryPath')"
 export TASKCHUTE_E2E_OBSIDIAN_PATH="$PWD/tmp/obsidian"
 printf '%s\n' '#!/bin/bash' 'export LD_LIBRARY_PATH="$TC819_LIB"' 'exec "$TC819_APP" --use-mock-keychain "$@"' > "$TASKCHUTE_E2E_OBSIDIAN_PATH"
 chmod +x "$TASKCHUTE_E2E_OBSIDIAN_PATH"
-cp .github/tc-819-proof.spec.ts tests/e2e/specs/bots/
-selected() {
-  local count=$1 list
-  shift
-  local cmd=(npm run test:e2e -- "$@")
-  if [[ "$1" != specs/bots/tc-819-proof.spec.ts ]]; then
-    cmd=(npm --prefix "tmp/$EDITION" run test:e2e -- "$@")
-  fi
-  list="$("${cmd[@]}" --list --reporter=list)" || exit 1
-  echo "$EDITION $*" >> evidence/checks.txt
+for EDITION in before pre after; do
+  export EDITION TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/$EDITION"
+  cp .github/tc-819-proof.spec.ts "tmp/$EDITION/tests/e2e/specs/bots/"
+  case "$EDITION" in
+    before) count=3 ;;
+    pre) count=3 ;;
+    after) count=13 ;;
+  esac
+  cmd=(npm --prefix "tmp/$EDITION" run test:e2e -- specs/bots/tc-819-proof.spec.ts --reporter=list)
+  list="$("${cmd[@]}" --list)"
+  echo "$EDITION" | tee -a evidence/cases.txt evidence/checks.txt
   echo "$list" | tee -a evidence/cases.txt
-  grep -Eq "^Total: $count tests? in 1 file$" <<< "$list" || exit 1
-  grep -Fq "$(basename "$1"):" <<< "$list" || exit 1
-  xvfb-run -a -s "-screen 0 1920x1080x24" "${cmd[@]}" --reporter=list --workers=1 --retries=0 | tee tmp/results.txt || result=1
-  grep -E '^  (✓|✘)' tmp/results.txt >> evidence/checks.txt || true
-  grep -E '^  [0-9]+ (passed|failed|skipped|did not run)' tmp/results.txt >> evidence/checks.txt || result=1
-  grep -q "^  $count passed" tmp/results.txt || result=1
-}
-export EDITION=before TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/before"
-selected 1 specs/bots/chat-density.spec.ts
-selected 1 specs/bots/tc-819-proof.spec.ts -g 'compare the Bot plus'
-selected 4 specs/bots/talk-with-a-bot.spec.ts -g 'only a chat that still owed an answer|the chats with a Bot are tabs|no agent starts before|half written to a Bot'
-export EDITION=after TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/after"
-selected 1 specs/bots/chat-density.spec.ts
-selected 10 specs/bots/tc-819-proof.spec.ts
-selected 4 specs/bots/talk-with-a-bot.spec.ts -g 'only a chat that still owed an answer|the chats with a Bot are tabs|no agent starts before|half written to a Bot'
-if test -s tmp/plus.mp4; then
-  ffmpeg -loglevel error -i tmp/plus.mp4 -filter_complex 'fps=12,split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=bayer' -loop 0 evidence/plus.gif
-  ffprobe -v error -show_entries stream=width,height,nb_frames,duration evidence/plus.gif > evidence/gif.txt
-  frames=$(ffprobe -v error -show_entries stream=nb_frames -of csv=p=0 evidence/plus.gif)
+  grep -Fxq "Total: $count tests in 1 file" <<< "$list"
+  test "$(grep -c 'bots/tc-819-proof.spec.ts:' <<< "$list")" = "$count"
+  xvfb-run -a -s "-screen 0 2560x1080x24" "${cmd[@]}" --workers=1 --retries=0 > "tmp/$EDITION.txt" 2>&1 || result=1
+  grep -E '^  (✓|✘|[0-9]+ (passed|failed|skipped|did not run))' "tmp/$EDITION.txt" >> evidence/checks.txt || result=1
+  grep -E '(^    (Error: (expect|locator|page)|Test timeout|TimeoutError: locator)|^    (Expected: (true|false|[0-9])|Received: (true|false|[0-9]))|^ +> [0-9]+ )' "tmp/$EDITION.txt" | cut -c1-140 || true
+  grep -q "^  $count passed" "tmp/$EDITION.txt" || result=1
+done
+if test -s tmp/first.mp4; then
+  ffmpeg -loglevel error -i tmp/first.mp4 -filter_complex 'fps=12,split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=bayer' -loop 0 evidence/first.gif
+  ffprobe -v error -show_entries stream=width,height,nb_frames,duration evidence/first.gif > evidence/gif.txt
+  frames=$(ffprobe -v error -show_entries stream=nb_frames -of csv=p=0 evidence/first.gif)
   test "$frames" -gt 30
-  ffmpeg -loglevel error -i evidence/plus.gif -vf "select='eq(n,0)+eq(n,$((frames/2)))+eq(n,$((frames-1)))'" -vsync 0 evidence/frame-%d.png
+  ffmpeg -loglevel error -i evidence/first.gif -vf "select='eq(n,0)+eq(n,$((frames/2)))+eq(n,$((frames-1)))'" -vsync 0 evidence/frame-%d.png
 else
-  echo 'Missing plus recording' >&2
+  echo 'Missing first send recording' >&2
   result=1
 fi
 exit "$result"

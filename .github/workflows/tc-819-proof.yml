@@ -16,21 +16,32 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
-      - name: Extract only the two product revisions
+      - name: Verify the patched product tree and isolate the controls
         run: |
           set -euo pipefail
           test "$(uname -sm)" = "Linux x86_64"
           before=d5e88a5292e8c309469d01e99c78e57ac353bebc
-          after=da37ba5d9e12dfa2268e4a33c893b326ff8b39d8
-          git merge-base --is-ancestor "$after" HEAD
-          depth=$(git rev-list --first-parent --count "$after"..HEAD)
-          test "$(git rev-parse "HEAD~$depth")" = "$after"
-          test "$(git rev-parse "$after~6")" = "$before"
-          git diff --exit-code "$after" HEAD -- . ':!.github/workflows/tc-819-proof.yml' ':!.github/tc-819-proof.*'
-          mkdir -p evidence tmp/{before,after}
+          pre=da37ba5d9e12dfa2268e4a33c893b326ff8b39d8
+          after=4adc0a726b4a4373a05efad0d3c975a2319a9878
+          tree=042055e2dd2dafd5dfb07d7d6dff5af75fd4c6bf
+          git merge-base --is-ancestor 5995e7b7e7a2f3ede321120325d48aa244f189fc HEAD
+          test "$(git rev-parse 5995e7b7~1)" = "$pre"
+          test "$(git rev-parse "$pre~6")" = "$before"
+          git diff --exit-code "$pre" HEAD -- . ':!.github/workflows/tc-819-proof.yml' ':!.github/tc-819-proof.*'
+          mkdir -p evidence tmp/{before,pre,after}
+          (
+            export GIT_INDEX_FILE="$RUNNER_TEMP/tc819.index"
+            git read-tree "$pre"
+            git apply --cached --check .github/tc-819-proof.patch
+            git apply --cached .github/tc-819-proof.patch
+            test "$(git write-tree)" = "$tree"
+            git diff --cached --name-only "$pre" > evidence/paths.txt
+          )
           git archive "$before" | tar -x -C tmp/before
-          git archive "$after" | tar -x -C tmp/after
-          printf '%s\n' "$before" "$after" "$(git rev-parse HEAD)" > evidence/revisions.txt
+          git archive "$pre" | tar -x -C tmp/pre
+          git archive "$tree" | tar -x -C tmp/after
+          printf '%s\n' "$before" "$pre" "$after" "$tree" "$(git rev-parse HEAD)" > evidence/revisions.txt
+          cmp tmp/pre/package-lock.json tmp/after/package-lock.json
           cmp tmp/before/package-lock.json tmp/after/package-lock.json
           npm ci
           sudo apt-get -o Acquire::Retries=3 update -qq
