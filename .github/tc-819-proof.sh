@@ -19,20 +19,25 @@ chmod +x "$TASKCHUTE_E2E_OBSIDIAN_PATH"
 for EDITION in before after; do
   export EDITION TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/$EDITION"
   cp .github/tc-819-proof.popout.spec.ts "tmp/$EDITION/tests/e2e/specs/bots/"
-  routes=(terminal chat)
-  if test "$EDITION" = after; then routes+=(cancel-background elsewhere restore restore-owner); fi
+  routes=()
+  for end in natural middle right middle-confirm right-confirm; do
+    for typing in middle right; do
+      for moment in early settled; do routes+=("$end-$typing-$moment"); done
+    done
+  done
   count=${#routes[@]}
+  test "$count" = 20
   cmd=(npm --prefix "tmp/$EDITION" run test:e2e -- specs/bots/tc-819-proof.popout.spec.ts --reporter=list)
   list="$("${cmd[@]}" --list)"
   echo "$EDITION" | tee -a evidence/cases.txt evidence/checks.txt
   echo "$list" | tee -a evidence/cases.txt
   grep -Fxq "Total: $count tests in 1 file" <<< "$list"
   for route in "${routes[@]}"; do
-    grep -Eq "bots/tc-819-proof[.]popout[.]spec[.]ts:[0-9]+:[0-9]+ › Bot terminal adjacent ${route}$" <<< "$list"
+    grep -Eq "bots/tc-819-proof[.]popout[.]spec[.]ts:[0-9]+:[0-9]+ › Bot terminal focus ${route}$" <<< "$list"
   done
   status=0
   xvfb-run -a -s "-screen 0 3360x1080x24" "${cmd[@]}" --workers=1 --retries=0 > "tmp/$EDITION.txt" 2>&1 || status=$?
-  echo "$EDITION exit=$status (before expects the old return to list)" >> evidence/checks.txt
+  echo "$EDITION exit=$status (before expects input diverted to A after the list updates)" >> evidence/checks.txt
   grep -E '^  (✓|✘|[0-9]+ (passed|failed|skipped|did not run))' "tmp/$EDITION.txt" >> evidence/checks.txt || result=1
   grep -E '(^    (Error: (expect|locator|page)|Test timeout|TimeoutError: locator)|^    (Expected: (true|false|[0-9])|Received: (true|false|[0-9]))|^ +> [0-9]+ )' "tmp/$EDITION.txt" | cut -c1-140 >> evidence/checks.txt || true
   test "$status" = 0 || result=1
