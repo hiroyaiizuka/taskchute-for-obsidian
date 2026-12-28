@@ -38,7 +38,7 @@ export class PaneTabs {
     iconButton(el, 'plus', t('aiChat.open', 'New chat or terminal'), (button) => host.add(button)).addClass('ai-chat__new')
     const resizing = new ResizeObserver(() => {
       if (el.parentElement !== parent) resizing.disconnect()
-      else if (el.isConnected) this.revealSelection()
+      else if (el.isConnected) this.revealAfterResize()
     })
     resizing.observe(el)
   }
@@ -52,11 +52,15 @@ export class PaneTabs {
     this.drawn = state
     this.tabsEl.empty()
     for (const tab of tabs) this.drawTab(tab, tab.id === selected)
-    this.revealSelection()
+    this.tabsEl.querySelector('.is-active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }
 
-  private revealSelection(): void {
-    this.tabsEl.querySelector('.is-active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  private revealAfterResize(): void {
+    const tab = this.tabsEl.querySelector('.is-active')?.getBoundingClientRect()
+    if (!tab) return
+    const strip = this.tabsEl.getBoundingClientRect()
+    if (tab.left < strip.left) this.tabsEl.scrollLeft += tab.left - strip.left
+    else if (tab.right > strip.right) this.tabsEl.scrollLeft += tab.right - strip.right
   }
 
   private drawTab({ id, title, tooltip, state, isStopping }: PaneTab, selected: boolean): void {
