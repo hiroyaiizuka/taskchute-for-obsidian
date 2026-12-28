@@ -227,7 +227,7 @@ export class ChatConversation {
     if (this.deps.isReplyOnly) return this.options_.filter(({ category }) => category !== 'mode')
     // The picker suppresses a repeat of the displayed value while the requested mode is being applied.
     const restoring = this.phase_.kind === 'opening' || this.phase_.kind === 'interrupted' ||
-      (this.phase_.kind === 'signIn' && this.phase_.state === 'checking')
+      this.phase_.kind === 'setup' || this.phase_.kind === 'signIn'
     const mode = this.changingMode?.value ?? (restoring ? this.openingSettings.mode : undefined)
     if (!mode) return this.options_
     return this.options_.map((option) => {
@@ -318,16 +318,14 @@ export class ChatConversation {
 
   private sendNext(fromId = 0): void {
     if (this.phase_.kind !== 'idle' || !this.client) return
-    if (this.changingMode) {
-      this.changingMode.sendFrom = fromId
-      return
-    }
-    if (this.changingModel) {
-      this.changingModel.sendFrom = fromId
-      return
-    }
     const next = this.queue.find(({ id, isHeld }) => id >= fromId && !isHeld)
     if (!next) return
+    const pending = this.changingMode ?? this.changingModel
+    if (pending) {
+      // A message may already be waiting for the other setting.
+      pending.sendFrom = Math.min(pending.sendFrom ?? next.id, next.id)
+      return
+    }
     this.queue_ = this.queue_.filter((queued) => queued !== next)
     this.show(next)
     void this.run(next)
@@ -492,7 +490,9 @@ export class ChatConversation {
     const option = this.options_.find((candidate) => candidate.id === id)
     if (option === MANUAL_MODE_OPTION || (option?.category === 'mode' && this.deps.isReplyOnly)) return
     const client = this.client
-    if (option?.category === 'mode' && this.phase_.kind !== 'idle' && this.phase_.kind !== 'working') {
+    // Sign-in requested by a prompt can still have a live session accepting settings.
+    const signingInWithSession = this.phase_.kind === 'signIn' && this.phase_.state !== 'checking' && client?.currentSessionId
+    if (option?.category === 'mode' && this.phase_.kind !== 'idle' && this.phase_.kind !== 'working' && !signingInWithSession) {
       if (this.ended) return
       // A model may still be loading. Replace the old choice before restoration can send it.
       const result = client?.currentSessionId
@@ -504,6 +504,7 @@ export class ChatConversation {
       return
     }
     if (option?.category === 'mode' && client) {
+      const previousRestriction = this.openingMode
       const pick = { value, sendFrom: this.changingMode?.sendFrom }
       this.changingMode = pick
       // A failed or interrupted restriction must be checked again before Continue.
@@ -512,6 +513,10 @@ export class ChatConversation {
       try {
         await client.setConfigOption(id, value)
       } catch (error) {
+        // A refused Plan must not discard a pending Manual choice. A disconnect still needs a Plan retry.
+        if (this.openingMode === pick && value === 'plan' && error instanceof AcpRequestError) {
+          this.openingMode = previousRestriction
+        }
         if (this.changingMode !== pick) return
         this.changingMode = undefined
         this.holdQueue()
@@ -523,6 +528,9 @@ export class ChatConversation {
       // An earlier success can survive a later refusal, but cannot release a waiting message.
       if (confirmed && (this.changingMode === pick || this.openingMode === pick)) {
         this.wantedSettings.mode = value
+        this.openingMode = undefined
+      } else if (this.openingMode === pick && value === 'plan' && this.wantedSettings.mode === 'default') {
+        // A newer Manual notification superseded the Plan response.
         this.openingMode = undefined
       }
       if (this.changingMode !== pick) return
@@ -635,7 +643,7 @@ export class ChatConversation {
       } while (current() && this.modelPending)
     } catch (error) {
       if (!current()) return
-      if (this.openingMode) this.holdQueue()
+      if (this.openingMode && !(error instanceof AcpAuthRequiredError)) this.holdQueue()
       if (error instanceof AcpAuthRequiredError) {
         this.askSignIn(error, checkingSignIn)
       } else if (error instanceof AcpRequestError && this.client?.isRunning) {
@@ -752,6 +760,7 @@ export class ChatConversation {
   }
 
   private canRetryMode(value: string): boolean {
+    if (this.host === 'claude' && value === 'plan') return true
     const agent = getAcpAgent(this.host)
     return value === agent.replyOnly?.mode || (value === agent.modes?.manual && this.wantedSettings.mode !== agent.replyOnly?.mode)
   }
