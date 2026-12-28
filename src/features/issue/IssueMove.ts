@@ -34,9 +34,11 @@ export function moveIssue(app: IssueApp, folder: string, plan: IssueMovePlan): P
       const node = tree.byPath.get(path)
       return path === plan.path || (node && (node.parent?.issue.path ?? null) === plan.parentPath)
     })
+    // At the top because its parent is not there (yet), or cannot be one: only its place changes, not what it says.
+    const isAtTop = tree.byPath.get(plan.path)?.parent === null
     await app.fileManager.processFrontMatter(moved, (frontmatter: Record<string, unknown>) => {
-      if (!parent) delete frontmatter[ISSUE_PARENT_KEY]
-      else if (resolveLink(app, readWikilinkPath(frontmatter[ISSUE_PARENT_KEY]), moved.path) !== parent) {
+      if (!parent && !isAtTop) delete frontmatter[ISSUE_PARENT_KEY]
+      if (parent && resolveLink(app, readWikilinkPath(frontmatter[ISSUE_PARENT_KEY]), moved.path) !== parent) {
         frontmatter[ISSUE_PARENT_KEY] = linkTo(app, parent, moved.path)
       }
       frontmatter[ISSUE_ORDER_KEY] = siblings.indexOf(plan.path) + 1

@@ -37,15 +37,46 @@ describe('IssueRepository.move', () => {
     expect(vault.fields('Issues/a.md')).toEqual({ order: 2 })
   })
 
-  test('a note of a loop moved to the top opens the loop; the others keep what they say', async () => {
+  test.each([
+    ['is not there yet', '[[parent]]', {}],
+    ['is outside the folder', '[[memo]]', { 'memo.md': '' }],
+    ['is a hypothesis', '[[h]]', { 'Issues/h.md': '---\nissue_type: hypothesis\norder: 9\n---\n' }],
+    ['is the note itself', '[[child]]', {}],
+  ])('a note at the top whose parent %s keeps what it says about it when its place changes', async (_name, parent, more) => {
+    const { vault, issues, plan } = open({
+      ...more,
+      'Issues/root.md': '---\norder: 1\n---\n',
+      'Issues/child.md': `---\nparent_issue: "${parent}"\norder: 2\n---\n`,
+    })
+    await issues.move(plan('child', 'root', 'before'))
+    expect(vault.fields('Issues/child.md')).toEqual({ parent_issue: parent, order: 1 })
+    expect(vault.fields('Issues/root.md')).toEqual({ order: 2 })
+  })
+
+  test('a parent that arrives after its note was moved at the top has it under it', async () => {
+    const { vault, issues, plan } = open({
+      'Issues/root.md': '---\norder: 1\n---\n',
+      'Issues/child.md': '---\nparent_issue: "[[parent]]"\norder: 2\n---\n',
+    })
+    await issues.move(plan('child', 'root', 'before'))
+    vault.add('Issues/parent.md', '')
+    expect(issues.readTree().byPath.get('Issues/child.md')?.parent?.issue.path).toBe('Issues/parent.md')
+  })
+
+  test('a note of a loop keeps its parent at the top, and opens the loop when it goes under an issue outside it', async () => {
     const { vault, issues, plan } = open({
       'Issues/a.md': '---\nparent_issue: "[[b]]"\n---\n',
       'Issues/b.md': '---\nparent_issue: "[[a]]"\n---\n',
+      'Issues/c.md': '',
     })
     await issues.move(plan('b', 'a', 'before'))
-    expect(vault.fields('Issues/b.md')).toEqual({ order: 1 })
+    expect(vault.fields('Issues/b.md')).toEqual({ parent_issue: '[[a]]', order: 1 })
     expect(vault.fields('Issues/a.md')).toEqual({ parent_issue: '[[b]]', order: 2 })
-    expect(issues.readTree().roots.map(({ issue }) => issue.path)).toEqual(['Issues/b.md'])
+    await issues.move(plan('b', 'c', 'inside'))
+    expect(vault.fields('Issues/b.md')).toEqual({ parent_issue: '[[c]]', order: 1 })
+    const { byPath } = issues.readTree()
+    expect(byPath.get('Issues/a.md')?.parent?.issue.path).toBe('Issues/b.md')
+    expect(byPath.get('Issues/b.md')?.parent?.issue.path).toBe('Issues/c.md')
   })
 
   test.each([
