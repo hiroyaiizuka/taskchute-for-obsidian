@@ -169,6 +169,18 @@ describe('code in goal sections', () => {
     expect(() => writeGoalSection(before, key, 'Preview', headings[key])).toThrow()
   })
 
+  const unclear = '```\nrun\n``` ここまで'
+  const hiddenNotes = withNotesLast({ purpose: inline, successLine: unclear, notes: 'Friday' })
+  test.each([
+    ['swallowing notes after inline code', 'successLine', hiddenNotes],
+    ['duplicating hidden notes', 'notes', hiddenNotes],
+    ['overwriting the second notes section', 'notes',
+      ['## Purpose', '', unclear, '', '## Notes', '', '```sh\nmake\n```', '', '## Notes', '', 'Second', ''].join('\n')],
+    ['adding a missing success line inside code', 'successLine', '## Notes\n\n' + unclear + '\n'],
+  ] as const)('refuses %s', (_, key, before) => {
+    expect(() => writeGoalSection(before, key, 'Preview', headings[key])).toThrow()
+  })
+
   test('replaces an unfinished example at the end of the note', () => {
     const next = writeGoalSection('## Purpose\n\n```js\na\n', 'purpose', 'Preview', 'Purpose')
     expect(next).toBe('## Purpose\n\nPreview\n')

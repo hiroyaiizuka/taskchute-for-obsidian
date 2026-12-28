@@ -164,15 +164,20 @@ test("editing the purpose preserves every section after code on one line", async
   await checkFields(replacement)
 })
 
+function takeExpectedErrors(errors: string[], expected: RegExp): void {
+  expect(errors).toEqual([expect.stringMatching(expected)])
+  errors.splice(0)
+}
+
 test("editing a purpose keeps later sections or warns when the fence has no clear end", async ({ obsidian }) => {
   const { page } = obsidian
   await setGoals(page)
   const guide = `${GOALS}/Guide.md`
   const draft = `${GOALS}/Draft.md`
-  const note = (purpose: string, notes = "Meet at the lake") => [
+  const note = (purpose: string, notes = "Meet at the lake", successLine = "Two routes") => [
     "---", "status: todo", "---",
     "## Purpose", "", purpose, "",
-    "## Success line", "", "Two routes", "",
+    "## Success line", "", successLine, "",
     "## Notes", "", notes, "",
   ]
   const editable = [
@@ -180,12 +185,14 @@ test("editing a purpose keeps later sections or warns when the fence has no clea
     [`${GOALS}/Trail.md`, "```x```\n```\n# c\n```", "```"],
   ]
   const ambiguous = [
-    [draft, "```\nnpm run dev\n``` ここまで"],
-    [`${GOALS}/Sketch.md`, "```\n```x```\n## c\n```"],
+    { path: draft, field: "purpose", lines: note("```\nnpm run dev\n``` ここまで") },
+    { path: `${GOALS}/Sketch.md`, field: "purpose", lines: note("```\n```x```\n## c\n```") },
+    { path: `${GOALS}/Route.md`, field: "successLine", lines: note("```npm run dev```", "Friday", "```\nrun\n``` ここまで") },
   ]
-  await createNotes(page, Object.fromEntries(
-    [...editable, ...ambiguous].map(([path, text, notes]) => [path, note(text, notes)]),
-  ))
+  const goals: Record<string, string[]> = {}
+  for (const [path, text, notes] of editable) goals[path] = note(text, notes)
+  for (const { path, lines } of ambiguous) goals[path] = lines
+  await createNotes(page, goals)
   await openGoalScreen(page)
   const open = async (path: string) => {
     await page.locator(`.goals-view__item[data-goal-path="${path}"]`).click()
@@ -207,14 +214,17 @@ test("editing a purpose keeps later sections or warns when the fence has no clea
     await check(page.locator(".goals-view__text--notes")).toHaveValue(notes)
   }
 
-  for (const [path, text] of ambiguous) {
+  for (const { path, field, lines } of ambiguous) {
     await open(path)
     await expect(failure).toHaveCount(0, { timeout: 15000 })
-    await purpose.fill("Trace a path")
-    await purpose.blur()
+    expect(obsidian.errors).toEqual([])
+    const input = page.locator(`.goals-view__text--${field}`)
+    await input.fill("Trace a path")
+    await input.blur()
     await check(failure).toHaveCount(1)
     await check(failure).toBeVisible()
-    const original = note(text).join("\n")
+    takeExpectedErrors(obsidian.errors, /^\[error\] \[Goals\] Could not save the goal(?:\s|$)/)
+    const original = lines.join("\n")
     check(await readNote(page, path)).toBe(original)
     await open(guide)
     await open(path)

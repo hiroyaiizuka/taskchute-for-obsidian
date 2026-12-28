@@ -937,12 +937,13 @@ test('closing the tree before a confirmed choice is delivered cancels its launch
 })
 
 test.each([
-  ['```\nrun\n``` ここまで', 'Friday', false],
-  ['```\n```x```\n## c\n```', 'Friday', false],
-  ['```x```\n```\n# c\n```', '```', true],
-] as const)('blurring a purpose containing "%s" with notes "%s" (saved: %s)', async (purpose, notes, saved) => {
+  ['purpose', '```\nrun\n``` ここまで', 'One demo', 'Friday', false],
+  ['purpose', '```\n```x```\n## c\n```', 'One demo', 'Friday', false],
+  ['purpose', '```x```\n```\n# c\n```', 'One demo', '```', true],
+  ['successLine', '```npm run dev```', '```\nrun\n``` ここまで', 'Friday', false],
+] as const)('blurring %s with purpose "%s" (success line: %s)', async (key, purpose, successLine, notes, saved) => {
   const { app, host, mount } = goalHost()
-  const note = (text: string) => ['## Purpose', '', text, '', '## Success line', '', 'One demo', '', '## Notes', '', notes, ''].join('\n')
+  const note = (text: string) => ['## Purpose', '', text, '', '## Success line', '', successLine, '', '## Notes', '', notes, ''].join('\n')
   let body = note(purpose)
   Object.assign(app.vault, {
     cachedRead: async () => body,
@@ -951,7 +952,7 @@ test.each([
   const view = new GoalsView({ app } as never, host as never)
   await mount(view)
   jest.mocked(Notice).mockClear()
-  const area = view.contentEl.querySelector<HTMLTextAreaElement>('[data-section="purpose"]')!
+  const area = view.contentEl.querySelector<HTMLTextAreaElement>(`[data-section="${key}"]`)!
   const shown = area.value
   area.focus()
   area.value = 'Preview'
@@ -967,7 +968,7 @@ test.each([
     const reopened = new GoalsView({ app } as never, host as never)
     await mount(reopened)
     const fields = reopened.contentEl.querySelectorAll<HTMLTextAreaElement>('textarea[data-section]')
-    expect(Array.from(fields, field => field.value)).toEqual(['Preview', 'One demo', notes])
+    expect(Array.from(fields, field => field.value)).toEqual(['Preview', successLine, notes])
     await GoalsView.prototype.onClose.call(reopened)
   }
 })
