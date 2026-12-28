@@ -28,7 +28,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p evidence tmp/control
-          git diff --exit-code 837ca1db1632e9c29130f7f0f2b90a93ed97c7cc HEAD -- . ':!.github'
+          # Source and test trees of 7fb1f559d88136efc9c0d7e47fce6f52037d8ca6
+          test "$(git rev-parse HEAD:src)" = 2f2489bb35efa7163fdca41e6ea907cf0240cb86
+          test "$(git rev-parse HEAD:tests)" = 57cf7c8ff7ef3ce0574e65410fbfd7f54b434b15
+          git diff --exit-code 837ca1db1632e9c29130f7f0f2b90a93ed97c7cc HEAD -- . ':!.github' ':!src' ':!tests'
           git archive 56e1397dbe90a1f9bd9ecf46af8be2b79dfd4168 | tar -x -C tmp/control
           cp .github/lev826.capture.ts tests/e2e/specs/app/lev826.capture.spec.ts
           real_home="$HOME"

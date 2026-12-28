@@ -60,7 +60,7 @@ for (const action of ["patrol", "answer"]) {
     const rect = (await side.boundingBox())!
     const screen = await page.evaluate(() => ({ x: window.screenX, y: window.screenY + window.outerHeight - window.innerHeight }))
     const width = Math.floor(rect.width / 2) * 2
-    const height = Math.floor(rect.height / 2) * 2
+    const height = Math.min(640, Math.floor(rect.height / 2) * 2)
     const clip = { x: Math.floor(rect.x), y: Math.floor(rect.y), width, height }
     const base = "evidence/" + (before ? "before" : "after") + "-" + action
     const shot = (state: string) => page.screenshot({ path: base + "-" + state + ".png", clip })

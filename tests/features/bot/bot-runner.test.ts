@@ -45,7 +45,7 @@ async function waitingForReply() {
   await store.answer(itemId, 'Yes')
   const runs = jest.spyOn(runner, 'run')
   const check = () => runner['runDue']({ ...bot, jobs: [] })
-  return { store, itemId, ask, runs, check, plugin }
+  return { store, bot, itemId, ask, runs, check, plugin }
 }
 
 test('a reply after ten runs today is received once', async () => {
@@ -77,10 +77,13 @@ test('an answer waits for AI quota and resumes when it returns', async () => {
   expect(store.item(itemId)?.status).toBe('done')
 })
 
-test('an unanswered reply waits an hour and stops after three attempts', async () => {
-  const { check, runs, ask } = await waitingForReply()
+test.each([0, 6])('an answer from a clock %i hours ahead waits an hour and stops after three attempts', async (ahead) => {
   jest.useFakeTimers()
   try {
+    const now = new Date(2026, 11, 22, 10).getTime()
+    jest.setSystemTime(now + ahead * 3_600_000)
+    const { check, runs, ask } = await waitingForReply()
+    jest.setSystemTime(now)
     ask.mockResolvedValue('{"answers":[]}')
     for (let attempt = 1; attempt <= 3; attempt++) {
       await check()
@@ -91,6 +94,29 @@ test('an unanswered reply waits an hour and stops after three attempts', async (
     }
     await check()
     expect(runs).toHaveBeenCalledTimes(3)
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test('a second question answered during a run is picked up even with the same timestamp', async () => {
+  jest.useFakeTimers()
+  try {
+    const { store, bot, check, runs, ask } = await waitingForReply()
+    await store.addItem({ bot: bot.id, question: 'Publish?', options: ['Yes', 'No'], reason: '', dedupeKey: 'publish:Course' })
+    await store.reload()
+    const next = store.items(bot.id).find((item) => item.status === 'needs_you')!
+    ask.mockImplementationOnce(async () => {
+      await store.answer(next.itemId, 'Yes')
+      return '{"answers":[]}'
+    }).mockResolvedValue('{"answers":[{"item":"A1","reply":"Noted."},{"item":"A2","reply":"OK."}]}')
+    await check()
+    await runs.mock.results[0]?.value
+    await check()
+    await runs.mock.results[1]?.value
+    expect(store.item(next.itemId)?.status).toBe('done')
+    await check()
+    expect(runs).toHaveBeenCalledTimes(2)
   } finally {
     jest.useRealTimers()
   }
