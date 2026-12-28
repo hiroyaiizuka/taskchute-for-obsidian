@@ -13644,6 +13644,12 @@ button.ai-product:hover {
   background-color: var(--background-primary-alt);
 }
 
+body:not(.is-mobile) .ai-chat__composer {
+  padding-right: 10px;
+  padding-bottom: 10px;
+  border-radius: 13px;
+}
+
 .ai-chat__composer:focus-within {
   border-color: var(--background-modifier-border-focus);
   box-shadow: 0 0 0 2px var(--background-modifier-border-hover);
@@ -13675,17 +13681,25 @@ button.ai-product:hover {
 }
 
 .ai-chat button.ai-chat__send {
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border-radius: var(--tc-radius-lg);
 }
 
-/* The stop button. */
-.ai-chat button.ai-chat__send[data-icon="square"] {
+:where(.is-mobile) .ai-chat button.ai-chat__send {
+  width: 32px;
+  height: 32px;
+}
+
+:where(.is-mobile) .ai-chat button.ai-chat__send[data-icon="square"] {
   width: 24px;
   height: 24px;
   margin: 4px;
+}
+
+/* The stop button. */
+.ai-chat button.ai-chat__send[data-icon="square"] {
   border-radius: var(--tc-radius-sm);
   background-color: var(--background-modifier-border);
   color: var(--text-muted);

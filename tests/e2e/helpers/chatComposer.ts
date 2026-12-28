@@ -1,0 +1,62 @@
+import { expect, type Locator } from "@playwright/test"
+import type { FakeAgent } from "./fakeAgent"
+
+async function buttonPosition(box: Locator) {
+  return box.evaluate((el) => {
+    const frame = el.getBoundingClientRect()
+    const border = getComputedStyle(el)
+    const button = el.querySelector(".ai-chat__send")!.getBoundingClientRect()
+    return {
+      right: frame.right - parseFloat(border.borderRightWidth) - button.right,
+      bottom: frame.bottom - parseFloat(border.borderBottomWidth) - button.bottom,
+      width: button.width,
+      height: button.height,
+    }
+  })
+}
+
+export async function checkComposer(chat: Locator, agent: FakeAgent): Promise<void> {
+  const box = chat.locator(".ai-chat__composer")
+  const input = box.locator("textarea")
+  const button = box.locator(".ai-chat__send")
+  const cancels = () => agent.received().filter(({ method }) => method === "session/cancel").length
+  for (const font of [12, 20]) {
+    for (const narrow of [false, true]) {
+      await chat.evaluate((el, { font, narrow }) => {
+        el.style.setProperty("--font-text-size", `${font}px`)
+        el.style.maxWidth = narrow ? "300px" : ""
+      }, { font, narrow })
+      await expect(input).toHaveCSS("font-size", `${font}px`)
+      const width = async () => (await box.boundingBox())!.width
+      if (narrow) await expect.poll(width).toBeLessThan(300)
+      else await expect.poll(width).toBeGreaterThan(300)
+      const line = (await input.boundingBox())!.height
+      await input.fill(narrow ? "Please review the draft. ".repeat(5) : "Review the draft.")
+      if (narrow) {
+        await expect.poll(async () => (await input.boundingBox())!.height).toBeGreaterThan(line)
+      }
+
+      const before = cancels()
+      const replies = chat.locator(".ai-chat__reply")
+      const next = await replies.count()
+      await expect(button).toHaveAccessibleName("Send")
+      const send = await buttonPosition(box)
+      await button.click()
+      await expect(replies.nth(next)).toHaveText("Reviewing.", { timeout: 20_000 })
+      await expect(button).toHaveAccessibleName("Stop")
+      const stop = await buttonPosition(box)
+      await button.click()
+      await expect.poll(cancels).toBe(before + 1)
+      await expect(button).toHaveAccessibleName("Send")
+      const again = await buttonPosition(box)
+
+      for (const [state, position] of Object.entries({ send, stop, again })) {
+        const { right, bottom } = position
+        const label = `${state}, ${font}px, narrow=${narrow}, right=${right}, bottom=${bottom}`
+        expect.soft(Math.min(right, bottom), label).toBeGreaterThan(0)
+        expect.soft(Math.abs(right - bottom), label).toBeLessThan(0.5)
+        if (state !== "send") expect.soft(position, label).toEqual(send)
+      }
+    }
+  }
+}
