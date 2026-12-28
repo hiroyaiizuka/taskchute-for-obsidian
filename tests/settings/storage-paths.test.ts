@@ -460,13 +460,14 @@ describe('folder checks on startup and first use', () => {
     const { plugin, files } = fixture
     const path = 'TaskChute/Project/First.md'
     files[path] = '# First'
+    const read = jest.spyOn(ProjectBoardService.prototype, 'loadProjectItems')
     const view = new ProjectBoardView({} as WorkspaceLeaf, plugin as unknown as TaskChutePluginLike)
     view.app = plugin.app
     view.containerEl = document.createElement('div')
     const open = () => ProjectBoardView.prototype.onOpen.call(view)
     const close = () => ProjectBoardView.prototype.onClose.call(view)
     const cards = () => Array.from(view.containerEl.querySelectorAll('.project-board-card'), el => el.getAttribute('data-path'))
-    return { ...fixture, path, open, close, cards }
+    return { ...fixture, path, open, close, cards, read }
   }
 
   test('reopening the board retries a failed startup check without creating a folder', async () => {
@@ -518,7 +519,7 @@ describe('folder checks on startup and first use', () => {
   })
 
   test('closing the board discards its late folder check and unsubscribes', async () => {
-    const { pm, open, close, cards, list, saveSettings, settings } = projectBoard()
+    const { pm, open, close, cards, list, saveSettings, settings, read } = projectBoard()
     let release!: () => void
     const gate = new Promise<void>(resolve => { release = resolve })
     list.mockImplementationOnce(async () => {
@@ -536,6 +537,7 @@ describe('folder checks on startup and first use', () => {
     expect(settings.folderNames).toBeUndefined()
     expect(saveSettings).not.toHaveBeenCalled()
     await pm.verifyGroupFolderPath('project')
+    expect(read).not.toHaveBeenCalled()
     expect(cards()).toEqual([])
     pm.dispose()
   })
@@ -570,10 +572,14 @@ describe('folder checks on startup and first use', () => {
   })
 
   test('an open board follows a later successful check and stops listening when closed', async () => {
-    const { pm, open, close, cards, list, path } = projectBoard()
+    const { pm, open, close, cards, list, path, saveSettings, createFolder } = projectBoard()
     list.mockRejectedValueOnce({ code: 'EIO' })
     await open()
+    await jest.advanceTimersByTimeAsync(3000)
     expect(cards()).toEqual([])
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(saveSettings).not.toHaveBeenCalled()
+    expect(createFolder).not.toHaveBeenCalled()
     await pm.verifyGroupFolderPath('project')
     expect(cards()).toEqual([path])
     await close()
@@ -733,7 +739,7 @@ describe('folder checks on startup and first use', () => {
   })
 
   test('Today resumes a missed layout after leaving is cancelled', async () => {
-    const { view, layout, path, saveSettings, reconcile } = await openBeforeLayout(false)
+    const { view, layout, path, saveSettings, reconcile, reload } = await openBeforeLayout(false)
     window.dispatchEvent(new Event('beforeunload'))
     await layout()
     expect(reconcile).not.toHaveBeenCalled()
@@ -742,6 +748,7 @@ describe('folder checks on startup and first use', () => {
     window.dispatchEvent(new Event('pageshow'))
     await jest.advanceTimersByTimeAsync(3000)
     expect(view.taskInstances.map(row => row.task.path)).toEqual([path])
+    expect(reload).toHaveBeenCalledTimes(1)
     expect(reconcile).toHaveBeenCalledTimes(1)
     expect(saveSettings).toHaveBeenCalledTimes(1)
     await TaskChuteView.prototype.onClose.call(view)

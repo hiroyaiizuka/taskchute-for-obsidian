@@ -21,6 +21,7 @@ type PluginWithTaskChuteSettings = Omit<Plugin, "settings"> & {
 };
 
 const FOLDER_KINDS = Object.keys(FOLDER_NAME_PAIRS) as FolderKind[];
+const alwaysActive = () => true;
 
 function sameFolderNames(a: FolderNameChoices | undefined, b: FolderNameChoices | undefined): boolean {
   return FOLDER_KINDS.every((kind) => a?.[kind] === b?.[kind]);
@@ -31,11 +32,15 @@ export class PathService {
   private savedFolderNames: FolderNameChoices;
   private readonly inFlightSaves = new Set<FolderNameChoices>();
   private readonly pendingChoices = new Map<FolderKind, Promise<string | null>>();
-  private readonly pendingChecks = new Map<FolderKind, Promise<string | null>>();
+  private readonly pendingChecks = new Map<FolderKind, {
+    result: Promise<string | null>;
+    callers: Set<() => boolean>;
+  }>();
   private readonly listedConflicts = new Set<string>();
   private readonly choicesAwaitingIndex = new Set<string>();
   private readonly chosenListeners = new Set<(kind: FolderKind, path: string) => void>();
   private readonly verifiedListeners = new Set<(kind: FolderKind) => void>();
+  private readonly resumeListeners = new Set<() => void>();
 
   constructor(plugin: PluginWithTaskChuteSettings) {
     this.plugin = plugin;
@@ -63,6 +68,8 @@ export class PathService {
       if (!this.leaving || this.disposed) return;
       this.leaving = false;
       if (this.hasUnsavedFolderNames()) this.scheduleFlush();
+      // A resumed view may subscribe again while it checks its folders.
+      for (const resume of Array.from(this.resumeListeners)) resume();
     });
   }
 
@@ -177,15 +184,20 @@ export class PathService {
   }
 
   /** Checks the unindexed candidates without opening a chooser. */
-  verifyGroupFolderPath(kind: FolderKind): Promise<string | null> {
-    if (!this.canVerify()) return Promise.resolve(null);
+  verifyGroupFolderPath(kind: FolderKind, active = alwaysActive): Promise<string | null> {
+    if (!this.canVerify() || !active()) return Promise.resolve(null);
     const pending = this.pendingChecks.get(kind);
-    if (pending) return pending;
+    if (pending) {
+      pending.callers.add(active);
+      return pending.result;
+    }
     const path = this.peekGroupFolderPath(kind);
     if (path !== null || this.hasConflictingFolders(kind)) return Promise.resolve(path);
-    const check = this.checkFolderContents(kind).finally(() => this.pendingChecks.delete(kind));
-    this.pendingChecks.set(kind, check);
-    return check;
+    // Closing a view cancels only its own interest, not a shared bootstrap check.
+    const callers = new Set([active]);
+    const result = this.checkFolderContents(kind, callers).finally(() => this.pendingChecks.delete(kind));
+    this.pendingChecks.set(kind, { result, callers });
+    return result;
   }
 
   private async listFolder(path: string, indexed: FolderState): Promise<FolderState | null> {
@@ -202,14 +214,14 @@ export class PathService {
     }
   }
 
-  private async checkFolderContents(kind: FolderKind): Promise<string | null> {
+  private async checkFolderContents(kind: FolderKind, callers: Set<() => boolean>): Promise<string | null> {
     const { group, singular, plural, singularPath, pluralPath, singularState, pluralState, remembered } =
       this.inspectGroupFolder(kind);
     const [listedSingular, listedPlural] = await Promise.all([
       this.listFolder(singularPath, singularState),
       this.listFolder(pluralPath, pluralState),
     ]);
-    if (!this.canVerify() || this.groupPath() !== group) return null;
+    if (!this.canVerify() || this.groupPath() !== group || !Array.from(callers).some(active => active())) return null;
     const current = this.inspectGroupFolder(kind);
     if (current.remembered === singular || current.remembered === plural) {
       const path = this.join(group, current.remembered);
@@ -232,6 +244,12 @@ export class PathService {
       listener(kind);
     }
     return path;
+  }
+
+  /** Only after a beforeunload that left this window alive. */
+  onWindowRestored(listener: () => void): () => void {
+    this.resumeListeners.add(listener);
+    return () => this.resumeListeners.delete(listener);
   }
 
   /** A directory check settled, including when a user choice is still needed. */
@@ -464,6 +482,7 @@ export class PathService {
     this.flushTimer = null;
     this.chosenListeners.clear();
     this.verifiedListeners.clear();
+    this.resumeListeners.clear();
   }
 
   /** Saves the names decided since the last call, if any and if it is safe to write now. */

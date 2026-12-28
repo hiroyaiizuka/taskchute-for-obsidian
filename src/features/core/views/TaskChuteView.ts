@@ -1011,7 +1011,15 @@ export class TaskChuteView
     let closed = false
     this.registerManagedDisposer(() => { closed = true })
     const active = () => !closed && !this.isClosingOrClosed && paths.canVerify?.() !== false
-    if (!active()) return
+    if (!active()) {
+      // Layout readiness is delivered only once, even if leaving is cancelled.
+      const resume = paths.onWindowRestored?.(() => {
+        resume?.()
+        if (active()) void this.loadInitialTasks(false)
+      })
+      if (resume) this.registerManagedDisposer(resume)
+      return
+    }
     const pending = () => (['task', 'log'] as const).filter(kind =>
       paths.peekGroupFolderPath?.(kind) === null && !paths.hasConflictingFolders?.(kind))
     const reload = () => this.reloadTasksAndRestore({ runBoundaryCheck: true, clearDayStateCache: 'all' })
@@ -1020,8 +1028,12 @@ export class TaskChuteView
       let retrying = false
       const stop = () => {
         unsubscribe()
+        resume?.()
         this.retryInitialFolders = undefined
       }
+      const resume = paths.onWindowRestored?.(() => {
+        if (active()) void reload()
+      })
       const unsubscribe = paths.onFolderVerified(kind => {
         if (retrying || (kind !== 'task' && kind !== 'log') || !active() || pending().length) return
         stop()
@@ -1032,7 +1044,7 @@ export class TaskChuteView
         if (!active() || retrying) return false
         retrying = true
         try {
-          await Promise.all(pending().map(verify))
+          await Promise.all(pending().map(kind => verify(kind, active)))
           if (!active() || pending().length) return false
           stop()
           return true
@@ -2387,7 +2399,15 @@ export class TaskChuteView
   public async reloadTasksAndRestore(
     options: { runBoundaryCheck?: boolean; clearDayStateCache?: DayStateCacheClearMode; queueIfInProgress?: boolean } = {},
   ): Promise<void> {
-    if (this.retryInitialFolders && !(await this.retryInitialFolders())) return
+    const paths: Partial<PathService> = this.plugin.pathManager
+    if (this.retryInitialFolders) {
+      if (!(await this.retryInitialFolders())) return
+    } else if (paths.verifyGroupFolderPath && paths.peekGroupFolderPath?.('task') === null &&
+      !paths.hasConflictingFolders?.('task')) {
+      // A rename or sync can make a previously settled path need checking again.
+      const path = await paths.verifyGroupFolderPath('task', () => !this.isClosingOrClosed)
+      if (path === null || this.isClosingOrClosed || paths.canVerify?.() === false) return
+    }
     await this.taskReloadCoordinator.reloadTasksAndRestore(options)
   }
 
@@ -4610,6 +4630,12 @@ export class TaskChuteView
         this.plugin.pathManager.peekGroupFolderPath
           ? this.plugin.pathManager.peekGroupFolderPath("task")
           : this.plugin.pathManager.getTaskFolderPath(),
+      getPendingTaskFolders: () => {
+        const paths = this.plugin.pathManager
+        if (paths.hasConflictingFolders?.('task')) return []
+        const pair = paths.getCandidateFolderPaths?.('task')
+        return pair ? [pair.singularPath, pair.pluralPath] : []
+      },
       registerEvent: (ref) => this.registerManagedEvent(ref),
       isDragging: () => this.taskListRenderer.dragging,
       onTaskNotesChanged: () => {
