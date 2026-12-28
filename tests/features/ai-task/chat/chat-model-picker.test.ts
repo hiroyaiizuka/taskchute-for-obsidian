@@ -386,6 +386,15 @@ describe('ChatModelPicker (LEV-818)', () => {
     expect(calls).toEqual(['newSession:run-1', 'setConfig:model=gpt-5.6-terra', 'setConfig:effort=ultra', 'prompt:Go'])
   })
 
+  test('an already missing effort holds a prompt handed off with the pick', async () => {
+    const { chat, client } = await startChat()
+    chat.setWantedSettings({ model: 'default', thought_level: 'max' })
+    chat.send({ text: 'Wait', attachments: [] })
+    await settle()
+    expect(client.prompts).toHaveLength(0)
+    expect(chat.queue).toMatchObject([{ text: 'Wait', isHeld: true }])
+  })
+
   test.each([false, true])('an unavailable Max holds the draft until a retry (refresh before pick=%s)', async (refresh) => {
     holdNextSession = true
     const { chat, trigger, client, releaseSession, calls } = await startChat()
