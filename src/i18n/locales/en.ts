@@ -978,6 +978,7 @@ export const en = {
   },
   projectScreen: {
     reorder: "Move project (drag, long press, or use ↑/↓)",
+    orderSaveFailed: "The project was created, but its position could not be saved.",
     putBack: "Moved \"{title}\" to {column}",
     undoFailed: "Could not undo the move.",
     comments: {

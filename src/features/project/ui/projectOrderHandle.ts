@@ -1,11 +1,12 @@
 import { setIcon } from 'obsidian'
+import { keepTouchOnGrip } from '@/features/goal/ui/dragGrip'
 import { t } from '@/i18n'
 
 export function projectOrderHandle(
   row: HTMLElement,
   name: string,
   setHeld: (held: boolean) => void,
-  move: (target: string) => void,
+  move: (target: string, keyboard: boolean) => void,
 ): HTMLButtonElement {
   const label = t('projectScreen.reorder', 'Move project (drag, long press, or use ↑/↓)')
   const handle = row.createEl('button', {
@@ -13,6 +14,7 @@ export function projectOrderHandle(
     attr: { type: 'button', title: label, 'aria-label': `${label} · ${name}`, 'aria-keyshortcuts': 'ArrowUp ArrowDown' },
   })
   setIcon(handle, 'grip-vertical')
+  keepTouchOnGrip(handle)
   row.prepend(handle)
 
   function destination(element: Element | null): string | undefined {
@@ -26,7 +28,7 @@ export function projectOrderHandle(
     event.preventDefault()
     event.stopPropagation()
     const target = destination(event.key === 'ArrowUp' ? row.previousElementSibling : row.nextElementSibling)
-    if (target) move(target)
+    if (target) move(target, true)
   })
 
   handle.addEventListener('contextmenu', (event) => event.preventDefault())
@@ -77,7 +79,7 @@ export function projectOrderHandle(
       handle.removeEventListener('lostpointercapture', finish)
       if (handle.hasPointerCapture(id)) handle.releasePointerCapture(id)
       try {
-        if (drop && path) move(path)
+        if (drop && path) move(path, false)
       } finally {
         setHeld(false)
       }

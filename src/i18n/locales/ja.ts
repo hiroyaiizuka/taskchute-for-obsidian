@@ -971,6 +971,7 @@ export const ja = {
   },
   projectScreen: {
     reorder: "プロジェクトを移動（ドラッグ、長押し、または ↑/↓）",
+    orderSaveFailed: "プロジェクトは作成しましたが、並び順を保存できませんでした",
     putBack: "「{title}」を{column}に戻しました",
     undoFailed: "元に戻せませんでした。",
     comments: {

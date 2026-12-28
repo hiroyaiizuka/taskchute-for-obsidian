@@ -12,7 +12,6 @@ import { openCreateProject } from '@/features/project/createProjectFromDialog'
 import { confirmAndDeleteProject } from '@/features/project/deleteProject'
 import { projectDisplayName } from '@/features/project/instructions/openProjectInstructionsEditor'
 import {
-  allProjectPaths,
   isProjectPinned,
   listOpenProjects,
   moveProject,
@@ -280,28 +279,22 @@ export class BotView extends ItemView {
     this.drawMain()
   }
 
-  private drawList(): void {
+  private drawList(reveal?: string): void {
     if (this.projectDrag !== 'idle') {
       this.projectDrag = 'redraw'
       return
     }
     const { store } = this.service
     const el = this.rowsEl
-    const focused = el.querySelector('.tc-project-order-handle:focus')?.parentElement?.dataset.project
+    const focused = reveal ?? el.querySelector('.tc-project-order-handle:focus')?.parentElement?.dataset.project
+    const scrollTop = el.scrollTop
+    let restoreFocus: HTMLButtonElement | undefined
     const shown = this.projectPath === null ? this.shownBot()?.id : undefined
     el.empty()
     this.heading(el, t('bot.title', 'Bot'), t('bot.create.title', 'Create a bot'), () => this.createBot())
     for (const bot of store.bots.filter((candidate) => !candidate.archived)) this.botRow(el, bot, bot.id === shown)
     this.heading(el, t('taskChuteView.navigation.projects', 'Projects'), t('bot.create.createProject', 'Create a project'), () =>
-      openCreateProject(this.plugin, (file) => {
-        const { settings, pathManager } = this.plugin
-        const paths = listOpenProjects(this.app, pathManager).map((project) => project.path)
-        const order = allProjectPaths(settings, paths)
-        settings.projectOrder = [file.path, ...order.filter((path) => path !== file.path)]
-        this.save(this.plugin.saveSettings())
-        notifyProjectOrderChange(this.app)
-        this.showProject(file.path)
-      }),
+      openCreateProject(this.plugin, (file) => this.showProject(file.path)),
     )
     const setHeld = (held: boolean): void => {
       const redraw = this.projectDrag === 'redraw'
@@ -326,7 +319,7 @@ export class BotView extends ItemView {
       }
       if (!this.query) {
         const path = file.path
-        const handle = projectOrderHandle(row, name, setHeld, (target) => {
+        const handle = projectOrderHandle(row, name, setHeld, (target, keyboard) => {
           if (this.query || row.parentElement !== this.rowsEl) return
           const paths = listOpenProjects(this.app, this.plugin.pathManager).map((project) => project.path)
           const next = moveProject(this.plugin.settings, paths, path, target)
@@ -334,21 +327,23 @@ export class BotView extends ItemView {
           this.plugin.settings.projectOrder = next
           this.save(this.plugin.saveSettings())
           notifyProjectOrderChange(this.app)
-          this.drawList()
+          this.drawList(keyboard ? path : undefined)
         })
-        if (focused === path) handle.focus()
+        if (focused === path) restoreFocus = handle
       }
       this.menuButton(row, () => this.projectMenu(file, name, pinned))
     }
     const archived = store.bots.filter((bot) => bot.archived)
-    if (archived.length === 0) return
-    el.createDiv({ cls: 'bot-view__heading' }).createSpan({ text: t('bot.archived', 'Archived') })
+    if (archived.length > 0) el.createDiv({ cls: 'bot-view__heading' }).createSpan({ text: t('bot.archived', 'Archived') })
     for (const bot of archived) {
       const row = el.createDiv({ cls: 'bot-view__row is-archived', attr: { 'data-bot': bot.id } })
       createIconSpan(row, 'bot')
       row.createSpan({ cls: 'bot-view__name', text: bot.name })
       this.menuButton(row, () => this.archivedMenu(bot))
     }
+    if (restoreFocus) el.scrollTop = scrollTop
+    restoreFocus?.focus({ preventScroll: true })
+    if (reveal) restoreFocus?.scrollIntoView({ block: 'nearest' })
   }
 
   private heading(parent: HTMLElement, text: string, add: string, onAdd: () => void): void {

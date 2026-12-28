@@ -74,6 +74,7 @@ test("drag and keyboard moves persist across renaming and reopening, while searc
     await page.mouse.move(start.x, start.y + (end.y - start.y) * i / 5)
     await frame(i)
   }
+  await expect(rows(page).nth(1)).toHaveClass(/tc-project-order-before/)
   await page.mouse.up()
   const moved = ["Workshop", "Podcast", "Course site", "Newsletter"].map(pathOf)
   await expect.poll(() => order(page)).toEqual(moved)
@@ -121,6 +122,27 @@ test("drag and keyboard moves persist across renaming and reopening, while searc
   await modal.locator(".project-edit-title").fill("Travel")
   await modal.getByRole("button", { name: "Create", exact: true }).click()
   await expect.poll(() => order(page)).toEqual([keyed[0], pathOf("Travel"), pathOf("Zoo"), ...keyed.slice(1)])
+
+  const extra = Array.from({ length: 32 }, (_, i) => pathOf("Reference " + i))
+  await createNotes(page, Object.fromEntries(extra.map<[string, string]>((path) => [path, note])))
+  await expect(rows(page)).toHaveCount(38)
+  const top = grip(page, "Reference 0")
+  await top.focus()
+  const list = botView(page).locator(".bot-view__rows")
+  const scrolled = await list.evaluate((el) => {
+    el.scrollTop = el.scrollHeight
+    return el.scrollTop
+  })
+  expect(scrolled).toBeGreaterThan(0)
+  const old = await top.elementHandle()
+  await createNotes(page, { "Notes/Scroll check.md": note })
+  await expect.poll(() => old.evaluate((el) => el.isConnected)).toBe(false)
+  await expect(top).toBeFocused()
+  await expect(list).toHaveJSProperty("scrollTop", scrolled)
+  await page.keyboard.press("ArrowDown")
+  await expect(rows(page).nth(2)).toHaveAttribute("data-project", extra[0])
+  await expect(top).toBeFocused()
+  await expect(top).toBeInViewport()
 })
 
 async function checkGrip(handle: Locator) {
@@ -151,7 +173,8 @@ test("a phone grip needs a long press and then moves the project", async ({ obsi
     plugin.settings.aiTaskEnabled = true
   }, PLUGIN_ID)
   await activateProLicense(page)
-  await createNotes(page, { [pathOf("Course site")]: note, [pathOf("Podcast")]: note })
+  const projects = ["Course site", "Podcast", "Research", "Teaching", "Workshop", "Yearbook"]
+  await createNotes(page, Object.fromEntries(projects.map<[string, string]>((name) => [pathOf(name), note])))
   await openTaskChute(page)
   await page.locator('.taskchute-view-root [data-screen="bots"]').click()
   const handle = grip(page, "Podcast")
@@ -164,12 +187,25 @@ test("a phone grip needs a long press and then moves the project", async ({ obsi
     await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [from] })
     if (hold) {
       await createNotes(page, { "Notes/Update during touch.md": note })
-      await expect(rows(page).last()).toHaveClass(/tc-project-order-moving/)
+      await expect(rows(page).nth(1)).toHaveClass(/tc-project-order-moving/)
     }
     await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [to] })
     await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
     const expected = hold ? ["Podcast", "Course site"] : ["Course site", "Podcast"]
-    await expect.poll(() => order(page)).toEqual(expected.map(pathOf))
+    await expect.poll(() => order(page)).toEqual([...expected, ...projects.slice(2)].map(pathOf))
   }
-  await expect.poll(async () => (await stored(page)).projectOrder).toEqual(["Podcast", "Course site"].map(pathOf))
+  await expect.poll(async () => (await stored(page)).projectOrder).toEqual(["Podcast", "Course site", ...projects.slice(2)].map(pathOf))
+  const first = await center(handle)
+  const last = await center(grip(page, "Yearbook"))
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [first] })
+  await expect(rows(page).first()).toHaveClass(/tc-project-order-moving/)
+  for (let i = 1; i <= 10; i++) {
+    const point = { x: first.x, y: first.y + (last.y - first.y) * i / 10 }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [point] })
+  }
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
+  const down = ["Course site", ...projects.slice(2), "Podcast"].map(pathOf)
+  await expect.poll(() => order(page)).toEqual(down)
+  await expect.poll(async () => (await stored(page)).projectOrder).toEqual(down)
+  await expect(page.locator(".prompt:visible")).toHaveCount(0)
 })
