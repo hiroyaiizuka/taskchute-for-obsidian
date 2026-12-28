@@ -12,11 +12,20 @@ function folder(children: number): TFolder {
   })
 }
 
+const listeners: (() => void)[] = []
+afterEach(() => {
+  for (const remove of listeners.splice(0)) remove()
+})
+
 function makePathService(settings: Partial<TaskChuteSettings>, vault: Vault = {}) {
   const saveSettings = jest.fn(() => Promise.resolve())
   const plugin = {
     settings: settings as TaskChuteSettings,
     saveSettings,
+    registerDomEvent(target: Window, type: string, handler: EventListener, capture = false) {
+      target.addEventListener(type, handler, capture)
+      listeners.push(() => target.removeEventListener(type, handler, capture))
+    },
     app: {
       vault: {
         getAbstractFileByPath: (path: string) => (path in vault ? folder(vault[path]) : null),
@@ -81,6 +90,62 @@ describe('PathService: where TaskChute keeps its folders', () => {
       await jest.advanceTimersByTimeAsync(1000)
       expect(saveSettings).not.toHaveBeenCalled()
       reloading = false
+      await pm.flushRememberedFolderNames()
+      expect(saveSettings).toHaveBeenCalledTimes(1)
+    })
+
+    test('a folder check resuming after beforeunload does not start a save', async () => {
+      const vault = { 'TaskChute/Review': 1 }
+      const old = makePathService({}, vault)
+      old.pm.getReviewDataPath()
+      expect(old.settings.folderNames).toEqual({ review: 'Review' })
+      const pending = Promise.resolve().then(() => old.pm.flushRememberedFolderNames())
+      window.dispatchEvent(new Event('beforeunload'))
+      await pending
+      expect(old.saveSettings).not.toHaveBeenCalled()
+      expect(old.pm.canSaveSettingsNow()).toBe(true)
+      old.pm.dispose()
+
+      const next = makePathService({}, vault)
+      next.pm.getReviewDataPath()
+      await next.pm.flushRememberedFolderNames()
+      expect(next.settings.folderNames).toEqual({ review: 'Review' })
+      expect(next.saveSettings).toHaveBeenCalledTimes(1)
+    })
+
+    test('a timer deferred during exit saves once when the page returns', async () => {
+      const { pm, saveSettings } = makePathService({}, { 'TaskChute/Task': 1 })
+      pm.getTaskFolderPath()
+      window.dispatchEvent(new Event('beforeunload'))
+      await jest.runOnlyPendingTimersAsync()
+      expect(saveSettings).not.toHaveBeenCalled()
+      window.dispatchEvent(new Event('pageshow'))
+      window.dispatchEvent(new Event('pageshow'))
+      await jest.runOnlyPendingTimersAsync()
+      expect(saveSettings).toHaveBeenCalledTimes(1)
+    })
+
+    test('a save already started finishes across beforeunload', async () => {
+      const { pm, saveSettings } = makePathService({}, { 'TaskChute/Task': 1 })
+      let finish!: () => void
+      saveSettings.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+      pm.getTaskFolderPath()
+      const pending = pm.flushRememberedFolderNames()
+      expect(saveSettings).toHaveBeenCalledTimes(1)
+      window.dispatchEvent(new Event('beforeunload'))
+      finish()
+      await pending
+      await jest.runOnlyPendingTimersAsync()
+      expect(saveSettings).toHaveBeenCalledTimes(1)
+    })
+
+    test('another window unloading does not block a main-window save', async () => {
+      const { pm, saveSettings } = makePathService({}, { 'TaskChute/Task': 1 })
+      pm.getTaskFolderPath()
+      const frame = document.createElement('iframe')
+      document.body.append(frame)
+      frame.contentWindow!.dispatchEvent(new Event('beforeunload'))
+      frame.remove()
       await pm.flushRememberedFolderNames()
       expect(saveSettings).toHaveBeenCalledTimes(1)
     })
