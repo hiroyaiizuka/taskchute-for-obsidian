@@ -151,9 +151,7 @@ export function removePinnedProject(
   return next.length === current.length ? null : next
 }
 
-function syncPaths(plugin: PinnedPlugin, update: (paths?: string[]) => string[] | null): boolean {
-  const pins = update(plugin.settings.pinnedProjects)
-  const order = update(plugin.settings.projectOrder)
+function syncPaths(plugin: PinnedPlugin, pins: string[] | null, order: string[] | null): boolean {
   if (!pins && !order) return false
   if (pins) plugin.settings.pinnedProjects = pins
   if (order) plugin.settings.projectOrder = order
@@ -164,11 +162,18 @@ function syncPaths(plugin: PinnedPlugin, update: (paths?: string[]) => string[] 
 }
 
 export function syncPinnedProjectsOnRename(plugin: PinnedPlugin, oldPath: string, newPath: string): boolean {
-  return syncPaths(plugin, (paths) => renamePinnedProject(paths, oldPath, newPath))
+  return syncPaths(
+    plugin,
+    renamePinnedProject(plugin.settings.pinnedProjects, oldPath, newPath),
+    renamePinnedProject(plugin.settings.projectOrder, oldPath, newPath),
+  )
 }
 
 export function syncPinnedProjectsOnDelete(plugin: PinnedPlugin, deletedPath: string): boolean {
-  return syncPaths(plugin, (paths) => removePinnedProject(paths, deletedPath))
+  const pins = removePinnedProject(plugin.settings.pinnedProjects, deletedPath)
+  // A synced deletion alone must not write this device's entire settings over newer ones.
+  if (!pins) return false
+  return syncPaths(plugin, pins, removePinnedProject(plugin.settings.projectOrder, deletedPath))
 }
 
 /** Orders pinned projects ahead of unpinned ones, keeping alphabetical order within each group. */

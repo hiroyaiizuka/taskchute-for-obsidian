@@ -1,5 +1,5 @@
 import type { TaskChutePluginLike } from '@/types'
-import { moveProject, projectComparator, syncPinnedProjectsOnDelete, syncPinnedProjectsOnRename } from '@/features/project/openProjects'
+import { moveProject, projectComparator, syncPinnedProjectsOnDelete, syncPinnedProjectsOnRename, watchPinnedProjects } from '@/features/project/openProjects'
 
 const pin = 'Projects/Pin.md'
 const a = 'Projects/A.md'
@@ -27,14 +27,14 @@ test('a folder rename saves the moved paths and pins together just once', () => 
   }])
 })
 
-test('renaming and deleting an unpinned project each persist once, unrelated events never write', () => {
+test('only the rename persists for an unpinned project, unrelated events never write', () => {
   const { plugin, writes } = stored()
   syncPinnedProjectsOnRename(plugin, b, 'Projects/Z.md')
   syncPinnedProjectsOnDelete(plugin, 'Projects/Z.md')
   syncPinnedProjectsOnDelete(plugin, 'Projects/Z.md')
   syncPinnedProjectsOnRename(plugin, 'Else', 'Elsewhere')
-  expect(writes.map((s) => s.projectOrder)).toEqual([[pin, 'Projects/Z.md', remote, a], [pin, remote, a]])
-  expect(writes.map((s) => s.pinnedProjects)).toEqual([[pin, remote], [pin, remote]])
+  expect(writes.map((s) => s.projectOrder)).toEqual([[pin, 'Projects/Z.md', remote, a]])
+  expect(writes.map((s) => s.pinnedProjects)).toEqual([[pin, remote]])
 })
 
 test('a second device keeps hidden slots, puts unknown projects below pins, and never crosses the boundary', () => {
@@ -57,4 +57,30 @@ test('a second device keeps hidden slots, puts unknown projects below pins, and 
 test('moving a pin keeps both pins ahead of the remaining projects', () => {
   const { plugin } = stored()
   expect(moveProject(plugin.settings, [pin, a, b, remote], remote, pin)).toEqual([remote, pin, b, a])
+})
+
+test.each(['Projects/Folder/B.md', 'Projects/Folder'])('receiving an unpinned deletion of %s never overwrites newer synced settings', (path) => {
+  const old = { pinnedProjects: [pin], projectOrder: [pin, 'Projects/Folder/B.md', a], projectsFolder: 'Projects' }
+  const newer = { pinnedProjects: [pin, remote], projectOrder: [pin, remote, a], projectsFolder: 'Other' }
+  let disk = JSON.stringify(newer)
+  const saveSettings = jest.fn(async () => { disk = JSON.stringify(old) })
+  const handlers = new Map<string, (file: { path: string }) => void>()
+  watchPinnedProjects({
+    app: { vault: { on: (event: string, handler: (file: { path: string }) => void) => handlers.set(event, handler) } },
+    register: jest.fn(), registerEvent: jest.fn(), settings: old, saveSettings,
+  } as unknown as Parameters<typeof watchPinnedProjects>[0])
+  handlers.get('delete')!({ path })
+  expect(JSON.parse(disk)).toEqual(newer)
+  expect(saveSettings).not.toHaveBeenCalled()
+  expect(old.projectOrder).toEqual([pin, 'Projects/Folder/B.md', a])
+  expect(['Projects/Folder/B.md', a, pin].sort(projectComparator(old))).toEqual([pin, 'Projects/Folder/B.md', a])
+})
+
+test.each([pin, 'Projects'])('removing pins by deleting %s persists only once and leaves remote paths alone', (path) => {
+  const { plugin, writes } = stored()
+  syncPinnedProjectsOnDelete(plugin, path)
+  syncPinnedProjectsOnDelete(plugin, path)
+  expect(writes).toEqual([{
+    pinnedProjects: [remote], projectOrder: path === pin ? [b, remote, a] : [remote], projectsFolder: 'Projects',
+  }])
 })
