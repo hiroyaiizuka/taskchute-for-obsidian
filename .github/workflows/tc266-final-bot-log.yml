@@ -1,0 +1,60 @@
+name: TC266 final bot and log
+on:
+  push:
+    branches: [verify/tc266-final-bot-log]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Verify product revision and isolate the two cases
+        shell: bash
+        run: |
+          set -euo pipefail
+          head=369e04a231b2944d87372a20aad13b9ce9a71c9e
+          test "$(git rev-parse HEAD^)" = "$head"
+          git diff --exit-code "$head" HEAD -- . ':(exclude).github/tc266.final.ts' ':(exclude).github/workflows/tc266-final-bot-log.yml'
+          mkdir evidence
+          git rev-parse HEAD "$head" HEAD:src "$head:src" | tee evidence/versions.txt
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb xauth
+          home="$(mktemp -d)"
+          env -i PATH="$PATH" HOME="$home" USERPROFILE="$home" LANG=C.UTF-8 SHELL=/bin/bash CI=true TASKCHUTE_E2E_SKIP_BUILD=1 nice -n 15 bash -eu -o pipefail <<'CHECK'
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME||os.homedir()===os.userInfo().homedir||Object.keys(process.env).some(k=>/KEY|TOKEN|SECRET|PASSWORD/i.test(k))) process.exit(1)'
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+          sed -e 's/return launch(options)$/return launchOnce(options)/' \
+              -e 's/await launch(options, directories)/await launchOnce(options, directories)/' \
+              -e 's/return process.platform === "darwin" ? \["--use-mock-keychain"\] : \[\]/return ["--use-mock-keychain"]/' \
+              -e '/if (!opened) seedVaultFiles/a\  if (!opened) (options as any).observe(vaultDir)' \
+              tests/e2e/obsidian/launch.ts > tests/e2e/obsidian/tc266-launch.ts
+          for line in 'return launchOnce(options)' 'await launchOnce(options, directories)' 'return ["--use-mock-keychain"]' ').observe(vaultDir)'; do
+            grep -Fq "$line" tests/e2e/obsidian/tc266-launch.ts
+          done
+          cp .github/tc266.final.ts tests/e2e/specs/settings/tc266-final.spec.ts
+          git diff --exit-code -- src tests/e2e
+          # Observe a real afternoon without replacing the clock in the application.
+          export TZ="$(node -e 'const offset=(new Date().getUTCHours()+23)%24-12;console.log("Etc/GMT"+(offset>=0?"+":"")+offset)')"
+          node -e 'console.log(new Date().toString());if(new Date().getHours()!==13)process.exit(1)'
+          args=(specs/settings/tc266-final.spec.ts --workers=1 --retries=0 --timeout=105000 --reporter=list)
+          npm run test:e2e -- "${args[@]}" --list | tee evidence/list.txt
+          grep -q '^Total: 2 tests in 1 file' evidence/list.txt
+          grep -q 'tc266 bot goals and task lookup$' evidence/list.txt
+          grep -q 'tc266 log hold cancel choose and persist$' evidence/list.txt
+          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- "${args[@]}"
+          CHECK
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tc266-final-observations
+          path: evidence/
+          retention-days: 7
