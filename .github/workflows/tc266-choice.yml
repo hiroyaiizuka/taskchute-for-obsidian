@@ -1,0 +1,73 @@
+name: TC266 folder choice
+on:
+  push:
+    branches: [verify/tc266-choice-proof]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Capture tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb xauth ffmpeg xdotool fonts-noto-cjk
+      - name: Two folder cases and four late inputs in separate sample vaults
+        shell: bash
+        env:
+          TZ: Asia/Tokyo
+          TASKCHUTE_E2E_SKIP_BUILD: '1'
+        run: |
+          set -euo pipefail
+          base=d4b5497707b1baca0027521d8e4e7c93fc990918
+          head=536c504662f3be9a0ccb8da652c6ce243dd3173a
+          test "$(git rev-parse HEAD^)" = "$head"
+          git merge-base --is-ancestor "$base" "$head"
+          git diff --exit-code "$head" HEAD -- . ':(exclude).github'
+          mkdir evidence
+          git rev-parse HEAD "$head" "$base" > evidence/versions.txt
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          for name in $(compgen -e); do
+            case "$name" in *KEY*|*TOKEN*|*SECRET*|*PASSWORD*) unset "$name";; esac
+          done
+          export HOME="$(mktemp -d)"
+          export USERPROFILE="$HOME" SHELL=/bin/bash LANG=C.UTF-8 TC266_CANDIDATES="$RUNNER_TEMP/plugins"
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME||os.homedir()===os.userInfo().homedir) process.exit(1)'
+          nice -n 15 npm ci --ignore-scripts --no-audit --no-fund
+          nice -n 15 npm run build
+          for mode in choice direct-heldKey timer-heldKey direct-reclick timer-reclick; do
+            dst="$TC266_CANDIDATES/$mode"
+            mkdir -p "$dst"
+            cp main.js manifest.json styles.css "$dst/"
+            if [[ "$mode" != choice ]]; then
+              cat .github/tc266.trace.js >> "$dst/main.js"
+              printf '\n;globalThis.tc266Mode="%s"\n' "$mode" >> "$dst/main.js"
+              cat .github/tc266.control.js >> "$dst/main.js"
+            fi
+          done
+          cp .github/tc266.exit.ts tests/e2e/specs/settings/tc266-exit.spec.ts
+          cp .github/tc266.choice.ts tests/e2e/specs/settings/tc266-choice.spec.ts
+          sed -i -e 's/return launch(options)$/return launchOnce(options)/' -e 's/await launch(options, directories)/await launchOnce(options, directories)/' -e 's/return process.platform === "darwin" ? \["--use-mock-keychain"\] : \[\]/return ["--use-mock-keychain"]/' tests/e2e/obsidian/launch.ts
+          grep -Fq 'return launchOnce(options)' tests/e2e/obsidian/launch.ts
+          grep -Fq 'return ["--use-mock-keychain"]' tests/e2e/obsidian/launch.ts
+          args=(specs/settings/tc266-exit.spec.ts specs/settings/tc266-choice.spec.ts specs/settings/choose-folders.spec.ts -g 'tc266-(exit|choice).spec.ts|a vault with both spellings, both holding notes' --workers=1 --retries=0 --reporter=list)
+          nice -n 15 npm run test:e2e -- "${args[@]}" --list | tee evidence/list.txt
+          grep -q '^Total: 6 tests in 3 files' evidence/list.txt
+          for mode in direct-heldKey timer-heldKey direct-reclick timer-reclick; do grep -q "exit $mode$" evidence/list.txt; done
+          grep -q 'a vault with both spellings, both holding notes' evidence/list.txt
+          grep -q 'folder choice$' evidence/list.txt
+          xvfb-run -a -s "-screen 0 1600x1000x24" nice -n 15 npm run test:e2e -- "${args[@]}"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tc266-choice
+          path: evidence/
+          retention-days: 7
