@@ -106,7 +106,7 @@ test('reload takes over an unread proposal without applying it', async () => {
   expect(adapter.exists).not.toHaveBeenCalled()
   ready[1]()
   await tick(0)
-  expect(plugin._notify).toHaveBeenCalledWith(expect.objectContaining({ textContent: expect.stringContaining('1 left to add to your notes') }), 15_000)
+  expect(plugin._notify).toHaveBeenCalledWith(expect.objectContaining({ textContent: expect.stringContaining('differ from your notes (1)') }), 15_000)
   expect(plugin._notify.mock.calls[0][0].textContent).not.toContain('.taskchute')
   current.unload()
   await tick(60_000)
@@ -125,7 +125,7 @@ test('restart finds a project proposal written while stopped', async () => {
   watchUnappliedProposals(plugin)
   await tick(0)
   expect(plugin.app.vault.getAbstractFileByPath).toHaveBeenCalledWith('Projects')
-  expect(plugin._notify).toHaveBeenCalledWith(expect.objectContaining({ textContent: expect.stringContaining('1 left to add to your notes') }), 15_000)
+  expect(plugin._notify).toHaveBeenCalledWith(expect.objectContaining({ textContent: expect.stringContaining('differ from your notes (1)') }), 15_000)
   expect(plugin._notify.mock.calls[0][0].textContent).not.toContain('.taskchute')
 })
 
@@ -235,8 +235,8 @@ test('deduplicates by path and content, forgetting files once absent', async () 
 const record = ['task:plan', 'goal:sub', 'log:- 2026-12-19 One two']
 test.each([
   ['complete', JSON.stringify(record), false, 0, ''],
-  ['partial', JSON.stringify(record.slice(0, 2)), false, 1, '1 left to add to your notes'],
-  ['update', JSON.stringify(record), true, 1, '1 left to add to your notes'],
+  ['partial', JSON.stringify(record.slice(0, 2)), false, 1, 'differ from your notes (1)'],
+  ['update', JSON.stringify(record), true, 1, 'differ from your notes (1)'],
   ['broken', '{', false, 1, 'Could not determine'],
   ['wrong shape', '{}', false, 1, 'Could not determine'],
 ] as const)('written record %s', async (_, written, update, count, expectedText) => {
@@ -274,7 +274,7 @@ test.each(['old', 'future', 'newer note', 'stat failure', 'missing stat'])(
     if (reason === 'missing stat') adapter.stat.mockResolvedValue(null)
     watchUnappliedProposals(plugin)
     await tick()
-    expect(plugin._notify).toHaveBeenCalledWith(expect.objectContaining({ textContent: expect.stringContaining('1 left to add to your notes') }), 15_000)
+    expect(plugin._notify).toHaveBeenCalledWith(expect.objectContaining({ textContent: expect.stringContaining('differ from your notes (1)') }), 15_000)
     expect(plugin._notify.mock.calls[0][0].textContent).not.toContain('.taskchute')
   },
 )

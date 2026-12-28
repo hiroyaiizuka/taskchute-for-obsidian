@@ -276,7 +276,7 @@ describe('AI 案と現在のノート内容の照合（LEV-812）', () => {
     await tick()
 
     expect(h.notify).toHaveBeenCalledTimes(1)
-    expect(h.lastNoticeText()).toBe('「Site」への AI の案が 2 つ、まだノートに入っていません。')
+    expect(h.lastNoticeText()).toBe('「Site」で今のノートと一致しない AI の案が 2 件あります。')
     expect(h.lastNoticeText()).not.toContain('.taskchute')
 
     await h.openReviewFromNotice()
@@ -353,7 +353,7 @@ describe('AI 案と現在のノート内容の照合（LEV-812）', () => {
     await tick()
 
     expect(h.notify).toHaveBeenCalledTimes(1)
-    expect(h.lastNoticeText()).toBe('「Site」への AI の案が 1 つ、まだノートに入っていません。')
+    expect(h.lastNoticeText()).toBe('「Site」で今のノートと一致しない AI の案が 1 件あります。')
 
     await h.openReviewFromNotice()
     expect(checkbox('task-0').disabled).toBe(false)
@@ -383,7 +383,7 @@ describe('AI 案と現在のノート内容の照合（LEV-812）', () => {
     await tick()
 
     expect(h.notify).toHaveBeenCalledTimes(1)
-    expect(h.lastNoticeText()).toBe('AI proposal for “Site” — 1 left to add to your notes.')
+    expect(h.lastNoticeText()).toBe('AI suggestions for “Site” that differ from your notes (1)')
 
     await h.openReviewFromNotice()
     expect(checkbox('purpose').disabled).toBe(true)
@@ -403,7 +403,7 @@ describe('AI 案と現在のノート内容の照合（LEV-812）', () => {
     }))
     const stop = h.start()
     await tick()
-    expect(h.lastNoticeText()).toContain('2 つ')
+    expect(h.lastNoticeText()).toContain('2 件')
     stop()
   })
 
@@ -492,6 +492,28 @@ describe('AI 案と現在のノート内容の照合（LEV-812）', () => {
     stop()
   })
 
+  test('反映記録がなく手編集後に再起動したときは、未反映と断定せず今のノートと異なる件数を知らせる', async () => {
+    const h = createHarness('goal')
+    h.files.set(PROPOSAL_PATH, JSON.stringify({
+      version: 1, target: { kind: 'goal', name: 'Site' }, tasks: [],
+      update: { purpose: 'Old purpose', successLine: 'Old line' },
+    }))
+    const stop = h.start()
+    await tick()
+    expect(h.notify).not.toHaveBeenCalled()
+    stop()
+
+    const edited = h.files.get(h.targetPath)!.replace('Old purpose', '手で直した目的')
+    h.putNote(h.targetPath, edited)
+    const stopAgain = h.start()
+    await tick()
+    expect(h.lastNoticeText()).toBe('「Site」で今のノートと一致しない AI の案が 1 件あります。')
+    await tick(30_000)
+    expect(h.notify).toHaveBeenCalledTimes(1)
+    expect(h.files.get(h.targetPath)).toBe(edited)
+    stopAgain()
+  })
+
   test('全件一致した案は同じ起動中にノートを編集しても再通知せず、案が変われば通知する', async () => {
     const h = createHarness()
     const proposal = { version: 1, target: { kind: 'goal', name: 'Site' }, tasks: [], update: { purpose: 'Old purpose' } }
@@ -503,7 +525,7 @@ describe('AI 案と現在のノート内容の照合（LEV-812）', () => {
     expect(h.notify).not.toHaveBeenCalled()
     h.files.set(PROPOSAL_PATH, JSON.stringify({ ...proposal, update: { purpose: '別案' } }))
     await tick(30_000)
-    expect(h.lastNoticeText()).toContain('1 つ')
+    expect(h.lastNoticeText()).toContain('1 件')
     stop()
   })
 })
