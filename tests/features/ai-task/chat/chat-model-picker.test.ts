@@ -1,5 +1,7 @@
 import type { SessionConfigOption } from '@agentclientprotocol/sdk'
 import type { App, WorkspaceLeaf } from 'obsidian'
+import { AcpAuthRequiredError } from '@/features/ai-task/acp/AcpClient'
+import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import { AI_MODEL_CATALOG_STORAGE_KEY, AiModelCatalog } from '@/features/ai-task/models/AiModelCatalog'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
@@ -72,7 +74,7 @@ describe('ChatModelPicker (LEV-818)', () => {
       ? { 'gpt-5.6-sol': 'GPT-5.6 Sol', 'gpt-5.6-terra': 'GPT-5.6 Terra', 'gpt-5.6-luna': 'GPT-5.6 Luna' }
       : host === 'antigravity'
         ? { 'gemini-4-neon': 'Gemini 4 Neon', 'gemini-4-carbon': 'Gemini 4 Carbon' }
-        : { default: 'Default (recommended)', opus: 'Claude Opus', sonnet: 'Claude Sonnet' }
+        : { default: 'Default (recommended)', opus: 'Claude Opus', sonnet: 'Claude Sonnet', haiku: 'Claude Haiku' }
     return [
       selectOption('model', 'model', Object.keys(models)[0], Object.entries(models).map(([value, name]) => ({ value, name }))),
       selectOption('thought_level', 'thought_level', 'medium', [
@@ -323,6 +325,145 @@ describe('ChatModelPicker (LEV-818)', () => {
     )
     expect(pickerButtons).toHaveLength(2)
     expect(pickerButtons[1]?.textContent).toContain('Mode: Auto')
+  })
+
+  const startChat = async () => {
+    const pane = await openView()
+    pane.openNew({})
+    await settle()
+    const trigger = pane.contentEl.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!
+    const entry = runs.get('run-1')!
+    return { ...entry, client: entry.clients[0], trigger }
+  }
+
+  const press = (selector: string) => pickerDialog()!.querySelector<HTMLButtonElement>(selector)!.click()
+
+  test('refreshes only the other AI selected by the user and unsubscribes on close', async () => {
+    holdNextSession = true
+    const fetch = jest.fn(async () => [{ id: 'latest', label: 'Latest Cursor' }])
+    catalog = new AiModelCatalog(app, fetch)
+    const subscribe = catalog.subscribe.bind(catalog)
+    const off = jest.fn()
+    jest.spyOn(catalog, 'subscribe').mockImplementation((listener) => {
+      const stop = subscribe(listener)
+      return () => { stop(); off() }
+    })
+    const { trigger, releaseSession } = await startChat()
+    trigger.click()
+    expect(fetch).not.toHaveBeenCalled()
+    press('[data-host="cursor"]')
+    expect(modelTitles()).toEqual(['Default model'])
+    const search = pickerDialog()!.querySelector('input')!
+    search.value = 'Latest'
+    search.dispatchEvent(new Event('input'))
+    await settle()
+    expect(fetch.mock.calls).toEqual([['cursor']])
+    expect(modelTitles()).toEqual(['Latest Cursor'])
+    releaseSession?.()
+    await settle()
+    expect(modelTitles()).toEqual(['Latest Cursor'])
+    expect(search.value).toBe('Latest')
+    expect(runs.size).toBe(1)
+    trigger.click()
+    expect(off).toHaveBeenCalledTimes(1)
+  })
+
+  test('refusal leaves the last accepted model and effort in effect after restart', async () => {
+    const { chat, client, clients, trigger } = await startChat()
+    chat.setWantedSettings({ model: 'opus', thought_level: 'high' })
+    await settle()
+    jest.spyOn(client, 'setConfigOption').mockRejectedValueOnce(new AcpRequestError(-32602, 'Sonnet denied'))
+    trigger.click()
+    press('[data-effort="low"]')
+    press('[data-model-id="sonnet"]')
+    await settle()
+    const notices = chat.items.filter((item) => item.kind === 'notice').map((item) => item.text)
+    client.die()
+    chat.goOn('Continue')
+    await settle()
+    expect({ notices, restarted: clients[1].configOptions.map((option) => option.currentValue) }).toEqual({
+      notices: ['Sonnet denied'], restarted: ['opus', 'high', 'auto'],
+    })
+  })
+
+  test('does not carry High to Haiku when switching from Opus', async () => {
+    const { client, chat, trigger } = await startChat()
+    chat.setWantedSettings({ model: 'opus', thought_level: 'high' })
+    await settle()
+    const set = client.setConfigOption.bind(client)
+    client.setConfigOption = async (id, value) => {
+      if (value === 'haiku') client.configOptions = client.configOptions.filter((option) => option.category !== 'thought_level')
+      await set(id, value)
+    }
+    trigger.click()
+    press('[data-model-id="haiku"]')
+    await settle()
+    expect(trigger.textContent).toContain('Claude Haiku')
+    expect(chat.items.filter((item) => item.kind === 'notice')).toEqual([])
+  })
+
+  test('does not send an unsupported effort to another AI chosen before startup', async () => {
+    settings.aiTaskDefaultHost = 'codex'
+    holdNextSession = true
+    nextConfigOptions = (agent) => [
+      defaultOptionsFor(agent)[0],
+      selectOption('effort', 'thought_level', 'low', [{ value: 'low', name: 'Low' }, { value: 'max', name: 'Max' }]),
+    ]
+    const { trigger } = await startChat()
+    trigger.click()
+    press('[data-host="claude"]')
+    press('[data-effort="max"]')
+    press('[data-model-id="haiku"]')
+    await settle()
+    const second = runs.get('run-2')!
+    second.chat.send({ text: 'Question', attachments: [] })
+    second.releaseSession?.()
+    await settle()
+    expect(second.calls).toEqual(['newSession:run-2', 'setConfig:model=haiku', 'prompt:Question'])
+    expect(second.chat.items.filter((item) => item.kind === 'notice')).toEqual([])
+  })
+
+  test('an ended chat with no model information shows only its AI', async () => {
+    holdNextSession = true
+    const { chat, trigger } = await startChat()
+    chat.showItems([])
+    await settle()
+    expect(trigger.textContent).toBe('Claude')
+  })
+
+  test.each([false, true])('a superseded failed request cannot send before the last choice (opening=%s)', async (opening) => {
+    holdNextSession = opening
+    const { chat, client, trigger, calls, releaseSession } = await startChat()
+    let reject!: (error: Error) => void
+    const pending = new Promise<void>((_, fail) => { reject = fail })
+    jest.spyOn(client, 'setConfigOption').mockReturnValueOnce(pending)
+    chat.setWantedSettings({ model: 'sonnet' })
+    releaseSession?.()
+    await settle()
+    trigger.click()
+    press('[data-effort="high"]')
+    press('[data-model-id="opus"]')
+    chat.send({ text: 'Go', attachments: [] })
+    reject(new AcpAuthRequiredError('Expired', []))
+    await settle()
+    expect({ calls, pending: chat.pendingSettings }).toEqual({
+      calls: ['newSession:run-1', 'setConfig:model=opus', 'setConfig:thought_level=high', 'prompt:Go'],
+      pending: undefined,
+    })
+    expect(trigger.textContent).toContain('Claude Opus')
+  })
+
+  test.each([false, true])('a rejected final choice keeps the draft unsent (opening=%s)', async (opening) => {
+    holdNextSession = opening
+    const { chat, client, releaseSession } = await startChat()
+    jest.spyOn(client, 'setConfigOption').mockRejectedValueOnce(new AcpRequestError(-32602, 'Unavailable'))
+    chat.setWantedSettings({ model: 'opus' })
+    chat.send({ text: 'Keep', attachments: [] })
+    releaseSession?.()
+    await settle()
+    expect(client.prompts).toHaveLength(0)
+    expect(chat.undelivered?.text).toBe('Keep')
+    expect(chat.pendingSettings).toBeUndefined()
   })
 
   test('holds model, effort, and user message chosen while opening and applies model settings before the first prompt', async () => {
