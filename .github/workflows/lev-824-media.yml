@@ -1,0 +1,73 @@
+name: LEV-824 PR media
+on:
+  push:
+    branches: [verify/lev-824-checks]
+    paths: [.github/workflows/lev-824-media.yml]
+permissions: {}
+jobs:
+  playback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Check the public draft and play the MP4 from its link
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset HISTFILE ZDOTDIR
+          export HOME="$(mktemp -d)"
+          export USERPROFILE="$HOME"
+          node -e 'const os=require("os");if(os.homedir()!==process.env.HOME||os.homedir()===os.userInfo().homedir)process.exit(1)'
+          for name in $(compgen -e); do
+            case "$name" in *KEY*|*TOKEN*|*SECRET*|*PASSWORD*) unset "$name";; esac
+          done
+          nice -n 15 npm install --ignore-scripts --no-audit --no-fund playwright-core@1.63.0
+          nice -n 15 node --input-type=module <<'JS'
+          import { chromium } from "playwright-core"
+          import assert from "node:assert/strict"
+          import fs from "node:fs"
+          import { pathToFileURL } from "node:url"
+          const base = "https://raw.githubusercontent.com/hiroyaiizuka/taskchute-for-obsidian/41917c82ddec94eec6f391a2e5d3f71aa4db69c9/pr-assets/lev-824-556-532ed0bf/"
+          const browser = await chromium.launch({ channel: "chrome", headless: true, args:["--use-mock-keychain"] })
+          try {
+            const page = await browser.newPage({viewport:{width:1440,height:1100},acceptDownloads:true})
+            await page.goto("https://github.com/hiroyaiizuka/taskchute-for-obsidian/pull/556", {waitUntil:"domcontentloaded"})
+            const images = page.locator('img[src*="lev-824-556-532ed0bf"]')
+            await images.first().waitFor({state:"attached"})
+            console.log("Media elements",await images.evaluateAll(nodes=>nodes.map(i=>[i.src.split("/").pop(),i.offsetWidth,i.alt])))
+            const files = ["bot-before.png", "bot-after.png", "pane-before.png", "pane-after.png", "operation.gif"]
+            for (const file of files) {
+              const img=page.locator('img[src="'+base+file+'"]:visible').first()
+              await img.waitFor({state:"visible"})
+              await img.scrollIntoViewIfNeeded()
+              await img.evaluate(i=>i.decode())
+              assert(await img.isVisible())
+              console.log(await img.evaluate(i=>[i.alt,i.naturalWidth,i.naturalHeight]))
+            }
+            const gif=page.locator('img[src*="operation.gif"]:visible').first()
+            const one=await gif.screenshot()
+            let moved=false
+            for(let i=0;i<6;i++){
+              await page.waitForTimeout(850)
+              if(!one.equals(await gif.screenshot())){moved=true;break}
+            }
+            assert(moved)
+            console.log("GIF moved")
+            const link = page.locator('a[href="'+base+'comparison.mp4"]').first()
+            assert(await link.isVisible())
+            const [file] = await Promise.all([page.waitForEvent("download"), link.click()])
+            await file.saveAs("comparison.mp4")
+            console.log("MP4 bytes",fs.statSync("comparison.mp4").size)
+            const video = await browser.newPage()
+            await video.goto(pathToFileURL(process.cwd()+"/comparison.mp4").href)
+            const v=video.locator("video")
+            await v.evaluate(async el=>{el.muted=true;el.currentTime=0;await el.play()})
+            await video.waitForFunction(()=>document.querySelector("video")?.ended===true, undefined, {timeout:90000})
+            const stats=await v.evaluate(el=>[el.currentTime,el.videoWidth,el.videoHeight,el.getVideoPlaybackQuality().totalVideoFrames])
+            console.log("Played to end",stats)
+            assert(Math.abs(stats[0]-25.041667)<0.3 && stats[1]===1456 && stats[2]===1008 && stats[3]>60)
+          } finally { await browser.close() }
+          JS
