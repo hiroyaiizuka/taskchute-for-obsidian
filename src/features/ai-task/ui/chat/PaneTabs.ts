@@ -19,12 +19,14 @@ export interface PaneTabsHost {
   close(id: string): void
   /** The menu of what can be opened. */
   add(button: HTMLElement): void
+  toggleList(): void
 }
 
 /** The row over the pane: the way to the list, what is open, and + for more. */
 export class PaneTabs {
   private readonly listButton: HTMLElement
   private readonly tabsEl: HTMLElement
+  private readonly toggleListButton: HTMLButtonElement
   private drawn = ''
 
   constructor(
@@ -36,11 +38,18 @@ export class PaneTabs {
     this.listButton.addClass('ai-chat__back')
     this.tabsEl = el.createDiv({ cls: 'ai-chat__open-tabs', attr: { role: 'tablist' } })
     iconButton(el, 'plus', t('aiChat.open', 'New chat or terminal'), (button) => host.add(button)).addClass('ai-chat__new')
+    this.toggleListButton = iconButton(el, 'panel-right', '', () => host.toggleList())
+    this.toggleListButton.addClass('ai-chat__toggle-list')
     const resizing = new ResizeObserver(() => {
       if (el.parentElement !== parent) resizing.disconnect()
       else if (el.isConnected) this.revealAfterResize()
     })
     resizing.observe(el)
+  }
+
+  setListOpen(isOpen: boolean): void {
+    this.toggleListButton.setAttr('aria-label', isOpen ? t('bot.closeList', 'Close the list') : t('bot.openList', 'Open the list'))
+    this.toggleListButton.setAttr('aria-expanded', String(isOpen))
   }
 
   /** `selected` is undefined while the list is on screen. */

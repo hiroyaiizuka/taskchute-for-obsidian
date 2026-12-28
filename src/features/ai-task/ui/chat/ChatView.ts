@@ -18,6 +18,7 @@ import type { AiRunRecord, AiTaskHost } from '@/features/ai-task/types'
 import { getEnabledAiHosts, resolveDefaultAiHost } from '@/features/ai-task/config/enabledAgents'
 import { getAiQuotas } from '@/features/ai-task/quota/AiQuotas'
 import { createIconSpan } from '@/ui/icons'
+import { createResizeHandle } from '@/ui/components/resizeHandle'
 import { runTabLabel, runTabTooltip } from '../runTabLabel'
 import { hasUnseen, visibleText } from '../visibleText'
 import { ChatQuota } from './ChatQuota'
@@ -139,6 +140,11 @@ interface TerminalTab {
 
 /** From this width on, the list and the chat are side by side. */
 const WIDE = 640
+const LIST_WIDTH_STORAGE_KEY = 'taskchute-plus.ai-chat-list-width.v1'
+const LIST_CLOSED_STORAGE_KEY = 'taskchute-plus.ai-chat-list-closed.v1'
+const DEFAULT_LIST_WIDTH = 240
+const MIN_LIST_WIDTH = 180
+const MIN_CHAT_WIDTH = 320
 /** Agents send many small pieces: the screen follows them at this pace. */
 const DRAW_EVERY_MS = 60
 const LIVE = new Set<AiRunRecord['status']>(['starting', 'running', 'stopping'])
@@ -157,6 +163,7 @@ const draftsOf = new Map<string, Map<string, ChatDraft>>()
 export class ChatView extends ItemView {
   private list: ChatList | null = null
   private strip: PaneTabs | null = null
+  private isListClosed = false
   private chatEl!: HTMLElement
   private terminalsEl!: HTMLElement
   private paneTabs: (PaneChat | TerminalTab)[] = []
@@ -254,6 +261,28 @@ export class ChatView extends ItemView {
       open: (id) => void this.openPaneTab(id),
       close: (id) => void this.closePaneTab(id),
       add: (button) => this.openAddMenu(button),
+      toggleList: () => {
+        this.setListClosed(!this.isListClosed)
+        if (!this.isListClosed) this.refreshShownList()
+      },
+    })
+    const chat = this.contentEl.createDiv({ cls: 'ai-chat__chat' })
+    this.chatEl = chat.createDiv({ cls: 'ai-chat__body' })
+    this.terminalsEl = chat.createDiv({ cls: 'ai-chat__terminals' })
+    const saved: unknown = this.host.app.loadLocalStorage(LIST_WIDTH_STORAGE_KEY)
+    let preferred = typeof saved === 'number' && Number.isFinite(saved) ? saved : DEFAULT_LIST_WIDTH
+    const clamp = (width: number): number =>
+      Math.max(MIN_LIST_WIDTH, Math.min(Math.round(width), this.contentEl.clientWidth - MIN_CHAT_WIDTH))
+    const applyWidth = (): void => this.contentEl.style.setProperty('--ai-chat-list-width', `${clamp(preferred)}px`)
+    createResizeHandle(this.contentEl, {
+      label: t('bot.resize', 'Change the width'),
+      isBefore: true,
+      width: () => clamp(preferred),
+      onResize: (width) => {
+        preferred = clamp(width)
+        applyWidth()
+      },
+      onEnd: () => this.host.app.saveLocalStorage(LIST_WIDTH_STORAGE_KEY, preferred),
     })
     this.list = new ChatList(this.contentEl, {
       active: () => this.activeChats(),
@@ -274,16 +303,18 @@ export class ChatView extends ItemView {
       chooseProject: (button) => this.chooseProject(button),
       folded: new FoldedProjects(this.host.app),
     })
-    const chat = this.contentEl.createDiv({ cls: 'ai-chat__chat' })
-    this.chatEl = chat.createDiv({ cls: 'ai-chat__body' })
-    this.terminalsEl = chat.createDiv({ cls: 'ai-chat__terminals' })
-    let wasShown = true
-    const resizing = new ResizeObserver(() => {
+    this.applyListClosed(this.host.app.loadLocalStorage(LIST_CLOSED_STORAGE_KEY) === true)
+    let previousWidth = this.contentEl.clientWidth
+    const layout = (): void => {
       const { clientWidth } = this.contentEl
-      this.contentEl.toggleClass('is-wide', clientWidth >= WIDE)
-      if (clientWidth > 0 && !wasShown) this.refreshShownList()
-      wasShown = clientWidth > 0
-    })
+      const isWide = clientWidth >= WIDE
+      this.contentEl.toggleClass('is-wide', isWide)
+      if (isWide) applyWidth()
+      if (clientWidth > 0 && (previousWidth === 0 || isWide !== (previousWidth >= WIDE))) this.refreshShownList()
+      previousWidth = clientWidth
+    }
+    layout()
+    const resizing = new ResizeObserver(layout)
     resizing.observe(this.contentEl)
     this.register(() => resizing.disconnect())
     // The AIs may have been talked with outside of Obsidian.
@@ -414,14 +445,17 @@ export class ChatView extends ItemView {
     return this.host.sharedChats?.()?.list().find((chat) => chat.id === id)
   }
 
-  /** The list; beside a wide chat it is there anyway. Without a list, the tab that was open last. */
+  /** Without a list, show the tab that was open last. */
   showList(tab?: ChatListTab): void {
     if (this.onlyBot !== undefined) {
       this.showTabs(this.onlyBot.room)
       return
     }
     this.opening = null
-    if (tab) this.list?.showTab(tab)
+    if (tab) {
+      if (this.isListClosed && this.contentEl.hasClass('is-wide')) this.setListClosed(false)
+      this.list?.showTab(tab)
+    }
     this.toList()
   }
 
@@ -435,6 +469,17 @@ export class ChatView extends ItemView {
 
   private refreshShownList(): void {
     if (this.list?.el.isShown()) void this.list.refresh()
+  }
+
+  private setListClosed(closed: boolean): void {
+    this.host.app.saveLocalStorage(LIST_CLOSED_STORAGE_KEY, closed || null)
+    this.applyListClosed(closed)
+  }
+
+  private applyListClosed(closed: boolean): void {
+    this.isListClosed = closed
+    this.contentEl.toggleClass('is-list-closed', closed)
+    this.strip?.setListOpen(!closed)
   }
 
   // --- the tabs ---
