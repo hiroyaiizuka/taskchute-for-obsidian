@@ -31,8 +31,9 @@ function lastReplyOf(run: AiRunRecord, manager: AiTaskManager, evenIfUsedToday =
   if (!evenIfUsedToday && formatDate(new Date(run.usedAt ?? run.startedAt)) >= formatDate(new Date())) return 'open'
   if (chat && !isWaiting) return chat.needsUser ? 'asking' : 'working'
   if (isLive && !chat) return 'open'
-  // A chat resumed today may have been interrupted before its first reply.
-  return run.replyEndedAt ?? (isWaiting ? pressedAt : undefined) ?? 'open'
+  // Today's resumed timer includes the work after the reply. Only earlier days end at the reply.
+  if (isWaiting && pressedAt !== undefined) return pressedAt
+  return run.replyEndedAt ?? 'open'
 }
 
 /** Whether a chat that held today's AI back still does, by what is in memory. */

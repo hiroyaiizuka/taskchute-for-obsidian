@@ -339,7 +339,14 @@ async function closeDuringLookup() {
 
 test('▶ waits for a history send after the whole pane closes, then starts once after the reply', async () => {
   const finish = await closeDuringLookup()
+  const leaf = {
+    get view() { return pane.view },
+    setViewState: () => pane.open(),
+  }
+  Object.assign(days.app.vault.app.workspace, { getRightLeaf: () => leaf })
   await days.app.play(REPORT)
+  expect(reveal).toHaveBeenCalledWith(leaf)
+  expect(pane.screen).toBe('chat Report')
   await finish()
   await flush()
   expect(days.live().map((run) => run.taskPath)).toEqual([''])

@@ -5,7 +5,7 @@ import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import { holdsTask } from '@/features/ai-task/services/taskRunOwner'
 import { VIEW_TYPE_AI_CHAT } from '@/types'
-import type { ChatView } from './ChatView'
+import { ChatView } from './ChatView'
 
 type Hold = 'working' | 'asking' | 'unsent'
 
@@ -46,6 +46,11 @@ export function allowPlayWithPastChats(
       }
       tabs.push(tab)
     }
+  }
+  for (const tab of ChatView.resumingAfterClose(app, manager)) {
+    if (!belongs(tab.host, tab.sessionId, tab.record)) continue
+    void tab.show().catch((error: unknown) => console.error('[ChatView] Could not show the past chat', error))
+    return refuse('working')
   }
   const runs = manager.getRuns().filter((run) => run.id !== earlier && holdsTask(run) && manager.isResumedChat(run.id) &&
     belongs(run.host, run.sessionId, run))
