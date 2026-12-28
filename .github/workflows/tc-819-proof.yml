@@ -22,11 +22,11 @@ jobs:
           test "$(uname -sm)" = "Linux x86_64"
           base=d5e88a5292e8c309469d01e99c78e57ac353bebc
           pre=da37ba5d9e12dfa2268e4a33c893b326ff8b39d8
-          prior=8c89ba4aac41c5d62c577589a9fbdb966f101c1d
-          before=fecf1de29f4b92d49d24208a8bf2de609c9c124f
-          after=aa6a79efbe3f487ffde46f88b659cd0719fc45b3
+          prior=8e0b9f0d9d45a6570bb022eea632439830d74356
+          before=716203538e38c8e30d620df11a6f3755bf0583a7
+          after=c91fc0a655de1f9556c432a6c34365c8fe7028b7
           git merge-base --is-ancestor "$prior" HEAD
-          test "$(git rev-parse "$prior~5")" = "$pre"
+          test "$(git rev-parse "$prior~7")" = "$pre"
           test "$(git rev-parse "$pre~6")" = "$base"
           git diff --exit-code "$pre" HEAD -- . ':!.github/workflows/tc-819-proof.yml' ':!.github/tc-819-proof.sh' ':!.github/tc-819-proof.spec.ts' ':!.github/tc-819-proof.patch' ':!.github/tc-819-proof.before.patch'
           mkdir -p evidence tmp/{before,after}
@@ -50,6 +50,7 @@ jobs:
           )
           printf '%s\n' src/features/ai-task/chat/openChatTabs.ts \
             src/features/ai-task/ui/chat/ChatView.ts \
+            src/features/ai-task/ui/chat/TerminalPane.ts \
             src/i18n/locales/en.ts \
             src/i18n/locales/ja.ts \
             tests/features/ai-task/bot-draft-ownership.test.ts \
@@ -57,8 +58,8 @@ jobs:
             tests/features/ai-task/bot-terminal.test.ts \
             tests/features/ai-task/chat/openChatTabs.test.ts > tmp/after.paths
           cp tmp/after.paths tmp/before.paths
-          restore before "$before" 75adff2a98f4204e707c17b81678d261a46953bf .github/tc-819-proof.before.patch
-          restore after "$after" 4621b1bec1c8bdff55a3020649aec6f7f44bb2b4 .github/tc-819-proof.patch
+          restore before "$before" 3981c40fa5c9038bfc6bbb22875898707872cee1 .github/tc-819-proof.before.patch
+          restore after "$after" f8b9b3083ea0f7a9855c426cad83b2e5b65a73f3 .github/tc-819-proof.patch
           npm ci
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth xdotool ffmpeg fonts-noto-cjk libnss3 libasound2t64
