@@ -474,6 +474,11 @@ export const ja = {
         alreadyRunning: "このタスクのAI実行はすでに進行中です。",
         earlierChatOpen:
           "「{name}」は始めていません。前の日の会話が開いたままです。終わっていたら × で閉じて、もう一度 ▶ を押してください。",
+        pastChatNeeded: {
+          working: "「{name}」は始めていません。過去の会話で AI がまだ動いています。終わってから、もう一度 ▶ を押してください。",
+          asking: "「{name}」は始めていません。過去の会話で AI があなたの返事を待っています。",
+          unsent: "「{name}」は始めていません。過去の会話に未送信のメッセージがあります。",
+        },
         earlierChatNeeded: {
           working: "「{name}」は始めていません。前の日の AI がまだ動いています。終わってから、もう一度 ▶ を押してください。",
           asking:

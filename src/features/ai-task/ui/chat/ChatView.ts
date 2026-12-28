@@ -1687,6 +1687,17 @@ export class ChatView extends ItemView {
     this.isFollowing = false
   }
 
+  /** Open conversations only. A hidden tab keeps its draft outside the composer. */
+  openChatTabs() {
+    return this.paneTabs.filter((tab): tab is PaneChat => tab.kind === 'chat').map((tab) => ({
+      host: tab.host, sessionId: tab.sessionId ?? tab.conversation?.sessionId, record: tab.record,
+      conversation: tab.conversation, resuming: !!tab.resuming,
+      draft: tab === this.chatTab ? this.screen?.composer.draft : tab.draft,
+      show: () => this.openPaneTab(tab.id),
+      close: () => this.dropTab(tab),
+    }))
+  }
+
   /** `reread` when a chat ended, whose row comes from the agent's own files then. */
   private scheduleList(reread: boolean): void {
     this.rereads ||= reread

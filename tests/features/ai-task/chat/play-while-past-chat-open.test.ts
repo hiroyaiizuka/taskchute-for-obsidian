@@ -56,7 +56,7 @@ beforeEach(async () => {
   host.resumeTask = (chat) => resumeChatTask(app.plugin, chat)
   const { workspace } = app.vault.app
   const leaves = workspace.getLeavesOfType.bind(workspace)
-  reveal = jest.fn()
+  reveal = jest.fn().mockResolvedValue(undefined)
   Object.assign(workspace, {
     getLeavesOfType: (type: string) => type === VIEW_TYPE_AI_CHAT ? [{ view: pane.view }] : leaves(type),
     revealLeaf: reveal,
@@ -93,12 +93,28 @@ async function refused(reason: string, task = REPORT) {
   expect(days.prompts()).toEqual(prompts)
   expect(days.notices()).toContainEqual(expect.stringContaining(reason))
   expect(reveal).toHaveBeenCalledWith({ view: pane.view })
-  expect(pane.talk).toContain(live.length ? 'Go on' : 'Asked')
+  expect(pane.screen).toBe('chat Report')
 }
 
 test('▶ refuses a working reply resumed from history after ■', async () => {
   await resume()
   await refused('still working')
+})
+
+test('▶ waits while the agent opens the history chat', async () => {
+  const started = pane.waits.hold('opening')
+  jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(async function (this: FakeAcpClient) {
+    await pane.waits.of('opening')
+    this.isRunning = true
+  })
+  await pane.send('Go on')
+  await flush()
+  try {
+    expect(days.chat().phase.kind).toBe('opening')
+    await refused('still working')
+  } finally {
+    await started()
+  }
 })
 
 test('▶ after a rename and a day change brings the question forward', async () => {
@@ -121,9 +137,57 @@ test('▶ preserves the queue when a reply was stopped', async () => {
 
 test('▶ brings back the draft in a background history tab', async () => {
   pane.write('Unsent')
-  await pane.showList()
+  pane.view.openNew({ host: 'claude' })
+  await flush()
+  expect(pane.input.value).toBe('')
   await refused('not sent')
   expect(pane.input.value).toBe('Unsent')
+})
+
+test('▶ protects a message the restarting agent never received', async () => {
+  await resume()
+  await days.leave('after the reply')
+  days.app.agents[1].die()
+  await flush()
+  jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(() => new Promise(() => undefined))
+  const chat = days.chat()
+  chat.goOn('Continue')
+  await flush()
+  chat.send({ text: 'Not delivered', attachments: [] })
+  chat.stopReply()
+  await flush()
+  expect(chat.queue).toHaveLength(0)
+  await refused('not sent')
+  expect(chat.undelivered?.text).toBe('Not delivered')
+})
+
+test('▶ finds the working chat even without a pane', async () => {
+  await resume()
+  const { workspace } = days.app.vault.app
+  const leaves = workspace.getLeavesOfType.bind(workspace)
+  const openRun = jest.fn()
+  const view = { getViewType: () => VIEW_TYPE_AI_CHAT, openRun }
+  Object.assign(workspace, {
+    getLeavesOfType: (type: string) => type === VIEW_TYPE_AI_CHAT ? [] : leaves(type),
+    getRightLeaf: () => ({ view, setViewState: async () => undefined }),
+  })
+  const [resumed] = days.live()
+  await days.app.play(REPORT)
+  expect(openRun).toHaveBeenCalledWith(resumed.id)
+  expect(days.timers()).toEqual([])
+  expect(days.prompts()).toEqual([1, 1])
+})
+
+test('▶ checks again if a draft appeared during preparation', async () => {
+  const { manager } = days.app
+  const prepare = manager.prepareRun.bind(manager)
+  jest.spyOn(manager, 'prepareRun').mockImplementationOnce(async (...args) => {
+    const prepared = await prepare(...args)
+    pane.write('Late draft')
+    return prepared
+  })
+  await refused('not sent')
+  expect(pane.input.value).toBe('Late draft')
 })
 
 test('▶ refuses even an attachment without text', async () => {
@@ -158,7 +222,18 @@ test('▶ on a different task leaves the resumed chat alone', async () => {
   expect(days.timers()).toEqual(['Other 16 09:00'])
 })
 
-test.each(['working', 'idle'])('▶ on another row when the %s history chat has its own timer', async (state) => {
+test('▶ on a future day cannot close the idle chat', async () => {
+  await resume()
+  await days.leave('after the reply')
+  const [resumed] = days.live()
+  const tomorrow = await days.app.openView(new Date(2026, 11, 17))
+  await days.app.play(REPORT, tomorrow)
+  expect(days.live().map((run) => run.id)).toEqual([resumed.id])
+  expect(days.notices()).toContain('Cannot start a future task.')
+  expect(pane.tabs).toHaveLength(1)
+})
+
+test.each(['working', 'idle', 'interrupted'])('▶ on another row when the %s history chat has its own timer', async (state) => {
   const { app } = days
   const resumed = await resumeChatTask(app.plugin, { host: 'claude', sessionId: id, cwd: '/vault', title: 'Report', taskPath: REPORT })
   await flush()
@@ -166,6 +241,11 @@ test.each(['working', 'idle'])('▶ on another row when the %s history chat has 
   days.chat().send({ text: 'Go on', attachments: [] })
   await flush()
   if (state === 'idle') await days.leave('after the reply')
+  if (state === 'interrupted') {
+    app.agents[1].die()
+    await flush()
+    expect(days.chat().undelivered).toBeUndefined()
+  }
   const other = await app.duplicate(REPORT)
   days.forget()
   reveal.mockClear()

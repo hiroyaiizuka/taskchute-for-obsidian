@@ -480,6 +480,11 @@ export const en = {
         alreadyRunning: "An AI run is already in progress for this task.",
         earlierChatOpen:
           '"{name}" was not started. Its chat from an earlier day is still open. If you are done with it, close it with × and press ▶ again.',
+        pastChatNeeded: {
+          working: '"{name}" was not started. Its AI is still working in a past chat. Try again when it finishes.',
+          asking: '"{name}" was not started. A past chat is waiting for your answer.',
+          unsent: '"{name}" was not started. A message in a past chat was not sent yet.',
+        },
         earlierChatNeeded: {
           working: '"{name}" was not started. Its AI from an earlier day is still working. Press ▶ again when it is done.',
           asking:

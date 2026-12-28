@@ -28,7 +28,8 @@
  */
 
 import { advanceCodexModes, codexReplayPrefix, requestCodexRedraw } from './CodexTerminalReplay'
-import { TFile, type EventRef, type Vault } from 'obsidian'
+import { TFile, type App, type EventRef, type Vault } from 'obsidian'
+import { allowPlayWithPastChats } from '../ui/chat/showAiChat'
 import { stableTimeoutSource } from '@/utils/stableTimer'
 import { joinVaultPath } from '@/utils/vaultPath'
 import type {
@@ -643,6 +644,7 @@ interface InternalRun {
   handle: AiRunProcessHandle | null
   /** The conversation of a chat run; also of one that is over, for reading it. */
   chat?: ChatConversation
+  resumedChat?: boolean
   /** Set alongside handle for terminal runs; carries the write() capability */
   terminalHandle: TerminalRunHandle | null
   /**
@@ -1679,6 +1681,7 @@ export class AiTaskManager {
     })
     if (sessionId !== undefined) internal.record.sessionId = sessionId
     internal.chat = conversation
+    internal.resumedChat = sessionId !== undefined
     internal.handle = runHandle(conversation, (outcome) => this.handleExit(internal, outcome))
     // Whoever lists the runs hears when one starts or stops waiting for the user.
     let shown = ''
@@ -1735,6 +1738,18 @@ export class AiTaskManager {
 
   getChatThreads(): ChatThreadStore | undefined {
     return this.deps.chatThreads
+  }
+
+  /** A history send can start a timed run, or continue on its own after ■ released the run. */
+  isResumedChat(runId: string): boolean {
+    return this.runs.get(runId)?.resumedChat === true
+  }
+
+  canPlayWithPastChats(app: App, path: string, name: string, options: { close?: boolean; earlier?: string } = {}): boolean {
+    return allowPlayWithPastChats(app, this, name, options, (host, sessionId, record) => {
+      const taskPath = this.deps.chatThreads?.find(host, sessionId)?.task ?? record?.taskPath
+      return !!taskPath && (taskPath === path || this.deps.isOwnedByTaskNote?.({ taskPath, taskId: record?.taskId }, path) === true)
+    })
   }
 
   /** The run that goes on with a chat now, by the chat's id. */
