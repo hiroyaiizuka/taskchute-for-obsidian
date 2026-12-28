@@ -1310,11 +1310,12 @@ test.each(['same panel', 'after returning', 'return only', 'two open panels'])('
       await flush()
     }
     expect(body).toBe('## Purpose\n\n' + latest + '\n')
-    if (started.length) {
+    if (route === 'return only') {
+      expect(started).toEqual([])
+      expect(Notice).toHaveBeenCalledTimes(1)
+    } else {
       expect(started).toEqual([body])
       expect(Notice).not.toHaveBeenCalled()
-    } else {
-      expect(Notice).toHaveBeenCalledTimes(1)
     }
     if (first !== view) await GoalsView.prototype.onClose.call(first)
     await GoalsView.prototype.onClose.call(view)

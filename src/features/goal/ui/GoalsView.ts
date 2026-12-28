@@ -556,15 +556,15 @@ export class GoalsView extends ItemView {
         setDue: (due) => saveDetail(() => repository.setDue(file, due)),
         setSection: async (key, value) => {
           // A second panel shares the edit it displayed, never this panel's later edits.
-          const prior = edits.get(key)!
-          const field = new GoalSectionEdits(file, key, prior.shown)
+          const prior = edits.get(key)!, before = prior.shown
+          const field = new GoalSectionEdits(file, key, before)
           edits.set(key, field)
           const previous = unsavedText(file, key)
           const draft = { text: value, get shown() { return field.shown } }
           keepUnsavedText(file, key, draft)
           try {
             await saveDetail(() => field.run(async () => {
-              field.shown = prior.shown
+              if (prior.shown !== before) field.shown = prior.shown
               if (unsavedText(file, key) !== draft) return
               if (value.trim() === field.shown) {
                 sections[key] = readGoalSections(await this.app.vault.cachedRead(file))[key]

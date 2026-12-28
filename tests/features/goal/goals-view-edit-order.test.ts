@@ -132,7 +132,7 @@ async function editor() {
       delay = undefined
     },
     discard: async () => { latest()!.click(); await flush() },
-    sync: () => { body = note('S', 40) },
+    sync: (count = 40) => { body = note('S', count) },
     pauseRead: () => {
       const pending = gate()
       read = pending
@@ -292,6 +292,27 @@ test('discard during a pending read lets the next edit use the newly visible val
   await s.close()
 })
 
+describe.each(['before', 'after'])('editing %s discarded saves finish', when => {
+  test.each([40, 45])('compare with the displayed 40 when the note contains %i', async count => {
+    const s = await editor()
+    s.sync()
+    s.delay('before')
+    await s.edit('50 students', 'successLine')
+    await s.edit('60 students', 'successLine')
+    await s.revisit()
+    await s.discard()
+    s.check('S', 40)
+    if (when === 'after') await s.drain()
+    if (count === 45) s.sync(45)
+    expect(s.area('successLine').value).toBe('40 students')
+    await s.edit('35 students', 'successLine')
+    await s.drain()
+    if (count === 45) s.check('S', 35, 1, true, note('S', 45))
+    else s.check('S', 35)
+    await s.close()
+  })
+})
+
 test('an edit made immediately after discard follows an already prepared write', async () => {
   const s = await editor()
   s.delay('after')
@@ -299,8 +320,10 @@ test('an edit made immediately after discard follows an already prepared write',
   await s.edit('B')
   await s.revisit()
   await s.discard()
+  s.check('S')
   await s.edit('D')
   await s.drain()
+  s.check('D')
   await s.revisit()
   s.check('D')
   await s.close()
