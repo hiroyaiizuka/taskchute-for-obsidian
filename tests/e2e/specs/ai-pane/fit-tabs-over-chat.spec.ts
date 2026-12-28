@@ -31,31 +31,49 @@ test.describe("Open several chats beside the chat list", () => {
       await input.press("Enter")
       await expect(chat.locator(".ai-chat__reply")).toHaveText("The outline is ready.")
     }
-    const measure = async (label: string) => {
-      await pane.screenshot({ path: testInfo.outputPath(label + ".png") })
-      console.log(label, JSON.stringify(await pane.evaluate((el) => {
-        const rect = (target: Element | null) => {
-          if (!target) return null
-          const { left, right, top, width, height } = target.getBoundingClientRect()
-          return { left, right, top, width, height }
-        }
-        const at = (name: string) => rect(el.querySelector(".ai-chat__" + name))
-        return { pane: rect(el), list: at("list"), chat: at("chat"), tabs: at("pane-tabs"), port: at("open-tabs"),
-          selected: at("open-tab.is-active"), last: at("open-tab:last-child"), plus: at("new") }
-      })))
+    const selected = tabs.locator(".ai-chat__open-tab.is-active")
+    for (const width of [645, 630, 680]) {
+      await resize(width)
+      await expect(pane).toHaveCSS("width", width + "px")
+      if (width < 640) await expect(list).toBeHidden()
+      else await expect(list).toBeVisible()
+      await expect(selected).toHaveText("Launch")
+      await expect(selected).toBeInViewport({ ratio: 1 })
+      await expect(chat.locator(".ai-chat__user-text")).toHaveText("Launch")
     }
-    await expect(tabs.locator(".is-active")).toHaveText("Launch")
-    await measure("narrow")
-    await resize(645)
-    await expect(pane).toHaveClass(/is-wide/)
-    await expect(list).toBeVisible()
-    await measure("wide")
-    await expect.soft(tabs.locator(".ai-chat__open-tab.is-active")).toBeInViewport({ ratio: 1, timeout: 1500 })
+    await pane.screenshot({ path: testInfo.outputPath("chats.png") })
+
+    const bounds = (element: typeof pane) => element.evaluate((el) => {
+      const { top, bottom, left, right, width } = el.getBoundingClientRect()
+      return { top, bottom, left, right, width }
+    })
+    const column = await bounds(chat)
+    const sidebar = await bounds(list)
+    expect(sidebar.width).toBe(280)
+    expect(sidebar.right).toBe(column.left)
+    expect(sidebar.top).toBe((await bounds(pane)).top)
+    expect(sidebar.bottom).toBe(column.bottom)
+    await expect(list).toHaveCSS("border-inline-end-width", "1px")
+    expect(await bounds(tabs)).toMatchObject({ left: sidebar.right, right: column.right, bottom: column.top })
+    const button = await bounds(add)
+    expect(button.right).toBeLessThanOrEqual(column.right)
+    expect(button.left).toBeGreaterThanOrEqual(column.left)
+
     await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
     await expect(chat).toBeHidden()
-    await measure("history")
+    expect(await bounds(list)).toEqual(sidebar)
+    expect((await bounds(tabs)).left).toBe(sidebar.right)
     await tabs.getByRole("tab").last().click()
     await expect(chat.locator(".ai-chat__user-text")).toHaveText("Launch")
-    await measure("back")
+    await expect(selected).toBeInViewport({ ratio: 1 })
+
+    await add.click()
+    await page.locator(".menu-item", { hasText: "New terminal" }).click()
+    const terminal = pane.locator(".ai-chat__terminal")
+    await expect(terminal).toBeVisible()
+    expect(await bounds(terminal)).toMatchObject({ left: column.left, right: column.right, top: column.top })
+    await tabs.getByRole("tab").first().click()
+    await expect(terminal).toBeHidden()
+    await expect(chat.locator(".ai-chat__user-text")).toHaveText(topics[0])
   })
 })
