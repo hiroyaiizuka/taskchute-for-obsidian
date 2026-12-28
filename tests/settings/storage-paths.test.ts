@@ -2,17 +2,23 @@ import { TFile, TFolder, mockApp } from 'obsidian'
 import TaskChutePlusPlugin from '@/main'
 import { ensureRequiredFolders } from '@/app/serviceFactory'
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
+import { TaskReuseService } from '@/features/core/services/TaskReuseService'
 import { RunningTasksService } from '@/features/core/services/RunningTasksService'
+import { listProjectTaskFiles } from '@/features/goal/GoalTreeData'
 import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
+import { createTodayTask } from '@/features/project/addProjectTask'
 import { RoutineAliasService } from '@/features/routine/services/RoutineAliasService'
 import DayStatePersistenceService from '@/services/DayStatePersistenceService'
+import DayStateStoreService from '@/services/DayStateStoreService'
 import { PathService } from '@/services/PathService'
 import { TaskIdManager } from '@/services/TaskIdManager'
 import { AmbiguousFolderError } from '@/services/folderNames'
 import { ProjectBoardService } from '@/services/projects/ProjectBoardService'
 import { TaskChuteSettingTab } from '@/settings/SettingsTab'
 import { DEFAULT_SETTINGS } from '@/settings/defaults'
+import { flatten } from './definitionHelpers'
 import NavigationReviewController from '@/ui/navigation/NavigationReviewController'
+import NavigationRoutineController from '@/ui/navigation/NavigationRoutineController'
 import { ProjectFolderUnsetError, type TaskChutePluginLike, type TaskChuteSettings, type TaskInstance } from '@/types'
 import type { Plugin, WorkspaceLeaf } from 'obsidian'
 
@@ -33,17 +39,22 @@ afterEach(() => {
 function makePathService(
   settings: Partial<TaskChuteSettings>,
   vault: Vault = {},
-  options: { layoutReady?: boolean } = {},
+  options: { layoutReady?: boolean; files?: Record<string, string> } = {},
 ) {
+  const files = options.files ?? {}
   const saveData = jest.fn(() => Promise.resolve())
   const createFolder = jest.fn((path: string) => {
     vault[path] ??= 0
     return Promise.resolve()
   })
-  const create = jest.fn((path: string) =>
-    Promise.resolve(Object.assign(Object.create(TFile.prototype) as TFile, { path })),
-  )
-  const modify = jest.fn(() => Promise.resolve())
+  const create = jest.fn((path: string, content = '') => {
+    files[path] = content
+    return Promise.resolve(Object.assign(Object.create(TFile.prototype) as TFile, { path }))
+  })
+  const modify = jest.fn((file: TFile, content: string) => {
+    files[file.path] = content
+    return Promise.resolve()
+  })
   const adapterWrite = jest.fn(() => Promise.resolve())
   const processFrontMatter = jest.fn(() => Promise.resolve())
   const plugin = {
@@ -71,17 +82,27 @@ function makePathService(
     app: {
       ...mockApp,
       vault: {
-        getAbstractFileByPath: (path: string) => (path in vault ? folder(vault[path]) : null),
-        getFiles: () => [],
+        getAbstractFileByPath: (path: string) => {
+          if (path in files) return Object.assign(Object.create(TFile.prototype) as TFile, { path })
+          return path in vault ? folder(vault[path]) : null
+        },
+        getFiles: () =>
+          Object.keys(files).map((path) =>
+            Object.assign(Object.create(TFile.prototype) as TFile, {
+              path,
+              extension: path.split('.').pop() ?? '',
+              basename: (path.split('/').pop() ?? '').replace(/\.[^.]+$/, ''),
+            }),
+          ),
         getMarkdownFiles: () => [],
         createFolder,
         create,
         modify,
-        read: jest.fn(() => Promise.resolve('')),
-        cachedRead: jest.fn(() => Promise.resolve('')),
+        read: jest.fn((file: TFile) => Promise.resolve(files[file.path] ?? '')),
+        cachedRead: jest.fn((file: TFile) => Promise.resolve(files[file.path] ?? '')),
         adapter: {
-          exists: jest.fn(() => Promise.resolve(false)),
-          read: jest.fn(() => Promise.resolve('')),
+          exists: jest.fn((path: string) => Promise.resolve(path in files)),
+          read: jest.fn((path: string) => Promise.resolve(files[path] ?? '')),
           write: adapterWrite,
         },
       },
@@ -272,6 +293,42 @@ describe('PathService: where TaskChute keeps its folders', () => {
       expect(saveSettings).toHaveBeenCalledTimes(1)
     })
 
+    test('a failed auto-save does not retry every second, and an in-flight manual save suppresses the timer while saving a newer choice afterwards', async () => {
+      const failed = makePathService({}, { 'TaskChute/Review': 1 })
+      failed.saveData.mockRejectedValueOnce(new Error('io error'))
+      failed.pm.getReviewDataPath()
+      await jest.advanceTimersByTimeAsync(1000)
+      expect(failed.saveData).toHaveBeenCalledTimes(1)
+      // Must NOT enter a 1s retry loop on failure, yet keeps the name unsaved for the next normal save.
+      await jest.advanceTimersByTimeAsync(5000)
+      expect(failed.saveData).toHaveBeenCalledTimes(1)
+      await failed.plugin.saveSettings()
+      expect(failed.saveData).toHaveBeenCalledTimes(2)
+      await jest.advanceTimersByTimeAsync(2000)
+      expect(failed.saveData).toHaveBeenCalledTimes(2)
+      failed.pm.dispose()
+
+      const inflight = makePathService({ defaultReminderMinutes: 5 }, { 'TaskChute/Review': 1, 'TaskChute/Task': 1 })
+      let resolveManual!: () => void
+      inflight.saveData.mockImplementationOnce(
+        () => new Promise<void>((resolve) => { resolveManual = resolve }),
+      )
+      inflight.pm.getReviewDataPath()
+      inflight.settings.defaultReminderMinutes = 37
+      const manual = inflight.plugin.saveSettings()
+      // Timer fires while manual save is still awaiting I/O -> must not start a duplicate save.
+      await jest.advanceTimersByTimeAsync(1000)
+      expect(inflight.saveData).toHaveBeenCalledTimes(1)
+      // Another folder decided before manual save finishes gets one follow-up save after completion.
+      inflight.pm.getTaskFolderPath()
+      resolveManual()
+      await manual
+      await jest.advanceTimersByTimeAsync(1000)
+      expect(inflight.saveData).toHaveBeenCalledTimes(2)
+      expect(inflight.settings.folderNames).toEqual({ review: 'Review', task: 'Task' })
+      inflight.pm.dispose()
+    })
+
     test('another window unloading does not block a main-window save', async () => {
       const { pm, saveSettings } = makePathService({}, { 'TaskChute/Task': 1 })
       pm.getTaskFolderPath()
@@ -385,7 +442,7 @@ describe('PathService: where TaskChute keeps its folders', () => {
       expect(pm.getReviewDataPath()).toBe('TaskChute/Review')
     })
 
-    test('dismissing via backdrop click keeps hold intact, and Settings dropdown allows choosing and re-selecting', async () => {
+    test('dismissing via backdrop click keeps hold intact, and Settings dropdown hides once chosen', async () => {
       const { pm, plugin, settings, saveSettings, create } = makePathService(
         { ...DEFAULT_SETTINGS },
         {
@@ -417,10 +474,134 @@ describe('PathService: where TaskChute keeps its folders', () => {
       expect(pm.getReviewDataPath()).toBe('TaskChute/Reviews')
       expect(saveSettings).toHaveBeenCalledTimes(1)
 
-      await tab.setControlValue('folderChoice.review', 'Review')
-      expect(settings.folderNames?.review).toBe('Review')
-      expect(pm.getReviewDataPath()).toBe('TaskChute/Review')
-      expect(saveSettings).toHaveBeenCalledTimes(2)
+      const reviewRow = flatten(tab.getSettingDefinitions()).find(
+        (item) => 'control' in item && item.control?.key === 'folderChoice.review',
+      ) as { visible?: () => boolean } | undefined
+      expect(reviewRow?.visible?.()).toBe(false)
+    })
+
+    test('loading day state while log is held never overwrites existing records in the chosen folder, nor across a folder change', async () => {
+      const files: Record<string, string> = {
+        'TaskChute/Log/2026-12-state.json': JSON.stringify({
+          days: {
+            '2026-12-28': {
+              hiddenRoutines: [{ path: 'TaskChute/Tasks/R1.md', instanceId: null }],
+              deletedInstances: [],
+              duplicatedInstances: [],
+              slotOverrides: { 'TaskChute/Tasks/A.md': '8:00-12:00' },
+              orders: { 'TaskChute/Tasks/A.md::none': 0 },
+              comments: [{ id: 'c1', at: 10, updatedAt: 10, text: 'keep existing log' }],
+            },
+          },
+          metadata: { version: '1.0', lastUpdated: '2026-12-28T00:00:00.000Z' },
+        }),
+        'TaskChute/Logs/2026-12-state.json': JSON.stringify({
+          days: {
+            '2026-12-02': {
+              hiddenRoutines: [],
+              deletedInstances: [],
+              duplicatedInstances: [],
+              slotOverrides: {},
+              orders: {},
+              comments: [{ id: 'c2', at: 20, updatedAt: 20, text: 'keep plural month' }],
+            },
+          },
+          metadata: { version: '1.0', lastUpdated: '2026-12-02T00:00:00.000Z' },
+        }),
+        'TaskChute/Tasks/B.md': '---\ntarget_date: "2026-12-28"\n---\n',
+      }
+      const { pm, plugin } = makePathService(
+        { ...DEFAULT_SETTINGS },
+        { 'TaskChute/Tasks': 1, 'TaskChute/Log': 1, 'TaskChute/Logs': 1 },
+        { files },
+      )
+      const dayStateService = new DayStatePersistenceService(plugin as unknown as TaskChutePluginLike)
+      ;(plugin as unknown as { dayStateService: DayStatePersistenceService }).dayStateService = dayStateService
+      const store = new DayStateStoreService({
+        dayStateService,
+        getCurrentDateString: () => '2026-12-28',
+        parseDateString: (key) => new Date(`${key}T00:00:00`),
+      })
+
+      // List opens while log is held -> reads provisional empty day.
+      const heldDay = await store.ensure('2026-12-28')
+      expect(heldDay.comments ?? []).toEqual([])
+
+      // User later selects Log and saves a new order + reuses a task -> existing Log records must remain!
+      await pm.chooseFolderName('log', 'Log')
+      store.getCurrent().orders['TaskChute/Tasks/B.md::none'] = 1
+      await store.persist('2026-12-28')
+      await new TaskReuseService(plugin as unknown as TaskChutePluginLike).reuseTaskAtDate(
+        'TaskChute/Tasks/B.md',
+        '2026-12-28',
+      )
+
+      const savedInLog = JSON.parse(files['TaskChute/Log/2026-12-state.json']).days['2026-12-28']
+      expect(savedInLog.comments).toEqual([expect.objectContaining({ id: 'c1', text: 'keep existing log' })])
+      expect(savedInLog.hiddenRoutines).toEqual([expect.objectContaining({ path: 'TaskChute/Tasks/R1.md' })])
+      expect(savedInLog.orders['TaskChute/Tasks/A.md::none']).toBe(0)
+      expect(savedInLog.orders['TaskChute/Tasks/B.md::none']).toBe(1)
+      expect(savedInLog.duplicatedInstances).toHaveLength(1)
+
+      // Switching folder choice to Logs must read Logs's month file rather than overwriting it with Log's cached month.
+      await pm.chooseFolderName('log', 'Logs')
+      await dayStateService.updateDay(new Date('2026-12-28T00:00:00'), (day) => {
+        day.orders['TaskChute/Tasks/B.md::none'] = 2
+      })
+      const savedInLogs = JSON.parse(files['TaskChute/Logs/2026-12-state.json']).days
+      expect(savedInLogs['2026-12-02'].comments).toEqual([
+        expect.objectContaining({ id: 'c2', text: 'keep plural month' }),
+      ])
+      expect(savedInLogs['2026-12-28'].orders['TaskChute/Tasks/B.md::none']).toBe(2)
+    })
+
+    test('review without template log token, project task creation, and read-only views do not crash while task or log is held', async () => {
+      const { plugin, create } = makePathService(
+        { ...DEFAULT_SETTINGS },
+        {
+          'TaskChute/Task': 1,
+          'TaskChute/Tasks': 1,
+          'TaskChute/Log': 1,
+          'TaskChute/Logs': 1,
+          'TaskChute/Review': 1,
+          'TaskChute/Reviews': 1,
+        },
+      )
+
+      // Read-only callers return empty without throwing while task is held.
+      expect(listProjectTaskFiles(plugin.app, plugin.pathManager!, 'Projects/P.md')).toEqual([])
+      const navContent = document.createElement('div')
+      const routineNav = new NavigationRoutineController({
+        tv: (_k, fallback) => fallback ?? '',
+        app: plugin.app,
+        plugin: { pathManager: plugin.pathManager! },
+        navigationContent: navContent,
+        getWeekdayNames: () => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+      })
+      expect(() => routineNav.renderRoutineList()).not.toThrow()
+
+      // Review opens and creates the review note after choosing Review even while Log/Logs is still held.
+      const reviewNav = new NavigationReviewController({
+        app: plugin.app,
+        plugin: plugin as unknown as TaskChutePluginLike,
+        leaf: {} as WorkspaceLeaf,
+        navigationState: { selectedSection: null, isOpen: true },
+        getCurrentDateString: () => '2026-12-28',
+      })
+      const openingReview = reviewNav.showReviewSection()
+      await Promise.resolve()
+      ;(document.querySelector('button[data-folder-choice="Review"]') as HTMLButtonElement).click()
+      await openingReview
+      expect(create).toHaveBeenCalledWith('TaskChute/Review/Review - 2026-12-28.md', '')
+
+      // Project task creation prompts for Task vs Tasks before ensureUniqueBasename instead of throwing immediately.
+      const addingTask = createTodayTask(plugin as unknown as TaskChutePluginLike, 'From project', null)
+      await Promise.resolve()
+      const taskChoice = document.querySelector('button[data-folder-choice="Task"]') as HTMLButtonElement
+      expect(taskChoice).not.toBeNull()
+      taskChoice.click()
+      await addingTask
+      expect(create).toHaveBeenCalledWith('TaskChute/Task/From project.md', expect.any(String))
     })
 
     test('holds writes before layoutReady and rolls back only the failed kind when saveSettings rejects', async () => {
