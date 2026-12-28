@@ -10,7 +10,7 @@ permissions:
 
 env:
   BEFORE: d4b5497707b1baca0027521d8e4e7c93fc990918
-  AFTER: 66e468618a491cda307ba407b13e1580e15e896d
+  AFTER: 3d470f967692f31116c893b29134ef851d07f34e
 
 jobs:
   obsidian:
