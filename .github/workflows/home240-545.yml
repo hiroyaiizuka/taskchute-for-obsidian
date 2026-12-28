@@ -1,0 +1,145 @@
+name: Home240 regular checks and Linux Obsidian on release/3.2.0 with 545
+# Throwaway. Lives on ci/home240-545 only. No secrets.
+# The steps of test.yml and lint.yml, and the full suite in a real Obsidian, once each on one fixed commit.
+on:
+  push:
+    branches: [ci/home240-545]
+    paths: [.github/workflows/home240-545.yml]
+
+permissions:
+  contents: read
+
+env:
+  SUBJECT: 28b885cc079a96d95699db0824297cf46ca18d07
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SUBJECT }}
+          persist-credentials: false
+      - name: Confirm the commit
+        run: test "$(git rev-parse HEAD)" = "$SUBJECT"
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install deps
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Test
+        run: npm run test:unit
+
+  integration:
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SUBJECT }}
+          persist-credentials: false
+      - name: Confirm the commit
+        run: test "$(git rev-parse HEAD)" = "$SUBJECT"
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install deps
+        run: npm ci
+      - name: Verify the binaries these suites drive
+        run: |
+          set -euo pipefail
+          for binary in /bin/ps /bin/sh /bin/stty /usr/bin/script \
+                        /usr/bin/env /usr/bin/python3 /usr/bin/yes /usr/bin/tail; do
+            test -x "$binary" || { echo "::error::missing $binary"; exit 1; }
+          done
+      - name: Integration tests
+        env:
+          TASKCHUTE_TEST_REQUIRE_BINARIES: "1"
+        run: npm run test:integration
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SUBJECT }}
+          persist-credentials: false
+      - name: Confirm the commit
+        run: test "$(git rev-parse HEAD)" = "$SUBJECT"
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install deps
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Build plugin for review
+        run: npm run build
+      - name: Obsidian plugin review
+        run: npm run review:obsidian
+
+  obsidian:
+    name: full suite ${{ matrix.shard }} of 4
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      SHARD: ${{ matrix.shard }}
+      TZ: Asia/Tokyo
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SUBJECT }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run the full suite on the fixed commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$SUBJECT"
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
+          nice -n 15 npm ci --no-fund --no-audit --ignore-scripts
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          export TASKCHUTE_E2E_SKIP_BUILD=1
+          npm run build
+          export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/results.json"
+          xvfb-run -a npm run test:e2e -- --shard="$SHARD/4" --reporter=list,json |& tee e2e.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: home240-e2e-${{ matrix.shard }}
+          path: |
+            e2e.log
+            results.json
+            e2e-results/output/**/error-context.md
+            e2e-results/output/**/attachments/**
+          retention-days: 14
+          if-no-files-found: error
