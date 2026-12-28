@@ -16,7 +16,7 @@ const inbox = "src/features/goal/proposal/ProposalInbox.ts"
 const applier = "src/features/goal/proposal/AiProposalApplier.ts"
 const importer = "src/features/goal/proposal/UnappliedProposalImporter.ts"
 
-// The same four faults in the model and in the code. `from` has to be in the file exactly once. `list` does the
+// The same faults in the model and in the code. `from` has to be in the file exactly once. `list` does the
 // same harm in `importer`, which saves from the list with code of its own.
 const FAULTS = [
   {
@@ -37,6 +37,11 @@ const FAULTS = [
   {
     name: "noCheck", rule: "ByHand", test: /never replaces what is edited by hand/,
     file: applier, from: "          deps.checkProjectContent?.(note)\n", to: "",
+  },
+  {
+    name: "noMatch", rule: "OnceUnlessSentAgain", test: /Obsidian quits at any step \(sent again: false\)/,
+    file: importer, from: "      if (count === 1) matched.add(item.key)\n      else if (uncertain || count > 1)",
+    to: "      if (uncertain || count > 1)",
   },
 ]
 
@@ -97,11 +102,14 @@ if (!process.argv.includes("--code")) {
   assert(process.env.TLA2TOOLS, "Set TLA2TOOLS to the path of tla2tools.jar, or pass --code to check the code alone")
   const config = fs.readFileSync(path.join(here, "SaveProposal.cfg"), "utf8")
   assert.equal(runModel("as it is", config).broken, null)
-  for (const { name, rule } of FAULTS) assert.equal(runModel(name, config.replace('"none"', `"${name}"`)).broken, rule)
-  // Quitting: nothing is lost or replaced, but a task not yet on record can be made twice (SKILL.md, "Known gap").
   assert.equal(runModel("quits, on record", config.replace('"never"', '"recorded"')).broken, null)
   const quits = config.replace('"never"', '"any"')
-  assert.equal(runModel("quits", quits.replace("Kept Once ByHand", "Kept ByHand")).broken, null)
+  const anyQuit = quits.replace(" Once ", " ")
+  assert.equal(runModel("quits", anyQuit).broken, null)
+  for (const { name, rule } of FAULTS) {
+    const base = name === "noMatch" ? anyQuit : config
+    assert.equal(runModel(name, base.replace('"none"', `"${name}"`)).broken, rule)
+  }
   const gap = runModel("quits, known gap", quits)
   assert.equal(gap.broken, "Once", 'The known gap is gone: ask for Once at every quit, here and in the replay, and update "Known gap" in SKILL.md')
   console.log(gap.trace.slice(gap.trace.indexOf("Error: Invariant")))
@@ -117,4 +125,4 @@ for (const fault of FAULTS) {
     console.log(found.split("\n").filter((line, i) => !i || /^\s*[-+] /.test(line)).slice(0, 9).join("\n"))
   }
 }
-console.log("The save keeps its rules, and every fault was found.")
+console.log("Every fault was found. The known duplicate after a resend was reproduced.")

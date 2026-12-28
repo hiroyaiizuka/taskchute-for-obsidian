@@ -101,8 +101,7 @@ describe.each(['conversation', 'list'] as const)('a proposal saved from the %s',
   test.each([false, true])('is not lost, nor repeated once on record, when Obsidian quits at any step (sent again: %s)', async again => {
     let repeated = 0
     each(await atEveryStep(from, async (disk, _goOn, noted) => {
-      // SKILL.md, "Known gap": what was made and not yet noted may be made a second time.
-      const gap = tasks(disk).filter(name => !noted.has(key(name))).map(name => name + ' 2')
+      const gap = again ? tasks(disk).filter(name => !noted.has(key(name))).map(name => name + ' (1)') : []
       await disk.restart()
       if (again) await resend(disk)
       await disk.watch()
@@ -110,7 +109,7 @@ describe.each(['conversation', 'list'] as const)('a proposal saved from the %s',
       repeated += tasks(disk).filter(name => gap.includes(name)).length
       return { tasks: tasks(disk).filter(name => !gap.includes(name)), body: body(disk) }
     }), { tasks: ['Later', 'Once'], body: 'Draft' })
-    expect(repeated).toBeGreaterThan(0) // 0: the known gap is gone. Ask for each task once, and update SKILL.md.
+    if (again) expect(repeated).toBeGreaterThan(0) // See "Known gap" in SKILL.md.
   })
 
   test.each([false, true])('is saved once when Obsidian quits outside a save (saved before: %s)', async before => {

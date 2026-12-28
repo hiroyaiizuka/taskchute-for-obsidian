@@ -1,5 +1,4 @@
 import { Notice, TFile } from 'obsidian'
-import { TaskCreationService } from '@/features/core/services/TaskCreationService'
 import { watchSessionProposals } from '@/features/goal/goalSession'
 import { watchUnappliedProposals } from '@/features/goal/proposal/UnappliedProposalWatcher'
 
@@ -23,28 +22,23 @@ export function proposalDisk(kind: 'project' | 'goal') {
     [note, header + (kind === 'project' ? 'Body\n' : '## Purpose\n\nOld purpose\n\n## Success line\n\nOld result\n')],
     [rules, 'Rules\n'],
   ])
+  let clock = Date.now()
+  let mtime = clock
   const notes = new Map<string, TFile>()
   const fileAt = (p: string) => {
     if (!files.has(p)) return null
     if (!notes.has(p)) {
+      const created = ++clock
       notes.set(p, Object.assign(new TFile(), {
-        path: p, basename: p.replace(/^.*\/|\.md$/g, ''), extension: 'md', stat: { mtime: Date.now() - 1000 },
+        path: p, basename: p.replace(/^.*\/|\.md$/g, ''), extension: 'md', stat: { mtime: created, ctime: created },
       }))
     }
     return notes.get(p)!
   }
-  let mtime = Date.now()
   let buttons: HTMLButtonElement[] = []
   const hook: { on?: (step: DiskStep) => void | Promise<void> } = {}
   const told: string[] = []
   ;(Notice as unknown as jest.Mock).mockImplementation((message: string) => { told.push(message) })
-  jest.spyOn(TaskCreationService.prototype, 'createTaskFile').mockImplementation(async name => {
-    let p = 'Tasks/' + name + '.md'
-    await hook.on?.({ op: 'create', path: p })
-    for (let n = 2; files.has(p); n++) p = 'Tasks/' + name + ' ' + n + '.md'
-    files.set(p, name)
-    return fileAt(p)!
-  })
 
   const newApp = () => ({
     vault: {
@@ -63,8 +57,10 @@ export function proposalDisk(kind: 'project' | 'goal') {
         },
         remove: async (p: string) => void files.delete(p),
       },
-      getAbstractFileByPath: (p: string) =>
-        p === 'Goals' || p === 'Projects' ? { children: [fileAt(note)] } : fileAt(p),
+      getAbstractFileByPath: (p: string) => {
+        if (p === 'Tasks') return { children: [...files.keys()].filter(f => f.startsWith('Tasks/')).map(fileAt) }
+        return p === 'Goals' || p === 'Projects' ? { children: [fileAt(note)] } : fileAt(p)
+      },
       create: async (p: string, text: string) => {
         await hook.on?.({ op: 'create', path: p, text })
         files.set(p, text)
@@ -79,7 +75,7 @@ export function proposalDisk(kind: 'project' | 'goal') {
     },
     metadataCache: {
       getFileCache: () => null, fileToLinktext: () => 'Site',
-      getFirstLinkpathDest: (link: string) => fileAt(link + '.md'),
+      getFirstLinkpathDest: (link: string) => fileAt(link === 'Site' ? note : link + '.md'),
     },
     fileManager: { processFrontMatter: async () => undefined },
     workspace: { getLeavesOfType: () => [], getLeaf: () => ({ openFile: async () => undefined }) },
@@ -113,7 +109,7 @@ export function proposalDisk(kind: 'project' | 'goal') {
     /** The CLI writes its proposal file. `space` changes only the JSON formatting. */
     send: (parts: object, space?: number) => {
       files.set(path, JSON.stringify({ version: 1, target: { kind, name: 'Site' }, tasks: [], ...parts }, null, space))
-      mtime++
+      mtime = ++clock
     },
     open: (resumed = false) => {
       const run: { status: string; cliEndedAt?: number } = { status: 'running' }
