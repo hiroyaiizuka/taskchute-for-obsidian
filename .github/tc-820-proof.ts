@@ -9,7 +9,7 @@ import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
 
 const after = process.env.EDITION === "after"
 const file = (name: string) => process.env.PROOF + "/" + process.env.EDITION + "-" + name
-const save = (name: string, result: unknown) => writeFileSync(file(name + ".json"), JSON.stringify(result, null, 2))
+const save = (name: string, result: unknown) => writeFileSync(file(name + ".json"), JSON.stringify(result, null, 2), { flag: "wx" })
 const mouse = (...args: string[]) => execFileSync("xdotool", args, { encoding: "utf8" }).trim()
 const paneOf = (page: Page) => page.locator(".mod-right-split .ai-chat")
 const history = (page: Page) => page.evaluate(id => window.app.commands.executeCommandById(id), PLUGIN_ID + ":open-session-history")
@@ -130,10 +130,10 @@ if (after) {
         return { inside: root.contains(el), tag: el.tagName, cls: el.className, list: !!el.closest(".ai-chat__list") }
       })
       stops.push(stop.tag + " " + stop.cls)
-      save("tab", stops)
       if (!stop.inside || stop.list) break
       await page.keyboard.press("Tab")
     }
+    save("tab", stops)
     const order = ["ai-chat__new", "ai-chat__toggle-list", "ai-chat__input", "taskchute-resize-handle", "ai-chat__list-nav-button"]
     expect(stops.flatMap(stop => order.filter(cls => stop.split(" ").includes(cls)))).toEqual(order)
     await expect(pane.locator(".ai-chat__list button").first()).toBeFocused()
@@ -330,7 +330,7 @@ if (after) {
     await expect(input).toHaveValue("Next lesson")
     await input.focus()
     await submit("session")
-    await sample(pane, "sent-session")
+    await sample(pane, "session-after-send")
     expect(agent.messages()).toEqual(expected)
   })
 
