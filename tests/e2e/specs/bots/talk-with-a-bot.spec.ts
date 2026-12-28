@@ -4,6 +4,7 @@ import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
 import { TASK, botView, createBot, makeBot, runNotes, runNow } from "../../helpers/bots"
+import { checkComposer } from "../../helpers/chatComposer"
 import { reply, writeFakeAgent, writes, type FakeStep } from "../../helpers/fakeAgent"
 import { createNotes } from "../../helpers/vault"
 
@@ -12,6 +13,15 @@ test.use({ isolatedHome: true })
 const chat = (page: Page): Locator => page.locator(".ai-chat")
 
 const startChat = (page: Page): Promise<void> => botView(page).getByRole("button", { name: "Talk to the bot" }).click()
+
+test("Send and Stop stay equally inset in the Bot composer", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const agent = writeFakeAgent(home!, { turns: [[reply("Reviewing."), "until-stopped"]] })
+  await enableAiTasks(page, agent.cli)
+  await makeBot(page)
+  await startChat(page)
+  await checkComposer(botView(page).locator(".ai-chat__chat"), agent)
+})
 
 const block = (kind: string, value: unknown): string => `\n\`\`\`taskchute-${kind}\n${JSON.stringify(value)}\n\`\`\``
 
