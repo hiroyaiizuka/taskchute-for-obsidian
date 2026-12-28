@@ -1,4 +1,4 @@
-import { IssueRepository } from '@/features/issue/IssueRepository'
+import { IssueParentError, IssueRepository } from '@/features/issue/IssueRepository'
 import { IssueHasChildrenError, IssueTrashError, type IssueTrashBackup } from '@/features/issue/IssueTrash'
 import { IssueVault } from './issueVault'
 
@@ -163,6 +163,18 @@ describe('IssueRepository.trash', () => {
     await trash(LOW)
     expect(read.mock.calls.map(([file]) => file.path).filter((path) => path.startsWith('Tasks/'))).toEqual([])
     expect(vault.text('Tasks/for low.md')).toBe('')
+  })
+
+  test('an issue is not made under one that is being trashed', async () => {
+    const { vault, issues, trash } = open({ [OTHER]: NOTES[OTHER], 'Tasks/for other.md': NOTES['Tasks/for other.md'] })
+    let creating: Promise<unknown> = Promise.resolve()
+    vault.beforeOnce('processFrontMatter', 'Tasks/for other.md', () => {
+      const headings = { reason: 'Why', plan: 'What', learning: 'Learnings' }
+      creating = issues.create({ type: 'hypothesis', title: 'new', parent: vault.file(OTHER), headings }).then(() => 'made', (error: unknown) => error)
+    })
+    await trash(OTHER)
+    expect(await creating).toBeInstanceOf(IssueParentError)
+    expect(Object.keys(vault.snapshot())).toEqual(['Tasks/for other.md'])
   })
 
   test('one note of a loop can go alone, and so can both, but not one with a note under it', async () => {

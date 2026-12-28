@@ -27,6 +27,7 @@ import { moveIssue } from './IssueMove'
 import {
   createNumbered,
   folderOf,
+  inTurn,
   isAlreadyThere,
   isNameTaken,
   linkTo,
@@ -132,20 +133,25 @@ export class IssueRepository {
     return isFileInFolder(file, this.folder, { markdownOnly: true })
   }
 
-  /** Fields and headings go in with one write, so a failure leaves no half a note. */
+  /**
+   * Fields and headings go in with one write, so a failure leaves no half a
+   * note. Waits for a trash that is under way: its parent may be in it.
+   */
   async create(input: CreateIssueInput): Promise<TFile> {
     const nameOf = (number?: number) => issueFileName(titlePrefix(input.type), input.title, number)
     const path = `${this.folder}/${nameOf()}`
-    await this.checkParent(input.type, input.parent)
-    const frontmatter: Record<string, unknown> = {
-      [ISSUE_TYPE_KEY]: input.type,
-      [ISSUE_STATUS_KEY]: input.type === 'question' ? QUESTION_STATUSES[0] : HYPOTHESIS_STATUSES[0],
-    }
-    if (input.parent) frontmatter[ISSUE_PARENT_KEY] = linkTo(this.app, input.parent, path)
-    if (input.target) frontmatter[input.target.kind] = linkTo(this.app, input.target.file, path)
-    applyChanges(frontmatter, input.fields ?? {})
-    const content = `---\n${stringifyYaml(frontmatter).trimEnd()}\n---\n${sectionsTemplate(input)}`
-    return createNumbered(this.app, this.folder, nameOf, content)
+    return inTurn(this.app, async () => {
+      await this.checkParent(input.type, input.parent)
+      const frontmatter: Record<string, unknown> = {
+        [ISSUE_TYPE_KEY]: input.type,
+        [ISSUE_STATUS_KEY]: input.type === 'question' ? QUESTION_STATUSES[0] : HYPOTHESIS_STATUSES[0],
+      }
+      if (input.parent) frontmatter[ISSUE_PARENT_KEY] = linkTo(this.app, input.parent, path)
+      if (input.target) frontmatter[input.target.kind] = linkTo(this.app, input.target.file, path)
+      applyChanges(frontmatter, input.fields ?? {})
+      const content = `---\n${stringifyYaml(frontmatter).trimEnd()}\n---\n${sectionsTemplate(input)}`
+      return createNumbered(this.app, this.folder, nameOf, content)
+    })
   }
 
   /** Gives a note another title, with the prefix it has (or without one). */
@@ -231,7 +237,8 @@ export class IssueRepository {
 
   private async checkParent(type: IssueType, parent: TFile | null): Promise<void> {
     if (!parent && type === 'question') return
-    if (!parent || !this.isIssue(parent) || (await readFreshFields(this.app, parent)).type !== 'question') {
+    const there = parent && this.app.vault.getAbstractFileByPath(parent.path) === parent
+    if (!there || !this.isIssue(parent) || (await readFreshFields(this.app, parent)).type !== 'question') {
       throw new IssueParentError()
     }
   }
