@@ -1,0 +1,66 @@
+name: Probe row width of the Bot question
+on:
+  push:
+    branches: [ci/verify-map-1229-probe]
+    paths: [.github/workflows/verify-map.yml]
+permissions:
+  contents: read
+jobs:
+  width:
+    name: width (${{ matrix.fonts }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        fonts: [plain, noto-cjk]
+    env:
+      BASE: ff5af2b1f7119ca17c88683627a702113e51c410
+      FONTS: ${{ matrix.fonts }}
+      TZ: Asia/Tokyo
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and fonts
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth
+          if [ "$FONTS" = noto-cjk ]; then sudo apt-get -o Acquire::Retries=3 install -y -qq fonts-noto-cjk; fi
+          fc-match sans-serif
+      - name: Measure and run the test three times
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code --stat "$BASE" HEAD -- src tests/e2e package.json package-lock.json styles.css
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          npm run build
+          export TASKCHUTE_E2E_SKIP_BUILD=1
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          node - <<'JS'
+          const fs = require("node:fs")
+          const f = "tests/e2e/specs/bots/reply-on-item-card.spec.ts"
+          const line = "    expect(await title.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true)\n"
+          const text = fs.readFileSync(f, "utf8")
+          if (text.split(line).length !== 2) process.exit(1)
+          const measure = `    console.log("WIDTH " + JSON.stringify(await title.evaluate((el) => {
+                const range = document.createRange(); range.selectNodeContents(el)
+                const style = getComputedStyle(el)
+                return { room: el.clientWidth, scroll: el.scrollWidth, text: range.getBoundingClientRect().width, size: style.fontSize, family: style.fontFamily.slice(0, 120), row: el.parentElement!.textContent, side: el.closest(".bot-view__side")!.clientWidth }
+              })))\n`
+          fs.writeFileSync(f, text.replace(line, () => measure + line))
+          JS
+          for n in 1 2 3; do
+            xvfb-run -a npm run test:e2e -- specs/bots/reply-on-item-card.spec.ts -g "conversation reopens from Done" --reporter=list 2>&1 | grep -E 'WIDTH|passed|failed|✓|✘|Error:' || true
+          done
