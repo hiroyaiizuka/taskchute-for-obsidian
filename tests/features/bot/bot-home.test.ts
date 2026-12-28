@@ -118,3 +118,75 @@ test('Escape stays in the drawer if the completed row cannot take focus', async 
     focus.mockRestore()
   }
 })
+
+async function draftScreen() {
+  const { store, itemId } = await setup()
+  const item = store.item(itemId)!
+  const [bot] = store.bots
+  const answer = jest.spyOn(store, 'answer')
+  const host = {
+    app: { loadLocalStorage: jest.fn() }, runner: { host: 'elsewhere' }, goals: () => [],
+    store: {
+      items: (id: string) => [{ ...item, bot: id }, { ...item, bot: id, itemId: 'second' }],
+      suggestions: () => [], runs: () => [], answer,
+    },
+  } as unknown as BotHomeHost
+  const screen = () => document.body.createDiv({ cls: 'bot-view__main' })
+  const main = screen()
+  function open(botId = bot.id, index = 0, view = main) {
+    view.empty()
+    const panel = view.createDiv().createDiv()
+    const home = new BotHome(panel, host)
+    home.draw({ ...bot, id: botId })
+    panel.querySelectorAll<HTMLButtonElement>('.tc-bot-item-row')[index].click()
+    const input = panel.querySelector('textarea')!
+    const send = panel.querySelector<HTMLButtonElement>('.tc-bot-item-card__send')!
+    const type = (text: string) => {
+      input.value = text
+      input.dispatchEvent(new Event('input'))
+    }
+    return { input, send, type }
+  }
+  return { screen, open, answer }
+}
+
+test('a rebuilt panel restores only this screen, bot and question', async () => {
+  const { screen, open } = await draftScreen()
+  open().type('Friday')
+  expect(open(undefined, 1).input.value).toBe('')
+  const other = open('other')
+  expect(other.input.value).toBe('')
+  other.type('Monday')
+  expect(open(undefined, 0, screen()).input.value).toBe('')
+  expect(open().input.value).toBe('Friday')
+  expect(open('other').input.value).toBe('Monday')
+})
+
+test.each(['success', 'failure', 'edited', 'retyped'])('reopening during submission preserves the right draft on %s', async (result) => {
+  const { open, answer } = await draftScreen()
+  let finish!: () => void
+  const pending = new Promise<void>((resolve, reject) => {
+    finish = () => result === 'failure' ? reject(new Error('write failed')) : resolve()
+  })
+  answer.mockReturnValueOnce(pending)
+  const first = open()
+  first.type('Friday')
+  first.send.click()
+  const back = open()
+  expect(back.input.value).toBe('Friday')
+  if (result === 'edited') back.type('Saturday')
+  if (result === 'retyped') {
+    back.type('')
+    back.type('Friday')
+  }
+  expect(back.send.disabled).toBe(true)
+  back.send.click()
+  expect(answer).toHaveBeenCalledTimes(1)
+  finish()
+  await pending.catch(() => undefined)
+  await Promise.resolve()
+  const expected = result === 'success' ? '' : result === 'edited' ? 'Saturday' : 'Friday'
+  expect(back.input.value).toBe(expected)
+  expect(back.send.disabled).toBe(expected === '')
+  expect(open().input.value).toBe(expected)
+})

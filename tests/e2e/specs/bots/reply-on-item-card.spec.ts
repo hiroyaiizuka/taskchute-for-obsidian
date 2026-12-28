@@ -96,4 +96,65 @@ test.describe("Reply to a question on its card", () => {
     await page.keyboard.press("Escape")
     await expect(side).toBeHidden()
   })
+
+  test("the draft returns only to its own question after switching tabs and bots", async ({ obsidian, home }) => {
+    const { page } = obsidian
+    await enableAiTasks(page, writeFakeAgent(home!).cli)
+    await makeBot(page)
+    await page.evaluate(async (id) => {
+      const { store } = (window.app.plugins.plugins[id] as {
+        bots: { store: {
+          bots: { id: string }[]
+          create(name: string, projects: string[]): Promise<{ id: string }>
+          addItem(item: object): Promise<void>
+          reload(): Promise<void>
+        } }
+      }).bots
+      const [course] = store.bots
+      const other = await store.create("Newsletter", [])
+      const ask = (bot: string, question: string) =>
+        store.addItem({ bot, question, options: ["Yes", "No"], reason: "The deadline is Friday.", dedupeKey: question })
+      await ask(course.id, "Publish the FAQ?")
+      await ask(course.id, "Add examples?")
+      await ask(other.id, "Publish the FAQ?")
+      await store.reload()
+    }, PLUGIN_ID)
+
+    const view = botView(page)
+    const side = view.locator(".bot-view__side")
+    const openBot = (name: string) => view.locator(".bot-view__row[data-bot] .bot-view__open", { hasText: name }).click()
+    const question = side.locator(".tc-bot-item-row", { hasText: "Publish the FAQ?" })
+    const input = side.locator(".tc-bot-item-card__input")
+    const draft = "Friday after lunch"
+    await openBot("Course site")
+    await question.click()
+    await input.fill(draft)
+    await side.locator('[data-tab="memo"]').click()
+    await expect(input).toHaveCount(0)
+    await side.locator('[data-tab="home"]').click()
+    await side.locator(".tc-bot-item-row", { hasText: "Add examples?" }).click()
+    await expect(input).toHaveValue("")
+    await side.locator(".tc-bot-item-card__back").click()
+    await question.click()
+    await expect.soft(input).toHaveValue(draft, { timeout: 1500 })
+
+    await input.fill(draft)
+    await openBot("Newsletter")
+    await question.click()
+    await expect(input).toHaveValue("")
+    await input.fill("Monday morning")
+    await openBot("Course site")
+    await question.click()
+    await expect(input).toHaveValue(draft)
+    writeFakeAgent(home!, { turns: [[reply(JSON.stringify({ answers: [{ item: "A1", reply: "Friday it is." }] }))]] })
+    await side.locator(".tc-bot-item-card__send").click()
+    await expect(side).toContainText("Friday it is.")
+    await openBot("Newsletter")
+    await question.click()
+    await expect(input).toHaveValue("Monday morning")
+    await openBot("Course site")
+    await question.click()
+    await expect(input).toHaveValue("")
+    await expect(side.locator(".tc-bot-item-card__turn.is-user")).toHaveCount(1)
+  })
 })
