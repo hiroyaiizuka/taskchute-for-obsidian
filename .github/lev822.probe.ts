@@ -1,0 +1,66 @@
+import {test,expect} from "../../fixtures"
+import {PLUGIN_ID} from "../../helpers/aiTask"
+import fs from "node:fs"
+import path from "node:path"
+const data = ".obsidian/plugins/taskchute-plus/data.json"
+const note="TaskChute/Projects/One.md"
+test.use({seedVault:{[data]:JSON.stringify({defaultReminderMinutes:37,dayCommentsEnabled:true}),[note]:"---\nstatus: todo\n---\n"}})
+test.afterEach(async ({obsidian},info)=>{
+  const rows=obsidian.consoleLines.filter(x=>x.includes("TRACE822")||x.includes("[pageerror]")||x.includes("failed to read JSON"))
+  const msg=info.title+" "+info.repeatEachIndex+"\n"+rows.join("\n")+"\n"
+  fs.appendFileSync("evidence/probe.txt",msg)
+  console.log(msg)
+  const state=JSON.parse(fs.readFileSync(path.join(obsidian.vaultDir,data),"utf8"))
+  expect(state.defaultReminderMinutes).toBe(37)
+  expect(state.dayCommentsEnabled).toBe(true)
+  expect(fs.readFileSync(path.join(obsidian.vaultDir,note),"utf8")).toBe("---\nstatus: todo\n---\n")
+})
+test("phone at startup",async({obsidian})=>{
+  const {page}=obsidian
+  if(process.env.LEV822_AT_SAVE!=="yes"){
+    await page.setViewportSize({width:390,height:844})
+    await page.evaluate(()=>{console.log("TRACE822 emulate normal",Date.now()); (window.app as any).emulateMobile(true)})
+  }
+  await expect(page.locator("body")).toHaveClass(/is-phone/)
+  await page.waitForFunction(id=>window.app?.workspace?.layoutReady && !!(window.app.plugins.plugins[id] as any)?.settings,PLUGIN_ID)
+  await expect.poll(()=>page.evaluate(id=>(window.app.plugins.plugins[id] as any).settings.defaultReminderMinutes,PLUGIN_ID)).toBe(37)
+})
+for(const kind of ["no-write","click","instant","held-open"]){
+  test("settings "+kind,async({obsidian})=>{
+    const {page}=obsidian
+    const mark=(s:string)=>obsidian.consoleLines.push("TRACE822 "+Date.now()+" "+s)
+    page.on("pageerror",e=>mark("main error "+e.message))
+    const cdp=await page.context().newCDPSession(page)
+    cdp.on("Runtime.exceptionThrown",e=>mark("exception "+JSON.stringify(e.exceptionDetails.stackTrace?.callFrames?.slice(0,6))))
+    await cdp.send("Runtime.enable")
+    await page.waitForFunction(id=>(window.app.plugins.plugins[id] as any).settings.folderNames?.task,PLUGIN_ID)
+    mark("ready")
+    for(let i=0;i<8;i++){
+      const pop=page.context().waitForEvent("page",{timeout:3500})
+      mark("open "+i)
+      await page.evaluate(id=>{window.app.setting.open();window.app.setting.openTabById(id)},PLUGIN_ID)
+      const p=await pop
+      await p.waitForLoadState()
+      await p.getByText("Advanced settings",{exact:true}).first().click()
+      const toggle=p.locator(".setting-item").filter({has:p.getByText("Show comments in the project list",{exact:true})}).last().locator(".checkbox-container")
+      if(kind!=="no-write"){
+        await toggle.click()
+        mark("clicked "+i)
+        if(kind!=="instant")await expect.poll(()=>page.evaluate(id=>(window.app.plugins.plugins[id] as any).settings.projectCommentsEnabled,PLUGIN_ID)).toBe(i%2===0)
+      }
+      if(kind==="held-open"){
+        await expect.poll(()=>page.evaluate(id=>(window.app.plugins.plugins[id] as any).settings.projectCommentsEnabled,PLUGIN_ID)).toBe(true)
+        for(let j=0;j<7;j++)await toggle.click()
+        await expect.poll(()=>page.evaluate(id=>(window.app.plugins.plugins[id] as any).settings.projectCommentsEnabled,PLUGIN_ID)).toBe(false)
+        break
+      }
+      mark("close "+i)
+      await page.evaluate(()=>window.app.setting.close())
+      await expect.poll(()=>p.isClosed()).toBe(true)
+      mark("closed "+i)
+    }
+    await page.evaluate(()=>new Promise<void>(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r()))))
+    mark("done")
+    if(kind!=="no-write")expect(JSON.parse(fs.readFileSync(path.join(obsidian.vaultDir,data),"utf8")).projectCommentsEnabled).toBe(false)
+  })
+}

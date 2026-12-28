@@ -28,9 +28,12 @@ jobs:
           ln -s "$PWD/node_modules" tmp/base/node_modules
           (cd tmp/base && npm run build)
           npm run build
-          cp .github/lev822.capture.ts tests/e2e/specs/app/lev822.capture.spec.ts
-          sed -i 's/return process.platform === "darwin" ? \["--use-mock-keychain"\] : \[\]/return ["--use-mock-keychain"]/' tests/e2e/obsidian/launch.ts
-          grep -F 'return ["--use-mock-keychain"]' tests/e2e/obsidian/launch.ts
+          cp .github/lev822.probe.ts tests/e2e/specs/projects/lev822.probe.spec.ts
+          mkdir tmp/measured tmp/control
+          cp main.js styles.css manifest.json tmp/measured
+          cp tmp/base/{main.js,styles.css,manifest.json} tmp/control
+          cat .github/lev822.trace.js >> tmp/measured/main.js
+          cat .github/lev822.trace.js >> tmp/control/main.js
       - name: Drive Obsidian
         shell: bash
         env:
@@ -54,21 +57,24 @@ jobs:
           }
           run_selected 6 specs/app/load-plugin.spec.ts
           result=0
-          TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/base" SIDE=before run_selected 1 specs/app/lev822.capture.spec.ts || result=1
-          SIDE=after run_selected 1 specs/app/lev822.capture.spec.ts || result=1
-          run_selected 3 specs/projects/project-comments.spec.ts || result=1
-          if [[ "$result" == 1 ]]; then
-            find e2e-results/output -name "test-failed-*.png" -exec cp --parents {} evidence/ \;
-          fi
-          run_selected 2 specs/projects/project-screen.spec.ts specs/today/write-comments.spec.ts -g "round button opens the comments|day's comments button is off" || result=1
+          probe=specs/projects/lev822.probe.spec.ts
+          export TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/measured"
+          run_selected 4 "$probe" -g "settings " || result=1
+          echo "HEAD normal" >>evidence/probe.txt
+          run_selected 5 "$probe" -g "phone at startup" --repeat-each=5 || result=1
+          echo "HEAD forced" >>evidence/probe.txt
+          LEV822_AT_SAVE=yes run_selected 4 "$probe" -g "phone at startup" --repeat-each=4 || result=1
+          echo "BASE normal" >>evidence/probe.txt
+          export TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/control"
+          run_selected 3 "$probe" -g "phone at startup" --repeat-each=3 || result=1
+          run_selected 1 "$probe" -g "settings no-write" || result=1
+          unset TASKCHUTE_E2E_PLUGIN_DIR
+          run_selected 6 specs/projects/project-comments.spec.ts --repeat-each=2 || result=1
+          run_selected 3 specs/app/add-row-to-list.spec.ts -g "on a phone" --repeat-each=3 || result=1
           exit "$result"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: project-comments
-          path: |
-            evidence/*.png
-            evidence/*.mp4
-            evidence/e2e-results/**/*.png
-          if-no-files-found: error
-          retention-days: 14
+          name: lev822-probes
+          path: evidence/probe.txt
+          retention-days: 7
