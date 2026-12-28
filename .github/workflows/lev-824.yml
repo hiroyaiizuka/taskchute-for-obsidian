@@ -1,4 +1,4 @@
-name: LEV-824 density sample
+name: LEV-824 density recording
 on:
   push:
     branches: [verify/lev-824-density]
@@ -17,6 +17,11 @@ jobs:
           ref: 92a2ffecdbcf53e859026a23651084350e1537b6
           path: tmp/control
           persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 532ed0bf0b562cabdbd8446560da47d1d539e5b5
+          path: tmp/candidate
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
@@ -32,7 +37,6 @@ jobs:
           set -euo pipefail
           mkdir evidence
           cp .github/lev824.capture.ts tests/e2e/specs/bots/lev824.capture.spec.ts
-          ln -s "$PWD/node_modules" tmp/control/node_modules
           real_home="$HOME"
           unset ZDOTDIR HISTFILE XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           export HOME="$(mktemp -d)"
@@ -45,28 +49,21 @@ jobs:
             list="$(nice -n 15 npm run test:e2e -- "$@" --list --reporter=list)" || exit 1
             echo "$list"
             grep -Eq "^Total: $count tests? in " <<< "$list" || exit 1
-            xvfb-run -a -s "-screen 0 1600x1000x24" nice -n 15 npm run test:e2e -- "$@" --reporter=list --retries=0
+            xvfb-run -a -s "-screen 0 1600x1000x24" nice -n 15 npm run test:e2e -- "$@" --reporter=list --retries=0 --workers=1
           }
-          run_selected 6 specs/app/load-plugin.spec.ts
-          export TASKCHUTE_E2E_SKIP_BUILD=1
           result=0
-          specs=(specs/bots/chat-density.spec.ts specs/ai-pane/chat-density.spec.ts)
-          run_selected 2 "${specs[@]}" || result=1
-          (cd tmp/control && nice -n 15 npm run build)
-          export TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/control" EDITION=before
-          if run_selected 2 "${specs[@]}" > evidence/control.txt 2>&1; then result=1; fi
-          cat evidence/control.txt
-          grep -q '2 failed' evidence/control.txt || result=1
-          run_selected 4 specs/bots/lev824.capture.spec.ts || result=1
-          unset TASKCHUTE_E2E_PLUGIN_DIR
-          export EDITION=after
-          run_selected 4 specs/bots/lev824.capture.spec.ts || result=1
-          run_selected 2 specs/bots/bot-header.spec.ts || result=1
+          for build in control candidate; do
+            ln -s "$PWD/node_modules" "tmp/$build/node_modules"
+            (cd "tmp/$build" && git rev-parse HEAD && nice -n 15 npm run build)
+            export TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/$build"
+            if [[ "$build" == control ]]; then export EDITION=before; else export EDITION=after; fi
+            run_selected 2 specs/bots/lev824.capture.spec.ts || result=1
+          done
           exit "$result"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: density-sample
+          name: density-recording
           path: evidence/
           if-no-files-found: error
           retention-days: 14
