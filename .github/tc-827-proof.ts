@@ -1480,7 +1480,7 @@ for (const scenario of candidate ? [
         if (!blocked) {
           await expect(queued).toHaveCount(0)
           await expect.poll(phase).toBe("idle")
-          expected.push([peer, permission, "opus", "high", "Waiting"])
+          expected.push([peer, permission, "opus", immediate, "Waiting"])
         }
       }
       await checkpoint("before-reconnect", bodies(), true)
