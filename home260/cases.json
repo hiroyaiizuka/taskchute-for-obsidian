@@ -1,0 +1,22 @@
+{
+ "1": "## 目的\n\n- 手順\n  ```sh\n  npm run dev\n\n## 達成ライン\n\n30人\n\n## メモ\n\n```sh\nnpm test\n```\n",
+ "2": "- ```\n  ```\n# Purpose\n- ```\n  ```\n### Purpose\n\nBuild\n\n## Notes\n\nFriday\n",
+ "2c": "# Purpose\nx\n### Purpose\nBuild\n## Notes\nFriday",
+ "3": "## Notes\n```\n```x```\n# Purpose\nBuild\n```",
+ "3s": "---\nstatus: todo\n---\n### Success line\n```npm run dev\nplain\n``` `end`\n# メモ\n```\n* ```\n  #tag\n  ```",
+ "4": "## Purpose\n\n````a```b````\n\n## Success line\n\n```npm run dev```\n```\nrun\n``` ここまで\n\n## Notes\n\nFriday\n",
+ "C1": "---\nstatus: todo\n---\n## 目的\n\n初稿。\n```npm run dev```\n\n## 達成ライン\n\n30人\n\n## メモ\n\nFriday\n",
+ "C2": "---\nstatus: todo\n---\n## 目的\n\n初稿。\n- ```sh\n  npm run dev\n  ```\n\n## 達成ライン\n\n30人\n\n## メモ\n\nFriday\n",
+ "C3": "---\nstatus: todo\n---\n## 目的\n\n初稿。\n- run\n  ```sh\n  npm run dev\n  ```\n\n## 達成ライン\n\n30人\n\n## メモ\n\nFriday\n",
+ "C4": "---\nstatus: todo\n---\n## 目的\n\n初稿。\n- run\n  ```sh\n  npm ci\n\n  npm run dev\n  ```\n\n## 達成ライン\n\n30人\n\n## メモ\n\nFriday\n",
+ "C5": "---\nstatus: todo\n---\n## 目的\n\n初稿。\n- build\n  ```sh\n\tnpm ci\n\n\tnpm run build\n  ```\n\n## 達成ライン\n\n30人\n\n## メモ\n\nFriday\n",
+ "C6": "---\nstatus: todo\n---\n## 目的\n\n初稿。\n- run\n  ```sh\nnpm ci\n\n# build\nnpm run build\n  ```\n\n## 達成ライン\n\n30人\n\n## メモ\n\nFriday\n",
+ "C7": "---\nstatus: todo\n---\n## 目的\n\n初稿。\n```md\n## メモ\nexample\n```\n\n## 達成ライン\n\n30人\n\n## メモ\n\nFriday\n",
+ "C8": "---\nstatus: todo\n---\n## 目的\n\n初稿。\n- ```sh\n  make\n  ```\n\n```md\n## 見出しの例\n```\n\n## 達成ライン\n\n30人\n\n## メモ\n\nFriday\n",
+ "C9": "---\nstatus: todo\n---\n# 目的\n\n初稿。\n本文\n\n# 達成ライン\n\n30人\n\n# メモ\n\nFriday\n",
+ "C10": "---\nstatus: todo\n---\n## 目的\n\n初稿。\n本文\n\n## メモ\n\nFriday\n",
+ "C11": "---\nstatus: todo\n---\n## 目的\n\n初稿。\n### 手順\n確認\n\n## 達成ライン\n\n30人\n\n## メモ\n\nFriday\n",
+ "C12": "# 目的\n\n初稿。\n本文\n\n## メモ\n\nFriday\n\n# 達成ライン\n\n30人\n",
+ "5": "## 目的\n\n- ```sh\nnpm ci\n\nnpm run build\n```\n\n## 達成ライン\n\n- ```sh\nnpm ci\n\nnpm run build\n```\n\n30人\n\n## メモ\n\nFriday\n",
+ "6": "## 目的\n\n初稿。\n\n```sh\nnpm run dev\n\n## 達成ライン\n\n30人\n\n## メモ\n\nFriday\n"
+}

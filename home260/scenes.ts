@@ -128,15 +128,15 @@ for (const [name, edit] of Object.entries({
     await shot(page, `${name}-2-typed`)
     // Leave the field.
     await page.locator(".goals-view__name").click()
-    const notice = page.locator(".notice", { hasText: "ゴールを保存できませんでした" })
+    const notice = page.locator(".notice", { hasText: /保存できませんでした|保存しませんでした/ })
     await expect
       .poll(async () => (await readNote(page, GOAL)).includes("申し込みを受け付ける。") || (await notice.count()) > 0)
       .toBe(true)
     await page.waitForTimeout(500)
     const notices = await notice.count()
-    // A refused save logs one error by design; any other error still fails the scene.
+    // A refused save may log one error by design; any other error still fails the scene.
     if (notices > 0) {
-      expect(obsidian.errors).toEqual([expect.stringMatching(/^\[error\] \[Goals\] Could not save the goal/)])
+      expect(obsidian.errors.filter((line) => !/^\[error\] \[Goals\] Could not save the goal/.test(line))).toEqual([])
       obsidian.errors.splice(0)
     }
     await shot(page, `${name}-2b-left`)

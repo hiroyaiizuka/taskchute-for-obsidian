@@ -1,0 +1,125 @@
+name: Home260 a save that stops and keeps the text, four versions
+# Throwaway. Lives on ci/home260-goal-list-code only. Made-up notes, no secrets, no AI.
+on:
+  push:
+    branches: [ci/home260-goal-list-code]
+    paths: [.github/workflows/home260-hold.yml]
+
+permissions:
+  contents: read
+
+env:
+  OFFICIAL: 287d10ad461f8a7594d69708426fbdca33ab7050
+  PARENT: 39bede599cf1c772ea67d5de2dd7fa4705e2bde1
+  BEFORE: d6504571b2b7f6e5dc7ea0b9b5c57cd813d5f361
+  FIX: __FIX__
+
+jobs:
+  obsidian:
+    name: ${{ matrix.product }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        product: [official, parent, before, after]
+    env:
+      PRODUCT: ${{ matrix.product }}
+      TZ: Asia/Tokyo
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: official
+          ref: ${{ env.OFFICIAL }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: parent
+          ref: ${{ env.PARENT }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: before
+          ref: ${{ env.BEFORE }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: fix
+          ref: ${{ env.FIX }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display, recorder and libraries
+        timeout-minutes: 6
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth ffmpeg fonts-noto-cjk libnss3 libasound2t64
+      - name: Run the PR's own test, then the recorded scenes
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C official rev-parse HEAD)" = "$OFFICIAL"
+          test "$(git -C parent rev-parse HEAD)" = "$PARENT"
+          test "$(git -C before rev-parse HEAD)" = "$BEFORE"
+          test "$(git -C fix rev-parse HEAD)" = "$FIX"
+          spec=tests/e2e/specs/goals/edit-goal.spec.ts
+          case "$PRODUCT" in official|parent|before) subject="$PRODUCT" ;; *) subject=fix ;; esac
+          if [ "$subject" != fix ]; then cp "fix/$spec" "$subject/$spec"; fi
+          cd "$subject"
+          git status --short
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
+          nice -n 15 npm ci --no-fund --no-audit --ignore-scripts
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          export TASKCHUTE_E2E_SKIP_BUILD=1
+          npm run build
+          mkdir media
+          export HOME260_MEDIA="$PWD/media"
+          set +e
+          PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/pr-test.json" xvfb-run -a npm run test:e2e -- --reporter=list,json edit-goal.spec.ts |& tee pr-test.log
+          echo "${PIPESTATUS[0]}" > pr-test.exit
+          set -e
+          export HOME260_CASES="$GITHUB_WORKSPACE/scene/home260/cases.json"
+          for part in hold scenes; do
+            scene="tests/e2e/specs/goals/home260-$part.spec.ts"
+            sed '/^test(/,$d' "$spec" > "$scene"
+            cat "$GITHUB_WORKSPACE/scene/home260/$part.ts" >> "$scene"
+          done
+          status=0
+          xvfb-run -a -s "-screen 0 1280x800x24" npm run test:e2e -- --reporter=list home260-hold.spec.ts |& tee scenes.log || status=1
+          # The earlier scenes of this PR, again on its parent and on the new head.
+          case "$PRODUCT" in parent|after)
+            xvfb-run -a -s "-screen 0 1280x800x24" npm run test:e2e -- --reporter=list home260-scenes.spec.ts |& tee -a scenes.log || status=1 ;;
+          esac
+          # The PR's tests have to fail on the version before this change, and pass after.
+          if [ "$PRODUCT" != after ]; then test "$(cat pr-test.exit)" -ne 0; else test "$(cat pr-test.exit)" -eq 0; fi
+          test "$status" = 0
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: home260-hold-${{ matrix.product }}
+          path: |
+            official/media/**
+            parent/media/**
+            before/media/**
+            fix/media/**
+            official/pr-test.*
+            parent/pr-test.*
+            before/pr-test.*
+            fix/pr-test.*
+            official/scenes.log
+            parent/scenes.log
+            before/scenes.log
+            fix/scenes.log
+          retention-days: 14
+          if-no-files-found: error
