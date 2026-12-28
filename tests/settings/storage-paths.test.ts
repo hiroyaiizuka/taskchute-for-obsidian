@@ -1,6 +1,7 @@
 import { TFile, TFolder, mockApp } from 'obsidian'
 import TaskChutePlusPlugin from '@/main'
 import { ensureRequiredFolders } from '@/app/serviceFactory'
+import { findTarget, TopGoals } from '@/features/bot/botScope'
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
 import { TaskReuseService } from '@/features/core/services/TaskReuseService'
 import { RunningTasksService } from '@/features/core/services/RunningTasksService'
@@ -592,6 +593,44 @@ describe('PathService: where TaskChute keeps its folders', () => {
       expect(savedInLog.duplicatedInstances).toHaveLength(1)
       // And TaskChute/Logs was never touched.
       expect(JSON.parse(files['TaskChute/Logs/2026-12-state.json']).days['2026-12-28']).toBeUndefined()
+    })
+
+    function heldBotScope() {
+      const { plugin, pm } = makePathService({ goalFeatureEnabled: true, goalsFolder: 'Goals' }, { 'TaskChute/Tasks': 1 })
+      const goal = Object.assign(new TFile(), { path: 'Goals/Launch.md' })
+      const project = Object.assign(new TFile(), { path: 'Projects/Website.md' })
+      const task = Object.assign(new TFile(), { path: 'TaskChute/Task/Publish.md' })
+      const tasks = Object.assign(folder(0), { children: [task] })
+      const lookup = plugin.app.vault.getAbstractFileByPath
+      plugin.app.vault.getAbstractFileByPath = (path) => {
+        if (path === 'TaskChute/Task') return tasks
+        return path === project.path ? project : lookup(path)
+      }
+      plugin.app.metadataCache.getFileCache = (file) => {
+        if (file === project) return { frontmatter: { goal: '[[Launch]]' } }
+        if (file === task) return { frontmatter: { project_path: project.path, taskId: 'publish' } }
+        return null
+      }
+      plugin.app.metadataCache.getFirstLinkpathDest = (link) => link === 'Launch' ? goal : null
+      expect(pm.peekGroupFolderPath('task')).toBeNull()
+      return { scope: { app: plugin.app, settings: plugin.settings, pathManager: pm }, goal, project, task }
+    }
+
+    test('bot home keeps project goals while the task folder is held', async () => {
+      const { scope, goal, project, task } = heldBotScope()
+      const goals = new TopGoals(scope)
+      expect(goals.of([project])).toEqual([{ path: goal.path, name: 'Launch' }])
+      expect(goals.ofNote(task)).toBeNull()
+      await scope.pathManager.chooseFolderName('task', 'Task')
+      expect(goals.ofNote(task)).toBe(goal.path)
+    })
+
+    test('bot home resolves note paths but skips task IDs while the task folder is held', async () => {
+      const { scope, project, task } = heldBotScope()
+      expect(findTarget(scope, project.path)).toBe(project)
+      expect(findTarget(scope, 'publish')).toBeNull()
+      await scope.pathManager.chooseFolderName('task', 'Task')
+      expect(findTarget(scope, 'publish')).toBe(task)
     })
 
     test.each(['edit', 'delete'])('project %s waits for the task folder and stops on cancel', async (action) => {
