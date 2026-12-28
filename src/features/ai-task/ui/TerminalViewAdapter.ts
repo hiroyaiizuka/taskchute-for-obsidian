@@ -109,6 +109,8 @@ export interface TerminalViewAdapterLike {
    * isCodex, the wheel scrolls Codex's full-screen view by the distance moved.
    */
   open(container: HTMLElement, cols: number, rows: number, isCodex?: boolean): void
+  /** The existing terminal host has been adopted by a different window. */
+  moveToWindow?(container: HTMLElement): void
   /** Fit the xterm viewport to its current container when supported */
   fit?(): void
   /** Write raw PTY output (ANSI included) into the terminal; onDrawn once xterm has taken it in, only after open() */
@@ -598,13 +600,7 @@ class XtermTerminalViewAdapter implements TerminalViewAdapterLike {
     this.fitAddon = fitAddon
     this.lastGridSize = { cols, rows }
 
-    const ResizeObserverCtor = container.ownerDocument.defaultView?.ResizeObserver
-    if (ResizeObserverCtor) {
-      this.resizeObserver = new ResizeObserverCtor(() => {
-        this.scheduleDebouncedFit()
-      })
-      this.resizeObserver.observe(container)
-    }
+    this.observeSize(container)
 
     // The controller applies its terminal-height chrome before open(), so
     // this synchronous fit can update the pending run grid before the PTY is
@@ -618,6 +614,27 @@ class XtermTerminalViewAdapter implements TerminalViewAdapterLike {
     for (const chunk of buffered) {
       this.writeToTerminal(terminal, chunk)
     }
+  }
+
+  moveToWindow(container: HTMLElement): void {
+    if (!this.terminal || this.disposed) return
+    this.stopWatchingSize()
+    this.timerWindow = container.ownerDocument.defaultView ?? window
+    // On an existing xterm, open switches the renderer to the adopted element's window.
+    this.terminal.open(container)
+    this.observeSize(container)
+    this.terminal.refresh(0, this.terminal.rows - 1)
+    this.schedulePostLayoutFit()
+  }
+
+  private observeSize(container: HTMLElement): void {
+    const ResizeObserverCtor = container.ownerDocument.defaultView?.ResizeObserver
+    if (!ResizeObserverCtor) return
+    const observer = new ResizeObserverCtor(() => {
+      if (this.resizeObserver === observer) this.scheduleDebouncedFit()
+    })
+    this.resizeObserver = observer
+    observer.observe(container)
   }
 
   /**
@@ -679,10 +696,12 @@ class XtermTerminalViewAdapter implements TerminalViewAdapterLike {
       this.timerWindow?.clearTimeout(this.fitDebounceTimer)
     }
     const timerWindow = this.timerWindow ?? window
-    this.fitDebounceTimer = timerWindow.setTimeout(() => {
+    const timer = timerWindow.setTimeout(() => {
+      if (this.timerWindow !== timerWindow || this.fitDebounceTimer !== timer) return
       this.fitDebounceTimer = null
       this.fit()
     }, RESIZE_FIT_DEBOUNCE_MS)
+    this.fitDebounceTimer = timer
   }
 
   write(data: string, onDrawn?: () => void): void {
@@ -804,9 +823,7 @@ class XtermTerminalViewAdapter implements TerminalViewAdapterLike {
     this.terminal?.focus()
   }
 
-  dispose(): void {
-    if (this.disposed) return
-    this.disposed = true
+  private stopWatchingSize(): void {
     if (this.fitDebounceTimer !== null) {
       this.timerWindow?.clearTimeout(this.fitDebounceTimer)
       this.fitDebounceTimer = null
@@ -819,6 +836,12 @@ class XtermTerminalViewAdapter implements TerminalViewAdapterLike {
     }
     this.resizeObserver?.disconnect()
     this.resizeObserver = null
+  }
+
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.stopWatchingSize()
     this.dataListeners.clear()
     this.resizeListeners.clear()
     this.filePathListeners.clear()

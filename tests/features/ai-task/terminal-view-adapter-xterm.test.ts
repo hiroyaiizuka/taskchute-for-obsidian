@@ -28,6 +28,9 @@ jest.mock('@xterm/addon-fit', () => {
 
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
+import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
+import type { AiRunRecord } from '@/features/ai-task/types'
+import { TerminalPane } from '@/features/ai-task/ui/chat/TerminalPane'
 import {
   createTerminalViewAdapter,
   type TerminalFilePathActivation,
@@ -396,6 +399,80 @@ describe('XtermTerminalViewAdapter (recording stub)', () => {
     adapter.open(document.body.createDiv(), 120, 40)
 
     expect(TerminalStub.instances).toHaveLength(1)
+  })
+
+  test('a terminal moved out of a closing window redraws and follows only the new window', () => {
+    const frame = document.body.appendChild(document.createElement('iframe'))
+    const popout = frame.contentWindow!
+    const oldFrame = jest.fn<number, [FrameRequestCallback]>().mockReturnValue(1)
+    const oldTimer = jest.fn<number, [() => void]>().mockReturnValue(2)
+    Object.assign(popout, {
+      ResizeObserver: RecordingResizeObserver,
+      requestAnimationFrame: oldFrame, cancelAnimationFrame: jest.fn(),
+      setTimeout: oldTimer, clearTimeout: jest.fn(),
+    })
+    const source = popout.document.body.appendChild(document.createElement('div'))
+    const subscribe = jest.fn<() => void, [string, (text: string) => void]>().mockReturnValue(jest.fn())
+    const manager = {
+      getTerminalWindowsPty: () => undefined,
+      onTerminalData: subscribe,
+      sendTerminalInput: jest.fn(),
+      resizeTerminal: jest.fn(),
+    }
+    jest.useFakeTimers()
+    const pane = new TerminalPane(source, manager as unknown as AiTaskManager, { id: 'shell' } as AiRunRecord)
+    try {
+      const terminal = Object.assign(lastTerminal(), { rows: 24, refresh: jest.fn() })
+      const host = terminal.openedContainer
+      const fit = terminal.loadedAddons[0]
+      expect(host?.ownerDocument).toBe(popout.document)
+      const reopen = jest.spyOn(Terminal.prototype, 'open').mockImplementation((container) => {
+        expect(container).toBe(host)
+        expect(container.ownerDocument).toBe(document)
+      })
+      const write = subscribe.mock.calls[0][1]
+      write('history')
+      const oldObserver = RecordingResizeObserver.instances[0]
+      oldObserver.emit()
+      pane.show(false)
+      pane.moveTo(document.body.createDiv())
+      frame.remove()
+      const hiddenFits = fit.fitCount
+      pane.show(true)
+
+      expect(reopen).toHaveBeenCalledTimes(1)
+      expect(fit.fitCount).toBe(hiddenFits + 1)
+      expect(terminal.refresh).toHaveBeenCalledWith(0, 23)
+      expect(oldObserver.disconnected).toBe(true)
+      expect(popout.cancelAnimationFrame).toHaveBeenCalledWith(1)
+      expect(popout.clearTimeout).toHaveBeenCalledWith(2)
+      oldFrame.mock.calls[0][0](0)
+      oldTimer.mock.calls[0][0]()
+      oldObserver.emit()
+      expect(fit.fitCount).toBe(hiddenFits + 1)
+      jest.advanceTimersByTime(100)
+      expect(fit.fitCount).toBe(hiddenFits + 2)
+      RecordingResizeObserver.instances[1].emit()
+      jest.advanceTimersByTime(100)
+      expect(fit.fitCount).toBe(hiddenFits + 3)
+
+      pane.moveTo(document.body.createDiv())
+      pane.show(true)
+      expect(reopen).toHaveBeenCalledTimes(1)
+      expect(RecordingResizeObserver.instances).toHaveLength(2)
+      expect(TerminalStub.instances).toHaveLength(1)
+      expect(subscribe).toHaveBeenCalledTimes(1)
+      write('reply')
+      expect(terminal.writes).toEqual(['history', 'reply'])
+      terminal.emitData('a')
+      terminal.emitData('\x1b[1;1R')
+      expect(manager.sendTerminalInput.mock.calls).toEqual([['shell', 'a'], ['shell', '\x1b[1;1R']])
+      terminal.emitResize(100, 24)
+      expect(manager.resizeTerminal.mock.calls).toEqual([['shell', 100, 24]])
+    } finally {
+      pane.destroy()
+      jest.useRealTimers()
+    }
   })
 
   test('writes buffered before open() flush in order, then writes go straight through', () => {

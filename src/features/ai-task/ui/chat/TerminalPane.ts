@@ -22,6 +22,7 @@ export class TerminalPane {
   /** Ctrl+U takes only one line away, and some shells only what is before the cursor. */
   private isErasable = true
   private readonly el: HTMLElement
+  private readonly host: HTMLElement
   private readonly adapter: TerminalViewAdapterLike
   private readonly unwatch: (() => void)[]
   private readonly ready: Promise<void>
@@ -38,7 +39,8 @@ export class TerminalPane {
     this.ready = new Promise((resolve) => (isReady = resolve))
     let quiet = window.setTimeout(isReady, READY_AFTER_MS)
     adapter.onResize?.((size) => manager.resizeTerminal(id, size.cols, size.rows))
-    adapter.open(this.el.createDiv({ cls: 'ai-run-pane__terminal-host' }), cols, rows)
+    this.host = this.el.createDiv({ cls: 'ai-run-pane__terminal-host' })
+    adapter.open(this.host, cols, rows)
     // What was written before comes first. Its programs were answered when they
     // asked, or are gone: another answer would be typed into the shell (LEV-690).
     let isKeptNext = true
@@ -64,7 +66,9 @@ export class TerminalPane {
   }
 
   moveTo(parent: HTMLElement): void {
+    const previous = this.el.ownerDocument
     parent.appendChild(this.el)
+    if (previous !== this.el.ownerDocument) this.adapter.moveToWindow?.(this.host)
   }
 
   show(shown: boolean): void {
