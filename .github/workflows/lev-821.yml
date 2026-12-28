@@ -10,26 +10,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        revision: [5b4cbebff9ef32ae7df50e613bd31f65f943b010, 45f49c3988bc62f7d8c0eec2d6ed5b755f0b40d7]
+        revision: [d4b5497707b1baca0027521d8e4e7c93fc990918, 5b4cbebff9ef32ae7df50e613bd31f65f943b010]
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ matrix.revision }}
-          fetch-depth: 0
           persist-credentials: false
-      - name: Combine the pinned release and PR in this runner only
+      - uses: actions/checkout@v7
+        with:
+          ref: 45f49c3988bc62f7d8c0eec2d6ed5b755f0b40d7
+          path: probe
+          sparse-checkout: tests/e2e/specs/ai-pane
+          persist-credentials: false
+      - name: Copy the probe only
         run: |
-          set -euo pipefail
           git rev-parse HEAD
-          if [ "$(git rev-parse HEAD)" = "5b4cbebff9ef32ae7df50e613bd31f65f943b010" ]; then
-            git -c user.name=CI -c user.email=ci@example.invalid merge --no-ff --no-commit 45f49c3988bc62f7d8c0eec2d6ed5b755f0b40d7
-            test "$(git rev-parse MERGE_HEAD)" = "45f49c3988bc62f7d8c0eec2d6ed5b755f0b40d7"
-            git diff --cached --stat
-          else
-            test "$(git rev-parse HEAD)" = "45f49c3988bc62f7d8c0eec2d6ed5b755f0b40d7"
-          fi
-          git write-tree
+          cp probe/tests/e2e/specs/ai-pane/fit-tabs-over-chat.spec.ts tests/e2e/specs/ai-pane/fit-tabs-over-chat.spec.ts
+          test -s tests/e2e/specs/ai-pane/fit-tabs-over-chat.spec.ts
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
