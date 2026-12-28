@@ -428,7 +428,7 @@ test("what is half written to a Bot is still there after a new chat on the right
   await createNotes(page, { "Projects/Newsletter.md": "---\nstatus: in-progress\n---\n" })
   await botView(page).getByRole("button", { name: "Create a bot" }).click()
   await createBot(page, "Newsletter")
-  await expect(botView(page).locator(".bot-view__bot-name")).toHaveText("🤖 Newsletter")
+  await expect(botView(page).locator('.bot-view__row[data-bot].is-shown [aria-current="page"]')).toHaveText("🤖 Newsletter")
   // A chat with it begins by itself.
   await expect(middle.locator('[data-kind="user"]')).toHaveText("Let’s settle your role")
   await expect(input).toHaveValue("")
@@ -444,7 +444,7 @@ test("what is half written to a Bot is still there after a new chat on the right
   await expect(right.locator("textarea")).toHaveValue("")
 
   await botView(page).locator(".bot-view__row", { hasText: "Course site" }).first().getByRole("button").first().click()
-  await expect(botView(page).locator(".bot-view__bot-name")).toHaveText("🤖 Course site")
+  await expect(botView(page).locator('.bot-view__row[data-bot].is-shown [aria-current="page"]')).toHaveText("🤖 Course site")
   await expect(input).toHaveValue("Half written to the first one")
   await expect(middle.getByRole("img", { name: "plan.png" })).toBeVisible()
 })

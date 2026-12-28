@@ -12,6 +12,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 56e1397dbe90a1f9bd9ecf46af8be2b79dfd4168
+          path: tmp/control
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
@@ -26,6 +31,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir evidence
+          cp .github/lev825.capture.ts tests/e2e/specs/bots/lev825.capture.spec.ts
+          ln -s "$PWD/node_modules" tmp/control/node_modules
           real_home="$HOME"
           unset ZDOTDIR HISTFILE XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           export HOME="$(mktemp -d)"
@@ -42,4 +49,23 @@ jobs:
           }
           run_selected 6 specs/app/load-plugin.spec.ts
           export TASKCHUTE_E2E_SKIP_BUILD=1
-          run_selected 1 specs/bots/bot-header.spec.ts
+          result=0
+          run_selected 2 specs/bots/bot-header.spec.ts || result=1
+          (cd tmp/control && nice -n 15 npm run build)
+          export TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/control" EDITION=before
+          run_selected 2 specs/bots/lev825.capture.spec.ts || result=1
+          unset TASKCHUTE_E2E_PLUGIN_DIR
+          export EDITION=after
+          run_selected 2 specs/bots/lev825.capture.spec.ts || result=1
+          run_selected 15 specs/bots/look-after-bots.spec.ts specs/bots/talk-with-a-bot.spec.ts || result=1
+          exit "$result"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: header-evidence
+          path: |
+            evidence/*.png
+            evidence/*.mp4
+            evidence/*.json
+          if-no-files-found: error
+          retention-days: 14
