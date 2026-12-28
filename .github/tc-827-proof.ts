@@ -4,7 +4,7 @@ import { chmodSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, taskRow, todayKey, writeNodeCli } from "../../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, rowState, taskRow, todayKey, writeNodeCli } from "../../helpers/aiTask"
 import { botView, makeBot } from "../../helpers/bots"
 import { reply, writeFakeAgent, type FakeStep } from "../../helpers/fakeAgent"
 import { createNotes } from "../../helpers/vault"
@@ -729,6 +729,7 @@ for (const scenario of candidate ? [
       if (plan) {
         await pick("Plan")
         await held("plan")
+        await expect(picker).toHaveText("Mode: Plan")
       }
       if (disconnect) flag("disconnect")
       if (rejected) flag("reject")
@@ -948,9 +949,12 @@ for (const scenario of candidate ? [
       if (loginPlan) await expect.poll(phase).toBe("choosing")
       else await held("turn")
       flag(cut ? "before-plan" : "wait-mode")
-      await pick(edits ? label : accepted === "default" ? "Manual" : "Plan")
+      const firstChoice = edits ? label : accepted === "default" ? "Manual" : "Plan"
+      await pick(firstChoice)
       await held(cut ? "plan-apply" : "mode")
       if (!cut) {
+        // A second restriction or escalation requires a fresh menu. The early Manual cases stay ungated.
+        await expect(picker).toHaveText("Mode: " + firstChoice)
         if (loginPlan) await release("mode")
         if (!loginPlan || refused) {
           const value = loginPlan || refused === "bypass" ? "bypassPermissions" : refused
@@ -1303,7 +1307,14 @@ for (const scenario of candidate ? [
         await held("apply-new")
       }
       await expect(picker).toHaveText("Mode: Manual")
-      await send(pane, "Waiting")
+      if (early) {
+        const input = pane.locator("textarea")
+        await input.fill("Waiting")
+        await expect(input).toHaveValue("Waiting")
+        await pane.locator(".ai-chat__send").click()
+        await expect(input).toHaveValue("")
+        await checkpoint("sent-while-pending", [], true)
+      } else await send(pane, "Waiting")
       await expect(queued).toHaveText([prior, "Waiting"])
       await resend.click()
       await none("both pending")
@@ -1491,17 +1502,24 @@ for (const scenario of candidate ? [
           { type: "ai-title", aiTitle: "Fake conversation" },
         ].map(row => JSON.stringify(row)).join("\n") + "\n")
       }
-      const source = await page.evaluate(id => {
+      const source = await page.evaluate(({ id, stop }) => {
         const manager = (window.app.plugins.plugins[id] as { aiTaskManager: {
           getRuns(): { id: string; events: { kind: string; text?: string }[] }[]
           stopRun(run: string): void
         } }).aiTaskManager
         const runs = manager.getRuns().filter(r => r.events.some(e => e.kind === "user-text" && e.text === "Draft it."))
         if (runs.length !== 1) throw new Error("Expected one signed-out sample run")
-        manager.stopRun(runs[0].id)
+        if (stop) manager.stopRun(runs[0].id)
         return runs[0].id
-      }, PLUGIN_ID)
+      }, { id: PLUGIN_ID, stop: !blank })
+      if (blank) {
+        const row = taskRow(page, TASK_FOLDER + "/Draft the page.md")
+        await expect.poll(() => rowState(row)).toBe("running")
+        await row.locator(".play-stop-button").click()
+        await expect.poll(() => rowState(row)).toBe("done")
+      }
       await expect.poll(phase).toBe("ended")
+      await checkpoint(blank ? "timer-stopped" : "manager-stopped", blank ? [body] : ["Check the outline", body], true)
       const offset = events().length
       if (past) {
         await pane.locator(".ai-chat__back").click()
@@ -1510,11 +1528,16 @@ for (const scenario of candidate ? [
         await checkpoint("known-history", ["Check the outline", body], true)
       }
       await send(pane, "New")
+      if (blank) {
+        await page.waitForTimeout(1200)
+        await mark("restart requested")
+        await pane.screenshot({ path: file + "-restart.png" })
+      }
       await expect.poll(() => agent.messages()).toEqual(blank ? [body, body, "New"] : ["Check the outline", body, "New"])
       await expect.poll(phase).toBe("idle")
       await expect(queued).toHaveText([body])
       await expect(picker).toHaveText(blank ? "Mode: Auto" : "Mode: Manual")
-      await mark("after simulated manager stop and UI resume")
+      await mark(blank ? "after timer stop and UI resume" : "after simulated manager stop and UI resume")
       await pane.screenshot({ path: file + "-transferred.png" })
       const displayed = pane.locator(".ai-chat__user-text").filter({ hasText: /^Draft it\.$/ })
       const recorded = () => page.evaluate(([id, source]) => {
@@ -2081,6 +2104,12 @@ for (const scenario of candidate ? [
       await pane.screenshot({ path: file + "-allowed.png" })
     } finally {
       await mark("end")
+      if (early || blank) {
+        const input = await pane.locator("textarea").evaluateAll(fields =>
+          fields.map(field => (field as HTMLTextAreaElement).value.length))
+        snapshots.push({ stage: "editor", input, menus: await page.locator(".menu:visible").count() })
+        await pane.screenshot({ path: file + "-end.png" })
+      }
       const clock = agent.received().filter(e => e.method === "proof").map(e => e.params)
       writeFileSync(file + ".json", JSON.stringify({ snapshots, events: events(), clock }, null, 2))
     }
