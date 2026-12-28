@@ -11,13 +11,13 @@ import {
   ISSUE_PARENT_KEY,
   ISSUE_PROJECT_KEY,
   ISSUE_RESULT_KEY,
-  ISSUE_STATUSES,
+  QUESTION_STATUSES,
   ISSUE_STATUS_KEY,
   ISSUE_TYPE_KEY,
   readIssueFields,
   type HypothesisStatus,
   type IssueFields,
-  type IssueStatus,
+  type QuestionStatus,
   type IssueTargetKind,
   type IssueType,
   type IssueValue,
@@ -62,7 +62,7 @@ export interface IssueTarget {
 
 /** The fields to write; null removes one, and one left out stays as it is. */
 export interface IssueChanges {
-  status?: IssueStatus | HypothesisStatus | null
+  status?: QuestionStatus | HypothesisStatus | null
   aim?: IssueValue | null
   /** Hypotheses only. */
   result?: IssueValue | null
@@ -149,7 +149,7 @@ export class IssueRepository {
     await this.checkParent(input.type, input.parent)
     const frontmatter: Record<string, unknown> = {
       [ISSUE_TYPE_KEY]: input.type,
-      [ISSUE_STATUS_KEY]: input.type === 'issue' ? ISSUE_STATUSES[0] : HYPOTHESIS_STATUSES[0],
+      [ISSUE_STATUS_KEY]: input.type === 'question' ? QUESTION_STATUSES[0] : HYPOTHESIS_STATUSES[0],
     }
     if (input.parent) frontmatter[ISSUE_PARENT_KEY] = linkTo(this.app, input.parent, path)
     if (input.target) frontmatter[input.target.kind] = linkTo(this.app, input.target.file, path)
@@ -230,8 +230,8 @@ export class IssueRepository {
   }
 
   private async checkParent(type: IssueType, parent: TFile | null): Promise<void> {
-    if (!parent && type === 'issue') return
-    if (!parent || !this.isIssue(parent) || (await readFreshFields(this.app, parent)).type !== 'issue') {
+    if (!parent && type === 'question') return
+    if (!parent || !this.isIssue(parent) || (await readFreshFields(this.app, parent)).type !== 'question') {
       throw new IssueParentError()
     }
   }

@@ -84,7 +84,7 @@ export function trashIssues(app: IssueApp, folder: string, files: readonly TFile
     const notes = new Map<TFile, { isIssue: boolean; parent: TFile | null }>()
     for (const file of listFilesInFolder(app, folder, { markdownOnly: true })) {
       const fields = await readFreshFields(app, file)
-      notes.set(file, { isIssue: fields.type === 'issue', parent: resolveLink(app, fields.parentLink, file.path) })
+      notes.set(file, { isIssue: fields.type === 'question', parent: resolveLink(app, fields.parentLink, file.path) })
     }
     for (const file of given) {
       if (!notes.has(file)) throw new Error(`Not an issue or hypothesis note: ${file.path}`)

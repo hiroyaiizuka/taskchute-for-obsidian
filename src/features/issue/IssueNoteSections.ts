@@ -6,18 +6,18 @@ import { extractSection } from '@/features/goal/GoalPath'
 import { replaceSection } from '@/features/goal/proposal/AiProposalApplier'
 import type { IssueType } from './IssueConfig'
 
-export type IssueSectionKey = 'background' | 'answer'
+export type QuestionSectionKey = 'background' | 'answer'
 export type HypothesisSectionKey = 'reason' | 'plan' | 'learning'
-export type SectionKey = IssueSectionKey | HypothesisSectionKey
+export type SectionKey = QuestionSectionKey | HypothesisSectionKey
 
 /** The words a new note's headings get, in the language of the screen. */
 export type TypeAndHeadings =
-  | { type: 'issue'; headings: Record<IssueSectionKey, string> }
+  | { type: 'question'; headings: Record<QuestionSectionKey, string> }
   | { type: 'hypothesis'; headings: Record<HypothesisSectionKey, string> }
 
 /** In the order a new note has them. */
 const SECTIONS: Record<IssueType, readonly SectionKey[]> = {
-  issue: ['background', 'answer'],
+  question: ['background', 'answer'],
   hypothesis: ['reason', 'plan', 'learning'],
 }
 

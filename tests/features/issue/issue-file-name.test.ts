@@ -10,7 +10,7 @@ const refusal = (run: () => unknown): unknown => {
 
 describe('issueFileName', () => {
   test('puts the prefix of the type in front', () => {
-    expect(issueFileName(titlePrefix('issue'), '続かないのはなぜ')).toBe('Issue - 続かないのはなぜ.md')
+    expect(issueFileName(titlePrefix('question'), '続かないのはなぜ')).toBe('Issue - 続かないのはなぜ.md')
     expect(issueFileName(titlePrefix('hypothesis'), '朝なら続く')).toBe('Hypothesis - 朝なら続く.md')
   })
 

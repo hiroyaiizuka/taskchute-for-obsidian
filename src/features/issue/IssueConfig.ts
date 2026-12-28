@@ -2,8 +2,8 @@
  * Issues and hypotheses (LEV-756): what someone wants to find out, and what
  * they try for it, one note each, in one folder.
  *
- *   issue_type: hypothesis           # anything else, or nothing: an issue
- *   status: testing                  # see ISSUE_STATUSES / HYPOTHESIS_STATUSES
+ *   issue_type: hypothesis           # question, anything else, or nothing: an issue
+ *   status: testing                  # see QUESTION_STATUSES / HYPOTHESIS_STATUSES
  *   parent_issue: "[[Issue - …]]"    # the issue it is under
  *   project: "[[…]]"                 # or goal: "[[…]]"; the project wins
  *   order: 3                         # optional: place among its siblings
@@ -32,12 +32,12 @@ export const ISSUE_DUE_KEY = 'due'
 /** On a task: the issue or hypothesis it is for. */
 export const TASK_ISSUE_KEY = 'issue'
 
-export type IssueType = 'issue' | 'hypothesis'
+export type IssueType = 'question' | 'hypothesis'
 
 /** The first one is what an unknown or missing status reads as. */
-export const ISSUE_STATUSES = ['open', 'answered'] as const
+export const QUESTION_STATUSES = ['open', 'answered'] as const
 export const HYPOTHESIS_STATUSES = ['idea', 'prototype', 'testing', 'won', 'lost', 'unclear'] as const
-export type IssueStatus = (typeof ISSUE_STATUSES)[number]
+export type QuestionStatus = (typeof QUESTION_STATUSES)[number]
 export type HypothesisStatus = (typeof HYPOTHESIS_STATUSES)[number]
 
 /** A number stays a number. */
@@ -57,7 +57,7 @@ interface SharedFields {
 }
 
 export type IssueFields =
-  | (SharedFields & { type: 'issue'; status: IssueStatus })
+  | (SharedFields & { type: 'question'; status: QuestionStatus })
   | (SharedFields & { type: 'hypothesis'; status: HypothesisStatus; result: IssueValue | null })
 
 export function isIssueFeatureEnabled(settings: Pick<TaskChuteSettings, 'issueFeatureEnabled'>): boolean {
@@ -81,7 +81,7 @@ export function readIssueFields(frontmatter: Record<string, unknown> | null | un
     due: readGoalFields({ due: fm[ISSUE_DUE_KEY] }).due,
   }
   if (word(fm[ISSUE_TYPE_KEY]) !== 'hypothesis') {
-    return { ...shared, type: 'issue', status: readStatus(ISSUE_STATUSES, fm[ISSUE_STATUS_KEY]) }
+    return { ...shared, type: 'question', status: readStatus(QUESTION_STATUSES, fm[ISSUE_STATUS_KEY]) }
   }
   return {
     ...shared,

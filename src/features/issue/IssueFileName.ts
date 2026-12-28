@@ -4,7 +4,7 @@
  */
 import type { IssueType } from './IssueConfig'
 
-const PREFIXES: Record<IssueType, string> = { issue: 'Issue - ', hypothesis: 'Hypothesis - ' }
+const PREFIXES: Record<IssueType, string> = { question: 'Issue - ', hypothesis: 'Hypothesis - ' }
 
 export const ISSUE_TITLE_MAX_CHARACTERS = 75
 /** What the common file systems take for one name, in UTF-8. */

@@ -23,7 +23,7 @@ function open(notes: Record<string, string> = {}) {
 }
 
 const newIssue = (title: string, more: Partial<CreateIssueInput> = {}) =>
-  ({ type: 'issue', title, parent: null, headings: { background: '背景', answer: '答え' }, ...more }) as CreateIssueInput
+  ({ type: 'question', title, parent: null, headings: { background: '背景', answer: '答え' }, ...more }) as CreateIssueInput
 const newHypothesis = (title: string, more: Partial<CreateIssueInput>) =>
   ({ type: 'hypothesis', title, headings: { reason: 'Why', plan: 'What', learning: 'Learnings' }, ...more }) as CreateIssueInput
 
@@ -112,7 +112,7 @@ describe('IssueRepository.create', () => {
     const file = await issues.create(newIssue('続かないのはなぜ？', { target: { kind: 'goal', file: vault.file('Goals/Goal - 講座.md') } }))
     expect(file.path).toBe('Issues/Issue - 続かないのはなぜ？.md')
     expect(vault.text(file.path)).toBe(
-      '---\nissue_type: issue\nstatus: open\ngoal: "[[Goal - 講座]]"\n---\n## 背景\n\n\n## 答え\n\n',
+      '---\nissue_type: question\nstatus: open\ngoal: "[[Goal - 講座]]"\n---\n## 背景\n\n\n## 答え\n\n',
     )
   })
 

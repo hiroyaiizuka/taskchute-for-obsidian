@@ -30,7 +30,7 @@ describe('readIssueFields', () => {
   test('an issue has an aim and a due date, but no result', () => {
     const fields = readIssueFields({ status: 'answered', aim: '3割が続く', due: '2026-12-31', result: 5 })
     expect(fields).toEqual({
-      type: 'issue',
+      type: 'question',
       status: 'answered',
       parentLink: null,
       target: null,
@@ -58,11 +58,11 @@ describe('readIssueFields', () => {
     ['null', null],
     ['links that are no links', { parent_issue: [['A']], goal: {}, project: [], issue_type: 1 }],
     ['values of the wrong shape', { status: ['open'], order: 'first', aim: true, due: '2026-02-31' }],
-    ['empty text and no number', { status: null, aim: '  ', order: '', due: 20261231, issue_type: 'question' }],
+    ['empty text and no number', { status: null, aim: '  ', order: '', due: 20261231, issue_type: 'other' }],
     ['numbers that are none', { aim: Number.NaN, order: Infinity }],
   ])('reads as "not set", field by field: %s', (_name, frontmatter) => {
     expect(readIssueFields(frontmatter as Record<string, unknown>)).toEqual({
-      type: 'issue',
+      type: 'question',
       status: 'open',
       parentLink: null,
       target: null,
