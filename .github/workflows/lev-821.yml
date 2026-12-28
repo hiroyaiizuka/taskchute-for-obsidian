@@ -11,6 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: 89a6082a09ebb9bd7a0bc3b95d61b298f3b8f3db
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -20,13 +21,23 @@ jobs:
       - name: Build and check selected cases
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = 89a6082a09ebb9bd7a0bc3b95d61b298f3b8f3db
           npm run build
           export HOME="$(mktemp -d)"
           node -e 'if (require("node:os").homedir() !== process.env.HOME) process.exit(1)'
-          targets=(specs/ai-pane/fit-tabs-over-chat.spec.ts)
+          targets=(
+            specs/ai-pane/fit-tabs-over-chat.spec.ts
+            specs/ai-pane/chat-with-ai.spec.ts
+            specs/ai-pane/resume-past-session.spec.ts
+            specs/ai-pane/terminal-tabs.spec.ts
+            specs/ai-pane/chat-density.spec.ts
+            specs/bots/chat-density.spec.ts
+            specs/bots/bot-header.spec.ts
+            --grep 'tabs and the new button stay above|narrow, the pane shows|Send and Stop stay equally|a past chat opens to be read|chat tabs start at the top|compact project rows and bot chat tabs|a long chat name fits|a command of a Bot in the middle'
+          )
           npm run test:e2e -- "${targets[@]}" --list --reporter=list | tee cases.txt
           grep -F 'fit-tabs-over-chat.spec.ts:' cases.txt
-          grep -F 'Total: 1 test in 1 file' cases.txt
+          grep -F 'Total: 8 tests in 7 files' cases.txt
           TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e -- "${targets[@]}" --trace on --reporter=list
       - uses: actions/upload-artifact@v7
         if: always()
@@ -36,6 +47,6 @@ jobs:
           path: |
             cases.txt
             e2e-results/output/*/chats.png
-            e2e-results/output/*/trace.zip
+            e2e-results/output/*fit-tabs-over-chat*/trace.zip
             e2e-results/output/*/error-context.md
             e2e-results/output/*/attachments/screenshot*.png
