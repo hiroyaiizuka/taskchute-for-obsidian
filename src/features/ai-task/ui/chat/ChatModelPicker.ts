@@ -29,7 +29,11 @@ const label = () => t('taskChuteView.addTask.aiModelOpen', 'Choose AI model')
 export function chatModelDefaults(settings: TaskChuteSettings, host: AiTaskHost, catalog = builtIn): ChatModelSelection | undefined {
   const { modelId, effort } = agentDefaults(settings, host, catalog)
   if (!modelId) return undefined
-  return { model: modelId, thought_level: effort === 'automatic' ? undefined : effort, fromDefaults: true }
+  return {
+    model: modelId, modelSource: 'saved',
+    thought_level: effort === 'automatic' ? undefined : effort, effortSource: 'saved',
+    fromDefaults: true,
+  }
 }
 
 const acceptsEffort = (host: AiTaskHost, model: string) =>
@@ -56,7 +60,7 @@ function choices({ conversation, settings, catalog = builtIn }: ChatModelPickerO
   const efforts: ChatChoice[] = effort && canSetEffort ? choicesOf(effort) : cached
     ? Array.from(levels, (value) => ({ value, name: effortLabel(value) }))
     : []
-  return { selected, level, models, efforts }
+  return { selected, level, models, efforts, pending }
 }
 
 /** Keep the search box and the trigger alive while ACP replaces the provisional lists. */
@@ -135,7 +139,7 @@ export class ChatModelPicker {
     if (!popup) return
     const { body, search, host } = popup
     const { hosts, conversation, catalog = builtIn } = this.options
-    const { selected, level, models, efforts } = choices(this.options, host)
+    const { selected, level, models, efforts, pending } = choices(this.options, host)
     const focused = body.contains(body.ownerDocument.activeElement)
     body.empty()
     const agents = body.createDiv({ cls: 'ai-chat-model-picker__agents' })
@@ -158,14 +162,21 @@ export class ChatModelPicker {
     }
     const list = body.createDiv({ cls: 'ai-chat-model-picker__models' })
     const query = search.value.trim().toLowerCase()
-    const choose = (model: string) => {
+    const choose = (pickedModel?: string) => {
+      const model = pickedModel ?? selected
       const thought = popup.effort ?? level
       // ACP can offer levels outside the CLI presets. Check the list again after changing models.
-      const settings = { model: model || undefined, thought_level: acceptsEffort(host, model) && thought ? thought : undefined }
+      const settings: ChatModelSelection = {
+        model: pickedModel ?? pending?.model ?? (selected || undefined),
+        modelSource: pickedModel !== undefined ? 'explicit' : pending?.modelSource ?? 'current',
+        thought_level: acceptsEffort(host, model) && thought ? thought : undefined,
+        effortSource: popup.effort !== undefined ? 'explicit' : pending?.effortSource ?? 'current',
+      }
+      const changed = pickedModel !== undefined || popup.effort !== undefined
       this.close()
       this.trigger.focus()
-      if (host !== conversation.host) this.options.onOpenNewTab(host, settings)
-      else if (model !== selected || thought !== level || conversation.pendingSettings?.fromDefaults) conversation.setWantedSettings(settings)
+      if (host !== conversation.host) this.options.onOpenNewTab(host, changed ? settings : pending ?? {})
+      else if (changed) conversation.setWantedSettings(settings)
     }
     for (const { value, name } of models) {
       const title = agentText(name)
@@ -191,7 +202,7 @@ export class ChatModelPicker {
       button.dataset['effort'] = value
       button.setAttr('aria-pressed', String((popup.effort ?? level) === value))
     }
-    textButton(footer, t('aiChat.applyModel', 'Apply'), () => choose(selected), 'mod-cta')
+    textButton(footer, t('aiChat.applyModel', 'Apply'), () => choose(), 'mod-cta')
     if (focused) search.focus()
   }
 

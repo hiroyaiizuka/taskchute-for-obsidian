@@ -31,7 +31,14 @@ import { ChatTranscript, addEvents, type ChatAttachment, type ChatItem } from '.
 import { missingSettings, nextSetting, type ChatLaunchSettings, type ChatSettingCategory } from './chatLaunchSettings'
 import { unseen } from './unseen'
 
-export type ChatModelSelection = Pick<ChatLaunchSettings, 'model' | 'thought_level'> & { fromDefaults?: true }
+type SettingSource = 'explicit' | 'current' | 'saved' | 'task'
+
+export type ChatModelSelection = Pick<ChatLaunchSettings, 'model' | 'thought_level'> & {
+  modelSource?: SettingSource
+  effortSource?: SettingSource
+  /** A blank tab can reload untouched defaults from preferences. */
+  fromDefaults?: true
+}
 
 export interface ChatDraft {
   text: string
@@ -171,6 +178,7 @@ export class ChatConversation {
   /** The reply that is being written, for the log. */
   private replyText = ''
   private wantedSettings: ChatLaunchSettings
+  private launchSettingsApplied = false
   /** Separate from the settings to restore: an agent can refuse a pick. */
   private modelPending?: ChatModelSelection
   private changingModel = false
@@ -410,13 +418,29 @@ export class ChatConversation {
   }
 
   get pendingSettings(): Readonly<ChatLaunchSettings & ChatModelSelection> | undefined {
-    return this.modelPending ?? (this.phase_.kind === 'opening' ? this.wantedSettings : undefined)
+    if (this.modelPending) return this.modelPending
+    const { kind } = this.phase_
+    if (kind !== 'opening' && kind !== 'setup' && kind !== 'signIn' && kind !== 'interrupted') return undefined
+    const source = this.launchSettingsApplied ? 'current' : 'task'
+    return {
+      ...this.wantedSettings,
+      modelSource: this.wantedSettings.model === undefined ? undefined : source,
+      effortSource: this.wantedSettings.thought_level === undefined ? undefined : source,
+    }
   }
 
-  /** One selection replaces the model and effort together, leaving permissions alone. */
-  setWantedSettings({ model, thought_level, fromDefaults }: ChatModelSelection): void {
+  /** An omitted model keeps the pending one. An empty model explicitly clears it. */
+  setWantedSettings({ model, thought_level, modelSource, effortSource, fromDefaults }: ChatModelSelection): void {
     if (this.ended) return
-    this.modelPending = { model, thought_level, fromDefaults }
+    const previous = this.pendingSettings
+    const source = fromDefaults ? 'saved' : 'explicit'
+    this.modelPending = {
+      model: model ?? previous?.model,
+      modelSource: model === undefined ? previous?.modelSource : modelSource ?? source,
+      thought_level,
+      effortSource: thought_level === undefined ? undefined : effortSource ?? source,
+      fromDefaults,
+    }
     if (!this.changingModel && this.client && (this.phase_.kind === 'idle' || this.phase_.kind === 'working')) {
       void this.changeModel(this.client)
     }
@@ -652,30 +676,37 @@ export class ChatConversation {
   }
 
   /** Only remember successful changes. A new model can replace the list of efforts. */
-  private async applyModelSelection(client: AcpClient, pick: ChatModelSelection): Promise<void> {
+  private async applyModelSelection(client: AcpClient, pick: ChatModelSelection, tried: Set<ChatSettingCategory>): Promise<void> {
     for (const category of ['model', 'thought_level'] as const) {
       const value = pick[category]
       if (value === undefined) continue
+      if (category === 'model' && value === '') {
+        delete this.wantedSettings.model
+        continue
+      }
+      const source = category === 'model' ? pick.modelSource : pick.effortSource
       const wanted = { [category]: value }
-      const next = nextSetting(client.configOptions, wanted, new Set())
+      const next = nextSetting(client.configOptions, wanted, tried)
       let unavailable = !next && missingSettings(client.configOptions, wanted).length > 0
       if (next) {
         try {
           await client.setConfigOption(next.id, next.value)
         } catch (error) {
-          if (!pick.fromDefaults || !(error instanceof AcpRequestError) || !client.isRunning) throw error
+          if (source === 'explicit' || !(error instanceof AcpRequestError) || !client.isRunning) throw error
           unavailable = true
         }
         if (this.client !== client) return
       }
       if (unavailable) {
         if (pick !== this.modelPending) return
-        if (!pick.fromDefaults) throw new Error(this.deps.noticeText(category === 'model' ? 'modelUnchanged' : 'effortUnavailable'))
-        this.addNotice({ missing: category })
+        if (source === 'explicit') throw new Error(this.deps.noticeText(category === 'model' ? 'modelUnchanged' : 'effortUnavailable'))
+        delete this.wantedSettings[category]
+        if (source !== 'current') this.addNotice({ missing: category })
       } else {
-        if (next && category === 'model') delete this.wantedSettings.thought_level
+        if (category === 'model' && (next || pick.thought_level === undefined)) delete this.wantedSettings.thought_level
         this.wantedSettings[category] = value
       }
+      tried.add(category)
       if (pick !== this.modelPending) return
     }
   }
@@ -688,7 +719,7 @@ export class ChatConversation {
     if (pick) {
       try {
         // Even a locally missing choice must hold a prompt submitted together with the pick.
-        await this.applyModelSelection(client, pick)
+        await this.applyModelSelection(client, pick, tried)
         if (this.client !== client || pick !== this.modelPending) return
       } catch (error) {
         // A newer choice still needs its own attempt before the queued prompt can go out.
@@ -701,8 +732,6 @@ export class ChatConversation {
         if (this.modelPending) return
       }
       this.modelPending = undefined
-      tried.add('model')
-      tried.add('thought_level')
     }
     if (!opening) return
     const refused = new Set<ChatSettingCategory>()
@@ -730,6 +759,7 @@ export class ChatConversation {
     this.wantedSettings = Object.fromEntries(
       Object.entries(this.wantedSettings).filter(([category]) => !missing.has(category as ChatSettingCategory)),
     )
+    this.launchSettingsApplied = true
   }
 
   private askSignIn(error: AcpAuthRequiredError, stillSignedOut: boolean): void {
