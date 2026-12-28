@@ -42,18 +42,69 @@ npm ci --ignore-scripts --no-audit --no-fund >"$HOME/packages"
 npm run build >"$HOME/build"
 
 stage=launcher
-sed -e 's/return launch(options)$/return launchOnce(options)/' \
-    -e 's/await launch(options, directories)/await launchOnce(options, directories)/' \
-    -e 's/return process.platform === "darwin" ? \["--use-mock-keychain"\] : \[\]/return ["--use-mock-keychain"]/' \
-    -e '/if (!opened) seedVaultFiles/a\  if (opened) (options as { beforeRestore?: (vaultDir: string) => void }).beforeRestore?.(vaultDir)' \
-    -e 's/^    await page.reload()/    if (!opened) await page.reload()/' \
-    tests/e2e/obsidian/launch.ts > tests/e2e/obsidian/tc266-e5055-launch.ts
+node -e '
+const fs = require("node:fs");
+let src = fs.readFileSync("tests/e2e/obsidian/launch.ts", "utf8");
+const replacements = [
+  [/return launch\(options\)$/m, "return launchOnce(options)"],
+  [/await launch\(options, directories\)/, "await launchOnce(options, directories)"],
+  [/return process\.platform === "darwin" \? \["--use-mock-keychain"\] : \[\]/, "return [\"--use-mock-keychain\"]"],
+  [
+    /if \(!opened\) seedVaultFiles\(vaultDir, options\.seedVault \?\? \{\}\)/,
+    "$&\n  if (opened) (options as { beforeRestore?: (vaultDir: string) => void }).beforeRestore?.(vaultDir)",
+  ],
+  [
+    /    await page\.reload\(\)\n    await page\.waitForFunction\(\(\) => window\.app\?\.workspace\?\.layoutReady === true, undefined, \{\n      timeout: READY_TIMEOUT_MS,\n    \}\)\n    \/\/ Community plugins load around layout-ready\.[\s\S]*?throw new Error\(\n          `\$\{PLUGIN_ID\} did not load\. Console errors:\\n\$\{errors\.join\("\\n"\) \|\| "\(none\)"\}`,\n        \)\n      \}\)/,
+    `    if (!opened) await page.reload()
+    const allowUnreadyMs = (options as { allowUnreadyStartupMs?: number }).allowUnreadyStartupMs
+    if (allowUnreadyMs !== undefined) {
+      const becameReady = await page
+        .waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, {
+          timeout: allowUnreadyMs,
+        })
+        .then(() => true)
+        .catch(() => false)
+      if (becameReady) {
+        await page
+          .waitForFunction((id) => !!window.app.plugins.plugins[id], PLUGIN_ID, {
+            timeout: PLUGIN_LOAD_TIMEOUT_MS,
+          })
+          .catch(() => undefined)
+      }
+    } else {
+      await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, {
+        timeout: READY_TIMEOUT_MS,
+      })
+      await page
+        .waitForFunction((id) => !!window.app.plugins.plugins[id], PLUGIN_ID, {
+          timeout: PLUGIN_LOAD_TIMEOUT_MS,
+        })
+        .catch((error: unknown) => {
+          if (windowWasClosed(error)) throw error
+          throw new Error(
+            \`\${PLUGIN_ID} did not load. Console errors:\\n\${errors.join("\\n") || "(none)"}\`,
+          )
+        })
+    }`,
+  ],
+];
+for (const [pattern, replacement] of replacements) {
+  const next = src.replace(pattern, replacement);
+  if (next === src) {
+    console.error("Launcher patch pattern did not match:", String(pattern));
+    process.exit(1);
+  }
+  src = next;
+}
+fs.writeFileSync("tests/e2e/obsidian/tc266-e5055-launch.ts", src);
+'
 
 for line in \
   'return launchOnce(options)' \
   'await launchOnce(options, directories)' \
   'return ["--use-mock-keychain"]' \
   ').beforeRestore?.(vaultDir)' \
+  'allowUnreadyStartupMs' \
   'if (!opened) await page.reload()'; do
   grep -Fq "$line" tests/e2e/obsidian/tc266-e5055-launch.ts
 done

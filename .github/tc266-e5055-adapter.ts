@@ -54,6 +54,7 @@ interface PathProbeResult {
 
 interface PageProbeSnapshot {
   layoutReady: boolean
+  pluginLoaded: boolean
   inMemoryFolderNames: Record<string, string> | null
   paths: Record<string, PathProbeResult>
 }
@@ -342,6 +343,7 @@ async function probeInObsidian(
 
       return {
         layoutReady: Boolean(window.app?.workspace?.layoutReady),
+        pluginLoaded: Boolean(plugin),
         inMemoryFolderNames: plugin?.settings?.folderNames
           ? { ...plugin.settings.folderNames }
           : null,
@@ -357,7 +359,7 @@ test("tc266 e5055 real adapter observations", async ({ home }, info) => {
     throw new Error("isolated home and Obsidian executable required")
   }
 
-  let restoreMode: "none" | "eacces" | "data-late" = "none"
+  let restoreMode: "none" | "eacces" | "both-filled-unset" | "data-late" = "none"
   let eaccesNodePrecheck: {
     logFilesOnDiskBeforeChmod: boolean
     logsFilesOnDiskBeforeChmod: boolean
@@ -365,7 +367,17 @@ test("tc266 e5055 real adapter observations", async ({ home }, info) => {
     nodeReaddirErrorCodeUnder000: string | null
   } | null = null
 
-  const options = {
+  const options: {
+    workDir: string
+    home: string
+    language: "en"
+    obsidianExecutable: string
+    ldLibraryPath: string
+    appAsar: string
+    seedVault: Record<string, string | null>
+    allowUnreadyStartupMs?: number
+    beforeRestore(vaultDir: string): void
+  } = {
     workDir: info.outputPath("e5055"),
     home,
     language: "en" as const,
@@ -409,6 +421,10 @@ test("tc266 e5055 real adapter observations", async ({ home }, info) => {
           nodeStatIsDirectoryUnder000: statIsDir,
           nodeReaddirErrorCodeUnder000: readdirCode,
         }
+      } else if (restoreMode === "both-filled-unset") {
+        fs.writeFileSync(path.join(vaultDir, DATA_REL), baseSettingsJson())
+        writeFilledLogDir(vaultDir, LOG_REL, "sample-a", 0)
+        writeFilledLogDir(vaultDir, LOGS_REL, "sample-b", 1)
       } else if (restoreMode === "data-late") {
         fs.rmSync(path.join(vaultDir, LOG_REL), { recursive: true, force: true })
         writeFilledLogDir(vaultDir, LOGS_REL, "sample-b", 1)
@@ -548,44 +564,116 @@ test("tc266 e5055 real adapter observations", async ({ home }, info) => {
 
     // =========================================================================
     // Condition 3: real-os-eacces-reopen (chmod 0o000 before reopen, no JS injection)
+    //   3a: cold reopen with chmod 0o000 on TaskChute/Log before Obsidian starts
+    //   3b: live layoutReady===true with chmod 0o000 on filled TaskChute/Log + plugin reload
     // =========================================================================
     restoreMode = "eacces"
+    options.allowUnreadyStartupMs = 6000
     try {
       await s.reopen()
       restoreMode = "none"
+      options.allowUnreadyStartupMs = undefined
       expect(eaccesNodePrecheck).toEqual({
         logFilesOnDiskBeforeChmod: true,
         logsFilesOnDiskBeforeChmod: true,
         nodeStatIsDirectoryUnder000: true,
         nodeReaddirErrorCodeUnder000: "EACCES",
       })
-      // Wait for onLayoutReady -> ensureRequiredFolders -> flushRememberedFolderNames (and 1s timer)
       await sleep(1500)
-      const diskFolderNames3 = readDataJsonFolderNames(s.vaultDir)
-      const snap3 = await probeInObsidian(s.page, [LOG_REL, LOGS_REL])
+      const diskFolderNames3a = readDataJsonFolderNames(s.vaultDir)
+      const snap3a = await probeInObsidian(s.page, [LOG_REL, LOGS_REL])
       fs.chmodSync(path.join(s.vaultDir, LOG_REL), 0o755)
-      const logFilesIntactAfterRestore =
+      const logFilesIntactAfter3a =
         fs.existsSync(path.join(s.vaultDir, LOG_REL, SNAPSHOT_NAME)) &&
         fs.existsSync(path.join(s.vaultDir, LOG_REL, "inbox", "sample-a", `${MONTH}.jsonl`))
-      expect(logFilesIntactAfterRestore).toBe(true)
+      expect(logFilesIntactAfter3a).toBe(true)
 
-      const autoSavedLogsOnEacces = diskFolderNames3?.log === "Logs"
+      const autoSavedLogsOn3a = diskFolderNames3a?.log === "Logs"
       emitObservation({
-        stage: "3.real-os-eacces-reopen",
+        stage: "3a.real-os-eacces-reopen",
         errorSource: "real-os",
         nodePrecheck: eaccesNodePrecheck,
-        diskDataJsonFolderNames: diskFolderNames3,
-        inMemoryFolderNames: snap3.inMemoryFolderNames,
-        autoSavedLogsToDataJson: autoSavedLogsOnEacces,
-        logFilesIntactAfterChmodRestore: logFilesIntactAfterRestore,
+        layoutReady: snap3a.layoutReady,
+        pluginLoaded: snap3a.pluginLoaded,
+        diskDataJsonFolderNames: diskFolderNames3a,
+        inMemoryFolderNames: snap3a.inMemoryFolderNames,
+        autoSavedLogsToDataJson: autoSavedLogsOn3a,
+        logFilesIntactAfterChmodRestore: logFilesIntactAfter3a,
         consoleErrors: consumeConsoleErrors(),
-        paths: snap3.paths,
+        consoleTail: s.consoleLines.slice(-15).map((line) => redactHostText(line, s.vaultDir)),
+        paths: snap3a.paths,
       })
       appendResultLine(
-        `3.real-os-eacces-reopen [real-os] Log(${formatProbeBrief(snap3.paths[LOG_REL])}) Logs(${formatProbeBrief(snap3.paths[LOGS_REL])}) dataJson.log=${diskFolderNames3?.log ?? "unset"} autoSavedLogs=${autoSavedLogsOnEacces}`,
+        `3a.real-os-eacces-reopen [real-os] layoutReady=${snap3a.layoutReady} pluginLoaded=${snap3a.pluginLoaded} Log(${formatProbeBrief(snap3a.paths[LOG_REL])}) Logs(${formatProbeBrief(snap3a.paths[LOGS_REL])}) dataJson.log=${diskFolderNames3a?.log ?? "unset"} autoSavedLogs=${autoSavedLogsOn3a}`,
       )
     } finally {
       restoreMode = "none"
+      options.allowUnreadyStartupMs = undefined
+      cleanupLogSpecialState(s.vaultDir)
+    }
+
+    // Reopen cleanly with both Log and Logs 0o755 + filled and folderNames.log unset,
+    // then test 3b: real OS 0o000 while Obsidian is running (layoutReady === true) and plugin starts.
+    restoreMode = "both-filled-unset"
+    await s.reopen({ killed: true })
+    restoreMode = "none"
+    await sleep(1500)
+    // Drain any previous console errors before 3b
+    consumeConsoleErrors()
+
+    try {
+      await s.page.evaluate(async (id) => {
+        const plugins = window.app.plugins as typeof window.app.plugins & {
+          enablePlugin(pluginId: string): Promise<void>
+        }
+        await plugins.disablePlugin(id)
+      }, PLUGIN_ID)
+
+      // Sub-test 3b-existing-indexed: TaskChute/Log was already indexed when chmod 0o000 occurs,
+      // vs 3b-external-unreadable: TaskChute/Log is created filled + chmod 0o000 before watcher scans children.
+      fs.rmSync(path.join(s.vaultDir, LOG_REL), { recursive: true, force: true })
+      await expect
+        .poll(async () => (await probeInObsidian(s.page, [LOG_REL])).paths[LOG_REL].abstractFile.isNull)
+        .toBe(true)
+
+      fs.writeFileSync(path.join(s.vaultDir, DATA_REL), baseSettingsJson())
+      writeFilledLogDir(s.vaultDir, LOG_REL, "sample-a", 0)
+      fs.chmodSync(path.join(s.vaultDir, LOG_REL), 0o000)
+      await sleep(600)
+
+      await s.page.evaluate(async (id) => {
+        const plugins = window.app.plugins as typeof window.app.plugins & {
+          enablePlugin(pluginId: string): Promise<void>
+        }
+        await plugins.enablePlugin(id)
+      }, PLUGIN_ID)
+      await sleep(1500)
+
+      const diskFolderNames3b = readDataJsonFolderNames(s.vaultDir)
+      const snap3b = await probeInObsidian(s.page, [LOG_REL, LOGS_REL])
+      fs.chmodSync(path.join(s.vaultDir, LOG_REL), 0o755)
+      const logFilesIntactAfter3b =
+        fs.existsSync(path.join(s.vaultDir, LOG_REL, SNAPSHOT_NAME)) &&
+        fs.existsSync(path.join(s.vaultDir, LOG_REL, "inbox", "sample-a", `${MONTH}.jsonl`))
+      expect(logFilesIntactAfter3b).toBe(true)
+
+      const autoSavedLogsOn3b = diskFolderNames3b?.log === "Logs"
+      emitObservation({
+        stage: "3b.real-os-eacces-live-plugin-start",
+        errorSource: "real-os",
+        layoutReady: snap3b.layoutReady,
+        pluginLoaded: snap3b.pluginLoaded,
+        diskDataJsonFolderNames: diskFolderNames3b,
+        inMemoryFolderNames: snap3b.inMemoryFolderNames,
+        autoSavedLogsToDataJson: autoSavedLogsOn3b,
+        logFilesIntactAfterChmodRestore: logFilesIntactAfter3b,
+        consoleErrors: consumeConsoleErrors(),
+        paths: snap3b.paths,
+      })
+      appendResultLine(
+        `3b.real-os-eacces-live-plugin-start [real-os] layoutReady=${snap3b.layoutReady} pluginLoaded=${snap3b.pluginLoaded} Log(${formatProbeBrief(snap3b.paths[LOG_REL])}) Logs(${formatProbeBrief(snap3b.paths[LOGS_REL])}) dataJson.log=${diskFolderNames3b?.log ?? "unset"} autoSavedLogs=${autoSavedLogsOn3b}`,
+      )
+    } finally {
       cleanupLogSpecialState(s.vaultDir)
     }
 
