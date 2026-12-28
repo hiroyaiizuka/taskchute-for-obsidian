@@ -61,6 +61,7 @@ test.describe("Open several chats beside the chat list", () => {
 
     await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
     await expect(chat).toBeHidden()
+    await expect(pane.locator(".ai-chat__back")).toBeHidden()
     expect(await bounds(list)).toEqual(sidebar)
     expect((await bounds(tabs)).left).toBe(sidebar.right)
     await tabs.getByRole("tab").last().click()
