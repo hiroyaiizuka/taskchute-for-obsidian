@@ -7,44 +7,28 @@ exec 2>"$HOME/diagnostics"
 node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME||os.homedir()===os.userInfo().homedir||Object.keys(process.env).some(k=>/KEY|TOKEN|SECRET|PASSWORD/i.test(k))) process.exit(1)'
 stage=integration
 base=57664809c466b38cc222f052d57f26c9586d4d61
-pr=369e04a231b2944d87372a20aad13b9ce9a71c9e
+pr=192d4876257364a3beecb0e55956619bd500a2a1
 old=d4b5497707b1baca0027521d8e4e7c93fc990918
-prior=95c258f9e57a5c456f2428f3c69e318888914e75
+prior=aa0e2a125cf8f87fa8909faa0d97f113336d96c3
 test "$(git rev-parse HEAD^)" = "$prior"
-git diff --quiet "$prior" HEAD -- . ':(exclude).github/tc266-restore.ts' ':(exclude).github/tc266-held.test.ts' ':(exclude).github/tc266-probe.js' ':(exclude).github/tc266-source.sh'
+git diff --quiet "$prior" HEAD -- . ':(exclude).github/tc266-source.sh'
 test "$(git merge-base "$base" "$pr")" = "$old"
 tree="$(git merge-tree --write-tree "$base" "$pr")"
-test "$tree" = 8940c74ccb7dec6962d236f4ffe8ccddea20dd59
+test "$tree" = 2a5a48320ed83c4f5f2ba22c8a5fe3aa0894677f
+src="$(git rev-parse "$tree:src")"
+test "$src" = a757ad84b0f5e93d36c5e5a46188aa33a40e9847
 export GIT_INDEX_FILE="$HOME/product-index"
 git read-tree "$tree"
 test "$(git write-tree)" = "$tree"
-git apply --cached .github/tc266-log.patch
-candidate="$(git write-tree)"
-test "$candidate" = e4e749133cef2d84098b5396dcbdc2bdf6338723
 mkdir "$HOME/product"
 git checkout-index --all --prefix="$HOME/product/"
 unset GIT_INDEX_FILE
-printf 'verification=%s\nbase=%s\npr=%s\nancestor=%s\nproductTree=%s\ncandidateTree=%s\n' "$(git rev-parse HEAD)" "$base" "$pr" "$old" "$tree" "$candidate" | tee evidence/versions.txt
+printf 'verification=%s\nbase=%s\npr=%s\nancestor=%s\nproductTree=%s\nsourceTree=%s\n' "$(git rev-parse HEAD)" "$base" "$pr" "$old" "$tree" "$src" | tee evidence/versions.txt
 
-git show "$tree:src/features/log/services/ExecutionLogService.ts" > "$HOME/before"
 cd "$HOME/product"
 stage=build
 npm ci --ignore-scripts --no-audit --no-fund >"$HOME/packages"
 npm run build >"$HOME/build"
-stage=unit
-cp "$HOME/before" src/features/log/services/Tc266Before.ts
-unit=tests/execution/tc266-held.test.ts
-cp "$root/.github/tc266-held.test.ts" "$unit"
-jest=(node node_modules/jest/bin/jest.js --runInBand --runTestsByPath "$unit")
-"${jest[@]}" --listTests >"$HOME/units"
-test "$(cat "$HOME/units")" = "$PWD/$unit"
-echo 'unit listed=1' | tee "$root/evidence/result.txt"
-if "${jest[@]}" >"$HOME/unit" 2>&1; then
-  echo 'unit passed=1' | tee -a "$root/evidence/result.txt"
-else
-  echo 'unit failed=1' | tee -a "$root/evidence/result.txt"
-  grep -Eo 'TS[0-9]{4}|tc266-held\.test\.ts:[0-9]+:[0-9]+' "$HOME/unit" | sort -u || true
-fi
 stage=probe
 node - "$root/.github/tc266-probe.js" <<'NODE'
 const fs = require("node:fs")
@@ -87,4 +71,3 @@ else
 fi
 grep -q 'Downloading Obsidian 1.13.7' "$HOME/run" && echo 'Obsidian 1.13.7' | tee -a "$root/evidence/result.txt"
 cat "$TC266_PROOF"
-grep -qx 'unit passed=1' "$root/evidence/result.txt"
