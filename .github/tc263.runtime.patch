@@ -86,12 +86,16 @@
 +      expect.soft(r.turns[0].reread).toMatchObject(expected(true))
 +    }
      await change(false)
-@@ -190,3 +240,3 @@
+@@ -190,6 +240,12 @@
      mark("end")
 -    save("posted",{events,pre,main:r.main,popup:r.popup,popupIllegal:r.popupIllegal,
-+    save("posted",{runtime,late,events,pre,main:r.main,popup:r.popup,popupIllegal:r.popupIllegal,
-       initialMatch:matches(r.initial,false),turns,first:r.first,hidden:r.hidden,posts:r.posts,
-@@ -194,2 +244,5 @@
+-      initialMatch:matches(r.initial,false),turns,first:r.first,hidden:r.hidden,posts:r.posts,
++    const failure=r.main>0 || r.popup>0
++    save("posted",{
++      ...(failure ? {runtime,events} : {}),
++      pre:pre>0,main:r.main>0,popup:r.popup>0,popupIllegal:r.popupIllegal>0,
++      initialMatch:matches(r.initial,false),turns,first:r.first===2,hidden:r.hidden,posts:r.posts===2,
+       draft:r.draft,continued:r.continued,notes:r.notes})
    }
 +  expect.soft(runtime.filter(e=>e.tag==="load_start")).toHaveLength(3)
 +  expect.soft(runtime.filter(e=>e.tag==="load_end")).toHaveLength(3)

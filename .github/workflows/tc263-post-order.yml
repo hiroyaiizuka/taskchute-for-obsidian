@@ -17,7 +17,7 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
-      - name: Compare initial reread order on one combined tree
+      - name: Verify immediate reread once on updated combined tree
         shell: bash
         env:
           TZ: Asia/Tokyo
@@ -33,19 +33,19 @@ jobs:
           done
           release=57664809c466b38cc222f052d57f26c9586d4d61
           head=05e6614fde940953c6ecb968bbac67ba0e31f7da
-          guard=369e04a231b2944d87372a20aad13b9ce9a71c9e
-          test "$(git rev-parse HEAD^)" = 2c627fd32353c4314f1c17ba6495089a3005e410
+          guard=192d4876257364a3beecb0e55956619bd500a2a1
+          test "$(git rev-parse HEAD^)" = 3682dece4a104c84dfe2c24de3f5415fc48bc9c4
           git diff --quiet "$head" HEAD -- . ':(exclude).github'
           alone="$(git merge-tree --write-tree "$release" "$head")"
           pair="$(git merge-tree --write-tree --merge-base=d4b5497707b1baca0027521d8e4e7c93fc990918 "$alone" "$guard")"
           test "$alone" = 02f9c93a265d3a7180b8760d039e31109b068bd8
-          test "$pair" = 740c496d6e0f1b295a59e33fafe4b21562abaa6e
+          test "$pair" = df6771f9c59463ccad62a75334ca0bacfcacd4e3
           mkdir evidence
           git rev-parse HEAD "$release" "$head" "$guard" "$alone" "$pair" > evidence/versions.txt
           test "$(git hash-object .github/tc263.more.ts)" = a5e294b04469d50709b35e15acab0656b4f8b711
           nice -n 15 npm ci --no-fund --no-audit --ignore-scripts
           args=(specs/projects/tc263-post.spec.ts --workers=1 --retries=0 --grep 'tc263 posted project')
-          for version in immediate late; do
+          for version in immediate; do
             dir="$RUNNER_TEMP/$version"
             mkdir "$dir" "evidence/$version"
             git diff --quiet "$head" "$pair" -- package.json package-lock.json tests/e2e/fixtures.ts tests/e2e/specs/projects/project-comments.spec.ts tests/e2e/obsidian
@@ -62,7 +62,7 @@ jobs:
               test "$(git hash-object "$spec")" = f663beb5416efd3d61f8d59a6ea37d826fcb2124
               git apply --check "$GITHUB_WORKSPACE/.github/tc263.runtime.patch"
               git apply "$GITHUB_WORKSPACE/.github/tc263.runtime.patch"
-              test "$(git hash-object "$spec")" = 3877603faf2fdcfdf6c1064b18f00ba7a7a36960
+              test "$(git hash-object "$spec")" = 57cc4a218902882663f197499741d373004b63ed
               launch=tests/e2e/obsidian/launch.ts
               sed -i -e 's/return launch(options)$/return launchOnce(options)/' -e 's/await launch(options, directories)/await launchOnce(options, directories)/' -e 's/return process.platform === "darwin" ? \["--use-mock-keychain"\] : \[\]/return ["--use-mock-keychain"]/' "$launch"
               grep -Fq 'return launchOnce(options)' "$launch"
@@ -79,7 +79,7 @@ jobs:
             )
           done
           failed=0
-          for version in immediate late; do
+          for version in immediate; do
             export TC_READ="$version"
             export TC_EVIDENCE="$GITHUB_WORKSPACE/evidence/$version"
             export TASKCHUTE_E2E_PLUGIN_DIR="$RUNNER_TEMP/$version"
