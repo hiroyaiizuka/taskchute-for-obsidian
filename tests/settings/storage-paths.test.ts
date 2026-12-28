@@ -701,6 +701,73 @@ describe('folder checks on startup and first use', () => {
     await TaskChuteView.prototype.onClose.call(view)
   })
 
+  test('Today follows two moved notes when only .DS_Store remains in Task', async () => {
+    const { view, layout, path, files, folders, list, settings, saveSettings, chosen } = await openBeforeLayout(true)
+    const original = [path, 'TaskChute/Task/Second.md']
+    files[original[1]] = files[path]
+    await layout()
+    expect(view.taskInstances.map(row => row.task.path).sort()).toEqual(original)
+
+    folders['TaskChute/Tasks'] = 0
+    const moved = ['TaskChute/Tasks/Restored.md', 'TaskChute/Tasks/Second.md']
+    original.forEach((source, index) => {
+      files[moved[index]] = files[source]
+      delete files[source]
+    })
+    list.mockResolvedValueOnce({ files: ['TaskChute/Task/.DS_Store'], folders: [] })
+    await view.reloadTasksAndRestore()
+    await jest.advanceTimersByTimeAsync(2000)
+    expect(list).toHaveBeenCalledWith('TaskChute/Task')
+    expect(view.taskInstances.map(row => row.task.path).sort()).toEqual(moved)
+    expect(settings.folderNames?.task).toBe('Tasks')
+    expect(saveSettings).toHaveBeenCalledTimes(1)
+    expect(chosen).not.toHaveBeenCalled()
+    await TaskChuteView.prototype.onClose.call(view)
+  })
+
+  test.each<[string[], string[], string]>([
+    [[], [], 'Tasks'],
+    [['readme.md'], [], 'Task'],
+    [['.DS_Store', 'readme.md'], [], 'Task'],
+    [['.hidden'], [], 'Task'],
+    [['.DS_Store.bak'], [], 'Task'],
+    [['.ds_store'], [], 'Task'],
+    [['sub/.DS_Store'], [], 'Task'],
+    [[], ['.DS_Store'], 'Task'],
+  ])('checks files %j and directories %j before switching to %s', async (files, folders, expected) => {
+    const { plugin, pm, settings, saveSettings } = makePathService(
+      { folderNames: { task: 'Task' } }, { 'TaskChute/Task': 0, 'TaskChute/Tasks': 2 },
+    )
+    plugin.app.vault.adapter.list = async path => ({
+      files: files.map(file => path + '/' + file),
+      folders: folders.map(folder => path + '/' + folder),
+    })
+    await expect(pm.verifyGroupFolderPath('task')).resolves.toBe('TaskChute/' + expected)
+    expect(pm.getTaskFolderPath()).toBe('TaskChute/' + expected)
+    expect(settings.folderNames?.task).toBe(expected)
+    await pm.flushRememberedFolderNames()
+    expect(saveSettings).toHaveBeenCalledTimes(expected === 'Tasks' ? 1 : 0)
+  })
+
+  test('a failed listing holds the switch and a later .DS_Store result respects a manual choice', async () => {
+    const { pm, list, settings, saveSettings } = listedVault(
+      { 'TaskChute/Task': 0, 'TaskChute/Tasks': 2 }, { folderNames: { task: 'Task' } },
+    )
+    list.mockRejectedValueOnce({ code: 'EIO' })
+    await expect(pm.verifyGroupFolderPath('task')).resolves.toBeNull()
+    await pm.flushRememberedFolderNames()
+    expect(settings.folderNames?.task).toBe('Task')
+    expect(saveSettings).not.toHaveBeenCalled()
+
+    list.mockResolvedValueOnce({ files: ['TaskChute/Task/.DS_Store'], folders: [] })
+    const pending = pm.verifyGroupFolderPath('task')
+    await pm.chooseFolderName('task', 'Task')
+    await expect(pending).resolves.toBe('TaskChute/Task')
+    expect(pm.getTaskFolderPath()).toBe('TaskChute/Task')
+    await pm.flushRememberedFolderNames()
+    expect(saveSettings).toHaveBeenCalledTimes(1)
+  })
+
   test('Today holds a failed rename check and retries on the next reload', async () => {
     const { view, layout, path, list, changeFolder, settings, saveSettings, reconcile } = await openBeforeLayout(true)
     await layout()
