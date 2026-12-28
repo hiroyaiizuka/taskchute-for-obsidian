@@ -318,6 +318,7 @@ export class ChatView extends ItemView {
     window.clearTimeout(this.drawTimer)
     window.clearTimeout(this.listTimer)
     this.rememberRightTabs()
+    if (this.openTabs && this.manager) this.rememberBotChoices(this.openTabs)
     openViews.delete(this)
     this.unwatchManager?.()
     this.leaveChat()
@@ -936,7 +937,28 @@ export class ChatView extends ItemView {
 
   // --- the tabs of a Bot ---
 
+  private rememberBotChoices(tabs: OpenChatTabs): void {
+    const blanks: Record<string, BlankChat> = {}
+    for (const tab of this.paneTabs) {
+      if (tab.kind !== 'chat' || !tab.local || tab.local.attempted || !tab.id.startsWith(`new:${tab.host}:`)) continue
+      this.rememberChoice(tab, tab.local)
+      const selection = tab.blank?.selection
+      if (selection) blanks[tab.id] = { selection }
+    }
+    tabs.remember([...tabs.ids], tabs.active, Object.keys(blanks).length ? blanks : undefined)
+  }
+
   private showTabs(room: string): void {
+    // Showing or replacing one tab rewrites the list, so recover its siblings' choices first.
+    if (this.openTabs && this.manager) {
+      const enabled = getEnabledAiHosts(this.host.settings())
+      for (const id of this.openTabs.ids) {
+        const selection = this.openTabs.blank(id)?.selection
+        if (!selection || this.paneTabs.some((tab) => tab.id === id)) continue
+        const host = enabled.find((agent) => id.startsWith(`new:${agent}:`))
+        if (host) this.paneTabs.push(this.blankTab(id, host, { bot: room }, selection))
+      }
+    }
     const last = this.openTabs?.isUntouched ? this.lastChatWith(room, (status) => LIVE.has(status) || status === 'interrupted') : undefined
     if (last) this.openRun(last.id)
     else this.openTab(this.openTabs?.active ?? NEW_CHAT)
