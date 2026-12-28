@@ -1,0 +1,9 @@
+[
+  {"kind":"user","text":"圧縮の前の1つ目です。品書きを読んでください。","attachments":[]},
+  {"kind":"tool","callId":"toolu_s36_0_0","title":"Read menu.md","toolKind":"read","status":"completed","content":[{"type":"content","content":{"type":"text","text":"```\n1\t# 品書き\n2\t\n3\t| 品 | 値段 |\n4\t|---|---|\n5\t| 深煎り | 500円 |\n6\t| 浅煎り | 500円 |\n7\t| 焼き菓子 | 260円 |\n8\t\n```"}}],"input":{"file_path":"/work/vault/menu.md"}},
+  {"kind":"reply","text":"読みました（圧縮の前）。"},
+  {"kind":"user","text":"圧縮の前の2つ目です。値段は税込みですか。","attachments":[]},
+  {"kind":"reply","text":"はい、税込みです（圧縮の前）。"},
+  {"kind":"user","text":"This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\n\nSummary:\n1. 主な依頼: みなと珈琲の品書きを直す。\n2. 決めた事: 値段は税込みで書く。\n3. 次にする事: 冬の品書きを足す。\n\nIf you need specific details from before compaction (like exact code snippets, error messages, or content you generated), read the full transcript at: /work/home/.claude/projects/-work-vault/00000000-0000-4000-8000-000000000001.jsonl\n\nThe messages after this summary are the most recent messages from before compaction, kept verbatim. The summary was written without seeing them, so something it says has not happened yet may already have happened in them.圧縮の後の1つ目です。続けられますか。","attachments":[]},
+  {"kind":"reply","text":"はい、続けられます（圧縮の後）。"}
+]

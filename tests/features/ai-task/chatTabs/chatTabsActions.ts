@@ -30,7 +30,7 @@ export interface Done {
 type Act = (world: World, pane: Pane) => Done | null
 
 /** What needs no pane. */
-const WITHOUT_PANE: ReadonlySet<string> = new Set(['open', 'middle', 'reload', 'off', 'on', 'wait', 'reply', 'agent ends', 'program ends', 'shell ends', 'disk', 'disk:last', 'disk:no', 'yes', 'no'])
+const WITHOUT_PANE: ReadonlySet<string> = new Set(['open', 'middle', 'reload', 'off', 'on', 'wait', 'reply', 'agent ends', 'program ends', 'shell ends', 'files', 'disk', 'disk:last', 'disk:no', 'yes', 'no'])
 
 const nothing: Done = {}
 let words = 0
@@ -69,6 +69,13 @@ const answer = (button: string): Act => (world) => press(Array.from(world.confir
 const pressCard = ({ input, el }: Pane, title: string, done: Done): Done | null =>
   press(input && Array.from(el.querySelectorAll<HTMLElement>('.ai-chat__card button')).find(({ textContent }) => textContent === title), done)
 
+const pressNowAnd = (next: string): Act => (_world, pane) => {
+  const now = pane.input && pane.find('.ai-chat__queued-send')
+  const other = now?.parentElement?.querySelector<HTMLElement>(next)
+  now?.click()
+  return press(other ?? undefined, nothing)
+}
+
 const answerWait = (pick: 'first' | 'last', works: boolean): Act => ({ waits }) => {
   const wait = pick === 'first' ? waits.shift() : waits.pop()
   wait?.answer(works)
@@ -95,6 +102,7 @@ export const ACTIONS = {
   list: (_world, pane) => press(pane.find('.ai-chat__back'), { wanted: { tab: 'list' } }),
   'row:a': openRow('[data-session="past-a"]', () => ({ tab: 'claude:past-a' })),
   'row:b': openRow('[data-session="past-b"]', () => ({ tab: 'claude:past-b' })),
+  'row:bot': openRow('[data-session="past-bot"]', () => ({ tab: 'claude:past-bot' })),
   'row:live': openRow('[data-run]', (row) => ({ tab: row.dataset['run'] ?? '' })),
   'row:far': openRow('[data-elsewhere]', () => ({ tab: 'far' })),
   'row:close': (_world, pane) => press(pane.find('[data-run] [aria-label="Stop and close"]'), { closed: pane.find('[data-run]')?.dataset['run'] }),
@@ -138,6 +146,11 @@ export const ACTIONS = {
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     return { sent: true }
   },
+  // The first of those that wait, in the middle of a reply.
+  now: (_world, pane) => press(pane.input && pane.find('.ai-chat__queued-send'), nothing),
+  // Another button of it is pressed before the row is drawn again.
+  'now:twice': pressNowAnd('.ai-chat__queued-send'),
+  'now:edit': pressNowAnd('[aria-label="Edit"]'),
   put: (_world, pane) => {
     const button = pane.input && pane.find('.ai-chat__to-terminal')
     return press(button, { wanted: { madeBy: 'terminal' }, command: button?.parentElement?.querySelector('code')?.textContent?.trim() })
@@ -172,6 +185,8 @@ export const ACTIONS = {
     shell?.end()
     return shell ? nothing : null
   },
+  // From now on, the past chats are there without their AI.
+  files: (world) => (world.canRead ? null : ((world.canRead = true), nothing)),
   disk: answerWait('first', true),
   'disk:last': answerWait('last', true),
   'disk:no': answerWait('first', false),

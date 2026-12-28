@@ -328,15 +328,12 @@ export class AcpClient {
   /**
    * Hands a message over to the turn that is running, which reads it at its next
    * step and does not stop for it. False when no turn is running any more: the
-   * message is not taken then.
+   * message is not taken then. `onTaken` runs before anything said after it.
    */
-  async steer(prompt: ContentBlock[]): Promise<boolean> {
-    const { outcome } = await this.request<{ outcome: string }>(STEER_METHOD, {
-      sessionId: this.requireSession(),
-      prompt,
-      _meta: { steering: { idleBehavior: 'promptRequired' } },
-    })
-    return outcome !== 'promptRequired'
+  async steer(prompt: ContentBlock[], onTaken: () => void): Promise<boolean> {
+    const params = { sessionId: this.requireSession(), prompt, _meta: { steering: { idleBehavior: 'promptRequired' } } }
+    const isTaken = ({ outcome }: { outcome: string }): boolean => outcome !== 'promptRequired'
+    return isTaken(await this.request<{ outcome: string }>(STEER_METHOD, params, undefined, (answer) => isTaken(answer) && onTaken()))
   }
 
   /** Ends the current turn; `prompt` then resolves with 'cancelled'. */
@@ -425,10 +422,10 @@ export class AcpClient {
     this.options.events.onConfig?.(options)
   }
 
-  private async request<T>(method: string, params: unknown, signal?: AbortSignal): Promise<T> {
+  private async request<T>(method: string, params: unknown, signal?: AbortSignal, onAnswer?: (answer: T) => void): Promise<T> {
     if (!this.connection) throw new AcpExitError('', null)
     try {
-      return await this.connection.request<T>(method, params, signal)
+      return await this.connection.request<T>(method, params, signal, onAnswer)
     } catch (error) {
       if (error instanceof AcpRequestError && (error.code === AUTH_REQUIRED || AUTH_MESSAGE.test(error.message))) {
         throw new AcpAuthRequiredError(error.message, this.methods)

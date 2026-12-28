@@ -83,6 +83,7 @@ const manager = {
   getConversation: (id: string) => runs.get(id)?.chat,
   getChatThreads: () => ({ list: () => [{ id: 'past', host: 'claude', sessionId: 'session of past', name: 'Of last week' }], find: () => undefined }),
   getSessionHistory: () => ({ folder: '/vault', history }),
+  readPastChat: () => Promise.resolve(null),
   viewConversation: () => fakeConversation({ sessionId: 'session of past' }).chat,
   closeViewedConversation: () => undefined,
   readInstructions: () => Promise.resolve(),

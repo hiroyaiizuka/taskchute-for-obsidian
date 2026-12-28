@@ -528,3 +528,155 @@ describe('while the AI does not finish starting (LEV-763)', () => {
     expect(buttonOf('Remove')).toBeDefined()
   })
 })
+
+describe('going on with a past chat that can be read without its AI', () => {
+  beforeEach(async () => {
+    world.canRead = true
+    world.sessions.get('past-a')!.at = Date.now() - 86_400_000
+    await world.pass(500)
+    await does('row:a')
+    expect(world.processes.length).toBe(0)
+  })
+
+  test('two quick sends use one agent, and only a user action updates the time of use', async () => {
+    const open = holdOpening('resumeSession')
+    await say('first')
+    await say('second')
+    const run = world.manager?.getRuns()[0]
+    const used = run?.usedAt
+    expect(used).toBeDefined()
+    open()
+    await world.pass(500)
+    await does('reply')
+    expect(now()).toEqual({ sent: ['first', 'second'], waiting: [] })
+    expect(world.processes.length).toBe(1)
+    expect(agent().session?.id).toBe('past-a')
+    expect(pane().input?.value).toBe('')
+    expect(run?.usedAt).toBe(used)
+    await stopReply()
+    expect(run?.usedAt).toBeGreaterThan(used!)
+  })
+
+  test('after the run stops, the waiting message survives a switch and another reply until Send now', async () => {
+    await say('first')
+    await say('waits')
+    await stopRun()
+    await does('row:b')
+    await does('tab:0')
+    expect(world.processes.length).toBe(1)
+    expect(now()).toEqual({ sent: ['first'], waiting: ['waits'] })
+    expect(labels()).toEqual(['Not sent'])
+    expect(pane().input?.value).toBe('')
+    expect(texts('.ai-chat__user-text')).not.toContain('waits')
+    await say('next')
+    await does('reply')
+    expect(now()).toEqual({ sent: ['first', 'next'], waiting: ['waits'] })
+    await press('Send now')
+    expect(now()).toEqual({ sent: ['first', 'next', 'waits'], waiting: [] })
+    expect(world.processes.length).toBe(2)
+    expect(agent().session?.id).toBe('past-a')
+    expect(pane().input?.value).toBe('')
+  })
+
+  test('Stop during opening, write again, Continue: only the first and the new message go out', async () => {
+    const open = holdOpening('resumeSession')
+    await say('first')
+    await say('waits')
+    expect(world.processes.length).toBe(1)
+    await stopReply()
+    await say('later')
+    expect(now()).toEqual({ sent: [], waiting: ['waits', 'later'] })
+    expect(labels()).toEqual(['Not sent', 'Send later'])
+    open()
+    await does('card:go on')
+    expect(world.processes.length).toBe(2)
+    expect(agent().session?.id).toBe('past-a')
+    expect(now()).toEqual({ sent: ['first'], waiting: ['waits', 'later'] })
+    await does('reply')
+    expect(now()).toEqual({ sent: ['first', 'later'], waiting: ['waits'] })
+    await does('reply')
+    expect(labels()).toEqual(['Not sent'])
+    expect(pane().input?.value).toBe('')
+    expect(texts('.ai-chat__user-text').filter((text) => text === 'first')).toEqual(['first'])
+  })
+
+  test('Stop, switch tabs and come back: Send now releases only the waiting message', async () => {
+    await say('first')
+    await say('waits')
+    await stopReply()
+    await does('row:b')
+    expect(now()).toEqual({ sent: ['first'], waiting: [] })
+    await does('tab:0')
+    expect(now()).toEqual({ sent: ['first'], waiting: ['waits'] })
+    expect(labels()).toEqual(['Not sent'])
+    expect(pane().input?.value).toBe('')
+    await press('Send now')
+    await does('reply')
+    expect(world.processes.length).toBe(1)
+    expect(agent().session?.id).toBe('past-a')
+    expect(now()).toEqual({ sent: ['first', 'waits'], waiting: [] })
+    expect(pane().input?.value).toBe('')
+  })
+
+  test('a failed start gives the message back once, and a retry reaches the same chat', async () => {
+    world.holding = 'send'
+    await say('first')
+    world.holding = null
+    await does('disk:no')
+    expect(world.processes.length).toBe(0)
+    expect(now()).toEqual({ sent: [], waiting: [] })
+    expect(texts('.ai-chat__user-text')).not.toContain('first')
+    expect(pane().input?.value).toBe('first')
+    await does('send')
+    await does('reply')
+    expect(world.processes.length).toBe(1)
+    expect(agent().session?.id).toBe('past-a')
+    expect(now()).toEqual({ sent: ['first'], waiting: [] })
+    expect(pane().input?.value).toBe('')
+  })
+
+  test.each(['yes', 'no'] as const)('close while opening, answer %s: the draft is still there and the first message has one owner', async (answer) => {
+    world.holding = 'send'
+    await say('first')
+    world.holding = null
+    const input = pane().input!
+    input.value = 'half'
+    input.dispatchEvent(new Event('input'))
+    await does('x:0')
+    expect(world.confirm).toBeTruthy()
+    expect(now()).toEqual({ sent: [], waiting: [] })
+    await does(answer)
+    await does('disk')
+    if (answer === 'yes') await does('row:a')
+    expect(world.processes.length).toBe(1)
+    expect(now()).toEqual({ sent: answer === 'yes' ? [] : ['first'], waiting: [] })
+    expect(pane().input?.value).toBe(answer === 'yes' ? 'first\nhalf' : 'half')
+    expect(texts('.ai-chat__user-text').filter((word) => word === 'first')).toEqual(answer === 'yes' ? [] : ['first'])
+  })
+
+  test('the past chat from yesterday follows a long reply until the reader scrolls up', async () => {
+    await say('first')
+    expect(world.processes.length).toBe(1)
+    expect(agent().session?.id).toBe('past-a')
+    const list = pane().find('.ai-chat__messages')!
+    let top = 0
+    let height = 300
+    Object.defineProperties(list, {
+      clientHeight: { get: () => 300 },
+      scrollHeight: { get: () => height },
+      scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, height - 300) } },
+    })
+    height = 1500
+    agent().say('A'.repeat(1200))
+    await world.pass(500)
+    expect(top).toBe(1200)
+    top = 200
+    list.dispatchEvent(new Event('scroll'))
+    height = 2500
+    agent().say('B'.repeat(1000))
+    await does('reply')
+    expect(top).toBe(200)
+    expect(now()).toEqual({ sent: ['first'], waiting: [] })
+    expect(pane().input?.value).toBe('')
+  })
+})
