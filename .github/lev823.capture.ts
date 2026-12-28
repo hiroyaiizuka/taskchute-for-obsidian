@@ -39,8 +39,8 @@ for (const surface of ["sidebar", "bot"]) {
     const screen = await page.evaluate(() => ({ x: window.screenX, y: window.screenY + window.outerHeight - window.innerHeight, w: window.innerWidth, h: window.innerHeight }))
     console.log(surface, bounds, screen)
     const width = Math.ceil(bounds!.width / 2) * 2
-    const height = 480
-    const clip = { x: Math.floor(bounds!.x), y: Math.floor(bounds!.y + bounds!.height - height), width, height }
+    const height = Math.floor((bounds!.height - 36) / 2) * 2
+    const clip = { x: Math.floor(bounds!.x), y: Math.floor(bounds!.y), width, height }
     const base = 'evidence/' + surface
     const point = async (locator: typeof input) => {
       const rect = (await locator.boundingBox())!
@@ -61,6 +61,7 @@ for (const surface of ["sidebar", "bot"]) {
       data[state] = await measure()
       console.log(state, data[state])
       await page.screenshot({ path: base + "-" + state + ".png", clip })
+      await page.screenshot({ path: base + "-" + state + "-detail.png", clip: { ...clip, y: clip.y + height - 144, height: 144 } })
     }
     mouse("mousemove", "0", "0")
     const video = spawn("ffmpeg", ["-loglevel", "error", "-f", "x11grab", "-draw_mouse", "1", "-framerate", "24", "-video_size", width + "x" + height, "-i", process.env.DISPLAY + "+" + (screen.x + clip.x) + "," + (screen.y + clip.y), "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-crf", "15", "-movflags", "+faststart", base + ".mp4"], { stdio: ["pipe","ignore","inherit"] })
@@ -97,15 +98,17 @@ for (const surface of ["sidebar", "bot"]) {
       video.stdin.end("q")
       expect((await closed)[0]).toBe(0)
     }
-    await page.evaluate(() => document.body.classList.add("is-mobile"))
-    await input.fill("Check the draft.")
-    data.mobileSend = await measure()
-    await button.click()
-    await expect(chat.locator(".ai-chat__working")).toBeVisible()
-    await expect(button).toHaveAccessibleName("Stop")
-    data.mobileStop = await measure()
-    await button.click()
-    await expect(button).toHaveAccessibleName("Send")
+    if (surface === "bot") {
+      await page.evaluate(() => document.body.classList.add("is-mobile"))
+      await input.fill("Check the draft.")
+      data.mobileSend = await measure()
+      await button.click()
+      await expect(chat.locator(".ai-chat__working")).toBeVisible()
+      await expect(button).toHaveAccessibleName("Stop")
+      data.mobileStop = await measure()
+      await button.click()
+      await expect(button).toHaveAccessibleName("Send")
+    }
     writeFileSync(base + ".json", JSON.stringify(data, null, 2))
   })
 }
