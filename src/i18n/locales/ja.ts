@@ -1825,6 +1825,8 @@ export const ja = {
     },
   },
   dayState: {
+    newerSkipWrite:
+      '{month} の記録ファイルは新しい版の TaskChute Plus で書かれているため、保存しませんでした。この端末のプラグインを更新してください。',
     unreadableSkipWrite:
       '{month} の記録ファイル（{path}）を読み込めなかったため、保存しませんでした。読み込めるようになると自動で読み直します。直前の操作をもう一度行ってください。',
   },

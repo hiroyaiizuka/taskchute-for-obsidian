@@ -16,7 +16,9 @@ import {
   isLegacyDeletionEntry,
 } from './dayState/conflictResolver';
 import { mergeDayComments, normalizeDayComments } from './dayState/comments';
+import { DayStateNewerVersionError } from './dayState/DayStateNewerVersionError';
 import { DayStateUnreadableError } from './dayState/DayStateUnreadableError';
+import { dataVersionOf } from './migration/dataVersion';
 import { t } from '../i18n';
 import {
   type BackupClaim,
@@ -27,6 +29,7 @@ import {
 } from '@/features/log/services/MonthBackupSet';
 
 const DAY_STATE_VERSION = '1.0';
+const NEWEST_KNOWN_VERSION = dataVersionOf(DAY_STATE_VERSION) ?? 0;
 const LOCAL_WRITE_TTL_MS = 5000;
 const MAX_HASHES_PER_PATH = 5;
 
@@ -76,6 +79,11 @@ function parseIsoTimestamp(value?: string): number | undefined {
   return parsed;
 }
 
+/** Whether a newer version of the plugin wrote the month, in a form this one doesn't know. */
+function isNewerMonth(month: MonthlyDayStateFile): boolean {
+  return (dataVersionOf(month.metadata.version) ?? 0) > NEWEST_KNOWN_VERSION;
+}
+
 const SKIPPED_WRITE_NOTICE_INTERVAL_MS = 10_000;
 
 type MonthFileRead =
@@ -104,6 +112,8 @@ export class DayStatePersistenceService {
   private provisionalMonths: Map<string, MonthlyDayStateFile> = new Map();
   /** The write of each month now running or waiting, so writes of a month run in order. */
   private monthWrites: Map<string, Promise<void>> = new Map();
+  /** When a write skipped for a month of a newer version was last shown to the user. */
+  private newerNoticeAt: Map<string, number> = new Map();
 
   constructor(plugin: TaskChutePluginLike) {
     this.plugin = plugin;
@@ -225,10 +235,11 @@ export class DayStatePersistenceService {
           version?: unknown
           lastUpdated?: unknown
         }
-        normalized.metadata.version =
-          typeof meta.version === 'string' && meta.version.trim().length > 0
-            ? meta.version
-            : DAY_STATE_VERSION;
+        if (typeof meta.version === 'number') {
+          normalized.metadata.version = String(meta.version);
+        } else if (typeof meta.version === 'string' && meta.version.trim().length > 0) {
+          normalized.metadata.version = meta.version;
+        }
         normalized.metadata.lastUpdated =
           typeof meta.lastUpdated === 'string' && meta.lastUpdated.trim().length > 0
             ? meta.lastUpdated
@@ -453,6 +464,25 @@ export class DayStatePersistenceService {
     throw new DayStateUnreadableError(monthKey);
   }
 
+  /** Checks the file itself: a sync may have brought a newer month since it was loaded. */
+  private async assertNotNewer(monthKey: string): Promise<void> {
+    const read = await this.readMonthFile(monthKey);
+    if (read.kind !== 'parsed' || !isNewerMonth(read.month)) return;
+    // The change this write carried is in the cached month; the file's own is shown instead.
+    this.cache.set(monthKey, read.month);
+    this.refuseNewerMonth(monthKey);
+  }
+
+  private refuseNewerMonth(monthKey: string): never {
+    const now = Date.now();
+    const lastShownAt = this.newerNoticeAt.get(monthKey);
+    if (lastShownAt === undefined || now - lastShownAt >= SKIPPED_WRITE_NOTICE_INTERVAL_MS) {
+      this.newerNoticeAt.set(monthKey, now);
+      new Notice(t('dayState.newerSkipWrite', 'The {month} log file was written by a newer version of TaskChute Plus, so this change was not saved. Update the plugin on this device.', { month: monthKey }));
+    }
+    throw new DayStateNewerVersionError(monthKey);
+  }
+
   private reportSkippedWrite(monthKey: string): void {
     const lastShownAt = this.unreadableMonths.get(monthKey) ?? null;
     const now = Date.now();
@@ -471,10 +501,11 @@ export class DayStatePersistenceService {
    * Writes of one month run one after another, and each turns the month into
    * text only when its turn comes, so a save started later is never written
    * over by an earlier one that took longer (a backup, for one).
+   * `fileJustRead`: `month` was made from the file as it is, so its version is known.
    */
-  private writeMonth(monthKey: string, month: MonthlyDayStateFile): Promise<void> {
+  private writeMonth(monthKey: string, month: MonthlyDayStateFile, fileJustRead = false): Promise<void> {
     const previous = this.monthWrites.get(monthKey) ?? Promise.resolve();
-    const write = previous.then(() => this.writeMonthNow(monthKey, month));
+    const write = previous.then(() => this.writeMonthNow(monthKey, month, fileJustRead));
     const settled = write.then(
       () => undefined,
       () => undefined,
@@ -486,11 +517,13 @@ export class DayStatePersistenceService {
     return write;
   }
 
-  private async writeMonthNow(monthKey: string, month: MonthlyDayStateFile): Promise<void> {
+  private async writeMonthNow(monthKey: string, month: MonthlyDayStateFile, fileJustRead: boolean): Promise<void> {
     const path = this.getStatePath(monthKey);
     const file = this.plugin.app.vault.getAbstractFileByPath(path);
     const payload = JSON.stringify(month, null, 2);
     await this.assertWritable(monthKey);
+    if (isNewerMonth(month)) this.refuseNewerMonth(monthKey);
+    if (!fileJustRead) await this.assertNotNewer(monthKey);
     if (file && file instanceof TFile) {
       await this.backUpBeforeWrite(monthKey, file);
     }
@@ -542,11 +575,18 @@ export class DayStatePersistenceService {
     }
   }
 
+  /** Throws when `restoreMonth` would refuse, so a restore can check before it replaces anything else. */
+  async assertRestorable(monthKey: string, raw: string): Promise<void> {
+    if (isNewerMonth(this.normalizeMonthlyState(raw ? JSON.parse(raw) : {}))) this.refuseNewerMonth(monthKey);
+    await this.assertNotNewer(monthKey);
+  }
+
   /**
    * Puts a month's day state back from a backup (the restore of a backup set).
    * Replaces the month as a whole; the cache then holds the restored file.
    */
   async restoreMonth(monthKey: string, raw: string): Promise<void> {
+    await this.assertRestorable(monthKey, raw);
     const parsed: unknown = raw ? JSON.parse(raw) : {};
     const month = this.normalizeMonthlyState(parsed);
     this.ensureMetadata(month);
@@ -609,6 +649,7 @@ export class DayStatePersistenceService {
   /** Checks a month read unreadable before changing it, so a skipped save leaves the cache as it was. */
   private async writeDay(monthKey: string, month: MonthlyDayStateFile, dateKey: string, state: DayState): Promise<void> {
     if (this.unreadableMonths.has(monthKey)) await this.assertWritable(monthKey);
+    if (isNewerMonth(month)) this.refuseNewerMonth(monthKey);
     month.days[dateKey] = cloneDayState(state);
     month.metadata.lastUpdated = new Date().toISOString();
     await this.writeMonth(monthKey, month);
@@ -731,6 +772,7 @@ export class DayStatePersistenceService {
         if (!mutated) {
           continue;
         }
+        if (isNewerMonth(monthly)) this.refuseNewerMonth(this.extractMonthKeyFromPath(file.path) ?? file.path);
         this.ensureMetadata(monthly);
         const payload = JSON.stringify(monthly, null, 2);
         recordedPayload = payload;
@@ -808,11 +850,12 @@ export class DayStatePersistenceService {
     // nothing, so the view reloads every day in the file.
     const wasUnreadable = this.unreadableMonths.delete(monthKey);
     this.provisionalMonths.delete(monthKey);
-    if (!localCached) {
+    // Months of a newer version are shown as the file has them, never merged.
+    if (!localCached || isNewerMonth(localCached) || isNewerMonth(remoteState)) {
       this.cache.set(monthKey, remoteState);
       return {
         merged: remoteState,
-        affectedDateKeys: Object.keys(remoteState.days),
+        affectedDateKeys: Array.from(new Set([...Object.keys(localCached?.days ?? {}), ...Object.keys(remoteState.days)])),
       };
     }
 
@@ -935,7 +978,7 @@ export class DayStatePersistenceService {
     // Persist merged state if there were changes
     if (hasChanges) {
       try {
-        await this.writeMonth(monthKey, mergedMonthly);
+        await this.writeMonth(monthKey, mergedMonthly, true);
       } catch (error) {
         console.warn('[DayStatePersistenceService] Failed to persist merged state:', error);
       }
@@ -1075,7 +1118,7 @@ export class DayStatePersistenceService {
     }
 
     mergedMonthly.metadata.lastUpdated = new Date().toISOString();
-    await this.writeMonth(monthKey, mergedMonthly);
+    await this.writeMonth(monthKey, mergedMonthly, true);
   }
 
   /**

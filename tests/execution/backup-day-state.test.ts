@@ -341,6 +341,20 @@ describe('listing and restoring backup sets', () => {
     expect(files.get(STATE)).toBe('{"days": {')
   })
 
+  test('a set is not restored over a day state of a newer version, not even its execution log', async () => {
+    const { plugin, files } = createPlugin({ backupIntervalHours: 0 })
+    const newer = stateFile([{ id: 'now', text: 'kept' }]).replace('"version":"1.0"', '"version":"2"')
+    files.set(TASKS, tasksFile('current'))
+    files.set(STATE, newer)
+    files.set(`${FOLDER}/${stamp}.json`, tasksFile('backed up'))
+    files.set(`${FOLDER}/${stamp}.state.json`, stateFile([{ id: 'then', text: 'from the backup' }]))
+
+    await expect(new BackupRestoreService(plugin).restoreFromBackup('2026-10', `${FOLDER}/${stamp}.json`)).rejects.toThrow('newer version')
+
+    expect(files.get(TASKS)).toBe(tasksFile('current'))
+    expect(files.get(STATE)).toBe(newer)
+  })
+
   test('a set whose execution-log half cannot be read is not restored, not even its day state', async () => {
     const { plugin, files } = createPlugin({ backupIntervalHours: 0 })
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
