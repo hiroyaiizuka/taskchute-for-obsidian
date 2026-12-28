@@ -95,7 +95,7 @@ jobs:
               await snap(6)
               await press(tabs.getByRole("tab").first(), 7)`)
             .replace('toHaveText(topics[0])', 'toHaveText(topics[0])\n    await snap(9)')
-          fs.writeFileSync(spec, capture.replace('await expect(chat).toBeHidden()', 'await expect(chat).toBeHidden()\\n    await pane.screenshot({ path: testInfo.outputPath("frame-history.png") })'))
+          fs.writeFileSync(spec, capture.replace('await expect(chat).toBeHidden()', 'await expect(chat).toBeHidden()\n    await pane.screenshot({ path: testInfo.outputPath("frame-history.png") })'))
           JS
           targets=(specs/ai-pane/fit-tabs-over-chat.spec.ts)
           npm run test:e2e -- "${targets[@]}" --list --reporter=list | tee cases.txt
