@@ -95,6 +95,7 @@ function initialOptionsFor(host: AiTaskHost): SessionConfigOption[] | undefined 
 
 interface AcpPeerOptions {
   signIn?: { ready: boolean }
+  expireFirstPrompt?: boolean
   firstConfig?: 'hold' | 'refuse'
   askPermissionOnPrompt?: boolean
   replyText?: string
@@ -117,6 +118,7 @@ class FakeAcpPeer {
   private options: SessionConfigOption[] | undefined
   private promptId?: number
   disconnect: () => void = () => undefined
+  successfulPrompts = 0
   requireSignIn = false
   holdNextConfig = false
   delayNextMode = false
@@ -243,6 +245,7 @@ class FakeAcpPeer {
             this.config.signIn.ready = false
             return this.send({ id, error: { code: -32000, message: 'Authentication required' } })
           }
+          this.successfulPrompts++
           if (!this.config.askPermissionOnPrompt) return this.reply()
           return this.send({ id: 500, method: 'session/request_permission', params: {
             sessionId: 'session', toolCall: { toolCallId: 'tool-1', title: 'Edit notes.md' },
@@ -285,6 +288,7 @@ function createRealAcpHarness(peerConfig: AcpPeerOptions = {}) {
         execCapture: async () => ({ code: 0, stdout: '22.22.1\n', stderr: '', timedOut: false }),
         spawnProcess: () => {
           const peer = new FakeAcpPeer(options.host, peers.length ? peerConfig : { ...peerConfig, holdReopen: undefined })
+          peer.requireSignIn = !!peerConfig.expireFirstPrompt && !peers.length
           peers.push(peer)
           return peer.handle
         },
@@ -830,6 +834,100 @@ describe('conflicting permission reports', () => {
   })
 })
 
+async function leaveModeUnconfirmed(chat: ChatConversation, peer: FakeAcpPeer) {
+  await chat.setOption('mode', 'default')
+  peer.delayNextMode = true
+  const pending = chat.setOption('mode', 'bypassPermissions')
+  peer.reportMode('default')
+  peer.applyMode()
+  peer.releaseConfig()
+  await pending
+}
+
+test('confirms the offline selection on the new connection without releasing held messages', async () => {
+  const { chat, peer, peers, view } = await openChat('claude', 'right sidebar + menu', {
+    askPermissionOnPrompt: false, loadInAuto: true,
+  })
+  const send = (text: string) => chat.send({ text, attachments: [] })
+  send('Work')
+  await settle()
+  await leaveModeUnconfirmed(chat, peer)
+  send('Held')
+  peer.disconnect()
+  await drawPickers(view)
+  pickMode(view, 'Manual')
+  chat.goOn('Continue')
+  await drawPickers(view)
+  expect(pickerLabels(view)).toContain('Mode: Manual')
+  send('Fresh')
+  await settle()
+  expect(peers[1].prompts).toHaveLength(1)
+  chat.sendQueued()
+  await settle()
+  expect(peers[1].prompts).toEqual(['Fresh', 'Held'].map((text) => ({ mode: 'default', prompt: [{ type: 'text', text }] })))
+})
+
+test('asks before retrying a sign-in reply with unknown delivery', async () => {
+  const signIn = { ready: true }
+  const { chat, peers } = await openChat('claude', 'right sidebar + menu', {
+    signIn, replyText: 'Please run /login', askPermissionOnPrompt: false,
+  })
+  signIn.ready = false
+  chat.send({ text: 'Uncertain', attachments: [] })
+  await settle()
+  if (chat.phase.kind !== 'signIn') throw new Error('Expected sign-in')
+  await chat.signIn(chat.phase.methods[0])
+  await settle()
+  expect(peers.map((peer) => peer.prompts.length)).toEqual([1, 0])
+  expect(noticeTexts(chat)).toContain('Delivery unconfirmed. Check the history before resending.')
+  expect(chat.queue).toMatchObject([{ text: 'Uncertain', isHeld: true }])
+  chat.sendQueued()
+  await settle()
+  expect(peers[1].prompts).toEqual([{ mode: 'auto', prompt: [{ type: 'text', text: 'Uncertain' }] }])
+  expect(chat.items.filter((item) => item.kind === 'user')).toHaveLength(1)
+})
+
+test.each(['task', 'user', 'user choosing before sign-in'])('keeps the signed-out %s message for one explicit resend without logging it twice', async (kind) => {
+  const config = { signIn: { ready: true }, expireFirstPrompt: true, askPermissionOnPrompt: false }
+  const text = 'Do the thing'
+  const draft = { text, attachments: [] }
+  const { manager, device, peers, openView } = setup(config)
+  if (kind === 'task') {
+    const file = taskFile('TaskChute/Task/Example.md')
+    device.frontmatter.set(file.path, { ai_task: true, ai_task_host: 'claude', ai_task_args: '--permission-mode auto' })
+    await manager.startRun(file, { mode: 'chat' })
+  } else {
+    const view = await openView()
+    view.contentEl.querySelector<HTMLElement>('.ai-chat__new')!.click()
+    mockMenu.get(chatAgentName('claude'))!()
+    await typeBeforeSending(view)
+    manager.getConversation(manager.getRuns()[0].id)!.send(draft)
+  }
+  await settle()
+  const chat = manager.getConversation(manager.getRuns()[0].id)!
+  if (chat.phase.kind !== 'signIn') throw new Error('Expected sign-in')
+  await leaveModeUnconfirmed(chat, peers[0])
+  if (kind === 'user choosing before sign-in') await chat.setOption('mode', 'default')
+  await chat.signIn(chat.phase.methods[0])
+  await settle()
+  if (kind !== 'user choosing before sign-in') await chat.setOption('mode', 'default')
+  expect(chat.queue).toMatchObject([{ text, isHeld: true }])
+  expect(peers.map((peer) => peer.prompts.length)).toEqual([1, 0])
+  chat.sendQueued()
+  await settle()
+  const displayed = () => chat.items.filter((item) => item.kind === 'user' && item.text === text)
+  const recorded = () => manager.getRuns()[0].events.filter((event) => event.kind === 'user-text' && event.text === text)
+  expect(peers.map((peer) => peer.successfulPrompts)).toEqual([0, 1])
+  expect(peers[1].prompts).toEqual([{ mode: 'default', prompt: [{ type: 'text', text }] }])
+  expect(displayed()).toHaveLength(1)
+  expect(recorded()).toHaveLength(1)
+  chat.send(draft)
+  await settle()
+  expect(displayed()).toHaveLength(2)
+  expect(recorded()).toHaveLength(2)
+  expect(peers[1].successfulPrompts).toBe(2)
+})
+
 describe('simultaneous model and permission changes', () => {
   const draft = { text: 'Both', attachments: [] }
   const prompt = (text: string) => ({ mode: 'default', prompt: [{ type: 'text', text }] })
@@ -941,6 +1039,130 @@ describe('live permission change', () => {
   const draft = { text: 'Wait for Manual', attachments: [] }
   const prompt = { mode: 'default', prompt: [{ type: 'text', text: draft.text }] }
 
+  test('checks the mode again when the message was already being prepared', async () => {
+    const { chat, peer } = await openChat('claude')
+    chat.send(draft)
+    peer.delayNextMode = true
+    const pending = chat.setOption('mode', 'default')
+    await settle()
+    expect(peer.prompts).toEqual([])
+    peer.applyMode()
+    peer.releaseConfig()
+    await pending
+    await settle()
+    expect(peer.prompts).toEqual([prompt])
+    expect(chat.items.filter((item) => item.kind === 'user')).toHaveLength(1)
+  })
+
+  test('finishes the previous opening write before applying the latest selection', async () => {
+    const { chat, peer, view } = await openChat('claude', 'right sidebar + menu', { firstConfig: 'hold' })
+    const auto = peer.releaseConfig
+    pickMode(view, 'Bypass permissions')
+    await drawPickers(view)
+    peer.delayNextMode = true
+    pickMode(view, 'Manual')
+    chat.send(draft)
+    await settle()
+    expect(peer.setConfigCalls.map(({ value }) => value)).toEqual(['auto'])
+    auto()
+    await settle()
+    expect(peer.setConfigCalls.map(({ value }) => value)).toEqual(['auto', 'default'])
+    expect(peer.prompts).toEqual([])
+    peer.applyMode()
+    peer.releaseConfig()
+    await settle()
+    expect(peer.prompts).toEqual([prompt])
+  })
+
+  test.each(['Manual first', 'Bypass first', 'recheck refused', 'pick Plan during recheck', 'disconnect during recheck'])(
+    'waits for both mode requests and verifies the restriction (%s)', async (order) => {
+      const { chat, peer, peers, view } = await openChat('claude', 'right sidebar + menu', { askPermissionOnPrompt: false })
+      await chat.setOption('mode', 'default')
+      peer.rejectNextConfig = true
+      chat.setWantedSettings({ model: 'opus' })
+      chat.send({ ...draft, text: 'Held' })
+      peer.releaseRejection()
+      await drawPickers(view)
+      peer.delayNextMode = true
+      pickMode(view, 'Bypass permissions')
+      await drawPickers(view)
+      const bypass = peer.applyMode
+      peer.delayNextMode = true
+      pickMode(view, 'Manual')
+      chat.send(draft)
+      const manual = peer.applyMode
+      const apply = (change: () => void) => {
+        change()
+        return peer.releaseConfig
+      }
+      const older = order === 'Bypass first' ? apply(bypass) : undefined
+      const latest = apply(manual)
+      const late = older ?? apply(bypass)
+      latest()
+      await settle()
+      chat.sendQueued()
+      await settle()
+      expect(peer.prompts).toEqual([])
+      peer.rejectNextConfig = order === 'recheck refused'
+      peer.holdNextConfig = !peer.rejectNextConfig
+      late()
+      await settle()
+      expect(peer.prompts).toEqual([])
+      expect(peer.setConfigCalls.slice(-2).map(({ value }) => value)).toEqual(['default', 'default'])
+      const recheck = peer.releaseConfig
+      if (order === 'recheck refused') {
+        peer.releaseRejection()
+        await drawPickers(view)
+        expect(pickerLabels(view)).toContain('Mode: Unconfirmed — select again')
+        chat.send({ ...draft, text: 'Fresh' })
+        chat.sendQueued()
+        await settle()
+        expect(peer.prompts).toEqual([])
+        return
+      }
+      if (order === 'disconnect during recheck') {
+        peer.disconnect()
+        await settle()
+        chat.goOn('Continue')
+        await settle()
+        recheck()
+        await settle()
+        expect(peers.flatMap((item) => item.prompts)).toEqual([])
+        expect(chat.queue.map(({ isHeld }) => isHeld)).toEqual([true, true])
+        return
+      }
+      const plan = order === 'pick Plan during recheck'
+      if (plan) await chat.setOption('mode', 'plan')
+      expect(peer.prompts).toEqual([])
+      recheck()
+      await settle()
+      const mode = plan ? 'plan' : 'default'
+      expect(peer.prompts).toEqual([{ ...prompt, mode }])
+      expect(chat.queue).toMatchObject([{ text: 'Held', isHeld: true }])
+      chat.sendQueued()
+      await settle()
+      expect(peer.prompts).toEqual([{ ...prompt, mode }, { mode, prompt: [{ type: 'text', text: 'Held' }] }])
+    },
+  )
+
+  test('refusing a restriction recheck after a model change blocks fresh sends and retries', async () => {
+    const { chat, peer, view } = await openChat('claude')
+    peer.holdNextConfig = true
+    chat.setWantedSettings({ model: 'opus' })
+    await chat.setOption('mode', 'default')
+    chat.send(draft)
+    peer.rejectNextConfig = true
+    peer.releaseConfig()
+    await settle()
+    peer.releaseRejection()
+    await drawPickers(view)
+    chat.send({ ...draft, text: 'Fresh' })
+    chat.sendQueued()
+    await settle()
+    expect(peer.prompts).toEqual([])
+    expect(pickerLabels(view)).toContain('Mode: Unconfirmed — select again')
+  })
+
   test.each(['old first', 'new first'])('only the last selection can release the message (%s)', async (order) => {
     const { chat, peer } = await openChat('claude')
     peer.holdNextConfig = true
@@ -960,8 +1182,8 @@ describe('live permission change', () => {
     peer.releaseConfig()
     await newer
     await settle()
-    expect(peer.prompts).toEqual([prompt])
     if (order === 'new first') {
+      expect(peer.prompts).toEqual([])
       plan()
       await older
     }

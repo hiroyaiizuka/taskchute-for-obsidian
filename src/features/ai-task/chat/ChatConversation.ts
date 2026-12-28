@@ -32,6 +32,12 @@ import { choicesOf, missingSettings, nextSetting, type ChatLaunchSettings, type 
 import { unseen } from './unseen'
 import { getCurrentLocale } from '@/i18n'
 
+interface OpeningMode {
+  value: string
+  explicit?: boolean
+  result?: Promise<void | { error: unknown }>
+}
+
 interface ModeChange {
   value: string
   previous: string | boolean
@@ -39,6 +45,7 @@ interface ModeChange {
   reports: Promise<string | undefined>[]
   conflict: boolean
   restriction?: string
+  recheck?: () => void
 }
 
 type SettingSource = 'explicit' | 'current' | 'saved' | 'task'
@@ -59,6 +66,8 @@ export interface QueuedDraft extends ChatDraft {
   id: number
   /** It waited when the AI was stopped: it goes out only when the user says so. */
   isHeld: boolean
+  /** Already shown and logged before sending was deferred. */
+  shown?: true
 }
 
 /** The messages as one, in their order; undefined when there is nothing in them. */
@@ -160,6 +169,8 @@ export class ChatConversation {
   private given: ChatDraft | null = null
   /** Sent for the user, who did not write it. */
   private automatic: ChatDraft | null = null
+  private continuation?: ChatDraft
+  private signInHold?: 'permission' | 'delivery'
   /** On screen, but the agent never got it before the chat was over. */
   private left: ChatDraft | undefined
   private sessionId_: string | undefined
@@ -173,7 +184,8 @@ export class ChatConversation {
   private steered: { texts: string[]; stopped?: true; isHeld?: true } = { texts: [] }
   private commands_: readonly AvailableCommand[] | null = null
   private options_: readonly SessionConfigOption[] = []
-  private openingMode?: { value: string; result?: Promise<void | { error: unknown }> }
+  private restoringMode?: Promise<void>
+  private openingMode?: OpeningMode
   /** Only the latest live mode request can release a send deferred by this choice. */
   private changingMode?: ModeChange
   private readonly settingReports = new Set<Promise<string | undefined>>()
@@ -313,6 +325,7 @@ export class ChatConversation {
     if (this.phase_.kind === 'idle' && this.changingMode) this.changingMode.sendFrom ??= this.nextDraftId
     if (this.phase_.kind === 'idle' && this.changingModel) this.changingModel.sendFrom ??= this.nextDraftId
     this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++, isHeld: false }]
+    this.changingMode?.recheck?.()
     this.changed()
   }
 
@@ -333,6 +346,10 @@ export class ChatConversation {
   sendQueued(): void {
     this.deps.onUsed?.()
     if (this.phase_.kind !== 'idle' || !this.client || this.modeUnconfirmed) return
+    if (this.changingMode) {
+      this.changingMode.recheck?.()
+      return
+    }
     this.queue_ = this.queue_.map((draft) => ({ ...draft, isHeld: false }))
     this.sendNext()
   }
@@ -348,15 +365,23 @@ export class ChatConversation {
       return
     }
     this.queue_ = this.queue_.filter((queued) => queued !== next)
-    this.show(next)
+    if (!next.shown) this.show(next)
     void this.run(next)
+  }
+
+  private deferShown(draft: ChatDraft, isHeld: boolean): void {
+    this.unsent = null
+    if (isHeld && draft === this.continuation) return
+    const id = this.nextDraftId++
+    this.queue_ = [{ ...draft, id, isHeld, shown: true }, ...this.queue_]
+    if (!isHeld && this.changingMode) this.changingMode.sendFrom = id
   }
 
   /** AI goes away: what still waits is said in the chat, which is what is kept of it. Returns what the agent never got. */
   keepQueued(): ChatDraft | undefined {
     const waiting = this.queue_
     this.left = this.takeUndelivered()
-    for (const draft of waiting) this.show(draft)
+    for (const draft of waiting) if (!draft.shown) this.show(draft)
     return this.left
   }
 
@@ -381,6 +406,7 @@ export class ChatConversation {
 
   /** What waits now was written for the reply that is stopped. */
   private holdQueue(): void {
+    if (this.phase_.kind === 'signIn' && this.modeUnconfirmed && this.unsent) this.signInHold ??= 'permission'
     this.steered.isHeld = true
     this.queue_ = this.queue_.map((draft) => ({ ...draft, isHeld: true }))
     this.changed()
@@ -412,9 +438,15 @@ export class ChatConversation {
     this.changed()
     let taken: boolean | undefined
     try {
-      taken = await client.steer(await this.toPrompt(draft, client), () => {
+      const prompt = await this.toPrompt(draft, client)
+      if (this.client !== client || this.changingMode || this.modeUnconfirmed) {
+        this.handing.delete(id)
+        this.changed()
+        return
+      }
+      taken = await client.steer(prompt, () => {
         this.finishReply()
-        this.show(draft)
+        if (!draft.shown) this.show(draft)
       })
     } catch (error) {
       if (this.client === client) this.addError(error)
@@ -533,43 +565,24 @@ export class ChatConversation {
     if (option?.category === 'mode' && this.phase_.kind !== 'idle' && this.phase_.kind !== 'working' && !signingInWithSession) {
       if (this.ended) return
       // A model may still be loading. Replace the old choice before restoration can send it.
-      const result = client?.currentSessionId
-        ? client.setConfigOption(id, value).catch((error: unknown) => ({ error }))
-        : undefined
-      this.openingMode = { value, result }
+      const prior = this.openingMode?.result ?? this.restoringMode
+      const pick: OpeningMode = { value, explicit: true }
+      this.openingMode = pick
+      if (client?.currentSessionId) {
+        // Do not overlap permission writes while restoring a session. A superseded pick can be skipped.
+        const apply = async () => {
+          if (prior) await prior.catch(() => undefined)
+          if (this.client !== client || this.openingMode !== pick) return
+          await client.setConfigOption(id, value)
+        }
+        pick.result = apply().catch((error: unknown) => ({ error }))
+      }
       this.changed()
-      await result
+      await pick.result
       return
     }
     if (option?.category === 'mode' && client) {
-      const previousRestriction = this.openingMode
-      const reports = [...this.settingReports]
-      const earlier = reports.length
-      const pick: ModeChange = {
-        value, previous: option.currentValue, sendFrom: this.changingMode?.sendFrom, reports, conflict: false,
-      }
-      this.changingMode = pick
-      // A failed or interrupted restriction must be checked again before Continue.
-      if (this.canRetryMode(value)) this.openingMode = pick
-      this.changed()
-      try {
-        await client.setConfigOption(id, value, (mode) => { if (mode !== value) pick.conflict = true })
-      } catch (error) {
-        // A refused Plan must not discard a pending Manual choice. A disconnect still needs a Plan retry.
-        if (this.openingMode === pick && value === 'plan' && error instanceof AcpRequestError) {
-          this.openingMode = previousRestriction
-        }
-        if (this.changingMode !== pick) return
-        this.changingMode = undefined
-        this.holdQueue()
-        this.addError(error)
-        return
-      }
-      const settled = this.confirmMode(client, id, pick, earlier)
-      // A caller may still be waiting to complete its earlier model change.
-      if (earlier) void settled
-      else await settled
-      return
+      return this.changeMode(client, id, value, option.currentValue)
     }
     try {
       if (client) await this.setOtherOption(client, id, value)
@@ -584,7 +597,55 @@ export class ChatConversation {
     this.changed()
   }
 
-  private async confirmMode(client: AcpClient, id: string, pick: ModeChange, earlier: number): Promise<void> {
+  private async changeMode(client: AcpClient, id: string, value: string, previous: string | boolean, rechecking = false): Promise<void> {
+    const previousRestriction = this.openingMode
+    const reports = [...this.settingReports]
+    const earlier = reports.length
+    const pick: ModeChange = {
+      value, previous, sendFrom: this.changingMode?.sendFrom, reports, conflict: false,
+    }
+    this.changingMode = pick
+    // A failed or interrupted restriction must be checked again before Continue.
+    if (this.canRetryMode(value)) this.openingMode = pick
+    const request = client.setConfigOption(id, value, (mode) => { if (mode !== value) pick.conflict = true })
+    // A later response cannot tell us whether this write took effect before or after it.
+    const report = request.then(() => value, () => undefined)
+    this.settingReports.add(report)
+    this.changed()
+    try {
+      await request
+    } catch (error) {
+      // A refused Plan must not discard a pending Manual choice. A disconnect still needs a Plan retry.
+      if (this.openingMode === pick && value === 'plan' && error instanceof AcpRequestError) {
+        this.openingMode = previousRestriction
+      }
+      if (this.changingMode !== pick) return
+      if (rechecking) this.modeUnconfirmed = true
+      this.holdQueue()
+      this.addError(error)
+      // Even after refusal an older write can still take effect.
+      if (earlier) {
+        void Promise.all(reports).then(() => {
+          if (this.changingMode !== pick) return
+          this.holdQueue()
+          this.changingMode = undefined
+          this.changed()
+        })
+      } else {
+        this.changingMode = undefined
+        this.changed()
+      }
+      return
+    } finally {
+      this.settingReports.delete(report)
+    }
+    const settled = this.confirmMode(client, id, pick, earlier, rechecking)
+    // A caller may still be waiting to complete its earlier request.
+    if (earlier) void settled
+    else await settled
+  }
+
+  private async confirmMode(client: AcpClient, id: string, pick: ModeChange, earlier: number, rechecking: boolean): Promise<void> {
     const { value } = pick
     let repeat = false
     for (const [index, report] of pick.reports.entries()) {
@@ -596,20 +657,25 @@ export class ChatConversation {
     if (this.client !== client) return
     const actual = this.options_.find((item) => item.id === id)
     const selected = actual?.currentValue === value && choicesOf(actual).some((choice) => choice.value === value)
+    if (repeat && rechecking) pick.conflict = true
     if (repeat && selected && !pick.conflict && this.changingMode === pick) {
-      // A restriction picked during a model change can safely be applied again once it settles.
-      await this.setOption(id, value)
+      // A fresh restriction after all competing writes is the only safe basis for sending.
+      const verify = () => this.changeMode(client, id, value, value, true)
+      // With no message, a later choice or a new connection can make the check unnecessary.
+      if (!this.modeUnconfirmed && this.phase_.kind === 'idle' && !this.queue_.length) {
+        pick.recheck = () => { void verify() }
+      } else await verify()
       return
     }
     if ((pick.conflict || !selected) && this.changingMode === pick) {
       // A changed restriction can be checked with a fresh request. Never replay an escalation.
-      const retry = !this.modeUnconfirmed && pick.restriction && actual?.currentValue === pick.restriction &&
+      const retry = !rechecking && !this.modeUnconfirmed && pick.restriction && actual?.currentValue === pick.restriction &&
         choicesOf(actual).some((choice) => choice.value === pick.restriction)
       this.changingMode = undefined
       this.modeUnconfirmed = true
       delete this.wantedSettings.mode
       this.holdQueue()
-      if (retry && pick.restriction) await this.setOption(id, pick.restriction)
+      if (retry && pick.restriction) await this.changeMode(client, id, pick.restriction, pick.restriction, true)
       return
     }
     const confirmed = !pick.conflict && selected
@@ -673,7 +739,7 @@ export class ChatConversation {
     if (this.phase_.kind !== 'interrupted') return
     this.deps.onUsed?.()
     if (this.wasCutOff && !this.modeUnconfirmed) {
-      this.unsent = this.automatic = { text, attachments: [] }
+      this.unsent = this.automatic = this.continuation = { text, attachments: [] }
       this.show(this.unsent)
       this.wasCutOff = false
     }
@@ -733,9 +799,14 @@ export class ChatConversation {
     if (!current()) return
     void this.readQuota()
     const first = this.unsent
-    if (first && this.modeUnconfirmed) {
-      this.unsent = null
-      if (first !== this.automatic) this.queue_ = [{ ...first, id: this.nextDraftId++, isHeld: true }, ...this.queue_]
+    if (first && (this.modeUnconfirmed || this.signInHold)) {
+      this.deferShown(first, true)
+      if (this.signInHold === 'delivery' && first !== this.continuation) {
+        this.addError(getCurrentLocale() === 'ja'
+          ? '送信未確認。再送前に履歴を確認してください。'
+          : 'Delivery unconfirmed. Check the history before resending.')
+      }
+      this.signInHold = undefined
     }
     if (this.unsent) void this.run(this.unsent)
     else {
@@ -912,10 +983,14 @@ export class ChatConversation {
       tried.add(next.category)
       if (next.category === 'mode' && this.openingMode?.result) break
       try {
-        await client.setConfigOption(next.id, next.value)
+        const request = client.setConfigOption(next.id, next.value)
+        if (next.category === 'mode') this.restoringMode = request
+        await request
       } catch (error) {
         if (!(error instanceof AcpRequestError)) throw error
         refused.add(next.category)
+      } finally {
+        if (this.client === client) this.restoringMode = undefined
       }
       // A later pick needs a fresh pass, even for a category already tried.
       if (this.modelPending) return
@@ -941,6 +1016,7 @@ export class ChatConversation {
         this.setPhase({ kind: 'interrupted', message: '' })
         return
       }
+      if (pick.explicit) this.modeUnconfirmed = false
       missing.delete('mode')
       this.wantedSettings.mode = pick.value
       this.openingMode = undefined
@@ -956,6 +1032,7 @@ export class ChatConversation {
 
   private askSignIn(error: AcpAuthRequiredError, stillSignedOut: boolean): void {
     this.given = null
+    if (this.modeUnconfirmed && this.unsent) this.signInHold ??= 'permission'
     this.setPhase({
       kind: 'signIn',
       methods: error.methods,
@@ -1017,6 +1094,12 @@ export class ChatConversation {
       const prompt = await this.toPrompt(draft, client)
       const instructions = owed ? await this.deps.instructions?.() : undefined
       if (this.client !== client) return
+      // Preparing attachments or instructions can yield to another permission choice.
+      if (this.changingMode || this.modeUnconfirmed || this.steered.isHeld) {
+        this.deferShown(draft, this.modeUnconfirmed || !!this.steered.isHeld)
+        this.setPhase({ kind: 'idle' })
+        return
+      }
       if (owed) {
         // After the user's words, which the agents name the conversation after.
         if (instructions) prompt.push({ type: 'text', text: unseen(instructions) })
@@ -1049,6 +1132,7 @@ export class ChatConversation {
     // Some agents answer that nobody is signed in instead of failing.
     if (await this.saysSignedOut(client)) {
       if (this.client !== client) return
+      this.signInHold = 'delivery'
       this.transcript.takeLastReply()
       this.replyText = ''
       this.askSignIn(new AcpAuthRequiredError('', client.signInMethods), false)
@@ -1192,6 +1276,7 @@ export class ChatConversation {
   private leaveClient(): void {
     this.generation += 1
     this.settingReports.clear()
+    this.restoringMode = undefined
     const { client } = this
     this.client = null
     if (this.changingMode || this.changingModel) {
