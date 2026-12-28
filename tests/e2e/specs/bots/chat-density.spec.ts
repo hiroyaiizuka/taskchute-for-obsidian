@@ -36,7 +36,8 @@ test("compact project rows and bot chat tabs grow with the reading font", async 
     await expect(page.locator(".menu-item", { hasText: "Rename" })).toBeVisible()
     await page.keyboard.press("Escape")
   }
-  await tabs.getByRole("button", { name: "New chat", exact: true }).click()
+  await tabs.getByRole("button", { name: "New chat or terminal", exact: true }).click()
+  await page.locator(".menu .menu-item", { hasText: "Claude" }).click()
   await expect(tabs.getByRole("tab")).toHaveCount(2)
   await tabs.getByRole("tab").first().click()
   await expect(view.locator(".ai-chat__reply")).toHaveText("Ready.")
