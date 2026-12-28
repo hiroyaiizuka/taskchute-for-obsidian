@@ -118,12 +118,16 @@ async function record(page: Page) {
   }
 }
 
-async function slash(root: Locator, value: string, setting = "Mode") {
+async function slash(root: Locator, value: string, setting = "Mode", evidence?: string) {
   const input = root.locator("textarea")
   await input.pressSequentially("/" + setting.toLowerCase(), { delay: 100 })
   const rows = root.locator(".ai-chat__slash-row:visible")
   await rows.getByText(setting, { exact: true }).click()
   await root.page().waitForTimeout(700)
+  if (evidence) {
+    await expect(rows.getByText(value, { exact: true })).toBeVisible()
+    await root.screenshot({ path: evidence + ".png" })
+  }
   await rows.getByText(value, { exact: true }).click()
   await expect(input).toHaveValue("")
   await expect(rows).toHaveCount(0)
@@ -348,8 +352,11 @@ const transmit = (message) =>`
   const flag = name => fs.existsSync(path.join(path.dirname(CONFIG), name))
   const model = config.find(option => option.id === "model")
   const connection = flag("track-peer") ? String(fs.readFileSync(log, "utf8").split("\\n").filter(line => line && JSON.parse(line).method === "started").length) : ""
+  const effort = config.find(option => option.id === "effort")
+  const observe = flag("observe-effort")
+  if (flag("initial-low")) effort.currentValue = "low"
   if (flag("saved-opus")) {
-    config.find(option => option.id === "effort").currentValue = "low"
+    effort.currentValue = "low"
     if (flag("restore-sonnet")) model.currentValue = "sonnet"
     if (flag("prefer-exact")) {
       model.options.unshift({ value: "opus[1m]", name: "Opus[1m]" })
@@ -367,11 +374,13 @@ const transmit = (message) =>`
     const { id, method, params } = message
     const setting = method === "session/set_config_option" ? params.configId : ""
     const stage = method === "session/load" ? "load" : method
+    if (observe && setting) trace("write", connection, setting, params.value, model.currentValue, effort.currentValue)
     if (method === "session/prompt") {
       const body = params.prompt.map(block => block.text).join("")
       const safe = ["Continue", "Check the outline", "Review again", "Fresh", "Waiting", "New", "A", "B", "Draft it."].includes(body)
       trace("prompt", mode.currentValue, safe ? body : "unexpected content")
       if (connection) trace("receipt", connection, mode.currentValue, model.currentValue, safe ? body : "unexpected content")
+      if (observe) trace("delivery", connection, mode.currentValue, model.currentValue, effort.currentValue, safe ? body : "unexpected content")
       if (flag("cut-next") && body === "B") {
         await hold("next")
         trace("disconnect", mode.currentValue)
@@ -527,18 +536,33 @@ const transmit = (message) =>`
         return
       }
     }
+    if (setting === "model" && params.value === "other" && flag("deny-other")) {
+      trace("refusal", "other", model.currentValue)
+      send({ id, error: { code: -32602, message: "Model refused" } })
+      return
+    }
+    if (setting === "model" && params.value === "opus" && flag("reset-effort")) {
+      effort.currentValue = "low"
+      if (flag("remove-high")) effort.options = effort.options.filter(item => item.value !== "high")
+    }
     // Freeze the response before a concurrent mode request can mutate the config.
     const mismatch = changing && flag("ignore-opus")
     const result = structuredClone(mismatch ? { configOptions: config } : await answer(message))
+    if (observe && setting) {
+      trace(mismatch ? "unchanged" : "effective", connection, setting, mode.currentValue, model.currentValue, effort.currentValue)
+      if (setting === "model" && params.value === "other" && flag("hold-other")) await hold("other")
+      if (setting === "effort" && model.currentValue === "other" && flag("hold-high")) await hold("high")
+      if (setting === "model" && params.value === "opus" && flag("reopen-manual") && connection === "3") await hold("reselection")
+    }
     if (method === "session/load" && flag("omit-model")) {
       result.configOptions = result.configOptions.filter(option => option.id !== "model")
       trace("missing", "model")
     }
     if (connection && setting === "model") trace(mismatch ? "mismatch" : "model-applied", connection, params.value, model.currentValue)
     const missing = method === "session/load" && flag("no-mode") && !flag("return-mode")
-    if (missing) {
+    if (missing || (setting && flag("reopen-manual") && flag("no-mode") && !flag("release-offer") && !flag("return-mode"))) {
       result.configOptions = result.configOptions.filter(option => option.id !== "mode")
-      trace("missing", "mode")
+      if (missing) trace("missing", "mode")
     }
     if (setting && flag("measure") && !mismatch) trace("applied", params.value, mode.currentValue)
     if (changing) await hold("opus-reply")
@@ -600,8 +624,17 @@ const transmit = (message) =>`
     if (method === "_session/steering") trace("steered", mode.currentValue, result.outcome)
     if (setting && flag("wait-" + setting) && !flag("release-" + setting)) await hold(setting)
     const reported = result.configOptions?.find(option => option.id === "mode")?.currentValue
+    if (observe && result.configOptions) trace("report", connection, setting || stage, reported || "",
+      result.configOptions.find(option => option.id === "model").currentValue,
+      result.configOptions.find(option => option.id === "effort").currentValue)
     trace("response", method, reported || "", setting, mode.currentValue)
     send({ id, result })
+    if ((connection === "3" && setting === "mode" && params.value === "default" && flag("reopen-manual")) ||
+        (connection === "1" && setting === "model" && flag("reopen-normal"))) {
+      await hold("reopen")
+      trace("disconnect", mode.currentValue)
+      process.exit(1)
+    }
     if (missing && flag("offer-mode")) {
       await hold("offer")
       send({ method: "session/update", params: { sessionId: params.sessionId,
@@ -666,6 +699,10 @@ for (const scenario of candidate ? [
   "x3-auto-report", "x3-edits-report", "x3-model-only",
   "x2-alias", "x2-exact", "x2-both", "x2-missing", "x2-refusal", "x2-mismatch",
   ...["notify", "manual"].flatMap(route => ["refusal", "mismatch"].map(result => "x1-" + route + "-" + result)),
+  ...["notify", "manual", "first", "first-picker"].flatMap(route =>
+    ["success", "refusal", "mismatch"].map(result => "y2-" + route + "-" + result)),
+  ...["saved", "model", "effort", "normal"].flatMap(stage =>
+    ["keep", "reset", "invalid"].map(result => "y1-" + stage + "-" + result)),
 ] : ["parent-manual"]) {
   test("Claude " + scenario, async ({ obsidian: { page }, home }) => {
     const file = join(process.env.EVIDENCE!, "timing-" + scenario)
@@ -694,13 +731,18 @@ for (const scenario of candidate ? [
     const x1 = scenario.startsWith("x1-")
     const x2 = scenario.startsWith("x2-")
     const x3 = scenario.startsWith("x3-")
+    const y2 = scenario.startsWith("y2-")
+    const firstMissing = scenario.startsWith("y2-first-")
+    const y1 = scenario.startsWith("y1-")
+    const ordinary = scenario.startsWith("y1-normal-")
+    const savedHigh = ordinary || scenario.startsWith("y1-saved-")
     const w2 = scenario.startsWith("w2-") || x3
-    const w3 = scenario.startsWith("w3-") || x1
+    const w3 = scenario.startsWith("w3-") || x1 || y2
     const effortModel = scenario === "x2-both" || scenario === "x2-exact" ? "opus" : "opus[1m]"
     const wTask = w2 && scenario.endsWith("-task")
     const v1 = scenario.startsWith("v1-") || w2
     const v2 = scenario.startsWith("v2-")
-    const v3 = scenario.startsWith("v3-") || w3 || x2
+    const v3 = scenario.startsWith("v3-") || w3 || x2 || y1
     const vLogin = v2 || wTask || /^v1-(login|task)-/.test(scenario)
     const overlap = scenario.startsWith("s1-model-") || t3
     const recovering = scenario.startsWith("s1-model-restore-") || scenario.startsWith("t3-restore-")
@@ -714,7 +756,8 @@ for (const scenario of candidate ? [
     const lookup = scenario === "q3-lookup"
     const setup = scenario === "p3-setup"
     const signIn = scenario.startsWith("first-login-")
-    const agent = writeFakeAgent(home!, { steers: steer, models: x2 ? [effortModel, "sonnet"] : w1 || w2 || w3 ? ["sonnet", "opus"] : undefined, turns:
+    const models = y1 ? ["sonnet", "other", "opus"] : x2 ? [effortModel, "sonnet"] : w1 || w2 || w3 ? ["sonnet", "opus"] : undefined
+    const agent = writeFakeAgent(home!, { steers: steer, models, turns:
       steer ? [[reply("Working."), "until-stopped", reply("Done.")]]
       : continuing || scenario === "r1-restore" ? [[], [reply("Done.")]]
       : auth || live || /^s[123]-/.test(scenario) || transfer || t3 || scenario === "guard-plan" || u1 || j4 || u2 || v1 || v2 || v3 || w1 ? [[reply("Done.")]]
@@ -731,7 +774,14 @@ for (const scenario of candidate ? [
     const flag = (name: string) => writeFileSync(join(home!, ".fake-claude", name), "1")
     if (firstSend && scenario !== "first-bypass") flag("first-send")
     if (signIn) flag("mock-login")
-    if (w1 || w2 || w3 || x2) flag("track-peer")
+    if (models) flag("track-peer")
+    if (w3 || y1) flag("observe-effort")
+    if (y1) {
+      flag("initial-low")
+      flag(ordinary ? "reopen-normal" : "reopen-manual")
+      if (!scenario.endsWith("-keep")) flag("reset-effort")
+      if (scenario.endsWith("-invalid")) flag("remove-high")
+    }
     if (x2) flag("saved-opus")
     if (edits || j4 || v1 || v2 || v3 || w1) flag("edits")
     if (u1 || j4 || u2 || v1 || v2 || v3 || w1) flag("measure")
@@ -777,7 +827,7 @@ for (const scenario of candidate ? [
       const labels = await pickers.allTextContents()
       const history = events()
       const prompts = history.filter(([type]) => type === "prompt")
-      const queue = (await queued.allTextContents()).map(text => ["Check the outline", "Waiting", "New", "A", "B", "Fresh", "Draft it."].includes(text) ? text : "unexpected content")
+      const queue = (await queued.allTextContents()).map(text => ["Check the outline", "Review again", "Waiting", "New", "A", "B", "Fresh", "Draft it."].includes(text) ? text : "unexpected content")
       snapshots.push({ stage, labels, queue, phase: await phase(), eventCount: history.length, prompts: prompts.length,
         continues: prompts.filter(([, , body]) => body === "Continue").length, answers: agent.answers(), replies: await replies.count() })
     }
@@ -1201,6 +1251,7 @@ for (const scenario of candidate ? [
       expect(agent.messages()).toEqual(expected)
     }
     const receipts = () => events().filter(([kind]) => kind === "receipt").map(row => row.slice(1))
+    const deliveries = () => events().filter(([kind]) => kind === "delivery").map(row => row.slice(1))
     async function checkSkippedContinue() {
       const unknown = scenario === "w1-unknown"
       const warning = pane.locator(".ai-chat__notice", { hasText: "Delivery unconfirmed" })
@@ -1277,12 +1328,24 @@ for (const scenario of candidate ? [
     }
     async function checkPendingModel(prior: string[]) {
       const notification = scenario.includes("-notify-")
-      const peer = notification ? "3" : "4"
+      const peer = notification || firstMissing ? "3" : "4"
+      const firstSlash = y2 && !scenario.includes("-picker-")
       const refusal = scenario.endsWith("-refusal")
       const failed = refusal || scenario.endsWith("-mismatch")
       await expect(model).toContainText("Sonnet")
-      await chooseModel(pane, "Opus")
+      if (y2) {
+        const connected = await page.evaluate(() => {
+          const view = window.app.workspace.getLeavesOfType("taskchute-ai-chat")[0]?.view as
+            { conversation?: { client?: { isRunning: boolean } } }
+          return !!view.conversation?.client?.isRunning
+        })
+        snapshots.push({ stage: "first-choice", connected, firstSlash, peer })
+        expect(connected).toBe(!firstMissing)
+      }
+      if (firstSlash) await slash(pane, "Opus", "Model", file + "-first-menu")
+      else await chooseModel(pane, "Opus")
       await checkpoint("picked-offline", prior, true)
+      await expect(model).toContainText("Opus")
       expect(agent.chosen("model")).toEqual([])
       flag("check-model")
       if (failed) flag(refusal ? "deny-opus" : "ignore-opus")
@@ -1295,6 +1358,7 @@ for (const scenario of candidate ? [
       }
       await held("opus")
       expect(agent.chosen("model")).toEqual(["opus"])
+      expect(events()).toContainEqual(["write", peer, "model", "opus", "sonnet", "high"])
       await checkpoint("before-model", prior)
       flag("release-opus")
       if (!refusal) await held("opus-reply")
@@ -1313,6 +1377,7 @@ for (const scenario of candidate ? [
       if (notification && !failed) await confirmPermission()
       if (refusal) await expect.poll(events).toContainEqual(["refusal", "opus", "sonnet"])
       else await release("model", "opus-reply")
+      if (scenario.endsWith("-mismatch")) expect(events()).toContainEqual(["mismatch", peer, "opus", "sonnet"])
       if (!notification || failed) await confirmPermission()
       await expect(picker).toHaveText("Mode: Manual")
       const drafts = ["Waiting"]
@@ -1325,11 +1390,11 @@ for (const scenario of candidate ? [
         await checkpoint("model-not-applied", prior, true)
         flag("second-pick")
         flag("wait-model")
-        if (x1) await slash(pane, "Opus", "Model")
+        if (x1 || firstSlash) await slash(pane, "Opus", "Model")
         else await chooseModel(pane, "Opus")
         await held("model")
         await sendHeld.click()
-        await checkpoint(x1 ? "slash-applying" : "picker-applying", prior, true)
+        await checkpoint(x1 || firstSlash ? "slash-applying" : "picker-applying", prior, true)
         await release("model")
       }
       await expect.poll(events).toContainEqual(["model-applied", peer, "opus", "opus"])
@@ -1346,6 +1411,96 @@ for (const scenario of candidate ? [
       expect(agent.chosen("model")).toEqual(failed ? ["opus", "opus"] : ["opus"])
       expect(receipts()).toEqual([["1", "auto", "sonnet", prior[0]],
         ...["Fresh", ...drafts].map(body => [peer, "default", "opus", body])])
+      expect(deliveries()).toEqual([["1", "auto", "sonnet", "high", prior[0]],
+        ...["Fresh", ...drafts].map(body => [peer, "default", "opus", "high", body])])
+    }
+    async function checkRecoveryEffort(prior: string[]) {
+      const invalid = scenario.endsWith("-invalid")
+      const blocked = invalid && !savedHigh
+      const effortPending = scenario.startsWith("y1-effort-")
+      const peer = ordinary ? "1" : "3"
+      const permission = ordinary ? "auto" : "default"
+      const immediate = invalid || (ordinary && scenario.endsWith("-reset")) ? "low" : "high"
+      const expected = [["1", "auto", "sonnet", savedHigh ? "high" : "low", prior[0]]]
+      const bodies = () => expected.map(row => row[4])
+      if (ordinary) {
+        await expect.poll(phase).toBe("idle")
+        await send(pane, prior[0])
+        await expect(replies).toHaveText("Done.")
+        await expect.poll(phase).toBe("idle")
+      } else {
+        await held("offer")
+        await model.click()
+        const dialog = page.getByRole("dialog", { name: "Choose AI model" })
+        if (!savedHigh) await dialog.locator('[data-effort="high"]').click()
+        await dialog.locator('[data-model-id="other"]').click()
+        await expect(model).toContainText("High")
+        await checkpoint("waiting-high", prior, true)
+        expect(agent.chosen("model")).toEqual([])
+        flag(savedHigh ? "deny-other" : effortPending ? "hold-high" : "hold-other")
+        flag("release-offer")
+        if (savedHigh) {
+          await expect(pane.locator(".ai-chat__notice", { hasText: "Model refused" })).toBeVisible()
+          expect(events()).toContainEqual(["refusal", "other", "sonnet"])
+        } else await held(effortPending ? "high" : "other")
+        await expect.poll(phase).toBe("idle")
+        await expect(picker).toHaveText(unconfirmed)
+      }
+      expect(deliveries()).toEqual(expected)
+      await slash(pane, "Opus", "Model", file + "-menu")
+      if (!ordinary) {
+        if (!savedHigh) {
+          expect(agent.chosen("model")).toEqual(["other"])
+          flag(effortPending ? "release-high" : "release-other")
+        }
+        await held("reselection")
+        await sendHeld.click()
+        await checkpoint("model-applied", prior, true)
+        await release("model", "reselection")
+        if (blocked) {
+          await expect(pane.locator(".ai-chat__notice", { hasText: "The selected effort is unavailable" })).toBeVisible()
+        } else if (!invalid) {
+          await expect.poll(() => events().some(([kind, id, , , selected, level]) =>
+            kind === "report" && id === peer && selected === "opus" && level === "high")).toBe(true)
+        }
+        await checkpoint("before-permission", prior, true)
+        await pick("Manual")
+        await expect(picker).toHaveText("Mode: Manual")
+      }
+      await held("reopen")
+      await expect(model).toContainText(immediate === "high" ? "Opus · High" : "Opus · Low")
+      await checkpoint("before-fresh", prior, true)
+      await send(pane, "Fresh")
+      await expect.poll(phase).toBe("idle")
+      if (!blocked) expected.push([peer, permission, "opus", immediate, "Fresh"])
+      if (!ordinary) {
+        await expect(queued).toHaveText(blocked ? ["Waiting", "Fresh"] : ["Waiting"])
+        await checkpoint("before-resend", bodies(), true)
+        await sendHeld.click()
+        if (!blocked) {
+          await expect(queued).toHaveCount(0)
+          await expect.poll(phase).toBe("idle")
+          expected.push([peer, permission, "opus", "high", "Waiting"])
+        }
+      }
+      await checkpoint("before-reconnect", bodies(), true)
+      expect(deliveries()).toEqual(expected)
+      flag("return-mode")
+      flag("release-reopen")
+      await expect.poll(phase).toBe("interrupted")
+      await resume()
+      await expect.poll(phase).toBe("idle")
+      await checkpoint("reconnected", bodies(), true)
+      await send(pane, "Review again")
+      if (blocked) {
+        await expect(queued).toHaveCount(3)
+        await sendHeld.click()
+      } else {
+        await expect.poll(phase).toBe("idle")
+        expected.push([ordinary ? "2" : "4", permission, "opus", invalid ? "low" : "high", "Review again"])
+      }
+      await checkpoint("result", bodies(), true)
+      expect(deliveries()).toEqual(expected)
     }
     async function checkEffortModel(prior: string[]) {
       const missing = scenario === "x2-missing"
@@ -1452,8 +1607,8 @@ for (const scenario of candidate ? [
         flag("no-mode")
         await pick("Accept edits")
         await send(pane, "Waiting")
-        for (let n = 1; n <= 2; n++) {
-          if (n === 2 && (scenario === "v3-notify" || scenario.includes("-notify-"))) flag("offer-mode")
+        for (let n = 1; n <= (firstMissing ? 1 : 2); n++) {
+          if (n === 2 && (scenario === "v3-notify" || scenario.includes("-notify-") || y1)) flag("offer-mode")
           await resume()
           await expect.poll(() => events().filter(([kind]) => kind === "missing").length).toBe(n)
           await expect.poll(phase).toBe("interrupted")
@@ -1463,6 +1618,7 @@ for (const scenario of candidate ? [
           await checkpoint("missing-" + n, prior, true)
           expect(agent.chosen("mode")).toEqual(before)
         }
+        if (y1) return checkRecoveryEffort(prior)
         if (w3) return checkPendingModel(prior)
         if (x2) return checkEffortModel(prior)
         await send(pane, "New")
@@ -2720,10 +2876,10 @@ for (const scenario of candidate ? [
     }
     await frame(page)
     await enableAiTasks(page, agent.cli)
-    if (x2 || scenario.startsWith("s1-model-plus-") || scenario.startsWith("t3-plus-") || scenario.startsWith("u2-plus-")) await page.evaluate(({ id, modelId }) => {
+    if (savedHigh || x2 || scenario.startsWith("s1-model-plus-") || scenario.startsWith("t3-plus-") || scenario.startsWith("u2-plus-")) await page.evaluate(({ id, modelId, effort }) => {
       const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
-      plugin.settings.aiTaskAgentDefaults = { claude: { modelId, effort: "automatic" } }
-    }, { id: PLUGIN_ID, modelId: x2 ? "opus" : "sonnet" })
+      plugin.settings.aiTaskAgentDefaults = { claude: { modelId, effort } }
+    }, { id: PLUGIN_ID, modelId: x2 ? "opus" : "sonnet", effort: savedHigh ? "high" : "automatic" })
     if (task) {
       const path = TASK_FOLDER + "/Draft the page.md"
       await createNotes(page, { [path]: ["---", "tags: [task]", 'target_date: "' + await todayKey(page) + '"',
@@ -2740,6 +2896,7 @@ for (const scenario of candidate ? [
     }
     try {
       if (!candidate) return await checkParent()
+      if (ordinary) return await checkRecoveryEffort(["Check the outline"])
       if (w1) return await checkSkippedContinue()
       if (v1 || v2 || v3) return await checkConnectionChange()
       if (u1) return await checkPendingMenu()
