@@ -525,7 +525,10 @@ interface InitialPick {
 export type AiPreparedRunStartOptions = Omit<
   AiRunStartOptions,
   'mode' | 'allowSkipPermissions'
->
+> & {
+  /** The original timer kept running while Obsidian was closed. */
+  recoveringTimer?: boolean
+}
 
 /**
  * Fully validated, immutable input produced before TaskChute changes a task
@@ -1569,6 +1572,7 @@ export class AiTaskManager {
           args: extraArgs,
           prompt,
           sessionId: prepared.resumeSessionId,
+          recoveringTimer: options?.recoveringTimer,
         })
       } else if (terminal) {
         const cliExitFile = record.endsWithProcess ? this.createCliExitFile(record.id) : undefined
@@ -1658,7 +1662,7 @@ export class AiTaskManager {
   /** Opens the conversation of a run. It goes on until the run is stopped. */
   private startChat(
     internal: InternalRun,
-    options: { host: AiTaskHost; args: readonly string[]; prompt: string; sessionId?: string; withInstructions?: boolean },
+    options: { host: AiTaskHost; args: readonly string[]; prompt: string; sessionId?: string; withInstructions?: boolean; recoveringTimer?: boolean },
   ): void {
     const { chat } = this.deps
     if (!chat) throw new Error('Chats are not available')
@@ -1685,7 +1689,7 @@ export class AiTaskManager {
     })
     if (sessionId !== undefined) internal.record.sessionId = sessionId
     internal.chat = conversation
-    internal.resumedChat = sessionId !== undefined
+    internal.resumedChat = sessionId !== undefined && !options.recoveringTimer
     internal.handle = runHandle(conversation, (outcome) => this.handleExit(internal, outcome))
     // Whoever lists the runs hears when one starts or stops waiting for the user.
     let shown = ''

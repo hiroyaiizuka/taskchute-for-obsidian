@@ -1102,7 +1102,7 @@ export class TaskChuteView
     inst: TaskInstance,
     manager: AiTaskManager,
     /** `show`: the user started it, wherever this list is. */
-    options: { suppressAlreadyActive?: boolean; show?: boolean } = {},
+    options: { suppressAlreadyActive?: boolean; show?: boolean; recoveringTimer?: boolean } = {},
     prepared?: PreparedAiRun,
     reservation?: AiTaskStartReservation,
   ): Promise<AiRunRecord | null> {
@@ -1116,7 +1116,7 @@ export class TaskChuteView
     try {
       // instanceId retains the originating task instance for timer/run ownership.
       const record = prepared
-        ? await manager.startPreparedRun(prepared, { instanceId: inst.instanceId }, reservation)
+        ? await manager.startPreparedRun(prepared, { instanceId: inst.instanceId, recoveringTimer: options.recoveringTimer }, reservation)
         : await manager.startRun(file, {
             mode: 'chat',
             allowSkipPermissions: isSkipPermissionsAllowedOnThisDevice(this.app),
@@ -3619,7 +3619,7 @@ export class TaskChuteView
     })
     // ■ may have been pressed meanwhile.
     if (preflight.kind !== 'ready' || !await this.isTimerSaved(row)) return 'not-started'
-    const record = await this.startAiRunWithManager(row, manager, { show: true }, preflight.prepared)
+    const record = await this.startAiRunWithManager(row, manager, { show: true, recoveringTimer: true }, preflight.prepared)
     if (record) record.replyEndedAt ??= cutOff.replyEndedAt
     if (record && cutOff.linkedInstanceId) manager.linkTimer?.(record.id, cutOff.linkedInstanceId)
     return record ? 'started' : 'not-started'
