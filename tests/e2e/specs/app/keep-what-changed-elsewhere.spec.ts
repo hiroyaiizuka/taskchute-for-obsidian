@@ -108,7 +108,7 @@ test.describe("Save a note that changed elsewhere while it was open", () => {
     const goal = page.locator(".goals-view__item", { hasText: "Launch" })
     await goal.click()
     const purpose = page.locator(".goals-view__text--purpose")
-    const latest = page.getByRole("button", { name: "Show the latest" })
+    const latest = page.getByRole("button", { name: "Discard my text and show the latest" })
     await purpose.fill("Teach goal setting")
     const changed = await changeOutside(page, vaultDir, GOAL, "Teach\n", "Sell the course\n")
     await page.locator(".goals-view__text--notes").click()
@@ -341,7 +341,7 @@ test.describe("Save a note that changed elsewhere while it was open", () => {
     await botView(page).locator('[data-tab="home"]').click()
     await botView(page).locator('[data-tab="memo"]').click()
     await expect(memo).toHaveValue("Do small things.")
-    await botView(page).getByRole("button", { name: "Show the latest" }).click()
+    await botView(page).getByRole("button", { name: "Discard my text and show the latest" }).click()
     await expect(memo).toHaveValue("Ask first.")
     await closeStopped(page)
     // Typed, stopped, and taken back by hand.
@@ -352,7 +352,7 @@ test.describe("Save a note that changed elsewhere while it was open", () => {
     await memo.fill("Ask first.")
     await memo.blur()
     await expect(memo).toHaveValue("Ask twice.")
-    await expect(botView(page).getByRole("button", { name: "Show the latest" })).toHaveCount(0)
+    await expect(botView(page).getByRole("button", { name: "Discard my text and show the latest" })).toHaveCount(0)
     await closeStopped(page)
 
     await botView(page).locator('[data-tab="home"]').click()

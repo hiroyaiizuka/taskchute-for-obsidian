@@ -1,3 +1,4 @@
+import { setObsidianLanguage } from '@tests/utils/locale'
 import type { TerminalRunHandle, TerminalRunRequest } from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
 import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { TaskChuteView } from '@/features/core/views/TaskChuteView'
@@ -936,7 +937,321 @@ test('closing the tree before a confirmed choice is delivered cancels its launch
   expect(start).not.toHaveBeenCalled()
 })
 
+const unfinishedList = '## 目的\n\n- 手順\n  ```sh\n  npm run dev\n\n## 達成ライン\n\n30人\n\n## メモ\n\n```sh\nnpm test\n```'
+const repairedList = unfinishedList.replace('npm run dev', 'npm run dev\n  ```')
+
+async function sectionEditor(initial = unfinishedList) {
+  const { app, host, mount, file, folder, note, changed } = goalHost()
+  const other = note('Other')
+  folder.children.push(other)
+  let body = initial
+  let gate: Promise<void> | undefined
+  const process = jest.fn(async (target: TFile, edit: (content: string) => string) => {
+    expect(target).toBe(file)
+    if (gate) await gate
+    body = edit(body)
+    changed(file)
+  })
+  const cachedRead = jest.fn(async (target: TFile) => target === file ? body : '## Purpose\n\nSeparate')
+  Object.assign(app.vault, { cachedRead, process })
+  const view = new GoalsView({ app } as never, host as never)
+  await mount(view)
+  const flush = async () => { for (let i = 0; i < 10; i++) await tick() }
+  const area = (key: string) => view.contentEl.querySelector<HTMLTextAreaElement>('[data-section="' + key + '"]')!
+  const latest = (key: string) => area(key).parentElement!.querySelector<HTMLButtonElement>('.taskchute-show-latest')
+  const select = async (target: TFile) => { view.select(target.path); await flush() }
+  await select(file)
+  jest.mocked(Notice).mockClear()
+  return {
+    area, latest, file, other, select, flush, process, cachedRead,
+    text: () => body,
+    sync: (value: string) => { body = value },
+    delay: () => {
+      let finish!: () => void
+      gate = new Promise<void>(resolve => { finish = resolve })
+      return async () => { finish(); await flush() }
+    },
+    edit: async (key: string, text: string) => {
+      const input = area(key)
+      input.focus()
+      input.value = text
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.blur()
+      await flush()
+    },
+    close: () => GoalsView.prototype.onClose.call(view),
+  }
+}
+
+describe('a goal edit that could change another section', () => {
+  beforeEach(() => setObsidianLanguage('en'))
+
+  test.each(['purpose', 'successLine'] as const)('keeps the draft across goals when a fenced example blocks %s', async key => {
+    const example = '## Purpose\n\nDraft\n\n```md\n## Success line\n\nTen\n```\n'
+    const before = key === 'purpose' ? example + '\n## Success line\n\nThirty\n' : example
+    const s = await sectionEditor(before)
+    await s.edit(key, 'Preview')
+    expect(s.text()).toBe(before)
+    expect(s.area(key).value).toBe('Preview')
+    expect(Notice).toHaveBeenCalledWith(expect.stringContaining('Open the note'), 15000)
+    await s.select(s.other)
+    expect(s.area(key).value).not.toBe('Preview')
+    await s.select(s.file)
+    expect(s.area(key).value).toBe('Preview')
+    expect(s.latest(key)).toBeTruthy()
+    expect(s.text()).toBe(before)
+    expect(Notice).toHaveBeenCalledTimes(1)
+    await s.close()
+  })
+
+  test('checks a fenced example synced just before appending a missing section', async () => {
+    const s = await sectionEditor('## Purpose\n\nDraft\n')
+    const finish = s.delay()
+    await s.edit('successLine', 'Two')
+    const synced = '## Purpose\n\nDraft\n\n```md\n## SuCcEsS LiNe\nOne\n```\n'
+    s.sync(synced)
+    await finish()
+    expect(s.text()).toBe(synced)
+    expect(s.area('successLine').value).toBe('Two')
+    expect(s.latest('successLine')).toBeTruthy()
+    expect(Notice).toHaveBeenCalledTimes(1)
+    expect(Notice).toHaveBeenCalledWith(expect.stringContaining('Open the note'), 15000)
+    await s.close()
+  })
+
+  test.each([
+    ['unclosed list', unfinishedList, 'purpose', 'Preview'],
+    ['one sentence', unfinishedList, 'purpose', unfinishedList.slice('## 目的\n\n'.length).replace('手順', '更新')],
+    ['hidden success line', unfinishedList, 'successLine', 'Two'],
+    ['hidden notes', unfinishedList, 'notes', 'Saturday'],
+    ['nested names', '- ```\n  ```\n# Purpose\n- ```\n  ```\n### Purpose\n\nBuild\n\n## Notes\n\nFriday\n', 'purpose', 'Preview'],
+    ['nested names without code', '# Purpose\nx\n### Purpose\nBuild\n## Notes\nFriday', 'purpose', 'Preview'],
+    ['deeper notes', '# 目的\r\nBuild\r\n## メモ\r\nFriday', 'purpose', ''],
+    ['mixed levels', '## Notes\n```\n```x```\n# Purpose\nBuild\n```', 'notes', 'Preview'],
+    ['empty success line', '---\nstatus: todo\n---\n### Success line\n```npm run dev\nplain\n``` `end`\n# メモ\n```\n* ```\n  #tag\n  ```', 'successLine', ''],
+    ['mixed lengths', '## Purpose\n\n````a```b````\n\n## Success line\n\n```npm run dev```\n```\nrun\n``` ここまで\n\n## Notes\n\nFriday', 'successLine', 'Two'],
+  ])('keeps the original note and the typed value for %s', async (_, before, key, value) => {
+    const s = await sectionEditor(before)
+    await s.edit(key, value)
+    expect(s.text()).toBe(before)
+    expect(Notice).toHaveBeenCalledTimes(1)
+    expect(Notice).toHaveBeenCalledWith(expect.stringContaining('Open the note'), 15000)
+    expect(s.area(key).value).toBe(value)
+    expect(s.latest(key)?.textContent).toBe('Discard my text and show the latest')
+    await s.close()
+  })
+
+  test.each([true, false])('returns before the delayed save completes: %s', async early => {
+    const s = await sectionEditor()
+    const finish = s.delay()
+    await s.edit('purpose', 'Preview')
+    expect(s.process).toHaveBeenCalledTimes(1)
+    await s.select(s.other)
+    expect(s.area('purpose').value).toBe('Separate')
+    if (!early) await finish()
+    await s.select(s.file)
+    expect(s.area('purpose').value).toBe('Preview')
+    if (early) await finish()
+    expect(s.area('purpose').value).toBe('Preview')
+    expect(s.latest('purpose')).toBeTruthy()
+    expect(s.area('successLine').value).toBe('')
+    expect(s.text()).toBe(unfinishedList)
+    expect(Notice).toHaveBeenCalledTimes(1)
+    await s.close()
+  })
+
+  test('keeps two refused fields separate across selection and rename', async () => {
+    const s = await sectionEditor()
+    const finish = s.delay()
+    await s.edit('purpose', 'Preview')
+    await s.edit('successLine', 'Two')
+    await finish()
+    expect(Notice).toHaveBeenCalledTimes(2)
+    await s.select(s.other)
+    expect(s.area('purpose').value).toBe('Separate')
+    expect(s.area('successLine').value).toBe('')
+    Object.assign(s.file, { path: 'Goals/Atlas.md', basename: 'Atlas' })
+    await s.select(s.file)
+    expect(s.area('purpose').value).toBe('Preview')
+    expect(s.area('successLine').value).toBe('Two')
+    s.latest('successLine')!.click()
+    await s.flush()
+    expect(s.area('successLine').value).toBe('')
+    expect(s.area('purpose').value).toBe('Preview')
+    expect(s.text()).toBe(unfinishedList)
+    await s.close()
+  })
+
+  test('does not write or warn again when the original value is restored', async () => {
+    const s = await sectionEditor()
+    const shown = s.area('purpose').value
+    await s.edit('purpose', 'Preview')
+    expect(s.latest('purpose')).toBeTruthy()
+    await s.edit('purpose', shown)
+    expect(s.process).toHaveBeenCalledTimes(1)
+    expect(Notice).toHaveBeenCalledTimes(1)
+    expect(s.latest('purpose')).toBeNull()
+    await s.select(s.other)
+    await s.select(s.file)
+    expect(s.area('purpose').value).toBe(shown)
+    expect(s.text()).toBe(unfinishedList)
+    await s.close()
+  })
+
+  test.each([false, true])('takes back a conflicting edit without writing (read fails: %s)', async failRead => {
+    const before = '## Purpose\n\nBuild\n\n## Success line\n\n30 students\n'
+    const synced = before.replace('30 students', '40 students')
+    const s = await sectionEditor(before)
+    const success = s.area('successLine')
+    success.focus()
+    success.value = '50 students'
+    s.sync(synced)
+    s.area('purpose').focus()
+    await s.flush()
+    expect(success.value).toBe('50 students')
+    expect(s.latest('successLine')).toBeTruthy()
+    const failure = new Error('Read failed')
+    const log = jest.spyOn(console, 'error')
+    if (failRead) s.cachedRead.mockRejectedValueOnce(failure)
+    success.focus()
+    success.value = '30 students'
+    s.area('purpose').focus()
+    await s.flush()
+    expect(s.process).toHaveBeenCalledTimes(1)
+    expect(s.text()).toBe(synced)
+    expect(s.area('purpose').value).toBe('Build')
+    const expected = failRead ? '30 students' : '40 students'
+    expect(s.area('successLine').value).toBe(expected)
+    expect(!!s.latest('successLine')).toBe(failRead)
+    expect(Notice).toHaveBeenCalledTimes(failRead ? 2 : 1)
+    await s.select(s.other)
+    await s.select(s.file)
+    expect(s.area('successLine').value).toBe(expected)
+    expect(!!s.latest('successLine')).toBe(failRead)
+    if (failRead) {
+      expect(Notice).toHaveBeenLastCalledWith('Could not save the goal.')
+      expect(log).toHaveBeenCalledWith('[Goals] Could not save the goal', failure)
+      s.latest('successLine')!.click()
+      await s.flush()
+      expect(s.area('successLine').value).toBe('40 students')
+      expect(s.latest('successLine')).toBeNull()
+      expect(s.text()).toBe(synced)
+    }
+    await s.close()
+  })
+
+  test.each([true, false])('a failed write keeps the latest input and button across goals only with a prior draft (%s)', async draft => {
+    const s = await sectionEditor()
+    const shown = s.area('purpose').value
+    if (draft) await s.edit('purpose', 'Preview')
+    const failure = new Error('Write failed')
+    const log = jest.spyOn(console, 'error')
+    s.process.mockRejectedValueOnce(failure)
+    await s.edit('purpose', 'Preview 2')
+    expect(log).toHaveBeenCalledWith('[Goals] Could not save the goal', failure)
+    expect(Notice).toHaveBeenCalledTimes(draft ? 2 : 1)
+    expect(Notice).toHaveBeenLastCalledWith('Could not save the goal.')
+    expect(s.text()).toBe(unfinishedList)
+    expect(s.area('purpose').value).toBe(draft ? 'Preview 2' : shown)
+    expect(!!s.latest('purpose')).toBe(draft)
+    await s.select(s.other)
+    await s.select(s.file)
+    expect(s.area('purpose').value).toBe(draft ? 'Preview 2' : shown)
+    expect(!!s.latest('purpose')).toBe(draft)
+    await s.close()
+  })
+
+  test('discard also cancels a second edit queued on the old panel', async () => {
+    const s = await sectionEditor()
+    const shown = s.area('purpose').value
+    await s.edit('purpose', 'Preview')
+    const finish = s.delay()
+    await s.edit('purpose', 'Retry')
+    await s.edit('purpose', 'Queued')
+    expect(s.process).toHaveBeenCalledTimes(2)
+    s.latest('purpose')!.click()
+    await finish()
+    await s.select(s.other)
+    await s.select(s.file)
+    expect(s.area('purpose').value).toBe(shown)
+    expect(s.latest('purpose')).toBeNull()
+    expect(Notice).toHaveBeenCalledTimes(1)
+    expect(s.text()).toBe(unfinishedList)
+    await s.close()
+  })
+
+  test('a successful save clears the draft after returning before it finishes', async () => {
+    jest.useFakeTimers()
+    try {
+      const s = await sectionEditor('## Purpose\n\nBuild\n')
+      const finish = s.delay()
+      await s.edit('purpose', 'Preview')
+      await s.select(s.other)
+      await s.select(s.file)
+      expect(s.area('purpose').value).toBe('Preview')
+      await finish()
+      await jest.advanceTimersByTimeAsync(300)
+      expect(s.text()).toBe('## Purpose\n\nPreview\n')
+      expect(s.area('purpose').value).toBe('Preview')
+      expect(s.latest('purpose')).toBeNull()
+      expect(Notice).not.toHaveBeenCalled()
+      await s.close()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  test('does not resurrect discarded text after a delayed retry', async () => {
+    const s = await sectionEditor()
+    await s.edit('purpose', 'Preview')
+    const finish = s.delay()
+    await s.edit('purpose', 'Retry')
+    await s.select(s.other)
+    await s.select(s.file)
+    expect(s.latest('purpose')).toBeTruthy()
+    s.latest('purpose')!.click()
+    await finish()
+    await s.select(s.other)
+    await s.select(s.file)
+    expect(s.latest('purpose')).toBeNull()
+    expect(s.area('purpose').value).toBe(unfinishedList.slice('## 目的\n\n'.length))
+    expect(s.text()).toBe(unfinishedList)
+    await s.close()
+  })
+
+  test('protects a synced repair until the user discards and re-enters the edit', async () => {
+    const s = await sectionEditor()
+    await s.edit('purpose', 'Preview')
+    s.sync(repairedList)
+    await s.select(s.other)
+    await s.select(s.file)
+    await s.edit('purpose', 'Retry')
+    expect(s.text()).toBe(repairedList)
+    expect(s.area('purpose').value).toBe('Retry')
+    expect(Notice).toHaveBeenLastCalledWith(expect.stringContaining('changed elsewhere'))
+    s.latest('purpose')!.click()
+    await s.flush()
+    await s.select(s.other)
+    await s.select(s.file)
+    expect(s.latest('purpose')).toBeNull()
+    expect(s.area('purpose').value).toBe('- 手順\n  ```sh\n  npm run dev\n  ```')
+    await s.edit('purpose', 'Preview')
+    expect(s.text()).toBe('## 目的\n\nPreview\n\n## 達成ライン\n\n30人\n\n## メモ\n\n```sh\nnpm test\n```')
+    await s.select(s.other)
+    await s.select(s.file)
+    expect(['purpose', 'successLine', 'notes'].map(key => s.area(key).value)).toEqual(['Preview', '30人', '```sh\nnpm test\n```'])
+    await s.close()
+  })
+})
+
+const budgetNote = '### 目的\n1. ```md\n   ```\n  ~~~npm run dev~~~\n   `````\n## Budget\n  ~~~'
 test.each([
+  ['purpose', '- build\n  ```sh\n\tnpm ci\n\n\tnpm run build\n  ```', 'One demo', 'Friday', true],
+  ['purpose', '- run\n  ```sh\nnpm ci\n\n# build\nnpm run build\n  ```', 'One demo', 'Friday', true],
+  ['purpose', budgetNote, '', '', false],
+  ['purpose', 'Build\n- ```sh\n  npm run dev\n  ```', 'One demo', 'Friday', true],
+  ['purpose', '- run\n  ```sh\nnpm run dev\n  ```', 'One demo', 'Friday', true],
+  ['purpose', '- ```sh\n  make\n  ```\n\n```md\n## c\n```', 'One demo', 'Friday', false],
   ['purpose', '```\nrun\n``` ここまで', 'One demo', 'Friday', false],
   ['purpose', '```\n```x```\n## c\n```', 'One demo', 'Friday', false],
   ['purpose', '```x```\n```\n# c\n```', 'One demo', '```', true],
@@ -944,7 +1259,8 @@ test.each([
 ] as const)('blurring %s with purpose "%s" (success line: %s)', async (key, purpose, successLine, notes, saved) => {
   const { app, host, mount } = goalHost()
   const note = (text: string) => ['## Purpose', '', text, '', '## Success line', '', successLine, '', '## Notes', '', notes, ''].join('\n')
-  let body = note(purpose)
+  const before = purpose === budgetNote ? budgetNote : note(purpose)
+  let body = before
   Object.assign(app.vault, {
     cachedRead: async () => body,
     process: async (_file: TFile, edit: (text: string) => string) => { body = edit(body) },
@@ -953,16 +1269,15 @@ test.each([
   await mount(view)
   jest.mocked(Notice).mockClear()
   const area = view.contentEl.querySelector<HTMLTextAreaElement>(`[data-section="${key}"]`)!
-  const shown = area.value
   area.focus()
   area.value = 'Preview'
   area.dispatchEvent(new Event('input', { bubbles: true }))
   area.blur()
   for (let i = 0; i < 6; i++) await tick()
   expect(Notice).toHaveBeenCalledTimes(saved ? 0 : 1)
-  if (!saved) expect(Notice).toHaveBeenCalledWith('Could not save the goal.')
-  expect(body).toBe(note(saved ? 'Preview' : purpose))
-  expect(area.value).toBe(saved ? 'Preview' : shown)
+  if (!saved) expect(Notice).toHaveBeenCalledWith(expect.stringContaining('Open the note'), 15000)
+  expect(body).toBe(saved ? note('Preview') : before)
+  expect(area.value).toBe('Preview')
   await GoalsView.prototype.onClose.call(view)
   if (saved) {
     const reopened = new GoalsView({ app } as never, host as never)
@@ -970,6 +1285,75 @@ test.each([
     const fields = reopened.contentEl.querySelectorAll<HTMLTextAreaElement>('textarea[data-section]')
     expect(Array.from(fields, field => field.value)).toEqual(['Preview', successLine, notes])
     await GoalsView.prototype.onClose.call(reopened)
+  }
+})
+
+test.each(['same panel', 'after returning', 'return only', 'two open panels'])('brainstorm waits for queued purpose edits: %s', async route => {
+  jest.useFakeTimers()
+  try {
+    const { app, host, mount, file, folder, note, changed } = goalHost()
+    const other = note('Other')
+    folder.children.push(other)
+    Object.assign(file, { stat: { mtime: 1 } })
+    let body = '## Purpose\n\nOriginal\n'
+    const writes: Array<() => void> = []
+    Object.assign(app.vault, {
+      cachedRead: async (target: TFile) => target === file ? body : '## Purpose\n\nOther\n',
+      process: async (_file: TFile, edit: (text: string) => string) => {
+        await new Promise<void>(resolve => { writes.push(resolve) })
+        const next = edit(body)
+        if (body !== next) {
+          body = next
+          file.stat.mtime++
+          changed(file)
+        }
+      },
+    })
+    const started: string[] = []
+    jest.spyOn(sessions, 'startGoalSession').mockImplementation(async () => { started.push(body); return null })
+    const view = new GoalsView({ app } as never, host as never)
+    await mount(view)
+    const first = route === 'two open panels' ? new GoalsView({ app } as never, host as never) : view
+    if (first !== view) await mount(first)
+    const flush = () => jest.advanceTimersByTimeAsync(0)
+    const edit = async (value: string, panel = view) => {
+      const area = panel.contentEl.querySelector<HTMLTextAreaElement>('[data-section="purpose"]')!
+      area.focus()
+      area.value = value
+      button('.goals-view__brainstorm').focus()
+      await flush()
+    }
+    jest.mocked(Notice).mockClear()
+    await edit('A', first)
+    if (route === 'after returning' || route === 'return only') {
+      view.select(other.path)
+      await flush()
+      view.select(file.path)
+      await flush()
+    }
+    const latest = route === 'return only' ? 'A' : route === 'same panel' ? 'B' : 'C'
+    if (route !== 'return only') await edit(latest)
+    button('.goals-view__brainstorm').click()
+    await flush()
+    aiRow('antigravity').click()
+    await flush()
+    expect(started).toEqual([])
+    while (writes.length) {
+      writes.shift()!()
+      await flush()
+    }
+    expect(body).toBe('## Purpose\n\n' + latest + '\n')
+    if (route === 'return only') {
+      expect(started).toEqual([])
+      expect(Notice).toHaveBeenCalledTimes(1)
+    } else {
+      expect(started).toEqual([body])
+      expect(Notice).not.toHaveBeenCalled()
+    }
+    if (first !== view) await GoalsView.prototype.onClose.call(first)
+    await GoalsView.prototype.onClose.call(view)
+  } finally {
+    jest.useRealTimers()
   }
 })
 

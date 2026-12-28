@@ -11,7 +11,7 @@ export const en = {
     expand: "Expand",
     collapse: "Collapse",
     changedElsewhere: "This was changed elsewhere, so nothing was saved. What you wrote is still here. Copy it, then open this again to see the latest.",
-    showLatest: "Show the latest",
+    showLatest: "Discard my text and show the latest",
   },
   settings: {
     heading: "TaskChute file paths",
@@ -1665,6 +1665,7 @@ export const en = {
       created: 'Created the goal "{name}".',
       createFailed: "Could not create the goal.",
       parentFailed: "Could not change the parent goal.",
+      unsafeSection: "This edit could change another section, so it was not saved. Your text is still in this field. Copy it, then choose “{openNote}” from the menu and fix the headings and code fences. Click “{discard}” and enter your text again.",
       editFailed: "Could not save the goal.",
       projectsFailed: "Saved the goal, but could not change all of its projects.",
       saved: "Saved.",

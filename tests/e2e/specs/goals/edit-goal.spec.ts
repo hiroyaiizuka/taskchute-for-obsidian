@@ -164,10 +164,106 @@ test("editing the purpose preserves every section after code on one line", async
   await checkFields(replacement)
 })
 
-function takeExpectedErrors(errors: string[], expected: RegExp): void {
-  expect(errors).toEqual([expect.stringMatching(expected)])
-  errors.splice(0)
-}
+test("editing a purpose with fenced code in a list keeps the following sections", async ({ obsidian }) => {
+  const { page } = obsidian
+  await setGoals(page)
+  const path = `${GOALS}/Map.md`
+  const original = "Atlas needs a map.\n- ```sh\n  npm run dev\n  ```"
+  const compass = `${GOALS}/Compass.md`
+  const flushLeft = "- run\n  ```sh\nnpm ci\n\n# build\nnpm run build\n  ```"
+  const note = (purpose: string, success = "Three trails marked") => [
+    "---", "status: todo", "---",
+    "## Purpose", "", purpose, "",
+    "## Success line", "", success, "",
+    "## Notes", "", "Start at the bridge", "",
+    "## References", "", "Trail guide", "",
+  ]
+  await createNotes(page, {
+    [path]: note(original),
+    [compass]: note(flushLeft),
+  })
+  await openGoalScreen(page)
+  const map = page.locator(".goals-view__item", { hasText: "Map" })
+  await map.click()
+  const detail = page.locator(`.goals-view__detail-body[data-goal-path="${path}"]`)
+  const purpose = detail.locator(".goals-view__text--purpose")
+  const success = detail.locator(".goals-view__text--successLine")
+  const notes = detail.locator(".goals-view__text--notes")
+  const check = expect.configure({ soft: true, timeout: 3000 })
+  await check(purpose).toHaveValue(original)
+  await purpose.selectText()
+  await purpose.press("ArrowLeft")
+  await purpose.pressSequentially("Team ")
+  await success.click()
+  await check.poll(() => readNote(page, path)).toBe(note("Team " + original).join("\n"))
+  await check(purpose).toHaveValue("Team " + original)
+
+  const replacement = "Mark the path to the lake."
+  await purpose.fill(replacement)
+  await success.click()
+  await check.poll(() => readNote(page, path)).toBe(note(replacement).join("\n"))
+  await success.fill("Four trails marked")
+  await notes.click()
+  await check.poll(() => readNote(page, path)).toBe(note(replacement, "Four trails marked").join("\n"))
+
+  await page.locator(".goals-view__item", { hasText: "Compass" }).click()
+  await expect(page.locator(".goals-view__name")).toHaveValue("Compass")
+  const other = page.locator(`.goals-view__detail-body[data-goal-path="${compass}"]`)
+  await check(other.locator(".goals-view__text--purpose")).toHaveValue(flushLeft)
+  await other.locator(".goals-view__text--purpose").fill("Check north.")
+  await other.locator(".goals-view__text--successLine").click()
+  await check.poll(() => readNote(page, compass)).toBe(note("Check north.").join("\n"))
+  await map.click()
+  await expect(purpose).toHaveValue(replacement)
+  await expect(success).toHaveValue("Four trails marked")
+  await expect(notes).toHaveValue("Start at the bridge")
+  await page.locator(".goals-view__item", { hasText: "Compass" }).click()
+  await expect(other.locator(".goals-view__text--purpose")).toHaveValue("Check north.")
+  await expect(other.locator(".goals-view__text--successLine")).toHaveValue("Three trails marked")
+  await expect(other.locator(".goals-view__text--notes")).toHaveValue("Start at the bridge")
+})
+
+test("an unfinished list keeps my edit until I discard it and fix the note", async ({ obsidian }) => {
+  const { page } = obsidian
+  await setGoals(page)
+  const path = GOALS + "/Map.md"
+  const note = (purpose: string) => [
+    "---", "status: todo", "---", "## 目的", "", purpose, "", "## 達成ライン", "", "30人",
+    "", "## メモ", "", "```sh", "npm test", "```",
+  ]
+  const start = "- 手順\n  ```sh\n  npm run dev"
+  const original = note(start)
+  await createNotes(page, { [path]: original, [GOALS + "/Other.md"]: ["---", "status: todo", "---", "## Purpose", "", "Separate"] })
+  await openGoalScreen(page)
+  const map = page.locator(".goals-view__item", { hasText: "Map" })
+  const purpose = page.locator(".goals-view__text--purpose")
+  const discard = page.getByRole("button", { name: "Discard my text and show the latest" })
+  await map.click()
+  await expect(purpose).toHaveValue(original.slice(5).join("\n"))
+  await purpose.fill("Preview")
+  await purpose.blur()
+  await expect(page.locator(".notice", { hasText: "another section" })).toBeVisible()
+  expect(await readNote(page, path)).toBe(original.join("\n"))
+  await expect(purpose).toHaveValue("Preview")
+  await page.locator(".goals-view__item", { hasText: "Other" }).click()
+  await expect(purpose).toHaveValue("Separate")
+  await map.click()
+  await expect(purpose).toHaveValue("Preview")
+  const fixed = start + "\n  ```"
+  await page.evaluate(async ([target, content]) => {
+    const vault = window.app.vault as unknown as {
+      getAbstractFileByPath(path: string): unknown
+      modify(file: unknown, data: string): Promise<void>
+    }
+    await vault.modify(vault.getAbstractFileByPath(target), content)
+  }, [path, note(fixed).join("\n")] as const)
+  await discard.click()
+  await expect(purpose).toHaveValue(fixed)
+  await purpose.fill("Preview")
+  await purpose.blur()
+  await expect.poll(() => readNote(page, path)).toBe(note("Preview").join("\n"))
+  await expect(discard).toHaveCount(0)
+})
 
 test("editing a purpose keeps later sections or warns when the fence has no clear end", async ({ obsidian }) => {
   const { page } = obsidian
@@ -185,6 +281,7 @@ test("editing a purpose keeps later sections or warns when the fence has no clea
     [`${GOALS}/Trail.md`, "```x```\n```\n# c\n```", "```"],
   ]
   const ambiguous = [
+    { path: `${GOALS}/Example.md`, field: "purpose", lines: note("Draft\n\n```md\n## Success line\n\nOne route\n```") },
     { path: draft, field: "purpose", lines: note("```\nnpm run dev\n``` ここまで") },
     { path: `${GOALS}/Sketch.md`, field: "purpose", lines: note("```\n```x```\n## c\n```") },
     { path: `${GOALS}/Route.md`, field: "successLine", lines: note("```npm run dev```", "Friday", "```\nrun\n``` ここまで") },
@@ -200,7 +297,7 @@ test("editing a purpose keeps later sections or warns when the fence has no clea
   }
   const purpose = page.locator(".goals-view__text--purpose")
   const check = expect.configure({ soft: true, timeout: 3000 })
-  const failure = page.locator(".notice", { hasText: "Could not save the goal." })
+  const failure = page.locator(".notice", { hasText: "another section" })
   for (const [path, , notes] of editable) {
     await open(path)
     await purpose.fill("Draw a map")
@@ -216,18 +313,21 @@ test("editing a purpose keeps later sections or warns when the fence has no clea
 
   for (const { path, field, lines } of ambiguous) {
     await open(path)
-    await expect(failure).toHaveCount(0, { timeout: 15000 })
+    await expect(failure).toHaveCount(0)
     expect(obsidian.errors).toEqual([])
     const input = page.locator(`.goals-view__text--${field}`)
     await input.fill("Trace a path")
     await input.blur()
     await check(failure).toHaveCount(1)
     await check(failure).toBeVisible()
-    takeExpectedErrors(obsidian.errors, /^\[error\] \[Goals\] Could not save the goal(?:\s|$)/)
+    await check(failure).toContainText("Open the note")
+    await failure.click()
+    await check(input).toHaveValue("Trace a path")
     const original = lines.join("\n")
     check(await readNote(page, path)).toBe(original)
     await open(guide)
     await open(path)
+    await check(input).toHaveValue("Trace a path")
     check(await readNote(page, path)).toBe(original)
   }
 })

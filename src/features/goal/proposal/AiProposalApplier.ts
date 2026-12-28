@@ -1,3 +1,4 @@
+import { ChangedElsewhereError } from '@/utils/changedElsewhere'
 import type { App, TFile } from 'obsidian'
 import type { CreateTaskFileOptions } from '@/features/core/services/TaskCreationService'
 import { replaceBody } from '@/features/project/instructions/ProjectInstructionsStore'
@@ -7,6 +8,18 @@ import { PURPOSE_HEADINGS, SUCCESS_LINE_HEADINGS } from '../GoalPath'
 import { endsInOpenFence, fencedLines, headingLines } from '../MarkdownHeadings'
 import { AI_PROPOSAL_UPDATE_KEYS, type AiProposal, type AiProposalUpdateKey } from './AiProposal'
 import { StaleTargetError, type FileSnapshot } from './proposalDiff'
+
+export class GoalBoundaryError extends ChangedElsewhereError {
+  constructor() { super('Ambiguous goal section boundary') }
+}
+
+const notesHeadings = ['メモ', 'notes']
+const namedSections = [...PURPOSE_HEADINGS, ...SUCCESS_LINE_HEADINGS, ...notesHeadings]
+
+function possibleHeadings(lines: string[]) {
+  // Legacy includes both the original and flat readings.
+  return [...headingLines(lines), ...headingLines(lines, 'legacy'), ...headingLines(lines, 'strict')]
+}
 
 type ApplierApp = Pick<App, 'vault' | 'metadataCache' | 'fileManager'>
 
@@ -95,7 +108,11 @@ export function replaceSection(content: string, names: readonly string[], fallba
   const ambiguous = headingLines(lines, 'legacy').some(h => !start || h.index < start.index
     ? wanted.includes(h.text.toLowerCase())
     : h.index > start.index && h.index < to && boundary(h)) || headingLines(section, 'legacy').some(boundary)
-  if (ambiguous || (!start && endsInOpenFence(lines))) throw new Error('Ambiguous goal section boundary')
+  const crosses = start && possibleHeadings(lines).some(h => h.index > start.index && h.index < to && h.level === start.level)
+  // Even a closed code example can contain a section the author meant to keep.
+  const protectedNames = start ? namedSections : wanted
+  const hidden = headingLines(start ? section : lines, 'raw').some(h => protectedNames.includes(h.text.toLowerCase()))
+  if (ambiguous || crosses || hidden || (!start && endsInOpenFence(lines))) throw new GoalBoundaryError()
   if (!start) return `${content.replace(/\n*$/, '\n')}\n## ${fallback}\n\n${text}\n`
   lines.splice(start.index + 1, to - start.index - 1, '', text, '')
   return lines.join('\n')
@@ -111,6 +128,9 @@ function appendLog(content: string, notesHeading: string, lines: string): string
   const last = headingLines(content.split('\n')).pop()?.text.toLowerCase()
   const sections = [...PURPOSE_HEADINGS, ...SUCCESS_LINE_HEADINGS].map((name) => name.toLowerCase())
   const heading = last !== undefined && sections.includes(last) ? `\n## ${notesHeading}\n` : ''
+  if (heading && possibleHeadings(content.split('\n')).some(h => notesHeadings.includes(h.text.toLowerCase()))) {
+    throw new GoalBoundaryError()
+  }
   return `${content.replace(/\n*$/, '\n')}${heading}\n${lines}\n`
 }
 

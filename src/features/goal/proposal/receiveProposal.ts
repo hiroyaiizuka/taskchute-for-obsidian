@@ -3,7 +3,7 @@ import { t } from '@/i18n'
 import { formatDate } from '@/utils/date'
 import { PURPOSE_HEADINGS, SUCCESS_LINE_HEADINGS } from '../GoalPath'
 import { AI_PROPOSAL_UPDATE_KEYS, parseAiProposal, type AiProposal, type AiProposalUpdate } from './AiProposal'
-import { applyAiProposal, type AiProposalApplierDeps, type AiProposalApplyResult } from './AiProposalApplier'
+import { applyAiProposal, replaceSection, GoalBoundaryError, type AiProposalApplierDeps, type AiProposalApplyResult } from './AiProposalApplier'
 import { ProjectUpdateConfirmModal, type ProjectUpdateApproval, type ProjectUpdateConfirmRequest } from './ProjectUpdateConfirmModal'
 import {
   assertInstructionsFile, captureFileSnapshot, extractGoalSection, extractNoteBody, InstructionsNotReplaceableError, StaleTargetError, verifyFileSnapshot,
@@ -241,12 +241,29 @@ export async function receiveProposal(
   const goal = kind === 'goal' && hasUpdates && !deps.approvedGoal
     ? await splitGoalUpdate(deps.app, target, kept.update ?? {}) : undefined
   const review = goal ? Object.keys(goal.replacing).length > 0 : kind === 'project' && hasUpdates
+  let unsafePair = false
   const result = await applyAiProposal({
     ...applier,
     // Text typed since the read above must not be replaced without a review.
-    checkGoalContent: goal && (raw => { if (replacesGoalText(raw, goal.blank)) throw new StaleTargetError(target.path) }),
+    checkGoalContent: goal && (raw => {
+      if (replacesGoalText(raw, goal.blank)) throw new StaleTargetError(target.path)
+      // Filling a blank can put a new heading inside the section awaiting review.
+      if (!review) return
+      try {
+        let next = raw
+        for (const part of [goal.blank, goal.replacing]) {
+          for (const field of GOAL_FIELDS) {
+            const value = part[field]
+            if (value) next = replaceSection(next, GOAL_HEADINGS[field], deps.headings[field], value)
+          }
+        }
+      } catch (error) {
+        unsafePair = error instanceof GoalBoundaryError
+        throw error
+      }
+    }),
   }, goal ? { ...kept, update: goal.blank } : review ? { ...kept, update: undefined } : kept, target)
-  if (review && deps.isActive?.() !== false) {
+  if (review && !unsafePair && deps.isActive?.() !== false) {
     try {
       await deps.beforeReview?.(result)
       const changes = goal ? await goalChanges(deps, kept, goal.replacing, target, applier)

@@ -1,4 +1,5 @@
 import { ChangedElsewhereError, changedElsewhereText, settleEdit } from '@/utils/changedElsewhere'
+import { GoalBoundaryError } from '../proposal/AiProposalApplier'
 import { dropUnsavedText, keepUnsavedText, unsavedText } from '@/ui/components/unsavedText'
 import { chatScreenChanged, type ChatScope } from '@/features/ai-task/chat/chatScreen'
 import { viewIconId } from '@/ui/viewIcons'
@@ -17,6 +18,7 @@ import { aiPickerWithin, deferPickerRedraw, pickAiLaunch } from './AiLaunchPicke
 import { capturePickedReferences } from '../pickedReferences'
 import { notifyPickChanged } from '../pickedLaunchSupport'
 import { startGoalSession } from '../goalSession'
+import { GoalSectionEdits } from './GoalSectionEdits'
 import { renderGoalDetail } from './GoalDetailPanel'
 import { goalNoteCandidates } from '@/ui/task/aiTaskLinkCandidates'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
@@ -487,8 +489,7 @@ export class GoalsView extends ItemView {
     let pendingPath: string | undefined
     const saves = new Set<Promise<void>>()
     const sections = readGoalSections(content)
-    /** Fields whose unsaved text was given up: a save still on its way must not bring it back. */
-    const givenUp = new Set<GoalSectionKey>()
+    const edits = new Map<GoalSectionKey, GoalSectionEdits>()
     const sameGoal = () => token === this.renderToken && this.selectedPath === file.path
       && (file.path === path || file.path === pendingPath) && this.app.vault.getAbstractFileByPath(file.path) === file
     // Blur saves and a rename can still be in flight when the picker opens.
@@ -518,7 +519,11 @@ export class GoalsView extends ItemView {
         app: this.app,
         goal,
         sections,
-        unsaved: (key) => unsavedText(file, key)?.text,
+        unsaved: (key) => {
+          const draft = unsavedText(file, key)
+          edits.set(key, GoalSectionEdits.open(file, key, draft?.shown ?? sections[key], saves))
+          return draft?.text
+        },
         parents: goalNoteCandidates(
           goals,
           repository
@@ -550,20 +555,42 @@ export class GoalsView extends ItemView {
         },
         setDue: (due) => saveDetail(() => repository.setDue(file, due)),
         setSection: async (key, value) => {
-          await saveDetail(async () => {
-            const shown = unsavedText(file, key)?.shown ?? sections[key]
-            try {
-              sections[key] = await this.writeSection(file, key, value, shown)
-            } catch (error) {
-              if (error instanceof ChangedElsewhereError && !givenUp.has(key)) keepUnsavedText(file, key, { text: value, shown })
-              throw error
+          // A second panel shares the edit it displayed, never this panel's later edits.
+          const prior = edits.get(key)!, before = prior.shown
+          const field = new GoalSectionEdits(file, key, before)
+          edits.set(key, field)
+          const previous = unsavedText(file, key)
+          const draft = { text: value, get shown() { return field.shown } }
+          keepUnsavedText(file, key, draft)
+          try {
+            await saveDetail(() => field.run(async () => {
+              if (prior.shown !== before) field.recordWrite(prior.shown)
+              if (unsavedText(file, key) !== draft) return
+              if (value.trim() === field.shown) {
+                sections[key] = readGoalSections(await this.app.vault.cachedRead(file))[key]
+                // Only advance the comparison if this panel will actually show the read.
+                const area = detail.querySelector<HTMLTextAreaElement>(`[data-section="${key}"]`)
+                if (token === this.renderToken && unsavedText(file, key) === draft && area?.value === value) field.shown = sections[key]
+              } else {
+                const written = await this.writeSection(file, key, value, field.shown)
+                if (written !== undefined) {
+                  field.recordWrite(written)
+                  sections[key] = written
+                }
+              }
+              if (unsavedText(file, key) === draft) dropUnsavedText(file, key)
+            }), (error) => (error instanceof ChangedElsewhereError ? changedElsewhereText() : null))
+          } catch (error) {
+            if (!(error instanceof ChangedElsewhereError) && unsavedText(file, key) === draft) {
+              // saveDetail already reported the failure. Keep the newest text on a retry.
+              if (previous) throw Object.assign(new ChangedElsewhereError(), { cause: error })
+              dropUnsavedText(file, key)
             }
-            dropUnsavedText(file, key)
-          }, (error) => (error instanceof ChangedElsewhereError ? changedElsewhereText() : null))
+            throw error
+          }
           return sections[key]
         },
         showLatest: (key) => {
-          givenUp.add(key)
           dropUnsavedText(file, key)
           this.refresh(true)
         },
@@ -610,10 +637,13 @@ export class GoalsView extends ItemView {
   }
 
   /** Resolves to the section as the note has it now. Throws when it is no longer the `shown` one. */
-  private async writeSection(file: TFile, key: GoalSectionKey, value: string, shown: string): Promise<string> {
+  private async writeSection(file: TFile, key: GoalSectionKey, value: string, shown: string): Promise<string | undefined> {
     const heading = goalTemplateHeadings()[key]
-    let written = ''
+    const draft = unsavedText(file, key)
+    let written: string | undefined
     await this.app.vault.process(file, (content) => {
+      if (this.app.vault.getAbstractFileByPath(file.path) !== file) throw new Error('Goal changed')
+      if (unsavedText(file, key) !== draft) return content
       const next = writeGoalSection(content, key, settleEdit({ shown, entered: value.trim(), now: readGoalSections(content)[key] }), heading)
       written = readGoalSections(next)[key]
       return next
@@ -627,7 +657,13 @@ export class GoalsView extends ItemView {
       await run()
     } catch (error) {
       if (!(error instanceof ChangedElsewhereError)) console.error('[Goals] Could not save the goal', error)
-      new Notice(describe?.(error) ?? t('goals.notices.editFailed', 'Could not save the goal.'))
+      if (error instanceof GoalBoundaryError) {
+        new Notice(t('goals.notices.unsafeSection', undefined, {
+          openNote: t('goals.screen.openNote'), discard: t('common.showLatest'),
+        }), 15000)
+      } else {
+        new Notice(describe?.(error) ?? t('goals.notices.editFailed', 'Could not save the goal.'))
+      }
       throw error
     }
   }
