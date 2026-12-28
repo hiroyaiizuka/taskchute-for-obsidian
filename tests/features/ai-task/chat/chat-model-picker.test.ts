@@ -338,6 +338,79 @@ describe('ChatModelPicker (LEV-818)', () => {
 
   const press = (selector: string) => pickerDialog()!.querySelector<HTMLButtonElement>(selector)!.click()
 
+  test.each(['queued', 'bot'])('a stale saved model warns and continues the first prompt (%s)', async (kind) => {
+    settings.aiTaskAgentDefaults = { claude: { modelId: 'retired', effort: 'automatic' } }
+    holdNextSession = true
+    if (kind === 'bot') nextConfigOptions = () => []
+    const pane = await openView()
+    pane.openNew(kind === 'bot' ? { bot: 'helper', send: 'Start' } : {})
+    await settle()
+    const { chat, clients, calls, releaseSession } = runs.get('run-1')!
+    if (kind === 'queued') {
+      jest.spyOn(clients[0], 'setConfigOption').mockRejectedValueOnce(new AcpRequestError(-32602, 'Retired'))
+      chat.send({ text: 'Start', attachments: [] })
+    }
+    releaseSession?.()
+    await settle()
+    expect({ calls, notices: chat.items.filter((item) => item.kind === 'notice').map((item) => item.text) }).toEqual({
+      calls: ['newSession:run-1', 'prompt:Start'], notices: ['missing model'],
+    })
+  })
+
+  test('an explicit pick of the saved model still holds the prompt on refusal', async () => {
+    settings.aiTaskAgentDefaults = { claude: { modelId: 'opus', effort: 'automatic' } }
+    holdNextSession = true
+    const { chat, trigger, client, releaseSession } = await startChat()
+    trigger.click()
+    press('[data-model-id="opus"]')
+    jest.spyOn(client, 'setConfigOption').mockRejectedValueOnce(new AcpRequestError(-32602, 'Denied'))
+    chat.send({ text: 'Wait', attachments: [] })
+    releaseSession?.()
+    await settle()
+    expect(client.prompts).toHaveLength(0)
+    expect(chat.queue).toMatchObject([{ text: 'Wait', isHeld: true }])
+  })
+
+  test('passes a live Codex Ultra choice to a different model before sending', async () => {
+    settings.aiTaskDefaultHost = 'codex'
+    nextConfigOptions = (agent) => [
+      defaultOptionsFor(agent)[0],
+      selectOption('effort', 'thought_level', 'low', [{ value: 'low', name: 'Low' }, { value: 'ultra', name: 'Ultra' }]),
+    ]
+    const { chat, trigger, calls } = await startChat()
+    trigger.click()
+    press('[data-effort="ultra"]')
+    press('[data-model-id="gpt-5.6-terra"]')
+    chat.send({ text: 'Go', attachments: [] })
+    await settle()
+    expect(calls).toEqual(['newSession:run-1', 'setConfig:model=gpt-5.6-terra', 'setConfig:effort=ultra', 'prompt:Go'])
+  })
+
+  test.each([false, true])('an unavailable Max holds the draft until a retry (refresh before pick=%s)', async (refresh) => {
+    holdNextSession = true
+    const { chat, trigger, client, releaseSession, calls } = await startChat()
+    trigger.click()
+    press('[data-effort="max"]')
+    if (refresh) {
+      releaseSession?.()
+      await settle()
+    }
+    press('[data-model-id="opus"]')
+    chat.send({ text: 'Keep', attachments: [] })
+    if (!refresh) releaseSession?.()
+    await settle()
+    expect(client.prompts).toHaveLength(0)
+    expect(chat.queue).toMatchObject([{ text: 'Keep', isHeld: true }])
+    expect(chat.items).toContainEqual(expect.objectContaining({ kind: 'notice', text: 'effortUnavailable' }))
+    expect(chat.pendingSettings).toBeUndefined()
+    trigger.click()
+    press('[data-effort="high"]')
+    press('.mod-cta')
+    chat.sendQueued()
+    await settle()
+    expect(calls).toEqual(['newSession:run-1', 'setConfig:model=opus', 'setConfig:thought_level=high', 'prompt:Keep'])
+  })
+
   test('refreshes only the other AI selected by the user and unsubscribes on close', async () => {
     holdNextSession = true
     const fetch = jest.fn(async () => [{ id: 'latest', label: 'Latest Cursor' }])
