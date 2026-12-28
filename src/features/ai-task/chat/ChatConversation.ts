@@ -410,7 +410,7 @@ export class ChatConversation {
       await client?.setConfigOption(id, value)
       // Kept for when the agent has to be started again.
       const category = option?.category
-      if (category === 'mode') {
+      if (category === 'mode' && client) {
         if (client !== this.client || this.options_.find((item) => item.id === id)?.currentValue !== value) return
       }
       if (category === 'model' || category === 'thought_level' || category === 'mode') {

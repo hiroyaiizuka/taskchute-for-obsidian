@@ -99,6 +99,7 @@ interface AcpPeerOptions {
   startInAuto?: boolean
   noAuto?: boolean
   loadInAuto?: boolean
+  modeByModel?: Record<string, string>
 }
 
 /** Only the process is simulated. RPCs pass through the real AcpClient and ChatConversation. */
@@ -117,7 +118,6 @@ class FakeAcpPeer {
   constructor(readonly host: AiTaskHost, private readonly config: AcpPeerOptions) {
     this.options = initialOptionsFor(host)
     const mode = this.options?.find((option) => option.category === 'mode')
-    if (mode?.type === 'select' && config.startInAuto) mode.currentValue = 'auto'
     if (mode?.type === 'select' && config.noAuto) mode.options = [{ value: 'default', name: 'Manual' }]
   }
 
@@ -164,7 +164,7 @@ class FakeAcpPeer {
         case 'session/load':
           this.opened.push(method)
           this.meta = params._meta
-          if (method === 'session/load' && this.config.loadInAuto) {
+          if (method === 'session/new' ? this.config.startInAuto : this.config.loadInAuto) {
             const mode = this.options?.find((option) => option.category === 'mode')
             if (mode?.type === 'select') mode.currentValue = 'auto'
           }
@@ -177,6 +177,11 @@ class FakeAcpPeer {
             return this.send({ id, error: { code: -32602, message: 'Unknown option' } })
           }
           option.currentValue = value
+          const modelMode = configId === 'model' ? this.config.modeByModel?.[value] : undefined
+          if (modelMode) {
+            const mode = this.options?.find((item) => item.category === 'mode')
+            if (mode?.type === 'select') mode.currentValue = modelMode
+          }
           if (this.holdNextConfig) {
             this.holdNextConfig = false
             const configOptions = this.options?.map((entry) => ({ ...entry }))
@@ -509,6 +514,93 @@ test('a stale permission response cannot undo a newer Manual notification', asyn
   expect((await reconnect(opened)).setConfigCalls).toEqual([])
 })
 
+async function openAutoTask(loadInAuto: boolean) {
+  const { device, manager, peers, openView } = setup({ replyText: 'Done.', loadInAuto })
+  const file = taskFile('TaskChute/Task/Auto.md')
+  device.frontmatter.set(file.path, { ai_task: true, ai_task_host: 'claude', ai_task_args: '--permission-mode auto' })
+  const run = await manager.startRun(file, { mode: 'chat' })
+  const view = await openView()
+  view.openRun(run.id)
+  await settle(100)
+  return { view, chat: manager.getConversation(run.id)!, peers }
+}
+
+describe.each(['new + chat', 'existing task'])('%s', (source) => {
+  test.each([
+    ['disconnected', false], ['disconnected', true],
+    ['preparing to reconnect', false], ['preparing to reconnect', true],
+  ] as const)('keeps Manual picked while %s (loadInAuto=%s)', async (when, loadInAuto) => {
+    const task = source === 'existing task'
+    const { view, chat, peers } = task
+      ? await openAutoTask(loadInAuto)
+      : await openChat('claude', 'right sidebar + menu', { startInAuto: true, loadInAuto })
+    if (!task) await sendAndAnswer(chat)
+    peers[0].disconnect()
+    await settle(100)
+    expect(chat.phase.kind).toBe('interrupted')
+    if (when === 'preparing to reconnect') {
+      chat.goOn('Continue')
+      expect(chat.phase.kind).toBe('opening')
+      expect(peers).toHaveLength(1)
+    }
+    const buttons = view.contentEl.querySelectorAll<HTMLButtonElement>('.ai-chat__picker')
+    Array.from(buttons).find((button) => button.textContent === 'Mode: Auto')!.click()
+    mockMenu.get('Manual')!()
+    await settle(100)
+    if (when === 'disconnected') chat.goOn('Continue')
+    await settle(100)
+    expect(peers[1].opened).toEqual(['session/load'])
+    expect(peers[1].setConfigCalls).toEqual(loadInAuto ? [{ configId: 'mode', value: 'default' }] : [])
+    expect(pickerLabels(view)).toContain('Mode: Manual')
+    expect(noticeTexts(chat)).toEqual([])
+  })
+})
+
+test('a model response alone changes Auto to Manual across reconnect', async () => {
+  const opened = await openChat('claude', 'right sidebar + menu', { startInAuto: true, modeByModel: { opus: 'default' } })
+  const { chat, view } = opened
+  expect(pickerLabels(view)).toContain('Mode: Auto')
+  await sendAndAnswer(chat)
+  await chat.setOption('model', 'opus')
+  await chat.setOption('model', 'sonnet')
+  await settle(100)
+  expect(pickerLabels(view)).toContain('Mode: Manual')
+  expect((await reconnect(opened)).setConfigCalls).toEqual([])
+  expect(pickerLabels(view)).toContain('Mode: Manual')
+})
+
+test('a newer explicit mode wins over a delayed model response with another mode', async () => {
+  const opened = await openChat('claude', 'right sidebar + menu', { modeByModel: { opus: 'plan' } })
+  const { chat, peer, view } = opened
+  await sendAndAnswer(chat)
+  peer.holdNextConfig = true
+  const pending = chat.setOption('model', 'opus')
+  await chat.setOption('mode', 'default')
+  peer.releaseConfig()
+  await pending
+  await settle(100)
+  expect(pickerLabels(view)).toContain('Mode: Manual')
+  expect((await reconnect(opened)).setConfigCalls).toEqual([
+    { configId: 'model', value: 'opus' },
+    { configId: 'mode', value: 'default' },
+  ])
+  expect(pickerLabels(view)).toContain('Mode: Manual')
+})
+
+test('an older model response cannot replace the mode of a newer response', async () => {
+  const { chat, peer, view } = await openChat('claude', 'right sidebar + menu', {
+    modeByModel: { opus: 'auto', sonnet: 'default' },
+  })
+  await chat.setOption('mode', 'default')
+  peer.holdNextConfig = true
+  const pending = chat.setOption('model', 'opus')
+  await chat.setOption('model', 'sonnet')
+  peer.releaseConfig()
+  await pending
+  await settle(100)
+  expect(pickerLabels(view)).toContain('Mode: Manual')
+})
+
 test('a delayed model response can change the model without restoring its earlier mode', async () => {
   const opened = await openChat('claude')
   const { peer, chat, view } = opened
@@ -621,14 +713,18 @@ test.each(['claude', 'codex', 'antigravity', 'cursor'] as const)('legacy %s note
     host === 'claude' && option.id === 'model' ? { ...option, currentValue: 'opus' } : option) ?? [])
 })
 
-test('a legacy task with no requested mode does not replay an agent setting on reconnect', async () => {
-  const { device, manager, peers } = setup({ replyText: 'Done.' })
+test.each(['notification', 'model response'])('a legacy task with no requested mode does not replay a %s on reconnect', async (source) => {
+  const { device, manager, peers } = setup({ replyText: 'Done.', modeByModel: { opus: 'auto' } })
   const file = taskFile('TaskChute/Task/Legacy.md')
   device.frontmatter.set(file.path, { ai_task: true, ai_task_host: 'claude' })
   const run = await manager.startRun(file, { mode: 'chat' })
   await settle()
   const chat = manager.getConversation(run.id)!
-  peers[0].reportMode('auto')
+  if (source === 'notification') peers[0].reportMode('auto')
+  else {
+    await chat.setOption('model', 'opus')
+    await chat.setOption('model', 'sonnet')
+  }
   peers[0].disconnect()
   await settle()
   chat.goOn('Continue')

@@ -108,6 +108,7 @@ export class AcpClient {
   private sessionId: string | null = null
   private manualMode?: SessionConfigOption
   private modeRevision = 0
+  private configRequest = 0
   /** While a conversation is being opened: what arrived about others than the current one. */
   private early: SessionNotification[] | null = null
   private readonly openPermissions = new Set<AbortController>()
@@ -354,18 +355,22 @@ export class AcpClient {
     const changesMode = this.configOptions.some((option) => option.id === configId && option.category === 'mode')
     if (changesMode) this.modeRevision++
     const revision = this.modeRevision
+    const request = ++this.configRequest
     const { configOptions } = await this.request<SetSessionConfigOptionResponse>('session/set_config_option', {
       sessionId,
       configId,
       ...(typeof value === 'boolean' ? { type: 'boolean', value } : { value }),
     })
-    if (sessionId !== this.sessionId) return
-    if (revision === this.modeRevision) this.setConfig(configOptions)
-    else if (!changesMode) {
+    if (sessionId !== this.sessionId || !configOptions) return
+    if (changesMode) {
+      if (revision === this.modeRevision) this.setConfig(configOptions)
+    } else if (revision === this.modeRevision && request === this.configRequest) {
+      this.updateConfig(configOptions)
+    } else {
       // A delayed response for another setting may include a superseded permission mode.
       const mode = this.configOptions.find((option) => option.category === 'mode')
-      if (mode) this.setConfig([...configOptions.filter((option) => option.category !== 'mode'), mode])
-      else this.setConfig(configOptions)
+      const others = configOptions.filter((option) => option.category !== 'mode')
+      this.setConfig(mode && mode !== this.manualMode ? [...others, mode] : others)
     }
   }
 
@@ -403,14 +408,17 @@ export class AcpClient {
       return
     }
     const { update } = notification
-    if (update.sessionUpdate === 'config_option_update') {
-      const mode = update.configOptions.find((option) => option.category === 'mode')
-      const previous = this.configOptions.find((option) => option.category === 'mode')
-      const changedMode = mode?.type === 'select' && mode.currentValue !== previous?.currentValue ? mode.currentValue : undefined
-      if (changedMode !== undefined) this.modeRevision++
-      this.setConfig(update.configOptions, changedMode)
-    }
+    if (update.sessionUpdate === 'config_option_update') this.updateConfig(update.configOptions)
     this.options.events.onUpdate(update)
+  }
+
+  private updateConfig(options: SessionConfigOption[]): void {
+    const mode = options.find((option) => option.category === 'mode')
+    const previous = this.configOptions.find((option) => option.category === 'mode')
+    const changedMode = previous?.type === 'select' && previous !== this.manualMode &&
+      mode?.type === 'select' && mode.currentValue !== previous.currentValue ? mode.currentValue : undefined
+    if (changedMode !== undefined) this.modeRevision++
+    this.setConfig(options, changedMode)
   }
 
   private async askPermission(
