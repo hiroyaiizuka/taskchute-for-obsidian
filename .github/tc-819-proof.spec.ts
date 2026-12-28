@@ -1,10 +1,10 @@
 import { execFileSync, spawn } from "node:child_process"
 import { once } from "node:events"
-import { appendFileSync } from "node:fs"
+import { appendFileSync, existsSync } from "node:fs"
 import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
-import { botView, makeBot } from "../../helpers/bots"
+import { makeBot } from "../../helpers/bots"
 import { writeFakeAgent } from "../../helpers/fakeAgent"
 
 test.use({ isolatedHome: true })
@@ -29,13 +29,13 @@ const input = (chat: Locator) => chat.locator(".ai-chat__input")
 const active = (chat: Locator) => chat.locator(".ai-chat__tab.is-active")
 const tabId = (chat: Locator) => active(chat).getAttribute("data-chat", { timeout: 4000 })
 const attachments = (chat: Locator) => chat.locator(".ai-chat__composer .ai-chat__attachments img")
+const files = (locator: Locator) => locator.evaluateAll((nodes, samples) => nodes.map(el => {
+  const name = el.getAttribute("alt")
+  const side = name?.split(".")[0] as Side
+  return samples[side] && el.getAttribute("src") === "data:image/png;base64," + samples[side] ? name : "unexpected"
+}), images)
 const draft = async (chat: Locator) => ({
-  text: await input(chat).inputValue(),
-  files: await attachments(chat).evaluateAll((nodes, samples) => nodes.map(el => {
-    const name = el.getAttribute("alt")
-    const side = name?.split(".")[0] as Side
-    return samples[side] && el.getAttribute("src") === "data:image/png;base64," + samples[side] ? name : "unexpected"
-  }), images),
+  text: await input(chat).inputValue(), files: await files(attachments(chat)),
 })
 const empty = { text: "", files: [] }
 async function attach(chat: Locator, who: Side) {
@@ -97,67 +97,132 @@ async function closePane(page: Page, index: number) {
   await page.waitForTimeout(400)
 }
 
-type Scenario = {
-  side: Side
-  kind: "image" | "text"
-  order: "editor" | "untouched"
-  action: "keep" | "remove" | "stale"
+const cases = [
+  "split-LR-none", "split-RL-none", "revisit-LR-L", "revisit-RL-R", "pair-LR-stop-R", "pair-RL-stop-L",
+  "stale-image-B-editor", "stale-text-B-editor", "stale-image-B-switch", "stale-text-B-switch",
+  "reverse-image", "reverse-text", "owner-remove", "owner-send", "owner-close", "owner-untouched",
+]
+const picture = { text: "", files: ["A.png"] }
+const body = (who: Side) => ({ text: who + " only", files: [who + ".png"] })
+const ids = (chat: Locator) => chat.locator(".ai-chat__tab").evaluateAll(nodes => nodes.map(n => n.getAttribute("data-chat")))
+const removeImage = (chat: Locator) => chat.locator(".ai-chat__attachment.is-image button").click()
+const closeTab = async (chat: Locator) => {
+  await active(chat).hover()
+  await active(chat).locator(".ai-chat__tab-close").click()
 }
-const cases: Scenario[] = []
-for (const kind of ["image", "text"] as const) {
-  for (const side of ["A", "B"] as const) {
-    for (const order of ["editor", "untouched"] as const) {
-      for (const action of ["keep", "remove"] as const) cases.push({ side, kind, order, action })
-    }
-  }
-  cases.push({ side: "B", kind, order: "editor", action: "stale" })
+async function switchTo(chat: Locator, id: string) {
+  await openTab(chat, id)
+  await expect(active(chat)).toHaveAttribute("data-chat", id)
+  await expect(input(chat)).toBeVisible()
+}
+async function splitRight(page: Page, record = false) {
+  await page.locator(".workspace-tab-header", { hasText: "Command center" }).first().click({ button: "right" })
+  const split = menu(page, "Split right").first()
+  await expect(split).toBeVisible()
+  if (record) await page.waitForTimeout(900)
+  await split.click()
+  await expect(course(page)).toHaveCount(2)
+  await page.waitForTimeout(650)
 }
 
-for (const { side, kind, order, action } of cases) {
-  const key = [action, kind, side, order].join("-")
+for (const key of cases) {
   test("shared draft " + key, async ({ obsidian: { page, errors }, home }) => {
+    test.setTimeout(65000)
     if (!home) throw Error("Missing isolated home")
-    const agent = writeFakeAgent(home)
+    const stop = key.startsWith("pair")
+    const revisit = key.startsWith("revisit")
+    const branch = stop || revisit || key.startsWith("split")
+    const reverse = key.startsWith("reverse")
+    const agent = writeFakeAgent(home, stop ? { turns: [["until-stopped"]] } : {})
     await enableAiTasks(page, agent.cli)
     await makeBot(page)
+    await page.evaluate(async id => {
+      const { store } = (window.app.plugins.plugins[id] as {
+        bots: { store: { writeNote(path: string, text: string): Promise<void> } }
+      }).bots
+      await store.writeNote("TaskChute/AI/Bots/Course site/AGENTS.md", "Course instruction")
+      await store.writeNote("TaskChute/AI/Bots/Course site/MEMORY.md", "Course memory")
+    }, PLUGIN_ID)
     await page.setViewportSize({ width: 3200, height: 900 })
+    const left = paneChat(page, 0)
+    const right = paneChat(page, 1)
+    const bot = await course(page).getAttribute("data-bot")
+    expect(bot).toBeTruthy()
+
+    const runs = () => page.evaluate(pluginId => {
+      type Run = { id: string; host: string; mode: string; status: string; sessionId?: string; origin?: { bot?: string } }
+      const plugin = window.app.plugins.plugins[pluginId] as { aiTaskManager: { getRuns(): Run[] } }
+      return plugin.aiTaskManager.getRuns().filter(r => r.mode === "chat")
+        .map(r => ({ id: r.id, host: r.host, status: r.status, session: r.sessionId, room: r.origin?.bot }))
+    }, PLUGIN_ID)
+    const prompts = () => agent.received().filter(m => m.method === "session/prompt").map(({ params }) => {
+      const blocks = params.prompt as { type: string; text?: string; data?: string }[]
+      const text = blocks.map(b => b.text ?? "").join("\n")
+      const count = (value: string) => text.split(value).length - 1
+      return {
+        session: params.sessionId, A: count("A only"), B: count("B only"),
+        instruction: count("Course instruction"), memory: count("Course memory"),
+        images: blocks.filter(b => b.type === "image").map(b => b.data === images.A ? "A" : b.data === images.B ? "B" : "unknown"),
+      }
+    })
+    const processes = () => agent.received().filter(m => m.method === "started").map(({ params }) => {
+      const pid = Number(params.pid)
+      return { pid, alive: Number.isInteger(pid) && pid > 0 && existsSync("/proc/" + pid) }
+    })
     const state = async (step: string, png = false) => {
       const views = []
       const count = await panes(page).count()
       for (let i = 0; i < count; i++) {
         const chat = paneChat(page, i)
-        views.push({ bot: await course(page).nth(i).getAttribute("data-bot"), id: await tabId(chat), ...await draft(chat) })
+        const sent = chat.locator('[data-kind="user"]')
+        views.push({ bot: await course(page).nth(i).getAttribute("data-bot"), id: await active(chat).count() ? await tabId(chat) : null, tabs: await ids(chat),
+          draft: await input(chat).count() ? await draft(chat) : null,
+          sent: { texts: await sent.locator(".ai-chat__user-text").allTextContents(), files: await files(sent.locator("img")) } })
       }
-      const calls = { starts: agent.starts().length, sends: agent.received().filter(m => m.method === "session/prompt").length }
-      const stored = await saved(page)
-      log(key + " " + step, { views, stored, ...calls })
+      const data = { views, stored: await saved(page), runs: await runs(), processes: processes(), received: prompts() }
+      log(key + " " + step, data)
       if (png) await page.screenshot({ path: prefix + key + "-" + step + ".png" })
-      expect.soft(calls).toEqual({ starts: 0, sends: 0 })
-      return { views, stored }
+      return data
     }
-    const left = paneChat(page, 0)
-    const right = paneChat(page, 1)
+    const sessionFor = async (run: string) => {
+      const found = () => runs().then(list => list.find(r => r.id === run))
+      await expect.poll(async () => (await found())?.session, { timeout: 12000 }).toBeTruthy()
+      const r = (await found())!
+      expect(r.host).toBe("claude")
+      expect(r.room).toBeTruthy()
+      return r
+    }
+    const send = async (chat: Locator, who: Side, imageOnly = false) => {
+      await input(chat).press("Enter")
+      await expect.poll(() => prompts().length, { timeout: 15000 }).toBe(1)
+      await expect(active(chat)).toHaveAttribute("data-chat", /^ai-run-/)
+      const run = await sessionFor((await tabId(chat))!)
+      if (!stop) await expect(chat.locator(".ai-chat__reply").last()).toContainText("Done.", { timeout: 10000 })
+      await page.waitForTimeout(450)
+      await state("sent", true)
+      expect.soft(prompts()).toEqual([{ session: run.session, A: +(who === "A" && !imageOnly), B: +(who === "B"),
+        instruction: 1, memory: 1, images: [who] }])
+      expect.soft(await draft(chat)).toEqual(empty)
+      return run.id
+    }
     await choose(left, "Claude")
     const other = (await tabId(left))!
-    await choose(left, "Claude")
+    if (!branch) await choose(left, "Claude")
     const id = (await tabId(left))!
     expect(id).toMatch(/^new:claude:/)
-    expect(other).not.toBe(id)
-    const bot = await course(page).getAttribute("data-bot")
-    expect(bot).toBeTruthy()
-    const stale = { text: "", files: ["A.png"] }
-    if (action === "stale") {
+    if (!branch && !reverse) {
+      expect(other).not.toBe(id)
       await attach(left, "A")
       await closePane(page, 0)
       await openCenter(page)
       await expect(active(left)).toHaveAttribute("data-chat", id)
-      expect(await draft(left)).toEqual(stale)
+      expect(await draft(left)).toEqual(picture)
     }
     await openCenter(page)
     await page.waitForTimeout(650)
     await expect(course(page)).toHaveCount(1)
     await expect(active(left)).toHaveAttribute("data-chat", id)
-    const record = after && key === "keep-image-B-editor"
+    const record = after && key === "stale-image-B-editor"
     if (record) {
       const win = x("search", "--onlyvisible", "--class", "obsidian").split("\n").at(-1)!
       expect(win).toMatch(/^\d+$/)
@@ -171,71 +236,203 @@ for (const { side, kind, order, action } of cases) {
     const closed = video && once(video, "close")
     try {
       log(key + " source", { id, other, bot })
-      await page.locator(".workspace-tab-header", { hasText: "Command center" }).first().click({ button: "right" })
-      const split = page.locator(".menu .menu-item", { hasText: "Split right" }).first()
-      await expect(split).toBeVisible()
-      if (record) await page.waitForTimeout(900)
-      await split.click()
-      await expect(course(page)).toHaveCount(2)
-      await page.waitForTimeout(650)
-      await expect(active(right)).toHaveAttribute("data-chat", id)
-      await expect(active(left)).toHaveAttribute("data-chat", id)
-      const original = action === "stale" ? stale : empty
-      const both = await state("split")
-      expect(both.views).toEqual([{ bot, id, ...original }, { bot, id, ...empty }])
-      const editorIndex = side === "A" ? 0 : 1
-      const editor = paneChat(page, editorIndex)
-      const untouched = paneChat(page, 1 - editorIndex)
-      const written = kind === "image" ? { text: "", files: [side + ".png"] } : { text: side + " only", files: [] }
-      if (kind === "image") await attach(editor, side)
-      else {
-        await failOnce(page)
-        await input(editor).fill(written.text)
-        await rejected(page, errors)
+      await splitRight(page, record)
+      const both = await state("split", true)
+      expect(both.views).toMatchObject([{ bot, id, draft: branch || reverse ? empty : picture }, { bot, id, draft: empty }])
+      expect(both.processes).toHaveLength(0)
+      expect(both.received).toHaveLength(0)
+      if (branch) {
+        const first = key.includes("-LR-") ? "A" : "B"
+        const second = first === "A" ? "B" : "A"
+        const sides = { A: left, B: right }
+        const start = async (who: Side) => {
+          const chat = sides[who]
+          expect(await tabId(chat)).toBe(id)
+          expect(await draft(chat)).toEqual(empty)
+          await attach(chat, who)
+          await input(chat).fill(body(who).text)
+          await expect(active(chat)).toHaveAttribute("data-chat", /^ai-run-/)
+          await state("promoted-" + who)
+          const run = await sessionFor((await tabId(chat))!)
+          await state("started-" + who, true)
+          expect.soft(await draft(chat)).toEqual(body(who))
+          expect.soft(prompts()).toHaveLength(0)
+          return run
+        }
+        const one = await start(first)
+        const two = await start(second)
+        expect(one.id).not.toBe(two.id)
+        expect(one.session).not.toBe(two.session)
+        expect(one.room).toBe(two.room)
+        const ordered = [one.id, two.id]
+        const expected = after ? ordered : [one.id]
+        const check = async (step: string) => {
+          const current = await state(step)
+          expect.soft(current.stored.ids).toEqual(expected)
+          expect.soft(current.stored.active).toBe(one.id)
+          expect.soft(current.processes.map(p => p.alive)).toEqual([true, true])
+          expect.soft(current.views[first === "A" ? 0 : 1].id).toBe(one.id)
+          expect.soft(current.views[second === "A" ? 0 : 1].id).toBe(two.id)
+        }
+        await check("independent")
+        if (revisit) {
+          expect(await send(sides[first], first)).toBe(one.id)
+          expect.soft(await draft(sides[second])).toEqual(body(second))
+          await check("one sent")
+          await closePane(page, second === "A" ? 0 : 1)
+          await state("only sender open")
+          await splitRight(page)
+        } else {
+          if (stop) {
+            const sending = sides[second]
+            expect(await send(sending, second)).toBe(two.id)
+            await closeTab(sending)
+            const modal = page.locator(".taskchute-confirm-modal")
+            await expect(modal).toBeVisible()
+            await state("confirm", true)
+            await modal.getByRole("button", { name: "Cancel" }).click()
+            await page.waitForTimeout(500)
+            await check("cancel")
+            expect.soft(await draft(sides[first])).toEqual(body(first))
+            await closeTab(sending)
+            await modal.getByRole("button", { name: "Stop and close" }).click()
+            await expect.poll(() => processes().map(p => p.alive), { timeout: 12000 }).toEqual([true, false])
+            const kept = await state("stopped", true)
+            expect.soft(kept.stored.ids).toEqual([one.id])
+            expect.soft(await tabId(sides[first])).toBe(one.id)
+            expect.soft(await draft(sides[first])).toEqual(body(first))
+          }
+          await closePane(page, 1)
+          await closePane(page, 0)
+          await state("both closed")
+          await openCenter(page)
+        }
+        const restored = revisit ? right : left
+        await expect(active(restored)).toHaveAttribute("data-chat", one.id)
+        const opened = await state("reopened", true)
+        const wanted = stop ? [one.id] : expected
+        expect.soft(opened.stored.ids).toEqual(wanted)
+        expect.soft(await ids(restored)).toEqual(wanted)
+        if (revisit) {
+          expect.soft(await tabId(left)).toBe(one.id)
+          expect.soft(await draft(left)).toEqual(empty)
+          expect.soft(await draft(right)).toEqual(empty)
+          expect.soft(opened.views[0].sent).toEqual({ texts: [body(first).text], files: body(first).files })
+        } else expect.soft(await draft(restored)).toEqual(body(first))
+        if (!stop && (await ids(restored)).includes(two.id)) {
+          await switchTo(restored, two.id)
+          await state("second", true)
+          expect.soft(await draft(restored)).toEqual(body(second))
+          if (revisit) expect.soft(await tabId(left)).toBe(one.id)
+          await switchTo(restored, one.id)
+          expect.soft(await draft(restored)).toEqual(revisit ? empty : body(first))
+        } else log(key + " second not offered", { id: two.id, explicitlyClosed: stop })
+        const end = await state("final")
+        expect.soft(end.stored.ids).toEqual(wanted)
+        expect.soft(end.received).toHaveLength(+(stop || revisit))
+        expect.soft(end.processes.map(p => p.alive)).toEqual([true, !stop])
+        expect.soft(end.runs.filter(r => r.status === "running").map(r => r.id).sort()).toEqual((stop ? [one.id] : ordered).sort())
+        return
       }
-      expect(await draft(editor)).toEqual(written)
-      expect(await draft(untouched)).toEqual(original)
-      await state("edited", true)
-      if (action !== "keep") {
-        if (kind === "image") await editor.locator(".ai-chat__attachment.is-image button").click()
-        else await input(editor).fill("")
-        expect(await draft(editor)).toEqual(empty)
+
+      const owner = reverse ? right : left
+      const peer = reverse ? left : right
+      const clear = !key.startsWith("owner-")
+      const switchPeer = key.endsWith("-switch")
+      const sendX = key === "owner-send"
+      const dropX = key === "owner-close"
+      const loss = clear && !after
+      const wanted = key === "owner-remove" || sendX || dropX || loss ? empty : picture
+      if (reverse) {
+        await attach(owner, "A")
+        await switchTo(owner, other)
+        await switchTo(owner, id)
+      }
+      const seen = await state("before edit")
+      expect(seen.views[reverse ? 1 : 0]).toMatchObject({ id, draft: picture })
+      expect(seen.views[reverse ? 0 : 1]).toMatchObject({ id, draft: empty })
+      let target = id
+      if (clear) {
+        const eraseText = key.includes("text")
+        if (eraseText) {
+          await failOnce(page)
+          await input(peer).fill("B only")
+          await rejected(page, errors)
+        } else await attach(peer, "B")
+        expect(await draft(peer)).toEqual(eraseText ? { text: "B only", files: [] } : { text: "", files: ["B.png"] })
+        expect(await draft(owner)).toEqual(picture)
+        await state("edited", true)
+        if (record) await page.waitForTimeout(950)
+        if (eraseText) await input(peer).fill("")
+        else await removeImage(peer)
+        expect(await draft(peer)).toEqual(empty)
         await state("removed", true)
+        if (record) await page.waitForTimeout(750)
+        if (switchPeer) {
+          await switchTo(peer, other)
+          expect(await draft(peer)).toEqual(empty)
+          await switchTo(owner, other)
+          expect(await draft(owner)).toEqual(empty)
+          await switchTo(owner, id)
+          await state("return while split", true)
+          expect.soft(await draft(owner)).toEqual(wanted)
+        }
+      } else if (key === "owner-remove") await removeImage(owner)
+      else if (sendX) target = await send(owner, "A", true)
+      else if (dropX) {
+        await closeTab(owner)
+        target = other
+        await expect(active(owner)).toHaveAttribute("data-chat", target)
       }
-      if (record) await page.waitForTimeout(1000)
-      const first = order === "editor" ? editorIndex : 1 - editorIndex
-      await closePane(page, first)
-      const remaining = await state("first-close")
-      const wanted = action === "keep" ? written : empty
-      expect.soft(remaining.views).toEqual([{ bot, id, ...(order === "editor" ? original : wanted) }])
-      if (record) await page.waitForTimeout(600)
+      expect.soft(await draft(peer)).toEqual(empty)
+      expect.soft(await draft(owner)).toEqual(clear && !switchPeer ? picture : wanted)
+      const ownerFirst = !clear
+      await closePane(page, ownerFirst || reverse ? 0 : 1)
+      await state("first-close", true)
+      if (ownerFirst) {
+        await switchTo(left, other)
+        expect.soft(await draft(left)).toEqual(empty)
+        if (key !== "owner-untouched") {
+          await switchTo(left, id)
+          expect.soft(await draft(left)).toEqual(empty)
+          await state("old peer after action")
+        }
+      } else {
+        expect.soft(await tabId(left)).toBe(id)
+        expect.soft(await draft(left)).toEqual(switchPeer ? wanted : picture)
+      }
+      if (record) await page.waitForTimeout(700)
       await closePane(page, 0)
-      const savedTabs = await state("both-closed")
-      expect.soft(savedTabs.stored.ids).toEqual([other, id])
-      if (record) await page.waitForTimeout(500)
+      const closedPanes = await state("both-closed")
+      const expectedIds = dropX ? [other] : [other, target]
+      expect.soft(closedPanes.stored.ids).toEqual(expectedIds)
       await openCenter(page)
       await expect(course(page)).toHaveCount(1)
-      await expect(active(left)).toHaveAttribute("data-chat", id)
+      await expect(input(left)).toBeVisible()
       await page.waitForTimeout(450)
-      const restored = await state("reopened", true)
-      const expectedLoss = !after && action === "keep" && order === "editor"
-      const expectedRevival = !after && action === "stale"
-      const expected = expectedLoss ? empty : expectedRevival ? stale : wanted
-      log(key + " verdict", { id, expectedLoss, expectedRevival, wanted, actual: restored.views[0] })
-      expect.soft(restored.views).toEqual([{ bot, id, ...expected }])
-      if (record) await page.waitForTimeout(1400)
-      await openTab(left, other)
-      await expect(active(left)).toHaveAttribute("data-chat", other)
+      const reopened = await state("reopened", true)
+      expect.soft(await ids(left)).toEqual(expectedIds)
+      if (clear) {
+        expect.soft(reopened.views[0].id).toBe(id)
+        expect.soft(reopened.views[0].draft).toEqual(wanted)
+      }
+      if (record) await page.waitForTimeout(1200)
+      await switchTo(left, other)
       expect.soft(await draft(left)).toEqual(empty)
-      await input(left).press("Enter")
-      await page.waitForTimeout(550)
-      const separate = await state("other-enter")
-      expect.soft(separate.views).toEqual([{ bot, id: other, ...empty }])
-      await openTab(left, id)
-      await expect(active(left)).toHaveAttribute("data-chat", id)
-      const again = await state("original-again")
-      expect.soft(again.views).toEqual([{ bot, id, ...expected }])
+      await state("sibling")
+      if (!dropX) await switchTo(left, target)
+      await page.waitForTimeout(400)
+      const again = await state("original-again", true)
+      log(key + " verdict", { id, target, loss, actual: again.views[0], keptOnce: clear && again.views[0].draft?.files.length === 1 })
+      expect.soft(again.stored.ids).toEqual(expectedIds)
+      expect.soft(again.views[0]).toMatchObject({ bot, id: target, draft: wanted })
+      expect.soft(again.views[0].sent.files).toEqual(sendX ? ["A.png"] : [])
+      expect.soft(again.processes.map(p => p.alive)).toEqual(sendX ? [true] : [])
+      expect.soft(again.received).toHaveLength(+sendX)
       if (record) await page.waitForTimeout(1300)
+    } catch (error) {
+      await state("interrupted", true).catch(() => log(key + " state unavailable", {}))
+      throw error
     } finally {
       if (video && closed) {
         video.stdin.end("q")

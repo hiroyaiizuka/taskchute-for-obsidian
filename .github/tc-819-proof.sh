@@ -19,26 +19,23 @@ chmod +x "$TASKCHUTE_E2E_OBSIDIAN_PATH"
 for EDITION in before after; do
   export EDITION TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/$EDITION"
   cp .github/tc-819-proof.spec.ts "tmp/$EDITION/tests/e2e/specs/bots/"
-  count=18
+  cases=(split-LR-none split-RL-none revisit-LR-L revisit-RL-R pair-LR-stop-R pair-RL-stop-L
+         stale-image-B-editor stale-text-B-editor stale-image-B-switch stale-text-B-switch
+         reverse-image reverse-text owner-remove owner-send owner-close owner-untouched)
+  count=${#cases[@]}
+  test "$count" -eq 16
   cmd=(npm --prefix "tmp/$EDITION" run test:e2e -- specs/bots/tc-819-proof.spec.ts --reporter=list)
   list="$("${cmd[@]}" --list)"
   echo "$EDITION" | tee -a evidence/cases.txt evidence/checks.txt
   echo "$list" | tee -a evidence/cases.txt
   grep -Fxq "Total: $count tests in 1 file" <<< "$list"
   test "$(grep -c 'bots/tc-819-proof.spec.ts:' <<< "$list")" = "$count"
-  for kind in image text; do
-    for side in A B; do
-      for order in editor untouched; do
-        for action in keep remove; do
-          grep -Fq " › shared draft $action-$kind-$side-$order" <<< "$list"
-        done
-      done
-    done
-    grep -Fq " › shared draft stale-$kind-B-editor" <<< "$list"
+  for name in "${cases[@]}"; do
+    grep -Fq " › shared draft $name" <<< "$list"
   done
   status=0
   xvfb-run -a -s "-screen 0 3360x1080x24" "${cmd[@]}" --workers=1 --retries=0 > "tmp/$EDITION.txt" 2>&1 || status=$?
-  echo "$EDITION exit=$status, before checks for loss or revival on shared drafts" >> evidence/checks.txt
+  echo "$EDITION exit=$status, before expects missing split IDs and lost images" >> evidence/checks.txt
   test "$status" = 0 || result=1
   grep -E '^  (✓|✘|[0-9]+ (passed|failed|skipped|did not run))' "tmp/$EDITION.txt" >> evidence/checks.txt || result=1
   grep -E '(^    (Error: (expect|locator|page)|Test timeout|TimeoutError: locator)|^    (Expected: (true|false|[0-9])|Received: (true|false|[0-9]))|^ +> [0-9]+ )' "tmp/$EDITION.txt" | cut -c1-140 >> evidence/checks.txt || true
