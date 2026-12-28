@@ -134,11 +134,12 @@ function renderItem(list: HTMLElement, item: Choice, data: Preview): HTMLInputEl
       break
     case 'update': {
       const field = item.field
-      const snapshot = field === 'instructions' ? data.rules : data.note
-      const raw = snapshot?.raw ?? ''
+      const snapshot = field === 'instructions' ? data.rules ?? data.writtenRulesForDisplay : data.note
       const goal = field === 'purpose' || field === 'successLine'
       heading.setText(goal ? t(`goals.template.${field}`) : t(`goals.proposalConfirm.${field}`))
-      if (!goal && snapshot) details([snapshot.path, snapshot.raw === null ? t('goals.proposalConfirm.newFile') : null])
+      if (!snapshot) break
+      if (!goal) details([snapshot.path, snapshot.raw === null ? t('goals.proposalConfirm.newFile') : null])
+      const raw = snapshot.raw ?? ''
       const before = goal ? extractGoalSection(raw, field === 'purpose' ? PURPOSE_HEADINGS : SUCCESS_LINE_HEADINGS)
         : extractNoteBody(raw)
       renderDiffPreview(section, before, item.value, {

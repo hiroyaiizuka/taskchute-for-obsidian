@@ -168,13 +168,49 @@ test('saving instructions first keeps only the project body available until it i
   expect(JSON.parse(s.files.get(record)!)).toEqual([expect.stringMatching(/^update:instructions:/)])
   await s.review()
   expect(check('instructions').disabled).toBe(true)
+  const section = check('instructions').closest('section')!
+  expect(section.textContent).toContain('✓ Already applied')
+  expect({
+    path: section.querySelector('.taskchute-proposal-confirm__path')?.textContent,
+    diff: section.querySelector('.taskchute-proposal-diff')?.textContent,
+  }).toEqual({ path: rules, diff: 'No changes' })
   expect(check('content').disabled).toBe(false)
   check('content').click()
   await submit()
   expect(s.files.get(s.note)).toBe(header + 'New body\n')
   expect(s.files.get(rules)).toBe('---\ntype: guide\n---\n\nNew rules\n')
+  expect(s.vault.process.mock.calls.filter(([file]) => file.path === rules)).toHaveLength(1)
   expect(s.files.has(path)).toBe(false)
   expect(JSON.parse(s.files.get(record)!)).toHaveLength(2)
+})
+
+test.each(['edited', 'unreadable'])('already saved instructions are for display only when %s', async state => {
+  const s = fixture(true)
+  await s.review()
+  check('instructions').click()
+  await submit()
+  if (state === 'edited') {
+    s.files.set(rules, 'Edited rules\n')
+  } else {
+    s.vault.read.mockImplementation(async file => {
+      if (file.path === rules) throw new Error('denied')
+      return s.files.get(file.path)!
+    })
+  }
+  await s.review()
+  const section = check('instructions').closest('section')!
+  expect(check('instructions').disabled).toBe(true)
+  if (state === 'edited') {
+    expect(section.querySelector('del')?.textContent).toBe('Edited rules')
+    expect(section.querySelector('ins')?.textContent).toBe('New rules')
+  } else {
+    expect(section.querySelector('.taskchute-proposal-diff')).toBeNull()
+  }
+  s.files.set(rules, 'Latest rules\n')
+  check('content').click()
+  await submit()
+  expect(s.files.get(s.note)).toBe(header + 'New body\n')
+  expect(s.files.get(rules)).toBe('Latest rules\n')
 })
 
 test('selecting only the project body leaves the instructions and tasks untouched', async () => {

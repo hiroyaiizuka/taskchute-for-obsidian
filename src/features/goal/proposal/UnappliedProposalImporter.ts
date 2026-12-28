@@ -44,6 +44,7 @@ export interface Preview {
   target: TFile
   note: FileSnapshot
   rules?: FileSnapshot
+  writtenRulesForDisplay?: FileSnapshot
   items: Choice[]
   written: Set<string>
   matched: Set<string>
@@ -120,7 +121,11 @@ export class UnappliedProposalImporter {
     const { recordText, written } = await this.readRecord()
     this.guard()
     const status = await this.inspectNotes(proposal, items, written)
-    return { proposalText, recordText, proposal, items, written, ...status }
+    const writtenRulesForDisplay = proposal.update?.instructions && !status.rules
+      ? await this.store.readProposalTarget(status.target).catch(() => undefined)
+      : undefined
+    this.guard()
+    return { proposalText, recordText, proposal, items, written, ...status, writtenRulesForDisplay }
   }
 
   async inspectNotes(proposal: AiProposal, items: Choice[], written: Set<string>) {
