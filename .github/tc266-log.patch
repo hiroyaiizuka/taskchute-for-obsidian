@@ -1,0 +1,9 @@
+diff --git a/src/features/log/services/ExecutionLogService.ts b/src/features/log/services/ExecutionLogService.ts
+--- a/src/features/log/services/ExecutionLogService.ts
++++ b/src/features/log/services/ExecutionLogService.ts
+@@ -556,4 +556,5 @@
+   private enqueueReconcile(): void {
++    if (this.plugin.pathManager?.peekGroupFolderPath?.('log') === null) return;
+     if (this.reconcilePromise) {
+       this.reconcilePending = true;
+       return;

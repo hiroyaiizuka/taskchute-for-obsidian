@@ -178,7 +178,7 @@ test("tc266 warning origins and log selection", async ({home}, info) => {
       try { return intact(JSON.parse(read(data))) } catch { return false }
     }
     expect(intact({...expected,pinnedProjects:pins.slice(1)})).toBe(false)
-    expect(intact({...expected,folderNames:{...names, log:"Log"}})).toBe(false)
+    expect(intact({...expected,folderNames:{...names, log:logChosen ? "Logs" : "Log"}})).toBe(false)
     await expect.poll(diskMatches).toBe(true)
     const memory = await s.page.evaluate(({id,keys}) => {
       const p = (window.app.plugins.plugins[id] as any)
@@ -263,12 +263,37 @@ test("tc266 warning origins and log selection", async ({home}, info) => {
     const log = s.page.locator('button[data-folder-choice="Log"]')
     await expect(log).toBeVisible()
     await verify("log-prompt",true,false,true)
+    await s.page.evaluate(() => {
+      const view = window.app.workspace.getLeavesOfType("taskchute-view")[0].view as any
+      const reconciler = view.executionLogService.logReconciler
+      const pruner = reconciler.backupPruner
+      const counts = (window as any).tc266Resume = {backupLookups:0, inboxLookups:0}
+      const roots = pruner.getBackupRoots.bind(pruner)
+      pruner.getBackupRoots = () => {
+        const result = roots()
+        counts.backupLookups++
+        return result
+      }
+      const inboxes = reconciler.getDeltaInboxPaths.bind(reconciler)
+      reconciler.getDeltaInboxPaths = () => {
+        const result = inboxes()
+        counts.inboxLookups++
+        return result
+      }
+    })
     allowSelected = true
     await log.click()
     await s.page.evaluate(async () => {
       await (window as any).pendingLog
       const view = window.app.workspace.getLeavesOfType("taskchute-view")[0].view as any
       await view.taskReloadCoordinator.settled()
+    })
+    const resume = await s.page.evaluate(() => (window as any).tc266Resume)
+    record("resume",resume)
+    expect(resume.backupLookups).toBeGreaterThan(0)
+    expect(resume.inboxLookups).toBeGreaterThan(0)
+    await s.page.evaluate(async () => {
+      const view = window.app.workspace.getLeavesOfType("taskchute-view")[0].view as any
       await view.dayStateManager.addCommentTo(view.getCurrentDateString(),{text:"sample sentinel"})
     })
     const persisted = () => fs.readdirSync(path.join(s.vaultDir, root+"Log")).some(file => {

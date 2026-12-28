@@ -9,8 +9,9 @@ stage=integration
 base=5923dbe0ea9adee265919909488dea045ddb1951
 pr=369e04a231b2944d87372a20aad13b9ce9a71c9e
 old=d4b5497707b1baca0027521d8e4e7c93fc990918
-test "$(git rev-parse HEAD^)" = "$base"
-git diff --quiet "$base" HEAD -- . ':(exclude).github/tc266-source.ts' ':(exclude).github/tc266-source.sh' ':(exclude).github/workflows/tc266-source.yml'
+test "$(git rev-parse HEAD^)" = "128b75871da3b4be6b5a9d150c435eec820c8e19"
+test "$(git rev-parse HEAD^^)" = "$base"
+git diff --quiet "$base" HEAD -- . ':(exclude).github/tc266-source.ts' ':(exclude).github/tc266-source.sh' ':(exclude).github/workflows/tc266-source.yml' ':(exclude).github/tc266-log.patch'
 test "$(git merge-base "$base" "$pr")" = "$old"
 tree="$(git merge-tree --write-tree "$base" "$pr")"
 test "$tree" = 640c287b7cc2e07d85f50c1d2baa47f4faccb60d
@@ -19,10 +20,13 @@ git ls-tree -r --name-only "$tree" -- src | grep '\.ts$' >"$TC266_SOURCES"
 export GIT_INDEX_FILE="$HOME/product-index"
 git read-tree "$tree"
 test "$(git write-tree)" = "$tree"
+git apply --cached .github/tc266-log.patch
+candidate="$(git write-tree)"
+test "$candidate" = 68178ecbbe5dc385b9a451c5d0997451e042c370
 mkdir "$HOME/product"
 git checkout-index --all --prefix="$HOME/product/"
 unset GIT_INDEX_FILE
-printf 'verification=%s\nbase=%s\npr=%s\nancestor=%s\nproductTree=%s\n' "$(git rev-parse HEAD)" "$base" "$pr" "$old" "$tree" | tee evidence/versions.txt
+printf 'verification=%s\nbase=%s\npr=%s\nancestor=%s\nproductTree=%s\ncandidateTree=%s\n' "$(git rev-parse HEAD)" "$base" "$pr" "$old" "$tree" "$candidate" | tee evidence/versions.txt
 
 cd "$HOME/product"
 stage=build
