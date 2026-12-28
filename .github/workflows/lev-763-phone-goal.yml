@@ -1,0 +1,84 @@
+name: LEV-763 phone goal test with and without the change
+# "on a phone the parent field keeps its label" failed once on the head of #532
+# (f3a50d3c). The same test as often on the release without #532 (b8bc1b86),
+# and what happens on both when the list is brought to the front late. Lives on
+# ci/lev-763-sync-b8bc1b86 only.
+on:
+  push:
+    branches: [ci/lev-763-sync-b8bc1b86]
+    paths: [.github/workflows/lev-763-phone-goal.yml]
+permissions:
+  contents: read
+concurrency:
+  group: lev-763-phone-goal
+  cancel-in-progress: false
+env:
+  TZ: Asia/Tokyo
+jobs:
+  phone-goal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [with, without]
+        part: [1, 2, 3, 4, 5, 6]
+        include:
+          - side: with
+            version: f3a50d3cd83bb35f567304403a3604f4d3a8ee3f
+          - side: without
+            version: b8bc1b86249082d6ac30df5f7a5da053d486dd98
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.version }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: branch
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Count
+        shell: bash
+        env:
+          VERSION: ${{ matrix.version }}
+          PART: ${{ matrix.part }}
+        run: |
+          set -euo pipefail
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          test "$(git rev-parse HEAD)" = "$VERSION"
+          npm ci --no-fund --no-audit --ignore-scripts
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          mkdir -p proof
+          git rev-parse HEAD | tee proof/head.txt
+          cp branch/ci-proof/late-front.spec.ts tests/e2e/specs/goals/
+          rm -rf branch
+          npm run build
+          export TASKCHUTE_E2E_SKIP_BUILD=1
+          NAME="on a phone the parent field keeps its label"
+          npx playwright test -c tests/e2e specs/goals/edit-goal.spec.ts -g "$NAME" --repeat-each=100 --list | tail -1 | tee proof/list.txt
+          grep -Eq '^Total: 100 tests in 1 file' proof/list.txt
+          if [ "$PART" = 1 ]; then
+            xvfb-run -a npm run test:e2e -- specs/goals/late-front.spec.ts --repeat-each=5 2>&1 | tee proof/late-front.log || true
+            cp "$(find e2e-results/output -name late.png | head -1)" proof/late.png || true
+          fi
+          xvfb-run -a npm run test:e2e -- specs/goals/edit-goal.spec.ts -g "$NAME" --repeat-each=100 --timeout=20000 2>&1 | tee proof/count.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: phone-goal-${{ matrix.side }}-${{ matrix.part }}
+          path: proof/
+          retention-days: 30
+          if-no-files-found: error
