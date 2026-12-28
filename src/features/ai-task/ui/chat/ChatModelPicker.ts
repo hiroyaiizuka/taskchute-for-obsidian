@@ -5,6 +5,7 @@ import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import { agentText, chatAgentName } from '@/features/ai-task/chat/chatWording'
 import { choicesOf, type ChatChoice, type ChatLaunchSettings } from '@/features/ai-task/chat/chatLaunchSettings'
 import { agentDefaults, modelEfforts } from '@/features/ai-task/config/aiLaunchChoice'
+import { getAvailableReasoningModes } from '@/features/ai-task/config/AiTaskAdvancedOptions'
 import { AiModelCatalog } from '@/features/ai-task/models/AiModelCatalog'
 import type { AiTaskHost } from '@/features/ai-task/types'
 import { aiAgentIconId } from '../agentIcons'
@@ -39,15 +40,17 @@ function choices({ conversation, settings, catalog = builtIn }: ChatModelPickerO
   const effort = find('thought_level')
   const pending = current ? conversation.pendingSettings : chatModelDefaults(settings, host, catalog)
   const selected = pending?.model ?? String(model?.currentValue ?? '')
-  const level = pending?.thought_level ?? String(effort?.currentValue ?? '')
+  // Some agents keep a generic list even on a model such as Haiku with no effort setting.
+  const canSetEffort = !selected || getAvailableReasoningModes(host, selected).includes('specified')
+  const level = canSetEffort ? pending?.thought_level ?? String(effort?.currentValue ?? '') : ''
   const cached = !current || (options.length === 0 && (conversation.phase.kind === 'opening' || conversation.needsUser))
   const listed = catalog.state(host).models
-  const models: ChatChoice[] = model ? choicesOf(model) : [
+  const models: ChatChoice[] = model ? choicesOf(model) : !cached ? [] : [
     { value: '', name: defaultModel() },
-    ...(cached ? listed.map(({ id, label }) => ({ value: id, name: label })) : []),
+    ...listed.map(({ id, label }) => ({ value: id, name: label })),
   ]
   const levels = new Set(cached ? listed.flatMap(({ id }) => modelEfforts(host, id, catalog)) : [])
-  const efforts: ChatChoice[] = effort ? choicesOf(effort) : cached
+  const efforts: ChatChoice[] = effort && canSetEffort ? choicesOf(effort) : cached
     ? Array.from(levels, (value) => ({ value, name: effortLabel(value) }))
     : []
   return { selected, level, models, efforts }
@@ -56,6 +59,7 @@ function choices({ conversation, settings, catalog = builtIn }: ChatModelPickerO
 /** Keep the search box and the trigger alive while ACP replaces the provisional lists. */
 export class ChatModelPicker {
   private readonly trigger: HTMLButtonElement
+  private unsubscribe?: () => void
   private popup?: { el: HTMLElement; search: HTMLInputElement; body: HTMLElement; host: AiTaskHost; effort?: string }
   private drawn = ''
 
@@ -87,6 +91,8 @@ export class ChatModelPicker {
 
   close(): void {
     if (!this.popup) return
+    this.unsubscribe?.()
+    this.unsubscribe = undefined
     this.trigger.ownerDocument.removeEventListener('pointerdown', this.outside, true)
     this.popup.el.remove()
     this.popup = undefined
@@ -107,6 +113,9 @@ export class ChatModelPicker {
     })
     const body = el.createDiv({ cls: 'ai-chat-model-picker__body' })
     this.popup = { el, search, body, host: this.options.conversation.host }
+    this.unsubscribe = this.options.catalog?.subscribe((host) => {
+      if (this.popup?.host === host) this.draw()
+    })
     const rect = this.trigger.getBoundingClientRect()
     el.style.setProperty('--picker-left', `${rect.left}px`)
     el.style.setProperty('--picker-top', `${rect.top}px`)
@@ -122,17 +131,21 @@ export class ChatModelPicker {
     const popup = this.popup
     if (!popup) return
     const { body, search, host } = popup
-    const { hosts, conversation } = this.options
+    const { hosts, conversation, catalog = builtIn } = this.options
     const { selected, level, models, efforts } = choices(this.options, host)
     const focused = body.contains(body.ownerDocument.activeElement)
     body.empty()
     const agents = body.createDiv({ cls: 'ai-chat-model-picker__agents' })
     for (const agent of new Set([...hosts, conversation.host])) {
       const button = textButton(agents, '', () => {
-        popup.host = agent
-        popup.effort = undefined
-        search.value = ''
-        this.draw()
+        if (agent !== popup.host) {
+          popup.host = agent
+          popup.effort = undefined
+          search.value = ''
+          this.draw()
+        }
+        // Listing can start a CLI. Only do it for an AI the user explicitly selected.
+        if (agent !== conversation.host) catalog.refreshIfStale(agent)
         search.focus()
       }, 'ai-chat-model-picker__host')
       button.dataset['host'] = agent
@@ -144,7 +157,13 @@ export class ChatModelPicker {
     const query = search.value.trim().toLowerCase()
     const choose = (model: string) => {
       const thought = popup.effort ?? level
-      const settings = { model: model || undefined, thought_level: thought || undefined }
+      // The footer can offer levels for several models before ACP starts.
+      // After startup the agent's own list applies to its current model.
+      const live = host === conversation.host && conversation.options.some(
+        (option) => option.category === 'model' && option.currentValue === model,
+      )
+      const supported = live || !model || modelEfforts(host, model, catalog).some((value) => value === thought)
+      const settings = { model: model || undefined, thought_level: supported && thought ? thought : undefined }
       this.close()
       this.trigger.focus()
       if (host !== conversation.host) this.options.onOpenNewTab(host, settings)

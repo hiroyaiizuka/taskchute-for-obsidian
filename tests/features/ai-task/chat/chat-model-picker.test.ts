@@ -423,12 +423,36 @@ describe('ChatModelPicker (LEV-818)', () => {
     expect(second.chat.items.filter((item) => item.kind === 'notice')).toEqual([])
   })
 
+  test('a generic ACP effort list does not enable High on the current Haiku model', async () => {
+    const { trigger, calls } = await startChat()
+    trigger.click()
+    press('[data-model-id="haiku"]')
+    await settle()
+    trigger.click()
+    expect(effortButtons()).toHaveLength(0)
+    expect(calls).toEqual(['newSession:run-1', 'setConfig:model=haiku'])
+    expect(trigger.textContent).not.toContain('Medium')
+  })
+
   test('an ended chat with no model information shows only its AI', async () => {
     holdNextSession = true
     const { chat, trigger } = await startChat()
     chat.showItems([])
     await settle()
     expect(trigger.textContent).toBe('Claude')
+  })
+
+  test('a missing model control does not promise a fallback or send on another model', async () => {
+    holdNextSession = true
+    nextConfigOptions = () => []
+    const { chat, client, releaseSession } = await startChat()
+    chat.setWantedSettings({ model: 'opus' })
+    chat.send({ text: 'Wait', attachments: [] })
+    releaseSession?.()
+    await settle()
+    expect(client.prompts).toHaveLength(0)
+    expect(chat.queue).toMatchObject([{ text: 'Wait', isHeld: true }])
+    expect(chat.items).toContainEqual(expect.objectContaining({ kind: 'notice', text: 'modelUnchanged' }))
   })
 
   test.each([false, true])('a superseded failed request cannot send before the last choice (opening=%s)', async (opening) => {

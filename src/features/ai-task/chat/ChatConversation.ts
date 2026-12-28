@@ -72,6 +72,7 @@ export type ChatNotice =
   | 'limit'
   | 'notReplayed'
   | 'noImages'
+  | 'modelUnchanged'
   | { missing: ChatSettingCategory }
 
 export interface ChatConversationDeps {
@@ -167,7 +168,8 @@ export class ChatConversation {
   /** The reply that is being written, for the log. */
   private replyText = ''
   private wantedSettings: ChatLaunchSettings
-  private modelPending = false
+  /** Separate from the settings to restore: an agent can refuse a pick. */
+  private modelPending?: Pick<ChatLaunchSettings, 'model' | 'thought_level'>
   private changingModel = false
   /** The process ended while it was answering. */
   private wasCutOff = false
@@ -405,14 +407,13 @@ export class ChatConversation {
   }
 
   get pendingSettings(): Readonly<ChatLaunchSettings> | undefined {
-    return this.changingModel || this.phase_.kind === 'opening' || this.modelPending ? this.wantedSettings : undefined
+    return this.modelPending ?? (this.phase_.kind === 'opening' ? this.wantedSettings : undefined)
   }
 
   /** One selection replaces the model and effort together, leaving permissions alone. */
   setWantedSettings({ model, thought_level }: Pick<ChatLaunchSettings, 'model' | 'thought_level'>): void {
     if (this.ended) return
-    this.wantedSettings = { ...this.wantedSettings, model, thought_level }
-    this.modelPending = true
+    this.modelPending = { model, thought_level }
     if (!this.changingModel && this.client && (this.phase_.kind === 'idle' || this.phase_.kind === 'working')) {
       void this.changeModel(this.client)
     }
@@ -649,12 +650,46 @@ export class ChatConversation {
 
   private async applySettings(opening: boolean): Promise<void> {
     const { client } = this
-    this.modelPending = false
+    if (!client) return
+    const pick = this.modelPending
     const tried = new Set<ChatSettingCategory>()
-    if (!opening) tried.add('mode')
+    if (pick) {
+      // Only remember successful changes. A new model can replace the list of efforts.
+      try {
+        for (const category of ['model', 'thought_level'] as const) {
+          const value = pick[category]
+          if (value === undefined) continue
+          const wanted = { [category]: value }
+          const next = nextSetting(client.configOptions, wanted, tried)
+          if (next) {
+            await client.setConfigOption(next.id, next.value)
+            if (this.client !== client) return
+            if (category === 'model') delete this.wantedSettings.thought_level
+          } else if (missingSettings(client.configOptions, wanted).length) {
+            if (category === 'thought_level') continue
+            throw new Error(this.deps.noticeText('modelUnchanged'))
+          }
+          this.wantedSettings[category] = value
+          if (pick !== this.modelPending) return
+        }
+      } catch (error) {
+        // A newer choice still needs its own attempt before the queued prompt can go out.
+        if (this.client !== client || pick !== this.modelPending) return
+        if (opening && (error instanceof AcpAuthRequiredError || error instanceof AcpExitError || !client.isRunning)) throw error
+        this.modelPending = undefined
+        this.holdQueue()
+        if (opening && this.unsent) throw error
+        this.addError(error)
+        if (this.modelPending) return
+      }
+      this.modelPending = undefined
+      tried.add('model')
+      tried.add('thought_level')
+    }
+    if (!opening) return
     const refused = new Set<ChatSettingCategory>()
-    let next = client ? nextSetting(client.configOptions, this.wantedSettings, tried) : null
-    while (next && client && this.client === client) {
+    let next = nextSetting(client.configOptions, this.wantedSettings, tried)
+    while (next && this.client === client) {
       tried.add(next.category)
       try {
         await client.setConfigOption(next.id, next.value)
@@ -666,7 +701,7 @@ export class ChatConversation {
       if (this.modelPending) return
       next = nextSetting(client.configOptions, this.wantedSettings, tried)
     }
-    if (!client || this.client !== client) return
+    if (this.client !== client) return
     const missing = new Set([
       ...refused,
       ...missingSettings(client.configOptions, this.wantedSettings).filter((category) => !tried.has(category)),
