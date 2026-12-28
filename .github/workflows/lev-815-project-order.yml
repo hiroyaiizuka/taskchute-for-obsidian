@@ -1,4 +1,4 @@
-name: LEV-815 Project order
+name: LEV-815 combined project and chat list check
 on:
   push:
     branches: [verify/lev-815-project-order]
@@ -12,42 +12,39 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: 9814ea982c2bee88fcccf9bca7081d98979a995d
+          fetch-depth: 0
           persist-credentials: false
+      - name: Check both revisions and assemble only on this runner
+        run: |
+          head=9814ea982c2bee88fcccf9bca7081d98979a995d
+          release=5923dbe0ea9adee265919909488dea045ddb1951
+          test "$(git rev-parse HEAD)" = "$head"
+          test "$(git rev-parse "$release^{commit}")" = "$release"
+          test "$(git merge-base "$release" "$head")" = "5b4cbebff9ef32ae7df50e613bd31f65f943b010"
+          tree=$(git merge-tree --write-tree "$release" "$head")
+          echo "release=$release head=$head tree=$tree"
+          git restore --source="$tree" --staged --worktree -- .
+          test "$(git write-tree)" = "$tree"
+          git diff --stat --cached "$release"
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
-      - run: |
-          git rev-parse HEAD
-          npm ci --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
       - run: npm run build
       - run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=2 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64 imagemagick
-      - name: List and run only project ordering and the existing chat list spec
+          sudo apt-get -o Acquire::Retries=2 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run the same assertions without capturing media again
         env:
           TASKCHUTE_E2E_SKIP_BUILD: "1"
         run: |
           specs=(specs/projects/order-projects.spec.ts specs/ai-pane/list-chats-by-project.spec.ts)
           for spec in "${specs[@]}"; do
             test -s "tests/e2e/$spec"
+            sed -i -e '/^  await page\.screenshot(/d' -e 's/^  const frame = .*page\.screenshot(.*$/  const frame = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)))/' "tests/e2e/$spec"
+            git diff -- "tests/e2e/$spec"
             npm run test:e2e -- "$spec" --reporter=list --list | tee "$RUNNER_TEMP/tests-list"
             grep -E 'Total: [1-9][0-9]* tests? in 1 file' "$RUNNER_TEMP/tests-list"
           done
           xvfb-run -a -s '-screen 0 1600x1000x24' npm run test:e2e -- "${specs[@]}" --reporter=list
-      - if: always()
-        run: |
-          mkdir -p shots
-          if [[ -d e2e-results/output ]]; then
-            find e2e-results/output -maxdepth 2 -type f \( -name 'move-*.png' -o -name 'initial.png' -o -name 'error-context.md' \) -exec cp {} shots/ \;
-          fi
-          if [[ -s shots/move-6.png ]]; then
-            cd shots
-            convert -delay 110 move-0.png -delay 30 move-{1..5}.png -delay 180 move-6.png -loop 0 -layers Optimize move.gif
-          fi
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: after
-          path: shots/
-          retention-days: 5
