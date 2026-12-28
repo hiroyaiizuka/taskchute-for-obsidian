@@ -564,7 +564,7 @@ export class GoalsView extends ItemView {
           keepUnsavedText(file, key, draft)
           try {
             await saveDetail(() => field.run(async () => {
-              if (prior.shown !== before) field.shown = prior.shown
+              if (prior.shown !== before) field.recordWrite(prior.shown)
               if (unsavedText(file, key) !== draft) return
               if (value.trim() === field.shown) {
                 sections[key] = readGoalSections(await this.app.vault.cachedRead(file))[key]
@@ -573,7 +573,10 @@ export class GoalsView extends ItemView {
                 if (token === this.renderToken && unsavedText(file, key) === draft && area?.value === value) field.shown = sections[key]
               } else {
                 const written = await this.writeSection(file, key, value, field.shown)
-                if (written !== undefined) field.shown = sections[key] = written
+                if (written !== undefined) {
+                  field.recordWrite(written)
+                  sections[key] = written
+                }
               }
               if (unsavedText(file, key) === draft) dropUnsavedText(file, key)
             }), (error) => (error instanceof ChangedElsewhereError ? changedElsewhereText() : null))
