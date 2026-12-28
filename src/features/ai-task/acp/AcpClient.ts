@@ -349,7 +349,7 @@ export class AcpClient {
     this.settlePermissions()
   }
 
-  async setConfigOption(configId: string, value: string | boolean): Promise<void> {
+  async setConfigOption(configId: string, value: string | boolean, observeMode?: (mode: string | undefined) => void): Promise<void> {
     const sessionId = this.requireSession()
     if (this.manualMode?.id === configId && this.manualMode.currentValue === value) return
     const changesMode = this.configOptions.some((option) => option.id === configId && option.category === 'mode')
@@ -359,7 +359,13 @@ export class AcpClient {
       configId,
       ...(typeof value === 'boolean' ? { type: 'boolean', value } : { value }),
     })
-    if (sessionId !== this.sessionId || !configOptions) return
+    if (sessionId !== this.sessionId) return
+    // A concurrent change can disagree with this response even if its snapshot is superseded below.
+    if (observeMode) {
+      const mode = configOptions?.find((option) => option.category === 'mode')
+      observeMode(mode?.type === 'select' ? mode.currentValue : undefined)
+    }
+    if (!configOptions) return
     // Even a model change can confirm a mode. A later request alone may still be refused.
     if (revision > this.confirmedModeRevision) {
       if (configOptions.some((option) => option.category === 'mode')) this.confirmedModeRevision = revision

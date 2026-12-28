@@ -81,7 +81,7 @@ function initialOptionsFor(host: AiTaskHost): SessionConfigOption[] | undefined 
   switch (host) {
     case 'claude': return [
       select('model', 'sonnet', { sonnet: 'Sonnet', opus: 'Opus' }),
-      select('mode', 'default', { default: 'Manual', auto: 'Auto', plan: 'Plan', bypassPermissions: 'Bypass permissions' }),
+      select('mode', 'default', { default: 'Manual', auto: 'Auto', plan: 'Plan', bypassPermissions: 'Bypass permissions', edits: 'Accept edits' }),
     ]
     case 'codex': return [
       select('mode', 'workspace-write', {
@@ -108,7 +108,7 @@ interface AcpPeerOptions {
 
 /** Only the process is simulated. RPCs pass through the real AcpClient and ChatConversation. */
 class FakeAcpPeer {
-  readonly setConfigCalls: unknown[] = []
+  readonly setConfigCalls: { configId: string; value: string }[] = []
   readonly permissionAnswers: unknown[] = []
   readonly opened: string[] = []
   readonly prompts: unknown[] = []
@@ -655,6 +655,179 @@ test('new Claude chat shows the actual mode when Auto is refused', async () => {
   expect(peer.mode).toBe('default')
   expect(pickerLabels(view)).toContain('Mode: Manual')
   expect(noticeTexts(chat)).toEqual([chatNoticeText('claude', { missing: 'mode' })])
+})
+
+describe('conflicting permission reports', () => {
+  test('an earlier model request must settle before sending with a newer restriction', async () => {
+    const { chat, peer } = await openChat('claude')
+    peer.holdNextConfig = true
+    const pending = chat.setOption('model', 'opus')
+    await chat.setOption('mode', 'default')
+    chat.send({ text: 'Waiting', attachments: [] })
+    await settle()
+    expect(peer.prompts).toEqual([])
+    peer.releaseConfig()
+    await pending
+    await settle()
+    expect(peer.prompts).toEqual([{ mode: 'default', prompt: [{ type: 'text', text: 'Waiting' }] }])
+  })
+
+  describe.each([false, true])('Manual applied last = %s', (manualAppliedLast) => {
+    test.each(['model first', 'model last', 'notification'])('requires a new choice with %s', async (order) => {
+      const { chat, view, peer } = await openChat('claude', 'right sidebar + menu', {
+        askPermissionOnPrompt: false, modeByModel: manualAppliedLast ? { opus: 'default' } : undefined,
+      })
+      await chat.setOption('mode', 'default')
+      peer.delayNextMode = true
+      void chat.setOption('mode', 'bypassPermissions')
+      chat.send({ text: 'Waiting', attachments: [] })
+      if (manualAppliedLast) peer.applyMode()
+      let mode = peer.releaseConfig
+      if (order === 'notification') peer.reportMode('default')
+      else {
+        peer.holdNextConfig = true
+        chat.setWantedSettings({ model: 'opus' })
+      }
+      const model = peer.releaseConfig
+      if (order === 'model first') model()
+      await settle()
+      expect(peer.prompts).toEqual([])
+      if (!manualAppliedLast) {
+        peer.applyMode()
+        mode = peer.releaseConfig
+      }
+      mode()
+      await settle()
+      if (order === 'model last') {
+        expect(peer.prompts).toEqual([])
+        model()
+      }
+      await drawPickers(view)
+      expect(peer.mode).toBe(manualAppliedLast ? 'default' : 'bypassPermissions')
+      chat.sendQueued()
+      chat.send({ text: 'New', attachments: [] })
+      await drawPickers(view)
+      expect(peer.prompts).toEqual([])
+      expect(pickerLabels(view)).toContain('Mode: Unconfirmed — select again')
+      expect(chat.queue).toMatchObject([{ text: 'Waiting', isHeld: true }, { text: 'New', isHeld: true }])
+      peer.holdNextConfig = true
+      pickMode(view, 'Manual')
+      chat.sendQueued()
+      await settle()
+      expect(peer.prompts).toEqual([])
+      peer.releaseConfig()
+      await drawPickers(view)
+      expect(pickerLabels(view)).toContain('Mode: Manual')
+      expect(peer.prompts).toEqual([])
+      expect(peer.setConfigCalls.filter((entry) => entry.value === 'bypassPermissions')).toHaveLength(1)
+      chat.send({ text: 'Fresh', attachments: [] })
+      await settle()
+      expect(peer.prompts).toHaveLength(1)
+      chat.sendQueued()
+      await settle()
+      expect(peer.prompts).toEqual(['Fresh', 'Waiting', 'New'].map((text) => ({ mode: 'default', prompt: [{ type: 'text', text }] })))
+    })
+  })
+
+  test('checks a changed Manual notification even if Bypass actually applied later', async () => {
+    const { chat, view, peer } = await openChat('claude')
+    peer.delayNextMode = true
+    const pending = chat.setOption('mode', 'bypassPermissions')
+    peer.reportMode('default')
+    chat.send({ text: 'Waiting', attachments: [] })
+    peer.applyMode()
+    peer.releaseConfig()
+    await pending
+    await drawPickers(view)
+    expect(peer.setConfigCalls.at(-1)).toEqual({ configId: 'mode', value: 'default' })
+    expect(peer.mode).toBe('default')
+    expect(pickerLabels(view)).toContain('Mode: Manual')
+    expect(peer.prompts).toEqual([])
+    chat.sendQueued()
+    await settle()
+    expect(peer.prompts).toEqual([{ mode: 'default', prompt: [{ type: 'text', text: 'Waiting' }] }])
+  })
+
+  test('a refusal and reconnect cannot unlock an ambiguous change or repeat Bypass', async () => {
+    const { chat, view, peer, peers } = await openChat('claude', 'right sidebar + menu', { askPermissionOnPrompt: false })
+    await chat.setOption('mode', 'default')
+    peer.holdNextConfig = true
+    chat.setWantedSettings({ model: 'opus' })
+    void chat.setOption('mode', 'bypassPermissions')
+    chat.send({ text: 'Waiting', attachments: [] })
+    await settle()
+    expect(peer.prompts).toEqual([])
+    peer.releaseConfig()
+    await drawPickers(view)
+    expect(pickerLabels(view)).toContain('Mode: Unconfirmed — select again')
+    peer.rejectNextConfig = true
+    pickMode(view, 'Manual')
+    peer.releaseRejection()
+    await settle()
+    chat.sendQueued()
+    await settle()
+    expect(peer.prompts).toEqual([])
+    peer.disconnect()
+    await settle()
+    chat.goOn('Continue')
+    await drawPickers(view)
+    const next = peers[1]
+    expect(next.setConfigCalls).not.toContainEqual({ configId: 'mode', value: 'bypassPermissions' })
+    chat.sendQueued()
+    await settle()
+    expect(next.prompts).toEqual([])
+    pickMode(view, 'Manual')
+    await settle()
+    expect(next.prompts).toEqual([])
+    chat.sendQueued()
+    await settle()
+    expect(next.prompts).toEqual([{ mode: 'default', prompt: [{ type: 'text', text: 'Waiting' }] }])
+  })
+
+  test.each(['success first', 'refusal first', 'disconnect'])('restores a confirmed advertised mode after overlap (%s)', async (order) => {
+    const { chat, peer, peers, view } = await openChat('claude')
+    chat.send({ text: 'Work', attachments: [] })
+    await drawPickers(view)
+    peer.holdNextConfig = true
+    pickMode(view, 'Accept edits')
+    await drawPickers(view)
+    const first = peer.releaseConfig
+    peer.rejectNextConfig = true
+    pickMode(view, 'Bypass permissions')
+    if (order === 'refusal first') peer.releaseRejection()
+    await settle()
+    first()
+    await settle()
+    if (order === 'success first') peer.releaseRejection()
+    await settle()
+    peer.disconnect()
+    await settle()
+    chat.goOn('Continue')
+    await settle()
+    expect(peers[1].prompts).toEqual([{ mode: 'edits', prompt: [{ type: 'text', text: 'Continue' }] }])
+  })
+
+  test('CLI lookup failure keeps ordinary messages eligible while a refused one stays held', async () => {
+    const { chat, peer, peers } = await openChat('claude', 'right sidebar + menu', { askPermissionOnPrompt: false })
+    await chat.setOption('mode', 'default')
+    peer.rejectNextConfig = true
+    chat.setWantedSettings({ model: 'opus' })
+    chat.send({ text: 'Held', attachments: [] })
+    peer.releaseRejection()
+    await settle()
+    peer.disconnect()
+    await settle()
+    jest.spyOn(chat['deps'], 'resolveLaunch').mockRejectedValueOnce(new Error('CLI missing'))
+    jest.spyOn(chat['deps'], 'checkSetup').mockResolvedValueOnce([{ id: 'cli', state: { kind: 'missing' } }])
+    chat.goOn('Continue')
+    for (const text of ['A', 'B']) chat.send({ text, attachments: [] })
+    await settle()
+    expect(chat.phase.kind).toBe('setup')
+    await chat.recheckSetup()
+    await settle()
+    expect(peers[1].prompts).toEqual(['A', 'B'].map((text) => ({ mode: 'default', prompt: [{ type: 'text', text }] })))
+    expect(chat.queue).toMatchObject([{ text: 'Held', isHeld: true }])
+  })
 })
 
 describe('simultaneous model and permission changes', () => {
