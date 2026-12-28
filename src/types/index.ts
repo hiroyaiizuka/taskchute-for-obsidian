@@ -32,6 +32,7 @@ export interface TaskChuteSettings {
   projectBoardView?: 'board' | 'bases'
   /** LEV-816: project note paths pinned to the top of Command center's project list. */
   pinnedProjects?: string[]
+  projectOrder?: string[]
   /** LEV-420: goals (one note per goal, nested by `parent_goal`). Off by default. */
   goalFeatureEnabled?: boolean
   /** Folder holding the goal notes; can be unset. */

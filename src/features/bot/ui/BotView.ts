@@ -12,12 +12,16 @@ import { openCreateProject } from '@/features/project/createProjectFromDialog'
 import { confirmAndDeleteProject } from '@/features/project/deleteProject'
 import { projectDisplayName } from '@/features/project/instructions/openProjectInstructionsEditor'
 import {
+  allProjectPaths,
   isProjectPinned,
   listOpenProjects,
-  pruneMissingPinnedProjects,
+  moveProject,
+  notifyProjectOrderChange,
+  projectComparator,
   syncPinnedProjectsOnDelete,
   togglePinnedProject,
 } from '@/features/project/openProjects'
+import { projectOrderHandle } from '@/features/project/ui/projectOrderHandle'
 import { ProjectView, type ProjectShowOptions } from '@/features/project/ui/ProjectView'
 import { createNameModal } from '@/ui/components/NameModal'
 import { createResizeHandle } from '@/ui/components/resizeHandle'
@@ -283,9 +287,19 @@ export class BotView extends ItemView {
     this.heading(el, t('bot.title', 'Bot'), t('bot.create.title', 'Create a bot'), () => this.createBot())
     for (const bot of store.bots.filter((candidate) => !candidate.archived)) this.botRow(el, bot, bot.id === shown)
     this.heading(el, t('taskChuteView.navigation.projects', 'Projects'), t('bot.create.createProject', 'Create a project'), () =>
-      openCreateProject(this.plugin, (file) => this.showProject(file.path)),
+      openCreateProject(this.plugin, (file) => {
+        const { settings, pathManager } = this.plugin
+        const paths = listOpenProjects(this.app, pathManager).map((project) => project.path)
+        const order = allProjectPaths(settings, paths)
+        settings.projectOrder = [file.path, ...order.filter((path) => path !== file.path)]
+        this.save(this.plugin.saveSettings())
+        notifyProjectOrderChange(this.app)
+        this.showProject(file.path)
+      }),
     )
-    for (const file of listOpenProjects(this.app, this.plugin.pathManager, this.plugin.settings.pinnedProjects)) {
+    const compare = projectComparator(this.plugin.settings)
+    const projects = listOpenProjects(this.app, this.plugin.pathManager).sort((a, b) => compare(a.path, b.path))
+    for (const file of projects) {
       const name = projectDisplayName(this.plugin, file)
       if (!name.toLowerCase().includes(this.query)) continue
       const pinned = isProjectPinned(this.plugin.settings.pinnedProjects, file.path)
@@ -298,6 +312,21 @@ export class BotView extends ItemView {
           attr: { 'aria-label': t('projectScreen.materials.pinned', 'Pinned'), title: t('projectScreen.materials.pinned', 'Pinned') },
         })
         setIcon(pinMark, 'pin')
+      }
+      if (!this.query) {
+        const path = file.path
+        projectOrderHandle(row, name, (target) => {
+          if (this.query || row.parentElement !== this.rowsEl) return
+          const paths = listOpenProjects(this.app, this.plugin.pathManager).map((project) => project.path)
+          const next = moveProject(this.plugin.settings, paths, path, target)
+          if (!next) return
+          this.plugin.settings.projectOrder = next
+          this.save(this.plugin.saveSettings())
+          notifyProjectOrderChange(this.app)
+          this.drawList()
+          const moved = Array.from(el.querySelectorAll<HTMLElement>('[data-project]')).find((item) => item.dataset.project === path)
+          moved?.querySelector<HTMLElement>('.tc-project-order-handle')?.focus()
+        })
       }
       this.menuButton(row, () => this.projectMenu(file, name, pinned))
     }
@@ -391,8 +420,8 @@ export class BotView extends ItemView {
   }
 
   private toggleProjectPin(projectPath: string): void {
-    const current = pruneMissingPinnedProjects(this.app, this.plugin.settings.pinnedProjects)
-    this.plugin.settings.pinnedProjects = togglePinnedProject(current, projectPath)
+    this.plugin.settings.pinnedProjects = togglePinnedProject(this.plugin.settings.pinnedProjects, projectPath)
+    notifyProjectOrderChange(this.app)
     this.drawList()
     this.save(this.plugin.saveSettings())
   }

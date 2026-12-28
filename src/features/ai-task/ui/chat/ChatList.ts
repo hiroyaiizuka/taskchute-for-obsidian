@@ -7,6 +7,7 @@ import { agentLabel } from '@/features/ai-task/chat/chatWording'
 import { createIconSpan } from '@/ui/icons'
 import { renderAiAgentIcon } from '../agentIcons'
 import { iconButton } from './chatDom'
+import type { FoldedProjects } from './foldedProjects'
 
 /** A chat that has an agent now, or had one when Obsidian closed. */
 export interface ActiveChat extends ChatPlace {
@@ -66,7 +67,7 @@ export interface ChatListHost {
   /** Asks which project a new chat is of. */
   chooseProject(button: HTMLElement): void
   /** By the note of the goal or project. */
-  folded: { has(path: string): boolean; toggle(path: string): void }
+  folded: Pick<FoldedProjects, 'has' | 'toggle'> & Partial<Pick<FoldedProjects, 'projectComparator' | 'onOrderChange'>>
 }
 
 export type ChatListTab = 'screen' | 'all'
@@ -122,6 +123,7 @@ export class ChatList {
   /** Bumped by each new listing, so that a page of the one before is dropped. */
   private generation = 0
   private searchTimer: number | undefined
+  private readonly stopOrdering?: () => void
 
   constructor(
     parent: HTMLElement,
@@ -196,9 +198,11 @@ export class ChatList {
       if (scrollTop + clientHeight >= scrollHeight - LOAD_MORE_DISTANCE) void this.loadMore()
     })
     this.markTab()
+    this.stopOrdering = host.folded.onOrderChange?.(() => this.placeGroups('projects', [...this.groups.values()]))
   }
 
   destroy(): void {
+    this.stopOrdering?.()
     window.clearTimeout(this.searchTimer)
     this.generation += 1
   }
@@ -411,17 +415,24 @@ export class ChatList {
     return waitingEl
   }
 
-  /** The goal or project something was last said in comes first. */
+  private placeGroups(id: Section, order: Group[]): Group[] {
+    const { rowsEl } = this.sections[id]
+    const own = order.filter((group) => parseKey(group.id).section === id)
+    const compare = id === 'projects' && this.host.folded.projectComparator?.()
+    if (compare) own.sort((a, b) => compare(parseKey(a.id).path ?? '', parseKey(b.id).path ?? ''))
+    // Leave unchanged groups in place to preserve focus.
+    if (own.some((group, index) => rowsEl.children[index] !== group.el)) rowsEl.append(...own.map((group) => group.el))
+    return own
+  }
+
   private arrange(shown: readonly ActiveChat[]): void {
     const latest = ({ id, latest }: Group): number =>
       Math.max(latest, ...shown.filter((chat) => this.groupOf(chat) === id).map(({ startedAt }) => startedAt))
     const order = [...this.groups.values()].sort((left, right) => latest(right) - latest(left))
     const isPlain = !this.query && !this.archived
     for (const id of SECTIONS) {
-      const { el, rowsEl } = this.sections[id]
-      const own = order.filter((group) => parseKey(group.id).section === id)
-      // Left in place while the order stays, so that the focus does too.
-      if (own.some((group, index) => rowsEl.children[index] !== group.el)) rowsEl.append(...own.map((group) => group.el))
+      const { el } = this.sections[id]
+      const own = this.placeGroups(id, order)
       const hasRows = own.some((group) => !group.el.classList.contains('is-hidden'))
       // A chat about a project is started from its heading.
       el.toggleClass('is-hidden', this.tab === 'screen' || !(hasRows || (id === 'projects' && isPlain)))

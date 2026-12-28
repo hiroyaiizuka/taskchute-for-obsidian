@@ -977,6 +977,7 @@ export const en = {
     },
   },
   projectScreen: {
+    reorder: "Move project (drag, long press, or use ↑/↓)",
     putBack: "Moved \"{title}\" to {column}",
     undoFailed: "Could not undo the move.",
     comments: {

@@ -970,6 +970,7 @@ export const ja = {
     },
   },
   projectScreen: {
+    reorder: "プロジェクトを移動（ドラッグ、長押し、または ↑/↓）",
     putBack: "「{title}」を{column}に戻しました",
     undoFailed: "元に戻せませんでした。",
     comments: {

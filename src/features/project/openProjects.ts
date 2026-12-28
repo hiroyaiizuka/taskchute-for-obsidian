@@ -4,9 +4,62 @@ import { listFilesInFolder } from '@/utils/vaultFiles'
 import { isProjectInstructionsFrontmatter } from './instructions/ProjectInstructionsConfig'
 
 type PinnedPlugin = Pick<TaskChutePluginLike, 'settings' | 'saveSettings'>
+type OrderSettings = Pick<TaskChutePluginLike['settings'], 'projectOrder' | 'pinnedProjects'>
 
-export function watchPinnedProjects(plugin: TaskChutePluginLike & Pick<Component, 'registerEvent'>): void {
+const projectLists = new WeakMap<App, { plugin: PinnedPlugin; listeners: Set<() => void> }>()
+
+export function chatProjectComparator(app: App): ((a: string, b: string) => number) | undefined {
+  const source = projectLists.get(app)
+  return source && projectComparator(source.plugin.settings)
+}
+
+export function onProjectOrderChange(app: App, listener: () => void): () => void {
+  const listeners = projectLists.get(app)?.listeners
+  listeners?.add(listener)
+  return () => listeners?.delete(listener)
+}
+
+export function notifyProjectOrderChange(app: App): void {
+  projectLists.get(app)?.listeners.forEach((listener) => listener())
+}
+
+export function projectComparator(settings: OrderSettings): (a: string, b: string) => number {
+  const pinned = new Set(normalizePinnedProjects(settings.pinnedProjects))
+  const rank = new Map(normalizePinnedProjects(settings.projectOrder).map((path, i) => [path, i]))
+  return (a, b) =>
+    Number(pinned.has(b)) - Number(pinned.has(a)) ||
+    (rank.get(a) ?? -1) - (rank.get(b) ?? -1) ||
+    a.localeCompare(b, undefined, { sensitivity: 'base' }) || a.localeCompare(b)
+}
+
+export function allProjectPaths(settings: OrderSettings, paths: string[]): string[] {
+  return [...new Set([...normalizePinnedProjects(settings.projectOrder), ...paths])].sort(projectComparator(settings))
+}
+
+/** Keep saved slots for projects absent on this device or hidden by status. */
+export function moveProject(
+  settings: OrderSettings, paths: string[], from: string, to: string,
+): string[] | null {
+  const pinned = new Set(normalizePinnedProjects(settings.pinnedProjects))
+  if (from === to || pinned.has(from) !== pinned.has(to)) return null
+  const visible = new Set(paths)
+  if (!visible.has(from) || !visible.has(to)) return null
+  const all = allProjectPaths(settings, paths)
+  const ordered = all.filter((path) => visible.has(path))
+  const target = ordered.indexOf(to)
+  ordered.splice(ordered.indexOf(from), 1)
+  ordered.splice(target, 0, from)
+  let index = 0
+  return all.map((path) => visible.has(path) ? ordered[index++] : path)
+}
+
+export function watchPinnedProjects(plugin: TaskChutePluginLike & Pick<Component, 'registerEvent' | 'register'>): void {
   const { vault } = plugin.app
+  const source = { plugin, listeners: new Set<() => void>() }
+  projectLists.set(plugin.app, source)
+  plugin.register(() => {
+    if (projectLists.get(plugin.app) === source) projectLists.delete(plugin.app)
+  })
   plugin.registerEvent(vault.on('rename', (file, oldPath) => syncPinnedProjectsOnRename(plugin, oldPath, file.path)))
   plugin.registerEvent(vault.on('delete', (file) => syncPinnedProjectsOnDelete(plugin, file.path)))
 }
@@ -86,26 +139,24 @@ export function removePinnedProject(
   return next.length === current.length ? null : next
 }
 
-/** Updates `settings.pinnedProjects` synchronously if `oldPath` was pinned, then persists. */
-export function syncPinnedProjectsOnRename(plugin: PinnedPlugin, oldPath: string, newPath: string): boolean {
-  const next = renamePinnedProject(plugin.settings.pinnedProjects, oldPath, newPath)
-  if (!next) return false
-  plugin.settings.pinnedProjects = next
+function syncPaths(plugin: PinnedPlugin, update: (paths?: string[]) => string[] | null): boolean {
+  const pins = update(plugin.settings.pinnedProjects)
+  const order = update(plugin.settings.projectOrder)
+  if (!pins && !order) return false
+  if (pins) plugin.settings.pinnedProjects = pins
+  if (order) plugin.settings.projectOrder = order
   void plugin.saveSettings().catch((error: unknown) => {
-    console.error('[Project] Could not save renamed pinned project', error)
+    console.error('[Project] Could not save project paths', error)
   })
   return true
 }
 
-/** Updates `settings.pinnedProjects` synchronously if `deletedPath` was pinned, then persists. */
+export function syncPinnedProjectsOnRename(plugin: PinnedPlugin, oldPath: string, newPath: string): boolean {
+  return syncPaths(plugin, (paths) => renamePinnedProject(paths, oldPath, newPath))
+}
+
 export function syncPinnedProjectsOnDelete(plugin: PinnedPlugin, deletedPath: string): boolean {
-  const next = removePinnedProject(plugin.settings.pinnedProjects, deletedPath)
-  if (!next) return false
-  plugin.settings.pinnedProjects = next
-  void plugin.saveSettings().catch((error: unknown) => {
-    console.error('[Project] Could not save unpinned deleted project', error)
-  })
-  return true
+  return syncPaths(plugin, (paths) => removePinnedProject(paths, deletedPath))
 }
 
 /** Orders pinned projects ahead of unpinned ones, keeping alphabetical order within each group. */
