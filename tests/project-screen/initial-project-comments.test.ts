@@ -88,3 +88,45 @@ test('starting with no posts does not rewrite the settings file just to store th
   await plugin.saveSettings()
   expect(saved).toEqual([{ dayCommentsEnabled: true, projectCommentsEnabled: false }])
 })
+
+describe('first project comment save during a reload', () => {
+  const notes = { 'Projects/A.md': post }
+
+  test('does not start a save when the project read finishes after beforeunload', async () => {
+    const old = vault(notes)
+    const reading = old.start()
+    expect(old.cachedRead).toHaveBeenCalledTimes(1)
+    window.dispatchEvent(new Event('beforeunload'))
+    await reading
+    expect(old.saved).toHaveLength(0)
+
+    const next = vault(notes)
+    await next.start()
+    expect(next.saved).toEqual([{ dayCommentsEnabled: true, projectCommentsEnabled: true }])
+  })
+
+  test('does not save if leaving while waiting for the folder check', async () => {
+    const old = vault(notes)
+    window.dispatchEvent(new Event('beforeunload'))
+    await old.start()
+    expect(old.saved).toHaveLength(0)
+  })
+
+  test('leaves a completed migration alone', async () => {
+    const old = vault(notes)
+    await old.start()
+    window.dispatchEvent(new Event('beforeunload'))
+    expect(old.saved).toEqual([{ dayCommentsEnabled: true, projectCommentsEnabled: true }])
+  })
+
+  test('the surviving view can show the posts and save a manual choice', async () => {
+    const old = vault(notes)
+    const reading = old.start()
+    window.dispatchEvent(new Event('beforeunload'))
+    await reading
+    expect(old.plugin.settings.projectCommentsEnabled).toBe(true)
+    old.plugin.settings.projectCommentsEnabled = false
+    await old.plugin.saveSettings()
+    expect(old.saved).toEqual([{ dayCommentsEnabled: true, projectCommentsEnabled: false }])
+  })
+})
