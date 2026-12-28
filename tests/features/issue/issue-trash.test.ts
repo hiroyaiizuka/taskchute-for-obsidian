@@ -607,8 +607,19 @@ describe('IssueRepository.restore', () => {
       })
     })
 
-    test('fields where only the link cannot be changed are not written, and the note is reported', async () => {
-      const written = '---\n{\nparent_issue: "[[Issue - top]]",\nstatus: open\n}\n---\n本文\n'
+    test('fields between braces that are not JSON: only the value of the link changes', async () => {
+      const fields = (link: string) => `---\n{\nparent_issue: ${link},\nstatus: open\n}\n---\n本文\n`
+      const { vault, issues, trash } = open({ [TOP]: 'old top', [CHILD]: fields('"[[Issue - top]]"') })
+      const backup = await trash(TOP, CHILD)
+      vault.add(TOP, 'new top')
+      expect(await issues.restore(backup)).toMatchObject({ unsureIssues: [] })
+      expect(vault.text(CHILD)).toBe(fields('"[[Issue - top 2]]"'))
+    })
+
+    test.each([
+      ['between braces, in one line', '---\n{ parent_issue: "[[Issue - top]]", status: open }\n---\n本文\n'],
+      ['with the link used again below', '---\nparent_issue: &top "[[Issue - top]]"\nold: *top\n---\n本文\n'],
+    ])('fields where only the link cannot be changed are not written, and the note is reported: %s', async (_name, written) => {
       const { vault, issues, trash } = open({ [TOP]: 'old top', [CHILD]: written })
       const backup = await trash(TOP, CHILD)
       vault.add(TOP, 'new top')

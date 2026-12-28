@@ -297,7 +297,8 @@ function withLinks(app: IssueApp, { content, path, links }: TrashedIssue): strin
     const link = leadsElsewhere ? undefined : currentLink(app, value, path, linked)
     if (link !== value) changed[key] = link
   }
-  return withFields(content, changed)
+  // As it was written, if need be: whoever puts it back looks at its links again.
+  return withFields(content, changed) ?? content
 }
 
 /**
@@ -340,7 +341,8 @@ function relink(app: IssueApp, now: string, path: string, { content, links, back
     if (fields && (leftOut || now === back)) changed[key] = link
     else unsure = true
   }
-  return { content: withFields(now, changed), unsure }
+  const relinked = withFields(now, changed)
+  return { content: relinked ?? now, unsure: unsure || relinked === null }
 }
 
 type ChangedLinks = Partial<Record<(typeof LINK_KEYS)[number], unknown>>
@@ -349,24 +351,74 @@ function fieldsOf(content: string): Record<string, unknown> | undefined {
   return parseFrontmatterFromContent(content)
 }
 
-/** `content` with these links, and without those that are undefined. No other line changes, where each has a line of its own. */
-function withFields(content: string, changed: ChangedLinks): string {
+/**
+ * `content` with these links, and without those that are undefined. Null when
+ * that cannot be written without a change to anything else. A link that it has
+ * no field for yet has all its fields written anew.
+ */
+function withFields(content: string, changed: ChangedLinks): string | null {
   const entries = Object.entries(changed)
   if (entries.length === 0) return content
-  const { exists, contentStart } = getFrontMatterInfo(content)
+  const { exists, frontmatter, contentStart } = getFrontMatterInfo(content)
   const body = exists ? content.slice(contentStart) : content
-  let head = exists ? content.slice(0, contentStart) : ''
-  for (const [key, link] of entries) {
-    // The value may go on in the lines below, indented.
-    const line = new RegExp(`^(["']?)${key}\\1[ \\t]*:.*(?:\\r?\\n[ \\t]+.*)*(\\r?\\n)`, 'm')
-    if (!line.test(head)) {
-      // It has no such field yet, or its fields are written as JSON.
-      const fields = Object.entries({ ...fieldsOf(content), ...changed }).filter(([, value]) => value !== undefined)
-      return `---\n${stringifyYaml(Object.fromEntries(fields)).trimEnd()}\n---\n${body}`
-    }
-    head = head.replace(line, (_all, _quote, end: string) => (link === undefined ? '' : `${key}: ${JSON.stringify(link)}${end}`))
+  const fields = fieldsOf(content) ?? {}
+  const wanted = Object.fromEntries(Object.entries({ ...fields, ...changed }).filter(([, value]) => value !== undefined))
+
+  let written: string
+  if (entries.every(([key]) => key in fields)) {
+    const change = isJson(frontmatter) ? changeInJson : changeInYaml
+    const head = entries.reduce((text, [key, link]) => change(text, key, link), content.slice(0, contentStart))
+    written = (/^---\s*---\s*$/.test(head) ? '' : head) + body
+  } else {
+    written = `---\n${stringifyYaml(wanted).trimEnd()}\n---\n${body}`
   }
-  return (/^---\s*---\s*$/.test(head) ? '' : head) + body
+  const now = getFrontMatterInfo(written)
+  const sameBody = (now.exists ? written.slice(now.contentStart) : written) === body
+  return sameBody && JSON.stringify(fieldsOf(written) ?? {}) === JSON.stringify(wanted) ? written : null
+}
+
+function isJson(fields: string): boolean {
+  try {
+    JSON.parse(fields)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Fields as JSON are in one object, and may all be in one line. */
+function changeInJson(fields: string, key: string, link: unknown): string {
+  let depth = 0
+  let from = 0
+  let comma = -1
+  for (const { 0: token, index } of fields.matchAll(/"(?:[^"\\]|\\.)*"|[{}[\],]/g)) {
+    const closes = token === '}' || token === ']'
+    if (depth === 1 && (closes || token === ',')) {
+      const member = /^(\s*("(?:[^"\\]|\\.)*")\s*:\s*)[^]*?(\s*)$/.exec(fields.slice(from, index))
+      if (member && JSON.parse(member[2]) === key) {
+        if (link !== undefined) return fields.slice(0, from) + member[1] + JSON.stringify(link) + member[3] + fields.slice(index)
+        // One comma goes with it: the one after it or, for the last, the one before it.
+        return closes ? fields.slice(0, comma < 0 ? from : comma) + member[3] + fields.slice(index) : fields.slice(0, from) + fields.slice(index + 1)
+      }
+      comma = index
+      from = index + 1
+    }
+    if (closes) depth -= 1
+    else if (token === '{' || token === '[') {
+      depth += 1
+      if (depth === 1) from = index + 1
+    }
+  }
+  return fields
+}
+
+/** The value may go on in the lines below, indented. A comment after it, or on lines of its own, is not a part of it. */
+function changeInYaml(fields: string, key: string, link: unknown): string {
+  const name = `^(?:${key}|"${key}"|'${key}')[ \\t]*:`
+  if (link === undefined) return fields.replace(new RegExp(`${name}.*(?:\\r?\\n[ \\t]+.*)*\\r?\\n`, 'm'), '')
+  const line = '(?:(?![ \\t]+#)[^\\r\\n])*'
+  const value = `"(?:[^"\\\\]|\\\\[^])*"|'(?:[^']|'')*'|${line}(?:\\r?\\n[ \\t]+(?![ \\t#])${line})*`
+  return fields.replace(new RegExp(`(${name})([ \\t]*)(?:${value})`, 'm'), (_all, start: string, space: string) => `${start}${space || ' '}${JSON.stringify(link)}`)
 }
 
 async function relinkTask(app: IssueApp, file: TFile, task: UnlinkedTask): Promise<void> {
