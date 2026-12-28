@@ -1,9 +1,9 @@
 import { t } from '@/i18n'
 import type { TaskChuteSettings } from '@/types'
 import { createIconSpan } from '@/ui/icons'
-import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
+import type { ChatConversation, ChatModelSelection } from '@/features/ai-task/chat/ChatConversation'
 import { agentText, chatAgentName } from '@/features/ai-task/chat/chatWording'
-import { choicesOf, type ChatChoice, type ChatLaunchSettings } from '@/features/ai-task/chat/chatLaunchSettings'
+import { choicesOf, type ChatChoice } from '@/features/ai-task/chat/chatLaunchSettings'
 import { agentDefaults, modelEfforts } from '@/features/ai-task/config/aiLaunchChoice'
 import { getAvailableReasoningModes } from '@/features/ai-task/config/AiTaskAdvancedOptions'
 import { AiModelCatalog } from '@/features/ai-task/models/AiModelCatalog'
@@ -12,7 +12,7 @@ import { aiAgentIconId } from '../agentIcons'
 import { effortLabel } from '../effortLabel'
 import { textButton } from './chatDom'
 
-export type ChatModelSelection = Pick<ChatLaunchSettings, 'model' | 'thought_level'>
+export type { ChatModelSelection }
 
 export interface ChatModelPickerOptions {
   conversation: ChatConversation
@@ -29,8 +29,11 @@ const label = () => t('taskChuteView.addTask.aiModelOpen', 'Choose AI model')
 export function chatModelDefaults(settings: TaskChuteSettings, host: AiTaskHost, catalog = builtIn): ChatModelSelection | undefined {
   const { modelId, effort } = agentDefaults(settings, host, catalog)
   if (!modelId) return undefined
-  return { model: modelId, thought_level: effort === 'automatic' ? undefined : effort }
+  return { model: modelId, thought_level: effort === 'automatic' ? undefined : effort, fromDefaults: true }
 }
+
+const acceptsEffort = (host: AiTaskHost, model: string) =>
+  !model || getAvailableReasoningModes(host, model).includes('specified')
 
 function choices({ conversation, settings, catalog = builtIn }: ChatModelPickerOptions, host: AiTaskHost) {
   const current = host === conversation.host
@@ -41,7 +44,7 @@ function choices({ conversation, settings, catalog = builtIn }: ChatModelPickerO
   const pending = current ? conversation.pendingSettings : chatModelDefaults(settings, host, catalog)
   const selected = pending?.model ?? String(model?.currentValue ?? '')
   // Some agents keep a generic list even on a model such as Haiku with no effort setting.
-  const canSetEffort = !selected || getAvailableReasoningModes(host, selected).includes('specified')
+  const canSetEffort = acceptsEffort(host, selected)
   const level = canSetEffort ? pending?.thought_level ?? String(effort?.currentValue ?? '') : ''
   const cached = !current || (options.length === 0 && (conversation.phase.kind === 'opening' || conversation.needsUser))
   const listed = catalog.state(host).models
@@ -157,17 +160,12 @@ export class ChatModelPicker {
     const query = search.value.trim().toLowerCase()
     const choose = (model: string) => {
       const thought = popup.effort ?? level
-      // The footer can offer levels for several models before ACP starts.
-      // After startup the agent's own list applies to its current model.
-      const live = host === conversation.host && conversation.options.some(
-        (option) => option.category === 'model' && option.currentValue === model,
-      )
-      const supported = live || !model || modelEfforts(host, model, catalog).some((value) => value === thought)
-      const settings = { model: model || undefined, thought_level: supported && thought ? thought : undefined }
+      // ACP can offer levels outside the CLI presets. Check the list again after changing models.
+      const settings = { model: model || undefined, thought_level: acceptsEffort(host, model) && thought ? thought : undefined }
       this.close()
       this.trigger.focus()
       if (host !== conversation.host) this.options.onOpenNewTab(host, settings)
-      else if (model !== selected || thought !== level) conversation.setWantedSettings(settings)
+      else if (model !== selected || thought !== level || conversation.pendingSettings?.fromDefaults) conversation.setWantedSettings(settings)
     }
     for (const { value, name } of models) {
       const title = agentText(name)
@@ -181,10 +179,13 @@ export class ChatModelPicker {
     if (!list.childElementCount) list.createSpan({ text: t('aiChat.noCommands', 'Nothing matches') })
     const footer = body.createDiv({ cls: 'ai-chat-model-picker__footer' })
     if (efforts.length) footer.createSpan({ text: t('goals.aiPicker.effortItem', 'Effort') })
-    if (!efforts.some(({ value }) => value === popup.effort)) popup.effort = undefined
+    const warning = popup.effort && !efforts.some(({ value }) => value === popup.effort)
+      ? footer.createSpan({ text: t('aiChat.notice.effortUnavailable', 'The selected effort is unavailable. Choose another effort.') })
+      : undefined
     for (const { value, name } of efforts) {
       const button = textButton(footer, agentText(name), () => {
         popup.effort = value
+        warning?.remove()
         footer.querySelectorAll('[data-effort]').forEach((other) => other.setAttribute('aria-pressed', String(other === button)))
       }, 'ai-chat-model-picker__effort')
       button.dataset['effort'] = value

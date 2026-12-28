@@ -2013,6 +2013,7 @@ export const en = {
       noImages: "{agent} cannot take images, so the image was not sent.",
       model: "The chosen model is not available. The default one is used.",
       modelUnchanged: "{agent} did not offer a model choice. The model was not changed.",
+      effortUnavailable: "The selected effort is unavailable. Choose another effort.",
       thought_level: "The chosen effort is not available. The default one is used.",
       mode: "The chosen way of asking for permission is not available. {agent} asks each time.",
     },
