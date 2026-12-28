@@ -281,6 +281,7 @@ export class BotView extends ItemView {
   }
 
   private drawList(): void {
+    console.debug('TRACE draw', Math.round(window.performance.now()), this.projectDrag)
     if (this.projectDrag !== 'idle') {
       this.projectDrag = 'redraw'
       return
@@ -330,6 +331,7 @@ export class BotView extends ItemView {
           if (this.query || row.parentElement !== this.rowsEl) return
           const paths = listOpenProjects(this.app, this.plugin.pathManager).map((project) => project.path)
           const next = moveProject(this.plugin.settings, paths, path, target)
+          console.debug("TRACE move", path, target, JSON.stringify(next))
           if (!next) return
           this.plugin.settings.projectOrder = next
           this.save(this.plugin.saveSettings())

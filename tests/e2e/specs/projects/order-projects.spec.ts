@@ -93,12 +93,14 @@ test("drag and keyboard moves persist across renaming and reopening, while searc
   await expect(handle).toHaveCSS("opacity", "1")
   await checkGrip(handle)
   const frame = (n: number) => page.screenshot({ path: info.outputPath(`move-${n}.png`) })
-  await frame(0)
+  const pending = page.waitForEvent("console", (msg) => msg.text().startsWith("TRACE draw") && msg.text().endsWith("held"))
   const start = await center(handle)
   const end = await center(grip(page, "Course site"))
   await page.mouse.move(start.x, start.y)
   await page.mouse.down()
   await createNotes(page, { "Notes/Update during drag.md": note })
+  await pending
+  await frame(0)
   for (let i = 1; i <= 5; i++) {
     await page.mouse.move(start.x, start.y + (end.y - start.y) * i / 5)
     await frame(i)
