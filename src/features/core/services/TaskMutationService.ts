@@ -9,6 +9,7 @@ import {
   SlotOverrideEntry,
 } from '@/types'
 import type DayStateStoreService from '@/services/DayStateStoreService'
+import { isAmbiguousFolderError } from '@/services/folderNames'
 import { isHidden as isHiddenEntry } from '@/services/dayState/conflictResolver'
 import type { SectionConfigService } from '@/services/SectionConfigService'
 import { timerSelector, type RunningTaskDeletion, type RunningTasksService } from './RunningTasksService'
@@ -56,6 +57,7 @@ export interface TaskMutationHost {
     saveSettings: () => Promise<void>
     pathManager: {
       getLogDataPath: () => string
+      requireGroupFolderPath?: (kind: 'log') => Promise<string>
       ensureFolderExists: (path: string) => Promise<void>
     }
     reminderManager?: Omit<ReminderManagerLike, 'buildTodaySchedules'>
@@ -106,6 +108,9 @@ export default class TaskMutationService {
         }
       | undefined
     try {
+      if (this.host.plugin.pathManager.requireGroupFolderPath) {
+        await this.host.plugin.pathManager.requireGroupFolderPath('log')
+      }
       await this.host.ensureDayStateForCurrentDate()
       const dateKey = this.host.getCurrentDateString()
       const dayState = this.host.getCurrentDayState()
@@ -162,6 +167,7 @@ export default class TaskMutationService {
         return newInstance
       }
     } catch (error) {
+      if (isAmbiguousFolderError(error)) return undefined
       if (materialized) {
         await this.rollbackDuplicateMaterialization(
           materialized.instance,
@@ -396,10 +402,14 @@ export default class TaskMutationService {
   async deleteTask(inst: TaskInstance): Promise<boolean> {
     if (!inst) return false
     try {
+      if (this.host.plugin.pathManager.requireGroupFolderPath) {
+        await this.host.plugin.pathManager.requireGroupFolderPath('log')
+      }
       return inst.task.isRoutine
         ? await this.deleteRoutineTask(inst)
         : await this.deleteNonRoutineTask(inst)
     } catch (error) {
+      if (isAmbiguousFolderError(error)) return false
       console.error('[TaskMutationService] deleteTask failed', error)
       new Notice(this.host.tv('notices.taskDeleteFailed', 'Failed to delete task'))
       return false
@@ -415,6 +425,9 @@ export default class TaskMutationService {
     let previousDeletedEntries: DeletedInstance[] | undefined
     let previousDuplicatedInstances: DuplicatedEntry[] | undefined
     try {
+      if (this.host.plugin.pathManager.requireGroupFolderPath) {
+        await this.host.plugin.pathManager.requireGroupFolderPath('log')
+      }
       await this.host.ensureDayStateForCurrentDate()
       const displayTitle = this.host.getInstanceDisplayTitle(inst)
       const taskId = inst.task.taskId
@@ -558,6 +571,7 @@ export default class TaskMutationService {
         }
       }
       this.safeRenderTaskList()
+      if (isAmbiguousFolderError(error)) return false
       console.error('[TaskMutationService] deleteInstance failed', error)
       new Notice(this.host.tv('notices.taskDeleteFailed', 'Failed to delete task'))
       return false
@@ -718,6 +732,9 @@ export default class TaskMutationService {
     const previousOrder = inst.order
     let ordersSaved = false
     try {
+      if (this.host.plugin.pathManager.requireGroupFolderPath) {
+        await this.host.plugin.pathManager.requireGroupFolderPath('log')
+      }
       await this.host.ensureDayStateForCurrentDate()
       const targetSlot = newSlot || 'none'
       const normalizedState = this.host.normalizeState(inst.state)
@@ -741,6 +758,7 @@ export default class TaskMutationService {
       this.host.sortTaskInstancesByTimeOrder()
       this.safeRenderTaskList()
     } catch (error) {
+      if (isAmbiguousFolderError(error)) return
       console.error('[TaskMutationService] moveInstanceToSlot failed', error)
       inst.slotKey = previousSlot
       inst.order = previousOrder

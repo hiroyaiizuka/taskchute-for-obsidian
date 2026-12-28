@@ -54,6 +54,28 @@ export function isAmbiguousFolderError(error: unknown): error is AmbiguousFolder
   return error instanceof AmbiguousFolderError
 }
 
+export function peekTaskFolder(
+  pathManager:
+    | { getTaskFolderPath?: () => string; peekGroupFolderPath?: (kind: 'task') => string | null }
+    | null
+    | undefined,
+): string | null {
+  if (!pathManager) return null
+  if (pathManager.peekGroupFolderPath) return pathManager.peekGroupFolderPath('task')
+  return pathManager.getTaskFolderPath?.() ?? null
+}
+
+export function peekLogFolder(
+  pathManager:
+    | { getLogDataPath?: () => string; peekGroupFolderPath?: (kind: 'log') => string | null }
+    | null
+    | undefined,
+): string | null {
+  if (!pathManager) return null
+  if (pathManager.peekGroupFolderPath) return pathManager.peekGroupFolderPath('log')
+  return pathManager.getLogDataPath?.() ?? null
+}
+
 /**
  * When one spelling is remembered, keep it unless it is empty and the other
  * holds files. With neither remembered and files in both, hold until the user

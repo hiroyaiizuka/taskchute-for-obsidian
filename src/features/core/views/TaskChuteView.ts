@@ -81,6 +81,7 @@ import { showDisambiguateStopTimeDateModal } from "@/ui/modals/DisambiguateStopT
 import TaskViewLayout from "@/ui/layout/TaskViewLayout"
 import { ReminderSettingsModal } from "@/features/reminder/modals/ReminderSettingsModal"
 import { isDeleted as isDeletedEntry, isLegacyDeletionEntry, getEffectiveDeletedAt } from "@/services/dayState/conflictResolver"
+import { peekTaskFolder } from "@/services/folderNames"
 import { SectionConfigService } from "@/services/SectionConfigService"
 import { normalizeReminderTime } from "@/features/reminder/services/ReminderFrontmatterService"
 import { RecipeService, createRecipeProgressKeyForInstance } from "@/features/recipe/services/RecipeService"
@@ -580,11 +581,10 @@ export class TaskChuteView
           return ''
         }
       },
-      getAiTaskWorkingDirectoryCandidates: () =>
-        collectAiTaskWorkingDirectoryCandidates(
-          this.app,
-          this.plugin.pathManager.getTaskFolderPath(),
-        ),
+      getAiTaskWorkingDirectoryCandidates: () => {
+        const folder = peekTaskFolder(this.plugin.pathManager)
+        return folder ? collectAiTaskWorkingDirectoryCandidates(this.app, folder) : []
+      },
       getDocumentContext: () => {
         const doc = this.containerEl?.ownerDocument ?? activeDocument
         const defaultView = (doc.defaultView) ?? null
@@ -761,7 +761,7 @@ export class TaskChuteView
       findTaskFileByTaskId: (taskId) =>
         findTaskFileByTaskId(
           this.app,
-          this.plugin.pathManager.getTaskFolderPath?.(),
+          peekTaskFolder(this.plugin.pathManager) ?? undefined,
           taskId,
         ),
       getVisibleInstances: () => this.taskInstances,
@@ -3774,7 +3774,7 @@ export class TaskChuteView
     if (task) return task.displayTitle ?? task.name
     const file = findTaskFileByTaskId(
       this.app,
-      this.plugin.pathManager.getTaskFolderPath?.(),
+      peekTaskFolder(this.plugin.pathManager) ?? undefined,
       taskId,
     )
     return file?.basename
@@ -3789,7 +3789,7 @@ export class TaskChuteView
       file,
       taskTitle: inst.task.displayTitle ?? inst.task.name,
       aiAvailability: evaluateAiTaskAvailability(this.plugin),
-      taskFolderPath: this.plugin.pathManager.getTaskFolderPath?.(),
+      taskFolderPath: peekTaskFolder(this.plugin.pathManager) ?? undefined,
       proUpgrade: shouldOfferProUpgrade(this.plugin)
         ? { app: this.app, pluginId: this.plugin.manifest.id }
         : null,
@@ -4572,6 +4572,14 @@ export class TaskChuteView
     })
     noteWatcher.start()
     this.registerManagedDisposer(() => noteWatcher.stop())
+    if (this.plugin.pathManager.onFolderChosen) {
+      const unsubscribe = this.plugin.pathManager.onFolderChosen((kind) => {
+        if (this.isClosingOrClosed || (kind !== "task" && kind !== "log")) return
+        this.dayStateManager.clear()
+        void this.reloadTasksAndRestore({ runBoundaryCheck: true, clearDayStateCache: "all" })
+      })
+      this.registerManagedDisposer(unsubscribe)
+    }
   }
 
   // ===========================================

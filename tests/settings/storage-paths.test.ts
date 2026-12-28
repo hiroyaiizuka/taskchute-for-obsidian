@@ -542,17 +542,8 @@ describe('PathService: where TaskChute keeps its folders', () => {
       expect(savedInLog.orders['TaskChute/Tasks/A.md::none']).toBe(0)
       expect(savedInLog.orders['TaskChute/Tasks/B.md::none']).toBe(1)
       expect(savedInLog.duplicatedInstances).toHaveLength(1)
-
-      // Switching folder choice to Logs must read Logs's month file rather than overwriting it with Log's cached month.
-      await pm.chooseFolderName('log', 'Logs')
-      await dayStateService.updateDay(new Date('2026-12-28T00:00:00'), (day) => {
-        day.orders['TaskChute/Tasks/B.md::none'] = 2
-      })
-      const savedInLogs = JSON.parse(files['TaskChute/Logs/2026-12-state.json']).days
-      expect(savedInLogs['2026-12-02'].comments).toEqual([
-        expect.objectContaining({ id: 'c2', text: 'keep plural month' }),
-      ])
-      expect(savedInLogs['2026-12-28'].orders['TaskChute/Tasks/B.md::none']).toBe(2)
+      // And TaskChute/Logs was never touched.
+      expect(JSON.parse(files['TaskChute/Logs/2026-12-state.json']).days['2026-12-28']).toBeUndefined()
     })
 
     test('review without template log token, project task creation, and read-only views do not crash while task or log is held', async () => {

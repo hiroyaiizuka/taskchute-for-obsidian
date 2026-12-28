@@ -17,6 +17,9 @@ function isFolderChoiceKind(raw: string): raw is FolderKind {
 
 function isFolderChoiceVisible(ctx: SectionContext, kind: FolderKind): boolean {
   if (ctx.plugin.pathManager?.hasConflictingFolders?.(kind) !== true) return false
+  if (ctx.plugin.pathManager?.peekGroupFolderPath && ctx.plugin.pathManager.peekGroupFolderPath(kind) !== null) {
+    return false
+  }
   if (kind === "project" && Boolean(ctx.plugin.settings.projectsFolder?.trim())) return false
   if (kind === "goal" && Boolean(ctx.plugin.settings.goalsFolder?.trim())) return false
   return true

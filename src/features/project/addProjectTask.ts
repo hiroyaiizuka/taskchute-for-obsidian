@@ -1,5 +1,6 @@
 import { Notice, type TFile } from 'obsidian'
 import { t } from '@/i18n'
+import { isAmbiguousFolderError } from '@/services/folderNames'
 import type { TaskChutePluginLike } from '@/types'
 import { createNameModal } from '@/ui/components/NameModal'
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
@@ -37,6 +38,9 @@ export function askNewProjectTask(
 
 /** Makes a task for today, of a project when there is one. What no file name can have stays in its heading only. */
 export async function createTodayTask(plugin: TaskChutePluginLike, name: string, projectFile: TFile | null): Promise<TFile> {
+  if (plugin.pathManager.requireGroupFolderPath) {
+    await plugin.pathManager.requireGroupFolderPath('task')
+  }
   const service = new TaskCreationService(plugin)
   const basename = service.ensureUniqueBasename(safeNoteName(name) || t('taskChuteView.labels.untitledTask', 'Untitled task'))
   return service.createTaskFile(name, formatDate(new Date()), undefined, {
@@ -49,6 +53,7 @@ async function createProjectTask(plugin: TaskChutePluginLike, projectFile: TFile
   try {
     await createTodayTask(plugin, name, projectFile)
   } catch (error) {
+    if (isAmbiguousFolderError(error)) return
     console.error('[Project] Could not add the task', error)
     new Notice(t('goals.tree.addTaskFailed', 'Could not add the task.'))
   }

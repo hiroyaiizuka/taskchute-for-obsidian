@@ -409,6 +409,8 @@ export type PathManagerLike = Pick<
   requireGroupFolderPath?: PathService["requireGroupFolderPath"]
   chooseFolderName?: PathService["chooseFolderName"]
   noteFolderNamesSaved?: PathService["noteFolderNamesSaved"]
+  noteFolderNamesSaving?: PathService["noteFolderNamesSaving"]
+  onFolderChosen?: PathService["onFolderChosen"]
   hasConflictingFolders?: PathService["hasConflictingFolders"]
   getCandidateFolderPaths?: PathService["getCandidateFolderPaths"]
   // Optional so lightweight test stubs keep compiling; the real PathService
@@ -422,6 +424,8 @@ export type PathManagerLike = Pick<
 export interface DayStateServiceAPI {
   loadDay(date: Date): Promise<DayState>
   saveDay(date: Date, state: DayState): Promise<void>
+  isFolderHeld?: () => boolean
+  requireFolder?: () => Promise<void>
   updateDay?(
     date: Date,
     mutator: (state: DayState) => DayState | void,

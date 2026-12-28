@@ -53,6 +53,9 @@ export class TaskReuseService {
     dateStr: string,
     options?: ReuseTaskAtDateOptions,
   ): Promise<string> {
+    if (this.plugin.pathManager?.requireGroupFolderPath) {
+      await this.plugin.pathManager.requireGroupFolderPath('log')
+    }
     const date = this.plugin.dayStateService.getDateFromKey(dateStr)
     const dayState = (await this.plugin.dayStateService.loadDay(date))
     if (!Array.isArray(dayState.duplicatedInstances)) {

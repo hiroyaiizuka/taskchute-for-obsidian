@@ -29,8 +29,9 @@ function sameFolderNames(a: FolderNameChoices | undefined, b: FolderNameChoices 
 export class PathService {
   private plugin: PluginWithTaskChuteSettings;
   private savedFolderNames: FolderNameChoices;
-  private savingFolderNames: FolderNameChoices | null = null;
+  private readonly inFlightSaves = new Set<FolderNameChoices>();
   private readonly pendingChoices = new Map<FolderKind, Promise<string | null>>();
+  private readonly chosenListeners = new Set<(kind: FolderKind, path: string) => void>();
 
   constructor(plugin: PluginWithTaskChuteSettings) {
     this.plugin = plugin;
@@ -169,6 +170,46 @@ export class PathService {
     return this.join(group, decision.name);
   }
 
+  /** Subscribes to explicit folder choices committed by the user. */
+  onFolderChosen(listener: (kind: FolderKind, path: string) => void): () => void {
+    this.chosenListeners.add(listener);
+    return () => {
+      this.chosenListeners.delete(listener);
+    };
+  }
+
+  private isCurrentSnapshotInFlight(): boolean {
+    for (const saving of this.inFlightSaves) {
+      if (sameFolderNames(this.plugin.settings.folderNames, saving)) return true;
+    }
+    return false;
+  }
+
+  /** Marks a settings save in flight and returns its completion callback. */
+  noteFolderNamesSaving(current: FolderNameChoices | undefined): (succeeded: boolean) => void {
+    const snapshot: FolderNameChoices = { ...current };
+    this.inFlightSaves.add(snapshot);
+    if (
+      this.flushTimer !== null &&
+      typeof window !== 'undefined' &&
+      sameFolderNames(this.plugin.settings.folderNames, snapshot)
+    ) {
+      window.clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    let settled = false;
+    return (succeeded: boolean) => {
+      if (settled) return;
+      settled = true;
+      this.inFlightSaves.delete(snapshot);
+      if (!succeeded) return;
+      this.noteFolderNamesSaved(snapshot);
+      if (this.hasUnsavedFolderNames() && !this.isCurrentSnapshotInFlight() && !this.leaving && !this.disposed) {
+        this.scheduleFlush();
+      }
+    };
+  }
+
   /** Records folder names confirmed persisted by a settings save. */
   noteFolderNamesSaved(saved: FolderNameChoices | undefined): void {
     for (const kind of FOLDER_KINDS) {
@@ -204,13 +245,14 @@ export class PathService {
     const previousValue = this.plugin.settings.folderNames?.[kind];
     this.plugin.settings.folderNames = { ...this.plugin.settings.folderNames, [kind]: name };
     const rollbackExtra = beforeSave?.(chosenPath);
-    const snapshot: FolderNameChoices = { ...this.plugin.settings.folderNames };
+    const finish = this.noteFolderNamesSaving(this.plugin.settings.folderNames);
     try {
       if (this.plugin.saveSettings) {
         await this.plugin.saveSettings();
       }
-      this.noteFolderNamesSaved(snapshot);
+      finish(true);
     } catch (error) {
+      finish(false);
       rollbackExtra?.();
       if (this.plugin.settings.folderNames?.[kind] === name) {
         const next = { ...this.plugin.settings.folderNames };
@@ -222,6 +264,13 @@ export class PathService {
         this.plugin.settings.folderNames = Object.keys(next).length > 0 ? next : undefined;
       }
       throw error;
+    }
+    for (const listener of this.chosenListeners) {
+      try {
+        listener(kind, chosenPath);
+      } catch (error) {
+        console.warn('[PathService] Folder choice listener failed', error);
+      }
     }
     return chosenPath;
   }
@@ -305,7 +354,15 @@ export class PathService {
   }
 
   private scheduleFlush(): void {
-    if (this.disposed || this.leaving || this.flushTimer !== null || typeof window === 'undefined') return;
+    if (
+      this.disposed ||
+      this.leaving ||
+      this.flushTimer !== null ||
+      this.isCurrentSnapshotInFlight() ||
+      typeof window === 'undefined'
+    ) {
+      return;
+    }
     this.flushTimer = window.setTimeout(() => {
       this.flushTimer = null;
       void this.flushRememberedFolderNames();
@@ -325,31 +382,20 @@ export class PathService {
     this.disposed = true;
     if (this.flushTimer !== null) window.clearTimeout(this.flushTimer);
     this.flushTimer = null;
+    this.chosenListeners.clear();
   }
 
   /** Saves the names decided since the last call, if any and if it is safe to write now. */
   async flushRememberedFolderNames(): Promise<void> {
     if (this.disposed || this.leaving || !this.hasUnsavedFolderNames() || !this.plugin.saveSettings) return;
-    if (this.savingFolderNames && sameFolderNames(this.plugin.settings.folderNames, this.savingFolderNames)) return;
-    if (!this.canSaveSettingsNow()) return;
-    if (this.flushTimer !== null && typeof window !== 'undefined') {
-      window.clearTimeout(this.flushTimer);
-      this.flushTimer = null;
-    }
-    const snapshot: FolderNameChoices = { ...this.plugin.settings.folderNames };
-    this.savingFolderNames = snapshot;
+    if (this.isCurrentSnapshotInFlight() || !this.canSaveSettingsNow()) return;
+    const finish = this.noteFolderNamesSaving(this.plugin.settings.folderNames);
     try {
       await this.plugin.saveSettings();
-      this.noteFolderNamesSaved(snapshot);
+      finish(true);
     } catch (error) {
+      finish(false);
       console.warn('[PathService] Failed to remember the folder names', error);
-    } finally {
-      if (this.savingFolderNames === snapshot) {
-        this.savingFolderNames = null;
-      }
-    }
-    if (this.hasUnsavedFolderNames() && !this.leaving && !this.disposed) {
-      this.scheduleFlush();
     }
   }
 

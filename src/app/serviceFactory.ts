@@ -19,6 +19,11 @@ export async function initializeServices(plugin: TaskChutePlugin): Promise<Initi
   // RoutineAliasService expects plugin.pathManager to exist when loading aliases
   plugin.pathManager = pathManager;
   const dayStateService = new DayStatePersistenceService(plugin);
+  pathManager.onFolderChosen((kind) => {
+    if (kind === "log") {
+      dayStateService.clearCache();
+    }
+  });
   const routineAliasService = new RoutineAliasService(plugin);
   await routineAliasService.loadAliases();
 
