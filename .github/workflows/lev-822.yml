@@ -34,6 +34,8 @@ jobs:
           cp tmp/base/{main.js,styles.css,manifest.json} tmp/control
           cat .github/lev822.trace.js >> tmp/measured/main.js
           cat .github/lev822.trace.js >> tmp/control/main.js
+          cp -R tmp/measured tmp/forced
+          echo ';window.lev822AtSave=true;' >> tmp/forced/main.js
       - name: Drive Obsidian
         shell: bash
         env:
@@ -63,14 +65,12 @@ jobs:
           echo "HEAD normal" >>evidence/probe.txt
           run_selected 5 "$probe" -g "phone at startup" --repeat-each=5 || result=1
           echo "HEAD forced" >>evidence/probe.txt
-          LEV822_AT_SAVE=yes run_selected 4 "$probe" -g "phone at startup" --repeat-each=4 || result=1
+          TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/forced" LEV822_AT_SAVE=yes run_selected 4 "$probe" -g "phone at startup" --repeat-each=4 || result=1
           echo "BASE normal" >>evidence/probe.txt
           export TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/control"
           run_selected 3 "$probe" -g "phone at startup" --repeat-each=3 || result=1
-          run_selected 1 "$probe" -g "settings no-write" || result=1
+          run_selected 2 "$probe" -g "settings day" --repeat-each=2 || result=1
           unset TASKCHUTE_E2E_PLUGIN_DIR
-          run_selected 6 specs/projects/project-comments.spec.ts --repeat-each=2 || result=1
-          run_selected 3 specs/app/add-row-to-list.spec.ts -g "on a phone" --repeat-each=3 || result=1
           exit "$result"
       - uses: actions/upload-artifact@v7
         if: always()

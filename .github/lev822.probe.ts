@@ -4,6 +4,7 @@ import fs from "node:fs"
 import path from "node:path"
 const data = ".obsidian/plugins/taskchute-plus/data.json"
 const note="TaskChute/Projects/One.md"
+test.describe.configure({timeout:22000})
 test.use({seedVault:{[data]:JSON.stringify({defaultReminderMinutes:37,dayCommentsEnabled:true}),[note]:"---\nstatus: todo\n---\n"}})
 test.afterEach(async ({obsidian},info)=>{
   const rows=obsidian.consoleLines.filter(x=>x.includes("TRACE822")||x.includes("[pageerror]")||x.includes("failed to read JSON"))
@@ -25,7 +26,7 @@ test("phone at startup",async({obsidian})=>{
   await page.waitForFunction(id=>window.app?.workspace?.layoutReady && !!(window.app.plugins.plugins[id] as any)?.settings,PLUGIN_ID)
   await expect.poll(()=>page.evaluate(id=>(window.app.plugins.plugins[id] as any).settings.defaultReminderMinutes,PLUGIN_ID)).toBe(37)
 })
-for(const kind of ["no-write","click","instant","held-open"]){
+for(const kind of ["click","paint","day","held-open"]){
   test("settings "+kind,async({obsidian})=>{
     const {page}=obsidian
     const mark=(s:string)=>obsidian.consoleLines.push("TRACE822 "+Date.now()+" "+s)
@@ -33,7 +34,7 @@ for(const kind of ["no-write","click","instant","held-open"]){
     const cdp=await page.context().newCDPSession(page)
     cdp.on("Runtime.exceptionThrown",e=>mark("exception "+JSON.stringify(e.exceptionDetails.stackTrace?.callFrames?.slice(0,6))))
     await cdp.send("Runtime.enable")
-    await page.waitForFunction(id=>(window.app.plugins.plugins[id] as any).settings.folderNames?.task,PLUGIN_ID)
+    await page.waitForFunction(id=>(window.app.plugins.plugins[id] as any).settings.defaultReminderMinutes===37,PLUGIN_ID)
     mark("ready")
     for(let i=0;i<8;i++){
       const pop=page.context().waitForEvent("page",{timeout:3500})
@@ -42,17 +43,26 @@ for(const kind of ["no-write","click","instant","held-open"]){
       const p=await pop
       await p.waitForLoadState()
       await p.getByText("Advanced settings",{exact:true}).first().click()
-      const toggle=p.locator(".setting-item").filter({has:p.getByText("Show comments in the project list",{exact:true})}).last().locator(".checkbox-container")
+      const label=kind==="day"?"Comments for the day":"Show comments in the project list"
+      const toggle=p.locator(".setting-item").filter({has:p.getByText(label,{exact:true})}).last().locator(".checkbox-container")
       if(kind!=="no-write"){
         await toggle.click()
         mark("clicked "+i)
-        if(kind!=="instant")await expect.poll(()=>page.evaluate(id=>(window.app.plugins.plugins[id] as any).settings.projectCommentsEnabled,PLUGIN_ID)).toBe(i%2===0)
+        if(kind!=="day")await expect.poll(()=>page.evaluate(id=>(window.app.plugins.plugins[id] as any).settings.projectCommentsEnabled,PLUGIN_ID)).toBe(i%2===0)
       }
       if(kind==="held-open"){
         await expect.poll(()=>page.evaluate(id=>(window.app.plugins.plugins[id] as any).settings.projectCommentsEnabled,PLUGIN_ID)).toBe(true)
         for(let j=0;j<7;j++)await toggle.click()
         await expect.poll(()=>page.evaluate(id=>(window.app.plugins.plugins[id] as any).settings.projectCommentsEnabled,PLUGIN_ID)).toBe(false)
         break
+      }
+      if(kind==="paint"){
+        await page.waitForFunction(()=>(window as any).lev822Busy===0)
+        await toggle.evaluate(async el=>{
+          await new Promise<void>(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r())))
+          await Promise.allSettled(el.getAnimations({subtree:true}).map(a=>a.finished))
+        })
+        mark("paint "+i)
       }
       mark("close "+i)
       await page.evaluate(()=>window.app.setting.close())
@@ -61,6 +71,7 @@ for(const kind of ["no-write","click","instant","held-open"]){
     }
     await page.evaluate(()=>new Promise<void>(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r()))))
     mark("done")
-    if(kind!=="no-write")expect(JSON.parse(fs.readFileSync(path.join(obsidian.vaultDir,data),"utf8")).projectCommentsEnabled).toBe(false)
+    await page.waitForFunction(()=>(window as any).lev822Busy===0)
+    if(kind!=="day")expect(JSON.parse(fs.readFileSync(path.join(obsidian.vaultDir,data),"utf8")).projectCommentsEnabled).toBe(false)
   })
 }
