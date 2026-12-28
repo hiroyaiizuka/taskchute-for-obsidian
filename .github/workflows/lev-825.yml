@@ -1,0 +1,45 @@
+name: LEV-825 header
+on:
+  push:
+    branches: [verify/lev-825-bot-header]
+permissions:
+  contents: read
+jobs:
+  header:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - run: npm ci
+      - run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth xdotool ffmpeg fonts-noto-cjk libnss3 libasound2t64
+      - name: Check selection and drive Obsidian
+        shell: bash
+        env:
+          TZ: Asia/Tokyo
+        run: |
+          set -euo pipefail
+          mkdir evidence
+          real_home="$HOME"
+          unset ZDOTDIR HISTFILE XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          export HOME="$(mktemp -d)"
+          export USERPROFILE="$HOME"
+          node -e 'const h = require("os").homedir(); if(h !== process.env.HOME || h === process.argv[1]) process.exit(1)' "$real_home"
+          run_selected() {
+            local count="$1"
+            shift
+            local list
+            list="$(npm run test:e2e -- "$@" --list --reporter=list)"
+            echo "$list"
+            grep -Eq "^Total: $count tests? in " <<< "$list" || exit 1
+            xvfb-run -a -s "-screen 0 1600x1000x24" nice -n 15 npm run test:e2e -- "$@" --reporter=list
+          }
+          run_selected 6 specs/app/load-plugin.spec.ts
+          export TASKCHUTE_E2E_SKIP_BUILD=1
+          run_selected 1 specs/bots/bot-header.spec.ts
