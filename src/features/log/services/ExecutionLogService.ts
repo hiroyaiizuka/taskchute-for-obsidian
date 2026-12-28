@@ -3,6 +3,7 @@ import { normalizePath, TFile, TFolder } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types';
 import type { TaskInstance } from '@/types';
 import { DeviceIdentityService } from '@/services/DeviceIdentityService';
+import type { PathService } from '@/services/PathService';
 import { readEstimateMinutes } from '@/features/estimate/estimateMinutes';
 import { projectLogFields, refreshTaskProject } from '@/features/project/taskProject';
 import {
@@ -554,14 +555,18 @@ export class ExecutionLogService {
   }
 
   private enqueueReconcile(): void {
-    if (this.plugin.pathManager?.peekGroupFolderPath?.('log') === null) return;
+    if (this.plugin.app?.workspace?.layoutReady === false) return;
+    const paths: Partial<PathService> = this.plugin.pathManager;
+    const held = paths?.peekGroupFolderPath?.('log') === null;
+    if (held && (paths.hasConflictingFolders?.('log') || typeof paths.verifyGroupFolderPath !== 'function')) return;
     if (this.reconcilePromise) {
       this.reconcilePending = true;
       return;
     }
-    this.reconcilePromise = this.logReconciler
-      .reconcilePendingDeltas()
-      .then(() => { /* return void */ })
+    this.reconcilePromise = (async () => {
+      if (held && (await paths.verifyGroupFolderPath?.('log')) === null) return;
+      await this.logReconciler.reconcilePendingDeltas();
+    })()
       .catch((error) => {
         console.warn('[ExecutionLogService] Failed to reconcile logs', error);
       })

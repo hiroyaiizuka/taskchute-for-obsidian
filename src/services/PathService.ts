@@ -1,5 +1,6 @@
 import { Plugin, TFolder, normalizePath } from 'obsidian';
 import { showChooseFolderModal } from '@/ui/modals/ChooseFolderModal';
+import { isMissingPathError } from '@/utils/missingPath';
 import { TaskChuteSettings } from '../types';
 import { t } from '../i18n';
 import {
@@ -8,7 +9,6 @@ import {
   decideFolderName,
   type FolderKind,
   type FolderNameChoices,
-  type FolderNameDecision,
   type FolderState,
 } from './folderNames';
 
@@ -31,6 +31,9 @@ export class PathService {
   private savedFolderNames: FolderNameChoices;
   private readonly inFlightSaves = new Set<FolderNameChoices>();
   private readonly pendingChoices = new Map<FolderKind, Promise<string | null>>();
+  private readonly pendingChecks = new Map<FolderKind, Promise<string | null>>();
+  private readonly listedConflicts = new Set<string>();
+  private readonly choicesAwaitingIndex = new Set<string>();
   private readonly chosenListeners = new Set<(kind: FolderKind, path: string) => void>();
 
   constructor(plugin: PluginWithTaskChuteSettings) {
@@ -95,16 +98,7 @@ export class PathService {
     return { exists: true, filled: folder.children.length > 0 };
   }
 
-  private inspectGroupFolder(kind: FolderKind): {
-    group: string;
-    singular: string;
-    plural: string;
-    singularPath: string;
-    pluralPath: string;
-    bothFilled: boolean;
-    remembered: string | undefined;
-    decision: FolderNameDecision;
-  } {
+  private inspectGroupFolder(kind: FolderKind) {
     const group = this.groupPath();
     const { singular, plural } = FOLDER_NAME_PAIRS[kind];
     const singularPath = this.join(group, singular);
@@ -112,6 +106,7 @@ export class PathService {
     const singularState = this.folderState(singularPath);
     const pluralState = this.folderState(pluralPath);
     const remembered = this.plugin.settings.folderNames?.[kind];
+    const bothFilled = (singularState.filled && pluralState.filled) || this.listedConflicts.has(singularPath);
     const decision = decideFolderName({
       singular,
       plural,
@@ -124,7 +119,9 @@ export class PathService {
       plural,
       singularPath,
       pluralPath,
-      bothFilled: singularState.filled && pluralState.filled,
+      singularState,
+      pluralState,
+      bothFilled,
       remembered,
       decision,
     };
@@ -146,11 +143,20 @@ export class PathService {
     return { singular, plural, singularPath, pluralPath };
   }
 
-  /** The decided folder path, or null while held awaiting a user choice. */
+  /** Null while waiting for a directory listing or a user choice. */
   peekGroupFolderPath(kind: FolderKind): string | null {
-    const { group, decision } = this.inspectGroupFolder(kind);
+    const { group, decision, singular, plural, remembered, bothFilled, singularState, pluralState } =
+      this.inspectGroupFolder(kind);
+    if (remembered === singular || remembered === plural) {
+      const path = this.join(group, remembered);
+      // A choice made from the disk listing can precede the vault's child events.
+      if ((remembered === singular ? singularState : pluralState).filled) this.choicesAwaitingIndex.delete(path);
+      if (this.choicesAwaitingIndex.has(path)) return path;
+    } else if (bothFilled || (decision.remember && typeof this.plugin.app?.vault?.adapter?.list === 'function')) {
+      return null;
+    }
     if (decision.name === null) return null;
-    if (decision.remember && this.plugin.app?.workspace?.layoutReady !== false) {
+    if (decision.remember && this.canVerify()) {
       this.rememberFolderName(kind, decision.name);
     }
     return this.join(group, decision.name);
@@ -158,15 +164,62 @@ export class PathService {
 
   /** <base>/TaskChute/<Task|Tasks, …>, whichever this vault uses. Throws when held awaiting choice. */
   getGroupFolderPath(kind: FolderKind): string {
-    const { group, singularPath, pluralPath, decision } = this.inspectGroupFolder(kind);
+    const path = this.peekGroupFolderPath(kind);
+    if (path !== null) return path;
+    const { singularPath, pluralPath } = this.getCandidateFolderPaths(kind);
+    throw new AmbiguousFolderError(kind, [singularPath, pluralPath]);
+  }
+
+  private canVerify(): boolean {
+    return !this.disposed && !this.leaving && this.plugin.app?.workspace?.layoutReady !== false;
+  }
+
+  /** Checks the unindexed candidates without opening a chooser. */
+  verifyGroupFolderPath(kind: FolderKind): Promise<string | null> {
+    if (!this.canVerify()) return Promise.resolve(null);
+    const pending = this.pendingChecks.get(kind);
+    if (pending) return pending;
+    const path = this.peekGroupFolderPath(kind);
+    if (path !== null || this.hasConflictingFolders(kind)) return Promise.resolve(path);
+    const check = this.checkFolderContents(kind).finally(() => this.pendingChecks.delete(kind));
+    this.pendingChecks.set(kind, check);
+    return check;
+  }
+
+  private async listFolder(path: string, indexed: FolderState): Promise<FolderState | null> {
+    if (indexed.filled) return indexed;
+    try {
+      const { files, folders } = await this.plugin.app.vault.adapter.list(path);
+      return { exists: true, filled: (files?.length ?? 0) + (folders?.length ?? 0) > 0 };
+    } catch (error) {
+      return isMissingPathError(error) ? { exists: false, filled: false } : null;
+    }
+  }
+
+  private async checkFolderContents(kind: FolderKind): Promise<string | null> {
+    const { group, singular, plural, singularPath, pluralPath, singularState, pluralState } =
+      this.inspectGroupFolder(kind);
+    const [listedSingular, listedPlural] = await Promise.all([
+      this.listFolder(singularPath, singularState),
+      this.listFolder(pluralPath, pluralState),
+    ]);
+    if (!this.canVerify() || this.groupPath() !== group) return null;
+    const current = this.inspectGroupFolder(kind);
+    if (current.remembered === singular || current.remembered === plural) return this.join(group, current.remembered);
+    if (!listedSingular || !listedPlural) return null;
+    const checkedSingular = current.singularState.filled ? current.singularState : listedSingular;
+    const checkedPlural = current.pluralState.filled ? current.pluralState : listedPlural;
+    const decision = decideFolderName({
+      singular,
+      plural,
+      remembered: undefined,
+      stateOf: name => name === singular ? checkedSingular : checkedPlural,
+    });
     if (decision.name === null) {
-      throw new AmbiguousFolderError(kind, [singularPath, pluralPath]);
+      this.listedConflicts.add(singularPath);
+      return null;
     }
-    // Before the layout is ready the vault's folders aren't listed yet, so an
-    // answer then may be wrong: use it, but don't keep it.
-    if (decision.remember && this.plugin.app?.workspace?.layoutReady !== false) {
-      this.rememberFolderName(kind, decision.name);
-    }
+    if (decision.remember) this.rememberFolderName(kind, decision.name);
     return this.join(group, decision.name);
   }
 
@@ -233,11 +286,14 @@ export class PathService {
     name: string,
     beforeSave?: (chosenPath: string) => (() => void) | void,
   ): Promise<string> {
-    const { group, singular, plural } = this.inspectGroupFolder(kind);
+    const { group, singular, plural, singularPath } = this.inspectGroupFolder(kind);
     if (name !== singular && name !== plural) {
       throw new Error(`Invalid folder choice for ${kind}: ${name}`);
     }
     const chosenPath = this.join(group, name);
+    if (this.pendingChecks.has(kind) || this.listedConflicts.has(singularPath)) {
+      this.choicesAwaitingIndex.add(chosenPath);
+    }
     const hadEntry = Boolean(
       this.plugin.settings.folderNames &&
         Object.prototype.hasOwnProperty.call(this.plugin.settings.folderNames, kind),
@@ -253,6 +309,7 @@ export class PathService {
       finish(true);
     } catch (error) {
       finish(false);
+      this.choicesAwaitingIndex.delete(chosenPath);
       rollbackExtra?.();
       if (this.plugin.settings.folderNames?.[kind] === name) {
         const next = { ...this.plugin.settings.folderNames };
@@ -265,6 +322,7 @@ export class PathService {
       }
       throw error;
     }
+    this.listedConflicts.delete(singularPath);
     for (const listener of this.chosenListeners) {
       try {
         listener(kind, chosenPath);
@@ -292,9 +350,14 @@ export class PathService {
       return null;
     }
 
+    if (!this.canVerify()) return null;
     const decided = this.peekGroupFolderPath(kind);
     if (decided !== null) return decided;
-    if (this.disposed || this.leaving || !this.plugin.app) return null;
+    if (!this.hasConflictingFolders(kind)) {
+      const verified = await this.verifyGroupFolderPath(kind);
+      if (verified !== null || !this.hasConflictingFolders(kind)) return verified;
+    }
+    if (!this.canVerify() || !this.plugin.app || this.groupPath() !== group) return null;
 
     const existing = this.pendingChoices.get(kind);
     if (existing) return existing;
