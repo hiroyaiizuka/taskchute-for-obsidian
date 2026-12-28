@@ -1354,7 +1354,7 @@ for (const scenario of candidate ? [
       await send(pane, "New")
       await expect.poll(() => agent.messages()).toEqual(["Check the outline", body, "New"])
       await expect.poll(phase).toBe("idle")
-      await expect(queued).toHaveText(body)
+      await expect(queued).toHaveText([body])
       await expect(picker).toHaveText("Mode: Manual")
       await mark("after simulated manager stop and UI resume")
       await pane.screenshot({ path: file + "-transferred.png" })
