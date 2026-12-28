@@ -1,4 +1,5 @@
 import { chatScreenChanged, type ChatScope } from '@/features/ai-task/chat/chatScreen'
+import { isAiTaskLicensed } from '@/features/ai-task/availability'
 import { ItemView, Menu, Notice, TFile, setIcon, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_PROJECT, type DayComment, type TaskChutePluginLike, type TaskInstance } from '@/types'
@@ -38,7 +39,9 @@ import {
 } from '../board/taskBoardModel'
 import { cardTime, columnLabel, dayWithWeekday, tickElapsed } from './taskCardText'
 import { ProjectCommentsWindow } from './ProjectCommentsWindow'
+import { ProjectGoalTab } from './ProjectGoalTab'
 import { ProjectMaterialsTab } from './ProjectMaterialsTab'
+import { ProjectRulesMemoryTab, type RulesMemorySection } from './ProjectRulesMemoryTab'
 import { openSharedChat, startProjectChat } from '@/features/ai-task/ui/chat/showAiChat'
 import { iconTextButton } from '@/features/bot/ui/botButton'
 import { taskChats } from './taskChats'
@@ -53,8 +56,13 @@ const REFRESH_MS = 250
 /** The records of a move are written a moment after it; until they are, the card stays where it was dropped. */
 const MOVE_SETTLE_MS = 15_000
 
-const TABS = ['tasks', 'materials'] as const
-type ProjectTab = (typeof TABS)[number]
+const ALL_TABS = ['tasks', 'materials', 'rules-memory', 'goal'] as const
+export type ProjectTab = (typeof ALL_TABS)[number]
+
+export interface ProjectShowOptions {
+  tab?: ProjectTab
+  section?: RulesMemorySection
+}
 
 interface ProjectViewState {
   path?: string
@@ -88,6 +96,10 @@ export class ProjectView extends ItemView {
   private boardEl: HTMLElement | null = null
   private materialsEl: HTMLElement | null = null
   private materials: ProjectMaterialsTab | null = null
+  private rulesMemoryEl: HTMLElement | null = null
+  private rulesMemory: ProjectRulesMemoryTab | null = null
+  private goalTabEl: HTMLElement | null = null
+  private goalTab: ProjectGoalTab | null = null
   private tabsEl: HTMLElement | null = null
   private tab: ProjectTab = 'tasks'
   private dialog: TaskCardDialog | null = null
@@ -141,8 +153,11 @@ export class ProjectView extends ItemView {
   }
 
   /** Shows a project, when this is inside another screen. */
-  async show(path: string): Promise<void> {
+  async show(path: string, options?: ProjectShowOptions): Promise<void> {
     this.choose(path)
+    if (options?.tab) {
+      this.showTab(options.tab, options.section)
+    }
     await this.refresh()
   }
 
@@ -171,6 +186,19 @@ export class ProjectView extends ItemView {
       getProject: () => this.projectFile(),
       getTaskPaths: () => this.cards.flatMap((card) => notePaths(card.task)),
       open: (file) => void this.openMaterial(file),
+    })
+    this.rulesMemoryEl = this.contentEl.createDiv({ cls: 'tc-project-panel tc-project-rules-memory' })
+    this.rulesMemory = new ProjectRulesMemoryTab(this.rulesMemoryEl, {
+      plugin: this.plugin,
+      getProject: () => this.projectFile(),
+      openFile: (file) => void this.openMaterial(file),
+      onChanged: () => this.scheduleRefresh(),
+    })
+    this.goalTabEl = this.contentEl.createDiv({ cls: 'tc-project-panel tc-project-goal' })
+    this.goalTab = new ProjectGoalTab(this.goalTabEl, {
+      plugin: this.plugin,
+      getProject: () => this.projectFile(),
+      onChanged: () => this.scheduleRefresh(),
     })
     this.showTab('tasks')
 
@@ -205,18 +233,18 @@ export class ProjectView extends ItemView {
     }
     this.registerEvent(this.app.vault.on('modify', recorded))
     this.registerEvent(this.app.vault.on('create', recorded))
-    const materialsChanged = () => {
-      if (this.tab === 'materials') schedule()
+    const auxTabChanged = () => {
+      if (this.tab === 'materials' || this.tab === 'rules-memory') schedule()
     }
     // A file that is not a note changes no metadata when it is written.
     this.registerEvent(
       this.app.vault.on('modify', (file) => {
-        if (this.materials?.shows(file.path)) materialsChanged()
+        if (this.materials?.shows(file.path) || this.rulesMemory?.shows(file.path)) auxTabChanged()
       }),
     )
-    this.registerEvent(this.app.vault.on('create', materialsChanged))
+    this.registerEvent(this.app.vault.on('create', auxTabChanged))
     // What a note links to is known a moment after the note.
-    this.registerEvent(this.app.metadataCache.on('resolved', materialsChanged))
+    this.registerEvent(this.app.metadataCache.on('resolved', auxTabChanged))
     // The day may have changed while the tab was out of sight.
     this.registerEvent(
       this.app.workspace.on('active-leaf-change', (leaf) => {
@@ -234,6 +262,8 @@ export class ProjectView extends ItemView {
     this.drag.cancel()
     this.dialog?.close()
     this.comments?.destroy()
+    this.rulesMemory?.destroy()
+    this.goalTab?.destroy()
     window.clearTimeout(this.refreshTimer)
     window.clearTimeout(this.settleTimer)
     window.clearTimeout(this.dayTimer)
@@ -300,6 +330,7 @@ export class ProjectView extends ItemView {
       return
     }
     this.renderHeader(file)
+    this.syncTabs()
     this.tabsEl?.show()
     try {
       const [cards] = await Promise.all([
@@ -317,6 +348,8 @@ export class ProjectView extends ItemView {
     }
     this.renderBoard()
     if (this.tab === 'materials') this.materials?.render()
+    await this.renderDetailTab()
+    if (load !== this.loads || this.closed) return
     void this.dialog?.update()
     void this.comments?.update()
   }
@@ -398,33 +431,72 @@ export class ProjectView extends ItemView {
     await this.app.workspace.openLinkText(path, '', 'tab')
   }
 
+  private visibleTabs(): readonly ProjectTab[] {
+    return isAiTaskLicensed(this.plugin) ? ALL_TABS : ['tasks', 'materials', 'goal']
+  }
+
   private renderTabs(): void {
     const label = t('projectScreen.tabs.label', 'What to show')
-    const tabs = this.contentEl.createDiv({
+    this.tabsEl = this.contentEl.createDiv({
       cls: 'ai-board-view-switch project-screen__tabs',
       attr: { role: 'group', 'aria-label': label },
     })
-    for (const tab of TABS) {
-      const button = tabs.createEl('button', {
-        cls: 'ai-board-view-switch__segment',
-        attr: { type: 'button', 'data-tab': tab },
-        text: tab === 'tasks' ? t('projectScreen.tabs.tasks', 'Tasks') : t('projectScreen.tabs.materials', 'Outputs'),
-      })
-      button.addEventListener('click', () => this.showTab(tab))
-    }
-    this.tabsEl = tabs
+    this.syncTabs()
   }
 
-  private showTab(tab: ProjectTab): void {
-    this.tab = tab
-    this.tabsEl?.querySelectorAll<HTMLElement>('[data-tab]').forEach((button) => {
-      const isActive = button.dataset.tab === tab
+  private syncTabs(): void {
+    const tabs = this.tabsEl
+    if (!tabs) return
+    const licensed = isAiTaskLicensed(this.plugin)
+    const key = `${String(licensed)}\n${t('projectScreen.tabs.tasks', 'Tasks')}`
+    if (tabs.dataset.key !== key) {
+      tabs.dataset.key = key
+      tabs.empty()
+      for (const tab of this.visibleTabs()) {
+        const button = tabs.createEl('button', {
+          cls: 'ai-board-view-switch__segment',
+          attr: { type: 'button', 'data-tab': tab },
+          text: projectTabLabel(tab),
+        })
+        button.addEventListener('click', () => this.showTab(tab))
+      }
+    }
+    if (!licensed && this.tab === 'rules-memory') {
+      this.showTab('tasks')
+      return
+    }
+    tabs.querySelectorAll<HTMLElement>('[data-tab]').forEach((button) => {
+      const isActive = button.dataset.tab === this.tab
       button.classList.toggle('is-active', isActive)
       button.setAttribute('aria-pressed', String(isActive))
     })
+  }
+
+  private showTab(requested: ProjectTab, section?: RulesMemorySection): void {
+    const tab: ProjectTab = requested === 'rules-memory' && !isAiTaskLicensed(this.plugin) ? 'tasks' : requested
+    this.tab = tab
+    this.syncTabs()
+    this.goalEl?.toggle(tab !== 'goal')
     this.boardEl?.toggle(tab === 'tasks')
     this.materialsEl?.toggle(tab === 'materials')
+    this.rulesMemoryEl?.toggle(tab === 'rules-memory')
+    this.goalTabEl?.toggle(tab === 'goal')
     if (tab === 'materials') this.materials?.render()
+    this.rulesMemory?.setTargetSection(section ?? null)
+    void this.renderDetailTab(section)
+  }
+
+  private async renderDetailTab(section?: RulesMemorySection): Promise<void> {
+    try {
+      if (this.tab === 'rules-memory') {
+        await this.rulesMemory?.render()
+        if (section && this.tab === 'rules-memory') this.rulesMemory?.focusSection(section)
+      } else if (this.tab === 'goal') {
+        await this.goalTab?.render()
+      }
+    } catch (error) {
+      console.warn('[ProjectScreen] Could not read project details', error)
+    }
   }
 
   /** Not as a link: a name with "#" in it would be cut there. */
@@ -812,5 +884,18 @@ function doneFilterLabel(filter: DoneFilter): string {
       return t('projectScreen.filter.week', 'Last 7 days')
     case 'all':
       return t('projectScreen.filter.all', 'All')
+  }
+}
+
+function projectTabLabel(tab: ProjectTab): string {
+  switch (tab) {
+    case 'tasks':
+      return t('projectScreen.tabs.tasks', 'Tasks')
+    case 'materials':
+      return t('projectScreen.tabs.materials', 'Outputs')
+    case 'rules-memory':
+      return t('projectScreen.tabs.rulesMemory', 'Rules & memory')
+    case 'goal':
+      return t('projectScreen.tabs.goal', 'Goal')
   }
 }

@@ -1,0 +1,670 @@
+import { Component, TFile, TFolder } from 'obsidian'
+import { BotView } from '@/features/bot/ui/BotView'
+import * as deleteProjectModule from '@/features/project/deleteProject'
+import * as instructionsEditorModule from '@/features/project/instructions/openProjectInstructionsEditor'
+import {
+  isProjectPinned,
+  listOpenProjects,
+  pruneMissingPinnedProjects,
+  removePinnedProject,
+  renamePinnedProject,
+  sortProjectsWithPinnedFirst,
+  syncPinnedProjectsOnDelete,
+  syncPinnedProjectsOnRename,
+  togglePinnedProject,
+  watchPinnedProjects,
+} from '@/features/project/openProjects'
+import { ProjectView } from '@/features/project/ui/ProjectView'
+import * as goalCommandsModule from '@/features/goal/registerGoalCommands'
+import type { TaskChutePluginLike } from '@/types'
+import { setObsidianLanguage } from '@tests/utils/locale'
+
+jest.mock('obsidian', () => {
+  const actual = jest.requireActual<typeof import('obsidian')>('obsidian')
+  class FakeItemView {
+    app: unknown
+    leaf: unknown
+    containerEl: HTMLElement
+    contentEl: HTMLElement
+    constructor(leaf?: { app?: unknown }) {
+      this.leaf = leaf
+      this.app = leaf?.app
+      this.containerEl = document.createElement('div')
+      this.contentEl = this.containerEl.createDiv()
+    }
+    load(): void {}
+    unload(): void {}
+    register(): void {}
+    registerEvent(): void {}
+    registerDomEvent(el: EventTarget, type: string, cb: EventListener): void {
+      el.addEventListener(type, cb)
+    }
+    registerInterval(): number {
+      return 0
+    }
+    getState(): Record<string, unknown> {
+      return {}
+    }
+    async setState(): Promise<void> {}
+    async onOpen(): Promise<void> {}
+    async onClose(): Promise<void> {}
+  }
+  return {
+    ...actual,
+    ItemView: FakeItemView,
+    Menu: jest.requireActual('@tests/support/obsidianMenu').FakeMenu,
+    MarkdownRenderer: {
+      render: jest.fn(async (_app: unknown, markdown: string, el: HTMLElement) => {
+        el.textContent = markdown
+      }),
+    },
+  }
+})
+
+interface SeedNote {
+  body?: string
+  frontmatter?: Record<string, unknown>
+}
+
+beforeAll(() => {
+  const proto = HTMLElement.prototype as HTMLElement & {
+    toggle?: (show: boolean) => void
+    hide?: () => void
+    show?: () => void
+  }
+  if (!proto.toggle) {
+    proto.toggle = function toggle(show: boolean) {
+      this.style.display = show ? '' : 'none'
+    }
+  }
+  if (!proto.hide) {
+    proto.hide = function hide() {
+      this.style.display = 'none'
+    }
+  }
+  if (!proto.show) {
+    proto.show = function show() {
+      this.style.display = ''
+    }
+  }
+  const elProto = Element.prototype as Element & {
+    removeClasses?: (classes: string[]) => void
+    addClasses?: (classes: string[]) => void
+  }
+  if (!elProto.removeClasses) {
+    elProto.removeClasses = function removeClasses(classes: string[]) {
+      this.classList.remove(...classes)
+    }
+  }
+  if (!elProto.addClasses) {
+    elProto.addClasses = function addClasses(classes: string[]) {
+      this.classList.add(...classes)
+    }
+  }
+  if (typeof globalThis.ResizeObserver === 'undefined') {
+    globalThis.ResizeObserver = class ResizeObserver {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+  }
+})
+
+afterEach(() => {
+  setObsidianLanguage('en')
+  document.body.innerHTML = ''
+  jest.restoreAllMocks()
+})
+
+function buildTestVault(initialNotes: Record<string, SeedNote>, options: { licensed?: boolean; goalsEnabled?: boolean } = {}) {
+  const root = Object.assign(new TFolder(), { path: '/', name: '', children: [] as Array<TFile | TFolder> })
+  const folders = new Map<string, TFolder>([['/', root]])
+  const files = new Map<string, TFile>()
+  const contents = new Map<string, string>()
+  const frontmatters = new Map<string, Record<string, unknown> | undefined>()
+  const listeners = new Map<string, Set<(...args: unknown[]) => void>>()
+
+  const ensureFolder = (folderPath: string): TFolder => {
+    const clean = folderPath || '/'
+    const existing = folders.get(clean)
+    if (existing) return existing
+    const parentPath = clean.includes('/') ? clean.slice(0, clean.lastIndexOf('/')) : '/'
+    const parent = ensureFolder(parentPath)
+    const folder = Object.assign(new TFolder(), {
+      path: clean,
+      name: clean.split('/').pop() ?? clean,
+      parent,
+      children: [] as Array<TFile | TFolder>,
+    })
+    folders.set(clean, folder)
+    parent.children.push(folder)
+    return folder
+  }
+
+  const putFile = (filePath: string, note: SeedNote): TFile => {
+    const name = filePath.split('/').pop() ?? filePath
+    const dot = name.lastIndexOf('.')
+    const extension = dot >= 0 ? name.slice(dot + 1) : ''
+    const basename = dot >= 0 ? name.slice(0, dot) : name
+    const parentPath = filePath.includes('/') ? filePath.slice(0, filePath.lastIndexOf('/')) : '/'
+    const parent = ensureFolder(parentPath)
+    const file = Object.assign(new TFile(), {
+      path: filePath,
+      name,
+      basename,
+      extension,
+      parent,
+      stat: { mtime: Date.now(), ctime: Date.now(), size: (note.body ?? '').length },
+    })
+    parent.children = parent.children.filter((child) => child.path !== filePath)
+    parent.children.push(file)
+    files.set(filePath, file)
+    contents.set(filePath, note.body ?? '')
+    frontmatters.set(filePath, note.frontmatter)
+    return file
+  }
+
+  for (const [filePath, note] of Object.entries(initialNotes)) {
+    putFile(filePath, note)
+  }
+
+  const onVault = (event: string, cb: (...args: unknown[]) => void) => {
+    const bucket = listeners.get(event) ?? new Set()
+    bucket.add(cb)
+    listeners.set(event, bucket)
+    return { event, cb }
+  }
+  const emitVault = (event: string, ...args: unknown[]) => {
+    for (const cb of listeners.get(event) ?? []) cb(...args)
+  }
+
+  const resolveLink = (rawLink: string): TFile | null => {
+    const clean = rawLink.replace(/^\[\[/, '').replace(/\]\]$/, '').split('|')[0].split('#')[0].trim()
+    const direct = files.get(clean) ?? files.get(`${clean}.md`)
+    if (direct) return direct
+    for (const candidate of files.values()) {
+      if (candidate.basename === clean) return candidate
+    }
+    return null
+  }
+
+  let licensed = options.licensed ?? true
+  const createSpy = jest.fn(async (filePath: string, body: string) => putFile(filePath, { body }))
+  const createFolderSpy = jest.fn(async (folderPath: string) => ensureFolder(folderPath))
+  const openFileSpy = jest.fn(async () => undefined)
+  const openLinkTextSpy = jest.fn(async () => undefined)
+
+  const app = {
+    loadLocalStorage: jest.fn(() => null),
+    saveLocalStorage: jest.fn(),
+    vault: {
+      getAbstractFileByPath: (target: string) => files.get(target) ?? folders.get(target) ?? null,
+      getFileByPath: (target: string) => files.get(target) ?? null,
+      cachedRead: jest.fn(async (file: TFile) => contents.get(file.path) ?? ''),
+      read: jest.fn(async (file: TFile) => contents.get(file.path) ?? ''),
+      create: createSpy,
+      createFolder: createFolderSpy,
+      on: jest.fn(onVault),
+      adapter: {
+        stat: jest.fn(async (target: string) => (files.has(target) || folders.has(target) ? { type: files.has(target) ? 'file' : 'folder', ctime: 1, mtime: 1, size: 1 } : null)),
+        list: jest.fn(async (folderPath: string) => {
+          const folder = folders.get(folderPath)
+          return {
+            files: (folder?.children ?? []).filter((c): c is TFile => c instanceof TFile).map((c) => c.path),
+            folders: (folder?.children ?? []).filter((c): c is TFolder => c instanceof TFolder).map((c) => c.path),
+          }
+        }),
+      },
+    },
+    metadataCache: {
+      getFileCache: (file: TFile) => {
+        const fm = frontmatters.get(file.path)
+        const body = contents.get(file.path) ?? ''
+        return {
+          frontmatter: fm,
+          sections: body.trim() ? [{ type: 'paragraph' }] : [],
+          links: [],
+          embeds: [],
+          frontmatterLinks: [],
+        }
+      },
+      getFirstLinkpathDest: (linkpath: string) => resolveLink(linkpath),
+      resolvedLinks: {},
+      on: jest.fn(() => ({})),
+      offref: jest.fn(),
+    },
+    fileManager: {
+      processFrontMatter: jest.fn(async (file: TFile, updater: (fm: Record<string, unknown>) => void) => {
+        const fm = { ...(frontmatters.get(file.path) ?? {}) }
+        updater(fm)
+        frontmatters.set(file.path, fm)
+      }),
+      trashFile: jest.fn(async (file: TFile) => {
+        files.delete(file.path)
+        if (file.parent) {
+          file.parent.children = file.parent.children.filter((c) => c !== file)
+        }
+        emitVault('delete', file)
+      }),
+    },
+    workspace: {
+      layoutReady: true,
+      onLayoutReady: (cb: () => void) => cb(),
+      on: jest.fn(() => ({})),
+      requestSaveLayout: jest.fn(),
+      openLinkText: openLinkTextSpy,
+      getLeavesOfType: jest.fn(() => []),
+      getLeaf: jest.fn(() => ({
+        openFile: openFileSpy,
+        view: { getViewType: () => 'markdown' },
+        detach: jest.fn(),
+      })),
+    },
+  }
+
+  const saveSettings = jest.fn(async (): Promise<void> => undefined)
+  const plugin = Object.assign(new Component(), {
+    app,
+    manifest: { id: 'taskchute-plus', version: '3.2.0' },
+    settings: {
+      projectsFolder: 'Projects',
+      projectTitlePrefix: 'Project - ',
+      pinnedProjects: [] as string[],
+      goalFeatureEnabled: options.goalsEnabled ?? true,
+      goalsFolder: 'Goals',
+      aiTaskEnabled: true,
+    },
+    saveSettings,
+    licenseManager: {
+      isActive: () => licensed,
+    },
+    pathManager: {
+      getTaskFolderPath: () => 'Tasks',
+      getProjectFolderPath: () => 'Projects',
+      getLogDataPath: () => 'Logs',
+      getReviewDataPath: () => 'Reviews',
+      getAiProjectsPath: () => 'TaskChute/AI/Projects',
+      getAiPath: () => 'TaskChute/AI',
+      ensureFolderExists: jest.fn(async () => undefined),
+      getLogYearPath: (year: number) => `Logs/${year}`,
+      ensureYearFolder: jest.fn(async () => undefined),
+      validatePath: () => ({ valid: true }),
+    },
+  }) as unknown as TaskChutePluginLike & Component
+
+  const renameFileInVault = (oldPath: string, newPath: string) => {
+    const file = files.get(oldPath)
+    if (!file) throw new Error(`Missing ${oldPath}`)
+    const body = contents.get(oldPath) ?? ''
+    const fm = frontmatters.get(oldPath)
+    files.delete(oldPath)
+    if (file.parent) file.parent.children = file.parent.children.filter((c) => c !== file)
+    const moved = putFile(newPath, { body, frontmatter: fm })
+    emitVault('rename', moved, oldPath)
+    return moved
+  }
+
+  return {
+    app,
+    plugin,
+    files,
+    saveSettings,
+    createSpy,
+    createFolderSpy,
+    openFileSpy,
+    openLinkTextSpy,
+    renameFileInVault,
+    setLicensed: (next: boolean) => {
+      licensed = next
+    },
+  }
+}
+
+async function flushAsync(): Promise<void> {
+  for (let i = 0; i < 6; i += 1) {
+    await Promise.resolve()
+  }
+}
+
+function mountProjectView(plugin: TaskChutePluginLike): { view: ProjectView; root: HTMLElement } {
+  const leaf = {
+    app: plugin.app,
+    detach: jest.fn(),
+    getViewState: () => ({ type: 'taskchute-project', state: {} }),
+  }
+  const view = new ProjectView(leaf as never, plugin)
+  document.body.appendChild(view.containerEl)
+  return { view, root: view.containerEl }
+}
+
+function mountBotView(plugin: TaskChutePluginLike): { view: BotView; root: HTMLElement } {
+  const leaf = {
+    app: plugin.app,
+    detach: jest.fn(),
+    getViewState: () => ({ type: 'taskchute-bots', state: {} }),
+  }
+  const service = {
+    store: {
+      loaded: true,
+      bots: [],
+      waiting: () => 0,
+      onChange: () => () => undefined,
+    },
+    runner: { host: 'none', runHere: jest.fn() },
+    chats: { canOpen: false },
+  }
+  const view = new BotView(leaf as never, plugin, service as never, () => {
+    throw new Error('chat should not open')
+  })
+  document.body.appendChild(view.containerEl)
+  return { view, root: view.contentEl }
+}
+
+describe('pinned project helpers and ordering', () => {
+  test('pins, unpins, sorts pinned projects to the top, and keeps consistency across rename and delete', () => {
+    const { app, plugin, saveSettings } = buildTestVault({
+      'Projects/Zeta.md': { frontmatter: { status: 'todo' } },
+      'Projects/Alpha.md': { frontmatter: { status: 'todo' } },
+      'Projects/Middle.md': { frontmatter: { status: 'in-progress' } },
+      'Projects/Done.md': { frontmatter: { status: 'done' } },
+    })
+
+    let pinned = togglePinnedProject(undefined, 'Projects/Zeta.md')
+    expect(pinned).toEqual(['Projects/Zeta.md'])
+    expect(isProjectPinned(pinned, 'Projects/Zeta.md')).toBe(true)
+    expect(isProjectPinned(pinned, 'Projects/Alpha.md')).toBe(false)
+
+    expect(listOpenProjects(app as never, plugin.pathManager, pinned).map((f) => f.path)).toEqual([
+      'Projects/Zeta.md',
+      'Projects/Alpha.md',
+      'Projects/Middle.md',
+    ])
+
+    // Multiple pinned projects stay sorted among themselves ahead of unpinned ones.
+    pinned = togglePinnedProject(pinned, 'Projects/Middle.md')
+    expect(
+      sortProjectsWithPinnedFirst(
+        [{ path: 'Projects/Zeta.md' }, { path: 'Projects/Alpha.md' }, { path: 'Projects/Middle.md' }],
+        pinned,
+      ).map((f) => f.path),
+    ).toEqual(['Projects/Middle.md', 'Projects/Zeta.md', 'Projects/Alpha.md'])
+
+    // Rename updates pinned path and deduplicates; unrelated rename returns null.
+    expect(renamePinnedProject(pinned, 'Notes/Other.md', 'Notes/Moved.md')).toBeNull()
+    expect(renamePinnedProject(pinned, 'Projects/Zeta.md', 'Projects/Beta.md')).toEqual([
+      'Projects/Beta.md',
+      'Projects/Middle.md',
+    ])
+    expect(renamePinnedProject(['Projects/Sub/One.md'], 'Projects/Sub', 'Archive/Sub')).toEqual([
+      'Archive/Sub/One.md',
+    ])
+
+    // Delete removes pinned path; missing files prune cleanly without ghost entries.
+    expect(removePinnedProject(pinned, 'Projects/Alpha.md')).toBeNull()
+    expect(removePinnedProject(pinned, 'Projects/Zeta.md')).toEqual(['Projects/Middle.md'])
+    expect(pruneMissingPinnedProjects(app as never, ['Projects/Ghost.md', 'Projects/Alpha.md'])).toEqual([
+      'Projects/Alpha.md',
+    ])
+
+    // Plugin sync helpers mutate settings synchronously and avoid redundant saves.
+    plugin.settings.pinnedProjects = ['Projects/Zeta.md']
+    expect(syncPinnedProjectsOnRename(plugin, 'Projects/Zeta.md', 'Projects/Renamed.md')).toBe(true)
+    expect(syncPinnedProjectsOnRename(plugin, 'Projects/Zeta.md', 'Projects/Renamed.md')).toBe(false)
+    expect(plugin.settings.pinnedProjects).toEqual(['Projects/Renamed.md'])
+    expect(syncPinnedProjectsOnDelete(plugin, 'Projects/Renamed.md')).toBe(true)
+    expect(syncPinnedProjectsOnDelete(plugin, 'Projects/Renamed.md')).toBe(false)
+    expect(plugin.settings.pinnedProjects).toEqual([])
+    expect(saveSettings).toHaveBeenCalledTimes(2)
+
+    // Unpinning returns an empty list.
+    expect(togglePinnedProject(['Projects/Alpha.md'], 'Projects/Alpha.md')).toEqual([])
+  })
+})
+
+describe('ProjectView 4-tab view, Pro gating, read-only rules/memory, and goal tab', () => {
+  test('shows 4 tabs on Pro, reads existing AGENTS.md and MEMORY.md in place, and renders linked goal purpose and success line', async () => {
+    const openGoalSpy = jest.spyOn(goalCommandsModule, 'openGoalScreen').mockResolvedValue(undefined)
+    const editSpy = jest.spyOn(instructionsEditorModule, 'openProjectInstructionsEditor').mockResolvedValue(undefined)
+    const { plugin, createSpy, createFolderSpy, openFileSpy } = buildTestVault({
+      'Goals/Open school.md': {
+        frontmatter: { status: 'in-progress' },
+        body: '---\nstatus: in-progress\n---\n## Purpose\nTeach practical skills\n\n## Success line\nLaunch 10 lessons\n',
+      },
+      'Projects/Course site.md': {
+        frontmatter: {
+          status: 'todo',
+          goal: '[[Goals/Open school]]',
+          ai_instructions: '[[TaskChute/AI/Projects/Course site/AGENTS]]',
+        },
+      },
+      'TaskChute/AI/Projects/Course site/AGENTS.md': {
+        body: 'Write concise Japanese copy.',
+      },
+      'TaskChute/AI/Projects/Course site/MEMORY.md': {
+        body: '## Added by AI\n- Readers prefer concrete examples.',
+      },
+    })
+
+    const { view, root } = mountProjectView(plugin)
+    await view.onOpen()
+    await view.show('Projects/Course site.md')
+    await flushAsync()
+
+    const tabLabels = () =>
+      Array.from(root.querySelectorAll<HTMLElement>('.project-screen__tabs [data-tab]')).map((el) => [
+        el.dataset.tab,
+        el.textContent,
+      ])
+    expect(tabLabels()).toEqual([
+      ['tasks', 'Tasks'],
+      ['materials', 'Outputs'],
+      ['rules-memory', 'Rules & memory'],
+      ['goal', 'Goal'],
+    ])
+
+    root.querySelector<HTMLElement>('[data-tab="materials"]')!.click()
+    expect(root.querySelector<HTMLElement>('.project-materials')?.style.display).toBe('')
+
+    // Switch to Rules & memory: shows AGENTS.md and MEMORY.md in place without creating anything.
+    root.querySelector<HTMLElement>('[data-tab="rules-memory"]')?.click()
+    await flushAsync()
+    expect(root.querySelector<HTMLElement>('.project-screen__board')?.style.display).toBe('none')
+    expect(root.querySelector<HTMLElement>('.tc-project-rules-memory')?.style.display).toBe('')
+    expect(root.querySelector('[data-section="rules"]')?.textContent).toContain('Write concise Japanese copy.')
+    expect(root.querySelector('[data-section="memory"]')?.textContent).toContain('Readers prefer concrete examples.')
+    expect(createSpy).not.toHaveBeenCalled()
+    expect(createFolderSpy).not.toHaveBeenCalled()
+
+    // Edit rules and open note buttons invoke existing entry points.
+    root.querySelector<HTMLElement>('[data-action="edit-rules"]')?.click()
+    expect(editSpy).toHaveBeenCalledTimes(1)
+    root.querySelector<HTMLElement>('[data-action="open-memory-note"]')?.click()
+    expect(openFileSpy).toHaveBeenCalledWith(expect.objectContaining({ path: 'TaskChute/AI/Projects/Course site/MEMORY.md' }))
+
+    // Switch to Goal tab: renders linked goal name, purpose, success line, and opens goal screen.
+    root.querySelector<HTMLElement>('[data-tab="goal"]')?.click()
+    await flushAsync()
+    expect(root.querySelector<HTMLElement>('.project-screen__goal')?.style.display).toBe('none')
+    const goalPanel = root.querySelector<HTMLElement>('.tc-project-goal')!
+    expect(goalPanel.style.display).toBe('')
+    expect(goalPanel.textContent).toContain('Open school')
+    expect(goalPanel.querySelector('[data-goal-part="purpose"]')?.textContent).toContain('Teach practical skills')
+    expect(goalPanel.querySelector('[data-goal-part="success-line"]')?.textContent).toContain('Launch 10 lessons')
+    goalPanel.querySelector<HTMLElement>('[data-action="open-goal-screen"]')?.click()
+    expect(openGoalSpy).toHaveBeenCalledWith(plugin, 'Goals/Open school.md')
+    await view.onClose()
+  })
+
+  test('viewing Rules & memory on an uninitialized project never creates AGENTS.md, MEMORY.md, or a room folder, and Goal tab shows a calm empty state', async () => {
+    setObsidianLanguage('ja')
+    const { plugin, app, createSpy, createFolderSpy } = buildTestVault({
+      'Projects/Fresh.md': { frontmatter: { status: 'todo' } },
+    })
+
+    const { view, root } = mountProjectView(plugin)
+    await view.onOpen()
+    await view.show('Projects/Fresh.md', { tab: 'rules-memory', section: 'memory' })
+    await flushAsync()
+
+    expect(Array.from(root.querySelectorAll<HTMLElement>('.project-screen__tabs [data-tab]')).map((b) => b.textContent)).toEqual([
+      'タスク',
+      '成果物',
+      'ルールと記憶',
+      'ゴール',
+    ])
+    const rulesSection = root.querySelector<HTMLElement>('[data-section="rules"]')!
+    const memorySection = root.querySelector<HTMLElement>('[data-section="memory"]')!
+    expect(rulesSection.textContent).toContain('まだルールは書かれていません。')
+    expect(memorySection.textContent).toContain('まだ記憶はありません。')
+    expect(memorySection.classList.contains('is-targeted')).toBe(true)
+
+    // Crucial invariant: viewing never writes files, creates room folders, or touches project frontmatter.
+    expect(createSpy).not.toHaveBeenCalled()
+    expect(createFolderSpy).not.toHaveBeenCalled()
+    expect(app.fileManager.processFrontMatter).not.toHaveBeenCalled()
+    expect(app.vault.getAbstractFileByPath('TaskChute/AI/Projects/Fresh')).toBeNull()
+
+    // Goal tab without linked goal renders calm Japanese empty state.
+    root.querySelector<HTMLElement>('[data-tab="goal"]')?.click()
+    await flushAsync()
+    expect(root.querySelector('.tc-project-goal')?.textContent).toContain('このプロジェクトにはまだゴールが設定されていません。')
+    await view.onClose()
+  })
+
+  test('hides Rules & memory tab without Pro and falls back to Tasks if rules-memory is requested or license turns off', async () => {
+    const { plugin, setLicensed } = buildTestVault(
+      {
+        'Projects/Standard.md': { frontmatter: { status: 'todo' } },
+      },
+      { licensed: false },
+    )
+
+    const { view, root } = mountProjectView(plugin)
+    await view.onOpen()
+    await view.show('Projects/Standard.md', { tab: 'rules-memory', section: 'rules' })
+    await flushAsync()
+
+    expect(Array.from(root.querySelectorAll<HTMLElement>('.project-screen__tabs [data-tab]')).map((b) => b.dataset.tab)).toEqual([
+      'tasks',
+      'materials',
+      'goal',
+    ])
+    expect(root.querySelector('[data-tab="tasks"]')?.classList.contains('is-active')).toBe(true)
+    expect(root.querySelector<HTMLElement>('.project-screen__board')?.style.display).toBe('')
+    expect(root.querySelector<HTMLElement>('.tc-project-rules-memory')?.style.display).toBe('none')
+
+    // Turn Pro on, switch to rules-memory, then turn Pro off -> safely falls back to tasks.
+    setLicensed(true)
+    await view.show('Projects/Standard.md', { tab: 'rules-memory', section: 'rules' })
+    await flushAsync()
+    expect(root.querySelector('[data-tab="rules-memory"]')?.classList.contains('is-active')).toBe(true)
+
+    setLicensed(false)
+    await view.show('Projects/Standard.md')
+    await flushAsync()
+    expect(Array.from(root.querySelectorAll<HTMLElement>('.project-screen__tabs [data-tab]')).map((b) => b.dataset.tab)).toEqual([
+      'tasks',
+      'materials',
+      'goal',
+    ])
+    expect(root.querySelector('[data-tab="tasks"]')?.classList.contains('is-active')).toBe(true)
+    await view.onClose()
+  })
+})
+
+describe('BotView left project list menu, pinning, Pro items, and deletion', () => {
+  test('offers 2-click project menu actions, filters Pro items by license, pins to top across rename, and clears selection on delete', async () => {
+    setObsidianLanguage('ja')
+    const deleteSpy = jest.spyOn(deleteProjectModule, 'confirmAndDeleteProject')
+    const { plugin, files, saveSettings, createSpy, createFolderSpy, renameFileInVault, setLicensed } = buildTestVault({
+      'Projects/Alpha.md': { frontmatter: { status: 'todo' } },
+      'Projects/Zeta.md': { frontmatter: { status: 'todo' } },
+    })
+
+    watchPinnedProjects(plugin)
+    let saved = ''
+    saveSettings.mockImplementation(async () => {
+      saved = JSON.stringify(plugin.settings)
+    })
+    const { view, root } = mountBotView(plugin)
+    await view.onOpen()
+    await flushAsync()
+
+    const projectRows = () => Array.from(root.querySelectorAll<HTMLElement>('.bot-view__row[data-project]'))
+    expect(projectRows().map((r) => r.dataset.project)).toEqual(['Projects/Alpha.md', 'Projects/Zeta.md'])
+
+    const openMenuFor = (projectPath: string): string[] => {
+      document.querySelectorAll('.menu').forEach((m) => m.remove())
+      const row = root.querySelector<HTMLElement>(`.bot-view__row[data-project="${projectPath}"]`)!
+      row.querySelector<HTMLElement>('.bot-view__more')!.click()
+      return Array.from(document.querySelectorAll<HTMLElement>('.menu .menu-item-title')).map((el) => el.textContent ?? '')
+    }
+    const clickMenuItem = (label: string) => {
+      const item = Array.from(document.querySelectorAll<HTMLElement>('.menu .menu-item')).find(
+        (el) => el.querySelector('.menu-item-title')?.textContent === label,
+      )
+      if (!item) throw new Error(`Menu item "${label}" not found`)
+      item.click()
+    }
+
+    // Pro menu has all 5 items.
+    expect(openMenuFor('Projects/Zeta.md')).toEqual([
+      '詳細を見る',
+      'ルールを開く',
+      '記憶を開く',
+      'ピン留め',
+      '削除',
+    ])
+
+    // Click 2: Pin Zeta -> moves to top and saves settings.
+    clickMenuItem('ピン留め')
+    expect(plugin.settings.pinnedProjects).toEqual(['Projects/Zeta.md'])
+    expect(saveSettings).toHaveBeenCalled()
+    plugin.settings = JSON.parse(saved) as TaskChutePluginLike['settings']
+    view.onAiTaskSettingsChanged()
+    expect(projectRows().map((r) => r.dataset.project)).toEqual(['Projects/Zeta.md', 'Projects/Alpha.md'])
+    expect(projectRows()[0].dataset.pinned).toBe('true')
+    expect(openMenuFor('Projects/Zeta.md')).toContain('ピン留めを外す')
+    document.querySelectorAll('.menu').forEach((m) => m.remove())
+
+    // Click 2: Open memory from menu -> opens center ProjectView on rules-memory tab targeting memory, creating zero files.
+    openMenuFor('Projects/Zeta.md')
+    clickMenuItem('記憶を開く')
+    await flushAsync()
+    expect(root.querySelector('[data-tab="rules-memory"]')?.classList.contains('is-active')).toBe(true)
+    expect(root.querySelector('[data-section="memory"]')?.classList.contains('is-targeted')).toBe(true)
+    expect(createSpy).not.toHaveBeenCalled()
+    expect(createFolderSpy).not.toHaveBeenCalled()
+
+    // Click 2 on already-open project: View details switches back to Tasks tab.
+    openMenuFor('Projects/Zeta.md')
+    clickMenuItem('詳細を見る')
+    await flushAsync()
+    expect(root.querySelector('[data-tab="tasks"]')?.classList.contains('is-active')).toBe(true)
+
+    // Renaming a pinned project keeps it pinned under the new path and redraws after settle.
+    renameFileInVault('Projects/Zeta.md', 'Projects/Zeta Renamed.md')
+    expect(plugin.settings.pinnedProjects).toEqual(['Projects/Zeta Renamed.md'])
+    await new Promise((resolve) => window.setTimeout(resolve, 350))
+
+    // Without Pro, Open rules and Open memory are omitted from the menu.
+    setLicensed(false)
+    expect(openMenuFor('Projects/Alpha.md')).toEqual(['詳細を見る', 'ピン留め', '削除'])
+    document.querySelectorAll('.menu').forEach((m) => m.remove())
+
+    // Deleting the currently shown project unpins it, clears selection, and removes it from the list.
+    setLicensed(true)
+    deleteSpy.mockImplementationOnce(async (_app, _pm, file) => {
+      files.delete(file.path)
+      if (file.parent) file.parent.children = file.parent.children.filter((c) => c !== file)
+      return true
+    })
+    openMenuFor('Projects/Zeta Renamed.md')
+    clickMenuItem('削除')
+    await flushAsync()
+    expect(plugin.settings.pinnedProjects).toEqual([])
+    expect(projectRows().map((r) => r.dataset.project)).toEqual(['Projects/Alpha.md'])
+    expect(root.querySelector('.bot-view__main.is-project')).toBeNull()
+    await view.onClose()
+  })
+})
