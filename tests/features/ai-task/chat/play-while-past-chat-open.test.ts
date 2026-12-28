@@ -51,6 +51,11 @@ beforeEach(async () => {
   jest.spyOn(FakeAcpClient.prototype, 'newSession').mockResolvedValueOnce(id)
   app.aiTask('Report', 'tc-report', days.daily())
   pane = new ChatPane()
+  // The task list and chat share one Obsidian app, even after the chat pane closes.
+  Object.assign(app.vault.app, { loadLocalStorage: () => null, saveLocalStorage: () => undefined })
+  Object.assign(app.vault.app.metadataCache, { on: () => () => undefined })
+  Object.assign(app.vault.app.workspace, { offref: () => undefined, iterateAllLeaves: () => undefined })
+  Object.assign(pane, { app: app.vault.app })
   pane.manager = app.manager
   await pane.open()
   const { host } = pane.view as unknown as { host: ChatViewHost }
@@ -59,7 +64,7 @@ beforeEach(async () => {
   const leaves = workspace.getLeavesOfType.bind(workspace)
   reveal = jest.fn().mockResolvedValue(undefined)
   Object.assign(workspace, {
-    getLeavesOfType: (type: string) => type === VIEW_TYPE_AI_CHAT ? [{ view: pane.view }] : leaves(type),
+    getLeavesOfType: (type: string) => type === VIEW_TYPE_AI_CHAT ? (pane.isOpen ? [{ view: pane.view }] : []) : leaves(type),
     revealLeaf: reveal,
   })
   const run = await days.startAndLeave()
@@ -74,7 +79,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  await pane.close()
+  if (pane.isOpen) await pane.close()
   days.end()
 })
 
@@ -319,6 +324,46 @@ test('▶ while the history send is still resolving the task', async () => {
   expect(days.prompts()).toEqual([1, 1])
 })
 
+async function closeDuringLookup() {
+  const finish = pane.waits.hold('history')
+  const read = history.firstMessageOf.bind(history)
+  const lookup = jest.spyOn(history, 'firstMessageOf').mockImplementationOnce(async (item) => {
+    await pane.waits.of('history')
+    return read(item)
+  })
+  await pane.send('Go on')
+  expect(lookup).toHaveBeenCalled()
+  await pane.close()
+  return finish
+}
+
+test('▶ waits for a history send after the whole pane closes, then starts once after the reply', async () => {
+  const finish = await closeDuringLookup()
+  await days.app.play(REPORT)
+  await finish()
+  await flush()
+  expect(days.live().map((run) => run.taskPath)).toEqual([''])
+  expect(days.prompts()).toEqual([1, 1])
+  expect(days.timers()).toEqual([])
+  expect(days.notices()).toContainEqual(expect.stringContaining('still working'))
+  await days.leave('after the reply')
+  await days.app.play(REPORT)
+  expect(days.live().map((run) => run.taskPath)).toEqual([REPORT])
+  expect(days.timers()).toEqual(['Report 16 09:00'])
+})
+
+test('a failed lookup in a closed pane returns the draft and releases ▶', async () => {
+  const finish = await closeDuringLookup()
+  await finish(new Error('offline'))
+  await flush()
+  expect(days.live()).toEqual([])
+  await days.app.play(REPORT)
+  expect(days.timers()).toEqual(['Report 16 09:00'])
+  await pane.open()
+  await openPast()
+  expect(pane.input.value).toBe('Go on')
+})
+
 test('▶ on a different task leaves the resumed chat alone', async () => {
   await resume()
   const other = days.app.aiTask('Other', 'tc-other')
@@ -346,7 +391,11 @@ test.each(['working', 'idle', 'interrupted'])('▶ on another row when the %s hi
   expect(days.live().map((run) => run.id)).toEqual([resumed])
   days.chat().send({ text: 'Go on', attachments: [] })
   await flush()
-  if (state === 'idle') await days.leave('after the reply')
+  if (state === 'idle') {
+    app.wait(5)
+    await days.leave('after the reply')
+    app.wait(55)
+  }
   if (state === 'interrupted') {
     app.agents[1].die()
     await flush()
@@ -365,6 +414,10 @@ test.each(['working', 'idle', 'interrupted'])('▶ on another row when the %s hi
     expect(reveal).toHaveBeenCalled()
   } else {
     expect(days.live()[0].id).not.toBe(resumed)
+    if (state === 'idle') {
+      expect(days.logged()).toEqual(['Report 16 09:00-10:00'])
+      expect(days.timers()).toEqual(['Report 16 10:00'])
+    }
     expect(days.prompts()).toEqual([1, 1, 1])
     expect(pane.tabs).toHaveLength(1)
   }
