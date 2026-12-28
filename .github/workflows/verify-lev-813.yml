@@ -1,0 +1,107 @@
+name: Verify LEV-813
+on:
+  push:
+    branches: [verify/lev-813-bot-item-card]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: d4b5497707b1baca0027521d8e4e7c93fc990918
+          path: baseline
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: candidate/package-lock.json
+      - name: Prepare the two builds
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb xauth python3-pil
+          mkdir evidence frames
+          for tree in baseline candidate; do
+            (cd "$tree" && git rev-parse HEAD && npm ci && npm run build)
+          done
+          echo "TASKCHUTE_E2E_SKIP_BUILD=1" >> "$GITHUB_ENV"
+          echo "SHOTS=$GITHUB_WORKSPACE/evidence" >> "$GITHUB_ENV"
+      - name: Check plugin load, the item card, and the schedule in the same panel
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          check_spec() {
+            test "$#" -ge 1 && test -f "tests/e2e/$1"
+            npx playwright test -c tests/e2e "$@" --list --reporter=list | tee "$RUNNER_TEMP/tests.txt"
+            grep -Eq 'Total: [1-9][0-9]* test' "$RUNNER_TEMP/tests.txt"
+            xvfb-run -a npm run test:e2e -- "$@"
+          }
+          check_spec specs/app/load-plugin.spec.ts
+          check_spec specs/bots/reply-on-item-card.spec.ts
+          check_spec specs/bots/talk-with-a-bot.spec.ts -g 'the schedule is changed in a chat'
+      - name: Capture the same questions at base and head
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          spec = 'tests/e2e/specs/bots/reply-on-item-card.spec.ts'
+          f = Path('candidate') / spec
+          source = f.read_text()
+          pre, rest = source.split('    const rows =')
+          (Path('baseline') / spec).write_text(pre + '''
+              await expect(side.locator(".bot-card")).toHaveCount(2)
+              await side.screenshot({ path: path.join(process.env.SHOTS!, "before.png") })
+            })
+          })
+          ''')
+          markers = [
+            '    await row.click()',
+            '    await input.fill(answer)',
+            '    await card.getByRole("button", { name: "Send"',
+            '    await expect(card).toContainText("Friday it is.")',
+            '    await card.locator(".tc-bot-item-card__back").click()',
+            '    await page.setViewportSize(',
+          ]
+          for index, marker in enumerate(markers):
+              assert marker in source
+              capture = '    await side.screenshot({ path: path.join(process.env.SHOTS!, "../frames/%02d.png") })\n' % index
+              if index == 0:
+                  capture += '    await side.screenshot({ path: path.join(process.env.SHOTS!, "after.png") })\n    await row.hover()\n'
+              if index == 2:
+                  capture = '    await card.locator(".tc-bot-item-card__send").hover()\n' + capture
+              if index == 4:
+                  capture = '    await card.locator(".tc-bot-item-card__back").hover()\n' + capture
+              source = source.replace(marker, capture + marker, 1)
+          f.write_text(source)
+          PY
+          for tree in baseline candidate; do
+            (
+              cd "$tree"
+              spec=specs/bots/reply-on-item-card.spec.ts
+              npx playwright test -c tests/e2e "$spec" --list --reporter=list | tee "$RUNNER_TEMP/tests.txt"
+              grep -Eq 'Total: 1 test' "$RUNNER_TEMP/tests.txt"
+              xvfb-run -a npm run test:e2e -- "$spec"
+            )
+          done
+          /usr/bin/python3 - <<'PY'
+          from PIL import Image
+          from pathlib import Path
+          frames = [Image.open(p).convert("RGB") for p in sorted(Path('frames').glob('*.png'))]
+          assert len(frames) == 6
+          frames[0].save('evidence/operation.gif', save_all=True, append_images=frames[1:], duration=[1400,1200,1300,900,2200,1600], loop=0)
+          PY
+          sha256sum evidence/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lev-813
+          path: evidence/
+          if-no-files-found: error
+
