@@ -1,6 +1,6 @@
 # Project screen
 
-One project has a screen of its own. It shows the project's tasks as cards in four columns, the files that belong to it, and the comments on it. Moving a card starts, stops or undoes the task's timer.
+One project has a screen of its own. It shows the project's tasks as cards in four columns, its files, comments, AI rules and memory, and linked goal. Moving a card starts, stops or undoes the task's timer.
 
 ## Sub-features
 
@@ -8,12 +8,13 @@ One project has a screen of its own. It shows the project's tasks as cards in fo
 - A card's dialog: state, note, record, comments and AI chats. Another dialog asks for the times of a task that was not timed.
 - `Project comments`, and comments on tasks that land in the project note.
 - The `Outputs` tab: files of the project, its tasks and its chats.
+- `Rules & memory` (Pro only) shows the project's [AI instructions and memory](./project-instructions.md). `Goal` shows the linked goal, its purpose and success line.
 
 ## How to get to it (user POV)
 
 - Open ☰ on today's list or another TaskChute screen, choose `Projects`, then click a card of the [project board](./project-board.md). The setting `Project view` must be `TaskChute board`. There is no command. A tab that already shows the project is used again.
-- With AI tasks on, press `Command center` on today's list or the tree, then click a project on the left. See [Bots](./bots.md).
-- On the screen: the `Tasks` and `Outputs` tabs, a click on a card for its dialog, and the round `Comments` button at the bottom right.
+- With AI tasks on, press `Command center` on today's list or the tree, then click a project on the left. See [Bots](./bots.md). Its `More` menu opens `Tasks` with `View details`, or a section of `Rules & memory` with `Open rules` or `Open memory`.
+- Choose `Tasks`, `Outputs`, `Rules & memory` (Pro only) or `Goal`. The goal banner at the top hides while `Goal` is open. Click a task card for its dialog or the round `Comments` button at the bottom right.
 - To comment on a running task from today's list, press 💬 on its row. See [Comments](./comments.md).
 
 ## Driving it with Playwright
@@ -34,6 +35,10 @@ Preconditions: `projectsFolder` is set. A task belongs to the project by its `pr
 - **Use a narrow pane.** Hold a card at the right edge. Run `npm run test:e2e -- specs/projects/project-screen.spec.ts -g "in a narrow pane the columns scroll"`. The columns scroll sideways to `Done`, and a drop on `In progress` starts the task.
 - **Use a phone.** Drag a card by its grip with touch events. Run `npm run test:e2e -- specs/projects/project-screen.spec.ts -g "a card moves by its grip"`. The grip is visible and the task runs.
 - **Open it beside another plugin.** Run `npm run test:e2e -- specs/projects/project-screen.spec.ts -g "adds to the header of every tab"`. The spec imitates a plugin that adds to every tab's header. The cards and the added element are both there.
+- **Open project tabs from the Command center.** Pin `Newsletter` in `More`. Open its memory and goal, then the rules and goal of `Course site`. Use `View details` and `Outputs`. Delete `Newsletter` and open the other project's memory. Partly by code: the spec edits the memory and reads the saved pins. Run `npm run test:e2e -- specs/projects/open-project-tabs-from-menu.spec.ts -g "menu pins a project to the top"`. `Newsletter` comes first, shows empty sections without creating its AI folder and loses its pin on deletion. The other project shows its rules, memory, goal, four task columns and linked output. The memory updates without losing the scroll position.
+- **Keep pins through a rename.** Partly by code: the spec saves two pins, reloads the plugin, renames one project and deletes and recreates the other before either screen opens. Run `npm run test:e2e -- specs/projects/open-project-tabs-from-menu.spec.ts -g "pins follow renames"`. Both pins load. Only `Projects/Renamed.md` remains in the saved `pinnedProjects`.
+- **Open a goal without Pro.** From `Projects`, open `Course site` and press `Goal`. Run `npm run test:e2e -- specs/projects/open-project-tabs-from-menu.spec.ts -g "without Pro, the project screen"`. The tabs are `Tasks`, `Outputs` and `Goal`. The purpose and success line appear.
+- **Not covered yet: the buttons inside the tabs.** No spec presses `Set goal` or `Open goal screen` in `Goal`, checks the hidden goal banner, presses `Edit rules`, `Open note` or `Edit in note` in `Rules & memory`, or chooses `Unpin` in the project menu.
 - **Not covered yet: the buttons at the top.** No spec presses the goal's name, `Edit`, `More` (`Open note`, `Delete`) or `Add task` here. `Talk` is in [Past and listed chats](./ai-history.md).
 - **Not covered yet: other moves, and the filter `Tasks shown as done`.** No spec drops a card on `Today`, starts a finished one again, moves an AI task or enters wrong times. Unit tests check the date for `Today`, the wrong times and the filter's days.
 - **Not covered yet: the rest of `Outputs`, and the dialog and comments on a phone.** No spec uses the filter `Notes` or `Show more`, or lists a file found through a property or the project's AI folder. The phone spec only moves a card.
