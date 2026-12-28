@@ -180,10 +180,15 @@ describe('where a section ends is not certain', () => {
   test.each([
     ['a heading in a list item', '## 背景\n\n- a\n\n  ## 答え\n\n  大事\n'],
     ['a heading in HTML', '## 背景\n\n<div>\n## 答え\n大事\n</div>\n'],
-  ])('%s, and no other answer: the background is not written over it', async (_name, body) => {
-    const note = open(body)
-    await expect(note.write('background', '朝')).rejects.toMatchObject(REFUSED)
-    expect(note.body()).toBe(body)
+    ['a fence left open that code in the answer closes', '## 背景\n\n```\nx\n\n## 答え\n\n大事\n\n```\ny\n```\n'],
+    ['a fence left open that one in the answer closes', '## 背景\n\n```\nx\n\n## 答え\n\n大事\n\n```\n'],
+    ['a comment left open that one in the answer closes', '## 背景\n\n<!-- メモ\n\n## 答え\n\n大事\n\n<!-- y -->\n'],
+  ])('%s, and no other answer: neither is written', async (_name, body) => {
+    for (const key of ['background', 'answer'] as const) {
+      const note = open(body)
+      await expect(note.write(key, '朝')).rejects.toMatchObject(REFUSED)
+      expect(note.body()).toBe(body)
+    }
   })
 
   test.each([
