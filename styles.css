@@ -12397,12 +12397,12 @@ button.goals-view__to-tree:hover {
   user-select: none;
 }
 
-.bot-view__row:is(:hover, :focus-within) > button.tc-project-order-handle,
-.is-mobile .bot-view__row > button.tc-project-order-handle {
+.bot-view__row:is(:hover, :focus-within) > button.tc-project-order-handle {
   opacity: 1;
 }
 
 .is-mobile .bot-view__row > button.tc-project-order-handle {
+  opacity: 1;
   flex-basis: 34px;
   height: 36px;
 }

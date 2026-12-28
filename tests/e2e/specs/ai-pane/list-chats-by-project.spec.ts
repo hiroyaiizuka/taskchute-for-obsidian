@@ -96,9 +96,9 @@ test("a chat about a project gets its instructions, and is listed beside it and 
   await expect(titles(page)).toHaveText(["Write the outline"])
 
   await tab(page, "All").click()
-  await expect(projects(page)).toHaveText(["📁 Newsletter", "📁 Course site"])
+  await expect(projects(page)).toHaveText(["📁 Course site", "📁 Newsletter"])
   await expect(headings(page)).toHaveText(["Projects"])
-  await expect(titles(page)).toHaveText(["Write the outline", "Think about prices"])
+  await expect(titles(page)).toHaveText(["Think about prices", "Write the outline"])
   await page.screenshot({ path: testInfo.outputPath("all-chats.png") })
 
   // Folded, it stays so; a renamed project keeps its chats.
@@ -112,14 +112,14 @@ test("a chat about a project gets its instructions, and is listed beside it and 
     await app.fileManager.renameFile(app.vault.getAbstractFileByPath("Projects/Course site.md"), "Projects/Lessons.md")
   })
 
-  await expect(projects(page)).toHaveText(["📁 Newsletter", "📁 Lessons"])
+  await expect(projects(page)).toHaveText(["📁 Lessons", "📁 Newsletter"])
 
   // Closed, the chat is a past one, under the project it was started in.
   await list(page).locator(".ai-chat__row:visible", { hasText: "Think about prices" }).hover()
   await list(page).locator(".ai-chat__row:visible", { hasText: "Think about prices" }).getByRole("button", { name: "Stop and close" }).click()
   await page.locator(".modal-container .taskchute-confirm-modal").getByRole("button", { name: "Stop and close" }).click()
   await expect(list(page).locator('[data-note="Projects/Lessons.md"] .ai-chat__row[data-session]')).toContainText("Think about prices", { timeout: 20_000 })
-  await expect(projects(page)).toHaveText(["📁 Newsletter", "📁 Lessons"])
+  await expect(projects(page)).toHaveText(["📁 Lessons", "📁 Newsletter"])
   await list(page).locator(".ai-chat__row[data-session]", { hasText: "Think about prices" }).click()
   await expect(page.locator(".ai-chat__started")).toContainText("today", { timeout: 20_000 })
   // The note the instructions were in is gone, and is not made again.
