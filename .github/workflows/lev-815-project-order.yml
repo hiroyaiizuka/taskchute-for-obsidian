@@ -15,13 +15,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: dbaeb31300cb530621204a6836dc6dea4ff5304e
+          ref: 2e41f3887b4f2072d9d01c61d513500c355c4522
           fetch-depth: 0
           persist-credentials: false
       - name: Check both revisions and assemble only on this runner
         if: matrix.target == 'combined'
         run: |
-          head=dbaeb31300cb530621204a6836dc6dea4ff5304e
+          head=2e41f3887b4f2072d9d01c61d513500c355c4522
           release=5923dbe0ea9adee265919909488dea045ddb1951
           test "$(git rev-parse HEAD)" = "$head"
           test "$(git rev-parse "$release^{commit}")" = "$release"
