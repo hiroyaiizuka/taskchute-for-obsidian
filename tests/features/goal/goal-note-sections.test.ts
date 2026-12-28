@@ -64,6 +64,45 @@ describe('code in goal sections', () => {
   const withCode = { ...fields, purpose: 'Build\n' + inline }
   const list = '- ```sh\n  # start\n  npm run dev\n  ```'
   const withList = { ...fields, purpose: 'Build\n' + list }
+  describe.each([
+    ['tab-indented commands', '- build\n  ```sh\n\tnpm ci\n\n\tnpm run build\n  ```'],
+    ['pasted commands', '- run\n  ```sh\nnpm ci\n\nnpm run build\n  ```'],
+    ['a pasted comment', '- run\n  ```sh\nnpm ci\n\n# build\nnpm run build\n  ```'],
+  ])('list with %s', (_, purpose) => {
+    test.each(['purpose', 'successLine'] as const)('writes %s', key => {
+      const before = { ...fields, purpose }
+      const next = writeGoalSection(note(before), key, 'Preview', headings[key])
+      const expected = { ...before, [key]: 'Preview' }
+      expect(next).toBe(note(expected))
+      expect(readGoalSections(next)).toEqual(expected)
+      expect(readGoalSections(note(before))).toEqual(before)
+    })
+  })
+
+  describe.each(['##', '#'])('tab-indented close before %s', level => {
+    const purpose = '- ```sh\n\tnpm run dev\n\t```'
+    const notes = '- ```sh\n\tnpm test\n\t```'
+    const middle = '\n' + level + ' メモ\n' + notes + '\n' + level + ' 達成ライン\n'
+    const before = '## 目的\n' + purpose + middle + 'One demo\n'
+    test.each(['purpose', 'successLine'] as const)('writes %s without blank lines between sections', key => {
+      const next = writeGoalSection(before, key, 'Preview', headings[key])
+      const expected = key === 'purpose'
+        ? '## 目的\n\nPreview\n' + middle + 'One demo\n'
+        : '## 目的\n' + purpose + middle + '\nPreview\n'
+      expect(next).toBe(expected)
+      expect(readGoalSections(next)).toEqual({ ...fields, purpose, notes, [key]: 'Preview' })
+    })
+  })
+
+  test.each([
+    ['an unclosed list before notes', '## 目的\n- ```sh\n  npm run dev\n# メモ\n- ```sh\n  npm test\n  ```'],
+    ['an ordered list before Budget', '### 目的\n1. ```md\n   ```\n  ~~~npm run dev~~~\n   `````\n## Budget\n  ~~~'],
+  ])('refuses to overwrite a higher heading after %s', (_, before) => {
+    let body = before
+    expect(() => { body = writeGoalSection(body, 'purpose', 'Preview', '目的') }).toThrow('Ambiguous goal section boundary')
+    expect(body).toBe(before)
+  })
+
   test.each([
     ['replace a list with flush-left code', { ...fields, purpose: '- run\n  ```sh\nnpm run dev\n  ```' }, 'purpose', 'Preview'],
     ['replace a list with a flush-left close and inline code', { ...fields, purpose: '- x\n  ```\nx\n```\n```x```' }, 'purpose', 'Preview'],

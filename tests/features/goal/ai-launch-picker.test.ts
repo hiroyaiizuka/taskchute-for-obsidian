@@ -936,7 +936,11 @@ test('closing the tree before a confirmed choice is delivered cancels its launch
   expect(start).not.toHaveBeenCalled()
 })
 
+const budgetNote = '### 目的\n1. ```md\n   ```\n  ~~~npm run dev~~~\n   `````\n## Budget\n  ~~~'
 test.each([
+  ['purpose', '- build\n  ```sh\n\tnpm ci\n\n\tnpm run build\n  ```', 'One demo', 'Friday', true],
+  ['purpose', '- run\n  ```sh\nnpm ci\n\n# build\nnpm run build\n  ```', 'One demo', 'Friday', true],
+  ['purpose', budgetNote, '', '', false],
   ['purpose', 'Build\n- ```sh\n  npm run dev\n  ```', 'One demo', 'Friday', true],
   ['purpose', '- run\n  ```sh\nnpm run dev\n  ```', 'One demo', 'Friday', true],
   ['purpose', '- ```sh\n  make\n  ```\n\n```md\n## c\n```', 'One demo', 'Friday', false],
@@ -947,7 +951,8 @@ test.each([
 ] as const)('blurring %s with purpose "%s" (success line: %s)', async (key, purpose, successLine, notes, saved) => {
   const { app, host, mount } = goalHost()
   const note = (text: string) => ['## Purpose', '', text, '', '## Success line', '', successLine, '', '## Notes', '', notes, ''].join('\n')
-  let body = note(purpose)
+  const before = purpose === budgetNote ? budgetNote : note(purpose)
+  let body = before
   Object.assign(app.vault, {
     cachedRead: async () => body,
     process: async (_file: TFile, edit: (text: string) => string) => { body = edit(body) },
@@ -964,7 +969,7 @@ test.each([
   for (let i = 0; i < 6; i++) await tick()
   expect(Notice).toHaveBeenCalledTimes(saved ? 0 : 1)
   if (!saved) expect(Notice).toHaveBeenCalledWith('Could not save the goal.')
-  expect(body).toBe(note(saved ? 'Preview' : purpose))
+  expect(body).toBe(saved ? note('Preview') : before)
   expect(area.value).toBe(saved ? 'Preview' : shown)
   await GoalsView.prototype.onClose.call(view)
   if (saved) {

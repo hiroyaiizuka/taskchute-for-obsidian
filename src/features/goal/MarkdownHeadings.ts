@@ -22,13 +22,16 @@ function scanFences(lines: readonly string[], open = FENCE, close = CLOSE, lists
   let ambiguous = false
   let fence: string | null = null
   let closingLine = -1
+  let flatOpener = false
   for (const [index, original] of lines.entries()) {
     let line = original
     if (lists && line.trim()) {
+      if (line.includes('\t')) line = line.replace(/^[ \t]+/, ws =>
+        ' '.repeat([...ws].reduce((col, c) => col + (c === '\t' ? 4 - col % 4 : 1), 0)))
       const indent = line.search(/[^ ]/)
-      // Keep flush-left code in its item if the fence closes before a blank line.
+      // A fence recognized without the list prefix can span blank lines in pasted code.
       if (fence && index > closingLine && indent < indents[indents.length - 1]) {
-        for (let i = index; i < lines.length && lines[i].trim(); i++) {
+        for (let i = index; i < lines.length && (flatOpener || lines[i].trim()); i++) {
           if (!close.exec(lines[i].trimStart())?.[1].startsWith(fence)) continue
           closingLine = i
           break
@@ -55,14 +58,17 @@ function scanFences(lines: readonly string[], open = FENCE, close = CLOSE, lists
       else if (open.exec(line)?.[1].startsWith(fence)) ambiguous = true
       continue
     }
-    if (marker) fence = marker
+    if (marker) {
+      fence = marker
+      flatOpener = open.test(original)
+    }
     fenced.push(marker !== undefined)
   }
   return { fenced, ambiguous, openAtEnd: fence !== null && indents.length === 1 }
 }
 
 /** The ATX headings of a note, by line, outside fenced code. */
-export function headingLines(lines: readonly string[], mode: 'current' | 'legacy' = 'current'): { index: number; level: number; text: string }[] {
+export function headingLines(lines: readonly string[], mode: 'current' | 'flat' | 'legacy' = 'current'): { index: number; level: number; text: string }[] {
   const fenced = scanFences(lines, FENCE, CLOSE, mode === 'current').fenced
   const legacy = mode === 'legacy' ? fencedLines(lines, LEGACY, LEGACY) : null
   const found: { index: number; level: number; text: string }[] = []
@@ -76,6 +82,6 @@ export function headingLines(lines: readonly string[], mode: 'current' | 'legacy
 
 /** Whether the last fenced block of `lines` is left open. */
 export function endsInOpenFence(lines: readonly string[], includeAmbiguous = false): boolean {
-  const { openAtEnd, ambiguous } = scanFences(lines)
-  return openAtEnd || (includeAmbiguous && ambiguous)
+  const { fenced, openAtEnd, ambiguous } = scanFences(lines)
+  return openAtEnd || (includeAmbiguous && (ambiguous || headingLines(lines, 'flat').some(h => fenced[h.index])))
 }

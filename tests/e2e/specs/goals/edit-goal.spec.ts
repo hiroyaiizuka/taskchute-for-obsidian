@@ -170,7 +170,7 @@ test("editing a purpose with fenced code in a list keeps the following sections"
   const path = `${GOALS}/Map.md`
   const original = "Atlas needs a map.\n- ```sh\n  npm run dev\n  ```"
   const compass = `${GOALS}/Compass.md`
-  const flushLeft = "- run\n  ```sh\nnpm run dev\n  ```"
+  const flushLeft = "- run\n  ```sh\nnpm ci\n\n# build\nnpm run build\n  ```"
   const note = (purpose: string, success = "Three trails marked") => [
     "---", "status: todo", "---",
     "## Purpose", "", purpose, "",
@@ -217,6 +217,10 @@ test("editing a purpose with fenced code in a list keeps the following sections"
   await expect(purpose).toHaveValue(replacement)
   await expect(success).toHaveValue("Four trails marked")
   await expect(notes).toHaveValue("Start at the bridge")
+  await page.locator(".goals-view__item", { hasText: "Compass" }).click()
+  await expect(other.locator(".goals-view__text--purpose")).toHaveValue("Check north.")
+  await expect(other.locator(".goals-view__text--successLine")).toHaveValue("Three trails marked")
+  await expect(other.locator(".goals-view__text--notes")).toHaveValue("Start at the bridge")
 })
 
 function takeExpectedErrors(errors: string[], expected: RegExp): void {
