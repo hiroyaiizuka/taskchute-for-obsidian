@@ -117,6 +117,8 @@ class FakeAcpPeer {
   readonly permissionAnswers: unknown[] = []
   readonly opened: string[] = []
   readonly prompts: unknown[] = []
+  readonly receivedModels: unknown[] = []
+  ignoreModel = false
   meta: unknown
   private write: (chunk: string) => void = () => undefined
   private options: SessionConfigOption[] | undefined
@@ -157,6 +159,11 @@ class FakeAcpPeer {
   offerMode(): void {
     this.options = [select('mode', 'plan', { plan: 'Plan', manual: 'Manual' })]
     this.update({ sessionUpdate: 'config_option_update', configOptions: this.options })
+  }
+
+  restoreMode(): void {
+    this.options?.push(select('mode', 'auto', { default: 'Manual', auto: 'Auto' }))
+    this.reportMode('auto')
   }
 
   reportMode(value: string): void {
@@ -250,7 +257,7 @@ class FakeAcpPeer {
             }
             return
           }
-          option.currentValue = value
+          if (configId !== 'model' || !this.ignoreModel) option.currentValue = value
           const modelMode = configId === 'model' ? this.config.modeByModel?.[value] : undefined
           if (modelMode) {
             const mode = this.options?.find((item) => item.category === 'mode')
@@ -265,6 +272,7 @@ class FakeAcpPeer {
           return this.send({ id, result: { configOptions: this.options } })
         }
         case 'session/prompt':
+          this.receivedModels.push(this.options?.find((option) => option.category === 'model')?.currentValue)
           this.prompts.push({ prompt: params.prompt, mode: this.mode })
           this.promptId = id
           if (this.requireSignIn && this.config.signIn) {
@@ -475,7 +483,7 @@ async function openChat(host: AiTaskHost, surface = 'right sidebar + menu', conf
   const chat = manager.getConversation(run.id)!
   expect(chat.items.some((item) => item.kind === 'user')).toBe(false)
   if (!config.noAuto) expect(noticeTexts(chat)).toEqual([])
-  return { chat, view, peer: peers[0], peers }
+  return { chat, view, peer: peers[0], peers, manager }
 }
 
 describe.each(['en', 'ja'] as const)('locale %s', (locale) => {
@@ -943,6 +951,174 @@ test.each(['sign-in', 'load failure'])('keeps an offline Manual selection throug
 
 describe('permission recovery after a connection change', () => {
   const manual = (text: string) => ({ mode: 'default', prompt: [{ type: 'text', text }] })
+
+  test.each(['Bypass permissions', 'Plan'])('a refused %s cannot settle an earlier write on exit', async (last) => {
+    const { chat, peer, peers, view } = await openChat('claude')
+    chat.send({ text: 'Work', attachments: [] })
+    await drawPickers(view)
+    peer.delayNextMode = true
+    pickMode(view, 'Accept edits')
+    await drawPickers(view)
+    peer.rejectNextConfig = true
+    pickMode(view, last)
+    chat.send({ text: 'Waiting', attachments: [] })
+    peer.releaseRejection()
+    await settle()
+    if (last === 'Plan') peer.applyMode()
+    peer.disconnect()
+    await settle()
+    chat.goOn('Continue')
+    await drawPickers(view)
+    const next = peers[1]
+    expect(next.prompts).toEqual([])
+    expect(next.setConfigCalls).toEqual([])
+    expect(pickerLabels(view)).toContain('Mode: Unconfirmed — select again')
+    next['config'].askPermissionOnPrompt = false
+    chat.send({ text: 'New', attachments: [] })
+    chat.sendQueued()
+    next.holdNextConfig = true
+    pickMode(view, 'Manual')
+    if (last === 'Plan') peer.releaseConfig()
+    await settle()
+    expect(next.prompts).toEqual([])
+    next.releaseConfig()
+    await settle()
+    chat.send({ text: 'After', attachments: [] })
+    await settle()
+    expect(next.prompts).toEqual([manual('After')])
+    chat.sendQueued()
+    await settle()
+    expect(next.prompts).toEqual(['After', 'Waiting', 'New'].map(manual))
+  })
+
+  test('a pending model alone does not turn a permission refusal into an unknown write', async () => {
+    const { chat, peer, peers } = await openChat('claude')
+    chat.send({ text: 'Work', attachments: [] })
+    await settle()
+    peer.holdNextConfig = true
+    chat.setWantedSettings({ model: 'opus' })
+    peer.rejectNextConfig = true
+    void chat.setOption('mode', 'bypassPermissions')
+    peer.releaseRejection()
+    await settle()
+    peer.disconnect()
+    await settle()
+    chat.goOn('Continue')
+    await settle()
+    expect(peers[1].prompts).toEqual([{ mode: 'auto', prompt: [{ type: 'text', text: 'Continue' }] }])
+    expect(peers[1].receivedModels).toEqual(['opus'])
+  })
+
+  test.each(['auth error', 'login reply'])('a skipped Continue cannot replace a later draft after %s', async (reason) => {
+    const signIn = { ready: true }
+    const { chat, peer, peers, manager } = await openChat('claude', 'right sidebar + menu', { signIn })
+    chat.send({ text: 'Work', attachments: [] })
+    await settle()
+    peer.holdNextConfig = true
+    void chat.setOption('mode', 'edits')
+    peer.disconnect()
+    await settle()
+    chat.goOn('Continue')
+    await settle()
+    expect(peers[1].prompts).toEqual([])
+    await chat.setOption('mode', 'default')
+    const config = peers[1]['config']
+    config.askPermissionOnPrompt = false
+    config.refuseFirstLoad = true
+    if (reason === 'auth error') peers[1].requireSignIn = true
+    else {
+      config.replyText = 'Please run /login'
+      signIn.ready = false
+    }
+    chat.send({ text: 'A', attachments: [] })
+    await settle()
+    expect(peers[1].prompts).toEqual([manual('A')])
+    if (chat.phase.kind !== 'signIn') throw new Error('Expected sign-in')
+    config.replyText = undefined
+    await chat.signIn(chat.phase.methods[0])
+    await settle()
+    expect(chat.phase.kind).toBe('interrupted')
+    chat.goOn('Continue')
+    await settle()
+    expect(peers[2].prompts).toEqual([])
+    if (reason === 'login reply') {
+      expect(peers[3].prompts).toEqual([])
+      expect(noticeTexts(chat)).toContain('Delivery unconfirmed. Check the history before resending.')
+      expect(chat.queue).toMatchObject([{ text: 'A', isHeld: true }])
+      chat.sendQueued()
+      await settle()
+    }
+    expect(peers[3].prompts).toEqual([manual('A')])
+    expect(chat.items.filter((item) => item.kind === 'user' && item.text === 'A')).toHaveLength(1)
+    config.askPermissionOnPrompt = true
+    chat.send({ text: 'Next', attachments: [] })
+    await settle()
+    peers[3].disconnect()
+    await settle()
+    config.askPermissionOnPrompt = false
+    chat.goOn('Continue')
+    await settle()
+    expect(peers[4].prompts).toEqual([manual('Continue')])
+    const recorded = manager.getRuns()[0].events.flatMap((event) => event.kind === 'user-text' ? [event.text] : [])
+    expect(recorded).toEqual(['Work', 'A', 'Next', 'Continue'])
+  })
+
+  test.each(['success', 'refusal', 'mismatch', 'newer pick'])('checks the pending model on a mode notification (%s)', async (result) => {
+    const { chat, peer, peers, view } = await openChat('claude', 'right sidebar + menu', {
+      askPermissionOnPrompt: false, loadWithoutMode: true,
+    })
+    chat.send({ text: 'First', attachments: [] })
+    await settle()
+    peer.disconnect()
+    await settle()
+    await chat.setOption('mode', 'edits')
+    chat.send({ text: 'Waiting', attachments: [] })
+    for (let i = 0; i < 2; i++) {
+      chat.goOn('Continue')
+      await drawPickers(view)
+      expect(chat.phase.kind).toBe('interrupted')
+    }
+    const next = peers[2]
+    const pickModel = async (model: string) => {
+      view.contentEl.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!.click()
+      document.querySelector<HTMLButtonElement>(`[data-model-id="${model}"]`)!.click()
+      await settle()
+    }
+    await pickModel('opus')
+    next.rejectNextConfig = result === 'refusal'
+    next.ignoreModel = result === 'mismatch'
+    next.holdNextConfig = result !== 'refusal'
+    next.restoreMode()
+    await drawPickers(view)
+    expect(next.setConfigCalls).toEqual([{ configId: 'model', value: 'opus' }])
+    const finish = result === 'refusal' ? next.releaseRejection : next.releaseConfig
+    if (result === 'newer pick') await pickModel('sonnet')
+    pickMode(view, 'Manual')
+    await settle()
+    chat.sendQueued()
+    await settle()
+    expect(next.prompts).toEqual([])
+    finish()
+    await drawPickers(view)
+    const failed = result === 'refusal' || result === 'mismatch'
+    if (failed) {
+      chat.send({ text: 'Blocked', attachments: [] })
+      chat.sendQueued()
+      await settle()
+      expect(next.prompts).toEqual([])
+      next.ignoreModel = false
+      await pickModel('opus')
+      expect(next.prompts).toEqual([])
+    }
+    chat.send({ text: 'Fresh', attachments: [] })
+    await settle()
+    expect(next.prompts).toEqual([manual('Fresh')])
+    chat.sendQueued()
+    await settle()
+    const expected = failed ? ['Fresh', 'Waiting', 'Blocked'] : ['Fresh', 'Waiting']
+    expect(next.prompts).toEqual(expected.map(manual))
+    expect(next.receivedModels).toEqual(expected.map(() => result === 'newer pick' ? 'sonnet' : 'opus'))
+  })
 
   describe.each(['working', 'signIn'])('in %s', (phase) => {
     test.each(['before apply', 'before reply', 'after notification'])(

@@ -198,6 +198,7 @@ export class ChatConversation {
   private openingMode?: OpeningMode
   /** Only the latest live mode request can release a send deferred by this choice. */
   private changingMode?: ModeChange
+  private readonly pendingModeWrites = new Set<ModeChange>()
   private readonly settingReports = new Set<ModeReport>()
   // A rejected replacement cannot settle an earlier conflict on this connection.
   private needsModeCheck = false
@@ -222,6 +223,8 @@ export class ChatConversation {
   private launchSettingsApplied = false
   /** Separate from the settings to restore: an agent can refuse a pick. */
   private modelPending?: ChatModelSelection
+  /** A model picked while the permission picker is unavailable. Null requires another pick. */
+  private recoveryModel?: string | null
   /** Resume only a send deferred by this change. An earlier error may have left other drafts waiting. */
   private changingModel: false | { sendFrom?: number } = false
   /** The process ended while it was answering. */
@@ -331,7 +334,7 @@ export class ChatConversation {
   send(draft: ChatDraft): void {
     if (this.ended || (draft.text.trim().length === 0 && draft.attachments.length === 0)) return
     this.deps.onUsed?.()
-    if (this.modeUnconfirmed && !this.awaitingRestriction()) {
+    if (this.recoveryModel === null || (this.modeUnconfirmed && !this.awaitingRestriction())) {
       this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++, isHeld: true }]
       this.changed()
       return
@@ -370,7 +373,7 @@ export class ChatConversation {
   /** The user sends what a stop or an error left waiting: the first one now, the others after the replies. */
   sendQueued(): void {
     this.deps.onUsed?.()
-    if (this.phase_.kind !== 'idle' || !this.client || this.modeUnconfirmed) return
+    if (this.phase_.kind !== 'idle' || !this.client || this.modeUnconfirmed || this.recoveryModel !== undefined) return
     if (this.changingMode) {
       this.changingMode.recheck?.()
       return
@@ -380,7 +383,7 @@ export class ChatConversation {
   }
 
   private sendNext(fromId = 0): void {
-    if (this.phase_.kind !== 'idle' || !this.client || this.modeUnconfirmed) return
+    if (this.phase_.kind !== 'idle' || !this.client || this.modeUnconfirmed || this.recoveryModel === null) return
     const next = this.queue.find(({ id, isHeld }) => id >= fromId && !isHeld)
     if (!next) return
     const pending = this.changingMode ?? this.changingModel
@@ -555,10 +558,25 @@ export class ChatConversation {
       effortSource: thought_level === undefined ? undefined : effortSource ?? source,
       fromDefaults,
     }
+    if (model !== undefined && (this.recoveryModel !== undefined || (this.phase_.kind === 'interrupted' && this.modeUnconfirmed))) {
+      this.recoveryModel = model || undefined
+    }
     if (!this.changingModel && this.client && (this.phase_.kind === 'idle' || this.phase_.kind === 'working')) {
       void this.changeModel(this.client)
     }
     this.changed()
+  }
+
+  private checkRecoveryModel(): void {
+    if (!this.recoveryModel || this.modelPending || this.changingMode || this.modeUnconfirmed) return
+    const actual = this.options_.find((option) => option.category === 'model')
+    if (actual?.currentValue === this.recoveryModel) {
+      this.recoveryModel = undefined
+      return
+    }
+    this.recoveryModel = null
+    this.holdQueue()
+    this.addError(new Error(this.deps.noticeText('modelUnchanged')))
   }
 
   private async changeModel(client: AcpClient): Promise<void> {
@@ -573,6 +591,7 @@ export class ChatConversation {
       if (this.client === client) {
         const { sendFrom } = this.changingModel
         this.changingModel = false
+        this.checkRecoveryModel()
         this.changed()
         if (sendFrom !== undefined) this.sendNext(sendFrom)
       }
@@ -651,6 +670,7 @@ export class ChatConversation {
     const request = client.setConfigOption(id, value, (mode) => { if (mode !== value) pick.conflict = true })
     // A later response cannot tell us whether this write took effect before or after it.
     const report = request.then(() => value, () => undefined)
+    this.pendingModeWrites.add(pick)
     this.settingReports.add(report)
     this.changed()
     try {
@@ -682,6 +702,7 @@ export class ChatConversation {
       }
       return
     } finally {
+      this.pendingModeWrites.delete(pick)
       this.settingReports.delete(report)
     }
     const settled = this.confirmMode(client, id, pick, earlier, rechecking)
@@ -740,6 +761,7 @@ export class ChatConversation {
     }
     if (this.changingMode !== pick) return
     this.changingMode = undefined
+    this.checkRecoveryModel()
     if (pick.sendFrom !== undefined) this.sendNext(pick.sendFrom)
     this.changed()
   }
@@ -787,10 +809,12 @@ export class ChatConversation {
   goOn(text: string): void {
     if (this.phase_.kind !== 'interrupted') return
     this.deps.onUsed?.()
-    if (this.wasCutOff && (!this.modeUnconfirmed || this.awaitingRestriction())) {
+    // This attempt consumes the interruption even when a fresh permission choice is needed.
+    const resume = this.wasCutOff
+    this.wasCutOff = false
+    if (resume && !this.unsent && (!this.modeUnconfirmed || this.awaitingRestriction())) {
       this.unsent = this.automatic = this.continuation = { text, attachments: [] }
       this.show(this.unsent)
-      this.wasCutOff = false
     }
     void this.open()
   }
@@ -850,8 +874,9 @@ export class ChatConversation {
     }
     if (!current()) return
     void this.readQuota()
+    this.checkRecoveryModel()
     const first = this.unsent
-    if (first && (this.modeUnconfirmed || this.signInHold?.draft === first)) this.deferShown(first, true)
+    if (first && (this.modeUnconfirmed || this.recoveryModel === null || this.signInHold?.draft === first)) this.deferShown(first, true)
     if (this.modeUnconfirmed && !this.hasModeChoices()) {
       // Keep listening for options, but also let the user retry a session without a picker.
       this.setPhase({ kind: 'interrupted', message: this.unconfirmedModeLabel })
@@ -882,6 +907,7 @@ export class ChatConversation {
         this.options_ = options
         if (this.phase_.kind === 'interrupted' && this.modeUnconfirmed && this.hasModeChoices()) {
           this.setPhase({ kind: 'idle' })
+          if (this.modelPending && !this.changingModel) void this.changeModel(client)
           return
         }
         // Only a live agent's change supersedes the requested mode, never the opening snapshot.
@@ -1044,6 +1070,12 @@ export class ChatConversation {
           unavailable = true
         }
         if (this.client !== client) return
+        if (category === 'model' && this.recoveryModel && pick === this.modelPending) {
+          if (client.configOptions.find((entry) => entry.id === next.id)?.currentValue !== next.value) {
+            throw new Error(this.deps.noticeText('modelUnchanged'))
+          }
+          this.recoveryModel = next.value
+        }
       }
       if (unavailable) {
         if (pick !== this.modelPending) return
@@ -1101,6 +1133,7 @@ export class ChatConversation {
         if (this.client !== client || pick !== this.modelPending) return
         if (opening && (error instanceof AcpAuthRequiredError || error instanceof AcpExitError || !client.isRunning)) throw error
         this.modelPending = undefined
+        if (this.recoveryModel) this.recoveryModel = null
         this.holdQueue()
         if (opening && this.unsent) throw error
         this.addError(error)
@@ -1432,7 +1465,10 @@ export class ChatConversation {
     this.client = null
     // A live write (including one on the sign-in card) may have applied without a reply.
     // Only a pending restriction can be checked again on the next connection.
-    if (!this.ended && this.changingMode && !this.changingMode.refused && this.openingMode !== this.changingMode && !this.openingMode?.explicit) {
+    // A refusal settles only its own write. An earlier permission change may still be in flight.
+    const unresolved = this.changingMode?.refused ? [...this.pendingModeWrites].at(-1) : this.changingMode
+    this.pendingModeWrites.clear()
+    if (!this.ended && unresolved && this.openingMode !== unresolved && !this.openingMode?.explicit) {
       this.requireModeSelection()
     }
     if (this.changingMode || this.changingModel) {
