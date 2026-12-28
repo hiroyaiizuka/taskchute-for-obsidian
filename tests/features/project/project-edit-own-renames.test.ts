@@ -107,6 +107,7 @@ function world(notes: Record<string, string>, { goals = false, settings = {} }: 
     workspace: { getLeavesOfType: () => [{ view: {} }] },
     vault: {
       getAbstractFileByPath: (path: string) => files.get(path) ?? folders.get(path) ?? null,
+      getFileByPath: (path: string) => files.get(path) ?? null,
       read: jest.fn(async (file: TFile) => text(file)),
       cachedRead: jest.fn(async (file: TFile) => text(file)),
       process: jest.fn(async (file: TFile, edit: (current: string) => string) => {
@@ -123,7 +124,7 @@ function world(notes: Record<string, string>, { goals = false, settings = {} }: 
         folder.path = target
         folders.set(target, folder)
       }),
-      adapter: { exists: async (path: string) => path.endsWith('inbox') },
+      adapter: { exists: async (path: string) => path.endsWith('inbox'), list: async () => ({ files: [], folders: [] }) },
     },
     metadataCache: {
       getFileCache: (file: TFile) => ({ frontmatter: properties(file) }),

@@ -38,6 +38,8 @@ export interface ChatDraft {
 
 export interface QueuedDraft extends ChatDraft {
   id: number
+  /** It waited when the AI was stopped: it goes out only when the user says so. */
+  isHeld: boolean
 }
 
 /** The messages as one, in their order; undefined when there is nothing in them. */
@@ -56,8 +58,8 @@ export type ChatPhase =
   | { kind: 'signIn'; methods: readonly AcpSignInMethod[]; state: 'choosing' | 'inBrowser' | 'checking'; problem?: SignInProblem }
   | { kind: 'idle' }
   | { kind: 'working' }
-  /** The agent's process ended by itself. */
-  | { kind: 'interrupted'; message: string }
+  /** The agent's process ended by itself; without a message, the user stopped it while it started. */
+  | { kind: 'interrupted'; message?: string }
   /** The conversation is over; nothing can be sent to it. */
   | { kind: 'ended' }
 
@@ -107,6 +109,8 @@ export interface ChatConversationDeps {
   recheckShown?(): Promise<readonly ChatItem[] | null | undefined>
   /** What was said, for the log. */
   onEvent?(event: AiStreamEvent): void
+  /** The user did something in it; not what it does by itself, nor that it is read. */
+  onUsed?(): void
   /** What is left of the account's plan, each time the agent says so. */
   onQuota?(status: QuotaStatusResponse): void
   createClient?: (options: { launch: AcpLaunch; events: AcpClientEvents }) => AcpClient
@@ -143,7 +147,7 @@ export class ChatConversation {
   /** What happened beside the chat since the last message. */
   private mentions: string[] = []
   /** What was handed over in the middle of this turn: after a stop nobody knows whether the agent read it. */
-  private steered: { texts: string[]; stopped?: true } = { texts: [] }
+  private steered: { texts: string[]; stopped?: true; isHeld?: true } = { texts: [] }
   private commands_: readonly AvailableCommand[] | null = null
   private options_: readonly SessionConfigOption[] = []
   /** Answers of the questions that are open, by the item that shows them. */
@@ -207,6 +211,12 @@ export class ChatConversation {
     return this.questions.size > 0 || this.phase_.kind === 'signIn' || this.phase_.kind === 'setup' || this.phase_.kind === 'interrupted'
   }
 
+  /** Whether it answers something the user sent, or starts to. */
+  get canStop(): boolean {
+    if (this.phase_.kind === 'opening') return this.unsent !== null || this.queue_.some(({ isHeld }) => !isHeld)
+    return this.phase_.kind === 'working'
+  }
+
   onChange(listener: () => void): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
@@ -236,18 +246,19 @@ export class ChatConversation {
   /** Sends a message, or keeps it until the agent is free. */
   send(draft: ChatDraft): void {
     if (this.ended || (draft.text.trim().length === 0 && draft.attachments.length === 0)) return
+    this.deps.onUsed?.()
     if (this.phase_.kind === 'idle' && this.client) {
       this.show(draft)
       void this.run(draft)
       return
     }
     // The first one goes out as soon as the agent is there: it is part of the chat already.
-    if (this.phase_.kind === 'opening' && !this.unsent && this.queue_.length === 0) {
+    if (this.phase_.kind === 'opening' && this.deps.sessionId !== undefined && !this.unsent && this.queue_.length === 0) {
       this.unsent = draft
       this.show(draft)
       return
     }
-    this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++ }]
+    this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++, isHeld: false }]
     this.changed()
   }
 
@@ -264,10 +275,17 @@ export class ChatConversation {
     return draft
   }
 
-  /** Sends the first waiting message, after a stop or an error left them waiting. */
+  /** The user sends what a stop or an error left waiting: the first one now, the others after the replies. */
   sendQueued(): void {
+    this.deps.onUsed?.()
     if (this.phase_.kind !== 'idle' || !this.client) return
-    const [next] = this.queue
+    this.queue_ = this.queue_.map((draft) => ({ ...draft, isHeld: false }))
+    this.sendNext()
+  }
+
+  private sendNext(): void {
+    if (this.phase_.kind !== 'idle' || !this.client) return
+    const next = this.queue.find(({ isHeld }) => !isHeld)
     if (!next) return
     this.queue_ = this.queue_.filter((queued) => queued !== next)
     this.show(next)
@@ -284,17 +302,37 @@ export class ChatConversation {
 
   /** What the user wrote and the agent never got, and so does not know of when the chat is gone on with. */
   get undelivered(): ChatDraft | undefined {
+    return joinDrafts([this.unreceived, ...this.queue_])
+  }
+
+  private get unreceived(): ChatDraft | undefined {
     const isDone = this.unsent === this.given || this.unsent === this.automatic
-    return joinDrafts([this.left, isDone ? null : this.unsent, ...this.queue_])
+    return joinDrafts([this.left, isDone ? null : this.unsent])
   }
 
   /** It is given once. */
-  takeUndelivered(): ChatDraft | undefined {
-    const { undelivered } = this
+  takeUndelivered(keepQueue = false): ChatDraft | undefined {
+    const undelivered = keepQueue ? this.unreceived : this.undelivered
     this.left = undefined
     this.unsent = null
-    this.queue_ = []
+    if (!keepQueue) this.queue_ = []
     return undelivered
+  }
+
+  /** What waits now was written for the reply that is stopped. */
+  private holdQueue(): void {
+    this.steered.isHeld = true
+    this.queue_ = this.queue_.map((draft) => ({ ...draft, isHeld: true }))
+    this.changed()
+  }
+
+  /** Takes over what waits in the conversation that this one goes on from. */
+  takeQueue(from: ChatConversation): void {
+    if (from === this || from.queue_.length === 0) return
+    this.queue_ = [...from.queue_.map((draft) => ({ ...draft, id: this.nextDraftId++, isHeld: true })), ...this.queue_]
+    from.queue_ = []
+    from.changed()
+    this.changed()
   }
 
   /** Whether a waiting message can go out while the agent works. A command runs only by itself. */
@@ -307,6 +345,7 @@ export class ChatConversation {
     const { client } = this
     const draft = this.queue.find((queued) => queued.id === id)
     if (!client || !draft || !this.canSendNow(draft)) return
+    this.deps.onUsed?.()
     const turn = this.steered
     // The turn may end meanwhile, and is not to send it too.
     this.handing.add(id)
@@ -328,10 +367,10 @@ export class ChatConversation {
       else turn.texts.push(draft.text)
       return
     }
-    this.queue_ = [draft, ...this.queue_]
+    this.queue_ = [{ ...draft, isHeld: this.ended || turn.isHeld === true }, ...this.queue_]
     this.changed()
     // The turn ended just before: it goes out as the next message.
-    if (taken === false) this.sendQueued()
+    if (taken === false) this.sendNext()
   }
 
   private mentionUnread(texts: readonly string[]): void {
@@ -339,12 +378,24 @@ export class ChatConversation {
     if (unread.length > 0) this.mention(`Before stopping you, the user also wrote this, which you may not have read:\n${unread.join('\n')}`)
   }
 
-  /** Stops the reply that is being written; the conversation goes on. */
+  /** Stops the reply that is being written; the conversation goes on. One that starts is started again by `goOn`. */
   stopReply(): void {
-    if (this.phase_.kind === 'working') this.client?.cancelTurn()
+    if (!this.canStop) return
+    this.deps.onUsed?.()
+    if (this.phase_.kind === 'opening') {
+      this.leaveClient()
+      // Only the first message goes out by itself then.
+      const first = this.unsent ?? this.queue_.find(({ isHeld }) => !isHeld)
+      this.queue_ = this.queue_.map((draft) => ({ ...draft, isHeld: draft !== first }))
+      this.setPhase({ kind: 'interrupted' })
+      return
+    }
+    this.holdQueue()
+    this.client?.cancelTurn()
   }
 
   answer(itemId: number, optionId: string): void {
+    this.deps.onUsed?.()
     this.questions.get(itemId)?.({ outcome: 'selected', optionId })
   }
 
@@ -365,6 +416,7 @@ export class ChatConversation {
 
   /** Looks again at what the agent needs, and goes on when it is there. */
   async recheckSetup(): Promise<void> {
+    this.deps.onUsed?.()
     await this.checkSetup()
   }
 
@@ -395,6 +447,7 @@ export class ChatConversation {
   /** After a sign-in outside the plugin. A running agent may hold on to being signed out, so it is started anew. */
   async recheckSignIn(): Promise<void> {
     if (this.phase_.kind !== 'signIn') return
+    this.deps.onUsed?.()
     const { methods } = this.phase_
     this.setPhase({ kind: 'signIn', methods, state: 'checking' })
     await this.open({ checkingSignIn: true })
@@ -403,6 +456,7 @@ export class ChatConversation {
   /** Goes on after the agent's process ended by itself; `text` asks it to, when it was in the middle of something. */
   goOn(text: string): void {
     if (this.phase_.kind !== 'interrupted') return
+    this.deps.onUsed?.()
     if (this.wasCutOff) {
       this.unsent = this.automatic = { text, attachments: [] }
       this.show(this.unsent)
@@ -419,6 +473,9 @@ export class ChatConversation {
     this.finishReply()
     this.leaveClient()
     this.transcript.failOpenTools()
+    this.holdQueue()
+    // An agent does not keep a conversation in which nothing was said.
+    if (this.isBlank) this.sessionId_ = undefined
     this.setPhase({ kind: 'ended' })
   }
 
@@ -461,7 +518,7 @@ export class ChatConversation {
     if (first) void this.run(first)
     else {
       this.setPhase({ kind: 'idle' })
-      this.sendQueued()
+      this.sendNext()
     }
   }
 
@@ -687,12 +744,13 @@ export class ChatConversation {
     if (reason === 'cancelled') {
       this.addNotice('stopped')
       this.steered.stopped = true
+      // The agent may also have stopped by itself.
+      if (!this.steered.isHeld) this.holdQueue()
       this.mentionUnread(this.steered.texts)
     } else if (reason === 'refusal') this.addNotice('refused')
     else if (reason === 'max_tokens' || reason === 'max_turn_requests') this.addNotice('limit')
     this.setPhase({ kind: 'idle' })
-    // After a stop the waiting messages stay, so nothing goes out that the user did not mean to send.
-    if (reason !== 'cancelled') this.sendQueued()
+    this.sendNext()
   }
 
   /** Whether the reply only says that nobody is signed in; one that mentions it is an answer like any other. */

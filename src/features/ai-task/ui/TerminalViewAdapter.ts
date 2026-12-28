@@ -111,8 +111,8 @@ export interface TerminalViewAdapterLike {
   open(container: HTMLElement, cols: number, rows: number, isCodex?: boolean): void
   /** Fit the xterm viewport to its current container when supported */
   fit?(): void
-  /** Write raw PTY output (ANSI included) into the terminal */
-  write(data: string): void
+  /** Write raw PTY output (ANSI included) into the terminal; onDrawn once xterm has taken it in, only after open() */
+  write(data: string, onDrawn?: () => void): void
   /** Subscribe to keystrokes; returns a disposer */
   onData(callback: (data: string) => void): () => void
   /** Subscribe to fitted xterm grid changes (cols first, rows second). */
@@ -685,21 +685,22 @@ class XtermTerminalViewAdapter implements TerminalViewAdapterLike {
     }, RESIZE_FIT_DEBOUNCE_MS)
   }
 
-  write(data: string): void {
+  write(data: string, onDrawn?: () => void): void {
     if (this.disposed || data.length === 0) return
     if (this.terminal) {
-      this.writeToTerminal(this.terminal, data)
+      this.writeToTerminal(this.terminal, data, onDrawn)
       return
     }
     this.pendingWrites.push(data)
   }
 
-  private writeToTerminal(terminal: Terminal, data: string): void {
+  private writeToTerminal(terminal: Terminal, data: string, onDrawn?: () => void): void {
     this.pendingXtermWrites += 1
     let settled = false
     const settle = (): void => {
       if (settled) return
       settled = true
+      onDrawn?.()
       this.pendingXtermWrites = Math.max(0, this.pendingXtermWrites - 1)
       if (this.pendingXtermWrites !== 0) return
       for (const resolve of Array.from(this.writeDrainWaiters)) resolve()

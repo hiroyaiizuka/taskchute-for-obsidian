@@ -14,6 +14,7 @@ import {
 } from "@/features/ai-task/config/enabledAgents"
 import { renderAgentDefaults } from "./aiAgentDefaults"
 import { AgentSetupStatus, type AgentSetupElements } from "./aiAgentSetup"
+import { installerNoticeRow } from "./installerNotice"
 import { renderAiAgentIcon } from "@/features/ai-task/ui/agentIcons"
 import { applyIcon, createIconSpan } from "@/ui/icons"
 import {
@@ -107,6 +108,7 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
     isShowingEnabled = true
     enabledToggle?.setValue(ctx.plugin.settings.aiTaskEnabled ?? false)
     isShowingEnabled = false
+    ctx.refreshDomState()
     setupStatus?.draw()
   }
 
@@ -372,6 +374,7 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
                 })
               },
             },
+            installerNoticeRow(() => ctx.plugin.settings.aiTaskEnabled ?? false),
             {
               name: t("settings.aiTask.botsHereName", "Bots work on this computer"),
               desc: botsHereDescription(ctx),

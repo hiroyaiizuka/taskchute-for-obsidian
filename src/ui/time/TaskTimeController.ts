@@ -50,6 +50,8 @@ export interface TaskTimeControllerHost {
   ) => void | Promise<void>
   /** Called when manual time editing transitions running -> done. */
   onInstanceStopped?: (inst: TaskInstance) => void | Promise<void>
+  /** Asked before manual time editing starts an idle or finished row; says itself why not. */
+  canStart?: (inst: TaskInstance) => Promise<boolean>
   /** Called when manual time editing transitions idle/done -> running. */
   onInstanceStarted?: (inst: TaskInstance) => void | Promise<void>
 }
@@ -456,6 +458,7 @@ export default class TaskTimeController {
   }
 
   private async transitionToRunning(inst: TaskInstance, startTime: Date): Promise<void> {
+    if ((await this.host.canStart?.(inst)) === false) return
     if (inst.state !== 'done' && inst.state !== 'idle') return
     const displayTitle = this.host.getInstanceDisplayTitle(inst)
 

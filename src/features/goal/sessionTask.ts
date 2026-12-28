@@ -1,6 +1,6 @@
 import { Notice, type App, type TFile } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
-import { pickedLaunch, type AiSessionLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
+import { pickedLaunch, type AiLaunchChoice, type AiSessionLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
 import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
@@ -13,13 +13,12 @@ import { watchSessionTaskEnds, type SessionTaskEndPlugin } from './sessionTaskEn
 
 /** What a TaskChute view offers for starting a session as its task. */
 export interface SessionTaskView {
-  startPickedAiTask(file: TFile, path: string, taskId: string, choice: AiSessionLaunchChoice): Promise<AiTaskStartOutcome>
+  startPickedAiTask(file: TFile, path: string, taskId: string, choice: AiLaunchChoice): Promise<AiTaskStartOutcome>
   reloadTasksAndRestore(options?: { runBoundaryCheck?: boolean; queueIfInProgress?: boolean }): Promise<void>
-  settleInterruptedAiRunTimers(taskPath: string): Promise<void>
   getCurrentDateString(): string
 }
 
-const SESSION_VIEW_METHODS = ['startPickedAiTask', 'reloadTasksAndRestore', 'settleInterruptedAiRunTimers', 'getCurrentDateString'] as const
+const SESSION_VIEW_METHODS = ['startPickedAiTask', 'reloadTasksAndRestore', 'getCurrentDateString'] as const
 
 /** The TaskChute views (TaskChuteViewController): the open ones, and one of its own in the background. */
 export interface SessionTaskViews {
@@ -114,7 +113,7 @@ export async function startInView(
   views: SessionTaskViews,
   note: TFile,
   taskId: string,
-  choice: AiSessionLaunchChoice,
+  choice: AiLaunchChoice,
 ): Promise<AiTaskStartOutcome | 'no-view'> {
   const session = await views.createBackgroundView([...SESSION_VIEW_METHODS])
   if (!session) {
@@ -125,8 +124,6 @@ export async function startInView(
   try {
     // Its first load may still be on its way; starting before it lands would race the timer restore.
     await session.view.reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
-    // A conversation opened again: what its run cut off by Obsidian closing left on any day goes first.
-    await session.view.settleInterruptedAiRunTimers(note.path)
     outcome = await session.view.startPickedAiTask(note, note.path, taskId, choice)
   } finally {
     session.close()

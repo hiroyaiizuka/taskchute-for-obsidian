@@ -59,6 +59,21 @@ final class AutocompleteKeyboardUITests: XCTestCase {
         return latest
     }
 
+    /// Ready, and laid out with the safe area the native view has. In "capacitor_none"
+    /// the page can hear of its safe area late; until then the input is measured too
+    /// high, and a tap there misses it. The first launch of a cold simulator is slow.
+    private func waitForSettledHarness(_ app: XCUIApplication) -> [String: Any] {
+        waitForCondition(app, timeout: 30) { m in
+            guard (m["ready"] as? Bool) == true,
+                  RectMetric(m["inputRect"] as? [String: Any]) != nil,
+                  let native = m["native"] as? [String: Any] else { return false }
+            guard (native["harnessMode"] as? String) == "capacitor_none" else { return true }
+            guard let top = m["safeAreaTopCss"] as? Double,
+                  let nativeTop = native["safeAreaTop"] as? Double else { return false }
+            return abs(top - nativeTop) <= 1
+        }
+    }
+
     private func attachScreenshot(named name: String) {
         let shot = XCUIScreen.main.screenshot()
         let attachment = XCTAttachment(screenshot: shot)
@@ -103,9 +118,7 @@ final class AutocompleteKeyboardUITests: XCTestCase {
         app.launchEnvironment["EXTRA_CANDIDATE_BAR_HEIGHT"] = String(extraCandidateBarHeight)
         app.launch()
 
-        let readyMetrics = waitForCondition(app, timeout: 15) { m in
-            (m["ready"] as? Bool) == true && RectMetric(m["inputRect"] as? [String: Any]) != nil
-        }
+        let readyMetrics = waitForSettledHarness(app)
         guard let inputRect = RectMetric(readyMetrics["inputRect"] as? [String: Any]) else {
             XCTFail("[\(name)] Web harness did not become ready: \(readyMetrics)")
             return
@@ -335,9 +348,7 @@ final class AutocompleteKeyboardUITests: XCTestCase {
         app.launchEnvironment["EXTRA_CANDIDATE_BAR_HEIGHT"] = String(extraCandidateBarHeight)
         app.launch()
 
-        let readyMetrics = waitForCondition(app, timeout: 15) { m in
-            (m["ready"] as? Bool) == true && RectMetric(m["inputRect"] as? [String: Any]) != nil
-        }
+        let readyMetrics = waitForSettledHarness(app)
         guard let inputRect = RectMetric(readyMetrics["inputRect"] as? [String: Any]) else {
             XCTFail("[\(name)] Web harness did not become ready: \(readyMetrics)")
             return

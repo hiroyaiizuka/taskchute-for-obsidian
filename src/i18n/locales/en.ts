@@ -10,6 +10,8 @@ export const en = {
     delete: "Delete",
     expand: "Expand",
     collapse: "Collapse",
+    changedElsewhere: "This was changed elsewhere, so nothing was saved. What you wrote is still here. Copy it, then open this again to see the latest.",
+    showLatest: "Show the latest",
   },
   settings: {
     heading: "TaskChute file paths",
@@ -95,6 +97,10 @@ export const en = {
       enable: "Enable AI tasks",
       enableDesc:
         "Hand tasks to an AI (Claude Code, Codex, Cursor, or Antigravity) and chat with it in the AI run pane (desktop only).",
+      installerOldName: "Your Obsidian installer is out of date",
+      installerOldDesc:
+        "When you close the settings, part of an AI's reply can go missing, or the reply can stop. Updating inside the app does not fix this. Download the latest installer from the Obsidian website and run it. You do not need to uninstall Obsidian first.",
+      installerDownload: "Open the download page",
       enabledAgentsName: "Enabled AI agents",
       enabledAgentsDesc:
         "Choose the model and effort for each agent. Only enabled agents appear in task and goal menus. Set a location only when it is not found automatically.",
@@ -472,6 +478,28 @@ export const en = {
         binaryNotFound:
           "AI CLI was not found: {host}. Install it or check PATH; use the advanced path fallback only for a custom location.",
         alreadyRunning: "An AI run is already in progress for this task.",
+        earlierChatOpen:
+          '"{name}" was not started. Its chat from an earlier day is still open. If you are done with it, close it with × and press ▶ again.',
+        earlierChatNeeded: {
+          working: '"{name}" was not started. Its AI from an earlier day is still working. Press ▶ again when it is done.',
+          asking:
+            '"{name}" was not started. Its chat from an earlier day is waiting for your answer. Answer it or close it with ×, and press ▶ again.',
+          unsent:
+            '"{name}" was not started. Its chat from an earlier day has a message that was not sent yet. If you close it with ×, that message is not sent.',
+          human:
+            '"{name}" was not started. "{human}" is still being timed since an earlier day. Press ■ on the list of that day to end both timers.',
+        },
+        todayHeld: {
+          open: 'Today\'s run of "{name}" has not started, because its earlier chat is still open. Close that chat with × and it starts within a minute.',
+          working:
+            'Today\'s run of "{name}" has not started, because its AI from an earlier day is still working. It starts within a minute once its reply is complete or you close that chat with ×.',
+          asking:
+            'Today\'s run of "{name}" has not started, because its chat from an earlier day is waiting for your answer. Close that chat with × and it starts within a minute.',
+          unsent:
+            'Today\'s run of "{name}" has not started, because its chat from an earlier day has a message that was not sent yet. Close that chat with × and it starts within a minute, but that message is not sent.',
+          human:
+            'Today\'s run of "{name}" has not started, because "{human}" is still being timed since an earlier day. Press ■ on the list of that day: both timers end, and it starts within a minute.',
+        },
         startFailed: "Failed to start AI run: {message}",
         followUpFailed: "Failed to send follow-up: {message}",
         sessionUnavailable: "This run has no session to resume.",
@@ -1216,8 +1244,10 @@ export const en = {
     notification: {
       title: "Reminder",
       startingSoon: "Starting soon ({time})",
+      startingSoonNoTime: "Starting soon",
       openFile: "Open file",
       body: "{name} - starting soon ({time})",
+      bodyNoTime: "{name} - starting soon",
     },
   },
   license: {
@@ -1676,7 +1706,8 @@ export const en = {
     roomFailed: "Could not prepare the project AI folder. Starting the session anyway.",
     existingFolderHint: "Found in a folder with the same name. Saving links it to this project.",
     existingLinkedFolderHint: "Found in {path}. Saving links it to this project.",
-    changedExternally: "AGENTS.md was changed outside this dialog. Reopen to see the latest text without overwriting it.",
+    changedExternally: "AGENTS.md was changed outside this dialog, so nothing was saved. What you wrote is still here. Copy it, then open this again to see the latest text.",
+    readFailed: "Could not read the AI instructions. Saving here leaves them as they are. To try again, open this again.",
   },
   // LEV-422: what was learned in a chat, added to the project's MEMORY.md.
   projectMemory: {
@@ -1876,6 +1907,7 @@ export const en = {
     noteGone: "This note no longer exists.",
     gone: "This chat can no longer be found (its file or folder is gone).",
     startFailed: "Could not start the chat: {error}",
+    notStartedAnew: "The task could not be started again, so your message was not sent.",
     you: "You",
     copy: "Copy",
     copied: "Copied",
@@ -1891,6 +1923,7 @@ export const en = {
     stop: "Stop",
     sendLater: "Send later",
     sendNow: "Send now",
+    held: "Not sent",
     edit: "Edit",
     remove: "Remove",
     add: "Add",
@@ -2046,7 +2079,6 @@ export const en = {
     memo: {
       agents: "How it works, and what it keeps to",
       gone: "The bot was deleted, so the note was not saved.",
-      changed: "The note was changed elsewhere. What you wrote was saved as \"{path}\".",
       failed: "Could not save the note.",
       memory: "What this bot remembers. The nightly tidy-up rewrites it",
       open: "Open note",
@@ -2084,7 +2116,6 @@ export const en = {
       none: "No computer is chosen for the bots to work on.",
     },
     runs: "Last run",
-    runsToday: "Runs today {count} / {limit}",
     saveFailed: "Could not save it.",
     schedule: {
       add: "Add a schedule",

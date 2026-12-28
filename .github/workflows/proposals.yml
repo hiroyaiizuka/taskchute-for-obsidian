@@ -1,0 +1,50 @@
+name: Proposal save
+
+# Not a required check. It runs only when a pull request changes how a proposal
+# from the AI is saved, or this check itself. See .claude/skills/proposal-inbox/SKILL.md.
+on:
+  pull_request:
+    paths:
+      - 'src/features/goal/proposal/**'
+      - 'src/features/goal/goalSession.ts'
+      - 'src/features/goal/resumeSessionTask.ts'
+      - 'src/features/project/instructions/ProjectInstructionsStore.ts'
+      - 'tests/features/goal/proposal-save.replay.ts'
+      - 'tests/features/goal/proposalDisk.ts'
+      # What the check copies to run the code. Not package.json, which every release changes.
+      - 'tests/setup/**'
+      - '__mocks__/**'
+      - 'jest.config.js'
+      - 'tsconfig*.json'
+      - '.claude/skills/proposal-inbox/**'
+      - '.github/workflows/proposals.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proposal-save-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  every-step:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      # Not v1.8.0: its jar is replaced now and then. The checksum is the one nixpkgs has.
+      - name: Get TLC
+        run: |
+          curl -fsSL --retry 2 -o "$RUNNER_TEMP/tla2tools.jar" \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c -
+      - name: Check the model and the code, with and without faults
+        run: TLA2TOOLS="$RUNNER_TEMP/tla2tools.jar" node .claude/skills/proposal-inbox/check.mjs

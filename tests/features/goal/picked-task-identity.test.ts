@@ -73,7 +73,7 @@ function setup(sessionState?: AiRunSessionStateStore) {
   })
   Object.assign(view, {
     app, plugin, aiTaskStarter: starter, taskInstances: rows, linkedAiTaskCandidates: [],
-    aiStartGenerations: new WeakMap(), taskExecutionService: { startInstance: timer },
+    aiStartGenerations: new WeakMap(), taskReloadCoordinator: { settled: async () => undefined }, taskExecutionService: { startInstance: timer },
     rollbackAiTimerStart: rollback, renderTaskList: jest.fn(), notifyAiRunArgs: jest.fn(), notifyAiRunError: jest.fn(),
   })
   const tree = Object.assign(Object.create(GoalTreeView.prototype) as object, { app, plugin }) as unknown as {

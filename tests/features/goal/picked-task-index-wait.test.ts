@@ -129,7 +129,7 @@ function setup(kind: string, change?: string) {
   })
   Object.assign(view, {
     app, plugin, aiTaskStarter: starter, taskInstances: rows, linkedAiTaskCandidates: [],
-    aiStartGenerations: new WeakMap(), taskExecutionService: { startInstance: timer },
+    aiStartGenerations: new WeakMap(), taskReloadCoordinator: { settled: async () => undefined }, taskExecutionService: { startInstance: timer },
     rollbackAiTimerStart: jest.fn(), renderTaskList: jest.fn(), notifyAiRunArgs: jest.fn(), notifyAiRunError: jest.fn(),
     // The list is read again from what Obsidian has indexed.
     reloadTasksAndRestore: async () => {

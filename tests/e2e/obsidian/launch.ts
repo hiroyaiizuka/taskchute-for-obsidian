@@ -45,6 +45,11 @@ export interface ObsidianSession {
   /** Every console line, for attaching to a failed test. */
   consoleLines: string[]
   close(): Promise<void>
+  /**
+   * Closes Obsidian's window, or with `killed` ends its processes outright,
+   * and opens the same vault again: `page` is the new window from then on.
+   */
+  reopen(how?: { killed?: boolean }): Promise<void>
 }
 
 // Fixed so the trust flag below can be keyed by it.
@@ -54,6 +59,7 @@ const PLUGIN_FILES = ["main.js", "manifest.json", "styles.css"]
 const CONNECT_TIMEOUT_MS = 30_000
 const READY_TIMEOUT_MS = 30_000
 const PLUGIN_LOAD_TIMEOUT_MS = 5_000
+const QUIT_TIMEOUT_MS = 10_000
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -80,7 +86,12 @@ function seedVaultFiles(vaultDir: string, files: Record<string, string | null>):
   }
 }
 
-function prepareDirectories(workDir: string, appAsar: string): { configDir: string; vaultDir: string } {
+interface Directories {
+  configDir: string
+  vaultDir: string
+}
+
+function prepareDirectories(workDir: string, appAsar: string): Directories {
   const configDir = path.join(workDir, "config")
   const vaultDir = path.join(workDir, "vault")
   fs.rmSync(workDir, { recursive: true, force: true })
@@ -265,23 +276,28 @@ function localeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
  * the test failing, so start over once, from fresh directories. Any other
  * error, or the same one twice, still fails the test.
  */
-export async function launchObsidian(options: LaunchOptions): Promise<ObsidianSession> {
+async function launch(options: LaunchOptions, opened?: Directories): Promise<ObsidianSession> {
   try {
-    return await launchOnce(options)
+    return await launchOnce(options, opened)
   } catch (error) {
     if (!windowWasClosed(error)) throw error
-    return launchOnce(options)
+    return launchOnce(options, opened)
   }
+}
+
+export function launchObsidian(options: LaunchOptions): Promise<ObsidianSession> {
+  return launch(options)
 }
 
 function windowWasClosed(error: unknown): boolean {
   return error instanceof Error && /has been closed/.test(error.message)
 }
 
-async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
+async function launchOnce(options: LaunchOptions, opened?: Directories): Promise<ObsidianSession> {
   const home = homeEnv(options.home)
-  const { configDir, vaultDir } = prepareDirectories(options.workDir, options.appAsar)
-  seedVaultFiles(vaultDir, options.seedVault ?? {})
+  const directories = opened ?? prepareDirectories(options.workDir, options.appAsar)
+  const { configDir, vaultDir } = directories
+  if (!opened) seedVaultFiles(vaultDir, options.seedVault ?? {})
   linkUserFonts(home.HOME)
   const port = await freePort()
   const ownPath = options.processPath ?? process.env.PATH ?? ""
@@ -363,7 +379,37 @@ async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
         )
       })
 
-    return { page, vaultDir, errors, consoleLines, close }
+    return {
+      page,
+      vaultDir,
+      errors,
+      consoleLines,
+      close,
+      async reopen(this: ObsidianSession, { killed = false } = {}) {
+        if (!killed) {
+          const quit = new Promise((resolve) => child.once("exit", resolve))
+          // Obsidian holds the window open while it saves, and its shell
+          // answers that question at once. With nobody listening, Playwright
+          // answers it too, too late, which fails the test.
+          this.page.on("dialog", () => undefined)
+          const closed = this.page.waitForEvent("close", { timeout: QUIT_TIMEOUT_MS })
+          await Promise.all([
+            closed,
+            this.page.evaluate(() => window.close()).catch((error: unknown) => {
+              if (!windowWasClosed(error)) throw error
+            }),
+          ])
+          await Promise.race([quit, sleep(QUIT_TIMEOUT_MS)])
+        }
+        await browser?.close().catch(() => undefined)
+        killGroup(child)
+        process.removeListener("exit", onExit)
+        const next = await launch(options, directories)
+        next.errors.unshift(...errors)
+        next.consoleLines.unshift(...consoleLines)
+        Object.assign(this, next)
+      },
+    }
   } catch (error) {
     await close()
     throw error

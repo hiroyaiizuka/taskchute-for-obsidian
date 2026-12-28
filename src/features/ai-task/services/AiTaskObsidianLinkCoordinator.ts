@@ -9,7 +9,7 @@ import {
 export interface AiTaskObsidianLinkCoordinatorHost {
   getTaskInstances: () => readonly TaskInstance[]
   /** Returns the concrete instance that actually started (a duplicate when needed). */
-  startLinkedAiTask: (target: TaskInstance) => Promise<TaskInstance | null>
+  startLinkedAiTask: (target: TaskInstance, source: TaskInstance) => Promise<TaskInstance | null>
   stopLinkedAiTask: (target: TaskInstance) => Promise<boolean>
 }
 
@@ -186,7 +186,7 @@ export class AiTaskObsidianLinkCoordinator {
     target: TaskInstance,
     generation: number,
   ): Promise<void> {
-    const startedTarget = await this.host.startLinkedAiTask(target)
+    const startedTarget = await this.host.startLinkedAiTask(target, source)
     if (!startedTarget) return
 
     if (this.sourceGenerationById.get(source.instanceId) !== generation) {

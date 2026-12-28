@@ -6,7 +6,7 @@
  */
 
 import type { App, EventRef } from 'obsidian';
-import type { TaskChuteSettings } from '@/types';
+import type { TaskChuteSettings, TaskInstance } from '@/types';
 import { EditDetector } from './EditDetector';
 import { ReminderService } from './ReminderService';
 import { NotificationService, type ReminderNotificationOptions } from './NotificationService';
@@ -38,6 +38,8 @@ export interface TaskInstanceForReminder {
   filePath: string;
   instanceId?: string;
   inheritsBaseReminder?: boolean;
+  /** The row itself, not a copy: it is started and finished after the list is loaded. */
+  row?: { state: string };
   task: {
     name?: string;
     scheduledTime?: string;
@@ -205,6 +207,18 @@ export class ReminderSystemManager {
     this.reminderService.onTaskComplete(taskPath, instanceId);
   }
 
+  /** Adds this row alone. Made after its time, it gets no reminder: the person has just seen the original's. */
+  onTaskDuplicated(row: TaskInstance, inheritsBaseReminder: boolean): void {
+    const { instanceId, task, task: { path: taskPath, name: taskName, scheduledTime = '' } } = row;
+    const key = getReminderScheduleKey({ taskPath, instanceId });
+    this.todayTasksByScheduleKey.set(key, { filePath: taskPath, instanceId, inheritsBaseReminder, row, task });
+    const reminderTime = parseTimeToDate(normalizeReminderTime(task.reminder_time) ?? '');
+    if (!reminderTime || reminderTime.getTime() <= Date.now()) return;
+    this.reminderService.addScheduleDirectly({
+      taskPath, instanceId, inheritsBaseReminder, taskName, scheduledTime, reminderTime, fired: false, beingDisplayed: false,
+    });
+  }
+
   /**
    * Handle task reminder time change - update or create schedule.
    * @param taskPath The file path of the task
@@ -250,6 +264,7 @@ export class ReminderSystemManager {
         ...existingSchedule,
         reminderTime: reminderDate,
         fired: false,
+        heldByEditing: false,
         ...(instanceId ? { inheritsBaseReminder: false } : {}),
       });
     } else {
@@ -349,6 +364,7 @@ export class ReminderSystemManager {
         ...schedule,
         reminderTime: new Date(reminderDate.getTime()),
         fired: false,
+        heldByEditing: false,
       });
     }
   }
@@ -448,6 +464,11 @@ export class ReminderSystemManager {
 
     this.isShowingNotification = true;
     const schedule = this.pendingNotifications.shift()!;
+    const state = this.todayTasksByScheduleKey.get(getReminderScheduleKey(schedule))?.row?.state ?? 'idle';
+    if (state === 'done' || (schedule.heldByEditing && state !== 'idle')) {
+      this.processNotificationQueue();
+      return;
+    }
 
    this.notificationService.notify({
       taskName: schedule.taskName,

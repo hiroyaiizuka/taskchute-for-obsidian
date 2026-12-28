@@ -54,6 +54,8 @@ describe('NodeProcessGateway.buildPtyCommand', () => {
   //  - -F / -f flush the transcript so SIGTERM stops cannot truncate it
   //  - the CLI is a supervised background child so a HUP trap is not deferred
   //    behind a hostile foreground process that ignores HUP/TERM
+  //  - zsh (macOS) or env (Linux) gives the CLI back the SIGINT that the
+  //    background job of the supervisor ignores (LEV-579)
   //  - fd 3 closes in the kernel if the external broker crashes, so the
   //    wrapper can reap its own group without signalling a reusable PID
   const BROKER_WATCHDOG =
@@ -64,13 +66,16 @@ describe('NodeProcessGateway.buildPtyCommand', () => {
     '/usr/bin/script -q -F "$0" /bin/sh -c ' +
     `'echo $$ > "$TASKCHUTE_AI_TTY_PATH.pid" 2>/dev/null; stty rows 24 cols 80 2>/dev/null; tty > "$TASKCHUTE_AI_TTY_PATH" 2>/dev/null; ` +
     `trap "trap - HUP TERM; kill -9 0" HUP TERM; ` +
-    `exec 7<&0; "$0" "$@" <&7 7<&- & child=$!; exec 7<&-; wait "$child"' "$@"; st=$?; ` +
+    `exec 7<&0; "$0" "$@" <&7 7<&- & child=$!; exec 7<&-; wait "$child"' /bin/zsh -fc 'trap - INT; exec "$0" "$@"' "$@"; st=$?; ` +
     `printf '${TERMINAL_EXIT_SENTINEL}%s\\n' "$st" >&2; kill -9 0 2>/dev/null; }`
 
   // Run first inside util-linux `script` (see the LEV-388 tests below).
   const LINUX_RESTORE_SHELL =
     'if [ -n "${TASKCHUTE_ORIGINAL_SHELL:-}" ]; then SHELL=$TASKCHUTE_ORIGINAL_SHELL; ' +
     'export SHELL; else unset SHELL; fi; unset TASKCHUTE_ORIGINAL_SHELL; '
+  const LINUX_DEFAULT_SIGINT =
+    '_taskchute_sigint="/usr/bin/env --default-signal=INT"; ' +
+    '$_taskchute_sigint true 2>/dev/null || _taskchute_sigint=; '
 
   test('darwin: wraps the binary in the cat | script -q -F pipeline with an stty preamble', () => {
     setPlatform('darwin')
@@ -135,7 +140,7 @@ describe('NodeProcessGateway.buildPtyCommand', () => {
     expect(wrapper).toContain('kill -9 0 2>/dev/null')
     expect(wrapper).toContain(
       `/usr/bin/script -qefc ${posixQuote(
-        `${LINUX_RESTORE_SHELL}echo $$ > "$TASKCHUTE_AI_TTY_PATH.pid" 2>/dev/null; stty rows 24 cols 80 2>/dev/null; tty > "$TASKCHUTE_AI_TTY_PATH" 2>/dev/null; trap "trap - HUP TERM; kill -9 0" HUP TERM; exec 7<&0; '/bin/claude' '--dangerously-skip-permissions' 'do it' <&7 7<&- & child=$!; exec 7<&-; wait "$child"`,
+        `${LINUX_RESTORE_SHELL}echo $$ > "$TASKCHUTE_AI_TTY_PATH.pid" 2>/dev/null; stty rows 24 cols 80 2>/dev/null; tty > "$TASKCHUTE_AI_TTY_PATH" 2>/dev/null; ${LINUX_DEFAULT_SIGINT}trap "trap - HUP TERM; kill -9 0" HUP TERM; exec 7<&0; $_taskchute_sigint '/bin/claude' '--dangerously-skip-permissions' 'do it' <&7 7<&- & child=$!; exec 7<&-; wait "$child"`,
       )} "$0"`,
     )
   })
@@ -151,7 +156,7 @@ describe('NodeProcessGateway.buildPtyCommand', () => {
 
     expect(command.args[1]).toContain(
       posixQuote(
-        `${LINUX_RESTORE_SHELL}echo $$ > "$TASKCHUTE_AI_TTY_PATH.pid" 2>/dev/null; stty rows 24 cols 80 2>/dev/null; tty > "$TASKCHUTE_AI_TTY_PATH" 2>/dev/null; trap "trap - HUP TERM; kill -9 0" HUP TERM; exec 7<&0; '/bin/claude' 'it'\\''s; rm -rf /' <&7 7<&- & child=$!; exec 7<&-; wait "$child"`,
+        `${LINUX_RESTORE_SHELL}echo $$ > "$TASKCHUTE_AI_TTY_PATH.pid" 2>/dev/null; stty rows 24 cols 80 2>/dev/null; tty > "$TASKCHUTE_AI_TTY_PATH" 2>/dev/null; ${LINUX_DEFAULT_SIGINT}trap "trap - HUP TERM; kill -9 0" HUP TERM; exec 7<&0; $_taskchute_sigint '/bin/claude' 'it'\\''s; rm -rf /' <&7 7<&- & child=$!; exec 7<&-; wait "$child"`,
       ),
     )
   })

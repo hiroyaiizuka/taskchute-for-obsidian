@@ -441,10 +441,10 @@ export class RunningTasksService {
      * on screen, so the id alone never finds it again.
      */
     legacyPathFallback?: boolean
-  }, beforeDelete?: () => Promise<void>): Promise<number> {
+  }): Promise<number> {
     const { instanceId, taskPath, taskId, legacyPathFallback, stoppedTimer } = options
     if (stoppedTimer && !instanceId) return 0
-    if (stoppedTimer && !beforeDelete) {
+    if (stoppedTimer) {
       const key = JSON.stringify([stoppedTimer.date, instanceId, stoppedTimer.startMs])
       if (this.memoryOnlyTimers.delete(key)) return 1
     }
@@ -497,11 +497,6 @@ export class RunningTasksService {
       }
       if (filtered.length === records.length) return 0
 
-      // Keep cleanup and deletion under the same adapter/path mutation lock.
-      // A deliberate completion can therefore remove the running record
-      // first; a later stale-view orphan repair then sees zero matches and
-      // cannot delete the newly written completion log.
-      await beforeDelete?.()
       const kept = new Set(filtered)
       const retained = (parsed as unknown[]).filter(entry => !this.isRunningTaskRecord(entry) || kept.has(entry))
       attemptedWrite = JSON.stringify(retained, null, 2)
@@ -513,8 +508,8 @@ export class RunningTasksService {
       try {
         return await remove(false)
       } catch (error) {
-        // Only a normal stop gets a second attempt. Never replay recovery callbacks.
-        if (!stoppedTimer || !instanceId || beforeDelete) throw error
+        // Only a normal stop gets a second attempt.
+        if (!stoppedTimer || !instanceId) throw error
         return await remove(true)
       }
     })

@@ -10,9 +10,6 @@ export type BotPlugin = TaskChutePluginLike & {
   loadData?: () => Promise<unknown>
 }
 
-/** How many times a day a Bot works. */
-export const RUNS_PER_DAY = 10
-
 /** The Bots of this vault (LEV-502): their notes, and what runs them. */
 export class BotService {
   readonly store: BotStore

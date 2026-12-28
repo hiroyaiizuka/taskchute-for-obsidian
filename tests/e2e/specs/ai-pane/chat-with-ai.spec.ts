@@ -4,6 +4,7 @@ import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, aiRunLogStatuses, aiRuns, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
 import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
+import { checkComposer } from "../../helpers/chatComposer"
 import { createNotes } from "../../helpers/vault"
 
 // LEV-508: an AI task is a chat in the right sidebar. Its task runs until the
@@ -27,6 +28,17 @@ async function say(page: Page, text: string): Promise<void> {
 }
 
 const replies = (page: Page) => page.locator(".ai-chat__reply")
+
+test("Send and Stop stay equally inset in the sidebar composer", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const agent = writeFakeAgent(home!, { turns: [[reply("Ready.")], [reply("Reviewing."), "until-stopped"]] })
+  await startTask(page, agent.cli)
+  await expect(replies(page)).toHaveText("Ready.", { timeout: 20_000 })
+  await page.evaluate(() => {
+    ;(window.app.workspace as unknown as { rightSplit: { setSize(width: number): void } }).rightSplit.setSize(500)
+  })
+  await checkComposer(page.locator(".mod-right-split .ai-chat__chat"), agent)
+})
 
 test("a task's prompt opens a chat that is talked in, stopped, and gone on with", async ({ obsidian, home }) => {
   const { page, vaultDir } = obsidian
@@ -272,7 +284,7 @@ test("narrow, the pane shows the list or a chat; wide, both side by side", async
   await expect(list).toBeHidden()
 })
 
-test("after Obsidian reloads, the chat is kept to be gone on with and its task is not running", async ({ obsidian, home }) => {
+test("after Obsidian reloads, the chat is kept to be gone on with and its task is still running", async ({ obsidian, home }) => {
   const { page } = obsidian
   const agent = writeFakeAgent(home!, { turns: [[reply("One.")], [reply("Two.")]] })
   await startTask(page, agent.cli)
@@ -282,6 +294,6 @@ test("after Obsidian reloads, the chat is kept to be gone on with and its task i
   await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
   await enableAiTasks(page, agent.cli)
   await openTaskChute(page)
-  await expect.poll(() => rowState(taskRow(page, TASK)), { timeout: 20_000 }).toBe("idle")
+  await expect.poll(() => rowState(taskRow(page, TASK)), { timeout: 20_000 }).toBe("running")
   await expect.poll(() => aiRuns(page)).toEqual([{ taskPath: TASK, status: "interrupted" }])
 })

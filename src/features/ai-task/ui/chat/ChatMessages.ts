@@ -90,8 +90,6 @@ export class ChatMessages extends Component {
   private readonly products = new Map<number, { el: HTMLElement; drawn: string }>()
   private readonly unfolded = new Set<number>()
   private atEnd = true
-  private scrolledTo = 0
-  /** The end is followed in the next frame. */
   private willFollow = false
 
   constructor(
@@ -110,10 +108,7 @@ export class ChatMessages extends Component {
     this.endEl = this.el.createDiv({ cls: 'ai-chat__end' })
     this.el.addEventListener('scroll', () => {
       const { scrollTop, scrollHeight, clientHeight } = this.el
-      const atEnd = scrollHeight - scrollTop - clientHeight < END_DISTANCE
-      // What was added since it was last scrolled is not the user going up.
-      if (atEnd || !this.willFollow || scrollTop < this.scrolledTo) this.atEnd = atEnd
-      this.scrolledTo = scrollTop
+      this.atEnd = scrollHeight - scrollTop - clientHeight < END_DISTANCE
     })
     // Before Obsidian's own handling, which would look for the full path in the vault.
     this.el.addEventListener('click', (event) => this.openLink(event), { capture: true })
@@ -135,16 +130,14 @@ export class ChatMessages extends Component {
 
   /** Shows the end, unless the user is reading further up. */
   follow(): void {
-    if (!this.atEnd) return
-    this.el.scrollTop = this.el.scrollHeight
-    this.scrolledTo = this.el.scrollTop
+    if (this.atEnd) this.el.scrollTop = this.el.scrollHeight
   }
 
-  /** Each follow() lays the chat out again: once is enough for all the replies drawn together. */
+  /** Once for all the replies drawn together, as each follow() lays the chat out again; still before the user can scroll. */
   private followSoon(): void {
     if (this.willFollow) return
     this.willFollow = true
-    this.el.win.requestAnimationFrame(() => {
+    window.queueMicrotask(() => {
       this.willFollow = false
       this.follow()
     })

@@ -4,7 +4,7 @@
  * mocks `obsidian`, the list, the terminal's screen and the question.
  */
 import type { App, WorkspaceLeaf } from 'obsidian'
-import type { ChatConversation, ChatDraft } from '@/features/ai-task/chat/ChatConversation'
+import { joinDrafts, type ChatConversation, type ChatDraft } from '@/features/ai-task/chat/ChatConversation'
 import type { PassedNote } from '@/features/ai-task/chat/ChatThreadStore'
 import type { SharedChat, SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
@@ -43,6 +43,8 @@ export async function settle(ms = 0): Promise<void> {
 export interface FakeTalk {
   sessionId: string
   phase: { kind: string }
+  /** Messages that wait for the AI. */
+  queue: ChatDraft[]
   sent: string[]
   /** Its AI runs. */
   isAlive: boolean
@@ -51,9 +53,11 @@ export interface FakeTalk {
 function talk(sessionId: string, items: readonly unknown[]): FakeTalk {
   const changed = new Set<() => void>()
   const made = {
-    host: 'claude', sessionId, items: [...items], phase: { kind: 'idle' }, queue: [], options: [], commands: [], needsUser: false,
+    host: 'claude', sessionId, items: [...items], phase: { kind: 'idle' }, queue: [] as ChatDraft[], options: [], commands: [], needsUser: false,
     sent: [] as string[], isAlive: true,
     onChange: (listener: () => void) => (changed.add(listener), () => changed.delete(listener)),
+    takeQueue: () => undefined,
+    takeUndelivered: () => joinDrafts(made.queue.splice(0)),
     send(draft: ChatDraft) {
       made.sent.push(draft.text)
       made.items.push({ id: made.items.length + 1, kind: 'user', text: draft.text, attachments: [] })
@@ -86,6 +90,8 @@ export class ChatPane {
   /** Why no terminal can be started. */
   startError: Error | null = null
   readonly stopAsked: string[] = []
+  /** Runs whose chat was closed: what ends the timer of their task. */
+  readonly ended: string[] = []
   readonly copied: string[] = []
   /** The notes of each project that a new chat about it hands over. */
   readonly handed = new Map<string, string[]>()
@@ -208,6 +214,12 @@ export class ChatPane {
     await settle()
   }
 
+  /** Presses the × of its row. */
+  async closeInList(runId: string): Promise<void> {
+    list().close({ runId, title: this.runs.get(runId)?.taskName ?? '' })
+    await settle()
+  }
+
   async openElsewhere(id: string): Promise<void> {
     list().openElsewhere(id)
     await settle()
@@ -315,7 +327,11 @@ export class ChatPane {
         await this.waits.of('task')
         return this.taskOutcome
       },
-      stop: (record) => Promise.resolve(this.manager?.stopRun(record.id)),
+      stop: async ({ id, status }) => {
+        this.ended.push(id)
+        if (status === 'interrupted') this.manager?.releaseRun(id)
+        else this.manager?.stopRun(id)
+      },
       openSettings: () => undefined,
       projects: () => [],
       projectName: () => undefined,
@@ -390,6 +406,8 @@ export class ChatPane {
               list: () => this.withBot.map((id) => ({ id, host: 'claude', sessionId: id, name: id, bot: BOT })),
               find: (_host: string, id: string) => (this.withBot.includes(id) ? { id, host: 'claude', sessionId: id, name: id, bot: BOT } : undefined),
             },
+      liveRunOf: (id: string) =>
+        [...this.runs.values()].find((run) => ['starting', 'running', 'stopping'].includes(run.status) && this.talks.get(run.id)?.sessionId === id),
       supportsShellSessions: () => this.shells === 'supported',
       settleShellSessionSupport: () => this.waits.of('shell support'),
       getTerminalWindowsPty: () => undefined,

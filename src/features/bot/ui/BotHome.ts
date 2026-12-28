@@ -4,9 +4,7 @@ import { createIconSpan } from '@/ui/icons'
 import { iconButton, textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { openMenuAt } from '@/features/ai-task/ui/chat/chatPicker'
 import { drawQuota } from '@/features/ai-task/ui/quotaRow'
-import { RUNS_PER_DAY } from '../BotService'
 import type { BotRunner } from '../BotRunner'
-import { runsOfDay } from '../botRuns'
 import type { TopGoal } from '../botScope'
 import { JobNameTakenError, type BotStore } from '../BotStore'
 import type { Bot, BotItem, BotJob, BotRun, BotRunStatus, BotSuggestion } from '../botTypes'
@@ -16,8 +14,6 @@ import { BotJobModal } from './BotJobModal'
 import { trashIsRecoverable } from '@/features/goal/ui/trashWording'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 
-/** The runs of the day are told of from here on. */
-const MANY_RUNS = RUNS_PER_DAY * 0.8
 const FOLDED_STORAGE_KEY = 'taskchute-plus.bot-folded.v1'
 
 type Section = 'items' | 'suggestions' | 'schedule' | 'runs'
@@ -114,7 +110,10 @@ export class BotHome {
     const count = items.filter((item) => item.status === 'needs_you').length
     if (count > 0) head.createSpan({ cls: 'bot-section__count', text: String(count) })
     const right = head.createDiv({ cls: 'bot-section__right' })
-    this.drawLimits(right, bot, now)
+    const { runner } = this.host
+    // Elsewhere the Bots may work with another account.
+    const low = runner.host === 'here' ? runner.lowQuota(bot, now) : null
+    if (low) drawQuota(right, low.host, low.limit, now)
     this.drawGoalPicker(right, bot)
     const shown = items.filter((item) => this.isOfGoal(item))
     const waiting = shown.filter((item) => item.status === 'needs_you')
@@ -127,19 +126,6 @@ export class BotHome {
       else this.drawClosedItem(body, bot, item)
     }
     for (const item of answered) this.drawAnswered(body, item)
-  }
-
-  /** What soon keeps the Bot from working; nothing as long as there is plenty. */
-  private drawLimits(parent: HTMLElement, bot: Bot, now: Date): void {
-    const { runner, store } = this.host
-    // Elsewhere the Bots may work with another account.
-    const low = runner.host === 'here' ? runner.lowQuota(bot, now) : null
-    if (low) drawQuota(parent, low.host, low.limit, now)
-    const count = runsOfDay(store.runs(bot.id), now)
-    if (count < MANY_RUNS) return
-    const runs = parent.createSpan({ cls: 'bot-runs-today' })
-    createIconSpan(runs, 'bot')
-    runs.createSpan({ text: t('bot.runsToday', 'Runs today {count} / {limit}', { count, limit: RUNS_PER_DAY }) })
   }
 
   /** In a menu; on the heading only while it leaves something out. */
@@ -290,7 +276,7 @@ export class BotHome {
       openNote,
       save: async (input) => {
         try {
-          if (job) await store.changeJob(bot, job, input)
+          if (job) await store.changeJob(bot, job, input, true)
           else await store.addJob(bot, { ...input, on: true })
           return true
         } catch (error) {

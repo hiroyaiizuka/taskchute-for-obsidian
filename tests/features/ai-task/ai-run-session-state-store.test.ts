@@ -96,7 +96,6 @@ describe('AiRunSessionStateStore', () => {
     }
     const store = new AiRunSessionStateStore(storage)
     const snapshot = createSnapshot({
-      needsTaskStateReconciliation: true,
       record: {
         ...createSnapshot().record,
         sessionId: 'session-1',
@@ -722,8 +721,7 @@ describe('AiRunSessionStateStore', () => {
     const bulk = 'x'.repeat(8 * 1024)
     const run = (id: string, errorMessage?: string) =>
       createSnapshot({
-        needsTaskStateReconciliation: true,
-        record: { ...createSnapshot().record, id, linkedInstanceId: 'human-timer', cwd: errorMessage, recipePath: errorMessage, sessionId: errorMessage, errorMessage },
+        record: { ...createSnapshot().record, status: 'running', id, linkedInstanceId: 'human-timer', cwd: errorMessage, recipePath: errorMessage, sessionId: errorMessage, errorMessage },
       })
 
     store.saveNow([run('run-1')])
@@ -735,27 +733,26 @@ describe('AiRunSessionStateStore', () => {
     expect(restored.record.linkedInstanceId).toBe('human-timer')
   })
 
-  test('capacity pressure sheds critical output but preserves every recovery marker', () => {
+  test('capacity pressure sheds critical output but keeps every run at work', () => {
     const denseEvents = Array.from({ length: AI_RUN_SESSION_EVENT_LIMIT }, () => ({
       kind: 'raw' as const,
       text: 'x'.repeat(4 * 1024),
     }))
     const criticalA = createSnapshot({
-      needsTaskStateReconciliation: true,
       terminalReplay: 'a'.repeat(AI_RUN_SESSION_REPLAY_LIMIT),
       record: {
         ...createSnapshot().record,
         id: 'critical-a',
-        status: 'interrupted',
+        status: 'running',
         events: denseEvents,
       },
     })
     const criticalB = createSnapshot({
-      needsTaskStateReconciliation: true,
       terminalReplay: 'b'.repeat(AI_RUN_SESSION_REPLAY_LIMIT),
       record: {
         ...createSnapshot().record,
         id: 'critical-b',
+        status: 'running',
         events: denseEvents,
       },
     })
@@ -776,12 +773,10 @@ describe('AiRunSessionStateStore', () => {
       runs: [
         {
           record: { id: 'critical-a', events: [] },
-          needsTaskStateReconciliation: true,
           extraArgs: [],
         },
         {
           record: { id: 'critical-b', events: [] },
-          needsTaskStateReconciliation: true,
           extraArgs: [],
         },
       ],
@@ -869,7 +864,7 @@ describe('AiRunSessionStateStore', () => {
             turns: { ...turns, earlierRunIds: Array(50).fill('y'.repeat(512)), lastNote: { path: bulk, runId: 'run-2' } },
             events: [{ kind: 'raw', text: bulk }],
           },
-          { needsTaskStateReconciliation: true, unloggedEvents: 1 },
+          { unloggedEvents: 1 },
         ),
       )
       const [restored] = saveAndLoad(snapshots)

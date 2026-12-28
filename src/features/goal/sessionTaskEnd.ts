@@ -3,13 +3,14 @@ import type { TaskChutePluginLike } from '@/types'
 import type { AiRunRecord, AiRunStatus } from '@/features/ai-task/types'
 import type { AiRunChangeListener } from '@/features/ai-task/services/AiTaskManager'
 import { CLI_ENDED_AT } from '@/features/ai-task/services/cliExit'
+import { isTimerOfRun } from '@/features/ai-task/services/taskRunOwner'
 import { RunningTasksService } from '@/features/core/services/RunningTasksService'
 
 /** What a TaskChute view offers for stopping a task's timers (as obsidian://taskchute `stop-timer` does). */
 interface TimerStoppingView {
   hasRunningTimerOnScreen(taskPath: string): boolean
   stopTaskTimersForRequest(taskPath: string, endedAt?: Date): Promise<void>
-  stopTaskOfRun(record: AiRunRecord): Promise<void>
+  stopTaskOfRun(record: AiRunRecord, endedAt?: Date): Promise<void>
   reloadTasksAndRestore(options?: { runBoundaryCheck?: boolean; queueIfInProgress?: boolean }): Promise<void>
 }
 
@@ -54,7 +55,8 @@ export function watchSessionTaskEnds(plugin: SessionTaskEndPlugin): void {
   const lastStatus = new Map(runs.map((record) => [record.id, record.status]))
   const cliEnded = new Set<string>()
   const end = (record: AiRunRecord, endedAt?: number) => {
-    void stopTaskTimers(plugin, record.taskPath, endedAt).catch((error: unknown) => {
+    const ended = endedAt === undefined ? stopTaskOfRun(plugin, record) : stopTaskTimers(plugin, record.taskPath, endedAt)
+    void ended.catch((error: unknown) => {
       console.error('[Goals] Could not end the task of a finished session', error)
     })
   }
@@ -82,20 +84,23 @@ export function watchSessionTaskEnds(plugin: SessionTaskEndPlugin): void {
   })
 }
 
-/** Stops the note's running timers as its ■ does; those started by `endedAt` when given. */
-async function stopTaskTimers(plugin: SessionTaskEndPlugin, taskPath: string, endedAt?: number): Promise<void> {
-  const at = endedAt === undefined ? undefined : new Date(endedAt)
+/** Stops the note's running timers started by `endedAt`, as its ■ does. */
+async function stopTaskTimers(plugin: SessionTaskEndPlugin, taskPath: string, endedAt: number): Promise<void> {
   await stopInView(
     plugin,
     taskPath,
-    (view) => view.stopTaskTimersForRequest(taskPath, at),
-    (start) => endedAt === undefined || start <= endedAt,
+    (view) => view.stopTaskTimersForRequest(taskPath, new Date(endedAt)),
+    (start) => start <= endedAt,
   )
 }
 
-/** Stops the timer the run was started with, as its ■ does. */
-export async function stopTaskOfRun(plugin: SessionTaskEndPlugin, record: AiRunRecord): Promise<void> {
-  await stopInView(plugin, record.taskPath, (view) => view.stopTaskOfRun(record))
+/** Stops the timer the run was started with, as its ■ does; with `endedAt`, that one alone, as of then. */
+export async function stopTaskOfRun(plugin: SessionTaskEndPlugin, record: AiRunRecord, endedAt?: Date): Promise<void> {
+  const runs = (plugin.aiTaskManager as WatchedManager | undefined)?.getRuns() ?? []
+  const timers = await new RunningTasksService(plugin as TaskChutePluginLike).loadAll()
+  // Another device may have renamed the note, and its timer, while Obsidian was closed.
+  const own = timers.find((timer) => isTimerOfRun(timer, record, runs))
+  await stopInView(plugin, own?.taskPath ?? record.taskPath, (view) => view.stopTaskOfRun(record, endedAt))
 }
 
 /** Runs `stop` in the view that shows the note's timer, in any other one, or in the background. */

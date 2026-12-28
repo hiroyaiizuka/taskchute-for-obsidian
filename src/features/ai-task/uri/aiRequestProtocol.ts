@@ -38,7 +38,8 @@ export type AiRequestOp = (typeof AI_REQUEST_OPS)[number]
 /**
  * Which finished tabs `close-ai-tabs` closes when it names no task or run:
  * the AI tasks' own, goal and project sessions' included ('task'), or every
- * tab, terminals and sessions without a task included ('all').
+ * tab, terminals and sessions without a task included ('all'). It ends no
+ * timer: the one of a chat cut off when Obsidian closed goes on, until ■.
  */
 export const AI_REQUEST_SCOPES = ['task', 'all'] as const
 
@@ -151,6 +152,8 @@ export interface AiRequestResponse {
    * the tabs closed. ai-status: the runs it reports.
    */
   runs: AiRequestRunInfo[]
+  /** start-ai, already_running: only there when it is certain that the AI of the timer that is on is over on this device. */
+  aiRunning?: false
   /** stop-timer: the timers stopped. ai-status: the AI tasks' running timers. */
   timers?: AiRequestTimerInfo[]
   /** ambiguous: the tasks to choose from. */

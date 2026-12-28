@@ -456,7 +456,7 @@ describe('openProjectInstructionsEditor', () => {
     expect(document.querySelector<HTMLTextAreaElement>('.project-instructions-input')!.value).toBe('指示')
     document.querySelector<HTMLButtonElement>('.modal-button-container .create')!.click()
     await flush()
-    expect(save).toHaveBeenCalledWith(v.files.get('Projects/講座.md'), '指示')
+    expect(save).toHaveBeenCalledWith(v.files.get('Projects/講座.md'), '指示', expect.objectContaining({ text: '指示' }))
   })
 })
 

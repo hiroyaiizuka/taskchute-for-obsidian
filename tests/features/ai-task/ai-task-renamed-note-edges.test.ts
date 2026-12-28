@@ -243,15 +243,15 @@ describe('around a note renamed while its AI runs (LEV-572)', () => {
       expect(obsidian.children.map((child) => child.killed)).toEqual([['SIGTERM'], []])
     })
 
-    test('when the AI of the renamed one is cut off, the timer of the new one goes on', async () => {
+    test('when the AI of the renamed one is cut off, both timers go on', async () => {
       await begin()
       await obsidian.vault.rename(note, RENAMED)
       await takeOldName('human')
       await obsidian.play(note)
       await obsidian.reload()
 
-      expect(obsidian.states()).toEqual({ Renamed: 'idle', Report: 'running' })
-      expect(obsidian.timers().map((timer) => timer.taskPath)).toEqual([note])
+      expect(obsidian.states()).toEqual({ Renamed: 'running', Report: 'running' })
+      expect(obsidian.timers().map((timer) => timer.taskPath)).toEqual([RENAMED, note])
     })
 
     test('a human task renamed while it is timed keeps its timer too', async () => {
@@ -297,51 +297,12 @@ describe('around a note renamed while its AI runs (LEV-572)', () => {
       expect(obsidian.states()).toEqual({ Renamed: 'done' })
     })
 
-    test('an AI that was cut off does not hold it', async () => {
+    test('the timer goes on also when the AI was cut off', async () => {
       await begin()
       obsidian.vault.renameOutside(note, RENAMED)
       await obsidian.reload()
 
-      expect(obsidian.states()).toEqual({ Renamed: 'idle' })
-    })
-
-    test('nor does it hold the timer of another note', async () => {
-      await begin()
-      const other = obsidian.aiTask('Other', 'tc-other')
-      obsidian.closeViews()
-      obsidian.vault.renameOutside(note, RENAMED)
-      const [timer] = obsidian.timers()
-      await obsidian.vault.adapter.write('TaskChute/Log/running-task.json', JSON.stringify([
-        timer, { ...timer, taskPath: other, taskTitle: 'Other', taskId: 'tc-other', instanceId: 'other-timer' },
-      ]))
-      await obsidian.openView()
-
-      expect(obsidian.states()).toEqual({ Other: 'idle', Renamed: 'running' })
-    })
-  })
-
-  describe('whose timer it is', () => {
-    const asks = (path: string, timerStartedAt = Date.now()) =>
-      obsidian.manager.hasTaskRunLifecycle(path, { instanceId: obsidian.manager.getRuns()[0].instanceId, timerStartedAt })
-
-    test('an AI at work is another note\'s only once its own note is gone', async () => {
-      await begin()
-      expect(asks(RENAMED)).toBe(false)
-      obsidian.vault.renameOutside(note, RENAMED)
-      expect(asks(RENAMED)).toBe(true)
-    })
-
-    test('an AI that has ended answers for its own timer, not for a later one or another one', async () => {
-      await begin()
-      const startedAt = obsidian.rows()[0].since
-      obsidian.children[0].exit(0)
-      await flush()
-      await obsidian.vault.rename(note, RENAMED)
-      obsidian.wait(1)
-
-      expect(asks(RENAMED, startedAt)).toBe(true)
-      expect(asks(RENAMED)).toBe(false)
-      expect(obsidian.manager.hasTaskRunLifecycle(RENAMED, { instanceId: 'another', timerStartedAt: startedAt })).toBe(false)
+      expect(obsidian.states()).toEqual({ Renamed: 'running' })
     })
   })
 
@@ -404,35 +365,36 @@ describe('around a note renamed while its AI runs (LEV-572)', () => {
       }],
     ]
 
-    test.each(renames)('cut off by a reload: the timer is cleared (%s)', async (_name, rename) => {
+    test.each(renames)('cut off by a reload: the timer goes on (%s)', async (_name, rename) => {
       await begin()
       const path = await rename()
+      const rows = obsidian.rows()
       await obsidian.reload()
 
-      expect(obsidian.rows()).toEqual([{ path, state: 'idle' }])
-      expect(obsidian.log()).toEqual([])
-      await obsidian.views[0].reloadTasksAndRestore()
+      expect(obsidian.rows()).toEqual(rows)
+      await obsidian.stop(path)
+      expect(obsidian.log()).toHaveLength(1)
       expect(obsidian.timers()).toEqual([])
-      await obsidian.play(path)
-      expect(obsidian.states()).toEqual({ [path.slice(TASKS.length + 1, -3)]: 'running' })
     })
 
-    test.each(renames)('the record of the AI is lost: the timer is cleared (%s)', async (_name, rename) => {
+    test.each(renames)('the record of the AI is lost: the timer goes on (%s)', async (_name, rename) => {
       await begin('terminal')
-      const path = await rename()
+      await rename()
+      const rows = obsidian.rows()
       await obsidian.reload({ loseAiRuns: true })
 
-      expect(obsidian.rows()).toEqual([{ path, state: 'idle' }])
-      expect(obsidian.timers()).toEqual([])
+      expect(obsidian.rows()).toEqual(rows)
     })
 
-    test('cut off, then renamed before a view opens: the timer is cleared', async () => {
+    test('cut off, then renamed before a view opens: the timer and the AI go with the note', async () => {
       await begin()
+      const [{ since }] = obsidian.rows()
       await obsidian.reload({ view: false })
       await obsidian.vault.rename(note, RENAMED)
       await obsidian.openView()
 
-      expect(obsidian.rows()).toEqual([{ path: RENAMED, state: 'idle' }])
+      expect(obsidian.rows()).toEqual([{ path: RENAMED, state: 'running', since }])
+      expect(obsidian.ais()).toEqual([['Renamed', 'interrupted']])
     })
   })
 
@@ -540,33 +502,26 @@ describe('around a note renamed while its AI runs (LEV-572)', () => {
     expect(obsidian.children[1].killed).toEqual(['SIGTERM'])
   })
 
-  test('a follow-up while the timer of the cut-off turn is cleared leaves the old name free', async () => {
+  test('a follow-up to a turn that was cut off leaves the old name free', async () => {
     await begin()
     obsidian.children[0].say({})
     await obsidian.reload({ view: false })
     const { manager } = obsidian
     const [run] = manager.getRuns()
-    let letGo: () => void = () => undefined
-    const clearing = manager.coordinateInterruptedTaskStateReconciliation(
-      run.id, { instanceId: run.instanceId }, () => new Promise<void>((resolve) => (letGo = resolve)),
-    )
     await obsidian.vault.rename(note, RENAMED)
     await manager.followUp(run.id, 'go on')
-    letGo()
-    await clearing
     obsidian.aiTask('Report', 'tc-new')
 
     await manager.startRun(obsidian.vault.note(note, obsidian.vault.frontmatter(note)), { mode: 'headless' })
     expect(obsidian.ais()).toEqual([['Renamed', 'running'], ['Report', 'running']])
   })
 
-  test('a manager kept from before the update behaves as it did', async () => {
+  test('a manager kept from before the update leaves the timer on', async () => {
     await begin()
     obsidian.keepOlderManager()
     await obsidian.vault.rename(note, RENAMED)
 
-    expect(obsidian.states()).toEqual({ Renamed: 'idle' })
-    expect(obsidian.timers()).toEqual([])
+    expect(obsidian.states()).toEqual({ Renamed: 'running' })
     expect(obsidian.children[0].killed).toEqual([])
   })
 

@@ -46,7 +46,6 @@ describe('a request around a follow-up', () => {
       isRunOfTask: (run, path) => run.taskPath === path,
       loadRunningTimers: async () => timers,
       startAiTask,
-      reconcileInterruptedRuns: async () => undefined,
       stopTaskTimers: async () => 'done',
       closeRunTabs: (ids) => ids.forEach((id) => window.manager.releaseRun(id)),
     })

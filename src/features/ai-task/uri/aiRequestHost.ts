@@ -74,10 +74,6 @@ export function createAiRequestHost(
       }
       return outcome
     },
-    reconcileInterruptedRuns: async () => {
-      // Loading a view settles interrupted runs (reloadTasksAndRestore).
-      await inView(undefined, viewController, async () => {})
-    },
     stopTaskTimers: async (taskPath, only) => {
       // ■ in the view whose row is running, so its own copy stops and is
       // saved as stopped; with none on screen, in a view of its own, which

@@ -97,6 +97,7 @@ import { watchSessionTaskEnds } from "@/features/goal/sessionTaskEnd"
 import { evaluateAiTaskAvailability, isAiTaskFeatureAvailable } from "@/features/ai-task/availability"
 import { chatScreenChanged, type ChatScope } from "@/features/ai-task/chat/chatScreen"
 import { showAiChatRun } from "@/features/ai-task/ui/chat/showAiChat"
+import { endEarlierDayRun, endEarlierDayRuns, type EarlierChatHold } from "@/features/goal/endEarlierDayRuns"
 import {
   AiPromptNotFoundError,
   AiRunAlreadyActiveError,
@@ -104,7 +105,7 @@ import {
 } from "@/features/ai-task/services/AiTaskManager"
 import { AiBinaryNotFoundError } from "@/features/ai-task/services/BinaryLocator"
 import { readAiTaskConfig } from "@/features/ai-task/services/AiTaskFrontmatterReader"
-import { holdsTask } from "@/features/ai-task/services/taskRunOwner"
+import { holdsTask, isTimerOfRun, isTimerTakenOver, whileStarting } from "@/features/ai-task/services/taskRunOwner"
 import {
   isSkipPermissionsAllowedOnThisDevice,
   resolveSkipPermissionsForRun,
@@ -191,6 +192,8 @@ const folderNotApprovedNotified = new Set<string>()
 export interface AmbientAiTaskRunResult {
   satisfiedPaths: string[]
   startedRuns: AmbientAiTaskStartedRun[]
+  /** Held back by the chat of an earlier day, which is still needed. */
+  waiting?: Array<EarlierChatHold & { path: string; name: string }>
 }
 
 /** Authoritative timer state produced by the background Ambient view. */
@@ -528,6 +531,13 @@ export class TaskChuteView
         await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst)
         await this.aiTaskLinkSync.afterStopped(inst)
       },
+      canStart: async (inst) => {
+        if (isSessionTaskNote(inst.task.frontmatter)) return true
+        const run = readAiTaskConfig(inst.task.frontmatter) && this.plugin.aiTaskManager?.getActiveRunForTask(inst.task.path)
+        // On the list of an earlier day the timer is of that day, as its AI is.
+        return !run || this.getCurrentDateString() !== this.formatDateKey(new Date()) ||
+          !(await this.isRunOfEarlierDay(run)) || this.endEarlierChat(inst, run, 'manual')
+      },
       onInstanceStarted: async (inst) => {
         this.maybeStartAiRunForInstance(inst)
         await this.aiTaskObsidianLinkCoordinator.handleSourceStarted(inst)
@@ -728,8 +738,8 @@ export class TaskChuteView
         ...this.taskInstances,
         ...this.linkedAiTaskCandidates,
       ],
-      startLinkedAiTask: async (target) => {
-        const started = await this.startLinkedAiTask(target)
+      startLinkedAiTask: async (target, source) => {
+        const started = await this.startLinkedAiTask(target, undefined, source)
         return started === 'held-by-another-note' ? null : started
       },
       stopLinkedAiTask: (target) => this.stopLinkedAiTask(target, 'user'),
@@ -1139,7 +1149,11 @@ export class TaskChuteView
   > {
     if (!readAiTaskConfig(inst.task.frontmatter)) return { kind: 'not-needed' }
     if (!inst.task.file || !inst.task.path) return { kind: 'not-needed' }
-    if (manager.getActiveRunForTask(inst.task.path)) return { kind: 'not-needed' }
+    const active = manager.getActiveRunForTask(inst.task.path)
+    if (active) {
+      if (!(await this.isRunOfEarlierDay(active))) return { kind: 'not-needed' }
+      if (!(await this.endEarlierChat(inst, active, trigger))) return { kind: 'failed' }
+    }
 
     // Older injected test doubles intentionally implement only startRun.
     // Production managers always expose prepareRun; keep the legacy fallback
@@ -1219,6 +1233,37 @@ export class TaskChuteView
     }
   }
 
+  /** Rows of one day share the AI of their note. One left open since an earlier day is not today's. */
+  private async isRunOfEarlierDay(run: AiRunRecord): Promise<boolean> {
+    const today = this.formatDateKey(new Date())
+    // A start from the list of a later day is refused for that.
+    if (this.getCurrentDateString() > today) return false
+    // Two days can hold one id: the later one decides.
+    const days = (await this.runningTasksService.loadAll())
+      .filter((timer) => isTimerOfRun(timer, run, []))
+      .map((timer) => timer.date)
+      .sort()
+    return (days.pop() ?? this.formatDateKey(new Date(run.startedAt))) < today
+  }
+
+  /** For the AI of today to start; false, and says why, when that chat is still needed. */
+  private async endEarlierChat(inst: TaskInstance, run: AiRunRecord, trigger: AiRunTrigger): Promise<boolean> {
+    const outcome = await endEarlierDayRun(this.plugin, run, { evenIfUsedToday: true })
+    if (outcome === 'ended') return true
+    const { reason, human = '' }: Omit<EarlierChatHold, 'runId'> = outcome === 'failed' ? { reason: 'open' } : outcome
+    new Notice(
+      this.tv(
+        reason === 'open' ? "aiTask.notices.earlierChatOpen" : `aiTask.notices.earlierChatNeeded.${reason}`,
+        '"{name}" was not started. Its chat from an earlier day is still open. If you are done with it, close it with × and press ▶ again.',
+        { name: this.getInstanceDisplayTitle(inst), human },
+      ),
+      10_000,
+    )
+    // Where the AI of today would have come up.
+    if (trigger === 'manual' || this.app.workspace.getMostRecentLeaf?.() === this.leaf) void showAiChatRun(this.app, run.id)
+    return false
+  }
+
   private reservePreparedAiRun(
     manager: AiTaskManager,
     prepared: PreparedAiRun,
@@ -1286,6 +1331,32 @@ export class TaskChuteView
     return !originalWasKnownToView && original.state === 'running'
       ? original
       : undefined
+  }
+
+  /**
+   * The row to go on with once a start is prepared. Preparing takes seconds at
+   * times (on Windows, the first check for a terminal), and a reload meanwhile
+   * replaces the rows: a start of the old one would be taken for cancelled.
+   * Null when the task was started or finished meanwhile.
+   */
+  private async currentRowForAiStart(inst: TaskInstance): Promise<TaskInstance | null> {
+    await this.taskReloadCoordinator.settled()
+    const row = this.rowAfterReload(inst)
+    return row.state === inst.state ? row : null
+  }
+
+  /** The row a reload put in place of this one; the same one when there is none. */
+  private rowAfterReload(inst: TaskInstance): TaskInstance {
+    const rows = [...this.taskInstances, ...this.linkedAiTaskCandidates]
+    if (!inst.instanceId || rows.includes(inst)) return inst
+    const path = inst.task.file?.path ?? inst.task.path
+    return (
+      rows.find((row) => row.instanceId === inst.instanceId) ??
+      // A task's first row of the day is named after its note, which may have been renamed.
+      rows.find((row) =>
+        row.task.path === path && row.date === inst.date && !row.isDuplicate && !inst.isDuplicate) ??
+      inst
+    )
   }
 
   private beginAiStartAttempt(inst: TaskInstance): number {
@@ -1368,7 +1439,8 @@ export class TaskChuteView
    *
    * Returned satisfied paths are safe for the scheduler to persist for the day
    * (newly launched, already running/completed, intentionally hidden, or
-   * refused, with a notice, for another note with the same taskId).
+   * refused, with a notice, for another note with the same taskId). A
+   * candidate in `waiting` is neither done for the day nor failed.
    * Newly launched runs also carry the exact timer snapshot for visible-view
    * mirroring. Transient failures and candidates that became linked/ineligible
    * are omitted so a later tick may retry or re-evaluate them.
@@ -1405,6 +1477,7 @@ export class TaskChuteView
 
     const satisfied: string[] = []
     const startedRuns: AmbientAiTaskStartedRun[] = []
+    const waiting: NonNullable<AmbientAiTaskRunResult['waiting']> = []
     for (const path of uniquePaths) {
       const pathInstances = this.taskInstances.filter(
         (instance) => instance.task?.path === path,
@@ -1427,9 +1500,11 @@ export class TaskChuteView
       const manager = this.plugin.aiTaskManager
       if (!manager || this.plugin.aiTaskLifecycleActive === false) break
 
+      const active = manager.getActiveRunForTask(path)
+      const isSession = isSessionTaskNote(representative.task.frontmatter)
       const alreadySatisfied = pathInstances.some(
         (instance) => instance.state !== 'idle',
-      ) || Boolean(manager.getActiveRunForTask(path))
+      ) || (active !== undefined && (isSession || !(await this.isRunOfEarlierDay(active))))
       if (alreadySatisfied) {
         satisfied.push(path)
         continue
@@ -1444,11 +1519,17 @@ export class TaskChuteView
         continue
       }
 
-      const startedRun = await this.startAmbientAiInstance(target, manager)
+      const earlier = isSession ? 'ended' : await endEarlierDayRuns(this.plugin, path, active)
+      if (earlier !== 'ended') {
+        if (earlier !== 'failed') waiting.push({ ...earlier, path, name: this.getInstanceDisplayTitle(target) })
+        continue
+      }
+
+      const startedRun = await whileStarting(() => this.startAmbientAiInstance(target, manager))
       if (startedRun) satisfied.push(path)
       if (startedRun && startedRun !== 'held-by-another-note') startedRuns.push(startedRun)
     }
-    return { satisfiedPaths: satisfied, startedRuns }
+    return { satisfiedPaths: satisfied, startedRuns, ...(waiting.length > 0 ? { waiting } : {}) }
   }
 
   /** Mirror newly auto-started timers into an already-open visible view. */
@@ -1493,6 +1574,8 @@ export class TaskChuteView
     }
 
     if (!changed) return
+    // The background view handed over its own rows, which nobody starts from here on.
+    this.buildReminderSchedules()
     this.startGlobalTimer()
     this.restartTimerService()
     this.renderTaskList()
@@ -1559,6 +1642,7 @@ export class TaskChuteView
   private async startLinkedAiTask(
     target: TaskInstance,
     choice?: AiLaunchChoice,
+    source?: TaskInstance,
   ): Promise<TaskInstance | 'held-by-another-note' | null> {
     // The link must never mutate timer state when the AI subsystem is not
     // available. maybeStartAiRunForInstance is intentionally a no-op in that
@@ -1575,7 +1659,7 @@ export class TaskChuteView
       this.plugin.aiTaskManager === managerAtDispatch && this.isPickedTaskCurrent(file, path, id, choice)
     )
     if (!current()) return null
-    const targetGeneration = this.beginAiStartAttempt(target)
+    let targetGeneration = this.beginAiStartAttempt(target)
     const preflight = await this.prepareAiRunForInstance(
       target,
       managerAtDispatch,
@@ -1614,7 +1698,14 @@ export class TaskChuteView
     }
 
     try {
-      if (!this.isCurrentAiStartAttempt(target, targetGeneration)) return null
+      const row = await this.currentRowForAiStart(target)
+      if (!row || !this.isCurrentAiStartAttempt(target, targetGeneration)) return null
+      // The human task it goes with may have been stopped on its new row.
+      if (source?.state === 'running' && this.rowAfterReload(source).state !== 'running') return null
+      if (row !== target) {
+        target = row
+        targetGeneration = this.beginAiStartAttempt(row)
+      }
 
       let startedTarget = target
       const mustMaterialize =
@@ -1769,7 +1860,7 @@ export class TaskChuteView
     inst: TaskInstance,
     manager: AiTaskManager,
   ): Promise<AmbientAiTaskStartedRun | 'held-by-another-note' | null> {
-    const startGeneration = this.beginAiStartAttempt(inst)
+    let startGeneration = this.beginAiStartAttempt(inst)
     const preflight = await this.prepareAiRunForInstance(inst, manager, 'automatic')
     if (preflight.kind === 'failed') {
       return preflight.heldByAnotherNote ? 'held-by-another-note' : null
@@ -1783,12 +1874,18 @@ export class TaskChuteView
         return isHeldByAnotherNote(error) ? 'held-by-another-note' : null
       }
     }
-    const originalWasKnownToView =
-      this.taskInstances.includes(inst) ||
-      this.linkedAiTaskCandidates.includes(inst)
 
     try {
-      if (!this.isCurrentAiStartAttempt(inst, startGeneration)) return null
+      const row = await this.currentRowForAiStart(inst)
+      if (!row || !this.isCurrentAiStartAttempt(inst, startGeneration)) return null
+      if (row !== inst) {
+        inst = row
+        startGeneration = this.beginAiStartAttempt(row)
+      }
+      const originalWasKnownToView =
+        this.taskInstances.includes(inst) ||
+        this.linkedAiTaskCandidates.includes(inst)
+
       const snapshot: TimerStartSnapshot = {
         state: inst.state,
         startTime: inst.startTime,
@@ -1938,13 +2035,13 @@ export class TaskChuteView
     }
   }
 
-  /** Stops the timer a chat was started with, also one of another day. */
-  async stopTaskOfRun(record: AiRunRecord): Promise<void> {
-    // Once the run has ended, another timer of its note is a later run's.
-    const isItsTimer = (timer: { instanceId?: string }) =>
-      holdsTask(record) || (record.instanceId !== undefined && timer.instanceId === record.instanceId)
+  /** Stops the timer a chat was started with, also one of another day; with `endedAt`, that one alone, as of then. */
+  async stopTaskOfRun(record: AiRunRecord, endedAt?: Date): Promise<void> {
+    const own = await this.timerOfRun(record)
+    if (own) await (endedAt ? this.stopInstanceFor('cli-ended', own, endedAt) : this.stopInstance(own))
+    if (own || endedAt || !holdsTask(record)) return
     const visibleTarget = this.findRunningInstanceForAiRun(record)
-    if (visibleTarget && isItsTimer(visibleTarget)) {
+    if (visibleTarget) {
       await this.stopInstance(visibleTarget)
       return
     }
@@ -1952,7 +2049,23 @@ export class TaskChuteView
       instanceId: record.instanceId,
       taskPath: record.taskPath,
     })
-    if (persisted && isItsTimer(persisted)) await this.stopInstance(await this.createRunningInstanceFromRecord(persisted))
+    // The run may have ended meanwhile; another timer of its note is then a later run's.
+    if (persisted && (holdsTask(record) || (record.instanceId !== undefined && persisted.instanceId === record.instanceId))) {
+      await this.stopInstance(await this.createRunningInstanceFromRecord(persisted))
+    }
+  }
+
+  /** The timer a run was started with, of any day. Any other timer of the note is not its own. */
+  private async timerOfRun(record: AiRunRecord): Promise<TaskInstance | undefined> {
+    const { instanceId } = record
+    const timers = await this.runningTasksService.loadAll()
+    const runs = this.plugin.aiTaskManager?.getRuns() ?? []
+    const timer = timers.find((saved) => isTimerOfRun(saved, record, runs))
+    if (!timer) return undefined
+    return this.taskInstances.find((instance) =>
+      instance.state === 'running' && instance.instanceId === instanceId &&
+      (instance.date ?? this.getCurrentDateString()) === timer.date,
+    ) ?? await this.createRunningInstanceFromRecord(timer)
   }
 
   private findRunningInstanceForAiRun(record: AiRunRecord): TaskInstance | undefined {
@@ -1975,149 +2088,8 @@ export class TaskChuteView
     )
   }
 
-  /** One AI process is shared by duplicate instances of the same task note. */
-  private findRunningInstancesForAiRunRecovery(record: AiRunRecord): TaskInstance[] {
-    if (record.host === 'shell') return []
-    if (record.taskPath.length > 0) {
-      return this.taskInstances.filter(
-        (instance) =>
-          instance.task?.path === record.taskPath &&
-          isRestoredAiRunGeneration(record, instance),
-      )
-    }
-    const exact = record.instanceId
-      ? this.taskInstances.find(
-          (instance) =>
-            instance.instanceId === record.instanceId &&
-            isRestoredAiRunGeneration(record, instance),
-        )
-      : undefined
-    return exact ? [exact] : []
-  }
-
-  private getAiRunRecoveryGeneration(
-    record: AiRunRecord,
-    instances: readonly TaskInstance[],
-  ): { instanceId?: string; timerStartedAt?: number } {
-    const exact = record.instanceId
-      ? instances.find((instance) => instance.instanceId === record.instanceId)
-      : undefined
-    const owner = exact ?? instances.reduce<TaskInstance | undefined>(
-      (earliest, instance) => {
-        if (!earliest) return instance
-        const earliestStartedAt =
-          earliest.startTime?.getTime() ?? Number.POSITIVE_INFINITY
-        const startedAt =
-          instance.startTime?.getTime() ?? Number.POSITIVE_INFINITY
-        return startedAt < earliestStartedAt ? instance : earliest
-      },
-      undefined,
-    )
-    return {
-      instanceId: owner?.instanceId,
-      timerStartedAt: owner?.startTime?.getTime(),
-    }
-  }
-
   /**
-   * A renderer crash is not task completion. Return the restored timer to an
-   * executable idle state without calling TaskExecutionService.stopInstance
-   * (which would write a normal completion log and inflate completed counts).
-   */
-  private async resetInterruptedAiRunTimers(
-    instances: readonly TaskInstance[],
-    taskPath: string,
-    scope: 'taskPath' | 'instance' = 'taskPath',
-  ): Promise<void> {
-    const uniqueInstances = [...new Set(instances)]
-    if (uniqueInstances.length === 0) return
-    const snapshots = uniqueInstances.map((instance) => ({
-      instance,
-      state: instance.state,
-      startTime: instance.startTime,
-      stopTime: instance.stopTime,
-    }))
-    const currentInstance = this.currentInstance
-    for (const instance of uniqueInstances) {
-      this.invalidateAiStartAttempt(instance)
-      instance.state = 'idle'
-      instance.startTime = undefined
-      instance.stopTime = undefined
-      if (this.currentInstance === instance) this.currentInstance = null
-    }
-
-    try {
-      // Delete only this AI task's persisted records. Partial execution logs
-      // are removed inside the same running-task mutation boundary and only
-      // when a durable running record still exists. If another view already
-      // completed the task and removed that record, this stale view is merely
-      // idled and can never erase the legitimate completion log.
-      const deleteTarget =
-        scope === 'instance' &&
-        uniqueInstances.length === 1 &&
-        uniqueInstances[0].instanceId
-          ? { instanceId: uniqueInstances[0].instanceId, taskPath, legacyPathFallback: true }
-          : { taskPath }
-      await this.runningTasksService.deleteByInstanceOrPathStrict(
-        deleteTarget,
-        async () => {
-          for (const { instance, startTime } of snapshots) {
-            const startedAt =
-              startTime instanceof Date && Number.isFinite(startTime.getTime())
-                ? this.formatDateKey(startTime)
-                : this.getCurrentDateString()
-            await this.removeTaskLogForInstanceOnDate(
-              instance.instanceId,
-              startedAt,
-              instance.task?.taskId,
-              instance.task?.path,
-            )
-          }
-        },
-      )
-    } catch (error) {
-      for (const snapshot of snapshots) {
-        snapshot.instance.state = snapshot.state
-        snapshot.instance.startTime = snapshot.startTime
-        snapshot.instance.stopTime = snapshot.stopTime
-      }
-      this.currentInstance = currentInstance
-      this.renderTaskList()
-      throw error
-    }
-    this.renderTaskList()
-  }
-
-  /**
-   * Each mounted TaskChute leaf owns different TaskInstance objects. After
-   * the manager-wide durable repair settles, every leaf re-reads its current
-   * list and applies the same idle transition locally.
-   */
-  private idleReconciledAiRunInstances(
-    instances: readonly TaskInstance[],
-  ): void {
-    const runningInstances = [...new Set(instances)].filter(
-      (instance) => instance.state === 'running',
-    )
-    if (runningInstances.length === 0) return
-    for (const instance of runningInstances) {
-      this.invalidateAiStartAttempt(instance)
-      instance.state = 'idle'
-      instance.startTime = undefined
-      instance.stopTime = undefined
-      if (this.currentInstance === instance) this.currentInstance = null
-    }
-    this.renderTaskList()
-  }
-
-  /** True when one of these AI timers has a linked human task in this view. */
-  private isLinkedAiRunTarget(instances: readonly TaskInstance[]): boolean {
-    return instances.some((instance) => this.aiTaskLinkSync.partnerOf(instance) !== undefined)
-  }
-
-  /**
-   * A linked AI run that ends — interrupted, orphaned, or its process exiting
-   * on its own — completes its timer through the normal stop, which writes
+   * A linked AI run whose process exits on its own completes its timer through the normal stop, which writes
    * the completion log and finishes the linked human task as well (#183).
    */
   private async completeLinkedAiRunTimers(
@@ -2148,184 +2120,6 @@ export class TaskChuteView
       (timer.instanceId ? timer.instanceId === inst.instanceId : timer.taskPath === inst.task.path) &&
       (!sameStart || Date.parse(timer.startTime) === inst.startTime?.getTime()),
     )
-  }
-
-  /**
-   * Other mounted leaves hold their own TaskInstance objects for the timers
-   * one leaf completed above; mark them done locally until they reload.
-   */
-  private finishReconciledLinkedAiRunInstances(
-    instances: readonly TaskInstance[],
-  ): void {
-    const runningInstances = [...new Set(instances)].filter(
-      (instance) => instance.state === 'running',
-    )
-    if (runningInstances.length === 0) return
-    const stoppedAt = new Date()
-    for (const instance of runningInstances) {
-      this.invalidateAiStartAttempt(instance)
-      instance.state = 'done'
-      instance.stopTime = stoppedAt
-      if (this.currentInstance === instance) this.currentInstance = null
-    }
-    this.renderTaskList()
-  }
-
-  /**
-   * Reconcile timers only after task loading has restored DayState. The
-   * manager coordinates the durable mutation across all mounted views. Every
-   * waiter then re-evaluates and clears its own independently restored
-   * TaskInstance objects. A failed repair leaves the marker available for a
-   * later reload.
-   */
-  private async reconcileInterruptedAiRunTasks(): Promise<void> {
-    const manager = this.plugin.aiTaskManager
-    if (!manager) return
-    const recoveries: Promise<void>[] = []
-    for (const record of manager.getRuns()) {
-      if (
-        record.status !== 'interrupted' ||
-        record.host === 'shell'
-      ) {
-        continue
-      }
-      const targets = this.findRunningInstancesForAiRunRecovery(record)
-      // Do not consume the durable marker from a leaf that cannot see the
-      // timer (for example, a leaf displaying another date).
-      if (targets.length === 0) continue
-      recoveries.push(this.reconcileInterruptedAiRun(manager, record, targets))
-    }
-    await Promise.all(recoveries)
-    if (this.plugin.aiTaskManager === manager) {
-      await this.reconcileOrphanedAiRunTasks(manager)
-    }
-  }
-
-  /**
-   * Settles the timers the cut-off runs of this note left, on whatever day
-   * they are, as a reload of that day does. A conversation opened again from
-   * the history starts its task's next run at once (LEV-607), and this view
-   * shows the timers of one day only.
-   */
-  async settleInterruptedAiRunTimers(taskPath: string): Promise<void> {
-    const manager = this.plugin.aiTaskManager
-    if (!manager) return
-    const runs = manager.getRuns().filter(
-      (record) => record.status === 'interrupted' && record.host !== 'shell' && record.taskPath === taskPath,
-    )
-    if (runs.length === 0) return
-    const timers = (await this.runningTasksService.loadAll()).filter((timer) => timer.taskPath === taskPath)
-    for (const record of runs) {
-      const onScreen = this.findRunningInstancesForAiRunRecovery(record)
-      const shown = new Set(onScreen.map((instance) => instance.instanceId))
-      const offScreen = await Promise.all(
-        timers
-          .filter((timer) => timer.instanceId === undefined || !shown.has(timer.instanceId))
-          .map((timer) => this.createRunningInstanceFromRecord(timer)),
-      )
-      const targets = [...onScreen, ...offScreen.filter((instance) => isRestoredAiRunGeneration(record, instance))]
-      if (targets.length > 0) await this.reconcileInterruptedAiRun(manager, record, targets)
-    }
-  }
-
-  private async reconcileInterruptedAiRun(
-    manager: AiTaskManager,
-    record: AiRunRecord,
-    targets: TaskInstance[],
-  ): Promise<void> {
-    // A run linked to a human task is finished, not reset: both sides of
-    // the pair end as done (#183). Unlinked runs keep going back to idle.
-    const linked = this.isLinkedAiRunTarget(targets)
-    try {
-      const reconciled = await manager.coordinateInterruptedTaskStateReconciliation(
-        record.id,
-        this.getAiRunRecoveryGeneration(record, targets),
-        () => linked
-          ? this.completeLinkedAiRunTimers(targets)
-          : this.resetInterruptedAiRunTimers(targets, record.taskPath),
-      )
-      if (!reconciled || this.plugin.aiTaskManager !== manager) return
-      const leftovers = this.findRunningInstancesForAiRunRecovery(record)
-      if (linked) this.finishReconciledLinkedAiRunInstances(leftovers)
-      else this.idleReconciledAiRunInstances(leftovers)
-    } catch (error: unknown) {
-      console.error(
-        '[TaskChuteView] Failed to reconcile interrupted AI run task',
-        error,
-      )
-    }
-  }
-
-  /**
-   * localStorage and running-task.json are separate persistence boundaries.
-   * If the AI workspace snapshot is unavailable after a crash, an AI timer
-   * can otherwise be restored without any process/run capable of owning it.
-   * Reset only strict ai_task instances with no active, pending, or recoverable
-   * manager lifecycle; ordinary human tasks are never touched.
-   */
-  private async reconcileOrphanedAiRunTasks(manager: AiTaskManager): Promise<void> {
-    const instancesByPath = new Map<string, TaskInstance[]>()
-    for (const instance of this.taskInstances) {
-      if (
-        instance.state !== 'running' ||
-        readAiTaskConfig(instance.task?.frontmatter) === null
-      ) {
-        continue
-      }
-      const taskPath = instance.task?.path
-      if (!taskPath) continue
-      const group = instancesByPath.get(taskPath) ?? []
-      group.push(instance)
-      instancesByPath.set(taskPath, group)
-    }
-
-    const recoveries: Promise<void>[] = []
-    for (const [taskPath, instances] of instancesByPath) {
-      recoveries.push((async () => {
-        // Reconcile each running instance of a task note independently so a
-        // sibling/cross-day timer is judged on its own ownership window, and
-        // serialize within one path so a manager kept from before an update
-        // still runs every instance's repair.
-        for (const instance of instances) {
-          if (instance.state !== 'running' || this.plugin.aiTaskManager !== manager) {
-            continue
-          }
-          const owner = {
-            instanceId: instance.instanceId,
-            timerStartedAt: instance.startTime?.getTime(),
-            ...(instance.task?.taskId ? { taskId: instance.task.taskId } : {}),
-          }
-          const linked = this.isLinkedAiRunTarget([instance])
-          try {
-            const reconciled = await manager.coordinateOrphanedTaskStateReconciliation(
-              taskPath,
-              owner,
-              () => linked
-                ? this.completeLinkedAiRunTimers([instance])
-                : this.resetInterruptedAiRunTimers([instance], taskPath, 'instance'),
-            )
-            if (!reconciled || this.plugin.aiTaskManager !== manager) continue
-            const leftovers = this.taskInstances.filter(
-              (candidate) =>
-                candidate.state === 'running' &&
-                candidate.task?.path === taskPath &&
-                (instance.instanceId
-                  ? candidate.instanceId === instance.instanceId
-                  : candidate === instance) &&
-                readAiTaskConfig(candidate.task?.frontmatter) !== null,
-            )
-            if (linked) this.finishReconciledLinkedAiRunInstances(leftovers)
-            else this.idleReconciledAiRunInstances(leftovers)
-          } catch (error: unknown) {
-            console.error(
-              '[TaskChuteView] Failed to reconcile orphaned AI task timer',
-              error,
-            )
-          }
-        }
-      })())
-    }
-    await Promise.all(recoveries)
   }
 
   /** Asked when the user starts a skip-permissions task this device has not allowed. */
@@ -2536,9 +2330,6 @@ export class TaskChuteView
   /** Mirror of onRecipeFeatureSettingsChanged for the AI Task feature toggle */
   public onAiTaskSettingsChanged(): void {
     this.watchLinkedAiRunExits()
-    if (this.plugin.aiTaskManager) {
-      void this.reconcileInterruptedAiRunTasks()
-    }
     // The board view switch renders only while the feature is enabled.
     this.taskHeaderController.refreshAiTaskBoardSwitch()
     this.renderTaskList()
@@ -2549,7 +2340,6 @@ export class TaskChuteView
     options: { runBoundaryCheck?: boolean; clearDayStateCache?: DayStateCacheClearMode; queueIfInProgress?: boolean } = {},
   ): Promise<void> {
     await this.taskReloadCoordinator.reloadTasksAndRestore(options)
-    await this.reconcileInterruptedAiRunTasks()
   }
 
   // ===========================================
@@ -2930,6 +2720,7 @@ export class TaskChuteView
           filePath: inst.task.path,
           ...(isDuplicate && inst.instanceId ? { instanceId: inst.instanceId } : {}),
           ...(isDuplicate ? { inheritsBaseReminder: duplicateEntry?.reminderTime === undefined } : {}),
+          row: inst,
           task: {
             name: inst.task.name || inst.task.displayTitle || 'Task',
             scheduledTime: inst.task.scheduledTime || '',
@@ -3179,7 +2970,7 @@ export class TaskChuteView
   /** Opens the last conversation of a session's task again; false when it did not start. */
   private async reopenSessionOf(file: TFile): Promise<boolean> {
     try {
-      const runId = await resumeSessionOfTask(this.plugin, file, VIEW_TYPE_TASKCHUTE)
+      const runId = await whileStarting(() => resumeSessionOfTask(this.plugin, file, VIEW_TYPE_TASKCHUTE))
       if (runId) void showAiChatRun(this.app, runId)
       return runId !== null
     } catch (error: unknown) {
@@ -3760,7 +3551,7 @@ export class TaskChuteView
     // A start mirrored from a linked AI routine (AiTaskLinkSync) is not the
     // user's own start, so it does not run the task's actions (LEV-338).
     const isMirroredStart = this.aiTaskLinkSync.isSyncing(inst)
-    const startedInstance = await this.startInstanceCore(inst)
+    const startedInstance = await whileStarting(() => this.startInstanceCore(inst))
     if (startedInstance && !isMirroredStart) {
       await this.runTaskActions(startedInstance)
     }
@@ -3799,7 +3590,25 @@ export class TaskChuteView
     if (!canUsePickedLaunch(manager)) return 'not-started'
     const current = () => this.plugin.aiTaskManager === manager && this.isPickedTaskCurrent(file, path, taskId, choice)
       && checkPickedEffort(choice, manager)
-    return this.aiTaskStarter.start(taskId, choice, { file, path, current })
+    const sessionId = isSessionChoice(choice) ? choice.session.resumeSessionId : undefined
+    const runs = this.plugin.aiTaskManager?.getRuns() ?? []
+    const cutOff = runs.find((record) =>
+      record.status === 'interrupted' && record.taskPath === path && record.host === choice.host &&
+      (sessionId === undefined ? record.id === choice.cutOffRunId : record.sessionId === sessionId) && !isTimerTakenOver(record, runs))
+    const own = cutOff && await this.timerOfRun(cutOff)
+    if (!own) return this.aiTaskStarter.start(taskId, choice, { file, path, current })
+    // Obsidian closing left this timer without its AI. A timer of another day comes without its note.
+    const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter ?? {}
+    const row = { ...own, task: { ...own.task, file, frontmatter } }
+    const preflight = await this.prepareAiRunForInstance(row, manager, 'automatic', choice, {
+      current, dateRevision: { mtime: file.stat?.mtime },
+    })
+    // ■ may have been pressed meanwhile.
+    if (preflight.kind !== 'ready' || !await this.isTimerSaved(row)) return 'not-started'
+    const record = await this.startAiRunWithManager(row, manager, { show: true }, preflight.prepared)
+    if (record) record.replyEndedAt ??= cutOff.replyEndedAt
+    if (record && cutOff.linkedInstanceId) manager.linkTimer?.(record.id, cutOff.linkedInstanceId)
+    return record ? 'started' : 'not-started'
   }
 
   /**
@@ -4023,7 +3832,7 @@ export class TaskChuteView
 
   /** Resolves the running instance the start produced, or null when it did not start. */
   private async startInstanceCore(inst: TaskInstance): Promise<TaskInstance | null> {
-    const startGeneration = this.beginAiStartAttempt(inst)
+    let startGeneration = this.beginAiStartAttempt(inst)
     const manager = this.plugin.aiTaskManager
     const preflight = manager
       ? await this.prepareAiRunForInstance(inst, manager, 'manual')
@@ -4039,13 +3848,18 @@ export class TaskChuteView
         return null
       }
     }
-    const originalWasKnownToView =
-      this.taskInstances.includes(inst) ||
-      this.linkedAiTaskCandidates.includes(inst)
 
     try {
       // A stop or a newer play action that happened during preflight wins.
-      if (!this.isCurrentAiStartAttempt(inst, startGeneration)) return null
+      const row = manager && readAiTaskConfig(inst.task.frontmatter) ? await this.currentRowForAiStart(inst) : inst
+      if (!row || !this.isCurrentAiStartAttempt(inst, startGeneration)) return null
+      if (row !== inst) {
+        inst = row
+        startGeneration = this.beginAiStartAttempt(row)
+      }
+      const originalWasKnownToView =
+        this.taskInstances.includes(inst) ||
+        this.linkedAiTaskCandidates.includes(inst)
 
       const snapshot: TimerStartSnapshot = {
         state: inst.state,
@@ -4173,7 +3987,6 @@ export class TaskChuteView
     // A reload during the stop can read the log before this run is in it, and lists the task as not started.
     const ofShownDay = !inst.date || inst.date === this.getCurrentDateString()
     if (stopped && ofShownDay && !this.isClosingOrClosed && !this.taskInstances.includes(inst)) {
-      // Not through reloadTasksAndRestore: it waits for AI run repairs, and this stop can be part of one.
       await this.taskReloadCoordinator.reloadTasksAndRestore({
         runBoundaryCheck: false, clearDayStateCache: 'none', queueIfInProgress: true,
       })
@@ -5379,17 +5192,4 @@ export class TaskChuteView
       console.error('[TaskChuteView] handleFileRename failed', error)
     }
   }
-}
-
-/** Whether this running timer is of the run before it was cut off. */
-function isRestoredAiRunGeneration(record: AiRunRecord, instance: TaskInstance): boolean {
-  if (instance.state !== 'running') return false
-  const startedAt = instance.startTime?.getTime()
-  if (startedAt === undefined || !Number.isFinite(startedAt)) {
-    return record.instanceId !== undefined && instance.instanceId === record.instanceId
-  }
-  // restoreSessionState stamps endedAt when the former live process is
-  // normalized to interrupted. A timer started after that cutoff is a new
-  // generation and must never be cleared by the settled old repair.
-  return record.endedAt === undefined || startedAt <= record.endedAt
 }

@@ -1740,9 +1740,6 @@ describe('AiTaskManager carried fixes: stopped-run buffers + releaseRun', () => 
       replayed += chunk
     })
     expect(replayed).toContain('live output before the pipe died')
-    expect(
-      harness.manager.claimInterruptedTaskStateReconciliation(record.id),
-    ).toBe(true)
 
     // The broker calls onUnavailable only after the child is confirmed dead.
     // The manager must then run the same transcript/log cleanup chain as a

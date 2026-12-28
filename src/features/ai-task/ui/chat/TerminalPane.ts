@@ -29,7 +29,7 @@ export class TerminalPane {
   constructor(
     parent: HTMLElement,
     manager: AiTaskManager,
-    { id, cols = 80, rows = 24 }: AiRunRecord,
+    { id, cols = 80, rows = 24, transcriptPath }: AiRunRecord,
   ) {
     this.el = parent.createDiv({ cls: 'ai-chat__terminal ai-run-pane__body--terminal is-active' })
     this.adapter = createTerminalViewAdapter({ windowsPty: manager.getTerminalWindowsPty() })
@@ -39,18 +39,28 @@ export class TerminalPane {
     let quiet = window.setTimeout(isReady, READY_AFTER_MS)
     adapter.onResize?.((size) => manager.resizeTerminal(id, size.cols, size.rows))
     adapter.open(this.el.createDiv({ cls: 'ai-run-pane__terminal-host' }), cols, rows)
+    // What was written before comes first. Its programs were answered when they
+    // asked, or are gone: another answer would be typed into the shell (LEV-690).
+    let isKeptNext = true
+    let isDrawingKept = false
     this.unwatch = [
       manager.onTerminalData(id, (chunk) => {
-        adapter.write(chunk)
+        if (isKeptNext) {
+          isKeptNext = false
+          isDrawingKept = true
+          adapter.write(chunk, () => (isDrawingKept = false))
+        } else adapter.write(chunk)
         window.clearTimeout(quiet)
         quiet = window.setTimeout(isReady, QUIET_MS)
       }),
       adapter.onData((data) => {
         this.follow(data)
-        manager.sendTerminalInput(id, data)
+        if (!isDrawingKept || !ANSWER.test(data)) manager.sendTerminalInput(id, data)
       }),
       () => window.clearTimeout(quiet),
     ]
+    // After a restart it comes later, from the broker, and the path with it.
+    isKeptNext = transcriptPath === undefined
   }
 
   show(shown: boolean): void {

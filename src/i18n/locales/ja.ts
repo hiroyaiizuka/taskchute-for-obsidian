@@ -10,6 +10,8 @@ export const ja = {
     delete: "削除する",
     expand: "開く",
     collapse: "たたむ",
+    changedElsewhere: "ほかの場所で変更されていたため、何も保存していません。書いた内容はこの画面に残っています。コピーしてから開き直すと、最新の内容を見られます。",
+    showLatest: "最新の内容を表示",
   },
   settings: {
     heading: "タスクシュートのファイルパス",
@@ -93,6 +95,10 @@ export const ja = {
       enable: "AIタスクを有効化",
       enableDesc:
         `AI（${CLAUDE_CODE_NAME} / Codex / Cursor / Antigravity）にタスクを頼み、AI 実行ペインのチャットに表示します（デスクトップ専用）。`,
+      installerOldName: "Obsidian のインストーラーが古くなっています",
+      installerOldDesc:
+        "設定を閉じたときに、AI の返事の一部が抜けたり、返事が止まったりすることがあります。アプリの中の更新だけでは直りません。Obsidian の公式サイトから新しいインストーラーをダウンロードして、入れ直してください。今の Obsidian を先に消す必要はありません。",
+      installerDownload: "ダウンロードのページを開く",
       enabledAgentsName: "使う AI",
       enabledAgentsDesc:
         "オンにした AI だけがタスク追加やゴールの選択肢に出ます。各 AI のモデルと思考量を設定できます。場所は自動で見つからないときだけ指定します。",
@@ -466,6 +472,25 @@ export const ja = {
         binaryNotFound:
           "AI CLIが見つかりません: {host}。インストール状態とPATHを確認し、独自の配置だけ詳細設定の予備パスを使用してください。",
         alreadyRunning: "このタスクのAI実行はすでに進行中です。",
+        earlierChatOpen:
+          "「{name}」は始めていません。前の日の会話が開いたままです。終わっていたら × で閉じて、もう一度 ▶ を押してください。",
+        earlierChatNeeded: {
+          working: "「{name}」は始めていません。前の日の AI がまだ動いています。終わってから、もう一度 ▶ を押してください。",
+          asking:
+            "「{name}」は始めていません。前の日の会話が答えを待っています。答えるか × で閉じてから、もう一度 ▶ を押してください。",
+          unsent: "「{name}」は始めていません。前の日の会話に、まだ送っていない文があります。× で閉じると、その文は送られません。",
+          human: "「{name}」は始めていません。前の日の「{human}」がまだ計測中です。前の日の一覧で ■ を押すと、両方の計測が終わります。",
+        },
+        todayHeld: {
+          open: "「{name}」は、前の会話が開いたままなので、今日の分をまだ始めていません。前の会話を × で閉じると、1分以内に始まります。",
+          working: "「{name}」は、前の日の AI がまだ動いているので、今日の分をまだ始めていません。返事が最後まで終わるか、会話を × で閉じると、1分以内に始まります。",
+          asking:
+            "「{name}」は、前の日の会話が答えを待っているので、今日の分をまだ始めていません。その会話を × で閉じると、1分以内に始まります。",
+          unsent:
+            "「{name}」は、前の日の会話にまだ送っていない文があるので、今日の分をまだ始めていません。× で閉じると1分以内に始まりますが、その文は送られません。",
+          human:
+            "「{name}」は、前の日の「{human}」がまだ計測中なので、今日の分をまだ始めていません。前の日の一覧で ■ を押すと、両方の計測が終わり、1分以内に始まります。",
+        },
         startFailed: "AI実行の開始に失敗しました: {message}",
         followUpFailed: "フォローアップの送信に失敗しました: {message}",
         sessionUnavailable: "この実行には再開できるセッションがありません。",
@@ -1212,8 +1237,10 @@ export const ja = {
     notification: {
       title: "リマインダー",
       startingSoon: "まもなく開始 ({time})",
+      startingSoonNoTime: "まもなく開始",
       openFile: "ファイルを開く",
       body: "{name} - まもなく開始 ({time})",
+      bodyNoTime: "{name} - まもなく開始",
     },
   },
   license: {
@@ -1672,7 +1699,8 @@ export const ja = {
     roomFailed: "プロジェクトの AI フォルダーを用意できませんでしたが、このまま始めます。",
     existingFolderHint: "同じ名前のフォルダーにあった指示です。保存するとこのプロジェクトに結び付きます。",
     existingLinkedFolderHint: "{path} にあった指示です。保存するとこのプロジェクトに結び付きます。",
-    changedExternally: "AGENTS.md がこの画面の外で変更されたため、上書きせずに保存を止めました。編集画面を開き直してください。",
+    changedExternally: "AGENTS.md がこの画面の外で変更されたため、何も保存していません。書いた文はこの画面に残っています。コピーしてから開き直すと、最新の内容を見られます。",
+    readFailed: "AI への指示を読み込めませんでした。ここで保存しても、指示は元のまま残ります。開き直すと、もう一度読み込みます。",
   },
   // LEV-422: 会話でわかったことを、プロジェクトの MEMORY.md に足す。
   projectMemory: {
@@ -1872,6 +1900,7 @@ export const ja = {
     noteGone: "このノートはもうありません。",
     gone: "この会話はもう見つかりません（ファイルかフォルダがありません）。",
     startFailed: "会話を始められませんでした: {error}",
+    notStartedAnew: "タスクをもう一度始められなかったので、書いた文は送っていません。",
     you: "自分",
     copy: "コピー",
     copied: "コピーしました",
@@ -1887,6 +1916,7 @@ export const ja = {
     stop: "停止",
     sendLater: "あとで送る",
     sendNow: "今すぐ送る",
+    held: "未送信",
     edit: "編集",
     remove: "外す",
     add: "追加",
@@ -2042,7 +2072,6 @@ export const ja = {
     memo: {
       agents: "進め方と、守ること",
       gone: "Bot が削除されているため、メモは保存していません。",
-      changed: "ほかの場所でノートが変わっていたため、書いた内容は「{path}」に保存しました。",
       failed: "ノートを保存できませんでした。",
       memory: "この Bot が覚えていること。夜の記憶の整理で書き直します",
       open: "ノートを開く",
@@ -2080,7 +2109,6 @@ export const ja = {
       none: "Bot を動かすパソコンが決まっていません。",
     },
     runs: "前回の実行",
-    runsToday: "今日の実行 {count} / {limit} 回",
     saveFailed: "保存できませんでした。",
     schedule: {
       add: "スケジュールを追加",

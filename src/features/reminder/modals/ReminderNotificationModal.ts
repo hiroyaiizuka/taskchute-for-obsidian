@@ -90,7 +90,9 @@ export class ReminderNotificationModal extends Modal {
     });
     createElCompat(contentEl, 'p', {
       cls: 'modal-description',
-      text: this.tv('startingSoon', 'Starting soon ({time})', { time: this.scheduledTime }),
+      text: this.scheduledTime
+        ? this.tv('startingSoon', 'Starting soon ({time})', { time: this.scheduledTime })
+        : this.tv('startingSoonNoTime', 'Starting soon'),
     });
 
     createModalFooter(contentEl, [
