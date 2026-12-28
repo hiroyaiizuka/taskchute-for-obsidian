@@ -7,7 +7,7 @@ permissions:
 jobs:
   compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 27
+    timeout-minutes: 40
     env:
       BASE: 84e70becc0a035c12aa0a2691f263ad2234864a6
       PREVIOUS: a37f920b82bdfc7e3c48b411bba70a86d352bf09
