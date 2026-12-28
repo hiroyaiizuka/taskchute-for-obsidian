@@ -35,17 +35,30 @@ saved, and on no other. It is not a required check. It holds the version and che
 
 ## Resume an interrupted save
 
+Use only a throwaway vault as described under [Launch in verify](../verify/SKILL.md#launch).
 Check both ways to resume. Neither proves the other.
 
 - **Same window.** Toggle the plugin or resume the conversation without reloading. Pending writes
-  can finish. The window keeps track of who holds the proposal. The replay uses `disk.reload()`.
+  can finish. The window keeps track of who holds the proposal. In the replay, `disk.reload()`
+  keeps the same code loaded. The separate test in `proposal-reload.test.ts` loads a second copy.
 - **Fresh start.** Reload the window or quit and reopen Obsidian. Only the files survive.
   Pending writes never finish. The replay uses `disk.restart()`.
 
-For each, try both orders. First let the conversation save the proposal, then choose what to
-save from the list of leftover proposals. Repeat with the list first and the conversation second.
-Wait for the first to release the proposal before the second starts. The list cannot offer a
-proposal while the conversation holds it.
+For each way to resume, try both orders. Interrupt the first save and report where you stopped it.
+Leave a task unsaved. Saving everything removes the proposal file. The list cannot offer the
+proposal while the conversation holds it. If the conversation is still open, end it first.
+Wait for the first writer to release the proposal. Before the next save, check which notes the
+first writer created. If it created none, mark the case as unverified.
+
+- **Conversation first.** After the interruption, select a remaining task from the list of
+  leftover proposals and save it. If the list creates no note for it, mark this case as unverified.
+- **List first.** Leave one task unchecked when you save from the list. Reopen the conversation
+  and ask the AI to send the proposal again with one new task. If the new task has no note,
+  mark this case as unverified. Reopening alone skips the old proposal. Sending it unchanged
+  skips the unchecked task.
+
+The replay selects all offered items. When it resends after an interruption, it sends the same
+proposal. It does not check that the conversation wrote anything after the list.
 
 After the second save in each case, count the task notes on disk and read back `.written.json`.
 Check for one note and one matching entry per task. Counting notes cannot tell you whether the
@@ -54,7 +67,7 @@ repeated tasks but does not compare the final record. Check it separately.
 
 Report all four cases separately. Mark any case you skipped as unverified. If a window reload
 or restart repeats a task made before the plugin could record it, report the "Known gap" below.
-Never count that gap, a skipped case or anything under "Not covered" as a pass.
+Never count that gap or a skipped case as a pass. A pass proves nothing under "Not covered".
 
 ## When it fails
 
