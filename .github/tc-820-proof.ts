@@ -253,6 +253,7 @@ if (after) {
     await send(page, "Current outline")
     const input = pane.locator(".ai-chat__input")
     const toggle = pane.locator(".ai-chat__toggle-list")
+    await expect(input).toHaveValue("")
     for (const [kind, title] of [["run", "Current outline"], ["session", "Earlier outline"]]) {
       await history(page)
       const row = pane.locator(".ai-chat__row[data-" + kind + "]:visible .ai-chat__row-self", { hasText: title }).first()
@@ -262,12 +263,28 @@ if (after) {
       await expect(row).toBeFocused()
       await sample(pane, "row-" + kind)
       await expect(row).toBeFocused()
+      const events = await pane.evaluateHandle(root => {
+        const trace: string[] = []
+        const record = (event: Event) => {
+          trace.push([event.type, (event.target as Element).tagName, (event as InputEvent).inputType,
+            event.isTrusted, event.defaultPrevented].join(" "))
+        }
+        for (const type of ["keydown", "focusin", "beforeinput", "input", "keyup"]) {
+          root.addEventListener(type, record, { once: true })
+        }
+        return trace
+      })
       await page.keyboard.press("Enter")
       await expect(pane.locator(".ai-chat__list")).toBeHidden()
       await expect(pane.locator(".ai-chat__user-text")).toHaveText(title)
       await expect(input).toBeFocused()
+      const afterEnter = await input.inputValue()
+      const trace = await events.jsonValue()
       await page.keyboard.type("Next lesson")
-      await expect(input).toHaveValue("Next lesson")
+      const afterTyping = await input.inputValue()
+      save("enter-" + kind, { trace, afterEnter, afterTyping })
+      expect.soft(afterEnter, kind + " after Enter").toBe("")
+      expect.soft(afterTyping, kind + " after typing").toBe("Next lesson")
       expect((await sample(pane, "focus-" + kind)).closed).toBe(true)
       await page.keyboard.press("Control+a")
       await page.keyboard.press("Backspace")
