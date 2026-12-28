@@ -60,6 +60,31 @@ test("drag and keyboard moves persist across renaming and reopening, while searc
   const { page } = obsidian
   const groups = await openLists(page, home!)
   const handle = grip(page, "Podcast")
+  page.on("pageerror", error => console.log("TRACE exception", error.message, error.stack?.slice(0, 400)))
+  page.on("console", msg => {
+    if (msg.text().startsWith("TRACE") || msg.type() === "error") console.log(msg.text().slice(0, 550))
+  })
+  await handle.evaluate((el) => {
+    const parent = el.closest(".bot-view__rows")!
+    const row = el.closest(".bot-view__row")!
+    const log = (event: string) => {
+      const now = parent.querySelector('[data-project="Projects/Podcast.md"]')
+      console.log("TRACE", Math.round(performance.now()), event, "original", el.isConnected, row.className, "current", now?.className, "same", row === now)
+    }
+    log("start")
+    new MutationObserver(() => log("children changed")).observe(parent,{childList:true})
+    new MutationObserver(() => log("original class")).observe(row,{attributes:true,attributeFilter:["class"]})
+    for (const type of ["pointerdown","gotpointercapture","lostpointercapture","pointermove","pointerup","pointercancel","touchstart","touchend","touchcancel","contextmenu"]) {
+      document.addEventListener(type, (event) => {
+        const e = event as PointerEvent
+        const hit = document.elementFromPoint(e.clientX || 0, e.clientY || 0)
+        log([type,e.pointerType,e.isPrimary,e.button,e.clientX,e.clientY,(e.target as Element)?.tagName,(e.target as Element)?.closest("button")?.className,"hit",hit?.closest("button")?.className,hit?.closest("[data-project]")?.getAttribute("data-project")].join(" "))
+        if (e.type === "pointerdown") {
+          for (const ms of [0,100,350,450,600]) window.setTimeout(()=>log("post-down "+ms+" capture "+el.hasPointerCapture(e.pointerId)),ms)
+        }
+      },true)
+    }
+  })
   await handle.hover()
   await expect(handle).toHaveCSS("opacity", "1")
   const frame = (n: number) => page.screenshot({ path: info.outputPath(`move-${n}.png`) })
@@ -137,6 +162,31 @@ test("a phone grip needs a long press and then moves the project", async ({ obsi
   await openTaskChute(page)
   await page.locator('.taskchute-view-root [data-screen="bots"]').click()
   const handle = grip(page, "Podcast")
+  page.on("pageerror", error => console.log("TRACE exception", error.message, error.stack?.slice(0, 400)))
+  page.on("console", msg => {
+    if (msg.text().startsWith("TRACE") || msg.type() === "error") console.log(msg.text().slice(0, 550))
+  })
+  await handle.evaluate((el) => {
+    const parent = el.closest(".bot-view__rows")!
+    const row = el.closest(".bot-view__row")!
+    const log = (event: string) => {
+      const now = parent.querySelector('[data-project="Projects/Podcast.md"]')
+      console.log("TRACE", Math.round(performance.now()), event, "original", el.isConnected, row.className, "current", now?.className, "same", row === now)
+    }
+    log("start")
+    new MutationObserver(() => log("children changed")).observe(parent,{childList:true})
+    new MutationObserver(() => log("original class")).observe(row,{attributes:true,attributeFilter:["class"]})
+    for (const type of ["pointerdown","gotpointercapture","lostpointercapture","pointermove","pointerup","pointercancel","touchstart","touchend","touchcancel","contextmenu"]) {
+      document.addEventListener(type, (event) => {
+        const e = event as PointerEvent
+        const hit = document.elementFromPoint(e.clientX || 0, e.clientY || 0)
+        log([type,e.pointerType,e.isPrimary,e.button,e.clientX,e.clientY,(e.target as Element)?.tagName,(e.target as Element)?.closest("button")?.className,"hit",hit?.closest("button")?.className,hit?.closest("[data-project]")?.getAttribute("data-project")].join(" "))
+        if (e.type === "pointerdown") {
+          for (const ms of [0,100,350,450,600]) window.setTimeout(()=>log("post-down "+ms+" capture "+el.hasPointerCapture(e.pointerId)),ms)
+        }
+      },true)
+    }
+  })
   await expect(handle).toHaveCSS("opacity", "1")
   await handle.click({ trial: true })
   const from = await center(handle)

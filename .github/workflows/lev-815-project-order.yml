@@ -12,10 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - version: before
-            ref: 5b4cbebff9ef32ae7df50e613bd31f65f943b010
-          - version: after
-            ref: 8eddef1755c0c968517f807d970f79bf33b8c5bc
+          - version: trace
+            ref: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -44,7 +42,7 @@ jobs:
           TASKCHUTE_E2E_SKIP_BUILD: "1"
         run: |
           spec=specs/projects/order-projects.spec.ts
-          args=("$spec" --reporter=list)
+          args=("$spec" --reporter=list -g 'drag and keyboard|a phone grip')
           if [[ "$VERSION" == before ]]; then
             cp "tmp/current/tests/e2e/$spec" "tests/e2e/$spec"
             args+=(-g 'opening the lists keeps pins')
