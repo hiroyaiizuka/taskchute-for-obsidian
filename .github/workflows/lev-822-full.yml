@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 env:
-  SUBJECT: 0d72049d2d358b92ef556bbd0f5c22cf206e0946
+  SUBJECT: 05e6614fde940953c6ecb968bbac67ba0e31f7da
   TZ: Asia/Tokyo
 jobs:
   full:
