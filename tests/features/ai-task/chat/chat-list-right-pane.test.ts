@@ -251,12 +251,60 @@ async function showTemporaryList(): Promise<void> {
   expectListOnly()
 }
 
-function chooseRow(selector: string): void {
-  const row = element(`${selector} .ai-chat__row-self`)
-  row.focus()
-  expect(document.activeElement).toBe(row)
-  row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+function press(target: HTMLElement, key: string): KeyboardEvent {
+  target.focus()
+  expect(document.activeElement).toBe(target)
+  const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+  target.dispatchEvent(event)
+  return event
 }
+
+function chooseRow(selector: string): KeyboardEvent {
+  return press(element(`${selector} .ai-chat__row-self`), 'Enter')
+}
+
+function searchField(): HTMLInputElement {
+  const search = element('.ai-chat__list-search')
+  search.classList.remove('is-hidden')
+  return search.createEl('input', { attr: { type: 'search' } })
+}
+
+test('only Enter on the row itself cancels the default action before typing in the chat', async () => {
+  await showTemporaryList()
+  expect(press(searchField(), 'Enter').defaultPrevented).toBe(false)
+  expect(press(element('[data-run="report"] .ai-chat__row-actions button'), 'Enter').defaultPrevented).toBe(false)
+  expect(press(element('[data-run="report"] .ai-chat__row-self'), 'ArrowDown').defaultPrevented).toBe(false)
+  expectListOnly()
+  const enter = chooseRow('[data-run="report"]')
+  expect(document.activeElement).toBe(pane.input)
+  expect(enter.defaultPrevented).toBe(true)
+})
+
+test('finishing a past chat while searching moves focus to the list toggle, not the chat input', async () => {
+  await showTemporaryList()
+  const finish = pane.waits.hold('earlier')
+  chooseRow('[data-session="earlier"]')
+  const search = searchField()
+  search.focus()
+  search.value = 'another chat'
+  await finish()
+  expectChatOnly()
+  expect(document.activeElement).toBe(toggle())
+  expect(pane.input.value).toBe('')
+  toggle().click()
+  expect(search.value).toBe('another chat')
+})
+
+test('Enter on an ended chat without a session focuses the list toggle when the composer is hidden', async () => {
+  Object.assign(pane.addRun('stopped'), { phase: { kind: 'ended' }, sessionId: undefined, isAlive: false })
+  pane.runs.get('stopped')!.status = 'interrupted'
+  await showTemporaryList()
+  chooseRow('[data-run="stopped"]')
+  await settle()
+  expectChatOnly()
+  expect(pane.input.closest('.ai-chat__composer.is-hidden')).not.toBeNull()
+  expect(document.activeElement).toBe(toggle())
+})
 
 test.each(['[data-run="report"]', '[data-session="earlier"]'])('Enter on %s moves focus to the chat when the list disappears', async (selector) => {
   await showTemporaryList()
