@@ -111,19 +111,31 @@ test.describe("no previous project posts", () => {
   }
   test.use({ seedVault: { [project]: note, [settings]: JSON.stringify(previous) } })
 
-  test("an unset switch stays off across a restart without a settings write", async ({ obsidian }) => {
-    for (const restart of [false, true]) {
-      if (restart) await obsidian.reopen()
-      const { page, vaultDir } = obsidian
+  test("an unset switch stays off across a plugin reload without a settings write", async ({ obsidian }) => {
+    const { page, vaultDir } = obsidian
+    const check = async () => {
       await expect.poll(() => page.evaluate((id) => {
         const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
-        return plugin.settings.projectCommentsEnabled
-      }, PLUGIN_ID)).toBe(false)
+        const { projectCommentsEnabled, dayCommentsEnabled, defaultReminderMinutes } = plugin.settings
+        return { projectCommentsEnabled, dayCommentsEnabled, defaultReminderMinutes }
+      }, PLUGIN_ID)).toEqual({ projectCommentsEnabled: false, dayCommentsEnabled: true, defaultReminderMinutes: 37 })
       await openProject(page)
       await expect(page.locator(button)).toHaveJSProperty("hidden", true)
-      expect(await readJsonFile(path.join(vaultDir, settings))).toEqual(previous)
+      expect(fs.readFileSync(path.join(vaultDir, settings), "utf8")).toBe(JSON.stringify(previous))
       expect(fs.readFileSync(path.join(vaultDir, project), "utf8")).toBe(note)
     }
+    await check()
+    const reloaded = await page.evaluate(async (id) => {
+      window.app.workspace.detachLeavesOfType("taskchute-project")
+      window.app.workspace.detachLeavesOfType("taskchute-view")
+      const plugins = window.app.plugins as typeof window.app.plugins & { enablePlugin(id: string): Promise<void> }
+      const original = plugins.plugins[id]
+      await plugins.disablePlugin(id)
+      await plugins.enablePlugin(id)
+      return !!plugins.plugins[id] && plugins.plugins[id] !== original
+    }, PLUGIN_ID)
+    expect(reloaded).toBe(true)
+    await check()
   })
 })
 
