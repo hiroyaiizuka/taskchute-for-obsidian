@@ -1,0 +1,25 @@
+const fs = require("node:fs")
+const path = require("node:path")
+module.exports = class {
+  rows = []
+  errors = 0
+  onError() { this.errors++ }
+  onTestEnd(test,result) {
+    const row = {
+      line:test.location.line, worker:result.workerIndex, status:result.status, retry:result.retry,
+      errors:result.errors.map(e=>({
+        illegal:(e.message?.match(/illegal access/gi) || []).length,
+        fixture:e.message?.includes("console errors / uncaught exceptions in Obsidian") || false,
+        line:e.location?.line,
+      })),
+    }
+    if (result.status !== "passed") {
+      row.diagnostic = result.stderr.map(s=>s.toString().trim()).filter(s=>/^diag [a-z0-9_:#= ]+$/.test(s))
+    }
+    this.rows.push(row)
+  }
+  onEnd(result) {
+    fs.writeFileSync(path.join(process.env.TC_EVIDENCE,"results.json"),
+      JSON.stringify({status:result.status,errors:this.errors,rows:this.rows},null,2))
+  }
+}
