@@ -320,6 +320,57 @@ describe.each(['before', 'after'])('editing %s discarded saves finish', when => 
   })
 })
 
+describe.each(['before', 'after'])('editing %s the older save ends after seeing 40', when => {
+  async function discardQueuedEdit() {
+    const s = await editor()
+    s.delay('after')
+    await s.edit('50 students', 'successLine')
+    await s.edit('60 students', 'successLine')
+    await s.finishFirst()
+    s.check('S', 60, 0, false, note('S', 50))
+    s.sync(40)
+    await s.revisit()
+    await s.discard()
+    s.check('S', 40)
+    if (when === 'after') await s.drain()
+    expect(s.area('successLine').value).toBe('40 students')
+    return s
+  }
+
+  test.each([35, 50])('save %i in one edit', async typed => {
+    const s = await discardQueuedEdit()
+    await s.edit(typed + ' students', 'successLine')
+    await s.drain()
+    s.check('S', typed)
+    await s.close()
+  })
+
+  test.each([45, 50])('keep the unseen %i and the new input', async synced => {
+    const s = await discardQueuedEdit()
+    s.sync(synced)
+    await s.edit('35 students', 'successLine')
+    await s.drain()
+    s.check('S', 35, 1, true, note('S', synced))
+    await s.close()
+  })
+})
+
+test('follow a prepared 50 after reopening even when an earlier save also wrote 50', async () => {
+  const s = await editor()
+  await s.edit('50 students', 'successLine')
+  s.check('S', 50)
+  await s.edit('40 students', 'successLine')
+  s.check('S', 40)
+  s.delay('after')
+  await s.edit('50 students', 'successLine')
+  await s.revisit()
+  s.check('S', 50, 0, true, note('S', 40))
+  await s.edit('35 students', 'successLine')
+  await s.drain()
+  s.check('S', 35)
+  await s.close()
+})
+
 test('an edit made immediately after discard follows an already prepared write', async () => {
   const s = await editor()
   s.delay('after')
