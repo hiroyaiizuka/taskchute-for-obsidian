@@ -205,8 +205,8 @@ export class IssueRepository {
   }
 
   /** See {@link trashIssues}. */
-  trash(files: readonly TFile[]): Promise<IssueTrashBackup> {
-    return trashIssues(this.app, this.folder, files)
+  trash(files: readonly TFile[], taskFolder: string): Promise<IssueTrashBackup> {
+    return trashIssues(this.app, { issues: this.folder, tasks: taskFolder }, files)
   }
 
   /** See {@link restoreIssues}. */

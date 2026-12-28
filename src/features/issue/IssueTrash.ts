@@ -9,7 +9,9 @@ import { parseFrontmatterFromContent, readTaskFrontmatter } from '@/utils/taskFr
 import { isFileInFolder, listFilesInFolder } from '@/utils/vaultFiles'
 import { readWikilinkPath } from '@/utils/wikilink'
 import { ISSUE_PARENT_KEY, readIssueFields, TASK_ISSUE_KEY } from './IssueConfig'
-import { createNumbered, folderOf, linkTo, readFreshFields, resolveLink, type IssueApp } from './IssueNoteFiles'
+import { createNumbered, folderOf, inTurn, linkTo, resolveLink, type IssueApp } from './IssueNoteFiles'
+import { readFreshTree } from './IssueNoteReader'
+import { ancestors, type IssueNode } from './IssueTreeModel'
 
 export interface TrashedIssue {
   path: string
@@ -46,7 +48,7 @@ export interface IssueRestoreResult {
 export class IssueHasChildrenError extends Error {
   readonly name = 'IssueHasChildrenError'
 
-  constructor(readonly children: readonly TFile[]) {
+  constructor(readonly childPaths: readonly string[]) {
     super('An issue with notes under it cannot be trashed without them')
   }
 }
@@ -63,41 +65,35 @@ export class IssueTrashError extends Error {
   }
 }
 
-/** The last trash or restore of each vault, whichever repository started it. */
-const turns = new WeakMap<object, Promise<unknown>>()
-
-/** Runs one at a time: a second press waits, and then finds the work of the first done. */
-function inTurn<T>(app: IssueApp, work: () => Promise<T>): Promise<T> {
-  const turn = (turns.get(app.vault) ?? Promise.resolve()).then(work, work)
-  turns.set(app.vault, turn)
-  return turn
-}
-
 /**
  * Trashes the notes given and no others, the lower ones first. Refuses, with
- * nothing written, when a note that is not given is under one of the issues.
- * Throws {@link IssueTrashError} when it stops partway.
+ * nothing written, when a note that is not given is under one of them in the
+ * tree: give what `subtree` lists. Throws {@link IssueTrashError} when it
+ * stops partway.
  */
-export function trashIssues(app: IssueApp, folder: string, files: readonly TFile[]): Promise<IssueTrashBackup> {
+export function trashIssues(
+  app: IssueApp,
+  folders: { issues: string; tasks: string },
+  files: readonly TFile[],
+): Promise<IssueTrashBackup> {
   return inTurn(app, async () => {
-    const given = new Set(files)
-    const notes = new Map<TFile, { isIssue: boolean; parent: TFile | null }>()
-    for (const file of listFilesInFolder(app, folder, { markdownOnly: true })) {
-      const fields = await readFreshFields(app, file)
-      notes.set(file, { isIssue: fields.type === 'question', parent: resolveLink(app, fields.parentLink, file.path) })
+    const { byPath } = await readFreshTree(app, folders.issues)
+    const given = new Map<IssueNode, TFile>()
+    for (const file of files) {
+      const node = byPath.get(file.path)
+      if (!node || app.vault.getAbstractFileByPath(file.path) !== file) {
+        throw new Error(`Not an issue or hypothesis note: ${file.path}`)
+      }
+      given.set(node, file)
     }
-    for (const file of given) {
-      if (!notes.has(file)) throw new Error(`Not an issue or hypothesis note: ${file.path}`)
-    }
-    const left = [...notes].filter(
-      ([file, { parent }]) => !given.has(file) && parent !== null && given.has(parent) && notes.get(parent)?.isIssue,
-    )
-    if (left.length > 0) throw new IssueHasChildrenError(left.map(([file]) => file))
+    const left = [...given.keys()].flatMap((node) => node.children).filter((child) => !given.has(child))
+    if (left.length > 0) throw new IssueHasChildrenError(left.map(({ issue }) => issue.path))
 
-    const tasks = await findTasks(app, folder, given)
+    const tasks = await findTasks(app, folders, new Set(files))
+    const lowestFirst = [...given].sort(([left], [right]) => ancestors(right).length - ancestors(left).length)
     const backup: IssueTrashBackup = { issues: [], tasks: [] }
     try {
-      for (const file of lowestFirst(given, (each) => notes.get(each)?.parent ?? null)) {
+      for (const [, file] of lowestFirst) {
         for (const task of tasks.get(file) ?? []) await unlinkTask(app, task, file, backup)
         await trashNote(app, file, backup)
       }
@@ -108,25 +104,29 @@ export function trashIssues(app: IssueApp, folder: string, files: readonly TFile
   })
 }
 
-function lowestFirst(files: ReadonlySet<TFile>, parentOf: (file: TFile) => TFile | null): TFile[] {
-  const depth = (file: TFile): number => {
-    // A loop written by hand ends the walk.
-    const above = new Set([file])
-    for (let at = parentOf(file); at && files.has(at) && !above.has(at); at = parentOf(at)) above.add(at)
-    return above.size
-  }
-  return [...files].sort((left, right) => depth(right) - depth(left))
-}
-
 function linkedIssue(app: IssueApp, task: TFile, frontmatter: Record<string, unknown> | undefined): TFile | null {
   return resolveLink(app, readWikilinkPath(frontmatter?.[TASK_ISSUE_KEY]), task.path)
 }
 
-/** Read from every note, not from the link index, which has no plain paths. */
-async function findTasks(app: IssueApp, folder: string, issues: ReadonlySet<TFile>): Promise<Map<TFile, TFile[]>> {
+/**
+ * The tasks of each issue: those in the task folder, and notes elsewhere that
+ * Obsidian's link index has. Not found, and left as it is: a note outside the
+ * task folder whose `issue` is a plain path, which the index does not have.
+ */
+async function findTasks(
+  app: IssueApp,
+  folders: { issues: string; tasks: string },
+  issues: ReadonlySet<TFile>,
+): Promise<Map<TFile, TFile[]>> {
+  const candidates = new Set(listFilesInFolder(app, folders.tasks, { markdownOnly: true }))
+  for (const [path, targets] of Object.entries(app.metadataCache.resolvedLinks)) {
+    if (![...issues].some((issue) => targets[issue.path])) continue
+    const note = app.vault.getAbstractFileByPath(path)
+    if (note instanceof TFile) candidates.add(note)
+  }
   const found = new Map<TFile, TFile[]>()
-  for (const task of app.vault.getMarkdownFiles()) {
-    if (isFileInFolder(task, folder)) continue
+  for (const task of candidates) {
+    if (isFileInFolder(task, folders.issues)) continue
     const cache = app.metadataCache.getFileCache(task)
     const issue = linkedIssue(app, task, cache ? cache.frontmatter : await readTaskFrontmatter(app, task))
     if (issue && issues.has(issue)) found.set(issue, [...(found.get(issue) ?? []), task])

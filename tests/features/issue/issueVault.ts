@@ -25,7 +25,6 @@ export class IssueVault {
     vault: {
       adapter: { exists: async (path: string) => this.onDisk(path) !== undefined || this.entries.get(path) instanceof TFolder },
       getAbstractFileByPath: (path: string) => this.entries.get(path) ?? null,
-      getMarkdownFiles: () => this.files().filter((file) => file.extension === 'md'),
       read: async (file: TFile) => this.during('read', file.path, () => this.text(file.path)),
       create: async (path: string, text: string) =>
         this.during('create', path, () => {
@@ -48,6 +47,7 @@ export class IssueVault {
     metadataCache: {
       getFileCache: (file: TFile) => (this.indexed.has(file.path) ? { frontmatter: this.indexed.get(file.path) } : null),
       getFirstLinkpathDest: (link: string) => this.resolve(link),
+      resolvedLinks: {} as Record<string, Record<string, number>>,
       fileToLinktext: (file: TFile) =>
         this.files().filter((other) => other.basename === file.basename).length > 1
           ? file.path.replace(/\.md$/, '')
@@ -76,8 +76,25 @@ export class IssueVault {
     },
   } as unknown as App
 
+  /** Of the fields as indexed: a plain path is no link to Obsidian. */
+  private links(): Record<string, Record<string, number>> {
+    return Object.fromEntries(
+      [...this.indexed].map(([path, fields]) => [
+        path,
+        Object.fromEntries(
+          Object.values(fields ?? {})
+            .map((value) => (typeof value === 'string' ? /^\[\[([^\]|]+)/.exec(value)?.[1] : undefined))
+            .map((link) => (link ? this.resolve(link)?.path : undefined))
+            .filter((target) => target !== undefined)
+            .map((target) => [target, 1]),
+        ),
+      ]),
+    )
+  }
+
   constructor(notes: Record<string, string> = {}) {
     for (const [path, text] of Object.entries(notes)) this.add(path, text)
+    Object.defineProperty(this.app.metadataCache, 'resolvedLinks', { get: () => this.links() })
   }
 
   /** Puts a note there, as another app or a person would. */

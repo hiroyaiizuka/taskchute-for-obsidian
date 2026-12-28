@@ -10,6 +10,16 @@ export async function readFreshFields(app: IssueApp, file: TFile): Promise<Issue
   return readIssueFields(parseFrontmatterFromContent(await app.vault.read(file)))
 }
 
+/** The last piece of work of each vault that writes to several notes, whichever repository started it. */
+const turns = new WeakMap<object, Promise<unknown>>()
+
+/** Runs one at a time: a second press waits, and then finds the work of the first done. */
+export function inTurn<T>(app: IssueApp, work: () => Promise<T>): Promise<T> {
+  const turn = (turns.get(app.vault) ?? Promise.resolve()).then(work, work)
+  turns.set(app.vault, turn)
+  return turn
+}
+
 export function resolveLink(app: IssueApp, link: string | null, sourcePath: string): TFile | null {
   const file = link ? app.metadataCache.getFirstLinkpathDest(link, sourcePath) : null
   return file instanceof TFile ? file : null
