@@ -1,0 +1,231 @@
+name: LEV-763 on release 3.2.0
+# The change of #532 merged with release/3.2.0 at 46eedb09 (#535 included), at
+# fixed commits: what a pull request is checked with, every spec once in a real
+# Obsidian with a stand-in for the AI, the new test without the change, and the
+# next day of a chat that did not start. Lives on ci/lev-763-release-320 only.
+on:
+  push:
+    branches: [ci/lev-763-release-320]
+    paths: [.github/workflows/lev-763-release-320.yml]
+permissions:
+  contents: read
+concurrency:
+  group: lev-763-release-320
+  cancel-in-progress: false
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [typecheck, "test:unit", "test:integration", lint]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 594279f4849f784514d2597eede3080dbadffbae
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Run
+        shell: bash
+        env:
+          CHECK: ${{ matrix.check }}
+        run: |
+          set -euo pipefail
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          mkdir -p proof
+          git rev-parse HEAD | tee proof/head.txt
+          case "$CHECK" in
+            test:unit) npm run test:unit -- --json --outputFile=proof/unit.json ;;
+            test:integration)
+              for binary in /bin/ps /bin/sh /bin/stty /usr/bin/script /usr/bin/env /usr/bin/python3 /usr/bin/yes /usr/bin/tail; do
+                test -x "$binary" || { echo "::error::missing $binary"; exit 1; }
+              done
+              TASKCHUTE_TEST_REQUIRE_BINARIES=1 npm run test:integration ;;
+            lint)
+              npm run lint
+              npm run build
+              npm run review:obsidian ;;
+            typecheck) npm run typecheck ;;
+          esac
+      - name: Name the artifact
+        if: always()
+        id: name
+        shell: bash
+        env:
+          CHECK: ${{ matrix.check }}
+        run: echo "name=check-${CHECK//:/-}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ${{ steps.name.outputs.name }}
+          path: proof/
+          retention-days: 30
+
+  # What proposals.yml does for a change to resumeSessionTask.ts.
+  proposal-save:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 594279f4849f784514d2597eede3080dbadffbae
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - name: Get TLC
+        run: |
+          curl -fsSL --retry 2 -o "$RUNNER_TEMP/tla2tools.jar" \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c -
+      - name: Check the model and the code, with and without faults
+        run: TLA2TOOLS="$RUNNER_TEMP/tla2tools.jar" node .claude/skills/proposal-inbox/check.mjs
+
+  next-day:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TZ: Asia/Tokyo
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 594279f4849f784514d2597eede3080dbadffbae
+          persist-credentials: false
+      # The same merge without the change: Stop while the AI starts is not counted.
+      - uses: actions/checkout@v7
+        with:
+          ref: 3be14303632df1774c492f7059cd7b3ee169720b
+          path: before
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: branch
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run
+        shell: bash
+        env:
+          NEW_TEST_FILE: tests/features/ai-task/ai-timer-outlives-obsidian.test.ts
+          NEW_TEST: Stop during startup keeps yesterday
+        run: |
+          set -euo pipefail
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          mkdir -p proof
+          # Outside the checkout, or Jest finds the tests of all three.
+          cp -r branch/ci-proof "$RUNNER_TEMP/ci-proof"
+          cp -r before "$RUNNER_TEMP/before"
+          rm -rf branch before
+          ln -s "$PWD/node_modules" "$RUNNER_TEMP/before/node_modules"
+          git rev-parse HEAD | tee proof/head.txt
+          git -C "$RUNNER_TEMP/before" rev-parse HEAD | tee proof/before.txt
+          failed=""
+
+          # The new test: it has to fail without the change, and pass with it.
+          cp "$NEW_TEST_FILE" "$RUNNER_TEMP/before/$NEW_TEST_FILE"
+          (cd "$RUNNER_TEMP/before" && npx jest "$NEW_TEST_FILE" -t "$NEW_TEST" --json --outputFile="$OLDPWD/proof/new-test-before.json") > proof/new-test-before.log 2>&1 || true
+          npx jest "$NEW_TEST_FILE" -t "$NEW_TEST" --json --outputFile=proof/new-test-after.json > proof/new-test-after.log 2>&1 || failed="$failed new-test"
+          cat proof/new-test-before.log
+          node -e '
+            const count = (file) => { const { numPassedTests: passed, numFailedTests: failed, testResults } = JSON.parse(require("node:fs").readFileSync(file, "utf8")); return { passed, failed, loaded: testResults.every(({ assertionResults }) => assertionResults.length > 0) } }
+            const before = count("proof/new-test-before.json"), after = count("proof/new-test-after.json")
+            console.log(JSON.stringify({ before, after }))
+            if (before.failed !== 1 || before.passed !== 0 || !before.loaded || after.failed !== 0 || after.passed !== 1) process.exit(1)
+          ' || failed="$failed new-test-counts"
+
+          cp "$RUNNER_TEMP/ci-proof/stuck-chat-next-day.test.ts" tests/features/ai-task/
+          STUCK_ROWS="$PWD/proof/rows.jsonl" npx jest tests/features/ai-task/stuck-chat-next-day.test.ts --verbose > proof/orders.log 2>&1 || failed="$failed orders"
+          tail -60 proof/orders.log
+
+          cp "$RUNNER_TEMP/ci-proof/stuck-chat-next-day.spec.ts" tests/e2e/specs/ai-pane/
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          npm run build
+          TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e -- specs/ai-pane/stuck-chat-next-day.spec.ts 2>&1 | tee proof/e2e.log || failed="$failed e2e"
+          cp -r e2e-results/report proof/report || true
+          echo "failed:$failed" | tee proof/failed.txt
+          [ -z "$failed" ]
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: next-day
+          path: proof/
+          retention-days: 30
+          if-no-files-found: error
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      TZ: Asia/Tokyo
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 594279f4849f784514d2597eede3080dbadffbae
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run every spec once
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          mkdir -p proof
+          git rev-parse HEAD | tee proof/head.txt
+          npm run build
+          TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e -- --shard="$SHARD/4" 2>&1 | tee proof/e2e.log
+      - name: Keep what failed
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p proof
+          cp -r e2e-results/output proof/output || true
+          cp -r e2e-results/report proof/report || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: every-spec-${{ matrix.shard }}
+          path: proof/
+          retention-days: 30
+          if-no-files-found: error
