@@ -16,13 +16,13 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-      - run: npm ci
+      - run: npm ci --no-audit --no-fund
       - run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth xdotool ffmpeg fonts-noto-cjk libnss3 libasound2t64
       - name: Build both revisions
         run: |
-          git diff --exit-code 61a91831b3a6ae3406f349106a1b40305e87df6c HEAD -- src tests styles.css manifest.json
+          git diff --exit-code 17a589cf1e89bd6d9c79c8230f800616f505c419 HEAD -- src tests styles.css manifest.json
           mkdir -p tmp/base evidence
           git archive 56e1397dbe90a1f9bd9ecf46af8be2b79dfd4168 | tar -x -C tmp/base
           ln -s "$PWD/node_modules" tmp/base/node_modules
@@ -57,6 +57,9 @@ jobs:
           TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/base" SIDE=before run_selected 1 specs/app/lev822.capture.spec.ts || result=1
           SIDE=after run_selected 1 specs/app/lev822.capture.spec.ts || result=1
           run_selected 3 specs/projects/project-comments.spec.ts || result=1
+          if [[ "$result" == 1 ]]; then
+            find e2e-results/output -name "test-failed-*.png" -exec cp --parents {} evidence/ \;
+          fi
           run_selected 2 specs/projects/project-screen.spec.ts specs/today/write-comments.spec.ts -g "round button opens the comments|day's comments button is off" || result=1
           exit "$result"
       - uses: actions/upload-artifact@v7
@@ -66,5 +69,6 @@ jobs:
           path: |
             evidence/*.png
             evidence/*.mp4
+            evidence/e2e-results/**/*.png
           if-no-files-found: error
           retention-days: 14

@@ -13,13 +13,23 @@ const button = ".project-screen-frame > .taskchute-day-comments-button"
 const panel = ".project-screen-frame > .taskchute-day-comments-window"
 
 async function change(page: Page, key: "projectCommentsEnabled" | "dayCommentsEnabled", value: boolean) {
-  await page.evaluate(async ([id, name, enabled]) => {
-    const { setting } = window.app
-    setting.open()
-    setting.openTabById(id)
-    await (setting.activeTab as unknown as { setControlValue(key: string, value: boolean): Promise<void> }).setControlValue(name, enabled)
-    setting.close()
-  }, [PLUGIN_ID, key, value] as const)
+  const popout = page.context().waitForEvent("page", { timeout: 3000 }).catch(() => null)
+  await page.evaluate((id) => {
+    window.app.setting.open()
+    window.app.setting.openTabById(id)
+  }, PLUGIN_ID)
+  const preferences = (await popout) ?? page
+  await preferences.waitForLoadState()
+  const row = (name: string) => preferences.locator(".setting-item").filter({ has: preferences.getByText(name, { exact: true }) })
+  await row("Advanced settings").click()
+  const name = key === "dayCommentsEnabled" ? "Comments for the day" : "Show comments in the project list"
+  await row(name).locator(".checkbox-container").click()
+  await expect.poll(() => page.evaluate(([id, field]) => {
+    const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+    return plugin.settings[field]
+  }, [PLUGIN_ID, key] as const)).toBe(value)
+  await page.evaluate(() => window.app.setting.close())
+  if (preferences !== page) await expect.poll(() => preferences.isClosed()).toBe(true)
 }
 
 async function openProject(page: Page) {
