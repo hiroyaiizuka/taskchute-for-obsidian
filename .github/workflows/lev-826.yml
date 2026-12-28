@@ -1,0 +1,65 @@
+name: LEV-826 Bot
+on:
+  push:
+    branches: [verify/lev-826-bot]
+permissions:
+  contents: read
+concurrency: lev-826-capture
+jobs:
+  bot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 8
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - run: npm ci
+      - run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth xdotool ffmpeg fonts-noto-cjk libnss3 libasound2t64
+      - name: Record and verify one Obsidian at a time
+        shell: bash
+        env:
+          TZ: Asia/Tokyo
+        run: |
+          set -euo pipefail
+          mkdir -p evidence tmp/control
+          git diff --exit-code 837ca1db1632e9c29130f7f0f2b90a93ed97c7cc HEAD -- . ':!.github'
+          git archive 56e1397dbe90a1f9bd9ecf46af8be2b79dfd4168 | tar -x -C tmp/control
+          cp .github/lev826.capture.ts tests/e2e/specs/app/lev826.capture.spec.ts
+          real_home="$HOME"
+          unset ZDOTDIR HISTFILE XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          export HOME="$(mktemp -d)"
+          export USERPROFILE="$HOME"
+          node -e 'const h = require("os").homedir(); if(h !== process.env.HOME || h === process.argv[1]) process.exit(1)' "$real_home"
+          run_selected() {
+            local count="$1" list
+            shift
+            list="$(npm run test:e2e -- "$@" --list --reporter=list)" || exit 1
+            echo "$list"
+            grep -Eq "^Total: $count tests? in " <<< "$list" || exit 1
+            xvfb-run -a -s "-screen 0 1600x1000x24" nice -n 15 npm run test:e2e -- "$@" --reporter=list
+          }
+          run_selected 6 specs/app/load-plugin.spec.ts
+          (cd tmp/control && npm run build)
+          export TASKCHUTE_E2E_SKIP_BUILD=1
+          result=0
+          PHASE=before TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/control" run_selected 2 specs/app/lev826.capture.spec.ts || result=1
+          PHASE=after run_selected 2 specs/app/lev826.capture.spec.ts || result=1
+          run_selected 4 specs/bots/bot-looks-around.spec.ts specs/ai-pane/show-what-is-left.spec.ts || result=1
+          run_selected 2 specs/bots/talk-with-a-bot.spec.ts -g 'an answer is taken at once|answers a Bot leaves out' || result=1
+          exit "$result"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev826-evidence
+          path: |
+            evidence/*.png
+            evidence/*.mp4
+            evidence/*.json
+          if-no-files-found: error
+          retention-days: 14
