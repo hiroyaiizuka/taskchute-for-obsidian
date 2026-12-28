@@ -52,14 +52,15 @@ jobs:
           const text = fs.readFileSync(f, "utf8")
           if (text.split(line).length !== 2) process.exit(1)
           const measure = `    const look = () => title.evaluate((el) => ({ shown: el.isConnected, room: el.clientWidth, scroll: el.scrollWidth }))
-              const first = await look()
+              const asInSpec = await look()
               const gone = []
               const from = Date.now()
               let looks = 0
               while (Date.now() - from < 2500) { looks++; const now = await look(); if (!now.shown || now.scroll <= now.room) gone.push({ at: Date.now() - from, ...now }) }
-              console.log("WIDTH " + JSON.stringify({ first, looks, gone }))\n`
+              console.log("WIDTH " + JSON.stringify({ asInSpec, looks, gone }))\n`
           fs.writeFileSync(f, text.replace(line, () => measure + line))
           JS
           for n in 1 2 3 4 5 6 7 8; do
-            xvfb-run -a npm run test:e2e -- specs/bots/reply-on-item-card.spec.ts -g "conversation reopens from Done" --reporter=list 2>&1 | grep -E 'WIDTH|passed|failed|✓|✘|Error:' || true
+            xvfb-run -a npm run test:e2e -- specs/bots/reply-on-item-card.spec.ts -g "conversation reopens from Done" --reporter=list 2>&1 | grep -E 'WIDTH|passed|failed|✓|✘|Error:' | tee -a probe.log || true
           done
+          test "$(grep -c '^WIDTH' probe.log)" = 8
