@@ -20,22 +20,14 @@ jobs:
       - run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth xdotool ffmpeg fonts-noto-cjk libnss3 libasound2t64
-      - name: Build both revisions
+      - name: Build and compare the product tree
         run: |
-          git diff --exit-code 17a589cf1e89bd6d9c79c8230f800616f505c419 HEAD -- src tests styles.css manifest.json
-          mkdir -p tmp/base evidence
-          git archive 56e1397dbe90a1f9bd9ecf46af8be2b79dfd4168 | tar -x -C tmp/base
-          ln -s "$PWD/node_modules" tmp/base/node_modules
-          (cd tmp/base && npm run build)
+          git diff --exit-code e9baeeecfe27ec73e1eac25ab273fe8d3911bae3 HEAD -- src tests styles.css manifest.json
+          mkdir -p tmp/measured evidence
           npm run build
-          cp .github/lev822.probe.ts tests/e2e/specs/projects/lev822.probe.spec.ts
-          mkdir tmp/measured tmp/control
           cp main.js styles.css manifest.json tmp/measured
-          cp tmp/base/{main.js,styles.css,manifest.json} tmp/control
           cat .github/lev822.trace.js >> tmp/measured/main.js
-          cat .github/lev822.trace.js >> tmp/control/main.js
-          cp -R tmp/measured tmp/forced
-          echo ';window.lev822AtSave=true;' >> tmp/forced/main.js
+          cp .github/lev822.probe.ts tests/e2e/specs/projects/lev822.probe.spec.ts
       - name: Drive Obsidian
         shell: bash
         env:
@@ -59,18 +51,11 @@ jobs:
           }
           run_selected 6 specs/app/load-plugin.spec.ts
           result=0
-          probe=specs/projects/lev822.probe.spec.ts
+          run_selected 16 specs/projects/project-comments.spec.ts --repeat-each=4 || result=1
+          run_selected 5 specs/app/add-row-to-list.spec.ts -g "on a phone" --repeat-each=5 || result=1
+          run_selected 2 specs/projects/project-screen.spec.ts specs/today/write-comments.spec.ts -g "round button opens the comments|day's comments button is off" || result=1
           export TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/measured"
-          run_selected 4 "$probe" -g "settings " || result=1
-          echo "HEAD normal" >>evidence/probe.txt
-          run_selected 5 "$probe" -g "phone at startup" --repeat-each=5 || result=1
-          echo "HEAD forced" >>evidence/probe.txt
-          TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/forced" LEV822_AT_SAVE=yes run_selected 4 "$probe" -g "phone at startup" --repeat-each=4 || result=1
-          echo "BASE normal" >>evidence/probe.txt
-          export TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/control"
-          run_selected 3 "$probe" -g "phone at startup" --repeat-each=3 || result=1
-          run_selected 2 "$probe" -g "settings day" --repeat-each=2 || result=1
-          unset TASKCHUTE_E2E_PLUGIN_DIR
+          run_selected 4 specs/projects/lev822.probe.spec.ts -g "phone at startup" --repeat-each=4 || result=1
           exit "$result"
       - uses: actions/upload-artifact@v7
         if: always()
