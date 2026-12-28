@@ -112,10 +112,10 @@ jobs:
           p.write_text(s)
           PY
           spec=specs/projects/open-project-tabs-from-menu.spec.ts
-          npm run test:e2e -- --list "$spec" -g 'the menu pins' | tee "$RUNNER_TEMP/capture-list"
+          npm run test:e2e -- --list "$spec" -g 'the menu pins a project' | tee "$RUNNER_TEMP/capture-list"
           grep -Eq 'Total: 1 test ' "$RUNNER_TEMP/capture-list"
-          BASELINE=yes TASKCHUTE_E2E_PLUGIN_DIR="$PWD/previous" xvfb-run -a npm run test:e2e -- "$spec" -g 'the menu pins'
-          TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e -- "$spec" -g 'the menu pins'
+          BASELINE=yes TASKCHUTE_E2E_PLUGIN_DIR="$PWD/previous" xvfb-run -a npm run test:e2e -- "$spec" -g 'the menu pins a project'
+          TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e -- "$spec" -g 'the menu pins a project'
           python3 -m venv "$RUNNER_TEMP/image-tools"
           "$RUNNER_TEMP/image-tools/bin/pip" install --quiet Pillow
           "$RUNNER_TEMP/image-tools/bin/python" - <<'PY'
