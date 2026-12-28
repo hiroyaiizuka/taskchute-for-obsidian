@@ -109,6 +109,9 @@ export class ProjectBoardService {
     /** A template to use instead of the configured one (a project made with AI). */
     templatePath?: string | null
   }): Promise<ProjectBoardItem> {
+    if (!this.plugin.pathManager.getChosenProjectFolderPath?.() && this.plugin.pathManager.resolveGroupFolderPath) {
+      await this.plugin.pathManager.resolveGroupFolderPath('project')
+    }
     const folder = this.getProjectFolderOrThrow()
     await this.plugin.pathManager.ensureFolderExists(folder)
 

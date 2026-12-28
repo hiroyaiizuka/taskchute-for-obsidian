@@ -390,6 +390,13 @@ export class ExecutionLogService {
     if (!Number.isFinite(totalTasks)) {
       return;
     }
+    if (
+      this.plugin.pathManager.peekGroupFolderPath &&
+      (this.plugin.pathManager.peekGroupFolderPath('log') === null ||
+        this.plugin.pathManager.peekGroupFolderPath('task') === null)
+    ) {
+      return;
+    }
 
     const written = summaryTotalsFor(this.plugin);
     if (written.get(dateKey) === totalTasks) {
@@ -408,7 +415,10 @@ export class ExecutionLogService {
   }
 
   private collectLogFiles(): TFile[] {
-    const logBase = this.plugin.pathManager.getLogDataPath();
+    const logBase = this.plugin.pathManager.peekGroupFolderPath
+      ? this.plugin.pathManager.peekGroupFolderPath('log')
+      : this.plugin.pathManager.getLogDataPath();
+    if (!logBase) return [];
     const suffix = '-tasks.json';
     const files = listFilesInFolder(this.plugin.app, logBase, { suffix });
     if (files.length > 0) {
@@ -434,7 +444,10 @@ export class ExecutionLogService {
   }
 
   private async collectDeltaFiles(): Promise<string[]> {
-    const logBase = this.plugin.pathManager.getLogDataPath();
+    const logBase = this.plugin.pathManager.peekGroupFolderPath
+      ? this.plugin.pathManager.peekGroupFolderPath('log')
+      : this.plugin.pathManager.getLogDataPath();
+    if (!logBase) return [];
     const inboxPaths = [
       normalizePath(`${logBase}/${LOG_INBOX_FOLDER}`),
       normalizePath(`${logBase}/${LOG_INBOX_LEGACY_FOLDER}`),

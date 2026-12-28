@@ -156,7 +156,10 @@ export class DayStatePersistenceService {
   }
 
   private collectStateFiles(): TFile[] {
-    const base = this.plugin.pathManager.getLogDataPath();
+    const base = this.plugin.pathManager.peekGroupFolderPath
+      ? this.plugin.pathManager.peekGroupFolderPath('log')
+      : this.plugin.pathManager.getLogDataPath();
+    if (!base) return [];
     const suffix = '-state.json';
     const files = listFilesInFolder(this.plugin.app, base, { suffix });
     if (files.length > 0) {
@@ -180,7 +183,11 @@ export class DayStatePersistenceService {
   }
 
   private extractMonthKeyFromPath(path: string): string | null {
-    const base = `${this.plugin.pathManager.getLogDataPath()}/`;
+    const folder = this.plugin.pathManager.peekGroupFolderPath
+      ? this.plugin.pathManager.peekGroupFolderPath('log')
+      : this.plugin.pathManager.getLogDataPath();
+    if (!folder) return null;
+    const base = `${folder}/`;
     const suffix = '-state.json';
     if (!path.startsWith(base) || !path.endsWith(suffix)) {
       return null;
@@ -407,6 +414,11 @@ export class DayStatePersistenceService {
     if (this.cache.has(monthKey)) {
       return this.cache.get(monthKey)!;
     }
+    if (this.plugin.pathManager.peekGroupFolderPath && this.plugin.pathManager.peekGroupFolderPath('log') === null) {
+      const held = this.normalizeMonthlyState({});
+      this.ensureMetadata(held);
+      return held;
+    }
 
     const read = await this.readMonthFile(monthKey);
     if (read.kind === 'unreadable' || read.kind === 'empty') {
@@ -547,6 +559,9 @@ export class DayStatePersistenceService {
    * Replaces the month as a whole; the cache then holds the restored file.
    */
   async restoreMonth(monthKey: string, raw: string): Promise<void> {
+    if (this.plugin.pathManager.requireGroupFolderPath) {
+      await this.plugin.pathManager.requireGroupFolderPath('log');
+    }
     const parsed: unknown = raw ? JSON.parse(raw) : {};
     const month = this.normalizeMonthlyState(parsed);
     this.ensureMetadata(month);
@@ -596,6 +611,9 @@ export class DayStatePersistenceService {
   }
 
   async saveDay(date: Date, state: DayState): Promise<void> {
+    if (this.plugin.pathManager.requireGroupFolderPath) {
+      await this.plugin.pathManager.requireGroupFolderPath('log');
+    }
     const monthKey = this.getMonthKey(date);
     const dateKey = this.getDateKey(date);
     const month = await this.loadMonth(monthKey);
@@ -618,6 +636,9 @@ export class DayStatePersistenceService {
     date: Date,
     mutator: (state: DayState) => DayState | void,
   ): Promise<DayState> {
+    if (this.plugin.pathManager.requireGroupFolderPath) {
+      await this.plugin.pathManager.requireGroupFolderPath('log');
+    }
     const monthKey = this.getMonthKey(date);
     const dateKey = this.getDateKey(date);
     const month = await this.loadMonth(monthKey);

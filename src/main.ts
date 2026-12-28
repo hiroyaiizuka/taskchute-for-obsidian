@@ -225,7 +225,9 @@ export default class TaskChutePlusPlugin extends Plugin {
   }
 
   async saveSettings(): Promise<void> {
+    const folderNames = this.settings.folderNames ? { ...this.settings.folderNames } : undefined
     await this.saveData(this.settings)
+    this.pathManager?.noteFolderNamesSaved(folderNames)
   }
 
   showSettingsModal(): void {

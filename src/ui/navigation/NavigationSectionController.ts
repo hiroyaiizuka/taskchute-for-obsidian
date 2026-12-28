@@ -172,6 +172,9 @@ export default class NavigationSectionController {
   private async openProjectBase(): Promise<boolean> {
     const { plugin, app } = this.host
     if (plugin.settings.projectBoardView !== 'bases' || !isBasesKanbanSupported()) return false
+    if (!plugin.pathManager.getChosenProjectFolderPath?.() && plugin.pathManager.resolveGroupFolderPath) {
+      await plugin.pathManager.resolveGroupFolderPath('project')
+    }
     const folder = plugin.pathManager.getProjectFolderPath()
     if (!folder) return false
     try {

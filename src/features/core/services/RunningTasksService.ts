@@ -232,7 +232,9 @@ export class RunningTasksService {
     const datesToReplace = new Set(records.map((r) => r.date));
     if (viewDateString) datesToReplace.add(viewDateString);
 
-    const logDataPath = this.plugin.pathManager.getLogDataPath();
+    const logDataPath = this.plugin.pathManager.requireGroupFolderPath
+      ? await this.plugin.pathManager.requireGroupFolderPath('log')
+      : this.plugin.pathManager.getLogDataPath();
     const dataPath = `${logDataPath}/running-task.json`;
 
     const adapter = this.plugin.app.vault.adapter;
@@ -295,7 +297,10 @@ export class RunningTasksService {
 
   async updateTimer(inst: TaskInstance, board: string, changes: { slotKey: string; startTime?: string }): Promise<void> {
     const selector = timerSelector(inst, board)
-    const path = `${this.plugin.pathManager.getLogDataPath()}/running-task.json`
+    const logDataPath = this.plugin.pathManager.requireGroupFolderPath
+      ? await this.plugin.pathManager.requireGroupFolderPath('log')
+      : this.plugin.pathManager.getLogDataPath()
+    const path = `${logDataPath}/running-task.json`
     const adapter = this.plugin.app.vault.adapter
     await this.trackSave(() => serializeRunningTaskMutation(adapter, path, async () => {
       const entries = parseTimers(await adapter.read(path))
@@ -332,7 +337,10 @@ export class RunningTasksService {
     const { instanceId, taskPath, taskId } = options
     if (!instanceId && !taskPath && !taskId) return undefined
 
-    const logDataPath = this.plugin.pathManager.getLogDataPath()
+    const logDataPath = this.plugin.pathManager.peekGroupFolderPath
+      ? this.plugin.pathManager.peekGroupFolderPath('log')
+      : this.plugin.pathManager.getLogDataPath()
+    if (!logDataPath) return undefined
     const dataPath = `${logDataPath}/running-task.json`
     const adapter = this.plugin.app.vault.adapter
 
@@ -379,7 +387,9 @@ export class RunningTasksService {
     }
     if (!instanceId && !taskPath && !taskId) return 0
 
-    const logDataPath = this.plugin.pathManager.getLogDataPath()
+    const logDataPath = this.plugin.pathManager.requireGroupFolderPath
+      ? await this.plugin.pathManager.requireGroupFolderPath('log')
+      : this.plugin.pathManager.getLogDataPath()
     const dataPath = `${logDataPath}/running-task.json`
     const adapter = this.plugin.app.vault.adapter
 
@@ -450,7 +460,9 @@ export class RunningTasksService {
     }
     if (!instanceId && !taskPath && !taskId) return 0
 
-    const logDataPath = this.plugin.pathManager.getLogDataPath();
+    const logDataPath = this.plugin.pathManager.requireGroupFolderPath
+      ? await this.plugin.pathManager.requireGroupFolderPath('log')
+      : this.plugin.pathManager.getLogDataPath();
     const dataPath = `${logDataPath}/running-task.json`;
     const adapter = this.plugin.app.vault.adapter;
     let attempted: RunningTaskRecord | undefined

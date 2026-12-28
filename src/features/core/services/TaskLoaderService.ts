@@ -349,7 +349,10 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
 
 async function loadTodayExecutions(context: TaskLoaderHost, dateKey: string): Promise<NormalizedExecution[]> {
   try {
-    const logDataPath = context.plugin.pathManager.getLogDataPath()
+    const logDataPath = context.plugin.pathManager.peekGroupFolderPath
+      ? context.plugin.pathManager.peekGroupFolderPath('log')
+      : context.plugin.pathManager.getLogDataPath()
+    if (!logDataPath) return []
     const [year, month] = dateKey.split('-')
     const logFilePath = `${logDataPath}/${year}-${month}-tasks.json`
     const abstract = context.app.vault.getAbstractFileByPath(logFilePath)
@@ -1391,7 +1394,11 @@ function deriveDisplayTitle(
 const TASK_FILES = { markdownOnly: true }
 
 function getTaskFiles(context: TaskLoaderHost): TFile[] {
-  return listTaskFolderNotes(context.app, context.plugin.pathManager.getTaskFolderPath())
+  const folder = context.plugin.pathManager.peekGroupFolderPath
+    ? context.plugin.pathManager.peekGroupFolderPath('task')
+    : context.plugin.pathManager.getTaskFolderPath()
+  if (!folder) return []
+  return listTaskFolderNotes(context.app, folder)
 }
 
 /** The notes the list reads its tasks from. */

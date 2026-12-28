@@ -4460,8 +4460,10 @@ export class TaskChuteView
       if (!file.path.endsWith("-state.json")) return
 
       // Check if this is our state file (under logDataPath)
-      const logDataPath = this.plugin.pathManager.getLogDataPath()
-      if (!this.isPathWithinDirectory(file.path, logDataPath)) return
+      const logDataPath = this.plugin.pathManager.peekGroupFolderPath
+        ? this.plugin.pathManager.peekGroupFolderPath("log")
+        : this.plugin.pathManager.getLogDataPath()
+      if (!logDataPath || !this.isPathWithinDirectory(file.path, logDataPath)) return
 
       const dayStateService = this.plugin.dayStateService as {
         consumeLocalStateWrite?: (path: string, content?: string, maxRecordedAt?: number) => boolean
@@ -4502,8 +4504,10 @@ export class TaskChuteView
     const handleStateFileDelete = (file: TAbstractFile) => {
       if (!(file instanceof TFile)) return
       if (!file.path.endsWith("-state.json")) return
-      const logDataPath = this.plugin.pathManager.getLogDataPath()
-      if (!this.isPathWithinDirectory(file.path, logDataPath)) return
+      const logDataPath = this.plugin.pathManager.peekGroupFolderPath
+        ? this.plugin.pathManager.peekGroupFolderPath("log")
+        : this.plugin.pathManager.getLogDataPath()
+      if (!logDataPath || !this.isPathWithinDirectory(file.path, logDataPath)) return
 
       if (this.dayStateManager.isBarrierActive()) {
         this.pendingReloadAfterBarrier = true
@@ -4523,10 +4527,13 @@ export class TaskChuteView
     const handleStateFileRename = (file: TAbstractFile, oldPath: string) => {
       if (!(file instanceof TFile)) return
       if (!oldPath.endsWith("-state.json") && !file.path.endsWith("-state.json")) return
-      const logDataPath = this.plugin.pathManager.getLogDataPath()
+      const logDataPath = this.plugin.pathManager.peekGroupFolderPath
+        ? this.plugin.pathManager.peekGroupFolderPath("log")
+        : this.plugin.pathManager.getLogDataPath()
       if (
-        !this.isPathWithinDirectory(oldPath, logDataPath)
-        && !this.isPathWithinDirectory(file.path, logDataPath)
+        !logDataPath
+        || (!this.isPathWithinDirectory(oldPath, logDataPath)
+          && !this.isPathWithinDirectory(file.path, logDataPath))
       ) return
 
       if (this.dayStateManager.isBarrierActive()) {
@@ -4550,7 +4557,10 @@ export class TaskChuteView
 
     const noteWatcher = new TaskNoteWatcher({
       app: this.app,
-      getTaskFolderPath: () => this.plugin.pathManager.getTaskFolderPath(),
+      getTaskFolderPath: () =>
+        this.plugin.pathManager.peekGroupFolderPath
+          ? this.plugin.pathManager.peekGroupFolderPath("task")
+          : this.plugin.pathManager.getTaskFolderPath(),
       registerEvent: (ref) => this.registerManagedEvent(ref),
       isDragging: () => this.taskListRenderer.dragging,
       onTaskNotesChanged: () => {
@@ -5037,7 +5047,10 @@ export class TaskChuteView
     if (!validation.isValid) {
       return null
     }
-    const folder = this.plugin.pathManager.getTaskFolderPath?.() ?? "TaskChute/Task"
+    const folder = this.plugin.pathManager.peekGroupFolderPath
+      ? this.plugin.pathManager.peekGroupFolderPath("task")
+      : (this.plugin.pathManager.getTaskFolderPath?.() ?? "TaskChute/Task")
+    if (!folder) return null
     const normalizedFolder = folder.endsWith("/") ? folder.slice(0, -1) : folder
     return `${normalizedFolder}/${trimmed}.md`
   }

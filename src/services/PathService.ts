@@ -1,8 +1,16 @@
-import { Plugin, TFolder, normalizePath } from 'obsidian'
-;
+import { Plugin, TFolder, normalizePath } from 'obsidian';
+import { showChooseFolderModal } from '@/ui/modals/ChooseFolderModal';
 import { TaskChuteSettings } from '../types';
 import { t } from '../i18n';
-import { FOLDER_NAME_PAIRS, decideFolderName, type FolderKind, type FolderState } from './folderNames';
+import {
+  AmbiguousFolderError,
+  FOLDER_NAME_PAIRS,
+  decideFolderName,
+  type FolderKind,
+  type FolderNameChoices,
+  type FolderNameDecision,
+  type FolderState,
+} from './folderNames';
 
 // Obsidian 1.13 declares `settings?: unknown` on Plugin and asks subclasses to
 // give it a concrete type. Omitting it rather than intersecting keeps `.settings`
@@ -12,27 +20,45 @@ type PluginWithTaskChuteSettings = Omit<Plugin, "settings"> & {
   saveSettings?: () => Promise<void>;
 };
 
+const FOLDER_KINDS = Object.keys(FOLDER_NAME_PAIRS) as FolderKind[];
+
+function sameFolderNames(a: FolderNameChoices | undefined, b: FolderNameChoices | undefined): boolean {
+  return FOLDER_KINDS.every((kind) => a?.[kind] === b?.[kind]);
+}
+
 export class PathService {
   private plugin: PluginWithTaskChuteSettings;
+  private savedFolderNames: FolderNameChoices;
+  private savingFolderNames: FolderNameChoices | null = null;
+  private readonly pendingChoices = new Map<FolderKind, Promise<string | null>>();
 
   constructor(plugin: PluginWithTaskChuteSettings) {
     this.plugin = plugin;
-    if (typeof window === 'undefined' || !plugin.registerDomEvent) return;
+    this.savedFolderNames = { ...plugin.settings.folderNames };
+    const hostWindow = typeof window !== 'undefined' ? window : undefined;
+    if (!hostWindow || !plugin.registerDomEvent) return;
 
     // A reload can tear down this window while the folder check is awaiting I/O.
     // Leave the names dirty. The next window can discover them from the vault.
-    plugin.registerDomEvent(window, 'beforeunload', () => { this.leaving = true; }, true);
-    // A canceled close may not fire pageshow. Resume on real input in this
-    // window too, never on a timer that might run before pagehide.
-    const resume = () => {
+    plugin.registerDomEvent(
+      hostWindow,
+      'beforeunload',
+      (event: Event) => {
+        if (event.target && event.target !== hostWindow && event.target !== hostWindow.document) return;
+        this.leaving = true;
+        if (this.flushTimer !== null) {
+          hostWindow.clearTimeout(this.flushTimer);
+          this.flushTimer = null;
+        }
+      },
+      true,
+    );
+    plugin.registerDomEvent(hostWindow, 'pageshow', (event: Event) => {
+      if (event.target && event.target !== hostWindow && event.target !== hostWindow.document) return;
       if (!this.leaving || this.disposed) return;
       this.leaving = false;
-      if (this.unsavedFolderNames) this.scheduleFlush();
-    };
-    const onInput = (event: Event) => { if (event.isTrusted) resume(); };
-    plugin.registerDomEvent(window, 'pageshow', resume);
-    plugin.registerDomEvent(window, 'pointerdown', onInput, true);
-    plugin.registerDomEvent(window, 'keydown', onInput, true);
+      if (this.hasUnsavedFolderNames()) this.scheduleFlush();
+    });
   }
 
   static GROUP = 'TaskChute' as const;
@@ -68,17 +94,73 @@ export class PathService {
     return { exists: true, filled: folder.children.length > 0 };
   }
 
-  /** <base>/TaskChute/<Task|Tasks, …>, whichever this vault uses. */
-  getGroupFolderPath(kind: FolderKind): string {
+  private inspectGroupFolder(kind: FolderKind): {
+    group: string;
+    singular: string;
+    plural: string;
+    singularPath: string;
+    pluralPath: string;
+    bothFilled: boolean;
+    remembered: string | undefined;
+    decision: FolderNameDecision;
+  } {
     const group = this.groupPath();
     const { singular, plural } = FOLDER_NAME_PAIRS[kind];
+    const singularPath = this.join(group, singular);
+    const pluralPath = this.join(group, plural);
+    const singularState = this.folderState(singularPath);
+    const pluralState = this.folderState(pluralPath);
     const remembered = this.plugin.settings.folderNames?.[kind];
     const decision = decideFolderName({
       singular,
       plural,
       remembered,
-      stateOf: (name) => this.folderState(this.join(group, name)),
+      stateOf: (name) => (name === singular ? singularState : pluralState),
     });
+    return {
+      group,
+      singular,
+      plural,
+      singularPath,
+      pluralPath,
+      bothFilled: singularState.filled && pluralState.filled,
+      remembered,
+      decision,
+    };
+  }
+
+  /** Whether both singular and plural candidate folders exist and hold files. */
+  hasConflictingFolders(kind: FolderKind): boolean {
+    if (this.plugin.app?.workspace?.layoutReady === false) return false;
+    return this.inspectGroupFolder(kind).bothFilled;
+  }
+
+  getCandidateFolderPaths(kind: FolderKind): {
+    singular: string;
+    plural: string;
+    singularPath: string;
+    pluralPath: string;
+  } {
+    const { singular, plural, singularPath, pluralPath } = this.inspectGroupFolder(kind);
+    return { singular, plural, singularPath, pluralPath };
+  }
+
+  /** The decided folder path, or null while held awaiting a user choice. */
+  peekGroupFolderPath(kind: FolderKind): string | null {
+    const { group, decision } = this.inspectGroupFolder(kind);
+    if (decision.name === null) return null;
+    if (decision.remember && this.plugin.app?.workspace?.layoutReady !== false) {
+      this.rememberFolderName(kind, decision.name);
+    }
+    return this.join(group, decision.name);
+  }
+
+  /** <base>/TaskChute/<Task|Tasks, …>, whichever this vault uses. Throws when held awaiting choice. */
+  getGroupFolderPath(kind: FolderKind): string {
+    const { group, singularPath, pluralPath, decision } = this.inspectGroupFolder(kind);
+    if (decision.name === null) {
+      throw new AmbiguousFolderError(kind, [singularPath, pluralPath]);
+    }
     // Before the layout is ready the vault's folders aren't listed yet, so an
     // answer then may be wrong: use it, but don't keep it.
     if (decision.remember && this.plugin.app?.workspace?.layoutReady !== false) {
@@ -87,8 +169,119 @@ export class PathService {
     return this.join(group, decision.name);
   }
 
-  /** Names decided but not yet saved; flushRememberedFolderNames writes them. */
-  private unsavedFolderNames = false;
+  /** Records folder names confirmed persisted by a settings save. */
+  noteFolderNamesSaved(saved: FolderNameChoices | undefined): void {
+    for (const kind of FOLDER_KINDS) {
+      const value = saved?.[kind];
+      if (this.plugin.settings.folderNames?.[kind] !== value) continue;
+      if (value === undefined) {
+        delete this.savedFolderNames[kind];
+      } else {
+        this.savedFolderNames[kind] = value;
+      }
+    }
+    if (!this.hasUnsavedFolderNames() && this.flushTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+  }
+
+  /** Persists the user's explicit folder choice before returning its path. */
+  async chooseFolderName(
+    kind: FolderKind,
+    name: string,
+    beforeSave?: (chosenPath: string) => (() => void) | void,
+  ): Promise<string> {
+    const { group, singular, plural } = this.inspectGroupFolder(kind);
+    if (name !== singular && name !== plural) {
+      throw new Error(`Invalid folder choice for ${kind}: ${name}`);
+    }
+    const chosenPath = this.join(group, name);
+    const hadEntry = Boolean(
+      this.plugin.settings.folderNames &&
+        Object.prototype.hasOwnProperty.call(this.plugin.settings.folderNames, kind),
+    );
+    const previousValue = this.plugin.settings.folderNames?.[kind];
+    this.plugin.settings.folderNames = { ...this.plugin.settings.folderNames, [kind]: name };
+    const rollbackExtra = beforeSave?.(chosenPath);
+    const snapshot: FolderNameChoices = { ...this.plugin.settings.folderNames };
+    try {
+      if (this.plugin.saveSettings) {
+        await this.plugin.saveSettings();
+      }
+      this.noteFolderNamesSaved(snapshot);
+    } catch (error) {
+      rollbackExtra?.();
+      if (this.plugin.settings.folderNames?.[kind] === name) {
+        const next = { ...this.plugin.settings.folderNames };
+        if (hadEntry && previousValue !== undefined) {
+          next[kind] = previousValue;
+        } else {
+          delete next[kind];
+        }
+        this.plugin.settings.folderNames = Object.keys(next).length > 0 ? next : undefined;
+      }
+      throw error;
+    }
+    return chosenPath;
+  }
+
+  /**
+   * Resolves the folder for `kind`, asking the user to choose when both
+   * spellings hold files and neither is saved yet. Returns null when the
+   * layout is not ready yet, the window is leaving, or the user cancels.
+   */
+  async resolveGroupFolderPath(
+    kind: FolderKind,
+    beforeSave?: (chosenPath: string) => (() => void) | void,
+  ): Promise<string | null> {
+    const { group, singular, plural, singularPath, pluralPath, remembered } = this.inspectGroupFolder(kind);
+    if (this.plugin.app?.workspace?.layoutReady === false) {
+      if (remembered === singular || remembered === plural) {
+        return this.join(group, remembered);
+      }
+      return null;
+    }
+
+    const decided = this.peekGroupFolderPath(kind);
+    if (decided !== null) return decided;
+    if (this.disposed || this.leaving || !this.plugin.app) return null;
+
+    const existing = this.pendingChoices.get(kind);
+    if (existing) return existing;
+
+    const prompt = (async (): Promise<string | null> => {
+      try {
+        const chosen = await showChooseFolderModal(this.plugin.app, {
+          kind,
+          singular,
+          plural,
+          singularPath,
+          pluralPath,
+        });
+        if (!chosen) return null;
+        return await this.chooseFolderName(kind, chosen, beforeSave);
+      } finally {
+        this.pendingChoices.delete(kind);
+      }
+    })();
+
+    this.pendingChoices.set(kind, prompt);
+    return prompt;
+  }
+
+  /** Like resolveGroupFolderPath, throwing AmbiguousFolderError when left unchosen. */
+  async requireGroupFolderPath(kind: FolderKind): Promise<string> {
+    const resolved = await this.resolveGroupFolderPath(kind);
+    if (resolved !== null) return resolved;
+    const { singularPath, pluralPath } = this.inspectGroupFolder(kind);
+    throw new AmbiguousFolderError(kind, [singularPath, pluralPath]);
+  }
+
+  private hasUnsavedFolderNames(): boolean {
+    return !sameFolderNames(this.plugin.settings.folderNames, this.savedFolderNames);
+  }
+
   private flushTimer: number | null = null;
 
   /**
@@ -108,12 +301,11 @@ export class PathService {
     const settings = this.plugin.settings;
     if (settings.folderNames?.[kind] === name) return;
     settings.folderNames = { ...settings.folderNames, [kind]: name };
-    this.unsavedFolderNames = true;
     this.scheduleFlush();
   }
 
   private scheduleFlush(): void {
-    if (this.disposed || this.flushTimer !== null || typeof window === 'undefined') return;
+    if (this.disposed || this.leaving || this.flushTimer !== null || typeof window === 'undefined') return;
     this.flushTimer = window.setTimeout(() => {
       this.flushTimer = null;
       void this.flushRememberedFolderNames();
@@ -137,14 +329,27 @@ export class PathService {
 
   /** Saves the names decided since the last call, if any and if it is safe to write now. */
   async flushRememberedFolderNames(): Promise<void> {
-    if (this.disposed || !this.unsavedFolderNames || !this.plugin.saveSettings) return;
-    if (this.leaving || !this.canSaveSettingsNow()) return;
-    this.unsavedFolderNames = false;
+    if (this.disposed || this.leaving || !this.hasUnsavedFolderNames() || !this.plugin.saveSettings) return;
+    if (this.savingFolderNames && sameFolderNames(this.plugin.settings.folderNames, this.savingFolderNames)) return;
+    if (!this.canSaveSettingsNow()) return;
+    if (this.flushTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    const snapshot: FolderNameChoices = { ...this.plugin.settings.folderNames };
+    this.savingFolderNames = snapshot;
     try {
       await this.plugin.saveSettings();
+      this.noteFolderNamesSaved(snapshot);
     } catch (error) {
-      this.unsavedFolderNames = true;
       console.warn('[PathService] Failed to remember the folder names', error);
+    } finally {
+      if (this.savingFolderNames === snapshot) {
+        this.savingFolderNames = null;
+      }
+    }
+    if (this.hasUnsavedFolderNames() && !this.leaving && !this.disposed) {
+      this.scheduleFlush();
     }
   }
 
@@ -152,9 +357,9 @@ export class PathService {
     return this.getGroupFolderPath('task');
   }
 
-  /** The folder chosen in the settings, or <base>/TaskChute/Projects (Project in older vaults). */
+  /** The folder chosen in the settings, or <base>/TaskChute/Projects (Project in older vaults); null while held. */
   getProjectFolderPath(): string | null {
-    return this.getChosenProjectFolderPath() ?? this.getGroupFolderPath('project');
+    return this.getChosenProjectFolderPath() ?? this.peekGroupFolderPath('project');
   }
 
   /** Only the folder the person chose; null while they haven't. */
@@ -235,6 +440,9 @@ export class PathService {
   }
 
   async ensureFolderExists(path: string): Promise<void> {
+    if (!path || !path.trim()) {
+      throw new Error('Folder path is empty');
+    }
     const folder = this.plugin.app.vault.getAbstractFileByPath(path);
     if (!folder) {
       try {

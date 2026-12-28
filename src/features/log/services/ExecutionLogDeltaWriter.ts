@@ -110,7 +110,9 @@ export class ExecutionLogDeltaWriter {
   }
 
   private async ensureDeviceInbox(deviceId: string): Promise<string> {
-    const base = this.plugin.pathManager.getLogDataPath()
+    const base = this.plugin.pathManager.requireGroupFolderPath
+      ? await this.plugin.pathManager.requireGroupFolderPath('log')
+      : this.plugin.pathManager.getLogDataPath()
     await this.plugin.pathManager.ensureFolderExists(base)
 
     const inboxPath = normalizePath(`${base}/${LOG_INBOX_FOLDER}`)

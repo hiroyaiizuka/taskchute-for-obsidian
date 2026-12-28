@@ -1,8 +1,19 @@
-import { TFile, TFolder } from 'obsidian'
+import { TFile, TFolder, mockApp } from 'obsidian'
+import TaskChutePlusPlugin from '@/main'
 import { ensureRequiredFolders } from '@/app/serviceFactory'
+import { TaskCreationService } from '@/features/core/services/TaskCreationService'
+import { RunningTasksService } from '@/features/core/services/RunningTasksService'
+import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
+import { RoutineAliasService } from '@/features/routine/services/RoutineAliasService'
+import DayStatePersistenceService from '@/services/DayStatePersistenceService'
 import { PathService } from '@/services/PathService'
+import { TaskIdManager } from '@/services/TaskIdManager'
+import { AmbiguousFolderError } from '@/services/folderNames'
+import { ProjectBoardService } from '@/services/projects/ProjectBoardService'
+import { TaskChuteSettingTab } from '@/settings/SettingsTab'
+import { DEFAULT_SETTINGS } from '@/settings/defaults'
 import NavigationReviewController from '@/ui/navigation/NavigationReviewController'
-import type { TaskChutePluginLike, TaskChuteSettings } from '@/types'
+import { ProjectFolderUnsetError, type TaskChutePluginLike, type TaskChuteSettings, type TaskInstance } from '@/types'
 import type { Plugin, WorkspaceLeaf } from 'obsidian'
 
 /** Folders in the fake vault: path → number of things inside. */
@@ -19,8 +30,12 @@ afterEach(() => {
   for (const remove of listeners.splice(0)) remove()
 })
 
-function makePathService(settings: Partial<TaskChuteSettings>, vault: Vault = {}) {
-  const saveSettings = jest.fn(() => Promise.resolve())
+function makePathService(
+  settings: Partial<TaskChuteSettings>,
+  vault: Vault = {},
+  options: { layoutReady?: boolean } = {},
+) {
+  const saveData = jest.fn(() => Promise.resolve())
   const createFolder = jest.fn((path: string) => {
     vault[path] ??= 0
     return Promise.resolve()
@@ -28,9 +43,16 @@ function makePathService(settings: Partial<TaskChuteSettings>, vault: Vault = {}
   const create = jest.fn((path: string) =>
     Promise.resolve(Object.assign(Object.create(TFile.prototype) as TFile, { path })),
   )
+  const modify = jest.fn(() => Promise.resolve())
+  const adapterWrite = jest.fn(() => Promise.resolve())
+  const processFrontMatter = jest.fn(() => Promise.resolve())
   const plugin = {
+    manifest: { id: 'taskchute-plus', version: '3.2.0' },
     settings: settings as TaskChuteSettings,
-    saveSettings,
+    saveData,
+    saveSettings: jest.fn(function (this: TaskChutePlusPlugin) {
+      return TaskChutePlusPlugin.prototype.saveSettings.call(this)
+    }),
     registerDomEvent(target: Window, type: string, handler: EventListener, capture = false) {
       const listener: EventListener = (event) => {
         if ((event as Event & { __trusted?: boolean }).__trusted) {
@@ -47,24 +69,56 @@ function makePathService(settings: Partial<TaskChuteSettings>, vault: Vault = {}
       listeners.push(() => target.removeEventListener(type, listener, capture))
     },
     app: {
+      ...mockApp,
       vault: {
         getAbstractFileByPath: (path: string) => (path in vault ? folder(vault[path]) : null),
+        getFiles: () => [],
+        getMarkdownFiles: () => [],
         createFolder,
         create,
-        getMarkdownFiles: () => [],
+        modify,
+        read: jest.fn(() => Promise.resolve('')),
+        cachedRead: jest.fn(() => Promise.resolve('')),
+        adapter: {
+          exists: jest.fn(() => Promise.resolve(false)),
+          read: jest.fn(() => Promise.resolve('')),
+          write: adapterWrite,
+        },
+      },
+      fileManager: {
+        processFrontMatter,
+      },
+      metadataCache: {
+        getFileCache: () => null,
       },
       workspace: {
-        layoutReady: true,
+        layoutReady: options.layoutReady ?? true,
         getLeaf: () => ({
           openFile: jest.fn(() => Promise.resolve()),
         }),
         revealLeaf: jest.fn(() => Promise.resolve()),
       },
     },
-  } as unknown as Plugin & { settings: TaskChuteSettings; saveSettings?: () => Promise<void>; pathManager?: PathService }
+  } as unknown as Plugin & {
+    settings: TaskChuteSettings
+    saveData: jest.Mock<Promise<void>, []>
+    saveSettings: jest.Mock<Promise<void>, []>
+    pathManager?: PathService
+  }
   const pm = new PathService(plugin)
   plugin.pathManager = pm
-  return { pm, plugin, settings: settings as TaskChuteSettings, saveSettings, createFolder, create }
+  return {
+    pm,
+    plugin,
+    settings: settings as TaskChuteSettings,
+    saveSettings: plugin.saveSettings,
+    saveData,
+    createFolder,
+    create,
+    modify,
+    adapterWrite,
+    processFrontMatter,
+  }
 }
 
 function trustedInput(type: 'keydown' | 'pointerdown'): Event {
@@ -206,7 +260,7 @@ describe('PathService: where TaskChute keeps its folders', () => {
       expect(saveSettings).not.toHaveBeenCalled()
 
       settings.defaultReminderMinutes = 37
-      await plugin.saveSettings!()
+      await plugin.saveSettings()
       expect(settings.defaultReminderMinutes).toBe(37)
       expect(settings.folderNames).toEqual({ review: 'Review' })
       expect(saveSettings).toHaveBeenCalledTimes(1)
@@ -329,6 +383,167 @@ describe('PathService: where TaskChute keeps its folders', () => {
       expect(create).toHaveBeenCalledTimes(1)
       expect(create).toHaveBeenCalledWith('TaskChute/Review/Review - 2026-12-28.md', '')
       expect(pm.getReviewDataPath()).toBe('TaskChute/Review')
+    })
+
+    test('dismissing via backdrop click keeps hold intact, and Settings dropdown allows choosing and re-selecting', async () => {
+      const { pm, plugin, settings, saveSettings, create } = makePathService(
+        { ...DEFAULT_SETTINGS },
+        {
+          'TaskChute/Review': 1,
+          'TaskChute/Reviews': 1,
+        },
+      )
+
+      // Dismiss modal via real backdrop (.modal-bg) click rather than synthetic stub.
+      const pending = pm.resolveGroupFolderPath('review')
+      await Promise.resolve()
+      const bg = document.querySelector('.modal-container .modal-bg') as HTMLElement
+      expect(bg).not.toBeNull()
+      bg.click()
+      expect(await pending).toBeNull()
+      expect(settings.folderNames?.review).toBeUndefined()
+      expect(saveSettings).not.toHaveBeenCalled()
+      expect(create).not.toHaveBeenCalled()
+      expect(() => pm.getReviewDataPath()).toThrow(AmbiguousFolderError)
+
+      // Re-select from Settings screen ("TaskChute file paths" -> folderChoice.review).
+      const tab = new TaskChuteSettingTab(plugin.app, plugin as never)
+      expect(tab.getControlValue('folderChoice.review')).toBe('')
+      await tab.setControlValue('folderChoice.review', '')
+      expect(saveSettings).not.toHaveBeenCalled()
+
+      await tab.setControlValue('folderChoice.review', 'Reviews')
+      expect(settings.folderNames?.review).toBe('Reviews')
+      expect(pm.getReviewDataPath()).toBe('TaskChute/Reviews')
+      expect(saveSettings).toHaveBeenCalledTimes(1)
+
+      await tab.setControlValue('folderChoice.review', 'Review')
+      expect(settings.folderNames?.review).toBe('Review')
+      expect(pm.getReviewDataPath()).toBe('TaskChute/Review')
+      expect(saveSettings).toHaveBeenCalledTimes(2)
+    })
+
+    test('holds writes before layoutReady and rolls back only the failed kind when saveSettings rejects', async () => {
+      const beforeReady = makePathService(
+        {},
+        { 'TaskChute/Review': 1, 'TaskChute/Reviews': 1 },
+        { layoutReady: false },
+      )
+      expect(await beforeReady.pm.resolveGroupFolderPath('review')).toBeNull()
+      expect(document.querySelector('.modal-container')).toBeNull()
+      expect(beforeReady.saveSettings).not.toHaveBeenCalled()
+
+      const { pm, settings, saveData, create } = makePathService(
+        { defaultReminderMinutes: 37, folderNames: { task: 'Tasks' } },
+        { 'TaskChute/Tasks': 1, 'TaskChute/Review': 1, 'TaskChute/Reviews': 1 },
+      )
+      saveData.mockRejectedValueOnce(new Error('disk full'))
+
+      const choosing = pm.resolveGroupFolderPath('review')
+      await Promise.resolve()
+      ;(document.querySelector('button[data-folder-choice="Review"]') as HTMLButtonElement).click()
+      await expect(choosing).rejects.toThrow('disk full')
+
+      // Only `review` rolled back; `task: "Tasks"` and `defaultReminderMinutes: 37` stayed intact, 0 vault writes.
+      expect(settings.folderNames).toEqual({ task: 'Tasks' })
+      expect(settings.defaultReminderMinutes).toBe(37)
+      expect(create).not.toHaveBeenCalled()
+    })
+
+    test('holds writes across task, log, project, and goal until chosen (single save for goal)', async () => {
+      const { pm, plugin, settings, saveSettings, create, createFolder, adapterWrite, processFrontMatter } =
+        makePathService(
+          { ...DEFAULT_SETTINGS, projectsFolder: null, goalsFolder: null, goalFeatureEnabled: true },
+          {
+            'TaskChute/Task': 1,
+            'TaskChute/Tasks': 1,
+            'TaskChute/Log': 1,
+            'TaskChute/Logs': 1,
+            'TaskChute/Review': 1,
+            'TaskChute/Reviews': 1,
+            'TaskChute/Project': 1,
+            'TaskChute/Projects': 1,
+            'TaskChute/Goal': 1,
+            'TaskChute/Goals': 1,
+          },
+        )
+
+      // Startup & passive readers touch none of the 4 pairs.
+      await ensureRequiredFolders(pm)
+      await new TaskIdManager(plugin as unknown as TaskChutePluginLike).ensureAllTaskIds()
+      await new RoutineAliasService(plugin as never).loadAliases()
+      const logService = new ExecutionLogService(plugin as unknown as TaskChutePluginLike)
+      await logService.updateDailySummaryTotals('2026-12-28', 3)
+      const dayState = new DayStatePersistenceService(plugin as unknown as TaskChutePluginLike)
+      await dayState.loadDay(new Date('2026-12-28T00:00:00Z'))
+      expect(pm.getProjectFolderPath()).toBeNull()
+      expect(settings.folderNames).toBeUndefined()
+      expect(saveSettings).not.toHaveBeenCalled()
+      expect(create).not.toHaveBeenCalled()
+      expect(createFolder).not.toHaveBeenCalled()
+      expect(adapterWrite).not.toHaveBeenCalled()
+      expect(processFrontMatter).not.toHaveBeenCalled()
+
+      // 1) task: cancel writes 0, choosing "Task" writes only under TaskChute/Task.
+      const taskCreator = new TaskCreationService(plugin as never)
+      const cancelTask = taskCreator.createTaskFile('Morning check', '2026-12-28')
+      await Promise.resolve()
+      ;(document.querySelector('button.mod-cancel') as HTMLButtonElement).click()
+      await expect(cancelTask).rejects.toThrow(AmbiguousFolderError)
+      expect(create).not.toHaveBeenCalled()
+
+      const pickTask = taskCreator.createTaskFile('Morning check', '2026-12-28')
+      await Promise.resolve()
+      ;(document.querySelector('button[data-folder-choice="Task"]') as HTMLButtonElement).click()
+      await pickTask
+      expect(settings.folderNames?.task).toBe('Task')
+      expect(create).toHaveBeenLastCalledWith('TaskChute/Task/Morning check.md', expect.any(String))
+
+      // 2) log: cancel writes 0, choosing "Log" writes running-task.json only under TaskChute/Log.
+      const running = new RunningTasksService(plugin as unknown as TaskChutePluginLike)
+      const sampleInstance = {
+        instanceId: 'inst-1',
+        slotKey: '8:00-12:00',
+        originalSlotKey: '8:00-12:00',
+        startTime: new Date('2026-12-28T09:00:00Z'),
+        task: { name: 'Focus', path: 'TaskChute/Task/Focus.md', taskId: 'tc-1', isRoutine: false },
+      } as unknown as TaskInstance
+      const cancelLog = running.save([sampleInstance], '2026-12-28', 'start')
+      await Promise.resolve()
+      ;(document.querySelector('button.mod-cancel') as HTMLButtonElement).click()
+      await expect(cancelLog).rejects.toThrow(AmbiguousFolderError)
+      expect(adapterWrite).not.toHaveBeenCalled()
+
+      const pickLog = running.save([sampleInstance], '2026-12-28', 'start')
+      await Promise.resolve()
+      ;(document.querySelector('button[data-folder-choice="Log"]') as HTMLButtonElement).click()
+      await pickLog
+      expect(settings.folderNames?.log).toBe('Log')
+      expect(adapterWrite).toHaveBeenCalledWith('TaskChute/Log/running-task.json', expect.any(String))
+
+      // 3) project: cancel throws ProjectFolderUnsetError with 0 writes, choosing "Project" creates under TaskChute/Project.
+      create.mockClear()
+      const board = new ProjectBoardService(plugin as unknown as TaskChutePluginLike)
+      const cancelProject = board.createProject({ title: 'Q4', status: 'todo' })
+      await Promise.resolve()
+      ;(document.querySelector('button.mod-cancel') as HTMLButtonElement).click()
+      await expect(cancelProject).rejects.toThrow(ProjectFolderUnsetError)
+      expect(create).not.toHaveBeenCalled()
+
+      const pickProject = board.createProject({ title: 'Q4', status: 'todo' })
+      await Promise.resolve()
+      ;(document.querySelector('button[data-folder-choice="Project"]') as HTMLButtonElement).click()
+      await pickProject
+      expect(settings.folderNames?.project).toBe('Project')
+      expect(create).toHaveBeenCalledWith('TaskChute/Project/Project - Q4.md', expect.any(String))
+
+      // 4) goal: selecting folderChoice.goal in Settings saves folderNames.goal and goalsFolder in 1 single saveSettings call.
+      saveSettings.mockClear()
+      const tab = new TaskChuteSettingTab(plugin.app, plugin as never)
+      await tab.setControlValue('folderChoice.goal', 'Goal')
+      expect(settings.folderNames?.goal).toBe('Goal')
+      expect(settings.goalsFolder).toBe('TaskChute/Goal')
+      expect(saveSettings).toHaveBeenCalledTimes(1)
     })
   })
 })

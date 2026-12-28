@@ -2163,4 +2163,8 @@ export const en = {
     unarchive: "Back to the list",
     waiting: "Waiting for you",
   },
+  chooseFolder: {
+    message: "Both {first} and {second} contain files. Choose which folder to use.",
+    unselected: "Choose a folder…",
+  },
 };

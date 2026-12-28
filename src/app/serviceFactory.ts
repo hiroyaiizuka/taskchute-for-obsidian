@@ -38,7 +38,7 @@ export async function ensureRequiredFolders(pathManager: PathService): Promise<v
     {
       labelKey: "paths.taskFolder",
       fallback: "Task folder",
-      getter: () => pathManager.getTaskFolderPath(),
+      getter: () => pathManager.peekGroupFolderPath("task"),
     },
     {
       labelKey: "paths.projectFolder",
@@ -50,12 +50,12 @@ export async function ensureRequiredFolders(pathManager: PathService): Promise<v
     {
       labelKey: "paths.logDataFolder",
       fallback: "Log data folder",
-      getter: () => pathManager.getLogDataPath(),
+      getter: () => pathManager.peekGroupFolderPath("log"),
     },
     {
       labelKey: "paths.reviewDataFolder",
       fallback: "Review data folder",
-      getter: () => pathManager.getReviewDataPath(),
+      getter: () => pathManager.peekGroupFolderPath("review"),
     },
   ];
 

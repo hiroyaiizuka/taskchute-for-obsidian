@@ -54,7 +54,9 @@ export class TaskIdManager {
 
   async ensureAllTaskIds(): Promise<void> {
     try {
-      const folderPath = this.plugin.pathManager.getTaskFolderPath?.()
+      const folderPath = this.plugin.pathManager.peekGroupFolderPath
+        ? this.plugin.pathManager.peekGroupFolderPath('task')
+        : this.plugin.pathManager.getTaskFolderPath?.()
       if (!folderPath) return
       const files = listFilesInFolder(this.plugin.app, folderPath, { markdownOnly: true })
       for (const file of files) {

@@ -32,16 +32,32 @@ export interface FolderNameInput {
 }
 
 export interface FolderNameDecision {
-  name: string
+  /** Null when both spellings hold files and neither is remembered yet. */
+  name: string | null
   /** Whether `name` should be written to the settings. */
   remember: boolean
 }
 
+export class AmbiguousFolderError extends Error {
+  readonly kind: FolderKind
+  readonly candidates: readonly [string, string]
+
+  constructor(kind: FolderKind, candidates: readonly [string, string]) {
+    super(`Folder choice required for ${kind}: ${candidates[0]} or ${candidates[1]}`)
+    this.name = 'AmbiguousFolderError'
+    this.kind = kind
+    this.candidates = candidates
+  }
+}
+
+export function isAmbiguousFolderError(error: unknown): error is AmbiguousFolderError {
+  return error instanceof AmbiguousFolderError
+}
+
 /**
- * Plural when it exists, else singular when it exists, else plural (made later).
- * A remembered name sticks, so a device that syncs late doesn't split the
- * folder in two — unless the remembered one is empty and the other has files,
- * which is that split having already happened.
+ * When one spelling is remembered, keep it unless it is empty and the other
+ * holds files. With neither remembered and files in both, hold until the user
+ * chooses rather than guessing one side.
  */
 export function decideFolderName(input: FolderNameInput): FolderNameDecision {
   const { singular, plural, remembered, stateOf } = input
@@ -55,6 +71,9 @@ export function decideFolderName(input: FolderNameInput): FolderNameDecision {
 
   const pluralState = stateOf(plural)
   const singularState = stateOf(singular)
+  if (pluralState.filled && singularState.filled) {
+    return { name: null, remember: false }
+  }
   if (pluralState.exists && (pluralState.filled || !singularState.filled)) {
     return { name: plural, remember: true }
   }

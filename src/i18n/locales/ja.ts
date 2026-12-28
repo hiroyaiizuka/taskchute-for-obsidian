@@ -2156,4 +2156,8 @@ export const ja = {
     unarchive: "一覧に戻す",
     waiting: "あなた待ち",
   },
+  chooseFolder: {
+    message: "{first} と {second} の両方にファイルがあります。使うフォルダを選んでください。",
+    unselected: "フォルダを選択…",
+  },
 };

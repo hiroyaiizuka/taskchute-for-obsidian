@@ -26,10 +26,12 @@ export class ReviewService {
   }
 
   async ensureReviewFile(dateStr: string): Promise<TFile> {
-    const reviewFolder = this.plugin.pathManager.getReviewDataPath();
+    const reviewFolder = this.plugin.pathManager.requireGroupFolderPath
+      ? await this.plugin.pathManager.requireGroupFolderPath('review')
+      : this.plugin.pathManager.getReviewDataPath();
     await this.plugin.pathManager.ensureFolderExists(reviewFolder);
 
-    const reviewPath = this.getReviewFilePath(dateStr);
+    const reviewPath = `${reviewFolder}/${this.getReviewFileName(dateStr)}`;
     const existing = this.plugin.app.vault.getAbstractFileByPath(reviewPath);
     if (existing && existing instanceof TFile) return existing;
 

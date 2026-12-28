@@ -12,7 +12,7 @@ const MOST_WAIT_MS = 3_000
 
 export interface TaskNoteWatcherHost {
   app: App
-  getTaskFolderPath(): string
+  getTaskFolderPath(): string | null
   registerEvent(ref: EventRef): void
   /** While true a settled change waits: a redraw would drop the row being dragged. */
   isDragging(): boolean
@@ -50,9 +50,12 @@ export class TaskNoteWatcher {
 
   start(): void {
     const { vault, metadataCache } = this.host.app
-    for (const file of listTaskFolderNotes(this.host.app, this.host.getTaskFolderPath())) {
-      const frontmatter = metadataCache.getFileCache(file)?.frontmatter
-      if (isTaskFile('', frontmatter)) this.seen.set(file.path, listedPart(frontmatter, ''))
+    const initialFolder = this.host.getTaskFolderPath()
+    if (initialFolder) {
+      for (const file of listTaskFolderNotes(this.host.app, initialFolder)) {
+        const frontmatter = metadataCache.getFileCache(file)?.frontmatter
+        if (isTaskFile('', frontmatter)) this.seen.set(file.path, listedPart(frontmatter, ''))
+      }
     }
     this.host.registerEvent(vault.on('create', (file) => {
       if (this.isTaskNote(file)) this.schedule()
@@ -93,7 +96,8 @@ export class TaskNoteWatcher {
   }
 
   private isTaskNote(file: TAbstractFile): file is TFile {
-    return file instanceof TFile && isTaskFolderNote(file, this.host.getTaskFolderPath())
+    const folder = this.host.getTaskFolderPath()
+    return Boolean(folder) && file instanceof TFile && isTaskFolderNote(file, folder!)
   }
 
   /** A folder inside the task folder, whose notes go or move with it. */
@@ -102,7 +106,7 @@ export class TaskNoteWatcher {
   }
 
   private isUnderTaskFolder(path: string): boolean {
-    const base = this.host.getTaskFolderPath().replace(/\/+$/, '')
+    const base = (this.host.getTaskFolderPath() ?? '').replace(/\/+$/, '')
     return base.length > 0 && path.startsWith(`${base}/`)
   }
 
