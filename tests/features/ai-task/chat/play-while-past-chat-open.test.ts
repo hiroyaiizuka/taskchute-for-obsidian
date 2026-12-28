@@ -1,3 +1,4 @@
+import * as confirm from '@/ui/modals/ConfirmModal'
 import { ChatThreadStore } from '@/features/ai-task/chat/ChatThreadStore'
 import { AgentSessionHistory } from '@/features/ai-task/sessions/AgentSessionHistory'
 import { claudeSessions } from '@/features/ai-task/sessions/claudeSessions'
@@ -473,4 +474,122 @@ test.each(['reading', 'idle', 'interrupted'])('▶ closes the %s chat, starts ju
   expect(pane.tabs).toHaveLength(1)
   await openPast()
   expect(pane.tabs).toHaveLength(2)
+})
+
+describe('☑️ on a completed AI task', () => {
+  function savedCopies() {
+    const { app } = days
+    const file = app.vault.files.get(`TaskChute/Log/${app.today.slice(0, 7)}-state.json`)
+    if (!file) return []
+    const month = JSON.parse(file.text) as { days: Record<string, { duplicatedInstances: { originalPath: string; instanceId: string }[] }> }
+    return month.days[app.today]?.duplicatedInstances.filter((x) => x.originalPath === REPORT).map((x) => x.instanceId) ?? []
+  }
+
+  function buttons() {
+    return Array.from(days.app.views[0].taskList.querySelectorAll<HTMLButtonElement>('.task-item .play-stop-button'))
+  }
+
+  beforeEach(async () => {
+    const { app } = days
+    await app.play(REPORT)
+    await days.leave('after the reply')
+    await app.stop(REPORT)
+    await openPast()
+    const view = app.views[0]
+    view.taskList = view.containerEl.createDiv()
+    view.renderTaskList = () => view.taskListRenderer.render()
+    view.setAiTaskBoardView('ai')
+    expect(buttons().map((button) => button.textContent)).toEqual(['☑️'])
+  })
+
+  async function press() {
+    days.app.wait(1)
+    days.forget()
+    const view = days.app.views[0]
+    const start = jest.spyOn(view as unknown as { duplicateAndStartInstance(inst: unknown): Promise<void> }, 'duplicateAndStartInstance')
+    buttons().find((button) => button.textContent === '☑️')!.click()
+    await start.mock.results.at(-1)!.value
+    await flush()
+  }
+
+  test.each(['working', 'draft', 'late draft'])('☑ twice leaves no unstarted duplicate when a past chat blocks play (%s)', async (scenario) => {
+    if (scenario === 'working') {
+      await pane.send('Go on')
+      await flush()
+      expect(days.live().map((run) => run.taskPath)).toEqual([''])
+    } else if (scenario === 'draft') pane.write('Unsent')
+    else {
+      const prepare = days.app.manager.prepareRun.bind(days.app.manager)
+      jest.spyOn(days.app.manager, 'prepareRun').mockImplementationOnce(async (...args) => {
+        const prepared = await prepare(...args)
+        pane.write('Unsent')
+        return prepared
+      })
+    }
+    const live = days.live().map((run) => run.id)
+    const prompts = days.prompts()
+    const log = days.logged()
+    const counts = []
+    for (let i = 0; i < 2; i++) {
+      await press()
+      expect(days.timers()).toEqual([])
+      expect(days.live().map((run) => run.id)).toEqual(live)
+      expect(days.prompts()).toEqual(prompts)
+      expect(days.notices().join()).toContain(scenario === 'working' ? 'still working' : 'not sent')
+      counts.push(savedCopies().length)
+    }
+    await days.app.views[0].reloadTasksAndRestore()
+    await flush()
+    if (scenario !== 'working') expect(pane.input.value).toBe('Unsent')
+    expect(days.logged()).toEqual(log)
+    expect([...counts, savedCopies().length]).toEqual([0, 0, 0])
+    expect(buttons().map((button) => button.textContent)).toEqual(['☑️'])
+  })
+
+  test('☑ starts once and shares the AI for the second timer beside a draft', async () => {
+    await press()
+    const [run] = days.live()
+    await openPast()
+    pane.write('Unsent')
+    await press()
+    await days.app.views[0].reloadTasksAndRestore()
+    expect(savedCopies()).toHaveLength(2)
+    expect(days.timers()).toHaveLength(2)
+    expect(days.live().map((record) => record.id)).toEqual([run.id])
+    expect(pane.input.value).toBe('Unsent')
+  })
+
+  test('☑ refused after preparation leaves a concurrent start and a separately edited copy intact', async () => {
+    const { app } = days
+    const view = app.views[0]
+    const prepare = app.manager.prepareRun.bind(app.manager)
+    jest.spyOn(app.manager, 'prepareRun').mockImplementationOnce(async (...args) => {
+      const prepared = await prepare(...args)
+      await press()
+      const other = await app.duplicate(REPORT)
+      await view['taskMutationService'].moveInstanceToSlot(other, 'none')
+      await openPast()
+      pane.write('Unsent')
+      return prepared
+    })
+    await press()
+    await view.reloadTasksAndRestore()
+    await flush()
+    expect(days.timers()).toHaveLength(1)
+    expect(days.live()).toHaveLength(1)
+    expect(pane.input.value).toBe('Unsent')
+    expect(view.taskInstances).toContainEqual(expect.objectContaining({ isDuplicate: true, state: 'idle', slotKey: 'none' }))
+    expect(savedCopies()).toHaveLength(2)
+  })
+
+  test('☑ keeps its duplicate when folder approval is declined', async () => {
+    const { app } = days
+    await app.vault.app.fileManager.processFrontMatter(app.row(REPORT).task.file!, (fm) => { fm.ai_task_cwd = '/outside' })
+    const consent = jest.spyOn(confirm, 'showConfirmModal').mockResolvedValue(false)
+    await press()
+    expect(consent).toHaveBeenCalledTimes(1)
+    expect(savedCopies()).toHaveLength(1)
+    expect(days.timers()).toEqual([])
+    expect(days.live()).toEqual([])
+  })
 })
