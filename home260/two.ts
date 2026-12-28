@@ -7,7 +7,7 @@ import fs from "node:fs"
 import path from "node:path"
 
 test.use({ language: "ja" })
-test.setTimeout(900_000)
+test.setTimeout(150_000)
 
 const MEDIA = process.env.HOME260_MEDIA ?? ""
 const HEAD = "---\nstatus: todo\n---\n"
@@ -86,12 +86,12 @@ async function typeSlowly(page: Page, text: string): Promise<void> {
 
 const NOTE = HEAD + "## 目的\n\n星空の案内を作る。\n\n## 達成ライン\n\n30人\n\n## メモ\n\n会場は丘の上の公園。\n"
 
-type Gate = { target: string; holdSaves: boolean; holdNext: boolean; failNext: boolean; jobs: (() => void)[]; held: { kind: string; go: () => void }[]; log: string[] }
+type Gate = { target: string; holdSaves: boolean; holdAfter: boolean; holdNext: boolean; failNext: boolean; jobs: (() => void)[]; held: { kind: string; go: () => void }[]; log: string[] }
 
 /** Holds this note's saves and reads until the test lets each go. The save and the read themselves are Obsidian's own. */
 async function install(page: Page, target: string): Promise<void> {
   await page.evaluate((path) => {
-    const gate: Gate = { target: path, holdSaves: false, holdNext: false, failNext: false, jobs: [], held: [], log: [] }
+    const gate: Gate = { target: path, holdSaves: false, holdAfter: false, holdNext: false, failNext: false, jobs: [], held: [], log: [] }
     ;(window as unknown as { gate?: Gate }).gate = gate
     type File = { path: string }
     const vault = window.app.vault as unknown as {
@@ -113,6 +113,10 @@ async function install(page: Page, target: string): Promise<void> {
         await park("save")
       } else if (gate.holdSaves) await new Promise<void>((go) => gate.jobs.push(go))
       const text = await process(file, fn, options)
+      if (gate.holdAfter) {
+        gate.holdAfter = false
+        await park("answer")
+      }
       gate.log.push(`save ${turn} done: ${text.split("\n").filter((line) => line && !/^(#|-|status)/.test(line)).join(" / ")}`)
       return text
     }
@@ -126,7 +130,7 @@ async function install(page: Page, target: string): Promise<void> {
     }
   }, target)
 }
-const setGate = (page: Page, change: Partial<Pick<Gate, "holdSaves" | "holdNext" | "failNext">>) =>
+const setGate = (page: Page, change: Partial<Pick<Gate, "holdSaves" | "holdAfter" | "holdNext" | "failNext">>) =>
   page.evaluate((next) => { Object.assign((window as unknown as { gate: Gate }).gate, next) }, change)
 const jobs = (page: Page) => page.evaluate(() => (window as unknown as { gate: Gate }).gate.jobs.length)
 const held = (page: Page) => page.evaluate(() => (window as unknown as { gate: Gate }).gate.held.map((one) => one.kind))
@@ -200,6 +204,9 @@ for (const where of ["split", "tab"] as const) {
       const line = one.locator(".goals-view__text--successLine")
       const button = one.locator(".goals-view__detail-body .taskchute-show-latest")
       const go = async (target: string) => {
+        // Side by side the screen is narrow: the list is behind the back button.
+        const back = one.locator(".goals-view__back")
+        if (await back.isVisible()) await back.click()
         await one.locator(`.goals-view__item[data-goal-path="${target}"]`).click()
         await expect(one.locator(`.goals-view__detail-body[data-goal-path="${target}"]`)).toBeVisible()
       }
@@ -248,6 +255,68 @@ for (const where of ["split", "tab"] as const) {
       }
       await stop?.()
       save(name, { name, pressed, trace, log: await gateLog(page), other: await readNote(page, OTHER), logged: dropSaveErrors(obsidian.errors) })
+      expect(await readNote(page, OTHER)).toBe(OTHER_LINES.join("\n"))
+    })
+  }
+}
+
+// One screen. The first save has reached the disk but not answered yet when the second edit is made.
+for (const typed of ["35人", "50人"] as const) {
+  for (const when of ["before", "after"] as const) {
+    test(`seen after a discard, ${typed}, ${when} the older save ends`, async ({ obsidian }) => {
+      const { page } = obsidian
+      const name = `seen-${typed === "35人" ? "35" : "50"}-${when}`
+      const file = `${GOALS}/${name}.md`
+      await setGoals(page)
+      await createNotes(page, { [OTHER]: OTHER_LINES, [file]: NOTE.split("\n") })
+      await openGoalScreen(page)
+      await open(page, file)
+      await install(page, file)
+      const line = area(page, "successLine")
+      const trace: unknown[] = []
+      const look = async (at: string) => {
+        await page.waitForTimeout(700)
+        trace.push({ at, fields: await fields(page), buttons: await latest(page).count(), note: await readNote(page, file), notices: await notices(page) })
+      }
+      const edit = async (text: string) => { await line.fill(text); await line.blur() }
+      const record = typed === "35人" && when === "after"
+      const stop = record ? startRecording("seen") : undefined
+      if (record) await label(page, "続けて2回直す（検査用に、保存だけを遅らせています）")
+      await look("opened")
+      await setGate(page, { holdAfter: true })
+      await edit("50人")
+      await look("typed 50人")
+      await setGate(page, { holdSaves: true })
+      await edit("60人")
+      await look("typed 60人")
+      await letHeldGo(page)
+      await expect.poll(() => jobs(page)).toBe(1)
+      if (record) await label(page, "2回目の保存を待つ間に、ほかの端末から40人が届く")
+      await modify(page, file, NOTE.replace("30人", "40人"))
+      await open(page, OTHER)
+      await open(page, file)
+      await look("back")
+      const pressed = (await latest(page).count()) > 0
+      if (record) await label(page, "入力を捨てて、最新の40人を表示する")
+      if (pressed) await latest(page).first().click()
+      await look("given up")
+      if (when === "after") {
+        await letGo(page, 0)
+        await look("older save done")
+      }
+      await setGate(page, { holdSaves: false })
+      if (record) await label(page, `見えている40人を${typed}に直す`)
+      await edit(typed)
+      if (when === "before") await letGo(page, 0)
+      await page.waitForTimeout(1500)
+      await look("final")
+      if (record) {
+        await label(page, (await readNote(page, file)).includes(typed) ? `${typed}が保存されました` : `${typed}は保存されず、止まりました（ノートは40人のまま）`)
+        await page.waitForTimeout(2500)
+        await shot(page, "seen-final")
+      }
+      await stop?.()
+      save(name, { name, pressed, trace, log: await gateLog(page), logged: dropSaveErrors(obsidian.errors) })
       expect(await readNote(page, OTHER)).toBe(OTHER_LINES.join("\n"))
     })
   }
