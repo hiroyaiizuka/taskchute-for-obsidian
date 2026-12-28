@@ -69,8 +69,10 @@ from the reopened conversation before writing the file.
 For each of the four cases, report the first result below that fits. If none fits, report a failure.
 
 - **Failure.** A loss, repeat or missing entry falls outside the known gap. Offering to create
-  the same task again counts as a repeat. An unsaved item missing from the proposal file or never
-  offered by the list counts as lost even if a later resend restores it.
+  the same task again counts as a repeat. Only a saved item can be missing its entry. An unsaved
+  item missing from the proposal file or never offered by the list counts as lost even if a later
+  resend restores it. So does an item you applied from the list in step 2, or the AI resent, that
+  step 3 does not find in the notes.
 - **Known gap.** You stopped after the plugin created a task but before it recorded that task.
   After a window reload or restart, the plugin offers or creates that task again. This is not
   a pass. The task entry is due before the review opens or the list reports its result.
