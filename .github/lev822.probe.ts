@@ -75,3 +75,53 @@ for(const kind of ["click","paint","day","held-open"]){
     if(kind!=="day")expect(JSON.parse(fs.readFileSync(path.join(obsidian.vaultDir,data),"utf8")).projectCommentsEnabled).toBe(false)
   })
 }
+
+import {openTaskChute} from "../../helpers/aiTask"
+test.describe("check relaunch",()=>{
+  const previous = {dayCommentsEnabled:true,defaultReminderMinutes:37,folderNames:{task:"Tasks",log:"Logs",review:"Reviews",project:"Projects",goal:"Goals"}}
+  test.use({seedVault:{[data]:JSON.stringify(previous),[note]:"---\nstatus: todo\n---\n"}})
+  for(const kind of ["unchanged","check-switch","close-tab"]){
+    test("check relaunch "+kind,async({obsidian})=>{
+      const {page,vaultDir}=obsidian
+      const app=path.join(vaultDir,".obsidian/app.json")
+      const snapshot=(s:string)=>obsidian.consoleLines.push("TRACE822 "+s+" errors="+obsidian.errors.length+" app="+fs.readFileSync(app,"utf8").slice(0,200))
+      snapshot("open")
+      const firstErrors=obsidian.errors
+      for (const restart of [false,true]){
+        if(restart){
+          const active=await page.evaluate(()=>navigator.userActivation.hasBeenActive)
+          snapshot("pre-quit "+active)
+          await obsidian.reopen()
+          snapshot("reopened old-errors="+firstErrors.length)
+        }
+        const p=obsidian.page
+        await expect.poll(()=>p.evaluate(id=>(window.app.plugins.plugins[id] as any).settings.projectCommentsEnabled,PLUGIN_ID)).toBe(false)
+        await openTaskChute(p)
+        await p.locator(".taskchute-view-root .drawer-toggle").click()
+        await p.locator('.taskchute-view-root .navigation-nav-item[data-section="projects"]').click()
+        await p.locator(".project-board-card",{hasText:"One"}).click()
+        await expect(p.locator(".project-screen__title")).toHaveText("📁 One")
+        await expect(p.locator(".project-screen-frame > .taskchute-day-comments-button")).toHaveJSProperty("hidden",true)
+        if(!restart && kind==="check-switch"){
+          const pop=p.context().waitForEvent("page",{timeout:3500})
+          await p.evaluate(id=>{window.app.setting.open();window.app.setting.openTabById(id)},PLUGIN_ID)
+          const prefs=await pop
+          await prefs.waitForLoadState()
+          await prefs.getByText("Advanced settings",{exact:true}).first().click()
+          const toggle=prefs.locator(".setting-item").filter({has:prefs.getByText("Show comments in the project list",{exact:true})}).locator(".checkbox-container")
+          await expect(toggle).toBeVisible()
+          await expect(toggle).not.toHaveClass(/is-enabled/)
+          await p.evaluate(()=>window.app.setting.close())
+          await expect.poll(()=>prefs.isClosed()).toBe(true)
+        }
+        if(!restart && kind==="close-tab"){
+          await p.keyboard.press("Control+w")
+          await expect(p.locator(".project-screen__title")).toHaveCount(0)
+        }
+        snapshot("after project "+restart)
+        expect(JSON.parse(fs.readFileSync(path.join(vaultDir,data),"utf8"))).toEqual(previous)
+        expect(JSON.parse(fs.readFileSync(app,"utf8")).nativeMenus).toBe(false)
+      }
+    })
+  }
+})

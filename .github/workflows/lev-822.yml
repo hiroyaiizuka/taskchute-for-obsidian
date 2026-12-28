@@ -51,11 +51,7 @@ jobs:
           }
           run_selected 6 specs/app/load-plugin.spec.ts
           result=0
-          run_selected 16 specs/projects/project-comments.spec.ts --repeat-each=4 || result=1
-          run_selected 5 specs/app/add-row-to-list.spec.ts -g "on a phone" --repeat-each=5 || result=1
-          run_selected 2 specs/projects/project-screen.spec.ts specs/today/write-comments.spec.ts -g "round button opens the comments|day's comments button is off" || result=1
-          export TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/measured"
-          run_selected 4 specs/projects/lev822.probe.spec.ts -g "phone at startup" --repeat-each=4 || result=1
+          run_selected 9 specs/projects/lev822.probe.spec.ts -g "check relaunch" --repeat-each=3 || result=1
           exit "$result"
       - uses: actions/upload-artifact@v7
         if: always()
