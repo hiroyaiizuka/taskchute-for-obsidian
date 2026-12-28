@@ -1,0 +1,108 @@
+name: LEV-812 Linux Obsidian
+on:
+  push:
+    branches: [verify/lev-812-proposal-match]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Check source versions and install
+        run: |
+          set -euo pipefail
+          git diff --exit-code 4b0c18e24c304ca18425d6338e5763b182693cd3 HEAD -- . ':!.github/workflows/verify-lev-812.yml'
+          git log -1 --oneline 4b0c18e24c304ca18425d6338e5763b182693cd3
+          git log -1 --oneline d4b5497707b1baca0027521d8e4e7c93fc990918
+          npm ci --ignore-scripts
+          sudo apt-get update -qq
+          sudo apt-get install -y fonts-noto-cjk imagemagick xvfb xauth
+          mkdir evidence frames
+      - name: Build original version and verify previous notice
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/old"
+          git archive d4b5497707b1baca0027521d8e4e7c93fc990918 | tar -x -C "$RUNNER_TEMP/old"
+          ln -s "$PWD/node_modules" "$RUNNER_TEMP/old/node_modules"
+          (cd "$RUNNER_TEMP/old" && npm run build)
+          spec=tests/e2e/specs/goals/review-ai-proposal.spec.ts
+          cp "$spec" "$RUNNER_TEMP/original.spec.ts"
+          python3 - <<'PY'
+          from pathlib import Path
+          f=Path('tests/e2e/specs/goals/review-ai-proposal.spec.ts')
+          s=f.read_text()
+          i=s.index('    await expect(notice).toHaveText(')
+          f.write_text(s[:i]+'''
+              const old = notice.filter({ hasText: "未反映かどうか確認できません" })
+              await expect(old.first()).toContainText(".taskchute/inbox/")
+              await page.waitForTimeout(650)
+              await page.screenshot({path:"evidence/before.png"})
+            })
+          })
+          ''')
+          PY
+          export TASKCHUTE_E2E_PLUGIN_DIR="$RUNNER_TEMP/old"
+          npm run test:e2e -- specs/goals/review-ai-proposal.spec.ts -g "反映済みの案" --list | tee "$RUNNER_TEMP/old.list"
+          grep -F '1 test in 1 file' "$RUNNER_TEMP/old.list"
+          xvfb-run -a npm run test:e2e -- specs/goals/review-ai-proposal.spec.ts -g "反映済みの案"
+          cp "$RUNNER_TEMP/original.spec.ts" "$spec"
+      - name: Test unmodified PR specs on Linux
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- tests
+          npm run test:e2e -- specs/app/load-plugin.spec.ts specs/goals/review-ai-proposal.spec.ts --list | tee "$RUNNER_TEMP/current.list"
+          grep -F '9 tests in 2 files' "$RUNNER_TEMP/current.list"
+          xvfb-run -a npm run test:e2e -- specs/app/load-plugin.spec.ts specs/goals/review-ai-proposal.spec.ts
+      - name: Capture notice, selection, and result
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          f=Path('tests/e2e/specs/goals/review-ai-proposal.spec.ts')
+          s=f.read_text()
+          i=s.index('    const notice = page.locator(".taskchute-proposal-notice")')
+          tail=s[i:]
+          for line, capture in [
+            ('await page.locator(".taskchute-proposal-review").click()', '''await page.locator(".taskchute-proposal-review").hover()
+              await page.waitForTimeout(500)
+              await page.screenshot({path: "frames/01.png"})
+              await page.locator(".notice").filter({has: notice}).screenshot({path:"frames/notice.png"})'''),
+            ('await modal.locator(\'[data-field="successLine"]\').check()', '''await page.waitForTimeout(450)
+              await page.screenshot({path:"frames/02.png"})
+              await page.locator(".modal.taskchute-proposal-import").screenshot({path:"frames/modal.png"})'''),
+            ('await save.click()', '''await save.hover()
+              await page.waitForTimeout(300)
+              await page.screenshot({path:"frames/03.png"})'''),
+            ('await expect(notice).toHaveCount(0)', '''await expect(page.getByText("残りの項目をすべて反映しました。")).toBeVisible()
+              await page.waitForTimeout(600)
+              await page.screenshot({path:"frames/04.png"})''')
+          ]:
+              assert tail.count(line)==1
+              tail=tail.replace(line,capture+'\n    '+line)
+          f.write_text(s[:i]+tail)
+          PY
+          npm run test:e2e -- specs/goals/review-ai-proposal.spec.ts -g "反映済みの案" --list | tee "$RUNNER_TEMP/capture.list"
+          grep -F '1 test in 1 file' "$RUNNER_TEMP/capture.list"
+          xvfb-run -a npm run test:e2e -- specs/goals/review-ai-proposal.spec.ts -g "反映済みの案"
+          convert frames/notice.png frames/modal.png -background '#f4f4f4' -gravity center -bordercolor '#f4f4f4' -border 8 -append evidence/after.png
+          convert -delay 160 frames/01.png frames/02.png frames/03.png -delay 240 frames/04.png -loop 0 -layers Optimize evidence/operation.gif
+          identify evidence/*
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev-812
+          path: |
+            evidence/
+            frames/
+            e2e-results/output/**/screenshot*.png
+            e2e-results/output/**/error-context.md
+          retention-days: 7
