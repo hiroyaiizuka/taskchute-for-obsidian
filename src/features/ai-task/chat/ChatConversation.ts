@@ -206,10 +206,12 @@ export class ChatConversation {
   private replay: ChatTranscript | null = null
   /** Only the agent can tell what was said: what is on screen is of before. */
   private isOutdated = false
+  private historyKnown = false
   /** What `deps.shown` was read from has not been looked at again. */
   private owesRecheck = true
   /** Bumped when the agent is started or left, so that what an earlier one still does is dropped. */
   private generation = 0
+  private modeSelection = 0
   /** The reply that is being written, for the log. */
   private replyText = ''
   private wantedSettings: ChatLaunchSettings
@@ -257,7 +259,7 @@ export class ChatConversation {
   /** What the user can choose: not the mode, where it may only answer. */
   get options(): readonly SessionConfigOption[] {
     if (this.deps.isReplyOnly) return this.options_.filter(({ category }) => category !== 'mode')
-    // The picker suppresses a repeat of the displayed value while the requested mode is being applied.
+    // Show the latest choice while the requested mode is being applied.
     const restoring = this.phase_.kind === 'opening' || this.phase_.kind === 'interrupted' ||
       this.phase_.kind === 'setup' || this.phase_.kind === 'signIn'
     const mode = this.changingMode?.value ?? (restoring ? this.openingSettings.mode : undefined)
@@ -270,6 +272,20 @@ export class ChatConversation {
       }
       return mode && choicesOf(option).some(({ value }) => value === mode) ? { ...option, currentValue: mode } : option
     })
+  }
+
+  /** The composer can still show the previous value until its next draw. */
+  checkModeSelection(drawn: SessionConfigOption): (value: string) => boolean {
+    const { generation, modeSelection } = this
+    return (value) => {
+      if (this.ended || this.generation !== generation) return false
+      const mode = this.options.find((entry) => entry.category === 'mode' && entry.id === drawn.id)
+      if (mode?.type !== 'select' || mode === MANUAL_MODE_OPTION || !choicesOf(mode).some((choice) => choice.value === value)) return false
+      if (mode.currentValue === value) return false
+      if (modeSelection === this.modeSelection && mode.currentValue === drawn.currentValue) return true
+      // A stale menu can restore a restriction, but cannot replace a newer restriction.
+      return this.canRetryMode(value) && !this.canRetryMode(mode.currentValue)
+    }
   }
 
   /** Whether it waits for the user: a question, a sign-in, or something to install. */
@@ -425,9 +441,11 @@ export class ChatConversation {
     if (from === this || from.queue_.length === 0) return
     const sameSession = this.sessionId_ !== undefined && from.sessionId === this.sessionId_ && from.host === this.host
     const taken = from.queue_.map((draft) => ({
-      ...draft, id: this.nextDraftId++, isHeld: true, transferred: sameSession ? draft.shown : undefined,
+      ...draft, id: this.nextDraftId++, isHeld: true,
+      shown: sameSession ? draft.shown : undefined, transferred: sameSession ? draft.shown : undefined,
     }))
     this.queue_ = [...taken, ...this.queue_]
+    this.checkTransferredDrafts()
     from.queue_ = []
     from.changed()
     this.changed()
@@ -571,6 +589,7 @@ export class ChatConversation {
   async setOption(id: string, value: string): Promise<void> {
     const option = this.options_.find((candidate) => candidate.id === id)
     if (option === MANUAL_MODE_OPTION || (option?.category === 'mode' && this.deps.isReplyOnly)) return
+    if (option?.category === 'mode') this.modeSelection++
     const client = this.client
     // Sign-in requested by a prompt can still have a live session accepting settings.
     const signingInWithSession = this.phase_.kind === 'signIn' && this.phase_.state !== 'checking' && client?.currentSessionId
@@ -902,14 +921,10 @@ export class ChatConversation {
       if (replay) {
         this.transcript = replay
         this.isOutdated = false
-        // History has no draft IDs. Restore only lines known to be absent, before adding new sends.
-        if (replayed && this.queue_.some((draft) => draft.transferred)) {
-          const history = new Set(replay.items.flatMap((item) => item.kind === 'user' ? [item.text] : []))
-          this.queue_ = this.queue_.map((draft) => {
-            if (!draft.transferred || draft.attachments.length || history.has(draft.text)) return draft
-            return { ...draft, shown: undefined }
-          })
-        }
+      }
+      this.historyKnown = known || replayed
+      this.checkTransferredDrafts()
+      if (replay) {
         if (!replayed) this.addNotice('notReplayed')
         if (this.unsent) this.place(this.unsent)
         this.changed()
@@ -922,6 +937,16 @@ export class ChatConversation {
       this.muted = false
       this.replay = null
     }
+  }
+
+  /** History has no draft IDs. Restore only lines known to be absent. */
+  private checkTransferredDrafts(): void {
+    if (!this.historyKnown || !this.queue_.some((draft) => draft.transferred)) return
+    const history = new Set(this.items.flatMap((item) => item.kind === 'user' ? [item.text] : []))
+    this.queue_ = this.queue_.map((draft) => {
+      if (!draft.transferred || draft.attachments.length || history.has(draft.text)) return draft
+      return { ...draft, shown: undefined }
+    })
   }
 
   private async recheckShown(): Promise<void> {
@@ -1000,6 +1025,14 @@ export class ChatConversation {
       .catch((error: unknown) => ({ error }))
     const refused = await pick.result
     if (this.client !== client || pick !== this.openingMode) return false
+    if (refused && (refused.error instanceof AcpExitError || refused.error instanceof AcpAuthRequiredError)) {
+      // Keep the restriction for the next connection, but require a resend for this attempt.
+      this.modeUnconfirmed = true
+      this.openingMode = { value: pick.value, explicit: pick.explicit }
+      if (this.unsent) this.deferShown(this.unsent, true)
+      this.holdQueue()
+      throw refused.error
+    }
     if (refused) this.addError(refused.error)
     return !refused && confirmed && reports.length === modes.length
   }
