@@ -2,6 +2,7 @@ import { ChangedElsewhereError } from '@/utils/changedElsewhere'
 import { BotNameTakenError, BotStore, JobNameTakenError } from '@/features/bot/BotStore'
 import { newBotJobs } from '@/features/bot/botJobs'
 import { DEFAULT_BOT_SCHEDULE } from '@/features/bot/botSchedule'
+import { readNoteParts, writeNoteParts } from '@/features/bot/botNote'
 import { BotVault } from './botVault'
 
 jest.mock('obsidian', () => ({
@@ -226,20 +227,49 @@ describe('its schedules', () => {
 })
 
 describe('what a Bot asks and offers', () => {
-  test('a question is answered once, taken once, and then stays as it is', async () => {
+  test('replies survive reopening and a late duplicate cannot finish a follow-up', async () => {
     const { vault, store, bot } = await setUp()
     await store.addItem({ bot: bot.id, ...question })
     await store.reload()
     const [{ itemId }] = store.items(bot.id)
 
     await store.answer(itemId, 'This week')
-    await store.answer(itemId, 'Next week')
     expect(store.item(itemId)).toMatchObject({ ...question, status: 'in_progress', answer: 'This week', answeredVia: 'ui' })
 
-    await store.received(itemId)
+    const first = store.item(itemId)!.exchanges[0]
+    await store.answer(itemId, 'Next week')
+    const second = store.item(itemId)!.exchanges[1]
+    await store.received(itemId, { exchangeId: first.id, reply: 'First.' })
+    await store.received(itemId, { exchangeId: first.id, reply: 'Duplicate.' })
+    expect(store.item(itemId)).toMatchObject({ status: 'in_progress', answer: 'Next week' })
+    await store.received(itemId, { exchangeId: second.id, reply: 'Second.' })
+    const reopened = new BotStore(vault.app, vault.paths)
+    await reopened.reload()
+    expect(reopened.item(itemId)?.exchanges).toMatchObject([
+      { answer: 'This week', reply: 'First.', pending: false },
+      { answer: 'Next week', reply: 'Second.', pending: false },
+    ])
     await store.cancel(itemId)
-    expect(store.item(itemId)).toMatchObject({ status: 'done', answer: 'This week' })
+    expect(store.item(itemId)).toMatchObject({ status: 'done', answer: 'Next week' })
     expect(vault.text(vault.only(ITEMS))).toMatch(/\n---\nNothing has moved since 12\/15\.\n$/)
+  })
+
+  test('an old answer has no invented reply from a combined run and is not sent again', async () => {
+    const { vault, store, bot } = await setUp()
+    await store.addItem({ bot: bot.id, ...question })
+    const path = vault.only(ITEMS)
+    const note = readNoteParts(vault.text(path))!
+    Object.assign(note.fields, { status: 'done', answer: 'This week', answeredVia: 'cli' })
+    vault.write(path, writeNoteParts(note))
+    const runId = await store.addRun(bot, { kind: 'answer', status: 'running', skipped: null })
+    await store.endRun(bot, runId, { status: 'done', text: 'First reply. Another reply.' })
+    const [{ itemId }] = store.items(bot.id)
+    await store.answer(itemId, 'Instead, Friday')
+    expect(store.item(itemId)?.exchanges).toMatchObject([
+      { answer: 'This week', reply: null, pending: false, answeredVia: 'cli' },
+      { answer: 'Instead, Friday', reply: null, pending: true },
+    ])
+    expect(vault.text(path)).not.toContain('First reply')
   })
 
   test('a suggestion that was dismissed is remembered', async () => {

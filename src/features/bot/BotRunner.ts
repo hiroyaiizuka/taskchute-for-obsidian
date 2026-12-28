@@ -19,7 +19,7 @@ import { answerPrompt, lookAroundPrompt, memoryPrompt } from './botPrompt'
 import { readLookAround, readMemory, readTakenAnswers } from './botReply'
 import { lastTime } from './botSchedule'
 import { findTarget } from './botScope'
-import { targetOf, type Bot, type BotItem, type BotJob, type BotRun } from './botTypes'
+import { targetOf, type Bot, type BotItem, type BotItemExchange, type BotJob, type BotRun } from './botTypes'
 
 const HANDLED_STORAGE_KEY = 'taskchute-plus.bot-handled.v1'
 const TICK_MS = 60_000
@@ -40,7 +40,7 @@ export class BotRunner {
   private machineId: string | null = null
   private readonly atWork = new Set<string>()
   /** A reply can come from a computer whose clock is ahead of this one. */
-  private readonly answersLeft = new Map<string, { at: number; times: number; sent: Map<string, string | null> }>()
+  private readonly answersLeft = new Map<string, { at: number; times: number; sent: Set<string> }>()
   private readonly stopping = new AbortController()
   private isTicking = false
   /** Another computer had the Bots, or AI was off, since the last look. */
@@ -227,13 +227,13 @@ export class BotRunner {
   }
 
   private hasNewAnswers(bot: Bot, now: Date): boolean {
-    const answered = this.store.items(bot.id).filter((item) => item.status === 'in_progress')
+    const answered = this.pendingAnswers(bot)
     if (answered.length === 0 || this.isOutOfQuota(bot, now)) return false
     const left = this.answersLeft.get(bot.id)
     return (
       left === undefined ||
       (left.times < ANSWER_TRIES && now.getTime() - left.at > ANSWER_AGAIN_MS) ||
-      answered.some((item) => left.sent.get(item.itemId) !== item.answer)
+      answered.some(({ exchange }) => !left.sent.has(exchange.id))
     )
   }
 
@@ -285,23 +285,33 @@ export class BotRunner {
     return { cards: found.cards.length, suggestions: found.suggestions.length, text: found.report }
   }
 
+  private pendingAnswers(bot: Bot): { item: BotItem; exchange: BotItemExchange }[] {
+    return this.store.items(bot.id)
+      .filter((item) => item.status === 'in_progress')
+      .flatMap((item) => item.exchanges.filter((turn) => turn.pending).map((exchange) => ({ item, exchange })))
+  }
+
   /** Gives the Bot what the user answered; a task goes to the day the answer says. */
   private async takeAnswers(bot: Bot): Promise<Outcome> {
     const now = new Date()
-    const items = this.store.items(bot.id).filter((item) => item.status === 'in_progress')
-    if (items.length === 0) return {}
+    const pending = this.pendingAnswers(bot)
+    if (pending.length === 0) return {}
     this.answersLeft.set(bot.id, {
       at: now.getTime(),
       times: (this.answersLeft.get(bot.id)?.times ?? 0) + 1,
-      sent: new Map(items.map((item) => [item.itemId, item.answer])),
+      sent: new Set(pending.map(({ exchange }) => exchange.id)),
     })
     const digest = await readBotDigest(this.plugin, this.logs, bot, now)
     const taskOf = (item: BotItem): string | null =>
       [...digest.targets].find(([, target]) => target.kind === 'task' && target.hasDay && target.key === targetOf(item))?.[0] ?? null
-    const answers = items.map((item) => ({ item, task: taskOf(item) }))
+    const answers = pending.map(({ item, exchange }) => ({
+      item: { ...item, answer: exchange.answer },
+      exchange,
+      task: taskOf(item),
+    }))
     const taken = readTakenAnswers(
       await this.ask(bot, answerPrompt({ notes: await this.store.notesOf(bot.room), digest: digest.text, answers })),
-      items.length,
+      answers.length,
       formatDate(now),
     )
     if (!taken) throw new Error('The answer was not in the right shape')
@@ -309,14 +319,19 @@ export class BotRunner {
     // A task may have been started or done meanwhile.
     const current = (await readBotDigest(this.plugin, this.logs, bot, now)).targets
     const canMove = new Set([...current.values()].flatMap((target) => (target.kind === 'task' && target.hasDay ? target.key : [])))
-    for (const { index, date } of taken) {
-      const { item, task } = answers[index]
+    for (const { index, reply, date } of taken) {
+      const { item, exchange, task } = answers[index]
+      const latest = this.store.item(item.itemId)
       // Taken back by the user meanwhile.
-      if (this.store.item(item.itemId)?.status !== 'in_progress') continue
-      if (date !== null && task !== null && canMove.has(targetOf(item))) await this.moveTask(targetOf(item), date)
-      await this.store.received(item.itemId)
+      if (latest?.status !== 'in_progress') continue
+      const last = latest.exchanges.at(-1)
+      const isLatestPending = last?.pending && last.id === exchange.id
+      if (isLatestPending && date !== null && task !== null && canMove.has(targetOf(latest))) {
+        await this.moveTask(targetOf(latest), date)
+      }
+      await this.store.received(item.itemId, { exchangeId: exchange.id, reply })
     }
-    if (taken.length === items.length) this.answersLeft.delete(bot.id)
+    if (taken.length === answers.length) this.answersLeft.delete(bot.id)
     return { text: taken.map(({ reply }) => reply).join(' ') }
   }
 

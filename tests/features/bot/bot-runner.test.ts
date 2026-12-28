@@ -135,3 +135,42 @@ test('only the chosen computer can run the nightly tidy-up, even manually with n
   expect((await store.notesOf(bot.room)).memory.trim()).toBe('FAQ updated.')
   expect(store.runs(bot.id).find((run) => run.runId === old)).toMatchObject({ status: 'skipped', skipped: 'limit' })
 })
+
+test('a partial batch maps A2 to its original question and ignores a second reply for A2', async () => {
+  const { store, bot, itemId, ask, check, runs } = await waitingForReply()
+  await store.addItem({ bot: bot.id, question: 'Publish?', options: [], reason: '', dedupeKey: 'publish:Course' })
+  await store.reload()
+  const next = store.items(bot.id).find((item) => item.status === 'needs_you')!
+  await store.answer(next.itemId, 'On Friday')
+  ask.mockResolvedValue('{"answers":[{"item":"A2","reply":"First."},{"item":"A2","reply":"Duplicate."}]}')
+  await check()
+  await runs.mock.results[0].value
+  expect(ask.mock.calls[0][0].message).toContain('A2 asked: Go on?\n  answered: Yes')
+  expect(store.item(itemId)).toMatchObject({ status: 'done', exchanges: [{ reply: 'First.' }] })
+  expect(store.item(next.itemId)).toMatchObject({ status: 'in_progress', exchanges: [{ reply: null }] })
+})
+
+test('a repeated identical answer while the bot works gets its own reply', async () => {
+  const { store, itemId, ask, check, runs } = await waitingForReply()
+  ask.mockImplementationOnce(async () => {
+    await store.answer(itemId, 'Yes')
+    return '{"answers":[{"item":"A1","reply":"First."}]}'
+  }).mockResolvedValue('{"answers":[{"item":"A1","reply":"Again."}]}')
+  await check()
+  await runs.mock.results[0].value
+  expect(store.item(itemId)).toMatchObject({ status: 'in_progress', exchanges: [{ reply: 'First.' }, { reply: null }] })
+  await check()
+  await runs.mock.results[1].value
+  expect(store.item(itemId)).toMatchObject({ status: 'done', exchanges: [{ reply: 'First.' }, { reply: 'Again.' }] })
+})
+
+test('both an option and a free reply queued before a run reach the bot unchanged', async () => {
+  const { store, itemId, ask, check, runs } = await waitingForReply()
+  await store.answer(itemId, '  Monday\n午後  ')
+  ask.mockResolvedValue('{"answers":[{"item":"A2","reply":"Monday."},{"item":"A1","reply":"OK."}]}')
+  await check()
+  await runs.mock.results[0].value
+  expect(ask.mock.calls[0][0].message).toContain('A1 asked: Go on?\n  answered: Yes')
+  expect(ask.mock.calls[0][0].message).toContain('A2 asked: Go on?\n  answered:   Monday\n午後  ')
+  expect(store.item(itemId)).toMatchObject({ status: 'done', exchanges: [{ reply: 'OK.' }, { reply: 'Monday.' }] })
+})

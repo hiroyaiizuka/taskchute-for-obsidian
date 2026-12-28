@@ -2154,6 +2154,16 @@ export const ja = {
     screen: "司令塔",
     title: "Bot",
     unarchive: "一覧に戻す",
+    item: {
+      back: "ホーム",
+      botReply: "Bot",
+      done: "終わった",
+      history: "これまでのやり取り",
+      needsYou: "返事待ち",
+      placeholder: "自由に入力して返信…",
+      send: "送信",
+      you: "あなた",
+    },
     waiting: "あなた待ち",
   },
 };

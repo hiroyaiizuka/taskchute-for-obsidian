@@ -14868,6 +14868,237 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
   font-size: var(--font-ui-small);
 }
 
+.tc-bot-item-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tc-bot-item-list > .tc-bot-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 4px 6px;
+  border-radius: var(--radius-s);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-normal);
+  text-align: start;
+}
+
+.tc-bot-item-list > .tc-bot-item-row:hover,
+.tc-bot-item-list > .tc-bot-item-row:focus-visible {
+  background: var(--background-modifier-hover);
+}
+
+.tc-bot-item-row.is-done {
+  color: var(--text-muted);
+}
+
+.tc-bot-item-row__kind {
+  --taskchute-icon-size: 14px;
+
+  flex: 0 0 auto;
+  color: var(--text-muted);
+}
+
+.tc-bot-item-row.is-needs_you > .tc-bot-item-row__kind,
+.tc-bot-item-row.is-in_progress > .tc-bot-item-row__kind {
+  color: var(--interactive-accent);
+}
+
+.tc-bot-item-row.is-in_progress > .tc-bot-item-row__kind svg,
+.tc-bot-item-card__waiting-icon svg {
+  animation: taskchute-spin 1.6s linear infinite;
+}
+
+.tc-bot-item-row.is-done > .tc-bot-item-row__kind {
+  color: var(--color-green);
+}
+
+.tc-bot-item-row__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tc-bot-item-row.is-needs_you > .tc-bot-item-row__title {
+  font-weight: var(--font-medium);
+}
+
+.tc-bot-item-row__time {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  white-space: nowrap;
+}
+
+.tc-bot-item-card {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.tc-bot-item-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.tc-bot-item-card__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tc-bot-item-card__top > .tc-bot-item-card__back {
+  gap: 6px;
+  height: 28px;
+  margin-inline-start: -6px;
+  padding: 0 8px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.tc-bot-item-card__top > .tc-bot-item-card__back:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.tc-bot-item-card__title {
+  font-size: var(--font-ui-medium);
+  font-weight: var(--font-semibold);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.tc-bot-item-card__reason {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.tc-bot-item-card__options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tc-bot-item-card__options > .tc-bot-item-card__option {
+  height: auto;
+  min-height: var(--input-height);
+  max-width: 100%;
+  padding: 6px 12px;
+  white-space: normal;
+  text-align: start;
+}
+
+.tc-bot-item-card__options > .tc-bot-item-card__option.is-chosen {
+  border: 1px solid var(--interactive-accent);
+}
+
+.tc-bot-item-card__exchanges {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.tc-bot-item-card__section-label {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-semibold);
+}
+
+.tc-bot-item-card__turn {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+  font-size: var(--font-ui-small);
+}
+
+.tc-bot-item-card__turn.is-user {
+  border-inline-start: 2px solid var(--interactive-accent);
+}
+
+.tc-bot-item-card__turn.is-bot {
+  border-inline-start: 2px solid var(--color-green);
+}
+
+.tc-bot-item-card__turn-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.tc-bot-item-card__speaker {
+  font-weight: var(--font-semibold);
+}
+
+.tc-bot-item-card__turn-time {
+  white-space: nowrap;
+}
+
+.tc-bot-item-card__turn-text {
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.tc-bot-item-card__waiting {
+  --taskchute-icon-size: 14px;
+
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.tc-bot-item-card__composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.tc-bot-item-card__composer > .tc-bot-item-card__input {
+  width: 100%;
+  min-width: 0;
+  min-height: 60px;
+  resize: vertical;
+  font-size: var(--font-ui-small);
+}
+
+.tc-bot-item-card__composer-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
 /* Narrow: the list is over the rest, and all of it scrolls together. */
 @container taskchute-bot (max-width: 600px) {
   .bot-view__body {
