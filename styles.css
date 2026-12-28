@@ -13081,6 +13081,26 @@ body:not(.is-mobile) .ai-chat__tab:not(.is-active, :hover, :focus-within) > .ai-
   color: var(--text-normal);
 }
 
+body:not(.is-mobile) .ai-chat > :is(.ai-chat__tabs, .ai-chat__pane-tabs) {
+  height: max(30px, calc(var(--font-text-size) * 1.5 + 6px));
+}
+
+body:not(.is-mobile) .ai-chat button:is(.ai-chat__open-tab-button, .ai-chat__tab-one) {
+  height: auto;
+  min-height: 26px;
+}
+
+body:not(.is-mobile) .ai-chat :is(.ai-chat__tab-name, .ai-chat__state + .ai-chat__open-tab-name, .ai-chat__row-head > .tree-item-inner) {
+  font-size: max(11px, calc(var(--font-text-size) * 11 / 16));
+  line-height: var(--line-height-tight);
+}
+
+body:not(.is-mobile) .ai-chat__group-head.tree-item-self {
+  min-height: 26px;
+  padding-block: 1px;
+  font-size: max(12px, calc(var(--font-text-size) * 12 / 16));
+}
+
 .ai-chat__tabs button.ai-chat__icon-button {
   position: relative;
 }
@@ -14119,6 +14139,22 @@ body:not(.is-mobile) .ai-chat__composer {
   white-space: nowrap;
 }
 
+body:not(.is-mobile) .bot-view__row {
+  min-height: 26px;
+  font-size: max(12px, calc(var(--font-text-size) * 12 / 16));
+}
+
+body:not(.is-mobile) .bot-view__row > .bot-view__open {
+  height: auto;
+  min-height: 26px;
+  line-height: var(--line-height-tight);
+}
+
+body:not(.is-mobile) .bot-view__row > .bot-view__more {
+  flex: none;
+  height: 26px;
+}
+
 .bot-view__row.is-archived > .bot-view__name {
   flex: 1 1 auto;
 }
@@ -14531,6 +14567,21 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 
 .bot-row__when.is-wrong {
   color: var(--text-error);
+}
+
+body:not(.is-mobile) .bot-view__side :is(.bot-section__title, .bot-card__title, .bot-row__name) {
+  font-size: min(var(--font-text-size), max(13px, calc(var(--font-text-size) * 13 / 16)));
+}
+
+body:not(.is-mobile) .bot-view__side :is(.bot-row__reason, .bot-row__when, .bot-section__none) {
+  font-size: max(11px, calc(var(--font-text-size) * 11 / 16));
+}
+
+body:not(.is-mobile) .bot-view__side .bot-section__fold {
+  height: auto;
+  min-height: 28px;
+  white-space: normal;
+  text-align: start;
 }
 
 .bot-run {
