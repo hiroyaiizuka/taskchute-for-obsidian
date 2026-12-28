@@ -176,7 +176,7 @@ for (const key of cases) {
     const extra = key.startsWith("extra")
     const keep = key === "extraKeep"
     const early = key.endsWith("-sent")
-    const record = after && key === "Bclose"
+    const record = after && (key === "Bclose" || key === "Bsingle")
     const start = async (chat: Locator, who: Side) => {
       await attach(chat, who)
       await input(chat).fill(who + " only")
@@ -382,7 +382,8 @@ for (const key of cases) {
         await expect(course(page)).toHaveCount(1)
         await page.waitForTimeout(550)
       }
-      await state("one-pane", true)
+      const one = await state("one-pane", true)
+      const originalPane = key === "Bsingle" ? await panes(page).first().elementHandle() : null
       await splitRight(page)
       const again = await state("reopened", true)
       expect.soft(again.received).toEqual(bothDone.received)
@@ -391,6 +392,57 @@ for (const key of cases) {
       expect.soft(again.runs.some(r => r.id === second.id && r.session === second.session && r.status === "running")).toBe(true)
       if (expected) expect.soft(again.stored.ids).toEqual(wanted)
       const found = await pick(right, second.id, "later")
+      if (key === "Bsingle") {
+        const selected = await state(found ? "restored" : "missing", true)
+        const receipt = (who: Side, run: Run) => ({
+          host: run.host, session: run.session, A: +(who === "A"), B: +(who === "B"),
+          instruction: 1, memory: 1, images: [who],
+        })
+        expect(bothDone.processes.map(p => p.alive)).toEqual([false, true])
+        for (const snap of [bothDone, one, again, selected]) {
+          expect(snap.runs).toEqual([second])
+          expect(snap.processes).toEqual(bothDone.processes)
+          expect(snap.received).toEqual([receipt("A", first)])
+          expect(snap.stored.ids).toEqual(after ? [second.id] : [""])
+        }
+        expect(found).toBe(after)
+        if (!found) {
+          for (const snap of [one, again, selected]) {
+            for (const v of snap.views) expect(v.tabs).toEqual([""])
+          }
+          log(key + " missing-stop", { target: second.id, send: "unverified", history: "unverified" })
+          return
+        }
+        const same = { bot, current: second.id, session: second.session }
+        const unsent = { ...same, sent: { texts: [], files: [] } }
+        expect(one.views).toMatchObject([{ ...unsent, draft: body("B") }])
+        const holder = selected.views.findIndex(v => v.draft?.text === body("B").text)
+        expect([0, 1]).toContain(holder)
+        const retained = await panes(page).nth(holder).evaluate((el, original) => el === original, originalPane)
+        log(key + " holder", { holder, retained })
+        expect(retained).toBe(true)
+        for (const snap of [again, selected]) {
+          expect(snap.views).toHaveLength(2)
+          expect(snap.views[holder]).toMatchObject({ ...unsent, draft: body("B") })
+          expect(snap.views[1 - holder]).toMatchObject({ ...unsent, draft: empty })
+        }
+        await send(holder === 0 ? left : right, "B", second)
+        const delivered = await state("before-history", true)
+        const items = await past("B", "later", true)
+        const final = await state("final", true)
+        expect.soft(items).toBe(1)
+        for (const snap of [delivered, final]) {
+          expect.soft(snap.stored.ids).toEqual([second.id])
+          expect.soft(snap.processes).toEqual(bothDone.processes)
+          expect.soft(snap.runs).toEqual([second])
+          expect.soft(snap.received).toEqual([receipt("A", first), receipt("B", second)])
+          expect.soft(snap.views).toMatchObject([{ ...same, draft: empty }, { ...same, draft: empty }])
+        }
+        const history = { texts: ["B only"], files: ["B.png"] }
+        expect.soft(delivered.views[holder].sent).toEqual(history)
+        expect.soft(final.views[1].sent).toEqual(history)
+        return
+      }
       if (expected) expect.soft(found).toBe(true)
       if (found) {
         const selected = await state("restored", true)

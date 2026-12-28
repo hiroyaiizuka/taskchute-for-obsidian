@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 17
+          fetch-depth: 18
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -22,11 +22,12 @@ jobs:
           test "$(uname -sm)" = "Linux x86_64"
           base=d5e88a5292e8c309469d01e99c78e57ac353bebc
           pre=da37ba5d9e12dfa2268e4a33c893b326ff8b39d8
-          prior=002738c3fe0b4c7f6f02ac2d368512aebb7c1bad
+          prior=898cf97f3508accd0a083a1b7b836b63a0563068
           before=e0ad13c90ea10ae5231e6ea409cca43be28a7d15
           after=452cbde99ff98dfe4366542992fc0bfae42f8d6e
-          git merge-base --is-ancestor "$prior" HEAD
-          test "$(git rev-parse "$prior~9")" = "$pre"
+          test "$(git rev-parse HEAD^)" = "$prior"
+          test "$(git rev-parse "$prior~10")" = "$pre"
+          git diff --exit-code "$prior" HEAD -- . ':!.github/workflows/tc-819-proof.yml' ':!.github/tc-819-proof.sh' ':!.github/tc-819-proof.spec.ts'
           test "$(git rev-parse "$pre~6")" = "$base"
           git diff --exit-code "$pre" HEAD -- . ':!.github/workflows/tc-819-proof.yml' ':!.github/tc-819-proof.sh' ':!.github/tc-819-proof.spec.ts' ':!.github/tc-819-proof.patch' ':!.github/tc-819-proof.before.patch'
           mkdir -p evidence tmp/{before,after}

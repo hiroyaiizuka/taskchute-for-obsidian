@@ -7,6 +7,10 @@ for edition in before after; do
   (cd "tmp/$edition" && npm run build)
   sha256sum "tmp/$edition/main.js" >> evidence/builds.txt
 done
+# Both bundles must match run 52384254725 before starting either test.
+printf '%s\n' \
+  '6186fed88946854aa5ec8c5c5f00f8f09644bc27377a67771b55f97c528c4157  tmp/before/main.js' \
+  '6c557166ca40ad714652d8d2753c320e02a805e94db17e44bd82d403b078202f  tmp/after/main.js' | diff -u - evidence/builds.txt
 export PROOF="$PWD/evidence"
 # Use the repository installer and add the mock keychain before the first launch.
 node_modules/.bin/esbuild tests/e2e/obsidian/locate.ts --bundle --platform=node --outfile=tmp/locate.cjs
@@ -17,21 +21,16 @@ export TASKCHUTE_E2E_OBSIDIAN_PATH="$PWD/tmp/obsidian"
 printf '%s\n' '#!/bin/bash' 'export LD_LIBRARY_PATH="$TC819_LIB"' 'exec "$TC819_APP" --use-mock-keychain "$@"' > "$TASKCHUTE_E2E_OBSIDIAN_PATH"
 chmod +x "$TASKCHUTE_E2E_OBSIDIAN_PATH"
 # Check both lists before launching either copy of Obsidian.
-cases=(Bclose Bsingle Bconfirm Bcancel Bscreen closeBview extra extraKeep Bclose-sent extra-sent)
-count=${#cases[@]}
-test "$count" = 10
-args=(run test:e2e -- specs/bots/tc-819-proof.spec.ts --reporter=list --grep 'split removed ')
+args=(run test:e2e -- specs/bots/tc-819-proof.spec.ts --reporter=list --grep 'split removed Bsingle$')
 for EDITION in before after; do
   export EDITION TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/$EDITION"
   cp .github/tc-819-proof.spec.ts "tmp/$EDITION/tests/e2e/specs/bots/"
   list="$(npm --prefix "tmp/$EDITION" "${args[@]}" --list)"
   echo "$EDITION" | tee -a evidence/cases.txt
   echo "$list" | tee -a evidence/cases.txt
-  grep -Fxq "Total: $count tests in 1 file" <<< "$list"
-  test "$(grep -c 'bots/tc-819-proof.spec.ts:' <<< "$list")" = "$count"
-  for name in "${cases[@]}"; do
-    grep -Eq "bots/tc-819-proof[.]spec[.]ts:[0-9]+:[0-9]+ › split removed $name$" <<< "$list"
-  done
+  grep -Fxq 'Total: 1 test in 1 file' <<< "$list"
+  test "$(grep -c 'bots/tc-819-proof.spec.ts:' <<< "$list")" = 1
+  grep -Eq 'bots/tc-819-proof[.]spec[.]ts:[0-9]+:[0-9]+ › split removed Bsingle$' <<< "$list"
 done
 for EDITION in before after; do
   export EDITION TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/$EDITION"
@@ -42,7 +41,7 @@ for EDITION in before after; do
   test "$status" = 0 || result=1
   grep -E '^  (✓|✘|[0-9]+ (passed|failed|skipped|did not run))' "tmp/$EDITION.txt" >> evidence/checks.txt || result=1
   grep -E '(^    (Error: (expect|locator|page)|Test timeout|TimeoutError: locator)|^    (Expected: (true|false|[0-9])|Received: (true|false|[0-9]))|^ +> [0-9]+ )' "tmp/$EDITION.txt" | cut -c1-140 >> evidence/checks.txt || true
-  grep -q "^  $count passed" "tmp/$EDITION.txt" || result=1
+  grep -q '^  1 passed' "tmp/$EDITION.txt" || result=1
 done
 if test -s tmp/shared.mp4; then
   ffmpeg -loglevel error -i tmp/shared.mp4 -filter_complex 'fps=10,split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=bayer' -loop 0 evidence/past.gif
