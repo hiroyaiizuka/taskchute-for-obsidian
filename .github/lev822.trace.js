@@ -10,7 +10,8 @@
       const id=++n
       if(save) window.lev822Busy=++busy
       const props=()=>({id,busy,pc:this.settings?.projectCommentsEnabled, reminder:this.settings?.defaultReminderMinutes})
-      stamp(key+' begin',props())
+      const callers = save ? new Error().stack.split("\n").slice(2).filter(s=>s.includes("plugin:taskchute-plus")||s.includes("flushRememberedFolderNames")).slice(0,5).map(s=>s.trim()) : undefined
+      stamp(key+' begin',{...props(),callers})
       try {
         const work=fn.apply(this,args)
         if(save && this.settings?.projectCommentsEnabled === false && window.lev822AtSave && !document.body.classList.contains('is-phone') && !sessionStorage.lev822Triggered) {
