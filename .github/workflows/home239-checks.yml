@@ -1,0 +1,91 @@
+name: Home239 regular checks on release/3.2.0 with 544
+# Throwaway. Lives on ci/home239-544-checks only. No secrets.
+# The same steps as test.yml and lint.yml, on one fixed commit, which no pull request or release push has checked.
+on:
+  push:
+    branches: [ci/home239-544-checks]
+    paths: [.github/workflows/home239-checks.yml]
+
+permissions:
+  contents: read
+
+env:
+  SUBJECT: 2e99beedfd3bac1499999405d933a3e60dea71d5
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SUBJECT }}
+          persist-credentials: false
+      - name: Confirm the commit
+        run: test "$(git rev-parse HEAD)" = "$SUBJECT"
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install deps
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Test
+        run: npm run test:unit
+
+  integration:
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SUBJECT }}
+          persist-credentials: false
+      - name: Confirm the commit
+        run: test "$(git rev-parse HEAD)" = "$SUBJECT"
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install deps
+        run: npm ci
+      - name: Verify the binaries these suites drive
+        run: |
+          set -euo pipefail
+          for binary in /bin/ps /bin/sh /bin/stty /usr/bin/script \
+                        /usr/bin/env /usr/bin/python3 /usr/bin/yes /usr/bin/tail; do
+            test -x "$binary" || { echo "::error::missing $binary"; exit 1; }
+          done
+      - name: Integration tests
+        env:
+          TASKCHUTE_TEST_REQUIRE_BINARIES: "1"
+        run: npm run test:integration
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SUBJECT }}
+          persist-credentials: false
+      - name: Confirm the commit
+        run: test "$(git rev-parse HEAD)" = "$SUBJECT"
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install deps
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Build plugin for review
+        run: npm run build
+      - name: Obsidian plugin review
+        run: npm run review:obsidian
