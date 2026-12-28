@@ -55,9 +55,13 @@ async function typeSlowly(page: Page, text: string): Promise<void> {
 const withCode = (code: string[]) => [...NOTE.slice(0, 6), ...code, ...NOTE.slice(6 + CODE.length)]
 // The list left at the start of the line half way: the note saves as it did before.
 const LOOSE = withCode(["- 起動する", "  ```sh", "npm run dev", "  ```"])
+// Pasted commands at the start of the line, with a blank line and a comment between them.
+const PASTED = withCode(["- 起動する", "  ```sh", "npm ci", "", "# 起動", "npm run dev", "  ```"])
+// Code indented with tabs, with a blank line inside.
+const TABS = withCode(["- 起動する", "  ```sh", "\tnpm ci", "", "\tnpm run dev", "  ```"])
 // A code block after the list holds a line that the earlier reading took for a heading: refused.
 const UNCLEAR = withCode([...CODE, "", "```md", "## 見出しの例", "```"])
-const SOURCES: Record<string, string[]> = { loose: LOOSE, refuse: UNCLEAR }
+const SOURCES: Record<string, string[]> = { loose: LOOSE, pasted: PASTED, tabs: TABS, refuse: UNCLEAR }
 
 for (const [name, edit] of Object.entries({
   replace: async (page: Page) => {
@@ -82,6 +86,18 @@ for (const [name, edit] of Object.entries({
     await typeSlowly(page, "申し込みを受け付ける。")
   },
   loose: async (page: Page) => {
+    await page.locator(".goals-view__text--purpose").click()
+    await page.keyboard.press("Control+A")
+    await page.waitForTimeout(700)
+    await typeSlowly(page, "申し込みを受け付ける。")
+  },
+  pasted: async (page: Page) => {
+    await page.locator(".goals-view__text--purpose").click()
+    await page.keyboard.press("Control+A")
+    await page.waitForTimeout(700)
+    await typeSlowly(page, "申し込みを受け付ける。")
+  },
+  tabs: async (page: Page) => {
     await page.locator(".goals-view__text--purpose").click()
     await page.keyboard.press("Control+A")
     await page.waitForTimeout(700)

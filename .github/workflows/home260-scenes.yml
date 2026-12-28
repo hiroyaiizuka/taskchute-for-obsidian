@@ -11,7 +11,7 @@ permissions:
 env:
   OFFICIAL: 287d10ad461f8a7594d69708426fbdca33ab7050
   BEFORE: 39bede599cf1c772ea67d5de2dd7fa4705e2bde1
-  FIX: 4b0b4ba6db2de9cfb9df3b5ce583f7714a7d6a7e
+  FIX: d6504571b2b7f6e5dc7ea0b9b5c57cd813d5f361
 
 jobs:
   obsidian:
