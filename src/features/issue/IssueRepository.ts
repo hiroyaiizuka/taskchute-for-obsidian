@@ -34,7 +34,15 @@ import {
   type IssueApp,
 } from './IssueNoteFiles'
 import { listIssueFiles, readIssueNote, type IssueNote } from './IssueNoteReader'
-import { hasSection, readSections, sectionsTemplate, writeSection, type SectionKey, type TypeAndHeadings } from './IssueNoteSections'
+import {
+  asReadBack,
+  hasSection,
+  readSections,
+  sectionsTemplate,
+  writeSection,
+  type SectionKey,
+  type TypeAndHeadings,
+} from './IssueNoteSections'
 import { restoreIssues, trashIssues, type IssueRestoreResult, type IssueTrashBackup } from './IssueTrash'
 import { buildIssueTree, compareIssues, type IssueTree } from './IssueTreeModel'
 import type { IssueMovePlan } from './IssueTreeMove'
@@ -198,11 +206,11 @@ export class IssueRepository {
       const type = typeOf(content)
       if (!hasSection(type, key)) throw new IssueFieldError(key)
       if (shown !== undefined) {
-        const entered = value.trim()
-        if (entered === shown) return content
-        settleEdit({ shown, entered, now: readSections(content, type)[key] ?? '' })
+        const [before, entered, now] = [shown, value, readSections(content, type)[key] ?? ''].map(asReadBack)
+        if (entered === before) return content
+        settleEdit({ shown: before, entered, now })
       }
-      return writeSection(content, key, value, heading)
+      return writeSection(content, type, key, value, heading)
     })
   }
 

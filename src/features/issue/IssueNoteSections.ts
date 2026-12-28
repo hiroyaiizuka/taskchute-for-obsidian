@@ -1,9 +1,12 @@
 /**
  * The parts of an issue or hypothesis note below its fields, each the text
- * under its own heading, read and written as a goal note's are.
+ * under its own heading, up to the next heading of the same or a higher level.
+ *
+ * What is typed reads back as it was typed. A line of it that would end the
+ * section gets a backslash in the note, and loses it again when it is read.
  */
-import { extractSection } from '@/features/goal/GoalPath'
-import { replaceSection } from '@/features/goal/proposal/AiProposalApplier'
+import { getFrontMatterInfo } from 'obsidian'
+import { endsInOpenFence, fencedLines, headingLines } from '@/features/goal/MarkdownHeadings'
 import type { IssueType } from './IssueConfig'
 
 export type QuestionSectionKey = 'background' | 'answer'
@@ -42,10 +45,99 @@ export function sectionsTemplate({ type, headings }: TypeAndHeadings): string {
 
 /** Each section the type has, with its text ('' when the note has no such section). */
 export function readSections(content: string, type: IssueType): Partial<Record<SectionKey, string>> {
-  return Object.fromEntries(SECTIONS[type].map((key) => [key, extractSection(content, HEADINGS[key])]))
+  const found = findSections(content, type)
+  return Object.fromEntries(
+    SECTIONS[type].map((key) => {
+      const section = found.get(key)
+      return [key, section ? unescapeHeadings(tidy(content.slice(section.from, section.to)), section.level) : '']
+    }),
+  )
 }
 
 /** The note with one section's text replaced. Without that section, it gets one at the end, under `heading`. */
-export function writeSection(content: string, key: SectionKey, value: string, heading: string): string {
-  return replaceSection(content, HEADINGS[key], heading, value.trim())
+export function writeSection(content: string, type: IssueType, key: SectionKey, value: string, heading: string): string {
+  const found = findSections(content, type)
+  const section = found.get(key)
+  const eol = content.includes('\r\n') ? '\r\n' : '\n'
+  // At the end, it must not be a part of the section before it.
+  const level = section?.level ?? Math.min(2, ...[...found.values()].map((each) => each.level))
+  const text = escapeHeadings(asReadBack(value), level).split('\n')
+  if (section) {
+    const rest = content.slice(section.to)
+    return content.slice(0, section.from).replace(/([^\n])$/, `$1${eol}`) + ['', ...text, ...(rest ? ['', ''] : [''])].join(eol) + rest
+  }
+  const before = content.replace(/[\r\n]*$/, '')
+  const fence = closingFence(linesOf(before.slice(bodyStart(before))))
+  return [before, ...(fence ? [fence] : []), '', `${'#'.repeat(level)} ${heading}`, '', ...text, ''].join(eol)
+}
+
+/** How `value` reads once it is written: without blank lines around it, and with a fence left open closed. */
+export function asReadBack(value: string): string {
+  const text = tidy(value)
+  const fence = closingFence(text.split('\n'))
+  return fence ? `${text}\n${fence}` : text
+}
+
+interface FoundSection {
+  level: number
+  /** Where its text starts and ends in the note. */
+  from: number
+  to: number
+}
+
+/** A heading inside another section is a part of that one, whatever its name. */
+function findSections(content: string, type: IssueType): Map<SectionKey, FoundSection> {
+  const start = bodyStart(content)
+  const lines = content.slice(start).split('\n')
+  const offsets = [start]
+  for (const line of lines) offsets.push(Math.min(offsets[offsets.length - 1] + line.length + 1, content.length))
+  const headings = headingLines(linesOf(content.slice(start)))
+  const found = new Map<SectionKey, FoundSection>()
+  let after = 0
+  for (const { index, level, text } of headings) {
+    if (index < after) continue
+    const key = SECTIONS[type].find((each) => !found.has(each) && HEADINGS[each].includes(text.toLowerCase()))
+    if (!key) continue
+    after = headings.find((next) => next.index > index && next.level <= level)?.index ?? lines.length
+    found.set(key, { level, from: offsets[index + 1], to: offsets[after] })
+  }
+  return found
+}
+
+/** Below the fields: a comment there can look like a heading. */
+function bodyStart(content: string): number {
+  const { exists, contentStart } = getFrontMatterInfo(content)
+  return exists ? contentStart : 0
+}
+
+function linesOf(text: string): string[] {
+  return text.split(/\r?\n/)
+}
+
+/** The first line keeps its indent. */
+function tidy(text: string): string {
+  return text.replace(/\r\n?/g, '\n').replace(/^(?:[^\S\n]*\n)+/, '').trimEnd()
+}
+
+function escapeHeadings(text: string, level: number): string {
+  return mapEndingLines(text, level, (line) => `\\${line}`)
+}
+
+function unescapeHeadings(text: string, level: number): string {
+  return mapEndingLines(text, level, (line) => line.replace(/^\\/, ''))
+}
+
+/** Changes the lines outside code that are, but for backslashes before them, a heading that ends a section of `level`. */
+function mapEndingLines(text: string, level: number, change: (line: string) => string): string {
+  const lines = text.split('\n')
+  const fenced = fencedLines(lines)
+  const ends = (line: string) => headingLines([line.replace(/^\\+/, '')]).some((heading) => heading.level <= level)
+  return lines.map((line, index) => (!fenced[index] && ends(line) ? change(line) : line)).join('\n')
+}
+
+/** The line that closes the code block `lines` leave open, or null. Open, it would take in the sections after it. */
+function closingFence(lines: readonly string[]): string | null {
+  if (!endsInOpenFence(lines)) return null
+  const fences = lines.flatMap((line) => /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1] ?? [])
+  return fences.find((fence) => !endsInOpenFence([...lines, fence])) ?? null
 }
