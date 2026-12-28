@@ -37,7 +37,17 @@ async function change(page: Page, key: "projectCommentsEnabled" | "dayCommentsEn
     await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
     await Promise.all(el.getAnimations({ subtree: true }).map((animation) => animation.finished))
   })
-  await page.evaluate(() => window.app.setting.close())
+  if (preferences !== page && process.platform === "linux") {
+    const close = preferences.locator([
+      ".titlebar-button.mod-close:visible",
+      ".titlebar .mod-close:visible",
+      '.titlebar [aria-label="Close window" i]:visible',
+      '.titlebar [aria-label="Close" i]:visible',
+    ].join(","))
+    await close.click()
+  } else {
+    await page.evaluate(() => window.app.setting.close())
+  }
   if (preferences !== page) await expect.poll(() => preferences.isClosed()).toBe(true)
 }
 
