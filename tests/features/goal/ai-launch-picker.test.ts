@@ -936,6 +936,42 @@ test('closing the tree before a confirmed choice is delivered cancels its launch
   expect(start).not.toHaveBeenCalled()
 })
 
+test.each([
+  ['```\nrun\n``` ここまで', 'Friday', false],
+  ['```\n```x```\n## c\n```', 'Friday', false],
+  ['```x```\n```\n# c\n```', '```', true],
+] as const)('blurring a purpose containing "%s" with notes "%s" (saved: %s)', async (purpose, notes, saved) => {
+  const { app, host, mount } = goalHost()
+  const note = (text: string) => ['## Purpose', '', text, '', '## Success line', '', 'One demo', '', '## Notes', '', notes, ''].join('\n')
+  let body = note(purpose)
+  Object.assign(app.vault, {
+    cachedRead: async () => body,
+    process: async (_file: TFile, edit: (text: string) => string) => { body = edit(body) },
+  })
+  const view = new GoalsView({ app } as never, host as never)
+  await mount(view)
+  jest.mocked(Notice).mockClear()
+  const area = view.contentEl.querySelector<HTMLTextAreaElement>('[data-section="purpose"]')!
+  const shown = area.value
+  area.focus()
+  area.value = 'Preview'
+  area.dispatchEvent(new Event('input', { bubbles: true }))
+  area.blur()
+  for (let i = 0; i < 6; i++) await tick()
+  expect(Notice).toHaveBeenCalledTimes(saved ? 0 : 1)
+  if (!saved) expect(Notice).toHaveBeenCalledWith('Could not save the goal.')
+  expect(body).toBe(note(saved ? 'Preview' : purpose))
+  expect(area.value).toBe(saved ? 'Preview' : shown)
+  await GoalsView.prototype.onClose.call(view)
+  if (saved) {
+    const reopened = new GoalsView({ app } as never, host as never)
+    await mount(reopened)
+    const fields = reopened.contentEl.querySelectorAll<HTMLTextAreaElement>('textarea[data-section]')
+    expect(Array.from(fields, field => field.value)).toEqual(['Preview', 'One demo', notes])
+    await GoalsView.prototype.onClose.call(reopened)
+  }
+})
+
 test.each(['open', 'delivery', 'local', 'pending', 'after save', 'verification'])(
   'a goal brainstorm only follows the displayed revision and its own edits (%s)', async route => {
     jest.useFakeTimers()
