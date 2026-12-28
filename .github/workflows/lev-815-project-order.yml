@@ -12,7 +12,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - version: trace
+          - version: control
+            ref: 8eddef1755c0c968517f807d970f79bf33b8c5bc
+          - version: hit
             ref: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v7
@@ -42,7 +44,11 @@ jobs:
           TASKCHUTE_E2E_SKIP_BUILD: "1"
         run: |
           spec=specs/projects/order-projects.spec.ts
-          args=("$spec" --reporter=list -g 'drag and keyboard|a phone grip')
+          args=("$spec" --reporter=list -g 'opening the lists keeps pins|a phone grip')
+          if [[ "$VERSION" == control ]]; then
+            spec=specs/ai-pane/list-chats-by-project.spec.ts
+            args=("$spec" --reporter=list -g 'a chat about a project gets its instructions')
+          fi
           if [[ "$VERSION" == before ]]; then
             cp "tmp/current/tests/e2e/$spec" "tests/e2e/$spec"
             args+=(-g 'opening the lists keeps pins')

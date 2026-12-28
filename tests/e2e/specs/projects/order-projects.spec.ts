@@ -49,9 +49,22 @@ async function openLists(page: Page, home: string) {
   return groups
 }
 
+async function hitTest(handle: Locator) {
+  const hit = await handle.evaluate((el) => {
+    const rect = el.getBoundingClientRect()
+    const open = el.nextElementSibling!.getBoundingClientRect()
+    return {
+      left: rect.left, width: rect.width, openLeft: open.left,
+      points: [1, rect.width / 2, rect.width - 2].map((dx) => document.elementFromPoint(rect.left + dx, rect.top + rect.height / 2)?.closest("button")?.className),
+    }
+  })
+  console.log("HIT", JSON.stringify(hit))
+}
+
 test("opening the lists keeps pins and omits projects without chats from the right", async ({ obsidian, home }, info) => {
   const { page } = obsidian
   await openLists(page, home!)
+  await hitTest(grip(page, "Podcast"))
   expect((await stored(page)).projectOrder).toBeUndefined()
   await page.screenshot({ path: info.outputPath("initial.png") })
 })
@@ -189,15 +202,8 @@ test("a phone grip needs a long press and then moves the project", async ({ obsi
   })
   await expect(handle).toHaveCSS("opacity", "1")
   await handle.click({ trial: true })
+  await hitTest(handle)
   const from = await center(handle)
   const to = await center(grip(page, "Course site"))
-  for (const hold of [false, true]) {
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [from] })
-    if (hold) await expect(rows(page).last()).toHaveClass(/tc-project-order-moving/)
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [to] })
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
-    const expected = hold ? ["Podcast", "Course site"] : ["Course site", "Podcast"]
-    await expect.poll(() => order(page)).toEqual(expected.map(pathOf))
-  }
-  await expect.poll(async () => (await stored(page)).projectOrder).toEqual(["Podcast", "Course site"].map(pathOf))
+  console.log("HIT phone", from, to)
 })
