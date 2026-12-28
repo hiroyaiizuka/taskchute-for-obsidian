@@ -347,6 +347,48 @@ describe('ChatModelPicker (LEV-818)', () => {
 
   const press = (selector: string) => pickerDialog()!.querySelector<HTMLButtonElement>(selector)!.click()
 
+  test.each(['after error', 'during error', 'during success', 'send now', 'new message'])(
+    'a model change only resumes a pending send (%s)',
+    async (scenario) => {
+      const { chat, client, trigger, calls } = await startChat()
+      chat.send({ text: 'First', attachments: [] })
+      await settle()
+      chat.send({ text: 'Waiting', attachments: [] })
+      const fail = () => client.fail(new AcpRequestError(-32603, 'Overloaded'))
+      if (!scenario.startsWith('during')) fail()
+      await settle()
+
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => { release = resolve })
+      const set = client.setConfigOption.bind(client)
+      client.setConfigOption = async (id, value) => {
+        await gate
+        await set(id, value)
+      }
+      trigger.click()
+      press('[data-model-id="opus"]')
+      if (scenario === 'during error') fail()
+      if (scenario === 'during success') client.finish()
+      if (scenario === 'new message') chat.send({ text: 'New', attachments: [] })
+      const sendNow = () => view!.contentEl.querySelector<HTMLButtonElement>('.ai-chat__queue-send button')!.click()
+      if (scenario === 'send now') sendNow()
+      await settle()
+      expect(client.prompts).toHaveLength(1)
+      release()
+      await settle()
+
+      if (scenario.endsWith('error')) {
+        expect(client.prompts).toHaveLength(1)
+        expect(chat.queue.map((draft) => draft.text)).toEqual(['Waiting'])
+        sendNow()
+        await settle()
+      }
+      const sent = scenario === 'new message' ? 'New' : 'Waiting'
+      expect(calls).toEqual(['newSession:run-1', 'prompt:First', 'setConfig:model=opus', 'prompt:' + sent])
+      expect(chat.queue.map((draft) => draft.text)).toEqual(scenario === 'new message' ? ['Waiting'] : [])
+    },
+  )
+
   const openTask = async (...args: string[]) => {
     taskArgs = args
     const pane = await openView()
