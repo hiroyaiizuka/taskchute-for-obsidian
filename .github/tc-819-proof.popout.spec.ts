@@ -6,8 +6,9 @@ import { botView, makeBot } from "../../helpers/bots"
 import { writeFakeAgent } from "../../helpers/fakeAgent"
 
 for (const mode of ["same", "popout"]) test(mode + " window continuous output before and after moving", async ({ obsidian: { page }, home }) => {
+  const prefix = "evidence/" + process.env.EDITION + "-" + mode
   const log = (step: string, data: object) =>
-    appendFileSync("evidence/" + mode + ".jsonl", JSON.stringify({ step, at: Date.now(), ...data }) + "\n")
+    appendFileSync(prefix + ".jsonl", JSON.stringify({ step, at: Date.now(), ...data }) + "\n")
   test.setTimeout(100_000)
   const gently = expect.configure({ soft: true })
   if (!home) throw Error("Missing isolated home")
@@ -100,7 +101,7 @@ for (const mode of ["same", "popout"]) test(mode + " window continuous output be
     const data = { ...sample(), ...state, ...view }
     log(step, data)
     expect.soft(data).toMatchObject({ sameShell: true, shellPid, subscriptions: 1 })
-    if (png) await pane.page().screenshot({ clip: (await pane.boundingBox())!, path: "evidence/" + mode + "-" + step + ".png" })
+    if (png) await pane.page().screenshot({ clip: (await pane.boundingBox())!, path: prefix + "-" + step + ".png" })
     return data
   }
   const press = async (pane: Locator, keys: string) => {
@@ -147,18 +148,28 @@ for (const mode of ["same", "popout"]) test(mode + " window continuous output be
   await page.waitForTimeout(750)
   const selected = await snapshot(moved, "selected", true)
   expect.soft(selected.drawn).toContain("ORIGIN-147")
+  const frames = await page.evaluate(() =>
+    performance.getEntriesByName("tc819-visible-frame").map(entry => (entry as PerformanceMark).detail))
+  log("visible frame", { frames })
+  if (mode === "popout" && process.env.EDITION === "after") {
+    expect.soft(frames).toHaveLength(1)
+    expect.soft(frames[0]?.width).toBeGreaterThan(0)
+    expect.soft(frames[0]?.height).toBeGreaterThan(0)
+  } else expect.soft(frames).toEqual([])
   const narrow = await burst(moved, "MOVED")
-  await click(moved, "MOVED")
+  await page.waitForTimeout(900)
   await press(moved, "ab")
-  await snapshot(moved, "received", true)
+  const received = await snapshot(moved, "received", true)
+  expect.soft(received.drawn).toContain("RECEIVED-258")
   await resize(540)
   await gently.poll(() => sample().cols, { timeout: 4000 }).toBeGreaterThan(narrow.cols)
   const wide = await burst(moved, "WIDE")
   expect.soft(wide.grid).toBeGreaterThan(narrow.grid)
   expect.soft(wide.cols).toBeGreaterThan(narrow.cols)
-  await click(moved, "WIDE")
+  await page.waitForTimeout(900)
   await press(moved, "abc")
-  await snapshot(moved, "resized", true)
+  const resized = await snapshot(moved, "resized", true)
+  expect.soft(resized.drawn).toContain("RESIZED-369")
   await page.keyboard.type("q")
   await page.waitForTimeout(500)
   await page.keyboard.type('test "$saved" = "$$" && echo SAME_$((400+19)) | tee ~/alive\n')
