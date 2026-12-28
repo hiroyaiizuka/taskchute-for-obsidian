@@ -1,4 +1,4 @@
-name: Home265 a section both inside and outside a code block, four versions
+name: Home265 a section both inside and outside a code block, new head only
 # Throwaway. Lives on ci/home260-goal-list-code only. Made-up notes, no secrets, no AI.
 on:
   push:
@@ -12,7 +12,7 @@ env:
   OFFICIAL: 287d10ad461f8a7594d69708426fbdca33ab7050
   PARENT: 39bede599cf1c772ea67d5de2dd7fa4705e2bde1
   BEFORE: 1199c64f8f90e12b2faa3c343449dd6f025f9fa1
-  FIX: d8ad8a996b17ef5b8461e2095a694a0086762e38
+  FIX: 81a0cbc92e1291075e47ba042c3000f0dcd4afce
 
 jobs:
   obsidian:
@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        product: [official, parent, before, after]
+        product: [after]
     env:
       PRODUCT: ${{ matrix.product }}
       TZ: Asia/Tokyo

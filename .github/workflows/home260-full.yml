@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  SUBJECT: 1199c64f8f90e12b2faa3c343449dd6f025f9fa1
+  SUBJECT: 81a0cbc92e1291075e47ba042c3000f0dcd4afce
 
 jobs:
   obsidian:
