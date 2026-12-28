@@ -181,7 +181,8 @@ export class ChatConversation {
   private launchSettingsApplied = false
   /** Separate from the settings to restore: an agent can refuse a pick. */
   private modelPending?: ChatModelSelection
-  private changingModel = false
+  /** Resume only a send deferred by this change. An earlier error may have left other drafts waiting. */
+  private changingModel: false | { sendFrom?: number } = false
   /** The process ended while it was answering. */
   private wasCutOff = false
   private ended = false
@@ -276,6 +277,7 @@ export class ChatConversation {
       this.show(draft)
       return
     }
+    if (this.phase_.kind === 'idle' && this.changingModel) this.changingModel.sendFrom ??= this.nextDraftId
     this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++, isHeld: false }]
     this.changed()
   }
@@ -301,9 +303,13 @@ export class ChatConversation {
     this.sendNext()
   }
 
-  private sendNext(): void {
-    if (this.phase_.kind !== 'idle' || !this.client || this.changingModel) return
-    const next = this.queue.find(({ isHeld }) => !isHeld)
+  private sendNext(fromId = 0): void {
+    if (this.phase_.kind !== 'idle' || !this.client) return
+    if (this.changingModel) {
+      this.changingModel.sendFrom = fromId
+      return
+    }
+    const next = this.queue.find(({ id, isHeld }) => id >= fromId && !isHeld)
     if (!next) return
     this.queue_ = this.queue_.filter((queued) => queued !== next)
     this.show(next)
@@ -448,7 +454,7 @@ export class ChatConversation {
   }
 
   private async changeModel(client: AcpClient): Promise<void> {
-    this.changingModel = true
+    this.changingModel = {}
     try {
       do {
         await this.applySettings(false)
@@ -457,9 +463,10 @@ export class ChatConversation {
       if (this.client === client) this.addError(error)
     } finally {
       if (this.client === client) {
+        const { sendFrom } = this.changingModel
         this.changingModel = false
         this.changed()
-        this.sendNext()
+        if (sendFrom !== undefined) this.sendNext(sendFrom)
       }
     }
   }
