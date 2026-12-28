@@ -407,6 +407,62 @@ describe('IssueRepository.restore', () => {
     expect(missingIssues).toEqual([])
   })
 
+  describe('of a backup with tasks only, for trashing their note failed', () => {
+    const LINKED = '---\nissue: "[[Issue - top]]"\n---\n'
+    const WAITING = { 'Tasks/one.md': '', 'Tasks/two.md': '' }
+
+    async function openStopped() {
+      const opened = open({ [TOP]: 'もと\n', 'Tasks/one.md': LINKED, 'Tasks/two.md': LINKED })
+      opened.vault.failOnce('trash', TOP)
+      const first = await stopped(opened.trash(TOP))
+      expect(first).toMatchObject({ issues: [], tasks: [{}, {}] })
+      return { ...opened, first }
+    }
+
+    test('while the note is in the trash, its tasks get no link, and it is reported once', async () => {
+      const { vault, issues, trash, first } = await openStopped()
+      const second = await trash(TOP)
+      const result = await issues.restore(first)
+      expect(vault.snapshot()).toEqual(WAITING)
+      expect(result).toEqual({ files: [], missingIssues: [TOP], missingTasks: [] })
+      await issues.restore(second)
+      expect(await issues.restore(first)).toMatchObject({ missingIssues: [] })
+      expect(vault.snapshot()).toEqual({ [TOP]: 'もと\n', 'Tasks/one.md': LINKED, 'Tasks/two.md': LINKED })
+    })
+
+    test('its tasks are not linked to a new note of the same title, but to their own once that is back under a number', async () => {
+      const { vault, issues, trash, first } = await openStopped()
+      const second = await trash(TOP)
+      vault.add(TOP, 'a new one')
+      const result = await issues.restore(first)
+      expect(vault.snapshot()).toEqual({ [TOP]: 'a new one', ...WAITING })
+      expect(result).toEqual({ files: [], missingIssues: [TOP], missingTasks: [] })
+      await issues.restore(second)
+      expect(await issues.restore(first)).toMatchObject({ missingIssues: [] })
+      expect(vault.text('Issues/Issue - top 2.md')).toBe('もと\n')
+      expect(vault.fields('Tasks/one.md')).toEqual({ issue: '[[Issue - top 2]]' })
+      expect(vault.fields('Tasks/two.md')).toEqual({ issue: '[[Issue - top 2]]' })
+    })
+
+    test('when the note came back first, under a number, its tasks are linked to it', async () => {
+      const { vault, issues, trash, first } = await openStopped()
+      const second = await trash(TOP)
+      vault.add(TOP, 'a new one')
+      await issues.restore(second)
+      await issues.restore(first)
+      expect(vault.fields('Tasks/one.md')).toEqual({ issue: '[[Issue - top 2]]' })
+      expect(vault.fields('Tasks/two.md')).toEqual({ issue: '[[Issue - top 2]]' })
+    })
+
+    test('when the note was deleted by hand since, its tasks get no link', async () => {
+      const { vault, issues, first } = await openStopped()
+      vault.remove(TOP)
+      const result = await issues.restore(first)
+      expect(vault.snapshot()).toEqual(WAITING)
+      expect(result).toEqual({ files: [], missingIssues: [TOP], missingTasks: [] })
+    })
+  })
+
   test('a note that another backup brought back under a number is given as it is today', async () => {
     const { vault, issues, trash } = open()
     const first = await trash(LOW)

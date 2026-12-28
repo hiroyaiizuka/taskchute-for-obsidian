@@ -49,7 +49,11 @@ export interface IssueTrashBackup {
 
 export interface IssueRestoreResult {
   files: TFile[]
-  /** Paths, as they were trashed, of notes that came back before and are gone again: those are not made once more. */
+  /**
+   * Paths, as the backup has them, of notes that are gone and that it does not
+   * make: each came back before, or was still there when the trashing stopped.
+   * A link of their tasks that is not back yet stays out.
+   */
   missingIssues: string[]
   /** Paths of tasks that are gone, so their link could not be put back. */
   missingTasks: string[]
@@ -193,8 +197,8 @@ async function trashNote(app: IssueApp, file: TFile, backup: IssueTrashBackup): 
  * name their note has now, renamed or numbered; one whose note is gone, or
  * still in the trash, comes back as it was written. After a failure, or a
  * second press, the same backup restores only what is still missing. A note
- * deleted after it came back stays deleted, and its tasks wait for their link
- * until another backup brings it back.
+ * deleted after it came back, or after trashing it failed, stays deleted, and
+ * its tasks wait for their link until another backup brings it back.
  */
 export function restoreIssues(app: IssueApp, backup: IssueTrashBackup): Promise<IssueRestoreResult> {
   return inTurn(app, async () => {
@@ -214,7 +218,11 @@ export function restoreIssues(app: IssueApp, backup: IssueTrashBackup): Promise<
     const missingTasks: string[] = []
     const failures: unknown[] = []
     for (const task of backup.tasks) {
-      if (task.settled || missing.has(task.issue.file)) continue
+      if (task.settled) continue
+      if (!fileToday(app, task.issue.file)) {
+        missing.set(task.issue.file, task.issue.path)
+        continue
+      }
       // By path: a task renamed since has its new one here, and one that a sync replaced is another object.
       const file = app.vault.getAbstractFileByPath(task.file.path)
       if (!(file instanceof TFile)) {
