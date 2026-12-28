@@ -85,14 +85,51 @@ for(const [version,mode] of [["base","none"],["head","none"],["base","today"]]){
       })
       event("rendered",render)
       step("closing")
-      await page.evaluate(()=>{
-        const w=window as any
-        w.tcMark("close")
-        window.app.setting.close()
-        w.tcMark("closeReturn")
-      })
+      if(seq===1){
+        const close=prefs.locator([
+          ".titlebar-button.mod-close:visible",
+          ".titlebar .mod-close:visible",
+          '.titlebar [aria-label="Close window" i]:visible',
+          '.titlebar [aria-label="Close" i]:visible'
+        ].join(","))
+        const buttons=await close.evaluateAll(elements=>elements.map(el=>{
+          const rect=el.getBoundingClientRect()
+          const hit=document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)
+          return {
+            width:rect.width,height:rect.height,top:rect.top,right:innerWidth-rect.right,
+            hit:!!hit && el.contains(hit),
+            titlebar:!!el.closest(".titlebar, .titlebar-button-container"),
+            enabled:!el.matches(':disabled,[aria-disabled="true"]'),
+            glyph:!!el.querySelector("svg") || el.textContent?.trim()==="×",
+          }
+        }))
+        event("closeCandidates",{buttons})
+        expect(buttons).toHaveLength(1)
+        const b=buttons[0]
+        expect(b.titlebar && b.enabled && b.hit && b.glyph && b.top>=0 && b.top<32 && b.right>=0 && b.right<24).toBe(true)
+        expect(await close.isEnabled()).toBe(true)
+        expect(await close.isVisible()).toBe(true)
+        prefs.on("console",m=>{if(m.text()==="tc263:trusted-close")event("trustedClose")})
+        await close.evaluate(el=>el.addEventListener("click",e=>{
+          if(e.isTrusted)console.info("tc263:trusted-close")
+        },{once:true,capture:true}))
+        event("clickClose")
+        await close.click()
+        event("clickReturned")
+      }else{
+        await page.evaluate(()=>{
+          const w=window as any
+          w.tcMark("close")
+          window.app.setting.close()
+          w.tcMark("closeReturn")
+        })
+      }
       step("closeCalled")
       await expect.poll(()=>prefs.isClosed()).toBe(true)
+      if(seq===1){
+        expect(r.steps.some((e:any)=>e.name==="popupClosed" && e.turn===1)).toBe(true)
+        r.firstClosed=true
+      }
       step("closed")
       r.reads.push(disk())
     }
