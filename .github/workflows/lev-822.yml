@@ -1,13 +1,13 @@
-name: LEV-822 project comments
+name: LEV-822 zero-byte settings recovery
 on:
   push:
     branches: [verify/lev-822-project-comments]
 permissions:
   contents: read
 jobs:
-  projects:
+  recovery:
     runs-on: ubuntu-24.04
-    timeout-minutes: 16
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
         with:
@@ -16,59 +16,58 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-      - run: npm ci --no-audit --no-fund
-      - run: |
-          sudo apt-get -o Acquire::Retries=3 update -qq
-          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth xdotool ffmpeg fonts-noto-cjk libnss3 libasound2t64
-      - name: Build and compare the product tree
+      - name: Check the fixed revisions and apply only the five recovery files in runner temp
+        shell: bash
         run: |
-          git diff --exit-code 5b1b3230a9d7f3f1929da1bbd33902c07a81676e HEAD -- src tests styles.css manifest.json
-          mkdir -p tmp/measured evidence tmp/base
-          cc -std=gnu11 -Wall -Wextra -O2 .github/lev822.observe.c -o tmp/lev822-observe
-          node --check .github/lev822.trace.js
-          git archive 56e1397dbe90a1f9bd9ecf46af8be2b79dfd4168 | tar -x -C tmp/base
-          ln -s "$PWD/node_modules" tmp/base/node_modules
-          (cd tmp/base && npm run build)
-          mkdir tmp/base-measured tmp/head
-          cp tmp/base/{main.js,styles.css,manifest.json} tmp/base-measured
-          cat .github/lev822.trace.js >> tmp/base-measured/main.js
-          npm run build
-          cp main.js styles.css manifest.json tmp/head
-          cp main.js styles.css manifest.json tmp/measured
-          cat .github/lev822.trace.js >> tmp/measured/main.js
-          cp .github/lev822.probe.ts tests/e2e/specs/projects/lev822.probe.spec.ts
-      - name: Drive Obsidian
+          set -euo pipefail
+          base=ff1a6d3ddbf0794729691d677420ff97ce2a4886
+          project=5b1b3230a9d7f3f1929da1bbd33902c07a81676e
+          recovery=100ff933e2263d93b446d7bb662cdf961562bf3a
+          test "$(git rev-parse refs/remotes/origin/hiroyaiizuka/lev-715-restore-settings)" = "$recovery"
+          test "$(git rev-parse refs/remotes/origin/hiroyaiizuka/lev-822-project-comments)" = "$project"
+          test "$(git merge-base "$project" "$recovery")" = "$base"
+          git diff --exit-code "$project" HEAD -- . ':(exclude).github'
+          paths=(src/app/bootstrap.ts src/i18n/locales/en.ts src/i18n/locales/ja.ts src/main.ts src/services/SettingsFile.ts)
+          git diff --binary --no-ext-diff "$base" "$recovery" -- "${paths[@]}" > "$RUNNER_TEMP/recovery.patch"
+          test "$(grep -c '^diff --git ' "$RUNNER_TEMP/recovery.patch")" = 5
+          mkdir "$RUNNER_TEMP/candidate"
+          git archive "$project" | tar -x -C "$RUNNER_TEMP/candidate"
+          cd "$RUNNER_TEMP/candidate"
+          git apply --check --verbose "$RUNNER_TEMP/recovery.patch"
+          git apply --verbose "$RUNNER_TEMP/recovery.patch"
+          git apply --reverse --check "$RUNNER_TEMP/recovery.patch"
+      - run: npm ci --no-audit --no-fund
+      - name: Build the disposable candidate
+        run: |
+          ln -s "$PWD/node_modules" "$RUNNER_TEMP/candidate/node_modules"
+          (cd "$RUNNER_TEMP/candidate" && npm run build)
+          cp .github/lev822.recovery.ts tests/e2e/specs/projects/lev822.recovery.spec.ts
+          mkdir evidence
+      - name: Check exactly two injected cases once
         shell: bash
         env:
           TZ: Asia/Tokyo
           TASKCHUTE_E2E_SKIP_BUILD: '1'
         run: |
           set -euo pipefail
+          command -v xvfb-run
+          command -v xauth
           real_home="$HOME"
           unset ZDOTDIR HISTFILE XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           export HOME="$(mktemp -d)"
           export USERPROFILE="$HOME"
-          node -e 'const h = require("os").homedir(); if(h !== process.env.HOME || h === process.argv[1]) process.exit(1)' "$real_home"
-          node -e 'if (process.platform !== "linux") process.exit(1)'
-          run_selected() {
-            local count="$1"
-            shift
-            local list
-            list="$(nice -n 15 npm run test:e2e -- "$@" --list --reporter=list)" || return 1
-            echo "$list"
-            grep -Eq "^Total: $count tests? in " <<< "$list" || return 1
-            xvfb-run -a -s "-screen 0 1600x1000x24" nice -n 15 npm run test:e2e -- "$@" --reporter=list
-          }
-          result=0
-          for revision in base-measured measured base head; do
-            export LEV822_BUILD="$revision"
-            export TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/$revision"
-            run_selected 8 specs/projects/lev822.probe.spec.ts -g "phone at startup" --repeat-each=4 --workers=1 --retries=0 || result=1
-          done
-          exit "$result"
+          export TASKCHUTE_E2E_PLUGIN_DIR="$RUNNER_TEMP/candidate"
+          node -e 'const h = require("os").homedir(); if(h !== process.env.HOME || h === process.argv[1] || process.platform !== "linux") process.exit(1)' "$real_home"
+          args=(specs/projects/lev822.recovery.spec.ts -g "zero-byte startup" --workers=1 --retries=0 --reporter=list)
+          list="$(nice -n 15 npm run test:e2e -- "${args[@]}" --list)"
+          echo "$list"
+          grep -q '^Total: 2 tests in 1 file' <<< "$list"
+          grep -q 'zero-byte startup copy' <<< "$list"
+          grep -q 'zero-byte startup neither' <<< "$list"
+          xvfb-run -a -s "-screen 0 1600x1000x24" nice -n 15 npm run test:e2e -- "${args[@]}"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: lev822-probes
+          name: lev822-recovery
           path: evidence/
           retention-days: 7
