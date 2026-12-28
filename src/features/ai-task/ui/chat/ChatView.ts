@@ -1245,7 +1245,7 @@ export class ChatView extends ItemView {
     const row = this.focusedListRow()
     const fromList = row && (shown.kind === 'run'
       ? row.dataset['run'] === shown.runId
-      : row.dataset['key'] === threadKey(shown.chat.host, shown.chat.sessionId))
+      : shown.kind === 'past' && row.dataset['key'] === threadKey(shown.chat.host, shown.chat.sessionId))
     this.fill(tab, shown, conversation)
     this.hideTerminal()
     this.contentEl.addClass('is-chat')
