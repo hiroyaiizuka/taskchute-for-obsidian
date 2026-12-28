@@ -305,6 +305,10 @@ export class ChatView extends ItemView {
       chooseProject: (button) => this.chooseProject(button),
       folded: new FoldedProjects(this.host.app),
     })
+    this.contentEl.querySelector<HTMLElement>('.ai-chat__list')?.addEventListener('keydown', (event) => {
+      // Opening the row can focus the textarea before Enter inserts its line break.
+      if (event.key === 'Enter' && event.target === this.contentEl.doc.activeElement && this.focusedListRow()) event.preventDefault()
+    }, true)
     let previousWidth = this.contentEl.clientWidth
     const layout = (): void => {
       const { clientWidth } = this.contentEl
@@ -1237,6 +1241,7 @@ export class ChatView extends ItemView {
     this.opening = null
     const tab = this.tabOf(shown, conversation)
     const isBeingWritten = tab.draft !== undefined
+    const listHadFocus = this.contentEl.querySelector('.ai-chat__list')?.contains(this.contentEl.doc.activeElement)
     const row = this.focusedListRow()
     const fromList = row && (shown.kind === 'run'
       ? row.dataset['run'] === shown.runId
@@ -1246,8 +1251,10 @@ export class ChatView extends ItemView {
     this.contentEl.addClass('is-chat')
     this.draw()
     this.screen?.messages.showEnd()
-    const hidRow = fromList && this.contentEl.matches('.is-wide.is-list-closed')
-    if ((isBeingWritten || hidRow) && !this.isFollowing) this.screen?.composer.focus()
+    if (!this.isFollowing && listHadFocus && this.contentEl.matches('.is-wide.is-list-closed')) {
+      if (fromList && this.chatEl.querySelector('.ai-chat__composer:not(.is-hidden)')) this.screen?.composer.focus()
+      else this.contentEl.querySelector<HTMLButtonElement>('.ai-chat__toggle-list')?.focus()
+    } else if (isBeingWritten && !this.isFollowing) this.screen?.composer.focus()
     this.list?.render()
   }
 
