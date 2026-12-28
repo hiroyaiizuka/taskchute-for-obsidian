@@ -1,0 +1,1363 @@
+import { execFileSync, spawn } from "node:child_process"
+import { once } from "node:events"
+import { chmodSync, readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import type { Locator, Page } from "@playwright/test"
+import { expect, test } from "../../fixtures"
+import { PLUGIN_ID, enableAiTasks, openTaskChute, writeNodeCli } from "../../helpers/aiTask"
+import { botView, makeBot } from "../../helpers/bots"
+import { reply, writeFakeAgent, type FakeStep } from "../../helpers/fakeAgent"
+import { createNotes } from "../../helpers/vault"
+
+const hosts = {
+  claude: { name: "Claude", old: "Manual", next: "Auto", mode: "auto", manual: "default" },
+  codex: { name: "Codex", old: "Workspace access", next: "Auto review", mode: "agent", manual: "workspace-write" },
+  cursor: { name: "Cursor", old: null, next: "Manual", mode: null, manual: null },
+  antigravity: { name: "Antigravity", old: null, next: "Manual", mode: null, manual: null },
+}
+type Host = keyof typeof hosts
+const candidate = process.env.EDITION === "candidate"
+type Scenario = Host | "claude-offline" | "claude-model"
+
+function configureClaude(home: string, scenario: "claude-offline" | "claude-model") {
+  const path = join(home, ".local", "bin", "claude-agent-acp.js")
+  const script = readFileSync(path, "utf8")
+  const offline = scenario === "claude-offline"
+  const anchor = offline ? "return { sessionId, configOptions: config }" : "return { configOptions: config }"
+  expect(script.split(anchor)).toHaveLength(2)
+  const change = offline
+    ? 'if (method === "session/load") mode.currentValue = "auto"'
+    : 'if (params.configId === "model" && params.value === "sonnet") mode.currentValue = "default"'
+  writeFileSync(path, script.replace(anchor, `
+      const mode = config.find(option => option.id === "mode")
+      ${change}
+      record({ method: "proof/response", params: { source: params.configId || method, mode: mode.currentValue } })
+      ${anchor}`))
+}
+
+function reportedMode(currentValue: "plan" | "default"): FakeStep {
+  return { update: { sessionUpdate: "config_option_update", configOptions: [{
+    id: "mode", category: "mode", name: "Mode", type: "select", currentValue,
+    options: [{ value: "default", name: "Manual" }, { value: "auto", name: "Auto" }, { value: "plan", name: "Plan" }],
+  }] } }
+}
+
+function fake(home: string, host: Host, reconnect: boolean, planning: boolean) {
+  const first: FakeStep[] = []
+  if (planning) first.push(reportedMode("plan"))
+  if (reconnect) first.push({ ask: "Review the outline" })
+  if (planning) first.push(reportedMode("default"))
+  const agent = writeFakeAgent(home, {
+    host: host === "codex" ? "claude" : host,
+    turns: [
+      [...first, reply("Outline ready.")],
+      [{ crash: "Sample disconnect" }],
+      [{ ask: "Review after reconnect" }, reply("Review complete.")],
+    ],
+  })
+  if (host === "claude") return agent
+  const bin = join(home, ".local", "bin")
+  const source = host === "codex" ? join(bin, "claude-agent-acp") : agent.cli
+  const script = readFileSync(source + ".js", "utf8")
+  const modeLine = /^ +\{ id: "mode", category: "mode", .*$/m
+  expect(script).toMatch(modeLine)
+  const mode = {
+    id: "mode", category: "mode", name: "Mode", type: "select", currentValue: "workspace-write",
+    options: [{ value: "workspace-write", name: "Workspace access" }, { value: "agent", name: "Auto review" }],
+  }
+  const adapted = script.replace(modeLine, host === "codex" ? JSON.stringify(mode) + "," : "")
+  if (host === "codex") writeNodeCli(bin, "codex-acp", adapted)
+  else writeFileSync(source + ".js", adapted)
+  return agent
+}
+
+const xdo = (...args: string[]) => execFileSync("xdotool", args, { encoding: "utf8" }).trim()
+
+async function frame(page: Page) {
+  const win = xdo("search", "--onlyvisible", "--class", "obsidian").split("\n").at(-1)!
+  expect(win).toMatch(/^\d+$/)
+  xdo("windowmove", win, "0", "0", "windowsize", win, "1440", "900", "windowfocus", win)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  xdo("mousemove", "0", "0")
+}
+
+async function record(page: Page) {
+  const origin = await page.evaluate(() => ({ x: window.screenX, y: window.screenY + window.outerHeight - window.innerHeight }))
+  xdo("mousemove", "1000", "370")
+  const video = spawn("ffmpeg", [
+    "-loglevel", "error", "-f", "x11grab", "-draw_mouse", "1", "-framerate", "24",
+    "-video_size", "760x900", "-i", process.env.DISPLAY + "+680,0",
+    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "chat.mkv",
+  ], { stdio: ["pipe", "ignore", "inherit"] })
+  const closed = once(video, "close")
+  let x = 1000, y = 370
+  await page.waitForTimeout(1500)
+  return {
+    async click(el: Locator) {
+      await expect(el).toBeVisible()
+      const r = (await el.boundingBox())!
+      const endX = Math.round(origin.x + r.x + r.width / 2)
+      const endY = Math.round(origin.y + r.y + r.height / 2)
+      for (let i = 1; i <= 14; i++) {
+        xdo("mousemove", String(Math.round(x + (endX - x) * i / 14)), String(Math.round(y + (endY - y) * i / 14)))
+        await page.waitForTimeout(27)
+      }
+      x = endX
+      y = endY
+      await page.waitForTimeout(330)
+      xdo("mousedown", "1")
+      await page.waitForTimeout(125)
+      xdo("mouseup", "1")
+      await page.waitForTimeout(850)
+    },
+    async stop() {
+      await page.waitForTimeout(1350)
+      video.stdin.end("q")
+      expect((await closed)[0]).toBe(0)
+    },
+  }
+}
+
+async function slash(root: Locator, value: string, setting = "Mode") {
+  const input = root.locator("textarea")
+  await input.pressSequentially("/" + setting.toLowerCase(), { delay: 100 })
+  const rows = root.locator(".ai-chat__slash-row:visible")
+  await rows.getByText(setting, { exact: true }).click()
+  await root.page().waitForTimeout(700)
+  await rows.getByText(value, { exact: true }).click()
+  await expect(input).toHaveValue("")
+  await expect(rows).toHaveCount(0)
+}
+
+async function chooseModel(root: Locator, name: string, low = false) {
+  const trigger = root.locator(".ai-chat-model-picker__trigger")
+  await trigger.click()
+  const dialog = root.page().getByRole("dialog", { name: "Choose AI model" })
+  if (low) await dialog.locator('[data-effort="low"]').click()
+  await dialog.locator(".ai-chat-model-picker__model").filter({ hasText: name }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(trigger).toContainText(name)
+}
+
+async function send(root: Locator, text: string) {
+  const input = root.locator("textarea")
+  await input.fill(text)
+  await input.press("Enter")
+}
+
+for (const surface of ["right", "project", "bot"]) {
+  const scenarios: Scenario[] = Object.keys(hosts) as Host[]
+  if (candidate && surface === "right") scenarios.push("claude-offline", "claude-model")
+  for (const scenario of scenarios) {
+    test(surface + " plus " + scenario, async ({ obsidian: { page }, home }) => {
+      const file = join(process.env.EVIDENCE!, [process.env.EDITION, surface, scenario].join("-"))
+      const offline = scenario === "claude-offline"
+      const modelChange = scenario === "claude-model"
+      const host = offline || modelChange ? "claude" : scenario
+      const { name, old, next, mode, manual } = hosts[host]
+      const planning = candidate && surface === "project" && host === "claude"
+      const reconnect = planning || (candidate && surface === "right" && host !== "codex")
+      const agent = fake(home!, host, reconnect, planning)
+      if (offline || modelChange) configureClaude(home!, scenario)
+      const claude = host === "claude" || host === "codex" ? agent.cli : writeFakeAgent(home!).cli
+      await frame(page)
+      await page.evaluate(([id, host]) => {
+        const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+        Object.assign(plugin.settings, { aiTaskDefaultHost: host, projectsFolder: "Projects" })
+      }, [PLUGIN_ID, host])
+      await enableAiTasks(page, claude)
+      const root = surface === "bot" ? botView(page) : page.locator(".mod-right-split .ai-chat")
+      const pickers = root.locator(".ai-chat__picker")
+      const picker = pickers.filter({ hasText: /^Mode: / })
+      const replies = root.locator(".ai-chat__reply")
+      const menu = (text: string) => page.locator(".menu .menu-item-title").filter({ hasText: text }).first()
+      if (surface === "bot") {
+        await makeBot(page)
+        await root.getByRole("button", { name: "Talk to the bot" }).click()
+        await send(root, "Plan the course")
+        await expect(replies).toHaveText("Outline ready.")
+      } else {
+        if (surface === "project") {
+          await createNotes(page, { "Projects/Course site.md": "---\nstatus: todo\n---\n" })
+          await openTaskChute(page)
+        }
+        await page.evaluate(id => window.app.commands.executeCommandById(id), PLUGIN_ID + ":open-session-history")
+        await expect(root.locator(".ai-chat__new")).toBeVisible()
+        await page.evaluate(() => {
+          const ws = window.app.workspace as unknown as { rightSplit: { setSize(n: number): void } }
+          ws.rightSplit.setSize(620)
+        })
+      }
+      const plus = surface === "bot" ? root.locator(".ai-chat__tabs").getByRole("button", { name: "New chat", exact: true })
+        : surface === "project" ? root.locator(".ai-chat__list-heading").getByRole("button", { name: "New chat" })
+        : root.locator(".ai-chat__new")
+      await expect(plus).toBeVisible()
+      await page.waitForTimeout(450)
+      const start = agent.received().length
+      const calls = () => agent.received().slice(start)
+      const modes = (requests: ReturnType<typeof calls>) => requests
+        .filter(r => r.method === "session/set_config_option" && r.params.configId === "mode")
+        .map(r => r.params.value)
+      const journal: unknown[] = []
+      async function measure(stage: string) {
+        const requests = calls()
+        const load = requests.findIndex(r => r.method === "session/load")
+        const firstPrompt = requests.find(r => r.method === "session/prompt")
+        const item = {
+          stage, pickers: await pickers.allTextContents(), modes: modes(requests),
+          models: agent.chosen("model"),
+          responses: requests.filter(r => r.method === "proof/response").map(r => r.params),
+          sameSession: load < 0 ? null : !!firstPrompt?.params.sessionId && requests[load].params.sessionId === firstPrompt.params.sessionId,
+          modesAfterLoad: load < 0 ? null : modes(requests.slice(load)),
+          opened: requests.map(r => r.method).filter(m => m === "session/new" || m === "session/load"),
+          notices: await root.locator(".ai-chat__notice").count(), answers: agent.answers(), replies: await replies.count(),
+        }
+        journal.push(item)
+        writeFileSync(file + ".json", JSON.stringify(journal, null, 2))
+        console.log(surface, scenario, JSON.stringify(item))
+        return item
+      }
+      const film = candidate && surface === "right" && scenario === "claude" ? await record(page) : null
+      const click = film?.click ?? ((el: Locator) => el.click({ timeout: 8000 }))
+      try {
+        await click(plus)
+        if (surface === "bot") await expect(root.getByRole("tab")).toHaveCount(2)
+        else await click(menu(surface === "project" ? "Course site" : name))
+        if (surface === "project") await expect(root.locator(".ai-chat__name")).toContainText("Course site")
+        await expect.poll(() => calls().some(r => r.method === "session/new")).toBe(true)
+        await expect(root.locator(".ai-chat-model-picker__trigger")).toContainText(name + " · Opus")
+        await page.waitForTimeout(450)
+        const initial = await measure("new")
+        await root.screenshot({ path: file + ".png" })
+        expect(initial.opened).toEqual(["session/new"])
+        expect(initial.modes).toEqual(candidate && mode ? [mode] : [])
+        expect(initial.notices).toBe(0)
+        const label = candidate ? next : old
+        if (label) await expect(picker).toHaveText("Mode: " + label)
+        else await expect(picker).toHaveCount(0)
+        if (candidate && surface === "right" && scenario === host && mode && manual && old) {
+          await page.waitForTimeout(750)
+          await click(picker)
+          await click(menu(old))
+          await expect(picker).toHaveText("Mode: " + old)
+          expect((await measure("picker")).modes).toEqual([mode, manual])
+          await slash(root, next)
+          await expect(picker).toHaveText("Mode: " + next)
+          expect((await measure("slash")).modes).toEqual([mode, manual, mode])
+        }
+      } finally {
+        await film?.stop()
+      }
+      if (!reconnect) return
+      if (!planning && !offline && !modelChange) {
+        if (host === "claude") {
+          await picker.click()
+          await menu("Manual").click()
+        } else await slash(root, "Manual")
+        await expect(picker).toHaveText("Mode: Manual")
+      }
+      const expectedModes = planning || offline || modelChange ? ["auto"] : host === "claude" ? ["auto", "default", "auto", "default"] : []
+      const afterLoad = offline ? ["default"] : []
+      await test.step("Permission before disconnect", async () => {
+        await send(root, "Check the outline")
+        const card = root.locator(".ai-chat__card", { hasText: "Review the outline" })
+        await expect(card).toBeVisible()
+        await expect(picker).toHaveText(planning ? "Mode: Plan" : offline || modelChange ? "Mode: Auto" : "Mode: Manual")
+        const waiting = await measure("waiting")
+        expect(waiting.answers).toEqual([])
+        expect(waiting.modes).toEqual(expectedModes)
+        await card.getByRole("button", { name: "Allow", exact: true }).click()
+        await expect(replies).toHaveText("Outline ready.")
+        if (modelChange) {
+          for (const choice of ["Sonnet", "Opus"]) {
+            await chooseModel(root, choice)
+            await expect.poll(() => agent.chosen("model").at(-1)).toBe(choice.toLowerCase())
+            await expect(picker).toHaveText("Mode: Manual")
+            await measure("model-" + choice)
+          }
+          expect(agent.chosen("model")).toEqual(["sonnet", "opus"])
+          await root.screenshot({ path: file + "-manual.png" })
+        }
+        await expect(picker).toHaveText(offline ? "Mode: Auto" : "Mode: Manual")
+        expect((await measure("before-disconnect")).answers).toEqual(["allow"])
+      })
+      await test.step("Manual still waits after Continue", async () => {
+        await send(root, "Review again")
+        const interrupted = root.locator(".ai-chat__card.is-interrupted")
+        await expect(interrupted).toContainText("Sample disconnect")
+        if (offline) {
+          await picker.click()
+          await menu("Manual").hover()
+          await root.screenshot({ path: file + "-choice.png" })
+          await menu("Manual").click()
+          await expect(interrupted).toBeVisible()
+          await expect(picker).toHaveText("Mode: Manual")
+          const chosen = await measure("manual-while-disconnected")
+          expect(chosen.opened).toEqual(["session/new"])
+          expect(chosen.modes).toEqual(["auto"])
+        }
+        await interrupted.getByRole("button", { name: "Continue" }).click()
+        const allow = root.locator(".ai-chat__card", { hasText: "Review after reconnect" })
+          .getByRole("button", { name: "Allow", exact: true })
+        await expect(allow).toBeVisible()
+        await page.waitForTimeout(600)
+        const pending = await measure("waiting-after-load")
+        await root.screenshot({ path: file + "-waiting.png" })
+        expect(pending.sameSession).toBe(true)
+        expect(pending.answers).toEqual(["allow"])
+        expect(pending.replies).toBe(1)
+        expect(pending.modesAfterLoad).toEqual(afterLoad)
+        if (offline) expect(pending.responses).toContainEqual({ source: "session/load", mode: "auto" })
+        if (modelChange) expect(pending.responses).toContainEqual({ source: "model", mode: "default" })
+        await expect(picker).toHaveText("Mode: Manual")
+        await allow.click()
+        await expect(replies).toHaveText(["Outline ready.", "Review complete."])
+        await expect(interrupted).toHaveCount(0)
+        const resumed = await measure("resumed")
+        expect(resumed.opened).toEqual(["session/new", "session/load"])
+        expect(resumed.modes).toEqual([...expectedModes, ...afterLoad])
+        expect(resumed.modesAfterLoad).toEqual(afterLoad)
+        expect(resumed.answers).toEqual(["allow", "allow"])
+        expect(resumed.notices).toBe(0)
+        await expect(picker).toHaveText("Mode: Manual")
+        await root.screenshot({ path: file + "-resumed.png" })
+      })
+    })
+  }
+}
+
+// Only the generated Claude process in this test's home waits for release files.
+function holdClaudeResponses(home: string) {
+  const script = join(home, ".local", "bin", "claude-agent-acp.js")
+  const source = readFileSync(script, "utf8")
+  const dispatch = "void answer(message).then((result) => send({ id: message.id, result }))"
+  expect(source.split(dispatch)).toHaveLength(2)
+  const send = "const send = (message) =>"
+  expect(source.split(send)).toHaveLength(2)
+  const wire = `
+const trace = (...parts) => record({ method: "proof", params: { parts } })
+const send = message => {
+  if (message.method === "session/update") trace("notification", message.params.update.sessionUpdate)
+  if (message.method === "session/request_permission") trace("permission", message.params.toolCall.title)
+  transmit(message)
+}
+const transmit = (message) =>`
+  const handler = `
+  const mode = config.find(option => option.id === "mode")
+  mode.options.push({ value: "plan", name: "Plan" })
+  const flag = name => fs.existsSync(path.join(path.dirname(CONFIG), name))
+  if (flag("edits")) mode.options.push({ value: "acceptEdits", name: "Accept edits" })
+  const hold = async name => {
+    trace("holding", name, mode.currentValue)
+    while (!flag("release-" + name)) await new Promise(resolve => setTimeout(resolve, 15))
+  }
+  const respond = async message => {
+    const { id, method, params } = message
+    const setting = method === "session/set_config_option" ? params.configId : ""
+    const stage = method === "session/load" ? "load" : method
+    if (method === "session/prompt") {
+      const body = params.prompt.map(block => block.text).join("")
+      const safe = ["Continue", "Check the outline", "Review again", "Fresh", "Waiting", "New", "A", "B"].includes(body)
+      trace("prompt", mode.currentValue, safe ? body : "unexpected content")
+      if (flag("expired") && !flag("authenticated")) {
+        trace("auth", "required")
+        send({ id, error: { code: -32000, message: "Authentication required" } })
+        return
+      }
+    } else trace("request", method, setting, setting ? params.value : "")
+    if (stage === "initialize" && flag("outdated") && !flag("updated")) process.exit(1)
+    if (setting === "mode" && flag("restore-gate")) {
+      await hold("restore")
+      if (flag("deny-restore")) {
+        trace("refusal", params.value, mode.currentValue)
+        send({ id, error: { code: -32602, message: "Mode refused" } })
+        return
+      }
+    }
+    if (setting === "mode" && flag("before-plan") && !flag("retry")) await hold("plan-apply")
+    if ((stage === "initialize" || stage === "load") && flag("wait-" + stage)) await hold(stage)
+    if (method === "session/load" && flag("load-auto")) mode.currentValue = "auto"
+    const paired = (setting === "mode" || setting === "model") && flag("paired") && !flag("retry")
+    if (paired && flag("reject-" + setting)) {
+      await hold("pair-" + setting)
+      trace("refusal", setting, mode.currentValue)
+      send({ id, error: { code: -32602, message: "Setting refused" } })
+      return
+    }
+    const firstSend = setting === "mode" && flag("first-send") && !flag("retry")
+    if (firstSend && params.value === "default") {
+      await hold("apply")
+      if (flag("disconnect")) {
+        trace("disconnect", mode.currentValue)
+        process.exit(1)
+      }
+      if (flag("reject")) {
+        trace("refusal", "default", mode.currentValue)
+        send({ id, error: { code: -32602, message: "Mode refused" } })
+        return
+      }
+    }
+    if (setting && flag("refuse-" + params.value) && !flag("retry")) {
+      await hold("refusal")
+      trace("refusal", params.value, mode.currentValue)
+      send({ id, error: { code: -32602, message: "Mode refused" } })
+      if (flag("cut-refusal")) {
+        await hold("after-refusal")
+        trace("disconnect", mode.currentValue)
+        process.exit(1)
+      }
+      return
+    }
+    const bypass = setting === "mode" && params.value === "bypassPermissions" && flag("conflict")
+    const atRequest = bypass ? structuredClone(config) : undefined
+    const notify = async () => {
+      await hold("publish")
+      mode.currentValue = "default"
+      trace("applied", "notification", mode.currentValue)
+      send({ method: "session/update", params: { sessionId: params.sessionId,
+        update: { sessionUpdate: "config_option_update", configOptions: config } } })
+    }
+    if (bypass && flag("bypass-last")) {
+      if (flag("notify")) await notify()
+      await hold("apply-bypass")
+    }
+    if (setting === "model" && flag("model-manual")) mode.currentValue = "default"
+    // Freeze the response before a concurrent mode request can mutate the config.
+    const result = structuredClone(await answer(message))
+    if (setting && flag("conflict")) trace("applied", setting, mode.currentValue)
+    if (bypass) {
+      // Keep the other fields identical across the two application orders.
+      result.configOptions = atRequest.map(item => item.id === "mode" ? { ...item, currentValue: params.value } : item)
+      if (flag("notify") && !flag("bypass-last")) await notify()
+      await hold("bypass-response")
+    }
+    if (method === "session/prompt" && flag("cut-turn") && !flag("retry")) {
+      await hold("turn")
+      trace("disconnect", mode.currentValue)
+      process.exit(1)
+    }
+    if (paired) {
+      await hold("pair-" + setting)
+      if (flag("drop-" + setting)) {
+        trace("disconnect", mode.currentValue)
+        process.exit(1)
+      }
+    }
+    if (flag("mock-login")) {
+      if (method === "initialize") result.authMethods = [{ id: "mock", name: "Sample sign in" }]
+      if (method === "authenticate" && (!flag("two-logins") || flag("ready"))) fs.writeFileSync(path.join(path.dirname(CONFIG), "authenticated"), "1")
+      if (method === "auth/status") {
+        result.state = flag("authenticated") || (flag("expire-later") && !flag("expired")) ? "authenticated" : "unauthenticated"
+        trace("auth", result.state)
+      }
+    }
+    if (firstSend) await hold(params.value)
+    if (setting && flag("wait-" + setting) && !flag("release-" + setting)) await hold(setting)
+    const reported = result.configOptions?.find(option => option.id === "mode")?.currentValue
+    trace("response", method, reported || "", setting, mode.currentValue)
+    send({ id, result })
+    if (method === "session/prompt" && flag("cut-idle") && !flag("retry")) {
+      await hold("idle")
+      trace("disconnect", mode.currentValue)
+      process.exit(1)
+    }
+  }
+  let buffer = ""`
+  expect(source.split('let buffer = ""')).toHaveLength(2)
+  writeFileSync(script, source.replace(send, wire).replace('let buffer = ""', handler).replace(dispatch, "void respond(message)"))
+}
+
+for (const scenario of candidate ? [
+  "initialize", "load", "success-first", "refusal-first",
+  "restore-model-first", "restore-mode-first", "undo-offline", "undo-load",
+  "model-plan-success-first", "model-plan-refusal-first", "model-effort-success-first", "model-effort-refusal-first",
+  "first-opening", "first-stale", "first-ready", "first-login-opening", "first-login-stale", "first-login-ready",
+  "first-reject", "first-disconnect", "first-plan-earlier", "first-plan-later",
+  "first-opening-reject", "first-opening-disconnect", "first-opening-early-disconnect",
+  "first-bypass", "first-stop",
+  "turn-success-first", "turn-refusal-first", "turn-before-apply", "turn-before-reply", "turn-refused",
+  "both-model-ok", "both-mode-ok", "both-model-reject-mode", "both-mode-reject-model",
+  "both-mode-reject-mode", "both-model-reject-model", "both-model-drop-mode", "both-mode-drop-model",
+  "p1-cut-accept", "p1-cut-deny", "p1-login", "p1-login-refusal",
+  "p1-plan-bypass-success", "p1-plan-bypass-refusal", "p1-default-plan-success", "p1-default-plan-refusal",
+  "p1-plan-default-success", "p1-plan-default-refusal",
+  "p2-mode-model-effort", "p2-model-mode-effort", "p2-model-effort-mode", "p3-setup", "p4-auth",
+  "q1-edits-bypass-success", "q1-edits-bypass-refusal", "q1-edits-bypass-disconnect",
+  "q2-manual-model", "q2-manual-mode", "q2-manual-notify",
+  "q2-bypass-model", "q2-bypass-mode", "q2-bypass-notify", "q2-bypass-reconnect",
+  "q3-lookup",
+] : ["parent-manual"]) {
+  test("Claude " + scenario, async ({ obsidian: { page }, home }) => {
+    const file = join(process.env.EVIDENCE!, "timing-" + scenario)
+    const opening = scenario === "initialize" || scenario === "load"
+    const restore = scenario.startsWith("restore-")
+    const undo = scenario.startsWith("undo-")
+    const modelChange = scenario.startsWith("model-")
+    const refusal = modelChange || scenario === "success-first" || scenario === "refusal-first"
+    const firstSend = scenario.startsWith("first-")
+    const pair = scenario.startsWith("both-")
+    const turn = scenario.startsWith("turn-")
+    const loginPlan = scenario.startsWith("p1-login")
+    const edits = scenario.startsWith("q1-")
+    const recovery = scenario.startsWith("p1-") || edits
+    const conflict = scenario.startsWith("q2-")
+    const lookup = scenario === "q3-lookup"
+    const setup = scenario === "p3-setup"
+    const signIn = scenario.startsWith("first-login-")
+    const agent = writeFakeAgent(home!, { turns: loginPlan ? [[{ ask: "Review after reconnect" }, reply("Review complete.")]]
+      : scenario.startsWith("p2-") ? [[reply("First ready.")], [reply("Second ready.")]]
+      : conflict ? [[reply("Fresh ready.")], [reply("First ready.")], [reply("Second ready.")]]
+      : setup || lookup || scenario === "p4-auth" ? [[reply("Ready.")], [reply("First ready.")], [reply("Second ready.")], [reply("Sent.")]]
+      : turn || recovery ? [[], [{ ask: "Review after reconnect" }, reply("Review complete.")]]
+      : pair ? [[{ ask: "Review the outline" }, reply("Outline ready.")], [reply("Next ready.")], [reply("Saved draft sent.")]] : [
+      firstSend ? [{ ask: "Review the outline" }, reply("Outline ready.")] : [reply("Outline ready.")],
+      [{ crash: "Sample disconnect" }], [{ ask: "Review after reconnect" }, reply("Review complete.")],
+    ] })
+    holdClaudeResponses(home!)
+    const flag = (name: string) => writeFileSync(join(home!, ".fake-claude", name), "1")
+    if (firstSend && scenario !== "first-bypass") flag("first-send")
+    if (signIn) flag("mock-login")
+    if (edits) flag("edits")
+    if (loginPlan) {
+      flag("mock-login")
+      flag("expire-later")
+    }
+    const events = () => agent.received().flatMap(x => {
+      if (x.method === "proof") return [x.params.parts as string[]]
+      if (x.method === "answered") return [["consent", String(x.params.optionId)]]
+      return []
+    })
+    const held = async (name: string) => expect.poll(() => events().some(([type, key]) => type === "holding" && key === name)).toBe(true)
+    const pane = page.locator(".mod-right-split .ai-chat")
+    const pickers = pane.locator(".ai-chat__picker")
+    const picker = pickers.filter({ hasText: /^Mode: / })
+    const model = pane.locator(".ai-chat-model-picker__trigger")
+    const replies = pane.locator(".ai-chat__reply")
+    const queued = pane.locator(".ai-chat__queued-text")
+    const phase = () => page.evaluate(() => {
+      const view = window.app.workspace.getLeavesOfType("taskchute-ai-chat")[0]?.view as
+        { conversation?: { phase: { kind: string; state?: string } } }
+      const current = view?.conversation?.phase
+      return current?.state ?? current?.kind
+    })
+    const snapshots: unknown[] = []
+    async function mark(stage: string) {
+      const labels = await pickers.allTextContents()
+      const history = events()
+      const prompts = history.filter(([type]) => type === "prompt")
+      const queue = (await queued.allTextContents()).map(text => ["Check the outline", "Waiting", "New", "A", "B"].includes(text) ? text : "unexpected content")
+      snapshots.push({ stage, labels, queue, phase: await phase(), eventCount: history.length, prompts: prompts.length,
+        continues: prompts.filter(([, , body]) => body === "Continue").length, answers: agent.answers(), replies: await replies.count() })
+    }
+    async function pick(value: string) {
+      await picker.click()
+      const option = page.locator(".menu .menu-item-title").filter({ hasText: value }).first()
+      await option.hover()
+      if (opening || (restore && value === "Manual")) await pane.screenshot({ path: file + "-select.png" })
+      await option.click()
+      await mark("picked " + value)
+    }
+    async function pending(stage: string, label: string) {
+      await expect(picker).toHaveText("Mode: " + label)
+      await page.waitForTimeout(350)
+      await mark(stage)
+      await pane.screenshot({ path: file + "-" + stage + ".png" })
+      expect(agent.messages()).toHaveLength(2)
+      expect(agent.answers()).toEqual([])
+    }
+    async function checkFirstSend() {
+      const draft = "Check the outline"
+      const duringOpen = scenario.includes("-opening")
+      const stale = scenario.endsWith("-stale")
+      const plan = scenario.startsWith("first-plan-")
+      const disconnect = scenario.endsWith("-disconnect")
+      const rejected = scenario.endsWith("-reject")
+      const manual = page.locator(".menu .menu-item-title").filter({ hasText: /^Manual$/ })
+      async function unsent(stage: string) {
+        await expect(pane.locator(".ai-chat__queued-text, .ai-chat__user-text")).toHaveText(draft)
+        await page.waitForTimeout(350)
+        await mark(stage)
+        await pane.screenshot({ path: file + "-" + stage + ".png" })
+        expect(agent.messages()).toEqual([])
+        expect(agent.answers()).toEqual([])
+      }
+      async function finishOpening() {
+        flag("release-auto")
+        await expect.poll(phase).toBe("idle")
+        await mark("idle")
+      }
+      if (signIn) {
+        await pane.locator(".is-sign-in").getByRole("button", { name: "Sign in", exact: true }).click()
+      }
+      if (scenario !== "first-bypass") await held("auto")
+      await expect(picker).toHaveText("Mode: Auto")
+      if (scenario !== "first-bypass") expect(await phase()).toBe(signIn ? "checking" : "opening")
+      if (signIn) {
+        expect(events().filter(([type]) => type === "auth")).toEqual([["auth", "unauthenticated"], ["auth", "authenticated"]])
+        expect(events()).toContainEqual(["request", "authenticate", "", ""])
+      }
+      await mark("initial")
+      await pane.locator("textarea").fill(draft)
+      if (scenario === "first-stop") {
+        await pane.locator(".ai-chat__send").click()
+        await unsent("opening")
+        await pane.getByRole("button", { name: "Stop", exact: true }).click()
+        await expect.poll(phase).toBe("interrupted")
+        await expect(picker).toHaveText("Mode: Auto")
+        await pick("Manual")
+        await expect(picker).toHaveText("Mode: Manual")
+        await unsent("interrupted")
+        flag("retry")
+        await pane.locator(".is-interrupted").getByRole("button", { name: "Continue" }).click()
+        await confirmFirst()
+        return
+      }
+      if (!duringOpen && !stale) await finishOpening()
+      if (scenario === "first-bypass") {
+        await pick("Manual")
+        await expect.poll(events).toContainEqual(["response", "session/set_config_option", "default", "mode", "default"])
+        await expect(picker).toHaveText("Mode: Manual")
+        flag("first-send")
+        await pick("Bypass permissions")
+        await held("bypassPermissions")
+        await expect(picker).toHaveText("Mode: Bypass permissions")
+      }
+      if (plan) {
+        await pick("Plan")
+        await held("plan")
+      }
+      if (disconnect) flag("disconnect")
+      if (rejected) flag("reject")
+      await picker.click()
+      await expect(manual).toBeVisible()
+      if (stale) {
+        const previous = (await manual.elementHandle())!
+        await mark("menu open before auto response")
+        await finishOpening()
+        expect(await previous.evaluate(el => el.isConnected)).toBe(true)
+      }
+      await manual.click()
+      await pane.locator(".ai-chat__send").click()
+      await held("apply")
+      await unsent("before-apply")
+      if (duringOpen && scenario !== "first-opening-early-disconnect") {
+        await expect(picker).toHaveText("Mode: Manual")
+        flag("release-auto")
+        await unsent("auto-confirmed")
+      }
+      if (scenario === "first-bypass") {
+        flag("release-bypassPermissions")
+        await expect.poll(events).toContainEqual(["response", "session/set_config_option", "bypassPermissions", "mode", "bypassPermissions"])
+        await expect(picker).toHaveText("Mode: Manual")
+        await unsent("bypass-confirmed")
+      }
+      if (scenario === "first-plan-earlier") {
+        flag("release-plan")
+        await expect.poll(events).toContainEqual(["response", "session/set_config_option", "plan", "mode", "plan"])
+        await expect(picker).toHaveText("Mode: Manual")
+        await unsent("plan-confirmed")
+      }
+      flag("release-apply")
+      if (rejected || disconnect) {
+        const interrupted = pane.locator(".ai-chat__card.is-interrupted")
+        if (disconnect || duringOpen) await expect(interrupted).toBeVisible({ timeout: 20000 })
+        else await expect(pane.locator(".ai-chat__notice")).toContainText("Mode refused")
+        await expect(pane.locator(".ai-chat__queued-label")).toHaveText("Not sent")
+        await expect(queued).toHaveText(draft)
+        await unsent("held")
+        flag("retry")
+        if (disconnect || duringOpen) {
+          await interrupted.getByRole("button", { name: "Continue" }).click()
+          await expect.poll(phase).toBe("idle")
+          await unsent("reconnected")
+        } else {
+          await expect(picker).toHaveText("Mode: Auto")
+          await pick("Manual")
+        }
+        await expect(picker).toHaveText("Mode: Manual")
+        await expect(queued).toHaveText(draft)
+        await expect(pane.locator(".ai-chat__queued-label")).toHaveText("Not sent")
+        await unsent("before-explicit-resend")
+        await pane.locator(".ai-chat__queue-send").getByRole("button", { name: "Send now" }).click()
+      } else {
+        await held("default")
+        expect(events()).toContainEqual(["holding", "default", "default"])
+        await unsent("applied-no-reply")
+        flag("release-default")
+      }
+      await confirmFirst()
+      async function confirmFirst() {
+        const allow = pane.locator(".ai-chat__card", { hasText: "Review the outline" }).getByRole("button", { name: "Allow", exact: true })
+        await expect(allow).toBeVisible()
+        if (scenario === "first-plan-later") {
+          flag("release-plan")
+          await expect.poll(events).toContainEqual(["response", "session/set_config_option", "plan", "mode", "default"])
+        }
+        await expect(picker).toHaveText("Mode: Manual")
+        await expect(queued).toHaveCount(0)
+        await mark("before consent")
+        const order = events()
+        const confirmed = order.findLastIndex(([type, method, value, key]) => type === "response" && value === "default" &&
+          (key === "mode" || ((disconnect || rejected || scenario === "first-stop") && method === "session/new")))
+        expect(confirmed).toBeGreaterThan(0)
+        expect(order.findIndex(([type]) => type === "prompt")).toBeGreaterThan(confirmed)
+        expect(order.filter(([type]) => type === "prompt")).toEqual([["prompt", "default", draft]])
+        expect(agent.answers()).toEqual([])
+        await allow.click()
+        await expect(replies).toHaveText("Outline ready.")
+        expect(agent.messages()).toEqual([draft])
+        expect(agent.answers()).toEqual(["allow"])
+        await pane.screenshot({ path: file + "-done.png" })
+      }
+    }
+    async function checkParent() {
+      await expect.poll(phase).toBe("idle")
+      await expect(picker).toHaveText("Mode: Manual")
+      await pick("Auto")
+      await expect(picker).toHaveText("Mode: Auto")
+      flag("first-send")
+      await pane.locator("textarea").fill("Check the outline")
+      await pick("Manual")
+      await pane.locator(".ai-chat__send").click()
+      await held("apply")
+      await page.waitForTimeout(550)
+      await mark("before-apply")
+      await pane.screenshot({ path: file + "-before-apply.png" })
+      flag("release-apply")
+      await held("default")
+      await mark("applied-no-reply")
+      flag("release-default")
+      await expect(picker).toHaveText("Mode: Manual")
+      await expect(replies).toHaveText("Outline ready.")
+      expect(agent.messages()).toEqual(["Check the outline"])
+    }
+    async function checkBoth() {
+      const [, first, result, failed] = scenario.split("-")
+      const second = first === "model" ? "mode" : "model"
+      const draft = "Check the outline"
+      const failedChange = result !== "ok"
+      await expect.poll(phase).toBe("idle")
+      flag("paired")
+      if (failedChange) flag(result + "-" + failed)
+      // Vary the request order independently of which setting is refused.
+      const requestOrder = result === "reject" && failed === "mode" ? ["mode", "model"] : ["model", "mode"]
+      for (const setting of requestOrder) {
+        if (setting === "model") await chooseModel(pane, "Sonnet")
+        else await pick("Manual")
+        await held("pair-" + setting)
+      }
+      await send(pane, draft)
+      async function waiting(stage: string) {
+        await expect(queued).toHaveText(draft)
+        await page.waitForTimeout(350)
+        await mark(stage)
+        await pane.screenshot({ path: file + "-" + stage + ".png" })
+        expect(agent.messages()).toEqual([])
+      }
+      await waiting("both-pending")
+      const start = events().length
+      flag("release-pair-" + first)
+      await expect.poll(() => events().slice(start).some(([kind, id, , key]) =>
+        (kind === "response" && key === first) || (kind === "refusal" && id === first))).toBe(true)
+      await waiting("first-response")
+      flag("release-pair-" + second)
+      const allow = pane.locator(".ai-chat__card").getByRole("button", { name: "Allow", exact: true })
+      if (failedChange) {
+        const interrupted = pane.locator(".is-interrupted")
+        if (result === "drop") await expect(interrupted).toBeVisible()
+        else {
+          await expect(pane.locator(".ai-chat__notice")).toContainText("Setting refused")
+          await expect.poll(() => events().slice(start).filter(([kind, , , key]) =>
+            kind === "refusal" || (kind === "response" && (key === "model" || key === "mode"))).length).toBe(2)
+        }
+        await expect(pane.locator(".ai-chat__queued-label")).toHaveText("Not sent")
+        await waiting("held")
+        flag("retry")
+        if (result === "drop") {
+          await interrupted.getByRole("button", { name: "Continue" }).click()
+          await expect.poll(phase).toBe("idle")
+        } else if (failed === "mode") {
+          await expect(picker).toHaveText("Mode: Auto")
+          await pick("Manual")
+        }
+        await expect(picker).toHaveText("Mode: Manual")
+        await waiting("recovered")
+        await send(pane, "Fresh")
+        await expect(allow).toBeVisible()
+        await send(pane, "Waiting")
+        await expect(queued).toHaveText([draft, "Waiting"])
+        await expect(pane.locator(".ai-chat__queued-label")).toHaveText(["Not sent", "Send later"])
+        await mark("two drafts")
+        await allow.click()
+        await expect(replies).toHaveText(["Outline ready.", "Next ready."])
+        await expect(queued).toHaveText(draft)
+        await expect.poll(phase).toBe("idle")
+        await mark("before explicit resend")
+        await pane.screenshot({ path: file + "-before-resend.png" })
+        expect(agent.messages()).toEqual(["Fresh", "Waiting"])
+        await pane.locator(".ai-chat__queue-send").getByRole("button", { name: "Send now" }).click()
+        await expect(replies.last()).toHaveText("Saved draft sent.")
+      } else {
+        await expect(allow).toBeVisible()
+        checkConfirmed(start, [first, second])
+        await mark("both confirmed")
+        await allow.click()
+        await expect(replies).toHaveText("Outline ready.")
+      }
+      await expect(queued).toHaveCount(0)
+      await expect(picker).toHaveText("Mode: Manual")
+      const expected = failedChange ? ["Fresh", "Waiting", draft] : [draft]
+      expect(events().filter(([kind]) => kind === "prompt")).toEqual(expected.map(body => ["prompt", "default", body]))
+      expect(agent.messages()).toEqual(expected)
+      await pane.screenshot({ path: file + "-done.png" })
+    }
+    const resume = () => pane.locator(".is-interrupted").getByRole("button", { name: "Continue" }).click()
+    const login = () => pane.locator(".is-sign-in").getByRole("button", { name: "Sign in", exact: true }).click()
+    async function release(key: string, gate = key) {
+      const boundary = events().length
+      flag("release-" + gate)
+      await expect.poll(() => events().slice(boundary).some(([type, , , id]) =>
+        key === "refusal" ? type === key : type === "response" && id === key)).toBe(true)
+      await mark(key + " answered")
+    }
+    async function checkPlan() {
+      const [, accepted, refused, order] = scenario.split("-")
+      const cut = accepted === "cut"
+      const manual = accepted === "default" || refused === "default"
+      const expected = edits ? "acceptEdits" : manual ? "default" : "plan"
+      const label = edits ? "Accept edits" : manual ? "Manual" : "Plan"
+      const draft = "Check the outline"
+      await expect.poll(phase).toBe("idle")
+      flag(loginPlan ? "expired" : "cut-turn")
+      flag("load-auto")
+      await send(pane, draft)
+      if (loginPlan) await expect.poll(phase).toBe("choosing")
+      else await held("turn")
+      flag(cut ? "before-plan" : "wait-mode")
+      await pick(edits ? label : accepted === "default" ? "Manual" : "Plan")
+      await held(cut ? "plan-apply" : "mode")
+      if (!cut) {
+        if (loginPlan) await release("mode")
+        if (!loginPlan || refused) {
+          const value = loginPlan || refused === "bypass" ? "bypassPermissions" : refused
+          flag("refuse-" + value)
+          await pick(value === "bypassPermissions" ? "Bypass permissions" : value === "plan" ? "Plan" : "Manual")
+          await held("refusal")
+          if (!loginPlan && order !== "refusal") await release("mode")
+          if (order !== "disconnect") {
+            await release("refusal")
+            await expect(pane.locator(".ai-chat__notice")).toContainText("Mode refused")
+          }
+          if (order === "refusal") await release("mode")
+        }
+      }
+      if (!loginPlan) {
+        flag("release-turn")
+        await expect.poll(phase).toBe("interrupted")
+      }
+      await expect(picker).toHaveText("Mode: " + label)
+      await mark("before recovery")
+      flag("retry")
+      flag("restore-gate")
+      const boundary = events().length
+      if (loginPlan) await login()
+      else await resume()
+      await held("restore")
+      await page.waitForTimeout(300)
+      await mark("before reapplying")
+      expect(agent.messages()).toEqual([draft])
+      expect(events().slice(boundary).filter(([kind, method]) => kind === "request" && method === "session/set_config_option"))
+        .toEqual([["request", "session/set_config_option", "mode", expected]])
+      if (refused === "deny") flag("deny-restore")
+      flag("release-restore")
+      if (refused === "deny") {
+        await expect.poll(phase).toBe("interrupted")
+        expect(events()).toContainEqual(["refusal", "plan", "auto"])
+        expect(agent.messages()).toEqual([draft])
+        return
+      }
+      const allow = pane.locator(".ai-chat__card").getByRole("button", { name: "Allow", exact: true })
+      await expect(allow).toBeVisible()
+      await expect(picker).toHaveText("Mode: " + label)
+      await mark("before consent")
+      await pane.screenshot({ path: file + "-waiting.png" })
+      expect(events().slice(boundary).filter(([kind, method]) => kind === "prompt" ||
+        (kind === "response" && method === "session/set_config_option"))).toEqual([
+        ["response", "session/set_config_option", expected, "mode", expected],
+        ["prompt", expected, loginPlan ? draft : "Continue"],
+      ])
+      expect(agent.answers()).toEqual([])
+      await allow.click()
+      await expect(replies).toHaveText("Review complete.")
+      expect(agent.messages()).toEqual([draft, loginPlan ? draft : "Continue"])
+    }
+    function checkConfirmed(start: number, order: string[]) {
+      const sequence = events().slice(start)
+      const firstPrompt = sequence.findIndex(([kind]) => kind === "prompt")
+      expect(firstPrompt).toBeGreaterThan(0)
+      const before = sequence.slice(0, firstPrompt)
+      const responses = before.filter(([kind, , , key]) => kind === "response" && key)
+      const repeated = before.filter(([kind, method]) => kind === "request" && method === "session/set_config_option")
+        .filter(([, , key]) => key === "mode")
+      // P2 starts before the initial Manual request. The two-setting cases start after it.
+      expect(repeated.map(row => row[3])).toEqual(order.includes("effort") ? ["default", "default"] : ["default"])
+      expect(responses.filter(row => row[3] === "mode").map(row => row[2])).toEqual(["default", "default"])
+      const keys = responses.map(row => row[3])
+      expect(keys.filter((key, i) => key !== "mode" || i === keys.indexOf("mode"))).toEqual(order)
+    }
+    async function checkOrder() {
+      await expect.poll(phase).toBe("idle")
+      const order = scenario.split("-").slice(1)
+      for (const key of order) flag("wait-" + key)
+      const boundary = events().length
+      await chooseModel(pane, "Sonnet", true)
+      await held("model")
+      await send(pane, "A")
+      await expect(queued).toHaveText("A")
+      await pick("Manual")
+      await held("mode")
+      await send(pane, "B")
+      for (const key of order) {
+        await held(key)
+        await expect(queued).toHaveText(["A", "B"])
+        await page.waitForTimeout(300)
+        await mark("before " + key)
+        expect(agent.messages()).toEqual([])
+        await release(key)
+      }
+      await expect(replies).toHaveText(["First ready.", "Second ready."])
+      await expect.poll(phase).toBe("idle")
+      await expect(queued).toHaveCount(0)
+      await expect(picker).toHaveText("Mode: Manual")
+      expect(agent.chosen("effort")).toEqual(["low"])
+      expect(agent.messages()).toEqual(["A", "B"])
+      checkConfirmed(boundary, order)
+      expect(events().filter(([kind]) => kind === "prompt")).toEqual([["prompt", "default", "A"], ["prompt", "default", "B"]])
+    }
+    async function checkConflict() {
+      const [, last, first] = scenario.split("-")
+      const notification = first === "notify"
+      const reconnect = first === "reconnect"
+      const bypassLast = last === "bypass"
+      const unconfirmed = "Mode: Unconfirmed — select again"
+      const resend = pane.locator(".ai-chat__queue-send").getByRole("button", { name: "Send now" })
+      const labels = pane.locator(".ai-chat__queued-label")
+      const blocked = async (stage: string) => {
+        await page.waitForTimeout(300)
+        await mark(stage)
+        expect(agent.messages()).toEqual([])
+        expect(agent.chosen("mode").filter(value => value === "bypassPermissions")).toHaveLength(1)
+      }
+      await expect.poll(phase).toBe("idle")
+      await pick("Manual")
+      await expect.poll(events).toContainEqual(["response", "session/set_config_option", "default", "mode", "default"])
+      await expect(picker).toHaveText("Mode: Manual")
+      flag("conflict")
+      if (bypassLast) flag("bypass-last")
+      if (notification) flag("notify")
+      else {
+        flag("model-manual")
+        flag("wait-model")
+      }
+      const boundary = events().length
+      await pick("Bypass permissions")
+      await held(notification ? "publish" : bypassLast ? "apply-bypass" : "bypass-response")
+      await send(pane, "Waiting")
+      await expect(queued).toHaveText("Waiting")
+      if (notification) {
+        flag("release-publish")
+        await expect.poll(events).toContainEqual(["notification", "config_option_update"])
+      } else {
+        await chooseModel(pane, "Sonnet")
+        await held("model")
+      }
+      if (bypassLast) {
+        await held("apply-bypass")
+        flag("release-apply-bypass")
+      }
+      await held("bypass-response")
+      const other = notification ? "notification" : "model"
+      const applied = events().slice(boundary).filter(([type]) => type === "applied")
+      const bypass = ["applied", "mode", "bypassPermissions"]
+      const manual = ["applied", other, "default"]
+      expect(applied).toEqual(bypassLast ? [manual, bypass] : [bypass, manual])
+      await blocked("overlap")
+      if (first === "model") {
+        await release("model")
+        await blocked("model answered first")
+      }
+      await release("mode", "bypass-response")
+      if (first === "mode" || reconnect) {
+        await blocked("mode answered first")
+        await release("model")
+      }
+      await expect(picker).toHaveText(unconfirmed)
+      await expect(labels).toHaveText("Not sent")
+      await resend.click()
+      await send(pane, "New")
+      await expect(queued).toHaveText(["Waiting", "New"])
+      await expect(labels).toHaveText(["Not sent", "Not sent"])
+      await blocked("resend and new")
+      await pane.screenshot({ path: file + "-unconfirmed.png" })
+      if (reconnect) {
+        flag("refuse-default")
+        flag("cut-refusal")
+        await pick("Manual")
+        await held("refusal")
+        await release("refusal")
+        await expect(pane.locator(".ai-chat__notice")).toContainText("Mode refused")
+        await resend.click()
+        await blocked("rejected")
+        flag("retry")
+        flag("release-after-refusal")
+        await resume()
+        await expect.poll(phase).toBe("idle")
+        await expect(picker).toHaveText(unconfirmed)
+        await resend.click()
+        await blocked("reconnected")
+      }
+      flag("wait-mode")
+      await pick("Manual")
+      await held("mode")
+      await resend.click()
+      await blocked("reselection pending")
+      await release("mode")
+      await expect(picker).toHaveText("Mode: Manual")
+      await blocked("reconfirmed")
+      await send(pane, "Fresh")
+      await expect(replies).toHaveText("Fresh ready.")
+      await expect.poll(phase).toBe("idle")
+      await expect(queued).toHaveText(["Waiting", "New"])
+      expect(agent.messages()).toEqual(["Fresh"])
+      await mark("before explicit resend")
+      await pane.screenshot({ path: file + "-confirmed.png" })
+      await resend.click()
+      await expect(replies).toHaveText(["Fresh ready.", "First ready.", "Second ready."])
+      await expect(queued).toHaveCount(0)
+      expect(events().filter(([kind]) => kind === "prompt")).toEqual(
+        ["Fresh", "Waiting", "New"].map(text => ["prompt", "default", text]))
+      expect(agent.chosen("mode").filter(value => value === "bypassPermissions")).toHaveLength(1)
+    }
+    async function checkReadiness() {
+      await expect.poll(phase).toBe("idle")
+      await pick("Manual")
+      await expect.poll(events).toContainEqual(["response", "session/set_config_option", "default", "mode", "default"])
+      flag("cut-idle")
+      flag("load-auto")
+      const draft = "Check the outline"
+      await send(pane, "Fresh")
+      await held("idle")
+      await expect.poll(phase).toBe("idle")
+      const labels = pane.locator(".ai-chat__queued-label")
+      if (setup) {
+        flag("outdated")
+        const cli = agent.cli + ".js"
+        const original = readFileSync(cli, "utf8")
+        writeFileSync(cli, 'if (process.argv[2] === "--version") { console.log("1.0.0"); process.exit(0) }\n' + original)
+        flag("release-idle")
+        await resume()
+        const card = pane.locator(".is-setup")
+        await expect(card).toContainText("too old")
+        await pick("Bypass permissions")
+        await expect(picker).toHaveText("Mode: Bypass permissions")
+        await mark("setup bypass")
+        await pick("Manual")
+        await expect(picker).toHaveText("Mode: Manual")
+        await send(pane, "A")
+        await expect(queued).toHaveText("A")
+        await mark("setup manual")
+        await pane.screenshot({ path: file + "-manual.png" })
+        writeFileSync(cli, original)
+        flag("updated")
+        flag("retry")
+        flag("wait-mode")
+        await card.getByRole("button", { name: "Check again" }).click()
+      } else {
+        flag("refuse-sonnet")
+        await chooseModel(pane, "Sonnet")
+        await held("refusal")
+        await send(pane, draft)
+        await expect(queued).toHaveText(draft)
+        await release("refusal")
+        await expect(labels).toHaveText("Not sent")
+        if (lookup) {
+          flag("release-idle")
+          await expect.poll(phase).toBe("interrupted")
+          expect(agent.cli).toBe(join(home!, ".local", "bin", "claude"))
+          const starts = agent.starts().length
+          chmodSync(agent.cli, 0o644)
+          await send(pane, "A")
+          await send(pane, "B")
+          await expect(queued).toHaveText([draft, "A", "B"])
+          await mark("before lookup")
+          await resume()
+          const card = pane.locator(".is-setup")
+          await expect(card).toContainText("was not found")
+          await mark("missing CLI")
+          await expect(labels).toHaveText(["Not sent", "Send later", "Send later"])
+          expect(agent.messages()).toEqual(["Fresh"])
+          expect(agent.starts()).toHaveLength(starts)
+          await pane.screenshot({ path: file + "-missing.png" })
+          chmodSync(agent.cli, 0o755)
+          flag("retry")
+          flag("wait-mode")
+          await card.getByRole("button", { name: "Check again" }).click()
+        } else {
+          flag("mock-login")
+          flag("two-logins")
+          flag("release-idle")
+          await resume()
+          await expect.poll(phase).toBe("choosing")
+          await chooseModel(pane, "Sonnet")
+          await send(pane, "A")
+          await send(pane, "B")
+          await expect(queued).toHaveText([draft, "A", "B"])
+          await login()
+          await expect(pane.locator(".ai-chat__card-problem")).toBeVisible()
+          await mark("still signed out")
+          await expect(labels).toHaveText(["Not sent", "Send later", "Send later"])
+          expect(agent.messages()).toEqual(["Fresh"])
+          flag("ready")
+          flag("retry")
+          flag("wait-model")
+          flag("wait-mode")
+          await login()
+          await held("model")
+          await mark("authenticated")
+          expect(agent.messages()).toEqual(["Fresh"])
+          await release("model")
+        }
+      }
+      await held("mode")
+      await page.waitForTimeout(300)
+      await mark("permission pending")
+      expect(agent.messages()).toEqual(["Fresh"])
+      await release("mode")
+      await expect(replies.last()).toHaveText(setup ? "First ready." : "Second ready.")
+      await expect.poll(phase).toBe("idle")
+      await expect(picker).toHaveText("Mode: Manual")
+      expect(agent.chosen("mode")).toEqual(["auto", "default", "default"])
+      if (!setup) {
+        await expect(queued).toHaveText(draft)
+        await expect(labels).toHaveText("Not sent")
+        await mark("before explicit resend")
+        await pane.screenshot({ path: file + "-held.png" })
+        expect(agent.messages()).toEqual(["Fresh", "A", "B"])
+        await pane.locator(".ai-chat__queue-send").getByRole("button", { name: "Send now" }).click()
+        await expect(replies.last()).toHaveText("Sent.")
+      }
+      await expect(queued).toHaveCount(0)
+      const expected = setup ? ["Fresh", "A"] : ["Fresh", "A", "B", draft]
+      expect(events().filter(([kind]) => kind === "prompt")).toEqual(expected.map(text => ["prompt", "default", text]))
+    }
+    async function checkTurn() {
+      const bypass = scenario.endsWith("-first")
+      await expect.poll(phase).toBe("idle")
+      flag("cut-turn")
+      flag("load-auto")
+      await send(pane, "Check the outline")
+      await held("turn")
+      if (bypass || scenario === "turn-before-reply") flag("wait-mode")
+      if (scenario === "turn-before-apply") flag("first-send")
+      if (scenario === "turn-refused") flag("refuse-default")
+      await pick("Manual")
+      await held(bypass || scenario === "turn-before-reply" ? "mode" : scenario === "turn-refused" ? "refusal" : "apply")
+      await expect(picker).toHaveText("Mode: Manual")
+      if (bypass) {
+        flag("refuse-bypassPermissions")
+        await pick("Bypass permissions")
+        await held("refusal")
+        await expect(picker).toHaveText("Mode: Bypass permissions")
+        const start = events().length
+        for (const key of scenario === "turn-success-first" ? ["mode", "refusal"] : ["refusal", "mode"]) {
+          flag("release-" + key)
+          await expect.poll(() => events().slice(start).some(([kind, , , id]) =>
+            key === "mode" ? kind === "response" && id === key : kind === "refusal")).toBe(true)
+          await mark(key)
+        }
+        await expect(picker).toHaveText("Mode: Manual")
+      } else if (scenario === "turn-refused") {
+        flag("release-refusal")
+        await expect(pane.locator(".ai-chat__notice")).toContainText("Mode refused")
+      }
+      await mark("before cut")
+      flag("release-turn")
+      const interrupted = pane.locator(".is-interrupted")
+      await expect(interrupted).toBeVisible()
+      flag("retry")
+      flag("release-mode")
+      await expect(picker).toHaveText("Mode: Manual")
+      await mark("after cut")
+      const start = events().length
+      await interrupted.getByRole("button", { name: "Continue" }).click()
+      const allow = pane.locator(".ai-chat__card").getByRole("button", { name: "Allow", exact: true })
+      await expect(allow).toBeVisible()
+      await expect(picker).toHaveText("Mode: Manual")
+      await mark("before consent")
+      await pane.screenshot({ path: file + "-waiting.png" })
+      expect(events().slice(start).filter(([kind, method]) => kind === "prompt" ||
+        (kind === "response" && ["session/load", "session/set_config_option"].includes(method)))).toEqual([
+        ["response", "session/load", "auto", "", "auto"],
+        ["response", "session/set_config_option", "default", "mode", "default"],
+        ["prompt", "default", "Continue"],
+      ])
+      expect(agent.answers()).toEqual([])
+      await allow.click()
+      await expect(replies).toHaveText("Review complete.")
+      expect(agent.messages()).toEqual(["Check the outline", "Continue"])
+    }
+    await frame(page)
+    await enableAiTasks(page, agent.cli)
+    await page.evaluate(id => window.app.commands.executeCommandById(id), PLUGIN_ID + ":open-session-history")
+    await expect(pane.locator(".ai-chat__new")).toBeVisible()
+    await page.evaluate(() => (window.app.workspace as unknown as { rightSplit: { setSize(n: number): void } }).rightSplit.setSize(620))
+    await pane.locator(".ai-chat__new").click()
+    await page.locator(".menu .menu-item-title").filter({ hasText: "Claude" }).first().click()
+    try {
+      if (!candidate) return await checkParent()
+      if (recovery) return await checkPlan()
+      if (conflict) return await checkConflict()
+      if (scenario.startsWith("p2-")) return await checkOrder()
+      if (setup || lookup || scenario === "p4-auth") return await checkReadiness()
+      if (pair) return await checkBoth()
+      if (turn) return await checkTurn()
+      if (firstSend) {
+        await checkFirstSend()
+        return
+      }
+      await expect(picker).toHaveText("Mode: Auto")
+      if (undo || (refusal && !modelChange)) {
+        await pick("Manual")
+        await expect(picker).toHaveText("Mode: Manual")
+      }
+      if (restore) {
+        await chooseModel(pane, "Sonnet")
+        await expect.poll(() => agent.chosen("model")).toEqual(["sonnet"])
+      }
+      if (refusal) {
+        const effort = scenario.includes("effort")
+        const rejected = modelChange ? effort ? "low" : "plan" : "default"
+        const success = modelChange ? "model" : "mode"
+        const expected = modelChange ? "Manual" : "Auto"
+        flag("refuse-" + rejected)
+        flag("wait-" + success)
+        if (modelChange) {
+          flag("model-manual")
+          await chooseModel(pane, "Sonnet")
+        } else await pick("Auto")
+        await held(success)
+        if (effort) await slash(pane, "Low", "Effort")
+        else if (modelChange) await pick("Plan")
+        else await slash(pane, "Manual")
+        await held("refusal")
+        const bothPending = events().length
+        await mark("both pending")
+        const notice = pane.locator(".ai-chat__notice", { hasText: "Mode refused" })
+        for (const outcome of scenario.endsWith("success-first") ? [success, "refusal"] : ["refusal", success]) {
+          flag("release-" + outcome)
+          if (outcome === success) await expect.poll(() => events().some(([type, , , id], i) =>
+            i >= bothPending && type === "response" && id === success)).toBe(true)
+          else await expect(notice).toBeVisible()
+          await mark(outcome)
+        }
+        expect(agent.chosen("mode")).toEqual(modelChange ? effort ? ["auto"] : ["auto", "plan"] : ["auto", "default", "auto", "default"])
+        expect(events()).toContainEqual(["refusal", rejected, modelChange ? "default" : "auto"])
+        if (modelChange) {
+          await expect(model).toContainText("Sonnet")
+          expect(events()).toContainEqual(["response", "session/set_config_option", "default", "model", "default"])
+          expect(events()).not.toContainEqual(["notification", "config_option_update"])
+        }
+        await expect(picker).toHaveText("Mode: " + expected)
+        await pane.screenshot({ path: file + "-refused.png" })
+      }
+      await send(pane, "Check the outline")
+      await expect(replies).toHaveText("Outline ready.")
+      const initialMode = undo || modelChange ? "default" : "auto"
+      expect(events()).toContainEqual(["prompt", initialMode, "Check the outline"])
+      if (refusal && !modelChange) return
+
+      await send(pane, "Review again")
+      const interrupted = pane.locator(".ai-chat__card.is-interrupted")
+      await expect(interrupted).toContainText("Sample disconnect")
+      expect(events()).toContainEqual(["prompt", initialMode, "Review again"])
+      await mark("disconnected")
+      const resume = () => interrupted.getByRole("button", { name: "Continue" }).click()
+      const boundary = events().length
+      if (undo) {
+        if (scenario === "undo-load") {
+          flag("wait-load")
+          await resume()
+          await held("load")
+        }
+        await expect(picker).toHaveText("Mode: Manual")
+        await pick("Bypass permissions")
+        await pending("bypass", "Bypass permissions")
+        await pick("Manual")
+        await pending("undo", "Manual")
+        if (scenario === "undo-load") {
+          expect(events().at(-1)?.slice(0, 2)).toEqual(["holding", "load"])
+          flag("release-load")
+        } else {
+          expect(events()).toHaveLength(boundary)
+          await resume()
+        }
+      } else if (modelChange) {
+        await resume()
+      } else {
+        const gate = restore ? "model" : scenario
+        flag("load-auto")
+        flag("wait-" + gate)
+        flag("wait-mode")
+        await resume()
+        await held(gate)
+        await expect(picker).toHaveText("Mode: Auto")
+        await pick("Manual")
+        if (opening) {
+          await pending("opening", "Manual")
+          expect(events().at(-1)?.slice(0, 2)).toEqual(["holding", gate])
+          expect(agent.chosen("mode")).toEqual(["auto"])
+          flag("release-" + gate)
+        }
+        await held("mode")
+        expect(agent.chosen("mode")).toEqual(["auto", "default"])
+        await pending("config-pending", "Manual")
+        if (restore) {
+          const first = scenario === "restore-model-first" ? "model" : "mode"
+          flag("release-" + first)
+          await expect.poll(() => events().slice(boundary).some(([type, , , key]) => type === "response" && key === first)).toBe(true)
+          await pending(first + "-confirmed", "Manual")
+          flag(first === "model" ? "release-mode" : "release-model")
+        } else flag("release-mode")
+      }
+      const allow = pane.locator(".ai-chat__card", { hasText: "Review after reconnect" })
+        .getByRole("button", { name: "Allow", exact: true })
+      await expect(allow).toBeVisible()
+      await expect(picker).toHaveText("Mode: Manual")
+      await page.waitForTimeout(600)
+      await mark("before consent")
+      await pane.screenshot({ path: file + "-waiting.png" })
+      const sequence = events().slice(boundary).filter(([type, method]) => type !== "notification" && method !== "quota/status")
+      const requests = sequence.filter(([type, method]) => type === "request" && method === "session/set_config_option")
+      expect(requests.map(row => row.slice(2))).toEqual([
+        ...(restore || modelChange ? [["model", "sonnet"]] : []),
+        ...(restore || opening ? [["mode", "default"]] : []),
+      ])
+      expect(sequence.filter(([type, method]) => type === "response" && method === "session/set_config_option")).toHaveLength(requests.length)
+      expect(sequence).toContainEqual(["response", "session/load", opening || restore ? "auto" : "default", "", opening || restore ? "auto" : "default"])
+      expect(sequence.slice(-2)).toEqual([["prompt", "default", "Continue"], ["permission", "Review after reconnect"]])
+      expect(agent.messages()).toHaveLength(3)
+      expect(agent.answers()).toEqual([])
+      await expect(replies).toHaveText("Outline ready.")
+      await allow.click()
+      await expect(replies).toHaveText(["Outline ready.", "Review complete."])
+      await expect(picker).toHaveText("Mode: Manual")
+      await expect(pane.locator(".ai-chat__notice")).toHaveCount(modelChange ? 1 : 0)
+      expect(agent.answers()).toEqual(["allow"])
+      expect(events().filter(([type]) => type === "prompt")).toHaveLength(3)
+      await pane.screenshot({ path: file + "-allowed.png" })
+    } finally {
+      await mark("end")
+      writeFileSync(file + ".json", JSON.stringify({ snapshots, events: events() }, null, 2))
+    }
+  })
+}
