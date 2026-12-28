@@ -287,6 +287,18 @@ test('showing a different chat does not treat the focused row as a selection', a
   expect(document.activeElement).not.toBe(pane.input)
 })
 
+test('selecting a past chat leaves focus on its row when the list stays visible', async () => {
+  await showTemporaryList()
+  element('.ai-chat__open-tab-button').click()
+  await settle()
+  toggle().click()
+  await settle()
+  chooseRow('[data-session="earlier"]')
+  await settle()
+  expect(styleOf('.ai-chat__list').display).toBe('flex')
+  expect(document.activeElement).toBe(element('[data-session="earlier"] .ai-chat__row-self'))
+})
+
 test('keeps narrow (< 640px) single-pane list/chat navigation and leaves onlyBot views untouched', async () => {
   await startChat()
   toggle().click()

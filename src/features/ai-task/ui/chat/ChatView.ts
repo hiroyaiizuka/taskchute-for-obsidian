@@ -279,7 +279,9 @@ export class ChatView extends ItemView {
       isBefore: true,
       width: () => clamp(preferred),
       onResize: (width) => {
-        preferred = clamp(width)
+        const next = clamp(width)
+        if (next === clamp(preferred)) return
+        preferred = next
         applyWidth()
       },
       onEnd: () => this.host.app.saveLocalStorage(LIST_WIDTH_STORAGE_KEY, preferred),
@@ -1224,12 +1226,20 @@ export class ChatView extends ItemView {
     this.opening = null
     const tab = this.tabOf(shown, conversation)
     const isBeingWritten = tab.draft !== undefined
+    const focused = this.contentEl.doc.activeElement
+    const row = focused?.matches('.ai-chat__row-self') && this.contentEl.contains(focused)
+      ? focused.closest<HTMLElement>('.ai-chat__row')
+      : null
+    const fromList = row && (shown.kind === 'run'
+      ? row.dataset['run'] === shown.runId
+      : row.dataset['key'] === threadKey(shown.chat.host, shown.chat.sessionId))
     this.fill(tab, shown, conversation)
     this.hideTerminal()
     this.contentEl.addClass('is-chat')
     this.draw()
     this.screen?.messages.showEnd()
-    if (isBeingWritten && !this.isFollowing) this.screen?.composer.focus()
+    const hidRow = fromList && this.contentEl.matches('.is-wide.is-list-closed')
+    if ((isBeingWritten || hidRow) && !this.isFollowing) this.screen?.composer.focus()
     this.list?.render()
   }
 
