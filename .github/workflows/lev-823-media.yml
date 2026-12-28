@@ -1,0 +1,65 @@
+name: LEV-823 PR media
+on:
+  push:
+    branches: [verify/lev-823-composer]
+    paths: [.github/workflows/lev-823-media.yml]
+permissions: {}
+jobs:
+  playback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Check the public draft and play the MP4 from its link
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset HISTFILE ZDOTDIR
+          export HOME="$(mktemp -d)"
+          export USERPROFILE="$HOME"
+          node -e 'const os=require("os");if(os.homedir()!==process.env.HOME||os.homedir()===os.userInfo().homedir)process.exit(1)'
+          nice -n 15 npm install --ignore-scripts --no-audit --no-fund playwright-core@1.63.0
+          nice -n 15 node --input-type=module <<'JS'
+          import { chromium } from "playwright-core"
+          import assert from "node:assert/strict"
+          import fs from "node:fs"
+          import { pathToFileURL } from "node:url"
+          const base = "https://raw.githubusercontent.com/hiroyaiizuka/taskchute-for-obsidian/efbae786d606de2064401c699236c7c169f23474/pr-assets/lev-823-548-fb1206ce/"
+          const browser = await chromium.launch({ channel: "chrome", headless: true, args:["--use-mock-keychain"] })
+          try {
+            const page = await browser.newPage({viewport:{width:1440,height:1100},acceptDownloads:true})
+            await page.goto("https://github.com/hiroyaiizuka/taskchute-for-obsidian/pull/548", {waitUntil:"domcontentloaded"})
+            const images = page.locator('img[src*="lev-823-548-fb1206ce"]')
+            await images.first().waitFor({state:"attached"})
+            assert.equal(await images.count(), 9)
+            const detail = page.locator("details").filter({has:page.locator('img[src*="bot-stop-before.png"]')}).last()
+            if (await detail.count() && !(await detail.evaluate(d=>d.open))) await detail.locator("summary").first().click()
+            for (const img of await images.all()) {
+              await img.scrollIntoViewIfNeeded()
+              await img.evaluate(i=>i.decode())
+              assert(await img.isVisible())
+              console.log(await img.evaluate(i=>[i.alt,i.naturalWidth,i.naturalHeight]))
+            }
+            const gif=page.locator('img[src*="chat-composer.gif"]').first()
+            const one=await gif.screenshot()
+            await page.waitForTimeout(2200)
+            assert(!one.equals(await gif.screenshot()))
+            console.log("GIF moved")
+            const link = page.locator('a[href="'+base+'chat-composer.mp4"]').first()
+            assert(await link.isVisible())
+            const [file] = await Promise.all([page.waitForEvent("download"), link.click()])
+            await file.saveAs("comparison.mp4")
+            console.log("MP4 bytes",fs.statSync("comparison.mp4").size)
+            const video = await browser.newPage()
+            await video.goto(pathToFileURL(process.cwd()+"/comparison.mp4").href)
+            const v=video.locator("video")
+            await v.evaluate(async el=>{el.muted=true;el.currentTime=0;await el.play()})
+            await video.waitForFunction(()=>document.querySelector("video")?.ended===true)
+            const stats=await v.evaluate(el=>[el.currentTime,el.videoWidth,el.videoHeight,el.getVideoPlaybackQuality().totalVideoFrames])
+            console.log("Played to end",stats)
+            assert(stats[0]>15 && stats[1]===1120 && stats[2]===870 && stats[3]>350)
+          } finally { await browser.close() }
+          JS
