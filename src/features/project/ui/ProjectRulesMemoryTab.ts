@@ -104,6 +104,7 @@ export class ProjectRulesMemoryTab {
       return
     }
     this.drawn = drawn
+    const scrollTop = this.root.scrollTop
     this.root.empty()
 
     const rulesSection = this.renderSectionShell(
@@ -171,6 +172,7 @@ export class ProjectRulesMemoryTab {
 
     this.applyTargetClass()
     await Promise.all(pending)
+    if (!this.disposed && this.drawn === drawn && scrollTop > 0) this.root.scrollTop = scrollTop
   }
 
   private renderSectionShell(

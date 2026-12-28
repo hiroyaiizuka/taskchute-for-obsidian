@@ -44,6 +44,13 @@ async function seedProjectsAndGoal(page: Page): Promise<void> {
 const projectRows = (page: Page) => botView(page).locator(".bot-view__row[data-project]")
 const projectRow = (page: Page, name: string) => botView(page).locator(".bot-view__row[data-project]", { hasText: name })
 
+async function readPins(page: Page): Promise<string[] | undefined> {
+  return page.evaluate(async (id) => {
+    const plugin = window.app.plugins.plugins[id] as { loadData(): Promise<{ pinnedProjects?: string[] }> }
+    return (await plugin.loadData()).pinnedProjects
+  }, PLUGIN_ID)
+}
+
 async function chooseProjectMenu(page: Page, projectName: string, itemText: string): Promise<void> {
   const row = projectRow(page, projectName)
   await row.hover()
@@ -71,11 +78,7 @@ test.describe("Open project tabs and pin projects from the menu", () => {
     await chooseProjectMenu(page, "Newsletter", "Pin")
     await expect(projectRows(page).first()).toContainText("Newsletter")
     await expect(projectRows(page).first()).toHaveAttribute("data-pinned", "true")
-    const readPins = () => page.evaluate(async (id) => {
-      const plugin = window.app.plugins.plugins[id] as { loadData(): Promise<{ pinnedProjects?: string[] }> }
-      return (await plugin.loadData()).pinnedProjects
-    }, PLUGIN_ID)
-    await expect.poll(readPins).toEqual(["Projects/Newsletter.md"])
+    await expect.poll(() => readPins(page)).toEqual(["Projects/Newsletter.md"])
 
     // Open memory on Newsletter (which has no AI room yet): opens Rules & memory targeting Memory, creating zero files.
     await chooseProjectMenu(page, "Newsletter", "Open memory")
@@ -122,7 +125,58 @@ test.describe("Open project tabs and pin projects from the menu", () => {
     await expect(projectRows(page)).toHaveCount(1)
     await expect(projectRows(page).first()).toContainText("Course site")
     await expect(screen).toHaveCount(0)
-    await expect.poll(readPins).toEqual([])
+    await expect.poll(() => readPins(page)).toEqual([])
+
+    await chooseProjectMenu(page, "Course site", "Open memory")
+    const panel = screen.locator(".tc-project-rules-memory")
+    const updateMemory = (last: string) => page.evaluate(async ({ file, last }) => {
+      const vault = window.app.vault as unknown as {
+        getFileByPath(path: string): unknown
+        modify(file: unknown, content: string): Promise<void>
+      }
+      await vault.modify(vault.getFileByPath(file), "A line of memory.\n\n".repeat(80) + last)
+    }, { file: `${ROOM_COURSE}/MEMORY.md`, last })
+    await updateMemory("First version")
+    await expect(panel).toContainText("First version")
+    await panel.evaluate((el) => { el.scrollTop = 480 })
+    await expect.poll(() => panel.evaluate((el) => el.scrollTop)).toBe(480)
+    await updateMemory("Second version")
+    await expect(panel).toContainText("Second version")
+    await expect.poll(() => panel.evaluate((el) => el.scrollTop)).toBe(480)
+  })
+
+  test("pins follow renames and forget deleted projects after reload before either screen opens", async ({ obsidian }) => {
+    const { page } = obsidian
+    const original = ["Projects/First.md", "Projects/Second.md"]
+    const renamed = "Projects/Renamed.md"
+    const note = "---\nstatus: todo\n---\n"
+    await createNotes(page, { [original[0]]: note, [original[1]]: note })
+    const result = await page.evaluate(async ({ id, original, renamed, note }) => {
+      const plugins = window.app.plugins as typeof window.app.plugins & { enablePlugin(id: string): Promise<void> }
+      type Plugin = { settings: { projectsFolder: string; pinnedProjects: string[] }; saveSettings(): Promise<void> }
+      const previous = plugins.plugins[id] as Plugin
+      previous.settings.projectsFolder = "Projects"
+      previous.settings.pinnedProjects = original
+      await previous.saveSettings()
+      await plugins.disablePlugin(id)
+      await plugins.enablePlugin(id)
+      const current = plugins.plugins[id] as Plugin
+      const vault = window.app.vault as unknown as {
+        getFileByPath(path: string): unknown
+        rename(file: unknown, path: string): Promise<void>
+        delete(file: unknown): Promise<void>
+        create(path: string, content: string): Promise<unknown>
+      }
+      const loaded = [...current.settings.pinnedProjects]
+      await vault.rename(vault.getFileByPath(original[0]), renamed)
+      await vault.delete(vault.getFileByPath(original[1]))
+      await vault.create(original[1], note)
+      return { loaded, unloaded: previous.settings.pinnedProjects, current: current.settings.pinnedProjects }
+    }, { id: PLUGIN_ID, original, renamed, note })
+    expect(result.loaded).toEqual(original)
+    expect(result.unloaded).toEqual(original)
+    expect(result.current).toEqual([renamed])
+    await expect.poll(() => readPins(page)).toEqual([renamed])
   })
 
   test("without Pro, the project screen shows Tasks, Outputs and Goal without Rules and memory", async ({ obsidian }) => {

@@ -17,7 +17,7 @@ import { closeChatRun } from "@/features/goal/closeChatRun"
 import { resumeChatTask } from "@/features/goal/resumeSessionTask"
 import { openCreateProject } from "@/features/project/createProjectFromDialog"
 import { openProjectInstructionsEditor, projectDisplayName } from "@/features/project/instructions/openProjectInstructionsEditor"
-import { listOpenProjects } from "@/features/project/openProjects"
+import { listOpenProjects, watchPinnedProjects } from "@/features/project/openProjects"
 import { chatScreenChanged } from "@/features/ai-task/chat/chatScreen"
 import { chatThreadStoreOf } from "@/features/ai-task/chat/ChatThreadStore"
 import { SharedChatStore } from "@/features/ai-task/chat/SharedChatStore"
@@ -242,6 +242,7 @@ export async function bootstrapPlugin(
     (leaf) => new ProjectBoardView(leaf, plugin),
   )
 
+  watchPinnedProjects(plugin)
   plugin.registerView(
     VIEW_TYPE_PROJECT,
     (leaf) => new ProjectView(leaf, plugin),

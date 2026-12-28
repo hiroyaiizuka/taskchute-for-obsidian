@@ -12,6 +12,7 @@ import {
   syncPinnedProjectsOnDelete,
   syncPinnedProjectsOnRename,
   togglePinnedProject,
+  watchPinnedProjects,
 } from '@/features/project/openProjects'
 import { ProjectView } from '@/features/project/ui/ProjectView'
 import * as goalCommandsModule from '@/features/goal/registerGoalCommands'
@@ -289,7 +290,7 @@ function buildTestVault(initialNotes: Record<string, SeedNote>, options: { licen
       ensureYearFolder: jest.fn(async () => undefined),
       validatePath: () => ({ valid: true }),
     },
-  }) as unknown as TaskChutePluginLike
+  }) as unknown as TaskChutePluginLike & Component
 
   const renameFileInVault = (oldPath: string, newPath: string) => {
     const file = files.get(oldPath)
@@ -580,6 +581,7 @@ describe('BotView left project list menu, pinning, Pro items, and deletion', () 
       'Projects/Zeta.md': { frontmatter: { status: 'todo' } },
     })
 
+    watchPinnedProjects(plugin)
     let saved = ''
     saveSettings.mockImplementation(async () => {
       saved = JSON.stringify(plugin.settings)

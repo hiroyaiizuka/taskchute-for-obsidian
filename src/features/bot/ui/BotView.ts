@@ -16,7 +16,6 @@ import {
   listOpenProjects,
   pruneMissingPinnedProjects,
   syncPinnedProjectsOnDelete,
-  watchPinnedProjects,
   togglePinnedProject,
 } from '@/features/project/openProjects'
 import { ProjectView, type ProjectShowOptions } from '@/features/project/ui/ProjectView'
@@ -163,7 +162,6 @@ export class BotView extends ItemView {
       }, NOTES_SETTLE_MS)
     }
     this.registerEvent(this.app.metadataCache.on('changed', notesChanged))
-    watchPinnedProjects(this.plugin)
     this.registerEvent(this.app.vault.on('delete', notesChanged))
     this.registerEvent(
       this.app.vault.on('rename', (file, oldPath) => {

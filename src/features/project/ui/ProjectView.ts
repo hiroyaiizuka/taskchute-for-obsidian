@@ -42,7 +42,6 @@ import { ProjectCommentsWindow } from './ProjectCommentsWindow'
 import { ProjectGoalTab } from './ProjectGoalTab'
 import { ProjectMaterialsTab } from './ProjectMaterialsTab'
 import { ProjectRulesMemoryTab, type RulesMemorySection } from './ProjectRulesMemoryTab'
-import { watchPinnedProjects } from '../openProjects'
 import { openSharedChat, startProjectChat } from '@/features/ai-task/ui/chat/showAiChat'
 import { iconTextButton } from '@/features/bot/ui/botButton'
 import { taskChats } from './taskChats'
@@ -215,7 +214,6 @@ export class ProjectView extends ItemView {
 
     const schedule = () => this.scheduleRefresh()
     this.registerEvent(this.app.metadataCache.on('changed', schedule))
-    watchPinnedProjects(this.plugin)
     this.registerEvent(this.app.vault.on('delete', schedule))
     this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
       if (this.path === oldPath) {

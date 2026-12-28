@@ -1,20 +1,14 @@
-import { Component, TFile, normalizePath, type App } from 'obsidian'
+import { type Component, TFile, normalizePath, type App } from 'obsidian'
 import type { PathManagerLike, TaskChutePluginLike } from '@/types'
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import { isProjectInstructionsFrontmatter } from './instructions/ProjectInstructionsConfig'
 
 type PinnedPlugin = Pick<TaskChutePluginLike, 'settings' | 'saveSettings'>
 
-// Pins must follow vault events even after the project and command center tabs close.
-const watching = new WeakSet<TaskChutePluginLike>()
-
-export function watchPinnedProjects(plugin: TaskChutePluginLike): void {
-  if (!(plugin instanceof Component) || watching.has(plugin)) return
-  watching.add(plugin)
+export function watchPinnedProjects(plugin: TaskChutePluginLike & Pick<Component, 'registerEvent'>): void {
   const { vault } = plugin.app
   plugin.registerEvent(vault.on('rename', (file, oldPath) => syncPinnedProjectsOnRename(plugin, oldPath, file.path)))
   plugin.registerEvent(vault.on('delete', (file) => syncPinnedProjectsOnDelete(plugin, file.path)))
-  plugin.register(() => watching.delete(plugin))
 }
 
 /** Deduplicated, normalized vault paths from stored pinned-project settings. */
