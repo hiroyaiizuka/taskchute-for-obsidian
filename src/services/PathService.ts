@@ -204,7 +204,10 @@ export class PathService {
     if (indexed.filled) return indexed;
     try {
       const { files, folders } = await this.plugin.app.vault.adapter.list(path);
-      return { exists: true, filled: (files?.length ?? 0) + (folders?.length ?? 0) > 0 };
+      // Finder can leave this file behind after every note has moved.
+      const finderFile = `${path}/.DS_Store`;
+      const filled = (folders?.length ?? 0) > 0 || (files?.some(file => file !== finderFile && file !== '.DS_Store') ?? false);
+      return { exists: true, filled };
     } catch (error) {
       const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
       const missing = code === undefined
