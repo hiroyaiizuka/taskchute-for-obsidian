@@ -1,0 +1,71 @@
+name: TC263 settings handler completion and window events
+on:
+  push:
+    branches: [verify/tc263-source]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Compare the three isolated sessions once each
+        shell: bash
+        env:
+          TZ: Asia/Tokyo
+          TASKCHUTE_E2E_SKIP_BUILD: '1'
+        run: |
+          set -euo pipefail
+          export HOME="$(mktemp -d)"
+          export USERPROFILE="$HOME" SHELL=/bin/bash LANG=C.UTF-8 TCROOT="$RUNNER_TEMP"
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
+          for name in $(compgen -e); do
+            case "$name" in *KEY*|*TOKEN*|*SECRET*|*PASSWORD*) unset "$name";; esac
+          done
+          release=92a2ffecdbcf53e859026a23651084350e1537b6
+          head=05e6614fde940953c6ecb968bbac67ba0e31f7da
+          test "$(git rev-parse HEAD^)" = "$head"
+          test "$(git merge-base "$release" "$head")" = "$release"
+          git diff --exit-code "$head" HEAD -- . ':(exclude).github'
+          git diff --exit-code "$release" "$head" -- package-lock.json package.json tests/e2e/obsidian tests/e2e/helpers
+          mkdir -p evidence
+          git rev-parse HEAD "$release" "$head" > evidence/versions.txt
+          node --check .github/tc263.source.js
+          nice -n 15 npm ci --no-fund --no-audit --ignore-scripts
+          for version in release head; do
+            dir="$RUNNER_TEMP/$version"
+            mkdir "$dir"
+            git archive "${!version}" | tar -x -C "$dir"
+            ln -s "$PWD/node_modules" "$dir/node_modules"
+            (cd "$dir" && nice -n 15 npm run build)
+            cat .github/tc263.source.js >> "$dir/main.js"
+          done
+          cp .github/tc263.source.ts tests/e2e/specs/settings/tc263-source.spec.ts
+          launch=tests/e2e/obsidian/launch.ts
+          sed -i -e 's/return launch(options)$/return launchOnce(options)/' -e 's/await launch(options, directories)/await launchOnce(options, directories)/' -e 's/return process.platform === "darwin" ? \["--use-mock-keychain"\] : \[\]/return ["--use-mock-keychain"]/' "$launch"
+          grep -Fq 'return launchOnce(options)' "$launch"
+          grep -Fq 'await launchOnce(options, directories)' "$launch"
+          grep -Fq 'return ["--use-mock-keychain"]' "$launch"
+          git diff --exit-code "$head" -- tests/e2e/specs/projects src
+          args=(specs/settings/tc263-source.spec.ts --workers=1 --retries=0 --reporter=list)
+          nice -n 15 npm run test:e2e -- "${args[@]}" --list | tee evidence/list.txt
+          grep -q '^Total: 3 tests in 1 file' evidence/list.txt
+          for label in release-today head-today head-project; do
+            grep -Fq "window comparison $label" evidence/list.txt
+          done
+          nice -n 15 xvfb-run -a npm run test:e2e -- "${args[@]}"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tc263-source
+          path: evidence/
+          retention-days: 7
