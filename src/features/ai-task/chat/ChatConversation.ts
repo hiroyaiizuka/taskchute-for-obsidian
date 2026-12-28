@@ -38,6 +38,7 @@ type ModeReport = Promise<string | null | undefined>
 interface OpeningMode {
   value: string
   explicit?: boolean
+  requested?: boolean
   result?: Promise<void | { error: unknown }>
   reports?: ModeReport[]
 }
@@ -266,10 +267,7 @@ export class ChatConversation {
     if (!mode && !this.modeUnconfirmed) return this.options_
     return this.options_.map((option) => {
       if (option.category !== 'mode' || option.type !== 'select' || option === MANUAL_MODE_OPTION) return option
-      if (this.modeUnconfirmed) {
-        const currentValue = getCurrentLocale() === 'ja' ? 'モード: 未確定（選び直してください）' : 'Mode: Unconfirmed — select again'
-        return { ...option, currentValue }
-      }
+      if (this.modeUnconfirmed) return { ...option, currentValue: this.unconfirmedModeLabel }
       return mode && choicesOf(option).some(({ value }) => value === mode) ? { ...option, currentValue: mode } : option
     })
   }
@@ -278,13 +276,13 @@ export class ChatConversation {
   checkModeSelection(drawn: SessionConfigOption): (value: string) => boolean {
     const { generation, modeSelection } = this
     return (value) => {
-      if (this.ended || this.generation !== generation) return false
+      if (this.ended || this.modeSelection !== modeSelection) return false
       const mode = this.options.find((entry) => entry.category === 'mode' && entry.id === drawn.id)
       if (mode?.type !== 'select' || mode === MANUAL_MODE_OPTION || !choicesOf(mode).some((choice) => choice.value === value)) return false
       if (mode.currentValue === value) return false
-      if (modeSelection === this.modeSelection && mode.currentValue === drawn.currentValue) return true
-      // A stale menu can restore a restriction, but cannot replace a newer restriction.
-      return this.canRetryMode(value) && !this.canRetryMode(mode.currentValue)
+      if (this.generation === generation && mode.currentValue === drawn.currentValue) return true
+      // A reconnect or refusal changes the snapshot, not the user's last choice.
+      return this.canRetryMode(value)
     }
   }
 
@@ -604,8 +602,7 @@ export class ChatConversation {
         const apply = async () => {
           if (prior) await prior.catch(() => undefined)
           if (this.client !== client || this.openingMode !== pick) return
-          pick.reports = [...this.settingReports]
-          await client.setConfigOption(id, value)
+          await this.requestOpeningMode(client, id, pick)
         }
         pick.result = apply().catch((error: unknown) => ({ error }))
       }
@@ -817,9 +814,11 @@ export class ChatConversation {
       if (!current()) return
       do {
         await this.applySettings(true)
+        if (current() && this.client?.isRunning === false) throw new AcpExitError('', null)
       } while (current() && this.modelPending)
     } catch (error) {
       if (!current()) return
+      if (this.openingMode?.requested && !this.awaitingRestriction()) this.requireModeSelection()
       const beforeSelection = error instanceof AcpRequestError && !this.client?.currentSessionId && this.awaitingRestriction()
       if (this.client && this.openingMode && !(error instanceof AcpAuthRequiredError) && !beforeSelection) this.holdQueue()
       if (error instanceof AcpAuthRequiredError) {
@@ -971,6 +970,29 @@ export class ChatConversation {
     return !!this.openingMode?.explicit && this.canRetryMode(this.openingMode.value)
   }
 
+  private get unconfirmedModeLabel(): string {
+    return getCurrentLocale() === 'ja' ? 'モード: 未確定（選び直してください）' : 'Mode: Unconfirmed — select again'
+  }
+
+  private async requestOpeningMode(client: AcpClient, id: string, pick: OpeningMode): Promise<void> {
+    const mode = client.configOptions.find((option) => option.id === id && option.category === 'mode')
+    if (!mode || mode === MANUAL_MODE_OPTION || !choicesOf(mode).some(({ value }) => value === pick.value)) {
+      this.requireModeSelection()
+      return
+    }
+    pick.reports = [...this.settingReports]
+    pick.requested = true
+    await client.setConfigOption(id, pick.value)
+  }
+
+  private requireModeSelection(): void {
+    this.modeUnconfirmed = true
+    this.openingMode = undefined
+    delete this.wantedSettings.mode
+    if (this.unsent) this.deferShown(this.unsent, true)
+    this.holdQueue()
+  }
+
   private get openingSettings(): ChatLaunchSettings {
     return this.openingMode ? { ...this.wantedSettings, mode: this.openingMode.value } : this.wantedSettings
   }
@@ -1015,6 +1037,7 @@ export class ChatConversation {
   private async confirmOpeningMode(client: AcpClient, pick: OpeningMode, reports: ModeReport[]): Promise<boolean> {
     const modes = await Promise.all(reports)
     if (this.client !== client || pick !== this.openingMode) return false
+    if (!client.isRunning) throw new AcpExitError('', null)
     if (reports.length !== modes.length) return false
     if (!modes.some((value) => value !== undefined && value !== pick.value)) return true
     const mode = client.configOptions.find((option) => option.category === 'mode')
@@ -1064,14 +1087,17 @@ export class ChatConversation {
     let next = nextSetting(client.configOptions, this.openingSettings, tried)
     while (next && this.client === client) {
       tried.add(next.category)
-      if (next.category === 'mode' && this.openingMode?.result) break
+      const restoring = next.category === 'mode' ? this.openingMode : undefined
+      if (restoring?.result || restoring?.requested) break
       try {
         if (next.category === 'mode') {
-          this.restoringMode = client.setConfigOption(next.id, next.value)
+          this.restoringMode = restoring?.explicit
+            ? this.requestOpeningMode(client, next.id, restoring)
+            : client.setConfigOption(next.id, next.value)
           await this.restoringMode
         } else await this.setOtherOption(client, next.id, next.value)
       } catch (error) {
-        if (!(error instanceof AcpRequestError)) throw error
+        if (!(error instanceof AcpRequestError) || (restoring && this.openingMode === restoring)) throw error
         refused.add(next.category)
       } finally {
         if (this.client === client) this.restoringMode = undefined
@@ -1097,19 +1123,21 @@ export class ChatConversation {
         if (this.client !== client) return
         if (pick !== this.openingMode) continue
         if (!confirmed) {
-          this.modeUnconfirmed = true
-          this.openingMode = undefined
-          delete this.wantedSettings.mode
-          this.holdQueue()
+          this.requireModeSelection()
           break
         }
       }
       const mode = client.configOptions.find((option) => option.category === 'mode')
-      if (mode === MANUAL_MODE_OPTION || mode?.currentValue !== pick.value) {
-        this.addNotice({ missing: 'mode' })
-        this.holdQueue()
+      if (mode === MANUAL_MODE_OPTION || mode?.currentValue !== pick.value || !choicesOf(mode).some(({ value }) => value === pick.value)) {
+        if (pick.explicit && mode && mode !== MANUAL_MODE_OPTION && choicesOf(mode).length) {
+          missing.delete('mode')
+          this.requireModeSelection()
+          break
+        }
+        if (pick.explicit) this.requireModeSelection()
+        else this.holdQueue()
         this.leaveClient()
-        this.setPhase({ kind: 'interrupted', message: '' })
+        this.setPhase({ kind: 'interrupted', message: this.unconfirmedModeLabel })
         return
       }
       if (pick.explicit) this.modeUnconfirmed = false
@@ -1381,7 +1409,11 @@ export class ChatConversation {
       this.changingMode = undefined
       this.holdQueue()
     }
-    if (client && !this.deps.isReplyOnly) {
+    if (client && this.openingMode?.explicit && !this.awaitingRestriction()) {
+      // Authentication can replace the connection before this choice was ever sent.
+      if (this.openingMode.requested) this.requireModeSelection()
+      else this.openingMode = { value: this.openingMode.value, explicit: true }
+    } else if (client && !this.deps.isReplyOnly) {
       // A new connection must confirm the restriction even if the old one already did.
       const value = [this.openingMode?.value, this.wantedSettings.mode].find((mode) => mode && this.canRetryMode(mode))
       const explicit = this.openingMode?.explicit && this.openingMode.value === value && !this.openingMode.result
