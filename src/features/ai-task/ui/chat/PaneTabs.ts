@@ -37,8 +37,8 @@ export class PaneTabs {
     this.tabsEl = el.createDiv({ cls: 'ai-chat__open-tabs', attr: { role: 'tablist' } })
     iconButton(el, 'plus', t('aiChat.open', 'New chat or terminal'), (button) => host.add(button)).addClass('ai-chat__new')
     const resizing = new ResizeObserver(() => {
-      if (!el.isConnected) resizing.disconnect()
-      else this.revealSelection()
+      if (el.parentElement !== parent) resizing.disconnect()
+      else if (el.isConnected) this.revealSelection()
     })
     resizing.observe(el)
   }

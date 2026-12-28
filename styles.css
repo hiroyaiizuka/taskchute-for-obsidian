@@ -12562,7 +12562,7 @@ button.goals-view__to-tree:hover {
   border-inline-end: 1px solid var(--divider-color);
 }
 
-.ai-chat.is-wide.is-chat .ai-chat__back {
+.ai-chat.is-wide .ai-chat__back {
   display: none;
 }
 
