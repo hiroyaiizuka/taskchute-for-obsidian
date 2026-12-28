@@ -512,6 +512,104 @@ describe('☑️ on a completed AI task', () => {
     await flush()
   }
 
+  async function timedHistory() {
+    const { app } = days
+    const resumed = await resumeChatTask(app.plugin, { host: 'claude', sessionId: id, cwd: '/vault', title: 'Report', taskPath: REPORT })
+    await flush()
+    expect(days.live().map((run) => run.id)).toEqual([resumed])
+    days.chat().send({ text: 'Continue', attachments: [] })
+    await flush()
+    expect(days.timers()).toContain('Report 16 09:00')
+    return days.live()[0]
+  }
+
+  test.each(['preparation', 'confirmation', 'idle timed chat'])('☑ after a list reload during %s starts the same completed task once', async (when) => {
+    const { app } = days
+    const view = app.views[0]
+    const old = when === 'idle timed chat' ? await timedHistory() : undefined
+    if (old) await days.leave('after the reply')
+    const done = view.taskInstances.find((row) => row.state === 'done')!
+    const reload = () => view.reloadTasksAndRestore()
+    if (when === 'confirmation') {
+      await app.vault.app.fileManager.processFrontMatter(done.task.file!, (fm) => { fm.ai_task_cwd = '/outside' })
+      jest.spyOn(confirm, 'showConfirmModal').mockImplementationOnce(async () => {
+        await reload()
+        return true
+      })
+    } else {
+      const prepare = app.manager.prepareRun.bind(app.manager)
+      jest.spyOn(app.manager, 'prepareRun').mockImplementationOnce(async (...args) => {
+        const prepared = await prepare(...args)
+        await reload()
+        return prepared
+      })
+    }
+    const copies = savedCopies().length
+    const prompts = days.prompts().length
+    await press()
+    expect(view.taskInstances).not.toContain(done)
+    expect(view.taskInstances.find((item) => item.instanceId === done.instanceId)).toMatchObject({ state: 'done', date: done.date })
+    expect(days.timers()).toEqual(['Report 16 09:01'])
+    expect(days.live()).toHaveLength(1)
+    expect(days.live()[0].id).not.toBe(old?.id)
+    expect(days.prompts()).toHaveLength(prompts + 1)
+    expect(savedCopies()).toHaveLength(copies + 1)
+    expect(app.timers()[0].instanceId).toBe(days.live()[0].instanceId)
+  })
+
+  test.each(['removed', 'reset', 'other row', 'other day', 'closed'])('☑ invalid source (%s) leaves the resumed timer and AI running', async (change) => {
+    const { app } = days
+    const view = app.views[0]
+    const resumed = await timedHistory()
+    await days.leave('after the reply')
+    const copies = savedCopies()
+    const prepare = app.manager.prepareRun.bind(app.manager)
+    jest.spyOn(app.manager, 'prepareRun').mockImplementationOnce(async (...args) => {
+      const prepared = await prepare(...args)
+      await view.reloadTasksAndRestore()
+      const row = view.taskInstances.find((item) => item.state === 'done')!
+      if (change === 'removed') view.taskInstances.splice(view.taskInstances.indexOf(row), 1)
+      if (change === 'reset') row.state = 'idle'
+      if (change === 'other row') row.instanceId += '-other'
+      if (change === 'other day') row.date = '2026-12-15'
+      if (change === 'closed') await view.onClose()
+      return prepared
+    })
+    await press()
+    expect(days.timers()).toEqual(['Report 16 09:00'])
+    expect(days.live().map((run) => run.id)).toEqual([resumed.id])
+    expect(savedCopies()).toEqual(copies)
+  })
+
+  test.each(['linked timer', 'permission'])('☑ twice leaves no extra copies when timed history needs a %s', async (reason) => {
+    const { app } = days
+    const view = app.views[0]
+    const human = app.humanTask('Write', 'tc-write')
+    await view.reloadTasksAndRestore()
+    if (reason === 'linked timer') await app.play(human)
+    const resumed = await timedHistory()
+    if (reason === 'linked timer') {
+      await days.leave('after the reply')
+      app.manager.linkTimer(resumed.id, app.row(human).instanceId)
+    } else await days.leave('waiting for a permission')
+    const copies = savedCopies()
+    const timers = app.timers()
+    const prompts = days.prompts()
+    const steps = []
+    for (let i = 0; i < 2; i++) {
+      await press()
+      steps.push({ saved: savedCopies().length - copies.length, notices: days.notices().join() })
+    }
+    await view.reloadTasksAndRestore()
+    await flush()
+    expect(days.live().map((run) => run.id)).toEqual([resumed.id])
+    expect(days.prompts()).toEqual(prompts)
+    expect(app.timers()).toEqual(timers)
+    for (const step of steps) expect(step.notices).toContain(reason === 'linked timer' ? 'Write' : 'waiting for your answer')
+    expect([...steps.map((step) => step.saved), savedCopies().length - copies.length]).toEqual([0, 0, 0])
+    expect(savedCopies()).toEqual(copies)
+  })
+
   test.each(['working', 'draft', 'late draft'])('☑ twice leaves no unstarted duplicate when a past chat blocks play (%s)', async (scenario) => {
     if (scenario === 'working') {
       await pane.send('Go on')
