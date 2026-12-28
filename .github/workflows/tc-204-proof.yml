@@ -8,7 +8,7 @@ permissions:
 jobs:
   compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
         with:
@@ -41,7 +41,7 @@ jobs:
           node-version: "22"
       - run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
-          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth xdotool ffmpeg fonts-noto-cjk libnss3 libasound2t64
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth xdotool ffmpeg fonts-noto-cjk libnss3 libasound2t64
           npm ci --prefix tmp/candidate
           ln -s "$PWD/tmp/candidate/node_modules" node_modules
           ln -s "$PWD/node_modules" tmp/control/node_modules
@@ -79,7 +79,7 @@ jobs:
             xvfb-run -a -s "-screen 0 1440x900x24" nice -n 15 npm run test:e2e -- "$@" --reporter=list --workers=1 --retries=0
           }
           export TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/candidate"
-          run_selected doctor 4 specs/app/load-plugin.spec.ts
+          run_selected doctor 6 specs/app/load-plugin.spec.ts
           result=0
           for EDITION in control candidate; do
             export EDITION TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/$EDITION"
