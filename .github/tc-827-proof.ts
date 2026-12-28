@@ -447,7 +447,7 @@ const transmit = (message) =>`
       if (flag("notify")) await notify()
       await hold("apply-bypass")
     }
-    if (setting === "model" && flag("model-manual")) mode.currentValue = "default"
+    if (setting === "model" && flag("model-manual") && !flag("new-auto")) mode.currentValue = "default"
     // Freeze the response before a concurrent mode request can mutate the config.
     const result = structuredClone(await answer(message))
     if (live) {
@@ -1021,8 +1021,10 @@ for (const scenario of candidate ? [
       flag("live")
       await pick("Bypass permissions")
       await held("apply-old")
+      await expect(picker).toHaveText("Mode: Bypass permissions")
       await pick("Manual")
       await held("apply-new")
+      await expect(picker).toHaveText("Mode: Manual")
       await send(pane, "Waiting")
       await expect(queued).toHaveText([prior, "Waiting"])
       await resend.click()
