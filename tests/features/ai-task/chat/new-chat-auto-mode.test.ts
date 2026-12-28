@@ -118,6 +118,8 @@ class FakeAcpPeer {
   private promptId?: number
   disconnect: () => void = () => undefined
   holdNextConfig = false
+  delayNextMode = false
+  applyMode!: () => void
   releaseConfig!: () => void
   releaseOpening!: () => void
   rejectNextConfig = false
@@ -209,6 +211,15 @@ class FakeAcpPeer {
           const option = this.options?.find((entry) => entry.id === configId)
           if (option?.type !== 'select' || !option.options.some((entry) => 'value' in entry && entry.value === value)) {
             return this.send({ id, error: { code: -32602, message: 'Unknown option' } })
+          }
+          if (configId === 'mode' && this.delayNextMode) {
+            this.delayNextMode = false
+            this.applyMode = () => {
+              option.currentValue = value
+              const configOptions = this.options?.map((entry) => ({ ...entry }))
+              this.releaseConfig = () => this.send({ id, result: { configOptions } })
+            }
+            return
           }
           option.currentValue = value
           const modelMode = configId === 'model' ? this.config.modeByModel?.[value] : undefined
@@ -605,19 +616,23 @@ describe.each([false, true])('new Claude chat (signIn=%s)', (signIn) => {
         auto()
         await drawPickers(view)
       }
-      peer.holdNextConfig = when === 'before reply'
+      peer.delayNextMode = true
       manual()
       await drawPickers(view)
       view.contentEl.querySelector<HTMLButtonElement>('.ai-chat__send')!.click()
       await drawPickers(view)
+      expect(peer.prompts).toEqual([])
       if (when === 'before reply') {
-        expect(peer.prompts).toEqual([])
         auto()
         await drawPickers(view)
         expect(peer.prompts).toEqual([])
-        peer.releaseConfig()
-        await drawPickers(view)
       }
+      expect(peer.mode).toBe('auto')
+      peer.applyMode()
+      await drawPickers(view)
+      expect(peer.prompts).toEqual([])
+      peer.releaseConfig()
+      await drawPickers(view)
       expect(peer.prompts).toEqual([{ mode: 'default', prompt: [{ type: 'text', text: 'Draft' }] }])
       expect(peer.setConfigCalls).toEqual([{ configId: 'mode', value: 'auto' }, { configId: 'mode', value: 'default' }])
       if (when !== 'fresh menu after reply') expect(pending).toContain('Mode: Auto')
@@ -635,6 +650,128 @@ test('new Claude chat shows the actual mode when Auto is refused', async () => {
   expect(peer.mode).toBe('default')
   expect(pickerLabels(view)).toContain('Mode: Manual')
   expect(noticeTexts(chat)).toEqual([chatNoticeText('claude', { missing: 'mode' })])
+})
+
+describe('live permission change', () => {
+  const draft = { text: 'Wait for Manual', attachments: [] }
+  const prompt = { mode: 'default', prompt: [{ type: 'text', text: draft.text }] }
+
+  test.each(['old first', 'new first'])('only the last selection can release the message (%s)', async (order) => {
+    const { chat, peer } = await openChat('claude')
+    peer.holdNextConfig = true
+    const older = chat.setOption('mode', 'plan')
+    const plan = peer.releaseConfig
+    chat.send(draft)
+    peer.delayNextMode = true
+    const newer = chat.setOption('mode', 'default')
+    chat.sendQueued()
+    if (order === 'old first') {
+      plan()
+      await older
+    }
+    await settle()
+    expect(peer.prompts).toEqual([])
+    peer.applyMode()
+    peer.releaseConfig()
+    await newer
+    await settle()
+    expect(peer.prompts).toEqual([prompt])
+    if (order === 'new first') {
+      plan()
+      await older
+    }
+    await settle()
+    expect(chat.queue).toEqual([])
+    expect(peer.prompts).toEqual([prompt])
+  })
+
+  test.each(['refused', 'disconnected'])('keeps the message until explicit resend when %s', async (reason) => {
+    const { chat, peer, peers } = await openChat('claude')
+    peer.rejectNextConfig = reason === 'refused'
+    peer.delayNextMode = reason === 'disconnected'
+    const pending = chat.setOption('mode', 'default')
+    chat.send(draft)
+    await settle()
+    expect(peer.prompts).toEqual([])
+    if (reason === 'refused') peer.releaseRejection()
+    else peer.disconnect()
+    await pending
+    await settle()
+    expect(chat.queue).toMatchObject([{ ...draft, isHeld: true }])
+    if (reason === 'disconnected') {
+      chat.goOn('Continue')
+      await settle()
+      peer.applyMode()
+      peer.releaseConfig()
+    } else {
+      expect(noticeTexts(chat)).toContain('Mode refused')
+    }
+    const current = peers[peers.length - 1]
+    await chat.setOption('mode', 'default')
+    await settle()
+    expect(peers.flatMap((p) => p.prompts)).toEqual([])
+    expect(chat.queue).toMatchObject([{ ...draft, isHeld: true }])
+    chat.sendQueued()
+    await settle()
+    expect(current.prompts).toEqual([prompt])
+    expect(chat.queue).toEqual([])
+  })
+
+  test('another conversation can send while this one waits', async () => {
+    const { chat, peer } = await openChat('claude')
+    const other = await openChat('claude')
+    peer.delayNextMode = true
+    const pending = chat.setOption('mode', 'default')
+    chat.send(draft)
+    other.chat.send({ text: 'Other', attachments: [] })
+    await settle()
+    expect(other.peer.prompts).toEqual([{ mode: 'auto', prompt: [{ type: 'text', text: 'Other' }] }])
+    expect(peer.prompts).toEqual([])
+    peer.applyMode()
+    peer.releaseConfig()
+    await pending
+    await settle()
+    expect(peer.prompts).toEqual([prompt])
+  })
+
+  test('a reply finishing during the change cannot release the next message early', async () => {
+    const { chat, peer } = await openChat('claude')
+    chat.send({ text: 'First', attachments: [] })
+    await settle()
+    chat.send(draft)
+    const client = chat['client']!
+    jest.spyOn(client, 'canSteer', 'get').mockReturnValue(true)
+    const steer = jest.spyOn(client, 'steer').mockResolvedValue(true)
+    expect(chat.canSendNow(draft)).toBe(true)
+    peer.delayNextMode = true
+    const pending = chat.setOption('mode', 'default')
+    await chat.sendNow(chat.queue[0].id)
+    expect(steer).not.toHaveBeenCalled()
+    chat.answer(chat.items.find((item) => item.kind === 'permission')!.id, 'allow')
+    await settle()
+    expect(peer.prompts).toHaveLength(1)
+    peer.applyMode()
+    peer.releaseConfig()
+    await pending
+    await settle()
+    expect(peer.prompts.slice(1)).toEqual([prompt])
+  })
+
+  test('a stale success cannot release a message after the latest choice was refused', async () => {
+    const { chat, peer } = await openChat('claude')
+    peer.holdNextConfig = true
+    const older = chat.setOption('mode', 'plan')
+    peer.rejectNextConfig = true
+    const newer = chat.setOption('mode', 'default')
+    chat.send(draft)
+    peer.releaseRejection()
+    await newer
+    peer.releaseConfig()
+    await older
+    await settle()
+    expect(chat.queue).toMatchObject([{ ...draft, isHeld: true }])
+    expect(peer.prompts).toEqual([])
+  })
 })
 
 const manualContinue = [{ mode: 'default', prompt: [{ type: 'text', text: 'Continue' }] }]

@@ -153,6 +153,8 @@ export class ChatConversation {
   private commands_: readonly AvailableCommand[] | null = null
   private options_: readonly SessionConfigOption[] = []
   private openingMode?: { value: string; result?: Promise<void | { error: unknown }> }
+  /** Only the latest live mode request can release a send deferred by this choice. */
+  private changingMode?: { sendFrom?: number }
   /** Answers of the questions that are open, by the item that shows them. */
   private readonly questions = new Map<number, (outcome: RequestPermissionOutcome) => void>()
   /** The history is on screen already while a conversation is opened again. */
@@ -259,7 +261,7 @@ export class ChatConversation {
   send(draft: ChatDraft): void {
     if (this.ended || (draft.text.trim().length === 0 && draft.attachments.length === 0)) return
     this.deps.onUsed?.()
-    if (this.phase_.kind === 'idle' && this.client) {
+    if (this.phase_.kind === 'idle' && this.client && !this.changingMode) {
       this.show(draft)
       void this.run(draft)
       return
@@ -270,6 +272,7 @@ export class ChatConversation {
       this.show(draft)
       return
     }
+    if (this.phase_.kind === 'idle' && this.changingMode) this.changingMode.sendFrom ??= this.nextDraftId
     this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++, isHeld: false }]
     this.changed()
   }
@@ -295,9 +298,13 @@ export class ChatConversation {
     this.sendNext()
   }
 
-  private sendNext(): void {
+  private sendNext(fromId = 0): void {
     if (this.phase_.kind !== 'idle' || !this.client) return
-    const next = this.queue.find(({ isHeld }) => !isHeld)
+    if (this.changingMode) {
+      this.changingMode.sendFrom = fromId
+      return
+    }
+    const next = this.queue.find(({ id, isHeld }) => id >= fromId && !isHeld)
     if (!next) return
     this.queue_ = this.queue_.filter((queued) => queued !== next)
     this.show(next)
@@ -349,7 +356,7 @@ export class ChatConversation {
 
   /** Whether a waiting message can go out while the agent works. A command runs only by itself. */
   canSendNow(draft: ChatDraft): boolean {
-    return this.phase_.kind === 'working' && this.client?.canSteer === true && !this.isCommand(draft)
+    return !this.changingMode && this.phase_.kind === 'working' && this.client?.canSteer === true && !this.isCommand(draft)
   }
 
   /** Hands a waiting message to the agent without stopping it. */
@@ -427,13 +434,34 @@ export class ChatConversation {
       await result
       return
     }
+    if (option?.category === 'mode' && client) {
+      const pick = { sendFrom: this.changingMode?.sendFrom }
+      this.changingMode = pick
+      this.changed()
+      try {
+        await client.setConfigOption(id, value)
+      } catch (error) {
+        if (this.changingMode !== pick) return
+        this.changingMode = undefined
+        this.holdQueue()
+        this.addError(error)
+        return
+      }
+      if (this.changingMode !== pick) return
+      this.changingMode = undefined
+      if (this.options_.find((item) => item.id === id)?.currentValue !== value) {
+        this.holdQueue()
+        return
+      }
+      this.wantedSettings.mode = value
+      if (pick.sendFrom !== undefined) this.sendNext(pick.sendFrom)
+      this.changed()
+      return
+    }
     try {
       await client?.setConfigOption(id, value)
       // Kept for when the agent has to be started again.
       const category = option?.category
-      if (category === 'mode' && client) {
-        if (client !== this.client || this.options_.find((item) => item.id === id)?.currentValue !== value) return
-      }
       if (category === 'model' || category === 'thought_level' || category === 'mode') {
         this.wantedSettings = { ...this.wantedSettings, [category]: value }
       }
@@ -920,6 +948,10 @@ export class ChatConversation {
     this.generation += 1
     const { client } = this
     this.client = null
+    if (this.changingMode) {
+      this.changingMode = undefined
+      this.holdQueue()
+    }
     if (this.openingMode) this.openingMode = { value: this.openingMode.value }
     client?.stop()
   }
