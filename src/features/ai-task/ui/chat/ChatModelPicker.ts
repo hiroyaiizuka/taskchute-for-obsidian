@@ -1,6 +1,7 @@
 import { t } from '@/i18n'
 import type { TaskChuteSettings } from '@/types'
 import { createIconSpan } from '@/ui/icons'
+import { MANUAL_MODE_OPTION } from '@/features/ai-task/acp/acpAgents'
 import type { ChatConversation, ChatModelSelection } from '@/features/ai-task/chat/ChatConversation'
 import { agentText, chatAgentName } from '@/features/ai-task/chat/chatWording'
 import { choicesOf, type ChatChoice } from '@/features/ai-task/chat/chatLaunchSettings'
@@ -50,7 +51,8 @@ function choices({ conversation, settings, catalog = builtIn }: ChatModelPickerO
   // Some agents keep a generic list even on a model such as Haiku with no effort setting.
   const canSetEffort = acceptsEffort(host, selected)
   const level = canSetEffort ? pending?.thought_level ?? String(effort?.currentValue ?? '') : ''
-  const cached = !current || (options.length === 0 && (conversation.phase.kind === 'opening' || conversation.needsUser))
+  const noSettings = options.length === 0 || (host === 'cursor' && options.length === 1 && options[0] === MANUAL_MODE_OPTION)
+  const cached = !current || (noSettings && (conversation.phase.kind === 'opening' || conversation.needsUser))
   const listed = catalog.state(host).models
   const models: ChatChoice[] = model ? choicesOf(model) : !cached ? [] : [
     { value: '', name: defaultModel() },
