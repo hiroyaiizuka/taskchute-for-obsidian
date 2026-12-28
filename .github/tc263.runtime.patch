@@ -1,0 +1,99 @@
+--- a/tests/e2e/specs/projects/tc263-post.spec.ts
++++ b/tests/e2e/specs/projects/tc263-post.spec.ts
+@@ -27,4 +27,4 @@
+ }
+-async function read(page: import("@playwright/test").Page) {
+-  return page.evaluate(async id => {
++async function read(page: import("@playwright/test").Page, defer=false) {
++  return page.evaluate(async ({id,defer}) => {
+     const plugin = window.app.plugins.plugins[id] as any
+@@ -33,2 +33,6 @@
+     const live=sample(plugin.settings)
++    if(defer){
++      console.debug("post:deferred:"+Math.round(window.performance.now()*1000))
++      return {live,reread:null}
++    }
+     console.debug("post:load_start:"+Math.round(window.performance.now()*1000))
+@@ -37,3 +41,3 @@
+     return {live,reread}
+-  }, PLUGIN_ID)
++  }, {id:PLUGIN_ID,defer})
+ }
+@@ -41,2 +45,14 @@
+   fs.writeFileSync(path.join(process.env.TC_EVIDENCE!,name+".json"),JSON.stringify(record,null,2),{flag:"wx"})
++}
++function classify(details:any) {
++  const own=(url:string)=>/^plugin:taskchute-plus(?::|$)/.test(url)
++  const frames=details.stackTrace?.callFrames??[]
++  const index=frames.findIndex((f:any)=>own(f.url))
++  const kind=[details.text,details.exception?.description,details.exception?.value]
++    .some(x=>typeof x==="string" && /illegal access/i.test(x))?"illegal":"other"
++  const origin=index===0?"plugin_top":index>0?"plugin_below":own(details.url)?"plugin_url":
++    frames.length||details.url?"unmarked":"unknown"
++  const known=["loadData","saveSettings","onSettingsChanged","notifySettingsChanged","update","draw","open","close"]
++  const operation=frames.find((f:any)=>own(f.url)&&known.includes(f.functionName))?.functionName
++  return {kind,origin,operation:operation??"unknown",promise:/in promise/i.test(details.text)}
+ }
+@@ -63,2 +79,26 @@
+   }
++  const late=process.env.TC_READ==="late"
++  const runtime:any[]=[]
++  const cdp=await page.context().newCDPSession(page)
++  await cdp.send("Runtime.enable")
++  let context:number|undefined
++  let zero:number|undefined
++  cdp.on("Runtime.consoleAPICalled",e=>{
++    if(e.type!=="debug"||typeof e.args[0]?.value!=="string")return
++    const m=/^post:(ready|load_start|load_end|deferred|rejection|(?:illegal|other)_(?:plugin|unmarked|unknown)|(?:pointerdown|click|beforeinput|input)_trusted):(\d+)$/.exec(e.args[0].value)
++    if(!m)return
++    if(m[1]==="ready" && zero===undefined){
++      context=e.executionContextId
++      zero=e.timestamp
++    }
++    if(zero===undefined||context!==e.executionContextId)return
++    runtime.push({tag:m[1],us:Math.round((e.timestamp-zero)*1000),screenUs:Number(m[2])})
++  })
++  cdp.on("Runtime.exceptionThrown",e=>{
++    if(zero===undefined)return
++    const d=e.exceptionDetails
++    runtime.push({tag:"exception",us:Math.round((e.timestamp-zero)*1000),
++      context:d.executionContextId===undefined?"unknown":d.executionContextId===context?"same":"different",
++      ...classify(d)})
++  })
+   const pre=obsidian.errors.length
+@@ -119,6 +159,8 @@
+     mark("read_request")
+-    Object.assign(turn,await read(page),{disk:disk(vaultDir)})
++    const defer=late&&seq===1
++    Object.assign(turn,await read(page,defer),{disk:disk(vaultDir)})
+     mark("read_done")
+     expect.soft(turn.trusted).toBe(true)
+-    for(const current of [turn.live,turn.reread,turn.disk])expect.soft(current).toMatchObject(expected(value))
++    for(const current of [turn.live,turn.disk])expect.soft(current).toMatchObject(expected(value))
++    if(!defer)expect.soft(turn.reread).toMatchObject(expected(value))
+   }
+@@ -134,2 +176,4 @@
+       const emit=(tag:string)=>console.debug("post:"+tag+":"+Math.round(window.performance.now()*1000))
++      emit("ready")
++      window.addEventListener("unhandledrejection",()=>emit("rejection"),true)
+       const seen=new Set<string>()
+@@ -163,2 +207,8 @@
+     r.first=2
++    if(late){
++      mark("late_read_request")
++      r.turns[0].reread=(await read(page)).reread
++      mark("late_read_done")
++      expect.soft(r.turns[0].reread).toMatchObject(expected(true))
++    }
+     await change(false)
+@@ -190,3 +240,3 @@
+     mark("end")
+-    save("posted",{events,pre,main:r.main,popup:r.popup,popupIllegal:r.popupIllegal,
++    save("posted",{runtime,late,events,pre,main:r.main,popup:r.popup,popupIllegal:r.popupIllegal,
+       initialMatch:matches(r.initial,false),turns,first:r.first,hidden:r.hidden,posts:r.posts,
+@@ -194,2 +244,5 @@
+   }
++  expect.soft(runtime.filter(e=>e.tag==="load_start")).toHaveLength(3)
++  expect.soft(runtime.filter(e=>e.tag==="load_end")).toHaveLength(3)
++  expect.soft(runtime.filter(e=>e.tag==="deferred")).toHaveLength(late?1:0)
+   expect(r.notes).toBe(true)
