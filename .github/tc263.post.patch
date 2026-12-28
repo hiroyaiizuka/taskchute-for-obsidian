@@ -1,0 +1,155 @@
+--- a/tests/e2e/specs/projects/tc263-post.spec.ts
++++ b/tests/e2e/specs/projects/tc263-post.spec.ts
+@@ -1,3 +1,4 @@
+ import fs from "node:fs"
++import { performance as clock } from "node:perf_hooks"
+ import path from "node:path"
+ import { test, expect } from "../../fixtures"
+@@ -30,5 +31,9 @@
+     const sample = (s: any) => ({defaultReminderMinutes:s?.defaultReminderMinutes,dayCommentsEnabled:s?.dayCommentsEnabled,
+       projectCommentsEnabled:s?.projectCommentsEnabled,review:s?.folderNames?.review==="Review"})
+-    return {live:sample(plugin.settings),reread:sample(await plugin.loadData())}
++    const live=sample(plugin.settings)
++    console.debug("post:load_start:"+Math.round(window.performance.now()*1000))
++    const reread=sample(await plugin.loadData())
++    console.debug("post:load_end:"+Math.round(window.performance.now()*1000))
++    return {live,reread}
+   }, PLUGIN_ID)
+ }
+@@ -43,5 +48,32 @@
+   const panel=page.locator(".project-screen-frame > .taskchute-day-comments-window")
+   const input=panel.locator("textarea")
++  const t0=clock.now()
++  const events: Array<{us:number,turn:number,tag:string,screenUs?:number}>=[]
++  const now=()=>Math.round((clock.now()-t0)*1000)
++  const mark=(tag:string,turn=r.turns.length,screenUs?:number,us=now())=>events.push({us,turn,tag,screenUs})
++  const source=(err:Error)=>{
++    const frames=(err.stack??"").split("\n").slice(1).filter(line=>/^\s*at /.test(line))
++    const index=frames.findIndex(line=>/(?:^|[\s(])plugin:taskchute-plus(?::|$)/.test(line))
++    return index===0?"plugin_top":index>0?"plugin_below":frames.length?"unmarked":"unknown"
++  }
++  function exception(err:Error,role:string,turn:number) {
++    const us=now()
++    const kind=/illegal access/i.test(err.message)?"illegal":"other"
++    mark(role+"_"+kind+"_"+source(err),turn,undefined,us)
++  }
++  const pre=obsidian.errors.length
++  page.on("pageerror",err=>exception(err,"main",r.turns.length))
++  page.on("console",msg=>{
++    if(msg.type()==="error")mark("main_console_error")
++    if(msg.type()!=="debug")return
++    const us=now()
++    const m=/^post:(load_start|load_end|(?:pointerdown|click|input|beforeinput)_(?:trusted|synthetic)|(?:illegal|other)_(?:plugin|unmarked|unknown)):(\d+)$/.exec(msg.text())
++    if(m)mark("dom_"+m[1],r.turns.length,Number(m[2]),us)
++  })
+   page.context().on("page",p=>{
++    const turn=r.turns.length
++    mark("popup_open",turn)
++    p.on("close",()=>mark("popup_close",turn))
++    p.on("pageerror",err=>exception(err,"popup",turn))
+     p.on("pageerror",err=>{ r.popup++; if(/illegal access/i.test(err.message)) r.popupIllegal++ })
+     p.on("console",msg=>{ if(msg.type()==="error") r.popup++ })
+@@ -50,4 +82,5 @@
+     const turn={value,trusted:false,closed:false,live:null,reread:null,disk:null} as any
+     r.turns.push(turn)
++    mark("open_request")
+     const popout=page.context().waitForEvent("page",{timeout:3000})
+     await page.evaluate(id=>{
+@@ -60,4 +93,5 @@
+     await row("Advanced settings").click()
+     const toggle=row("Show comments in the project list").locator(".checkbox-container")
++    mark("toggle_request")
+     await toggle.click()
+     await expect.poll(()=>page.evaluate(id=>(window.app.plugins.plugins[id] as any).settings.projectCommentsEnabled,PLUGIN_ID)).toBe(value)
+@@ -65,4 +99,5 @@
+     else await expect(toggle).not.toHaveClass(/is-enabled/)
+     await expect(button).toHaveJSProperty("hidden",!value)
++    mark("reflected")
+     await toggle.evaluate(async el=>{
+       await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))
+@@ -70,12 +105,19 @@
+     })
+     const close=prefs.locator('.titlebar-button.mod-close:visible,.titlebar .mod-close:visible,.titlebar [aria-label="Close window" i]:visible,.titlebar [aria-label="Close" i]:visible')
+-    prefs.on("console",m=>{ if(m.text()==="tc263:trusted")turn.trusted=true })
++    const seq=r.turns.length
++    prefs.on("console",m=>{
++      if(m.text()==="tc263:trusted"){turn.trusted=true;mark("trusted_close",seq)}
++    })
+     await close.evaluate(el=>el.addEventListener("click",event=>{
+       if(event.isTrusted)console.info("tc263:trusted")
+     },{once:true,capture:true}))
++    mark("close_request")
+     await close.click()
+     await expect.poll(()=>prefs.isClosed()).toBe(true)
+     turn.closed=true
++    mark("closed")
++    mark("read_request")
+     Object.assign(turn,await read(page),{disk:disk(vaultDir)})
++    mark("read_done")
+     expect.soft(turn.trusted).toBe(true)
+     for(const current of [turn.live,turn.reread,turn.disk])expect.soft(current).toMatchObject(expected(value))
+@@ -89,7 +131,33 @@
+     await expect(button).toHaveCount(1)
+     await expect(button).toBeHidden()
++    await page.evaluate(()=>{
++      const emit=(tag:string)=>console.debug("post:"+tag+":"+Math.round(window.performance.now()*1000))
++      const seen=new Set<string>()
++      for(const name of ["pointerdown","click","beforeinput","input"]){
++        window.addEventListener(name,e=>{
++          if(!(e.target instanceof Element))return
++          if(name.endsWith("input")){
++            if(!e.target.closest(".project-screen-frame > .taskchute-day-comments-window textarea") || seen.has(name))return
++            seen.add(name)
++          }else{
++            if(!e.target.closest(".bot-view .project-screen-frame > .taskchute-day-comments-button"))return
++            seen.clear()
++          }
++          emit(name+(e.isTrusted?"_trusted":"_synthetic"))
++        },true)
++      }
++      window.addEventListener("error",e=>{
++        const origin=/^plugin:taskchute-plus(?::|$)/.test(e.filename)?"plugin":e.filename?"unmarked":"unknown"
++        emit((/illegal access/i.test(e.message)?"illegal_":"other_")+origin)
++      },true)
++    })
++    mark("ready")
+     await change(true)
++    mark("button_request")
+     await button.click()
++    mark("button_return")
++    mark("fill_request")
+     await input.fill("Draft")
++    mark("fill_return")
+     await expect(panel.locator(".taskchute-comment-text")).toHaveText(texts)
+     r.first=2
+@@ -99,17 +167,29 @@
+     r.hidden=true
+     await change(true)
++    mark("button_request")
+     await button.click()
++    mark("button_return")
+     await expect(input).toHaveValue("Draft")
+     r.draft=true
+     await expect(panel.locator(".taskchute-comment-text")).toHaveText(texts)
+     r.posts=2
++    mark("continue_request")
+     await input.press("End")
+     await input.pressSequentially(" continued")
+     await expect(input).toHaveValue("Draft continued")
+     r.continued=true
++    mark("continued")
+   } finally {
+     r.main=obsidian.errors.length
+     r.notes=notesIntact(vaultDir)
+-    save("posted",r)
++    const matches=(s:ReturnType<typeof disk>,v:boolean)=>s!==null &&
++      s.defaultReminderMinutes===expected(v).defaultReminderMinutes &&
++      s.dayCommentsEnabled===expected(v).dayCommentsEnabled && s.projectCommentsEnabled===v
++    const turns=r.turns.map(t=>({trusted:t.trusted,closed:t.closed,
++      matched:[t.live,t.reread,t.disk].every(s=>matches(s,t.value))}))
++    mark("end")
++    save("posted",{events,pre,main:r.main,popup:r.popup,popupIllegal:r.popupIllegal,
++      initialMatch:matches(r.initial,false),turns,first:r.first,hidden:r.hidden,posts:r.posts,
++      draft:r.draft,continued:r.continued,notes:r.notes})
+   }
+   expect(r.notes).toBe(true)
