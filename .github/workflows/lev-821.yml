@@ -7,12 +7,29 @@ permissions:
 jobs:
   chat:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: [5b4cbebff9ef32ae7df50e613bd31f65f943b010, 45f49c3988bc62f7d8c0eec2d6ed5b755f0b40d7]
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 45f49c3988bc62f7d8c0eec2d6ed5b755f0b40d7
+          ref: ${{ matrix.revision }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Combine the pinned release and PR in this runner only
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          if [ "$(git rev-parse HEAD)" = "5b4cbebff9ef32ae7df50e613bd31f65f943b010" ]; then
+            git -c user.name=CI -c user.email=ci@example.invalid merge --no-ff --no-commit 45f49c3988bc62f7d8c0eec2d6ed5b755f0b40d7
+            test "$(git rev-parse MERGE_HEAD)" = "45f49c3988bc62f7d8c0eec2d6ed5b755f0b40d7"
+            git diff --cached --stat
+          else
+            test "$(git rev-parse HEAD)" = "45f49c3988bc62f7d8c0eec2d6ed5b755f0b40d7"
+          fi
+          git write-tree
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
@@ -21,127 +38,82 @@ jobs:
       - name: Build and check selected cases
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 45f49c3988bc62f7d8c0eec2d6ed5b755f0b40d7
           npm run build
-          export TASKCHUTE_E2E_CACHE="$RUNNER_TEMP/obsidian-cache"
-          export HOME="$(mktemp -d)"
-          node -e 'if (require("node:os").homedir() !== process.env.HOME) process.exit(1)'
-          targets=(
-            specs/ai-pane/fit-tabs-over-chat.spec.ts
-            specs/ai-pane/chat-with-ai.spec.ts
-            specs/ai-pane/resume-past-session.spec.ts
-            specs/ai-pane/terminal-tabs.spec.ts
-            specs/ai-pane/chat-density.spec.ts
-            specs/bots/chat-density.spec.ts
-            specs/bots/bot-header.spec.ts
-            --grep 'tabs and the new button stay above|narrow, the pane shows|Send and Stop stay equally|a past chat opens to be read|chat tabs start at the top|compact project rows and bot chat tabs|a long chat name fits|a command of a Bot in the middle'
-          )
-          npm run test:e2e -- "${targets[@]}" --list --reporter=list | tee cases.txt
-          grep -F 'fit-tabs-over-chat.spec.ts:' cases.txt
-          grep -F 'Total: 8 tests in 7 files' cases.txt
-          TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e -- "${targets[@]}" --reporter=list
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: results
-          retention-days: 5
-          path: |
-            cases.txt
-            e2e-results/output/*/chats.png
-            e2e-results/output/*/error-context.md
-            e2e-results/output/*/attachments/screenshot*.png
-      - name: Capture chat and terminal clicks
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = 45f49c3988bc62f7d8c0eec2d6ed5b755f0b40d7
-          export TASKCHUTE_E2E_CACHE="$RUNNER_TEMP/obsidian-cache"
           export HOME="$(mktemp -d)"
           node -e 'if (require("node:os").homedir() !== process.env.HOME) process.exit(1)'
           node --input-type=module <<'JS'
           import fs from 'node:fs'
           const spec = 'tests/e2e/specs/ai-pane/fit-tabs-over-chat.spec.ts'
-          const original = fs.readFileSync(spec, 'utf8')
-          const frames = `
-              const snap = (n: number) => pane.screenshot({ path: testInfo.outputPath("frame-" + n + ".png") })
-              const press = async (target: typeof pane, n: number) => {
-                await target.hover()
-                const box = (await target.boundingBox())!
-                const x = box.x + box.width / 2
-                const y = box.y + box.height / 2
-                await page.mouse.move(x, y)
-                await snap(n)
-                await page.evaluate(({ x, y }) => {
-                  const dot = document.createElement("div")
-                  dot.id = "pointer-mark"
-                  dot.style.cssText = "position:fixed;z-index:2147483647;width:26px;height:26px;pointer-events:none;border:3px solid #dc4c2c;background:#ff6e4222;border-radius:50%;transform:translate(-50%,-50%)"
-                  dot.style.left = x + "px"
-                  dot.style.top = y + "px"
-                  document.body.append(dot)
-                }, { x, y })
-                await page.mouse.down()
-                await snap(n + 1)
-                await page.mouse.up()
-                await page.evaluate(() => document.getElementById("pointer-mark")?.remove())
+          const code = fs.readFileSync(spec, 'utf8')
+          const at = code.indexOf('    await pane.screenshot')
+          if (at < 0) throw Error('Missing capture anchor')
+          const probe = `
+              for (const width of [680, 645, 630]) {
+                await resize(width)
+                await expect(pane).toHaveCSS("width", width + "px")
+                await expect(selected).toBeInViewport({ ratio: 1 })
+                const result = await pane.evaluate(async (el) => {
+                  const { rightSplit } = window.app.workspace as unknown as { rightSplit: { collapsed: boolean; collapse(): void; expand(): void } }
+                  const port = el.querySelector(".ai-chat__open-tabs")!
+                  const active = el.querySelector(".ai-chat__open-tab.is-active")!
+                  const body = el.querySelector(".ai-chat__chat")!
+                  const parents: Element[] = []
+                  for (let p = port.parentElement; p; p = p.parentElement) parents.push(p)
+                  const box = (node: Element) => {
+                    const { x,y,width,height } = node.getBoundingClientRect()
+                    return [x,y,width,height]
+                  }
+                  const frame = () => ({ collapsed: rightSplit.collapsed, pane: box(el), chat: box(body), tab: box(active), port: box(port), scroll: port.scrollLeft, parents: parents.map(p => p.scrollLeft) })
+                  const before = frame()
+                  const sample = async () => {
+                    const frames = []
+                    const start = performance.now()
+                    do {
+                      await new Promise<void>((done) => requestAnimationFrame(() => done()))
+                      frames.push(frame())
+                    } while (performance.now() - start < 1000)
+                    return frames
+                  }
+                  rightSplit.collapse()
+                  const closing = await sample()
+                  rightSplit.expand()
+                  const opening = await sample()
+                  const all = [...closing, ...opening]
+                  return {
+                    before, closed: closing.at(-1), after: opening.at(-1),
+                    frames: [closing.length, opening.length],
+                    names: parents.map(p => p.tagName + "." + p.classList.item(0)),
+                    maxima: parents.map((_, index) => Math.max(...all.map(f => Math.abs(f.parents[index])))),
+                    firstShift: all.find(f => f.parents.some(v => v !== 0)),
+                  }
+                })
+                console.log("SPLIT", width, JSON.stringify(result))
+                expect.soft(result.closed?.collapsed).toBe(true)
+                expect.soft(result.after?.collapsed).toBe(false)
+                expect.soft(result.maxima.every(x => x === 0)).toBe(true)
+                expect.soft(result.after?.chat).toEqual(result.before.chat)
+                expect.soft(result.after?.tab).toEqual(result.before.tab)
+                await expect.soft(selected).toBeInViewport({ ratio: 1 })
+                await expect.soft(selected).toHaveText("Launch")
+                await expect.soft(chat.locator(".ai-chat__user-text")).toHaveText("Launch")
               }
-              await press(add, 1)
-              const menu = page.locator(".menu-item", { hasText: "New terminal" })
-              await expect(menu).toBeVisible()
-              await snap(3)
-              await press(menu, 4)
           `
-          const start = original.lastIndexOf('    await add.click()')
-          const end = original.indexOf('    const terminal =', start)
-          if (start < 0 || end < start) throw Error('Unexpected test')
-          const capture = (original.slice(0, start) + frames + original.slice(end))
-            .replace('await tabs.getByRole("tab").first().click()', `await expect(terminal.locator(".xterm-rows")).toContainText(/\\S/)
-              await snap(6)
-              await press(tabs.getByRole("tab").first(), 7)`)
-            .replace('toHaveText(topics[0])', 'toHaveText(topics[0])\n    await snap(9)')
-          fs.writeFileSync(spec, capture.replace('await expect(chat).toBeHidden()', 'await expect(chat).toBeHidden()\n    await pane.screenshot({ path: testInfo.outputPath("frame-history.png") })'))
+          fs.writeFileSync(spec, code.slice(0,at) + probe + '  })\n})\n')
           JS
           targets=(specs/ai-pane/fit-tabs-over-chat.spec.ts)
           npm run test:e2e -- "${targets[@]}" --list --reporter=list | tee cases.txt
           grep -F 'fit-tabs-over-chat.spec.ts:' cases.txt
           grep -F 'Total: 1 test in 1 file' cases.txt
-          TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e -- "${targets[@]}" --reporter=list
+          TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e -- "${targets[@]}" --reporter=list | tee measurements.txt
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: operation
+          name: split-${{ matrix.revision }}
           retention-days: 5
           path: |
             cases.txt
+            measurements.txt
             e2e-results/output/*/chats.png
-            e2e-results/output/*/frame-*.png
+            e2e-results/output/*/trace.zip
             e2e-results/output/*/error-context.md
             e2e-results/output/*/attachments/screenshot*.png
-      - name: Simulate temporary detachment of the parent
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = 45f49c3988bc62f7d8c0eec2d6ed5b755f0b40d7
-          export TASKCHUTE_E2E_CACHE="$RUNNER_TEMP/obsidian-cache"
-          export HOME="$(mktemp -d)"
-          node -e 'if (require("node:os").homedir() !== process.env.HOME) process.exit(1)'
-          git restore -- tests/e2e/specs/ai-pane/fit-tabs-over-chat.spec.ts
-          node --input-type=module <<'JS'
-          import fs from 'node:fs'
-          const spec = 'tests/e2e/specs/ai-pane/fit-tabs-over-chat.spec.ts'
-          const original = fs.readFileSync(spec, 'utf8')
-          const at = original.indexOf('    for (const width')
-          if (at < 0) throw Error('Missing resize loop')
-          const detach = `
-              await pane.evaluate(async (el) => {
-                const marker = document.createComment("pane")
-                el.replaceWith(marker)
-                await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-                marker.replaceWith(el)
-              })
-              await expect(pane).toBeVisible()
-          `
-          fs.writeFileSync(spec, original.slice(0, at) + detach + original.slice(at))
-          JS
-          targets=(specs/ai-pane/fit-tabs-over-chat.spec.ts)
-          npm run test:e2e -- "${targets[@]}" --list --reporter=list | tee cases.txt
-          grep -F 'fit-tabs-over-chat.spec.ts:' cases.txt
-          grep -F 'Total: 1 test in 1 file' cases.txt
-          TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e -- "${targets[@]}" --reporter=list
