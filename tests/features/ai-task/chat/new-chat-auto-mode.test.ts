@@ -100,6 +100,7 @@ interface AcpPeerOptions {
   noAuto?: boolean
   loadInAuto?: boolean
   modeByModel?: Record<string, string>
+  holdReopen?: 'initialize' | 'session/load'
 }
 
 /** Only the process is simulated. RPCs pass through the real AcpClient and ChatConversation. */
@@ -107,6 +108,7 @@ class FakeAcpPeer {
   readonly setConfigCalls: unknown[] = []
   readonly permissionAnswers: unknown[] = []
   readonly opened: string[] = []
+  readonly prompts: unknown[] = []
   meta: unknown
   private write: (chunk: string) => void = () => undefined
   private options: SessionConfigOption[] | undefined
@@ -114,6 +116,13 @@ class FakeAcpPeer {
   disconnect: () => void = () => undefined
   holdNextConfig = false
   releaseConfig!: () => void
+  releaseOpening!: () => void
+  rejectNextConfig = false
+  releaseRejection!: () => void
+
+  get mode() {
+    return this.options?.find((option) => option.category === 'mode')?.currentValue
+  }
 
   constructor(readonly host: AiTaskHost, private readonly config: AcpPeerOptions) {
     this.options = initialOptionsFor(host)
@@ -154,12 +163,16 @@ class FakeAcpPeer {
     kill: () => undefined,
     writeStdin: (line) => {
       const { id, method, params, result } = JSON.parse(line) as {
-        id?: number; method?: string; params: { _meta?: unknown; configId: string; value: string }; result?: unknown
+        id?: number; method?: string; params: { _meta?: unknown; configId: string; value: string; prompt?: unknown }; result?: unknown
       }
       if (id === undefined) return
+      const opened = (response: object) => {
+        if (method && method === this.config.holdReopen) this.releaseOpening = () => this.send(response)
+        else this.send(response)
+      }
       switch (method) {
         case 'initialize':
-          return this.send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
+          return opened({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
         case 'session/new':
         case 'session/load':
           this.opened.push(method)
@@ -168,10 +181,15 @@ class FakeAcpPeer {
             const mode = this.options?.find((option) => option.category === 'mode')
             if (mode?.type === 'select') mode.currentValue = 'auto'
           }
-          return this.send({ id, result: { sessionId: 'session', configOptions: this.options } })
+          return opened({ id, result: { sessionId: 'session', configOptions: this.options } })
         case 'session/set_config_option': {
           const { configId, value } = params
           this.setConfigCalls.push({ configId, value })
+          if (this.rejectNextConfig) {
+            this.rejectNextConfig = false
+            this.releaseRejection = () => this.send({ id, error: { code: -32602, message: 'Mode refused' } })
+            return
+          }
           const option = this.options?.find((entry) => entry.id === configId)
           if (option?.type !== 'select' || !option.options.some((entry) => 'value' in entry && entry.value === value)) {
             return this.send({ id, error: { code: -32602, message: 'Unknown option' } })
@@ -191,6 +209,7 @@ class FakeAcpPeer {
           return this.send({ id, result: { configOptions: this.options } })
         }
         case 'session/prompt':
+          this.prompts.push({ prompt: params.prompt, mode: this.mode })
           this.promptId = id
           if (!this.config.askPermissionOnPrompt) return this.reply()
           return this.send({ id: 500, method: 'session/request_permission', params: {
@@ -233,7 +252,7 @@ function createRealAcpHarness(peerConfig: AcpPeerOptions = {}) {
         isFile: async () => true,
         execCapture: async () => ({ code: 0, stdout: '22.22.1\n', stderr: '', timedOut: false }),
         spawnProcess: () => {
-          const peer = new FakeAcpPeer(options.host, peerConfig)
+          const peer = new FakeAcpPeer(options.host, peers.length ? peerConfig : { ...peerConfig, holdReopen: undefined })
           peers.push(peer)
           return peer.handle
         },
@@ -525,6 +544,12 @@ async function openAutoTask(loadInAuto: boolean) {
   return { view, chat: manager.getConversation(run.id)!, peers }
 }
 
+function pickManual(view: ChatView): void {
+  const buttons = view.contentEl.querySelectorAll<HTMLButtonElement>('.ai-chat__picker')
+  Array.from(buttons).find((button) => button.textContent === 'Mode: Auto')!.click()
+  mockMenu.get('Manual')!()
+}
+
 describe.each(['new + chat', 'existing task'])('%s', (source) => {
   test.each([
     ['disconnected', false], ['disconnected', true],
@@ -543,9 +568,7 @@ describe.each(['new + chat', 'existing task'])('%s', (source) => {
       expect(chat.phase.kind).toBe('opening')
       expect(peers).toHaveLength(1)
     }
-    const buttons = view.contentEl.querySelectorAll<HTMLButtonElement>('.ai-chat__picker')
-    Array.from(buttons).find((button) => button.textContent === 'Mode: Auto')!.click()
-    mockMenu.get('Manual')!()
+    pickManual(view)
     await settle(100)
     if (when === 'disconnected') chat.goOn('Continue')
     await settle(100)
@@ -554,6 +577,69 @@ describe.each(['new + chat', 'existing task'])('%s', (source) => {
     expect(pickerLabels(view)).toContain('Mode: Manual')
     expect(noticeTexts(chat)).toEqual([])
   })
+})
+
+describe.each(['initialize', 'session/load'] as const)('waiting for %s on reconnect', (holdReopen) => {
+  test.each([false, true])('applies Manual before sending Continue (loadInAuto=%s)', async (loadInAuto) => {
+    const { chat, view, peers, peer } = await openChat('claude', 'right sidebar + menu', {
+      startInAuto: true, loadInAuto, holdReopen,
+    })
+    chat.send({ text: 'Edit', attachments: [] })
+    await settle()
+    expect(chat.phase.kind).toBe('working')
+    peer.disconnect()
+    await settle()
+    chat.goOn('Continue')
+    await settle(100)
+    expect(chat.phase.kind).toBe('opening')
+    expect(peers).toHaveLength(2)
+    const next = peers[1]
+    expect(next.opened).toEqual(holdReopen === 'initialize' ? [] : ['session/load'])
+    expect(chat['client']?.currentSessionId).toBeNull()
+    pickManual(view)
+    await settle(100)
+    expect(next.setConfigCalls).toEqual([])
+    const notices = noticeTexts(chat)
+    next.holdNextConfig = loadInAuto
+    next.releaseOpening()
+    await settle(100)
+    if (loadInAuto) {
+      expect(next.prompts).toEqual([])
+      next.releaseConfig()
+      await settle(100)
+    }
+    expect(chat['client']?.currentSessionId).toBe('session')
+    expect({ notices, calls: next.setConfigCalls, sent: next.prompts }).toEqual({
+      notices: [],
+      calls: loadInAuto ? [{ configId: 'mode', value: 'default' }] : [],
+      sent: [{ mode: 'default', prompt: [{ type: 'text', text: 'Continue' }] }],
+    })
+    expect(pickerLabels(view)).toContain('Mode: Manual')
+  })
+})
+
+test.each(['success first', 'refusal first'])('a refused second mode keeps the successful first mode (%s)', async (order) => {
+  const { chat, peer, view } = await openChat('claude')
+  await sendAndAnswer(chat)
+  await chat.setOption('mode', 'default')
+  peer.holdNextConfig = true
+  const first = chat.setOption('mode', 'auto')
+  peer.rejectNextConfig = true
+  const second = chat.setOption('mode', 'default')
+  if (order === 'success first') {
+    peer.releaseConfig()
+    await first
+    peer.releaseRejection()
+  } else {
+    peer.releaseRejection()
+    await second
+    peer.releaseConfig()
+  }
+  await Promise.all([first, second])
+  await settle(100)
+  expect(noticeTexts(chat)).toContain('Mode refused')
+  expect(peer.mode).toBe('auto')
+  expect(pickerLabels(view)).toContain('Mode: Auto')
 })
 
 test('a model response alone changes Auto to Manual across reconnect', async () => {

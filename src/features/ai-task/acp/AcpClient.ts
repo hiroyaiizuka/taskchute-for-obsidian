@@ -108,6 +108,7 @@ export class AcpClient {
   private sessionId: string | null = null
   private manualMode?: SessionConfigOption
   private modeRevision = 0
+  private confirmedModeRevision = 0
   private configRequest = 0
   /** While a conversation is being opened: what arrived about others than the current one. */
   private early: SessionNotification[] | null = null
@@ -363,7 +364,10 @@ export class AcpClient {
     })
     if (sessionId !== this.sessionId || !configOptions) return
     if (changesMode) {
-      if (revision === this.modeRevision) this.setConfig(configOptions)
+      // A later request can be refused. Only a confirmed mode supersedes an earlier success.
+      if (revision <= this.confirmedModeRevision) return
+      this.confirmedModeRevision = revision
+      this.setConfig(configOptions)
     } else if (revision === this.modeRevision && request === this.configRequest) {
       this.updateConfig(configOptions)
     } else {
@@ -417,7 +421,7 @@ export class AcpClient {
     const previous = this.configOptions.find((option) => option.category === 'mode')
     const changedMode = previous?.type === 'select' && previous !== this.manualMode &&
       mode?.type === 'select' && mode.currentValue !== previous.currentValue ? mode.currentValue : undefined
-    if (changedMode !== undefined) this.modeRevision++
+    if (changedMode !== undefined) this.confirmedModeRevision = ++this.modeRevision
     this.setConfig(options, changedMode)
   }
 

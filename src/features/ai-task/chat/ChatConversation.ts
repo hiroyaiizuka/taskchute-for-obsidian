@@ -405,7 +405,8 @@ export class ChatConversation {
   async setOption(id: string, value: string): Promise<void> {
     const option = this.options_.find((candidate) => candidate.id === id)
     if (option === MANUAL_MODE_OPTION) return
-    const client = this.client
+    // Until the session opens, leave the mode for applySettings before the next prompt.
+    const client = option?.category === 'mode' && this.client?.currentSessionId === null ? null : this.client
     try {
       await client?.setConfigOption(id, value)
       // Kept for when the agent has to be started again.
