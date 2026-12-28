@@ -15,7 +15,5 @@ echo '{ "id": "lev756-probe", "name": "LEV-756 check", "version": "0.0.1", "minA
 
 node node_modules/typescript/bin/tsc -p lev756-probe/tsconfig.json
 node node_modules/typescript/bin/tsc -p tests/e2e/tsconfig.json
-# Target, format and minifying as in esbuild.config.mjs, so the code runs in the form it ships in.
-node_modules/.bin/esbuild lev756-probe/main.ts --bundle --external:obsidian --format=cjs --target=es2018 --minify \
-  --metafile=lev756-probe/meta.json --outfile=lev756-probe/dist/main.js
+node "$scene/bundle.mjs" "$PWD"
 git diff --exit-code -- src

@@ -124,10 +124,39 @@ async function alwaysUpdateLinks(page: Page): Promise<void> {
 }
 
 /** Puts those notes there. Returns each text as it is on disk. */
-async function startWithNotes(page: Page, vaultDir: string): Promise<Record<string, string>> {
-  await createNotes(page, NOTES)
+async function startWithNotes(page: Page, vaultDir: string, notes = NOTES): Promise<Record<string, string>> {
+  await createNotes(page, notes)
   await expectTree(page, ...TREE)
   return textsOf(vaultDir, ALL)
+}
+
+const withTaskId = (text: string, id: string) => text.replace("\n---\n", `\ntaskId: ${id}\n---\n`)
+
+/**
+ * At each start TaskChute gives the tasks without a `taskId` one, a task at a
+ * time (TaskIdManager). A file read in the middle of that is not a file that
+ * lost its text. So this waits until Obsidian has read each of `tasks` with its
+ * id. Returns `before` with that one line more in each of them: a text that is
+ * empty or cut off by then is one that was really lost.
+ */
+async function withIdsOfStart(page: Page, before: Record<string, string>, tasks: string[]): Promise<Record<string, string>> {
+  const readIds = () =>
+    page.evaluate((paths) => {
+      const { vault, metadataCache } = window.app as unknown as {
+        vault: { getAbstractFileByPath(path: string): unknown }
+        metadataCache: { getFileCache(file: unknown): { frontmatter?: Record<string, unknown> } | null }
+      }
+      return paths.map((each) => {
+        const file = vault.getAbstractFileByPath(each)
+        return String((file && metadataCache.getFileCache(file)?.frontmatter?.taskId) || "")
+      })
+    }, tasks)
+  await expect
+    .poll(async () => (await readIds()).filter((id) => !/^tc-task-[\w-]+$/.test(id)).length, { message: "tasks without an id", timeout: 30_000 })
+    .toBe(0)
+  const ids = await readIds()
+  expect(new Set(ids).size).toBe(tasks.length)
+  return { ...before, ...Object.fromEntries(tasks.map((each, index) => [each, withTaskId(before[each], ids[index])])) }
 }
 
 test.beforeEach(async ({ obsidian }) => {
@@ -229,27 +258,81 @@ test("saving a background with code in one line that starts like a fence leaves 
   expect(await call(page, "sections", file)).toEqual({ background: "朝", answer: "大事な答え" })
 })
 
-test("renaming an issue points the notes under it at the new name, and the tree keeps its shape", async ({ obsidian }) => {
+test("saving a background with code that starts on the line of a list mark leaves the answer and the fields", async ({ obsidian }) => {
   const { page, vaultDir } = obsidian
-  await alwaysUpdateLinks(page)
-  const before = await startWithNotes(page, vaultDir)
+  const file = question("手順にコードのある問い")
+  const code = "- ```sh\n  npm run dev\n  ```\n- 次\n\n> ```\n> ## 引用の中\n> ```"
+  const noteWith = (background: string) =>
+    note(
+      ["issue_type: question", "status: waiting # 返事", "measure: 申し込みの数", "due: 2027-01-15"],
+      `## 背景\n\n${background}\n\n ## 答え\n\n大事な答え\n\n## 自分の見出し\n\n終わり`,
+    )
+  await createNotes(page, { [file]: noteWith(code) })
+  expect(await call(page, "sections", file)).toEqual({ background: code, answer: "大事な答え" })
 
-  await call(page, "rename", TOP, "申し込みは、なぜ増えない？")
-  const renamed = question("申し込みは、なぜ増えない？")
-  const treeAfter = ["Issue - 申し込みは、なぜ増えない？.md", ...TREE.slice(1)]
-  await expectTree(page, ...treeAfter)
-
-  // Only the links to it change: in the notes under it, and in its task.
-  const { [TOP]: top, ...others } = before
-  const expected: Record<string, string> = { ...others, [renamed]: top }
-  for (const each of [MIDDLE, SIDE, TOP_TASK]) expected[each] = expected[each].replace(link(TOP), link(renamed))
-  await expect.poll(() => textsOf(vaultDir, Object.keys(expected)), { timeout: 20_000 }).toEqual(expected)
-  expect(issueFiles(vaultDir)).toEqual([renamed, MIDDLE, LOW, SIDE, OTHER].sort())
-
-  await reload(page)
-  await expectTree(page, ...treeAfter)
-  expectSameTexts(vaultDir, expected)
+  const longer = `${code}\n\n続き`
+  await call(page, "writeBackground", file, longer, code)
+  expectSameTexts(vaultDir, { [file]: noteWith(longer) })
+  await call(page, "writeBackground", file, "朝", longer)
+  expectSameTexts(vaultDir, { [file]: noteWith("朝") })
+  expect(await call(page, "sections", file)).toEqual({ background: "朝", answer: "大事な答え" })
 })
+
+test("a background is not saved while it is not certain where it ends, and not a character changes", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  const fields = ["issue_type: question", "status: open # なぜ"]
+  const notes = {
+    [question("囲みが閉じていない問い")]: note(fields, "## 背景\n\n- ```\nx\n```\n\n## 答え\n\n大事な答え\n"),
+    [question("コメントが閉じていない問い")]: note(fields, "## 背景\n\n<!-- メモ\n\n## 答え\n\n大事な答え\n"),
+  }
+  await createNotes(page, notes)
+  for (const file of Object.keys(notes)) {
+    const { background } = await call(page, "sections", file)
+    expect(background).toContain("大事な答え")
+    await expect(call(page, "writeBackground", file, "朝", background ?? "")).rejects.toThrow(/not certain where the section "background" ends/)
+  }
+  expectSameTexts(vaultDir, notes)
+})
+
+for (const idsAtFirst of [false, true]) {
+  const ids = idsAtFirst ? "its tasks have their ids already" : "its tasks get their ids at the next start"
+  test(`renaming an issue points the notes under it at the new name, and the tree keeps its shape; ${ids}`, async ({ obsidian }) => {
+    const { page, vaultDir } = obsidian
+    await alwaysUpdateLinks(page)
+    const tasks = [LOW_TASK, TOP_TASK, OTHER_TASK]
+    const withIds = Object.fromEntries(tasks.map((each, index) => [each, withTaskId(NOTES[each], `tc-task-lev756-${index}`)]))
+    const before = await startWithNotes(page, vaultDir, idsAtFirst ? { ...NOTES, ...withIds } : NOTES)
+
+    await call(page, "rename", TOP, "申し込みは、なぜ増えない？")
+    const renamed = question("申し込みは、なぜ増えない？")
+    const treeAfter = ["Issue - 申し込みは、なぜ増えない？.md", ...TREE.slice(1)]
+    await expectTree(page, ...treeAfter)
+
+    // Only the links to it change: in the notes under it, and in its task.
+    const { [TOP]: top, ...others } = before
+    const expected: Record<string, string> = { ...others, [renamed]: top }
+    for (const each of [MIDDLE, SIDE, TOP_TASK]) expected[each] = expected[each].replace(link(TOP), link(renamed))
+    await expect.poll(() => textsOf(vaultDir, Object.keys(expected)), { timeout: 20_000 }).toEqual(expected)
+    expect(issueFiles(vaultDir)).toEqual([renamed, MIDDLE, LOW, SIDE, OTHER].sort())
+
+    if (!idsAtFirst) {
+      await reload(page)
+      await expectTree(page, ...treeAfter)
+      expectSameTexts(vaultDir, await withIdsOfStart(page, expected, tasks))
+      return
+    }
+    // One task without an id shows that TaskChute went through them at this start.
+    const last = task("番号の無い仕事")
+    await createNotes(page, { [last]: note(["tags:", "  - task"], "メモ\n") })
+    const all = { ...expected, [last]: text(vaultDir, last) }
+    await reload(page)
+    await expectTree(page, ...treeAfter)
+    expectSameTexts(vaultDir, expected)
+    const afterStart = await withIdsOfStart(page, all, [last])
+    await page.waitForTimeout(2_000)
+    expectSameTexts(vaultDir, afterStart)
+  })
+}
 
 /** Those notes, with the first issue and all under it in the trash. Returns each text as it was before. */
 async function trashFamily(page: Page, vaultDir: string): Promise<Record<string, string>> {
@@ -297,6 +380,27 @@ test("a new note with the name of a trashed one stays, and the restored one gets
     [TOP_TASK]: pointed(TOP_TASK),
   })
   await expectTree(page, "Issue - 講座に来る人は、なぜ増えない？ 2.md", ...TREE.slice(1), TREE[0])
+})
+
+test("a restored note with its fields as JSON follows its issue to the new name, and all its fields can be read", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  const top = question("欄を手で書いた問い")
+  const low = hypothesis("欄を JSON で書いた仮説")
+  const noteWith = (parent: string) =>
+    `---\n{\n"issue_type": "hypothesis",\n"parent_issue": ${link(parent)},\n"status": "testing",\n"measure": "人, 数",\n"aim": 30\n}\n---\n本文\n`
+  const before = { [top]: note(["issue_type: question", "status: open", "order: 1"], "もとの問い\n"), [low]: noteWith(top) }
+  const shape = (name: string) => [`${path.posix.basename(name)}`, `  ${path.posix.basename(low)}`]
+  await createNotes(page, before)
+  await expectTree(page, ...shape(top))
+  await call(page, "trash", top)
+  expect(issueFiles(vaultDir)).toEqual([])
+  expect(await call(page, "create", "question", "欄を手で書いた問い")).toBe(top)
+
+  const numbered = question("欄を手で書いた問い 2")
+  expect(await call(page, "restore")).toMatchObject({ missingIssues: [], unsureIssues: [] })
+  expectSameTexts(vaultDir, { [numbered]: before[top], [low]: noteWith(numbered) })
+  await expect.poll(() => call(page, "read", low)).toMatchObject({ type: "hypothesis", status: "testing", aim: 30 })
+  await expectTree(page, ...shape(numbered), path.posix.basename(top))
 })
 
 test("a note put back by hand goes under its own issue, not under a new one of the same title", async ({ obsidian }) => {
@@ -421,11 +525,12 @@ test("a hypothesis moved under another issue is still there after a reload", asy
   await call(page, "move", SIDE, LOW, "before")
   await reload(page)
   await expectTree(page, TREE[0], TREE[1], `  ${TREE[3]}`, TREE[2], TREE[4])
-  expectSameTexts(vaultDir, {
+  const expected = {
     ...before,
     [SIDE]: before[SIDE].replace(link(TOP), link(MIDDLE)).replace("order: 2", "order: 1"),
     [LOW]: before[LOW].replace("aim: 30\n", "aim: 30\norder: 2\n"),
-  })
+  }
+  expectSameTexts(vaultDir, await withIdsOfStart(page, expected, [LOW_TASK, TOP_TASK, OTHER_TASK]))
 })
 
 test("on Linux, a title that differs only in case gets a number", async ({ obsidian }) => {
