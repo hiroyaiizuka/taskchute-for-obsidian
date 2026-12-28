@@ -1,0 +1,114 @@
+name: TC 827 new chat modes
+on:
+  push:
+    branches: [verify/lev-827-auto-proof-v7]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      BASE: 84e70becc0a035c12aa0a2691f263ad2234864a6
+      TARGET: 992ae8c6058a1026e47182dc61e9ad850b3c0c43
+      TZ: Asia/Tokyo
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: proof
+          fetch-depth: 32
+          persist-credentials: false
+      - name: Pin both builds to the product commits
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git -C proof log -1 --format=%H -- src)" = "$TARGET"
+          git -C proof merge-base --is-ancestor "$TARGET" HEAD
+          test "$(git -C proof merge-base "$BASE" "$TARGET")" = "$BASE"
+          mkdir control candidate evidence
+          git -C proof archive "$BASE" | tar -x -C control
+          git -C proof archive "$TARGET" | tar -x -C candidate
+          printf '%s\n' "$BASE" "$TARGET" "$(git -C proof rev-parse HEAD)" > evidence/revisions.txt
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Build isolated copies
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth xdotool ffmpeg fonts-noto-cjk libnss3 libasound2t64 python3-pil
+          for tree in control candidate; do
+            (cd "$tree" && nice -n 15 npm ci && nice -n 15 npm run build)
+          done
+          sha256sum {control,candidate}/main.js > evidence/builds.txt
+      - name: Check the candidate and exercise the same actions on both builds
+        working-directory: candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset ZDOTDIR HISTFILE XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          export HOME="$(mktemp -d)"
+          export USERPROFILE="$HOME"
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
+          export EVIDENCE="$GITHUB_WORKSPACE/evidence"
+          result=0
+          for gate in typecheck lint review:obsidian; do
+            if nice -n 15 npm run "$gate"; then status=passed; else status=failed; result=1; fi
+            echo "$gate $status" >> "$EVIDENCE/checks.txt"
+          done
+          units=(tests/features/ai-task/chat/{new-chat-auto-mode,chat-model-picker}.test.ts)
+          args=(--runInBand --runTestsByPath "${units[@]}")
+          listed="$(nice -n 15 npm run --silent test:unit -- "${args[@]}" --listTests)"
+          echo "$listed"
+          diff -u <(printf "$PWD/%s\n" "${units[@]}" | sort) <(echo "$listed" | sort)
+          nice -n 15 npm run test:unit -- "${args[@]}" --verbose --json --outputFile="$HOME/unit.json" || result=1
+          node -e 'const r=require(process.argv[1]); console.log(JSON.stringify(r.testResults.flatMap(s=>s.assertionResults.map(t=>[t.fullName,t.status]))))' "$HOME/unit.json" > "$EVIDENCE/unit.json"
+
+          # Use the pinned AppImage installer and pass the extra Linux flag through its executable override.
+          node_modules/.bin/esbuild tests/e2e/obsidian/locate.ts --bundle --platform=node --outfile="$HOME/locate.cjs"
+          node -e 'require(process.argv[1]).locateObsidian().then(x=>require("node:fs").writeFileSync(process.argv[2],x.executable))' "$HOME/locate.cjs" "$HOME/app"
+          export PROOF_APP="$(cat "$HOME/app")"
+          test -x "$PROOF_APP"
+          export TASKCHUTE_E2E_OBSIDIAN_PATH="$HOME/start-obsidian"
+          printf '%s\n' '#!/bin/sh' 'exec "$PROOF_APP" --use-mock-keychain "$@"' > "$TASKCHUTE_E2E_OBSIDIAN_PATH"
+          chmod +x "$TASKCHUTE_E2E_OBSIDIAN_PATH"
+          cp ../proof/.github/tc-827-proof.ts tests/e2e/specs/ai-pane/tc-827-proof.spec.ts
+          selected() {
+            local count="$1" spec="$2" list
+            list="$(nice -n 15 npm run test:e2e -- "$spec" --list --reporter=list)" || exit 1
+            echo "$list"
+            grep -Fq "$(basename "$spec"):" <<< "$list" || exit 1
+            grep -Eq "^Total: $count tests in 1 file" <<< "$list" || exit 1
+            xvfb-run -a -s "-screen 0 1600x1000x24" nice -n 15 npm run test:e2e -- "$spec" --workers=1 --retries=0 --reporter=list
+          }
+          export TASKCHUTE_E2E_PLUGIN_DIR="$PWD"
+          selected 6 specs/app/load-plugin.spec.ts
+          for edition in control candidate; do
+            export EDITION="$edition" TASKCHUTE_E2E_PLUGIN_DIR="$GITHUB_WORKSPACE/$edition"
+            if [[ "$edition" == candidate ]]; then count=54; else count=13; fi
+            selected "$count" specs/ai-pane/tc-827-proof.spec.ts || result=1
+          done
+          exit "$result"
+      - name: Render the recorded pointer and inspect the GIF
+        if: always()
+        run: |
+          ffmpeg -loglevel error -i candidate/chat.mkv -filter_complex "fps=12,split[a][b];[a]palettegen[p];[b][p]paletteuse" evidence/chat.gif
+          /usr/bin/python3 - <<'PY'
+          from PIL import Image
+          import json
+          gif = Image.open("evidence/chat.gif")
+          n = gif.n_frames
+          assert n > 48
+          for name, index in [("start", 0), ("middle", n//2), ("end", n-1)]:
+              gif.seek(index)
+              gif.convert("RGB").save("evidence/frame-" + name + ".png")
+          with open("evidence/recording.json", "w") as f:
+              json.dump(dict(frames=n, size=gif.size, fps=12), f)
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tc-827-proof
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: error
