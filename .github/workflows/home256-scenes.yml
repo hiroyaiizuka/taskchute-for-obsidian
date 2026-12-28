@@ -10,7 +10,8 @@ permissions:
 
 env:
   BASE: 9e3b39373b323a3eace27db8a883d124438e7fd1
-  FIX: 67e7b44c1c69e7eda72cd04053d464bb1f430787
+  MIDDLE: 67e7b44c1c69e7eda72cd04053d464bb1f430787
+  FIX: 76510357e25c06b9402759ed22e1e9128029dbfe
 
 jobs:
   obsidian:
@@ -20,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        product: [before, after]
+        product: [before, middle, after]
     env:
       PRODUCT: ${{ matrix.product }}
       TZ: Asia/Tokyo
@@ -33,6 +34,11 @@ jobs:
         with:
           path: base
           ref: ${{ env.BASE }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: middle
+          ref: ${{ env.MIDDLE }}
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
@@ -52,9 +58,11 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git -C base rev-parse HEAD)" = "$BASE"
+          test "$(git -C middle rev-parse HEAD)" = "$MIDDLE"
           test "$(git -C fix rev-parse HEAD)" = "$FIX"
           spec=tests/e2e/specs/goals/edit-goal.spec.ts
-          if [ "$PRODUCT" = before ]; then subject=base; cp "fix/$spec" "base/$spec"; else subject=fix; fi
+          case "$PRODUCT" in before) subject=base ;; middle) subject=middle ;; *) subject=fix ;; esac
+          if [ "$subject" != fix ]; then cp "fix/$spec" "$subject/$spec"; fi
           cd "$subject"
           git status --short
           export REAL_HOME="$HOME"
@@ -77,18 +85,21 @@ jobs:
           sed '/^test(/,$d' "$spec" > "$scene"
           cat "$GITHUB_WORKSPACE/scene/home256/scenes.ts" >> "$scene"
           xvfb-run -a -s "-screen 0 1280x800x24" npm run test:e2e -- --reporter=list home256.spec.ts |& tee scenes.log
-          # The PR's test has to fail on the product before, and pass after.
-          if [ "$PRODUCT" = before ]; then test "$(cat pr-test.exit)" -ne 0; else test "$(cat pr-test.exit)" -eq 0; fi
+          # The PR's tests have to fail on both earlier products, and pass after.
+          if [ "$PRODUCT" != after ]; then test "$(cat pr-test.exit)" -ne 0; else test "$(cat pr-test.exit)" -eq 0; fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: home256-${{ matrix.product }}
           path: |
             base/media/**
+            middle/media/**
             fix/media/**
             base/pr-test.*
+            middle/pr-test.*
             fix/pr-test.*
             base/scenes.log
+            middle/scenes.log
             fix/scenes.log
           retention-days: 14
           if-no-files-found: error

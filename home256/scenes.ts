@@ -52,6 +52,9 @@ async function typeSlowly(page: Page, text: string): Promise<void> {
   }
 }
 
+// The same goal, but its code block was closed with words after the marker: where it ends is not clear.
+const UNCLEAR = NOTE.flatMap((line) => (line === CODE ? ["```", "npm run dev", "``` ここまで"] : [line]))
+
 for (const [name, edit] of Object.entries({
   replace: async (page: Page) => {
     await page.locator(".goals-view__text--purpose").click()
@@ -68,11 +71,18 @@ for (const [name, edit] of Object.entries({
     await page.waitForTimeout(700)
     await typeSlowly(page, "申し込みを受け付ける。")
   },
+  refuse: async (page: Page) => {
+    await page.locator(".goals-view__text--purpose").click()
+    await page.keyboard.press("Control+A")
+    await page.waitForTimeout(700)
+    await typeSlowly(page, "申し込みを受け付ける。")
+  },
 })) {
+  const source = name === "refuse" ? UNCLEAR : NOTE
   test(`scene ${name}`, async ({ obsidian }) => {
     const { page } = obsidian
     await setGoals(page)
-    await createNotes(page, { [GOAL]: NOTE, [`${GOALS}/望遠鏡の手入れ.md`]: ["---", "status: todo", "---", ""] })
+    await createNotes(page, { [GOAL]: source, [`${GOALS}/望遠鏡の手入れ.md`]: ["---", "status: todo", "---", ""] })
     await openGoalScreen(page)
     const stop = startRecording(name)
     await page.waitForTimeout(800)
@@ -86,7 +96,13 @@ for (const [name, edit] of Object.entries({
     await shot(page, `${name}-2-typed`)
     // Leave the field.
     await page.locator(".goals-view__name").click()
-    await expect.poll(() => readNote(page, GOAL)).toContain("申し込みを受け付ける。")
+    const notice = page.locator(".notice", { hasText: "ゴールを保存できませんでした" })
+    await expect
+      .poll(async () => (await readNote(page, GOAL)).includes("申し込みを受け付ける。") || (await notice.count()) > 0)
+      .toBe(true)
+    await page.waitForTimeout(500)
+    const notices = await notice.count()
+    await shot(page, `${name}-2b-left`)
     await page.waitForTimeout(1200)
     // Another goal, and back.
     await page.locator(".goals-view__item", { hasText: "望遠鏡" }).click()
@@ -100,13 +116,13 @@ for (const [name, edit] of Object.entries({
     // The note itself.
     await page.locator(".goals-view__detail .goals-view__more").click()
     await page.locator(".menu .menu-item", { hasText: "ノートを開く" }).click()
-    await expect(page.locator(".workspace-leaf.mod-active .cm-content")).toContainText("申し込みを受け付ける。")
+    await expect(page.locator(".workspace-leaf.mod-active .cm-content")).toContainText("目的")
     await page.waitForTimeout(2500)
     await shot(page, `${name}-4-note`)
     await stop()
     fs.writeFileSync(
       path.join(MEDIA, `${name}.json`),
-      JSON.stringify({ before: NOTE.join("\n"), opened, again, after: await readNote(page, GOAL) }, null, 1),
+      JSON.stringify({ before: source.join("\n"), notices, opened, again, after: await readNote(page, GOAL) }, null, 1),
     )
   })
 }
