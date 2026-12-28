@@ -308,6 +308,7 @@ export class ChatConversation {
   /** Stops the reply that is being written; the conversation goes on. One that starts is started again by `goOn`. */
   stopReply(): void {
     if (!this.canStop) return
+    this.deps.onUsed?.()
     if (this.phase_.kind === 'opening') {
       this.leaveClient()
       // Only the first message goes out by itself then.
@@ -316,7 +317,6 @@ export class ChatConversation {
       this.setPhase({ kind: 'interrupted' })
       return
     }
-    this.deps.onUsed?.()
     this.holdQueue()
     this.client?.cancelTurn()
   }

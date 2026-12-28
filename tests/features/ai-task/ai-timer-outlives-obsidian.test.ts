@@ -376,6 +376,36 @@ describe('AI tasks with a start time', () => {
     expect(timers()).toEqual(['A 16 09:00', 'A 17 09:00', 'B 16 09:00'])
   })
 
+  test('Stop during startup keeps yesterday’s resumed chat when the waiting message is removed', async () => {
+    app.aiTask('Report', 'tc-report', at0830())
+    await app.openView()
+    await scheduler().checkNow(new Date())
+    await flush()
+    app.wait(10)
+    await answered()
+    await reopen(10)
+
+    jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(() => new Promise(() => undefined))
+    await goOn()
+    const [run] = live()
+    const chat = app.manager.getConversation(run.id)!
+    chat.send({ text: 'And the rest?', attachments: [] })
+    app.wait(22 * HOUR)
+    app.closeViews()
+    await app.openView()
+    chat.stopReply()
+    chat.unqueue(chat.queue[0].id)
+    await flush()
+    expect(chat.queue).toHaveLength(0)
+
+    app.wait(2 * HOUR)
+    await scheduler().checkNow(new Date())
+    await flush()
+    expect(live().map(({ id }) => id)).toEqual([run.id])
+    expect(timers()).toEqual(['Report 16 09:00'])
+    expect(app.agents.filter(({ stopped }) => !stopped)).toHaveLength(0)
+  })
+
   // LEV-689 starts them in a view on no screen, which closes right after.
   test.each([['reloaded', 0, false], ['closed for three hours', 180, false], ['killed', 180, true]])('%s with no list open: not started again, and × ends the timer', async (_how, minutes, killed) => {
     app.aiTask('Report', 'tc-report', at0830())
