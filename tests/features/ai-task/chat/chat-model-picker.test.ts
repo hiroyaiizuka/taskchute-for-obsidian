@@ -395,6 +395,18 @@ describe('ChatModelPicker (LEV-818)', () => {
     expect(chat.queue).toMatchObject([{ text: 'Wait', isHeld: true }])
   })
 
+  test('clears the unavailable effort warning after choosing a live replacement', async () => {
+    holdNextSession = true
+    const { trigger, releaseSession } = await startChat()
+    trigger.click()
+    press('[data-effort="max"]')
+    releaseSession?.()
+    await settle()
+    expect(pickerDialog()?.textContent).toContain('The selected effort is unavailable')
+    press('[data-effort="high"]')
+    expect(pickerDialog()?.textContent).not.toContain('The selected effort is unavailable')
+  })
+
   test.each([false, true])('an unavailable Max holds the draft until a retry (refresh before pick=%s)', async (refresh) => {
     holdNextSession = true
     const { chat, trigger, client, releaseSession, calls } = await startChat()
