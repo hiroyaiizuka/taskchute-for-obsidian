@@ -21,8 +21,8 @@ jobs:
           set -euo pipefail
           test "$(uname -sm)" = "Linux x86_64"
           product=02e272c226af98e8064ec16ed83954a3a5bbdd69
-          test "$(git rev-parse HEAD~1)" = 288367c5d4428552431b2ef876582491cc136a85
-          test "$(git rev-parse HEAD~5)" = "$product"
+          test "$(git rev-parse HEAD~1)" = e0528575cd0e7c4048f81fc052001908f9e0bb90
+          test "$(git rev-parse HEAD~6)" = "$product"
           git diff --exit-code "$product" HEAD -- . ':!.github/workflows/tc-819-proof.yml' ':!.github/tc-819-proof.*'
           mkdir -p evidence tmp/before
           git archive "$product" | tar -x -C tmp/before
@@ -31,7 +31,7 @@ jobs:
           npm ci
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
-      - name: Compare passive output after same-window and popout transfers
+      - name: Measure passive output after moving before popout closure
         run: |
           env -i PATH="$PATH" CI=true LANG=C.UTF-8 TZ=Asia/Tokyo SHELL=/bin/bash \
             HOME="$(mktemp -d)" nice -n 15 bash .github/tc-819-proof.sh "$HOME"

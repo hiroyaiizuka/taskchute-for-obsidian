@@ -37,7 +37,7 @@ async function observeFrames(page: Page, pop: Page, prefix: string) {
     win.once("close", () => lifecycle.push({ at: Date.now(), frame, event: "page.close" }))
   }
   await identify(page, "main")
-  if (pop !== page) await identify(pop, "popout")
+  await identify(pop, "popout")
   session.on("Target.targetDestroyed", ({ targetId }) => {
     const frame = targets.get(targetId)
     if (frame) lifecycle.push({ at: Date.now(), frame, event: "targetDestroyed" })
@@ -103,15 +103,17 @@ async function observeFrames(page: Page, pop: Page, prefix: string) {
     const tracked = new Set(requested.filter(e => e.issuer !== "other" && e.issuer !== "missing").map(key))
     const timeline = events.filter(e => tracked.has(key(e)) || (e.event === "FrameDeletedInBrowser" && e.frame !== "unknown"))
       .sort((a, b) => a.us - b.us).map(e => ({ ...e, at: offset !== undefined ? Math.round(e.us / 1000 + offset) : null }))
-    writeFileSync(prefix + "-frames.json", JSON.stringify({
-      sites, offsets, bounds, lost, lifecycle, withoutFrame, totalRequests: requested.length,
+    const report = {
+      sites, offsets, bounds, anchors: Object.fromEntries(sync), lost, lifecycle, withoutFrame, totalRequests: requested.length,
       noStack: requested.filter(e => e.issuer === "missing").length, timeline,
-    }, null, 2))
+    }
+    writeFileSync(prefix + "-frames.json", JSON.stringify(report, null, 2))
+    return report
   }
 }
 
-for (const mode of ["same", "popout"]) test(mode + " window continuous output before and after moving", async ({ obsidian: { page }, home }) => {
-  const prefix = "evidence/" + process.env.EDITION + "-" + mode
+test("move to the right and wait for refresh before closing the popout", async ({ obsidian: { page }, home }) => {
+  const prefix = "evidence/move-first"
   const log = (step: string, data: object) =>
     appendFileSync(prefix + ".jsonl", JSON.stringify({ step, at: Date.now(), ...data }) + "\n")
   test.setTimeout(100_000)
@@ -147,27 +149,23 @@ for (const mode of ["same", "popout"]) test(mode + " window continuous output be
     await expect(right).toHaveCSS("width", width + "px")
   }
   await resize(360)
-  let pop = page
-  if (mode === "popout") {
-    const opened = page.context().waitForEvent("page", { timeout: 15000 }).catch(() => null)
-    await page.evaluate(async () => {
-      const ws = window.app.workspace as unknown as {
-        getLeavesOfType(name: string): object[]
-        moveLeafToPopout(leaf: object, options: object): Promise<void>
-      }
-      await ws.moveLeafToPopout(ws.getLeavesOfType("taskchute-bot")[0], { size: { width: 1440, height: 900 } })
-    })
-    const windowPage = await opened
-    if (!windowPage) throw Error("No separate window was detected")
-    pop = windowPage
-    await pop.bringToFront()
-    await pop.setViewportSize({ width: 1440, height: 900 })
-  }
+  const opened = page.context().waitForEvent("page", { timeout: 15000 }).catch(() => null)
+  await page.evaluate(async () => {
+    const ws = window.app.workspace as unknown as {
+      getLeavesOfType(name: string): object[]
+      moveLeafToPopout(leaf: object, options: object): Promise<void>
+    }
+    await ws.moveLeafToPopout(ws.getLeavesOfType("taskchute-bot")[0], { size: { width: 1440, height: 900 } })
+  })
+  const pop = await opened
+  if (!pop) throw Error("No separate window was detected")
+  await pop.bringToFront()
+  await pop.setViewportSize({ width: 1440, height: 900 })
   const bot = botView(pop).locator(".ai-chat")
   await expect(bot).toBeVisible()
-  if (mode === "popout") await expect(botView(page)).toHaveCount(0)
+  await expect(botView(page)).toHaveCount(0)
   await expect(right).toBeVisible()
-  log("opened", { method: mode === "popout" ? "moveLeafToPopout" : "same window", rightVisible: await right.isVisible() })
+  log("opened", { method: "moveLeafToPopout", rightVisible: await right.isVisible() })
   await bot.getByRole("button", { name: "New chat or terminal" }).click()
   await pop.locator(".menu .menu-item", { hasText: "New terminal" }).click()
   const shell = (root: Locator) => root.locator(".ai-chat__terminal:not(.is-hidden)")
@@ -236,22 +234,47 @@ for (const mode of ["same", "popout"]) test(mode + " window continuous output be
     await page.waitForTimeout(900)
     return snapshot(pane, name + "-clicked", true)
   }
-  const finish = await observeFrames(page, pop, prefix)
+  const readTransfer = await observeFrames(page, pop, prefix + "-transfer")
   await press(origin, "a")
   const first = await burst(origin, "FIRST")
   expect.soft(first.drawn).toContain("ORIGIN-147")
-  if (mode === "popout") {
-    const closed = pop.waitForEvent("close", { timeout: 12000 })
-    log("before titlebar click", {})
-    await pop.locator(".titlebar-button.mod-close:visible").first().click()
-    await closed
-    await page.bringToFront()
-    log("titlebar click", { closed: pop.isClosed() })
-  }
+  const switching = Date.now()
+  await page.bringToFront()
   await expect(right).toBeVisible()
-  log("before selection", {})
+  const selection = Date.now()
+  log("before selection", { switching, selection, closed: pop.isClosed() })
   await tab.getByRole("tab").click()
   const moved = shell(right)
+  await expect(moved).toBeVisible()
+  const transferred = await snapshot(moved, "transferred")
+  const refocus = Date.now()
+  await pop.bringToFront()
+  await page.waitForTimeout(750)
+  const ready = await snapshot(moved, "before-close", true)
+
+  // CDP delivers the frame events at trace end. Check them before clicking ×.
+  const transfer = await readTransfer()
+  const normal = transfer.timeline.filter(e => e.issuer === "xterm.refresh" && e.at !== null && e.at >= switching)
+  const fit = transfer.timeline.find(e => e.issuer === "adapter.fit" && e.frame === "main" && e.at !== null && e.at >= selection)
+  const executions = normal.map(request => {
+    const same = transfer.timeline.filter(e => e.frame === request.frame && e.id === request.id && e.us >= request.us)
+    if (same.some(e => e.event === "CancelAnimationFrame")) return undefined
+    return same.find(e => e.event === "FireAnimationFrame")
+  })
+  const drained = executions.every(Boolean) && executions.some((fire, i) =>
+    normal[i].at! <= refocus && fire && (fit ? fire.us > fit.us : fire.at! >= transferred.domAt))
+  const inRight = ready.width === 360 && ready.drawn.includes("ORIGIN-147") && await origin.count() === 0
+  log("transfer check", { refocus, drained, inRight, closed: pop.isClosed(), requests: normal.length })
+  expect({ drained, inRight, closed: pop.isClosed(), lost: transfer.lost }).toEqual({
+    drained: true, inRight: true, closed: false, lost: false,
+  })
+  const finish = await observeFrames(page, pop, prefix)
+  const closed = pop.waitForEvent("close", { timeout: 12000 })
+  log("before titlebar click", {})
+  await pop.locator(".titlebar-button.mod-close:visible").first().click()
+  await closed
+  await page.bringToFront()
+  log("titlebar click", { closed: pop.isClosed() })
   await expect(moved).toBeVisible()
   await page.waitForTimeout(750)
   const selected = await snapshot(moved, "selected", true)
@@ -279,7 +302,10 @@ for (const mode of ["same", "popout"]) test(mode + " window continuous output be
   const final = await snapshot(moved, "shell-idle", true)
   log("before terminal click", {})
   const after = await click(moved, "shell")
-  await finish()
+  const post = await finish()
+  const destroyed = post.lifecycle.find(e => e.event === "targetDestroyed" && e.frame === "popout")
+  expect.soft(post.lost).toBe(false)
+  expect.soft(destroyed).toBeDefined()
   log("end", { alive, ai: agent.starts().length })
   expect.soft(final.drawn).toContain("SAME_419")
   expect.soft(after.drawn).toContain("SAME_419")
