@@ -49,22 +49,9 @@ async function openLists(page: Page, home: string) {
   return groups
 }
 
-async function hitTest(handle: Locator) {
-  const hit = await handle.evaluate((el) => {
-    const rect = el.getBoundingClientRect()
-    const open = el.nextElementSibling!.getBoundingClientRect()
-    return {
-      left: rect.left, width: rect.width, openLeft: open.left,
-      points: [1, rect.width / 2, rect.width - 2].map((dx) => document.elementFromPoint(rect.left + dx, rect.top + rect.height / 2)?.closest("button")?.className),
-    }
-  })
-  console.log("HIT", JSON.stringify(hit))
-}
-
 test("opening the lists keeps pins and omits projects without chats from the right", async ({ obsidian, home }, info) => {
   const { page } = obsidian
   await openLists(page, home!)
-  await hitTest(grip(page, "Podcast"))
   expect((await stored(page)).projectOrder).toBeUndefined()
   await page.screenshot({ path: info.outputPath("initial.png") })
 })
@@ -73,31 +60,6 @@ test("drag and keyboard moves persist across renaming and reopening, while searc
   const { page } = obsidian
   const groups = await openLists(page, home!)
   const handle = grip(page, "Podcast")
-  page.on("pageerror", error => console.log("TRACE exception", error.message, error.stack?.slice(0, 400)))
-  page.on("console", msg => {
-    if (msg.text().startsWith("TRACE") || msg.type() === "error") console.log(msg.text().slice(0, 550))
-  })
-  await handle.evaluate((el) => {
-    const parent = el.closest(".bot-view__rows")!
-    const row = el.closest(".bot-view__row")!
-    const log = (event: string) => {
-      const now = parent.querySelector('[data-project="Projects/Podcast.md"]')
-      console.log("TRACE", Math.round(performance.now()), event, "original", el.isConnected, row.className, "current", now?.className, "same", row === now)
-    }
-    log("start")
-    new MutationObserver(() => log("children changed")).observe(parent,{childList:true})
-    new MutationObserver(() => log("original class")).observe(row,{attributes:true,attributeFilter:["class"]})
-    for (const type of ["pointerdown","gotpointercapture","lostpointercapture","pointermove","pointerup","pointercancel","touchstart","touchend","touchcancel","contextmenu"]) {
-      document.addEventListener(type, (event) => {
-        const e = event as PointerEvent
-        const hit = document.elementFromPoint(e.clientX || 0, e.clientY || 0)
-        log([type,e.pointerType,e.isPrimary,e.button,e.clientX,e.clientY,(e.target as Element)?.tagName,(e.target as Element)?.closest("button")?.className,"hit",hit?.closest("button")?.className,hit?.closest("[data-project]")?.getAttribute("data-project")].join(" "))
-        if (e.type === "pointerdown") {
-          for (const ms of [0,100,350,450,600]) window.setTimeout(()=>log("post-down "+ms+" capture "+el.hasPointerCapture(e.pointerId)),ms)
-        }
-      },true)
-    }
-  })
   await handle.hover()
   await expect(handle).toHaveCSS("opacity", "1")
   const frame = (n: number) => page.screenshot({ path: info.outputPath(`move-${n}.png`) })
@@ -175,35 +137,17 @@ test("a phone grip needs a long press and then moves the project", async ({ obsi
   await openTaskChute(page)
   await page.locator('.taskchute-view-root [data-screen="bots"]').click()
   const handle = grip(page, "Podcast")
-  page.on("pageerror", error => console.log("TRACE exception", error.message, error.stack?.slice(0, 400)))
-  page.on("console", msg => {
-    if (msg.text().startsWith("TRACE") || msg.type() === "error") console.log(msg.text().slice(0, 550))
-  })
-  await handle.evaluate((el) => {
-    const parent = el.closest(".bot-view__rows")!
-    const row = el.closest(".bot-view__row")!
-    const log = (event: string) => {
-      const now = parent.querySelector('[data-project="Projects/Podcast.md"]')
-      console.log("TRACE", Math.round(performance.now()), event, "original", el.isConnected, row.className, "current", now?.className, "same", row === now)
-    }
-    log("start")
-    new MutationObserver(() => log("children changed")).observe(parent,{childList:true})
-    new MutationObserver(() => log("original class")).observe(row,{attributes:true,attributeFilter:["class"]})
-    for (const type of ["pointerdown","gotpointercapture","lostpointercapture","pointermove","pointerup","pointercancel","touchstart","touchend","touchcancel","contextmenu"]) {
-      document.addEventListener(type, (event) => {
-        const e = event as PointerEvent
-        const hit = document.elementFromPoint(e.clientX || 0, e.clientY || 0)
-        log([type,e.pointerType,e.isPrimary,e.button,e.clientX,e.clientY,(e.target as Element)?.tagName,(e.target as Element)?.closest("button")?.className,"hit",hit?.closest("button")?.className,hit?.closest("[data-project]")?.getAttribute("data-project")].join(" "))
-        if (e.type === "pointerdown") {
-          for (const ms of [0,100,350,450,600]) window.setTimeout(()=>log("post-down "+ms+" capture "+el.hasPointerCapture(e.pointerId)),ms)
-        }
-      },true)
-    }
-  })
   await expect(handle).toHaveCSS("opacity", "1")
   await handle.click({ trial: true })
-  await hitTest(handle)
   const from = await center(handle)
   const to = await center(grip(page, "Course site"))
-  console.log("HIT phone", from, to)
+  for (const hold of [false, true]) {
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [from] })
+    if (hold) await expect(rows(page).last()).toHaveClass(/tc-project-order-moving/)
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [to] })
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
+    const expected = hold ? ["Podcast", "Course site"] : ["Course site", "Podcast"]
+    await expect.poll(() => order(page)).toEqual(expected.map(pathOf))
+  }
+  await expect.poll(async () => (await stored(page)).projectOrder).toEqual(["Podcast", "Course site"].map(pathOf))
 })
