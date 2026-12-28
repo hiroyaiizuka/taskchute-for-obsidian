@@ -17,11 +17,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { product: parent, sha: 39bede599cf1c772ea67d5de2dd7fa4705e2bde1 }
           - { product: screenbefore, sha: d82796c19b7d6727d154e17ec75c25aad03f0cef }
-          - { product: screenafter, sha: 1199c64f8f90e12b2faa3c343449dd6f025f9fa1 }
-          - { product: fixbefore, sha: d8ad8a996b17ef5b8461e2095a694a0086762e38 }
-          - { product: fixafter, sha: 81a0cbc92e1291075e47ba042c3000f0dcd4afce }
+          - { product: control, sha: d8ad8a996b17ef5b8461e2095a694a0086762e38 }
+          - { product: fixbefore, sha: 81a0cbc92e1291075e47ba042c3000f0dcd4afce }
+          - { product: fixafter, sha: 7386b0b91ac24446079676c13b275d211566dcab }
     env:
       SUBJECT: ${{ matrix.sha }}
       HELPERS: 1199c64f8f90e12b2faa3c343449dd6f025f9fa1

@@ -261,11 +261,12 @@ for (const where of ["split", "tab"] as const) {
 }
 
 // One screen. The first save has reached the disk but not answered yet when the second edit is made.
-for (const typed of ["35人", "50人"] as const) {
+// "late": one more change arrives while the shown 40人 is being replaced, and is never shown.
+for (const [typed, late] of [["35人", ""], ["50人", ""], ["35人", "45人"], ["35人", "50人"]] as const) {
   for (const when of ["before", "after"] as const) {
-    test(`seen after a discard, ${typed}, ${when} the older save ends`, async ({ obsidian }) => {
+    test(`seen after a discard, ${typed}, ${when} the older save ends${late && `, then an unseen ${late}`}`, async ({ obsidian }) => {
       const { page } = obsidian
-      const name = `seen-${typed === "35人" ? "35" : "50"}-${when}`
+      const name = `${late ? `late${parseInt(late)}` : "seen"}-${typed === "35人" ? "35" : "50"}-${when}`
       const file = `${GOALS}/${name}.md`
       await setGoals(page)
       await createNotes(page, { [OTHER]: OTHER_LINES, [file]: NOTE.split("\n") })
@@ -279,7 +280,7 @@ for (const typed of ["35人", "50人"] as const) {
         trace.push({ at, fields: await fields(page), buttons: await latest(page).count(), note: await readNote(page, file), notices: await notices(page) })
       }
       const edit = async (text: string) => { await line.fill(text); await line.blur() }
-      const record = typed === "35人" && when === "after"
+      const record = typed === "35人" && !late && when === "after"
       const stop = record ? startRecording("seen") : undefined
       if (record) await label(page, "続けて2回直す（検査用に、保存だけを遅らせています）")
       await look("opened")
@@ -306,7 +307,15 @@ for (const typed of ["35人", "50人"] as const) {
       }
       await setGate(page, { holdSaves: false })
       if (record) await label(page, `見えている40人を${typed}に直す`)
-      await edit(typed)
+      if (late) {
+        await line.click()
+        await page.keyboard.press("Control+A")
+        await page.keyboard.insertText("3")
+        await modify(page, file, NOTE.replace("30人", late))
+        await look("while typing")
+        await page.keyboard.insertText("5人")
+        await line.blur()
+      } else await edit(typed)
       if (when === "before") await letGo(page, 0)
       await page.waitForTimeout(1500)
       await look("final")
