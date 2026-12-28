@@ -1,0 +1,72 @@
+name: Home260 one project card test, once more on the same commit
+# Throwaway. Lives on ci/home260-goal-list-code only. No secrets.
+on:
+  push:
+    branches: [ci/home260-goal-list-code]
+    paths: [.github/workflows/home260-one.yml]
+
+permissions:
+  contents: read
+
+env:
+  SUBJECT: 81a0cbc92e1291075e47ba042c3000f0dcd4afce
+
+jobs:
+  obsidian:
+    name: one test, once
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      ONE: tests/e2e/specs/projects/keep-instructions-changed-elsewhere.spec.ts:91
+      TZ: Asia/Tokyo
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SUBJECT }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        timeout-minutes: 20
+        run: |
+          # The package mirror sometimes hangs: give up on one try early, and try again.
+          for try in 1 2 3; do
+            if timeout 150 sudo apt-get -o Acquire::Retries=3 update -qq && timeout 240 sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64; then exit 0; fi
+          done
+          exit 1
+      - name: Run that one test once
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$SUBJECT"
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
+          nice -n 15 npm ci --no-fund --no-audit --ignore-scripts
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          export TASKCHUTE_E2E_SKIP_BUILD=1
+          npm run build
+          # The list must hold this one test and nothing else before anything starts.
+          xvfb-run -a npm run test:e2e -- --list "$ONE" |& tee list.log
+          grep -F "Total: 1 test in 1 file" list.log
+          grep -F "keep-instructions-changed-elsewhere.spec.ts:91:" list.log | grep -F "saving a new name keeps the change"
+          export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/results.json"
+          xvfb-run -a npm run test:e2e -- --retries=0 --reporter=list,json "$ONE" |& tee e2e.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: home260-one
+          path: |
+            e2e.log
+            list.log
+            results.json
+            e2e-results/output/**/error-context.md
+            e2e-results/output/**/attachments/**
+          retention-days: 14
+          if-no-files-found: error
