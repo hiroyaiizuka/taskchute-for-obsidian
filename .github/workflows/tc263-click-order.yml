@@ -34,7 +34,7 @@ jobs:
           release=5b4cbebff9ef32ae7df50e613bd31f65f943b010
           head=05e6614fde940953c6ecb968bbac67ba0e31f7da
           guard=369e04a231b2944d87372a20aad13b9ce9a71c9e
-          test "$(git rev-parse HEAD^)" = 382bf5705cb5458fb5486537a0eab829659a1ade
+          test "$(git rev-parse HEAD^)" = c57505fb822c0fd3216a17506b486501ee61bd84
           git diff --quiet "$head" HEAD -- . ':(exclude).github'
           alone="$(git merge-tree --write-tree "$release" "$head")"
           pair="$(git merge-tree --write-tree --merge-base=d4b5497707b1baca0027521d8e4e7c93fc990918 "$alone" "$guard")"
@@ -65,7 +65,7 @@ jobs:
               [[ "$(git hash-object tests/e2e/specs/projects/project-comments.spec.ts)" = 6fa0b11e* ]]
               git apply --check "$GITHUB_WORKSPACE/.github/tc263.order.patch"
               git apply "$GITHUB_WORKSPACE/.github/tc263.order.patch"
-              test "$(git hash-object tests/e2e/specs/projects/project-comments.spec.ts)" = 40c06e55f9f6857f1e1c04b2f139c55183e05239
+              test "$(git hash-object tests/e2e/specs/projects/project-comments.spec.ts)" = 5fb3da46b4c0e3f76e1f05d6021970757a976730
               launch=tests/e2e/obsidian/launch.ts
               sed -i -e 's/return launch(options)$/return launchOnce(options)/' -e 's/await launch(options, directories)/await launchOnce(options, directories)/' -e 's/return process.platform === "darwin" ? \["--use-mock-keychain"\] : \[\]/return ["--use-mock-keychain"]/' "$launch"
               grep -Fq 'return launchOnce(options)' "$launch"

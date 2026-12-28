@@ -61,9 +61,9 @@
        await expect(toggle).toHaveCount(1)
        await expect(toggle).toBeHidden()
 +      const initial = await page.evaluate(({button, panel, id}) => {
-+        const start = performance.now()
++        const start = window.performance.now()
 +        const emit = (event: string, kind: string) =>
-+          console.debug(`tc263:${Math.round((performance.now() - start) * 1000)}:${event}:${kind}`)
++          console.debug(`tc263:${Math.round((window.performance.now() - start) * 1000)}:${event}:${kind}`)
 +        for (const name of ["pointerdown", "click", "beforeinput", "input"]) {
 +          window.addEventListener(name, e => {
 +            if (!(e.target instanceof Element)) return
@@ -72,7 +72,7 @@
 +          }, true)
 +        }
 +        window.addEventListener("error", e => {
-+          const origin = e.filename?.includes("plugin:taskchute-plus:") ? "plugin" : e.filename ? "other_source" : "unknown"
++          const origin = /^plugin:taskchute-plus(?::|$)/.test(e.filename) ? "plugin" : e.filename ? "other_source" : "unknown"
 +          emit(/illegal access/i.test(e.message) ? "illegal" : "other", origin)
 +        }, true)
 +        const s = (window.app.plugins.plugins[id] as any).settings
