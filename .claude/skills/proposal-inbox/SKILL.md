@@ -36,6 +36,7 @@ saved, and on no other. It is not a required check. It holds the version and che
 ## Resume an interrupted save
 
 Use only a throwaway vault as described under [Launch in verify](../verify/SKILL.md#launch).
+These steps check `Kept` and `Once` and leave `ByHand` untested.
 Check both ways to resume. Neither proves the other.
 
 - **Same window.** Toggle the plugin or resume the conversation without reloading. Pending writes
@@ -44,34 +45,38 @@ Check both ways to resume. Neither proves the other.
 - **Fresh start.** Reload the window or quit and reopen Obsidian. Only the files survive.
   Pending writes never finish. The replay uses `disk.restart()`.
 
-For each way to resume, save first from the conversation and then from the list of leftover
-proposals. Repeat in reverse order.
+For each way to resume, save from the conversation, then from the list. Repeat in reverse order.
 
 1. Interrupt the first save while part of the proposal is still unsaved. Note where you stopped.
-   Read the task notes and `.written.json` from disk.
+   Before resuming, read the task notes, any note the proposal would edit, `.written.json` and
+   the proposal file from disk. Every unsaved item must still be in the proposal file.
+   If any is missing, report a failure regardless of what happens next.
 2. Resume and save the rest from the list if you started in the conversation, or from the
-   conversation if you started in the list.
-   The list checks every 30 seconds but skips proposals that a conversation holds.
-   End that conversation before using the list.
-3. Reread the task notes and `.written.json` from disk. Each task needs one note and one entry.
-   Counting notes cannot reveal a missing entry. The record cannot reveal a second note.
+   conversation if you started in the list. End the conversation before using the list.
+   The list scans every 30 seconds but skips proposals that a conversation holds.
+   Watch for the 15-second notice. A repeat scan alone will not show it again for unchanged text.
+3. Reread the notes and `.written.json` from disk. Each task needs one note and one matching
+   entry. Counting notes cannot reveal a missing entry. The record cannot reveal a second note.
 
-- **Conversation first.** The conversation creates all tasks without asking. By hand, you can
-  defer only edits to existing text. Press Escape in the review. To stop between two tasks,
-  use a temporary spec.
+- **Conversation first.** All tasks save automatically. By hand, you can defer only edits to
+  existing text. Press Escape in the review. To stop between two tasks, use a temporary spec.
 - **List first.** Have the proposal arrive after the conversation ends. Leave one task unchecked
   in the list. Reopen the conversation and ask the AI to resend the proposal with one new task.
   Reopening alone skips the old proposal. Sending it unchanged skips the unchecked task.
 
+The test AI does not write proposals by default. Have the temporary spec write the proposal
+file as `propose` does in `review-ai-proposal.spec.ts`.
+
 Report one result for each of the four cases.
 
-- **Pass.** The second save wrote what was left and step 3 holds.
+- **Pass.** The second save wrote everything left and the checks in steps 1 and 3 passed.
 - **Known gap.** You stopped after the plugin created a task but before it recorded that task.
   After a window reload or restart, the plugin offers or creates that task again. This is not
-  a pass. The conversation records tasks before the review opens. The list records them before
-  reporting its result. A later stop falls outside this gap even if the record is missing.
-- **Unverified.** You skipped the case, stopped before the first save wrote anything, let it
-  save everything, or got no proposal with a new task from the AI when the list went first.
+  a pass. If anything else went wrong, report a failure. The record is due before the review
+  opens or the list reports its result. A missing entry at either point is a failure.
+- **Unverified.** You skipped the case. Otherwise, the proposal file must have kept every
+  unsaved item and one of these must apply. You stopped before the first save wrote anything,
+  let it save everything, or got no proposal with a new task from the AI when the list went first.
 - **Failure.** Anything else, including when the list never offers what was left.
 
 The replay selects all offered items. When it resends, it sends the same proposal. It does not
