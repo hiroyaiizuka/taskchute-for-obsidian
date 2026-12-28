@@ -7,7 +7,9 @@ import { TaskReuseService } from '@/features/core/services/TaskReuseService'
 import { RunningTasksService } from '@/features/core/services/RunningTasksService'
 import { TaskChuteView } from '@/features/core/views/TaskChuteView'
 import { listProjectTaskFiles } from '@/features/goal/GoalTreeData'
+import { BackupPruner } from '@/features/log/services/BackupPruner'
 import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
+import { LogReconciler } from '@/features/log/services/LogReconciler'
 import { createTodayTask } from '@/features/project/addProjectTask'
 import { confirmAndDeleteProject } from '@/features/project/deleteProject'
 import { openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
@@ -150,6 +152,220 @@ function makePathService(
 function trustedInput(type: 'keydown' | 'pointerdown'): Event {
   return Object.assign(new Event(type, { bubbles: true }), { __trusted: true })
 }
+
+describe('checking folder contents before choosing a log destination', () => {
+  const singular = 'TaskChute/Log'
+  const plural = 'TaskChute/Logs'
+  const month = '/2025-10-tasks.json'
+  const delta = '/inbox/device/2025-10.jsonl'
+  const empty = { files: [], folders: [] }
+  const filled = { files: [], folders: [singular + '/inbox'] }
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+    jest.useRealTimers()
+    document.body.innerHTML = ''
+  })
+
+  function setup(both: boolean, indexed = false) {
+    const files: Record<string, string> = {}
+    for (const root of both ? [singular, plural] : [plural]) {
+      files[root + month] = JSON.stringify({
+        taskExecutions: {}, dailySummary: {}, meta: { revision: 7, processedCursor: {} },
+      })
+      files[root + delta] = JSON.stringify({
+        schemaVersion: 1, op: 'upsert', entryId: 'device:1', deviceId: 'device',
+        monthKey: '2025-10', dateKey: '2025-10-01', recordedAt: '2025-10-01T08:00:00.000Z',
+        payload: { instanceId: root, taskId: 'tc-task', taskTitle: root, durationSec: 600, stopTime: '08:10' },
+      }) + '\n'
+    }
+    const original = { ...files }
+    const vault: Vault = { [plural]: 2, 'TaskChute/Tasks': 1, 'TaskChute/Reviews': 1 }
+    if (indexed) vault[singular] = 0
+    const fixture = makePathService({ folderNames: { task: 'Tasks', review: 'Reviews' } }, vault, { files })
+    const { pm, plugin, saveSettings, settings, adapterWrite, modify } = fixture
+    const probe = jest.fn<Promise<{ files: string[]; folders: string[] }>, []>()
+      .mockRejectedValue({ code: 'EACCES' })
+    plugin.app.vault.adapter.list = async (path) => {
+      if (path === singular) return probe()
+      if (path.endsWith('/inbox')) return { files: [], folders: [path + '/device'] }
+      if (path.endsWith('/inbox/device')) return { files: [path + '/2025-10.jsonl'], folders: [] }
+      return empty
+    }
+    const reconcile = jest.spyOn(LogReconciler.prototype, 'reconcilePendingDeltas')
+    const prune = jest.spyOn(BackupPruner.prototype, 'pruneIfDue')
+    const chosen = jest.fn()
+    pm.onFolderChosen(chosen)
+    const start = () => new ExecutionLogService(plugin as unknown as TaskChutePluginLike)
+
+    function expectHeld() {
+      expect(settings.folderNames?.log).toBeUndefined()
+      expect(saveSettings).not.toHaveBeenCalled()
+      expect(reconcile).not.toHaveBeenCalled()
+      expect(prune).not.toHaveBeenCalled()
+      expect(adapterWrite).not.toHaveBeenCalled()
+      expect(files).toEqual(original)
+      expect(document.querySelector('.modal-container')).toBeNull()
+    }
+
+    async function expectAppliedOnce(service: ExecutionLogService, root: string) {
+      expect(pm.getLogDataPath()).toBe(root)
+      expect(pm.peekGroupFolderPath('log')).toBe(root)
+      await pm.flushRememberedFolderNames()
+      expect(reconcile).toHaveBeenCalledTimes(1)
+      expect(prune).toHaveBeenCalledTimes(1)
+      const snapshot = JSON.parse(files[root + month])
+      expect(snapshot.meta).toMatchObject({ revision: 8, processedCursor: { device: 1 } })
+      expect(snapshot.taskExecutions['2025-10-01']).toEqual([expect.objectContaining({ instanceId: root })])
+      const applied = { ...files }
+      await service.ensureReconciled()
+      await pm.flushRememberedFolderNames()
+      expect(files).toEqual(applied)
+      expect(modify).toHaveBeenCalledTimes(1)
+      expect(settings.folderNames?.log).toBe(root.split('/')[1])
+      expect(saveSettings).toHaveBeenCalledTimes(1)
+      const other = root === singular ? plural : singular
+      expect(files[other + month]).toBe(original[other + month])
+      for (const path of [singular, plural]) expect(files[path + delta]).toBe(original[path + delta])
+    }
+    return { ...fixture, probe, start, chosen, expectHeld, expectAppliedOnce }
+  }
+
+  test('checks older folders after layout and leaves explicit project paths alone', async () => {
+    const { pm, plugin, settings, saveSettings } = makePathService(
+      { projectsFolder: 'Work', folderNames: { log: 'Log' } },
+      { 'TaskChute/Task': 1, 'TaskChute/Review': 0, 'TaskChute/Log': 1 },
+      { layoutReady: false },
+    )
+    const list = jest.fn(async (path: string) => {
+      if (path === 'TaskChute/Review') return empty
+      throw Object.assign(new Error(), { code: 'ENOENT' })
+    })
+    plugin.app.vault.adapter.list = list
+    await expect(pm.resolveGroupFolderPath('task')).resolves.toBeNull()
+    expect(list).not.toHaveBeenCalled()
+    expect(pm.getProjectFolderPath()).toBe('Work')
+    expect(pm.getLogDataPath()).toBe(singular)
+    plugin.app.workspace.layoutReady = true
+    await ensureRequiredFolders(pm)
+    expect(list.mock.calls.flat().sort()).toEqual(['TaskChute/Review', 'TaskChute/Reviews', 'TaskChute/Tasks'])
+    expect(settings.folderNames).toEqual({ task: 'Task', log: 'Log', review: 'Review' })
+    expect(saveSettings).toHaveBeenCalledTimes(1)
+  })
+
+  test('startup holds both logs when listing Log fails', async () => {
+    jest.useFakeTimers()
+    const { pm, probe, start, expectHeld, createFolder } = setup(true, true)
+    await ensureRequiredFolders(pm)
+    expectHeld()
+    expect(createFolder).not.toHaveBeenCalled()
+    expect(probe).toHaveBeenCalledTimes(1)
+    expect(pm.peekGroupFolderPath('log')).toBeNull()
+    expect(() => pm.getLogDataPath()).toThrow(AmbiguousFolderError)
+    const service = start()
+    await service.ensureReconciled()
+    await jest.advanceTimersByTimeAsync(5000)
+    expect(probe).toHaveBeenCalledTimes(2)
+    for (const code of ['ELOOP', 'EBUSY', 'EIO', 'ENOTDIR', 'UNKNOWN']) {
+      probe.mockRejectedValueOnce({ code })
+      await expect(pm.resolveGroupFolderPath('log')).resolves.toBeNull()
+      expect(pm.hasConflictingFolders('log')).toBe(false)
+    }
+    await expect(pm.requireGroupFolderPath('log')).rejects.toThrow(AmbiguousFolderError)
+    await service.ensureReconciled()
+    expect(probe).toHaveBeenCalledTimes(9)
+    expectHeld()
+  })
+
+  test('keeps new folders usable after creation and discovers an older Project without creating Projects', async () => {
+    const folders: Vault = { 'TaskChute/Project': 0 }
+    const { pm, plugin, settings, createFolder } = makePathService({}, folders)
+    plugin.app.vault.adapter.list = async path => {
+      if (path in folders) return empty
+      throw Object.assign(new Error(), { code: 'ENOENT' })
+    }
+    expect(pm.getTaskFolderPath()).toBe('TaskChute/Tasks')
+    expect(settings.folderNames).toBeUndefined()
+    await ensureRequiredFolders(pm)
+    expect(pm.getTaskFolderPath()).toBe('TaskChute/Tasks')
+    expect(pm.getLogDataPath()).toBe(plural)
+    expect(pm.getReviewDataPath()).toBe('TaskChute/Reviews')
+    expect(pm.getProjectFolderPath()).toBe('TaskChute/Project')
+    expect(createFolder).not.toHaveBeenCalledWith('TaskChute/Projects')
+    pm.dispose()
+  })
+
+  // A folder that has not synced to disk yet and a truly absent one both return ENOENT.
+  test.each(['ENOENT', 'empty'])('retries on demand and applies only Logs after %s', async result => {
+    const { start, probe, chosen, expectHeld, expectAppliedOnce } = setup(false, result === 'empty')
+    const service = start()
+    await service.ensureReconciled()
+    expectHeld()
+    if (result === 'empty') probe.mockResolvedValue(empty)
+    else probe.mockRejectedValue({ code: 'ENOENT' })
+    await service.ensureReconciled()
+    await expectAppliedOnce(service, plural)
+    expect(probe).toHaveBeenCalledTimes(2)
+    expect(chosen).not.toHaveBeenCalled()
+  })
+
+  test.each([true, false])('holds through Cancel and applies only the chosen Log (indexed: %s)', async indexed => {
+    const { pm, start, probe, expectHeld, expectAppliedOnce } = setup(true, indexed)
+    probe.mockResolvedValue(filled)
+    if (indexed) probe.mockRejectedValueOnce({ code: 'EACCES' })
+    const service = start()
+    await service.ensureReconciled()
+    if (indexed) await service.ensureReconciled()
+    expectHeld()
+    expect(pm.hasConflictingFolders('log')).toBe(true)
+    expect(pm.peekGroupFolderPath('log')).toBeNull()
+    const cancel = pm.resolveGroupFolderPath('log')
+    await Promise.resolve()
+    document.querySelector<HTMLButtonElement>('button.mod-cancel')!.click()
+    await expect(cancel).resolves.toBeNull()
+    await ensureRequiredFolders(pm)
+    await service.ensureReconciled()
+    expectHeld()
+    expect(probe).toHaveBeenCalledTimes(indexed ? 2 : 1)
+    const choose = pm.resolveGroupFolderPath('log')
+    await Promise.resolve()
+    document.querySelector<HTMLButtonElement>('button[data-folder-choice="Log"]')!.click()
+    await expect(choose).resolves.toBe(singular)
+    expect(pm.getLogDataPath()).toBe(singular)
+    await service.ensureReconciled()
+    await expectAppliedOnce(service, singular)
+  })
+
+  test.each(['beforeunload', 'dispose', 'ENOENT', 'filled', 'EIO'])(
+    'shares one pending check and discards stale results after %s', async result => {
+      const { pm, probe, start, expectHeld, expectAppliedOnce } = setup(true)
+      let release!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      probe.mockImplementation(async () => {
+        await gate
+        if (result === 'filled') return filled
+        throw Object.assign(new Error(), { code: result === 'EIO' ? 'EIO' : 'ENOENT' })
+      })
+      const service = start()
+      const pending = pm.resolveGroupFolderPath('log')
+      expect(probe).toHaveBeenCalledTimes(1)
+      if (result === 'dispose') pm.dispose()
+      else if (result === 'beforeunload') window.dispatchEvent(new Event('beforeunload'))
+      else await pm.chooseFolderName('log', 'Log')
+      release()
+      await service.ensureReconciled()
+      if (result === 'dispose' || result === 'beforeunload') {
+        await expect(pending).resolves.toBeNull()
+        await pm.flushRememberedFolderNames()
+        expectHeld()
+      } else {
+        await expect(pending).resolves.toBe(singular)
+        await expectAppliedOnce(service, singular)
+      }
+      expect(probe).toHaveBeenCalledTimes(1)
+    },
+  )
+})
 
 describe('PathService: where TaskChute keeps its folders', () => {
   test('a new vault gets plural folders under TaskChute', () => {
