@@ -163,7 +163,6 @@ const draftsOf = new Map<string, Map<string, ChatDraft>>()
 export class ChatView extends ItemView {
   private list: ChatList | null = null
   private strip: PaneTabs | null = null
-  private isListClosed = false
   private chatEl!: HTMLElement
   private terminalsEl!: HTMLElement
   private paneTabs: (PaneChat | TerminalTab)[] = []
@@ -261,9 +260,10 @@ export class ChatView extends ItemView {
       open: (id) => void this.openPaneTab(id),
       close: (id) => void this.closePaneTab(id),
       add: (button) => this.openAddMenu(button),
-      toggleList: () => {
-        this.setListClosed(!this.isListClosed)
-        if (!this.isListClosed) this.refreshShownList()
+      initialListClosed: this.host.app.loadLocalStorage(LIST_CLOSED_STORAGE_KEY) === true,
+      saveListClosed: (closed) => {
+        this.host.app.saveLocalStorage(LIST_CLOSED_STORAGE_KEY, closed || null)
+        if (!closed) this.refreshShownList()
       },
     })
     const chat = this.contentEl.createDiv({ cls: 'ai-chat__chat' })
@@ -303,7 +303,6 @@ export class ChatView extends ItemView {
       chooseProject: (button) => this.chooseProject(button),
       folded: new FoldedProjects(this.host.app),
     })
-    this.applyListClosed(this.host.app.loadLocalStorage(LIST_CLOSED_STORAGE_KEY) === true)
     let previousWidth = this.contentEl.clientWidth
     const layout = (): void => {
       const { clientWidth } = this.contentEl
@@ -452,10 +451,7 @@ export class ChatView extends ItemView {
       return
     }
     this.opening = null
-    if (tab) {
-      if (this.isListClosed && this.contentEl.hasClass('is-wide')) this.setListClosed(false)
-      this.list?.showTab(tab)
-    }
+    if (tab) this.list?.showTab(tab)
     this.toList()
   }
 
@@ -469,17 +465,6 @@ export class ChatView extends ItemView {
 
   private refreshShownList(): void {
     if (this.list?.el.isShown()) void this.list.refresh()
-  }
-
-  private setListClosed(closed: boolean): void {
-    this.host.app.saveLocalStorage(LIST_CLOSED_STORAGE_KEY, closed || null)
-    this.applyListClosed(closed)
-  }
-
-  private applyListClosed(closed: boolean): void {
-    this.isListClosed = closed
-    this.contentEl.toggleClass('is-list-closed', closed)
-    this.strip?.setListOpen(!closed)
   }
 
   // --- the tabs ---
