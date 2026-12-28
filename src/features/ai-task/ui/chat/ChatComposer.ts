@@ -1,36 +1,29 @@
 import { Menu, Notice, type App } from 'obsidian'
 import { t } from '@/i18n'
 import { applyIcon } from '@/ui/icons'
-import { aiAgentIconId } from '../agentIcons'
-import type { ChatConversation, ChatDraft } from '@/features/ai-task/chat/ChatConversation'
+import { ChatModelPicker, type ChatModelPickerOptions } from './ChatModelPicker'
+import type { ChatDraft } from '@/features/ai-task/chat/ChatConversation'
 import type { ChatAttachment } from '@/features/ai-task/chat/ChatTranscript'
 import { choicesOf } from '@/features/ai-task/chat/chatLaunchSettings'
 import { agentText, chatAgentName } from '@/features/ai-task/chat/chatWording'
-import type { AiTaskHost } from '@/features/ai-task/types'
 import { ChatMentionMenu } from './ChatMentionMenu'
 import { ChatSlashMenu } from './ChatSlashMenu'
 import { attachmentPreview } from './ChatMessages'
 import { iconButton } from './chatDom'
 import { chatPicker, openMenuAt } from './chatPicker'
 
-export interface ChatComposerOptions {
+export interface ChatComposerOptions extends ChatModelPickerOptions {
   app: App
   recordsFolder(): string
-  conversation: ChatConversation
-  /** The agents to choose from before anything is sent; empty once the chat has started. */
-  hosts: readonly AiTaskHost[]
   /** Nothing can be sent any more. */
   isOver: boolean
   /** Instead of "Message Claude". */
   placeholder?: string
   onSend(draft: ChatDraft): void
-  onHost(host: AiTaskHost): void
 }
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 const MAX_INPUT_HEIGHT = 240
-/** The settings that have a button of their own; the others are in the "/" menu. */
-const PICKED = ['model', 'thought_level', 'mode'] as const
 
 /** The box a message is written in, and the row under it with the agent and its settings. */
 export class ChatComposer {
@@ -39,13 +32,13 @@ export class ChatComposer {
   private readonly input: HTMLTextAreaElement
   private readonly fileInput: HTMLInputElement
   private readonly sendButton: HTMLButtonElement
-  private readonly pickersEl: HTMLElement
+  private readonly modelPicker: ChatModelPicker
+  private readonly modeEl: HTMLElement
   private readonly slash: ChatSlashMenu
   private readonly mention: ChatMentionMenu
   private readonly resizing: ResizeObserver
   private attachments: ChatAttachment[] = []
-  /** What the row of pickers was drawn from. */
-  private drawnPickers = ''
+  private drawnMode = ''
 
   constructor(
     parent: HTMLElement,
@@ -115,7 +108,9 @@ export class ChatComposer {
       if (this.stops()) this.options.conversation.stopReply()
       else this.submit()
     })
-    this.pickersEl = parent.createDiv({ cls: 'ai-chat__pickers' })
+    const pickers = parent.createDiv({ cls: 'ai-chat__pickers' })
+    this.modelPicker = new ChatModelPicker(pickers, options)
+    this.modeEl = pickers.createSpan()
     // The height follows the text, also when the pane gets narrower.
     this.resizing = new ResizeObserver(() => this.fitHeight())
     this.resizing.observe(this.boxEl)
@@ -123,6 +118,7 @@ export class ChatComposer {
   }
 
   destroy(): void {
+    this.modelPicker.close()
     this.resizing.disconnect()
   }
 
@@ -278,41 +274,23 @@ export class ChatComposer {
   }
 
   private renderPickers(): void {
-    const { conversation, hosts } = this.options
-    const drawn = JSON.stringify([conversation.host, hosts, conversation.options])
-    if (drawn === this.drawnPickers) return
-    this.drawnPickers = drawn
-    this.pickersEl.empty()
-    chatPicker(this.pickersEl, {
-      label: t('aiChat.agent', 'AI'),
-      choices: (hosts.length > 0 ? hosts : [conversation.host]).map((host) => ({
-        value: host,
-        name: chatAgentName(host),
-        icon: aiAgentIconId(host),
-      })),
-      value: conversation.host,
-      locked: hosts.length > 0 ? undefined : t('aiChat.agentLocked', 'The AI cannot be changed once a chat has started'),
-      onPick: (host) => this.options.onHost(host as AiTaskHost),
+    this.modelPicker.update(this.options)
+    const { conversation } = this.options
+    const mode = conversation.options.find((option) => option.category === 'mode' && option.type === 'select')
+    const drawn = JSON.stringify(mode ?? null)
+    if (drawn === this.drawnMode) return
+    this.drawnMode = drawn
+    this.modeEl.empty()
+    if (!mode) return
+    chatPicker(this.modeEl, {
+      label: agentText(mode.name),
+      choices: choicesOf(mode).map((choice) => {
+        const name = agentText(choice.name)
+        return { value: choice.value, name, short: t('aiChat.mode', 'Mode: {name}', { name }) }
+      }),
+      value: String(mode.currentValue),
+      onPick: (value) => void this.options.conversation.setOption(mode.id, value),
     })
-    for (const category of PICKED) {
-      const option = conversation.options.find((candidate) => candidate.category === category && candidate.type === 'select')
-      if (!option) continue
-      chatPicker(this.pickersEl, {
-        label: agentText(option.name),
-        choices: choicesOf(option).map((choice) => {
-          const name = agentText(choice.name)
-          const short =
-            category === 'thought_level'
-              ? t('aiChat.effort', 'Effort: {name}', { name })
-              : category === 'mode'
-                ? t('aiChat.mode', 'Mode: {name}', { name })
-                : undefined
-          return { value: choice.value, name, short }
-        }),
-        value: String(option.currentValue),
-        onPick: (value) => void conversation.setOption(option.id, value),
-      })
-    }
   }
 }
 

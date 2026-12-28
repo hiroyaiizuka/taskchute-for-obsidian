@@ -1997,6 +1997,7 @@ export const ja = {
       list: "会話の一覧を開く",
       ask: "続けて",
     },
+    applyModel: "適用",
     notice: {
       stopped: "停止しました。",
       refused: "{agent} はこの依頼に答えませんでした。",

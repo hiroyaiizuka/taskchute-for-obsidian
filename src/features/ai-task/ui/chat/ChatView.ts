@@ -25,6 +25,7 @@ import { AcpSetupModal } from '../setup/AcpSetupModal'
 import { FoldedProjects } from './foldedProjects'
 import { interruptedCard, setupCard, signInCard, type ChatCardHost } from './ChatCards'
 import { ChatComposer } from './ChatComposer'
+import { chatModelDefaults, type ChatModelSelection } from './ChatModelPicker'
 import { ChatList, type ActiveChat, type ChatListTab, type ChatPlace, type ElsewhereChat, type KnownChats } from './ChatList'
 import { ChatMessages, workingRow } from './ChatMessages'
 import { PaneTabs, type PaneTab } from './PaneTabs'
@@ -85,6 +86,7 @@ export interface ChatViewHost {
 
 interface NewChat {
   host?: AiTaskHost
+  pick?: { settings: ChatModelSelection; newTab: boolean }
   draft?: ChatDraft
   project?: string
   /** The folder of the Bot it is with. */
@@ -940,13 +942,13 @@ export class ChatView extends ItemView {
   }
 
   /** A new chat of no task. One that nothing was sent to yet is opened again. */
-  openNew({ host, draft, project, bot, send, from }: NewChat): void {
+  openNew({ host, draft, project, bot, send, from, pick }: NewChat): void {
     const { manager } = this
     if (!manager) return
     const settings = this.host.settings()
     const ofBot = bot === undefined ? undefined : this.host.bots?.()?.host(bot)
     const wanted = host ?? ofBot ?? resolveDefaultAiHost(settings)
-    const unsent = this.unsentRuns()
+    const unsent = pick?.newTab ? [] : this.unsentRuns()
     const same = unsent.find((record) => (host === undefined || record.host === host) && record.origin?.project === project && record.origin?.bot === bot)
     // The chat on screen is left for another: what was being written goes along.
     const shownId = this.shown?.kind === 'run' ? this.shownRecord()?.id : undefined
@@ -954,6 +956,8 @@ export class ChatView extends ItemView {
     const left = from ?? this.chatTab
     const isLast = this.press({ tab: from, runId: same?.id })
     const open = (runId: string): boolean => {
+      const selection = pick?.settings ?? (!same ? chatModelDefaults(settings, wanted, manager.getModelCatalog?.()) : undefined)
+      if (selection) manager.getConversation(runId)?.setWantedSettings(selection)
       this.openRun(runId)
       // It may have ended meanwhile: what was written stays where it is.
       if (this.shown?.kind !== 'run' || this.shown.runId !== runId) return false
@@ -1369,10 +1373,20 @@ export class ChatView extends ItemView {
       recordsFolder: () => this.host.recordsFolder(),
       conversation,
       isOver: conversation.phase.kind === 'ended' && conversation.sessionId === undefined && !record?.taskPath,
-      hosts: fresh ? getEnabledAiHosts(this.host.settings()) : [],
+      hosts: getEnabledAiHosts(this.host.settings()),
+      settings: this.host.settings(),
+      catalog: this.manager?.getModelCatalog?.(),
       ...(bot ? { placeholder: t('aiChat.messageBot', 'Talk to the bot') } : {}),
       onSend: (draft) => void this.send(draft),
-      onHost: (host) => this.openNew({ host, draft: this.screen?.composer.draft, project: record?.origin?.project, bot: record?.origin?.bot }),
+      onOpenNewTab: (host, settings) => {
+        if (this.conversation !== conversation || !getEnabledAiHosts(this.host.settings()).includes(host)) return
+        const newTab = !fresh || hasMessages(conversation)
+        const origin = this.shownOrigin()
+        this.openNew({
+          host, pick: { settings, newTab }, draft: newTab ? undefined : this.screen?.composer.draft,
+          project: origin.project, bot: origin.bot,
+        })
+      },
     }
   }
 

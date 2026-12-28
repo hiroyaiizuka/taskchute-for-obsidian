@@ -2004,6 +2004,7 @@ export const en = {
       list: "Open the list of chats",
       ask: "Continue",
     },
+    applyModel: "Apply",
     notice: {
       stopped: "Stopped.",
       refused: "{agent} declined to answer this.",

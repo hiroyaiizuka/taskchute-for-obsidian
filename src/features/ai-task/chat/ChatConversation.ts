@@ -167,6 +167,8 @@ export class ChatConversation {
   /** The reply that is being written, for the log. */
   private replyText = ''
   private wantedSettings: ChatLaunchSettings
+  private modelPending = false
+  private changingModel = false
   /** The process ended while it was answering. */
   private wasCutOff = false
   private ended = false
@@ -250,7 +252,7 @@ export class ChatConversation {
   send(draft: ChatDraft): void {
     if (this.ended || (draft.text.trim().length === 0 && draft.attachments.length === 0)) return
     this.deps.onUsed?.()
-    if (this.phase_.kind === 'idle' && this.client) {
+    if (this.phase_.kind === 'idle' && this.client && !this.changingModel) {
       this.show(draft)
       void this.run(draft)
       return
@@ -287,7 +289,7 @@ export class ChatConversation {
   }
 
   private sendNext(): void {
-    if (this.phase_.kind !== 'idle' || !this.client) return
+    if (this.phase_.kind !== 'idle' || !this.client || this.changingModel) return
     const next = this.queue.find(({ isHeld }) => !isHeld)
     if (!next) return
     this.queue_ = this.queue_.filter((queued) => queued !== next)
@@ -402,6 +404,38 @@ export class ChatConversation {
     this.questions.get(itemId)?.({ outcome: 'selected', optionId })
   }
 
+  get pendingSettings(): Readonly<ChatLaunchSettings> | undefined {
+    return this.changingModel || this.phase_.kind === 'opening' || this.modelPending ? this.wantedSettings : undefined
+  }
+
+  /** One selection replaces the model and effort together, leaving permissions alone. */
+  setWantedSettings({ model, thought_level }: Pick<ChatLaunchSettings, 'model' | 'thought_level'>): void {
+    if (this.ended) return
+    this.wantedSettings = { ...this.wantedSettings, model, thought_level }
+    this.modelPending = true
+    if (!this.changingModel && this.client && (this.phase_.kind === 'idle' || this.phase_.kind === 'working')) {
+      void this.changeModel(this.client)
+    }
+    this.changed()
+  }
+
+  private async changeModel(client: AcpClient): Promise<void> {
+    this.changingModel = true
+    try {
+      do {
+        await this.applySettings(false)
+      } while (this.client === client && this.modelPending)
+    } catch (error) {
+      if (this.client === client) this.addError(error)
+    } finally {
+      if (this.client === client) {
+        this.changingModel = false
+        this.changed()
+        this.sendNext()
+      }
+    }
+  }
+
   async setOption(id: string, value: string): Promise<void> {
     const option = this.options_.find((candidate) => candidate.id === id)
     try {
@@ -499,7 +533,9 @@ export class ChatConversation {
       if (!current()) return
       await this.openSession()
       if (!current()) return
-      await this.applySettings()
+      do {
+        await this.applySettings(true)
+      } while (current() && this.modelPending)
     } catch (error) {
       if (!current()) return
       if (error instanceof AcpAuthRequiredError) {
@@ -611,9 +647,11 @@ export class ChatConversation {
     this.changed()
   }
 
-  private async applySettings(): Promise<void> {
+  private async applySettings(opening: boolean): Promise<void> {
     const { client } = this
+    this.modelPending = false
     const tried = new Set<ChatSettingCategory>()
+    if (!opening) tried.add('mode')
     const refused = new Set<ChatSettingCategory>()
     let next = client ? nextSetting(client.configOptions, this.wantedSettings, tried) : null
     while (next && client && this.client === client) {
@@ -624,6 +662,8 @@ export class ChatConversation {
         if (!(error instanceof AcpRequestError)) throw error
         refused.add(next.category)
       }
+      // A later pick needs a fresh pass, even for a category already tried.
+      if (this.modelPending) return
       next = nextSetting(client.configOptions, this.wantedSettings, tried)
     }
     if (!client || this.client !== client) return
@@ -868,6 +908,7 @@ export class ChatConversation {
 
   private leaveClient(): void {
     this.generation += 1
+    this.changingModel = false
     const { client } = this
     this.client = null
     client?.stop()

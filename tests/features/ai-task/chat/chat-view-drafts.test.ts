@@ -185,10 +185,14 @@ class Pane {
 
   /** Of the AIs under the input. */
   async pick(ai: string): Promise<void> {
-    await this.press('.ai-chat__picker')
-    const press = mockMenu.get(ai)
-    if (!press) throw new Error(`No ${ai} in the menu`)
-    press()
+    await this.press('.ai-chat-model-picker__trigger')
+    const dialog = document.querySelector('.ai-chat-model-picker')
+    const host = dialog?.querySelector<HTMLButtonElement>(`[data-host][aria-label="${ai}"]`)
+    if (!host) throw new Error(`No ${ai} in the picker`)
+    host.click()
+    const apply = dialog?.querySelector<HTMLButtonElement>('.mod-cta')
+    if (!apply) throw new Error('No Apply button')
+    apply.click()
     await settle()
   }
 
