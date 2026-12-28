@@ -287,16 +287,45 @@ test('showing a different chat does not treat the focused row as a selection', a
   expect(document.activeElement).not.toBe(pane.input)
 })
 
-test('selecting a past chat leaves focus on its row when the list stays visible', async () => {
+const remote = { id: 'far', host: 'claude', name: 'Far', startedAt: 1, updatedAt: 1, project: 'Course.md', outputs: [] } as const
+
+test('Enter on a chat from another computer focuses the list toggle when its row disappears', async () => {
+  pane.shared = [remote]
+  await showTemporaryList()
+  chooseRow('[data-elsewhere="far"]')
+  await settle()
+  expectChatOnly()
+  expect(pane.screen).toBe('elsewhere')
+  expect(document.activeElement).toBe(toggle())
+  toggle().click()
+  expect(styleOf('.ai-chat__list').display).toBe('flex')
+})
+
+test('opening and updating a chat from another computer leaves focus in another pane', async () => {
+  pane.shared = [remote]
+  await showTemporaryList()
+  const editor = document.body.createEl('textarea')
+  editor.focus()
+  await pane.view.openShared(remote.id)
+  expectChatOnly()
+  expect(document.activeElement).toBe(editor)
+  await pane.changeShared([{ ...remote, name: 'Updated', updatedAt: 2 }])
+  await settle(300)
+  expect(element('.ai-chat__body .ai-chat__name').textContent).toBe('Updated')
+  expect(document.activeElement).toBe(editor)
+})
+
+test.each(['[data-session="earlier"]', '[data-elsewhere="far"]'])('selecting %s leaves focus on its row when the list stays visible', async (selector) => {
+  pane.shared = [remote]
   await showTemporaryList()
   element('.ai-chat__open-tab-button').click()
   await settle()
   toggle().click()
   await settle()
-  chooseRow('[data-session="earlier"]')
+  chooseRow(selector)
   await settle()
   expect(styleOf('.ai-chat__list').display).toBe('flex')
-  expect(document.activeElement).toBe(element('[data-session="earlier"] .ai-chat__row-self'))
+  expect(document.activeElement).toBe(element(`${selector} .ai-chat__row-self`))
 })
 
 test('keeps narrow (< 640px) single-pane list/chat navigation and leaves onlyBot views untouched', async () => {
