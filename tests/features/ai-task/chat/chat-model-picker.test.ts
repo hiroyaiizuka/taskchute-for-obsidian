@@ -482,6 +482,21 @@ describe('ChatModelPicker (LEV-818)', () => {
     expect(again.configOptions.map((option) => option.currentValue)).toEqual(['opus', 'high', 'auto'])
   })
 
+  test('pressing the same model does not forget its last effort when the new effort is refused', async () => {
+    const { chat, client, clients, trigger } = await startChat()
+    chat.setWantedSettings({ model: 'opus', thought_level: 'high' })
+    await settle()
+    jest.spyOn(client, 'setConfigOption').mockRejectedValueOnce(new AcpRequestError(-32602, 'Denied'))
+    trigger.click()
+    press('[data-effort="low"]')
+    press('[data-model-id="opus"]')
+    await settle()
+    client.die()
+    chat.goOn('Continue')
+    await settle()
+    expect(clients[1].configOptions.map((option) => option.currentValue)).toEqual(['opus', 'high', 'auto'])
+  })
+
   test.each(['queued', 'bot'])('a stale saved model warns and continues the first prompt (%s)', async (kind) => {
     settings.aiTaskAgentDefaults = { claude: { modelId: 'retired', effort: 'automatic' } }
     holdNextSession = true
