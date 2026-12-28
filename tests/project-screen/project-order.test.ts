@@ -5,6 +5,8 @@ const pin = 'Projects/Pin.md'
 const a = 'Projects/A.md'
 const b = 'Projects/B.md'
 const remote = 'Other/Offline.md'
+const x = 'Projects/X.md'
+const y = 'Projects/Y.md'
 
 function stored() {
   const settings = { pinnedProjects: [pin, remote], projectOrder: [pin, b, remote, a], projectsFolder: 'Projects' }
@@ -23,6 +25,33 @@ test('a folder rename saves the moved paths and pins together just once', () => 
   expect(writes).toEqual([{
     pinnedProjects: ['New/Pin.md', remote],
     projectOrder: ['New/Pin.md', 'New/B.md', remote, 'New/A.md'],
+    projectsFolder: 'Projects',
+  }])
+})
+
+test.each([
+  { before: [b, x, y, a], after: [x, y, b] },
+  { before: [a, x, y, b], after: [b, x, y] },
+])('renaming A to deleted B keeps the slot of A in $before', ({ before, after }) => {
+  const { plugin, writes } = stored()
+  plugin.settings.pinnedProjects = []
+  plugin.settings.projectOrder = before
+  expect(syncPinnedProjectsOnDelete(plugin, b)).toBe(false)
+  expect(syncPinnedProjectsOnRename(plugin, 'Projects/Missing.md', b)).toBe(false)
+  expect(writes).toHaveLength(0)
+  expect(syncPinnedProjectsOnRename(plugin, a, b)).toBe(true)
+  expect(writes).toEqual([{ pinnedProjects: [], projectOrder: after, projectsFolder: 'Projects' }])
+})
+
+test('a folder rename replaces only matching stale destinations and keeps hidden paths and pins', () => {
+  const { plugin, writes } = stored()
+  const hidden = 'New/Hidden.md'
+  plugin.settings.projectOrder = ['New/A.md', remote, b, hidden, a, pin, 'New/B.md']
+  expect(syncPinnedProjectsOnRename(plugin, 'Projects', 'New')).toBe(true)
+  expect(syncPinnedProjectsOnRename(plugin, 'Projects', 'New')).toBe(false)
+  expect(writes).toEqual([{
+    pinnedProjects: ['New/Pin.md', remote],
+    projectOrder: [remote, 'New/B.md', hidden, 'New/A.md', 'New/Pin.md'],
     projectsFolder: 'Projects',
   }])
 })

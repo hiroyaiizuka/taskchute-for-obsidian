@@ -124,19 +124,18 @@ export function renamePinnedProject(
   const from = normalizePath(oldPath)
   const to = normalizePath(newPath)
   if (!from || !to || from === to) return null
-  let changed = false
-  const mapped = current.map((entry) => {
-    if (entry === from) {
-      changed = true
-      return to
+  const moved = new Map<string, string>()
+  for (const entry of current) {
+    if (entry === from || entry.startsWith(`${from}/`)) {
+      moved.set(entry, normalizePath(`${to}${entry.slice(from.length)}`))
     }
-    if (entry.startsWith(`${from}/`)) {
-      changed = true
-      return normalizePath(`${to}${entry.slice(from.length)}`)
-    }
-    return entry
-  })
-  return changed ? normalizePinnedProjects(mapped) : null
+  }
+  if (!moved.size) return null
+  // A deleted destination may still have a slot. Keep the source's position instead.
+  const destinations = new Set(moved.values())
+  return current
+    .filter((entry) => moved.has(entry) || !destinations.has(entry))
+    .map((entry) => moved.get(entry) ?? entry)
 }
 
 /** Removes a deleted file or folder from pinned paths; null when nothing matched. */
