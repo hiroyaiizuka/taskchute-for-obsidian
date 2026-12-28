@@ -179,6 +179,7 @@ function textField(
   area.value = unsaved ?? value
   if (unsaved !== undefined) showLatest()
   commitOnChange(area, area.value, (next) => handlers.setSection(key, next), {
+    immediate: true,
     onChangedElsewhere: showLatest,
     onSaved: () => hideLatestButton(area),
   })
@@ -197,14 +198,13 @@ function commitOnChange(
   el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
   initial: string,
   save: (value: string) => Promise<string | void>,
-  options: { event?: 'blur' | 'change'; required?: boolean; onChangedElsewhere?: () => void; onSaved?: () => void } = {},
+  options: { event?: 'blur' | 'change'; immediate?: boolean; required?: boolean; onChangedElsewhere?: () => void; onSaved?: () => void } = {},
 ): void {
   /** What the note has. */
   let saved = initial
   /** What the field last asked for. */
   let requested = initial
-  /** The note changed elsewhere: it no longer has `saved`. */
-  let isChangedElsewhere = false
+  let revision = 0
   let queue = Promise.resolve()
   el.addEventListener(options.event ?? 'blur', () => {
     const value = el.value
@@ -214,20 +214,22 @@ function commitOnChange(
       return
     }
     requested = value
-    queue = queue.then(async () => {
+    const current = ++revision
+    const commit = async () => {
       // A later change asked for another value: its own turn saves that.
-      if (requested !== value || (value === saved && !isChangedElsewhere)) return
+      if (!options.immediate && (requested !== value || value === saved)) return
       try {
-        saved = (await save(value)) ?? value
-        isChangedElsewhere = false
+        const result = await save(value)
+        if (options.immediate && current !== revision) return
+        saved = result ?? value
         if (requested === value && el.value === value) {
           requested = saved
           if (saved !== value) el.value = saved
         }
         options.onSaved?.()
       } catch (error) {
+        if (options.immediate && current !== revision) return
         if (options.onChangedElsewhere && error instanceof ChangedElsewhereError) {
-          isChangedElsewhere = true
           options.onChangedElsewhere()
           return
         }
@@ -236,6 +238,9 @@ function commitOnChange(
           el.value = saved
         }
       }
-    })
+    }
+    // Section edits register at blur and queue across panels in GoalsView.
+    if (options.immediate) void commit()
+    else queue = queue.then(commit)
   })
 }

@@ -18,6 +18,7 @@ import { aiPickerWithin, deferPickerRedraw, pickAiLaunch } from './AiLaunchPicke
 import { capturePickedReferences } from '../pickedReferences'
 import { notifyPickChanged } from '../pickedLaunchSupport'
 import { startGoalSession } from '../goalSession'
+import { GoalSectionEdits } from './GoalSectionEdits'
 import { renderGoalDetail } from './GoalDetailPanel'
 import { goalNoteCandidates } from '@/ui/task/aiTaskLinkCandidates'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
@@ -488,8 +489,7 @@ export class GoalsView extends ItemView {
     let pendingPath: string | undefined
     const saves = new Set<Promise<void>>()
     const sections = readGoalSections(content)
-    /** Fields whose unsaved text was given up: a save still on its way must not bring it back. */
-    const givenUp = new Set<GoalSectionKey>()
+    const edits = new Map<GoalSectionKey, GoalSectionEdits>()
     const sameGoal = () => token === this.renderToken && this.selectedPath === file.path
       && (file.path === path || file.path === pendingPath) && this.app.vault.getAbstractFileByPath(file.path) === file
     // Blur saves and a rename can still be in flight when the picker opens.
@@ -519,7 +519,11 @@ export class GoalsView extends ItemView {
         app: this.app,
         goal,
         sections,
-        unsaved: (key) => unsavedText(file, key)?.text,
+        unsaved: (key) => {
+          const draft = unsavedText(file, key)
+          edits.set(key, GoalSectionEdits.open(file, key, draft?.shown ?? sections[key]))
+          return draft?.text
+        },
         parents: goalNoteCandidates(
           goals,
           repository
@@ -551,19 +555,24 @@ export class GoalsView extends ItemView {
         },
         setDue: (due) => saveDetail(() => repository.setDue(file, due)),
         setSection: async (key, value) => {
-          if (givenUp.has(key)) return sections[key]
+          const field = edits.get(key)!
           const previous = unsavedText(file, key)
-          const shown = previous?.shown ?? sections[key]
-          // The detail panel can be reopened before vault.process finishes.
-          const draft = { text: value, shown }
+          const draft = { text: value, get shown() { return field.shown } }
           keepUnsavedText(file, key, draft)
           try {
-            await saveDetail(async () => {
-              sections[key] = value === shown
-                ? readGoalSections(await this.app.vault.cachedRead(file))[key]
-                : await this.writeSection(file, key, value, shown)
+            await field.run(() => saveDetail(async () => {
+              if (unsavedText(file, key) !== draft) return
+              if (value === field.shown) {
+                sections[key] = readGoalSections(await this.app.vault.cachedRead(file))[key]
+                // Only advance the comparison if this panel will actually show the read.
+                const area = detail.querySelector<HTMLTextAreaElement>(`[data-section="${key}"]`)
+                if (sameGoal() && unsavedText(file, key) === draft && area?.value === value) field.shown = sections[key]
+              } else {
+                const written = await this.writeSection(file, key, value, field.shown)
+                if (written !== undefined) field.shown = sections[key] = written
+              }
               if (unsavedText(file, key) === draft) dropUnsavedText(file, key)
-            }, (error) => (error instanceof ChangedElsewhereError ? changedElsewhereText() : null))
+            }, (error) => (error instanceof ChangedElsewhereError ? changedElsewhereText() : null)))
           } catch (error) {
             if (!(error instanceof ChangedElsewhereError) && unsavedText(file, key) === draft) {
               // saveDetail already reported the failure. Keep the newest text on a retry.
@@ -575,7 +584,6 @@ export class GoalsView extends ItemView {
           return sections[key]
         },
         showLatest: (key) => {
-          givenUp.add(key)
           dropUnsavedText(file, key)
           this.refresh(true)
         },
@@ -622,10 +630,10 @@ export class GoalsView extends ItemView {
   }
 
   /** Resolves to the section as the note has it now. Throws when it is no longer the `shown` one. */
-  private async writeSection(file: TFile, key: GoalSectionKey, value: string, shown: string): Promise<string> {
+  private async writeSection(file: TFile, key: GoalSectionKey, value: string, shown: string): Promise<string | undefined> {
     const heading = goalTemplateHeadings()[key]
     const draft = unsavedText(file, key)
-    let written = ''
+    let written: string | undefined
     await this.app.vault.process(file, (content) => {
       if (this.app.vault.getAbstractFileByPath(file.path) !== file) throw new Error('Goal changed')
       if (unsavedText(file, key) !== draft) return content
