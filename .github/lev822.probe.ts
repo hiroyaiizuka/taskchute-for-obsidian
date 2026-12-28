@@ -53,7 +53,7 @@ for(const kind of ["click","paint","day","held-open"]){
       if(kind==="held-open"){
         await expect.poll(()=>page.evaluate(id=>(window.app.plugins.plugins[id] as any).settings.projectCommentsEnabled,PLUGIN_ID)).toBe(true)
         for(let j=0;j<7;j++)await toggle.click()
-        await expect.poll(()=>page.evaluate(id=>(window.app.plugins.plugins[id] as any).settings.projectCommentsEnabled,PLUGIN_ID)).toBe(false)
+        await expect.poll(()=>page.evaluate(id=>(window.app.plugins.plugins[id] as any).settings.projectCommentsEnabled,PLUGIN_ID)).toBe(base ? undefined : false)
         break
       }
       if(kind==="paint"){
@@ -87,21 +87,23 @@ test.describe("check relaunch",()=>{
       const snapshot=(s:string)=>obsidian.consoleLines.push("TRACE822 "+s+" errors="+obsidian.errors.length+" app="+fs.readFileSync(app,"utf8").slice(0,200))
       snapshot("open")
       const firstErrors=obsidian.errors
+      const base=process.env.LEV822_REVISION==="base"
       for (const restart of [false,true]){
         if(restart){
           const active=await page.evaluate(()=>navigator.userActivation.hasBeenActive)
           snapshot("pre-quit "+active)
           await obsidian.reopen()
           snapshot("reopened old-errors="+firstErrors.length)
+          snapshot("error types "+obsidian.errors.map(x=>x.includes("beforeunload")?"beforeunload":x.split("\n")[0].slice(0,100)).join(" "))
         }
         const p=obsidian.page
-        await expect.poll(()=>p.evaluate(id=>(window.app.plugins.plugins[id] as any).settings.projectCommentsEnabled,PLUGIN_ID)).toBe(false)
+        await expect.poll(()=>p.evaluate(id=>(window.app.plugins.plugins[id] as any).settings.projectCommentsEnabled,PLUGIN_ID)).toBe(base ? undefined : false)
         await openTaskChute(p)
         await p.locator(".taskchute-view-root .drawer-toggle").click()
         await p.locator('.taskchute-view-root .navigation-nav-item[data-section="projects"]').click()
         await p.locator(".project-board-card",{hasText:"One"}).click()
         await expect(p.locator(".project-screen__title")).toHaveText("📁 One")
-        await expect(p.locator(".project-screen-frame > .taskchute-day-comments-button")).toHaveJSProperty("hidden",true)
+        await expect(p.locator(".project-screen-frame > .taskchute-day-comments-button")).toHaveJSProperty("hidden",!base)
         if(!restart && kind==="check-switch"){
           const pop=p.context().waitForEvent("page",{timeout:3500})
           await p.evaluate(id=>{window.app.setting.open();window.app.setting.openTabById(id)},PLUGIN_ID)
@@ -119,7 +121,8 @@ test.describe("check relaunch",()=>{
           await expect(p.locator(".project-screen__title")).toHaveCount(0)
         }
         snapshot("after project "+restart)
-        expect(JSON.parse(fs.readFileSync(path.join(vaultDir,data),"utf8"))).toEqual(previous)
+        expect(fs.readFileSync(path.join(vaultDir,data),"utf8")).toBe(JSON.stringify(previous))
+        snapshot("data and note match "+(fs.readFileSync(path.join(vaultDir,note),"utf8")==="---\nstatus: todo\n---\n"))
         expect(JSON.parse(fs.readFileSync(app,"utf8")).nativeMenus).toBe(false)
       }
     })
