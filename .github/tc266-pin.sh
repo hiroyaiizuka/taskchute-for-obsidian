@@ -9,7 +9,8 @@ stage=integration
 base=5b4cbebff9ef32ae7df50e613bd31f65f943b010
 pr=369e04a231b2944d87372a20aad13b9ce9a71c9e
 old=d4b5497707b1baca0027521d8e4e7c93fc990918
-test "$(git rev-parse HEAD^)" = "$base"
+test "$(git rev-parse HEAD^)" = 075e5a6ce244071476b2c75b4a31f374e92cad63
+test "$(git rev-parse HEAD^^)" = "$base"
 git diff --quiet "$base" HEAD -- . ':(exclude).github/tc266-pin.ts' ':(exclude).github/tc266-pin.sh' ':(exclude).github/workflows/tc266-pin.yml'
 test "$(git merge-base "$base" "$pr")" = "$old"
 tree="$(git merge-tree --write-tree "$base" "$pr")"

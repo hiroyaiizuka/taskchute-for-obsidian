@@ -34,6 +34,25 @@ const seedVault = {
 function record(stage: string, checks: Record<string,boolean | number>) {
   fs.appendFileSync(process.env.TC266_PROOF!, JSON.stringify({stage, ...checks}) + "\n")
 }
+function folderDiagnostics() {
+  let failed = false
+  return {
+    sample(lines: string[]) {
+      const counts: Record<string, number> = { ambiguousErrors: 0 }
+      for (const line of lines) {
+        if (!line.includes("AmbiguousFolderError")) continue
+        const kind = /^\[(warning|log|info|debug|error|pageerror)\]/.exec(line)?.[1] ?? "other"
+        counts[kind] = (counts[kind] ?? 0) + 1
+        counts.ambiguousErrors++
+      }
+      if (counts.ambiguousErrors !== 0) failed = true
+      return counts
+    },
+    finish() {
+      if (failed) throw new Error("Expected zero AmbiguousFolderError lines at every stage")
+    },
+  }
+}
 const rows = (page: Page) => page.locator(".bot-view:visible .bot-view__row[data-project]")
 const cards = (page: Page) => page.locator(".bot-view:visible .project-screen__card")
 async function open(page: Page) {
@@ -76,6 +95,7 @@ test("tc266 pin retention with pending folders", async ({home}, info) => {
     },
   }
   const s = await launchObsidian(options)
+  const diagnostics = folderDiagnostics()
   const read = (file: string) => fs.readFileSync(path.join(s.vaultDir, file), "utf8")
   const prepare = async () => {
     await s.page.setViewportSize({width:1440, height:900})
@@ -110,11 +130,11 @@ test("tc266 pin retention with pending folders", async ({home}, info) => {
       inventory: dirs.every(dir => same(fs.readdirSync(path.join(s.vaultDir,dir)).sort(),
         Object.keys(notes).filter(file => path.dirname(file) === dir).map(file => path.basename(file)).sort())),
       watched: watches.length, writes, exceptions: s.errors.length,
-      ambiguousErrors: s.consoleLines.filter(line => line.includes("AmbiguousFolderError")).length,
+      ...diagnostics.sample(s.consoleLines),
       visibleProjects: await rows(s.page).count(), visibleCards: await cards(s.page).count(),
     }
     record(stage,checks)
-    expect(checks).toMatchObject({settings:true,destinations:true,originalBytes:true,inventory:true,watched:6,writes:0,exceptions:0,ambiguousErrors:0})
+    expect(checks).toMatchObject({settings:true,destinations:true,originalBytes:true,inventory:true,watched:6,writes:0,exceptions:0})
   }
   try {
     await prepare()
@@ -172,7 +192,8 @@ test("tc266 pin retention with pending folders", async ({home}, info) => {
   } finally {
     await s.close()
     for (const watch of watches) watch.close()
-    record("closed",{writes,exceptions:s.errors.length})
+    record("closed",{writes,exceptions:s.errors.length,...diagnostics.sample(s.consoleLines)})
     expect([writes,s.errors.length]).toEqual([0,0])
   }
+  diagnostics.finish()
 })
