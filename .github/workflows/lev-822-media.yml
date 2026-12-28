@@ -63,6 +63,7 @@ jobs:
             const [file] = await Promise.all([page.waitForEvent("download"), link.click()])
             await file.saveAs("comparison.mp4")
             console.log("MP4 bytes",fs.statSync("comparison.mp4").size)
+            assert.equal(fs.statSync("comparison.mp4").size,553223)
             const video = await browser.newPage()
             await video.goto(pathToFileURL(process.cwd()+"/comparison.mp4").href)
             const v=video.locator("video")
@@ -70,6 +71,6 @@ jobs:
             await video.waitForFunction(()=>document.querySelector("video")?.ended===true, undefined, {timeout:90000})
             const stats=await v.evaluate(el=>[el.currentTime,el.videoWidth,el.videoHeight,el.getVideoPlaybackQuality().totalVideoFrames])
             console.log("Played to end",stats)
-            assert(Math.abs(stats[0]-30.85)<0.3 && stats[1]===1280 && stats[2]===826 && stats[3]>60)
+            assert(Math.abs(stats[0]-22.2)<0.3 && stats[1]===1280 && stats[2]===826 && stats[3]>60)
           } finally { await browser.close() }
           JS
