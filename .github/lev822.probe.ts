@@ -53,7 +53,7 @@ for(const kind of ["click","paint","day","held-open"]){
       if(kind==="held-open"){
         await expect.poll(()=>page.evaluate(id=>(window.app.plugins.plugins[id] as any).settings.projectCommentsEnabled,PLUGIN_ID)).toBe(true)
         for(let j=0;j<7;j++)await toggle.click()
-        await expect.poll(()=>page.evaluate(id=>(window.app.plugins.plugins[id] as any).settings.projectCommentsEnabled,PLUGIN_ID)).toBe(base ? undefined : false)
+        await expect.poll(()=>page.evaluate(id=>(window.app.plugins.plugins[id] as any).settings.projectCommentsEnabled,PLUGIN_ID)).toBe(false)
         break
       }
       if(kind==="paint"){
@@ -92,12 +92,13 @@ test.describe("check relaunch",()=>{
         if(restart){
           const active=await page.evaluate(()=>navigator.userActivation.hasBeenActive)
           snapshot("pre-quit "+active)
+          snapshot("navigation-ms "+await page.evaluate(()=>Math.round(performance.now())))
           await obsidian.reopen()
           snapshot("reopened old-errors="+firstErrors.length)
           snapshot("error types "+obsidian.errors.map(x=>x.includes("beforeunload")?"beforeunload":x.split("\n")[0].slice(0,100)).join(" "))
         }
         const p=obsidian.page
-        await expect.poll(()=>p.evaluate(id=>(window.app.plugins.plugins[id] as any).settings.projectCommentsEnabled,PLUGIN_ID)).toBe(base ? undefined : false)
+        await expect.poll(()=>p.evaluate(id=>(window.app.plugins.plugins[id] as any).settings.defaultReminderMinutes,PLUGIN_ID)).toBe(37)
         await openTaskChute(p)
         await p.locator(".taskchute-view-root .drawer-toggle").click()
         await p.locator('.taskchute-view-root .navigation-nav-item[data-section="projects"]').click()

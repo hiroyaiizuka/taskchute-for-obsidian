@@ -52,7 +52,7 @@ jobs:
           }
           run_selected 6 specs/app/load-plugin.spec.ts
           result=0
-          for revision in base head; do
+          for revision in head base base head; do
             echo "$revision" >> evidence/probe.txt
             export LEV822_REVISION="$revision"
             if [ "$revision" = base ]; then
@@ -60,7 +60,7 @@ jobs:
             else
               unset TASKCHUTE_E2E_PLUGIN_DIR
             fi
-            run_selected 12 specs/projects/lev822.probe.spec.ts -g "check relaunch unchanged" --repeat-each=12 || result=1
+            run_selected 8 specs/projects/lev822.probe.spec.ts -g "check relaunch unchanged" --repeat-each=8 || result=1
           done
           exit "$result"
       - uses: actions/upload-artifact@v7
