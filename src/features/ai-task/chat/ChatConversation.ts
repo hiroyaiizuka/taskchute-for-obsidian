@@ -207,9 +207,9 @@ export class ChatConversation {
   /** What the user can choose: not the mode, where it may only answer. */
   get options(): readonly SessionConfigOption[] {
     if (this.deps.isReplyOnly) return this.options_.filter(({ category }) => category !== 'mode')
-    // The picker suppresses a repeat of the displayed value, even while restoring a different mode.
-    const restoring = this.phase_.kind === 'opening' && !this.isBlank
-    const mode = this.openingMode?.value ?? (restoring ? this.wantedSettings.mode : undefined)
+    // The picker suppresses a repeat of the displayed value while the requested mode is being applied.
+    const opening = this.phase_.kind === 'opening' || (this.phase_.kind === 'signIn' && this.phase_.state === 'checking')
+    const mode = this.openingMode?.value ?? (opening ? this.wantedSettings.mode : undefined)
     if (!mode) return this.options_
     return this.options_.map((option) => {
       if (option.category !== 'mode' || option.type !== 'select' || option === MANUAL_MODE_OPTION) return option

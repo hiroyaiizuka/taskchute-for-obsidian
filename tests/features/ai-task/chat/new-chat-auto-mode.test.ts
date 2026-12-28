@@ -94,6 +94,8 @@ function initialOptionsFor(host: AiTaskHost): SessionConfigOption[] | undefined 
 }
 
 interface AcpPeerOptions {
+  signIn?: { ready: boolean }
+  firstConfig?: 'hold' | 'refuse'
   askPermissionOnPrompt?: boolean
   replyText?: string
   startInAuto?: boolean
@@ -126,6 +128,8 @@ class FakeAcpPeer {
   }
 
   constructor(readonly host: AiTaskHost, private readonly config: AcpPeerOptions) {
+    this.holdNextConfig = config.firstConfig === 'hold'
+    this.rejectNextConfig = config.firstConfig === 'refuse'
     this.options = initialOptionsFor(host)
     if (config.effort) this.options?.push(select('thought_level', 'low', { low: 'Low', high: 'High' }))
     const mode = this.options?.find((option) => option.category === 'mode')
@@ -174,7 +178,17 @@ class FakeAcpPeer {
       }
       switch (method) {
         case 'initialize':
+          if (this.config.signIn) return opened({ id, result: {
+            protocolVersion: 1, agentCapabilities: { loadSession: true, auth: { status: true } },
+            authMethods: [{ id: 'mock', name: 'Mock sign in' }],
+          } })
           return opened({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
+        case 'auth/status':
+          return this.send({ id, result: { state: this.config.signIn?.ready ? 'authenticated' : 'unauthenticated' } })
+        case 'authenticate':
+          if (!this.config.signIn) throw new Error('Unexpected sign-in')
+          this.config.signIn.ready = true
+          return this.send({ id, result: {} })
         case 'session/new':
         case 'session/load':
           this.opened.push(method)
@@ -548,9 +562,13 @@ async function openAutoTask(loadInAuto: boolean, interrupt = false) {
   return { view, chat: manager.getConversation(run.id)!, peers }
 }
 
-function pickMode(view: ChatView, value: string): void {
+function openModePicker(view: ChatView): void {
   const buttons = view.contentEl.querySelectorAll<HTMLButtonElement>('.ai-chat__picker')
   Array.from(buttons).find((button) => button.textContent?.startsWith('Mode:'))!.click()
+}
+
+function pickMode(view: ChatView, value: string): void {
+  openModePicker(view)
   mockMenu.get(value)!()
 }
 
@@ -558,6 +576,66 @@ async function drawPickers(view: ChatView): Promise<void> {
   await settle()
   while (view['drawTimer'] !== undefined) await jest.advanceTimersToNextTimerAsync()
 }
+
+describe.each([false, true])('new Claude chat (signIn=%s)', (signIn) => {
+  test.each(['before reply', 'same menu after reply', 'fresh menu after reply'])(
+    'sends the first message in Manual picked %s', async (when) => {
+      const { chat, view, peers } = await openChat('claude', 'right sidebar + menu', {
+        firstConfig: 'hold', signIn: signIn ? { ready: false } : undefined,
+      })
+      if (signIn) {
+        expect(chat.phase).toMatchObject({ kind: 'signIn', state: 'choosing' })
+        view.contentEl.querySelector<HTMLButtonElement>('.is-sign-in .ai-chat__card-buttons button.mod-cta')!.click()
+        await drawPickers(view)
+        expect(peers).toHaveLength(2)
+      }
+      const peer = peers[peers.length - 1]
+      expect(chat.phase).toMatchObject(signIn ? { kind: 'signIn', state: 'checking' } : { kind: 'opening' })
+      expect(peer.opened).toEqual(['session/new'])
+      expect(peer.setConfigCalls).toEqual([{ configId: 'mode', value: 'auto' }])
+      const auto = peer.releaseConfig
+      const pending = pickerLabels(view)
+      if (when === 'fresh menu after reply') {
+        auto()
+        await drawPickers(view)
+      }
+      openModePicker(view)
+      const manual = mockMenu.get('Manual')!
+      if (when === 'same menu after reply') {
+        auto()
+        await drawPickers(view)
+      }
+      peer.holdNextConfig = when === 'before reply'
+      manual()
+      await drawPickers(view)
+      view.contentEl.querySelector<HTMLButtonElement>('.ai-chat__send')!.click()
+      await drawPickers(view)
+      if (when === 'before reply') {
+        expect(peer.prompts).toEqual([])
+        auto()
+        await drawPickers(view)
+        expect(peer.prompts).toEqual([])
+        peer.releaseConfig()
+        await drawPickers(view)
+      }
+      expect(peer.prompts).toEqual([{ mode: 'default', prompt: [{ type: 'text', text: 'Draft' }] }])
+      expect(peer.setConfigCalls).toEqual([{ configId: 'mode', value: 'auto' }, { configId: 'mode', value: 'default' }])
+      if (when !== 'fresh menu after reply') expect(pending).toContain('Mode: Auto')
+      expect(pickerLabels(view)).toContain('Mode: Manual')
+      expect(noticeTexts(chat)).toEqual([])
+    },
+  )
+})
+
+test('new Claude chat shows the actual mode when Auto is refused', async () => {
+  const { view, peer, chat } = await openChat('claude', 'right sidebar + menu', { firstConfig: 'refuse' })
+  expect(peer.setConfigCalls).toEqual([{ configId: 'mode', value: 'auto' }])
+  peer.releaseRejection()
+  await drawPickers(view)
+  expect(peer.mode).toBe('default')
+  expect(pickerLabels(view)).toContain('Mode: Manual')
+  expect(noticeTexts(chat)).toEqual([chatNoticeText('claude', { missing: 'mode' })])
+})
 
 const manualContinue = [{ mode: 'default', prompt: [{ type: 'text', text: 'Continue' }] }]
 
