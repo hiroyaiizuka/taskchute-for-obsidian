@@ -38,14 +38,15 @@ type ModeReport = Promise<string | null | undefined>
 
 interface OpeningMode {
   value: string
+  /** A later Plan can still refer to this one when its refusal arrives. */
+  refusedPlan?: { previous?: OpeningMode }
   explicit?: boolean
   requested?: boolean
   result?: Promise<void | { error: unknown }>
   reports?: ModeReport[]
 }
 
-interface ModeChange {
-  value: string
+interface ModeChange extends OpeningMode {
   outcome?: 'confirmed' | 'refused'
   /** A later choice can arrive before a refused Plan has finished checking earlier writes. */
   beforePlan?: ModeChange[]
@@ -690,7 +691,7 @@ export class ChatConversation {
       value, previous, sendFrom: previousPick?.sendFrom, reports, conflict: false,
     }
     const restriction = this.canRetryMode(value)
-    if (previousPick?.beforePlan && (!restriction || (value === 'plan' && !previousRestriction))) {
+    if (previousPick?.beforePlan && (!restriction || value === 'plan')) {
       pick.beforePlan = [...previousPick.beforePlan, previousPick]
     } else if (value === 'plan' && !previousRestriction && this.pendingModeWrites.size) {
       pick.beforePlan = [...this.pendingModeWrites]
@@ -710,7 +711,10 @@ export class ChatConversation {
       this.pendingModeWrites.delete(pick)
       // A refused Plan must not discard a pending Manual choice. A disconnect still needs a Plan retry.
       const refused = error instanceof AcpRequestError
-      if (refused && this.openingMode === pick && value === 'plan') this.openingMode = previousRestriction
+      if (refused && value === 'plan') {
+        pick.refusedPlan = { previous: previousRestriction }
+        while (this.openingMode?.refusedPlan) this.openingMode = this.openingMode.refusedPlan.previous
+      }
       if (refused) pick.outcome = 'refused'
       if (this.changingMode !== pick) return
       const priorWrites = refused ? pick.beforePlan : undefined
@@ -1096,7 +1100,8 @@ export class ChatConversation {
     this.modeUnconfirmed = true
     this.openingMode = undefined
     delete this.wantedSettings.mode
-    if (this.unsent) this.deferShown(this.unsent, true)
+    // Once prompt has started, only its own result can decide whether to offer a resend.
+    if (this.unsent && this.unsent !== this.given) this.deferShown(this.unsent, true)
     this.holdQueue()
   }
 
@@ -1343,7 +1348,7 @@ export class ChatConversation {
       if (this.client !== client) return
       // Preparing attachments or instructions can yield to another permission choice.
       if (this.changingMode || this.modeUnconfirmed || this.steered.isHeld) {
-        this.deferShown(draft, this.modeUnconfirmed || !!this.steered.isHeld)
+        if (this.unsent === draft) this.deferShown(draft, this.modeUnconfirmed || !!this.steered.isHeld)
         this.setPhase({ kind: 'idle' })
         return
       }

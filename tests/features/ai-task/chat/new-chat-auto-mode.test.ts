@@ -1038,6 +1038,58 @@ describe('permission recovery after a connection change', () => {
     },
   )
 
+  test.each(['auto first', 'first Plan refused first', 'slash repeat', 'late Auto'])(
+    'restores Auto after both Plan requests are refused (%s)', async (order) => {
+      const slash = order === 'slash repeat'
+      if (slash) setObsidianLanguage('ja')
+      const { chat, peer, peers, view } = await openChat('claude', 'right sidebar + menu', { holdReopen: 'session/load' })
+      await chat.setOption('mode', 'bypassPermissions')
+      chat.send({ text: 'Work', attachments: [] })
+      await settle()
+      peer.delayNextMode = true
+      void chat.setOption('mode', 'auto')
+      const refuse = (mode: string) => {
+        peer.rejectNextConfig = true
+        void chat.setOption('mode', mode)
+        return peer.releaseRejection
+      }
+      const first = refuse('plan')
+      const edits = slash ? undefined : refuse('edits')
+      peer.rejectNextConfig = true
+      if (slash) await chooseModeWithSlash(view, '計画')
+      else void chat.setOption('mode', 'plan')
+      const second = peer.releaseRejection
+      expect(peer.setConfigCalls.slice(2).map(({ value }) => value))
+        .toEqual(slash ? ['auto', 'plan', 'plan'] : ['auto', 'plan', 'edits', 'plan'])
+      chat.send({ text: 'Waiting', attachments: [] })
+      peer.applyMode()
+      const replies = order === 'first Plan refused first' ? [first, second] : [second, first]
+      if (edits) replies.push(edits)
+      if (order === 'late Auto') replies.push(peer.releaseConfig)
+      else replies.unshift(peer.releaseConfig)
+      for (const reply of replies) {
+        reply()
+        await settle()
+      }
+      expect(peer.mode).toBe('auto')
+      expect(chat.queue).toMatchObject([{ text: 'Waiting', isHeld: true }])
+      peer.disconnect()
+      await settle()
+      chat.goOn('Continue')
+      await settle()
+      const next = peers[1]
+      next['config'].askPermissionOnPrompt = false
+      next.releaseOpening()
+      await settle()
+      expect(next.setConfigCalls.map(({ value }) => value)).toEqual(['auto'])
+      const auto = (text: string) => ({ ...manual(text), mode: 'auto' })
+      expect(next.prompts).toEqual([auto('Continue')])
+      chat.sendQueued()
+      await settle()
+      expect(next.prompts).toEqual([auto('Continue'), auto('Waiting')])
+    },
+  )
+
   test.each(['edits first', 'Plan first', 'auth', 'changed mode', 'removed choice'])(
     'keeps the previous mode only after two explicit refusals (%s)', async (order) => {
       const signIn = { ready: true }
@@ -1240,6 +1292,71 @@ describe('permission recovery after a connection change', () => {
     expect(peers[1].prompts).toEqual([{ mode: 'auto', prompt: [{ type: 'text', text: 'Continue' }] }])
     expect(peers[1].receivedModels).toEqual(['opus'])
   })
+
+  test.each(['completed', 'same text', 'preparing', 'login reply', 'refused'])(
+    'keeps delivery separate from a setting sign-in request (%s)', async (route) => {
+      const signIn = { ready: true }
+      const { chat, peer, peers, manager } = await openChat('claude', 'right sidebar + menu', { signIn })
+      const preparing = route === 'preparing'
+      const login = route === 'login reply'
+      const repeated = route === 'same text'
+      let release!: () => void
+      if (preparing) {
+        const wait = new Promise<void>((resolve) => { release = resolve })
+        const prepare = chat['toPrompt'].bind(chat)
+        chat['toPrompt'] = async (...args) => {
+          await wait
+          return prepare(...args)
+        }
+      }
+      await chat.setOption('mode', 'bypassPermissions')
+      const draft = { text: 'Work', attachments: [] }
+      chat.send(draft)
+      await settle()
+      const first = { ...manual('Work'), mode: 'bypassPermissions' }
+      expect(peer.prompts).toEqual(preparing ? [] : [first])
+      peer.holdNextConfig = true
+      void chat.setOption('mode', 'auto')
+      peer.rejectNextConfig = true
+      void chat.setOption('mode', 'plan')
+      const refusePlan = peer.releaseRejection
+      peer.rejectNextConfig = true
+      void chat.setOption('mode', 'edits')
+      if (repeated) chat.send({ ...draft })
+      peer.releaseConfig()
+      await settle()
+      refusePlan()
+      await settle()
+      peer.requireConfigSignIn = route !== 'refused'
+      peer.releaseRejection()
+      await settle()
+      if (login) peer['config'].replyText = 'Please run /login'
+      if (preparing) release()
+      else chat.answer(chat.items.find((item) => item.kind === 'permission')!.id, 'allow')
+      await settle()
+      peer['config'].askPermissionOnPrompt = false
+      if (login) {
+        if (chat.phase.kind !== 'signIn') throw new Error('Expected sign-in')
+        peer['config'].replyText = undefined
+        await chat.signIn(chat.phase.methods[0])
+        await settle()
+        expect(noticeTexts(chat)).toContain('Delivery unconfirmed. Check the history before resending.')
+      }
+      const held = preparing || repeated || login
+      expect(chat.queue).toMatchObject(held ? [{ text: 'Work', isHeld: true }] : [])
+      expect(chat.items.filter((item) => item.kind === 'user')).toHaveLength(1)
+      const next = peers[peers.length - 1]
+      next['config'].askPermissionOnPrompt = false
+      await chat.setOption('mode', 'default')
+      const original = preparing || login ? [] : [first]
+      expect(next.prompts).toEqual(original)
+      chat.sendQueued()
+      await settle()
+      expect(next.prompts).toEqual(held ? [...original, manual('Work')] : original)
+      const recorded = manager.getRuns()[0].events.flatMap((event) => event.kind === 'user-text' ? [event.text] : [])
+      expect(recorded).toEqual(repeated ? ['Work', 'Work'] : ['Work'])
+    },
+  )
 
   test.each(['auth error', 'login reply'])('a skipped Continue cannot replace a later draft after %s', async (reason) => {
     const signIn = { ready: true }
