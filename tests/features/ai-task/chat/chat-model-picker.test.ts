@@ -3,12 +3,13 @@ import type { App, WorkspaceLeaf } from 'obsidian'
 import { AcpAuthRequiredError } from '@/features/ai-task/acp/AcpClient'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
+import { chatLaunchSettings } from '@/features/ai-task/chat/chatLaunchSettings'
 import { AI_MODEL_CATALOG_STORAGE_KEY, AiModelCatalog } from '@/features/ai-task/models/AiModelCatalog'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import type { AiRunRecord, AiTaskHost } from '@/features/ai-task/types'
 import { ChatView, type ChatViewHost } from '@/features/ai-task/ui/chat/ChatView'
 import type { TaskChuteSettings } from '@/types'
-import { fakeConversation, type FakeAcpClient } from './fakeAcpClient'
+import { fakeConversation, READY, type FakeAcpClient } from './fakeAcpClient'
 
 jest.mock('obsidian', () => ({
   ...jest.requireActual<typeof import('./chatPane')>('./chatPane').fakeObsidian(jest.requireActual('../../../../__mocks__/obsidian.js')),
@@ -47,6 +48,8 @@ describe('ChatModelPicker (LEV-818)', () => {
   let listeners: Set<(record: AiRunRecord, change: string) => void>
   let made: number
   let holdNextSession: boolean
+  let taskArgs: string[] | undefined
+  let waitingFor: 'signIn' | 'setup' | undefined
   let nextConfigOptions: ((host: AiTaskHost) => SessionConfigOption[]) | null
   let view: ChatView | null
 
@@ -135,7 +138,11 @@ describe('ChatModelPicker (LEV-818)', () => {
       const optionsForHost = (nextConfigOptions ?? defaultOptionsFor)(host)
       const { chat, clients } = fakeConversation({
         host,
+        settings: taskArgs && chatLaunchSettings(host, taskArgs),
+        checkSetup: async () => waitingFor === 'setup' ? [] : READY,
         setUp: (client) => {
+          if (waitingFor === 'signIn') client.auth = 'unauthenticated'
+          if (waitingFor === 'setup') client.failStart = new Error('Install first')
           client.newSession = async () => {
             if (gate) await gate
             client.configOptions = optionsForHost
@@ -161,7 +168,7 @@ describe('ChatModelPicker (LEV-818)', () => {
         host,
         mode: 'chat',
         status: 'running',
-        taskPath: '',
+        taskPath: taskArgs ? 'task.md' : '',
         taskName: '',
         events: [],
         startedAt: made,
@@ -234,6 +241,8 @@ describe('ChatModelPicker (LEV-818)', () => {
     listeners = new Set()
     made = 0
     holdNextSession = false
+    taskArgs = undefined
+    waitingFor = undefined
     nextConfigOptions = null
     view = null
     jest.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(900)
@@ -337,6 +346,141 @@ describe('ChatModelPicker (LEV-818)', () => {
   }
 
   const press = (selector: string) => pickerDialog()!.querySelector<HTMLButtonElement>(selector)!.click()
+
+  const openTask = async (...args: string[]) => {
+    taskArgs = args
+    const pane = await openView()
+    const run = await manager.startAgentSession({ host: 'claude', prompt: 'Task' })
+    pane.openRun(run.id)
+    await settle()
+    const trigger = pane.contentEl.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!
+    return { ...runs.get(run.id)!, trigger }
+  }
+
+  test.each([false, true])('only an explicit XHigh blocks sending when the new model drops it (pressed=%s)', async (pressed) => {
+    settings.aiTaskDefaultHost = 'codex'
+    nextConfigOptions = (agent) => [
+      defaultOptionsFor(agent)[0],
+      selectOption('effort', 'thought_level', 'xhigh', [{ value: 'xhigh', name: 'Extra high' }]),
+    ]
+    const { trigger, client, chat, calls } = await startChat()
+    const set = client.setConfigOption.bind(client)
+    client.setConfigOption = async (id, value) => {
+      if (id === 'model') client.configOptions = defaultOptionsFor('codex')
+      await set(id, value)
+    }
+    trigger.click()
+    if (pressed) press('[data-effort="xhigh"]')
+    press('[data-model-id="gpt-5.6-terra"]')
+    chat.send({ text: 'Ask', attachments: [] })
+    await settle()
+    if (pressed) {
+      expect(client.prompts).toHaveLength(0)
+      expect(chat.queue).toMatchObject([{ text: 'Ask', isHeld: true }])
+      trigger.click()
+      press('[data-effort="high"]')
+      press('.mod-cta')
+      await settle()
+      expect(client.prompts).toHaveLength(0)
+      chat.sendQueued()
+      await settle()
+    } else expect(chat.items.filter((item) => item.kind === 'notice')).toEqual([])
+    expect(calls).toEqual(['newSession:run-1', 'setConfig:model=gpt-5.6-terra', ...(pressed ? ['setConfig:thought_level=high'] : []), 'prompt:Ask'])
+  })
+
+  test.each(['switch', 'switch-high', 'direct-high', 'switch-high-denied'])('a stale saved model falls back independently of the chosen effort (%s)', async (action) => {
+    const direct = action === 'direct-high'
+    settings.aiTaskAgentDefaults = { codex: { modelId: 'retired', effort: 'automatic' } }
+    if (direct) settings.aiTaskDefaultHost = 'codex'
+    holdNextSession = true
+    const { trigger } = await startChat()
+    trigger.click()
+    if (!direct) press('[data-host="codex"]')
+    if (action !== 'switch') press('[data-effort="high"]')
+    press('.mod-cta')
+    await settle()
+    const { chat, clients, releaseSession } = runs.get(direct ? 'run-1' : 'run-2')!
+    const request = jest.spyOn(clients[0], 'setConfigOption').mockRejectedValueOnce(new AcpRequestError(-32602, 'Retired'))
+    const denied = action === 'switch-high-denied'
+    if (denied) request.mockRejectedValueOnce(new AcpRequestError(-32602, 'Denied'))
+    chat.send({ text: 'Ask', attachments: [] })
+    releaseSession?.()
+    await settle()
+    expect(request.mock.calls).toEqual([['model', 'retired'], ...(action === 'switch' ? [] : [['thought_level', 'high']])])
+    expect(chat.items).toContainEqual(expect.objectContaining({ kind: 'notice', text: 'missing model' }))
+    expect(clients[0].prompts).toHaveLength(denied ? 0 : 1)
+    if (denied) expect(chat.queue).toMatchObject([{ text: 'Ask', isHeld: true }])
+  })
+
+  test.each(['saved-model-only', 'switch-saved', 'task-model-only', 'saved-explicit-max'])('unavailable Max only blocks a fresh explicit pick (%s)', async (action) => {
+    holdNextSession = true
+    const task = action === 'task-model-only'
+    const switching = action === 'switch-saved'
+    const explicit = action === 'saved-explicit-max'
+    if (!task) settings.aiTaskAgentDefaults = { claude: { modelId: 'opus', effort: 'max' } }
+    if (switching) settings.aiTaskDefaultHost = 'codex'
+    const { trigger } = task ? await openTask('--model=opus', '--effort=max') : await startChat()
+    trigger.click()
+    if (switching) press('[data-host="claude"]')
+    if (explicit) press('[data-effort="max"]')
+    press(switching || explicit ? '.mod-cta' : '[data-model-id="sonnet"]')
+    await settle()
+    const { chat, clients, releaseSession } = runs.get(switching ? 'run-2' : 'run-1')!
+    if (!task) chat.send({ text: 'Ask', attachments: [] })
+    releaseSession?.()
+    await settle()
+    expect(clients[0].configOptions[0].currentValue).toBe(switching || explicit ? 'opus' : 'sonnet')
+    expect(clients[0].prompts).toHaveLength(explicit ? 0 : 1)
+    expect(chat.items).toContainEqual(expect.objectContaining({ kind: 'notice', text: explicit ? 'effortUnavailable' : 'missing thought_level' }))
+  })
+
+  test.each(['signIn', 'setup', 'opening'] as const)('effort alone preserves the task model while waiting for %s', async (phase) => {
+    if (phase === 'opening') holdNextSession = true
+    else waitingFor = phase
+    const { chat, calls, releaseSession, trigger } = await openTask('--model=opus')
+    expect(chat.phase.kind).toBe(phase)
+    const title = trigger.textContent
+    trigger.click()
+    press('[data-effort="high"]')
+    press('.mod-cta')
+    waitingFor = undefined
+    if (phase === 'signIn') await chat.recheckSignIn()
+    else if (phase === 'setup') await chat.recheckSetup()
+    else releaseSession?.()
+    await settle()
+    expect(calls).toEqual(['newSession:run-1', 'setConfig:model=opus', 'setConfig:thought_level=high', 'prompt:Task'])
+    expect(title).toContain('Claude Opus')
+  })
+
+  test('choosing the default model before signing in clears the task model', async () => {
+    waitingFor = 'signIn'
+    const { chat, calls, trigger } = await openTask('--model=opus')
+    trigger.click()
+    press('[data-model-id=""]')
+    waitingFor = undefined
+    await chat.recheckSignIn()
+    await settle()
+    expect(calls).toEqual(['newSession:run-1', 'prompt:Task'])
+  })
+
+  test('a refused pick after interruption restores the accepted settings and keeps the message held', async () => {
+    const { chat, client, clients, trigger } = await startChat()
+    chat.setWantedSettings({ model: 'opus', thought_level: 'high' })
+    await settle()
+    client.die()
+    await settle()
+    trigger.click()
+    press('[data-model-id="sonnet"]')
+    chat.send({ text: 'Wait', attachments: [] })
+    chat.goOn('Continue')
+    await Promise.resolve() // resolveLaunch creates the replacement client before start finishes.
+    const again = clients[1]
+    jest.spyOn(again, 'setConfigOption').mockRejectedValueOnce(new AcpRequestError(-32602, 'Denied'))
+    await settle()
+    expect(again.prompts).toHaveLength(0)
+    expect(chat.queue).toMatchObject([{ text: 'Wait', isHeld: true }])
+    expect(again.configOptions.map((option) => option.currentValue)).toEqual(['opus', 'high', 'auto'])
+  })
 
   test.each(['queued', 'bot'])('a stale saved model warns and continues the first prompt (%s)', async (kind) => {
     settings.aiTaskAgentDefaults = { claude: { modelId: 'retired', effort: 'automatic' } }
