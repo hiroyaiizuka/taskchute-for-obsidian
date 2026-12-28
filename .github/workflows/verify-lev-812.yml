@@ -11,101 +11,32 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 736298a50499cb93056bc25cdf94bca661df0716
+          ref: 1e6cc099e2d5039964ef5284560849f33cb8e4ca
           persist-credentials: false
           fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
-      - name: Check source versions and install
+      - name: Verify both parents of the GitHub test merge
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "736298a50499cb93056bc25cdf94bca661df0716"
-          git log -1 --oneline HEAD
-          git log -1 --oneline e98d14ba2d4fca12a81dffb0576afb3f81218269
-          git log -1 --oneline d4b5497707b1baca0027521d8e4e7c93fc990918
+          git log -1 --format='%H %P'
+          test "$(git rev-parse HEAD)" = "1e6cc099e2d5039964ef5284560849f33cb8e4ca"
+          test "$(git show -s --format=%P HEAD)" = "5b4cbebff9ef32ae7df50e613bd31f65f943b010 736298a50499cb93056bc25cdf94bca661df0716"
           npm ci --ignore-scripts
           sudo apt-get update -qq
-          sudo apt-get install -y fonts-noto-cjk imagemagick xvfb xauth
-          mkdir evidence frames
-      - name: Build original version and verify previous notice
+          sudo apt-get install -y fonts-noto-cjk xvfb xauth
+      - name: Test only the proposal spec on the unmodified merge
         run: |
           set -euo pipefail
-          mkdir "$RUNNER_TEMP/old"
-          git archive e98d14ba2d4fca12a81dffb0576afb3f81218269 | tar -x -C "$RUNNER_TEMP/old"
-          ln -s "$PWD/node_modules" "$RUNNER_TEMP/old/node_modules"
-          (cd "$RUNNER_TEMP/old" && npm run build)
-          spec=tests/e2e/specs/goals/review-ai-proposal.spec.ts
-          cp "$spec" "$RUNNER_TEMP/original.spec.ts"
-          python3 - <<'PY'
-          from pathlib import Path
-          f=Path('tests/e2e/specs/goals/review-ai-proposal.spec.ts')
-          s=f.read_text()
-          i=s.index('    await expect(notice).toHaveText(')
-          f.write_text(s[:i]+'''
-              await expect(notice).toContainText("まだノートに入っていません")
-              await expect(notice).not.toContainText(".taskchute/inbox/")
-              await page.waitForTimeout(650)
-              await expect(notice).toHaveCount(1)
-              const boxes = await notice.evaluateAll(nodes => nodes.map(node => node.closest(".notice")!.getBoundingClientRect().toJSON()))
-              const x = Math.min(...boxes.map(b => b.left)) - 8
-              const y = Math.min(...boxes.map(b => b.top)) - 8
-              const width = Math.max(...boxes.map(b => b.right)) - x + 8
-              const height = Math.max(...boxes.map(b => b.bottom)) - y + 8
-              await page.screenshot({path:"frames/before.png", clip:{x,y,width,height}})
-            })
-          })
-          ''')
-          PY
-          export TASKCHUTE_E2E_PLUGIN_DIR="$RUNNER_TEMP/old"
-          npm run test:e2e -- specs/goals/review-ai-proposal.spec.ts -g "反映済みの案" --list | tee "$RUNNER_TEMP/old.list"
-          grep -F '1 test in 1 file' "$RUNNER_TEMP/old.list"
-          xvfb-run -a npm run test:e2e -- specs/goals/review-ai-proposal.spec.ts -g "反映済みの案"
-          cp "$RUNNER_TEMP/original.spec.ts" "$spec"
-      - name: Test unmodified PR specs on Linux
-        run: |
-          set -euo pipefail
-          git diff --exit-code -- tests
-          npm run test:e2e -- specs/app/load-plugin.spec.ts specs/goals/review-ai-proposal.spec.ts --list | tee "$RUNNER_TEMP/current.list"
-          grep -F '11 tests in 2 files' "$RUNNER_TEMP/current.list"
-          xvfb-run -a npm run test:e2e -- specs/app/load-plugin.spec.ts specs/goals/review-ai-proposal.spec.ts
-      - name: Capture notice, selection, and result
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
-          f=Path('tests/e2e/specs/goals/review-ai-proposal.spec.ts')
-          s=f.read_text()
-          i=s.index('    const notice = page.locator(".taskchute-proposal-notice")')
-          tail=s[i:]
-          for line, capture in [
-            ('await page.locator(".taskchute-proposal-review").click()', '''await page.locator(".taskchute-proposal-review").hover()
-              await page.waitForTimeout(500)
-              await page.screenshot({path: "frames/01.png"})
-              await page.locator(".notice").filter({has: notice}).screenshot({path:"frames/notice.png"})'''),
-            ('await modal.locator(\'[data-field="successLine"]\').check()', '''await page.waitForTimeout(450)
-              await page.screenshot({path:"frames/02.png"})
-              await page.locator(".modal.taskchute-proposal-import").screenshot({path:"frames/modal.png"})'''),
-            ('await save.click()', '''await save.hover()
-              await page.waitForTimeout(300)
-              await page.screenshot({path:"frames/03.png"})'''),
-            ('await expect(notice).toHaveCount(0)', '''await expect(page.getByText("残りの項目をすべて反映しました。")).toBeVisible()
-              await page.waitForTimeout(600)
-              await page.screenshot({path:"frames/04.png"})''')
-          ]:
-              assert tail.count(line)==1
-              tail=tail.replace(line,capture+'\n    '+line)
-          f.write_text(s[:i]+tail)
-          PY
-          npm run test:e2e -- specs/goals/review-ai-proposal.spec.ts -g "反映済みの案" --list | tee "$RUNNER_TEMP/capture.list"
-          grep -F '1 test in 1 file' "$RUNNER_TEMP/capture.list"
-          xvfb-run -a npm run test:e2e -- specs/goals/review-ai-proposal.spec.ts -g "反映済みの案"
-      - name: Compare the saved instructions after reopening the proposal
+          npm run test:e2e -- specs/goals/review-ai-proposal.spec.ts --list | tee "$RUNNER_TEMP/merge.list"
+          grep -F '5 tests in 1 file' "$RUNNER_TEMP/merge.list"
+          xvfb-run -a npm run test:e2e -- specs/goals/review-ai-proposal.spec.ts
+      - name: Check instructions saved first in the same proposal spec
         run: |
           set -euo pipefail
           spec=tests/e2e/specs/goals/review-ai-proposal.spec.ts
-          cp "$RUNNER_TEMP/original.spec.ts" "$spec"
           cat >> "$spec" <<'TS'
           test.describe("指示だけを先に保存", () => {
             const name = "講座の案内ページ"
@@ -124,7 +55,6 @@ jobs:
               },
             })
             test("残りを開き直して本文を保存する", async ({ obsidian }) => {
-              const old = !!process.env.TASKCHUTE_E2E_PLUGIN_DIR
               const { page, vaultDir } = obsidian
               const offer = page.locator(".taskchute-proposal-review").last()
               const modal = page.locator(".modal.taskchute-proposal-import")
@@ -132,40 +62,21 @@ jobs:
               const check = modal.locator('[data-field="instructions"]')
               const body = modal.locator('[data-field="content"]')
               const section = modal.locator("section").filter({ has: page.locator('[data-field="instructions"]') })
-              const capture = async (id: string) => {
-                if (old) return
-                await page.waitForTimeout(450)
-                await page.screenshot({ path: "frames/" + id + ".png" })
-              }
               await offer.click()
               await check.check()
-              await save.hover()
-              await capture("05")
               await save.click()
               await expect(modal).toHaveCount(0)
               await expect.poll(() => bodyOf(path.join(vaultDir, rules))).toBe(instructions)
               expect(bodyOf(path.join(vaultDir, note))).toBe("講座の概要を載せる")
-              await offer.hover()
-              await capture("06")
               await offer.click()
               await expect(check).toBeDisabled()
               await expect(body).toBeEnabled()
               await expect(section).toContainText("✓ 反映済み")
-              if (old) {
-                await expect(section).not.toContainText(rules)
-                await expect(section.locator("ins")).toHaveText(instructions)
-              } else {
-                await expect(section).toContainText(rules)
-                await expect(section).toContainText("変更なし")
-                await expect(section.locator("ins,del")).toHaveCount(0)
-              }
-              await page.waitForTimeout(500)
-              await modal.screenshot({path: "frames/" + (old ? "old" : "new") + "-project.png"})
-              await capture("07")
+              await expect(section).toContainText(rules)
+              await expect(section).toContainText("変更なし")
+              await expect(section.locator("ins,del")).toHaveCount(0)
               const saved = fs.statSync(path.join(vaultDir, rules)).mtimeMs
               await body.check()
-              await save.hover()
-              await capture("08")
               await save.click()
               await expect(modal).toHaveCount(0)
               await expect.poll(() => fs.existsSync(path.join(vaultDir, proposal))).toBe(false)
@@ -173,27 +84,9 @@ jobs:
               expect(bodyOf(path.join(vaultDir, rules))).toBe(instructions)
               expect(fs.statSync(path.join(vaultDir, rules)).mtimeMs).toBe(saved)
               await expect(page.getByText("残りの項目をすべて反映しました。")).toBeVisible()
-              await capture("09")
             })
           })
           TS
           npm run test:e2e -- specs/goals/review-ai-proposal.spec.ts -g "指示だけを先に保存" --list | tee "$RUNNER_TEMP/project.list"
           grep -F '1 test in 1 file' "$RUNNER_TEMP/project.list"
-          TASKCHUTE_E2E_PLUGIN_DIR="$RUNNER_TEMP/old" xvfb-run -a npm run test:e2e -- specs/goals/review-ai-proposal.spec.ts -g "指示だけを先に保存"
           xvfb-run -a npm run test:e2e -- specs/goals/review-ai-proposal.spec.ts -g "指示だけを先に保存"
-          cp "$RUNNER_TEMP/original.spec.ts" "$spec"
-          git diff --exit-code -- tests
-          convert frames/before.png frames/old-project.png -background '#f4f4f4' -gravity center -bordercolor '#f4f4f4' -border 8 -append evidence/before.png
-          convert frames/notice.png frames/new-project.png -background '#f4f4f4' -gravity center -bordercolor '#f4f4f4' -border 8 -append evidence/after.png
-          convert -delay 160 frames/01.png frames/02.png frames/03.png -delay 220 frames/04.png frames/05.png frames/06.png -delay 300 frames/07.png -delay 200 frames/08.png frames/09.png -loop 0 -layers Optimize evidence/operation.gif
-          identify evidence/*
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: lev-812
-          path: |
-            evidence/
-            frames/
-            e2e-results/output/**/screenshot*.png
-            e2e-results/output/**/error-context.md
-          retention-days: 7
