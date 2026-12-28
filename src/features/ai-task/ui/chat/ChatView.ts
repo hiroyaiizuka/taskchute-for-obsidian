@@ -1243,9 +1243,11 @@ export class ChatView extends ItemView {
         }
         // The other empty chat is of no use any more, unless something was sent in it since.
         const empty = new Set(this.unsentRuns().map(({ id }) => id))
+        // Until the project's instructions arrive, its input has no run id yet.
+        const panes = this.onlyBot ? [this] : [...openViews].filter((view) => !view.onlyBot && view.manager === manager)
         for (const { id, host, origin } of unsent) {
-          if (this.paneTabs.some((tab) => tab.kind === 'chat' && tab.local?.starting && tab.host === host &&
-            tab.origin?.project === origin?.project && tab.origin?.bot === origin?.bot)) continue
+          if (panes.some((pane) => pane.paneTabs.some((tab) => tab.kind === 'chat' && tab.local?.starting && tab.host === host &&
+            tab.origin?.project === origin?.project && tab.origin?.bot === origin?.bot))) continue
           const tab = this.chatTabOf(id)
           if ((starting && tab === this.chatTab) || tab?.draft || !empty.has(id) || isShownElsewhere(id, this) || isHalfWritten(id)) continue
           manager.stopRun(id)

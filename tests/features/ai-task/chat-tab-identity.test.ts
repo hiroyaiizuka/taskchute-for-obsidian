@@ -81,6 +81,75 @@ describe('reopening sidebar inputs', () => {
     expect(world.processes[1].isNew).toBe(true)
     expect(world.manager!.getRun(again.shown)?.origin).toMatchObject(origin)
   })
+
+  test('a delayed project launch after first input keeps both panes and drafts', async () => {
+    const first = world.pane!
+    first.view.openNew({ project: COURSE })
+    await world.pass(400)
+    const input = first.input!
+    world.holding = 'write'
+    const draft = write(world, first)!.wrote
+    input.setSelectionRange(1, 3)
+    await world.pass(400)
+    world.holding = null
+    expect(world.waits.map(({ what, during }) => [what, during])).toEqual([['instructions', 'write']])
+    expect(first.shown).toMatch(/^new:/u)
+    expect(world.processes).toHaveLength(1)
+    const project = world.manager!.getRuns()[0]
+    expect(project.origin?.project).toBe(COURSE)
+    const stop = jest.spyOn(world.manager!, 'stopRun')
+    world.openPane()
+    await world.pass(400)
+    const other = world.pane!
+    other.view.openNew({ host: 'codex' })
+    const second = write(world, other)!.wrote
+    await world.pass(400)
+    const shown = other.shown
+    const otherInput = other.input!
+    otherInput.setSelectionRange(2, 4)
+    expect(world.manager!.getRun(shown)?.host).toBe('codex')
+    expect(stop).not.toHaveBeenCalledWith(project.id)
+    world.waits.shift()!.answer(true)
+    await world.pass(400)
+    expect(first.shown).toBe(project.id)
+    expect(first.input).toBe(input)
+    expect(first.input?.value).toBe(draft)
+    expect([input.selectionStart, input.selectionEnd]).toEqual([1, 3])
+    expect(other.shown).toBe(shown)
+    expect(other.input).toBe(otherInput)
+    expect(other.input?.value).toBe(second)
+    expect([otherInput.selectionStart, otherInput.selectionEnd]).toEqual([2, 4])
+    expect(world.processes.map(({ isAlive, sent }) => [isAlive, sent])).toEqual([[true, []], [true, []]])
+  })
+
+  test.each(['another project', 'another manager'])('a pending launch does not protect an unused run of %s', async (which) => {
+    const other = which === 'another manager' ? new World() : world
+    const first = world.pane!
+    first.view.openNew({ project: COURSE })
+    await world.pass(400)
+    world.holding = 'write'
+    expect(write(world, first)).not.toBeNull()
+    await world.pass(400)
+    world.holding = null
+    expect(world.waits).toHaveLength(1)
+    const manager = other.manager!
+    const unused = await manager.startAgentSession({
+      host: 'claude', cwd: '/vault', name: '', prompt: '', project: other === world ? 'Other.md' : COURSE,
+    })
+    const stop = jest.spyOn(manager, 'stopRun')
+    other.openPane()
+    try {
+      await other.pass(400)
+      other.pane!.view.openNew({ host: 'codex' })
+      expect(write(other, other.pane!)).not.toBeNull()
+      await other.pass(400)
+      expect(stop.mock.calls.map(([id]) => id)).toEqual([unused.id])
+    } finally {
+      world.waits.shift()!.answer(true)
+      await world.pass(400)
+      other.closePane()
+    }
+  })
 })
 
 test.each(['another tab', 'another AI', 'another Bot', 'mixed text', 'another tab on second write'] as const)('rule 6 still catches %s', async (fault) => {
