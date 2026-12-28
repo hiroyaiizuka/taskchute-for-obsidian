@@ -1,6 +1,6 @@
 import { readFileSync } from 'fs'
 import { resolve } from 'path'
-import { ChatPane, settle } from './chatPane'
+import { ChatPane, past, settle } from './chatPane'
 import { closeMenu, forgetElements, itemsOfMenu, resized } from '../chatTabs/fakeObsidian'
 
 jest.mock('obsidian', () =>
@@ -150,6 +150,25 @@ test('starts at 240px, widens on leftward drag, clamps to min 180px and conversa
   for (const key of BOT_KEYS) expect(pane.view.app.loadLocalStorage(key)).toBeNull()
 })
 
+test.each(['drag', 'ArrowLeft'])('%s at the width limit preserves the wider saved list', (action) => {
+  setWidth(1000)
+  dragHandle(handle(), 760, 500)
+  expect(pane.view.app.loadLocalStorage(LIST_WIDTH_KEY)).toBe(500)
+  setWidth(700)
+  expect(listWidth()).toBe('380px')
+  if (action === 'drag') dragHandle(handle(), 320, 280)
+  else handle().dispatchEvent(new KeyboardEvent('keydown', { key: action }))
+  expect(listWidth()).toBe('380px')
+  setWidth(1000)
+  expect([listWidth(), pane.view.app.loadLocalStorage(LIST_WIDTH_KEY)]).toEqual(['500px', 500])
+
+  setWidth(700)
+  dragHandle(handle(), 320, 340)
+  setWidth(1000)
+  expect(listWidth()).toBe('360px')
+  expect(pane.view.app.loadLocalStorage(LIST_WIDTH_KEY)).toBe(360)
+})
+
 test('remembers width and closed state across ChatView reopen and allows starting a new chat with + while closed', async () => {
   await startChat()
   dragHandle(handle(), 520, 448)
@@ -219,6 +238,53 @@ test.each([760, 0])('Open AI chats at %ipx reveals the list when wide and preser
   element('.ai-chat__open-tab-button').click()
   await settle()
   expectChatOnly()
+})
+
+async function showTemporaryList(): Promise<void> {
+  pane.addRun('report')
+  const { history } = pane.manager!.getSessionHistory()!
+  history.page = () => Promise.resolve({ items: [{ ...past('earlier'), updatedAt: Date.now(), archived: false }], nextCursor: null })
+  await startChat()
+  toggle().click()
+  pane.view.showList('all')
+  await settle()
+  expectListOnly()
+}
+
+function chooseRow(selector: string): void {
+  const row = element(`${selector} .ai-chat__row-self`)
+  row.focus()
+  expect(document.activeElement).toBe(row)
+  row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+}
+
+test.each(['[data-run="report"]', '[data-session="earlier"]'])('Enter on %s moves focus to the chat when the list disappears', async (selector) => {
+  await showTemporaryList()
+  chooseRow(selector)
+  await settle()
+  expectChatOnly()
+  expect(document.activeElement?.tagName).toBe('TEXTAREA')
+  expect(document.activeElement).toBe(pane.input)
+})
+
+test('opening a past chat leaves focus in the pane chosen while it was loading', async () => {
+  await showTemporaryList()
+  const finish = pane.waits.hold('earlier')
+  chooseRow('[data-session="earlier"]')
+  const editor = document.body.createEl('textarea')
+  editor.focus()
+  await finish()
+  expectChatOnly()
+  expect(document.activeElement).toBe(editor)
+})
+
+test('showing a different chat does not treat the focused row as a selection', async () => {
+  await showTemporaryList()
+  element('[data-session="earlier"] .ai-chat__row-self').focus()
+  pane.view.openRun('report')
+  await settle()
+  expectChatOnly()
+  expect(document.activeElement).not.toBe(pane.input)
 })
 
 test('keeps narrow (< 640px) single-pane list/chat navigation and leaves onlyBot views untouched', async () => {
