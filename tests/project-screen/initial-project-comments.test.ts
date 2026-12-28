@@ -6,13 +6,16 @@ const task = '## Log\n- [[2026-12-18]]\n    - 11:00 Meeting\n        - 11:02 Rea
 const cleanup: (() => void)[] = []
 afterEach(() => cleanup.splice(0).forEach(remove => remove()))
 
-function vault(notes: Record<string, string | Error>, folder = 'Projects') {
+function vault(
+  notes: Record<string, string | Error>,
+  folder: string | null = 'Projects',
+  settings: { dayCommentsEnabled: boolean; projectCommentsEnabled?: boolean } = { dayCommentsEnabled: true },
+) {
   const cachedRead = jest.fn(async ({ path }: { path: string }) => {
     const note = notes[path]
     if (note instanceof Error) throw note
     return note
   })
-  const settings = { dayCommentsEnabled: true, projectCommentsEnabled: undefined as boolean | undefined }
   const saved: typeof settings[] = []
   const plugin = {
     settings,
@@ -50,12 +53,45 @@ test('task comments, instructions and notes outside the folder do not count', as
   expect(saved).toEqual([])
 })
 
-test('never searches the entire vault when the folder is the root', async () => {
-  const { plugin, start, saved, cachedRead } = vault({ 'Other/B.md': post }, '/')
+test.each(['', '/'])('never searches the entire vault for folder "%s"', async (folder) => {
+  const { plugin, start, saved, cachedRead } = vault({ 'Other/B.md': post }, folder)
   await start()
   expect(plugin.settings.projectCommentsEnabled).toBe(false)
   expect(saved).toEqual([])
   expect(cachedRead).not.toHaveBeenCalled()
+})
+
+test('an undecided folder leaves comments unset across a day setting save until the next start', async () => {
+  const notes = { 'Projects/A.md': post }
+  const held = vault(notes, null)
+  const changed = await held.start()
+  expect(held.plugin.settings.projectCommentsEnabled).toBeUndefined()
+  expect(changed).toBe(false)
+  expect(held.cachedRead).not.toHaveBeenCalled()
+  expect(held.saved).toEqual([])
+
+  held.plugin.settings.dayCommentsEnabled = false
+  await held.plugin.saveSettings()
+  expect(held.saved).toStrictEqual([{ dayCommentsEnabled: false }])
+
+  const next = vault(notes, 'Projects', { ...held.saved[0] })
+  await next.start()
+  expect(next.cachedRead).toHaveBeenCalledTimes(1)
+  expect(next.saved).toEqual([{ dayCommentsEnabled: false, projectCommentsEnabled: true }])
+})
+
+test.each([false, true])('a manual choice of %s while the folder is undecided survives restart', async (enabled) => {
+  const notes = { 'Projects/A.md': post }
+  const held = vault(notes, null)
+  await held.start()
+  held.plugin.settings.projectCommentsEnabled = enabled
+  await held.plugin.saveSettings()
+
+  const next = vault(notes, 'Projects', { ...held.saved[0] })
+  expect(await next.start()).toBe(false)
+  expect(next.plugin.settings.projectCommentsEnabled).toBe(enabled)
+  expect(next.cachedRead).not.toHaveBeenCalled()
+  expect(next.saved).toEqual([])
 })
 
 test('an unreadable project leaves the decision for the next start', async () => {

@@ -4,9 +4,11 @@ import { ProjectBoardService } from '@/services/projects/ProjectBoardService'
 import { readProjectComments } from './projectNoteComments'
 
 /** Only a post on a project, not one on its tasks, shows prior use. */
-async function hasProjectComments(plugin: TaskChutePluginLike): Promise<boolean> {
+async function hasProjectComments(plugin: TaskChutePluginLike): Promise<boolean | null> {
   const folder = plugin.pathManager.getProjectFolderPath()
-  if (!folder || /^[./\s]*$/u.test(folder)) return false
+  // An undecided folder may contain posts. Retry on the next start.
+  if (folder === null) return null
+  if (/^[./\s]*$/u.test(folder)) return false
 
   let readFailed = false
   for (const project of new ProjectBoardService(plugin).listProjectFiles()) {
@@ -33,6 +35,7 @@ export function createProjectCommentsInitializer(plugin: TaskChutePluginLike & P
     const { settings } = plugin
     if (settings.projectCommentsEnabled !== undefined) return false
     const enabled = await hasProjectComments(plugin)
+    if (enabled === null) return false
     // The user may have changed the switch while a note was being read.
     if (!canSave() || settings.projectCommentsEnabled !== undefined) return false
     settings.projectCommentsEnabled = enabled
