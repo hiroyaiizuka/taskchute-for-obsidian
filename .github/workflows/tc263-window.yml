@@ -1,0 +1,125 @@
+name: TC263 command center and TC266 deferred folder choice
+on:
+  push:
+    branches: [verify/tc263-window]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - name: Pin the inputs, build five copies, isolate instrumentation
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          release=b8bc1b86249082d6ac30df5f7a5da053d486dd98
+          fixed=e0b1e9dd48bc87a60065f155ea67fee2dcf00903
+          posts=5b1b3230a9d7f3f1929da1bbd33902c07a81676e
+          old=56e1397dbe90a1f9bd9ecf46af8be2b79dfd4168
+          before=2780f172cc49801528b5a3bc994f48fe32ea7eca
+          after=0d72049d2d358b92ef556bbd0f5c22cf206e0946
+          synced=$before
+          head=$after
+          trial=$fixed
+          originalBase=$old
+          old=$posts
+          guard=$fixed
+          test "$(git rev-parse "$before^1")" = "$posts"
+          test "$(git rev-parse "$before^2")" = "$release"
+          test "$(git merge-base "$release" "$after")" = "$release"
+          git diff --exit-code "$before" "$after" -- . ':(exclude)src/app/bootstrap.ts' ':(exclude)src/features/project/services/initialProjectComments.ts' ':(exclude)tests/project-screen/initial-project-comments.test.ts'
+          test "$(git rev-parse refs/remotes/origin/release/3.2.0)" = "$release"
+          test "$(git rev-parse refs/remotes/origin/hiroyaiizuka/tc266-folder-exit)" = "$fixed"
+          test "$(git rev-parse refs/remotes/origin/hiroyaiizuka/lev-822-project-comments)" = "$after"
+          test "$(git merge-base "$release" "$fixed")" = "$release"
+          test "$(git merge-base "$release" "$posts")" = "$originalBase"
+          git diff --exit-code "$release" HEAD -- . ':(exclude).github'
+          git diff --exit-code "$release" "$fixed" -- . ':(exclude)src/services/PathService.ts' ':(exclude)tests/settings/storage-paths.test.ts'
+          mkdir -p tmp evidence
+          git rev-parse HEAD "$release" "$fixed" "$originalBase" "$posts" "$before" "$after" > evidence/versions.txt
+          cc -std=gnu11 -Wall -Wextra -O2 .github/tc263.posts.c -o tmp/observe
+          node --check .github/tc263.trace.js
+          node --check .github/tc263.control.js
+          node --check .github/tc263.survive.js
+          patch="$PWD/.github/tc263.pageshow.patch"
+          test "$(git apply --numstat "$patch" | cut -f3)" = src/services/PathService.ts
+          for version in guard trial old synced head; do
+            dir="$RUNNER_TEMP/$version"
+            mkdir "$dir"
+            git archive "${!version}" | tar -x -C "$dir"
+            if [[ "$version" = trial ]]; then
+              (cd "$dir" && git apply --check "$patch" && git apply "$patch" && git apply --reverse --check "$patch")
+            fi
+            ln -s "$PWD/node_modules" "$dir/node_modules"
+            (cd "$dir" && npm run build)
+            sha256sum "$dir/src/services/PathService.ts" | cut -d' ' -f1 >> evidence/versions.txt
+            if [[ "$version" != trial && "$version" != guard ]]; then continue; fi
+            modes=(held next)
+            if [[ "$version" = trial ]]; then modes+=(direct-heldKey timer-heldKey direct-reclick timer-reclick); fi
+            for mode in "${modes[@]}"; do
+              dst="$dir-$mode"
+              mkdir "$dst"
+              cp "$dir"/{main.js,manifest.json,styles.css} "$dst/"
+              cat .github/tc263.trace.js >> "$dst/main.js"
+              printf '\n;globalThis.tc263Mode="%s"\n' "$mode" >> "$dst/main.js"
+              if [[ "$mode" = held || "$mode" = next ]]; then
+                cat .github/tc263.survive.js >> "$dst/main.js"
+              else
+                cat .github/tc263.control.js >> "$dst/main.js"
+              fi
+            done
+          done
+          for spec in window survive controlled; do
+            cp ".github/tc263.$spec.ts" "tests/e2e/specs/settings/tc263-$spec.spec.ts"
+          done
+          sed -e 's/return launch(options)$/return launchOnce(options)/' -e 's/return process.platform === "darwin" ? \["--use-mock-keychain"\] : \[\]/return ["--use-mock-keychain"]/' tests/e2e/obsidian/launch.ts > tests/e2e/obsidian/tc263-launch.ts
+          grep -Fq 'return launchOnce(options)' tests/e2e/obsidian/tc263-launch.ts
+          grep -Fq 'return ["--use-mock-keychain"]' tests/e2e/obsidian/tc263-launch.ts
+          cat > tmp/isolate.sh <<'SHELL'
+          real_home="$HOME"
+          unset ZDOTDIR HISTFILE XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          export HOME="$(mktemp -d)"
+          export USERPROFILE="$HOME"
+          node -e 'const h = require("os").homedir(); if(h !== process.env.HOME || h === process.argv[1] || process.platform !== "linux") process.exit(1)' "$real_home"
+          SHELL
+      - name: Thirty-two single attempts, each in its own home and vault
+        shell: bash
+        env:
+          TZ: Asia/Tokyo
+          TASKCHUTE_E2E_SKIP_BUILD: '1'
+        run: |
+          set -euo pipefail
+          command -v xvfb-run
+          command -v xauth
+          source tmp/isolate.sh
+          export TCROOT="$RUNNER_TEMP"
+          args=(specs/settings/tc263-window.spec.ts specs/settings/tc263-survive.spec.ts specs/settings/tc263-controlled.spec.ts --workers=1 --retries=0 --reporter=list)
+          list="$(nice -n 15 npm run test:e2e -- "${args[@]}" --list)"
+          echo "$list"
+          grep -q '^Total: 32 tests in 3 files' <<< "$list"
+          for version in old synced head; do
+            for mode in original1 original2 original3 posted today escape; do grep -q "window comparison $version-$mode$" <<< "$list"; done
+          done
+          for version in guard trial; do
+            for mode in normal late both renamed manual; do grep -q "surviving window $version-$mode$" <<< "$list"; done
+          done
+          for mode in direct-heldKey timer-heldKey direct-reclick timer-reclick; do
+            grep -q "controlled exit trial-$mode$" <<< "$list"
+          done
+          xvfb-run -a -s "-screen 0 1600x1000x24" nice -n 15 npm run test:e2e -- "${args[@]}"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tc263-window
+          path: evidence/
+          retention-days: 7

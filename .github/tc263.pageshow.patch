@@ -1,0 +1,19 @@
+--- a/src/services/PathService.ts
++++ b/src/services/PathService.ts
+@@ -22,15 +22,11 @@
+     // A reload can tear down this window while the folder check is awaiting I/O.
+     // Leave the names dirty. The next window can discover them from the vault.
+     plugin.registerDomEvent(window, 'beforeunload', () => { this.leaving = true; }, true);
+-    // A canceled close may not fire pageshow. Resume on real input in this
+-    // window too, never on a timer that might run before pagehide.
++    // An input can still reach the old window while it is closing.
+     const resume = () => {
+       if (!this.leaving || this.disposed) return;
+       this.leaving = false;
+       if (this.unsavedFolderNames) this.scheduleFlush();
+     };
+-    const onInput = (event: Event) => { if (event.isTrusted) resume(); };
+     plugin.registerDomEvent(window, 'pageshow', resume);
+-    plugin.registerDomEvent(window, 'pointerdown', onInput, true);
+-    plugin.registerDomEvent(window, 'keydown', onInput, true);
+   }
