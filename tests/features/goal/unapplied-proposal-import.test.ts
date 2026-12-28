@@ -118,7 +118,8 @@ describe.each(['ja', 'en'] as const)('before saving (%s)', locale => {
     expect(s.adapter.remove).not.toHaveBeenCalled()
     expect(s.notify).toHaveBeenCalledTimes(1)
     const notice = s.notify.mock.calls[0][0] as DocumentFragment
-    expect(notice.querySelector('.taskchute-proposal-notice')?.textContent).toBe((locale === 'ja' ? ja : en) + '\n' + path)
+    expect(notice.querySelector('.taskchute-proposal-notice')?.textContent).toBe(locale === 'ja' ? ja : en)
+    expect(notice.textContent).not.toContain('.taskchute')
     expect(notice.querySelector('button')).toBeTruthy()
   })
 })

@@ -1,4 +1,4 @@
-import type { App, PluginManifest, Stat } from 'obsidian'
+import { TFile, type App, type PluginManifest, type Stat } from 'obsidian'
 import TaskChutePlusPlugin from '@/main'
 import { watchUnappliedProposals } from '@/features/goal/proposal/UnappliedProposalWatcher'
 import { PROPOSAL_INBOX_FOLDER as inbox, watchProposal } from '@/features/goal/proposal/ProposalInbox'
@@ -36,7 +36,7 @@ const tick = (ms = 30_000) => jest.advanceTimersByTimeAsync(ms)
 function fixture() {
   const files = new Map<string, string>()
   const now = Date.now()
-  const notes = [{ basename: 'Launch', path: 'Goals/Team/Launch.md', stat: { mtime: now - 1 } }]
+  const notes = [Object.assign(new TFile(), { basename: 'Launch', path: 'Goals/Team/Launch.md', stat: { mtime: now - 1 } })]
   const mutate = jest.fn()
   const adapter = {
     exists: jest.fn(async (file: string) => file === inbox || files.has(file)),
@@ -50,14 +50,15 @@ function fixture() {
     app: {
       vault: {
         adapter,
-        getAbstractFileByPath: jest.fn((folder: string) => ({
+        getAbstractFileByPath: jest.fn((folder: string) => notes.find(note => note.path === folder) ?? ({
           path: folder, children: notes.filter(note => note.path.startsWith(folder + '/')),
         })),
+        read: jest.fn(async (file: { path: string }) => files.get(file.path) ?? '# Launch\n'),
         create: mutate, modify: mutate, delete: mutate,
       },
     },
     settings: { goalsFolder: 'Goals' },
-    pathManager: { getProjectFolderPath: () => 'Projects' },
+    pathManager: { getProjectFolderPath: () => 'Projects', getTaskFolderPath: () => 'Tasks' },
     _notify: jest.fn(),
   }
   const onProposal = jest.fn()
@@ -98,13 +99,15 @@ test('reload takes over an unread proposal without applying it', async () => {
   files.set(path, text)
   previous.unload()
   await current.onload()
+  current.pathManager = plugin.pathManager
   current._notify = plugin._notify
   ready[0]()
   await tick(0)
   expect(adapter.exists).not.toHaveBeenCalled()
   ready[1]()
   await tick(0)
-  expect(plugin._notify).toHaveBeenCalledWith(expect.objectContaining({ textContent: expect.stringContaining('AI proposal for “Launch” may still be pending') }), 15_000)
+  expect(plugin._notify).toHaveBeenCalledWith(expect.objectContaining({ textContent: expect.stringContaining('1 left to add to your notes') }), 15_000)
+  expect(plugin._notify.mock.calls[0][0].textContent).not.toContain('.taskchute')
   current.unload()
   await tick(60_000)
   expect(adapter.list).toHaveBeenCalledTimes(1)
@@ -117,12 +120,13 @@ test('reload takes over an unread proposal without applying it', async () => {
 test('restart finds a project proposal written while stopped', async () => {
   const { plugin, files, notes } = fixture()
   notes[0].path = 'Projects/Launch.md'
-  notes.push({ ...notes[0], path: 'Projects/Launch.txt' })
+  notes.push({ ...notes[0], path: 'Projects/Launch.txt', extension: 'txt' })
   files.set(sessionPath, JSON.stringify({ version: 1, target: { ...target, kind: 'project' }, update: { content: 'Body' } }))
   watchUnappliedProposals(plugin)
   await tick(0)
   expect(plugin.app.vault.getAbstractFileByPath).toHaveBeenCalledWith('Projects')
-  expect(plugin._notify).toHaveBeenCalledWith(expect.objectContaining({ textContent: expect.stringContaining('already applied it manually') }), 15_000)
+  expect(plugin._notify).toHaveBeenCalledWith(expect.objectContaining({ textContent: expect.stringContaining('1 left to add to your notes') }), 15_000)
+  expect(plugin._notify.mock.calls[0][0].textContent).not.toContain('.taskchute')
 })
 
 test('a proposal can arrive minutes after reload, even if the folder did not exist', async () => {
@@ -230,12 +234,12 @@ test('deduplicates by path and content, forgetting files once absent', async () 
 
 const record = ['task:plan', 'goal:sub', 'log:- 2026-12-19 One two']
 test.each([
-  ['complete', JSON.stringify(record), false, 0],
-  ['partial', JSON.stringify(record.slice(0, 2)), false, 1],
-  ['update', JSON.stringify(record), true, 1],
-  ['broken', '{', false, 1],
-  ['wrong shape', '{}', false, 1],
-] as const)('written record %s', async (_, written, update, count) => {
+  ['complete', JSON.stringify(record), false, 0, ''],
+  ['partial', JSON.stringify(record.slice(0, 2)), false, 1, '1 left to add to your notes'],
+  ['update', JSON.stringify(record), true, 1, '1 left to add to your notes'],
+  ['broken', '{', false, 1, 'Could not determine'],
+  ['wrong shape', '{}', false, 1, 'Could not determine'],
+] as const)('written record %s', async (_, written, update, count, expectedText) => {
   const { plugin, adapter, files, mutate } = fixture()
   files.set(sessionPath, JSON.stringify({
     ...proposal, goals: [{ name: 'Sub', successLine: 'Done' }],
@@ -246,13 +250,16 @@ test.each([
   watchUnappliedProposals(plugin)
   await tick()
   expect(plugin._notify).toHaveBeenCalledTimes(count)
-  if (count) expect(plugin._notify).toHaveBeenCalledWith(expect.objectContaining({ textContent: expect.stringContaining('Could not determine') }), 15_000)
+  if (count) {
+    expect(plugin._notify).toHaveBeenCalledWith(expect.objectContaining({ textContent: expect.stringContaining(expectedText) }), 15_000)
+    expect(plugin._notify.mock.calls[0][0].textContent).not.toContain('.taskchute')
+  }
   expect(mutate).not.toHaveBeenCalled()
   expect(adapter.remove).not.toHaveBeenCalled()
 })
 
-test.each(['old', 'future', 'newer note', 'unconfigured', 'wrong folder', 'duplicate', 'stat failure', 'missing stat'])(
-  'uncertain when %s', async reason => {
+test.each(['old', 'future', 'newer note', 'stat failure', 'missing stat'])(
+  'counts remaining unapplied items from note content even when %s', async reason => {
     const { files, plugin, adapter, notes, now } = fixture()
     files.set(path, text)
     if (reason === 'old') {
@@ -263,13 +270,26 @@ test.each(['old', 'future', 'newer note', 'unconfigured', 'wrong folder', 'dupli
       adapter.stat.mockResolvedValue({ type: 'file', mtime: now + 60_000, ctime: now, size: 1 })
     }
     if (reason === 'newer note') notes[0].stat.mtime = now + 1
-    if (reason === 'unconfigured') plugin.settings.goalsFolder = ''
-    if (reason === 'wrong folder') notes[0].path = 'Goals2/Launch.md'
-    if (reason === 'duplicate') notes.push({ ...notes[0], path: 'Goals/Launch.md' })
     if (reason === 'stat failure') adapter.stat.mockRejectedValue(new Error('offline'))
     if (reason === 'missing stat') adapter.stat.mockResolvedValue(null)
     watchUnappliedProposals(plugin)
     await tick()
+    expect(plugin._notify).toHaveBeenCalledWith(expect.objectContaining({ textContent: expect.stringContaining('1 left to add to your notes') }), 15_000)
+    expect(plugin._notify.mock.calls[0][0].textContent).not.toContain('.taskchute')
+  },
+)
+
+test.each(['unconfigured', 'wrong folder', 'duplicate', 'read failure'])(
+  'uncertain when %s', async reason => {
+    const { files, plugin, notes } = fixture()
+    files.set(path, text)
+    if (reason === 'unconfigured') plugin.settings.goalsFolder = ''
+    if (reason === 'wrong folder') notes[0].path = 'Goals2/Launch.md'
+    if (reason === 'duplicate') notes.push({ ...notes[0], path: 'Goals/Launch.md' })
+    if (reason === 'read failure') (plugin.app.vault.read as jest.Mock).mockRejectedValueOnce(new Error('offline'))
+    watchUnappliedProposals(plugin)
+    await tick()
     expect(plugin._notify).toHaveBeenCalledWith(expect.objectContaining({ textContent: expect.stringContaining('Could not determine') }), 15_000)
+    expect(plugin._notify.mock.calls[0][0].textContent).not.toContain('.taskchute')
   },
 )
