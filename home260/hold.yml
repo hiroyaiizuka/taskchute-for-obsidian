@@ -12,7 +12,7 @@ env:
   OFFICIAL: 287d10ad461f8a7594d69708426fbdca33ab7050
   PARENT: 39bede599cf1c772ea67d5de2dd7fa4705e2bde1
   BEFORE: d6504571b2b7f6e5dc7ea0b9b5c57cd813d5f361
-  FIX: __FIX__
+  FIX: d82796c19b7d6727d154e17ec75c25aad03f0cef
 
 jobs:
   obsidian:
@@ -56,10 +56,13 @@ jobs:
           node-version: "22"
           package-manager-cache: false
       - name: Install display, recorder and libraries
-        timeout-minutes: 6
+        timeout-minutes: 20
         run: |
-          sudo apt-get -o Acquire::Retries=3 update -qq
-          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth ffmpeg fonts-noto-cjk libnss3 libasound2t64
+          # The package mirror sometimes hangs: give up on one try early, and try again.
+          for try in 1 2 3; do
+            if timeout 150 sudo apt-get -o Acquire::Retries=3 update -qq && timeout 240 sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth ffmpeg fonts-noto-cjk libnss3 libasound2t64; then exit 0; fi
+          done
+          exit 1
       - name: Run the PR's own test, then the recorded scenes
         shell: bash
         run: |

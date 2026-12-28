@@ -18,5 +18,6 @@
  "C11": "---\nstatus: todo\n---\n## 目的\n\n初稿。\n### 手順\n確認\n\n## 達成ライン\n\n30人\n\n## メモ\n\nFriday\n",
  "C12": "# 目的\n\n初稿。\n本文\n\n## メモ\n\nFriday\n\n# 達成ライン\n\n30人\n",
  "5": "## 目的\n\n- ```sh\nnpm ci\n\nnpm run build\n```\n\n## 達成ライン\n\n- ```sh\nnpm ci\n\nnpm run build\n```\n\n30人\n\n## メモ\n\nFriday\n",
- "6": "## 目的\n\n初稿。\n\n```sh\nnpm run dev\n\n## 達成ライン\n\n30人\n\n## メモ\n\nFriday\n"
+ "6": "## 目的\n\n初稿。\n\n```sh\nnpm run dev\n\n## 達成ライン\n\n30人\n\n## メモ\n\nFriday\n",
+ "7": "## 目的\n\n1. ```sh\n  npm ci\n\n  npm run build\n  ```\n\n## 達成ライン\n\n1. ```sh\n  npm test\n  ```\n\n## メモ\n\nFriday\n"
 }
