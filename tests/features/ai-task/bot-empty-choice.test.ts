@@ -78,16 +78,17 @@ function setup() {
   const title = () => el().querySelector('.ai-chat-model-picker__trigger')?.getAttribute('aria-label')
   const input = () => el().querySelector<HTMLTextAreaElement>('.ai-chat__input')!
   const active = () => el().querySelector<HTMLElement>('.ai-chat__tab.is-active')?.dataset.chat
-  const pick = async () => {
+  const pick = async (agent = 'Codex') => {
     closeMenu()
     el().querySelector<HTMLElement>('.ai-chat__new')!.click()
-    itemsOfMenu().find(({ title }) => title === 'Codex')!.press()
+    itemsOfMenu().find(({ title }) => title === agent)!.press()
     await settle()
     return active()!
   }
-  const choose = async (model?: string, effort?: string) => {
+  const choose = async (model?: string, effort?: string, agent?: string) => {
     el().querySelector<HTMLElement>('.ai-chat-model-picker__trigger')!.click()
     const dialog = document.querySelector('.ai-chat-model-picker')!
+    if (agent) dialog.querySelector<HTMLElement>(`[data-host="${agent}"]`)!.click()
     if (effort) dialog.querySelector<HTMLElement>(`[data-effort="${effort}"]`)!.click()
     dialog.querySelector<HTMLElement>(model ? `[data-model-id="${model}"]` : '.mod-cta')!.click()
     await settle()
@@ -106,8 +107,131 @@ function setup() {
     input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     await settle()
   }
-  return { world, host, requests, a, b, show, title, input, active, pick, choose, switchTo, type, send }
+  const reload = async (close: boolean) => {
+    world.manager!.persistSessionStateForRendererReload()
+    // Without a close callback only the writes made before teardown survive.
+    const freeze = close ? undefined : jest.spyOn(host.app, 'saveLocalStorage').mockImplementation(() => {})
+    await show('project')
+    freeze?.mockRestore()
+    world.reload()
+    await show(a)
+  }
+  return { world, host, requests, a, b, show, title, input, active, pick, choose, switchTo, type, send, reload, el }
 }
+
+test.each(['no close', 'close', 'switch sibling', 'close sibling', 'start sibling'])('empty Bot choice survives reload after %s', async path => {
+  const { world, host, a, show, pick, choose, active, switchTo, type, title, requests, send, reload, el } = setup()
+  await show(a)
+  const first = await pick()
+  await choose(terra, 'high')
+  if (path.endsWith('sibling')) {
+    const sibling = await pick()
+    await choose(sol, 'low')
+    if (path === 'close sibling') el().querySelector<HTMLElement>(`[data-chat="${sibling}"] .ai-chat__tab-close`)!.click()
+    else {
+      if (path === 'start sibling') await type('sibling draft')
+      await switchTo(first)
+    }
+  }
+  const count = path === 'start sibling' ? 1 : 0
+  await reload(path === 'close')
+  expect(active()).toBe(first)
+  expect(world.processes).toHaveLength(count)
+  expect(title()).toMatch(/terra.*high/i)
+  if (path === 'switch sibling') {
+    const tabs = new OpenChatTabs(host.app, a.id)
+    expect(tabs.blank(tabs.ids[1])?.selection).toMatchObject({ model: sol, thought_level: 'low' })
+  }
+  await type('first choice')
+  expect(world.processes).toHaveLength(count + 1)
+  expect(requests.get(world.processes[count])).toEqual(wanted)
+  expect(world.processes.flatMap(agent => agent.sent)).toEqual([])
+  await send()
+  expect(world.processes.flatMap(agent => agent.messages)).toEqual(['first choice'])
+  expect(world.processes[count].sent).toEqual(['first choice\n\n\n<taskchute-context>\nYou are a coach.\n</taskchute-context>'])
+})
+
+test.each(['send', 'delayed', 'failed start', 'lost Bot', 'lost during start', 'lost after start'])('changing AI in an interrupted unsent Bot tab: %s', async path => {
+  const { world, host, a, show, pick, choose, active, switchTo, type, title, requests, send, input, reload, el } = setup()
+  await show(a)
+  await pick('Claude')
+  await type('only this draft')
+  const source = active()!
+  const sibling = await pick()
+  await choose(sol, 'low')
+  await switchTo(source)
+  await reload(true)
+  const manager = world.manager!
+  expect(manager.getRun(source)?.status).toBe('interrupted')
+  expect(active()).toBe(source)
+  const resume = jest.spyOn(manager, 'resumeAgentSession')
+  const stop = jest.spyOn(manager, 'stopRun')
+  const start = manager.startAgentSession.bind(manager)
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  jest.spyOn(manager, 'startAgentSession').mockImplementationOnce(async options => {
+    if (path === 'failed start') throw new Error('unavailable')
+    if (path === 'delayed' || path === 'lost during start') await gate
+    return start(options)
+  })
+  const file = { name: 'plan.png', type: 'image/png', size: 1, arrayBuffer: async () => new Uint8Array([1]).buffer }
+  input().dispatchEvent(Object.assign(new Event('paste'), { clipboardData: { files: [file] } }))
+  await world.pass(100)
+  const images = () => Array.from(el().querySelectorAll('.ai-chat__attachment.is-image img'), img => img.getAttribute('alt'))
+  const tabs = () => new OpenChatTabs(host.app, a.id).ids
+  await choose(terra, 'high', 'codex')
+  expect([input().value, images()]).toEqual(['only this draft', ['plan.png']])
+  expect(tabs()).toEqual([active(), sibling])
+  expect(world.processes.flatMap(agent => agent.sent)).toEqual([])
+  if (path === 'lost after start') await type('!')
+  if (path === 'lost Bot' || path === 'lost after start') host.bots = () => undefined
+  if (path === 'delayed') await type(' continued')
+  await send()
+  expect(resume).not.toHaveBeenCalled()
+  expect(stop).not.toHaveBeenCalled()
+  expect(world.processes[0].sent).toEqual([])
+  if (path === 'lost during start') {
+    host.bots = () => undefined
+    release()
+    await world.pass(500)
+  }
+  if (path.startsWith('lost') || path === 'failed start') {
+    expect([input().value, images()]).toEqual([path === 'lost after start' ? 'only this draft!' : 'only this draft', ['plan.png']])
+    expect(world.processes.flatMap(agent => agent.sent)).toEqual([])
+    if (path.startsWith('lost')) {
+      expect(resume).not.toHaveBeenCalled()
+      expect(stop).not.toHaveBeenCalledWith(source)
+      expect(tabs()).toEqual([active(), sibling])
+      return
+    }
+    await send()
+  }
+  if (path === 'delayed') {
+    expect(world.processes).toHaveLength(1)
+    world.holding = 'instructions'
+    release()
+    await world.pass(500)
+    expect(world.processes.flatMap(agent => agent.sent)).toEqual([])
+    expect(world.waits.map(wait => wait.what)).toContain('instructions')
+    world.holding = null
+    for (const wait of world.waits.splice(0)) wait.answer(true)
+    await world.pass(500)
+  }
+  expect(world.processes.map(agent => agent.host)).toEqual(['claude', 'codex'])
+  expect(title()).toMatch(/codex.*terra.*high/i)
+  expect(manager.getRun(active()!)?.origin?.bot).toBe(BOT)
+  expect(tabs()).toEqual([active(), sibling])
+  const target = world.processes[1]
+  expect(requests.get(target)).toEqual(wanted)
+  expect(target.prompts).toEqual([[
+    { type: 'text', text: path === 'delayed' ? 'only this draft continued' : 'only this draft' },
+    { type: 'image', data: 'AQ==', mimeType: 'image/png' },
+    { type: 'text', text: '\n\n<taskchute-context>\nYou are a coach.\n</taskchute-context>' },
+  ]])
+  await switchTo(sibling)
+  expect(title()).toMatch(/sol.*low/i)
+  expect([input().value, images()]).toEqual(['', []])
+})
 
 test.each(['other Bot', 'project', 'other Bot plus', 'untouched', 'already typed', 'sibling', 'no detour', 'model only', 'effort only'])('empty Codex choice after %s', async (path) => {
   const { world, host, requests, a, b, show, title, input, active, pick, choose, switchTo, type, send } = setup()

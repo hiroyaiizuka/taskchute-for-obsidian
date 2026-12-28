@@ -116,6 +116,8 @@ interface PaneChat {
   /** Only a new sidebar chat, until its first message. */
   blank?: BlankChat
   replaces?: PaneChat
+  /** The first message after replacing an interrupted Bot chat still needs its Bot. */
+  fromInterruptedBot?: boolean
   initial?: boolean
   kind: 'chat'
   id: string
@@ -937,13 +939,20 @@ export class ChatView extends ItemView {
 
   // --- the tabs of a Bot ---
 
+  /** Showing or closing a tab rewrites the list without the choices of its siblings. */
+  private updateBotTabs(change: (tabs: OpenChatTabs) => void): void {
+    if (!this.openTabs) return
+    change(this.openTabs)
+    if (this.manager) this.rememberBotChoices(this.openTabs)
+  }
+
   private rememberBotChoices(tabs: OpenChatTabs): void {
     const blanks: Record<string, BlankChat> = {}
     for (const tab of this.paneTabs) {
       if (tab.kind !== 'chat' || !tab.local || tab.local.attempted || !tab.id.startsWith(`new:${tab.host}:`)) continue
       this.rememberChoice(tab, tab.local)
       const selection = tab.blank?.selection
-      if (selection) blanks[tab.id] = { selection }
+      if (selection && tabs.ids.includes(tab.id)) blanks[tab.id] = { selection }
     }
     tabs.remember([...tabs.ids], tabs.active, Object.keys(blanks).length ? blanks : undefined)
   }
@@ -1021,7 +1030,7 @@ export class ChatView extends ItemView {
     else {
       this.leaveChat()
       this.closeViewed()
-      this.openTabs?.show(id)
+      this.updateBotTabs(tabs => tabs.show(id))
       if (id === NEW_CHAT) this.showStart()
       else void this.openPastTab(id)
     }
@@ -1036,13 +1045,13 @@ export class ChatView extends ItemView {
     else if (this.manager?.getChatThreads()?.list().some((thread) => thread.id === id)) notifyGone()
     // Its file is gone, or nothing was ever sent in it. Without AI there is nothing to say about it.
     if (!isWanted() || !this.manager) return
-    this.openTabs?.close(id)
+    this.updateBotTabs(tabs => tabs.close(id))
     this.giveBack({ kind: 'chat', id, host: resolveDefaultAiHost(this.host.settings()), title: t('aiChat.newChat', 'New chat') }, this.drafts.get(id))
     this.drafts.delete(id)
     this.openTab(this.openTabs?.active ?? NEW_CHAT)
   }
 
-  private createTab(host?: AiTaskHost, savedId?: string, selection?: ChatModelSelection): void {
+  private createTab(host?: AiTaskHost, savedId?: string, selection?: ChatModelSelection, interrupted = false): void {
     const room = this.onlyBot?.room
     if (room === undefined || !this.openTabs || !this.manager) return
     const agent = host ?? this.host.bots?.()?.host(room) ?? resolveDefaultAiHost(this.host.settings())
@@ -1053,7 +1062,8 @@ export class ChatView extends ItemView {
     }
     const tab = this.blankTab(id, agent, { bot: room }, selection)
     const previous = this.chatTab
-    if (selection && previous?.local && !previous.local.submitted.length) {
+    if (selection && previous && (interrupted || (previous.local && !previous.local.submitted.length))) {
+      tab.fromInterruptedBot = interrupted || previous.fromInterruptedBot
       this.leaveChat()
       this.paneTabs.splice(this.paneTabs.indexOf(previous), 1)
       this.replaceBotTab(previous.id, id)
@@ -1066,7 +1076,7 @@ export class ChatView extends ItemView {
   private replaceBotTab(before: string, after: string): void {
     if (!this.openTabs) return
     const { ids, active } = this.openTabs
-    this.openTabs.remember(ids.map((id) => id === before ? after : id), active === before ? after : active)
+    this.updateBotTabs(tabs => tabs.remember(ids.map((id) => id === before ? after : id), active === before ? after : active))
     const draft = this.drafts.get(before)
     if (draft) this.drafts.set(after, draft)
     this.drafts.delete(before)
@@ -1080,7 +1090,7 @@ export class ChatView extends ItemView {
     if (record && isAtWork && !(await this.confirmStop(record, tab.title))) return
     const wasShown = this.openTabs?.active === tab.id
     if (wasShown) this.leaveChat()
-    this.openTabs?.close(tab.id)
+    this.updateBotTabs(tabs => tabs.close(tab.id))
     this.drafts.delete(tab.id)
     if (pane?.local) this.paneTabs.splice(this.paneTabs.indexOf(pane), 1)
     if (wasShown && !this.terminal) this.openTab(this.openTabs?.active ?? NEW_CHAT)
@@ -1240,6 +1250,7 @@ export class ChatView extends ItemView {
   private startInput(tab: PaneChat, draft?: ChatDraft): void {
     const local = tab.local
     if (!local || this.chatTab !== tab) return
+    if (tab.fromInterruptedBot && !this.isBotTarget(tab)) return this.giveBack(tab, draft)
     if (draft) local.submitted.push(draft)
     if (local.starting || (local.attempted && !draft)) return
     local.attempted = true
@@ -1249,13 +1260,19 @@ export class ChatView extends ItemView {
     this.openNew({ host: tab.host, ...tab.origin, starting: tab })
   }
 
+  private isBotTarget(tab: PaneChat, record = tab.record): boolean {
+    return !!this.onlyBot && record?.host === tab.host && record.origin?.bot === this.onlyBot.room &&
+      !!this.botOf(record.origin) && getEnabledAiHosts(this.host.settings()).includes(tab.host)
+  }
+
   private finishInput(tab: PaneChat, manager: AiTaskManager, record?: AiRunRecord): boolean {
     const local = tab.local
     if (!local) return false
     local.starting = false
     const pane = this.paneOf(tab)
     const chat = record && manager.getConversation(record.id)
-    if (!record || !chat || chat.phase.kind === 'ended' || pane.manager !== manager || !pane.paneTabs.includes(tab)) {
+    if (!record || !chat || chat.phase.kind === 'ended' || pane.manager !== manager || !pane.paneTabs.includes(tab) ||
+      (tab.fromInterruptedBot && (!pane.isBotTarget(tab, record) || chat.host !== tab.host))) {
       if (record && !pane.chatTabOf(record.id)) manager.stopRun(record.id)
       pane.giveBack(tab, joinDrafts(local.submitted.splice(0)))
       return false
@@ -1342,7 +1359,7 @@ export class ChatView extends ItemView {
       if (this.shown?.kind !== 'run' || this.shown.runId !== runId) return false
       if (switching && !same && leaves && this.openTabs) {
         const ids = this.openTabs.ids.filter((id) => id !== runId)
-        this.openTabs.remember(ids.map((id) => id === shownId ? runId : id), runId)
+        this.updateBotTabs(tabs => tabs.remember(ids.map((id) => id === shownId ? runId : id), runId))
       }
       if (leaves && shownId !== undefined) this.drafts.delete(shownId)
       const written = leaves ? left?.draft : draft
@@ -1392,7 +1409,7 @@ export class ChatView extends ItemView {
           const tab = this.chatTabOf(id)
           if ((starting && tab === this.chatTab) || tab?.draft || !empty.has(id) || isShownElsewhere(id, this) || isHalfWritten(id)) continue
           manager.stopRun(id)
-          this.openTabs?.close(id)
+          this.updateBotTabs(tabs => tabs.close(id))
           if (tab) this.dropTab(tab)
         }
         this.tabs?.render()
@@ -1615,7 +1632,8 @@ export class ChatView extends ItemView {
   private fill(tab: PaneChat, shown: Shown, conversation: ChatConversation): void {
     const changed = () => {
       // A live pick can finish before the next scheduled draw.
-      if (tab.blank) this.rememberChoice(tab, conversation)
+      if (this.openTabs && tab.local) this.rememberBotChoices(this.openTabs)
+      else if (tab.blank) this.rememberChoice(tab, conversation)
       this.scheduleDraw()
     }
     if (this.chatTab === tab && this.shown?.kind === 'new' && shown.kind === 'run' && this.screen) {
@@ -1643,7 +1661,7 @@ export class ChatView extends ItemView {
       this.unwatchConversation = conversation.onChange(changed)
       this.unwatchQueue = held?.onChange(() => this.scheduleDraw())
       this.shown = shown
-      this.openTabs?.show(shown.kind === 'new' ? tab.id : this.chatIdOf(this.shownRecord(), conversation))
+      this.updateBotTabs(tabs => tabs.show(shown.kind === 'new' ? tab.id : this.chatIdOf(this.shownRecord(), conversation)))
       this.buildChat(conversation)
       if (this.openTabs) this.bringDraftBack(conversation)
       else if (tab.draft) this.screen?.composer.restore(tab.draft)
@@ -1810,6 +1828,11 @@ export class ChatView extends ItemView {
         const newTab = !fresh || hasMessages(conversation)
         if (this.onlyBot && (this.chatTab?.local || newTab)) return this.createTab(host, undefined, settings)
         const origin = this.shownOrigin()
+        // Before the first message there is no thread yet. The Bot's saved tab owns the interrupted run.
+        if (this.onlyBot && record?.status === 'interrupted' && this.openTabs?.active === record.id &&
+          this.chatTab?.runId === record.id && (origin.bot === undefined || origin.bot === this.onlyBot.room)) {
+          return this.createTab(host, undefined, settings, true)
+        }
         this.openNew({
           host, pick: { settings, newTab }, draft: newTab ? undefined : this.screen?.composer.draft,
           project: origin.project, bot: origin.bot,
@@ -1921,6 +1944,7 @@ export class ChatView extends ItemView {
     const { conversation, shown, manager, chatTab: tab } = this
     if (!conversation || !shown || !manager || !tab) return
     if (shown.kind === 'new') return this.startInput(tab, draft)
+    if (tab.fromInterruptedBot && !hasMessages(conversation) && !this.isBotTarget(tab)) return this.giveBack(tab, draft)
     this.screen?.messages.showEnd()
     // The one before is not with the AI yet, though it may run already.
     if (tab.resuming) {
