@@ -374,10 +374,17 @@ const transmit = (message) =>`
         return
       }
     } else trace("request", method, setting, setting ? params.value : "")
+    if (method === "session/load" && flag("fail-load") && !flag("retry")) {
+      trace("refusal", "load", mode.currentValue)
+      send({ id, error: { code: -32602, message: "Load refused" } })
+      return
+    }
     if (method === "session/new" && flag("new-auto")) mode.currentValue = "auto"
-    const live = setting === "mode" && flag("live") && !flag("retry")
+    const overlap = flag("overlap") && !flag("retry")
+    const live = setting === "mode" && (flag("live") || overlap) && !flag("retry")
     const manual = live && params.value === "default" ? ++manualWrites : 0
-    if (live && params.value === "bypassPermissions") await hold("apply-old")
+    const older = overlap ? setting === "model" : live && params.value === "bypassPermissions"
+    if (older) await hold("apply-old")
     if (manual === 1) await hold("apply-new")
     if (manual === 2) {
       await hold("recheck")
@@ -447,12 +454,15 @@ const transmit = (message) =>`
       if (flag("notify")) await notify()
       await hold("apply-bypass")
     }
+    if (overlap && older) mode.currentValue = "auto"
     if (setting === "model" && flag("model-manual") && !flag("new-auto")) mode.currentValue = "default"
     // Freeze the response before a concurrent mode request can mutate the config.
     const result = structuredClone(await answer(message))
-    if (live) {
+    if (live || older) {
+      // Return identical snapshots in both orders, even when the model is applied last.
+      if (overlap) result.configOptions.find(item => item.id === "model").currentValue = "sonnet"
       trace("applied", params.value, mode.currentValue)
-      if (params.value === "bypassPermissions") await hold("old")
+      if (older) await hold("old")
       if (manual === 1) await hold("new")
       if (manual === 2) await hold("verified")
     }
@@ -488,7 +498,10 @@ const transmit = (message) =>`
       trace("disconnect", mode.currentValue)
       process.exit(1)
     }
-    if (method === "session/prompt" && flag("count-auth")) trace("completed", result.stopReason, mode.currentValue)
+    if (method === "session/prompt" && flag("count-auth")) {
+      const draft = params.prompt.map(block => block.text).join("") === "Draft it."
+      trace("completed", result.stopReason, mode.currentValue, draft ? "Draft it." : "other")
+    }
     if (method === "_session/steering") trace("steered", mode.currentValue, result.outcome)
     if (setting && flag("wait-" + setting) && !flag("release-" + setting)) await hold(setting)
     const reported = result.configOptions?.find(option => option.id === "mode")?.currentValue
@@ -527,6 +540,11 @@ for (const scenario of candidate ? [
   "r1-live-manual", "r1-live-bypass", "r1-live-refuse", "r1-live-plan", "r1-live-drop",
   "r1-restore", "r1-steer", "first-opening-skip", "r2-bypass-offline",
   "r3-task", "r3-user", "r3-before", "r3-continue", "r3-unknown",
+  ...["deferred", "third", "check-first", "check-last"].flatMap(order =>
+    ["manual", "bypass"].map(first => "s1-refusal-" + order + "-" + first)),
+  "s1-model-task-manual", "s1-model-task-model", "s1-model-plus-manual", "s1-model-plus-model",
+  "s1-model-restore-manual", "s1-model-restore-model", "s1-model-restore-refused",
+  "s2-login", "s2-load", "s3-transfer",
 ] : ["parent-manual"]) {
   test("Claude " + scenario, async ({ obsidian: { page }, home }) => {
     const file = join(process.env.EVIDENCE!, "timing-" + scenario)
@@ -545,7 +563,12 @@ for (const scenario of candidate ? [
     const conflict = scenario.startsWith("q2-") || offlinePick
     const live = scenario.startsWith("r1-live-")
     const auth = scenario.startsWith("r3-")
-    const task = scenario === "r3-task"
+    const rejectedPlan = scenario.startsWith("s1-refusal-")
+    const overlap = scenario.startsWith("s1-model-")
+    const recovering = scenario.startsWith("s1-model-restore-")
+    const retryOpening = scenario.startsWith("s2-")
+    const transfer = scenario === "s3-transfer"
+    const task = scenario === "r3-task" || scenario.startsWith("s1-model-task-")
     const continuing = scenario === "r3-continue"
     const steer = scenario === "r1-steer"
     const lookup = scenario === "q3-lookup"
@@ -554,7 +577,7 @@ for (const scenario of candidate ? [
     const agent = writeFakeAgent(home!, { steers: steer, turns:
       steer ? [[reply("Working."), "until-stopped", reply("Done.")]]
       : continuing || scenario === "r1-restore" ? [[], [reply("Done.")]]
-      : auth || live ? [[reply("Done.")]]
+      : auth || live || /^s[123]-/.test(scenario) ? [[reply("Done.")]]
       : loginPlan ? [[{ ask: "Review after reconnect" }, reply("Review complete.")]]
       : scenario.startsWith("p2-") ? [[reply("First ready.")], [reply("Second ready.")]]
       : conflict ? [[reply("Fresh ready.")], [reply("First ready.")], [reply("Second ready.")]]
@@ -569,7 +592,11 @@ for (const scenario of candidate ? [
     if (firstSend && scenario !== "first-bypass") flag("first-send")
     if (signIn) flag("mock-login")
     if (edits) flag("edits")
-    if (loginPlan || auth) {
+    if (overlap && !recovering) {
+      flag("new-auto")
+      flag("overlap")
+    }
+    if (loginPlan || auth || transfer) {
       flag("mock-login")
       flag("expire-later")
     }
@@ -578,6 +605,7 @@ for (const scenario of candidate ? [
       if (!continuing) flag("expire-prompt")
       if (scenario === "r3-unknown") flag("unknown-delivery")
     }
+    if (transfer) flag("count-auth")
     const events = () => agent.received().flatMap(x => {
       if (x.method === "proof") return [x.params.parts as string[]]
       if (x.method === "answered") return [["consent", String(x.params.optionId)]]
@@ -1000,6 +1028,116 @@ for (const scenario of candidate ? [
       checkConfirmed(boundary, order)
       expect(events().filter(([kind]) => kind === "prompt")).toEqual([["prompt", "default", "A"], ["prompt", "default", "B"]])
     }
+    const sendHeld = pane.locator(".ai-chat__queue-send").getByRole("button", { name: "Send now" })
+    async function checkpoint(stage: string, expected: string[], screenshot = false) {
+      await page.waitForTimeout(250)
+      await mark(stage)
+      if (screenshot) await pane.screenshot({ path: file + "-" + stage + ".png" })
+      expect(agent.messages()).toEqual(expected)
+    }
+    async function checkOverlappingWrites() {
+      const initial = recovering ? ["Check the outline"] : []
+      const check = scenario.includes("-check-")
+      const third = scenario.includes("-third-")
+      if (recovering) {
+        await expect.poll(phase).toBe("idle")
+        await chooseModel(pane, "Sonnet")
+        await expect.poll(events).toContainEqual(["response", "session/set_config_option", "auto", "model", "auto"])
+        flag("cut-turn")
+        await send(pane, initial[0])
+        await held("turn")
+        flag("release-turn")
+        await expect.poll(phase).toBe("interrupted")
+        flag("resumed")
+        flag("overlap")
+        flag("load-auto")
+        await resume()
+      } else if (rejectedPlan) {
+        await expect.poll(phase).toBe("idle")
+        await pick("Manual")
+        await expect.poll(events).toContainEqual(["response", "session/set_config_option", "default", "mode", "default"])
+        await expect(picker).toHaveText("Mode: Manual")
+        flag("live")
+        flag("refuse-plan")
+        await pick("Bypass permissions")
+      }
+      await held("apply-old")
+      await expect(picker).toHaveText(overlap ? "Mode: Auto" : "Mode: Bypass permissions")
+      await pick("Manual")
+      await held("apply-new")
+      await expect(picker).toHaveText("Mode: Manual")
+      if (overlap || check) await send(pane, "Waiting")
+      await checkpoint("pending", initial, true)
+      const oldFirst = scenario.endsWith("-model") || scenario.endsWith("-bypass")
+      for (const gate of oldFirst ? ["old", "new"] : ["new", "old"]) {
+        flag("release-apply-" + gate)
+        await held(gate)
+      }
+      const applied = events().filter(([type]) => type === "applied").map(row => row[2])
+      const other = overlap ? "auto" : "bypassPermissions"
+      expect(applied).toEqual(oldFirst ? [other, "default"] : ["default", other])
+      const finishWrites = async () => {
+        await release("mode", "new")
+        await checkpoint("old-pending", initial)
+        await release(overlap ? "model" : "mode", "old")
+      }
+      if (!third) await finishWrites()
+      if (overlap || check) await held("recheck")
+      await checkpoint("before-resolution", initial)
+      if (rejectedPlan) {
+        if (!check) expect(events().some(([t, name]) => t === "holding" && name === "recheck")).toBe(false)
+        await pick("Plan")
+        await held("refusal")
+        if (!check) await send(pane, "Waiting")
+        flag("deny-recheck")
+        if (scenario.includes("-check-first-")) await release("refusal", "recheck")
+        await release("refusal")
+        await sendHeld.click()
+        await checkpoint("plan-refused", [])
+        if (scenario.includes("-check-last-")) await release("refusal", "recheck")
+        if (third) await finishWrites()
+      } else if (scenario.endsWith("-refused")) {
+        flag("deny-recheck")
+        await release("refusal", "recheck")
+      } else {
+        flag("release-recheck")
+        await held("verified")
+        await checkpoint("confirmation-pending", initial)
+        await release("mode", "verified")
+        const first = task ? ["Draft it."] : recovering ? ["Continue"] : []
+        await expect.poll(() => agent.messages()).toEqual([...initial, ...first, "Waiting"])
+        await expect.poll(phase).toBe("idle")
+        await send(pane, "Fresh")
+        await expect.poll(() => agent.messages()).toEqual([...initial, ...first, "Waiting", "Fresh"])
+        await expect.poll(phase).toBe("idle")
+        await expect(picker).toHaveText("Mode: Manual")
+        expect(events().filter(([t]) => t === "prompt").slice(initial.length))
+          .toEqual([...first, "Waiting", "Fresh"].map(body => ["prompt", "default", body]))
+        expect(agent.chosen("mode")).toEqual([...initial.map(() => "auto"), "default", "default"])
+        await checkpoint("confirmed", [...initial, ...first, "Waiting", "Fresh"], true)
+        return
+      }
+      await expect(picker).toHaveText("Mode: Unconfirmed — select again")
+      await send(pane, "Fresh")
+      await expect(queued).toHaveText(["Waiting", "Fresh"])
+      await sendHeld.click()
+      await checkpoint("unconfirmed", initial, true)
+      flag("retry")
+      await pick("Manual")
+      await expect(picker).toHaveText("Mode: Manual")
+      await checkpoint("reselected", initial)
+      await send(pane, "New")
+      await expect.poll(() => agent.messages()).toEqual([...initial, "New"])
+      await expect.poll(phase).toBe("idle")
+      await expect(queued).toHaveText(["Waiting", "Fresh"])
+      await sendHeld.click()
+      await expect(queued).toHaveCount(0)
+      await expect.poll(phase).toBe("idle")
+      expect(events().filter(([t]) => t === "prompt").slice(initial.length))
+        .toEqual(["New", "Waiting", "Fresh"].map(body => ["prompt", "default", body]))
+      expect(agent.chosen("mode").filter(value => value === "bypassPermissions")).toHaveLength(rejectedPlan ? 1 : 0)
+      await checkpoint("resent", [...initial, "New", "Waiting", "Fresh"], true)
+    }
     async function checkLiveWrites() {
       const prior = "Check the outline"
       const resend = pane.locator(".ai-chat__queue-send").getByRole("button", { name: "Send now" })
@@ -1138,6 +1276,111 @@ for (const scenario of candidate ? [
       expect(events().filter(([kind]) => kind === "steered")).toEqual([["steered", "default", "injected"]])
       expect(agent.messages()).toEqual(["Check the outline"])
     }
+    async function makeUnconfirmed() {
+      await pick("Manual")
+      await expect.poll(events).toContainEqual(["response", "session/set_config_option", "default", "mode", "default"])
+      await expect(picker).toHaveText("Mode: Manual")
+      flag("conflict")
+      flag("notify")
+      flag("bypass-last")
+      await pick("Bypass permissions")
+      await held("publish")
+      flag("release-publish")
+      await held("apply-bypass")
+      flag("release-apply-bypass")
+      await held("bypass-response")
+      await release("mode", "bypass-response")
+      await expect(picker).toHaveText("Mode: Unconfirmed — select again")
+    }
+    async function checkRetryOpening() {
+      const signInAgain = scenario === "s2-login"
+      await expect.poll(phase).toBe("idle")
+      flag("cut-idle")
+      await send(pane, "Check the outline")
+      await held("idle")
+      await expect.poll(phase).toBe("idle")
+      await makeUnconfirmed()
+      await send(pane, "Waiting")
+      await expect(queued).toHaveText("Waiting")
+      flag("release-idle")
+      await expect.poll(phase).toBe("interrupted")
+      await pick("Manual")
+      flag("load-auto")
+      flag("wait-mode")
+      flag(signInAgain ? "mock-login" : "fail-load")
+      await send(pane, "A")
+      await expect(queued).toHaveText(["Waiting", "A"])
+      await resume()
+      if (!signInAgain) await expect.poll(events).toContainEqual(["refusal", "load", "default"])
+      await expect.poll(phase).toBe(signInAgain ? "choosing" : "interrupted")
+      await send(pane, "B")
+      await expect(queued).toHaveText(["Waiting", "A", "B"])
+      await checkpoint("retry", ["Check the outline"], true)
+      flag("retry")
+      if (signInAgain) await login()
+      else await resume()
+      await held("mode")
+      await checkpoint("selecting", ["Check the outline"])
+      await release("mode")
+      await expect.poll(() => agent.messages()).toEqual(["Check the outline", "A", "B"])
+      await expect.poll(phase).toBe("idle")
+      await expect(picker).toHaveText("Mode: Manual")
+      await send(pane, "Fresh")
+      await expect.poll(() => agent.messages()).toEqual(["Check the outline", "A", "B", "Fresh"])
+      await expect.poll(phase).toBe("idle")
+      await expect(queued).toHaveText("Waiting")
+      await checkpoint("confirmed", ["Check the outline", "A", "B", "Fresh"], true)
+      await sendHeld.click()
+      await expect(queued).toHaveCount(0)
+      await expect.poll(phase).toBe("idle")
+      expect(events().filter(([t]) => t === "prompt").slice(1))
+        .toEqual(["A", "B", "Fresh", "Waiting"].map(body => ["prompt", "default", body]))
+      expect(agent.chosen("mode")).toEqual(["auto", "default", "bypassPermissions", "default"])
+    }
+    async function checkTransfer() {
+      const body = "Draft it."
+      const source = await page.evaluate(id => {
+        const manager = (window.app.plugins.plugins[id] as { aiTaskManager: {
+          getRuns(): { id: string; events: { kind: string; text?: string }[] }[]
+          stopRun(run: string): void
+        } }).aiTaskManager
+        const runs = manager.getRuns().filter(r => r.events.some(e => e.kind === "user-text" && e.text === "Draft it."))
+        if (runs.length !== 1) throw new Error("Expected one signed-out sample run")
+        manager.stopRun(runs[0].id)
+        return runs[0].id
+      }, PLUGIN_ID)
+      await expect.poll(phase).toBe("ended")
+      const offset = events().length
+      await send(pane, "New")
+      await expect.poll(() => agent.messages()).toEqual(["Check the outline", body, "New"])
+      await expect.poll(phase).toBe("idle")
+      await expect(queued).toHaveText(body)
+      await expect(picker).toHaveText("Mode: Manual")
+      await mark("after simulated manager stop and UI resume")
+      await pane.screenshot({ path: file + "-transferred.png" })
+      await sendHeld.click()
+      await expect(queued).toHaveCount(0)
+      await expect.poll(phase).toBe("idle")
+      const displayed = pane.locator(".ai-chat__user-text").filter({ hasText: /^Draft it\.$/ })
+      await expect(displayed).toHaveCount(1)
+      const recorded = await page.evaluate(([id, source]) => {
+        const manager = (window.app.plugins.plugins[id] as { aiTaskManager: {
+          getRuns(): { id: string; events: { kind: string; text?: string }[] }[]
+        } }).aiTaskManager
+        return manager.getRuns().filter(r => r.id !== source).flatMap(r => r.events)
+          .filter(e => e.kind === "user-text" && e.text === "Draft it.").length
+      }, [PLUGIN_ID, source])
+      const after = events().slice(offset)
+      const ids = agent.received().filter(e => e.method === "session/prompt").map(e => e.params.sessionId)
+      const counts = { displayed: await displayed.count(), recorded, sameSession: !!ids[0] && new Set(ids).size === 1,
+        attempts: after.filter(([t, , b]) => t === "prompt" && b === body).length,
+        completed: after.filter(([t, , , b]) => t === "completed" && b === body).length }
+      snapshots.push({ stage: "destination counts", ...counts })
+      expect(counts).toEqual({ displayed: 1, recorded: 1, sameSession: true, attempts: 1, completed: 1 })
+      expect(after.filter(([t]) => t === "prompt")).toEqual([["prompt", "default", "New"], ["prompt", "default", body]])
+      expect(after).toContainEqual(["completed", "end_turn", "default", body])
+      await pane.screenshot({ path: file + "-resent.png" })
+    }
     async function checkAuthentication() {
       const body = continuing ? "Continue" : "Draft it."
       const unknown = scenario === "r3-unknown"
@@ -1154,7 +1397,7 @@ for (const scenario of candidate ? [
             .filter(event => event.kind === "user-text" && event.text === text).length
         }, [PLUGIN_ID, body])
         const attempts = agent.messages().filter(text => text === body).length
-        const completed = events().filter(([kind]) => kind === "completed").length
+        const completed = events().filter(([kind, , , text]) => kind === "completed" && (!transfer || text === body)).length
         snapshots.push({ stage: stage + " counts", displayed, recorded, attempts, completed })
         expect({ attempts, completed, displayed, recorded }).toEqual({
           attempts: 1 + successes, completed: successes, displayed: expected, recorded: expected,
@@ -1162,6 +1405,12 @@ for (const scenario of candidate ? [
       }
       if (!task) {
         await expect.poll(phase).toBe("idle")
+        if (transfer) {
+          await send(pane, "Check the outline")
+          await expect(replies).toHaveText("Done.")
+          await expect.poll(phase).toBe("idle")
+          flag("expire-prompt")
+        }
         if (continuing) {
           flag("cut-turn")
           await send(pane, "Check the outline")
@@ -1177,19 +1426,7 @@ for (const scenario of candidate ? [
       await expect(users).toHaveCount(1)
       await count("sign in required", 1, 0)
       if (!unknown) {
-        await pick("Manual")
-        await expect.poll(events).toContainEqual(["response", "session/set_config_option", "default", "mode", "default"])
-        flag("conflict")
-        flag("notify")
-        flag("bypass-last")
-        await pick("Bypass permissions")
-        await held("publish")
-        flag("release-publish")
-        await held("apply-bypass")
-        flag("release-apply-bypass")
-        await held("bypass-response")
-        await release("mode", "bypass-response")
-        await expect(picker).toHaveText("Mode: Unconfirmed — select again")
+        await makeUnconfirmed()
         if (before) {
           await pick("Manual")
           await expect(picker).toHaveText("Mode: Manual")
@@ -1210,6 +1447,7 @@ for (const scenario of candidate ? [
       if (unknown) await expect(pane.locator(".ai-chat__notice", { hasText: "Delivery unconfirmed" })).toBeVisible()
       await expect(queued).toHaveText(body)
       await expect(pane.locator(".ai-chat__queued-label")).toHaveText("Not sent")
+      if (transfer) return checkTransfer()
       await pane.locator(".ai-chat__queue-send").getByRole("button", { name: "Send now" }).click()
       await expect(replies.last()).toHaveText("Done.")
       await expect.poll(phase).toBe("idle")
@@ -1509,10 +1747,14 @@ for (const scenario of candidate ? [
     }
     await frame(page)
     await enableAiTasks(page, agent.cli)
+    if (scenario.startsWith("s1-model-plus-")) await page.evaluate(id => {
+      const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+      plugin.settings.aiTaskAgentDefaults = { claude: { modelId: "sonnet", effort: "automatic" } }
+    }, PLUGIN_ID)
     if (task) {
       const path = TASK_FOLDER + "/Draft the page.md"
       await createNotes(page, { [path]: ["---", "tags: [task]", 'target_date: "' + await todayKey(page) + '"',
-        "ai_task: true", "ai_task_host: claude", "ai_task_args: [\"--permission-mode\", \"auto\"]",
+        "ai_task: true", "ai_task_host: claude", overlap ? 'ai_task_args: ["--model=sonnet", "--permission-mode", "auto"]' : 'ai_task_args: ["--permission-mode", "auto"]',
         "---", "", "## Prompt", "", "Draft it.", ""].join("\n") })
       await openTaskChute(page)
       await taskRow(page, path).locator(".play-stop-button").click()
@@ -1525,10 +1767,12 @@ for (const scenario of candidate ? [
     }
     try {
       if (!candidate) return await checkParent()
+      if (rejectedPlan || overlap) return await checkOverlappingWrites()
+      if (retryOpening) return await checkRetryOpening()
       if (live) return await checkLiveWrites()
       if (scenario === "r1-restore") return await checkRestore()
       if (steer) return await checkSteer()
-      if (auth) return await checkAuthentication()
+      if (auth || transfer) return await checkAuthentication()
       if (recovery) return await checkPlan()
       if (conflict) return await checkConflict()
       if (scenario.startsWith("p2-")) return await checkOrder()
@@ -1655,6 +1899,7 @@ for (const scenario of candidate ? [
       expect(requests.map(row => row.slice(2))).toEqual([
         ...(restore || modelChange ? [["model", "sonnet"]] : []),
         ...(restore || opening ? [["mode", "default"]] : []),
+        ...(restore ? [["mode", "default"]] : []),
       ])
       expect(sequence.filter(([type, method]) => type === "response" && method === "session/set_config_option")).toHaveLength(requests.length)
       expect(sequence).toContainEqual(["response", "session/load", opening || restore ? "auto" : "default", "", opening || restore ? "auto" : "default"])

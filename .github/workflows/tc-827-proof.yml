@@ -11,8 +11,8 @@ jobs:
     env:
       BASE: 84e70becc0a035c12aa0a2691f263ad2234864a6
       PREVIOUS: a37f920b82bdfc7e3c48b411bba70a86d352bf09
-      TARGET: 23d9f44a50571f4c1df72fb7b0e42dad2653281f
-      TARGET_TREE: 0b2a47e9f6326b6d98a58472eb21261e139e8b8b
+      TARGET: 1fd21d50dae67930b59dc550470b2069a178f5fa
+      TARGET_TREE: 937e469af075ab6cea1fa732dbae9bbba8e19514
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -95,7 +95,7 @@ jobs:
           selected 6 specs/app/load-plugin.spec.ts
           for edition in control candidate; do
             export EDITION="$edition" TASKCHUTE_E2E_PLUGIN_DIR="$GITHUB_WORKSPACE/$edition"
-            if [[ "$edition" == candidate ]]; then count=94; else count=13; fi
+            if [[ "$edition" == candidate ]]; then count=112; else count=13; fi
             selected "$count" specs/ai-pane/tc-827-proof.spec.ts || result=1
           done
           exit "$result"
