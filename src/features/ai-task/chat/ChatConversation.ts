@@ -46,7 +46,7 @@ interface OpeningMode {
 
 interface ModeChange {
   value: string
-  refused?: boolean
+  outcome?: 'confirmed' | 'refused'
   previous: string | boolean
   sendFrom?: number
   reports: ModeReport[]
@@ -681,6 +681,7 @@ export class ChatConversation {
 
   private async changeMode(client: AcpClient, id: string, value: string, previous: string | boolean, rechecking = false): Promise<void> {
     const previousRestriction = this.openingMode
+    const priorWrites = value === 'plan' ? [...this.pendingModeWrites] : []
     const reports = [...this.settingReports]
     const earlier = reports.length
     const pick: ModeChange = {
@@ -700,21 +701,24 @@ export class ChatConversation {
     } catch (error) {
       this.pendingModeWrites.delete(pick)
       // A refused Plan must not discard a pending Manual choice. A disconnect still needs a Plan retry.
-      if (this.openingMode === pick && value === 'plan' && error instanceof AcpRequestError) {
-        this.openingMode = previousRestriction
-      }
+      const refusedPlan = this.openingMode === pick && value === 'plan' && error instanceof AcpRequestError
+      if (refusedPlan) this.openingMode = previousRestriction
+      const reconcile = refusedPlan && !previousRestriction && priorWrites.length > 0
+      const refused = error instanceof AcpRequestError || error instanceof AcpAuthRequiredError
+      // Until reconciliation finishes, a disconnect must still require a new choice.
+      if (refused && !reconcile) pick.outcome = 'refused'
       if (this.changingMode !== pick) return
-      pick.refused = error instanceof AcpRequestError || error instanceof AcpAuthRequiredError
-      if (!pick.refused && this.openingMode !== pick) this.requireModeSelection()
+      if (!refused && this.openingMode !== pick) this.requireModeSelection()
       if (rechecking || this.needsModeCheck) this.modeUnconfirmed = true
       this.holdQueue()
       this.addError(error)
       // Even after refusal an older write can still take effect.
-      if (earlier) {
+      if (earlier || reconcile) {
         void Promise.all(reports).then((modes) => {
           if (this.changingMode !== pick) return
           const applied = new Set(modes.filter((mode) => mode !== undefined))
           if (this.needsModeCheck || applied.has(null) || applied.size > 1) this.modeUnconfirmed = true
+          if (reconcile && !this.openingMode) this.restoreBeforePlan(id, priorWrites)
           this.holdQueue()
           this.changingMode = undefined
           this.changed()
@@ -731,6 +735,21 @@ export class ChatConversation {
     // A caller may still be waiting to complete its earlier request.
     if (earlier) void settled
     else await settled
+  }
+
+  /** Plan hid an earlier success. A model report alone cannot establish a user choice. */
+  private restoreBeforePlan(id: string, priorWrites: ModeChange[]): void {
+    const writes = priorWrites.filter((write) => write.outcome !== 'refused')
+    const [choice] = writes
+    const mode = this.options_.find((option) => option.id === id && option.category === 'mode')
+    if (writes.length === 1 && choice.outcome === 'confirmed' && !this.modeUnconfirmed &&
+        !this.pendingModeWrites.size && !this.settingReports.size && mode?.currentValue === choice.value &&
+        choicesOf(mode).some((item) => item.value === choice.value)) {
+      this.wantedSettings.mode = choice.value
+    } else {
+      this.modeUnconfirmed = true
+      delete this.wantedSettings.mode
+    }
   }
 
   private async confirmMode(client: AcpClient, id: string, pick: ModeChange, earlier: number, rechecking: boolean): Promise<void> {
@@ -770,6 +789,7 @@ export class ChatConversation {
       return
     }
     const confirmed = !pick.conflict && selected
+    if (confirmed) pick.outcome = 'confirmed'
     // An earlier success can survive a later refusal, but cannot release a waiting message.
     const superseded = this.modeUnconfirmed || (this.openingMode && this.openingMode !== pick)
     if (confirmed && (this.changingMode === pick || !superseded)) {
@@ -1499,7 +1519,7 @@ export class ChatConversation {
     // A live write (including one on the sign-in card) may have applied without a reply.
     // Only a pending restriction can be checked again on the next connection.
     // A refusal settles only its own write. An earlier permission change may still be in flight.
-    const unresolved = this.changingMode?.refused ? [...this.pendingModeWrites].at(-1) : this.changingMode
+    const unresolved = this.changingMode?.outcome === 'refused' ? [...this.pendingModeWrites].at(-1) : this.changingMode
     this.pendingModeWrites.clear()
     if (!this.ended && unresolved && this.openingMode !== unresolved && !this.openingMode?.explicit) {
       this.requireModeSelection()

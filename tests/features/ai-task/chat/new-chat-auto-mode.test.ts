@@ -958,6 +958,71 @@ test.each(['sign-in', 'load failure'])('keeps an offline Manual selection throug
 describe('permission recovery after a connection change', () => {
   const manual = (text: string) => ({ mode: 'default', prompt: [{ type: 'text', text }] })
 
+  test.each(['success first', 'refusal first', 'changed value', 'removed choice', 'two successes'])(
+    'a refused Plan restores only an unambiguous earlier choice (%s)', async (order) => {
+      const { chat, peer, peers, view } = await openChat('claude', 'right sidebar + menu', { holdReopen: 'session/load' })
+      await chat.setOption('mode', 'bypassPermissions')
+      chat.send({ text: 'Work', attachments: [] })
+      await drawPickers(view)
+      peer.holdNextConfig = true
+      pickMode(view, 'Accept edits')
+      const edits = peer.releaseConfig
+      await drawPickers(view)
+      if (order === 'two successes') {
+        peer.holdNextConfig = true
+        pickMode(view, 'Auto')
+        await drawPickers(view)
+      }
+      peer.rejectNextConfig = true
+      pickMode(view, 'Plan')
+      chat.send({ text: 'Waiting', attachments: [] })
+      if (order === 'refusal first') {
+        peer.releaseRejection()
+        await settle()
+      }
+      edits()
+      await settle()
+      if (order === 'two successes') peer.releaseConfig()
+      if (order === 'changed value') peer.reportMode('auto')
+      if (order === 'removed choice') {
+        peer['options'] = [select('mode', 'edits', { default: 'Manual', auto: 'Auto' })]
+        peer.reportMode('edits')
+      }
+      await settle()
+      if (order !== 'refusal first') peer.releaseRejection()
+      await settle()
+      expect(noticeTexts(chat)).toContain('Mode refused')
+      expect(chat.queue).toMatchObject([{ text: 'Waiting', isHeld: true }])
+      peer.disconnect()
+      await settle()
+      chat.goOn('Continue')
+      await settle()
+      const next = peers[1]
+      next['config'].askPermissionOnPrompt = false
+      next.releaseOpening()
+      await drawPickers(view)
+      const confirmed = order === 'success first' || order === 'refusal first'
+      expect(next.setConfigCalls.map(({ value }) => value)).toEqual(confirmed ? ['edits'] : [])
+      if (!confirmed) {
+        expect(pickerLabels(view)).toContain('Mode: Unconfirmed — select again')
+        chat.sendQueued()
+        await settle()
+        expect(next.prompts).toEqual([])
+        pickMode(view, 'Manual')
+        await settle()
+      }
+      const received = confirmed ? ['Continue'] : []
+      const prompt = (text: string) => ({ ...manual(text), mode: confirmed ? 'edits' : 'default' })
+      expect(next.prompts).toEqual(received.map(prompt))
+      chat.send({ text: 'Fresh', attachments: [] })
+      await settle()
+      expect(next.prompts).toEqual([...received, 'Fresh'].map(prompt))
+      chat.sendQueued()
+      await settle()
+      expect(next.prompts).toEqual([...received, 'Fresh', 'Waiting'].map(prompt))
+    },
+  )
+
   test.each(['Bypass permissions', 'Plan'])('a refused %s cannot settle an earlier write on exit', async (last) => {
     const { chat, peer, peers, view } = await openChat('claude')
     chat.send({ text: 'Work', attachments: [] })
