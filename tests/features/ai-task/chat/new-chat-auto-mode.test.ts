@@ -958,6 +958,125 @@ test.each(['sign-in', 'load failure'])('keeps an offline Manual selection throug
 describe('permission recovery after a connection change', () => {
   const manual = (text: string) => ({ mode: 'default', prompt: [{ type: 'text', text }] })
 
+  test.each([
+    'auto plan edits', 'auto edits plan', 'edits auto plan',
+    'plan auto edits', 'plan edits auto', 'edits plan auto',
+    'model pending', 'model cut', 'model conflict',
+  ])(
+    'keeps the only successful choice across two later refusals (%s)', async (order) => {
+      const { chat, peer, peers, view } = await openChat('claude', 'right sidebar + menu', { holdReopen: 'session/load' })
+      await chat.setOption('mode', 'bypassPermissions')
+      chat.send({ text: 'Work', attachments: [] })
+      await drawPickers(view)
+      peer.delayNextMode = true
+      pickMode(view, 'Auto')
+      await drawPickers(view)
+      peer.rejectNextConfig = true
+      pickMode(view, 'Plan')
+      const plan = peer.releaseRejection
+      await drawPickers(view)
+      const model = order.startsWith('model')
+      const conflict = order === 'model conflict'
+      const blocked = order === 'model cut' || conflict
+      let modelReply: (() => void) | undefined
+      if (!conflict) peer.applyMode()
+      const auto = peer.releaseConfig
+      if (model) {
+        // A model applied before Auto returns a conflicting snapshot of Bypass.
+        peer.holdNextConfig = true
+        chat.setWantedSettings({ model: 'opus' })
+        modelReply = peer.releaseConfig
+        if (conflict) {
+          peer.applyMode()
+          peer.releaseConfig()
+        } else auto()
+        await settle()
+        plan()
+        await drawPickers(view)
+      }
+      peer.rejectNextConfig = true
+      pickMode(view, 'Accept edits')
+      expect(peer.setConfigCalls.filter((call) => call.configId === 'mode').slice(-3).map((call) => call.value))
+        .toEqual(['auto', 'plan', 'edits'])
+      chat.send({ text: 'Waiting', attachments: [] })
+      const replies: Record<string, () => void> = { auto, plan, edits: peer.releaseRejection }
+      for (const key of model ? ['edits'] : order.split(' ')) {
+        replies[key]()
+        await settle()
+      }
+      if (order !== 'model cut') modelReply?.()
+      await settle()
+      expect(peer.mode).toBe('auto')
+      expect(chat.queue).toMatchObject([{ text: 'Waiting', isHeld: true }])
+      peer.disconnect()
+      await settle()
+      chat.goOn('Continue')
+      await drawPickers(view)
+      if (order === 'model cut') modelReply?.()
+      const next = peers[1]
+      next['config'].askPermissionOnPrompt = false
+      next.releaseOpening()
+      await drawPickers(view)
+      expect(next.setConfigCalls.filter((call) => call.configId === 'mode').map((call) => call.value))
+        .toEqual(blocked ? [] : ['auto'])
+      if (blocked) {
+        chat.sendQueued()
+        await settle()
+        expect(next.prompts).toEqual([])
+        pickMode(view, 'Manual')
+        await settle()
+      }
+      const received = blocked ? [] : ['Continue']
+      const prompt = (text: string) => ({ ...manual(text), mode: blocked ? 'default' : 'auto' })
+      expect(next.prompts).toEqual(received.map(prompt))
+      chat.send({ text: 'Fresh', attachments: [] })
+      await settle()
+      expect(next.prompts).toEqual([...received, 'Fresh'].map(prompt))
+      chat.sendQueued()
+      await settle()
+      expect(next.prompts).toEqual([...received, 'Fresh', 'Waiting'].map(prompt))
+    },
+  )
+
+  test.each(['edits first', 'Plan first', 'auth', 'changed mode', 'removed choice'])(
+    'keeps the previous mode only after two explicit refusals (%s)', async (order) => {
+      const signIn = { ready: true }
+      const { chat, peer, peers, view } = await openChat('claude', 'right sidebar + menu', { signIn })
+      chat.send({ text: 'Work', attachments: [] })
+      await drawPickers(view)
+      peer.rejectNextConfig = true
+      pickMode(view, 'Accept edits')
+      const edits = peer.releaseRejection
+      await drawPickers(view)
+      peer.rejectNextConfig = true
+      pickMode(view, 'Plan')
+      const plan = peer.releaseRejection
+      expect(peer.setConfigCalls.slice(-2).map((call) => call.value)).toEqual(['edits', 'plan'])
+      chat.send({ text: 'Waiting', attachments: [] })
+      if (order === 'changed mode') peer.reportMode('default')
+      if (order === 'removed choice') {
+        peer['options'] = [select('mode', 'auto', { default: 'Manual', plan: 'Plan' })]
+        peer.reportMode('auto')
+      }
+      for (const reply of order === 'Plan first' ? [plan, edits] : [edits, plan]) {
+        peer.requireConfigSignIn = order === 'auth' && reply === edits
+        reply()
+        await settle()
+      }
+      signIn.ready = true
+      expect(chat.queue).toMatchObject([{ text: 'Waiting', isHeld: true }])
+      peer.disconnect()
+      await settle()
+      chat.goOn('Continue')
+      await drawPickers(view)
+      const next = peers[1]
+      const confirmed = order.endsWith('first')
+      expect(next.setConfigCalls.map((call) => call.value)).toEqual(confirmed ? ['auto'] : [])
+      expect(next.prompts).toEqual(confirmed ? [{ ...manual('Continue'), mode: 'auto' }] : [])
+      expect(chat.queue).toMatchObject([{ text: 'Waiting', isHeld: true }])
+    },
+  )
+
   test.each(['success first', 'refusal first', 'changed value', 'removed choice', 'two successes'])(
     'a refused Plan restores only an unambiguous earlier choice (%s)', async (order) => {
       const { chat, peer, peers, view } = await openChat('claude', 'right sidebar + menu', { holdReopen: 'session/load' })
