@@ -1,0 +1,139 @@
+--- a/tests/e2e/specs/projects/project-comments.spec.ts
++++ b/tests/e2e/specs/projects/project-comments.spec.ts
+@@ -15,5 +15,5 @@
+
+ async function change(page: Page, key: "projectCommentsEnabled" | "dayCommentsEnabled", value: boolean, rec?: { mark: (tag: string) => void; bind: (target: Page) => string }) {
+-  rec?.mark(`chg_open:${value ? 1 : 0}`)
++  rec?.mark("chg_open")
+   const popout = page.context().waitForEvent("page", { timeout: 3000 }).catch(() => null)
+   await page.evaluate((id) => {
+@@ -111,5 +111,14 @@
+     let seq = 0
+     let expectingPopout = false
+-    const dt = () => Math.max(0, Math.round(performance.now() - t0))
++    const dt = () => Math.max(0, Math.round((performance.now() - t0) * 1000))
++    const idle = process.env.TC_ARM === "idle"
++    const boundary = { close: false, pointer: false, click: false, input: false, draft: false,
++      end: false, settingsMatch: false, noteIntact: false, intervalUs: 0, popupErrors: 0 }
++    let firstWindow = true
++    function source(error: Error) {
++      const frames = (error.stack ?? "").split("\n").slice(1).filter(line => /^\s*at /.test(line))
++      const index = frames.findIndex(line => line.includes("plugin:taskchute-plus:"))
++      return index === 0 ? "plugin_top" : index > 0 ? "plugin_below" : frames.length ? "other_frame" : "unknown"
++    }
+     const kindOf = (s: string) => (/illegal access/i.test(s) ? "illegal_access" : "other")
+     const mark = (tag: string) => { log.push(`${dt()}:${tag}`) }
+@@ -119,7 +128,24 @@
+       const id = role === "main" ? "main#0" : `${role}#${++seq}`
+       seen.set(target, id)
+-      const onErr = (err: Error) => mark(`exc:${id}:pageerror:${kindOf(err.message)}`)
++      const onErr = (err: Error) => {
++        const time = dt()
++        if (target !== page) boundary.popupErrors++
++        log.push(`${time}:exc:${id}:pageerror:${kindOf(err.message)}:${source(err)}`)
++      }
+       const onCon = (msg: { type(): string; text(): string }) => {
+-        if (msg.type() === "error") mark(`exc:${id}:console_error:${kindOf(msg.text())}`)
++        if (msg.type() === "error") {
++          if (target !== page) boundary.popupErrors++
++          mark(`exc:${id}:console_error:${kindOf(msg.text())}`)
++        }
++        if (target !== page || msg.type() !== "debug") return
++        const time = dt()
++        const match = /^tc263:(\d+):(pointerdown|click|beforeinput|input|illegal|other):(trusted|synthetic|plugin|other_source|unknown)$/.exec(msg.text())
++        if (!match) return
++        const [, stamp, event, kind] = match
++        log.push(`${time}:dom:${stamp}:${event}:${kind}`)
++        if (!firstWindow) return
++        if (event === "pointerdown" && kind === "trusted") boundary.pointer = true
++        if (event === "click" && kind === "trusted") boundary.click = true
++        if (event === "input") boundary.input = true
+       }
+       const onClose = () => mark(`win_close:${id}`)
+@@ -141,5 +167,5 @@
+     cleanups.push(() => { page.context().off("page", onNewPage) })
+     const rec = (n: 1 | 2 | 3) => ({
+-      mark: (tag: string) => { if (tag.startsWith("chg_open:")) expectingPopout = true; mark(`c${n}:${tag}`) },
++      mark: (tag: string) => { if (tag === "chg_open") expectingPopout = true; mark(`c${n}:${tag}`) },
+       bind: (target: Page) => { expectingPopout = false; return watch(target, target === page ? "main" : "popout") },
+     })
+@@ -155,16 +181,60 @@
+       await expect(toggle).toHaveCount(1)
+       await expect(toggle).toBeHidden()
++      const initial = await page.evaluate(({button, panel, id}) => {
++        const start = performance.now()
++        const emit = (event: string, kind: string) =>
++          console.debug(`tc263:${Math.round((performance.now() - start) * 1000)}:${event}:${kind}`)
++        for (const name of ["pointerdown", "click", "beforeinput", "input"]) {
++          window.addEventListener(name, e => {
++            if (!(e.target instanceof Element)) return
++            const selector = name.endsWith("input") ? panel + " textarea" : button
++            if (e.target.closest(selector)) emit(name, e.isTrusted ? "trusted" : "synthetic")
++          }, true)
++        }
++        window.addEventListener("error", e => {
++          const origin = e.filename?.includes("plugin:taskchute-plus:") ? "plugin" : e.filename ? "other_source" : "unknown"
++          emit(/illegal access/i.test(e.message) ? "illegal" : "other", origin)
++        }, true)
++        const s = (window.app.plugins.plugins[id] as any).settings
++        return [s.defaultReminderMinutes, s.dayCommentsEnabled]
++      }, {button, panel, id: PLUGIN_ID})
+       mark("ready_bots")
+       await change(page, "projectCommentsEnabled", true, rec(1))
+-      await toggle.click()
+-      await page.locator(panel).locator("textarea").fill("Draft")
+-      mark("draft_filled")
+-      await change(page, "projectCommentsEnabled", false, rec(2))
+-      await expect(toggle).toBeHidden()
+-      mark("hidden_after_off")
+-      await change(page, "projectCommentsEnabled", true, rec(3))
+-      await toggle.click()
+-      await expect(page.locator(panel).locator("textarea")).toHaveValue("Draft")
+-      mark("draft_verified")
++      const closed = dt()
++      boundary.close = log.some(row => row.endsWith(":c1:chg_close:popout#1:titlebar_click"))
++        && log.some(row => row.endsWith(":win_close:popout#1"))
++      if (idle) {
++        // Previous run: first closure confirmed at 952 ms, fill finished at 1026 ms.
++        await new Promise<void>(resolve => setTimeout(resolve, 74))
++        boundary.intervalUs = dt() - closed
++        firstWindow = false
++        mark("idle_end")
++      } else {
++        mark("button_request")
++        await toggle.click()
++        mark("button_return")
++        mark("fill_request")
++        await page.locator(panel).locator("textarea").fill("Draft")
++        mark("draft_filled")
++        boundary.intervalUs = dt() - closed
++        firstWindow = false
++        await change(page, "projectCommentsEnabled", false, rec(2))
++        await expect(toggle).toBeHidden()
++        mark("hidden_after_off")
++        await change(page, "projectCommentsEnabled", true, rec(3))
++        await toggle.click()
++        await expect(page.locator(panel).locator("textarea")).toHaveValue("Draft")
++        boundary.draft = true
++        mark("draft_verified")
++      }
++      boundary.end = true
++      const disk = JSON.parse(fs.readFileSync(path.join(obsidian.vaultDir, settings), "utf8"))
++      boundary.settingsMatch = disk.projectCommentsEnabled === true &&
++        disk.defaultReminderMinutes === initial[0] && disk.dayCommentsEnabled === initial[1]
++      boundary.noteIntact = fs.readFileSync(path.join(obsidian.vaultDir, project), "utf8") === note
++      expect.soft(boundary.close).toBe(true)
++      expect.soft(boundary.settingsMatch).toBe(true)
++      expect.soft(boundary.noteIntact).toBe(true)
++      expect.soft(boundary.popupErrors).toBe(0)
+     } catch (error: unknown) {
+       bodyThrew = true
+@@ -175,6 +245,7 @@
+       expectingPopout = false
+       mark(`end:err=${obsidian.errors.length}`)
++      fs.writeFileSync(path.join(process.env.TC_EVIDENCE!, "boundary.json"), JSON.stringify(boundary), {flag:"wx"})
+       for (const cleanup of cleanups.splice(0)) cleanup()
+-      if (bodyThrew || obsidian.errors.length > 0 || (testInfo.status !== undefined && testInfo.status !== testInfo.expectedStatus)) {
++      if (bodyThrew || testInfo.errors.length > 0 || obsidian.errors.length > 0 || (testInfo.status !== undefined && testInfo.status !== testInfo.expectedStatus)) {
+         console.error(`diag ${log.join(" ")}`)
+       }
