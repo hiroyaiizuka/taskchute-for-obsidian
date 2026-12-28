@@ -1,0 +1,69 @@
+name: AI chat reopen texts
+on:
+  push:
+    branches: [ci/ai-chat-reopen-texts]
+permissions:
+  contents: read
+jobs:
+  chats:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: release
+            version: 92a2ffecdbcf53e859026a23651084350e1537b6
+            total: 42
+          - side: reference
+            version: 883c733a87a64a7e0e209d59e03fcd8dd725fc30
+            total: 16
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.version }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: branch
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Measure messages
+        env:
+          VERSION: ${{ matrix.version }}
+          SIDE: ${{ matrix.side }}
+          TOTAL: ${{ matrix.total }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME USERPROFILE="$HOME" SHELL=/bin/bash
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const h=require("node:os").homedir(); if(h!==process.env.HOME || h===process.env.REAL_HOME) process.exit(1)'
+          test "$(git rev-parse HEAD)" = "$VERSION"
+          npm ci --no-fund --no-audit --ignore-scripts
+          mkdir proof
+          git rev-parse HEAD | tee proof/head.txt
+          to=tests/features/ai-task/chat
+          from=branch/ci-proof/reopen
+          cp "$from"/{observe.ts,reopen.test.ts} "$to/"
+          if [[ "$SIDE" == release ]]; then cp "$from/task.ts" "$to/"; fi
+          file="$to/reopen.test.ts"
+          nice -n 15 npx jest --runInBand --listTests --runTestsByPath "$file" | tee proof/list.txt
+          test "$(cat proof/list.txt)" = "$PWD/$file"
+          export SEEN_ROWS="$PWD/proof/rows.jsonl"
+          status=0
+          nice -n 15 npx jest --runInBand --runTestsByPath "$file" --verbose --json --outputFile=proof/result.json >proof/jest.log 2>&1 || status=$?
+          cat proof/jest.log
+          node "$from/check.cjs" "$status"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ${{ matrix.side }}
+          path: proof/
+          retention-days: 30
+          if-no-files-found: error
