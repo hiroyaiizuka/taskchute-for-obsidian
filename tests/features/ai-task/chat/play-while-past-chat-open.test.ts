@@ -565,9 +565,9 @@ describe('☑️ on a completed AI task', () => {
     const prepare = app.manager.prepareRun.bind(app.manager)
     jest.spyOn(app.manager, 'prepareRun').mockImplementationOnce(async (...args) => {
       const prepared = await prepare(...args)
-      await press()
+      await view.taskExecutionService.startInstance(await app.duplicate(REPORT))
       const other = await app.duplicate(REPORT)
-      await view['taskMutationService'].moveInstanceToSlot(other, 'none')
+      await view.taskMutationService.moveInstanceToSlot(other, 'none')
       await openPast()
       pane.write('Unsent')
       return prepared
@@ -576,9 +576,25 @@ describe('☑️ on a completed AI task', () => {
     await view.reloadTasksAndRestore()
     await flush()
     expect(days.timers()).toHaveLength(1)
-    expect(days.live()).toHaveLength(1)
+    expect(days.live()).toEqual([])
     expect(pane.input.value).toBe('Unsent')
+    expect(days.notices().join()).toContain('not sent')
     expect(view.taskInstances).toContainEqual(expect.objectContaining({ isDuplicate: true, state: 'idle', slotKey: 'none' }))
+    expect(savedCopies()).toHaveLength(2)
+  })
+
+  test('☑ keeps the original reservation conflict behavior when another start wins', async () => {
+    const { app } = days
+    const prepare = app.manager.prepareRun.bind(app.manager)
+    jest.spyOn(app.manager, 'prepareRun').mockImplementationOnce(async (...args) => {
+      const prepared = await prepare(...args)
+      await press()
+      return prepared
+    })
+    await press()
+    expect(days.notices().join()).toContain('already in progress')
+    expect(days.live()).toHaveLength(1)
+    expect(days.timers()).toHaveLength(1)
     expect(savedCopies()).toHaveLength(2)
   })
 
