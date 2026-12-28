@@ -34,7 +34,7 @@ for EDITION in before pre after; do
   cp .github/tc-819-proof.spec.ts "tmp/$EDITION/tests/e2e/specs/bots/"
   case "$EDITION" in
     before) count=3 ;;
-    pre) count=3 ;;
+    pre) count=4 ;;
     after) count=13 ;;
   esac
   cmd=(npm --prefix "tmp/$EDITION" run test:e2e -- specs/bots/tc-819-proof.spec.ts --reporter=list)
@@ -43,7 +43,7 @@ for EDITION in before pre after; do
   echo "$list" | tee -a evidence/cases.txt
   grep -Fxq "Total: $count tests in 1 file" <<< "$list"
   test "$(grep -c 'bots/tc-819-proof.spec.ts:' <<< "$list")" = "$count"
-  xvfb-run -a -s "-screen 0 2560x1080x24" "${cmd[@]}" --workers=1 --retries=0 > "tmp/$EDITION.txt" 2>&1 || result=1
+  xvfb-run -a -s "-screen 0 3360x1080x24" "${cmd[@]}" --workers=1 --retries=0 > "tmp/$EDITION.txt" 2>&1 || result=1
   grep -E '^  (✓|✘|[0-9]+ (passed|failed|skipped|did not run))' "tmp/$EDITION.txt" >> evidence/checks.txt || result=1
   grep -E '(^    (Error: (expect|locator|page)|Test timeout|TimeoutError: locator)|^    (Expected: (true|false|[0-9])|Received: (true|false|[0-9]))|^ +> [0-9]+ )' "tmp/$EDITION.txt" | cut -c1-140 || true
   grep -q "^  $count passed" "tmp/$EDITION.txt" || result=1

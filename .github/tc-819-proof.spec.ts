@@ -61,7 +61,7 @@ const images = {
 type Side = keyof typeof images
 const input = (chat: Locator) => chat.locator(".ai-chat__input")
 const active = (chat: Locator) => chat.locator(".ai-chat__tab.is-active")
-const tabId = (chat: Locator) => active(chat).getAttribute("data-chat")
+const tabId = (chat: Locator) => active(chat).getAttribute("data-chat", { timeout: 4000 })
 const attachments = (chat: Locator) => chat.locator(".ai-chat__composer .ai-chat__attachments img")
 const draft = async (chat: Locator) => ({
   text: await input(chat).inputValue(),
@@ -112,9 +112,14 @@ async function failOnce(page: Page) {
     }
   }, PLUGIN_ID)
 }
-async function rejected(page: Page) {
+async function rejected(page: Page, errors: string[]) {
   await page.waitForFunction(() => performance.getEntriesByName("tc819-rejected").length === 1, undefined, { timeout: 5000 })
   await page.waitForTimeout(300)
+  const expected = errors.filter(line => line.startsWith("[error] [ChatView] Could not start the chat Error: Sample agent unavailable"))
+  log("injected failure", { expected: expected.length, unexpected: errors.length - expected.length })
+  expect(errors).toHaveLength(1)
+  expect(expected).toHaveLength(1)
+  errors.shift()
 }
 
 async function save(page: Page) {
@@ -199,7 +204,7 @@ for (const path of paths) test("same AI first send after " + path, async ({ obsi
     if (path === "retry") await failOnce(page)
     await box.press("Enter")
     if (path === "retry") {
-      await rejected(page)
+      await rejected(page, obsidian.errors)
       summary("start rejected")
       expect(await draft(chat())).toEqual({ text: "Current outline", files: ["A.png"] })
       expect(claude.messages()).toHaveLength(0)
@@ -248,7 +253,7 @@ async function openCenter(page: Page) {
 }
 
 async function forceSplit(page: Page) {
-  await page.setViewportSize({ width: 2400, height: 900 })
+  await page.setViewportSize({ width: 3200, height: 900 })
   await page.evaluate(async () => {
     type Leaf = { getViewState(): { state: unknown }; setViewState(value: object): Promise<void> }
     const ws = window.app.workspace as unknown as {
@@ -265,11 +270,19 @@ async function forceSplit(page: Page) {
 }
 
 type Agents = Awaited<ReturnType<typeof enableBoth>>
-async function checkDraft(page: Page, agents: Agents, who: Side, image: boolean, host: string, mode: string) {
+async function measureTabs(page: Page, key: string) {
+  await page.waitForTimeout(400)
+  const widths = await panes(page).locator(".ai-chat__tab-row").evaluateAll(rows => rows.map(el => el.clientWidth))
+  log(key + " tab widths", { widths })
+  expect(widths).toHaveLength(2)
+  expect(Math.min(...widths)).toBeGreaterThanOrEqual(340)
+}
+async function checkDraft(page: Page, agents: Agents, errors: string[], who: Side, image: boolean, host: string, mode: string) {
   const other: Side = who === "A" ? "B" : "A"
   const source = paneChat(page, who === "A" ? 0 : 1)
   const dest = paneChat(page, who === "A" ? 1 : 0)
   const key = [mode, who, image ? "image" : "text", host].join("-")
+  await measureTabs(page, key)
   const expected = image ? { text: "", files: [who + ".png"] } : { text: who + " only", files: [] }
   await choose(source, "Claude")
   const id = await tabId(source)
@@ -277,7 +290,7 @@ async function checkDraft(page: Page, agents: Agents, who: Side, image: boolean,
   else {
     await failOnce(page)
     await input(source).fill(who + " only")
-    await rejected(page)
+    await rejected(page, errors)
   }
   expect(await draft(source)).toEqual(expected)
   await choose(source, "Claude")
@@ -327,7 +340,7 @@ async function ordinary(page: Page) {
     log("ordinary " + step, { leaves, visible: await panes(page).count(), course: await course(page).count() })
     return await course(page).count() === 2
   }
-  await page.setViewportSize({ width: 2400, height: 900 })
+  await page.setViewportSize({ width: 3200, height: 900 })
   await openCenter(page)
   if (await observe("second open")) return true
   await page.locator(".workspace-tab-header", { hasText: "Command center" }).first().click({ button: "right" })
@@ -343,28 +356,28 @@ async function ordinary(page: Page) {
   return observe("tab menu")
 }
 
-if (!pre) test("ordinary second open, tab menu and layout restore", async ({ obsidian: { page }, home }) => {
+test("ordinary second open, tab menu and layout restore", async ({ obsidian: { page, errors }, home }) => {
   const agents = await setup(page, home!)
   const split = await ordinary(page)
   await page.screenshot({ path: prefix + "ordinary.png" })
   await save(page)
   await page.reload()
-  await ready(page, agents.claude.cli, 2400)
+  await ready(page, agents.claude.cli, 3200)
   await page.waitForTimeout(750)
   const count = await course(page).count()
   log("ordinary layout restore", { split, visible: await panes(page).count(), course: count, ...receivedBoth(agents) })
   await page.screenshot({ path: prefix + "ordinary-reload.png" })
-  if (after && count === 2) await checkDraft(page, agents, "A", true, "Claude", "ordinary")
+  if (!before && count === 2) await checkDraft(page, agents, errors, "A", true, "Claude", "ordinary")
 })
 
 if (!before) {
   const cases: [Side, boolean, string][] = [["A", true, "Claude"], ["A", false, "Claude"]]
   if (after) cases.push(["B", true, "Claude"], ["B", false, "Claude"], ["A", true, "Antigravity"])
   for (const [who, image, host] of cases) {
-    test("forced split " + who + (image ? " image" : " failed text") + " to " + host, async ({ obsidian: { page }, home }) => {
+    test("forced split " + who + (image ? " image" : " failed text") + " to " + host, async ({ obsidian: { page, errors }, home }) => {
       const agents = await setup(page, home!)
       await forceSplit(page)
-      await checkDraft(page, agents, who, image, host, "forced")
+      await checkDraft(page, agents, errors, who, image, host, "forced")
     })
   }
 }
@@ -399,6 +412,7 @@ if (after) for (const mode of ["forced", "ordinary"]) {
       await expect(panes(page)).toHaveCount(index)
       await page.waitForTimeout(400)
     }
+    await measureTabs(page, mode + " close")
     const b = paneChat(page, 1)
     await choose(b, "Claude")
     await attach(b, "B")
