@@ -1380,7 +1380,7 @@ describe('the chats with a Bot, in the middle', () => {
     expect(pane.input.value).toBe('to A')
   })
 
-  test('the terminals are left to the right pane, which says why one ended', async () => {
+  test('the right pane still reports a terminal that was started outside the Bot', async () => {
     pane.manager?.startShellSession({ name: 'Terminal' })
     await pane.change('shell 1', { status: 'failed', exitCode: null, terminalNotice: { kind: 'start-failed', message: 'Node.js was not found.', seq: 1 } })
     expect(said()).toEqual([])
@@ -1395,9 +1395,11 @@ describe('the chats with a Bot, in the middle', () => {
     await settle()
     const start = pane.waits.hold('start')
     pane.view.contentEl.querySelector<HTMLElement>('.ai-chat__start-button')?.click()
+    pane.write('retry this')
     await start(new Error('No agent'))
     expect(said()).toContainEqual(expect.stringContaining('Could not start the chat'))
-    expect(pane.view.contentEl.querySelector('.ai-chat__start-button')).not.toBeNull()
+    expect(pane.input.value).toBe('retry this')
+    expect(pane.view.contentEl.querySelectorAll('.ai-chat__tab')).toHaveLength(1)
   })
 
   test('the cursor is in what was being written, once the Bot is looked at again', async () => {
