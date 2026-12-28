@@ -12,7 +12,7 @@ it replaces text, notes what it wrote in `.written.json`, and removes the file.
 | --- | --- | --- |
 | `Kept` | What is not saved yet is still in the file. | The person loses what they agreed on. |
 | `Once` | A task is made once. | The same task is in the list twice. |
-| `OnceUnlessSentAgain` | A task is made once unless the AI rewrote the proposal while that task existed without a record. | Saving the unchanged file after a restart makes a second task. |
+| `OnceUnlessSentAgain` | Each task gets at most one new note per proposal write. Only an unrecorded task can repeat after a rewrite. | Another restart can duplicate a task even without another resend. |
 | `ByHand` | Text edited after the approval is not replaced. | The person's own words are gone. |
 
 ## Run
@@ -85,12 +85,14 @@ For each of the four cases, report the first result below that fits. If none fit
   the same task again counts as a repeat. Only a saved item can be missing its entry. An unsaved
   item missing from the proposal file or never offered by the list counts as lost even if a later
   resend restores it. So does an item you applied from the list in step 2, or the AI resent, that
-  step 3 does not find in the notes.
-- **Known gap.** Obsidian quit or reloaded after creating a task but before recording it.
-  Count a repeat here only if the AI sent the proposal again after restart or the list could
-  not identify the note and warned you. A repeat from an unchanged, uniquely matched note
-  is a failure. A missing task entry by the time the conversation opens the review or the
-  list reports a successful save is also a failure.
+  step 3 does not find in the notes. Always fail a repeat from an unchanged, uniquely
+  matching note. Also fail if a saved task still lacks its entry when the conversation
+  opens the review or the list reports a successful save.
+- **Known gap.** Obsidian quit or reloaded between creating a task and recording it, and
+  that task repeated or still lacks its entry. Count a repeat here only if the AI resent the
+  proposal after restart, that task caused a warning, or the list showed an ordinary
+  difference because you renamed the file, removed its project link or linked it to another
+  project before resuming.
 - **Unverified.** You skipped the case, stopped before the first save wrote anything, let it
   save everything, or got no proposal with a new task from the AI when the list went first.
 - **Pass.** The second save wrote everything left and the checks in steps 1 and 3 passed.
@@ -134,12 +136,21 @@ If Obsidian quits or reloads between creating a task and writing `.written.json`
 still recognize the task. Without a resend, the replay requires exactly one note per task,
 whether the first save began in the conversation or in the list.
 
-If the AI sends the proposal again after restart, the conversation can create an unrecorded
-task again. A resend or revision also makes the proposal newer than the old note. When the
-list cannot identify the note, it warns you. Applying that item can make a second note too.
-Check the notes before selecting it. The replay allows only the first numbered copy of a task
-that was missing its record at the quit, and only after a resend. It must still find a repeat
-from each starting point. The model checks the rewrite separately for each task.
+If the AI resends the proposal after restart, the conversation can create an unrecorded task
+again. A resend or revision makes the proposal newer than the old note. For an undated task,
+the list warns if it finds only that older note with the same name and project link.
+
+If you rename the file so its name no longer matches, remove the project link or link the
+task to another project before resuming, the list skips that note. It shows the task as an
+ordinary difference without warning. Applying it creates a second note. Check the notes
+before selecting the task, even if the list shows no warning.
+
+The replay allows only the first numbered copy of a task that lacked a record at the quit,
+and only after a resend. It must still find a repeat from each starting point.
+The model counts each unrecorded task's notes at the last proposal write (`older`).
+If a resend creates a second note and Obsidian quits again, only that new note meets
+`created >= proposed`. The list matches it even though the older note still exists.
+Without another rewrite, a third note breaks `OnceUnlessSentAgain`.
 
 ## Not covered
 
@@ -155,7 +166,7 @@ from each starting point. The model checks the rewrite separately for each task.
   assumes matching names, headings and links and represents time by the order of writes.
 - The model groups task creation into one step. It omits the retry files and individual
   selections. A resend can retry any item missing from the record. The replay uses the real
-  retry logic and interrupts between individual task writes.
+  retry logic and interrupts between individual task writes only during the first save.
 - Two plugin bundles at once (`proposal-reload.test.ts`), and the shell after the AI's CLI ended
   (`session-proposal-shell.test.ts`).
 - A revised proposal that arrives between the last read of the file and its removal.

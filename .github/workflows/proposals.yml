@@ -5,10 +5,12 @@ name: Proposal save
 on:
   pull_request:
     paths:
+      - 'src/features/core/services/TaskCreationService.ts'
       - 'src/features/goal/proposal/**'
       - 'src/features/goal/goalSession.ts'
       - 'src/features/goal/resumeSessionTask.ts'
       - 'src/features/project/instructions/ProjectInstructionsStore.ts'
+      - 'src/features/project/taskProject.ts'
       - 'tests/features/goal/proposal-save.replay.ts'
       - 'tests/features/goal/proposalDisk.ts'
       # What the check copies to run the code. Not package.json, which every release changes.

@@ -63,6 +63,7 @@ export function proposalDisk(kind: 'project' | 'goal') {
       },
       create: async (p: string, text: string) => {
         await hook.on?.({ op: 'create', path: p, text })
+        if (files.has(p)) throw new Error('already exists ' + p)
         files.set(p, text)
         return fileAt(p)!
       },

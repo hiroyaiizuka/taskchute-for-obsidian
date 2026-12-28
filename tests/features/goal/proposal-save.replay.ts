@@ -98,7 +98,7 @@ describe.each(['conversation', 'list'] as const)('a proposal saved from the %s',
     }), { noted: true, tasks: ['Later', 'Once'], body: true })
   })
 
-  test.each([false, true])('is not lost, nor repeated once on record, when Obsidian quits at any step (sent again: %s)', async again => {
+  test.each([false, true])('is not lost and repeats no tasks except unrecorded ones on a resend when Obsidian quits at any step (sent again: %s)', async again => {
     let repeated = 0
     each(await atEveryStep(from, async (disk, _goOn, noted) => {
       const gap = again ? tasks(disk).filter(name => !noted.has(key(name))).map(name => name + ' (1)') : []

@@ -14,9 +14,9 @@ Wanted == Items(taken)
 
 Tasks == {"task", "new"}
 Copies(item) == IF item = "task" THEN task ELSE new
-\* Which unrecorded tasks already existed when the proposal file was rewritten.
-Rewrite == older' = older \cup {item \in (Tasks \ noted) : Copies(item) > 0}
-Matches == LET found == {item \in (Tasks \ older) : Copies(item) = 1}
+\* Only an unrecorded task can be repeated when the AI rewrites the proposal.
+Rewrite == older' = [item \in Tasks |-> IF item \in noted THEN older[item] ELSE Copies(item)]
+Matches == LET found == {item \in Tasks : Copies(item) = older[item] + 1}
            IN ((IF Fault = "noMatch" THEN {} ELSE found)
                \cup (IF text = "draft" THEN {"text"} ELSE {})) \ noted
 
@@ -24,7 +24,7 @@ Init == /\ plan \in {Conversation} \cup List /\ alive = TRUE /\ taken = "first"
         /\ file = (IF Fault = "removeFirst" THEN "none" ELSE "first") /\ revised = FALSE
         /\ task = 0 /\ new = 0 /\ text = "old" /\ edited = FALSE /\ seen = "nothing"
         /\ wrote = {} /\ noted = {} /\ runs = 1 /\ spoiled = FALSE
-        /\ matched = {} /\ older = {}
+        /\ matched = {} /\ older = [item \in Tasks |-> 0]
 
 At(op) == plan # <<>> /\ Head(plan) = op /\ plan' = Tail(plan)
 Idle(item) == ~alive \/ item \in (noted \cup matched)
@@ -83,6 +83,6 @@ Next == Make \/ Approve \/ Close \/ Replace \/ Note \/ Remove \/ Stop \/ QuitObs
 \* What is not saved is still in the file, or in the hands of a save that goes on.
 Kept == (file = "none" /\ ~(alive /\ plan # <<>>)) => {"task", "text"} \subseteq noted /\ (revised => "new" \in noted)
 Once == task <= 1 /\ new <= 1
-OnceUnlessSentAgain == \A item \in (Tasks \ older) : Copies(item) <= 1
+OnceUnlessSentAgain == \A item \in Tasks : Copies(item) <= older[item] + 1
 ByHand == ~spoiled
 =============================================================================
