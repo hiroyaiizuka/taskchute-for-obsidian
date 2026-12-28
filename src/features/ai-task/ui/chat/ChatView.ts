@@ -1254,7 +1254,8 @@ export class ChatView extends ItemView {
     const isGone = this.shown?.kind === 'run' && !this.manager?.getRun(this.shown.runId)
     const closed = this.shown?.kind === 'run' && this.closedRun === this.shown.runId
     const keepQueue = !closed && (this.conversation?.sessionId !== undefined || !!this.chatTab?.record?.taskPath)
-    const draft = joinDrafts([isGone && this.chatTab?.conversation === this.conversation ? this.conversation?.takeUndelivered(keepQueue) : null, this.screen?.composer.draft])
+    // Another stop can replace the tab's queue while the first unsent message is still on screen.
+    const draft = joinDrafts([isGone && this.chatTab?.conversation ? this.conversation?.takeUndelivered(keepQueue) : null, this.screen?.composer.draft])
     this.keepDraft(draft)
     if (this.chatTab && draft && (draft.text.trim() !== '' || draft.attachments.length > 0)) this.chatTab.draft = draft
     if (this.chatTab && isGone && this.conversation?.isBlank) this.chatTab.sessionId = undefined

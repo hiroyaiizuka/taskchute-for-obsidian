@@ -414,6 +414,41 @@ describe('messages to a past chat are each in one place, in their order, whateve
   })
 })
 
+async function stopFromSecondPane(): Promise<void> {
+  const first = pane.view
+  await pane.open()
+  await pane.openPast('A')
+  await pane.send('next')
+  await pane.send('later')
+  await pane.close()
+  pane.view = first
+  pane.isOpen = true
+  await pane.stop('A')
+}
+
+test.each(['A', 'B'])('a second stop while showing %s keeps the first unsent message and the draft', async (shown) => {
+  await pane.openPast('B')
+  await pane.openPast('A')
+  const start = pane.waits.hold('up')
+  await pane.send('first')
+  pane.write('half')
+  await pane.stop('A')
+  await start()
+  if (shown === 'B') await pane.press('B')
+  await stopFromSecondPane()
+  if (shown === 'A') {
+    expect(pane.words.filter((word) => word === 'first')).toEqual(['first'])
+    await pane.press('B')
+  }
+  await pane.press('A')
+  await settle(500)
+  expect(pane.input.value).toBe('first\nhalf')
+  expect(pane.words.filter((word) => ['first', 'later', 'half'].includes(word))).toEqual(['later', 'first', 'half'])
+  expect(pane.view.contentEl.querySelector('.ai-chat__queued-label')?.textContent).toBe('Not sent')
+  expect(pane.given).toEqual(['next'])
+  expect(jest.mocked(Notice).mock.calls).toEqual([[expect.stringContaining('was not sent. It is still there')]])
+})
+
 test('two stops from different right panes keep both queues in order in the remaining tab', async () => {
   await pane.openPast('A')
   await pane.send('first')
