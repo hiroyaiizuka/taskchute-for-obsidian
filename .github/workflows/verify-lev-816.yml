@@ -11,13 +11,18 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: 0bd13d3eab9c59fa423dda6a8750180b4103c255
+          ref: b86f3f4e31c19c31e9af4103d8374678ba3eb6d4
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
           ref: d4b5497707b1baca0027521d8e4e7c93fc990918
           persist-credentials: false
           path: previous
+      - uses: actions/checkout@v6
+        with:
+          ref: 0bd13d3eab9c59fa423dda6a8750180b4103c255
+          persist-credentials: false
+          path: control
       - uses: actions/setup-node@v6
         with:
           node-version: 22
@@ -29,6 +34,7 @@ jobs:
           npm ci
           npm run build
           (cd previous && npm ci && npm run build)
+          (cd control && npm ci && npm run build)
           mkdir -p proof "$RUNNER_TEMP/frames"
           for spec in specs/app/load-plugin.spec.ts specs/projects/open-project-tabs-from-menu.spec.ts specs/projects/project-screen.spec.ts; do
             test -s "tests/e2e/$spec"
@@ -38,6 +44,22 @@ jobs:
           done
       - name: Load the plugin on Linux
         run: TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e -- specs/app/load-plugin.spec.ts
+      - name: Confirm the first implementation loses track of pins before either view opens
+        run: |
+          set -eu
+          spec=specs/projects/open-project-tabs-from-menu.spec.ts
+          npm run test:e2e -- --list "$spec" -g 'pins follow renames' | tee "$RUNNER_TEMP/control-list"
+          grep -Eq 'Total: 1 test ' "$RUNNER_TEMP/control-list"
+          if TASKCHUTE_E2E_PLUGIN_DIR="$PWD/control" xvfb-run -a npm run test:e2e -- "$spec" -g 'pins follow renames' > "$RUNNER_TEMP/control-log" 2>&1; then
+            echo 'Expected stale pinned paths on the unfixed version'
+            exit 1
+          fi
+          sed -i -E 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/control-log"
+          cat "$RUNNER_TEMP/control-log"
+          grep -F 'Projects/First.md' "$RUNNER_TEMP/control-log"
+          grep -F 'Projects/Second.md' "$RUNNER_TEMP/control-log"
+          grep -F 'Projects/Renamed.md' "$RUNNER_TEMP/control-log"
+          grep -F 'expect(result.current)' "$RUNNER_TEMP/control-log"
       - name: Check both project screens
         run: TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e -- specs/projects/open-project-tabs-from-menu.spec.ts specs/projects/project-screen.spec.ts
       - name: Capture both builds with the same fixture
@@ -75,14 +97,15 @@ jobs:
             await shot(page)
           """)
           for marker in [
-              'await expect.poll(readPins).toEqual(["Projects/Newsletter.md"])',
+              'await expect.poll(() => readPins(page)).toEqual(["Projects/Newsletter.md"])',
               'expect(fs.existsSync(path.join(vaultDir, ROOM_NEWSLETTER))).toBe(false)',
               'toContainText("No goal is linked to this project yet.")',
               'toContainText("Short examples work best.")',
               'toContainText("100 students enrolled")',
               'await expect(screen.locator(".project-screen__card", { hasText: "Draft welcome post" })).toBeVisible()',
               'await expect(screen.locator(".project-materials__row", { hasText: "Welcome outline" })).toBeVisible()',
-              'await expect.poll(readPins).toEqual([])',
+              'await expect.poll(() => readPins(page)).toEqual([])',
+              'await expect(panel).toContainText("Second version")',
           ]:
               insert(marker, '    await shot(page)')
           insert('toContainText("Short examples work best.")', '    await shot(page, "after")')
@@ -104,7 +127,7 @@ jobs:
           assert len(frames) >= 15
           frames[0].save(Path('proof/operation.gif'), save_all=True, append_images=frames[1:], duration=1300, loop=0, optimize=True)
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: project-tabs
