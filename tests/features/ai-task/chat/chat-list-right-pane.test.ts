@@ -47,6 +47,24 @@ const toggle = () => element('.ai-chat__toggle-list')
 const listWidth = () => root.style.getPropertyValue('--ai-chat-list-width')
 const styleOf = (selector: string) => getComputedStyle(element(selector))
 
+function expectListOnly(): void {
+  expect(styleOf('.ai-chat__chat').display).toBe('none')
+  expect(styleOf('.ai-chat__list').display).toBe('flex')
+  expect(getComputedStyle(handle()).display).not.toBe('none')
+  expect(toggle().getAttribute('aria-expanded')).toBe('true')
+  expect(toggle().matches(':disabled')).toBe(true)
+  expect(pane.view.app.loadLocalStorage(LIST_CLOSED_KEY)).toBe(true)
+}
+
+function expectChatOnly(): void {
+  expect(styleOf('.ai-chat__chat').display).toBe('flex')
+  expect(styleOf('.ai-chat__list').display).toBe('none')
+  expect(getComputedStyle(handle()).display).toBe('none')
+  expect(toggle().getAttribute('aria-expanded')).toBe('false')
+  expect(toggle().getAttribute('aria-label')).toBe('Open the list')
+  expect(toggle().matches(':disabled')).toBe(false)
+}
+
 function dragHandle(handle: HTMLElement, fromX: number, toX: number): void {
   handle.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: fromX, pointerId: 1, bubbles: true }))
   handle.dispatchEvent(new PointerEvent('pointermove', { clientX: toX, pointerId: 1, bubbles: true }))
@@ -133,35 +151,80 @@ test('starts at 240px, widens on leftward drag, clamps to min 180px and conversa
 })
 
 test('remembers width and closed state across ChatView reopen and allows starting a new chat with + while closed', async () => {
+  await startChat()
   dragHandle(handle(), 520, 448)
   expect(listWidth()).toBe('312px')
   toggle().click()
-  expect(toggle().getAttribute('aria-expanded')).toBe('false')
-  expect(toggle().getAttribute('aria-label')).toBe('Open the list')
+  expectChatOnly()
   expect(pane.view.app.loadLocalStorage(LIST_CLOSED_KEY)).toBe(true)
   for (const key of BOT_KEYS) expect(pane.view.app.loadLocalStorage(key)).toBeNull()
 
   await pane.close()
   await open()
   expect(listWidth()).toBe('312px')
-  expect(toggle().getAttribute('aria-expanded')).toBe('false')
-  expect(toggle().getAttribute('aria-label')).toBe('Open the list')
+  expectListOnly()
   await startChat()
-  expect(styleOf('.ai-chat__list').display).toBe('none')
+  expectChatOnly()
+  await startChat()
+  expectChatOnly()
   toggle().click()
+  expect(listWidth()).toBe('312px')
   expect(toggle().getAttribute('aria-expanded')).toBe('true')
   expect(toggle().getAttribute('aria-label')).toBe('Close the list')
   expect(pane.view.app.loadLocalStorage(LIST_CLOSED_KEY)).toBeNull()
 })
 
+test('the only visible list cannot be closed', () => {
+  toggle().click()
+  expect(styleOf('.ai-chat__list').display).toBe('flex')
+  expect(pane.view.app.loadLocalStorage(LIST_CLOSED_KEY)).toBeNull()
+})
+
+test('closing the last tab temporarily reveals the list', async () => {
+  await startChat()
+  toggle().click()
+  element('.ai-chat__open-tab-close').click()
+  await settle()
+  expect(pane.tabs).toEqual([])
+  expectListOnly()
+  await startChat()
+  expectChatOnly()
+})
+
+test('the interrupted chat card reveals the list without changing the preference', async () => {
+  pane.addRun('paused').phase = { kind: 'interrupted' }
+  pane.view.openRun('paused')
+  await settle()
+  toggle().click()
+  expectChatOnly()
+  const button = element('.is-interrupted .ai-chat__card-buttons button:not(.mod-cta)')
+  expect(button.textContent).toBe('Open the list of chats')
+  button.click()
+  await settle()
+  expectListOnly()
+  element('.ai-chat__open-tab-button').click()
+  await settle()
+  expectChatOnly()
+})
+
+test.each([760, 0])('Open AI chats at %ipx reveals the list when wide and preserves the preference', async (px) => {
+  await startChat()
+  toggle().click()
+  setWidth(px)
+  pane.view.showList('all')
+  setWidth(760)
+  expectListOnly()
+  element('.ai-chat__open-tab-button').click()
+  await settle()
+  expectChatOnly()
+})
+
 test('keeps narrow (< 640px) single-pane list/chat navigation and leaves onlyBot views untouched', async () => {
+  await startChat()
   toggle().click()
   setWidth(639)
-  expect(styleOf('.ai-chat__list').display).toBe('flex')
-  expect(styleOf('.ai-chat__chat').display).toBe('none')
   expect(getComputedStyle(handle()).display).toBe('none')
   expect(getComputedStyle(toggle()).display).toBe('none')
-  await startChat()
   expect(styleOf('.ai-chat__chat').display).toBe('flex')
   expect(styleOf('.ai-chat__list').display).toBe('none')
   expect(styleOf('.ai-chat__back').display).not.toBe('none')
@@ -170,9 +233,10 @@ test('keeps narrow (< 640px) single-pane list/chat navigation and leaves onlyBot
   expect(styleOf('.ai-chat__list').display).toBe('flex')
   expect(pane.view.app.loadLocalStorage(LIST_CLOSED_KEY)).toBe(true)
   setWidth(640)
-  expect(styleOf('.ai-chat__list').display).toBe('none')
-  pane.view.showList('all')
-  expect(styleOf('.ai-chat__list').display).toBe('flex')
+  expectListOnly()
+  element('.ai-chat__open-tab-button').click()
+  await settle()
+  expectChatOnly()
 
   await pane.close()
   await open(true)
