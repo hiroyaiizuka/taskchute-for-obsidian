@@ -424,7 +424,7 @@ describe('IssueRepository.restore', () => {
       const second = await trash(TOP)
       const result = await issues.restore(first)
       expect(vault.snapshot()).toEqual(WAITING)
-      expect(result).toEqual({ files: [], missingIssues: [TOP], missingTasks: [] })
+      expect(result).toEqual({ files: [], missingIssues: [TOP], missingTasks: [], unsureIssues: [] })
       await issues.restore(second)
       expect(await issues.restore(first)).toMatchObject({ missingIssues: [] })
       expect(vault.snapshot()).toEqual({ [TOP]: 'もと\n', 'Tasks/one.md': LINKED, 'Tasks/two.md': LINKED })
@@ -436,7 +436,7 @@ describe('IssueRepository.restore', () => {
       vault.add(TOP, 'a new one')
       const result = await issues.restore(first)
       expect(vault.snapshot()).toEqual({ [TOP]: 'a new one', ...WAITING })
-      expect(result).toEqual({ files: [], missingIssues: [TOP], missingTasks: [] })
+      expect(result).toEqual({ files: [], missingIssues: [TOP], missingTasks: [], unsureIssues: [] })
       await issues.restore(second)
       expect(await issues.restore(first)).toMatchObject({ missingIssues: [] })
       expect(vault.text('Issues/Issue - top 2.md')).toBe('もと\n')
@@ -459,7 +459,230 @@ describe('IssueRepository.restore', () => {
       vault.remove(TOP)
       const result = await issues.restore(first)
       expect(vault.snapshot()).toEqual(WAITING)
-      expect(result).toEqual({ files: [], missingIssues: [TOP], missingTasks: [] })
+      expect(result).toEqual({ files: [], missingIssues: [TOP], missingTasks: [], unsureIssues: [] })
+    })
+  })
+
+  describe('while another note has the name of the one a link was for', () => {
+    const CHILD = 'Issues/Issue - child.md'
+    /** Comments and quotes that a rewrite of all the fields would lose. */
+    const childOf = (parent: string) => `---\nstatus: 'open' # why\nparent_issue: ${parent}\n# mine\norder: 3\n---\n## 背景\n\n朝\n`
+    const WRITTEN = childOf('"[[Issue - top]]"')
+    const LEFT_OUT = WRITTEN.replace('parent_issue: "[[Issue - top]]"\n', '')
+    const FOUND = childOf('"[[Issue - top 2]]"')
+    const TOP_2 = 'Issues/Issue - top 2.md'
+
+    /** The child and its parent in a backup each, and a new note with the name of the parent. */
+    async function openApart(child = WRITTEN) {
+      const opened = open({ [TOP]: 'old top', [CHILD]: child, [OTHER]: '' })
+      const low = await opened.trash(CHILD)
+      const top = await opened.trash(TOP)
+      opened.vault.add(TOP, 'new top')
+      return { ...opened, low, top }
+    }
+
+    test('a note taken out of the trash by hand is put under its own issue, and only that line changes', async () => {
+      const { vault, issues, trash } = open({ [TOP]: 'old top', [CHILD]: WRITTEN })
+      const backup = await trash(TOP, CHILD)
+      vault.add(TOP, 'new top')
+      vault.add(CHILD, WRITTEN)
+      const result = await issues.restore(backup)
+      expect(vault.snapshot()).toEqual({ [TOP]: 'new top', [TOP_2]: 'old top', [CHILD]: FOUND })
+      expect(result.files.map(({ path }) => path)).toEqual([TOP_2, CHILD])
+      expect(result).toMatchObject({ missingIssues: [], unsureIssues: [] })
+      await issues.restore(backup)
+      expect(vault.text(CHILD)).toBe(FOUND)
+    })
+
+    test('so it is with Windows line ends, a value over two lines and a title with $&', async () => {
+      const parent = 'Issues/Issue - $& $1.md'
+      const windows = (link: string) => `---\nstatus: 'open' # why\nparent_issue: ${link}\norder: 3\n---\n本文\n`.replace(/\n/g, '\r\n')
+      const written = windows('>-\n  [[Issue - $& $1]]')
+      const { vault, issues, trash } = open({ [parent]: 'old', [CHILD]: written })
+      const backup = await trash(parent, CHILD)
+      vault.add(parent, 'new')
+      vault.add(CHILD, written)
+      expect(await issues.restore(backup)).toMatchObject({ unsureIssues: [] })
+      expect(vault.text(CHILD)).toBe(windows('"[[Issue - $& $1 2]]"'))
+    })
+
+    test('changed just before that write, it stays as it is, and is reported each time', async () => {
+      const { vault, issues, trash } = open({ [TOP]: 'old top', [CHILD]: WRITTEN })
+      const backup = await trash(TOP, CHILD)
+      vault.add(TOP, 'new top')
+      vault.add(CHILD, WRITTEN)
+      vault.beforeOnce('process', CHILD, () => vault.write(CHILD, `${WRITTEN}書き足し\n`))
+      for (let press = 0; press < 2; press += 1) {
+        expect(await issues.restore(backup)).toMatchObject({ files: [{ path: TOP_2 }, { path: CHILD }], unsureIssues: [CHILD] })
+        expect(vault.text(CHILD)).toBe(`${WRITTEN}書き足し\n`)
+      }
+    })
+
+    test('changed by hand before that, it stays, and the one of the backup comes back beside it', async () => {
+      const { vault, issues, trash } = open({ [TOP]: 'old top', [CHILD]: WRITTEN })
+      const backup = await trash(TOP, CHILD)
+      vault.add(TOP, 'new top')
+      vault.add(CHILD, `${WRITTEN}書き足し\n`)
+      expect(await issues.restore(backup)).toMatchObject({ unsureIssues: [] })
+      expect(vault.text(CHILD)).toBe(`${WRITTEN}書き足し\n`)
+      expect(vault.text('Issues/Issue - child 2.md')).toBe(FOUND)
+    })
+
+    test('a note made again while its parent is gone gets no link, is reported, and gets it once the parent is back', async () => {
+      const { vault, issues, low, top } = await openApart()
+      for (let press = 0; press < 2; press += 1) {
+        const result = await issues.restore(low)
+        expect(vault.text(CHILD)).toBe(LEFT_OUT)
+        expect(result).toMatchObject({ files: [{ path: CHILD }], missingIssues: [], unsureIssues: [CHILD] })
+      }
+      await issues.restore(top)
+      vault.write(CHILD, `${LEFT_OUT}書き足し\n`)
+      expect(await issues.restore(low)).toMatchObject({ unsureIssues: [] })
+      expect(vault.fields(CHILD)).toEqual({ status: 'open', order: 3, parent_issue: '[[Issue - top 2]]' })
+      expect(vault.text(CHILD).endsWith('---\n## 背景\n\n朝\n書き足し\n')).toBe(true)
+    })
+
+    test('a link made by hand meanwhile stays', async () => {
+      const { vault, issues, low, top } = await openApart()
+      await issues.restore(low)
+      const byHand = childOf('"[[Issue - other]]"')
+      vault.write(CHILD, byHand)
+      expect(await issues.restore(low)).toMatchObject({ unsureIssues: [] })
+      await issues.restore(top)
+      expect(await issues.restore(low)).toMatchObject({ unsureIssues: [] })
+      expect(vault.text(CHILD)).toBe(byHand)
+    })
+
+    test('a note with no other field gets its link back too', async () => {
+      const { vault, issues, low, top } = await openApart('---\nparent_issue: "[[Issue - top]]"\n---\n本文\n')
+      await issues.restore(low)
+      expect(vault.text(CHILD)).toBe('本文\n')
+      await issues.restore(top)
+      await issues.restore(low)
+      expect(vault.text(CHILD)).toBe('---\nparent_issue: "[[Issue - top 2]]"\n---\n本文\n')
+    })
+
+    test('fields written as JSON are kept', async () => {
+      const { vault, issues, low, top } = await openApart('---\n{\n  "status": "open",\n  "parent_issue": "[[Issue - top]]"\n}\n---\n本文\n')
+      await issues.restore(low)
+      expect(vault.fields(CHILD)).toEqual({ status: 'open' })
+      await issues.restore(top)
+      await issues.restore(low)
+      expect(vault.fields(CHILD)).toEqual({ status: 'open', parent_issue: '[[Issue - top 2]]' })
+      expect(vault.text(CHILD).endsWith('---\n本文\n')).toBe(true)
+    })
+
+    test('fields that can no longer be read are left alone, and the note is reported', async () => {
+      const { vault, issues, low, top } = await openApart()
+      await issues.restore(low)
+      await issues.restore(top)
+      const broken = '---\nstatus: "open\n---\n本文\n'
+      vault.indexing = false
+      vault.write(CHILD, broken)
+      expect(await issues.restore(low)).toMatchObject({ unsureIssues: [CHILD] })
+      expect(vault.text(CHILD)).toBe(broken)
+    })
+
+    test('a note taken out of the trash by hand while its parent is gone is not touched until the parent is back', async () => {
+      const { vault, issues, low, top } = await openApart()
+      vault.add(CHILD, WRITTEN)
+      expect(await issues.restore(low)).toMatchObject({ files: [{ path: CHILD }], unsureIssues: [CHILD] })
+      expect(vault.text(CHILD)).toBe(WRITTEN)
+      await issues.restore(top)
+      expect(await issues.restore(low)).toMatchObject({ unsureIssues: [] })
+      expect(vault.text(CHILD)).toBe(FOUND)
+    })
+
+    test('a link that led nowhere when its note came back is still followed', async () => {
+      const { vault, issues, trash } = open({ [TOP]: 'old top', [CHILD]: WRITTEN })
+      const low = await trash(CHILD)
+      const top = await trash(TOP)
+      expect(await issues.restore(low)).toMatchObject({ unsureIssues: [] })
+      expect(vault.text(CHILD)).toBe(WRITTEN)
+      vault.add(TOP, 'new top')
+      expect(await issues.restore(low)).toMatchObject({ unsureIssues: [CHILD] })
+      expect(vault.text(CHILD)).toBe(WRITTEN)
+      await issues.restore(top)
+      expect(await issues.restore(low)).toMatchObject({ unsureIssues: [] })
+      expect(vault.text(CHILD)).toBe(FOUND)
+    })
+
+    test('in a loop, the parent that was trashed before its note is not known: that note is reported', async () => {
+      const [a, b] = ['Issues/Issue - a.md', 'Issues/Issue - b.md']
+      const { vault, issues, trash } = open({ [a]: '---\nparent_issue: "[[Issue - b]]"\n---\nA', [b]: '---\nparent_issue: "[[Issue - a]]"\n---\nB' })
+      const backup = await trash(a, b)
+      vault.add(a, 'new a')
+      vault.add(b, 'new b')
+      expect(await issues.restore(backup)).toMatchObject({ unsureIssues: ['Issues/Issue - b 2.md'] })
+      expect(vault.fields('Issues/Issue - a 2.md')).toEqual({ parent_issue: '[[Issue - b 2]]' })
+      expect(vault.fields('Issues/Issue - b 2.md')).toEqual({ parent_issue: '[[Issue - a]]' })
+    })
+
+    test('made without its link although making it reported a failure, it is not made twice, and gets the link later', async () => {
+      const { vault, issues, low, top } = await openApart()
+      vault.failOnce('create', CHILD, true)
+      await expect(issues.restore(low)).rejects.toThrow('create failed')
+      expect(await issues.restore(low)).toMatchObject({ files: [{ path: CHILD }], unsureIssues: [CHILD] })
+      await issues.restore(top)
+      await issues.restore(low)
+      expect(vault.fields(CHILD)).toMatchObject({ parent_issue: '[[Issue - top 2]]' })
+      expect(Object.keys(vault.snapshot())).toEqual([CHILD, OTHER, TOP_2, TOP].sort())
+    })
+
+    test('a link that could not be written does not keep the tasks waiting, and is written the next time', async () => {
+      const task = '---\nissue: "[[Issue - child]]"\n---\n'
+      const { vault, issues, trash } = open({ [TOP]: 'old top', [CHILD]: WRITTEN, 'Tasks/t.md': task })
+      const backup = await trash(TOP, CHILD)
+      vault.add(TOP, 'new top')
+      vault.add(CHILD, WRITTEN)
+      vault.failOnce('process', CHILD)
+      await expect(issues.restore(backup)).rejects.toThrow('process failed')
+      expect(vault.text('Tasks/t.md')).toBe(task)
+      expect(await issues.restore(backup)).toMatchObject({ unsureIssues: [] })
+      expect(vault.text(CHILD)).toBe(FOUND)
+    })
+
+    test('a goal or project of the same name is not taken for the one that was linked; the note is reported once', async () => {
+      const text = '---\nstatus: open\ngoal: "[[g]]"\nproject: Projects/p.md\n---\n'
+      const { vault, issues, trash } = open({ 'Goals/g.md': 'G', 'Projects/p.md': 'P', [CHILD]: text })
+      const backup = await trash(CHILD)
+      // Deleted by hand and put back by hand, a note is another file to Obsidian, even with the same text.
+      for (const [path, same] of [['Goals/g.md', 'G'], ['Projects/p.md', 'P']]) {
+        vault.remove(path)
+        vault.add(path, same)
+      }
+      const result = await issues.restore(backup)
+      expect(vault.text(CHILD)).toBe('---\nstatus: open\n---\n')
+      expect(result).toMatchObject({ unsureIssues: [CHILD] })
+    })
+
+    test('the goal of a note taken out of the trash by hand is followed to its new name', async () => {
+      const text = (goal: string) => `---\ngoal: "[[${goal}]]"\nstatus: 'open'\n---\n`
+      const { vault, issues, trash } = open({ 'Goals/g.md': 'G', [CHILD]: text('g') })
+      const backup = await trash(CHILD)
+      await vault.app.fileManager.renameFile(vault.file('Goals/g.md'), 'Goals/g new.md')
+      vault.add('Goals/g.md', 'another')
+      vault.add(CHILD, text('g'))
+      expect(await issues.restore(backup)).toMatchObject({ unsureIssues: [] })
+      expect(vault.text(CHILD)).toBe(text('g new'))
+    })
+
+    test('a link that led nowhere when its note was trashed comes back as written, and is reported while it leads somewhere', async () => {
+      const { vault, issues, trash } = open({ [CHILD]: WRITTEN })
+      const backup = await trash(CHILD)
+      expect(await issues.restore(backup)).toMatchObject({ unsureIssues: [] })
+      vault.add(TOP, 'new top')
+      expect(await issues.restore(backup)).toMatchObject({ unsureIssues: [CHILD] })
+      expect(vault.text(CHILD)).toBe(WRITTEN)
+
+      vault.remove(TOP)
+      const again = await trash(CHILD)
+      vault.add(TOP, 'new top')
+      expect(await issues.restore(again)).toMatchObject({ unsureIssues: [CHILD] })
+      expect(vault.text(CHILD)).toBe(WRITTEN)
+      // Chosen by hand: nothing to confirm.
+      vault.write(CHILD, childOf('"[[Issue - top|上]]"'))
+      expect(await issues.restore(again)).toMatchObject({ unsureIssues: [] })
     })
   })
 
