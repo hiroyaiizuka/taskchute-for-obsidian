@@ -143,7 +143,7 @@ const label = (page: Page, text: string) =>
   }, text)
 
 async function scene(page: Page, name: string) {
-  const file = `${GOALS}/${name}.md`
+  let file = `${GOALS}/${name}.md`
   await setGoals(page)
   await createNotes(page, { [OTHER]: OTHER_LINES, [file]: NOTE.split("\n") })
   await openGoalScreen(page)
@@ -153,13 +153,17 @@ async function scene(page: Page, name: string) {
   // Every notice from here on, also the ones that are gone by the time we look.
   await page.evaluate(() => {
     const said: string[] = []
+    const counted = new WeakSet<Element>()
     ;(window as unknown as { said: string[] }).said = said
     new MutationObserver((changes) => {
       for (const change of changes) {
         for (const node of change.addedNodes) {
           if (!(node instanceof HTMLElement)) continue
           const notice = node.matches(".notice") ? node : node.querySelector(".notice")
-          if (notice) said.push(notice.textContent ?? "")
+          // The first notice arrives twice: with its container, and by itself.
+          if (!notice || counted.has(notice)) continue
+          counted.add(notice)
+          said.push(notice.textContent ?? "")
         }
       }
     }).observe(document.body, { childList: true, subtree: true })
@@ -176,6 +180,7 @@ async function scene(page: Page, name: string) {
   }
   return {
     file,
+    moved: (path: string) => { file = path },
     trace,
     look,
     edit: async (key: Field, text: string) => {
@@ -284,6 +289,57 @@ for (const order of ["reversed", "ordered"] as const) {
     await s.done({ parked, logged: dropSaveErrors(obsidian.errors) })
   })
 }
+
+for (const speed of ["quick", "slow"] as const) {
+  test(`only a line break is added while a sync waits: ${speed}`, async ({ obsidian }) => {
+    const { page } = obsidian
+    const s = await scene(page, `blank-${speed}`)
+    await area(page, "successLine").click()
+    await modify(page, s.file, NOTE.replace("30人", "40人"))
+    await page.waitForTimeout(600)
+    await setGate(page, { holdSaves: speed === "slow", holdNext: false })
+    await s.edit("successLine", "30人\n")
+    const waiting = await jobs(page)
+    for (let i = 0; i < (await jobs(page)); i++) await letGo(page, i)
+    await setGate(page, { holdSaves: false })
+    await s.look("before 35人")
+    await s.edit("successLine", "35人")
+    await s.revisit()
+    await s.look("final")
+    await s.done({ waiting, logged: dropSaveErrors(obsidian.errors) })
+  })
+}
+
+test("renamed elsewhere, then the latest is shown and edited", async ({ obsidian }) => {
+  const { page } = obsidian
+  const s = await scene(page, "renamed")
+  const to = `${GOALS}/renamed-after.md`
+  await area(page, "successLine").click()
+  await page.evaluate(
+    async ([from, path]) => {
+      const app = window.app as unknown as { vault: { getAbstractFileByPath(path: string): unknown }; fileManager: { renameFile(file: unknown, path: string): Promise<void> } }
+      await app.fileManager.renameFile(app.vault.getAbstractFileByPath(from), path)
+    },
+    [s.file, to] as const,
+  )
+  s.moved(to)
+  await modify(page, to, NOTE.replace("30人", "40人"))
+  await page.waitForTimeout(600)
+  await area(page, "successLine").fill("50人")
+  // Focus stays on the right side, so the redraw keeps waiting.
+  await area(page, "purpose").click()
+  await s.look("typed 50人")
+  await area(page, "successLine").fill("30人")
+  await area(page, "purpose").click()
+  await s.look("back at 30人")
+  await area(page, "successLine").fill("35人")
+  await area(page, "purpose").click()
+  await s.look("typed 35人")
+  await area(page, "purpose").blur()
+  await s.revisit()
+  await s.look("final")
+  await s.done({ logged: dropSaveErrors(obsidian.errors) })
+})
 
 test("ordinary edits, quick edits and a failed save", async ({ obsidian }) => {
   const { page } = obsidian
