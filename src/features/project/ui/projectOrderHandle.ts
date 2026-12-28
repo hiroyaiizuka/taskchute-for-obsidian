@@ -1,7 +1,12 @@
 import { setIcon } from 'obsidian'
 import { t } from '@/i18n'
 
-export function projectOrderHandle(row: HTMLElement, name: string, move: (target: string) => void): void {
+export function projectOrderHandle(
+  row: HTMLElement,
+  name: string,
+  setHeld: (held: boolean) => void,
+  move: (target: string) => void,
+): HTMLButtonElement {
   const label = t('projectScreen.reorder', 'Move project (drag, long press, or use ↑/↓)')
   const handle = row.createEl('button', {
     cls: 'tc-project-order-handle',
@@ -29,6 +34,7 @@ export function projectOrderHandle(row: HTMLElement, name: string, move: (target
     if (!start.isPrimary || start.button !== 0) return
     const id = start.pointerId
     handle.setPointerCapture(id)
+    setHeld(true)
     const win = row.win
     let target: HTMLElement | null = null
     const activate = (): void => row.addClass('tc-project-order-moving')
@@ -70,7 +76,11 @@ export function projectOrderHandle(row: HTMLElement, name: string, move: (target
       handle.removeEventListener('pointercancel', finish)
       handle.removeEventListener('lostpointercapture', finish)
       if (handle.hasPointerCapture(id)) handle.releasePointerCapture(id)
-      if (drop && path) move(path)
+      try {
+        if (drop && path) move(path)
+      } finally {
+        setHeld(false)
+      }
     }
 
     handle.addEventListener('pointermove', drag)
@@ -78,4 +88,5 @@ export function projectOrderHandle(row: HTMLElement, name: string, move: (target
     handle.addEventListener('pointercancel', finish)
     handle.addEventListener('lostpointercapture', finish)
   })
+  return handle
 }

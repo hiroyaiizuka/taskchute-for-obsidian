@@ -14,13 +14,17 @@ jest.mock('obsidian', () => ({
 }))
 
 function vault(order: string[]) {
-  const files = ['a.md', 'b.md', 'p.md', 'silent.md'].map((path) => ({ path: 'Projects/' + path }))
+  const files = ['a.md', 'b.md', 'p.md', 'silent.md', 'old.md'].map((path) => ({ path: 'Projects/' + path }))
   const dispose = jest.fn<void, [() => void]>()
   const plugin = {
     app: {
       loadLocalStorage: jest.fn(),
-      vault: { on: jest.fn(), getAbstractFileByPath: () => ({ children: files }) },
-      metadataCache: { getFileCache: () => ({}) },
+      vault: {
+        on: jest.fn(),
+        getAbstractFileByPath: () => ({ children: files }),
+        getFileByPath: (path: string) => files.find((file) => file.path === path),
+      },
+      metadataCache: { getFileCache: ({ path }: { path: string }) => ({ frontmatter: { status: path === 'Projects/old.md' ? 'done' : 'todo' } }) },
     },
     settings: { projectOrder: order, pinnedProjects: ['Projects/p.md'] },
     pathManager: { getProjectFolderPath: () => 'Projects' },
@@ -35,7 +39,7 @@ function vault(order: string[]) {
   const list = new ChatList(document.body.createDiv(), {
     active: () => [
       chat(1, { project: 'Projects/p.md' }), chat(2, { project: 'Projects/b.md' }), chat(3, { project: 'Projects/a.md' }),
-      chat(4, { goal: 'first' }), chat(5, { goal: 'last' }),
+      chat(4, { goal: 'first' }), chat(5, { goal: 'last' }), chat(6, { project: 'Projects/old.md' }),
     ],
     folded: new FoldedProjects(plugin.app),
     projectName: (path) => path, goalName: (path) => path,
@@ -48,25 +52,26 @@ function vault(order: string[]) {
   return { plugin, list, notes, unload: dispose.mock.calls[0][0] }
 }
 
-test('only chat-bearing project groups follow the current vault, goals stay recent first and the bot picker stays alphabetical', () => {
+test('open projects precede chat-only completed projects, goals stay recent first and the bot picker stays alphabetical', () => {
   const a = 'Projects/a.md'
   const b = 'Projects/b.md'
   const p = 'Projects/p.md'
+  const old = 'Projects/old.md'
   const first = vault([b, a, p, 'Projects/silent.md'])
   const other = vault([a, b, p])
-  expect(first.notes()).toEqual(['last', 'first', p, b, a])
-  expect(other.notes()).toEqual(['last', 'first', p, a, b])
+  expect(first.notes()).toEqual(['last', 'first', p, b, a, old])
+  expect(other.notes()).toEqual(['last', 'first', p, a, b, old])
   const { plugin } = first
   expect(listOpenProjects(plugin.app, plugin.pathManager).map((file) => file.path)).toEqual([a, b, p, 'Projects/silent.md'])
   plugin.settings = { ...plugin.settings, projectOrder: [a, b], pinnedProjects: [b] }
   notifyProjectOrderChange(plugin.app)
-  expect(first.notes()).toEqual(['last', 'first', b, p, a])
-  expect(other.notes()).toEqual(['last', 'first', p, a, b])
+  expect(first.notes()).toEqual(['last', 'first', b, p, a, old])
+  expect(other.notes()).toEqual(['last', 'first', p, a, b, old])
   expect(plugin.saveSettings).not.toHaveBeenCalled()
   first.list.destroy()
   plugin.settings.pinnedProjects = []
   notifyProjectOrderChange(plugin.app)
-  expect(first.notes()).toEqual(['last', 'first', b, p, a])
+  expect(first.notes()).toEqual(['last', 'first', b, p, a, old])
   first.unload()
   expect(new FoldedProjects(plugin.app).projectComparator()).toBeUndefined()
   other.list.destroy()

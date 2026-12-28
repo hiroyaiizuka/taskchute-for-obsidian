@@ -12384,7 +12384,7 @@ button.goals-view__to-tree:hover {
 .bot-view__row > button.tc-project-order-handle {
   flex: 0 0 22px;
   height: 26px;
-  margin-inline-end: -14px;
+  margin-inline-end: -6px;
   padding: 0;
   border: none;
   background: none;
