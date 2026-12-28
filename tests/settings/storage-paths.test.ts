@@ -515,18 +515,19 @@ describe('folder checks on startup and first use', () => {
     await TaskChuteView.prototype.onClose.call(view)
   })
 
-  test.each(['task', 'log'] as const)('restores Today when the next operation confirms the %s folder', async kind => {
+  test.each(['task', 'log', 'reload-task', 'reload-log'] as const)('restores Today after a failed check: %s', async kind => {
     const { view, layout, path, pm, list, chosen, reconcile } = await openBeforeLayout(false)
     const normal = list.getMockImplementation()!
     list.mockImplementation(async folderPath => {
-      if (folderPath === (kind === 'task' ? 'TaskChute/Tasks' : 'TaskChute/Logs')) throw new Error('I/O failure')
+      if (folderPath === (kind.endsWith('task') ? 'TaskChute/Tasks' : 'TaskChute/Logs')) throw new Error('I/O failure')
       return normal(folderPath)
     })
     await layout()
     expect(reconcile).not.toHaveBeenCalled()
     list.mockImplementation(normal)
     if (kind === 'task') await expect(pm.requireGroupFolderPath('task')).resolves.toBe('TaskChute/Task')
-    else await view.executionLogService.ensureReconciled()
+    else if (kind === 'log') await view.executionLogService.ensureReconciled()
+    else await view.reloadTasksAndRestore()
     await view.taskReloadCoordinator.settled()
     expect(view.taskInstances.map(row => row.task.path)).toEqual([path])
     expect(chosen).not.toHaveBeenCalled()

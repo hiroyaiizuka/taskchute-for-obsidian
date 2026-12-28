@@ -82,6 +82,7 @@ import TaskViewLayout from "@/ui/layout/TaskViewLayout"
 import { ReminderSettingsModal } from "@/features/reminder/modals/ReminderSettingsModal"
 import { isDeleted as isDeletedEntry, isLegacyDeletionEntry, getEffectiveDeletedAt } from "@/services/dayState/conflictResolver"
 import { peekTaskFolder } from "@/services/folderNames"
+import type { PathService } from "@/services/PathService"
 import { SectionConfigService } from "@/services/SectionConfigService"
 import { normalizeReminderTime } from "@/features/reminder/services/ReminderFrontmatterService"
 import { RecipeService, createRecipeProgressKeyForInstance } from "@/features/recipe/services/RecipeService"
@@ -325,6 +326,7 @@ export class TaskChuteView
   private pendingReloadAfterBarrier = false
   private pendingFullReloadAfterBarrier = false
   private isClosingOrClosed = false
+  private retryInitialFolders?: () => Promise<boolean>
 
   // Debug helper flag
   // Task Name Validator
@@ -977,17 +979,23 @@ export class TaskChuteView
     container.empty()
 
     this.setupUI(container)
-    await this.reloadTasksAndRestore({
-      runBoundaryCheck: true,
-      clearDayStateCache: 'all',
-    })
+    if (this.app.workspace?.layoutReady === false) {
+      // Don't block layout restoration on the layout-ready callback.
+      let active = true
+      this.registerManagedDisposer(() => { active = false })
+      this.app.workspace.onLayoutReady(() => {
+        if (active) void this.loadInitialTasks(true)
+      })
+    } else {
+      await this.loadInitialTasks(false)
+    }
+    if (this.isClosingOrClosed) return
 
     // Styles are now provided via styles.css (no dynamic CSS injection)
     // Initialize timer service (ticks update timer displays)
     this.ensureTimerService()
     this.setupAccentContrast()
     this.navigationController.initializeNavigationEventListeners()
-    this.setupEventListeners()
 
     // Settle entitlement against the server now that the view is up. Opening
     // the task list is the most common way into the plugin, and this is the
@@ -996,6 +1004,46 @@ export class TaskChuteView
     // Deliberately not awaited: the list must not wait on the license server,
     // and a change re-renders through the license listener in main.ts.
     void checkSeatRegistration(this.plugin)
+  }
+
+  private async loadInitialTasks(restored: boolean): Promise<void> {
+    const paths: Partial<PathService> = this.plugin.pathManager
+    let closed = false
+    this.registerManagedDisposer(() => { closed = true })
+    const active = () => !closed && !this.isClosingOrClosed && paths.canVerify?.() !== false
+    if (!active()) return
+    const pending = () => (['task', 'log'] as const).filter(kind =>
+      paths.peekGroupFolderPath?.(kind) === null && !paths.hasConflictingFolders?.(kind))
+    const reload = () => this.reloadTasksAndRestore({ runBoundaryCheck: true, clearDayStateCache: 'all' })
+    if (paths.onFolderVerified && paths.verifyGroupFolderPath && pending().length) {
+      const verify = paths.verifyGroupFolderPath.bind(paths)
+      let retrying = false
+      const stop = () => {
+        unsubscribe()
+        this.retryInitialFolders = undefined
+      }
+      const unsubscribe = paths.onFolderVerified(kind => {
+        if (retrying || (kind !== 'task' && kind !== 'log') || !active() || pending().length) return
+        stop()
+        void reload()
+      })
+      this.registerManagedDisposer(stop)
+      this.retryInitialFolders = async () => {
+        if (!active() || retrying) return false
+        retrying = true
+        try {
+          await Promise.all(pending().map(verify))
+          if (!active() || pending().length) return false
+          stop()
+          return true
+        } finally {
+          retrying = false
+        }
+      }
+    }
+    // During restoration bootstrap already checks both folders. A later open is itself a retry.
+    if (!restored || !this.retryInitialFolders) await reload()
+    if (active()) this.setupEventListeners()
   }
 
   private getContentContainer(): HTMLElement {
@@ -2339,6 +2387,7 @@ export class TaskChuteView
   public async reloadTasksAndRestore(
     options: { runBoundaryCheck?: boolean; clearDayStateCache?: DayStateCacheClearMode; queueIfInProgress?: boolean } = {},
   ): Promise<void> {
+    if (this.retryInitialFolders && !(await this.retryInitialFolders())) return
     await this.taskReloadCoordinator.reloadTasksAndRestore(options)
   }
 

@@ -35,6 +35,7 @@ export class PathService {
   private readonly listedConflicts = new Set<string>();
   private readonly choicesAwaitingIndex = new Set<string>();
   private readonly chosenListeners = new Set<(kind: FolderKind, path: string) => void>();
+  private readonly verifiedListeners = new Set<(kind: FolderKind) => void>();
 
   constructor(plugin: PluginWithTaskChuteSettings) {
     this.plugin = plugin;
@@ -152,10 +153,11 @@ export class PathService {
       // A choice made from the disk listing can precede the vault's child events.
       if ((remembered === singular ? singularState : pluralState).filled) this.choicesAwaitingIndex.delete(path);
       if (this.choicesAwaitingIndex.has(path)) return path;
-    } else if (bothFilled || (decision.remember && typeof this.plugin.app?.vault?.adapter?.list === 'function')) {
+    } else if (bothFilled) {
       return null;
     }
     if (decision.name === null) return null;
+    if (decision.remember && typeof this.plugin.app?.vault?.adapter?.list === 'function') return null;
     if (decision.remember && this.canVerify()) {
       this.rememberFolderName(kind, decision.name);
     }
@@ -170,7 +172,7 @@ export class PathService {
     throw new AmbiguousFolderError(kind, [singularPath, pluralPath]);
   }
 
-  private canVerify(): boolean {
+  canVerify(): boolean {
     return !this.disposed && !this.leaving && this.plugin.app?.workspace?.layoutReady !== false;
   }
 
@@ -192,12 +194,16 @@ export class PathService {
       const { files, folders } = await this.plugin.app.vault.adapter.list(path);
       return { exists: true, filled: (files?.length ?? 0) + (folders?.length ?? 0) > 0 };
     } catch (error) {
-      return isMissingPathError(error) ? { exists: false, filled: false } : null;
+      const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+      const missing = code === undefined
+        ? isMissingPathError(error) || (error instanceof Error && error.message === "The folder doesn't exist.")
+        : code === 'ENOENT';
+      return missing ? { exists: false, filled: false } : null;
     }
   }
 
   private async checkFolderContents(kind: FolderKind): Promise<string | null> {
-    const { group, singular, plural, singularPath, pluralPath, singularState, pluralState } =
+    const { group, singular, plural, singularPath, pluralPath, singularState, pluralState, remembered } =
       this.inspectGroupFolder(kind);
     const [listedSingular, listedPlural] = await Promise.all([
       this.listFolder(singularPath, singularState),
@@ -205,22 +211,33 @@ export class PathService {
     ]);
     if (!this.canVerify() || this.groupPath() !== group) return null;
     const current = this.inspectGroupFolder(kind);
-    if (current.remembered === singular || current.remembered === plural) return this.join(group, current.remembered);
+    if (current.remembered === singular || current.remembered === plural) {
+      const path = this.join(group, current.remembered);
+      if (current.remembered !== remembered || this.choicesAwaitingIndex.has(path)) return path;
+    }
     if (!listedSingular || !listedPlural) return null;
     const checkedSingular = current.singularState.filled ? current.singularState : listedSingular;
     const checkedPlural = current.pluralState.filled ? current.pluralState : listedPlural;
     const decision = decideFolderName({
       singular,
       plural,
-      remembered: undefined,
+      remembered,
       stateOf: name => name === singular ? checkedSingular : checkedPlural,
     });
-    if (decision.name === null) {
-      this.listedConflicts.add(singularPath);
-      return null;
+    const path = decision.name === null ? null : this.join(group, decision.name);
+    if (decision.name === null) this.listedConflicts.add(singularPath);
+    else if (decision.remember) this.rememberFolderName(kind, decision.name);
+    else if (path && decision.name === remembered) this.choicesAwaitingIndex.add(path);
+    for (const listener of this.verifiedListeners) {
+      listener(kind);
     }
-    if (decision.remember) this.rememberFolderName(kind, decision.name);
-    return this.join(group, decision.name);
+    return path;
+  }
+
+  /** A directory check settled, including when a user choice is still needed. */
+  onFolderVerified(listener: (kind: FolderKind) => void): () => void {
+    this.verifiedListeners.add(listener);
+    return () => this.verifiedListeners.delete(listener);
   }
 
   /** Subscribes to explicit folder choices committed by the user. */
@@ -446,6 +463,7 @@ export class PathService {
     if (this.flushTimer !== null) window.clearTimeout(this.flushTimer);
     this.flushTimer = null;
     this.chosenListeners.clear();
+    this.verifiedListeners.clear();
   }
 
   /** Saves the names decided since the last call, if any and if it is safe to write now. */
