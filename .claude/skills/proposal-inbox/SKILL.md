@@ -45,16 +45,19 @@ Check both ways to resume. Neither proves the other.
   Pending writes never finish. The replay uses `disk.restart()`.
 
 For each way to resume, try both orders. Interrupt the first save and report where you stopped it.
-Leave a task unsaved. Saving everything removes the proposal file. The list cannot offer the
-proposal while the conversation holds it. If the conversation is still open, end it first.
-Wait for the first writer to release the proposal. Before the next save, check which notes the
-first writer created. If it created none, mark the case as unverified.
+Leave part of the proposal unsaved. Saving everything removes the proposal file. The list cannot
+offer the proposal while the conversation holds it. If the conversation is still open, end it first.
+Wait for the first writer to release the proposal. Before the next save, check which notes it
+created and read `.written.json`. If the first writer wrote nothing, mark the case as unverified.
 
-- **Conversation first.** After the interruption, select a remaining task from the list of
-  leftover proposals and save it. If the list creates no note for it, mark this case as unverified.
+- **Conversation first.** The conversation creates all tasks without asking. By hand, you can
+  defer only edits to existing text. Press Escape to close the review. To stop between
+  tasks, use a temporary spec. Save what remains from the list. If the list offers nothing,
+  mark the case as unverified. If anything you saved is missing from the vault, report a failure.
 - **List first.** Leave one task unchecked when you save from the list. Reopen the conversation
-  and ask the AI to send the proposal again with one new task. If the new task has no note,
-  mark this case as unverified. Reopening alone skips the old proposal. Sending it unchanged
+  and ask the AI to send the proposal again with one new task. If no new proposal file arrives,
+  mark the case as unverified. If it arrives but either the new task or the unchecked task
+  lacks a note, report a failure. Reopening alone skips the old proposal. Sending it unchanged
   skips the unchecked task.
 
 The replay selects all offered items. When it resends after an interruption, it sends the same
@@ -66,7 +69,8 @@ record is complete. The record alone cannot reveal a second note. The restart re
 repeated tasks but does not compare the final record. Check it separately.
 
 Report all four cases separately. Mark any case you skipped as unverified. If a window reload
-or restart repeats a task made before the plugin could record it, report the "Known gap" below.
+or restart repeats a task that was not yet on record when you stopped, report the "Known gap"
+below. If the repeated task was already on record, report a failure.
 Never count that gap or a skipped case as a pass. A pass proves nothing under "Not covered".
 
 ## When it fails

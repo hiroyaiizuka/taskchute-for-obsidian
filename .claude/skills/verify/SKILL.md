@@ -60,9 +60,9 @@ These commands are for looking at one feature. They do not replace the full
   make the same save on screen. Report what you tried and what you read back after the save.
   If there is no such action, mark the save as unverified.
 - Report the missing screen or entry point separately, even if the other action passed.
-  If the map or the change says it should be there, report a failure. Otherwise mark it
-  as unverified. A direct call to the plugin counts as **Partly by code** in the map.
-  It cannot prove that a person can take that step.
+  If the map for that version or the change says it should be there, report a failure.
+  Otherwise mark it as unverified. A direct call to the plugin counts as **Partly by code**
+  in the map. It cannot prove that a person can take that step.
 
 ## Cleanup
 
