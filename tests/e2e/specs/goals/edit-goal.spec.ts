@@ -164,6 +164,61 @@ test("editing the purpose preserves every section after code on one line", async
   await checkFields(replacement)
 })
 
+test("editing a purpose with fenced code in a list keeps the following sections", async ({ obsidian }) => {
+  const { page } = obsidian
+  await setGoals(page)
+  const path = `${GOALS}/Map.md`
+  const original = "Atlas needs a map.\n- ```sh\n  npm run dev\n  ```"
+  const compass = `${GOALS}/Compass.md`
+  const flushLeft = "- run\n  ```sh\nnpm run dev\n  ```"
+  const note = (purpose: string, success = "Three trails marked") => [
+    "---", "status: todo", "---",
+    "## Purpose", "", purpose, "",
+    "## Success line", "", success, "",
+    "## Notes", "", "Start at the bridge", "",
+    "## References", "", "Trail guide", "",
+  ]
+  await createNotes(page, {
+    [path]: note(original),
+    [compass]: note(flushLeft),
+  })
+  await openGoalScreen(page)
+  const map = page.locator(".goals-view__item", { hasText: "Map" })
+  await map.click()
+  const detail = page.locator(`.goals-view__detail-body[data-goal-path="${path}"]`)
+  const purpose = detail.locator(".goals-view__text--purpose")
+  const success = detail.locator(".goals-view__text--successLine")
+  const notes = detail.locator(".goals-view__text--notes")
+  const check = expect.configure({ soft: true, timeout: 3000 })
+  await check(purpose).toHaveValue(original)
+  await purpose.selectText()
+  await purpose.press("ArrowLeft")
+  await purpose.pressSequentially("Team ")
+  await success.click()
+  await check.poll(() => readNote(page, path)).toBe(note("Team " + original).join("\n"))
+  await check(purpose).toHaveValue("Team " + original)
+
+  const replacement = "Mark the path to the lake."
+  await purpose.fill(replacement)
+  await success.click()
+  await check.poll(() => readNote(page, path)).toBe(note(replacement).join("\n"))
+  await success.fill("Four trails marked")
+  await notes.click()
+  await check.poll(() => readNote(page, path)).toBe(note(replacement, "Four trails marked").join("\n"))
+
+  await page.locator(".goals-view__item", { hasText: "Compass" }).click()
+  await expect(page.locator(".goals-view__name")).toHaveValue("Compass")
+  const other = page.locator(`.goals-view__detail-body[data-goal-path="${compass}"]`)
+  await check(other.locator(".goals-view__text--purpose")).toHaveValue(flushLeft)
+  await other.locator(".goals-view__text--purpose").fill("Check north.")
+  await other.locator(".goals-view__text--successLine").click()
+  await check.poll(() => readNote(page, compass)).toBe(note("Check north.").join("\n"))
+  await map.click()
+  await expect(purpose).toHaveValue(replacement)
+  await expect(success).toHaveValue("Four trails marked")
+  await expect(notes).toHaveValue("Start at the bridge")
+})
+
 function takeExpectedErrors(errors: string[], expected: RegExp): void {
   expect(errors).toEqual([expect.stringMatching(expected)])
   errors.splice(0)

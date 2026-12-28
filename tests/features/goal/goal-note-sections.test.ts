@@ -40,6 +40,13 @@ describe('goal note sections (LEV-504)', () => {
 })
 
 describe('code in goal sections', () => {
+  test('replacing a list with fenced code keeps the next section', () => {
+    const before = '## Purpose\n\n- ```sh\n  npm run dev\n  ```\n\n## Success line\n\nOne demo\n'
+    const next = writeGoalSection(before, 'purpose', 'Preview', 'Purpose')
+    expect(next).toBe('## Purpose\n\nPreview\n\n## Success line\n\nOne demo\n')
+    expect(readGoalSections(next)).toEqual({ purpose: 'Preview', successLine: 'One demo', notes: '' })
+  })
+
   const inline = '```npm run dev```'
   const block = '```sh\n# example\n```'
   const fields = { purpose: 'Build', successLine: 'One demo', notes: 'Friday' }
@@ -55,7 +62,16 @@ describe('code in goal sections', () => {
   }
 
   const withCode = { ...fields, purpose: 'Build\n' + inline }
+  const list = '- ```sh\n  # start\n  npm run dev\n  ```'
+  const withList = { ...fields, purpose: 'Build\n' + list }
   test.each([
+    ['replace a list with flush-left code', { ...fields, purpose: '- run\n  ```sh\nnpm run dev\n  ```' }, 'purpose', 'Preview'],
+    ['replace a list with a flush-left close and inline code', { ...fields, purpose: '- x\n  ```\nx\n```\n```x```' }, 'purpose', 'Preview'],
+    ['replace a list with a flush-left comment', { ...fields, purpose: '- run\n  ```sh\n# start\nnpm run dev\n  ```' }, 'purpose', 'Preview'],
+    ['replace a list with a flush-left close', { ...fields, purpose: '- run\n  ```sh\n  npm run dev\n```' }, 'purpose', 'Preview'],
+    ['clear a list', withList, 'purpose', ''],
+    ['edit the success line after a list', withList, 'successLine', 'Two demos'],
+    ['insert a list with a code comment', fields, 'purpose', list],
     ['edit a sentence', withCode, 'purpose', 'Preview\n' + inline],
     ['replace the purpose', withCode, 'purpose', 'Preview'],
     ['clear the purpose', withCode, 'purpose', ''],
@@ -72,6 +88,27 @@ describe('code in goal sections', () => {
   })
 
   test.each([
+    ['a bullet with a code comment', list],
+    ['a star', '* ```\n  make\n  ```'],
+    ['a plus and a tilde fence', '+ ~~~sh\n  # start\n  ~~~'],
+    ['a numbered item', '1. ```sh\n   make\n   ```'],
+    ['a parenthesis', '1) ```sh\n   make\n   ```'],
+    ['two digits', '10. ```sh\n    make\n    ```'],
+    ['a fence on the next line', '- run\n  ```\n  make\n  ```'],
+    ['an indented closing fence', '- run\n  ```\n  make\n    ```'],
+    ['four spaces inside a list', '- run\n\n    ```\n    make\n    ```'],
+    ['nested items', '- outer\n  - ```\n    make\n    ```\n  ```\n  # outer\n    ```'],
+    ['two markers together', '- - ~~~\n    make\n    ~~~'],
+    ['two items with code', list + '\n- ~~~\n  # next\n  ~~~'],
+    ['inline code and a block', '- ' + inline + '\n' + list],
+    ['a blank and a bullet in code', '- ```\n\n  - ~~~\n  # start\n  ```'],
+    ['an unclosed list fence', '- run\n  ```sh\n  # start'],
+    ['an unclosed inner fence', '- - ```\n    make\n  still outside\n  ~~~\n  # outer\n  ~~~'],
+    ['inline list code', '- ' + inline],
+    ['a quoted block', '> ```sh\n> make\n> ```'],
+    ['different indents outside a list', '  ```sh\nmake\n```'],
+    ['a thematic break', '* * *\n  ```sh\n# start\n```'],
+    ['five spaces after a marker', '-     ```\n  ```sh\n  # start\n  ```'],
     ['trailing text', inline + ' then preview'],
     ['four backticks', '`' + inline + '`'],
     ['one space', ' ' + inline],
@@ -138,6 +175,14 @@ describe('code in goal sections', () => {
   function withNotesLast({ purpose, successLine, notes }: typeof fields): string {
     return ['## Purpose', '', purpose, '', '## Success line', '', successLine, '', '## Notes', '', notes, ''].join('\n')
   }
+
+  test('adds notes after a list ending in code', () => {
+    const before = '## Purpose\n\nBuild\n\n## Success line\n\n' + list + '\n'
+    const next = writeGoalSection(before, 'notes', 'Friday', 'Notes')
+    const expected = { ...fields, successLine: list }
+    expect(next).toBe(withNotesLast(expected))
+    expect(readGoalSections(next)).toEqual(expected)
+  })
 
   test.each(['```', '```\na\n``` ここまで', '```\n```js\n```'])(
     'notes containing "%s" do not turn a code comment into a purpose boundary', notes => {

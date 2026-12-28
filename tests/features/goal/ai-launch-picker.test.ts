@@ -937,6 +937,9 @@ test('closing the tree before a confirmed choice is delivered cancels its launch
 })
 
 test.each([
+  ['purpose', 'Build\n- ```sh\n  npm run dev\n  ```', 'One demo', 'Friday', true],
+  ['purpose', '- run\n  ```sh\nnpm run dev\n  ```', 'One demo', 'Friday', true],
+  ['purpose', '- ```sh\n  make\n  ```\n\n```md\n## c\n```', 'One demo', 'Friday', false],
   ['purpose', '```\nrun\n``` ここまで', 'One demo', 'Friday', false],
   ['purpose', '```\n```x```\n## c\n```', 'One demo', 'Friday', false],
   ['purpose', '```x```\n```\n# c\n```', 'One demo', '```', true],
