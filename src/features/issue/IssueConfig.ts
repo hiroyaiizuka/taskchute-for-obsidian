@@ -1,0 +1,113 @@
+/**
+ * Issues and hypotheses (LEV-756): what someone wants to find out, and what
+ * they try for it, one note each, in one folder.
+ *
+ *   issue_type: hypothesis           # anything else, or nothing: an issue
+ *   status: testing                  # see ISSUE_STATUSES / HYPOTHESIS_STATUSES
+ *   parent_issue: "[[Issue - …]]"    # the issue it is under
+ *   project: "[[…]]"                 # or goal: "[[…]]"; the project wins
+ *   order: 3                         # optional: place among its siblings
+ *   aim: 30                          # optional: text or a number
+ *   result: 12                       # hypotheses only: text or a number
+ *   due: 2026-12-31                  # optional
+ *
+ * Every reader here is tolerant: a field of the wrong shape is read as "not
+ * set", never an error, and the note is left as it is.
+ */
+import { normalizePath } from 'obsidian'
+import type { TaskChuteSettings } from '@/types'
+import { readGoalFields, readOrder } from '@/features/goal/GoalConfig'
+import { readWikilinkPath } from '@/utils/wikilink'
+
+export const ISSUE_TYPE_KEY = 'issue_type'
+export const ISSUE_STATUS_KEY = 'status'
+export const ISSUE_PARENT_KEY = 'parent_issue'
+export const ISSUE_GOAL_KEY = 'goal'
+export const ISSUE_PROJECT_KEY = 'project'
+export const ISSUE_ORDER_KEY = 'order'
+export const ISSUE_AIM_KEY = 'aim'
+export const ISSUE_RESULT_KEY = 'result'
+export const ISSUE_DUE_KEY = 'due'
+
+/** On a task: the issue or hypothesis it is for. */
+export const TASK_ISSUE_KEY = 'issue'
+
+export type IssueType = 'issue' | 'hypothesis'
+
+/** The first one is what an unknown or missing status reads as. */
+export const ISSUE_STATUSES = ['open', 'answered'] as const
+export const HYPOTHESIS_STATUSES = ['idea', 'prototype', 'testing', 'won', 'lost', 'unclear'] as const
+export type IssueStatus = (typeof ISSUE_STATUSES)[number]
+export type HypothesisStatus = (typeof HYPOTHESIS_STATUSES)[number]
+
+/** A number stays a number. */
+export type IssueValue = string | number
+
+export type IssueTargetKind = 'goal' | 'project'
+
+interface SharedFields {
+  /** Link path of the issue above, as written, or null. */
+  parentLink: string | null
+  /** The project it is for, else the goal, as written, or null. */
+  target: { kind: IssueTargetKind; link: string } | null
+  order: number | null
+  aim: IssueValue | null
+  /** YYYY-MM-DD, or null. */
+  due: string | null
+}
+
+export type IssueFields =
+  | (SharedFields & { type: 'issue'; status: IssueStatus })
+  | (SharedFields & { type: 'hypothesis'; status: HypothesisStatus; result: IssueValue | null })
+
+export function isIssueFeatureEnabled(settings: Pick<TaskChuteSettings, 'issueFeatureEnabled'>): boolean {
+  return settings.issueFeatureEnabled === true
+}
+
+export function getIssueFolderPath(settings: Pick<TaskChuteSettings, 'issuesFolder'>): string | null {
+  const raw = settings.issuesFolder
+  if (typeof raw !== 'string' || raw.trim() === '') return null
+  return normalizePath(raw.trim())
+}
+
+export function readIssueFields(frontmatter: Record<string, unknown> | null | undefined): IssueFields {
+  const fm = frontmatter && typeof frontmatter === 'object' ? frontmatter : {}
+  const shared: SharedFields = {
+    parentLink: readWikilinkPath(fm[ISSUE_PARENT_KEY]),
+    target: readTarget(fm),
+    order: readOrder(fm[ISSUE_ORDER_KEY]),
+    aim: readValue(fm[ISSUE_AIM_KEY]),
+    // A goal's due date is written the same way.
+    due: readGoalFields({ due: fm[ISSUE_DUE_KEY] }).due,
+  }
+  if (word(fm[ISSUE_TYPE_KEY]) !== 'hypothesis') {
+    return { ...shared, type: 'issue', status: readStatus(ISSUE_STATUSES, fm[ISSUE_STATUS_KEY]) }
+  }
+  return {
+    ...shared,
+    type: 'hypothesis',
+    status: readStatus(HYPOTHESIS_STATUSES, fm[ISSUE_STATUS_KEY]),
+    result: readValue(fm[ISSUE_RESULT_KEY]),
+  }
+}
+
+function readTarget(fm: Record<string, unknown>): SharedFields['target'] {
+  const project = readWikilinkPath(fm[ISSUE_PROJECT_KEY])
+  if (project) return { kind: 'project', link: project }
+  const goal = readWikilinkPath(fm[ISSUE_GOAL_KEY])
+  return goal ? { kind: 'goal', link: goal } : null
+}
+
+function readStatus<T extends string>(statuses: readonly [T, ...T[]], value: unknown): T {
+  const written = word(value)
+  return statuses.find((status) => status === written) ?? statuses[0]
+}
+
+function word(value: unknown): string | null {
+  return typeof value === 'string' ? value.trim().toLowerCase() : null
+}
+
+function readValue(value: unknown): IssueValue | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  return typeof value === 'string' && value.trim() !== '' ? value : null
+}

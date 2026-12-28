@@ -38,6 +38,10 @@ export interface TaskChuteSettings {
   goalTitlePrefix?: string
   /** LEV-495: the goal tree's filter, kept in the settings so every device opens with it. */
   goalTreeFilter?: GoalTreeFilter
+  /** LEV-756: issues and hypotheses (one note each, nested by `parent_issue`). Off by default. */
+  issueFeatureEnabled?: boolean
+  /** Folder holding the issue and hypothesis notes; can be unset. */
+  issuesFolder?: string | null
   /** LEV-458: which spelling (Task / Tasks, …) this vault uses, once decided. */
   folderNames?: FolderNameChoices
 

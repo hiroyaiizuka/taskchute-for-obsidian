@@ -20,7 +20,7 @@ export class PathService {
   }
 
   static GROUP = 'TaskChute' as const;
-  /** Fixed names. Task, Log, Review, Project and Goal are decided per vault (folderNames.ts). */
+  /** Fixed names. Task, Log, Review, Project, Goal and Issue are decided per vault (folderNames.ts). */
   static SUBDIR = {
     recipe: 'Recipes',
     aiLogs: 'AI/Logs',
