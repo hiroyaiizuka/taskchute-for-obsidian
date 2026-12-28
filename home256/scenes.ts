@@ -102,6 +102,11 @@ for (const [name, edit] of Object.entries({
       .toBe(true)
     await page.waitForTimeout(500)
     const notices = await notice.count()
+    // A refused save logs one error by design; any other error still fails the scene.
+    if (notices > 0) {
+      expect(obsidian.errors).toEqual([expect.stringMatching(/^\[error\] \[Goals\] Could not save the goal/)])
+      obsidian.errors.splice(0)
+    }
     await shot(page, `${name}-2b-left`)
     await page.waitForTimeout(1200)
     // Another goal, and back.
