@@ -2,6 +2,7 @@ name: LEV-823 composer
 on:
   push:
     branches: [verify/lev-823-composer]
+    paths: [styles.css, "tests/e2e/**", .github/lev823.capture.ts]
 permissions:
   contents: read
 jobs:
