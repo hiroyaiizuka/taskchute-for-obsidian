@@ -282,6 +282,81 @@ for (const key of cases) {
           await closePane(page, second === "A" ? 0 : 1)
           await state("only sender open")
           await splitRight(page)
+          if (key === "revisit-RL-R") {
+            // The surviving B pane is now on the left. Its new split is on the right.
+            const selected = (chat: Locator) => chat.evaluate(el => {
+              type Chat = { shown?: { runId?: string }; conversation?: { sessionId?: string } }
+              type Leaf = { view: { containerEl: HTMLElement; chat?: Chat } }
+              const workspace = window.app.workspace as unknown as { getLeavesOfType(type: string): Leaf[] }
+              const view = workspace.getLeavesOfType("taskchute-bot").find(l => l.view.containerEl.contains(el))?.view
+              const row = el.querySelector(".ai-chat__tab-row")!
+              return {
+                width: row.clientWidth,
+                layout: row.querySelector(".ai-chat__tab-one") ? "one" : "tabs",
+                title: row.querySelector(".ai-chat__tab-one .ai-chat__tab-name, .is-active .ai-chat__tab-name")?.textContent,
+                run: view?.chat?.shown?.runId, session: view?.chat?.conversation?.sessionId,
+              }
+            })
+            const options = async (chat: Locator, side: string) => {
+              const current = await selected(chat)
+              const open = chat.getByRole("button", { name: "Open chats", exact: true })
+              const popup = await open.isVisible()
+              if (popup) await open.click()
+              const rows = popup ? page.locator(".menu:visible .menu-item:visible") : chat.locator(".ai-chat__tab:visible")
+              await rows.first().waitFor({ state: "visible", timeout: 4000 })
+              const choices = await rows.evaluateAll(nodes => nodes.map(node => ({
+                title: (node.querySelector(".menu-item-title, .ai-chat__tab-name") ?? node).textContent?.trim(),
+                id: node.getAttribute("data-chat"), checked: node.matches(".is-active,.is-checked,[aria-checked=true]"),
+              })))
+              log(key + " " + side, { current, popup, choices })
+              await state(side + "-options", true)
+              expect.soft(current).toMatchObject({ title: "B only", run: one.id, session: one.session })
+              expect.soft(current.layout).toBe(current.width < 340 ? "one" : "tabs")
+              expect.soft(choices.map(c => c.title)).toContain("B only")
+              if (side === "left" && popup) {
+                await page.keyboard.press("Escape")
+                await rows.first().waitFor({ state: "hidden" })
+              }
+              return { rows, choices, popup }
+            }
+            const checkDelivery = (data: Awaited<ReturnType<typeof state>>) => {
+              expect.soft(data.received).toEqual([{ session: one.session, A: 0, B: 1, instruction: 1, memory: 1, images: ["B"] }])
+              expect.soft(data.processes.map(p => p.alive)).toEqual([true, true])
+              expect.soft(data.runs.map(r => r.id).sort()).toEqual([...ordered].sort())
+              expect.soft(data.stored.ids).toEqual(expected)
+            }
+            const reopened = await state("reopened", true)
+            checkDelivery(reopened)
+            const sender = { bot, draft: empty, sent: { texts: ["B only"], files: ["B.png"] } }
+            expect.soft(reopened.views).toMatchObject([sender, sender])
+            const survivor = await options(left, "left")
+            const { rows, choices, popup } = await options(right, "right")
+            const matches = choices.filter(c => c.title === "New chat")
+            if (matches.length !== 1) {
+              log(key + " not selectable", { target: two.id, matches: matches.length })
+              expect.soft(after).toBe(false)
+              expect.soft(choices.map(c => c.title)).toEqual(["B only"])
+              expect.soft(survivor.choices.map(c => c.title)).toEqual(["B only"])
+              checkDelivery(await state("unavailable", true))
+              return
+            }
+            const row = rows.nth(choices.indexOf(matches[0]))
+            if (!popup) expect(await row.getAttribute("data-chat")).toBe(two.id)
+            const label = row.locator(popup ? ".menu-item-title" : ".ai-chat__tab-open")
+            await (popup && !await label.count() ? row : label).click({ timeout: 4000 })
+            await page.waitForTimeout(500)
+            const result = await state("selected", true)
+            const a = await selected(right)
+            const b = await selected(left)
+            log(key + " selection", { target: two.id, a, b })
+            expect.soft(after).toBe(true)
+            expect.soft(a).toMatchObject({ title: "New chat", run: two.id, session: two.session })
+            expect.soft(b).toMatchObject({ title: "B only", run: one.id, session: one.session })
+            expect.soft(result.views).toMatchObject([sender, { bot, draft: body("A"), sent: { texts: [], files: [] } }])
+            expect.soft(result.stored.active).toBe(two.id)
+            checkDelivery(result)
+            return
+          }
         } else {
           if (stop) {
             const sending = sides[second]
