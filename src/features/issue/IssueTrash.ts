@@ -49,6 +49,8 @@ export interface IssueTrashBackup {
 
 export interface IssueRestoreResult {
   files: TFile[]
+  /** Paths, as they were trashed, of notes that came back before and are gone again: those are not made once more. */
+  missingIssues: string[]
   /** Paths of tasks that are gone, so their link could not be put back. */
   missingTasks: string[]
 }
@@ -190,22 +192,29 @@ async function trashNote(app: IssueApp, file: TFile, backup: IssueTrashBackup): 
  * tasks. A note whose place is taken gets a number. Links are pointed at the
  * name their note has now, renamed or numbered; one whose note is gone, or
  * still in the trash, comes back as it was written. After a failure, or a
- * second press, the same backup restores only what is still missing.
+ * second press, the same backup restores only what is still missing. A note
+ * deleted after it came back stays deleted, and its tasks wait for their link
+ * until another backup brings it back.
  */
 export function restoreIssues(app: IssueApp, backup: IssueTrashBackup): Promise<IssueRestoreResult> {
   return inTurn(app, async () => {
     const files: TFile[] = []
+    const missing = new Map<TFile, string>()
     for (const issue of [...backup.issues].reverse()) {
-      const back = cameBackAs.get(issue.file) ?? (await restoreNote(app, issue))
-      cameBackAs.set(issue.file, back)
-      cameBack.add(back)
-      files.push(back)
+      if (!cameBackAs.has(issue.file)) {
+        const back = await restoreNote(app, issue)
+        cameBackAs.set(issue.file, back)
+        cameBack.add(back)
+      }
+      const today = fileToday(app, issue.file)
+      if (today) files.push(today)
+      else missing.set(issue.file, issue.path)
     }
 
     const missingTasks: string[] = []
     const failures: unknown[] = []
     for (const task of backup.tasks) {
-      if (task.settled) continue
+      if (task.settled || missing.has(task.issue.file)) continue
       // By path: a task renamed since has its new one here, and one that a sync replaced is another object.
       const file = app.vault.getAbstractFileByPath(task.file.path)
       if (!(file instanceof TFile)) {
@@ -220,7 +229,7 @@ export function restoreIssues(app: IssueApp, backup: IssueTrashBackup): Promise<
       }
     }
     if (failures.length > 0) throw failures[0]
-    return { files, missingTasks }
+    return { files, missingIssues: [...missing.values()], missingTasks }
   })
 }
 

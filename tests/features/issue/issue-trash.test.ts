@@ -379,6 +379,47 @@ describe('IssueRepository.restore', () => {
     expect(Object.values(vault.snapshot()).filter((text) => text === '同じ\n')).toHaveLength(3)
   })
 
+  test('a note trashed again after it came back is not made once more, but reported, and its task gets no link', async () => {
+    const { vault, issues, trash } = open()
+    const backup = await trash(TOP, MIDDLE, LOW)
+    vault.failOnce('processFrontMatter', 'Tasks/for low.md')
+    await expect(issues.restore(backup)).rejects.toThrow('processFrontMatter failed')
+    vault.remove(LOW)
+    const before = vault.snapshot()
+    const { files, missingIssues, missingTasks } = await issues.restore(backup)
+    expect(vault.snapshot()).toEqual(before)
+    expect(files.map(({ path }) => path)).toEqual([TOP, MIDDLE])
+    expect({ missingIssues, missingTasks }).toEqual({ missingIssues: [LOW], missingTasks: [] })
+  })
+
+  test('its task is linked by the same backup once another one has brought the note back', async () => {
+    const { vault, issues, trash } = open()
+    const first = await trash(LOW)
+    vault.failOnce('processFrontMatter', 'Tasks/for low.md')
+    await expect(issues.restore(first)).rejects.toThrow('processFrontMatter failed')
+    const second = await trash(LOW)
+    await issues.restore(first)
+    await issues.restore(second)
+    expect(vault.text('Tasks/for low.md')).toBe('')
+    const { files, missingIssues } = await issues.restore(first)
+    expect(vault.snapshot()).toEqual(NOTES)
+    expect(files.map(({ path }) => path)).toEqual([LOW])
+    expect(missingIssues).toEqual([])
+  })
+
+  test('a note that another backup brought back under a number is given as it is today', async () => {
+    const { vault, issues, trash } = open()
+    const first = await trash(LOW)
+    await issues.restore(first)
+    const second = await trash(LOW)
+    vault.add(LOW, 'a new one')
+    await issues.restore(second)
+    const { files, missingIssues } = await issues.restore(first)
+    expect(files.map(({ path }) => path)).toEqual(['Issues/deep/Hypothesis - low 2.md'])
+    expect(missingIssues).toEqual([])
+    expect(vault.text(LOW)).toBe('a new one')
+  })
+
   test('pressed twice, at once and later, it restores once', async () => {
     const { vault, issues, trash } = open()
     const backup = await trash(TOP, MIDDLE, LOW)
