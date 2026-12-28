@@ -1,0 +1,117 @@
+name: TC 204 play with a past chat
+on:
+  push:
+    branches: [verify/tc-204-play-proof-v3]
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 32
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ff5af2b1f7119ca17c88683627a702113e51c410
+          path: tmp/control
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 60671e07fce95e4c050cb1fe1282bdd3738c7de3
+          path: tmp/candidate
+          persist-credentials: false
+      - name: Check revisions and scope
+        run: |
+          test "$(uname -sm)" = "Linux x86_64"
+          base=$(git -C tmp/control rev-parse HEAD)
+          tip=$(git -C tmp/candidate rev-parse HEAD)
+          test "$base" = ff5af2b1f7119ca17c88683627a702113e51c410
+          test "$tip" = 60671e07fce95e4c050cb1fe1282bdd3738c7de3
+          git merge-base --is-ancestor "$base" "$tip"
+          git merge-base --is-ancestor "$tip" HEAD
+          git diff --exit-code "$tip" HEAD -- . ':!.github/workflows/tc-204-proof.yml' ':!.github/tc-204-proof.*'
+          cmp tmp/{control,candidate}/package-lock.json
+          mkdir evidence
+          printf 'control %s\ncandidate %s\nproof %s\n' "$base" "$tip" "$(git rev-parse HEAD)" > evidence/revisions.txt
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth xdotool ffmpeg fonts-noto-cjk libnss3 libasound2t64
+          npm ci --prefix tmp/candidate
+          ln -s "$PWD/tmp/candidate/node_modules" node_modules
+          ln -s "$PWD/node_modules" tmp/control/node_modules
+      - name: Check and build pinned revisions
+        shell: bash
+        run: |
+          for check in typecheck lint build review:obsidian; do
+            (cd tmp/candidate && nice -n 15 npm run "$check")
+            echo "candidate $check passed" >> evidence/checks.txt
+          done
+          (cd tmp/control && nice -n 15 npm run build)
+          echo "control build passed" >> evidence/checks.txt
+      - name: Run selected Jest and Obsidian tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset ZDOTDIR HISTFILE XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          export HOME="$(mktemp -d)"
+          export USERPROFILE="$HOME" TZ=Asia/Tokyo
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
+          (
+            cd tmp/candidate
+            unit=tests/features/ai-task/chat/play-while-past-chat-open.test.ts
+            listed=$(nice -n 15 node_modules/.bin/jest --runInBand --listTests --runTestsByPath "$unit")
+            test "$listed" = "$PWD/$unit"
+            nice -n 15 node_modules/.bin/jest --runInBand --verbose --json --outputFile=../unit.json --runTestsByPath "$unit"
+            jq -e 'select(.numTotalTests > 0 and .numPassedTests == .numTotalTests) |
+              {numTotalTests,numPassedTests,numFailedTests,numPendingTests,cases:[.testResults[].assertionResults[] | {title,status}]}' \
+              ../unit.json > ../../evidence/unit.json
+          )
+          node_modules/.bin/esbuild tests/e2e/obsidian/install.ts --platform=node --bundle --outfile=tmp/install.cjs
+          node -e 'require("./tmp/install.cjs").ensureObsidian().then(p=>require("node:fs").writeFileSync("tmp/app",p))'
+          export TC_APP="$(cat tmp/app)" TASKCHUTE_E2E_OBSIDIAN_PATH="$PWD/tmp/obsidian"
+          printf '%s\n' '#!/bin/sh' 'exec "$TC_APP" --use-mock-keychain "$@"' > tmp/obsidian
+          chmod +x tmp/obsidian
+          spec=specs/ai-pane/tc-204-proof.spec.ts
+          cp .github/tc-204-proof.spec.ts "tests/e2e/$spec"
+          run_selected() {
+            local label=$1 count=$2
+            shift 2
+            local list="evidence/$label-list.txt"
+            nice -n 15 npm run test:e2e -- "$@" --list --reporter=list | tee "$list" || exit 1
+            grep -Eq "^Total: $count tests? in " "$list" || exit 1
+            for file in "$@"; do grep -Fq "${file#specs/}:" "$list" || exit 1; done
+            xvfb-run -a -s "-screen 0 1440x900x24" nice -n 15 npm run test:e2e -- "$@" --reporter=list --workers=1 --retries=0
+          }
+          export TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/candidate"
+          run_selected doctor 6 specs/app/load-plugin.spec.ts
+          result=0
+          for EDITION in control candidate; do
+            export EDITION TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/$EDITION"
+            count=7
+            if [[ "$EDITION" == candidate ]]; then count=10; fi
+            run_selected "$EDITION" "$count" "$spec" || result=1
+          done
+          run_selected earlier 2 specs/ai-pane/start-with-earlier-chat-open.spec.ts || result=1
+          exit "$result"
+      - name: Encode the recorded interaction and sample the GIF
+        if: always() && hashFiles('tmp/play.mp4') != ''
+        run: |
+          nice -n 15 ffmpeg -v error -i tmp/play.mp4 -filter_complex 'fps=12,scale=1200:-2:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=bayer' evidence/play.gif
+          frames=$(ffprobe -v error -show_entries stream=nb_frames -of csv=p=0 evidence/play.gif)
+          test "$frames" -gt 36
+          echo "$frames frames" > evidence/recording.txt
+          ffmpeg -v error -i evidence/play.gif -vf "select='eq(n,0)+eq(n,$((frames/2)))+eq(n,$((frames-1)))'" -fps_mode passthrough evidence/frame-%d.png
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tc-204-proof
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: error
