@@ -45,7 +45,13 @@ jobs:
               const old = notice.filter({ hasText: "未反映かどうか確認できません" })
               await expect(old.first()).toContainText(".taskchute/inbox/")
               await page.waitForTimeout(650)
-              await page.screenshot({path:"evidence/before.png"})
+              await expect(notice).toHaveCount(2)
+              const boxes = await notice.evaluateAll(nodes => nodes.map(node => node.closest(".notice")!.getBoundingClientRect().toJSON()))
+              const x = Math.min(...boxes.map(b => b.left)) - 8
+              const y = Math.min(...boxes.map(b => b.top)) - 8
+              const width = Math.max(...boxes.map(b => b.right)) - x + 8
+              const height = Math.max(...boxes.map(b => b.bottom)) - y + 8
+              await page.screenshot({path:"evidence/before.png", clip:{x,y,width,height}})
             })
           })
           ''')
@@ -60,7 +66,7 @@ jobs:
           set -euo pipefail
           git diff --exit-code -- tests
           npm run test:e2e -- specs/app/load-plugin.spec.ts specs/goals/review-ai-proposal.spec.ts --list | tee "$RUNNER_TEMP/current.list"
-          grep -F '9 tests in 2 files' "$RUNNER_TEMP/current.list"
+          grep -F '11 tests in 2 files' "$RUNNER_TEMP/current.list"
           xvfb-run -a npm run test:e2e -- specs/app/load-plugin.spec.ts specs/goals/review-ai-proposal.spec.ts
       - name: Capture notice, selection, and result
         run: |
