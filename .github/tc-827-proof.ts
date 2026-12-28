@@ -1222,6 +1222,7 @@ for (const scenario of candidate ? [
         else flag("release-turn")
         if (v2 || !vLogin) {
           await expect.poll(phase).toBe("interrupted")
+          if (!vLogin) flag("resumed")
           await checkpoint("interrupted", prior, true)
           await resume()
         }
