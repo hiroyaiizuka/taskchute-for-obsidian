@@ -50,7 +50,6 @@ export class UnappliedProposalModal extends Modal {
     })
     const path = (text: string) => list.createDiv({ cls: 'taskchute-proposal-confirm__path', text })
     if (typeof data !== 'string') path(data.note.path)
-    path(this.importer.path)
     const warning = (text: string) => list.createDiv({ cls: 'taskchute-proposal-import__warning', text, attr: { role: 'alert' } })
     if (typeof data === 'string') {
       warning(data)
@@ -113,10 +112,10 @@ function renderItem(list: HTMLElement, item: Choice, data: Preview): HTMLInputEl
   const section = list.createEl('section', { cls: 'taskchute-proposal-confirm__item' })
   const label = section.createEl('label', { cls: 'taskchute-proposal-confirm__choice' })
   const input = label.createEl('input', { type: 'checkbox', attr: { 'data-field': item.field } })
-  input.disabled = data.written.has(item.key)
+  input.disabled = data.written.has(item.key) || data.matched.has(item.key)
   const title = label.createDiv()
   const heading = title.createEl('strong')
-  if (input.disabled) title.createSpan({ cls: 'taskchute-proposal-confirm__new', text: t('goals.proposal.already') })
+  if (input.disabled) title.createSpan({ cls: 'taskchute-proposal-confirm__new', text: `✓ ${t('goals.proposal.already')}` })
   const details = (lines: (string | null)[]) => title.createDiv({
     cls: 'taskchute-proposal-confirm__path', text: lines.filter(Boolean).join('\n'),
   })

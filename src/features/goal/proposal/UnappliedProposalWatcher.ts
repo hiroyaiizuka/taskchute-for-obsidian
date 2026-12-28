@@ -6,7 +6,7 @@ import {
 } from './ProposalInbox'
 import { InstructionsNotReplaceableError } from './proposalDiff'
 import {
-  choicesOf, fresh, parseRecord, resolveTarget, ReviewError, UnappliedProposalImporter, type ProposalHost,
+  choicesOf, parseRecord, ReviewError, UnappliedProposalImporter, type ProposalHost,
 } from './UnappliedProposalImporter'
 import { UnappliedProposalModal, type ImportStatus } from './UnappliedProposalModal'
 
@@ -49,7 +49,7 @@ export function watchUnappliedProposals(plugin: ProposalHost): () => void {
         plugin._notify(t(`goals.proposal.${status === 'done' ? 'imported' : status}`), NOTICE_MS)
       } else {
         const message = status instanceof ReviewError ? status.message : t(`goals.proposal.${status}`)
-        offer(path, message + '\n' + path)
+        offer(path, message)
       }
     }
     let preview
@@ -79,28 +79,34 @@ export function watchUnappliedProposals(plugin: ProposalHost): () => void {
     const parsed = parseAiProposal(text)
     if (!parsed.ok) return
     const proposal = parsed.proposal
-    if (!proposal.update && proposal.tasks.length + proposal.goals.length + proposal.log.length === 0) return
+    const items = choicesOf(proposal)
+    if (!items.length) return
 
-    let unapplied = false
+    let remaining = items.length
+    let unverifiable = false
     try {
       const record = path.replace(/\.json$/u, '.written.json')
       const hasRecord = await adapter.exists(record)
       if (skip()) return
       const keys = includeSessionWrites(plugin.app, path, parseRecord(hasRecord ? await adapter.read(record) : null))
-      if (choicesOf(proposal).every(item => keys.has(item.key))) return
-      if (!hasRecord && !keys.size) {
-        const stat = await adapter.stat(path)
-        if (skip() || stat?.type === 'folder') return
-        unapplied = stat?.type === 'file' && fresh(stat.mtime, resolveTarget(plugin, proposal.target))
-      }
+      if (skip()) return
+      if (items.every(item => keys.has(item.key))) return
+      const importer = new UnappliedProposalImporter(plugin, path, () => !skip())
+      const status = await importer.inspectNotes(proposal, items, keys)
+      remaining = items.filter(item => !keys.has(item.key) && !status.matched.has(item.key)).length
+      unverifiable = status.caution
     } catch {
-      // An unreadable record or missing timestamp cannot prove non-application.
+      // An unreadable record or destination cannot prove that items were already applied.
+      unverifiable = true
     }
     if (skip()) return
+    if (!unverifiable && remaining === 0) return
     const stillPresent = await adapter.exists(path)
     if (!stillPresent || skip()) return
-    const key = unapplied ? 'goals.proposal.unapplied' : 'goals.proposal.uncertain'
-    offer(path, t(key, undefined, { name: proposal.target.name, path }))
+    const message = unverifiable
+      ? t('goals.proposal.uncertain', undefined, { name: proposal.target.name })
+      : t('goals.proposal.unapplied', undefined, { name: proposal.target.name, count: String(remaining) })
+    offer(path, message)
     notified.set(path, text)
   }
 

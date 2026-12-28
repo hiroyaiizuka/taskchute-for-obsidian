@@ -6,40 +6,17 @@ import { TaskCreationService } from '@/features/core/services/TaskCreationServic
 import { ProjectInstructionsStore, aiRoomsRoot, projectsFolderOf } from '@/features/project/instructions/ProjectInstructionsStore'
 import { getGoalFolderPath } from '../GoalConfig'
 import { goalTemplateHeadings } from '../registerGoalCommands'
-import { AI_PROPOSAL_UPDATE_KEYS, parseAiProposal, type AiProposal, type AiProposalUpdateKey } from './AiProposal'
-import { creationKey, logLines } from './AiProposalApplier'
+import { parseAiProposal, type AiProposal } from './AiProposal'
 import { isProposalPath, isProposalWatched } from './ProposalInbox'
 import { captureFileSnapshot, StaleTargetError, verifyFileSnapshot, type FileSnapshot } from './proposalDiff'
+import { candidateName, choicesOf, creationLink, isBrokenNote, matchesText, type Choice } from './proposalNoteMatch'
 import { receiveProposal } from './receiveProposal'
 import { includeSessionWrites, proposalStateFor } from './proposalState'
 import { proposalRetry } from './proposalRetry'
-import { openWrittenNotes, updateKey } from './openWrittenNotes'
+import { openWrittenNotes } from './openWrittenNotes'
 
+export { choicesOf, type Choice }
 export type ProposalHost = Pick<TaskChutePlusPlugin, 'app' | 'settings' | 'pathManager' | '_notify'>
-export type Choice = { key: string; field: string } & (
-  | { kind: 'update'; field: AiProposalUpdateKey; value: string }
-  | { kind: 'task'; value: AiProposal['tasks'][number] }
-  | { kind: 'goal'; value: AiProposal['goals'][number] }
-  | { kind: 'log'; value: AiProposal['log'][number] }
-)
-
-export function choicesOf(proposal: AiProposal): Choice[] {
-  const items: Choice[] = []
-  for (const field of AI_PROPOSAL_UPDATE_KEYS[proposal.target.kind]) {
-    const value = proposal.update?.[field]
-    if (value) items.push({ kind: 'update', field, value, key: updateKey(field, value) })
-  }
-  proposal.tasks.forEach((value, i) => items.push({
-    kind: 'task', value, field: 'task-' + i, key: creationKey('task', value.name),
-  }))
-  proposal.goals.forEach((value, i) => items.push({
-    kind: 'goal', value, field: 'goal-' + i, key: creationKey('goal', value.name),
-  }))
-  proposal.log.forEach((value, i) => items.push({
-    kind: 'log', value, field: 'log-' + i, key: 'log:' + logLines([value]),
-  }))
-  return items
-}
 
 export function parseRecord(text: string | null): Set<string> {
   if (text === null) return new Set()
@@ -56,11 +33,6 @@ export function resolveTarget(plugin: ProposalHost, target: AiProposal['target']
   return matches[0]
 }
 
-export function fresh(mtime: number | undefined, file: TFile): boolean {
-  const age = Date.now() - (mtime ?? NaN)
-  return age >= 0 && age <= 86_400_000 && file.stat.mtime > 0 && file.stat.mtime <= (mtime ?? 0)
-}
-
 export class ReviewError extends Error {}
 
 export interface Preview {
@@ -72,6 +44,7 @@ export interface Preview {
   rules?: FileSnapshot
   items: Choice[]
   written: Set<string>
+  matched: Set<string>
   caution: boolean
 }
 
@@ -144,15 +117,49 @@ export class UnappliedProposalImporter {
     }
     const { recordText, written } = await this.readRecord()
     this.guard()
+    const status = await this.inspectNotes(proposal, items, written)
+    return { proposalText, recordText, proposal, items, written, ...status }
+  }
+
+  async inspectNotes(proposal: AiProposal, items: Choice[], written: Set<string>) {
+    const { app, settings, pathManager } = this.plugin
     const target = resolveTarget(this.plugin, proposal.target)
-    const note = await captureFileSnapshot(vault, target)
+    const note = await captureFileSnapshot(app.vault, target)
+    if (note.raw === null || isBrokenNote(note.raw)) throw new ReviewError(t('goals.proposal.unreadable'))
     this.guard()
-    const rules = proposal.update?.instructions ? await this.store.readProposalTarget(target) : undefined
+    const pending = items.filter(item => !written.has(item.key))
+    const rules = pending.some(item => item.field === 'instructions') ? await this.store.readProposalTarget(target) : undefined
+    if (rules?.raw != null && isBrokenNote(rules.raw)) throw new ReviewError(t('goals.proposal.unreadable'))
     this.guard()
-    const stat = await vault.adapter.stat(this.path).catch(() => null)
-    this.guard()
-    const caution = recordText !== null || !fresh(stat?.mtime, target)
-    return { proposalText, recordText, proposal, target, note, rules, items, written, caution }
+    const matched = new Set<string>()
+    const folders = new Map<string, TFile[]>()
+    let caution = false
+    for (const item of pending) {
+      if (item.kind === 'update' || item.kind === 'log') {
+        const raw = item.field === 'instructions' ? rules?.raw : note.raw
+        if (raw && matchesText(item, raw)) matched.add(item.key)
+        continue
+      }
+      const folder = item.kind === 'goal' ? getGoalFolderPath(settings) : pathManager?.getTaskFolderPath?.()
+      if (!folder?.trim()) throw new ReviewError(t('goals.proposal.noFolder'))
+      const files = folders.get(folder) ?? listFilesInFolder(app, folder, { markdownOnly: true })
+      folders.set(folder, files)
+      let count = 0
+      for (const file of files) {
+        if (file === target || !candidateName(item, file.basename)) continue
+        const raw = await app.vault.read(file)
+        this.guard()
+        if (isBrokenNote(raw)) throw new ReviewError(t('goals.proposal.unreadable'))
+        const link = creationLink(item, proposal.target.kind, raw)
+        if (!link) continue
+        const resolved = app.metadataCache.getFirstLinkpathDest(link, file.path)
+        if (resolved?.path === target.path) count++
+        else if (!resolved) caution = true
+      }
+      if (count === 1) matched.add(item.key)
+      if (count > 1) caution = true
+    }
+    return { target, note, rules, matched, caution }
   }
 
   private async verifyInbox(preview: Preview): Promise<void> {
@@ -185,7 +192,7 @@ export class UnappliedProposalImporter {
   }
 
   async apply(preview: Preview, keys: Set<string>, open: () => boolean): Promise<'done' | 'partial' | 'outdated' | 'failed' | 'unrecorded'> {
-    const items = preview.items.filter(item => keys.has(item.key) && !preview.written.has(item.key))
+    const items = preview.items.filter(item => keys.has(item.key) && !preview.written.has(item.key) && !preview.matched.has(item.key))
     if (!items.length) return 'failed'
     const selected = selectedProposal(preview.proposal, items)
     const { target, note, rules } = preview
@@ -195,7 +202,13 @@ export class UnappliedProposalImporter {
     this.guard()
     // A removed note would otherwise fail the snapshot check as a generic edit.
     if (resolveTarget(this.plugin, selected.target) !== target) throw new StaleTargetError(note.path)
-    if (selected.update?.instructions && rules) {
+    if (preview.items.some(item => item.kind === 'task' || item.kind === 'goal')) {
+      const current = await this.inspectNotes(preview.proposal, preview.items, preview.written)
+      if (current.caution !== preview.caution || preview.items.some(item => current.matched.has(item.key) !== preview.matched.has(item.key))) {
+        throw new StaleTargetError(note.path)
+      }
+    }
+    if (rules) {
       const current = await this.store.readProposalTarget(target)
       if (current.path !== rules.path) throw new StaleTargetError(rules.path)
       this.guard()
@@ -225,6 +238,9 @@ export class UnappliedProposalImporter {
     }, JSON.stringify(selected), target, selected.target.kind)
     // The notes exist even if the plugin stopped, the CLI rewrote the proposal or the record write fails.
     const { revisions } = proposalStateFor(app, this.path)
+    if (result && (result.createdKeys.length + result.updated + result.logged)) {
+      revisions.merge(preview.matched)
+    }
     if (result) revisions.remember(selected, result)
     await retry.save(selected, result, undefined, false, revisions.keepNew(preview.proposal))
     if (!result || !(result.createdKeys.length + result.updated + result.logged)) return 'failed'
