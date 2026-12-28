@@ -6,6 +6,7 @@
  */
 import { act, botTerminals, nameOf, type ActionName, type Done, type Step, type Wanted } from './chatTabsActions'
 import { World, type AgentProcess, type Pane } from './chatTabsWorld'
+import { BOT, COURSE } from './chatTabsWorld'
 import type { FakeShell } from './fakeShells'
 
 export interface Broken {
@@ -86,6 +87,7 @@ class Run {
     const asked = world.waits[0]?.during
     const askedLast = world.waits[world.waits.length - 1]?.during
     this.before()
+    const firstWrite = name === 'write' && world.pane ? this.firstWriteIn(world.pane) : undefined
     const done = act(name, world)
     if (!done) return false
     // What comes late was asked for by an earlier action.
@@ -93,6 +95,7 @@ class Run {
     if (name === 'on') await world.turnOn()
     if (['open', 'reload', 'pane:2'].includes(name)) this.redrawn = name
     await world.settle()
+    if (done.wrote !== undefined) firstWrite?.(done.wrote)
     this.follow(done, name)
     if (step.startsWith('!')) {
       this.look(false)
@@ -461,6 +464,38 @@ class Run {
 
   private isMade(pane: Pane, what: 'new' | 'terminal'): boolean {
     return what === 'terminal' ? pane.showsTerminal : (pane.shown !== '' && this.isEmptyChat(pane.shown)) || this.wantedBy.get(pane) === 'bot'
+  }
+
+  /** 6: a local id belongs to one pane only. The first input replaces it with
+   * the run that started for that input, even before the first send. */
+  private firstWriteIn(pane: Pane): ((word: string) => void) | undefined {
+    const { world } = this
+    const { manager } = world
+    const wanted = this.wanted.get(pane)
+    const { input } = pane
+    if (!manager || !input || !wanted || !('tab' in wanted) || wanted.tab !== pane.shown) return
+    const host = /^new:([^:]+):\d+$/u.exec(wanted.tab)?.[1]
+    if (!host) return
+    const tabs = pane.tabs
+    const index = tabs.findIndex(({ id }) => id === wanted.tab)
+    if (index < 0) return
+    const bot = pane.isMiddle || input.placeholder === 'Talk to the bot' ? BOT : undefined
+    const project = tabs[index].name.startsWith('Course › ') ? COURSE : undefined
+    const text = input.value
+    const runs = new Set(manager.getRuns().map(({ id }) => id))
+    const started = world.processes.length
+    return (word) => {
+      const fresh = manager.getRuns().filter(({ id }) => !runs.has(id))
+      const [run] = fresh
+      const agent = world.processes[started]
+      if (fresh.length !== 1 || run.mode !== 'chat' || run.host !== host || run.origin?.bot !== bot || run.origin?.project !== project) return
+      if (world.processes.length !== started + 1 || !agent.isNew || !agent.isAlive || agent.host !== host || agent.sent.length > 0) return
+      if (!agent.session || manager.getConversation(run.id)?.sessionId !== agent.session.id) return
+      const after = pane.tabs
+      if (pane.shown !== run.id || pane.input !== input || input.value !== text + word) return
+      if (after.length !== tabs.length || after.some(({ id }, i) => id !== (i === index ? run.id : tabs[i].id))) return
+      this.wanted.set(pane, { tab: run.id })
+    }
   }
 
   /** 6: what was pressed last is on screen, and stays there. */
