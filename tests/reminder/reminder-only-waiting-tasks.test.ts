@@ -60,7 +60,11 @@ class World {
   newView(): ViewParts {
     const dayState = { duplicatedInstances: [], hiddenRoutines: [], deletedInstances: [], slotOverrides: {}, orders: {} }
     const view = Object.assign(Object.create(TaskChuteView.prototype) as object, {
-      plugin: { reminderManager: this.manager, aiTaskManager: {} },
+      plugin: {
+        reminderManager: this.manager,
+        aiTaskManager: {},
+        pathManager: { requireGroupFolderPath: async () => 'TaskChute/Log' },
+      },
       app: { vault: { getAbstractFileByPath: () => null }, fileManager: { processFrontMatter: async () => undefined } },
       currentDate: new Date(DUE),
       taskInstances: [] as Row[],
