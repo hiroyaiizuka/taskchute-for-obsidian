@@ -101,6 +101,7 @@ interface AcpPeerOptions {
   loadInAuto?: boolean
   modeByModel?: Record<string, string>
   holdReopen?: 'initialize' | 'session/load'
+  effort?: boolean
 }
 
 /** Only the process is simulated. RPCs pass through the real AcpClient and ChatConversation. */
@@ -126,6 +127,7 @@ class FakeAcpPeer {
 
   constructor(readonly host: AiTaskHost, private readonly config: AcpPeerOptions) {
     this.options = initialOptionsFor(host)
+    if (config.effort) this.options?.push(select('thought_level', 'low', { low: 'Low', high: 'High' }))
     const mode = this.options?.find((option) => option.category === 'mode')
     if (mode?.type === 'select' && config.noAuto) mode.options = [{ value: 'default', name: 'Manual' }]
   }
@@ -533,8 +535,10 @@ test('a stale permission response cannot undo a newer Manual notification', asyn
   expect((await reconnect(opened)).setConfigCalls).toEqual([])
 })
 
-async function openAutoTask(loadInAuto: boolean) {
-  const { device, manager, peers, openView } = setup({ replyText: 'Done.', loadInAuto })
+async function openAutoTask(loadInAuto: boolean, interrupt = false) {
+  const { device, manager, peers, openView } = setup({
+    replyText: 'Done.', loadInAuto, askPermissionOnPrompt: interrupt, holdReopen: interrupt ? 'session/load' : undefined,
+  })
   const file = taskFile('TaskChute/Task/Auto.md')
   device.frontmatter.set(file.path, { ai_task: true, ai_task_host: 'claude', ai_task_args: '--permission-mode auto' })
   const run = await manager.startRun(file, { mode: 'chat' })
@@ -544,13 +548,51 @@ async function openAutoTask(loadInAuto: boolean) {
   return { view, chat: manager.getConversation(run.id)!, peers }
 }
 
-function pickManual(view: ChatView): void {
+function pickMode(view: ChatView, value: string): void {
   const buttons = view.contentEl.querySelectorAll<HTMLButtonElement>('.ai-chat__picker')
-  Array.from(buttons).find((button) => button.textContent === 'Mode: Auto')!.click()
-  mockMenu.get('Manual')!()
+  Array.from(buttons).find((button) => button.textContent?.startsWith('Mode:'))!.click()
+  mockMenu.get(value)!()
 }
 
+async function drawPickers(view: ChatView): Promise<void> {
+  await settle()
+  while (view['drawTimer'] !== undefined) await jest.advanceTimersToNextTimerAsync()
+}
+
+const manualContinue = [{ mode: 'default', prompt: [{ type: 'text', text: 'Continue' }] }]
+
 describe.each(['new + chat', 'existing task'])('%s', (source) => {
+  test.each(['offline', 'loading'])('can undo Bypass in the same picker while %s', async (when) => {
+    const task = source === 'existing task'
+    const { chat, view, peers } = task
+      ? await openAutoTask(false, true)
+      : await openChat('claude', 'right sidebar + menu', { holdReopen: 'session/load' })
+    pickMode(view, 'Manual')
+    if (!task) chat.send({ text: 'Edit', attachments: [] })
+    await drawPickers(view)
+    expect(chat.phase.kind).toBe('working')
+    peers[0].disconnect()
+    await settle()
+    expect(chat.phase.kind).toBe('interrupted')
+    if (when === 'loading') chat.goOn('Continue')
+    await drawPickers(view)
+    expect(peers[1]?.opened).toEqual(when === 'loading' ? ['session/load'] : undefined)
+    expect(pickerLabels(view)).toContain('Mode: Manual')
+    pickMode(view, 'Bypass permissions')
+    await drawPickers(view)
+    const pending = pickerLabels(view)
+    pickMode(view, 'Manual')
+    await drawPickers(view)
+    if (when === 'offline') chat.goOn('Continue')
+    await settle()
+    peers[1].releaseOpening()
+    await settle()
+    expect(peers[1].prompts).toEqual(manualContinue)
+    expect(peers[1].setConfigCalls).toEqual([])
+    expect(pending).toContain('Mode: Bypass permissions')
+    expect(noticeTexts(chat)).toEqual([])
+  })
+
   test.each([
     ['disconnected', false], ['disconnected', true],
     ['preparing to reconnect', false], ['preparing to reconnect', true],
@@ -568,7 +610,8 @@ describe.each(['new + chat', 'existing task'])('%s', (source) => {
       expect(chat.phase.kind).toBe('opening')
       expect(peers).toHaveLength(1)
     }
-    pickManual(view)
+    expect(pickerLabels(view)).toContain('Mode: Auto')
+    pickMode(view, 'Manual')
     await settle(100)
     if (when === 'disconnected') chat.goOn('Continue')
     await settle(100)
@@ -596,7 +639,8 @@ describe.each(['initialize', 'session/load'] as const)('waiting for %s on reconn
     const next = peers[1]
     expect(next.opened).toEqual(holdReopen === 'initialize' ? [] : ['session/load'])
     expect(chat['client']?.currentSessionId).toBeNull()
-    pickManual(view)
+    expect(pickerLabels(view)).toContain('Mode: Auto')
+    pickMode(view, 'Manual')
     await settle(100)
     expect(next.setConfigCalls).toEqual([])
     const notices = noticeTexts(chat)
@@ -616,6 +660,71 @@ describe.each(['initialize', 'session/load'] as const)('waiting for %s on reconn
     })
     expect(pickerLabels(view)).toContain('Mode: Manual')
   })
+})
+
+test.each(['model first', 'mode first'])('waits for Manual during model restoration (%s)', async (order) => {
+  setObsidianLanguage('ja')
+  const { chat, view, peer, peers } = await openChat('claude', 'right sidebar + menu', { holdReopen: 'session/load' })
+  await chat.setOption('model', 'opus')
+  chat.send({ text: 'Edit', attachments: [] })
+  await settle()
+  peer.disconnect()
+  await settle()
+  chat.goOn('Continue')
+  await settle()
+  const next = peers[1]
+  next.holdNextConfig = true
+  next.releaseOpening()
+  await drawPickers(view)
+  expect(next.setConfigCalls).toEqual([{ configId: 'model', value: 'opus' }])
+  const model = next.releaseConfig
+  next.holdNextConfig = true
+  await chooseModeWithSlash(view, '毎回確認')
+  const mode = next.releaseConfig
+  expect(mode).not.toBe(model)
+  const [first, second] = order === 'model first' ? [model, mode] : [mode, model]
+  first()
+  await settle()
+  expect(next.prompts).toEqual([])
+  second()
+  await settle()
+  expect(next.prompts).toEqual(manualContinue)
+  expect(next.setConfigCalls).toEqual([{ configId: 'model', value: 'opus' }, { configId: 'mode', value: 'default' }])
+})
+
+test.each(['confirmed', 'refused'])('Manual selected during the Auto restore is %s before Continue', async (outcome) => {
+  if (outcome === 'refused') setObsidianLanguage('ja')
+  const { chat, view, peer, peers } = await openChat('claude', 'right sidebar + menu', { holdReopen: 'session/load' })
+  chat.send({ text: 'Edit', attachments: [] })
+  await settle()
+  peer.disconnect()
+  await settle()
+  chat.goOn('Continue')
+  await settle()
+  const next = peers[1]
+  next.holdNextConfig = true
+  next.releaseOpening()
+  await drawPickers(view)
+  expect(next.setConfigCalls).toEqual([{ configId: 'mode', value: 'auto' }])
+  const auto = next.releaseConfig
+  next.rejectNextConfig = outcome === 'refused'
+  next.holdNextConfig = !next.rejectNextConfig
+  if (outcome === 'refused') await chooseModeWithSlash(view, '毎回確認')
+  else pickMode(view, 'Manual')
+  auto()
+  await settle()
+  expect(next.prompts).toEqual([])
+  if (outcome === 'refused') {
+    next.releaseRejection()
+    await settle()
+    expect(next.prompts).toEqual([])
+    expect(chat.phase.kind).toBe('interrupted')
+    expect(noticeTexts(chat)).toContain('Mode refused')
+  } else {
+    next.releaseConfig()
+    await settle()
+    expect(next.prompts).toEqual(manualContinue)
+  }
 })
 
 test.each(['success first', 'refusal first'])('a refused second mode keeps the successful first mode (%s)', async (order) => {
@@ -653,6 +762,40 @@ test('a model response alone changes Auto to Manual across reconnect', async () 
   expect(pickerLabels(view)).toContain('Mode: Manual')
   expect((await reconnect(opened)).setConfigCalls).toEqual([])
   expect(pickerLabels(view)).toContain('Mode: Manual')
+})
+
+test.each([
+  ['mode', 'plan', 'success first'], ['mode', 'plan', 'refusal first'],
+  ['thought_level', 'high', 'success first'], ['thought_level', 'high', 'refusal first'],
+])('keeps the model response mode when %s=%s is refused (%s)', async (id, value, order) => {
+  const { chat, view, peer, peers } = await openChat('claude', 'right sidebar + menu', { effort: true })
+  peer['config'].modeByModel = { opus: 'default' }
+  peer.holdNextConfig = true
+  const model = chat.setOption('model', 'opus')
+  peer.rejectNextConfig = true
+  const later = chat.setOption(id, value)
+  if (order === 'success first') {
+    peer.releaseConfig()
+    await model
+    peer.releaseRejection()
+  } else {
+    peer.releaseRejection()
+    await later
+    peer.releaseConfig()
+  }
+  await Promise.all([model, later])
+  await drawPickers(view)
+  expect(peer.mode).toBe('default')
+  expect(noticeTexts(chat)).toContain('Mode refused')
+  const labels = pickerLabels(view)
+  chat.send({ text: 'Edit', attachments: [] })
+  await settle()
+  peer.disconnect()
+  await settle()
+  chat.goOn('Continue')
+  await settle()
+  expect(peers[1].prompts).toEqual(manualContinue)
+  expect(labels).toContain('Mode: Manual')
 })
 
 test('a newer explicit mode wins over a delayed model response with another mode', async () => {

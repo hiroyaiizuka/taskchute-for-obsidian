@@ -107,9 +107,8 @@ export class AcpClient {
   private stopping = false
   private sessionId: string | null = null
   private manualMode?: SessionConfigOption
-  private modeRevision = 0
   private confirmedModeRevision = 0
-  private configRequest = 0
+  private configRevision = 0
   /** While a conversation is being opened: what arrived about others than the current one. */
   private early: SessionNotification[] | null = null
   private readonly openPermissions = new Set<AbortController>()
@@ -354,23 +353,19 @@ export class AcpClient {
     const sessionId = this.requireSession()
     if (this.manualMode?.id === configId && this.manualMode.currentValue === value) return
     const changesMode = this.configOptions.some((option) => option.id === configId && option.category === 'mode')
-    if (changesMode) this.modeRevision++
-    const revision = this.modeRevision
-    const request = ++this.configRequest
+    const revision = ++this.configRevision
     const { configOptions } = await this.request<SetSessionConfigOptionResponse>('session/set_config_option', {
       sessionId,
       configId,
       ...(typeof value === 'boolean' ? { type: 'boolean', value } : { value }),
     })
     if (sessionId !== this.sessionId || !configOptions) return
-    if (changesMode) {
-      // A later request can be refused. Only a confirmed mode supersedes an earlier success.
-      if (revision <= this.confirmedModeRevision) return
-      this.confirmedModeRevision = revision
-      this.setConfig(configOptions)
-    } else if (revision === this.modeRevision && request === this.configRequest) {
-      this.updateConfig(configOptions)
-    } else {
+    // Even a model change can confirm a mode. A later request alone may still be refused.
+    if (revision > this.confirmedModeRevision) {
+      if (configOptions.some((option) => option.category === 'mode')) this.confirmedModeRevision = revision
+      if (changesMode) this.setConfig(configOptions)
+      else this.updateConfig(configOptions)
+    } else if (!changesMode) {
       // A delayed response for another setting may include a superseded permission mode.
       const mode = this.configOptions.find((option) => option.category === 'mode')
       const others = configOptions.filter((option) => option.category !== 'mode')
@@ -412,16 +407,16 @@ export class AcpClient {
       return
     }
     const { update } = notification
-    if (update.sessionUpdate === 'config_option_update') this.updateConfig(update.configOptions)
+    if (update.sessionUpdate === 'config_option_update') this.updateConfig(update.configOptions, true)
     this.options.events.onUpdate(update)
   }
 
-  private updateConfig(options: SessionConfigOption[]): void {
+  private updateConfig(options: SessionConfigOption[], notification = false): void {
     const mode = options.find((option) => option.category === 'mode')
     const previous = this.configOptions.find((option) => option.category === 'mode')
     const changedMode = previous?.type === 'select' && previous !== this.manualMode &&
       mode?.type === 'select' && mode.currentValue !== previous.currentValue ? mode.currentValue : undefined
-    if (changedMode !== undefined) this.confirmedModeRevision = ++this.modeRevision
+    if (notification && changedMode !== undefined) this.confirmedModeRevision = ++this.configRevision
     this.setConfig(options, changedMode)
   }
 

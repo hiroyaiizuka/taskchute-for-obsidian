@@ -28,7 +28,7 @@ import { getAcpAgent, MANUAL_MODE_OPTION, type AcpLaunch } from '../acp/acpAgent
 import type { AiStreamEvent, AiTaskHost } from '../types'
 import type { AiRunExitOutcome, AiRunProcessHandle } from '../services/dispatchers/Dispatcher'
 import { ChatTranscript, addEvents, type ChatAttachment, type ChatItem } from './ChatTranscript'
-import { missingSettings, nextSetting, type ChatLaunchSettings, type ChatSettingCategory } from './chatLaunchSettings'
+import { choicesOf, missingSettings, nextSetting, type ChatLaunchSettings, type ChatSettingCategory } from './chatLaunchSettings'
 import { unseen } from './unseen'
 
 export interface ChatDraft {
@@ -152,6 +152,7 @@ export class ChatConversation {
   private steered: { texts: string[]; stopped?: true; isHeld?: true } = { texts: [] }
   private commands_: readonly AvailableCommand[] | null = null
   private options_: readonly SessionConfigOption[] = []
+  private openingMode?: { value: string; result?: Promise<void | { error: unknown }> }
   /** Answers of the questions that are open, by the item that shows them. */
   private readonly questions = new Map<number, (outcome: RequestPermissionOutcome) => void>()
   /** The history is on screen already while a conversation is opened again. */
@@ -205,7 +206,15 @@ export class ChatConversation {
 
   /** What the user can choose: not the mode, where it may only answer. */
   get options(): readonly SessionConfigOption[] {
-    return this.deps.isReplyOnly ? this.options_.filter(({ category }) => category !== 'mode') : this.options_
+    if (this.deps.isReplyOnly) return this.options_.filter(({ category }) => category !== 'mode')
+    // The picker suppresses a repeat of the displayed value, even while restoring a different mode.
+    const restoring = this.phase_.kind === 'opening' && !this.isBlank
+    const mode = this.openingMode?.value ?? (restoring ? this.wantedSettings.mode : undefined)
+    if (!mode) return this.options_
+    return this.options_.map((option) => {
+      if (option.category !== 'mode' || option.type !== 'select' || option === MANUAL_MODE_OPTION) return option
+      return choicesOf(option).some(({ value }) => value === mode) ? { ...option, currentValue: mode } : option
+    })
   }
 
   /** Whether it waits for the user: a question, a sign-in, or something to install. */
@@ -404,9 +413,20 @@ export class ChatConversation {
 
   async setOption(id: string, value: string): Promise<void> {
     const option = this.options_.find((candidate) => candidate.id === id)
-    if (option === MANUAL_MODE_OPTION) return
-    // Until the session opens, leave the mode for applySettings before the next prompt.
-    const client = option?.category === 'mode' && this.client?.currentSessionId === null ? null : this.client
+    if (option === MANUAL_MODE_OPTION || (option?.category === 'mode' && this.deps.isReplyOnly)) return
+    const client = this.client
+    if (option?.category === 'mode' && this.phase_.kind !== 'idle' && this.phase_.kind !== 'working') {
+      if (this.ended) return
+      // A model may still be loading. Replace the old choice before restoration can send it.
+      this.wantedSettings.mode = value
+      const result = client?.currentSessionId
+        ? client.setConfigOption(id, value).catch((error: unknown) => ({ error }))
+        : undefined
+      this.openingMode = { value, result }
+      this.changed()
+      await result
+      return
+    }
     try {
       await client?.setConfigOption(id, value)
       // Kept for when the agent has to be started again.
@@ -630,6 +650,7 @@ export class ChatConversation {
     let next = client ? nextSetting(client.configOptions, this.wantedSettings, tried) : null
     while (next && client && this.client === client) {
       tried.add(next.category)
+      if (next.category === 'mode' && this.openingMode?.result) break
       try {
         await client.setConfigOption(next.id, next.value)
       } catch (error) {
@@ -643,6 +664,23 @@ export class ChatConversation {
       ...refused,
       ...missingSettings(client.configOptions, this.wantedSettings).filter((category) => !tried.has(category)),
     ])
+    // Continue must use the last explicit choice, including one made during a settings RPC.
+    while (this.openingMode) {
+      const pick = this.openingMode
+      const failure = await pick.result
+      if (this.client !== client) return
+      if (pick !== this.openingMode) continue
+      if (failure) throw failure.error
+      const mode = client.configOptions.find((option) => option.category === 'mode')
+      if (mode === MANUAL_MODE_OPTION || mode?.currentValue !== pick.value) {
+        this.addNotice({ missing: 'mode' })
+        this.leaveClient()
+        this.setPhase({ kind: 'interrupted', message: '' })
+        return
+      }
+      missing.delete('mode')
+      this.openingMode = undefined
+    }
     if (this.deps.isReplyOnly && missing.has('mode')) throw new Error('The agent cannot be kept from changing files')
     for (const category of missing) this.addNotice({ missing: category })
     // Said once, not each time the agent is started again.
@@ -882,6 +920,7 @@ export class ChatConversation {
     this.generation += 1
     const { client } = this
     this.client = null
+    if (this.openingMode) this.openingMode = { value: this.openingMode.value }
     client?.stop()
   }
 
