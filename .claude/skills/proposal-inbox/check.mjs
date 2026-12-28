@@ -20,6 +20,10 @@ const importer = "src/features/goal/proposal/UnappliedProposalImporter.ts"
 // same harm in `importer`, which saves from the list with code of its own.
 const FAULTS = [
   {
+    name: "rejectNewMatch", rule: "OnceUnlessSentAgain", test: /quits again during a resend/,
+    file: importer, from: "if (count === 1) matched.add(item.key)", to: "if (count === 1 && !uncertain) matched.add(item.key)",
+  },
+  {
     name: "removeFirst", rule: "Kept", test: /is not lost/,
     file: inbox, from: "        previous = text\n", to: "        previous = text\n        await adapter.remove(path)\n",
     list: ["      await retry.mark()\n", "      await retry.mark()\n      await adapter.remove(this.path)\n"],
@@ -107,7 +111,7 @@ if (!process.argv.includes("--code")) {
   const anyQuit = quits.replace(" Once ", " ")
   assert.equal(runModel("quits", anyQuit).broken, null)
   for (const { name, rule } of FAULTS) {
-    const base = name === "noMatch" ? anyQuit : config
+    const base = rule === "OnceUnlessSentAgain" ? anyQuit : config
     assert.equal(runModel(name, base.replace('"none"', `"${name}"`)).broken, rule)
   }
   const gap = runModel("quits, known gap", quits)

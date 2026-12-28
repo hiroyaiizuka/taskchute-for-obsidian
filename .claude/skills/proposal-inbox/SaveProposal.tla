@@ -16,7 +16,8 @@ Tasks == {"task", "new"}
 Copies(item) == IF item = "task" THEN task ELSE new
 \* Only an unrecorded task can be repeated when the AI rewrites the proposal.
 Rewrite == older' = [item \in Tasks |-> IF item \in noted THEN older[item] ELSE Copies(item)]
-Matches == LET found == {item \in Tasks : Copies(item) = older[item] + 1}
+Matches == LET found == {item \in Tasks : /\ Copies(item) = older[item] + 1
+                                          /\ (Fault # "rejectNewMatch" \/ older[item] = 0)}
            IN ((IF Fault = "noMatch" THEN {} ELSE found)
                \cup (IF text = "draft" THEN {"text"} ELSE {})) \ noted
 

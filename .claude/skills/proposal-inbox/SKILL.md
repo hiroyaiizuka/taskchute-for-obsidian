@@ -12,7 +12,7 @@ it replaces text, notes what it wrote in `.written.json`, and removes the file.
 | --- | --- | --- |
 | `Kept` | What is not saved yet is still in the file. | The person loses what they agreed on. |
 | `Once` | A task is made once. | The same task is in the list twice. |
-| `OnceUnlessSentAgain` | Each task gets at most one new note per proposal write. Only an unrecorded task can repeat after a rewrite. | Another restart can duplicate a task even without another resend. |
+| `OnceUnlessSentAgain` | Each undated task gets at most one new note per proposal write. Only an unrecorded task can repeat after a rewrite. | Another restart can duplicate a task even without another resend. |
 | `ByHand` | Text edited after the approval is not replaced. | The person's own words are gone. |
 
 ## Run
@@ -23,8 +23,8 @@ TLA2TOOLS=<tla2tools.jar> node .claude/skills/proposal-inbox/check.mjs   # and t
 npm run test:e2e -- specs/goals/review-ai-proposal.spec.ts           # in Obsidian
 ```
 
-`.github/workflows/proposals.yml` runs the second command on pull requests that change the
-proposal save or its checks. It holds the version and checksum of TLC.
+`.github/workflows/proposals.yml` runs the second command on pull requests that touch the
+listed paths for saving proposals, matching notes or running these checks. It pins TLC and its checksum.
 
 - [The replay](../../../tests/features/goal/proposal-save.replay.ts) runs the real code on a vault in
   memory. It uses `TaskCreationService.createTaskFile` to write the task notes. Each time it
@@ -34,14 +34,16 @@ proposal save or its checks. It holds the version and checksum of TLC.
 - [The model](./SaveProposal.tla) gives [TLC](./SaveProposal.cfg) one task, a text change and up to
   three saves. One revision can add a task. One edit by hand can arrive at any step. A later save
   can start from the list or from a conversation that sends the proposal again.
-- [check.mjs](./check.mjs) puts five faults in, one at a time, in both checks. Each must break its
-  rule. `noMatch` skips the list's task check. Both starting points must then produce a duplicate
-  after a quit without a resend, because both recover through the list.
+- [check.mjs](./check.mjs) puts six faults in, one at a time, in both checks. Each must break its
+  rule. From either starting point, `noMatch` skips the list's task check and duplicates a task
+  without a resend. `rejectNewMatch` rejects a single match if an older note exists and makes a
+  third note after a resend and a second quit.
 
 With `Quits` set to `"never"` or `"recorded"` (no quit with an unrecorded task in progress), expect
-all four rules to hold. With `"any"`, expect only `Once` to fail. Run `noMatch` with `"any"` and
-check that `OnceUnlessSentAgain` fails. The other faults use `"never"`. Expect `removeFirst` and
-`noCompare` to break `Kept`, `noRecord` to break `Once`, and `noCheck` to break `ByHand`.
+all four rules to hold. With `"any"`, expect only `Once` to fail. Run `noMatch` and `rejectNewMatch`
+with `"any"` and omit `Once` to check that `OnceUnlessSentAgain` fails. The other faults use
+`"never"`. Expect `removeFirst` and `noCompare` to break `Kept`, `noRecord` to break `Once`,
+and `noCheck` to break `ByHand`.
 
 ## Resume an interrupted save
 
@@ -85,21 +87,22 @@ For each of the four cases, report the first result below that fits. If none fit
   the same task again counts as a repeat. Only a saved item can be missing its entry. An unsaved
   item missing from the proposal file or never offered by the list counts as lost even if a later
   resend restores it. So does an item you applied from the list in step 2, or the AI resent, that
-  step 3 does not find in the notes. Always fail a repeat from an unchanged, uniquely
-  matching note. Also fail if a saved task still lacks its entry when the conversation
-  opens the review or the list reports a successful save.
+  step 3 does not find in the notes. Always fail if the list repeats a task with a unique,
+  unchanged match. Also fail if a saved task still lacks its entry when the conversation opens
+  the review or the list reports a successful save.
 - **Known gap.** Obsidian quit or reloaded between creating a task and recording it, and
   that task repeated or still lacks its entry. Count a repeat here only if the AI resent the
-  proposal after restart, that task caused a warning, or the list showed an ordinary
-  difference because you renamed the file, removed its project link or linked it to another
-  project before resuming.
+  proposal after restart (including a dated task), that task caused a warning, or the list showed
+  an ordinary difference because you renamed the file, moved it out of the task folder, or
+  removed or redirected its project or goal link before resuming.
 - **Unverified.** You skipped the case, stopped before the first save wrote anything, let it
   save everything, or got no proposal with a new task from the AI when the list went first.
 - **Pass.** The second save wrote everything left and the checks in steps 1 and 3 passed.
 
-The replay selects all offered items. When it resends, it sends the same proposal. It does not
-check that the conversation wrote anything after the list. After a restart it does not compare
-the final record. A pass proves nothing under "Not covered".
+The replay selects all offered items. After a list save, it checks that the conversation
+writes a second note only in the two-quit test, which adds a task to trigger a retry.
+Other resends use the same proposal. After a restart the replay does not compare the final
+record. A pass proves nothing under "Not covered".
 
 ## When it fails
 
@@ -138,19 +141,21 @@ whether the first save began in the conversation or in the list.
 
 If the AI resends the proposal after restart, the conversation can create an unrecorded task
 again. A resend or revision makes the proposal newer than the old note. For an undated task,
-the list warns if it finds only that older note with the same name and project link.
+the list warns if it finds only that older note with the same name and project or goal link.
 
-If you rename the file so its name no longer matches, remove the project link or link the
-task to another project before resuming, the list skips that note. It shows the task as an
+The list skips a note if you rename it so it no longer matches, move it out of the task folder,
+or remove or redirect its project or goal link before resuming. It shows the task as an
 ordinary difference without warning. Applying it creates a second note. Check the notes
 before selecting the task, even if the list shows no warning.
 
 The replay allows only the first numbered copy of a task that lacked a record at the quit,
 and only after a resend. It must still find a repeat from each starting point.
-The model counts each unrecorded task's notes at the last proposal write (`older`).
-If a resend creates a second note and Obsidian quits again, only that new note meets
-`created >= proposed`. The list matches it even though the older note still exists.
-Without another rewrite, a third note breaks `OnceUnlessSentAgain`.
+For each undated task the model allows at most one new note per proposal write. It counts
+the notes already present for each unrecorded task at that write (`older`). If a resend creates
+a second note and Obsidian quits again, only that new note meets `created >= proposed`.
+The list matches it. Without another rewrite, a third note breaks `OnceUnlessSentAgain`.
+For a dated task, both notes can match if Obsidian quits again before recording the second.
+The list warns and can create a third.
 
 ## Not covered
 
@@ -161,12 +166,13 @@ Without another rewrite, a third note breaks `OnceUnlessSentAgain`.
 - A project's AI instructions (`AGENTS.md`). Both checks replace only the text of the project's note.
   `ProjectInstructionsStore.ts` compares and saves the instructions with code of its own, which
   `tests/features/goal/project-update-confirm.test.ts` covers.
+- Neither check covers dated tasks or child goals, which the list matches without using creation time.
 - The replay matches undated tasks without memos and a project's text. It does not check
-  matching by date or memo, child goals, log lines, goal sections or ambiguous links. The model
+  matching by memo, log lines, goal sections or ambiguous links. The model
   assumes matching names, headings and links and represents time by the order of writes.
 - The model groups task creation into one step. It omits the retry files and individual
   selections. A resend can retry any item missing from the record. The replay uses the real
-  retry logic and interrupts between individual task writes only during the first save.
+  retry logic and interrupts the first save or, after a quit just before `Later`, the resend.
 - Two plugin bundles at once (`proposal-reload.test.ts`), and the shell after the AI's CLI ended
   (`session-proposal-shell.test.ts`).
 - A revised proposal that arrives between the last read of the file and its removal.
