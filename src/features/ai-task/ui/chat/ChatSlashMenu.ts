@@ -78,7 +78,7 @@ export class ChatSlashMenu extends ChatInputMenu {
             note: description ?? undefined,
             checked: value === open.currentValue,
             pick: () => {
-              this.host.setOption(open.id, value)
+              if (value !== open.currentValue) this.host.setOption(open.id, value)
               this.finish('')
             },
           })),

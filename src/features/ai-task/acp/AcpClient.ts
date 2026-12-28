@@ -25,7 +25,7 @@ import type {
 import type { AgentCapabilities as UnstableCapabilities, QuotaStatusResponse } from '@agentclientprotocol/sdk/unstable'
 import { stableTimeoutSource } from '@/utils/stableTimer'
 import type { ProcessGateway, SpawnedProcessHandle } from '../services/NodeProcessGateway'
-import type { AcpLaunch } from './acpAgents'
+import { manualModeForNewChat, type AcpLaunch } from './acpAgents'
 import { AcpConnection, AcpRequestError } from './AcpConnection'
 
 const PROTOCOL_VERSION = 1
@@ -106,6 +106,7 @@ export class AcpClient {
   private stderr = ''
   private stopping = false
   private sessionId: string | null = null
+  private manualMode?: SessionConfigOption
   /** While a conversation is being opened: what arrived about others than the current one. */
   private early: SessionNotification[] | null = null
   private readonly openPermissions = new Set<AbortController>()
@@ -264,7 +265,7 @@ export class AcpClient {
         mcpServers: [],
         ...(meta ? { _meta: meta } : {}),
       })
-      return { id: session.sessionId, configOptions: session.configOptions }
+      return { id: session.sessionId, configOptions: session.configOptions, manualMode: manualModeForNewChat(this.options.launch) }
     })
   }
 
@@ -287,15 +288,16 @@ export class AcpClient {
 
   /** Until `open` is done, the conversation before goes on as it was. */
   private async openSession(
-    open: () => Promise<{ id: string; configOptions?: SessionConfigOption[] | null }>,
+    open: () => Promise<{ id: string; configOptions?: SessionConfigOption[] | null; manualMode?: SessionConfigOption }>,
   ): Promise<string> {
     const early: SessionNotification[] = []
     this.early = early
     try {
-      const { id, configOptions } = await open()
+      const { id, configOptions, manualMode } = await open()
       if (this.sessionId !== null && this.sessionId !== id) this.leaveSession(this.sessionId)
       this.sessionId = id
-      this.setConfig(configOptions)
+      this.manualMode = manualMode
+      this.setConfig(configOptions ?? (manualMode ? [] : undefined))
       this.early = null
       for (const update of early) this.receiveUpdate(update)
       return id
@@ -346,6 +348,7 @@ export class AcpClient {
 
   async setConfigOption(configId: string, value: string | boolean): Promise<void> {
     const sessionId = this.requireSession()
+    if (this.manualMode?.id === configId && this.manualMode.currentValue === value) return
     const { configOptions } = await this.request<SetSessionConfigOptionResponse>('session/set_config_option', {
       sessionId,
       configId,
@@ -418,8 +421,10 @@ export class AcpClient {
 
   private setConfig(options: SessionConfigOption[] | null | undefined): void {
     if (!options) return
-    this.configOptions = options
-    this.options.events.onConfig?.(options)
+    // An agent can report its own mode after session/new. From then on it owns the setting.
+    if (options.some((option) => option.category === 'mode' || option.id === 'mode')) this.manualMode = undefined
+    this.configOptions = this.manualMode ? [...options, this.manualMode] : options
+    this.options.events.onConfig?.(this.configOptions)
   }
 
   private async request<T>(method: string, params: unknown, signal?: AbortSignal, onAnswer?: (answer: T) => void): Promise<T> {
