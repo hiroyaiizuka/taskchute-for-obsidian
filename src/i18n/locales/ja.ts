@@ -2109,7 +2109,6 @@ export const ja = {
       none: "Bot を動かすパソコンが決まっていません。",
     },
     runs: "前回の実行",
-    runsToday: "今日の実行 {count} / {limit} 回",
     saveFailed: "保存できませんでした。",
     schedule: {
       add: "スケジュールを追加",

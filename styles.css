@@ -13644,6 +13644,12 @@ button.ai-product:hover {
   background-color: var(--background-primary-alt);
 }
 
+body:not(.is-mobile) .ai-chat__composer {
+  padding-right: 10px;
+  padding-bottom: 10px;
+  border-radius: 13px;
+}
+
 .ai-chat__composer:focus-within {
   border-color: var(--background-modifier-border-focus);
   box-shadow: 0 0 0 2px var(--background-modifier-border-hover);
@@ -13675,17 +13681,25 @@ button.ai-product:hover {
 }
 
 .ai-chat button.ai-chat__send {
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border-radius: var(--tc-radius-lg);
 }
 
-/* The stop button. */
-.ai-chat button.ai-chat__send[data-icon="square"] {
+:where(.is-mobile) .ai-chat button.ai-chat__send {
+  width: 32px;
+  height: 32px;
+}
+
+:where(.is-mobile) .ai-chat button.ai-chat__send[data-icon="square"] {
   width: 24px;
   height: 24px;
   margin: 4px;
+}
+
+/* The stop button. */
+.ai-chat button.ai-chat__send[data-icon="square"] {
   border-radius: var(--tc-radius-sm);
   background-color: var(--background-modifier-border);
   color: var(--text-muted);
@@ -13998,8 +14012,7 @@ button.ai-product:hover {
   border-bottom: 1px solid var(--background-modifier-border);
 }
 
-.bot-view__title,
-.bot-view__bot-name {
+.bot-view__title {
   overflow: hidden;
   margin: 0;
   font-size: 20px;
@@ -14175,16 +14188,6 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   padding: 20px 28px 28px;
 }
 
-.bot-view__bot {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.bot-view__bot > .bot-view__bot-name {
-  flex: 1 1 auto;
-}
-
 .bot-view__body:not(.is-list-closed) .bot-view__open-list,
 .bot-view__body:not(.is-list-closed) .bot-view__bar {
   display: none;
@@ -14243,12 +14246,6 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   gap: 0;
   overflow: hidden;
   padding: 0;
-}
-
-.bot-view__main.is-bot > .bot-view__bot {
-  flex: 0 0 auto;
-  padding: 12px 20px;
-  border-bottom: 1px solid var(--background-modifier-border);
 }
 
 .bot-view__main.is-bot > .bot-view__columns {
@@ -14314,6 +14311,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   display: none;
 }
 
+.ai-chat__tabs .bot-view__bar > button.ai-chat__icon-button,
 .ai-chat__tabs-end > button.ai-chat__icon-button {
   gap: 4px;
   width: auto;
@@ -14848,8 +14846,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
     flex: 0 0 100%;
   }
 
-  .bot-view__body > .taskchute-resize-handle,
-  .bot-view__close-list {
+  .bot-view__body > .taskchute-resize-handle {
     display: none;
   }
 }
