@@ -179,6 +179,35 @@ describe('applyAiProposal', () => {
     expect(vault.note(goal).content.endsWith('\n- 2026-12-04 対象は初心者に 絞る\n')).toBe(true)
   })
 
+  test.each([
+    ['purpose', '# Purpose\nBuild\n## Notes\nFriday\n# Success line\nOne'],
+    ['success line', '# Purpose\nBuild\n# Success line\nOne\n## Notes\nFriday'],
+  ])('an unsafe %s stops both proposed edits', async (_, original) => {
+    const vault = createVault()
+    const goal = vault.add('Goals/Map.md', original)
+    const result = await applyAiProposal(deps(vault), {
+      version: 1, target: { kind: 'goal', name: 'Map' }, update: { purpose: 'Preview', successLine: 'Two' },
+      tasks: [], goals: [], log: [],
+    }, goal)
+    expect(vault.note(goal).content).toBe(original)
+    expect(result.updatedFields).toEqual([])
+    expect(result.failed).toMatchObject([{ kind: 'target', name: 'Map' }])
+  })
+
+  test.each(['success line', 'log'])('a proposed %s cannot duplicate a heading hidden by a list', async kind => {
+    const vault = createVault()
+    const original = '## Purpose\n- run\n  ```sh\n  make\n\n## Success line\nOne\n\n## nOtEs\n```sh\nmake\n```'
+    const goal = vault.add('Goals/Map.md', original)
+    const result = await applyAiProposal(deps(vault), {
+      version: 1, target: { kind: 'goal', name: 'Map' }, tasks: [], goals: [],
+      update: kind === 'success line' ? { successLine: 'Two' } : undefined,
+      log: kind === 'log' ? [{ date: '2026-12-04', text: 'Started' }] : [],
+    }, goal)
+    expect(vault.note(goal).content).toBe(original)
+    expect(result.failed).toMatchObject([{ kind: 'target' }])
+    expect(result.logged).toBe(0)
+  })
+
   test('an ambiguous fence fails the proposed purpose update without changing the goal', async () => {
     const vault = createVault()
     const original = '## Purpose\n\n```js\na\n```js\n\n## Success line\n\nOne demo\n'

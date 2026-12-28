@@ -1,4 +1,4 @@
-import { readGoalSections, writeGoalSection } from '@/features/goal/GoalNoteSections'
+import { NOTES_HEADINGS, readGoalSections, writeGoalSection } from '@/features/goal/GoalNoteSections'
 
 const NOTE = ['---', 'status: todo', '---', '## 目的', '', '受講生を増やす', '', '## 達成ライン', '', '30人', '', '## メモ', '', '- 12/1 話した', ''].join('\n')
 
@@ -60,6 +60,34 @@ describe('code in goal sections', () => {
       '## References', '', 'Guide', '',
     ].join('\n')
   }
+
+  test.each(['## メモ', '## 見出し'])('keeps a closed code example containing %s editable', heading => {
+    const code = '```md\n' + heading + '\n```'
+    const before = { ...fields, purpose: 'Build\n' + code }
+    const expected = { ...before, purpose: 'Preview\n' + code }
+    const next = writeGoalSection(note(before), 'purpose', expected.purpose, 'Purpose')
+    expect(next).toBe(note(expected))
+    expect(readGoalSections(next)).toEqual(expected)
+  })
+
+  test.each([...NOTES_HEADINGS, 'NOTES', 'SuCcEsS LiNe', 'PURPOSE'])('protects a nested %s regardless of case', name => {
+    const before = '# 目的\nBuild\n### ' + name + '\nFriday'
+    expect(() => writeGoalSection(before, 'purpose', 'Preview', '目的')).toThrow('Ambiguous goal section boundary')
+  })
+
+  test.each([
+    ['# 目的\n\nBuild\n\n# 達成ライン\n\nOne demo\n\n# メモ\n\nFriday\n', '# 目的\n\nPreview\n\n# 達成ライン\n\nOne demo\n\n# メモ\n\nFriday\n'],
+    ['## 目的\n\nBuild\n### 手順\nCheck\n\n## 達成ライン\n\nOne demo\n\n## メモ\n\nFriday\n', '## 目的\n\nPreview\n\n## 達成ライン\n\nOne demo\n\n## メモ\n\nFriday\n'],
+  ])('replaces a clear section in %s', (before, expected) => {
+    const next = writeGoalSection(before, 'purpose', 'Preview', '目的')
+    expect(next).toBe(expected)
+    expect(readGoalSections(next)).toEqual({ ...fields, purpose: 'Preview' })
+  })
+
+  test('protects a same-level heading found only by ending the list at the outdent', () => {
+    const before = note({ ...fields, purpose: '- run\n  ```md\nText\n\n## Part\n\nMore\n  ```' })
+    expect(() => writeGoalSection(before, 'purpose', 'Preview', 'Purpose')).toThrow()
+  })
 
   const withCode = { ...fields, purpose: 'Build\n' + inline }
   const list = '- ```sh\n  # start\n  npm run dev\n  ```'
@@ -271,12 +299,10 @@ describe('code in goal sections', () => {
     expect(readGoalSections(next)).toEqual({ purpose: 'Preview', successLine: '', notes: '' })
   })
 
-  test.each(['```sh', '~~~npm run dev~~~'])('an unclosed %s runs to the end', (marker) => {
+  test.each(['```sh', '~~~npm run dev~~~'])('an unclosed %s reads to the end but protects a hidden success line', (marker) => {
     const purpose = marker + '\n## Success line\n\nExample'
     const before = '## Purpose\n\n' + purpose + '\n'
     expect(readGoalSections(before)).toEqual({ purpose, successLine: '', notes: '' })
-    const next = writeGoalSection(before, 'purpose', 'Preview', 'Purpose')
-    expect(next).toBe('## Purpose\n\nPreview\n')
-    expect(readGoalSections(next)).toEqual({ purpose: 'Preview', successLine: '', notes: '' })
+    expect(() => writeGoalSection(before, 'purpose', 'Preview', 'Purpose')).toThrow('Ambiguous goal section boundary')
   })
 })

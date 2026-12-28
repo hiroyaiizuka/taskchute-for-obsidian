@@ -11,7 +11,7 @@ export const ja = {
     expand: "開く",
     collapse: "たたむ",
     changedElsewhere: "ほかの場所で変更されていたため、何も保存していません。書いた内容はこの画面に残っています。コピーしてから開き直すと、最新の内容を見られます。",
-    showLatest: "最新の内容を表示",
+    showLatest: "入力を捨てて最新の内容を表示",
   },
   settings: {
     heading: "タスクシュートのファイルパス",
@@ -1658,6 +1658,7 @@ export const ja = {
       created: "ゴール「{name}」を作りました。",
       createFailed: "ゴールを作れませんでした。",
       parentFailed: "親ゴールを変えられませんでした。",
+      unsafeSection: "別の欄も変わるおそれがあるため保存しませんでした。入力はこの欄に残っています。入力をコピーしてから、メニューの「{openNote}」でノートの見出しとコードの閉じ方を確認して直し、「{discard}」を押してから入れ直してください。",
       editFailed: "ゴールを保存できませんでした。",
       projectsFailed: "ゴールは保存しましたが、プロジェクトのつなぎ替えが一部できませんでした。",
       saved: "保存しました。",

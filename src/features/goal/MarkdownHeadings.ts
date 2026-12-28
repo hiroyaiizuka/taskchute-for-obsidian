@@ -16,7 +16,7 @@ export function fencedLines(lines: readonly string[], open = FENCE, close = CLOS
   return scanFences(lines, open, close).fenced
 }
 
-function scanFences(lines: readonly string[], open = FENCE, close = CLOSE, lists = open !== LEGACY) {
+function scanFences(lines: readonly string[], open = FENCE, close = CLOSE, lists = open !== LEGACY, strict = false) {
   const fenced: boolean[] = []
   const indents = [0]
   let ambiguous = false
@@ -30,7 +30,7 @@ function scanFences(lines: readonly string[], open = FENCE, close = CLOSE, lists
         ' '.repeat([...ws].reduce((col, c) => col + (c === '\t' ? 4 - col % 4 : 1), 0)))
       const indent = line.search(/[^ ]/)
       // A fence recognized without the list prefix can span blank lines in pasted code.
-      if (fence && index > closingLine && indent < indents[indents.length - 1]) {
+      if (!strict && fence && index > closingLine && indent < indents[indents.length - 1]) {
         for (let i = index; i < lines.length && (flatOpener || lines[i].trim()); i++) {
           if (!close.exec(lines[i].trimStart())?.[1].startsWith(fence)) continue
           closingLine = i
@@ -68,8 +68,8 @@ function scanFences(lines: readonly string[], open = FENCE, close = CLOSE, lists
 }
 
 /** The ATX headings of a note, by line, outside fenced code. */
-export function headingLines(lines: readonly string[], mode: 'current' | 'flat' | 'legacy' = 'current'): { index: number; level: number; text: string }[] {
-  const fenced = scanFences(lines, FENCE, CLOSE, mode === 'current').fenced
+export function headingLines(lines: readonly string[], mode: 'current' | 'flat' | 'legacy' | 'strict' | 'raw' = 'current'): { index: number; level: number; text: string }[] {
+  const fenced = mode === 'raw' ? [] : scanFences(lines, FENCE, CLOSE, mode === 'current' || mode === 'strict', mode === 'strict').fenced
   const legacy = mode === 'legacy' ? fencedLines(lines, LEGACY, LEGACY) : null
   const found: { index: number; level: number; text: string }[] = []
   for (const [index, line] of lines.entries()) {

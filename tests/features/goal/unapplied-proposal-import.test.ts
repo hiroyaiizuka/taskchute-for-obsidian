@@ -1,4 +1,7 @@
-import { TFile } from 'obsidian'
+import { receiveProposal } from '@/features/goal/proposal/receiveProposal'
+import { proposalRetry } from '@/features/goal/proposal/proposalRetry'
+import type { AiProposal } from '@/features/goal/proposal/AiProposal'
+import { TFile, type App } from 'obsidian'
 import { setObsidianLanguage } from '@tests/utils/locale'
 import { ProjectUpdateConfirmModal } from '@/features/goal/proposal/ProjectUpdateConfirmModal'
 import { path, record, rules, header, tick, modal, save, check, submit, fixture } from './proposalFixture'
@@ -21,6 +24,78 @@ test.each(['cancel', 'close', 'backdrop', 'unload'])('opening and %s write nothi
   expect(modal()).toBeNull()
   expect([...s.files]).toEqual(before)
   expect(s.create).not.toHaveBeenCalled()
+})
+
+const update = { purpose: 'Preview', successLine: 'Two' }
+
+async function receiveGoal(before: string, fields: Partial<typeof update> = update) {
+  const s = fixture(false, false)
+  s.files.set(s.note, before)
+  const proposal: AiProposal = { version: 1, target: { kind: 'goal', name: 'Site' }, update: fields, tasks: [], goals: [], log: [] }
+  const text = JSON.stringify(proposal)
+  s.files.set(path, text)
+  const app = s.host.app as unknown as App
+  const atReview: string[] = []
+  const result = await receiveProposal({
+    app, createTask: jest.fn(), goalFolder: 'Goals', headings: { purpose: '目的', successLine: '達成ライン', notes: 'メモ' },
+    notify: s.notify,
+    confirmProjectUpdate: async request => {
+      atReview.push(s.files.get(s.note)!)
+      return { purpose: !!request.purpose, successLine: !!request.successLine }
+    },
+  }, text, s.target, 'goal')
+  const retry = proposalRetry(app.vault.adapter, path, text)
+  await retry.save(proposal, result)
+  return { ...s, result, atReview, pending: (await retry.read())(proposal)?.proposal.update }
+}
+
+test.each(['目的', '達成ライン'])('checks %s before filling its missing sibling from a conversation', async heading => {
+  const before = '# ' + heading + '\n\nBuild\n\n## メモ\n\nFriday'
+  const s = await receiveGoal(before)
+  expect(s.atReview).toEqual([])
+  expect(s.notify).toHaveBeenCalledTimes(1)
+  expect(s.files.get(s.note)).toBe(before)
+  expect(s.result?.updatedFields).toEqual([])
+  expect(s.result?.failed).toMatchObject([{ kind: 'target' }])
+  expect(s.pending).toEqual(update)
+})
+
+test.each([
+  ['目的', { purpose: 'Preview' }],
+  ['達成ライン', { successLine: 'Two' }],
+] as const)('reviews a single unsafe %s and keeps it pending', async (heading, fields) => {
+  const before = '# ' + heading + '\n\nBuild\n\n## メモ\n\nFriday'
+  const s = await receiveGoal(before, fields)
+  expect(s.atReview).toEqual([before])
+  expect(s.files.get(s.note)).toBe(before)
+  expect(s.notify).toHaveBeenCalledTimes(1)
+  expect(s.pending).toEqual(fields)
+})
+
+test('a safe blank field is filled before reviewing the replacement', async () => {
+  const s = await receiveGoal('## 目的\n\nBuild\n')
+  expect(s.atReview).toEqual(['## 目的\n\nBuild\n\n## 達成ライン\n\nTwo\n'])
+  expect(s.files.get(s.note)).toBe('## 目的\n\nPreview\n\n## 達成ライン\n\nTwo\n')
+  expect(s.result?.updatedFields).toEqual(['successLine', 'purpose'])
+})
+
+test('both refused fields can be imported once after repairing the note', async () => {
+  const s = await receiveGoal('# 目的\n\nBuild\n\n## メモ\n\nFriday')
+  expect(s.pending).toEqual(update)
+  s.files.set(s.note, '## 目的\n\nBuild\n\n## メモ\n\nFriday\n')
+  setObsidianLanguage('ja')
+  const stop = s.start()
+  try {
+    await s.review()
+    check('purpose').click()
+    check('successLine').click()
+    await submit()
+    expect(s.files.get(s.note)).toBe('## 目的\n\nPreview\n\n## メモ\n\nFriday\n\n## 達成ライン\n\nTwo\n')
+    expect(s.files.has(path)).toBe(false)
+  } finally {
+    stop()
+    setObsidianLanguage('en')
+  }
 })
 
 test('goal sections, log and tasks can be selected independently across retries', async () => {
