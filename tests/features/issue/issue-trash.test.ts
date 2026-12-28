@@ -572,6 +572,109 @@ describe('IssueRepository.restore', () => {
       expect(vault.text(CHILD).endsWith('---\n本文\n')).toBe(true)
     })
 
+    describe.each([
+      ['a line each, not indented', (link: string) => `{\n"parent_issue": ${link},\n"status": "open"\n}`],
+      ['not indented, the link last', (link: string) => `{\n"status": "open",\n"parent_issue": ${link}\n}`],
+      ['indented', (link: string) => `{\n  "status" : "open",\n  "parent_issue" : ${link} ,\n  "tags": ["a",  "b"]\n}`],
+      ['in one line', (link: string) => `{"status": "open", "parent_issue": ${link}, "order": 3}`],
+      ['with the same words elsewhere', (link: string) => `{\n"note": "\\"parent_issue\\": \\"[[Issue - top]]\\",",\n"old": {"parent_issue": "[[Issue - top]]"},\n"parent_issue": ${link}\n}`],
+    ])('fields as JSON, %s', (_name, fields) => {
+      const jsonOf = (link: string) => `---\n${fields(JSON.stringify(link))}\n---\n本文\n`
+      const written = jsonOf('[[Issue - top]]')
+
+      test('only the value of the link changes, in a note made again and in one put back by hand', async () => {
+        for (const byHand of [false, true]) {
+          const { vault, issues, trash } = open({ [TOP]: 'old top', [CHILD]: written })
+          const backup = await trash(TOP, CHILD)
+          vault.add(TOP, 'new top')
+          if (byHand) vault.add(CHILD, written)
+          expect(await issues.restore(backup)).toMatchObject({ unsureIssues: [] })
+          expect(vault.text(CHILD)).toBe(jsonOf('[[Issue - top 2]]'))
+        }
+      })
+
+      test('left out, the other fields are as they were', async () => {
+        const { vault, issues, low } = await openApart(written)
+        const others = JSON.parse(fields('""')) as Record<string, unknown>
+        delete others.parent_issue
+        expect(await issues.restore(low)).toMatchObject({ unsureIssues: [CHILD] })
+        expect(vault.fields(CHILD)).toEqual(others)
+        expect(vault.text(CHILD).endsWith('\n---\n本文\n')).toBe(true)
+        for (const [key, value] of Object.entries(others)) {
+          if (typeof value === 'string') expect(vault.text(CHILD)).toContain(`"${key}"`)
+          if (typeof value === 'string') expect(vault.text(CHILD)).toContain(JSON.stringify(value))
+        }
+      })
+    })
+
+    test('fields where only the link cannot be changed are not written, and the note is reported', async () => {
+      const written = '---\n{\nparent_issue: "[[Issue - top]]",\nstatus: open\n}\n---\n本文\n'
+      const { vault, issues, trash } = open({ [TOP]: 'old top', [CHILD]: written })
+      const backup = await trash(TOP, CHILD)
+      vault.add(TOP, 'new top')
+      expect(await issues.restore(backup)).toMatchObject({ unsureIssues: [CHILD] })
+      expect(vault.text(CHILD)).toBe(written)
+    })
+
+    test('a comment in the line of the link stays', async () => {
+      const withComment = (link: string) => `---\nparent_issue: ${link}  # 上の問い\nstatus: open\n---\n`
+      for (const written of ['"[[Issue - top]]"', "'[[Issue - top]]'", 'Issues/Issue - top.md']) {
+        const { vault, issues, trash } = open({ [TOP]: 'old top', [CHILD]: withComment(written) })
+        const backup = await trash(TOP, CHILD)
+        vault.add(TOP, 'new top')
+        await issues.restore(backup)
+        expect(vault.text(CHILD)).toBe(withComment('"[[Issue - top 2]]"'))
+      }
+    })
+
+    test('random fields, as JSON and as YAML: nothing but the link changes', async () => {
+      const SEED = 7561
+      const ROUNDS = 1500
+      let state = SEED
+      const next = (below: number) => {
+        state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff
+        return (state >> 8) % below
+      }
+      const pick = <Item>(items: readonly Item[]): Item => items[next(items.length)]
+      const LINK = '\u0000'
+      const shuffled = (items: string[]) => items.map((item) => [next(1000), item] as const).sort(([a], [b]) => a - b).map(([, item]) => item)
+      const json = () => {
+        const colon = pick([':', ': ', ' : '])
+        const members = shuffled([
+          `"parent_issue"${colon}${LINK}`,
+          ...['"status": "open"', '"note": "a, \\"parent_issue\\": \\"x\\" } {"', '"old": {"parent_issue": "[[Issue - top]]", "n": [1, 2]}', '"tags": [\n"a",\n"b"\n]', '"order": 3.50', '"done": true', '"本": "\\u3042"'].filter(() => next(2) === 0),
+        ])
+        return pick([
+          () => `{\n${members.join(',\n')}\n}`,
+          () => `{\n  ${members.join(',\n  ')}\n}`,
+          () => `{\n\t${members.join('\n\t, ')} }`,
+          () => `{${members.join(', ').replace(/\n/g, '')}}`,
+        ])()
+      }
+      const yaml = () =>
+        shuffled([
+          `${pick(['parent_issue', '"parent_issue"'])}:${pick([' ', '   '])}${LINK}${pick(['', '', ' # 上'])}`,
+          ...["status: 'open' # why", '# parent_issue: "[[x]]"', 'note: |\n  parent_issue: x\n\n  y', 'old:\n  parent_issue: "[[Issue - top]]"', 'tags:\n- a\n- "b"', 'tags2: [a,   b]', 'order: 3.50', 'parent_issue_note: "[[Issue - top]]"', 'due: 2027-01-15', '本: "\\u3042"'].filter(() => next(2) === 0),
+        ]).join('\n')
+      for (let round = 0; round < ROUNDS; round += 1) {
+        const isJson = next(2) === 0
+        const eol = next(5) === 0 ? '\r\n' : '\n'
+        const template = `---\n${isJson ? json() : yaml()}\n---\n${pick(['本文\n', '', '---\nx\n---\n', '{"parent_issue": "[[Issue - top]]"}\n'])}`.replace(/\n/g, eol)
+        const noteWith = (link: string) => template.replace(LINK, () => link)
+        const written = noteWith(isJson ? '"[[Issue - top]]"' : pick(['"[[Issue - top]]"', "'[[Issue - top]]'", '"[[Issue - top|上, }]]"', 'Issues/Issue - top.md']))
+        try {
+          const { vault, issues, trash } = open({ [TOP]: 'old top', [CHILD]: written })
+          const backup = await trash(TOP, CHILD)
+          vault.add(TOP, 'new top')
+          if (next(2) === 0) vault.add(CHILD, written)
+          expect(await issues.restore(backup)).toMatchObject({ unsureIssues: [] })
+          expect(vault.text(CHILD)).toBe(noteWith('"[[Issue - top 2]]"'))
+        } catch (error) {
+          throw new Error(`seed ${SEED}, round ${round}: ${(error as Error).message}\n${JSON.stringify(written)}`)
+        }
+      }
+    })
+
     test('fields that can no longer be read are left alone, and the note is reported', async () => {
       const { vault, issues, low, top } = await openApart()
       await issues.restore(low)

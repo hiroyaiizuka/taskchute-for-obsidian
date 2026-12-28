@@ -66,7 +66,7 @@ describe('IssueRepository.writeSection', () => {
     await note.write(typed)
     expect(note.text()).toBe(
       noteWith(
-        ['\\# 大', '\\## 中', '### 小', '\\\\## 手で逃がした', '\\\\\\# 二重', '\\### 小は別', '```', '## 囲みの中', '```', '##タグ', ' ## 字下げ'].join('\n'),
+        ['\\# 大', '\\## 中', '### 小', '\\\\## 手で逃がした', '\\\\\\# 二重', '\\### 小は別', '```', '## 囲みの中', '```', '##タグ', ' \\## 字下げ'].join('\n'),
       ),
     )
     expect((await note.read()).reason).toBe(typed)
