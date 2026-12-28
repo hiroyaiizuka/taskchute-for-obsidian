@@ -1,8 +1,317 @@
+diff --git a/src/features/ai-task/chat/openChatTabs.ts b/src/features/ai-task/chat/openChatTabs.ts
+index e2ec0e853c900b5c8f699127f6e87260935acde2..6ccf504245cbf7f84c8446a5d9d7d263bf9118ae 100644
+--- a/src/features/ai-task/chat/openChatTabs.ts
++++ b/src/features/ai-task/chat/openChatTabs.ts
+@@ -19,16 +19,51 @@ interface OpenTabs {
+ /** A new chat that no AI was started for yet. */
+ export const NEW_CHAT = ''
+ 
++type AppStorage = Pick<App, 'loadLocalStorage' | 'saveLocalStorage'>
++type Edit = (tabs: OpenTabs) => void
++
++// All Bots share a single synchronous storage key. A save can itself trigger another edit.
++const saving = new WeakMap<AppStorage, (() => void)[]>()
++
++function initial(): OpenTabs {
++  return { ids: [NEW_CHAT], active: NEW_CHAT }
++}
++
++function open(tabs: OpenTabs, id: string): void {
++  if (!tabs.ids.includes(id)) {
++    const at = tabs.ids.indexOf(NEW_CHAT)
++    if (at < 0) tabs.ids.push(id)
++    else tabs.ids[at] = id
++  }
++  tabs.active = id
++}
++
++/** The picker includes the untouched default along with the field the user changed. */
++function mergeChoice(latest: ChatModelSelection = {}, before: ChatModelSelection = {}, pick: ChatModelSelection = {}): ChatModelSelection | undefined {
++  const selection = { ...latest }
++  if ((pick.model !== before.model || pick.modelSource !== before.modelSource) &&
++    (pick.modelSource === 'explicit' || (latest.model === before.model && latest.modelSource === before.modelSource))) {
++    selection.model = pick.model
++    selection.modelSource = pick.modelSource
++  }
++  if ((pick.thought_level !== before.thought_level || pick.effortSource !== before.effortSource) &&
++    (pick.effortSource === 'explicit' || (latest.thought_level === before.thought_level && latest.effortSource === before.effortSource))) {
++    selection.thought_level = pick.thought_level
++    selection.effortSource = pick.effortSource
++  }
++  return selection.model !== undefined || selection.thought_level !== undefined ? selection : undefined
++}
++
+ /** Which chats of a Bot are open as tabs, and the one on screen, kept on this device. */
+ export class OpenChatTabs {
+   private tabs: OpenTabs | null
+ 
+   constructor(
+-    private readonly app: Pick<App, 'loadLocalStorage' | 'saveLocalStorage'>,
++    private readonly app: AppStorage,
+     /** Without a Bot id, the right sidebar. */
+     private readonly owner?: string,
+   ) {
+-    this.tabs = readTabs(owner === undefined ? app.loadLocalStorage(RIGHT_TABS) : this.all()[owner])
++    this.tabs = readTabs(owner === undefined ? app.loadLocalStorage(RIGHT_TABS) : this.all()[owner], owner !== undefined)
+   }
+ 
+   /** Nothing was opened or closed here yet. */
+@@ -44,42 +79,109 @@ export class OpenChatTabs {
+     return this.tabs?.active ?? NEW_CHAT
+   }
+ 
+-  /** Brings a chat to the front: in place of the new one that nothing was asked in, or last. */
++  /** Opening a tab already known to this pane must not undo a close elsewhere. */
+   show(id: string): void {
+-    const ids = this.ids.includes(id) ? this.ids.filter((other) => other === id || other !== NEW_CHAT) : [...this.ids]
+-    if (!ids.includes(id)) {
+-      const at = ids.indexOf(NEW_CHAT)
+-      if (at < 0) ids.push(id)
+-      else ids[at] = id
+-    }
+-    if (id === this.active && ids.length === this.ids.length && !this.isUntouched) return
+-    this.set({ ids, active: id })
++    const add = !this.ids.includes(id)
++    this.display(id)
++    this.select(id, add)
++  }
++
++  /** Rendering, including a fallback after close, only moves this pane's selection. */
++  display(id: string): void {
++    this.tabs ??= initial()
++    open(this.tabs, id)
++  }
++
++  /** An explicit tab click affects the next restore, even when this pane already shows it. */
++  select(id: string, add = false, from?: string): void {
++    this.save(tabs => {
++      if (from !== undefined && !tabs.ids.includes(from)) return
++      if (add || tabs.ids.includes(id)) open(tabs, id)
++    })
++  }
++
++  replace(before: string, after: string): void {
++    if (before === after) return
++    this.edit(tabs => {
++      if (!tabs.ids.includes(before)) return
++      tabs.ids = tabs.ids.filter(id => id !== after).map(id => id === before ? after : id)
++      if (tabs.active === before) tabs.active = after
++      if (tabs.blanks) delete tabs.blanks[before]
++    })
+   }
+ 
+   /** The one beside it comes to the front when it was there; after the last one there is a new one. */
+   close(id: string): void {
+-    const at = this.ids.indexOf(id)
+-    if (at < 0) return
+-    const ids = this.ids.filter((other) => other !== id)
+-    if (ids.length === 0) ids.push(NEW_CHAT)
+-    this.set({ ids, active: this.active === id ? ids[Math.min(at, ids.length - 1)] : this.active })
++    this.edit(tabs => {
++      const at = tabs.ids.indexOf(id)
++      if (at < 0) return
++      tabs.ids.splice(at, 1)
++      if (!tabs.ids.length) tabs.ids.push(NEW_CHAT)
++      if (tabs.active === id) tabs.active = tabs.ids[Math.min(at, tabs.ids.length - 1)]
++      if (tabs.blanks) delete tabs.blanks[id]
++    })
+   }
+ 
+   blank(id: string): BlankChat | undefined {
+     return this.tabs?.blanks?.[id]
+   }
+ 
+-  /** The sidebar also has terminals, which are kept separately. */
++  /** The sidebar owns its list. Bot panes report only choices changed since their last edit. */
+   remember(ids: string[], active: string, blanks?: Record<string, BlankChat>): void {
+     if (this.active === active && this.ids.length === ids.length && this.ids.every((id, index) => id === ids[index]) &&
+       JSON.stringify(this.tabs?.blanks) === JSON.stringify(blanks)) return
+-    this.set({ ids, active, blanks })
++    if (this.owner === undefined) {
++      this.tabs = { ids, active, blanks }
++      return this.app.saveLocalStorage(RIGHT_TABS, this.tabs)
++    }
++    const changes = this.ids.flatMap(id => {
++      const before = this.blank(id)
++      const after = blanks?.[id]
++      return JSON.stringify(before) === JSON.stringify(after) ? [] : [{ id, before, after }]
++    })
++    if (!changes.length) return
++    this.edit(tabs => {
++      for (const { id, before, after } of changes) {
++        if (!tabs.ids.includes(id)) continue
++        if (!after) {
++          if (tabs.blanks) delete tabs.blanks[id]
++          continue
++        }
++        tabs.blanks ??= {}
++        const selection = mergeChoice(tabs.blanks[id]?.selection, before?.selection, after.selection)
++        tabs.blanks[id] = { ...after, selection }
++      }
++    })
++  }
++
++  private edit(change: Edit): void {
++    this.tabs ??= initial()
++    change(this.tabs)
++    this.save(change)
+   }
+ 
+-  private set(tabs: OpenTabs): void {
+-    this.tabs = tabs
+-    if (this.owner === undefined) return this.app.saveLocalStorage(RIGHT_TABS, tabs)
+-    this.app.saveLocalStorage(STORAGE_KEY, { ...this.all(), [this.owner]: tabs })
++  private save(change: Edit): void {
++    const { owner, app } = this
++    if (owner === undefined) return
++    const write = () => {
++      const all = this.all()
++      const latest = readTabs(all[owner], true) ?? initial()
++      const before = JSON.stringify(latest)
++      change(latest)
++      if (JSON.stringify(latest) !== before) app.saveLocalStorage(STORAGE_KEY, { ...all, [owner]: latest })
++    }
++    const pending = saving.get(app)
++    if (pending) {
++      pending.push(write)
++      return
++    }
++    const queue = [write]
++    saving.set(app, queue)
++    try {
++      for (const next of queue) next()
++    } finally {
++      saving.delete(app)
++    }
+   }
+ 
+   private all(): Record<string, unknown> {
+@@ -92,7 +194,7 @@ function readSource(value: unknown): ChatModelSelection['modelSource'] {
+   return value === 'explicit' || value === 'current' || value === 'saved' || value === 'task' ? value : undefined
+ }
+ 
+-function readTabs(value: unknown): OpenTabs | null {
++function readTabs(value: unknown, forBot: boolean): OpenTabs | null {
+   if (typeof value !== 'object' || value === null) return null
+   const { ids, active, blanks } = value as Record<string, unknown>
+   if (!Array.isArray(ids)) return null
+@@ -101,10 +203,15 @@ function readTabs(value: unknown): OpenTabs | null {
+   const saved: Record<string, BlankChat> = {}
+   if (blanks && typeof blanks === 'object') {
+     for (const id of read) {
+-      if (!id.includes(':')) continue
++      if (!id.includes(':') && !(forBot && id.startsWith('ai-run-'))) continue
+       const blank = (blanks as Record<string, BlankChat>)[id]
+       if (!blank || typeof blank !== 'object') continue
+       const { project, bot, selection } = blank
++      if (forBot && id.startsWith('ai-run-') && selection !== undefined &&
++        (!selection || typeof selection !== 'object' ||
++          (selection.model !== undefined && (selection.modelSource !== 'explicit' || typeof selection.model !== 'string')) ||
++          (selection.thought_level !== undefined && (selection.effortSource !== 'explicit' || typeof selection.thought_level !== 'string')) ||
++          (selection.model === undefined && selection.thought_level === undefined))) continue
+       saved[id] = {
+         project: typeof project === 'string' ? project : undefined,
+         bot: typeof bot === 'string' ? bot : undefined,
 diff --git a/src/features/ai-task/ui/chat/ChatView.ts b/src/features/ai-task/ui/chat/ChatView.ts
-index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..95f45866019c2579f310ca2e0552a7690267d9c3 100644
+index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..810755b5882543ec6689ce21ffb0e9e27f9d2177 100644
 --- a/src/features/ai-task/ui/chat/ChatView.ts
 +++ b/src/features/ai-task/ui/chat/ChatView.ts
-@@ -1051,19 +1051,26 @@ export class ChatView extends ItemView {
+@@ -6,6 +6,7 @@ import { chatActivity } from '@/features/ai-task/chat/chatActivity'
+ import { joinDrafts, type ChatConversation, type ChatDraft } from '@/features/ai-task/chat/ChatConversation'
+ import { chatName } from '@/features/ai-task/chat/chatName'
+ import { NEW_CHAT, OpenChatTabs, type BlankChat } from '@/features/ai-task/chat/openChatTabs'
++import { missingSettings, nextSetting } from '@/features/ai-task/chat/chatLaunchSettings'
+ import { CurrentChatScreen } from '@/features/ai-task/chat/chatScreen'
+ import { threadKey, type ChatOrigin } from '@/features/ai-task/chat/ChatThreadStore'
+ import type { SharedChat, SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
+@@ -113,8 +114,9 @@ type Shown = { kind: 'new'; tab: PaneChat } | { kind: 'run'; runId: string; reco
+ /** A chat that was opened in the pane. Its × ends it, as that of the list does. */
+ interface PaneChat {
+   local?: LocalChat
+-  /** Only a new sidebar chat, until its first message. */
++  /** The choices to keep until the first message. */
+   blank?: BlankChat
++  botPicker?: LocalChat
+   replaces?: PaneChat
+   /** The first message after replacing an interrupted Bot chat still needs its Bot. */
+   fromInterruptedBot?: boolean
+@@ -253,7 +255,10 @@ export class ChatView extends ItemView {
+       this.tabs = new ChatTabs(this.contentEl, {
+         tabs: () => this.chatTabs(),
+         active: () => this.terminal ?? this.openTabs?.active ?? NEW_CHAT,
+-        open: (id) => this.openTab(id),
++        open: (id) => {
++          if (this.openTabs?.ids.includes(id)) this.openTabs.select(id)
++          this.openTab(id)
++        },
+         close: (tab) => void this.closeTab(tab),
+         add: (button) => this.openAddMenu(button),
+         drawEnd: this.onlyBot.drawEnd?.bind(this.onlyBot),
+@@ -510,7 +515,14 @@ export class ChatView extends ItemView {
+     if (!tab.blank || !pick || pick.fromDefaults || (pick.model === undefined && pick.thought_level === undefined)) return
+     if (!tab.local && pick.modelSource !== 'explicit' && pick.effortSource !== 'explicit') return
+     const { model, modelSource, thought_level, effortSource } = pick
+-    tab.blank = { ...tab.blank, selection: { model, modelSource, thought_level, effortSource } }
++    const selection = { model, modelSource, thought_level, effortSource }
++    if (this.onlyBot && !tab.local) {
++      // A live picker reports the unchanged half of the choice as "current".
++      const before = tab.blank.selection
++      if (before?.modelSource === 'explicit' && before.model === model) selection.modelSource = 'explicit'
++      if (before?.effortSource === 'explicit' && before.thought_level === thought_level) selection.effortSource = 'explicit'
++    }
++    tab.blank = { ...tab.blank, selection }
+     tab.initial = false
+   }
+ 
+@@ -939,7 +951,6 @@ export class ChatView extends ItemView {
+ 
+   // --- the tabs of a Bot ---
+ 
+-  /** Showing or closing a tab rewrites the list without the choices of its siblings. */
+   private updateBotTabs(change: (tabs: OpenChatTabs) => void): void {
+     if (!this.openTabs) return
+     change(this.openTabs)
+@@ -948,7 +959,22 @@ export class ChatView extends ItemView {
+ 
+   private rememberBotChoices(tabs: OpenChatTabs): void {
+     const blanks: Record<string, BlankChat> = {}
++    for (const id of tabs.ids) {
++      const blank = tabs.blank(id)
++      if (blank) blanks[id] = blank
++    }
+     for (const tab of this.paneTabs) {
++      if (tab.kind === 'chat' && tab.runId === tab.id && tabs.ids.includes(tab.id)) {
++        const chat = tab.conversation
++        if (chat && (hasMessages(chat) || chat.undelivered)) {
++          tab.blank = undefined
++          delete blanks[tab.id]
++        } else if (tab.blank && tab.blank.bot === this.onlyBot?.room) {
++          // An entry without a selection means we know the defaults were left alone.
++          blanks[tab.id] = { bot: tab.blank.bot, selection: explicitChoice(tab.blank.selection) }
++        }
++        continue
++      }
+       if (tab.kind !== 'chat' || !tab.local || tab.local.attempted || !tab.id.startsWith(`new:${tab.host}:`)) continue
+       this.rememberChoice(tab, tab.local)
+       const selection = tab.blank?.selection
+@@ -958,7 +984,6 @@ export class ChatView extends ItemView {
+   }
+ 
+   private showTabs(room: string): void {
+-    // Showing or replacing one tab rewrites the list, so recover its siblings' choices first.
+     if (this.openTabs && this.manager) {
+       const enabled = getEnabledAiHosts(this.host.settings())
+       for (const id of this.openTabs.ids) {
+@@ -1030,7 +1055,7 @@ export class ChatView extends ItemView {
+     else {
+       this.leaveChat()
+       this.closeViewed()
+-      this.updateBotTabs(tabs => tabs.show(id))
++      this.updateBotTabs(tabs => tabs.display(id))
+       if (id === NEW_CHAT) this.showStart()
+       else void this.openPastTab(id)
+     }
+@@ -1051,32 +1076,71 @@ export class ChatView extends ItemView {
      this.openTab(this.openTabs?.active ?? NEW_CHAT)
    }
  
@@ -35,11 +344,24 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..95f45866019c2579f310ca2e0552a769
        this.leaveChat()
        this.paneTabs.splice(this.paneTabs.indexOf(previous), 1)
        this.replaceBotTab(previous.id, id)
-@@ -1071,6 +1078,26 @@ export class ChatView extends ItemView {
+-    }
++    } else if (!savedId) this.openTabs.select(id, true)
      this.paneTabs.push(tab)
      this.show({ kind: 'new', tab }, tab.local)
      if (!savedId) this.screen?.composer.focus()
 +    if (interrupted?.first) this.startInput(tab, interrupted.first)
++  }
++
++  /** A reload may shed the transcript even when the Bot still knows the conversation. */
++  private interruptedBot(record: AiRunRecord | undefined, chat: ChatConversation): 'first' | 'unknown' | undefined {
++    if (!this.onlyBot || record?.status !== 'interrupted' || hasMessages(chat)) return
++    const thread = this.manager?.getChatThreads()?.find(chat.host, chat.sessionId)
++    if (thread && thread.bot === this.onlyBot.room && thread.id === this.openTabs?.active &&
++      this.manager === this.host.manager() && this.manager?.getRun(record.id) === record &&
++      this.manager.getConversation(record.id) === chat && this.chatTab?.runId === record.id &&
++      record.host === chat.host && record.sessionId === chat.sessionId && this.botOf(thread) &&
++      (!record.origin || record.origin.bot === thread.bot)) return
++    return this.isUnsentBotRun(record, chat) ? 'first' : 'unknown'
 +  }
 +
 +  /** Reload keeps the run id in the Bot's tabs, but the first message has yet to create a thread. */
@@ -49,6 +371,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..95f45866019c2579f310ca2e0552a769
 +    if (!onlyBot || !manager || !threads || manager !== this.host.manager() ||
 +      manager.getRun(record.id) !== record || manager.getConversation(record.id) !== conversation) return false
 +    if (this.openTabs?.active !== record.id || chatTab?.runId !== record.id || chatTab.host !== record.host ||
++      !getEnabledAiHosts(this.host.settings()).includes(chatTab.host) ||
 +      !new OpenChatTabs(this.host.app, onlyBot.id).ids.includes(record.id) || !this.botOf({ bot: onlyBot.room }) ||
 +      (record.origin && record.origin.bot !== onlyBot.room)) return false
 +    const { host, sessionId } = conversation
@@ -62,7 +385,127 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..95f45866019c2579f310ca2e0552a769
    }
  
    private replaceBotTab(before: string, after: string): void {
-@@ -1828,10 +1855,9 @@ export class ChatView extends ItemView {
+     if (!this.openTabs) return
+-    const { ids, active } = this.openTabs
+-    this.updateBotTabs(tabs => tabs.remember(ids.map((id) => id === before ? after : id), active === before ? after : active))
++    this.updateBotTabs(tabs => tabs.replace(before, after))
+     const draft = this.drafts.get(before)
+     if (draft) this.drafts.set(after, draft)
+     this.drafts.delete(before)
+@@ -1110,7 +1174,10 @@ export class ChatView extends ItemView {
+       .map((item) => ({ item, title: threads.get(threadKey(item.host, item.id))?.name || item.title, when: dayAndTime(item.updatedAt) }))
+     new PastChatsModal(this.host.app, choices, (item) => {
+       const id = threads.get(threadKey(item.host, item.id))?.id
+-      if (id !== undefined && openViews.has(this) && manager === this.manager) this.openTab(id)
++      if (id !== undefined && openViews.has(this) && manager === this.manager) {
++        this.openTabs?.select(id, true)
++        this.openTab(id)
++      }
+     }).open()
+   }
+ 
+@@ -1294,14 +1361,18 @@ export class ChatView extends ItemView {
+     }
+     tab.replaces = undefined
+     if (local.pendingSettings) chat.setWantedSettings(local.pendingSettings)
+-    if (pane.onlyBot) pane.replaceBotTab(tab.id, record.id)
++    const previousId = tab.id
+     tab.local = undefined
+     tab.id = tab.runId = record.id
+     tab.record = record
+     tab.conversation = chat
+     tab.sessionId = chat.sessionId
++    if (pane.onlyBot) pane.replaceBotTab(previousId, record.id)
+     if (pane.chatTab === tab) pane.fill(tab, { kind: 'run', runId: record.id, record }, chat)
+-    for (const sent of local.submitted) chat.send(sent)
++    for (const sent of local.submitted) {
++      if (pane.onlyBot && explicitChoice(tab.blank?.selection)) pane.sendAfterChoice(tab, chat, sent)
++      else chat.send(sent)
++    }
+     tab.title = titleOf(record.taskName, chat)
+     pane.draw()
+     pane.drawTabs()
+@@ -1354,12 +1425,15 @@ export class ChatView extends ItemView {
+     const open = (runId: string): boolean => {
+       const selection = pick?.settings ?? (!same ? chatModelDefaults(settings, wanted, manager.getModelCatalog?.()) : undefined)
+       if (selection) manager.getConversation(runId)?.setWantedSettings(selection)
++      // An explicit switch can bring the matching conversation on the right here for the first time.
++      const handoffToBot = switching && same && !this.openTabs?.ids.includes(runId)
+       this.openRun(runId)
+       // It may have ended meanwhile: what was written stays where it is.
+       if (this.shown?.kind !== 'run' || this.shown.runId !== runId) return false
+-      if (switching && !same && leaves && this.openTabs) {
+-        const ids = this.openTabs.ids.filter((id) => id !== runId)
+-        this.updateBotTabs(tabs => tabs.remember(ids.map((id) => id === shownId ? runId : id), runId))
++      if (this.openTabs) {
++        if (switching && !same && leaves && shownId) this.openTabs.replace(shownId, this.openTabs.active)
++        else if (handoffToBot && shownId) this.openTabs.select(this.openTabs.active, true, shownId)
++        else this.openTabs.select(this.openTabs.active, !same)
+       }
+       if (leaves && shownId !== undefined) this.drafts.delete(shownId)
+       const written = leaves ? left?.draft : draft
+@@ -1632,8 +1706,10 @@ export class ChatView extends ItemView {
+   private fill(tab: PaneChat, shown: Shown, conversation: ChatConversation): void {
+     const changed = () => {
+       // A live pick can finish before the next scheduled draw.
+-      if (this.openTabs && tab.local) this.rememberBotChoices(this.openTabs)
+-      else if (tab.blank) this.rememberChoice(tab, conversation)
++      if (this.openTabs && (tab.local || tab.blank)) {
++        if (!tab.local) this.rememberChoice(tab, conversation)
++        this.rememberBotChoices(this.openTabs)
++      } else if (tab.blank) this.rememberChoice(tab, conversation)
+       this.scheduleDraw()
+     }
+     if (this.chatTab === tab && this.shown?.kind === 'new' && shown.kind === 'run' && this.screen) {
+@@ -1661,7 +1737,29 @@ export class ChatView extends ItemView {
+       this.unwatchConversation = conversation.onChange(changed)
+       this.unwatchQueue = held?.onChange(() => this.scheduleDraw())
+       this.shown = shown
+-      this.updateBotTabs(tabs => tabs.show(shown.kind === 'new' ? tab.id : this.chatIdOf(this.shownRecord(), conversation)))
++      if (this.onlyBot && shown.kind === 'run') {
++        const saved = this.openTabs?.blank(shown.runId)
++        tab.blank = saved?.bot === this.onlyBot.room ? saved : undefined
++      }
++      this.updateBotTabs(tabs => {
++        const id = shown.kind === 'new' ? tab.id : this.chatIdOf(this.shownRecord(), conversation)
++        if (tabs.isUntouched) tabs.show(id)
++        else tabs.display(id)
++      })
++      if (this.interruptedBot(this.shownRecord(), conversation) === 'first') {
++        const defaults = chatModelDefaults(this.host.settings(), tab.host, this.manager?.getModelCatalog?.())
++        const selection = tab.blank?.selection
++        // The old conversation has ended. Let the picker use the catalog without opening a session.
++        const picker = localChat(tab.host, selection
++          ? { ...defaults, ...explicitChoice(selection), fromDefaults: undefined }
++          : tab.blank && defaults)
++        tab.botPicker = picker
++        this.unwatchQueue = picker.onChange(() => {
++          tab.blank = { bot: this.onlyBot?.room, selection: explicitChoice(picker.pendingSettings) }
++          if (this.openTabs) this.rememberBotChoices(this.openTabs)
++          this.scheduleDraw()
++        })
++      }
+       this.buildChat(conversation)
+       if (this.openTabs) this.bringDraftBack(conversation)
+       else if (tab.draft) this.screen?.composer.restore(tab.draft)
+@@ -1711,6 +1809,7 @@ export class ChatView extends ItemView {
+     this.shown = null
+     const last = this.chatTab?.conversation
+     if (this.chatTab && last?.phase.kind === 'ended' && last.queue.length === 0 && last.sessionId !== undefined) this.chatTab.conversation = undefined
++    if (this.chatTab) this.chatTab.botPicker = undefined
+     this.chatTab = null
+     this.elsewhere = null
+     this.chatEl.empty()
+@@ -1813,7 +1912,7 @@ export class ChatView extends ItemView {
+     return {
+       app: this.host.app,
+       recordsFolder: () => this.host.recordsFolder(),
+-      conversation,
++      conversation: this.chatTab?.botPicker ?? conversation,
+       isOver: conversation.phase.kind === 'ended' && conversation.sessionId === undefined && !record?.taskPath,
+       hosts: getEnabledAiHosts(this.host.settings()),
+       settings: this.host.settings(),
+@@ -1828,10 +1927,10 @@ export class ChatView extends ItemView {
          const newTab = !fresh || hasMessages(conversation)
          if (this.onlyBot && (this.chatTab?.local || newTab)) return this.createTab(host, undefined, settings)
          const origin = this.shownOrigin()
@@ -72,30 +515,140 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..95f45866019c2579f310ca2e0552a769
 -          return this.createTab(host, undefined, settings, true)
 +        if (this.onlyBot && record?.status === 'interrupted') {
 +          if (this.isUnsentBotRun(record, conversation)) this.createTab(host, undefined, settings, {})
++          else this.createTab(host, undefined, settings)
 +          return
          }
          this.openNew({
            host, pick: { settings, newTab }, draft: newTab ? undefined : this.screen?.composer.draft,
-@@ -1957,6 +1983,10 @@ export class ChatView extends ItemView {
+@@ -1885,7 +1984,10 @@ export class ChatView extends ItemView {
+     const { phase } = conversation
+     const record = this.shownRecord()
+     const cutOff = record !== undefined && wasCutOff(record) && phase.kind === 'ended'
+-    const state = JSON.stringify([phase, cutOff, this.chatTab?.resuming !== undefined])
++    const uncertain = this.interruptedBot(record, conversation) === 'unknown'
++    const reselect = this.onlyBot && this.chatTab && (this.chatTab.botPicker ? !this.chatTab.blank :
++      phase.kind === 'idle' && !hasMessages(conversation) && !choiceApplied(this.chatTab.blank?.selection, conversation))
++    const state = JSON.stringify([phase, cutOff, this.chatTab?.resuming !== undefined, uncertain, reselect])
+     if (state === screen.drawnEnd) return
+     screen.drawnEnd = state
+     const { endEl } = screen.messages
+@@ -1902,6 +2004,13 @@ export class ChatView extends ItemView {
+     }
+     const ask = t('aiChat.interrupted.ask', 'Continue')
+     if (this.chatTab?.resuming) screen.messages.drawSent(endEl, this.chatTab.resuming.draft)
++    if (uncertain) {
++      endEl.createDiv({ cls: 'ai-chat__card', text: t('aiChat.interrupted.delivery', 'Delivery unconfirmed. Sending again may duplicate a message. Use + to choose an AI and write a new message in an empty tab.') })
++    }
++    if (reselect || (uncertain && record?.events.some(event => event.kind === 'stderr'))) {
++      endEl.createDiv({ cls: 'ai-chat__card', text: t('aiChat.interrupted.settings', 'Choose the model and effort again before sending. The previous settings could not be confirmed.') })
++    }
++    if (uncertain) return
+     if (this.chatTab?.resuming || phase.kind === 'working' || (phase.kind === 'opening' && (this.shown?.kind === 'past' || hasMessages(conversation)))) {
+       workingRow(endEl, conversation)
+     } else if (phase.kind === 'setup') setupCard(endEl, conversation, phase, cards)
+@@ -1940,6 +2049,21 @@ export class ChatView extends ItemView {
+     }
+   }
+ 
++  private sendAfterChoice(tab: PaneChat, chat: ChatConversation, draft: ChatDraft): void {
++    const selected = tab.blank?.selection
++    const check = () => {
++      if (chat.phase.kind === 'opening' || (chat.phase.kind === 'idle' && chat.pendingSettings)) return
++      off()
++      const pane = this.paneOf(tab)
++      tab.sessionId = chat.sessionId
++      if (chat.phase.kind === 'idle' && pane.manager?.getConversation(tab.id) === chat &&
++        pane.paneTabs.includes(tab) && pane.isBotTarget(tab) && choiceApplied(selected, chat)) chat.send(draft)
++      else pane.giveBack(tab, draft)
++    }
++    const off = chat.onChange(check)
++    check()
++  }
++
+   private async send(draft: ChatDraft): Promise<void> {
+     const { conversation, shown, manager, chatTab: tab } = this
+     if (!conversation || !shown || !manager || !tab) return
+@@ -1952,11 +2076,17 @@ export class ChatView extends ItemView {
+       return
+     }
+     if (shown.kind === 'run' && conversation.phase.kind !== 'ended') {
++      if (this.onlyBot && !hasMessages(conversation) && explicitChoice(tab.blank?.selection)) return this.sendAfterChoice(tab, conversation, draft)
+       conversation.send(draft)
+       return
      }
      const { sessionId } = conversation
      const record = this.shownRecord()
-+    if (this.onlyBot && record?.status === 'interrupted' && !hasMessages(conversation)) {
-+      if (!this.isUnsentBotRun(record, conversation)) return this.giveBack(tab, draft)
-+      return this.createTab(tab.host, undefined, conversation.pendingSettings, { first: draft })
++    const interrupted = this.interruptedBot(record, conversation)
++    if (interrupted) {
++      if (interrupted === 'unknown' || !tab.blank) return this.giveBack(tab, draft)
++      return this.createTab(tab.host, undefined, tab.botPicker?.pendingSettings, { first: draft })
 +    }
      if (sessionId === undefined && !record?.taskPath) {
        this.screen?.composer.restore(draft)
        return
+@@ -2183,6 +2313,27 @@ function stateOf(record: AiRunRecord, conversation: ChatConversation): ActiveCha
+   return wasCutOff(record) || conversation.phase.kind === 'interrupted' ? 'interrupted' : chatActivity(conversation)
+ }
+ 
++function explicitChoice(pick?: ChatModelSelection): ChatModelSelection | undefined {
++  if (!pick || pick.fromDefaults) return
++  const choice: ChatModelSelection = {}
++  if (pick.modelSource === 'explicit' && pick.model !== undefined) {
++    choice.model = pick.model
++    choice.modelSource = 'explicit'
++  }
++  if (pick.effortSource === 'explicit' && pick.thought_level !== undefined) {
++    choice.thought_level = pick.thought_level
++    choice.effortSource = 'explicit'
++  }
++  return choice.model !== undefined || choice.thought_level !== undefined ? choice : undefined
++}
++
++function choiceApplied(selection: ChatModelSelection | undefined, chat: ChatConversation): boolean {
++  const pick = explicitChoice(selection)
++  if (!pick) return true
++  const wanted = { model: pick.model || undefined, thought_level: pick.thought_level }
++  return !missingSettings(chat.options, wanted).length && !nextSetting(chat.options, wanted, new Set())
++}
++
+ function hasMessages(conversation: ChatConversation): boolean {
+   return conversation.items.some(({ kind }) => kind === 'user') || conversation.queue.length > 0
+ }
+diff --git a/src/i18n/locales/en.ts b/src/i18n/locales/en.ts
+index ea25d5b8d5692c4ca5871d80b57aeb3d74a71d0a..a2a02daf1e7cdbe2b25adfe50316cde294c2a184 100644
+--- a/src/i18n/locales/en.ts
++++ b/src/i18n/locales/en.ts
+@@ -1997,6 +1997,8 @@ export const en = {
+       checking: "Checking what is missing…",
+     },
+     interrupted: {
++      settings: "Choose the model and effort again before sending. The previous settings could not be confirmed.",
++      delivery: "Delivery unconfirmed. Sending again may duplicate a message. Use + to choose an AI and write a new message in an empty tab.",
+       title: "It stopped on the way",
+       cause: "The connection was lost and the AI stopped.",
+       body: "The conversation so far is kept. “Continue” goes on from here.",
+diff --git a/src/i18n/locales/ja.ts b/src/i18n/locales/ja.ts
+index 6e9830636cf4e39addb6863a6ea1be8f542680a9..12cb4a4ddf1b77a42c90b5c02825953f2fc674a0 100644
+--- a/src/i18n/locales/ja.ts
++++ b/src/i18n/locales/ja.ts
+@@ -1990,6 +1990,8 @@ export const ja = {
+       checking: "足りないものを確かめています…",
+     },
+     interrupted: {
++      settings: "前の設定を確認できません。送信前にモデルと思考量を選び直してください。",
++      delivery: "送信未確認です。もう一度送ると重複する可能性があります。＋から AI を選び、新しい空のタブで入力してください。",
+       title: "途中で止まりました",
+       cause: "つながりが切れて、AI の処理が止まりました。",
+       body: "ここまでの会話は残っています。「続ける」を押すと、この会話の続きから始めます。",
 diff --git a/tests/features/ai-task/bot-draft-ownership.test.ts b/tests/features/ai-task/bot-draft-ownership.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..a954e24305f30bc0dada44ecc355a2274ea61de5
+index 0000000000000000000000000000000000000000..b435b3c4219d4f7f2c9b7aaa3eaa046024235809
 --- /dev/null
 +++ b/tests/features/ai-task/bot-draft-ownership.test.ts
-@@ -0,0 +1,247 @@
+@@ -0,0 +1,312 @@
 +import { OpenChatTabs } from '@/features/ai-task/chat/openChatTabs'
 +import { chatPrompt } from '@/features/bot/botPrompt'
-+import { BOT, type Pane, World } from './chatTabs/chatTabsWorld'
++import { BOT, Pane, World } from './chatTabs/chatTabsWorld'
 +import { closeMenu, itemsOfMenu } from './chatTabs/fakeObsidian'
 +
 +jest.mock('obsidian', () =>
@@ -213,6 +766,71 @@ index 0000000000000000000000000000000000000000..a954e24305f30bc0dada44ecc355a227
 +  pane.input!.dispatchEvent(new Event('input'))
 +  await world.pass(500)
 +}
++
++test.each(['left', 'right'])('closing the %s Bot pane preserves its image tab across a stale sibling save', async side => {
++  const host = world['host']()
++  host.settings().aiTaskEnabledHosts = ['claude', 'antigravity']
++  const split = () => world.panes.push(new Pane(world, host, true))
++  split()
++  split()
++  await world.pass(500)
++  if (side === 'left') world.panes.reverse()
++  const [older, source] = world.panes
++  const image = await plus(source)
++  await write(source, 'B', true)
++  world.closePane()
++  const other = await plus(older, 'Antigravity')
++  expect(draft(older)).toEqual(['', []])
++  world.closePane()
++  split()
++  await world.pass(500)
++  const restored = world.pane!
++  expect(restored.tabs.map(tab => tab.id)).toEqual([image, other])
++  expect(restored.shown).toBe(other)
++  expect(draft(restored)).toEqual(['', []])
++  restored.tabs[0].button!.click()
++  await world.pass(500)
++  expect(restored.shown).toBe(image)
++  expect(draft(restored)).toEqual(['', ['B.png']])
++  restored.tabs[1].button!.click()
++  await world.pass(500)
++  expect(draft(restored)).toEqual(['', []])
++  expect(world.processes).toHaveLength(0)
++})
++
++test.each(['select', 'late start'])('another pane cannot reopen a closed Bot tab by %s', async action => {
++  world.openPane(true)
++  await world.pass(500)
++  const a = world.pane!
++  const kept = await plus(a)
++  const removed = await plus(a, 'Codex')
++  world.openPane(true)
++  await world.pass(500)
++  const b = world.pane!
++  expect(b.shown).toBe(removed)
++  let release!: () => void
++  const gate = new Promise<void>(resolve => { release = resolve })
++  const start = world.manager!.startAgentSession.bind(world.manager!)
++  const starts = jest.spyOn(world.manager!, 'startAgentSession').mockImplementationOnce(async options => {
++    await gate
++    return start(options)
++  })
++  if (action === 'late start') await type(a, 'not submitted')
++  else a.tabs[0].button!.click()
++  await world.pass(500)
++  b.tabs[1].close!.click()
++  await world.pass(500)
++  expect(b.shown).toBe(kept)
++  if (action === 'select') a.tabs[1].button!.click()
++  release()
++  await world.pass(500)
++  expect(starts).toHaveBeenCalledTimes(action === 'late start' ? 1 : 0)
++  expect(world.processes.flatMap(agent => agent.prompts)).toEqual([])
++  world.closePane()
++  world.closePane()
++  const saved = new OpenChatTabs(a.view.app, world.botId)
++  expect([saved.ids, saved.active]).toEqual([[kept], kept])
++})
 +
 +async function interrupt(history?: 'sent' | 'queued' | 'answered') {
 +  world.openPane(true)
@@ -340,3 +958,301 @@ index 0000000000000000000000000000000000000000..a954e24305f30bc0dada44ecc355a227
 +    { type: 'text', text: '\n\n<taskchute-context>\nYou are a coach.\n</taskchute-context>' },
 +  ]])
 +})
+diff --git a/tests/features/ai-task/bot-empty-choice.test.ts b/tests/features/ai-task/bot-empty-choice.test.ts
+index 8229ea9fdf8e642d8bae7a48ee03d61564795174..8254cf47d42130f5b4aaff722bb1e524739c7c35 100644
+--- a/tests/features/ai-task/bot-empty-choice.test.ts
++++ b/tests/features/ai-task/bot-empty-choice.test.ts
+@@ -119,6 +119,38 @@ function setup() {
+   return { world, host, requests, a, b, show, title, input, active, pick, choose, switchTo, type, send, reload, el }
+ }
+ 
++test.each([false, true])('closing a stale Bot pane keeps the newer selection, sibling order and model, edit effort=%s', async edit => {
++  const { world, host, a, show, pick, choose, active, switchTo, title } = setup()
++  await show(a)
++  const first = await pick()
++  await choose(sol, 'low')
++  world.openPane(true)
++  await world.pass(500)
++  expect(world.pane!.shown).toBe(first)
++  await choose(terra, edit ? 'low' : 'high')
++  const second = await pick()
++  await choose(sol, 'medium')
++  expect(world.pane!.shown).toBe(first)
++  if (edit) {
++    world.pane!.find('.ai-chat-model-picker__trigger')!.click()
++    const dialog = document.querySelector('.ai-chat-model-picker')!
++    dialog.querySelector<HTMLElement>('[data-effort="high"]')!.click()
++    dialog.querySelector<HTMLElement>('.mod-cta')!.click()
++    await world.pass(500)
++  }
++  world.closePane()
++  const saved = new OpenChatTabs(host.app, a.id)
++  expect([saved.ids, saved.active]).toEqual([[first, second], second])
++  expect(saved.blank(first)?.selection).toMatchObject({ model: terra, thought_level: 'high' })
++  await show('project')
++  await show(a)
++  expect(active()).toBe(second)
++  expect(title()).toMatch(/sol.*medium/i)
++  await switchTo(first)
++  expect(title()).toMatch(/terra.*high/i)
++  expect(world.processes).toHaveLength(0)
++})
++
+ test.each(['no close', 'close', 'switch sibling', 'close sibling', 'start sibling'])('empty Bot choice survives reload after %s', async path => {
+   const { world, host, a, show, pick, choose, active, switchTo, type, title, requests, send, reload, el } = setup()
+   await show(a)
+@@ -324,3 +356,180 @@ test('a disabled host cannot pass its saved settings to the fallback host', asyn
+   expect(requests.get(world.processes[0])).toBeUndefined()
+   expect(world.processes[0].sent).toEqual([])
+ })
++
++test.each(['login', 'no init', 'restart', 'setting failure'])('uncertain Bot delivery offers an independent chat after %s', async path => {
++  const { world, show, a, pick, active, type, input, choose, send, reload, el, switchTo } = setup()
++  await show(a)
++  await pick()
++  if (path === 'login' || path === 'no init') jest.spyOn(FakeAcpClient.prototype, 'authState').mockResolvedValueOnce('unauthenticated')
++  if (path === 'setting failure') {
++    await choose(terra, 'high')
++    jest.mocked(FakeAcpClient.prototype.setConfigOption).mockRejectedValueOnce(new Error('refused'))
++  }
++  await type('original')
++  if (path === 'restart') {
++    world.processes[0].die()
++    await world.pass(500)
++    el().querySelector<HTMLElement>('.is-interrupted button.mod-cta')!.click()
++  }
++  if (path === 'login') el().querySelector<HTMLElement>('.is-sign-in .ai-chat__card-buttons button:last-child')!.click()
++  await world.pass(500)
++  const original = active()!
++  const count = world.processes.length
++  await reload(true)
++  const images = () => Array.from(input().parentElement!.querySelectorAll('img'), img => img.alt)
++  if (path !== 'no init') {
++    const file = { name: 'old.png', type: 'image/png', size: 1, arrayBuffer: async () => new Uint8Array([1]).buffer }
++    input().dispatchEvent(Object.assign(new Event('paste'), { clipboardData: { files: [file] } }))
++    await type(' draft')
++    await send()
++    expect([input().value, images()]).toEqual(['original draft', ['old.png']])
++  }
++  expect(el().textContent).toContain('Delivery unconfirmed')
++  if (path === 'login') await pick()
++  else await choose(undefined, undefined, 'claude')
++  expect(active()).not.toBe(original)
++  expect([input().value, images()]).toEqual(['', []])
++  expect(world.processes).toHaveLength(count)
++  await type('new message')
++  await send()
++  expect(world.processes.flatMap(agent => agent.sent)).toEqual(['new message\n\n\n<taskchute-context>\nYou are a coach.\n</taskchute-context>'])
++  expect(world.processes[count].host).toBe(path === 'login' ? 'codex' : 'claude')
++  await switchTo(original)
++  expect([input().value, images()]).toEqual(path === 'no init' ? ['original', []] : ['original draft', ['old.png']])
++})
++
++test.each([false, true])('Bot thread with missing events keeps the existing conversation, change=%s', async change => {
++  const { world, show, a, pick, active, type, input, choose, send, reload, switchTo } = setup()
++  await show(a)
++  await pick()
++  await type('previous')
++  await send()
++  const original = active()!
++  const manager = world.manager!
++  const prepare = manager.prepareForRendererReload.bind(manager)
++  jest.spyOn(manager, 'prepareForRendererReload').mockImplementationOnce(() => {
++    manager.getRun(original)!.events = []
++    prepare()
++  })
++  await reload(true)
++  expect(world.manager!.getRun(original)?.events).toEqual([])
++  expect(world.processes[0].sent).toHaveLength(1)
++  await type('next')
++  if (change) {
++    await choose(undefined, undefined, 'claude')
++    expect(input().value).toBe('')
++    await type('fresh')
++  }
++  await send()
++  expect(world.processes[1]?.messages).toEqual([change ? 'fresh' : 'next'])
++  expect(world.processes[1].sent[0]).toContain('You are a coach.')
++  expect(world.processes[1].isNew).toBe(change)
++  if (change) {
++    await switchTo(original)
++    expect(input().value).toBe('next')
++  }
++})
++
++test.each(['both', 'model', 'effort', 'default', 'refused'])('first Bot send after reload preserves the selected settings: %s', async path => {
++  const { world, show, a, pick, type, input, choose, send, reload, title, requests, el } = setup()
++  await show(a)
++  await pick()
++  if (path !== 'default') await choose(path === 'effort' ? undefined : terra, path === 'model' ? undefined : 'high')
++  await type('before')
++  const expected = [path === 'default' || path === 'effort' ? defaults[0] : wanted[0], path === 'default' || path === 'model' ? defaults[1] : wanted[1]]
++  expect(requests.get(world.processes[0])).toEqual(expected)
++  await reload(false)
++  expect(world.processes).toHaveLength(1)
++  const label = title()
++  if (path === 'refused') jest.mocked(FakeAcpClient.prototype.setConfigOption).mockRejectedValueOnce(new Error('refused'))
++  await send()
++  const agent = world.processes[1]
++  if (path === 'refused') {
++    expect(agent.sent).toEqual([])
++    expect(input().value).toBe('before')
++    expect(el().textContent).toContain('Choose the model')
++    await send()
++    expect(agent.sent).toEqual([])
++    await choose(terra, 'high')
++    await send()
++  } else expect(requests.get(agent)).toEqual(expected)
++  expect(agent.configOptions.map(option => [option.id, option.currentValue])).toEqual(expected)
++  expect(agent.sent).toEqual(['before\n\n\n<taskchute-context>\nYou are a coach.\n</taskchute-context>'])
++  expect(label).toMatch(expected[0] === wanted[0] ? /terra/i : /sol/i)
++  expect(label).toMatch(expected[1] === wanted[1] ? /high/i : /medium/i)
++})
++
++test('a Bot run without saved settings requires an explicit choice before first send', async () => {
++  const { world, host, show, a, pick, type, active, input, choose, send, reload, requests, el } = setup()
++  await show(a)
++  await pick()
++  await choose(terra, 'high')
++  await type('private')
++  const id = active()!
++  new OpenChatTabs(host.app, a.id).remember([id], id)
++  await reload(false)
++  await send()
++  expect(el().textContent).toContain('Choose the model')
++  expect(input().value).toBe('private')
++  expect(world.processes).toHaveLength(1)
++  await choose(terra, 'high')
++  expect(world.processes).toHaveLength(1)
++  await send()
++  expect(requests.get(world.processes[1])).toEqual(wanted)
++  expect(world.processes.flatMap(agent => agent.messages)).toEqual(['private'])
++})
++
++test('an effort change after startup keeps the explicit Bot model and the sibling uses its own settings', async () => {
++  const { world, show, a, pick, type, active, choose, send, reload, requests, title, switchTo } = setup()
++  await show(a)
++  await pick()
++  await choose(terra)
++  await type('first')
++  await choose(undefined, 'high')
++  const first = active()!
++  await pick()
++  await choose(sol, 'low')
++  await type('second')
++  const second = active()!
++  await reload(true)
++  expect(title()).toMatch(/sol.*low/i)
++  await switchTo(first)
++  expect(title()).toMatch(/terra.*high/i)
++  await send()
++  expect(requests.get(world.processes[2])).toEqual(wanted)
++  await switchTo(second)
++  await send()
++  expect(requests.get(world.processes[3])).toEqual([defaults[0], ['thought_level', 'low']])
++  expect(world.processes.map(agent => agent.messages)).toEqual([[], [], ['first'], ['second']])
++})
++
++test.each([true, false])('the first Bot prompt waits for the restored settings, accepted=%s', async accepted => {
++  const { world, show, a, pick, type, choose, active, switchTo, input, send, reload } = setup()
++  await show(a)
++  await pick()
++  await choose(terra, 'high')
++  await type('first')
++  await reload(true)
++  const apply = jest.mocked(FakeAcpClient.prototype.setConfigOption)
++  const original = apply.getMockImplementation()!
++  let release!: () => void
++  const pending = new Promise<void>(resolve => { release = resolve })
++  apply.mockImplementationOnce(async function (this: FakeAcpClient, key, value) {
++    await pending
++    if (!accepted) throw new Error('refused')
++    await original.call(this, key, value)
++  })
++  await send()
++  const id = active()!
++  expect(world.processes).toHaveLength(2)
++  expect(world.processes[1].prompts).toEqual([])
++  const sibling = await pick()
++  release()
++  await world.pass(500)
++  expect(active()).toBe(sibling)
++  expect(input().value).toBe('')
++  expect(world.processes[1].messages).toEqual(accepted ? ['first'] : [])
++  await switchTo(id)
++  expect(input().value).toBe(accepted ? '' : 'first')
++})
+diff --git a/tests/features/ai-task/chat/openChatTabs.test.ts b/tests/features/ai-task/chat/openChatTabs.test.ts
+index c3cff9fecc803f3794cc99633bd64154ccf25994..8f35e63a70ac2e0170d30bf6894650881cba7d88 100644
+--- a/tests/features/ai-task/chat/openChatTabs.test.ts
++++ b/tests/features/ai-task/chat/openChatTabs.test.ts
+@@ -9,6 +9,41 @@ function storage() {
+ }
+ 
+ describe('the open chats of a Bot', () => {
++  it('serializes another pane opening a tab during a save', () => {
++    const app = storage()
++    const left = new OpenChatTabs(app, 'bot')
++    const right = new OpenChatTabs(app, 'bot')
++    const save = app.saveLocalStorage
++    jest.spyOn(app, 'saveLocalStorage').mockImplementationOnce((key, value) => {
++      right.show('b')
++      save(key, value)
++    })
++    left.show('a')
++    const restored = new OpenChatTabs(app, 'bot')
++    expect([left.active, right.active, restored.ids, restored.active]).toEqual(['a', 'b', ['a', 'b'], 'b'])
++  })
++
++  it('keeps other panes’ choices, order and selection when closing a background tab', () => {
++    const app = storage()
++    const a = new OpenChatTabs(app, 'bot')
++    const id = 'new:codex:1'
++    a.show('one')
++    a.show(id)
++    a.show('three')
++    const b = new OpenChatTabs(app, 'bot')
++    b.show('four')
++    b.remember([...b.ids], b.active, { [id]: { selection: { model: 'terra', modelSource: 'explicit' } } })
++    a.remember([...a.ids], a.active, { [id]: { selection: {
++      model: 'sol', modelSource: 'saved', thought_level: 'high', effortSource: 'explicit',
++    } } })
++    a.close('three')
++    const restored = new OpenChatTabs(app, 'bot')
++    expect(restored.blank(id)?.selection).toEqual({
++      model: 'terra', modelSource: 'explicit', thought_level: 'high', effortSource: 'explicit',
++    })
++    expect([restored.ids, restored.active, a.active]).toEqual([['one', id, 'four'], 'four', id])
++  })
++
+   it('starts with a new one, whose place the first chat takes', () => {
+     const tabs = new OpenChatTabs(storage(), 'bot-1')
+     expect(tabs.isUntouched).toBe(true)
+@@ -18,6 +53,27 @@ describe('the open chats of a Bot', () => {
+     expect(tabs.active).toBe('a')
+   })
+ 
++  it('replaces only a surviving id and only an explicit reopen can add it back', () => {
++    const app = storage()
++    const left = new OpenChatTabs(app, 'bot')
++    const id = 'new:codex:1'
++    left.show(id)
++    left.show('two')
++    const right = new OpenChatTabs(app, 'bot')
++    right.show('three')
++    left.replace('two', 'run')
++    const saved = () => new OpenChatTabs(app, 'bot')
++    expect([saved().ids, saved().active]).toEqual([[id, 'run', 'three'], 'three'])
++    right.close(id)
++    left.remember([...left.ids], left.active, { [id]: { selection: { model: 'terra', modelSource: 'explicit' } } })
++    left.select(id)
++    left.select('from-right', true, id)
++    left.replace(id, 'late')
++    expect([saved().ids, saved().active, saved().blank(id)]).toEqual([['run', 'three'], 'three', undefined])
++    right.select('two', true)
++    expect([saved().ids, saved().active]).toEqual([['run', 'three', 'two'], 'two'])
++  })
++
+   it('goes to the one beside the closed one, and keeps the others where they are', () => {
+     const tabs = new OpenChatTabs(storage(), 'bot-1')
+     for (const id of ['a', 'b', 'c']) tabs.show(id)

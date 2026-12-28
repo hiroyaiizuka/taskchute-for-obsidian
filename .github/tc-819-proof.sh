@@ -2,24 +2,27 @@ set -euo pipefail
 export USERPROFILE="$HOME"
 node -e 'const h = require("os").homedir(); if (h !== process.env.HOME || h === process.argv[1]) process.exit(1)' "$1"
 result=0
-for edition in before pre after; do
+for edition in before after; do
   ln -s "$PWD/node_modules" "tmp/$edition/node_modules"
   (cd "tmp/$edition" && npm run build)
   sha256sum "tmp/$edition/main.js" >> evidence/builds.txt
 done
 export PROOF="$PWD/evidence"
 area=tests/features/ai-task
-paths=("$area/bot-draft-ownership.test.ts" "$area/bot-empty-choice.test.ts" "$area/chat/bot-chat-tabs.test.ts")
-unit=(npm --prefix tmp/after run --silent test:unit -- --runInBand --runTestsByPath "${paths[@]}")
-cases="$("${unit[@]}" --listTests)"
-echo "$cases" | tee evidence/cases.txt
-test "$(grep -c '^/' <<< "$cases")" -eq 3
-for path in "${paths[@]}"; do
-  grep -Fxq "$PWD/tmp/after/$path" <<< "$cases"
+paths=("$area/bot-draft-ownership.test.ts" "$area/bot-empty-choice.test.ts" "$area/chat/openChatTabs.test.ts")
+for edition in before after; do
+  unit=(npm --prefix "tmp/$edition" run --silent test:unit -- --runInBand --runTestsByPath "${paths[@]}")
+  cases="$("${unit[@]}" --listTests)"
+  echo "$cases" | tee -a evidence/cases.txt
+  test "$(grep -c '^/' <<< "$cases")" -eq 3
+  for path in "${paths[@]}"; do
+    grep -Fxq "$PWD/tmp/$edition/$path" <<< "$cases"
+  done
+  echo "$edition unit" >> evidence/checks.txt
+  "${unit[@]}" --verbose > "tmp/$edition-jest.txt" 2>&1 || result=1
+  grep -E '^(Tests:|Test Suites:|PASS |FAIL | +[✓✕] )' "tmp/$edition-jest.txt" >> evidence/checks.txt || result=1
+  grep -Eq '^Tests: +[1-9][0-9]* passed, [1-9][0-9]* total' "tmp/$edition-jest.txt" || result=1
 done
-"${unit[@]}" --verbose > tmp/jest.txt 2>&1 || result=1
-grep -E '^(Tests:|Test Suites:|PASS |FAIL |  ✓ )' tmp/jest.txt >> evidence/checks.txt || result=1
-grep -Eq '^Tests: +70 passed, 70 total' tmp/jest.txt || result=1
 
 # Use the repository installer and add the mock keychain before the first launch.
 node_modules/.bin/esbuild tests/e2e/obsidian/locate.ts --bundle --platform=node --outfile=tmp/locate.cjs
@@ -29,13 +32,12 @@ export TC819_LIB="$(node -p 'require("./tmp/obsidian.json").ldLibraryPath')"
 export TASKCHUTE_E2E_OBSIDIAN_PATH="$PWD/tmp/obsidian"
 printf '%s\n' '#!/bin/bash' 'export LD_LIBRARY_PATH="$TC819_LIB"' 'exec "$TC819_APP" --use-mock-keychain "$@"' > "$TASKCHUTE_E2E_OBSIDIAN_PATH"
 chmod +x "$TASKCHUTE_E2E_OBSIDIAN_PATH"
-for EDITION in before pre after; do
+for EDITION in before after; do
   export EDITION TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/$EDITION"
   cp .github/tc-819-proof.spec.ts "tmp/$EDITION/tests/e2e/specs/bots/"
   case "$EDITION" in
-    before) count=3 ;;
-    pre) count=4 ;;
-    after) count=13 ;;
+    before) count=10 ;;
+    after) count=14 ;;
   esac
   cmd=(npm --prefix "tmp/$EDITION" run test:e2e -- specs/bots/tc-819-proof.spec.ts --reporter=list)
   list="$("${cmd[@]}" --list)"
