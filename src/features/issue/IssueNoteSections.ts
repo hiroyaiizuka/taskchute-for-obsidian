@@ -91,7 +91,7 @@ function findSections(content: string, type: IssueType): Map<SectionKey, FoundSe
   const lines = content.slice(start).split('\n')
   const offsets = [start]
   for (const line of lines) offsets.push(Math.min(offsets[offsets.length - 1] + line.length + 1, content.length))
-  const headings = headingLines(linesOf(content.slice(start)))
+  const headings = headingLines(withRealFences(linesOf(content.slice(start))))
   const found = new Map<SectionKey, FoundSection>()
   let after = 0
   for (const { index, level, text } of headings) {
@@ -130,14 +130,31 @@ function unescapeHeadings(text: string, level: number): string {
 /** Changes the lines outside code that are, but for backslashes before them, a heading that ends a section of `level`. */
 function mapEndingLines(text: string, level: number, change: (line: string) => string): string {
   const lines = text.split('\n')
-  const fenced = fencedLines(lines)
+  const fenced = fencedLines(withRealFences(lines))
   const ends = (line: string) => headingLines([line.replace(/^\\+/, '')]).some((heading) => heading.level <= level)
   return lines.map((line, index) => (!fenced[index] && ends(line) ? change(line) : line)).join('\n')
 }
 
 /** The line that closes the code block `lines` leave open, or null. Open, it would take in the sections after it. */
 function closingFence(lines: readonly string[]): string | null {
-  if (!endsInOpenFence(lines)) return null
-  const fences = lines.flatMap((line) => /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1] ?? [])
-  return fences.find((fence) => !endsInOpenFence([...lines, fence])) ?? null
+  const real = withRealFences(lines)
+  if (!endsInOpenFence(real)) return null
+  const fences = real.flatMap((line) => /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1] ?? [])
+  return fences.find((fence) => !endsInOpenFence([...real, fence])) ?? null
+}
+
+/**
+ * `lines` to look for code blocks in, with a blank line for each that the
+ * shared reading would take for a fence and Markdown does not: code in one
+ * line (```npm run dev```), and a fence with a word after it inside a block.
+ */
+function withRealFences(lines: readonly string[]): string[] {
+  const real: string[] = []
+  for (const line of lines) {
+    const [, fence, rest] = /^ {0,3}(`{3,}|~{3,})(.*)/.exec(line) ?? []
+    const isCode = fence?.startsWith('`') && rest.includes('`')
+    const hasWord = fence && /[^ \t]/.test(rest)
+    real.push(isCode || (hasWord && endsInOpenFence(real)) ? '' : line)
+  }
+  return real
 }
