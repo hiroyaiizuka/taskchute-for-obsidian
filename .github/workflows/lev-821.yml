@@ -1,0 +1,41 @@
+name: LEV-821 chat tabs
+on:
+  push:
+    branches: [verify/lev-821-chat-pane-tabs]
+permissions:
+  contents: read
+jobs:
+  chat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Build and check selected cases
+        run: |
+          set -euo pipefail
+          npm run build
+          export HOME="$(mktemp -d)"
+          node -e 'if (require("node:os").homedir() !== process.env.HOME) process.exit(1)'
+          targets=(specs/ai-pane/fit-tabs-over-chat.spec.ts)
+          npm run test:e2e -- "${targets[@]}" --list --reporter=list | tee cases.txt
+          grep -F 'fit-tabs-over-chat.spec.ts:' cases.txt
+          grep -F 'Total: 1 test in 1 file' cases.txt
+          TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e -- "${targets[@]}" --trace on --reporter=list
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: chat-tabs
+          retention-days: 5
+          path: |
+            cases.txt
+            e2e-results/output/*/chats.png
+            e2e-results/output/*/trace.zip
+            e2e-results/output/*/error-context.md
+            e2e-results/output/*/attachments/screenshot*.png
