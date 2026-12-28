@@ -1,0 +1,106 @@
+{
+  "prompt A pane plain": [
+    "half lost"
+  ],
+  "prompt A pane stop": [
+    "half lost"
+  ],
+  "prompt A x plain": [
+    "first lost",
+    "before lost",
+    "half lost"
+  ],
+  "prompt A x stop": [
+    "first lost",
+    "before lost",
+    "after lost",
+    "half lost"
+  ],
+  "prompt A reload plain": [
+    "first shown but undelivered",
+    "before lost",
+    "half lost"
+  ],
+  "prompt A reload stop": [
+    "first shown but undelivered",
+    "before lost",
+    "after lost",
+    "half lost"
+  ],
+  "prompt B pane plain": [
+    "half lost"
+  ],
+  "prompt B pane stop": [
+    "half lost"
+  ],
+  "prompt B x plain": [
+    "first lost",
+    "before lost",
+    "half lost"
+  ],
+  "prompt B x stop": [
+    "first lost",
+    "before lost",
+    "after lost",
+    "half lost"
+  ],
+  "prompt B reload plain": [
+    "first shown but undelivered",
+    "before lost",
+    "half lost"
+  ],
+  "prompt B reload stop": [
+    "first shown but undelivered",
+    "before lost",
+    "after lost",
+    "half lost"
+  ],
+  "prompt C pane plain": [
+    "half lost"
+  ],
+  "prompt C pane stop": [
+    "half lost"
+  ],
+  "prompt C reload plain": [
+    "before lost",
+    "half lost"
+  ],
+  "prompt C reload stop": [
+    "before lost",
+    "half lost"
+  ],
+  "prompt D pane plain": [
+    "half lost"
+  ],
+  "prompt D reload plain": [
+    "half lost"
+  ],
+  "typed A pane plain": [
+    "half lost"
+  ],
+  "typed A pane stop": [
+    "half lost"
+  ],
+  "typed A x plain": [
+    "first lost",
+    "before lost",
+    "half lost"
+  ],
+  "typed A x stop": [
+    "first lost",
+    "before lost",
+    "after lost",
+    "half lost"
+  ],
+  "typed A reload plain": [
+    "first lost",
+    "before lost",
+    "half lost"
+  ],
+  "typed A reload stop": [
+    "first lost",
+    "before lost",
+    "after lost",
+    "half lost"
+  ]
+}

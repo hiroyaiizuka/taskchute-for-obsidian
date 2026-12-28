@@ -1,0 +1,22 @@
+{
+  "prompt A reload plain": [
+    "first shown but undelivered",
+    "before shown but undelivered",
+    "half lost"
+  ],
+  "prompt B reload plain": [
+    "first shown but undelivered",
+    "half lost"
+  ],
+  "prompt C reload plain": [
+    "half lost"
+  ],
+  "prompt D reload plain": [
+    "half lost"
+  ],
+  "typed A reload plain": [
+    "first shown but undelivered",
+    "before shown but undelivered",
+    "half lost"
+  ]
+}

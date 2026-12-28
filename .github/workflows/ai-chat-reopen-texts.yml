@@ -67,3 +67,60 @@ jobs:
           path: proof/
           retention-days: 30
           if-no-files-found: error
+  desktop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VERSION: 92a2ffecdbcf53e859026a23651084350e1537b6
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.VERSION }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: branch
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Reopen the desktop app
+        shell: bash
+        run: |
+          set -euo pipefail
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME USERPROFILE="$HOME" SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const h=require("node:os").homedir(); if(h!==process.env.HOME || h===process.env.REAL_HOME) process.exit(1)'
+          test "$(git rev-parse HEAD)" = "$VERSION"
+          npm ci --no-fund --no-audit --ignore-scripts
+          mkdir proof
+          git rev-parse HEAD | tee proof/head.txt
+          from=branch/ci-proof/reopen
+          file=specs/ai-pane/reopen.spec.ts
+          cp "$from/reopen.spec.ts" "tests/e2e/$file"
+          args=("$file" --repeat-each=3 --workers=1 --retries=0)
+          nice -n 15 npx playwright test -c tests/e2e "${args[@]}" --list --reporter=list | tee proof/list.txt
+          grep -Fx 'Total: 9 tests in 1 file' proof/list.txt
+          for name in 'C reload' 'A stop reload' 'A stop stay'; do
+            test "$(grep -F 'ai-pane/reopen.spec.ts:' proof/list.txt | grep -cF "› $name")" = 3
+          done
+          export PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/proof/desktop.json"
+          status=0
+          xvfb-run -a nice -n 15 npm run test:e2e -- "${args[@]}" --reporter=list,json >proof/desktop.log 2>&1 || status=$?
+          cat proof/desktop.log
+          test "$status" = 1
+          node "$from/desktop.cjs"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: desktop
+          path: proof/
+          retention-days: 30
+          if-no-files-found: error

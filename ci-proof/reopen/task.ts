@@ -5,10 +5,16 @@ import { EarlierChat } from '../earlierChatHarness'
 import type { Storage } from './observe'
 
 export function taskIn(world: World) {
+  // EarlierChat supplies the timer and task. The list also needs a history provider.
+  const history = world.manager!.getSessionHistory()
   world.manager?.dispose()
   const days = new EarlierChat()
   const { app } = days
-  world.manager = app.manager
+  function attach() {
+    world.manager = app.manager
+    jest.spyOn(app.manager, 'getSessionHistory').mockReturnValue(history)
+  }
+  attach()
   const source = world as unknown as { host(): ChatViewHost }
   const host = source.host.bind(source)
   source.host = () => ({ ...host(), resumeTask: chat => resumeChatTask(app.plugin, chat) })
@@ -24,7 +30,7 @@ export function taskIn(world: World) {
     async reload() {
       world.closePane()
       await days.reopen(10)
-      world.manager = app.manager
+      attach()
       world.openPane()
     },
     end: () => days.end(),

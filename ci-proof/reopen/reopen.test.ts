@@ -89,6 +89,9 @@ test.each(cases)('%s', async name => {
   let id = ''
   if (bot) {
     await press('middle')
+    await press('past')
+    await press('past:first')
+    expect(pane().input).toBeDefined()
   } else if (kind === 'typed') {
     await press('new')
     id = pane().shown
@@ -133,6 +136,7 @@ test.each(cases)('%s', async name => {
   }
   const before = snapshot('before')
   expect(before?.box).toBe('half')
+  expect(agents.counts().other).toBe(1)
   expect(agents.counts().first).toBe(['C', 'D'].includes(stage) ? 1 : 0)
   if (stage === 'A' || stage === 'B') expect(agents.blocked).toBe(stage)
   if (!bot) expect(!!session).toBe(stage !== 'A')
@@ -166,6 +170,8 @@ test.each(cases)('%s', async name => {
     opened = bot || await open(id, session)
   }
   const again = snapshot('reopened')
+  if (task) expect(again?.card).toBe(true)
+  if (bot) expect(pane().input).toBeDefined()
   agents.free()
   async function finish() {
     const pressed = opened && act('card:go on', world) !== null
@@ -196,6 +202,7 @@ test.each(cases)('%s', async name => {
   } else await open(other.id, side)
   const external = read(pane())
   note('neighbor', external)
+  expect(external.said).toContain('other')
   const contents = (screen: typeof external | null) => [screen?.box, ...screen?.waits.map(d => d.text) ?? []].join('\n')
   if (external.said.includes('other')) {
     for (const word of words.slice(0, 4)) {
