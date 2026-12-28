@@ -31,7 +31,7 @@ import { ensureRequiredFolders, initializeServices } from "./serviceFactory"
 import { isRendererReloadRequested } from "@/features/ai-task/registerProcessCleanup"
 import { DEFAULT_SETTINGS } from "../settings"
 import type { TaskChuteSettings } from "../types"
-import { initializeProjectComments } from "@/features/project/services/initialProjectComments"
+import { createProjectCommentsInitializer } from "@/features/project/services/initialProjectComments"
 import { ProjectCommentsWindow } from "@/features/project/ui/ProjectCommentsWindow"
 import { ProjectView } from "@/features/project/ui/ProjectView"
 import ProjectBoardView from "../ui/project/ProjectBoardView"
@@ -171,6 +171,7 @@ export async function prepareSettings(
 export async function bootstrapPlugin(
   plugin: TaskChutePlugin,
 ): Promise<PluginContext> {
+  const initializeProjectComments = createProjectCommentsInitializer(plugin)
   const { pathManager, dayStateService, routineAliasService } =
     await initializeServices(plugin)
 
@@ -198,7 +199,7 @@ export async function bootstrapPlugin(
       await ensureRequiredFolders(pathManager)
       if (unloaded) return
       try {
-        if (await initializeProjectComments(plugin, () => !unloaded && pathManager.canSaveSettingsNow())) {
+        if (await initializeProjectComments(() => !unloaded && pathManager.canSaveSettingsNow())) {
           ProjectCommentsWindow.settingsChanged(plugin.app)
         }
       } catch (error) {

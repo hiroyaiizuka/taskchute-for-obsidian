@@ -1,8 +1,10 @@
-import { initializeProjectComments } from '@/features/project/services/initialProjectComments'
-import type { TaskChutePluginLike } from '@/types'
+import { createProjectCommentsInitializer } from '@/features/project/services/initialProjectComments'
 
 const post = '## Log\n- [[2026-12-18]]\n    - 💬 11:02 Ready'
 const task = '## Log\n- [[2026-12-18]]\n    - 11:00 Meeting\n        - 11:02 Ready'
+
+const cleanup: (() => void)[] = []
+afterEach(() => cleanup.splice(0).forEach(remove => remove()))
 
 function vault(notes: Record<string, string | Error>, folder = 'Projects') {
   const cachedRead = jest.fn(async ({ path }: { path: string }) => {
@@ -14,6 +16,10 @@ function vault(notes: Record<string, string | Error>, folder = 'Projects') {
   const saved: typeof settings[] = []
   const plugin = {
     settings,
+    registerDomEvent(target: Window, type: string, listener: EventListener, capture: boolean) {
+      target.addEventListener(type, listener, capture)
+      cleanup.push(() => target.removeEventListener(type, listener, capture))
+    },
     saveSettings: async () => { saved.push({ ...settings }) },
     pathManager: { getProjectFolderPath: () => folder },
     app: {
@@ -26,8 +32,9 @@ function vault(notes: Record<string, string | Error>, folder = 'Projects') {
           path === 'Projects/Instructions.md' ? { frontmatter: { taskchute_kind: 'project-instructions' } } : {},
       },
     },
-  } as unknown as TaskChutePluginLike
-  return { plugin, cachedRead, saved, start: () => initializeProjectComments(plugin, () => true) }
+  } as unknown as Parameters<typeof createProjectCommentsInitializer>[0]
+  const initialize = createProjectCommentsInitializer(plugin)
+  return { plugin, cachedRead, saved, start: () => initialize(() => true) }
 }
 
 test('only a project post counts, even when another project cannot be read', async () => {

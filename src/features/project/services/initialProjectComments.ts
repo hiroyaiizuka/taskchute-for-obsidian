@@ -1,3 +1,4 @@
+import type { Plugin } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
 import { ProjectBoardService } from '@/services/projects/ProjectBoardService'
 import { readProjectComments } from './projectNoteComments'
@@ -21,15 +22,23 @@ async function hasProjectComments(plugin: TaskChutePluginLike): Promise<boolean>
   return false
 }
 
-export async function initializeProjectComments(plugin: TaskChutePluginLike, canSave: () => boolean): Promise<boolean> {
-  const { settings } = plugin
-  if (settings.projectCommentsEnabled !== undefined) return false
-  const enabled = await hasProjectComments(plugin)
-  // The user may have changed the switch while a note was being read.
-  if (!canSave() || settings.projectCommentsEnabled !== undefined) return false
-  settings.projectCommentsEnabled = enabled
-  // The default can go out with the next regular save. A separate startup
-  // write here can still be in flight when Obsidian reloads the window.
-  if (enabled) await plugin.saveSettings()
-  return true
+/** Start watching before the folder check, which can itself outlast the window. */
+export function createProjectCommentsInitializer(plugin: TaskChutePluginLike & Pick<Plugin, 'registerDomEvent'>) {
+  let leaving = false
+  if (plugin.settings.projectCommentsEnabled === undefined) {
+    plugin.registerDomEvent(window, 'beforeunload', () => { leaving = true }, true)
+  }
+
+  return async (canSave: () => boolean): Promise<boolean> => {
+    const { settings } = plugin
+    if (settings.projectCommentsEnabled !== undefined) return false
+    const enabled = await hasProjectComments(plugin)
+    // The user may have changed the switch while a note was being read.
+    if (!canSave() || settings.projectCommentsEnabled !== undefined) return false
+    settings.projectCommentsEnabled = enabled
+    // A canceled close keeps the button usable and the next regular save includes
+    // the choice. A replacement window can rediscover the same posts itself.
+    if (enabled && !leaving) await plugin.saveSettings()
+    return true
+  }
 }
