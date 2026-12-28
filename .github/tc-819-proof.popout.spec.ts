@@ -132,10 +132,27 @@ test("the Bot terminal keeps drawing when its own window closes", async ({ obsid
   await page.keyboard.type("q")
   await page.waitForTimeout(500)
   await page.keyboard.type('test "$saved" = "$$" && echo SAME_$((400+19)) | tee ~/alive\n')
+  const began = Date.now()
+  const trace = async () => {
+    const state = await page.evaluate(([pluginId, runId]) => {
+      const plugin = window.app.plugins.plugins[pluginId] as {
+        aiTaskManager: { runs: Map<string, { terminalData: { chunks: string[] } }> }
+      }
+      const buffer = plugin.aiTaskManager.runs.get(runId)?.terminalData?.chunks.join("") ?? ""
+      return { visibility: document.visibilityState, focused: document.hasFocus(),
+        receivedProbe: buffer.includes("RESIZED-369"), receivedShell: buffer.includes("SAME_419") }
+    }, [PLUGIN_ID, id!])
+    log("reply", { ...state, elapsedMs: Date.now() - began, subscriptions: await subscriptions(),
+      drawn: (await moved.locator(".xterm-rows").innerText()).includes("SAME_419") })
+  }
   await page.waitForTimeout(1200)
   const alive = existsSync(home + "/alive") && readFileSync(home + "/alive", "utf8").trim() === "SAME_419"
   const drawn = (await moved.innerText()).includes("SAME_419")
   log("shell", { alive, drawn, ai: agent.starts().length, subscriptions: await subscriptions(), ...sample() })
+  await trace()
   await right.screenshot({ path: "evidence/main-final.png" })
+  await page.waitForTimeout(Math.max(0, 8000 - (Date.now() - began)))
+  await trace()
+  await right.screenshot({ path: "evidence/main-later.png" })
   expect({ alive, drawn, ai: agent.starts().length }).toEqual({ alive: true, drawn: true, ai: 0 })
 })

@@ -7,6 +7,7 @@ for edition in before after; do
   (cd "tmp/$edition" && npm run build)
   sha256sum "tmp/$edition/main.js" >> evidence/builds.txt
 done
+if [[ ${2:-} != popout ]]; then
 for check in typecheck lint review:obsidian; do
   if (cd tmp/after && npm run "$check"); then
     echo "$check passed" >> evidence/checks.txt
@@ -35,6 +36,7 @@ CHAT_TABS_TRY=middle,term,reload CHAT_TABS_KNOWN=none CHAT_TABS_LOG=1 run_jest u
 run_jest unit "$area"/{bot-empty-choice,terminal-view-adapter-xterm,bot-terminal,chat-tab-identity,ai-run-session-state-store,ai-task-manager-shell}.test.ts \
   "$area"/chat/{bot-chat-tabs,chat-view-drafts,chat-view-tabs,terminal-pane-xterm}.test.ts
 run_jest integration "$area"/{terminal-session-broker,terminal-session-broker-early-resize}.integration.test.ts
+fi
 
 # Use the repository installer and add the mock keychain before the first launch.
 node_modules/.bin/esbuild tests/e2e/obsidian/locate.ts --bundle --platform=node --outfile=tmp/locate.cjs
@@ -61,6 +63,11 @@ selected() {
   grep -E '^  [0-9]+ (passed|failed|skipped|did not run)' tmp/results.txt >> evidence/checks.txt || result=1
   grep -q "^  $count passed" tmp/results.txt || result=1
 }
+if [[ ${2:-} == popout ]]; then
+  export EDITION=after TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/after"
+  selected 1 specs/bots/tc-819-proof.popout.spec.ts
+  exit "$result"
+fi
 export EDITION=before TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/before"
 selected 1 specs/bots/chat-density.spec.ts
 selected 1 specs/bots/tc-819-proof.spec.ts -g 'compare the Bot plus'
