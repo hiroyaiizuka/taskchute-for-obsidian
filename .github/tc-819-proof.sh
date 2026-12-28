@@ -19,10 +19,13 @@ export EDITION=before TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/before"
 cmd=(npm run test:e2e -- "$spec" --reporter=list)
 list="$("${cmd[@]}" --list)"
 echo "$list" | tee evidence/cases.txt
-grep -Fxq "Total: 1 test in 1 file" <<< "$list"
-grep -F "bots/tc-819-proof.popout.spec.ts:" <<< "$list" | grep -Fq "› move to the right and wait for refresh before closing the popout"
+grep -Fxq "Total: 3 tests in 1 file" <<< "$list"
+for route in center right hidden; do
+  grep -Eq "bots/tc-819-proof[.]popout[.]spec[.]ts:[0-9]+:[0-9]+ › main terminal via tab menu ${route}$" <<< "$list"
+done
 status=0
 xvfb-run -a -s "-screen 0 1920x1080x24" "${cmd[@]}" --workers=1 --retries=0 > tmp/before.txt 2>&1 || status=$?
 echo "before exit=$status" > evidence/checks.txt
 grep -Eo '^  [0-9]+ (passed|failed|skipped|did not run)' tmp/before.txt | tee -a evidence/checks.txt
-test "$status" = 0 && grep -q '^  1 passed' tmp/before.txt
+grep -Eo 'main terminal via tab menu (center|right|hidden)|tc-819-proof[.]popout[.]spec[.]ts:[0-9]+:[0-9]+' tmp/before.txt >> evidence/checks.txt || true
+test "$status" = 0 && grep -q '^  3 passed' tmp/before.txt
