@@ -44,34 +44,39 @@ Check both ways to resume. Neither proves the other.
 - **Fresh start.** Reload the window or quit and reopen Obsidian. Only the files survive.
   Pending writes never finish. The replay uses `disk.restart()`.
 
-For each way to resume, try both orders. Interrupt the first save and report where you stopped it.
-Leave part of the proposal unsaved. Saving everything removes the proposal file. The list cannot
-offer the proposal while the conversation holds it. If the conversation is still open, end it first.
-Wait for the first writer to release the proposal. Before the next save, check which notes it
-created and read `.written.json`. If the first writer wrote nothing, mark the case as unverified.
+For each way to resume, save first from the conversation and then from the list of leftover
+proposals. Repeat in reverse order.
+
+1. Interrupt the first save while part of the proposal is still unsaved. Note where you stopped.
+   Read the task notes and `.written.json` from disk.
+2. Resume and save the rest from the list if you started in the conversation, or from the
+   conversation if you started in the list.
+   The list checks every 30 seconds but skips proposals that a conversation holds.
+   End that conversation before using the list.
+3. Reread the task notes and `.written.json` from disk. Each task needs one note and one entry.
+   Counting notes cannot reveal a missing entry. The record cannot reveal a second note.
 
 - **Conversation first.** The conversation creates all tasks without asking. By hand, you can
-  defer only edits to existing text. Press Escape to close the review. To stop between
-  tasks, use a temporary spec. Save what remains from the list. If the list offers nothing,
-  mark the case as unverified. If anything you saved is missing from the vault, report a failure.
-- **List first.** Leave one task unchecked when you save from the list. Reopen the conversation
-  and ask the AI to send the proposal again with one new task. If no new proposal file arrives,
-  mark the case as unverified. If it arrives but either the new task or the unchecked task
-  lacks a note, report a failure. Reopening alone skips the old proposal. Sending it unchanged
-  skips the unchecked task.
+  defer only edits to existing text. Press Escape in the review. To stop between two tasks,
+  use a temporary spec.
+- **List first.** Have the proposal arrive after the conversation ends. Leave one task unchecked
+  in the list. Reopen the conversation and ask the AI to resend the proposal with one new task.
+  Reopening alone skips the old proposal. Sending it unchanged skips the unchecked task.
 
-The replay selects all offered items. When it resends after an interruption, it sends the same
-proposal. It does not check that the conversation wrote anything after the list.
+Report one result for each of the four cases.
 
-After the second save in each case, count the task notes on disk and read back `.written.json`.
-Check for one note and one matching entry per task. Counting notes cannot tell you whether the
-record is complete. The record alone cannot reveal a second note. The restart replay counts
-repeated tasks but does not compare the final record. Check it separately.
+- **Pass.** The second save wrote what was left and step 3 holds.
+- **Known gap.** You stopped after the plugin created a task but before it recorded that task.
+  After a window reload or restart, the plugin offers or creates that task again. This is not
+  a pass. The conversation records tasks before the review opens. The list records them before
+  reporting its result. A later stop falls outside this gap even if the record is missing.
+- **Unverified.** You skipped the case, stopped before the first save wrote anything, let it
+  save everything, or got no proposal with a new task from the AI when the list went first.
+- **Failure.** Anything else, including when the list never offers what was left.
 
-Report all four cases separately. Mark any case you skipped as unverified. If a window reload
-or restart repeats a task that was not yet on record when you stopped, report the "Known gap"
-below. If the repeated task was already on record, report a failure.
-Never count that gap or a skipped case as a pass. A pass proves nothing under "Not covered".
+The replay selects all offered items. When it resends, it sends the same proposal. It does not
+check that the conversation wrote anything after the list. After a restart it does not compare
+the final record. A pass proves nothing under "Not covered".
 
 ## When it fails
 
