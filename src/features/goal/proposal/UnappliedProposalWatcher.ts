@@ -100,7 +100,10 @@ export function watchUnappliedProposals(plugin: ProposalHost): () => void {
       unverifiable = true
     }
     if (skip()) return
-    if (!unverifiable && remaining === 0) return
+    if (!unverifiable && remaining === 0) {
+      notified.set(path, text)
+      return
+    }
     const stillPresent = await adapter.exists(path)
     if (!stillPresent || skip()) return
     const message = unverifiable

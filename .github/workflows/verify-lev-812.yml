@@ -20,8 +20,8 @@ jobs:
       - name: Check source versions and install
         run: |
           set -euo pipefail
-          git diff --exit-code 4b0c18e24c304ca18425d6338e5763b182693cd3 HEAD -- . ':!.github/workflows/verify-lev-812.yml'
-          git log -1 --oneline 4b0c18e24c304ca18425d6338e5763b182693cd3
+          git diff --exit-code e98d14ba2d4fca12a81dffb0576afb3f81218269 HEAD -- . ':!.github/workflows/verify-lev-812.yml'
+          git log -1 --oneline e98d14ba2d4fca12a81dffb0576afb3f81218269
           git log -1 --oneline d4b5497707b1baca0027521d8e4e7c93fc990918
           npm ci --ignore-scripts
           sudo apt-get update -qq
