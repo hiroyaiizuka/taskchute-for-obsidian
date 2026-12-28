@@ -38,6 +38,14 @@ export default class Lev756Probe extends Plugin implements ProbeApi {
     return this.issues.rename(this.file(path), title)
   }
 
+  sections(path: string): Promise<Partial<Record<string, string>>> {
+    return this.issues.readSections(this.file(path))
+  }
+
+  writeReason(path: string, text: string, shown: string): Promise<void> {
+    return this.issues.writeSection(this.file(path), 'reason', text, 'なぜそう思うか', shown)
+  }
+
   outline(): string {
     const lines = (nodes: IssueNode[], indent: string): string[] =>
       nodes.flatMap(({ issue, children }) => [`${indent}${issue.path.slice(ISSUES.length + 1)}`, ...lines(children, `${indent}  `)])
@@ -54,6 +62,16 @@ export default class Lev756Probe extends Plugin implements ProbeApi {
     const node = this.issues.readTree().byPath.get(path)
     if (!node) throw new Error(`Not in the tree: ${path}`)
     this.backup = await this.issues.trash(subtree(node).map(({ issue }) => this.file(issue.path)), TASKS)
+  }
+
+  async linkAndTrash(task: string, path: string): Promise<{ cacheKnew: boolean }> {
+    const file = this.file(task)
+    await this.app.fileManager.processFrontMatter(file, (fields: Record<string, unknown>) => {
+      fields.issue = `[[${this.file(path).basename}]]`
+    })
+    const cacheKnew = this.app.metadataCache.getFileCache(file)?.frontmatter?.issue !== undefined
+    await this.trash(path)
+    return { cacheKnew }
   }
 
   async restore(): Promise<{ files: string[]; missingTasks: string[] }> {

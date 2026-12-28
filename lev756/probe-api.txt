@@ -15,11 +15,17 @@ export interface ProbeApi {
   read(path: string): ProbeNote
   setAim(path: string, aim: number): Promise<void>
   rename(path: string, title: string): Promise<void>
+  /** The text of each section, by its key. */
+  sections(path: string): Promise<Partial<Record<string, string>>>
+  /** Saves "why we think so" as a screen does, that had shown `shown`. */
+  writeReason(path: string, text: string, shown: string): Promise<void>
   /** The tree by the metadata cache: a file name on each line, two spaces for each level. */
   outline(): string
   move(source: string, target: string, position: "before" | "after" | "inside"): Promise<void>
   /** Trashes the note with everything under it, and keeps the backup for `restore`. */
   trash(path: string): Promise<void>
+  /** Links a task to the note and trashes the note at once. Whether Obsidian's cache knew of the link by then. */
+  linkAndTrash(task: string, path: string): Promise<{ cacheKnew: boolean }>
   /** Restores the last trash; called again, it gets the same backup. */
   restore(): Promise<{ files: string[]; missingTasks: string[] }>
 }

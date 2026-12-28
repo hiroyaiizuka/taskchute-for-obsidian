@@ -6,7 +6,7 @@
 import fs from "node:fs"
 import { stripVTControlCharacters } from "node:util"
 
-const TESTS = 13
+const TESTS = 16
 const COMPARISON = "LEV-756 the notes on disk, character for character"
 
 const testsOf = (suite) => [

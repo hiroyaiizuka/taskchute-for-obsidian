@@ -116,6 +116,13 @@ const NOTES: Record<string, string> = {
   [OTHER_TASK]: taskNote(OTHER),
 }
 
+/** A fresh vault would ask at each rename; "always" is what create-goal.spec.ts sets too. */
+async function alwaysUpdateLinks(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    ;(window.app.vault as unknown as { setConfig(key: string, value: unknown): void }).setConfig("alwaysUpdateLinks", true)
+  })
+}
+
 /** Puts those notes there. Returns each text as it is on disk. */
 async function startWithNotes(page: Page, vaultDir: string): Promise<Record<string, string>> {
   await createNotes(page, NOTES)
@@ -181,12 +188,30 @@ test("writing one field leaves unknown fields, an unknown status, the date and t
   await expect.poll(() => call(page, "read", file)).toMatchObject({ due: "2027-01-15", aim: 40 })
 })
 
+test("a section with subheadings, tags and rules saved twice keeps its form, and so does the rest of the note", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  const file = hypothesis("朝なら、続く")
+  const reason = "朝は静か\n\n### 補足\n\n#朝活\n\n前\n\n---\n\n後\n\n-"
+  const noteWith = (text: string) =>
+    note(
+      ["# なぜそう思うか", "issue_type: hypothesis", "status: testing", "measure: 続いた日数 # 日", "due: 2027-01-15"],
+      `前書き\n\n## なぜそう思うか\n\n${text}\n\n## 知らない見出し\n\n| a | b |\n\n## 学び\n\n夜はだめ\n`,
+    )
+  await createNotes(page, { [file]: noteWith(reason) })
+  expect(await call(page, "sections", file)).toEqual({ reason, plan: "", learning: "夜はだめ" })
+
+  const once = reason.replace("静か", "静かだ")
+  await call(page, "writeReason", file, once, reason)
+  expectSameTexts(vaultDir, { [file]: noteWith(once) })
+  const twice = `${once}\n\n## 上の段`
+  await call(page, "writeReason", file, twice, once)
+  expectSameTexts(vaultDir, { [file]: noteWith(`${once}\n\n\\## 上の段`) })
+  expect(await call(page, "sections", file)).toEqual({ reason: twice, plan: "", learning: "夜はだめ" })
+})
+
 test("renaming an issue points the notes under it at the new name, and the tree keeps its shape", async ({ obsidian }) => {
   const { page, vaultDir } = obsidian
-  // A fresh vault would ask whether to update links; "always" is what create-goal.spec.ts sets too.
-  await page.evaluate(() => {
-    ;(window.app.vault as unknown as { setConfig(key: string, value: unknown): void }).setConfig("alwaysUpdateLinks", true)
-  })
+  await alwaysUpdateLinks(page)
   const before = await startWithNotes(page, vaultDir)
 
   await call(page, "rename", TOP, "申し込みは、なぜ増えない？")
@@ -274,6 +299,41 @@ test("a task linked to another issue after the trash keeps that link", async ({ 
 
   await call(page, "restore")
   expectSameTexts(vaultDir, { ...before, [LOW_TASK]: linkedByHand })
+})
+
+test("a hypothesis restored after its issue was renamed is under it by the new name", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  await alwaysUpdateLinks(page)
+  const before = await startWithNotes(page, vaultDir)
+  await call(page, "trash", LOW)
+  await expectTree(page, TREE[0], TREE[1], TREE[3], TREE[4])
+
+  await call(page, "rename", MIDDLE, "講座の事は、届いているのか")
+  const renamed = question("講座の事は、届いているのか")
+  await expectTree(page, TREE[0], "  Issue - 講座の事は、届いているのか.md", TREE[3], TREE[4])
+  await call(page, "restore")
+
+  const { [MIDDLE]: middle, ...others } = before
+  expectSameTexts(vaultDir, { ...others, [renamed]: middle, [LOW]: before[LOW].replace(link(MIDDLE), link(renamed)) })
+  await expectTree(page, TREE[0], "  Issue - 講座の事は、届いているのか.md", TREE[2], TREE[3], TREE[4])
+})
+
+test("a task linked just before its hypothesis is trashed loses the link too, and gets it back", async ({ obsidian }, testInfo) => {
+  const { page, vaultDir } = obsidian
+  await startWithNotes(page, vaultDir)
+  const file = task("いま結び付けた仕事")
+  await createNotes(page, { [file]: note(["tags:", "  - task"], "メモ\n") })
+  const before = textsOf(vaultDir, [file, LOW, LOW_TASK])
+
+  const { cacheKnew } = await call(page, "linkAndTrash", file, LOW)
+  // When the cache knew already, this run says nothing about a cache that lags.
+  testInfo.annotations.push({ type: "the cache knew of the link", description: String(cacheKnew) })
+  console.log(`CACHE KNEW OF THE LINK: ${cacheKnew}`)
+  expect(issueFiles(vaultDir)).toEqual([TOP, MIDDLE, SIDE, OTHER].sort())
+  expectSameTexts(vaultDir, { [file]: before[file], [LOW_TASK]: before[LOW_TASK].replace(`issue: ${link(LOW)}\n`, "") })
+
+  await call(page, "restore")
+  expectSameTexts(vaultDir, { ...before, [file]: before[file].replace("  - task\n", `  - task\nissue: ${link(LOW)}\n`) })
 })
 
 test("restoring twice at once, and once more, gives each note once", async ({ obsidian }) => {
