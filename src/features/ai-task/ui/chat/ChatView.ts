@@ -184,6 +184,7 @@ export class ChatView extends ItemView {
   private manager: AiTaskManager | undefined
   private unwatchManager: (() => void) | null = null
   private unwatchConversation: (() => void) | null = null
+  private unwatchQueue?: () => void
   private drawTimer: number | undefined
   private listTimer: number | undefined
   /** The next draw of the list reads the agents' files again. */
@@ -1215,12 +1216,8 @@ export class ChatView extends ItemView {
         if (tab.conversation) conversation.takeQueue(tab.conversation)
         tab.conversation = conversation
       }
-      const unwatch = conversation.onChange(() => this.scheduleDraw())
-      const unwatchQueue = held?.onChange(() => this.scheduleDraw())
-      this.unwatchConversation = () => {
-        unwatch()
-        unwatchQueue?.()
-      }
+      this.unwatchConversation = conversation.onChange(() => this.scheduleDraw())
+      this.unwatchQueue = held?.onChange(() => this.scheduleDraw())
       this.shown = shown
       this.openTabs?.show(this.chatIdOf(this.shownRecord(), conversation))
       this.buildChat(conversation)
@@ -1261,6 +1258,8 @@ export class ChatView extends ItemView {
     if (this.chatTab && isGone && this.conversation?.isBlank) this.chatTab.sessionId = undefined
     this.unwatchConversation?.()
     this.unwatchConversation = null
+    this.unwatchQueue?.()
+    this.unwatchQueue = undefined
     if (this.screen) {
       this.screen.composer.destroy()
       this.removeChild(this.screen.messages)
@@ -1605,6 +1604,12 @@ export class ChatView extends ItemView {
     if (keepQueue) {
       if (tab.conversation?.phase.kind === 'ended') conversation.takeQueue(tab.conversation)
       tab.conversation = conversation
+      if (tab === this.chatTab && this.screen) {
+        this.unwatchQueue?.()
+        this.unwatchQueue = conversation.onChange(() => this.scheduleDraw())
+        // The same IDs in a different queue need new button handlers.
+        this.screen.queueEl.dataset['drawn'] = ''
+      }
     }
     if (conversation.isBlank) tab.sessionId = undefined
     if (!draft && !this.openTabs) notifyNotSent(tab)

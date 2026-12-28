@@ -414,12 +414,12 @@ describe('messages to a past chat are each in one place, in their order, whateve
   })
 })
 
-async function stopFromSecondPane(): Promise<void> {
+async function stopFromSecondPane(whileStarting = false): Promise<void> {
   const first = pane.view
   await pane.open()
   await pane.openPast('A')
   await pane.send('next')
-  await pane.send('later')
+  if (!whileStarting) await pane.send('later')
   await pane.close()
   pane.view = first
   pane.isOpen = true
@@ -447,6 +447,35 @@ test.each(['A', 'B'])('a second stop while showing %s keeps the first unsent mes
   expect(pane.view.contentEl.querySelector('.ai-chat__queued-label')?.textContent).toBe('Not sent')
   expect(pane.given).toEqual(['next'])
   expect(jest.mocked(Notice).mock.calls).toEqual([[expect.stringContaining('was not sent. It is still there')]])
+})
+
+test.each(['Edit', 'Remove'])('%s redraws the queue left by the other pane without switching tabs', async (action) => {
+  await pane.openPast('A')
+  await pane.send('first')
+  await pane.stop('A')
+  await stopFromSecondPane()
+  const { contentEl } = pane.view
+  expect(contentEl.querySelector('.ai-chat__queued-text')?.textContent).toBe('later')
+  contentEl.querySelector<HTMLElement>(`.ai-chat__queue [aria-label="${action}"]`)?.click()
+  await settle(500)
+  expect(pane.input.value).toBe(action === 'Edit' ? 'later' : '')
+  expect(contentEl.querySelector('.ai-chat__queued-text')).toBeNull()
+  expect(pane.given).toEqual(['first', 'next'])
+})
+
+test('Edit follows a held message when it moves to the same position in a new queue', async () => {
+  await pane.openPast('A')
+  await pane.send('first')
+  await pane.send('earlier')
+  await pane.stop('A')
+  pane.waits.hold('up')
+  await stopFromSecondPane(true)
+  expect(pane.input.value).toBe('next')
+  pane.view.contentEl.querySelector<HTMLElement>('.ai-chat__queue [aria-label="Edit"]')?.click()
+  await settle(500)
+  expect(pane.input.value).toBe('earlier\nnext')
+  expect(pane.view.contentEl.querySelector('.ai-chat__queued-text')).toBeNull()
+  expect(pane.given).toEqual(['first'])
 })
 
 test('two stops from different right panes keep both queues in order in the remaining tab', async () => {
