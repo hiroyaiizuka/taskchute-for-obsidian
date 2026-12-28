@@ -1,0 +1,42 @@
+--- a/src/services/PathService.ts
++++ b/src/services/PathService.ts
+@@ -17,6 +17,22 @@
+
+   constructor(plugin: PluginWithTaskChuteSettings) {
+     this.plugin = plugin;
++    if (typeof window === 'undefined' || !plugin.registerDomEvent) return;
++
++    // A reload can tear down this window while the folder check is awaiting I/O.
++    // Leave the names dirty. The next window can discover them from the vault.
++    plugin.registerDomEvent(window, 'beforeunload', () => { this.leaving = true; }, true);
++    // A canceled close may not fire pageshow. Resume on real input in this
++    // window too, never on a timer that might run before pagehide.
++    const resume = () => {
++      if (!this.leaving || this.disposed) return;
++      this.leaving = false;
++      if (this.unsavedFolderNames) this.scheduleFlush();
++    };
++    const onInput = (event: Event) => { if (event.isTrusted) resume(); };
++    plugin.registerDomEvent(window, 'pageshow', resume);
++    plugin.registerDomEvent(window, 'pointerdown', onInput, true);
++    plugin.registerDomEvent(window, 'keydown', onInput, true);
+   }
+
+   static GROUP = 'TaskChute' as const;
+@@ -105,6 +121,7 @@
+   }
+
+   private disposed = false;
++  private leaving = false;
+
+   /**
+    * Stops a pending save (plugin unload). The names stay in the settings
+@@ -121,7 +138,7 @@
+   /** Saves the names decided since the last call, if any and if it is safe to write now. */
+   async flushRememberedFolderNames(): Promise<void> {
+     if (this.disposed || !this.unsavedFolderNames || !this.plugin.saveSettings) return;
+-    if (!this.canSaveSettingsNow()) return;
++    if (this.leaving || !this.canSaveSettingsNow()) return;
+     this.unsavedFolderNames = false;
+     try {
+       await this.plugin.saveSettings();

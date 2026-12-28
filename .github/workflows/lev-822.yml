@@ -1,11 +1,11 @@
-name: LEV-822 zero-byte settings recovery
+name: LEV-822 folder save during reload
 on:
   push:
     branches: [verify/lev-822-project-comments]
 permissions:
   contents: read
 jobs:
-  recovery:
+  guard:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -16,34 +16,42 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-      - name: Check the fixed revisions and apply only the five recovery files in runner temp
+      - run: npm ci --no-audit --no-fund
+      - name: Build the fixed PR revision and an isolated prototype
         shell: bash
         run: |
           set -euo pipefail
-          base=ff1a6d3ddbf0794729691d677420ff97ce2a4886
           project=5b1b3230a9d7f3f1929da1bbd33902c07a81676e
-          recovery=100ff933e2263d93b446d7bb662cdf961562bf3a
-          test "$(git rev-parse refs/remotes/origin/hiroyaiizuka/lev-715-restore-settings)" = "$recovery"
           test "$(git rev-parse refs/remotes/origin/hiroyaiizuka/lev-822-project-comments)" = "$project"
-          test "$(git merge-base "$project" "$recovery")" = "$base"
           git diff --exit-code "$project" HEAD -- . ':(exclude).github'
-          paths=(src/app/bootstrap.ts src/i18n/locales/en.ts src/i18n/locales/ja.ts src/main.ts src/services/SettingsFile.ts)
-          git diff --binary --no-ext-diff "$base" "$recovery" -- "${paths[@]}" > "$RUNNER_TEMP/recovery.patch"
-          test "$(grep -c '^diff --git ' "$RUNNER_TEMP/recovery.patch")" = 5
-          mkdir "$RUNNER_TEMP/candidate"
-          git archive "$project" | tar -x -C "$RUNNER_TEMP/candidate"
-          cd "$RUNNER_TEMP/candidate"
-          git apply --check --verbose "$RUNNER_TEMP/recovery.patch"
-          git apply --verbose "$RUNNER_TEMP/recovery.patch"
-          git apply --reverse --check "$RUNNER_TEMP/recovery.patch"
-      - run: npm ci --no-audit --no-fund
-      - name: Build the disposable candidate
-        run: |
-          ln -s "$PWD/node_modules" "$RUNNER_TEMP/candidate/node_modules"
-          (cd "$RUNNER_TEMP/candidate" && npm run build)
-          cp .github/lev822.recovery.ts tests/e2e/specs/projects/lev822.recovery.spec.ts
-          mkdir evidence
-      - name: Check exactly two injected cases once
+          mkdir -p tmp evidence
+          cc -std=gnu11 -Wall -Wextra -O2 .github/lev822.observe.c -o tmp/lev822-observe
+          node --check .github/lev822.guard.trace.js
+          patch="$PWD/.github/lev822.guard.patch"
+          test "$(git apply --numstat "$patch" | cut -f3)" = src/services/PathService.ts
+          for version in before after; do
+            dir="$RUNNER_TEMP/$version"
+            mkdir "$dir"
+            git archive "$project" | tar -x -C "$dir"
+            if [[ "$version" = after ]]; then
+              (cd "$dir" && git apply --check "$patch" && git apply "$patch" && git apply --reverse --check "$patch")
+            fi
+            ln -s "$PWD/node_modules" "$dir/node_modules"
+            (cd "$dir" && npm run build)
+            for mode in held natural plain; do
+              out="$dir-$mode"
+              mkdir "$out"
+              cp "$dir"/{main.js,manifest.json,styles.css} "$out"
+              if [[ "$mode" = held ]]; then
+                printf '\n;globalThis.lev822Control = true\n' >> "$out/main.js"
+              fi
+              if [[ "$mode" != plain ]]; then
+                cat .github/lev822.guard.trace.js >> "$out/main.js"
+              fi
+            done
+          done
+          cp .github/lev822.guard.e2e.ts tests/e2e/specs/projects/lev822.guard.spec.ts
+      - name: Six single attempts in separate vaults
         shell: bash
         env:
           TZ: Asia/Tokyo
@@ -56,18 +64,21 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           export HOME="$(mktemp -d)"
           export USERPROFILE="$HOME"
-          export TASKCHUTE_E2E_PLUGIN_DIR="$RUNNER_TEMP/candidate"
+          export LEV822_CANDIDATES="$RUNNER_TEMP"
           node -e 'const h = require("os").homedir(); if(h !== process.env.HOME || h === process.argv[1] || process.platform !== "linux") process.exit(1)' "$real_home"
-          args=(specs/projects/lev822.recovery.spec.ts -g "zero-byte startup" --workers=1 --retries=0 --reporter=list)
+          args=(specs/projects/lev822.guard.spec.ts -g "folder exit" --workers=1 --retries=0 --reporter=list)
           list="$(nice -n 15 npm run test:e2e -- "${args[@]}" --list)"
           echo "$list"
-          grep -q '^Total: 2 tests in 1 file' <<< "$list"
-          grep -q 'zero-byte startup copy' <<< "$list"
-          grep -q 'zero-byte startup neither' <<< "$list"
+          grep -q '^Total: 6 tests in 1 file' <<< "$list"
+          for version in before after; do
+            for mode in held natural plain; do
+              grep -q "folder exit $version-$mode" <<< "$list"
+            done
+          done
           xvfb-run -a -s "-screen 0 1600x1000x24" nice -n 15 npm run test:e2e -- "${args[@]}"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: lev822-recovery
+          name: lev822-guard
           path: evidence/
           retention-days: 7
