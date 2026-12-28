@@ -1,5 +1,5 @@
 diff --git a/src/features/ai-task/chat/ChatConversation.ts b/src/features/ai-task/chat/ChatConversation.ts
-index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac728d9156 100644
+index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..4086c880b67774d686ccec583df4718a402523f6 100644
 --- a/src/features/ai-task/chat/ChatConversation.ts
 +++ b/src/features/ai-task/chat/ChatConversation.ts
 @@ -32,13 +32,24 @@ import { choicesOf, missingSettings, nextSetting, type ChatLaunchSettings, type
@@ -64,7 +64,50 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
    private modeUnconfirmed = false
    /** Answers of the questions that are open, by the item that shows them. */
    private readonly questions = new Map<number, (outcome: RequestPermissionOutcome) => void>()
-@@ -294,7 +314,7 @@ export class ChatConversation {
+@@ -186,10 +206,12 @@ export class ChatConversation {
+   private replay: ChatTranscript | null = null
+   /** Only the agent can tell what was said: what is on screen is of before. */
+   private isOutdated = false
++  private historyKnown = false
+   /** What `deps.shown` was read from has not been looked at again. */
+   private owesRecheck = true
+   /** Bumped when the agent is started or left, so that what an earlier one still does is dropped. */
+   private generation = 0
++  private modeSelection = 0
+   /** The reply that is being written, for the log. */
+   private replyText = ''
+   private wantedSettings: ChatLaunchSettings
+@@ -237,7 +259,7 @@ export class ChatConversation {
+   /** What the user can choose: not the mode, where it may only answer. */
+   get options(): readonly SessionConfigOption[] {
+     if (this.deps.isReplyOnly) return this.options_.filter(({ category }) => category !== 'mode')
+-    // The picker suppresses a repeat of the displayed value while the requested mode is being applied.
++    // Show the latest choice while the requested mode is being applied.
+     const restoring = this.phase_.kind === 'opening' || this.phase_.kind === 'interrupted' ||
+       this.phase_.kind === 'setup' || this.phase_.kind === 'signIn'
+     const mode = this.changingMode?.value ?? (restoring ? this.openingSettings.mode : undefined)
+@@ -252,6 +274,20 @@ export class ChatConversation {
+     })
+   }
+ 
++  /** The composer can still show the previous value until its next draw. */
++  checkModeSelection(drawn: SessionConfigOption): (value: string) => boolean {
++    const { generation, modeSelection } = this
++    return (value) => {
++      if (this.ended || this.generation !== generation) return false
++      const mode = this.options.find((entry) => entry.category === 'mode' && entry.id === drawn.id)
++      if (mode?.type !== 'select' || mode === MANUAL_MODE_OPTION || !choicesOf(mode).some((choice) => choice.value === value)) return false
++      if (mode.currentValue === value) return false
++      if (modeSelection === this.modeSelection && mode.currentValue === drawn.currentValue) return true
++      // A stale menu can restore a restriction, but cannot replace a newer restriction.
++      return this.canRetryMode(value) && !this.canRetryMode(mode.currentValue)
++    }
++  }
++
+   /** Whether it waits for the user: a question, a sign-in, or something to install. */
+   get needsUser(): boolean {
+     return this.questions.size > 0 || this.phase_.kind === 'signIn' || this.phase_.kind === 'setup' || this.phase_.kind === 'interrupted'
+@@ -294,7 +330,7 @@ export class ChatConversation {
    send(draft: ChatDraft): void {
      if (this.ended || (draft.text.trim().length === 0 && draft.attachments.length === 0)) return
      this.deps.onUsed?.()
@@ -73,7 +116,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
        this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++, isHeld: true }]
        this.changed()
        return
-@@ -313,6 +333,7 @@ export class ChatConversation {
+@@ -313,6 +349,7 @@ export class ChatConversation {
      if (this.phase_.kind === 'idle' && this.changingMode) this.changingMode.sendFrom ??= this.nextDraftId
      if (this.phase_.kind === 'idle' && this.changingModel) this.changingModel.sendFrom ??= this.nextDraftId
      this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++, isHeld: false }]
@@ -81,7 +124,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
      this.changed()
    }
  
-@@ -333,6 +354,10 @@ export class ChatConversation {
+@@ -333,6 +370,10 @@ export class ChatConversation {
    sendQueued(): void {
      this.deps.onUsed?.()
      if (this.phase_.kind !== 'idle' || !this.client || this.modeUnconfirmed) return
@@ -92,7 +135,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
      this.queue_ = this.queue_.map((draft) => ({ ...draft, isHeld: false }))
      this.sendNext()
    }
-@@ -348,15 +373,23 @@ export class ChatConversation {
+@@ -348,15 +389,23 @@ export class ChatConversation {
        return
      }
      this.queue_ = this.queue_.filter((queued) => queued !== next)
@@ -118,7 +161,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
      return this.left
    }
  
-@@ -381,6 +414,7 @@ export class ChatConversation {
+@@ -381,6 +430,7 @@ export class ChatConversation {
  
    /** What waits now was written for the reply that is stopped. */
    private holdQueue(): void {
@@ -126,20 +169,22 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
      this.steered.isHeld = true
      this.queue_ = this.queue_.map((draft) => ({ ...draft, isHeld: true }))
      this.changed()
-@@ -389,7 +423,11 @@ export class ChatConversation {
+@@ -389,7 +439,13 @@ export class ChatConversation {
    /** Takes over what waits in the conversation that this one goes on from. */
    takeQueue(from: ChatConversation): void {
      if (from === this || from.queue_.length === 0) return
 -    this.queue_ = [...from.queue_.map((draft) => ({ ...draft, id: this.nextDraftId++, isHeld: true })), ...this.queue_]
 +    const sameSession = this.sessionId_ !== undefined && from.sessionId === this.sessionId_ && from.host === this.host
 +    const taken = from.queue_.map((draft) => ({
-+      ...draft, id: this.nextDraftId++, isHeld: true, transferred: sameSession ? draft.shown : undefined,
++      ...draft, id: this.nextDraftId++, isHeld: true,
++      shown: sameSession ? draft.shown : undefined, transferred: sameSession ? draft.shown : undefined,
 +    }))
 +    this.queue_ = [...taken, ...this.queue_]
++    this.checkTransferredDrafts()
      from.queue_ = []
      from.changed()
      this.changed()
-@@ -412,9 +450,15 @@ export class ChatConversation {
+@@ -412,9 +468,15 @@ export class ChatConversation {
      this.changed()
      let taken: boolean | undefined
      try {
@@ -157,7 +202,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
        })
      } catch (error) {
        if (this.client === client) this.addError(error)
-@@ -508,15 +552,15 @@ export class ChatConversation {
+@@ -508,15 +570,15 @@ export class ChatConversation {
    }
  
    private async setOtherOption(client: AcpClient, id: string, value: string): Promise<void> {
@@ -177,7 +222,14 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
      try {
        await request
      } finally {
-@@ -533,43 +577,25 @@ export class ChatConversation {
+@@ -527,49 +589,32 @@ export class ChatConversation {
+   async setOption(id: string, value: string): Promise<void> {
+     const option = this.options_.find((candidate) => candidate.id === id)
+     if (option === MANUAL_MODE_OPTION || (option?.category === 'mode' && this.deps.isReplyOnly)) return
++    if (option?.category === 'mode') this.modeSelection++
+     const client = this.client
+     // Sign-in requested by a prompt can still have a live session accepting settings.
+     const signingInWithSession = this.phase_.kind === 'signIn' && this.phase_.state !== 'checking' && client?.currentSessionId
      if (option?.category === 'mode' && this.phase_.kind !== 'idle' && this.phase_.kind !== 'working' && !signingInWithSession) {
        if (this.ended) return
        // A model may still be loading. Replace the old choice before restoration can send it.
@@ -236,7 +288,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
      }
      try {
        if (client) await this.setOtherOption(client, id, value)
-@@ -584,7 +610,57 @@ export class ChatConversation {
+@@ -584,7 +629,57 @@ export class ChatConversation {
      this.changed()
    }
  
@@ -295,7 +347,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
      const { value } = pick
      let repeat = false
      for (const [index, report] of pick.reports.entries()) {
-@@ -596,20 +672,26 @@ export class ChatConversation {
+@@ -596,20 +691,26 @@ export class ChatConversation {
      if (this.client !== client) return
      const actual = this.options_.find((item) => item.id === id)
      const selected = actual?.currentValue === value && choicesOf(actual).some((choice) => choice.value === value)
@@ -326,7 +378,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
        return
      }
      const confirmed = !pick.conflict && selected
-@@ -618,7 +700,10 @@ export class ChatConversation {
+@@ -618,7 +719,10 @@ export class ChatConversation {
      if (confirmed && (this.changingMode === pick || !superseded)) {
        this.wantedSettings.mode = value
        this.openingMode = undefined
@@ -338,7 +390,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
      } else if (this.openingMode === pick && value === 'plan' && this.wantedSettings.mode === 'default') {
        // A newer Manual notification superseded the Plan response.
        this.openingMode = undefined
-@@ -673,7 +758,7 @@ export class ChatConversation {
+@@ -673,7 +777,7 @@ export class ChatConversation {
      if (this.phase_.kind !== 'interrupted') return
      this.deps.onUsed?.()
      if (this.wasCutOff && !this.modeUnconfirmed) {
@@ -347,7 +399,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
        this.show(this.unsent)
        this.wasCutOff = false
      }
-@@ -716,7 +801,8 @@ export class ChatConversation {
+@@ -716,7 +820,8 @@ export class ChatConversation {
        } while (current() && this.modelPending)
      } catch (error) {
        if (!current()) return
@@ -357,7 +409,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
        if (error instanceof AcpAuthRequiredError) {
          this.askSignIn(error, checkingSignIn)
        } else if (error instanceof AcpRequestError && this.client?.isRunning) {
-@@ -733,9 +819,14 @@ export class ChatConversation {
+@@ -733,9 +838,14 @@ export class ChatConversation {
      if (!current()) return
      void this.readQuota()
      const first = this.unsent
@@ -375,22 +427,35 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
      }
      if (this.unsent) void this.run(this.unsent)
      else {
-@@ -811,6 +902,14 @@ export class ChatConversation {
+@@ -811,6 +921,10 @@ export class ChatConversation {
        if (replay) {
          this.transcript = replay
          this.isOutdated = false
-+        // History has no draft IDs. Restore only lines known to be absent, before adding new sends.
-+        if (replayed && this.queue_.some((draft) => draft.transferred)) {
-+          const history = new Set(replay.items.flatMap((item) => item.kind === 'user' ? [item.text] : []))
-+          this.queue_ = this.queue_.map((draft) => {
-+            if (!draft.transferred || draft.attachments.length || history.has(draft.text)) return draft
-+            return { ...draft, shown: undefined }
-+          })
-+        }
++      }
++      this.historyKnown = known || replayed
++      this.checkTransferredDrafts()
++      if (replay) {
          if (!replayed) this.addNotice('notReplayed')
          if (this.unsent) this.place(this.unsent)
          this.changed()
-@@ -843,6 +942,10 @@ export class ChatConversation {
+@@ -825,6 +939,16 @@ export class ChatConversation {
+     }
+   }
+ 
++  /** History has no draft IDs. Restore only lines known to be absent. */
++  private checkTransferredDrafts(): void {
++    if (!this.historyKnown || !this.queue_.some((draft) => draft.transferred)) return
++    const history = new Set(this.items.flatMap((item) => item.kind === 'user' ? [item.text] : []))
++    this.queue_ = this.queue_.map((draft) => {
++      if (!draft.transferred || draft.attachments.length || history.has(draft.text)) return draft
++      return { ...draft, shown: undefined }
++    })
++  }
++
+   private async recheckShown(): Promise<void> {
+     if (!this.owesRecheck) return
+     this.owesRecheck = false
+@@ -843,6 +967,10 @@ export class ChatConversation {
      return value === agent.replyOnly?.mode || (value === agent.modes?.manual && this.wantedSettings.mode !== agent.replyOnly?.mode)
    }
  
@@ -401,7 +466,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
    private get openingSettings(): ChatLaunchSettings {
      return this.openingMode ? { ...this.wantedSettings, mode: this.openingMode.value } : this.wantedSettings
    }
-@@ -883,6 +986,24 @@ export class ChatConversation {
+@@ -883,6 +1011,32 @@ export class ChatConversation {
      }
    }
  
@@ -419,6 +484,14 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
 +      .catch((error: unknown) => ({ error }))
 +    const refused = await pick.result
 +    if (this.client !== client || pick !== this.openingMode) return false
++    if (refused && (refused.error instanceof AcpExitError || refused.error instanceof AcpAuthRequiredError)) {
++      // Keep the restriction for the next connection, but require a resend for this attempt.
++      this.modeUnconfirmed = true
++      this.openingMode = { value: pick.value, explicit: pick.explicit }
++      if (this.unsent) this.deferShown(this.unsent, true)
++      this.holdQueue()
++      throw refused.error
++    }
 +    if (refused) this.addError(refused.error)
 +    return !refused && confirmed && reports.length === modes.length
 +  }
@@ -426,7 +499,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
    private async applySettings(opening: boolean): Promise<void> {
      const { client } = this
      if (!client) return
-@@ -912,10 +1033,15 @@ export class ChatConversation {
+@@ -912,10 +1066,15 @@ export class ChatConversation {
        tried.add(next.category)
        if (next.category === 'mode' && this.openingMode?.result) break
        try {
@@ -443,7 +516,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
        }
        // A later pick needs a fresh pass, even for a category already tried.
        if (this.modelPending) return
-@@ -933,6 +1059,18 @@ export class ChatConversation {
+@@ -933,6 +1092,18 @@ export class ChatConversation {
        if (this.client !== client) return
        if (pick !== this.openingMode) continue
        if (failure) throw failure.error
@@ -462,7 +535,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
        const mode = client.configOptions.find((option) => option.category === 'mode')
        if (mode === MANUAL_MODE_OPTION || mode?.currentValue !== pick.value) {
          this.addNotice({ missing: 'mode' })
-@@ -941,6 +1079,7 @@ export class ChatConversation {
+@@ -941,6 +1112,7 @@ export class ChatConversation {
          this.setPhase({ kind: 'interrupted', message: '' })
          return
        }
@@ -470,7 +543,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
        missing.delete('mode')
        this.wantedSettings.mode = pick.value
        this.openingMode = undefined
-@@ -956,6 +1095,7 @@ export class ChatConversation {
+@@ -956,6 +1128,7 @@ export class ChatConversation {
  
    private askSignIn(error: AcpAuthRequiredError, stillSignedOut: boolean): void {
      this.given = null
@@ -478,7 +551,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
      this.setPhase({
        kind: 'signIn',
        methods: error.methods,
-@@ -1017,6 +1157,12 @@ export class ChatConversation {
+@@ -1017,6 +1190,12 @@ export class ChatConversation {
        const prompt = await this.toPrompt(draft, client)
        const instructions = owed ? await this.deps.instructions?.() : undefined
        if (this.client !== client) return
@@ -491,7 +564,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
        if (owed) {
          // After the user's words, which the agents name the conversation after.
          if (instructions) prompt.push({ type: 'text', text: unseen(instructions) })
-@@ -1049,6 +1195,7 @@ export class ChatConversation {
+@@ -1049,6 +1228,7 @@ export class ChatConversation {
      // Some agents answer that nobody is signed in instead of failing.
      if (await this.saysSignedOut(client)) {
        if (this.client !== client) return
@@ -499,7 +572,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
        this.transcript.takeLastReply()
        this.replyText = ''
        this.askSignIn(new AcpAuthRequiredError('', client.signInMethods), false)
-@@ -1192,6 +1339,8 @@ export class ChatConversation {
+@@ -1192,6 +1372,8 @@ export class ChatConversation {
    private leaveClient(): void {
      this.generation += 1
      this.settingReports.clear()
@@ -508,7 +581,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
      const { client } = this
      this.client = null
      if (this.changingMode || this.changingModel) {
-@@ -1202,7 +1351,8 @@ export class ChatConversation {
+@@ -1202,7 +1384,8 @@ export class ChatConversation {
      if (client && !this.deps.isReplyOnly) {
        // A new connection must confirm the restriction even if the old one already did.
        const value = [this.openingMode?.value, this.wantedSettings.mode].find((mode) => mode && this.canRetryMode(mode))
@@ -518,7 +591,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
      }
      client?.stop()
    }
-@@ -1211,6 +1361,11 @@ export class ChatConversation {
+@@ -1211,6 +1394,11 @@ export class ChatConversation {
      this.transcript.add({ kind: 'user', text: draft.text, attachments: draft.attachments })
    }
  
@@ -530,8 +603,77 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..7c4c88aba4da5eeb928d9770680bc2ac
    private show(draft: ChatDraft): void {
      this.place(draft)
      this.deps.onEvent?.({ kind: 'user-text', text: draft.text })
+diff --git a/src/features/ai-task/ui/chat/ChatComposer.ts b/src/features/ai-task/ui/chat/ChatComposer.ts
+index 853505a49de2dd4eb6e662c8a3767a26f2e8e016..7b42c3898b3fad0ec4af23c74a69786eb78a354b 100644
+--- a/src/features/ai-task/ui/chat/ChatComposer.ts
++++ b/src/features/ai-task/ui/chat/ChatComposer.ts
+@@ -39,6 +39,7 @@ export class ChatComposer {
+   private readonly resizing: ResizeObserver
+   private attachments: ChatAttachment[] = []
+   private drawnMode = ''
++  private destroyed = false
+ 
+   constructor(
+     parent: HTMLElement,
+@@ -118,6 +119,7 @@ export class ChatComposer {
+   }
+ 
+   destroy(): void {
++    this.destroyed = true
+     this.modelPicker.close()
+     this.resizing.disconnect()
+   }
+@@ -128,6 +130,7 @@ export class ChatComposer {
+ 
+   /** Goes on with another conversation; what is being written stays. */
+   setOptions(options: ChatComposerOptions): void {
++    if (this.options.conversation !== options.conversation) this.drawnMode = ''
+     this.options = options
+     this.render()
+   }
+@@ -289,7 +292,11 @@ export class ChatComposer {
+         return { value: choice.value, name, short: t('aiChat.mode', 'Mode: {name}', { name }) }
+       }),
+       value: String(mode.currentValue),
+-      onPick: (value) => void this.options.conversation.setOption(mode.id, value),
++      checkSelection: () => {
++        const changed = conversation.checkModeSelection(mode)
++        return (value) => !this.destroyed && this.options.conversation === conversation && changed(value)
++      },
++      onPick: (value) => void conversation.setOption(mode.id, value),
+     })
+   }
+ }
+diff --git a/src/features/ai-task/ui/chat/chatPicker.ts b/src/features/ai-task/ui/chat/chatPicker.ts
+index 71f08f15b581101dd55796626281ace63983a867..4b0d6ee37a520767d6a566de745919619ee992c5 100644
+--- a/src/features/ai-task/ui/chat/chatPicker.ts
++++ b/src/features/ai-task/ui/chat/chatPicker.ts
+@@ -15,6 +15,8 @@ export interface PickerOptions {
+   value: string
+   /** Why it cannot be changed now. */
+   locked?: string
++  /** Capture the menu's context at open and compare against the live choice on click. */
++  checkSelection?(): (value: string) => boolean
+   onPick(value: string): void
+ }
+ 
+@@ -36,12 +38,13 @@ export function chatPicker(parent: HTMLElement, options: PickerOptions): HTMLBut
+   button.setAttr('aria-haspopup', 'menu')
+   button.addEventListener('click', () => {
+     const menu = new Menu()
++    const changed = options.checkSelection?.() ?? ((candidate: string) => candidate !== value)
+     for (const choice of choices) {
+       menu.addItem((item) => {
+         item.setTitle(choice.name).setChecked(choice.value === value)
+         if (choice.icon) item.setIcon(choice.icon)
+         item.onClick(() => {
+-          if (choice.value !== value) options.onPick(choice.value)
++          if (changed(choice.value)) options.onPick(choice.value)
+         })
+       })
+     }
 diff --git a/tests/features/ai-task/chat/new-chat-auto-mode.test.ts b/tests/features/ai-task/chat/new-chat-auto-mode.test.ts
-index a6c12bd25f510d30872308bcd71792b965e075d2..8a8d43b9bbb7ac69e7fe6cd91f6602f3c60de814 100644
+index a6c12bd25f510d30872308bcd71792b965e075d2..a3d1ff42e2834ed439a8308dae5c3623861ab4f5 100644
 --- a/tests/features/ai-task/chat/new-chat-auto-mode.test.ts
 +++ b/tests/features/ai-task/chat/new-chat-auto-mode.test.ts
 @@ -95,12 +95,15 @@ function initialOptionsFor(host: AiTaskHost): SessionConfigOption[] | undefined
@@ -558,7 +700,15 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..8a8d43b9bbb7ac69e7fe6cd91f6602f3
    requireSignIn = false
    holdNextConfig = false
    delayNextMode = false
-@@ -196,6 +200,16 @@ class FakeAcpPeer {
+@@ -124,6 +128,7 @@ class FakeAcpPeer {
+   releaseConfig!: () => void
+   releaseOpening!: () => void
+   rejectNextConfig = false
++  requireConfigSignIn = false
+   releaseRejection!: () => void
+ 
+   get mode() {
+@@ -196,6 +201,16 @@ class FakeAcpPeer {
          case 'session/load':
            this.opened.push(method)
            this.meta = params._meta
@@ -575,7 +725,22 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..8a8d43b9bbb7ac69e7fe6cd91f6602f3
            if (method === 'session/new' ? this.config.startInAuto : this.config.loadInAuto) {
              const mode = this.options?.find((option) => option.category === 'mode')
              if (mode?.type === 'select') mode.currentValue = 'auto'
-@@ -243,6 +257,7 @@ class FakeAcpPeer {
+@@ -206,7 +221,13 @@ class FakeAcpPeer {
+           this.setConfigCalls.push({ configId, value })
+           if (this.rejectNextConfig) {
+             this.rejectNextConfig = false
+-            this.releaseRejection = () => this.send({ id, error: { code: -32602, message: 'Mode refused' } })
++            this.releaseRejection = () => {
++              if (this.requireConfigSignIn && this.config.signIn) {
++                this.config.signIn.ready = false
++                return this.send({ id, error: { code: -32000, message: 'Authentication required' } })
++              }
++              this.send({ id, error: { code: -32602, message: 'Mode refused' } })
++            }
+             return
+           }
+           const option = this.options?.find((entry) => entry.id === configId)
+@@ -243,6 +264,7 @@ class FakeAcpPeer {
              this.config.signIn.ready = false
              return this.send({ id, error: { code: -32000, message: 'Authentication required' } })
            }
@@ -583,7 +748,7 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..8a8d43b9bbb7ac69e7fe6cd91f6602f3
            if (!this.config.askPermissionOnPrompt) return this.reply()
            return this.send({ id: 500, method: 'session/request_permission', params: {
              sessionId: 'session', toolCall: { toolCallId: 'tool-1', title: 'Edit notes.md' },
-@@ -285,6 +300,7 @@ function createRealAcpHarness(peerConfig: AcpPeerOptions = {}) {
+@@ -285,6 +307,7 @@ function createRealAcpHarness(peerConfig: AcpPeerOptions = {}) {
          execCapture: async () => ({ code: 0, stdout: '22.22.1\n', stderr: '', timedOut: false }),
          spawnProcess: () => {
            const peer = new FakeAcpPeer(options.host, peers.length ? peerConfig : { ...peerConfig, holdReopen: undefined })
@@ -591,7 +756,7 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..8a8d43b9bbb7ac69e7fe6cd91f6602f3
            peers.push(peer)
            return peer.handle
          },
-@@ -830,6 +846,180 @@ describe('conflicting permission reports', () => {
+@@ -830,6 +853,192 @@ describe('conflicting permission reports', () => {
    })
  })
  
@@ -727,7 +892,7 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..8a8d43b9bbb7ac69e7fe6cd91f6602f3
 +  expect(peers[1].successfulPrompts).toBe(2)
 +})
 +
-+test.each([false, true])('records a transferred resend in the new run once (in history=%s)', async (replayed) => {
++test.each(['replay', 'replay with original', 'viewed', 'viewed with original', 'late transfer'])('records a transferred resend in the new run once (%s)', async (route) => {
 +  const config = { signIn: { ready: true }, replyText: 'Reply', askPermissionOnPrompt: false, history: ['History'] }
 +  const { chat, peer, peers } = await openChat('claude', 'right sidebar + menu', config)
 +  const { manager } = harnesses[0]
@@ -745,9 +910,21 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..8a8d43b9bbb7ac69e7fe6cd91f6602f3
 +  await chat.setOption('mode', 'default')
 +  manager.stopRun(source.id)
 +  await settle()
-+  if (replayed) config.history.push(draft.text)
++  if (route.endsWith('with original')) config.history.push(draft.text)
++  if (route.startsWith('viewed')) {
++    const session = { host: 'claude' as const, sessionId: 'session', cwd: '/tmp/quiet' }
++    manager.viewConversation(session, {
++      session: { ...session, id: session.sessionId, path: '/tmp/history' }, version: '1',
++      items: config.history.flatMap((text, i) => [
++        { kind: 'user' as const, id: 2 * i, text, attachments: [] },
++        { kind: 'reply' as const, id: 2 * i + 1, text: 'Reply' },
++      ]),
++    })
++    jest.spyOn(manager.getSessionHistory()!.history, 'recordVersion').mockResolvedValue('1')
++  }
 +  const run = await manager.resumeAgentSession({ host: 'claude', sessionId: 'session', cwd: '/tmp/quiet', name: 'Resume' })
 +  const dest = manager.getConversation(run.id)!
++  if (route === 'late transfer') await settle()
 +  dest.takeQueue(chat)
 +  dest.send({ ...draft, text: 'New' })
 +  await settle()
@@ -772,7 +949,67 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..8a8d43b9bbb7ac69e7fe6cd91f6602f3
  describe('simultaneous model and permission changes', () => {
    const draft = { text: 'Both', attachments: [] }
    const prompt = (text: string) => ({ mode: 'default', prompt: [{ type: 'text', text }] })
-@@ -941,6 +1131,182 @@ describe('live permission change', () => {
+@@ -937,10 +1146,250 @@ describe('simultaneous model and permission changes', () => {
+   })
+ })
+ 
++test('a blank task transfers the held first instruction to a new session as a separate send', async () => {
++  const { device, manager, peers } = setup({ signIn: { ready: true }, expireFirstPrompt: true })
++  const file = taskFile('TaskChute/Task/Example.md')
++  device.frontmatter.set(file.path, { ai_task: true, ai_task_host: 'claude', ai_task_args: '--permission-mode auto' })
++  const source = await manager.startRun(file, { mode: 'chat' })
++  const chat = manager.getConversation(source.id)!
++  await settle()
++  if (chat.phase.kind !== 'signIn') throw new Error('Expected sign-in')
++  await leaveModeUnconfirmed(chat, peers[0])
++  await chat.signIn(chat.phase.methods[0])
++  await settle()
++  manager.stopRun(source.id)
++  await settle()
++  expect(chat.sessionId).toBeUndefined()
++  const run = await manager.startRun(file, { mode: 'chat' })
++  const dest = manager.getConversation(run.id)!
++  dest.takeQueue(chat)
++  await settle()
++  expect(dest.queue).toMatchObject([{ text: 'Do the thing', isHeld: true }])
++  expect(peers.map((p) => p.successfulPrompts)).toEqual([0, 0, 1])
++  dest.sendQueued()
++  await settle()
++  expect(peers[2].successfulPrompts).toBe(2)
++  expect(dest.items.filter((item) => item.kind === 'user' && item.text === 'Do the thing')).toHaveLength(2)
++  expect(run.events.filter((event) => event.kind === 'user-text' && event.text === 'Do the thing')).toHaveLength(2)
++})
++
++test.each(['conversation', 'connection', 'choices', 'stricter selection'])('a stale mode menu cannot grant Bypass after changing %s', async (change) => {
++  const opened = await openChat('claude', 'right sidebar + menu', { askPermissionOnPrompt: false })
++  const { view, chat, peer, peers } = opened
++  chat.send({ text: 'First', attachments: [] })
++  await drawPickers(view)
++  openModePicker(view)
++  const bypass = mockMenu.get('Bypass permissions')!
++  if (change === 'conversation') view.openNew({ host: 'claude' })
++  if (change === 'connection') await reconnect(opened)
++  if (change === 'choices') peer.offerMode()
++  if (change === 'stricter selection') await chat.setOption('mode', 'default')
++  await drawPickers(view)
++  bypass()
++  await settle()
++  expect(peers.flatMap((p) => p.setConfigCalls).map((call) => call.value)).not.toContain('bypassPermissions')
++})
++
++test('a stale menu cannot replace a newer Plan restriction with Manual', async () => {
++  const { view, chat, peer } = await openChat('claude', 'right sidebar + menu', { askPermissionOnPrompt: false })
++  openModePicker(view)
++  const manual = mockMenu.get('Manual')!
++  await chat.setOption('mode', 'plan')
++  manual()
++  chat.send({ text: 'After Plan', attachments: [] })
++  await settle()
++  expect(peer.setConfigCalls.map(({ value }) => value)).toEqual(['auto', 'plan'])
++  expect(peer.prompts).toEqual([{ mode: 'plan', prompt: [{ type: 'text', text: 'After Plan' }] }])
++})
++
+ describe('live permission change', () => {
    const draft = { text: 'Wait for Manual', attachments: [] }
    const prompt = { mode: 'default', prompt: [{ type: 'text', text: draft.text }] }
  
@@ -811,7 +1048,11 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..8a8d43b9bbb7ac69e7fe6cd91f6602f3
 +    expect(peer.prompts).toEqual([prompt])
 +  })
 +
-+  test.each(['Manual first', 'Bypass first', 'recheck refused', 'pick Plan during recheck', 'disconnect during recheck'])(
++  test.each([
++    'Manual first', 'Bypass first', 'before redraw', 'menu opened before redraw',
++    'recheck refused', 'pick Plan during recheck', 'disconnect during recheck',
++    'before redraw: recheck refused', 'before redraw: pick Plan during recheck', 'before redraw: disconnect during recheck',
++  ])(
 +    'waits for both mode requests and verifies the restriction (%s)', async (order) => {
 +      const { chat, peer, peers, view } = await openChat('claude', 'right sidebar + menu', { askPermissionOnPrompt: false })
 +      await chat.setOption('mode', 'default')
@@ -822,12 +1063,16 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..8a8d43b9bbb7ac69e7fe6cd91f6602f3
 +      await drawPickers(view)
 +      peer.delayNextMode = true
 +      pickMode(view, 'Bypass permissions')
-+      await drawPickers(view)
++      if (!order.includes('redraw')) await drawPickers(view)
 +      const bypass = peer.applyMode
 +      peer.delayNextMode = true
-+      pickMode(view, 'Manual')
++      openModePicker(view)
++      const select = mockMenu.get('Manual')!
++      if (order === 'menu opened before redraw') await drawPickers(view)
++      select()
 +      chat.send(draft)
 +      const manual = peer.applyMode
++      expect(peer.setConfigCalls.at(-1)?.value).toBe('default')
 +      const apply = (change: () => void) => {
 +        change()
 +        return peer.releaseConfig
@@ -840,14 +1085,14 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..8a8d43b9bbb7ac69e7fe6cd91f6602f3
 +      chat.sendQueued()
 +      await settle()
 +      expect(peer.prompts).toEqual([])
-+      peer.rejectNextConfig = order === 'recheck refused'
++      peer.rejectNextConfig = order.endsWith('recheck refused')
 +      peer.holdNextConfig = !peer.rejectNextConfig
 +      late()
 +      await settle()
 +      expect(peer.prompts).toEqual([])
 +      expect(peer.setConfigCalls.slice(-2).map(({ value }) => value)).toEqual(['default', 'default'])
 +      const recheck = peer.releaseConfig
-+      if (order === 'recheck refused') {
++      if (order.endsWith('recheck refused')) {
 +        peer.releaseRejection()
 +        await drawPickers(view)
 +        expect(pickerLabels(view)).toContain('Mode: Unconfirmed — select again')
@@ -857,7 +1102,7 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..8a8d43b9bbb7ac69e7fe6cd91f6602f3
 +        expect(peer.prompts).toEqual([])
 +        return
 +      }
-+      if (order === 'disconnect during recheck') {
++      if (order.endsWith('disconnect during recheck')) {
 +        peer.disconnect()
 +        await settle()
 +        chat.goOn('Continue')
@@ -868,7 +1113,7 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..8a8d43b9bbb7ac69e7fe6cd91f6602f3
 +        expect(chat.queue.map(({ isHeld }) => isHeld)).toEqual([true, true])
 +        return
 +      }
-+      const plan = order === 'pick Plan during recheck'
++      const plan = order.endsWith('pick Plan during recheck')
 +      if (plan) await chat.setOption('mode', 'plan')
 +      expect(peer.prompts).toEqual([])
 +      recheck()
@@ -955,7 +1200,7 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..8a8d43b9bbb7ac69e7fe6cd91f6602f3
    test.each(['old first', 'new first'])('only the last selection can release the message (%s)', async (order) => {
      const { chat, peer } = await openChat('claude')
      peer.holdNextConfig = true
-@@ -960,8 +1326,8 @@ describe('live permission change', () => {
+@@ -960,8 +1409,8 @@ describe('live permission change', () => {
      peer.releaseConfig()
      await newer
      await settle()
@@ -965,10 +1210,51 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..8a8d43b9bbb7ac69e7fe6cd91f6602f3
        plan()
        await older
      }
-@@ -1495,6 +1861,37 @@ test.each(['model first', 'mode first'])('waits for Manual during model restorat
+@@ -1495,6 +1944,78 @@ test.each(['model first', 'mode first'])('waits for Manual during model restorat
    expect(next.setConfigCalls).toEqual([{ configId: 'model', value: 'opus' }, { configId: 'mode', value: 'default' }])
  })
  
++test.each(['exit', 'auth'])('keeps the initial instruction held through a failed restriction recheck (%s)', async (failure) => {
++  const config: AcpPeerOptions = {
++    signIn: { ready: true }, startInAuto: true, firstConfig: 'hold', modeByModel: { opus: 'auto' },
++  }
++  const { device, manager, peers } = setup(config)
++  const file = taskFile('TaskChute/Task/Example.md')
++  device.frontmatter.set(file.path, { ai_task: true, ai_task_host: 'claude', ai_task_args: '--model opus --permission-mode auto' })
++  const run = await manager.startRun(file, { mode: 'chat' })
++  const chat = manager.getConversation(run.id)!
++  await settle()
++  const peer = peers[0]
++  await chat.setOption('mode', 'default')
++  chat.send({ text: 'Waiting', attachments: [] })
++  peer.rejectNextConfig = true
++  peer.requireConfigSignIn = failure === 'auth'
++  peer.releaseConfig()
++  await settle()
++  expect(peer.setConfigCalls.map(({ value }) => value)).toEqual(['opus', 'default', 'default'])
++  if (failure === 'exit') peer.disconnect()
++  else peer.releaseRejection()
++  await settle()
++  expect(peer.prompts).toEqual([])
++  expect(chat.phase.kind).toBe(failure === 'exit' ? 'interrupted' : 'signIn')
++  config.firstConfig = undefined
++  if (chat.phase.kind === 'signIn') await chat.signIn(chat.phase.methods[0])
++  else chat.goOn('Continue')
++  await settle()
++  if (failure === 'exit') peer.releaseRejection()
++  await settle()
++  expect(chat.phase.kind).toBe('idle')
++  expect(peers[1].mode).toBe('default')
++  expect(peers[1].prompts).toEqual([])
++  expect(chat.queue.map((entry) => entry.isHeld)).toEqual([true, true])
++  chat.send({ text: 'Fresh', attachments: [] })
++  await settle()
++  expect(peers[1].successfulPrompts).toBe(1)
++  chat.sendQueued()
++  await settle()
++  expect(peers[1].prompts).toEqual(['Fresh', 'Do the thing', 'Waiting'].map((text) => ({ mode: 'default', prompt: [{ type: 'text', text }] })))
++})
++
 +test.each(['confirmed', 'refused'])('rechecks Manual after a conflicting model restore (%s)', async (outcome) => {
 +  const { chat, peer, peers } = await openChat('claude', 'right sidebar + menu', {
 +    holdReopen: 'session/load', loadInAuto: true, modeByModel: { opus: 'auto' },

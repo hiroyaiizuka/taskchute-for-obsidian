@@ -335,7 +335,7 @@ function holdClaudeResponses(home: string) {
   const send = "const send = (message) =>"
   expect(source.split(send)).toHaveLength(2)
   const wire = `
-const trace = (...parts) => record({ method: "proof", params: { parts } })
+const trace = (...parts) => record({ method: "proof", params: { parts, at: Date.now() } })
 const send = message => {
   if (message.method === "session/update") trace("notification", message.params.update.sessionUpdate)
   if (message.method === "session/request_permission") trace("permission", message.params.toolCall.title)
@@ -388,6 +388,12 @@ const transmit = (message) =>`
     if (manual === 1) await hold("apply-new")
     if (manual === 2) {
       await hold("recheck")
+      if (flag("auth-recheck")) {
+        fs.writeFileSync(path.join(path.dirname(CONFIG), "expired"), "1")
+        trace("auth", "recheck", mode.currentValue)
+        send({ id, error: { code: -32000, message: "Authentication required" } })
+        return
+      }
       if (flag("drop-recheck")) {
         trace("disconnect", mode.currentValue)
         process.exit(1)
@@ -507,6 +513,13 @@ const transmit = (message) =>`
     const reported = result.configOptions?.find(option => option.id === "mode")?.currentValue
     trace("response", method, reported || "", setting, mode.currentValue)
     send({ id, result })
+    if (method === "session/prompt" && flag("advance-plan") && mode.currentValue === "auto") {
+      await hold("advance")
+      mode.currentValue = "plan"
+      trace("applied", "notification", mode.currentValue)
+      send({ method: "session/update", params: { sessionId: params.sessionId,
+        update: { sessionUpdate: "config_option_update", configOptions: config } } })
+    }
     if (method === "session/prompt" && flag("cut-idle") && !flag("retry")) {
       await hold("idle")
       trace("disconnect", mode.currentValue)
@@ -545,6 +558,9 @@ for (const scenario of candidate ? [
   "s1-model-task-manual", "s1-model-task-model", "s1-model-plus-manual", "s1-model-plus-model",
   "s1-model-restore-manual", "s1-model-restore-model", "s1-model-restore-refused",
   "s2-login", "s2-load", "s3-transfer",
+  "early-fast", "early-fast-bypass", "early-stale", "early-painted", "guard-plan",
+  "t1-task", "t2-past",
+  ...["task", "plus", "restore"].flatMap(route => ["exit", "auth", "deny"].map(reason => "t3-" + route + "-" + reason)),
 ] : ["parent-manual"]) {
   test("Claude " + scenario, async ({ obsidian: { page }, home }) => {
     const file = join(process.env.EVIDENCE!, "timing-" + scenario)
@@ -561,14 +577,18 @@ for (const scenario of candidate ? [
     const recovery = scenario.startsWith("p1-") || edits
     const offlinePick = scenario === "r2-bypass-offline"
     const conflict = scenario.startsWith("q2-") || offlinePick
-    const live = scenario.startsWith("r1-live-")
+    const early = scenario.startsWith("early-")
+    const live = scenario.startsWith("r1-live-") || early
     const auth = scenario.startsWith("r3-")
     const rejectedPlan = scenario.startsWith("s1-refusal-")
-    const overlap = scenario.startsWith("s1-model-")
-    const recovering = scenario.startsWith("s1-model-restore-")
+    const t3 = scenario.startsWith("t3-")
+    const overlap = scenario.startsWith("s1-model-") || t3
+    const recovering = scenario.startsWith("s1-model-restore-") || scenario.startsWith("t3-restore-")
     const retryOpening = scenario.startsWith("s2-")
-    const transfer = scenario === "s3-transfer"
-    const task = scenario === "r3-task" || scenario.startsWith("s1-model-task-")
+    const blank = scenario === "t1-task"
+    const past = scenario === "t2-past"
+    const transfer = scenario === "s3-transfer" || blank || past
+    const task = scenario === "r3-task" || scenario.startsWith("s1-model-task-") || blank || scenario.startsWith("t3-task-")
     const continuing = scenario === "r3-continue"
     const steer = scenario === "r1-steer"
     const lookup = scenario === "q3-lookup"
@@ -577,7 +597,7 @@ for (const scenario of candidate ? [
     const agent = writeFakeAgent(home!, { steers: steer, turns:
       steer ? [[reply("Working."), "until-stopped", reply("Done.")]]
       : continuing || scenario === "r1-restore" ? [[], [reply("Done.")]]
-      : auth || live || /^s[123]-/.test(scenario) ? [[reply("Done.")]]
+      : auth || live || /^s[123]-/.test(scenario) || transfer || t3 || scenario === "guard-plan" ? [[reply("Done.")]]
       : loginPlan ? [[{ ask: "Review after reconnect" }, reply("Review complete.")]]
       : scenario.startsWith("p2-") ? [[reply("First ready.")], [reply("Second ready.")]]
       : conflict ? [[reply("Fresh ready.")], [reply("First ready.")], [reply("Second ready.")]]
@@ -596,11 +616,11 @@ for (const scenario of candidate ? [
       flag("new-auto")
       flag("overlap")
     }
-    if (loginPlan || auth || transfer) {
+    if (loginPlan || auth || transfer || scenario.endsWith("-auth") && t3) {
       flag("mock-login")
       flag("expire-later")
     }
-    if (auth) {
+    if (auth || blank) {
       flag("count-auth")
       if (!continuing) flag("expire-prompt")
       if (scenario === "r3-unknown") flag("unknown-delivery")
@@ -1084,6 +1104,37 @@ for (const scenario of candidate ? [
       if (!third) await finishWrites()
       if (overlap || check) await held("recheck")
       await checkpoint("before-resolution", initial)
+      if (t3) {
+        const exit = scenario.endsWith("-exit")
+        const expired = scenario.endsWith("-auth")
+        flag(exit ? "drop-recheck" : expired ? "auth-recheck" : "deny-recheck")
+        flag("release-recheck")
+        if (exit || expired) await expect.poll(phase).toBe(exit ? "interrupted" : "choosing")
+        else await expect(picker).toHaveText("Mode: Unconfirmed — select again")
+        const pending = task ? ["Draft it.", "Waiting"] : ["Waiting"]
+        await checkpoint("failed-recheck", initial, true)
+        flag("retry")
+        if (exit) await resume()
+        else if (expired) await login()
+        else await pick("Manual")
+        await expect.poll(phase).toBe("idle")
+        await expect(picker).toHaveText("Mode: Manual")
+        await expect(queued).toHaveText(pending)
+        await checkpoint("recovered", initial, true)
+        await send(pane, "Fresh")
+        await expect.poll(() => agent.messages()).toEqual([...initial, "Fresh"])
+        await expect.poll(phase).toBe("idle")
+        await expect(queued).toHaveText(pending)
+        await checkpoint("before-explicit-resend", [...initial, "Fresh"])
+        await sendHeld.click()
+        await expect(queued).toHaveCount(0)
+        await expect.poll(phase).toBe("idle")
+        await checkpoint("resent", [...initial, "Fresh", ...pending], true)
+        expect(events().filter(([t]) => t === "prompt").slice(initial.length))
+          .toEqual(["Fresh", ...pending].map(body => ["prompt", "default", body]))
+        expect(agent.chosen("mode").slice(initial.length).every(value => value === "default")).toBe(true)
+        return
+      }
       if (rejectedPlan) {
         if (!check) expect(events().some(([t, name]) => t === "holding" && name === "recheck")).toBe(false)
         await pick("Plan")
@@ -1138,6 +1189,92 @@ for (const scenario of candidate ? [
       expect(agent.chosen("mode").filter(value => value === "bypassPermissions")).toHaveLength(rejectedPlan ? 1 : 0)
       await checkpoint("resent", [...initial, "New", "Waiting", "Fresh"], true)
     }
+    async function watchPicker() {
+      return picker.evaluateHandle(original => {
+        const rows: unknown[] = []
+        const current = () => Array.from(document.querySelectorAll(".mod-right-split .ai-chat__picker"))
+          .find(el => el.textContent?.startsWith("Mode: "))
+        let last = current()
+        let label = last?.textContent
+        const note = (event: string, target?: string) => rows.push({
+          event, at: Date.now(), target, label: current()?.textContent, original: current() === original,
+        })
+        note("start")
+        const listener = (e: Event) => {
+          if (!e.isTrusted || !(e.target instanceof Element)) return
+          const el = e.target.closest(".ai-chat__picker, .menu-item")
+          if (el) note(e.type, el.querySelector(".menu-item-title")?.textContent ?? el.textContent ?? "")
+        }
+        const observer = new MutationObserver(() => {
+          const now = current()
+          if (last !== now || label !== now?.textContent) note("render")
+          last = now
+          label = now?.textContent
+        })
+        observer.observe(document.body, { childList: true, subtree: true, characterData: true })
+        document.addEventListener("pointerdown", listener, true)
+        document.addEventListener("click", listener, true)
+        return () => {
+          observer.disconnect()
+          document.removeEventListener("pointerdown", listener, true)
+          document.removeEventListener("click", listener, true)
+          return rows
+        }
+      })
+    }
+    async function checkOldMenu() {
+      await expect.poll(phase).toBe("idle")
+      flag("advance-plan")
+      await send(pane, "Check the outline")
+      await held("advance")
+      await expect.poll(phase).toBe("idle")
+      const log = await watchPicker()
+      await picker.click()
+      const option = page.locator(".menu .menu-item-title").filter({ hasText: "Bypass permissions" })
+      await expect(option).toBeVisible()
+      flag("release-advance")
+      await expect(picker).toHaveText("Mode: Plan")
+      await option.click()
+      snapshots.push({ stage: "old menu", rows: await log.evaluate(stop => stop()) })
+      await send(pane, "Fresh")
+      await expect.poll(phase).toBe("idle")
+      await checkpoint("after-old-menu", ["Check the outline", "Fresh"], true)
+      expect(agent.chosen("mode")).toEqual(["auto"])
+      expect(events().filter(([kind]) => kind === "prompt").at(-1)).toEqual(["prompt", "plan", "Fresh"])
+    }
+    async function quickSelection() {
+      await expect(picker).toHaveText("Mode: Manual")
+      const log = await watchPicker()
+      const title = page.locator(".menu .menu-item-title")
+      const manual = title.filter({ hasText: /^Manual$/ })
+      const bypass = title.filter({ hasText: /^Bypass permissions$/ })
+      await picker.click()
+      await expect(bypass).toBeVisible()
+      const point = async (loc: Locator) => {
+        const box = (await loc.boundingBox())!
+        return [box.x + Math.min(20, box.width / 2), box.y + box.height / 2] as const
+      }
+      const button = await point(picker)
+      const option = await point(manual)
+      const first = await point(bypass)
+      try {
+        // Use real pointer input. Record the observed targets and redraw instead of assuming timing.
+        await page.mouse.click(...first)
+        if (scenario === "early-painted") await expect(picker).toHaveText("Mode: Bypass permissions")
+        await page.mouse.click(...button)
+        if (scenario.startsWith("early-fast")) await page.mouse.click(...option)
+        else {
+          await expect(picker).toHaveText("Mode: Bypass permissions")
+          await manual.click()
+        }
+        await held("apply-old")
+        await held("apply-new")
+        await expect(picker).toHaveText("Mode: Manual")
+        await checkpoint("selection", [], true)
+      } finally {
+        snapshots.push({ stage: "pointer", rows: await log.evaluate(stop => stop()) })
+      }
+    }
     async function checkLiveWrites() {
       const prior = "Check the outline"
       const resend = pane.locator(".ai-chat__queue-send").getByRole("button", { name: "Send now" })
@@ -1157,11 +1294,14 @@ for (const scenario of candidate ? [
       await release("refusal")
       await expect(pane.locator(".ai-chat__queued-label")).toHaveText("Not sent")
       flag("live")
-      await pick("Bypass permissions")
-      await held("apply-old")
-      await expect(picker).toHaveText("Mode: Bypass permissions")
-      await pick("Manual")
-      await held("apply-new")
+      if (early) await quickSelection()
+      else {
+        await pick("Bypass permissions")
+        await held("apply-old")
+        await expect(picker).toHaveText("Mode: Bypass permissions")
+        await pick("Manual")
+        await held("apply-new")
+      }
       await expect(picker).toHaveText("Mode: Manual")
       await send(pane, "Waiting")
       await expect(queued).toHaveText([prior, "Waiting"])
@@ -1224,6 +1364,7 @@ for (const scenario of candidate ? [
       await expect(queued).toHaveCount(0)
       expect(events().filter(([kind]) => kind === "prompt")).toEqual(expected.map(body => ["prompt", plan ? "plan" : "default", body]))
       expect(agent.chosen("mode").filter(x => x === "bypassPermissions")).toHaveLength(1)
+      if (early) await checkpoint("after-resend", expected, true)
     }
     async function checkRestore() {
       await expect.poll(phase).toBe("idle")
@@ -1339,6 +1480,17 @@ for (const scenario of candidate ? [
     }
     async function checkTransfer() {
       const body = "Draft it."
+      if (past) {
+        const first = agent.received().find(e => e.method === "session/prompt")!.params.sessionId
+        expect(first).toMatch(/^[a-f0-9-]{36}$/)
+        const history = join(home!, ".claude", "projects", "e2e", first + ".jsonl")
+        const { cwd } = JSON.parse(readFileSync(history, "utf8").split("\n")[0])
+        writeFileSync(history, [
+          { type: "user", uuid: "a", parentUuid: null, cwd, message: { role: "user", content: "Check the outline" } },
+          { type: "assistant", uuid: "b", parentUuid: "a", cwd, message: { id: "m1", role: "assistant", content: [{ type: "text", text: "Known reply." }] } },
+          { type: "ai-title", aiTitle: "Fake conversation" },
+        ].map(row => JSON.stringify(row)).join("\n") + "\n")
+      }
       const source = await page.evaluate(id => {
         const manager = (window.app.plugins.plugins[id] as { aiTaskManager: {
           getRuns(): { id: string; events: { kind: string; text?: string }[] }[]
@@ -1351,34 +1503,46 @@ for (const scenario of candidate ? [
       }, PLUGIN_ID)
       await expect.poll(phase).toBe("ended")
       const offset = events().length
+      if (past) {
+        await pane.locator(".ai-chat__back").click()
+        await page.locator(".ai-chat__row:visible").click()
+        await expect(replies).toHaveText("Known reply.")
+        await checkpoint("known-history", ["Check the outline", body], true)
+      }
       await send(pane, "New")
-      await expect.poll(() => agent.messages()).toEqual(["Check the outline", body, "New"])
+      await expect.poll(() => agent.messages()).toEqual(blank ? [body, body, "New"] : ["Check the outline", body, "New"])
       await expect.poll(phase).toBe("idle")
       await expect(queued).toHaveText([body])
-      await expect(picker).toHaveText("Mode: Manual")
+      await expect(picker).toHaveText(blank ? "Mode: Auto" : "Mode: Manual")
       await mark("after simulated manager stop and UI resume")
       await pane.screenshot({ path: file + "-transferred.png" })
-      await sendHeld.click()
-      await expect(queued).toHaveCount(0)
-      await expect.poll(phase).toBe("idle")
       const displayed = pane.locator(".ai-chat__user-text").filter({ hasText: /^Draft it\.$/ })
-      await expect(displayed).toHaveCount(1)
-      const recorded = await page.evaluate(([id, source]) => {
+      const recorded = () => page.evaluate(([id, source]) => {
         const manager = (window.app.plugins.plugins[id] as { aiTaskManager: {
           getRuns(): { id: string; events: { kind: string; text?: string }[] }[]
         } }).aiTaskManager
         return manager.getRuns().filter(r => r.id !== source).flatMap(r => r.events)
           .filter(e => e.kind === "user-text" && e.text === "Draft it.").length
       }, [PLUGIN_ID, source])
+      const previous = { displayed: await displayed.count(), recorded: await recorded() }
+      snapshots.push({ stage: "before explicit resend", ...previous })
+      if (blank || past) expect(previous).toEqual({ displayed: Number(blank), recorded: Number(blank) })
+      await sendHeld.click()
+      await expect(queued).toHaveCount(0)
+      await expect.poll(phase).toBe("idle")
+      const total = blank ? 2 : 1
+      await expect(displayed).toHaveCount(total)
       const after = events().slice(offset)
       const ids = agent.received().filter(e => e.method === "session/prompt").map(e => e.params.sessionId)
-      const counts = { displayed: await displayed.count(), recorded, sameSession: !!ids[0] && new Set(ids).size === 1,
+      if (blank) expect(new Set(ids.slice(1)).size).toBe(1)
+      const counts = { displayed: await displayed.count(), recorded: await recorded(), sameSession: !!ids[0] && new Set(ids).size === 1,
         attempts: after.filter(([t, , b]) => t === "prompt" && b === body).length,
         completed: after.filter(([t, , , b]) => t === "completed" && b === body).length }
       snapshots.push({ stage: "destination counts", ...counts })
-      expect(counts).toEqual({ displayed: 1, recorded: 1, sameSession: true, attempts: 1, completed: 1 })
-      expect(after.filter(([t]) => t === "prompt")).toEqual([["prompt", "default", "New"], ["prompt", "default", body]])
-      expect(after).toContainEqual(["completed", "end_turn", "default", body])
+      expect(counts).toEqual({ displayed: total, recorded: total, sameSession: !blank, attempts: total, completed: total })
+      const mode = blank ? "auto" : "default"
+      expect(after.filter(([t]) => t === "prompt")).toEqual((blank ? [body, "New", body] : ["New", body]).map(text => ["prompt", mode, text]))
+      expect(after).toContainEqual(["completed", "end_turn", mode, body])
       await pane.screenshot({ path: file + "-resent.png" })
     }
     async function checkAuthentication() {
@@ -1747,7 +1911,7 @@ for (const scenario of candidate ? [
     }
     await frame(page)
     await enableAiTasks(page, agent.cli)
-    if (scenario.startsWith("s1-model-plus-")) await page.evaluate(id => {
+    if (scenario.startsWith("s1-model-plus-") || scenario.startsWith("t3-plus-")) await page.evaluate(id => {
       const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
       plugin.settings.aiTaskAgentDefaults = { claude: { modelId: "sonnet", effort: "automatic" } }
     }, PLUGIN_ID)
@@ -1767,6 +1931,7 @@ for (const scenario of candidate ? [
     }
     try {
       if (!candidate) return await checkParent()
+      if (scenario === "guard-plan") return await checkOldMenu()
       if (rejectedPlan || overlap) return await checkOverlappingWrites()
       if (retryOpening) return await checkRetryOpening()
       if (live) return await checkLiveWrites()
@@ -1916,7 +2081,8 @@ for (const scenario of candidate ? [
       await pane.screenshot({ path: file + "-allowed.png" })
     } finally {
       await mark("end")
-      writeFileSync(file + ".json", JSON.stringify({ snapshots, events: events() }, null, 2))
+      const clock = agent.received().filter(e => e.method === "proof").map(e => e.params)
+      writeFileSync(file + ".json", JSON.stringify({ snapshots, events: events(), clock }, null, 2))
     }
   })
 }
