@@ -8,10 +8,6 @@ jobs:
   obsidian:
     runs-on: ubuntu-latest
     timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [product, combined]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -19,10 +15,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Check both revisions and assemble only on this runner
-        if: matrix.target == 'combined'
         run: |
           head=2e41f3887b4f2072d9d01c61d513500c355c4522
-          release=5923dbe0ea9adee265919909488dea045ddb1951
+          release=57664809c466b38cc222f052d57f26c9586d4d61
           test "$(git rev-parse HEAD)" = "$head"
           test "$(git rev-parse "$release^{commit}")" = "$release"
           test "$(git merge-base "$release" "$head")" = "5b4cbebff9ef32ae7df50e613bd31f65f943b010"
@@ -31,12 +26,40 @@ jobs:
           git restore --source="$tree" --staged --worktree -- .
           test "$(git write-tree)" = "$tree"
           git diff --stat --cached "$release"
+          test "$(git rev-parse "$release^1")" = "5923dbe0ea9adee265919909488dea045ddb1951"
+          test "$(git rev-parse "$release^2")" = "009bd35c475761187e304c53392a042efd31a745"
+          for file in src/i18n/locales/ja.ts src/i18n/locales/en.ts styles.css; do
+            git diff -U0 "5b4cbebff9ef32ae7df50e613bd31f65f943b010" "$head" -- "$file" | grep '^+[^+]' > "$RUNNER_TEMP/order-expected"
+            git diff -U0 "$release" "$tree" -- "$file" | grep '^+[^+]' > "$RUNNER_TEMP/order-actual"
+            diff -u "$RUNNER_TEMP/order-expected" "$RUNNER_TEMP/order-actual"
+            git diff -U0 "$release^1" "$release" -- "$file" | grep '^+[^+]' > "$RUNNER_TEMP/card-expected"
+            git diff -U0 "$head" "$tree" -- "$file" | grep '^+[^+]' > "$RUNNER_TEMP/card-actual"
+            grep -Fxvf "$RUNNER_TEMP/card-actual" "$RUNNER_TEMP/card-expected" > "$RUNNER_TEMP/missing" || test "$?" = 1
+            test ! -s "$RUNNER_TEMP/missing"
+            echo "$file: both sets of additions preserved"
+          done
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
-      - run: git rev-parse HEAD && npm ci --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
       - run: npm run build
+      - name: Check the command center labels and CSS
+        run: |
+          node_modules/.bin/esbuild src/i18n/locales/en.ts src/i18n/locales/ja.ts --bundle --platform=node --outdir="$RUNNER_TEMP/locales"
+          node <<'NODE'
+          const assert = require('node:assert/strict')
+          for (const language of ['ja', 'en']) {
+            const labels = require(process.env.RUNNER_TEMP + '/locales/' + language + '.js')[language]
+            for (const key of ['reorder', 'orderSaveFailed']) assert.ok(labels.projectScreen[key].trim())
+            for (const key of ['back', 'botReply', 'done', 'history', 'needsYou', 'placeholder', 'send', 'you']) assert.ok(labels.bot.item[key].trim())
+            console.log(language, labels.projectScreen.reorder, labels.bot.item.send, 'all ten keys OK')
+          }
+          NODE
+          spec=tests/guardrails/obsidian-review-patterns.test.ts
+          test -s "$spec"
+          grep -F "test('styles " "$spec"
+          env -u ZDOTDIR -u HISTFILE HOME="$(mktemp -d)" nice -n 15 sh -c 'node -e "const os=require(\"os\"); if(os.homedir()===os.userInfo().homedir) process.exit(1)" && npm run test:unit -- --runInBand --runTestsByPath "$1" -t "styles (avoid|do not repeat|keep)"' jest "$spec"
       - run: |
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 update -qq
           sudo apt-get -o Acquire::Retries=2 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
@@ -44,7 +67,7 @@ jobs:
         env:
           TASKCHUTE_E2E_SKIP_BUILD: "1"
         run: |
-          specs=(specs/projects/order-projects.spec.ts specs/ai-pane/list-chats-by-project.spec.ts)
+          specs=(specs/projects/order-projects.spec.ts specs/bots/reply-on-item-card.spec.ts)
           for spec in "${specs[@]}"; do
             test -s "tests/e2e/$spec"
             sed -i -e '/^  await page\.screenshot(/d' -e 's/^  const frame = .*page\.screenshot(.*$/  const frame = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)))/' "tests/e2e/$spec"
