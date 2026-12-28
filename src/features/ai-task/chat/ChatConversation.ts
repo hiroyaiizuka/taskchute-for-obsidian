@@ -693,7 +693,8 @@ export class ChatConversation {
     const restriction = this.canRetryMode(value)
     if (previousPick?.beforePlan && (!restriction || value === 'plan')) {
       pick.beforePlan = [...previousPick.beforePlan, previousPick]
-    } else if (value === 'plan' && !previousRestriction && this.pendingModeWrites.size) {
+    } else if (value === 'plan' && this.pendingModeWrites.size && (!previousRestriction || previousRestriction.value === 'plan')) {
+      // Both Plans can be refused, leaving a choice made between them as the only successful write.
       pick.beforePlan = [...this.pendingModeWrites]
     }
     this.changingMode = pick

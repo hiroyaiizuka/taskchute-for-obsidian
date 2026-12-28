@@ -1090,6 +1090,50 @@ describe('permission recovery after a connection change', () => {
     },
   )
 
+  for (const mode of ['auto', 'edits']) {
+    test.each(['abc', 'acb', 'bac', 'bca', 'cab', 'cba'])(
+      `restores ${mode} chosen between two refused Plans (reply order %s)`, async (order) => {
+        const { chat, peer, peers } = await openChat('claude', 'right sidebar + menu', { holdReopen: 'session/load' })
+        await chat.setOption('mode', 'bypassPermissions')
+        chat.send({ text: 'Work', attachments: [] })
+        await settle()
+        const refusePlan = () => {
+          peer.rejectNextConfig = true
+          void chat.setOption('mode', 'plan')
+          return peer.releaseRejection
+        }
+        const first = refusePlan()
+        peer.delayNextMode = true
+        void chat.setOption('mode', mode)
+        const second = refusePlan()
+        expect(peer.setConfigCalls.slice(2).map(({ value }) => value)).toEqual(['plan', mode, 'plan'])
+        chat.send({ text: 'Waiting', attachments: [] })
+        peer.applyMode()
+        const replies: Record<string, () => void> = { a: first, b: peer.releaseConfig, c: second }
+        for (const key of order) {
+          replies[key]()
+          await settle()
+        }
+        expect(peer.mode).toBe(mode)
+        expect(chat.queue).toMatchObject([{ text: 'Waiting', isHeld: true }])
+        peer.disconnect()
+        await settle()
+        chat.goOn('Continue')
+        await settle()
+        const next = peers[1]
+        next['config'].askPermissionOnPrompt = false
+        next.releaseOpening()
+        await settle()
+        expect(next.setConfigCalls.map(({ value }) => value)).toEqual([mode])
+        const received = (text: string) => ({ ...manual(text), mode })
+        expect(next.prompts).toEqual([received('Continue')])
+        chat.sendQueued()
+        await settle()
+        expect(next.prompts).toEqual(['Continue', 'Waiting'].map(received))
+      },
+    )
+  }
+
   test.each(['edits first', 'Plan first', 'auth', 'changed mode', 'removed choice'])(
     'keeps the previous mode only after two explicit refusals (%s)', async (order) => {
       const signIn = { ready: true }
