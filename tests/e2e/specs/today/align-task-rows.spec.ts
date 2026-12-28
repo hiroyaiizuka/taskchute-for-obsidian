@@ -79,6 +79,28 @@ async function expectAlignedWithoutEstimates(page: Page, mouse: boolean, withEst
   }
 }
 
+/** The running row's link would start a browser, whose window can cover the mouse and take the hover off a grip. */
+async function openMixedDayWithoutBrowser(page: Page): Promise<void> {
+  const link = "https://example.com/"
+  const held = await page.evaluateHandle((url) => {
+    const original = Reflect.get(window, "open")
+    const opened: string[] = []
+    window.open = (...args) => {
+      if (String(args[0]) !== url) return original.apply(window, args)
+      opened.push(url)
+      return null
+    }
+    return { opened, restore: () => void (window.open = original) }
+  }, link)
+  try {
+    await openMixedDay(page)
+    await expect.poll(() => held.evaluate(({ opened }) => opened), "links the running row opened").toEqual([link])
+  } finally {
+    await held.evaluate(({ restore }) => restore())
+    await held.dispose()
+  }
+}
+
 test.describe("Read a day of mixed rows down its columns", () => {
   test.describe("in Japanese", () => {
     test.use({ language: "ja" })
@@ -89,7 +111,7 @@ test.describe("Read a day of mixed rows down its columns", () => {
       await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed"))
       // The rows of the AI and of the user are read together.
       await showBoard(page, "mixed")
-      await openMixedDay(page)
+      await openMixedDayWithoutBrowser(page)
       // The grip is read as soon as the mouse is on it, not while it fades in.
       await page.addStyleTag({ content: ".drag-handle { transition: none !important; }" })
       const names = await expectAligned(page, [1100, 960, 930, 901, 900.5, 900, 840, 760, 640.5, 640, 521, 520, 480, 441, 440.5, 430, 575], {
