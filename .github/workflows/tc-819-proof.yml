@@ -22,15 +22,14 @@ jobs:
           test "$(uname -sm)" = "Linux x86_64"
           base=d5e88a5292e8c309469d01e99c78e57ac353bebc
           pre=da37ba5d9e12dfa2268e4a33c893b326ff8b39d8
-          prior=f3ed6d9115dafad85d10a3bc3536e7cdb5d2ae12
-          before=4adc0a726b4a4373a05efad0d3c975a2319a9878
-          after=f02bd3c14fb122e323cf7b2a42910f1221da0459
+          prior=90431250fd423ddf4605b819866e3e29c10e0002
+          before=3f51660202c6a94fce650f9a0b4df1f959782e85
+          after=ec056454509e3b7e165602aa1b66bef927998372
           git merge-base --is-ancestor "$prior" HEAD
-          test "$(git rev-parse "$prior~3")" = "$pre"
+          test "$(git rev-parse "$prior~4")" = "$pre"
           test "$(git rev-parse "$pre~6")" = "$base"
-          git diff --exit-code "$pre" HEAD -- . ':!.github/workflows/tc-819-proof.yml' ':!.github/tc-819-proof.sh' ':!.github/tc-819-proof.spec.ts' ':!.github/tc-819-proof.patch'
+          git diff --exit-code "$pre" HEAD -- . ':!.github/workflows/tc-819-proof.yml' ':!.github/tc-819-proof.sh' ':!.github/tc-819-proof.spec.ts' ':!.github/tc-819-proof.patch' ':!.github/tc-819-proof.before.patch'
           mkdir -p evidence tmp/{before,after}
-          git show "$prior:.github/tc-819-proof.patch" > tmp/prior.patch
           printf '%s\n' "$base" "$pre" "$prior" "$(git rev-parse HEAD)" > evidence/revisions.txt
           restore() (
             edition=$1
@@ -45,20 +44,21 @@ jobs:
             git diff --cached --name-only "$pre" > "evidence/$edition-paths.txt"
             diff -u "tmp/$edition.paths" "evidence/$edition-paths.txt"
             git archive "$tree" | tar -x -C "tmp/$edition"
+            cmp package.json "tmp/$edition/package.json"
             cmp package-lock.json "tmp/$edition/package-lock.json"
             echo "$edition $revision $tree" >> evidence/revisions.txt
           )
-          printf '%s\n' src/features/ai-task/ui/chat/ChatView.ts \
-            tests/features/ai-task/bot-draft-ownership.test.ts > tmp/before.paths
           printf '%s\n' src/features/ai-task/chat/openChatTabs.ts \
             src/features/ai-task/ui/chat/ChatView.ts \
             src/i18n/locales/en.ts \
             src/i18n/locales/ja.ts \
             tests/features/ai-task/bot-draft-ownership.test.ts \
             tests/features/ai-task/bot-empty-choice.test.ts \
+            tests/features/ai-task/bot-terminal.test.ts \
             tests/features/ai-task/chat/openChatTabs.test.ts > tmp/after.paths
-          restore before "$before" 042055e2dd2dafd5dfb07d7d6dff5af75fd4c6bf tmp/prior.patch
-          restore after "$after" 65ea1dcf2b139a8749cbc02a004ccb632cf11238 .github/tc-819-proof.patch
+          cp tmp/after.paths tmp/before.paths
+          restore before "$before" d276dbdba50fdb79e412ef1a5cc3b415dc7298cb .github/tc-819-proof.before.patch
+          restore after "$after" 7559ff60d4000fe43e7d7c6301de05870a2077b5 .github/tc-819-proof.patch
           npm ci
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth xdotool ffmpeg fonts-noto-cjk libnss3 libasound2t64
