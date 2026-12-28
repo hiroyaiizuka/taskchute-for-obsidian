@@ -573,6 +573,95 @@ test('a message that is sent when the AI runs already, but its start is not over
   expect(pane.words.filter((text) => ['one', 'two'].includes(text))).toEqual(['one', 'two'])
 })
 
+describe('a past chat that only its agent can read', () => {
+  const stages = ['starting', 'loading', 'loaded', 'failed', 'sign-in'] as const
+  const paths = ['in another pane', 'from the list', 'after another device'] as const
+
+  test.each(paths.flatMap((path) => stages.map((stage) => [path, stage] as const)))('opened again %s while %s', async (path, stage) => {
+    await pane.meetBot('Closed')
+    const first = pane.view
+    const views = [first]
+    const ready = stage === 'starting' || stage === 'loading' ? pane.waits.hold(stage === 'starting' ? 'up' : 'load') : undefined
+    if (stage === 'failed') pane.onAgent = (client) => {
+      client.start = () => Promise.reject(new Error('offline'))
+    }
+    if (stage === 'sign-in') pane.onAgent = (client) => { client.auth = 'unauthenticated' }
+    await pane.openPast('Closed')
+    const card = (view: ChatView) => view.contentEl.querySelector('.ai-chat__card-title')?.textContent
+    const problem = stage === 'failed' || stage === 'sign-in' ? card(first) : undefined
+    if (stage === 'failed' || stage === 'sign-in') expect(problem).toBeTruthy()
+    try {
+      if (path === 'in another pane') {
+        await pane.open(['Closed'])
+        views.push(pane.view)
+      } else {
+        if (path === 'after another device') {
+          await pane.changeShared([{ id: 'far', host: 'claude', name: 'Far', startedAt: 1, updatedAt: 1, project: 'Course.md', outputs: [] }])
+          await pane.openElsewhere('far')
+        }
+        await pane.showList()
+        await pane.openPast('Closed')
+      }
+      await settle(500)
+      await ready?.()
+      await settle(500)
+      const displayed = views.map((view) => problem ? card(view) : view.contentEl.querySelector('.ai-chat__user-text')?.textContent)
+      expect({ starts: pane.agents.length, displayed }).toEqual({ starts: 1, displayed: views.map(() => problem ?? 'asked') })
+      expect(pane.given).toEqual([])
+    } finally {
+      if (first !== pane.view) await first.onClose()
+    }
+  })
+
+  test('closing the second pane leaves the replay running in the first', async () => {
+    await pane.meetBot('Closed')
+    const load = pane.waits.hold('load')
+    await pane.openPast('Closed')
+    const first = pane.view
+    await pane.open(['Closed'])
+    await settle(500)
+    await pane.close()
+    pane.view = first
+    pane.isOpen = true
+    await load()
+    await settle(500)
+    expect(pane.words).toContain('asked')
+    expect(pane.agents.length).toBe(1)
+  })
+
+  test('sharing a replay leaves the held queue in its tab', async () => {
+    await pane.meetBot('Closed')
+    await pane.openPast('Closed')
+    await pane.send('one')
+    await pane.send('two')
+    await pane.stop('Closed')
+    await pane.openPast('B')
+    pane.files.touch(chats.Closed.path, 2)
+    const load = pane.waits.hold('load')
+    await pane.openPast('Closed')
+    const right = pane.view
+    const queued = (view: ChatView) => Array.from(view.contentEl.querySelectorAll('.ai-chat__queued-text'), (el) => el.textContent)
+    const starts = pane.agents.length
+    try {
+      await pane.open(['Closed'])
+      await settle(500)
+      await load()
+      await settle(500)
+      expect(queued(right)).toEqual(['two'])
+      expect(queued(pane.view)).toEqual([])
+      right.contentEl.querySelector<HTMLElement>('.ai-chat__queue [aria-label="Edit"]')?.click()
+      await settle(500)
+      expect(right.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')?.value).toBe('two')
+      expect(queued(right)).toEqual([])
+      expect(pane.input.value).toBe('')
+      expect(pane.given).toEqual(['one'])
+      expect(pane.agents.length).toBe(starts)
+    } finally {
+      await right.onClose()
+    }
+  })
+})
+
 describe('a past chat that went on elsewhere is shown as it is now', () => {
   /** What is on screen before and after, and how it goes on. Replies of the file are drawn as Markdown, which is made up here. */
   const kinds: Record<string, { name: Name; before: string[]; after: string[]; goOn(): void; agents: number }> = {

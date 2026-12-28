@@ -189,8 +189,8 @@ export class ChatView extends ItemView {
   /** The next draw of the list reads the agents' files again. */
   private rereads = false
   private readonly currentScreen: CurrentChatScreen
-  /** The past chat the manager has open is the one this view asked for. */
-  private hasViewed = false
+  /** The last replay this pane asked for. Another pane may still be reading it. */
+  private viewed: ChatConversation | null = null
   /** The chat that was closed here last: what its AI never got may stay in another pane. */
   private closedRun: string | undefined
   /** It goes over to an AI that was started elsewhere, where the person may be typing. */
@@ -1118,8 +1118,8 @@ export class ChatView extends ItemView {
     }
     const title = manager.getChatThreads()?.find(item.host, item.id)?.name || item.title
     const chat: PastChat = { host: item.host, sessionId: item.id, cwd: item.cwd, title, item }
-    const conversation = manager.viewConversation(chat, past, this.conversation)
-    this.hasViewed = true
+    const conversation = manager.viewConversation(chat, past)
+    this.viewed = conversation
     this.show({ kind: 'past', chat }, conversation)
     return true
   }
@@ -1209,9 +1209,18 @@ export class ChatView extends ItemView {
       this.leaveChat()
       this.conversation = conversation
       this.chatTab = tab
-      if (tab.conversation) conversation.takeQueue(tab.conversation)
-      tab.conversation = conversation
-      this.unwatchConversation = conversation.onChange(() => this.scheduleDraw())
+      // Panes can share a replay. A stopped run's queue stays with its tab until a new run takes it.
+      const held = shown.kind === 'past' && tab.conversation?.queue.length ? tab.conversation : undefined
+      if (!held) {
+        if (tab.conversation) conversation.takeQueue(tab.conversation)
+        tab.conversation = conversation
+      }
+      const unwatch = conversation.onChange(() => this.scheduleDraw())
+      const unwatchQueue = held?.onChange(() => this.scheduleDraw())
+      this.unwatchConversation = () => {
+        unwatch()
+        unwatchQueue?.()
+      }
       this.shown = shown
       this.openTabs?.show(this.chatIdOf(this.shownRecord(), conversation))
       this.buildChat(conversation)
@@ -1229,8 +1238,9 @@ export class ChatView extends ItemView {
 
   /** Another view may have one open. */
   private closeViewed(): void {
-    if (this.hasViewed) this.manager?.closeViewedConversation()
-    this.hasViewed = false
+    const viewed = this.viewed
+    this.viewed = null
+    if (viewed && ![...openViews].some((view) => view !== this && view.conversation === viewed)) this.manager?.closeViewedConversation(viewed)
   }
 
   /** Whether it is the chat on screen here, or something is being written in it. */
@@ -1394,7 +1404,7 @@ export class ChatView extends ItemView {
       this.drawStart(screen.messages.startEl, conversation)
     }
     screen.messages.render()
-    if (chatTab?.conversation === conversation) this.drawQueue(conversation, screen.queueEl)
+    if (chatTab?.conversation) this.drawQueue(chatTab.conversation, screen.queueEl)
     else screen.queueEl.empty()
     this.drawEnd(conversation)
     this.containerEl.toggleClass('has-quota', screen.quota.draw(conversation))

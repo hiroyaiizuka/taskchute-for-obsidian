@@ -1776,13 +1776,12 @@ export class AiTaskManager {
    * something is sent. One is open at a time. Its agent is started only when
    * `found` does not hold what was said.
    */
-  viewConversation(options: { host: AiTaskHost; sessionId: string; cwd: string }, found: PastRecord | null = null, current = this.viewed): ChatConversation {
+  viewConversation(options: { host: AiTaskHost; sessionId: string; cwd: string }, found: PastRecord | null = null): ChatConversation {
     this.throwIfDisposed()
     const { chat } = this.deps
     if (!chat) throw new Error('Chats are not available')
     const isViewed = this.viewed?.host === options.host && this.viewed.sessionId === options.sessionId
-    // Two panes can read the same items, but each tab can bring back its own queue.
-    if (this.viewed && this.viewed === current && isViewed && this.pastChats.isShown(this.viewed, found)) return this.viewed
+    if (this.viewed && isViewed && this.pastChats.isShown(this.viewed, found)) return this.viewed
     // What it showed stays until its agent has said it again.
     const before = this.takeViewed(options.host, options.sessionId)
     this.viewed?.end()
@@ -1796,7 +1795,8 @@ export class AiTaskManager {
     return this.pastChats.read(session)
   }
 
-  closeViewedConversation(): void {
+  closeViewedConversation(viewed = this.viewed): void {
+    if (viewed !== this.viewed) return
     this.viewed?.end()
     this.viewed = null
   }
