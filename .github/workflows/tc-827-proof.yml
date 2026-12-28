@@ -10,7 +10,9 @@ jobs:
     timeout-minutes: 22
     env:
       BASE: 84e70becc0a035c12aa0a2691f263ad2234864a6
-      TARGET: a37f920b82bdfc7e3c48b411bba70a86d352bf09
+      PREVIOUS: a37f920b82bdfc7e3c48b411bba70a86d352bf09
+      TARGET: 23d9f44a50571f4c1df72fb7b0e42dad2653281f
+      TARGET_TREE: 0b2a47e9f6326b6d98a58472eb21261e139e8b8b
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -22,12 +24,20 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = x86_64
-          test "$(git -C proof log -1 --format=%H -- src)" = "$TARGET"
-          git -C proof merge-base --is-ancestor "$TARGET" HEAD
-          test "$(git -C proof merge-base "$BASE" "$TARGET")" = "$BASE"
+          test "$(git -C proof rev-parse 56809da705e7a2e22c5538452873490123bbd3e6^)" = "$PREVIOUS"
+          git -C proof merge-base --is-ancestor 56809da705e7a2e22c5538452873490123bbd3e6 HEAD
+          git -C proof merge-base --is-ancestor "$BASE" "$PREVIOUS"
+          export GIT_INDEX_FILE="$RUNNER_TEMP/lev827.index"
+          git -C proof read-tree "$PREVIOUS"
+          git -C proof apply --cached --binary .github/tc-827-proof.patch
+          actual="$(git -C proof write-tree)"
+          test "$actual" = "$TARGET_TREE"
+          unset GIT_INDEX_FILE
           mkdir control candidate evidence
           git -C proof archive "$BASE" | tar -x -C control
-          git -C proof archive "$TARGET" | tar -x -C candidate
+          git -C proof archive "$actual" | tar -x -C candidate
+          printf '%s\n' "$PREVIOUS" "$actual" > evidence/patch-base-and-tree.txt
+          sha256sum proof/.github/tc-827-proof.patch >> evidence/patch-base-and-tree.txt
           printf '%s\n' "$BASE" "$TARGET" "$(git -C proof rev-parse HEAD)" > evidence/revisions.txt
       - uses: actions/setup-node@v7
         with:
@@ -85,7 +95,7 @@ jobs:
           selected 6 specs/app/load-plugin.spec.ts
           for edition in control candidate; do
             export EDITION="$edition" TASKCHUTE_E2E_PLUGIN_DIR="$GITHUB_WORKSPACE/$edition"
-            if [[ "$edition" == candidate ]]; then count=80; else count=13; fi
+            if [[ "$edition" == candidate ]]; then count=94; else count=13; fi
             selected "$count" specs/ai-pane/tc-827-proof.spec.ts || result=1
           done
           exit "$result"
