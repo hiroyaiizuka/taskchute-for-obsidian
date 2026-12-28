@@ -12526,7 +12526,7 @@ button.goals-view__to-tree:hover {
   overflow: hidden;
 }
 
-.workspace-leaf-content .view-content.ai-chat.is-wide.is-chat {
+.workspace-leaf-content .view-content.ai-chat.is-wide {
   grid-template-columns: 280px minmax(0, 1fr);
 }
 
@@ -12557,7 +12557,7 @@ button.goals-view__to-tree:hover {
   display: none;
 }
 
-.ai-chat.is-wide.is-chat > .ai-chat__list {
+.ai-chat.is-wide > .ai-chat__list {
   grid-row: 1 / -1;
   border-inline-end: 1px solid var(--divider-color);
 }

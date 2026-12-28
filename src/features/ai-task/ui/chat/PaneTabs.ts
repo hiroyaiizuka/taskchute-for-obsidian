@@ -36,6 +36,11 @@ export class PaneTabs {
     this.listButton.addClass('ai-chat__back')
     this.tabsEl = el.createDiv({ cls: 'ai-chat__open-tabs', attr: { role: 'tablist' } })
     iconButton(el, 'plus', t('aiChat.open', 'New chat or terminal'), (button) => host.add(button)).addClass('ai-chat__new')
+    const resizing = new ResizeObserver(() => {
+      if (!el.isConnected) resizing.disconnect()
+      else this.revealSelection()
+    })
+    resizing.observe(el)
   }
 
   /** `selected` is undefined while the list is on screen. */
@@ -47,6 +52,10 @@ export class PaneTabs {
     this.drawn = state
     this.tabsEl.empty()
     for (const tab of tabs) this.drawTab(tab, tab.id === selected)
+    this.revealSelection()
+  }
+
+  private revealSelection(): void {
     this.tabsEl.querySelector('.is-active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }
 
