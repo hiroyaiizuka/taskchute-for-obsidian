@@ -1,0 +1,70 @@
+// LEV-756 check only, never shipped: a plugin that lets the check call the
+// product's issue code inside a real Obsidian. No screen calls that code yet.
+// It decides nothing itself; every rule is in src/features/issue/.
+import { Plugin, TFile } from 'obsidian'
+import { IssueRepository } from '@/features/issue/IssueRepository'
+import type { IssueTrashBackup } from '@/features/issue/IssueTrash'
+import { planIssueMove, type IssueDropPosition } from '@/features/issue/IssueTreeMove'
+import { subtree, type IssueNode } from '@/features/issue/IssueTreeModel'
+import type { ProbeApi, ProbeNote } from './api'
+
+const ISSUES = 'TaskChute/Issues'
+const TASKS = 'TaskChute/Tasks'
+
+export default class Lev756Probe extends Plugin implements ProbeApi {
+  private readonly issues = new IssueRepository(this.app, ISSUES)
+  private backup: IssueTrashBackup | null = null
+
+  async create(type: 'question' | 'hypothesis', title: string, parent?: string): Promise<string> {
+    const under = parent === undefined ? null : this.file(parent)
+    const file = await this.issues.create(
+      type === 'question'
+        ? { type, title, parent: under, headings: { background: '背景', answer: '答え' } }
+        : { type, title, parent: under, headings: { reason: 'なぜそう思うか', plan: '何を試すか', learning: '学び' } },
+    )
+    return file.path
+  }
+
+  read(path: string): ProbeNote {
+    const { title, type, status, due, aim } = this.issues.read(this.file(path))
+    return { title, type, status, due, aim }
+  }
+
+  setAim(path: string, aim: number): Promise<void> {
+    return this.issues.update(this.file(path), { aim })
+  }
+
+  rename(path: string, title: string): Promise<void> {
+    return this.issues.rename(this.file(path), title)
+  }
+
+  outline(): string {
+    const lines = (nodes: IssueNode[], indent: string): string[] =>
+      nodes.flatMap(({ issue, children }) => [`${indent}${issue.path.slice(ISSUES.length + 1)}`, ...lines(children, `${indent}  `)])
+    return lines(this.issues.readTree().roots, '').join('\n')
+  }
+
+  async move(source: string, target: string, position: IssueDropPosition): Promise<void> {
+    const plan = planIssueMove(this.issues.readTree(), source, target, position)
+    if (!plan) throw new Error(`Not a place for ${source}`)
+    await this.issues.move(plan)
+  }
+
+  async trash(path: string): Promise<void> {
+    const node = this.issues.readTree().byPath.get(path)
+    if (!node) throw new Error(`Not in the tree: ${path}`)
+    this.backup = await this.issues.trash(subtree(node).map(({ issue }) => this.file(issue.path)), TASKS)
+  }
+
+  async restore(): Promise<{ files: string[]; missingTasks: string[] }> {
+    if (!this.backup) throw new Error('Nothing was trashed')
+    const { files, missingTasks } = await this.issues.restore(this.backup)
+    return { files: files.map((file) => file.path), missingTasks }
+  }
+
+  private file(path: string): TFile {
+    const file = this.app.vault.getAbstractFileByPath(path)
+    if (!(file instanceof TFile)) throw new Error(`No note at ${path}`)
+    return file
+  }
+}

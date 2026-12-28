@@ -1,0 +1,56 @@
+import fs from "node:fs"
+import path from "node:path"
+import { expect, test } from "../../fixtures"
+import { PLUGIN_ID, openTaskChute } from "../../helpers/aiTask"
+import { readJsonFile } from "../../helpers/readJsonFile"
+
+// LEV-756 check: TaskChute as built from the commit, with nothing added to it
+// and no other plugin. Issues are off by default, and leave no trace.
+
+test.describe.configure({ timeout: 120_000 })
+
+/** Every key about issues, at any depth, as "folderNames.issue". Not "issuedAt" and the like. */
+function issueKeys(value: unknown, at = ""): string[] {
+  if (typeof value !== "object" || value === null) return []
+  return Object.entries(value).flatMap(([key, inner]) => [
+    ...(/^issues?($|[A-Z_])/.test(key) ? [`${at}${key}`] : []),
+    ...issueKeys(inner, `${at}${key}.`),
+  ])
+}
+
+test("with issues off, TaskChute makes no folder for them and saves no setting about them", async ({ obsidian }) => {
+  // The search itself finds what it is for.
+  expect(issueKeys({ issuesFolder: "a", folderNames: { task: "Tasks", issue: "Issues" }, license: { issuedAt: 1 } })).toEqual([
+    "issuesFolder",
+    "folderNames.issue",
+  ])
+
+  const { page, vaultDir } = obsidian
+  const group = path.join(vaultDir, "TaskChute")
+  const dataFile = path.join(vaultDir, ".obsidian", "plugins", PLUGIN_ID, "data.json")
+
+  const expectNoTrace = async () => {
+    await openTaskChute(page)
+    // Made at startup, and remembered in the settings once the vault is listed.
+    await expect.poll(() => fs.existsSync(path.join(group, "Tasks")), { timeout: 20_000 }).toBe(true)
+    await page.evaluate(async (id) => {
+      await (window.app.plugins.plugins[id] as { saveSettings(): Promise<void> }).saveSettings()
+    }, PLUGIN_ID)
+    await expect
+      .poll(async () => (await readJsonFile<{ folderNames?: Record<string, string> }>(dataFile)).folderNames?.task, {
+        timeout: 20_000,
+      })
+      .toBe("Tasks")
+    expect(issueKeys(await readJsonFile(dataFile))).toEqual([])
+    expect(fs.readdirSync(group).filter((name) => /issue/i.test(name))).toEqual([])
+  }
+
+  await expectNoTrace()
+  await page.reload()
+  await page.waitForFunction(
+    (id) => window.app?.workspace?.layoutReady === true && !!window.app.plugins.plugins[id],
+    PLUGIN_ID,
+    { timeout: 60_000 },
+  )
+  await expectNoTrace()
+})

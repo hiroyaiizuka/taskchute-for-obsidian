@@ -1,0 +1,325 @@
+import fs from "node:fs"
+import path from "node:path"
+import type { Page } from "@playwright/test"
+import { expect, test } from "../../fixtures"
+import { PLUGIN_ID, TASK_FOLDER } from "../../helpers/aiTask"
+import { createNotes } from "../../helpers/vault"
+import { REPO_ROOT } from "../../obsidian/paths"
+import type { ProbeApi } from "../../../../lev756-probe/api"
+
+// LEV-756 check: the issue code of src/features/issue/, bundled into a plugin
+// of its own (lev756/probe.txt), against the files a real Obsidian writes.
+// TaskChute itself runs beside it, as built from the same commit.
+
+const PROBE_ID = "lev756-probe"
+const ISSUES = "TaskChute/Issues"
+const dist = (file: string) => fs.readFileSync(path.join(REPO_ROOT, "lev756-probe", "dist", file), "utf8")
+
+test.use({
+  seedVault: {
+    ".obsidian/community-plugins.json": JSON.stringify([PLUGIN_ID, PROBE_ID]),
+    [`.obsidian/plugins/${PROBE_ID}/main.js`]: dist("main.js"),
+    [`.obsidian/plugins/${PROBE_ID}/manifest.json`]: dist("manifest.json"),
+  },
+})
+
+test.describe.configure({ timeout: 120_000 })
+
+const question = (title: string) => `${ISSUES}/Issue - ${title}.md`
+const hypothesis = (title: string) => `${ISSUES}/Hypothesis - ${title}.md`
+const task = (title: string) => `${TASK_FOLDER}/${title}.md`
+const link = (notePath: string) => `"[[${path.posix.basename(notePath, ".md")}]]"`
+const note = (fields: string[], body: string) => `---\n${fields.join("\n")}\n---\n${body}`
+
+async function waitForProbe(page: Page): Promise<void> {
+  await page.waitForFunction(
+    (ids) => window.app?.workspace?.layoutReady === true && ids.every((id) => !!window.app.plugins.plugins[id]),
+    [PLUGIN_ID, PROBE_ID],
+    { timeout: 60_000 },
+  )
+}
+
+async function call<Name extends keyof ProbeApi>(
+  page: Page,
+  name: Name,
+  ...args: Parameters<ProbeApi[Name]>
+): Promise<Awaited<ReturnType<ProbeApi[Name]>>> {
+  const result = await page.evaluate(
+    ([id, method, given]) =>
+      (window.app.plugins.plugins[id] as Record<string, (...given: unknown[]) => unknown>)[method](...given),
+    [PROBE_ID, name, args as unknown[]] as const,
+  )
+  return result as Awaited<ReturnType<ProbeApi[Name]>>
+}
+
+/** Obsidian's cache learns of a write a moment later, so the tree is asked for until it is as given. */
+async function expectTree(page: Page, ...lines: string[]): Promise<void> {
+  await expect.poll(() => call(page, "outline"), { message: "the tree of issues", timeout: 20_000 }).toBe(lines.join("\n"))
+}
+
+async function reload(page: Page): Promise<void> {
+  await page.reload()
+  await waitForProbe(page)
+}
+
+/** From the disk, not from Obsidian. */
+const text = (vaultDir: string, notePath: string) => fs.readFileSync(path.join(vaultDir, notePath), "utf8")
+const textsOf = (vaultDir: string, paths: string[]): Record<string, string> =>
+  Object.fromEntries(paths.map((each) => [each, text(vaultDir, each)]))
+const issueFiles = (vaultDir: string) =>
+  fs.readdirSync(path.join(vaultDir, ISSUES)).map((name) => `${ISSUES}/${name}`).sort()
+
+/** Character for character. check-results.mjs looks for this message in the test that has to fail. */
+function expectSameTexts(vaultDir: string, before: Record<string, string>): void {
+  expect(textsOf(vaultDir, Object.keys(before)), "LEV-756 the notes on disk, character for character").toEqual(before)
+}
+
+// The notes the rename, trash and move scenes start from.
+const TOP = question("講座に来る人は、なぜ増えない？")
+const MIDDLE = question("講座の事を、知られていないのか")
+const LOW = hypothesis("動画の終わりで話すと、増える")
+const SIDE = hypothesis("友だちに話してもらうと、増える")
+const OTHER = question("受講した人は、なぜ途中で来なくなるのか")
+const LOW_TASK = task("動画の終わりに話す文を書く")
+const TOP_TASK = task("去年の人数を調べる")
+const OTHER_TASK = task("アンケートを送る")
+const FAMILY = [TOP, MIDDLE, LOW, SIDE]
+const ALL = [...FAMILY, OTHER, LOW_TASK, TOP_TASK, OTHER_TASK]
+const TREE = [
+  "Issue - 講座に来る人は、なぜ増えない？.md",
+  "  Issue - 講座の事を、知られていないのか.md",
+  "    Hypothesis - 動画の終わりで話すと、増える.md",
+  "  Hypothesis - 友だちに話してもらうと、増える.md",
+  "Issue - 受講した人は、なぜ途中で来なくなるのか.md",
+]
+
+const taskNote = (issue: string) => note(["tags:", "  - task", `issue: ${link(issue)}`], "手で書いたメモ。\n")
+
+const NOTES: Record<string, string> = {
+  [TOP]: note(
+    ["issue_type: question", "status: waiting", "measure: 申し込みの数", "due: 2027-01-15", "order: 1"],
+    "手で書いた文。  \n\n## 背景\n\n- 去年より少ない\n\n## 答え\n\n",
+  ),
+  [MIDDLE]: note(
+    ["issue_type: question", "status: open", `parent_issue: ${link(TOP)}`, "due: 2027-02-01", "order: 1"],
+    "\n## 背景\n\n\n",
+  ),
+  // No line break at the end, and a line in the text like the one that ends the fields.
+  [LOW]: note(
+    ["issue_type: hypothesis", "status: testing", `parent_issue: ${link(MIDDLE)}`, "aim: 30"],
+    "## 何を試すか\n\n---\n\n終わりの30秒",
+  ),
+  [SIDE]: note(["issue_type: hypothesis", "status: idea", `parent_issue: ${link(TOP)}`, "kept: true", "order: 2"], ""),
+  [OTHER]: note(["issue_type: question", "status: open", "order: 2"], "\n"),
+  [LOW_TASK]: taskNote(LOW),
+  [TOP_TASK]: taskNote(TOP),
+  [OTHER_TASK]: taskNote(OTHER),
+}
+
+/** Puts those notes there. Returns each text as it is on disk. */
+async function startWithNotes(page: Page, vaultDir: string): Promise<Record<string, string>> {
+  await createNotes(page, NOTES)
+  await expectTree(page, ...TREE)
+  return textsOf(vaultDir, ALL)
+}
+
+test.beforeEach(async ({ obsidian }) => {
+  await waitForProbe(obsidian.page)
+})
+
+for (const typed of ["なぜ来ない？", "なぜ来ない?"]) {
+  test(`an issue typed as ${typed} keeps its question mark in the title and the file name`, async ({ obsidian }) => {
+    const { page, vaultDir } = obsidian
+    const file = `${ISSUES}/Issue - なぜ来ない？.md`
+    expect(await call(page, "create", "question", typed)).toBe(file)
+    expect(issueFiles(vaultDir)).toEqual([file])
+    const written = textsOf(vaultDir, [file])
+
+    await reload(page)
+    await expectTree(page, "Issue - なぜ来ない？.md")
+    expect(await call(page, "read", file)).toMatchObject({ title: "なぜ来ない？", type: "question", status: "open" })
+    expectSameTexts(vaultDir, written)
+  })
+}
+
+test("a second hypothesis of the same title is a second note, and the first stays as it was", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  const parent = await call(page, "create", "question", "なぜ来ない？")
+  const first = await call(page, "create", "hypothesis", "話すと、増える", parent)
+  expect(first).toBe(hypothesis("話すと、増える"))
+  const before = textsOf(vaultDir, [parent, first])
+
+  const second = await call(page, "create", "hypothesis", "話すと、増える", parent)
+  expect(second).toBe(hypothesis("話すと、増える 2"))
+  expect(issueFiles(vaultDir)).toEqual([parent, first, second].sort())
+  expectSameTexts(vaultDir, before)
+  await expectTree(page, "Issue - なぜ来ない？.md", "  Hypothesis - 話すと、増える.md", "  Hypothesis - 話すと、増える 2.md")
+})
+
+test("writing one field leaves unknown fields, an unknown status, the date and the text as they are", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  const file = question("手で書いたノート")
+  const before = note(
+    [
+      "issue_type: question",
+      "status: 弁護士を待っている",
+      "measure: 申し込みの数",
+      "kept: 2026-12-01",
+      "focus: true",
+      "tags:",
+      "  - 講座",
+      "due: 2027-01-15",
+      "aim: 30",
+    ],
+    "手で書いた文。  \n\n## 背景\n\n- 去年より少ない\n\n---\n\n## 自分の見出し\n\n終わり",
+  )
+  await createNotes(page, { [file]: before })
+  expect(await call(page, "read", file)).toMatchObject({ due: "2027-01-15", aim: 30, status: "open" })
+
+  await call(page, "setAim", file, 40)
+  expectSameTexts(vaultDir, { [file]: before.replace("aim: 30", "aim: 40") })
+  await expect.poll(() => call(page, "read", file)).toMatchObject({ due: "2027-01-15", aim: 40 })
+})
+
+test("renaming an issue points the notes under it at the new name, and the tree keeps its shape", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  // A fresh vault would ask whether to update links; "always" is what create-goal.spec.ts sets too.
+  await page.evaluate(() => {
+    ;(window.app.vault as unknown as { setConfig(key: string, value: unknown): void }).setConfig("alwaysUpdateLinks", true)
+  })
+  const before = await startWithNotes(page, vaultDir)
+
+  await call(page, "rename", TOP, "申し込みは、なぜ増えない？")
+  const renamed = question("申し込みは、なぜ増えない？")
+  const treeAfter = ["Issue - 申し込みは、なぜ増えない？.md", ...TREE.slice(1)]
+  await expectTree(page, ...treeAfter)
+
+  // Only the links to it change: in the notes under it, and in its task.
+  const { [TOP]: top, ...others } = before
+  const expected: Record<string, string> = { ...others, [renamed]: top }
+  for (const each of [MIDDLE, SIDE, TOP_TASK]) expected[each] = expected[each].replace(link(TOP), link(renamed))
+  await expect.poll(() => textsOf(vaultDir, Object.keys(expected)), { timeout: 20_000 }).toEqual(expected)
+  expect(issueFiles(vaultDir)).toEqual([renamed, MIDDLE, LOW, SIDE, OTHER].sort())
+
+  await reload(page)
+  await expectTree(page, ...treeAfter)
+  expectSameTexts(vaultDir, expected)
+})
+
+/** Those notes, with the first issue and all under it in the trash. Returns each text as it was before. */
+async function trashFamily(page: Page, vaultDir: string): Promise<Record<string, string>> {
+  const before = await startWithNotes(page, vaultDir)
+  await call(page, "trash", TOP)
+  expect(issueFiles(vaultDir)).toEqual([OTHER])
+  // The tasks stay, and lose that one line only.
+  expectSameTexts(vaultDir, {
+    [OTHER]: before[OTHER],
+    [LOW_TASK]: before[LOW_TASK].replace(`issue: ${link(LOW)}\n`, ""),
+    [TOP_TASK]: before[TOP_TASK].replace(`issue: ${link(TOP)}\n`, ""),
+    [OTHER_TASK]: before[OTHER_TASK],
+  })
+  await expectTree(page, TREE[4])
+  return before
+}
+
+test("an issue trashed with all under it comes back as it was, and so do the links of its tasks", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  const before = await trashFamily(page, vaultDir)
+
+  expect(await call(page, "restore")).toMatchObject({ missingTasks: [] })
+  expect(issueFiles(vaultDir)).toEqual([...FAMILY, OTHER].sort())
+  expectSameTexts(vaultDir, before)
+  await expectTree(page, ...TREE)
+})
+
+test("a new note with the name of a trashed one stays, and the restored one gets a number that its notes and task follow", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  const before = await trashFamily(page, vaultDir)
+  expect(await call(page, "create", "question", "講座に来る人は、なぜ増えない？")).toBe(TOP)
+  const inItsPlace = text(vaultDir, TOP)
+  await expectTree(page, TREE[4], TREE[0])
+
+  await call(page, "restore")
+  const numbered = question("講座に来る人は、なぜ増えない？ 2")
+  const pointed = (each: string) => before[each].replace(link(TOP), link(numbered))
+  expect(issueFiles(vaultDir)).toEqual([...FAMILY, OTHER, numbered].sort())
+  expectSameTexts(vaultDir, {
+    ...before,
+    [TOP]: inItsPlace,
+    [numbered]: before[TOP],
+    [MIDDLE]: pointed(MIDDLE),
+    [SIDE]: pointed(SIDE),
+    [TOP_TASK]: pointed(TOP_TASK),
+  })
+  await expectTree(page, "Issue - 講座に来る人は、なぜ増えない？ 2.md", ...TREE.slice(1), TREE[0])
+})
+
+test("a task linked to another issue after the trash keeps that link", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  const before = await trashFamily(page, vaultDir)
+  await page.evaluate(
+    async ([file, value]) => {
+      const app = window.app as unknown as {
+        vault: { getAbstractFileByPath(path: string): unknown }
+        fileManager: { processFrontMatter(file: unknown, write: (fields: Record<string, unknown>) => void): Promise<void> }
+      }
+      await app.fileManager.processFrontMatter(app.vault.getAbstractFileByPath(file), (fields) => {
+        fields.issue = value
+      })
+    },
+    [LOW_TASK, `[[${path.posix.basename(OTHER, ".md")}]]`] as const,
+  )
+  const linkedByHand = text(vaultDir, LOW_TASK)
+  expect(linkedByHand).toContain(`issue: ${link(OTHER)}\n`)
+
+  await call(page, "restore")
+  expectSameTexts(vaultDir, { ...before, [LOW_TASK]: linkedByHand })
+})
+
+test("restoring twice at once, and once more, gives each note once", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  const before = await trashFamily(page, vaultDir)
+  await page.evaluate(async (id) => {
+    const probe = window.app.plugins.plugins[id] as { restore(): Promise<unknown> }
+    await Promise.all([probe.restore(), probe.restore()])
+  }, PROBE_ID)
+  await call(page, "restore")
+  expect(issueFiles(vaultDir)).toEqual([...FAMILY, OTHER].sort())
+  expectSameTexts(vaultDir, before)
+})
+
+test("a hypothesis moved under another issue is still there after a reload", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  const before = await startWithNotes(page, vaultDir)
+
+  await call(page, "move", SIDE, LOW, "before")
+  await reload(page)
+  await expectTree(page, TREE[0], TREE[1], `  ${TREE[3]}`, TREE[2], TREE[4])
+  expectSameTexts(vaultDir, {
+    ...before,
+    [SIDE]: before[SIDE].replace(link(TOP), link(MIDDLE)).replace("order: 2", "order: 1"),
+    [LOW]: before[LOW].replace("aim: 30\n", "aim: 30\norder: 2\n"),
+  })
+})
+
+test("on Linux, a title that differs only in case gets a number", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  expect(process.platform).toBe("linux")
+  const first = await call(page, "create", "question", "Why no one comes")
+  const before = textsOf(vaultDir, [first])
+  const second = await call(page, "create", "question", "WHY no one comes")
+  expect(second).toBe(question("WHY no one comes 2"))
+  expect(issueFiles(vaultDir)).toEqual([first, second].sort())
+  expectSameTexts(vaultDir, before)
+})
+
+// Has to fail: it shows that a single wrong character in a restored note is
+// noticed. check-results.mjs makes sure it failed at that comparison.
+test("CONTROL one changed character in a restored note is noticed", async ({ obsidian }) => {
+  test.fail()
+  const { page, vaultDir } = obsidian
+  const before = await trashFamily(page, vaultDir)
+  await call(page, "restore")
+  fs.writeFileSync(path.join(vaultDir, LOW), text(vaultDir, LOW).replace("30秒", "31秒"))
+  expectSameTexts(vaultDir, before)
+})

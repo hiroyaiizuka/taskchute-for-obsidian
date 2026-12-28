@@ -1,0 +1,25 @@
+// What the check calls inside Obsidian. Notes go in and out as vault paths,
+// because page.evaluate() cannot carry a TFile.
+
+export interface ProbeNote {
+  title: string
+  type: string
+  status: string
+  due: string | null
+  aim: string | number | null
+}
+
+export interface ProbeApi {
+  /** The path of the new note. */
+  create(type: "question" | "hypothesis", title: string, parent?: string): Promise<string>
+  read(path: string): ProbeNote
+  setAim(path: string, aim: number): Promise<void>
+  rename(path: string, title: string): Promise<void>
+  /** The tree by the metadata cache: a file name on each line, two spaces for each level. */
+  outline(): string
+  move(source: string, target: string, position: "before" | "after" | "inside"): Promise<void>
+  /** Trashes the note with everything under it, and keeps the backup for `restore`. */
+  trash(path: string): Promise<void>
+  /** Restores the last trash; called again, it gets the same backup. */
+  restore(): Promise<{ files: string[]; missingTasks: string[] }>
+}
