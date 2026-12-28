@@ -1,7 +1,6 @@
-import { readWikilinkPath } from '@/utils/wikilink'
 import { stripFrontmatter } from '@/features/project/instructions/ProjectInstructionsConfig'
 import { parseFrontmatterRecord } from '@/features/project/instructions/roomFolder'
-import { GOAL_PARENT_KEY, GOAL_DUE_KEY, goalFileName, goalName, goalNameFromInput, sanitizeGoalFileName } from '../GoalConfig'
+import { readGoalFields, goalFileName, goalName, goalNameFromInput, sanitizeGoalFileName } from '../GoalConfig'
 import { PURPOSE_HEADINGS, SUCCESS_LINE_HEADINGS } from '../GoalPath'
 import { fencedLines } from '../MarkdownHeadings'
 import { AI_PROPOSAL_UPDATE_KEYS, type AiProposal, type AiProposalUpdateKey } from './AiProposal'
@@ -34,12 +33,11 @@ export function choicesOf(proposal: AiProposal): Choice[] {
   return items
 }
 
-export function isBrokenNote(raw: string): boolean {
-  if (raw.includes('\u0000') || raw.includes('\uFFFD')) return true
+export function noteFields(raw: string): Record<string, unknown> | null {
+  if (raw.includes('\u0000') || raw.includes('\uFFFD')) return null
   const parsed = parseFrontmatterRecord(raw)
-  if (parsed.frontmatter === null) return true
-  if (!parsed.exists && /^---[ \t]*(?:\r?\n|$)/u.test(raw)) return true
-  return false
+  if (!parsed.exists && /^---[ \t]*(?:\r?\n|$)/u.test(raw)) return null
+  return parsed.frontmatter
 }
 
 function normalizeText(value: string): string {
@@ -77,20 +75,19 @@ export function candidateName(item: Creation, basename: string): boolean {
     basename.replace(/ (?:[2-9]|\d{2,})$/u, '') === base
 }
 
-export function creationLink(item: Creation, kind: AiProposal['target']['kind'], raw: string): string | null {
-  const { frontmatter } = parseFrontmatterRecord(raw)
-  if (!frontmatter) return null
+export function matchesCreation(
+  item: Creation, raw: string, frontmatter: Record<string, unknown>, created: number, proposed: number,
+): boolean {
   if (item.kind === 'task') {
     const { name, date, memo } = item.value
-    const body = normalizeText(stripFrontmatter(raw))
-    const [title, ...rest] = body.split('\n')
-    if (title !== '# ' + name || (date && frontmatter.target_date !== date)) return null
-    if (memo && normalizeText(rest.join('\n')) !== normalizeText(memo)) return null
-    return readWikilinkPath(frontmatter[kind])
+    const [title, ...rest] = normalizeText(stripFrontmatter(raw)).split('\n')
+    if (title !== '# ' + name) return false
+    if (date && frontmatter.target_date !== date) return false
+    if (!date && !(proposed > 0 && created >= proposed)) return false
+    return !memo || normalizeText(rest.join('\n')) === normalizeText(memo)
   }
   const { purpose, successLine, due } = item.value
-  if (due && frontmatter[GOAL_DUE_KEY] !== due) return null
-  if (purpose && !sameSection(raw, PURPOSE_HEADINGS, purpose)) return null
-  if (!sameSection(raw, SUCCESS_LINE_HEADINGS, successLine)) return null
-  return readWikilinkPath(frontmatter[GOAL_PARENT_KEY])
+  return (!due || readGoalFields(frontmatter).due === due)
+    && (!purpose || sameSection(raw, PURPOSE_HEADINGS, purpose))
+    && sameSection(raw, SUCCESS_LINE_HEADINGS, successLine)
 }

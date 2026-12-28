@@ -438,4 +438,72 @@ describe('AI 案と現在のノート内容の照合（LEV-812）', () => {
     expect(h.files.has(PROPOSAL_PATH)).toBe(true)
     stop()
   })
+
+  test.each([
+    ['日付を移したタスク', { tasks: [{ name: 'Plan', date: '2026-12-28' }] }, 'Tasks/Plan.md',
+      '---\ngoal: "[[Site]]"\ntarget_date: "2026-12-29"\n---\n# Plan'],
+    ['メモに追記したタスク', { tasks: [{ name: 'Plan', memo: '最初' }] }, 'Tasks/Plan.md',
+      '---\ngoal: "[[Site]]"\n---\n# Plan\n\n最初\n追記'],
+    ['期限を変えた子ゴール', { tasks: [], goals: [{ name: 'Plan', due: '2026-12-28', successLine: 'Done' }] }, 'Goals/Plan.md',
+      '---\nparent_goal: "[[Site]]"\ndue: "2026-12-29"\n---\n## 達成ライン\n\nDone'],
+  ] as const)('%sは未反映と断定せず確認を促す', async (_, parts, file, body) => {
+    const h = createHarness()
+    h.putNote(file, body)
+    h.files.set(PROPOSAL_PATH, JSON.stringify({ version: 1, target: { kind: 'goal', name: 'Site' }, ...parts }))
+    const stop = h.start()
+    await tick()
+    expect(h.lastNoticeText()).toContain('確認できません')
+    await h.openReviewFromNotice()
+    expect(modal().querySelector('[role="alert"]')).toBeTruthy()
+    expect(saveButton().disabled).toBe(true)
+    expect(h.createTaskSpy).not.toHaveBeenCalled()
+    stop()
+  })
+
+  test.each(['older', 'unknown'])('日付のない案と作成時刻が %s の同名タスクは確認を促し、手動選択を許す', async age => {
+    const h = createHarness()
+    h.putNote('Tasks/Plan.md', '---\ngoal: "[[Site]]"\ntarget_date: "2026-11-20"\n---\n# Plan', Date.now() - 30 * 86_400_000)
+    if (age === 'unknown') h.vault.adapter.stat.mockResolvedValue(null)
+    h.files.set(PROPOSAL_PATH, JSON.stringify({ version: 1, target: { kind: 'goal', name: 'Site' }, tasks: [{ name: 'Plan' }] }))
+    const stop = h.start()
+    await tick()
+    expect(h.lastNoticeText()).toContain('確認できません')
+    await h.openReviewFromNotice()
+    expect(modal().querySelector('[role="alert"]')).toBeTruthy()
+    expect(checkbox('task-0').disabled).toBe(false)
+    expect(checkbox('task-0').checked).toBe(false)
+    stop()
+  })
+
+  test.each([
+    ['同名のゴールに解決される短いリンク', 'project: "[[Site]]"', true],
+    ['明示パスが別のプロジェクト', 'project: "[[Site]]"\nproject_path: "Projects/Other.md"', false],
+    ['明示パスでのみ宛先に一致', 'project: "[[Other]]"\nproject_path: "Projects/Site.md"', true],
+  ] as const)('プロジェクト宛てのタスクを判定する（%s）', async (_, link, applied) => {
+    const h = createHarness('project')
+    h.putNote('Projects/Other.md', '# Other')
+    const goal = h.putNote('Goals/Site.md', '# Site')
+    if (!link.includes('project_path')) jest.spyOn(h.host.app.metadataCache, 'getFirstLinkpathDest').mockReturnValue(goal)
+    h.putNote('Tasks/Plan.md', '---\n' + link + '\n---\n# Plan')
+    h.files.set(PROPOSAL_PATH, JSON.stringify({ version: 1, target: { kind: 'project', name: 'Site' }, tasks: [{ name: 'Plan' }] }))
+    const stop = h.start()
+    await tick()
+    expect(h.notify).toHaveBeenCalledTimes(applied ? 0 : 1)
+    stop()
+  })
+
+  test('全件一致した案は同じ起動中にノートを編集しても再通知せず、案が変われば通知する', async () => {
+    const h = createHarness()
+    const proposal = { version: 1, target: { kind: 'goal', name: 'Site' }, tasks: [], update: { purpose: 'Old purpose' } }
+    h.files.set(PROPOSAL_PATH, JSON.stringify(proposal))
+    const stop = h.start()
+    await tick()
+    h.putNote(h.targetPath, '## 目的\n\n手で直した目的')
+    await tick(30_000)
+    expect(h.notify).not.toHaveBeenCalled()
+    h.files.set(PROPOSAL_PATH, JSON.stringify({ ...proposal, update: { purpose: '別案' } }))
+    await tick(30_000)
+    expect(h.lastNoticeText()).toContain('1 つ')
+    stop()
+  })
 })

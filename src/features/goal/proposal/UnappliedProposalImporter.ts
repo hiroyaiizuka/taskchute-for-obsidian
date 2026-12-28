@@ -2,14 +2,16 @@ import type { TFile } from 'obsidian'
 import type TaskChutePlusPlugin from '@/main'
 import { t } from '@/i18n'
 import { listFilesInFolder } from '@/utils/vaultFiles'
+import { readWikilinkPath } from '@/utils/wikilink'
+import { taskProjectFields } from '@/features/project/taskProject'
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
 import { ProjectInstructionsStore, aiRoomsRoot, projectsFolderOf } from '@/features/project/instructions/ProjectInstructionsStore'
-import { getGoalFolderPath } from '../GoalConfig'
+import { getGoalFolderPath, GOAL_PARENT_KEY } from '../GoalConfig'
 import { goalTemplateHeadings } from '../registerGoalCommands'
 import { parseAiProposal, type AiProposal } from './AiProposal'
 import { isProposalPath, isProposalWatched } from './ProposalInbox'
 import { captureFileSnapshot, StaleTargetError, verifyFileSnapshot, type FileSnapshot } from './proposalDiff'
-import { candidateName, choicesOf, creationLink, isBrokenNote, matchesText, type Choice } from './proposalNoteMatch'
+import { candidateName, choicesOf, matchesCreation, matchesText, noteFields, type Choice } from './proposalNoteMatch'
 import { receiveProposal } from './receiveProposal'
 import { includeSessionWrites, proposalStateFor } from './proposalState'
 import { proposalRetry } from './proposalRetry'
@@ -125,14 +127,15 @@ export class UnappliedProposalImporter {
     const { app, settings, pathManager } = this.plugin
     const target = resolveTarget(this.plugin, proposal.target)
     const note = await captureFileSnapshot(app.vault, target)
-    if (note.raw === null || isBrokenNote(note.raw)) throw new ReviewError(t('goals.proposal.unreadable'))
+    if (note.raw === null || !noteFields(note.raw)) throw new ReviewError(t('goals.proposal.unreadable'))
     this.guard()
     const pending = items.filter(item => !written.has(item.key))
     const rules = pending.some(item => item.field === 'instructions') ? await this.store.readProposalTarget(target) : undefined
-    if (rules?.raw != null && isBrokenNote(rules.raw)) throw new ReviewError(t('goals.proposal.unreadable'))
+    if (rules?.raw != null && !noteFields(rules.raw)) throw new ReviewError(t('goals.proposal.unreadable'))
     this.guard()
     const matched = new Set<string>()
     const folders = new Map<string, TFile[]>()
+    let proposed: number | undefined
     let caution = false
     for (const item of pending) {
       if (item.kind === 'update' || item.kind === 'log') {
@@ -145,19 +148,33 @@ export class UnappliedProposalImporter {
       const files = folders.get(folder) ?? listFilesInFolder(app, folder, { markdownOnly: true })
       folders.set(folder, files)
       let count = 0
+      let uncertain = false
       for (const file of files) {
         if (file === target || !candidateName(item, file.basename)) continue
         const raw = await app.vault.read(file)
         this.guard()
-        if (isBrokenNote(raw)) throw new ReviewError(t('goals.proposal.unreadable'))
-        const link = creationLink(item, proposal.target.kind, raw)
-        if (!link) continue
-        const resolved = app.metadataCache.getFirstLinkpathDest(link, file.path)
-        if (resolved?.path === target.path) count++
-        else if (!resolved) caution = true
+        const frontmatter = noteFields(raw)
+        if (!frontmatter) throw new ReviewError(t('goals.proposal.unreadable'))
+        const project = proposal.target.kind === 'project'
+        const link = readWikilinkPath(frontmatter[item.kind === 'goal' ? GOAL_PARENT_KEY : proposal.target.kind])
+        if (!link && !(project && frontmatter.project_path)) continue
+        const destination = project
+          ? taskProjectFields({ app, plugin: this.plugin }, file.path, frontmatter).projectPath
+          : link && app.metadataCache.getFirstLinkpathDest(link, file.path)?.path
+        if (destination !== target.path) {
+          if (!destination || (!project && link === target.basename)) uncertain = true
+          continue
+        }
+        if (item.kind === 'task' && !item.value.date && proposed === undefined) {
+          const stat = await app.vault.adapter.stat(this.path).catch(() => null)
+          this.guard()
+          proposed = stat?.type === 'file' ? stat.mtime : 0
+        }
+        if (matchesCreation(item, raw, frontmatter, file.stat?.ctime, proposed ?? 0)) count++
+        else uncertain = true
       }
       if (count === 1) matched.add(item.key)
-      if (count > 1) caution = true
+      else if (uncertain || count > 1) caution = true
     }
     return { target, note, rules, matched, caution }
   }
