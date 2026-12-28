@@ -63,6 +63,33 @@ describe('IssueRepository.move', () => {
     expect(issues.readTree().byPath.get('Issues/child.md')?.parent?.issue.path).toBe('Issues/parent.md')
   })
 
+  test('taken out to the top, a note stays there though its parent was gone for a moment when it was written', async () => {
+    const { vault, issues, plan } = open()
+    const planned = plan('a2', 'b', 'before')
+    vault.remove('Issues/a.md')
+    await issues.move(planned)
+    expect(vault.fields('Issues/a2.md')).toEqual({ order: 1 })
+    const once = vault.snapshot()
+    await issues.move(planned)
+    expect(vault.snapshot()).toEqual(once)
+    vault.add('Issues/a.md', NOTES['Issues/a.md'])
+    expect(issues.readTree().byPath.get('Issues/a2.md')?.parent).toBeNull()
+  })
+
+  test('given another place at the top, a note keeps its parent though that arrived before it was written', async () => {
+    const { vault, issues, plan } = open({
+      'Issues/root.md': '---\norder: 1\n---\n',
+      'Issues/child.md': '---\nparent_issue: "[[parent]]"\norder: 2\n---\n',
+    })
+    const planned = plan('child', 'root', 'before')
+    vault.add('Issues/parent.md', '')
+    await issues.move(planned)
+    expect(vault.fields('Issues/child.md')).toEqual({ parent_issue: '[[parent]]', order: 1 })
+    const once = vault.snapshot()
+    await issues.move(planned)
+    expect(vault.snapshot()).toEqual(once)
+  })
+
   test('a note of a loop keeps its parent at the top, and opens the loop when it goes under an issue outside it', async () => {
     const { vault, issues, plan } = open({
       'Issues/a.md': '---\nparent_issue: "[[b]]"\n---\n',

@@ -103,11 +103,11 @@ describe('filterIssueTree', () => {
 })
 
 describe('planIssueMove', () => {
-  test('says which note moves, where to, and the order there', () => {
+  test('says which note moves, from where, where to, and the order there', () => {
     const tree = buildIssueTree([question('a'), question('b', 'a'), question('c', 'a'), question('d')])
-    expect(planIssueMove(tree, 'd', 'b', 'after')).toEqual({ path: 'd', parentPath: 'a', siblingPaths: ['b', 'd', 'c'] })
-    expect(planIssueMove(tree, 'c', 'd', 'before')).toEqual({ path: 'c', parentPath: null, siblingPaths: ['a', 'c', 'd'] })
-    expect(planIssueMove(tree, 'b', 'a', 'inside')).toEqual({ path: 'b', parentPath: 'a', siblingPaths: ['c', 'b'] })
+    expect(planIssueMove(tree, 'd', 'b', 'after')).toEqual({ path: 'd', fromParentPath: null, parentPath: 'a', siblingPaths: ['b', 'd', 'c'] })
+    expect(planIssueMove(tree, 'c', 'd', 'before')).toEqual({ path: 'c', fromParentPath: 'a', parentPath: null, siblingPaths: ['a', 'c', 'd'] })
+    expect(planIssueMove(tree, 'b', 'a', 'inside')).toEqual({ path: 'b', fromParentPath: 'a', parentPath: 'a', siblingPaths: ['c', 'b'] })
     expect(planIssueMove(tree, 'a', 'a', 'after')).toBeNull()
     expect(planIssueMove(tree, 'gone', 'a', 'inside')).toBeNull()
   })
@@ -117,7 +117,7 @@ describe('planIssueMove', () => {
     // Drawn side by side, but b still names a as its parent.
     expect(planIssueMove(tree, 'a', 'b', 'inside')).toBeNull()
     expect(planIssueMove(tree, 'a', 'under b', 'before')).toBeNull()
-    expect(planIssueMove(tree, 'a', 'other', 'before')).toMatchObject({ parentPath: null })
+    expect(planIssueMove(tree, 'a', 'other', 'before')).toMatchObject({ fromParentPath: null, parentPath: null })
     expect(planIssueMove(tree, 'a', 'other', 'inside')).toMatchObject({ parentPath: 'other' })
   })
 })
