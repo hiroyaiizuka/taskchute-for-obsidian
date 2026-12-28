@@ -1214,7 +1214,7 @@ for (const scenario of candidate ? [
         await release("mode", "verified")
         await expect.poll(() => agent.messages()).toEqual(["Waiting", "Fresh"])
         await expect.poll(phase).toBe("idle")
-        await expect(queued).toHaveText(prior)
+        await expect(queued).toHaveText([prior])
         await mark("before explicit resend")
         await resend.click()
       }
@@ -1328,7 +1328,7 @@ for (const scenario of candidate ? [
       await send(pane, "Fresh")
       await expect.poll(() => agent.messages()).toEqual(["Check the outline", "A", "B", "Fresh"])
       await expect.poll(phase).toBe("idle")
-      await expect(queued).toHaveText("Waiting")
+      await expect(queued).toHaveText(["Waiting"])
       await checkpoint("confirmed", ["Check the outline", "A", "B", "Fresh"], true)
       await sendHeld.click()
       await expect(queued).toHaveCount(0)
@@ -1677,7 +1677,7 @@ for (const scenario of candidate ? [
       await expect(picker).toHaveText("Mode: Manual")
       expect(agent.chosen("mode")).toEqual(["auto", "default", "default"])
       if (!setup) {
-        await expect(queued).toHaveText(draft)
+        await expect(queued).toHaveText([draft])
         await expect(labels).toHaveText("Not sent")
         await mark("before explicit resend")
         await pane.screenshot({ path: file + "-held.png" })
