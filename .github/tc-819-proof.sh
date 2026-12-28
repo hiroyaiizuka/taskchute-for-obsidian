@@ -65,7 +65,7 @@ selected() {
 }
 if [[ ${2:-} == popout ]]; then
   export EDITION=after TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/after"
-  selected 1 specs/bots/tc-819-proof.popout.spec.ts
+  selected 2 specs/bots/tc-819-proof.popout.spec.ts
   exit "$result"
 fi
 export EDITION=before TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/before"
@@ -75,7 +75,7 @@ selected 2 specs/bots/talk-with-a-bot.spec.ts -g 'no agent starts before|half wr
 export EDITION=after TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/after"
 selected 1 specs/bots/chat-density.spec.ts
 selected 8 specs/bots/tc-819-proof.spec.ts
-selected 1 specs/bots/tc-819-proof.popout.spec.ts
+selected 2 specs/bots/tc-819-proof.popout.spec.ts
 selected 3 specs/bots/talk-with-a-bot.spec.ts -g 'the chats with a Bot are tabs|no agent starts before|half written to a Bot'
 selected 2 specs/ai-pane/terminal-tabs.spec.ts -g 'a command of a Bot in the middle|a terminal goes on after Obsidian reloads'
 if test -s tmp/plus.mp4; then

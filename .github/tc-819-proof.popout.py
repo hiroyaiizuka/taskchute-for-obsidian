@@ -5,6 +5,7 @@ import re
 import select
 import sys
 import termios
+import time
 import tty
 from pathlib import Path
 
@@ -13,6 +14,8 @@ original = termios.tcgetattr(0)
 received = b""
 previous = None
 markers = {"a": "ORIGIN-147", "b": "RECEIVED-258", "c": "RESIZED-369"}
+emitted = {}
+bursts = ["FIRST", "MOVED", "WIDE"]
 try:
     tty.setraw(0)
     with (Path.home() / "probe.jsonl").open("w", buffering=1) as output:
@@ -24,7 +27,15 @@ try:
                 received += data
                 for key in re.findall(rb"[abc]", data):
                     os.write(1, ("\r\n" + markers[key.decode()] + "\r\n\x1b[6n").encode())
-            state = dict(cols=os.get_terminal_size().columns, shellPid=os.getppid(),
+            if bursts and (Path.home() / bursts[0]).exists():
+                stage = bursts.pop(0)
+                for index in range(1, 5):
+                    time.sleep(0.6)
+                    mark = f"{stage}-{index}"
+                    os.write(1, ("\r\n" + mark + "\r\n").encode())
+                    emitted[mark] = time.time_ns() // 1000000
+                    print(json.dumps(dict(previous, emitted=emitted)), file=output)
+            state = dict(cols=os.get_terminal_size().columns, shellPid=os.getppid(), emitted=emitted,
                          sameShell=os.getppid() == shell,
                          answers=len(re.findall(rb"\x1b\[\d+;\d+R", received)),
                          keys=b"".join(re.findall(rb"[abc]", received)).decode())
