@@ -1,0 +1,150 @@
+name: LEV-763 same screen
+# The head of #532 (72e0a478) in a real Obsidian with a stand-in for the AI:
+# every spec once, and the pictures and recordings for the pull request, with
+# release/3.2.0 (9e3b3937) as what was there before. Lives on
+# ci/lev-763-same-screen only.
+on:
+  push:
+    branches: [ci/lev-763-same-screen]
+    paths: [.github/workflows/lev-763-same-screen.yml]
+permissions:
+  contents: read
+concurrency:
+  group: lev-763-same-screen
+  cancel-in-progress: false
+env:
+  HEAD_VERSION: 72e0a478425032c3b86d77f1ecd77eb71cf42ef8
+  TZ: Asia/Tokyo
+jobs:
+  every-spec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 72e0a478425032c3b86d77f1ecd77eb71cf42ef8
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run every spec once
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          test "$(git rev-parse HEAD)" = "$HEAD_VERSION"
+          npm ci --no-fund --no-audit --ignore-scripts
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          mkdir -p proof
+          git rev-parse HEAD | tee proof/head.txt
+          npx playwright test -c tests/e2e --list | tee proof/all.txt | tail -1
+          npx playwright test -c tests/e2e --list --shard="$SHARD/8" | tee proof/list.txt | tail -1
+          grep -Eq '^Total: [1-9][0-9]* tests? in ' proof/list.txt
+          npm run build
+          TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e -- --shard="$SHARD/8" 2>&1 | tee proof/e2e.log
+      - name: Keep what failed
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p proof
+          cp -r e2e-results/output proof/output || true
+          cp -r e2e-results/report proof/report || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: every-spec-${{ matrix.shard }}
+          path: proof/
+          retention-days: 30
+          if-no-files-found: error
+
+  pictures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: before
+            version: 9e3b39373b323a3eace27db8a883d124438e7fd1
+          - side: after
+            version: 72e0a478425032c3b86d77f1ecd77eb71cf42ef8
+    steps:
+      # The tests and the stand-in for the AI are the same on both sides; only the plugin differs.
+      - uses: actions/checkout@v7
+        with:
+          ref: 72e0a478425032c3b86d77f1ecd77eb71cf42ef8
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.version }}
+          path: plugin
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: branch
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display, recorder and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth ffmpeg fonts-noto-cjk libnss3 libasound2t64
+      - name: Take them
+        shell: bash
+        env:
+          SIDE: ${{ matrix.side }}
+          VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          export PROOF="$PWD/proof/$SIDE"
+          mkdir -p "$PROOF"
+          cp branch/ci-proof/same-screen.spec.ts tests/e2e/specs/ai-pane/
+          mkdir "$RUNNER_TEMP/plugin"
+          cp -r plugin/. "$RUNNER_TEMP/plugin/"
+          rm -rf branch plugin
+          test "$(git -C "$RUNNER_TEMP/plugin" rev-parse HEAD)" = "$VERSION"
+          echo "$VERSION" | tee "$PROOF/version.txt"
+          ln -s "$PWD/node_modules" "$RUNNER_TEMP/plugin/node_modules"
+          (cd "$RUNNER_TEMP/plugin" && npm run build)
+          TASKCHUTE_E2E_PLUGIN_DIR="$RUNNER_TEMP/plugin" xvfb-run -a -s "-screen 0 1920x1200x24" npm run test:e2e -- specs/ai-pane/same-screen.spec.ts 2>&1 | tee "$PROOF/run.log"
+          for video in "$PROOF"/*.mp4; do
+            ffmpeg -y -loglevel error -i "$video" -vf "fps=6,scale=900:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse=dither=none" "${video%.mp4}.gif"
+            ffprobe -v error -show_entries format=duration,size -of csv=p=0 "$video"
+          done
+          ls -l "$PROOF"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures-${{ matrix.side }}
+          path: |
+            proof/
+            e2e-results/output/**/*.png
+            e2e-results/output/**/error-context.md
+          retention-days: 30
+          if-no-files-found: error
