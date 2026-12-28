@@ -213,7 +213,7 @@ index e2ec0e853c900b5c8f699127f6e87260935acde2..6ccf504245cbf7f84c8446a5d9d7d263
          project: typeof project === 'string' ? project : undefined,
          bot: typeof bot === 'string' ? bot : undefined,
 diff --git a/src/features/ai-task/ui/chat/ChatView.ts b/src/features/ai-task/ui/chat/ChatView.ts
-index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3cc497ed7 100644
+index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..716b2a159a16b09f0bfb03ee97c98e78148d649f 100644
 --- a/src/features/ai-task/ui/chat/ChatView.ts
 +++ b/src/features/ai-task/ui/chat/ChatView.ts
 @@ -6,6 +6,7 @@ import { chatActivity } from '@/features/ai-task/chat/chatActivity'
@@ -238,7 +238,16 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
    initial?: boolean
    kind: 'chat'
    id: string
-@@ -251,7 +255,10 @@ export class ChatView extends ItemView {
+@@ -213,6 +217,8 @@ export class ChatView extends ItemView {
+   private readonly openTabs: OpenChatTabs | null
+   /** What was written in the tabs that are not on screen. */
+   private readonly drafts: Map<string, ChatDraft>
++  /** A split can restore the same provisional Bot tab in two independent composers. */
++  private receivedDraft?: { initial: ChatDraft; superseded: boolean }
+ 
+   constructor(
+     leaf: WorkspaceLeaf,
+@@ -251,7 +257,10 @@ export class ChatView extends ItemView {
        this.tabs = new ChatTabs(this.contentEl, {
          tabs: () => this.chatTabs(),
          active: () => this.terminal ?? this.openTabs?.active ?? NEW_CHAT,
@@ -250,7 +259,7 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
          close: (tab) => void this.closeTab(tab),
          add: (button) => this.openAddMenu(button),
          drawEnd: this.onlyBot.drawEnd?.bind(this.onlyBot),
-@@ -508,7 +515,14 @@ export class ChatView extends ItemView {
+@@ -508,7 +517,14 @@ export class ChatView extends ItemView {
      if (!tab.blank || !pick || pick.fromDefaults || (pick.model === undefined && pick.thought_level === undefined)) return
      if (!tab.local && pick.modelSource !== 'explicit' && pick.effortSource !== 'explicit') return
      const { model, modelSource, thought_level, effortSource } = pick
@@ -266,17 +275,25 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
      tab.initial = false
    }
  
-@@ -724,7 +738,8 @@ export class ChatView extends ItemView {
-     const next = failed ? undefined : (this.paneTabs[at] ?? this.paneTabs[at - 1])
+@@ -720,11 +736,14 @@ export class ChatView extends ItemView {
+   }
+ 
+   /** Fill a gap with the neighboring tab or a fresh input. Do not retry a failed start. */
+-  private fillScreen(at = this.paneTabs.length, failed?: PaneChat): void {
+-    const next = failed ? undefined : (this.paneTabs[at] ?? this.paneTabs[at - 1])
++  private fillScreen(at?: number, failed?: PaneChat): void {
++    const index = at ?? this.paneTabs.length
++    const next = failed ? undefined : (this.paneTabs[index] ?? this.paneTabs[index - 1])
      const isEmpty = this.contentEl.hasClass('is-chat') && !this.terminal && !this.conversation && !this.elsewhere
      if (!isEmpty || this.opening || this.onlyBot !== undefined) this.drawTabs()
 -    else if (next?.kind === 'terminal' && this.botTerminalOwner(next.id)) this.toList()
-+    // Restoring the sidebar must not focus or create a Bot terminal before it is selected.
-+    else if (next?.kind === 'terminal' && this.manager?.getRun(next.id)?.terminalBotId) this.toList()
++    // Only a closing tab can uncover a Bot terminal already held by this pane.
++    else if (next?.kind === 'terminal' && this.manager?.getRun(next.id)?.terminalBotId &&
++      (at === undefined || !this.terminals.has(next.id))) this.toList()
      else if (next) void this.openPaneTab(next.id)
      else if (this.manager && !failed) this.newInput()
      else this.toList()
-@@ -805,10 +820,91 @@ export class ChatView extends ItemView {
+@@ -805,10 +824,91 @@ export class ChatView extends ItemView {
    // --- the terminals ---
  
    private openTerminal(): void {
@@ -368,7 +385,7 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
    /** Starts a terminal in the folder of the vault. */
    private startTerminal(): string | undefined {
      const { manager } = this
-@@ -877,6 +973,12 @@ export class ChatView extends ItemView {
+@@ -877,6 +977,12 @@ export class ChatView extends ItemView {
    }
  
    private showTerminal(id: string): void {
@@ -381,7 +398,7 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
      if (!this.terminalPane(id)) return
      this.opening = null
      this.removeInitial()
-@@ -937,19 +1039,39 @@ export class ChatView extends ItemView {
+@@ -937,19 +1043,39 @@ export class ChatView extends ItemView {
  
    // --- the tabs of a Bot ---
  
@@ -423,7 +440,7 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
      if (this.openTabs && this.manager) {
        const enabled = getEnabledAiHosts(this.host.settings())
        for (const id of this.openTabs.ids) {
-@@ -1021,7 +1143,7 @@ export class ChatView extends ItemView {
+@@ -1021,7 +1147,7 @@ export class ChatView extends ItemView {
      else {
        this.leaveChat()
        this.closeViewed()
@@ -432,7 +449,7 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
        if (id === NEW_CHAT) this.showStart()
        else void this.openPastTab(id)
      }
-@@ -1036,37 +1158,77 @@ export class ChatView extends ItemView {
+@@ -1036,38 +1162,81 @@ export class ChatView extends ItemView {
      else if (this.manager?.getChatThreads()?.list().some((thread) => thread.id === id)) notifyGone()
      // Its file is gone, or nothing was ever sent in it. Without AI there is nothing to say about it.
      if (!isWanted() || !this.manager) return
@@ -470,12 +487,16 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
 +      tab.fromInterruptedBot = !!interrupted || previous.fromInterruptedBot
        this.leaveChat()
        this.paneTabs.splice(this.paneTabs.indexOf(previous), 1)
-       this.replaceBotTab(previous.id, id)
+-      this.replaceBotTab(previous.id, id)
 -    }
++      this.replaceBotTab(previous.id, id, previous.draft)
 +    } else if (!savedId) this.openTabs.select(id, true)
      this.paneTabs.push(tab)
      this.show({ kind: 'new', tab }, tab.local)
      if (!savedId) this.screen?.composer.focus()
+-  }
+-
+-  private replaceBotTab(before: string, after: string): void {
 +    if (interrupted?.first) this.startInput(tab, interrupted.first)
 +  }
 +
@@ -509,26 +530,31 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
 +      record.events.length === 1 && init.kind === 'init' && init.sessionId === sessionId &&
 +      record.usedAt === undefined && record.replyEndedAt === undefined && !record.undelivered &&
 +      conversation.phase.kind === 'ended' && !conversation.undelivered && !conversation.items.length && !conversation.queue.length
-   }
- 
-   private replaceBotTab(before: string, after: string): void {
++  }
++
++  private replaceBotTab(before: string, after: string, paneDraft: ChatDraft | undefined): void {
      if (!this.openTabs) return
 -    const { ids, active } = this.openTabs
 -    this.openTabs.remember(ids.map((id) => id === before ? after : id), active === before ? after : active)
 +    this.updateBotTabs(tabs => tabs.replace(before, after))
++    this.supersedeDraft(before)
      const draft = this.drafts.get(before)
++    // An untouched split can change AI without ever seeing the other pane's draft.
++    if (before.startsWith('new:') && draft !== paneDraft) return
      if (draft) this.drafts.set(after, draft)
      this.drafts.delete(before)
-@@ -1080,7 +1242,7 @@ export class ChatView extends ItemView {
+   }
+@@ -1080,7 +1249,8 @@ export class ChatView extends ItemView {
      if (record && isAtWork && !(await this.confirmStop(record, tab.title))) return
      const wasShown = this.openTabs?.active === tab.id
      if (wasShown) this.leaveChat()
 -    this.openTabs?.close(tab.id)
 +    this.updateBotTabs(tabs => tabs.close(tab.id))
++    this.supersedeDraft(tab.id)
      this.drafts.delete(tab.id)
      if (pane?.local) this.paneTabs.splice(this.paneTabs.indexOf(pane), 1)
      if (wasShown && !this.terminal) this.openTab(this.openTabs?.active ?? NEW_CHAT)
-@@ -1100,7 +1262,10 @@ export class ChatView extends ItemView {
+@@ -1100,10 +1270,35 @@ export class ChatView extends ItemView {
        .map((item) => ({ item, title: threads.get(threadKey(item.host, item.id))?.name || item.title, when: dayAndTime(item.updatedAt) }))
      new PastChatsModal(this.host.app, choices, (item) => {
        const id = threads.get(threadKey(item.host, item.id))?.id
@@ -540,7 +566,48 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
      }).open()
    }
  
-@@ -1240,6 +1405,7 @@ export class ChatView extends ItemView {
++  private supersedeDraft(id: string): void {
++    if (!id.startsWith('new:')) return
++    for (const view of openViews) {
++      if (view !== this && view.host.app === this.host.app && view.drafts === this.drafts &&
++        view.chatTab?.id === id && view.receivedDraft) view.receivedDraft.superseded = true
++    }
++  }
++
++  private shouldKeepBotDraft(): boolean {
++    const received = this.receivedDraft
++    this.receivedDraft = undefined
++    if (!this.chatTab?.local || !this.screen) return true
++    // Restoring consumes the saved draft. Return an untouched one only if it is still current.
++    // The composer replaces its attachment array on every add, removal and submit.
++    const current = this.screen.composer.draft
++    if (received && received.initial.text === current.text && received.initial.attachments === current.attachments) {
++      return !received.superseded && (current.text !== '' || current.attachments.length > 0)
++    }
++    this.supersedeDraft(this.chatTab.id)
++    return true
++  }
++
+   /** What is being written stays with its tab: called while that is the active one. */
+   private keepDraft(draft: ChatDraft | undefined): void {
+     const id = this.openTabs?.active
+@@ -1118,9 +1313,12 @@ export class ChatView extends ItemView {
+     if (sessionId === undefined || isBlank) ids.add(NEW_CHAT)
+     const draft = joinDrafts([...ids].map((id) => this.drafts.get(id)))
+     for (const id of ids) this.drafts.delete(id)
+-    if (!draft || !this.screen) return
+-    this.screen.composer.restore(draft)
+-    if (!this.isFollowing) this.screen.composer.focus()
++    if (!this.screen) return
++    if (draft) {
++      this.screen.composer.restore(draft)
++      if (!this.isFollowing) this.screen.composer.focus()
++    }
++    if (this.chatTab?.local) this.receivedDraft = { initial: this.screen.composer.draft, superseded: false }
+   }
+ 
+   private lastChatWith(room: string, isShown: (status: AiRunRecord['status']) => boolean): AiRunRecord | undefined {
+@@ -1240,6 +1438,7 @@ export class ChatView extends ItemView {
    private startInput(tab: PaneChat, draft?: ChatDraft): void {
      const local = tab.local
      if (!local || this.chatTab !== tab) return
@@ -548,7 +615,7 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
      if (draft) local.submitted.push(draft)
      if (local.starting || (local.attempted && !draft)) return
      local.attempted = true
-@@ -1249,13 +1415,19 @@ export class ChatView extends ItemView {
+@@ -1249,13 +1448,19 @@ export class ChatView extends ItemView {
      this.openNew({ host: tab.host, ...tab.origin, starting: tab })
    }
  
@@ -569,7 +636,7 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
        if (record && !pane.chatTabOf(record.id)) manager.stopRun(record.id)
        pane.giveBack(tab, joinDrafts(local.submitted.splice(0)))
        return false
-@@ -1277,14 +1449,18 @@ export class ChatView extends ItemView {
+@@ -1277,14 +1482,18 @@ export class ChatView extends ItemView {
      }
      tab.replaces = undefined
      if (local.pendingSettings) chat.setWantedSettings(local.pendingSettings)
@@ -580,7 +647,7 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
      tab.record = record
      tab.conversation = chat
      tab.sessionId = chat.sessionId
-+    if (pane.onlyBot) pane.replaceBotTab(previousId, record.id)
++    if (pane.onlyBot) pane.replaceBotTab(previousId, record.id, tab.draft)
      if (pane.chatTab === tab) pane.fill(tab, { kind: 'run', runId: record.id, record }, chat)
 -    for (const sent of local.submitted) chat.send(sent)
 +    for (const sent of local.submitted) {
@@ -590,7 +657,7 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
      tab.title = titleOf(record.taskName, chat)
      pane.draw()
      pane.drawTabs()
-@@ -1337,12 +1513,15 @@ export class ChatView extends ItemView {
+@@ -1337,12 +1546,15 @@ export class ChatView extends ItemView {
      const open = (runId: string): boolean => {
        const selection = pick?.settings ?? (!same ? chatModelDefaults(settings, wanted, manager.getModelCatalog?.()) : undefined)
        if (selection) manager.getConversation(runId)?.setWantedSettings(selection)
@@ -609,7 +676,7 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
        }
        if (leaves && shownId !== undefined) this.drafts.delete(shownId)
        const written = leaves ? left?.draft : draft
-@@ -1392,7 +1571,7 @@ export class ChatView extends ItemView {
+@@ -1392,7 +1604,7 @@ export class ChatView extends ItemView {
            const tab = this.chatTabOf(id)
            if ((starting && tab === this.chatTab) || tab?.draft || !empty.has(id) || isShownElsewhere(id, this) || isHalfWritten(id)) continue
            manager.stopRun(id)
@@ -618,7 +685,7 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
            if (tab) this.dropTab(tab)
          }
          this.tabs?.render()
-@@ -1615,7 +1794,10 @@ export class ChatView extends ItemView {
+@@ -1615,7 +1827,10 @@ export class ChatView extends ItemView {
    private fill(tab: PaneChat, shown: Shown, conversation: ChatConversation): void {
      const changed = () => {
        // A live pick can finish before the next scheduled draw.
@@ -630,7 +697,7 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
        this.scheduleDraw()
      }
      if (this.chatTab === tab && this.shown?.kind === 'new' && shown.kind === 'run' && this.screen) {
-@@ -1643,7 +1825,29 @@ export class ChatView extends ItemView {
+@@ -1643,7 +1858,29 @@ export class ChatView extends ItemView {
        this.unwatchConversation = conversation.onChange(changed)
        this.unwatchQueue = held?.onChange(() => this.scheduleDraw())
        this.shown = shown
@@ -661,7 +728,20 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
        this.buildChat(conversation)
        if (this.openTabs) this.bringDraftBack(conversation)
        else if (tab.draft) this.screen?.composer.restore(tab.draft)
-@@ -1693,6 +1897,7 @@ export class ChatView extends ItemView {
+@@ -1677,8 +1914,10 @@ export class ChatView extends ItemView {
+     const keepQueue = !closed && (this.conversation?.sessionId !== undefined || !!this.chatTab?.record?.taskPath)
+     // Another stop can replace the tab's queue while the first unsent message is still on screen.
+     const draft = joinDrafts([isGone && this.chatTab?.conversation ? this.conversation?.takeUndelivered(keepQueue) : null, this.screen?.composer.draft])
+-    this.keepDraft(draft)
+-    if (this.chatTab && draft && (draft.text.trim() !== '' || draft.attachments.length > 0)) this.chatTab.draft = draft
++    if (!this.onlyBot || this.shouldKeepBotDraft()) {
++      this.keepDraft(draft)
++      if (this.chatTab && draft && (draft.text.trim() !== '' || draft.attachments.length > 0)) this.chatTab.draft = draft
++    }
+     if (this.chatTab && isGone && this.conversation?.isBlank) this.chatTab.sessionId = undefined
+     this.unwatchConversation?.()
+     this.unwatchConversation = null
+@@ -1693,6 +1932,7 @@ export class ChatView extends ItemView {
      this.shown = null
      const last = this.chatTab?.conversation
      if (this.chatTab && last?.phase.kind === 'ended' && last.queue.length === 0 && last.sessionId !== undefined) this.chatTab.conversation = undefined
@@ -669,7 +749,7 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
      this.chatTab = null
      this.elsewhere = null
      this.chatEl.empty()
-@@ -1795,7 +2000,7 @@ export class ChatView extends ItemView {
+@@ -1795,14 +2035,18 @@ export class ChatView extends ItemView {
      return {
        app: this.host.app,
        recordsFolder: () => this.host.recordsFolder(),
@@ -678,7 +758,19 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
        isOver: conversation.phase.kind === 'ended' && conversation.sessionId === undefined && !record?.taskPath,
        hosts: getEnabledAiHosts(this.host.settings()),
        settings: this.host.settings(),
-@@ -1810,6 +2015,11 @@ export class ChatView extends ItemView {
+       catalog: this.manager?.getModelCatalog?.(),
+       ...(bot ? { placeholder: t('aiChat.messageBot', 'Talk to the bot') } : {}),
+       onInput: this.shown?.kind === 'new' ? () => {
+-        if (this.chatTab?.local === conversation) this.startInput(this.chatTab)
++        if (this.chatTab?.local === conversation) {
++          // Typing and then erasing everything is still an edit.
++          this.receivedDraft = undefined
++          this.startInput(this.chatTab)
++        }
+       } : undefined,
+       onSend: (draft) => void this.send(draft),
+       onOpenNewTab: (host, settings) => {
+@@ -1810,6 +2054,11 @@ export class ChatView extends ItemView {
          const newTab = !fresh || hasMessages(conversation)
          if (this.onlyBot && (this.chatTab?.local || newTab)) return this.createTab(host, undefined, settings)
          const origin = this.shownOrigin()
@@ -690,7 +782,7 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
          this.openNew({
            host, pick: { settings, newTab }, draft: newTab ? undefined : this.screen?.composer.draft,
            project: origin.project, bot: origin.bot,
-@@ -1862,7 +2072,10 @@ export class ChatView extends ItemView {
+@@ -1862,7 +2111,10 @@ export class ChatView extends ItemView {
      const { phase } = conversation
      const record = this.shownRecord()
      const cutOff = record !== undefined && wasCutOff(record) && phase.kind === 'ended'
@@ -702,7 +794,7 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
      if (state === screen.drawnEnd) return
      screen.drawnEnd = state
      const { endEl } = screen.messages
-@@ -1879,6 +2092,13 @@ export class ChatView extends ItemView {
+@@ -1879,6 +2131,13 @@ export class ChatView extends ItemView {
      }
      const ask = t('aiChat.interrupted.ask', 'Continue')
      if (this.chatTab?.resuming) screen.messages.drawSent(endEl, this.chatTab.resuming.draft)
@@ -716,7 +808,7 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
      if (this.chatTab?.resuming || phase.kind === 'working' || (phase.kind === 'opening' && (this.shown?.kind === 'past' || hasMessages(conversation)))) {
        workingRow(endEl, conversation)
      } else if (phase.kind === 'setup') setupCard(endEl, conversation, phase, cards)
-@@ -1917,10 +2137,26 @@ export class ChatView extends ItemView {
+@@ -1917,10 +2176,26 @@ export class ChatView extends ItemView {
      }
    }
  
@@ -743,7 +835,7 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
      this.screen?.messages.showEnd()
      // The one before is not with the AI yet, though it may run already.
      if (tab.resuming) {
-@@ -1928,11 +2164,17 @@ export class ChatView extends ItemView {
+@@ -1928,11 +2203,17 @@ export class ChatView extends ItemView {
        return
      }
      if (shown.kind === 'run' && conversation.phase.kind !== 'ended') {
@@ -761,7 +853,19 @@ index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3
      if (sessionId === undefined && !record?.taskPath) {
        this.screen?.composer.restore(draft)
        return
-@@ -2159,6 +2401,27 @@ function stateOf(record: AiRunRecord, conversation: ChatConversation): ActiveCha
+@@ -1995,7 +2276,10 @@ export class ChatView extends ItemView {
+     if (tab === this.chatTab) this.screen?.composer.restore(draft)
+     else {
+       tab.draft = joinDrafts([draft, id === undefined ? tab.draft : this.drafts.get(id)])
+-      if (id !== undefined && tab.draft) this.drafts.set(id, tab.draft)
++      if (id !== undefined && tab.draft) {
++        this.supersedeDraft(id)
++        this.drafts.set(id, tab.draft)
++      }
+     }
+     if (this.selectedTab() === tab.id) {
+       this.screen?.composer.focus()
+@@ -2159,6 +2443,27 @@ function stateOf(record: AiRunRecord, conversation: ChatConversation): ActiveCha
    return wasCutOff(record) || conversation.phase.kind === 'interrupted' ? 'interrupted' : chatActivity(conversation)
  }
  
@@ -835,10 +939,10 @@ index 6e9830636cf4e39addb6863a6ea1be8f542680a9..8b57a0d7020b36e0ba1898936dde5fcd
        body: "ここまでの会話は残っています。「続ける」を押すと、この会話の続きから始めます。",
 diff --git a/tests/features/ai-task/bot-draft-ownership.test.ts b/tests/features/ai-task/bot-draft-ownership.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..b435b3c4219d4f7f2c9b7aaa3eaa046024235809
+index 0000000000000000000000000000000000000000..f53cda868dd5a44884fcbfbab43ecf3afb619f4d
 --- /dev/null
 +++ b/tests/features/ai-task/bot-draft-ownership.test.ts
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,413 @@
 +import { OpenChatTabs } from '@/features/ai-task/chat/openChatTabs'
 +import { chatPrompt } from '@/features/bot/botPrompt'
 +import { BOT, Pane, World } from './chatTabs/chatTabsWorld'
@@ -887,6 +991,107 @@ index 0000000000000000000000000000000000000000..b435b3c4219d4f7f2c9b7aaa3eaa0460
 +function draft(pane: Pane) {
 +  return [pane.input!.value, Array.from(pane.el.querySelectorAll('.ai-chat__attachment.is-image img'), img => img.getAttribute('alt'))]
 +}
++
++async function openBot() {
++  world.openPane(true)
++  await world.pass(500)
++  return world.pane!
++}
++
++test.each(['left', 'right'].flatMap(side => [true, false].flatMap(image =>
++  [true, false].map(editorFirst => ({ side, image, editorFirst })),
++)))('a shared Bot tab keeps the $side draft (image $image, editor closes first $editorFirst)', async ({ side, image, editorFirst }) => {
++  const starts = jest.spyOn(world.manager!, 'startAgentSession')
++  const left = await openBot()
++  const id = await plus(left)
++  const right = await openBot()
++  expect(right.shown).toBe(id)
++  const [editor, untouched] = side === 'left' ? [left, right] : [right, left]
++  await write(editor, 'B', image)
++  expect(draft(untouched)).toEqual(['', []])
++  if (world.pane !== (editorFirst ? editor : untouched)) world.panes.reverse()
++  world.closePane()
++  world.closePane()
++  const restored = await openBot()
++  expect(restored.shown).toBe(id)
++  expect(draft(restored)).toEqual(image ? ['', ['B.png']] : ['B only', []])
++  await plus(restored)
++  expect(draft(restored)).toEqual(['', []])
++  // Only the text input attempted a start, which write() made fail.
++  expect(starts).toHaveBeenCalledTimes(image ? 0 : 1)
++  expect(world.processes).toHaveLength(0)
++})
++
++test.each(['image', 'text', 'neither'])('the pane that received both parts removes %s from its Bot draft', async part => {
++  const seed = await openBot()
++  const id = await plus(seed)
++  await write(seed, 'A', true)
++  await write(seed, 'A', false)
++  world.closePane()
++  const owner = await openBot()
++  expect(draft(owner)).toEqual(['A only', ['A.png']])
++  const other = await openBot()
++  expect(other.shown).toBe(id)
++  expect(draft(other)).toEqual(['', []])
++  if (part === 'image') owner.find('.ai-chat__attachment button')!.click()
++  if (part === 'text') await type(owner, '')
++  world.panes.reverse()
++  world.closePane()
++  await enter(other)
++  world.closePane()
++  const restored = await openBot()
++  expect(restored.shown).toBe(id)
++  expect(draft(restored)).toEqual([part === 'text' ? '' : 'A only', part === 'image' ? [] : ['A.png']])
++  expect(world.processes).toHaveLength(0)
++})
++
++test.each(['change tab', 'close pane', 'remove image', 'erase text', 'send', 'close tab'])(
++  'an untouched restored Bot draft cannot undo another pane’s action: %s', async action => {
++    const seed = await openBot()
++    await plus(seed, 'Codex')
++    const id = await plus(seed)
++    await write(seed, 'A', true)
++    world.closePane()
++    const old = await openBot()
++    expect(draft(old)).toEqual(['', ['A.png']])
++    const editor = await openBot()
++    expect(editor.shown).toBe(id)
++    expect(draft(editor)).toEqual(['', []])
++    if (action === 'close tab') editor.tabs.find(tab => tab.id === id)!.close!.click()
++    else {
++      await write(editor, 'B', action !== 'erase text')
++      if (action === 'remove image') editor.find('.ai-chat__attachment button')!.click()
++      if (action === 'erase text') await type(editor, '')
++      if (action === 'send') await enter(editor)
++    }
++    await world.pass(500)
++    world.closePane()
++    if (action === 'change tab') {
++      old.tabs[0].button!.click()
++      await world.pass(500)
++      expect(draft(old)).toEqual(['', []])
++      old.tabs.find(tab => tab.id === id)!.button!.click()
++      await world.pass(500)
++      expect(draft(old)).toEqual(['', ['B.png']])
++    }
++    world.closePane()
++    const restored = await openBot()
++    if (action === 'close tab' || action === 'send') {
++      expect(restored.tabs.map(tab => tab.id)).not.toContain(id)
++      expect(restored.view['drafts'].has(id)).toBe(false)
++    } else expect(restored.shown).toBe(id)
++    const keepsImage = action === 'change tab' || action === 'close pane'
++    if (action === 'send') {
++      expect(restored.input!.value).toBe('')
++      expect(restored.input!.parentElement!.querySelectorAll('.ai-chat__attachment')).toHaveLength(0)
++    } else expect(draft(restored)).toEqual(['', keepsImage ? ['B.png'] : []])
++    const prompts = world.processes.flatMap(agent => agent.prompts)
++    expect(prompts).toHaveLength(action === 'send' ? 1 : 0)
++    if (action === 'send') expect(prompts[0].filter(part => part.type === 'image')).toEqual([
++      { type: 'image', data: 'Qg==', mimeType: 'image/png' },
++    ])
++  },
++)
 +
 +// Force two central views of the same Bot before either of them has created a tab.
 +test.each([
@@ -1152,7 +1357,7 @@ index 0000000000000000000000000000000000000000..b435b3c4219d4f7f2c9b7aaa3eaa0460
 +  ]])
 +})
 diff --git a/tests/features/ai-task/bot-empty-choice.test.ts b/tests/features/ai-task/bot-empty-choice.test.ts
-index 305336e232d67adab0929f6fe307191e1913edf1..8254cf47d42130f5b4aaff722bb1e524739c7c35 100644
+index 305336e232d67adab0929f6fe307191e1913edf1..bfb593306aacb02c3fb1b71d1de199dc3ffb73e4 100644
 --- a/tests/features/ai-task/bot-empty-choice.test.ts
 +++ b/tests/features/ai-task/bot-empty-choice.test.ts
 @@ -78,16 +78,17 @@ function setup() {
@@ -1176,7 +1381,7 @@ index 305336e232d67adab0929f6fe307191e1913edf1..8254cf47d42130f5b4aaff722bb1e524
      if (effort) dialog.querySelector<HTMLElement>(`[data-effort="${effort}"]`)!.click()
      dialog.querySelector<HTMLElement>(model ? `[data-model-id="${model}"]` : '.mod-cta')!.click()
      await settle()
-@@ -106,9 +107,164 @@ function setup() {
+@@ -106,9 +107,198 @@ function setup() {
      input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
      await settle()
    }
@@ -1193,6 +1398,40 @@ index 305336e232d67adab0929f6fe307191e1913edf1..8254cf47d42130f5b4aaff722bb1e524
 +  return { world, host, requests, a, b, show, title, input, active, pick, choose, switchTo, type, send, reload, el }
  }
  
++test.each(['Bot', 'AI'])('leaving the untouched split for another %s cannot take the other pane’s image', async target => {
++  const { world, a, b, show, pick, input, active, send, choose } = setup()
++  const images = () => Array.from(input().parentElement!.querySelectorAll('img'), img => img.alt)
++  await show(a)
++  const id = await pick('Claude')
++  world.openPane(true)
++  await world.pass(500)
++  expect(world.pane!.shown).toBe(id)
++  const file = { name: 'only-a.png', type: 'image/png', size: 1, arrayBuffer: async () => new Uint8Array([1]).buffer }
++  world.pane!.input!.dispatchEvent(Object.assign(new Event('paste'), { clipboardData: { files: [file] } }))
++  await world.pass(500)
++  world.closePane()
++  expect(images()).toEqual([])
++  if (target === 'Bot') {
++    await show(b)
++    expect(await pick('Claude')).toBe(id)
++  } else {
++    await choose(terra, 'high', 'codex')
++    expect(active()).not.toBe(id)
++  }
++  expect(images()).toEqual([])
++  await send()
++  if (target === 'Bot') {
++    await show(a)
++    expect(active()).toBe(id)
++    expect(images()).toEqual(['only-a.png'])
++    // Changing AI with the draft visible still takes it along.
++    await choose(terra, 'high', 'codex')
++    expect(active()).not.toBe(id)
++    expect(images()).toEqual(['only-a.png'])
++  }
++  expect(world.processes).toHaveLength(0)
++})
++
 +test.each([false, true])('closing a stale Bot pane keeps the newer selection, sibling order and model, edit effort=%s', async edit => {
 +  const { world, host, a, show, pick, choose, active, switchTo, title } = setup()
 +  await show(a)
@@ -1342,7 +1581,7 @@ index 305336e232d67adab0929f6fe307191e1913edf1..8254cf47d42130f5b4aaff722bb1e524
  test.each(['other Bot', 'project', 'other Bot plus', 'untouched', 'already typed', 'sibling', 'no detour', 'model only', 'effort only'])('empty Codex choice after %s', async (path) => {
    const { world, host, requests, a, b, show, title, input, active, pick, choose, switchTo, type, send } = setup()
    const message = '本人の依頼「空タブの照合」 ' + path + ' 末尾まで。'
-@@ -200,3 +356,180 @@ test('a disabled host cannot pass its saved settings to the fallback host', asyn
+@@ -200,3 +390,180 @@ test('a disabled host cannot pass its saved settings to the fallback host', asyn
    expect(requests.get(world.processes[0])).toBeUndefined()
    expect(world.processes[0].sent).toEqual([])
  })
@@ -1524,7 +1763,7 @@ index 305336e232d67adab0929f6fe307191e1913edf1..8254cf47d42130f5b4aaff722bb1e524
 +  expect(input().value).toBe(accepted ? '' : 'first')
 +})
 diff --git a/tests/features/ai-task/bot-terminal.test.ts b/tests/features/ai-task/bot-terminal.test.ts
-index 3f584b922a08470a1e752c819c7cec902ec1de26..eee6549a200e48f94963342c5ec65808123c5751 100644
+index 3f584b922a08470a1e752c819c7cec902ec1de26..b322049c63bcc516fa109457a423f20153264eec 100644
 --- a/tests/features/ai-task/bot-terminal.test.ts
 +++ b/tests/features/ai-task/bot-terminal.test.ts
 @@ -1,3 +1,5 @@
@@ -1542,10 +1781,75 @@ index 3f584b922a08470a1e752c819c7cec902ec1de26..eee6549a200e48f94963342c5ec65808
      private host?: HTMLElement
      private resize?: (size: { cols: number; rows: number }) => void
      open(host: HTMLElement): void {
-@@ -75,6 +79,240 @@ async function select(pane: Pane, id: string): Promise<void> {
+@@ -75,6 +79,305 @@ async function select(pane: Pane, id: string): Promise<void> {
    expect(pane.xterm).toBeDefined()
  }
  
++describe('a Bot terminal beside a closing sidebar tab', () => {
++  test.each(['terminal', 'chat'])('closing the selected %s shows the same local screen', async (kind) => {
++    await openPanes()
++    const subscribe = jest.spyOn(world.manager!, 'onTerminalData')
++    const input = jest.spyOn(world.manager!, 'sendTerminalInput')
++    const first = await start(middle)
++    await select(right, first.id)
++    const screen = right.xterm
++    if (kind === 'terminal') await select(right, (await start(middle)).id)
++    else {
++      expect(ACTIONS.new(world, right)).not.toBeNull()
++      await world.pass(400)
++    }
++    expect(right.shown).not.toBe(first.id)
++    right.tabs.find(tab => tab.id === right.shown)!.close!.click()
++    await world.pass(400)
++    expect(right.shown).toBe(first.id)
++    expect(right.xterm).toBe(screen)
++    expect(world.broker.alive).toEqual([first])
++    expect(world.broker.shells).toHaveLength(kind === 'terminal' ? 2 : 1)
++    expect(subscribe.mock.calls.filter(([id]) => id === first.id)).toHaveLength(1)
++    expect(input).not.toHaveBeenCalled()
++    right.xterm!.type('a')
++    await world.pass(400)
++    expect(first.keys).toBe('a')
++  })
++
++  test('cancelling and closing an inactive tab both leave the selection alone', async () => {
++    await openPanes()
++    const first = await start(middle)
++    await select(right, first.id)
++    const second = await start(middle)
++    await select(right, second.id)
++    const screen = right.xterm!
++    screen.type('top\r')
++    await world.pass(400)
++    right.tabs.find(tab => tab.id === second.id)!.close!.click()
++    await world.pass(400)
++    expect(ACTIONS.no(world, right)).not.toBeNull()
++    await world.pass(400)
++    expect(right.xterm).toBe(screen)
++    expect(world.broker.alive).toHaveLength(2)
++    right.tabs.find(tab => tab.id === first.id)!.close!.click()
++    await world.pass(400)
++    expect(right.shown).toBe(second.id)
++    expect(right.xterm).toBe(screen)
++    expect(world.broker.alive).toEqual([second])
++  })
++
++  test('closing a chat does not claim a Bot terminal from another pane', async () => {
++    await openPanes()
++    const shell = await start(middle)
++    const screen = middle.xterm!
++    const focus = jest.spyOn(screen, 'focus')
++    expect(ACTIONS.new(world, right)).not.toBeNull()
++    await world.pass(400)
++    right.tabs.find(tab => tab.id === right.shown)!.close!.click()
++    await world.pass(400)
++    expect(right.shown).toBe('list')
++    expect(middle.shown).toBe(shell.id)
++    expect(middle.xterm).toBe(screen)
++    expect(focus).not.toHaveBeenCalled()
++  })
++})
++
 +describe('first display of a Bot terminal requested in a popout', () => {
 +  const popout = document.implementation.createHTMLDocument()
 +  const rootSplit = { doc: document }
