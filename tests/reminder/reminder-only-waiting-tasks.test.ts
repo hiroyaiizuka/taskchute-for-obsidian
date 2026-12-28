@@ -1,7 +1,11 @@
 /**
  * LEV-727: a reminder comes once, at its time, for a task that has not been started.
  *
- * Real: the reminder system, what the list hands to it, and deleting a row.
+ * LEV-779: finishing another day's row leaves today's reminder, and a copy gets
+ * its own without loading the list again.
+ *
+ * Real: the reminder system, what the list hands to it, and finishing, copying
+ * and deleting a row.
  * Fake: the vault, and a reload, which only replaces the rows as loading does.
  */
 import { ReminderSystemManager } from '@/features/reminder/services/ReminderSystemManager'
@@ -16,9 +20,9 @@ const START = -30
 
 type Row = TaskInstance
 const row = (instanceId: string, name: string, more: Partial<Row> = {}): Row => ({
-  task: { path: NOTE, name, isRoutine: true, scheduledTime: '09:05', reminder_time: '09:00' },
+  task: { path: NOTE, name, file: {}, isRoutine: true, scheduledTime: '09:05', reminder_time: '09:00' },
   instanceId, state: 'idle', slotKey: 'none', ...more,
-} as Row)
+} as unknown as Row)
 
 interface ViewParts {
   taskInstances: Row[]
@@ -26,7 +30,10 @@ interface ViewParts {
   taskMutationService: TaskMutationService
   persistDayState: jest.Mock
   dayState: { duplicatedInstances: { instanceId: string; reminderTime?: string }[] }
+  executionLogService: { saveTaskLog(): Promise<void> }
   buildReminderSchedules(): void
+  updateTaskReminderTime(inst: Row, time: string | null): Promise<void>
+  updateTaskScheduledTime(inst: Row, time: string): Promise<boolean>
   syncAmbientAiTaskRuns: TaskChuteView['syncAmbientAiTaskRuns']
 }
 
@@ -54,7 +61,7 @@ class World {
     const dayState = { duplicatedInstances: [], hiddenRoutines: [], deletedInstances: [], slotOverrides: {}, orders: {} }
     const view = Object.assign(Object.create(TaskChuteView.prototype) as object, {
       plugin: { reminderManager: this.manager, aiTaskManager: {} },
-      app: { vault: { getAbstractFileByPath: () => null } },
+      app: { vault: { getAbstractFileByPath: () => null }, fileManager: { processFrontMatter: async () => undefined } },
       currentDate: new Date(DUE),
       taskInstances: [] as Row[],
       tasks: [],
@@ -67,6 +74,8 @@ class World {
       renderTaskList: jest.fn(),
       startGlobalTimer: jest.fn(),
       restartTimerService: jest.fn(),
+      sortTaskInstancesByTimeOrder: jest.fn(),
+      saveTaskOrders: async () => undefined,
       removeRunningTaskRecord: async () => 1,
       tv: (_key: string, fallback: string) => fallback,
     }) as unknown as ViewParts
@@ -76,8 +85,9 @@ class World {
 
   open(...rows: Row[]) {
     this.view.taskInstances = rows
-    this.view.dayState.duplicatedInstances = rows.filter((one) => one.isDuplicate)
-      .map(({ instanceId, task }) => ({ instanceId, reminderTime: task.reminder_time }))
+    const known = this.view.dayState.duplicatedInstances
+    this.view.dayState.duplicatedInstances = rows.filter((one) => one.isDuplicate).map(({ instanceId, task }) =>
+      known.find((entry) => entry.instanceId === instanceId) ?? { instanceId, reminderTime: task.reminder_time })
     this.view.buildReminderSchedules()
   }
 
@@ -90,17 +100,63 @@ class World {
     this.view.taskInstances.forEach((one, i) => { one.state = old[i].state })
   }
 
-  showTomorrow(...rows: Row[]) {
-    this.view.currentDate = new Date(DUE + 86_400_000)
+  showDay(days: number, ...rows: Row[]) {
+    this.view.currentDate = new Date(DUE + days * 86_400_000)
     this.open(...rows)
   }
 
+  showTomorrow(...rows: Row[]) { this.showDay(1, ...rows) }
+
   start(index = 0) { this.view.taskInstances[index].state = 'running' }
 
-  finish() {
-    const [inst] = this.view.taskInstances
+  /** The ■ of a row; `meanwhile` happens while its record is being saved. */
+  async finish(which: number | Row = 0, meanwhile?: () => void) {
+    const inst = typeof which === 'number' ? this.view.taskInstances[which] : which
+    inst.state = 'running'
+    inst.startTime ??= new Date()
+    this.view.executionLogService = { saveTaskLog: async () => meanwhile?.() }
+    expect(await new TaskExecutionService(this.view as never).stopInstance(inst)).toBe(true)
+  }
+
+  /** Done from another screen, without having been timed. */
+  completeUntimed(index = 0) {
+    const inst = this.view.taskInstances[index]
     inst.state = 'done'
-    ;(TaskExecutionService.prototype as unknown as { endReminder(inst: Row): void }).endReminder.call({ host: this.view }, inst)
+    return new TaskExecutionService(this.view as never).afterCompleted(inst)
+  }
+
+  /** The row's menu: the copy joins the list without loading it again. */
+  duplicate(from: number | Row = 0) {
+    const inst = typeof from === 'number' ? this.view.taskInstances[from] : from
+    return this.view.taskMutationService.duplicateInstance(inst, { suppressNotice: true, returnInstance: true })
+  }
+
+  /** The list is being loaded, so it has no rows, while a row is copied. */
+  async duplicateWhileLoading(index: number) {
+    const rows = this.view.taskInstances
+    this.view.taskInstances = []
+    await this.duplicate(rows[index])
+    this.open(...rows.map((one) => ({ ...one })), ...this.view.taskInstances)
+  }
+
+  /** What a start that failed does with the copy made for it. */
+  async duplicateAndTakeBack() {
+    await this.view.taskMutationService.rollbackDuplicateInstance(await this.duplicate() as Row)
+  }
+
+  async duplicateUnsaved() {
+    this.view.persistDayState.mockRejectedValueOnce(new Error('disk'))
+    expect(await this.duplicate()).toBeUndefined()
+  }
+
+  setReminder(index: number, time: string | null) {
+    return this.view.updateTaskReminderTime(this.view.taskInstances[index], time)
+  }
+
+  /** The start time of a copy is its own, and the list is loaded again once it is saved. */
+  async setStart(index: number, time: string) {
+    expect(await this.view.updateTaskScheduledTime(this.view.taskInstances[index], time)).toBe(true)
+    this.reload()
   }
 
   putBack() { this.view.taskInstances[0].state = 'idle' }
@@ -141,6 +197,9 @@ const otherNote = (name: string) => {
   const one = row(name, name)
   return { ...one, task: { ...one.task, path: `TASKS/${name}.md`, reminder_time: undefined } } as Row
 }
+const TODAY = '2026-03-10'
+const YESTERDAY = '2026-03-09'
+const remindedAt = (one: Row, time?: string): Row => ({ ...one, task: { ...one.task, reminder_time: time } })
 const oneDay = (one: Row): Row => ({ ...one, task: { ...one.task, isRoutine: false } })
 
 describe('Reminders of tasks not yet started', () => {
@@ -212,6 +271,122 @@ describe('Reminders of tasks not yet started', () => {
       })
     })
   }
+
+  describe('days (LEV-779)', () => {
+    const today = () => row('a', 'Report', { date: TODAY })
+    const yesterday = () => row('y', 'Report', { date: YESTERDAY, startTime: new Date(DUE - 36_000_000) })
+    const cases: Record<string, Scene> = {
+      "yesterday's row finished in yesterday's list": {
+        steps: [[-20, (w) => w.showDay(-1, yesterday())], [-10, (w) => w.finish()]], shown: ['Report@0'],
+      },
+      "yesterday's row finished, today's list opened while it is saved": {
+        steps: [[-20, (w) => w.showDay(-1, yesterday())], [-10, (w) => w.finish(0, () => w.showDay(0, today()))]], shown: ['Report@0'],
+      },
+      "a timer left from yesterday stopped while today's list is open": {
+        steps: [[-10, (w) => w.finish(yesterday())]], shown: ['Report@0'],
+      },
+      "a copy in yesterday's list": {
+        steps: [[-20, (w) => w.showDay(-1, yesterday())], [-10, (w) => w.duplicate()]], shown: ['Report@0'],
+      },
+      "a copy in tomorrow's list": {
+        steps: [[-20, (w) => w.showTomorrow(row('t', 'Report'))], [-10, (w) => w.duplicate()]], shown: ['Report@0'],
+      },
+      "today's row finished in today's list": { steps: [[-10, (w) => w.finish()]], shown: [] },
+      "today's row done without being timed": { steps: [[-10, (w) => w.completeUntimed()]], shown: [] },
+      "today's row finished, yesterday's list opened while it is saved": {
+        steps: [[-10, (w) => w.finish(0, () => w.showDay(-1, yesterday()))]], shown: [],
+      },
+      "today's copy finished, yesterday's list opened while it is saved": {
+        rows: [today(), copy({ date: TODAY })], steps: [[-10, (w) => w.finish(1, () => w.showDay(-1, yesterday()))]], shown: ['Report@0'],
+      },
+      'a row started yesterday and moved to today, finished': {
+        rows: [{ ...yesterday(), date: TODAY }], steps: [[-10, (w) => w.finish()]], shown: [],
+      },
+      // Its record is of the day it started, so loading the list brings today's row back, still to do.
+      'a row started yesterday and moved to today, finished, then loaded again': {
+        rows: [{ ...yesterday(), date: TODAY }], steps: [[-10, (w) => w.finish()], [-5, (w) => w.open(today())]], shown: ['Report@0'],
+      },
+    }
+    test.each(Object.entries(cases))('%s', async (_name, { shown, rows = [today()], ...scene }) => {
+      expect(await play({ rows, ...scene })).toEqual(shown)
+    })
+  })
+
+  describe('a new copy (LEV-779)', () => {
+    const copied: Step = [-20, (w) => w.duplicate()]
+    const cases: Record<string, Scene> = {
+      'waiting': { steps: [copied], shown: ['Report@0', 'Report@0'] },
+      'the original given another time': { steps: [copied, [-10, (w) => w.setReminder(0, '09:01')]], shown: ['Report@60', 'Report@60'] },
+      "the original's reminder cleared": { steps: [copied, [-10, (w) => w.setReminder(0, null)]], shown: [] },
+      'the original given its first reminder': {
+        rows: [remindedAt(row('a', 'Report'))], steps: [copied, [-10, (w) => w.setReminder(0, '09:01')]], shown: ['Report@60', 'Report@60'],
+      },
+      'given a time of its own, then the original another': {
+        steps: [copied, [-10, (w) => w.setReminder(1, '09:01')], [-9, (w) => w.setReminder(0, '09:02')]], shown: ['Report@60', 'Report@120'],
+      },
+      'its own reminder cleared, then the original given another time': {
+        steps: [copied, [-10, (w) => w.setReminder(1, null)], [-9, (w) => w.setReminder(0, '09:01')]], shown: ['Report@60'],
+      },
+      'only its start time changed, then the original given another reminder': {
+        steps: [copied, [-10, (w) => w.setStart(1, '10:00')], [-9, (w) => w.setReminder(0, '09:01')]], shown: ['Report@60', 'Report@60'],
+      },
+      'copied again, then the original given another time': {
+        steps: [copied, [-19, (w) => w.duplicate(1)], [-10, (w) => w.setReminder(0, '09:01')]], shown: ['Report@60', 'Report@60', 'Report@60'],
+      },
+      "with a time of its own, copied again, then the original's cleared": {
+        steps: [copied, [-19, (w) => w.setReminder(1, '09:01')], [-18, (w) => w.duplicate(1)], [-10, (w) => w.setReminder(0, null)]],
+        shown: ['Report@60', 'Report@60'],
+      },
+      'finished': { steps: [copied, [-10, (w) => w.finish(1)]], shown: ['Report@0'] },
+      'done without being timed': { steps: [copied, [-10, (w) => w.completeUntimed(1)]], shown: ['Report@0'] },
+      'deleted': { steps: [copied, [-10, (w) => w.remove(1)]], shown: ['Report@0'] },
+      'the original finished': { steps: [copied, [-10, (w) => w.finish()]], shown: ['Report@0'] },
+      'the original deleted': { steps: [copied, [-10, (w) => w.remove()]], shown: ['Report@0'] },
+      'started': { steps: [copied, [-10, (w) => w.start(1)]], shown: ['Report@0', 'Report@0'] },
+      'made of a finished task and started': { steps: [[-25, (w) => w.finish()], copied, [-10, (w) => w.start(1)]], shown: ['Report@0'] },
+      'typing until 75': { typing: TYPING, steps: [copied], shown: ['Report@85', 'Report@85'] },
+      'started, typing until 75': { typing: TYPING, steps: [copied, [20, (w) => w.start(1)]], shown: ['Report@85'] },
+      'finished, typing until 75': { typing: TYPING, steps: [copied, [20, (w) => w.finish(1)]], shown: ['Report@85'] },
+      'deleted, typing until 75': { typing: TYPING, steps: [copied, [20, (w) => w.remove(1)]], shown: ['Report@85'] },
+    }
+    const loaded: Step = [-15, (w) => w.reload()]
+    describe.each<[string, Step[]]>([['the list as it is', []], ['the list loaded again', [loaded]]])('%s', (_when, more) => {
+      test.each(Object.entries(cases))('%s', async (_name, { shown, steps = [], ...scene }) => {
+        const all = [...steps, ...more].sort(([a], [b]) => a - b)
+        expect(await play({ ...scene, steps: all })).toEqual(shown)
+      })
+    })
+
+    const once: Record<string, Scene> = {
+      'made at the time': { steps: [[0, (w) => w.duplicate()]], shown: ['Report@0'] },
+      'made 20 seconds late': { steps: [[20, (w) => w.duplicate()]], shown: ['Report@0'] },
+      'made 20 seconds late, then the original given another time': {
+        steps: [[20, (w) => w.duplicate()], [30, (w) => w.setReminder(0, '09:01')]], shown: ['Report@0', 'Report@60', 'Report@60'],
+      },
+      // Loading the list is what brings this one, as it always did.
+      'made 20 seconds late, then loaded again at 40': { steps: [[20, (w) => w.duplicate()], [40, (w) => w.reload()]], shown: ['Report@0', 'Report@45'] },
+      'made 20 seconds late, then loaded again at 70': { steps: [[20, (w) => w.duplicate()], [70, (w) => w.reload()]], shown: ['Report@0'] },
+      'made while a reminder is held back': { typing: TYPING, steps: [[20, (w) => w.duplicate()]], shown: ['Report@85'] },
+      'loaded again twice after the reminders': {
+        steps: [copied, [10, (w) => w.reload()], [30, (w) => w.reload()]], shown: ['Report@0', 'Report@0'],
+      },
+      'made while the list is being loaded, after another reminder': {
+        rows: [row('a', 'Report'), remindedAt(otherNote('Other'), '09:02')],
+        steps: [[20, (w) => w.duplicateWhileLoading(1)]], shown: ['Report@0', 'Other@120', 'Other@120'],
+      },
+      'that could not be saved': { steps: [[-20, (w) => w.duplicateUnsaved()]], shown: ['Report@0'] },
+      'that could not be saved, then the original given another time': {
+        steps: [[-20, (w) => w.duplicateUnsaved()], [-10, (w) => w.setReminder(0, '09:01')]], shown: ['Report@60'],
+      },
+      'taken back': { steps: [[-20, (w) => w.duplicateAndTakeBack()]], shown: ['Report@0'] },
+      'taken back, then the original given another time': {
+        steps: [[-20, (w) => w.duplicateAndTakeBack()], [-10, (w) => w.setReminder(0, '09:01')]], shown: ['Report@60'],
+      },
+    }
+    test.each(Object.entries(once))('%s', async (_name, { shown, ...scene }) => {
+      expect(await play(scene)).toEqual(shown)
+    })
+  })
 
   test('a routine deleted today reminds tomorrow', async () => {
     const day = 86_400
