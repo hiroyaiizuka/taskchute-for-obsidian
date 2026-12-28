@@ -24,7 +24,7 @@ import {
 } from '../acp/AcpClient'
 import { AcpRequestError } from '../acp/AcpConnection'
 import { isAcpReady, type AcpSetupItem } from '../acp/acpSetup'
-import { getAcpAgent, type AcpLaunch } from '../acp/acpAgents'
+import { getAcpAgent, MANUAL_MODE_OPTION, type AcpLaunch } from '../acp/acpAgents'
 import type { AiStreamEvent, AiTaskHost } from '../types'
 import type { AiRunExitOutcome, AiRunProcessHandle } from '../services/dispatchers/Dispatcher'
 import { ChatTranscript, addEvents, type ChatAttachment, type ChatItem } from './ChatTranscript'
@@ -404,10 +404,15 @@ export class ChatConversation {
 
   async setOption(id: string, value: string): Promise<void> {
     const option = this.options_.find((candidate) => candidate.id === id)
+    if (option === MANUAL_MODE_OPTION) return
+    const client = this.client
     try {
-      await this.client?.setConfigOption(id, value)
+      await client?.setConfigOption(id, value)
       // Kept for when the agent has to be started again.
       const category = option?.category
+      if (category === 'mode') {
+        if (client !== this.client || this.options_.find((item) => item.id === id)?.currentValue !== value) return
+      }
       if (category === 'model' || category === 'thought_level' || category === 'mode') {
         this.wantedSettings = { ...this.wantedSettings, [category]: value }
       }
@@ -538,9 +543,14 @@ export class ChatConversation {
     if (this.generation !== generation || this.ended) return
     const events: AcpClientEvents = {
       onUpdate: (update) => this.receive(client, update),
-      onConfig: (options) => {
+      onConfig: (options, changedMode) => {
         if (this.client !== client) return
         this.options_ = options
+        // Only a live agent's change supersedes the requested mode, never the opening snapshot.
+        const live = this.phase_.kind === 'idle' || this.phase_.kind === 'working'
+        if (live && !this.deps.isReplyOnly && this.wantedSettings.mode !== undefined && changedMode !== undefined) {
+          this.wantedSettings = { ...this.wantedSettings, mode: changedMode }
+        }
         this.changed()
       },
       onPermission: (request, signal) => this.ask(client, request, signal),
@@ -580,7 +590,8 @@ export class ChatConversation {
     this.muted = known
     this.replay = replay
     try {
-      const { replayed } = await client.resumeSession(this.sessionId_, meta)
+      const keepManualMode = this.deps.settings?.mode === undefined && this.options_.includes(MANUAL_MODE_OPTION)
+      const { replayed } = await client.resumeSession(this.sessionId_, meta, keepManualMode)
       if (this.client !== client) return
       if (replay) {
         this.transcript = replay

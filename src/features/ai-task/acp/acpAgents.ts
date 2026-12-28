@@ -110,17 +110,19 @@ export function defaultChatSessionArgs(host: AiTaskHost): readonly string[] {
   return getAcpAgent(host).modes ? getAiAgent(host).execModes[DEFAULT_AI_EXEC_MODE] : []
 }
 
-/** A task may skip permissions on the user's behalf. Only a new, taskless chat always asks here. */
+/** Identified by reference: an agent may later offer its own 'manual' choice. */
+export const MANUAL_MODE_OPTION: SessionConfigOption = {
+  id: 'mode',
+  name: 'Mode',
+  category: 'mode',
+  type: 'select',
+  currentValue: 'manual',
+  options: [{ value: 'manual', name: 'Manual' }],
+}
+
 export function manualModeForNewChat({ manualOnly, env }: AcpLaunch): SessionConfigOption | undefined {
   if (!manualOnly || env[RUN_ID_ENV] !== undefined || env[TASK_ID_ENV] !== undefined) return
-  return {
-    id: 'mode',
-    name: 'Mode',
-    category: 'mode',
-    type: 'select',
-    currentValue: 'manual',
-    options: [{ value: 'manual', name: 'Manual' }],
-  }
+  return MANUAL_MODE_OPTION
 }
 
 /** A command ready to be spawned; `env` is complete. */
