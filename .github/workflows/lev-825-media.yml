@@ -35,7 +35,7 @@ jobs:
             const images = page.locator('img[src*="lev-825-551-a00cd450"]')
             await images.first().waitFor({state:"attached"})
             console.log("Media elements",await images.evaluateAll(nodes=>nodes.map(i=>[i.src.split("/").pop(),i.offsetWidth,i.alt])))
-            const detail = page.locator("details").filter({has:page.locator('img[src*="before.png"]')}).last()
+            const detail = page.locator("details").filter({has:page.locator('img[src*="before-narrow.png"]')}).last()
             if (await detail.count() && !(await detail.evaluate(d=>d.open))) await detail.locator("summary").first().click()
             const files = ["before.png","after.png","before-narrow.png","after-narrow.png","wide.gif","narrow.gif"]
             for (const file of files) {
