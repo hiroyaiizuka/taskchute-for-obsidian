@@ -1,0 +1,137 @@
+name: TC 818 picker proof
+on:
+  push:
+    branches: [verify/lev-818-picker-proof-v4]
+permissions:
+  contents: read
+jobs:
+  picker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 20
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Pin the control, pre-fix and candidate source trees
+        run: |
+          set -euo pipefail
+          test "$(uname -sm)" = "Linux x86_64"
+          candidate=7c1e36342fa48c52cf6bf706167f79a3cd563a76
+          prior=4183cbab18ee278f7f76b1f32e700dbc3dd94270
+          control=ff5af2b1f7119ca17c88683627a702113e51c410
+          test "$(git merge-base HEAD "$candidate")" = "$candidate"
+          test "$(git merge-base "$candidate" "$prior")" = "$prior"
+          test "$(git merge-base "$prior" "$control")" = "$control"
+          git diff --exit-code "$candidate" HEAD -- . ':!.github/workflows/tc-818-proof.yml' ':!.github/tc-818-proof.*'
+          mkdir -p tmp/{candidate,prior,control} evidence
+          git archive "$candidate" | tar -xC tmp/candidate
+          git archive "$prior" | tar -xC tmp/prior
+          git archive "$control" | tar -xC tmp/control
+          git rev-parse HEAD "$candidate" "$control" "$prior" | tee evidence/revisions.txt
+          npm ci
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth xdotool ffmpeg fonts-noto-cjk libnss3 libasound2t64
+      - name: Build, check and exercise the selected chats
+        env:
+          TZ: Asia/Tokyo
+        run: |
+          set -euo pipefail
+          unset ZDOTDIR HISTFILE XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          export HOME="$(mktemp -d)"
+          export USERPROFILE="$HOME"
+          node -e 'const os=require("os"); if(os.homedir()!==process.env.HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
+          export PROOF="$PWD/evidence"
+          result=0
+          for edition in control prior candidate; do
+            ln -s "$PWD/node_modules" "tmp/$edition/node_modules"
+            (cd "tmp/$edition" && nice -n 15 npm run build)
+          done
+          sha256sum tmp/{control,prior,candidate}/{main.js,styles.css} > "$PROOF/builds.txt"
+          for check in typecheck lint review:obsidian; do
+            if (cd tmp/candidate && nice -n 15 npm run "$check"); then
+              echo "$check passed" >> "$PROOF/checks.txt"
+            else
+              echo "$check failed" >> "$PROOF/checks.txt"
+              result=1
+            fi
+          done
+
+          pushd tmp/candidate
+          unit=tests/features/ai-task/chat/chat-model-picker.test.ts
+          listed="$(nice -n 15 npm run --silent test:unit -- --runInBand --runTestsByPath "$unit" --listTests)"
+          test "$listed" = "$PWD/$unit"
+          nice -n 15 npm run test:unit -- --runInBand --runTestsByPath "$unit" --json --outputFile="$HOME/unit.json" || result=1
+          node -e 'const r=require(process.env.HOME+"/unit.json");console.log(JSON.stringify({total:r.numTotalTests,passed:r.numPassedTests,failed:r.numFailedTests,skipped:r.numPendingTests,todo:r.numTodoTests}))' > "$PROOF/unit.json"
+          popd
+
+          # Keep the stock launcher and its isolated user-data-dir. Linux needs the extra flag.
+          node_modules/.bin/esbuild tests/e2e/obsidian/install.ts --bundle --platform=node --outfile=tmp/install.cjs
+          node -e 'require("./tmp/install.cjs").ensureObsidian().then(p=>require("fs").writeFileSync("tmp/bin-path",p))'
+          export PROOF_OBSIDIAN="$(cat tmp/bin-path)"
+          test -x "$PROOF_OBSIDIAN"
+          export TASKCHUTE_E2E_OBSIDIAN_PATH="$HOME/start-obsidian"
+          printf '%s\n' '#!/bin/sh' 'exec "$PROOF_OBSIDIAN" --use-mock-keychain "$@"' > "$TASKCHUTE_E2E_OBSIDIAN_PATH"
+          chmod +x "$TASKCHUTE_E2E_OBSIDIAN_PATH"
+          selected() {
+            local spec="$1" pattern="$2" count="$3" list
+            local args=("$spec" -g "$pattern" --reporter=list --workers=1 --retries=0)
+            list="$(nice -n 15 npm run test:e2e -- "${args[@]}" --list)" || exit 1
+            echo "$list"
+            grep -Eq "^Total: $count tests? in 1 file" <<< "$list" || exit 1
+            local cases log status=0
+            cases="$(grep -F "$(basename "$spec"):" <<< "$list")" || exit 1
+            test "$(wc -l <<< "$cases")" -eq "$count" || exit 1
+            echo "$cases" >> "$PROOF/$EDITION-cases.txt"
+            log="$(mktemp)"
+            xvfb-run -a -s "-screen 0 1440x960x24" nice -n 15 npm run test:e2e -- "${args[@]}" | tee "$log" || status=1
+            while read -r title; do
+              if grep -F "tests/e2e/specs/$title " "$log" | grep -q '✓'; then
+                echo "passed $title"
+              else
+                echo "pass not confirmed $title"
+                status=1
+              fi
+            done <<< "$cases" >> "$PROOF/$EDITION-results.txt"
+            return "$status"
+          }
+          for EDITION in control prior candidate; do
+            export EDITION
+            cp .github/tc-818-proof.spec.ts "tmp/$EDITION/tests/e2e/specs/ai-pane/"
+            pushd "tmp/$EDITION"
+            export TASKCHUTE_E2E_PLUGIN_DIR="$PWD"
+            if [[ "$EDITION" = prior ]]; then
+              selected specs/ai-pane/tc-818-proof.spec.ts 'source check' 4 || result=1
+              popd
+              continue
+            fi
+            selected specs/app/load-plugin.spec.ts 'loads the plugin|registers its commands|opens the TaskChute view|opens its settings tab' 4
+            selected specs/ai-pane/chat-with-ai.spec.ts 'what is being written stays' 1 || result=1
+            if [[ "$EDITION" = control ]]; then
+              selected specs/ai-pane/tc-818-proof.spec.ts 'same message|saved defaults' 2 || result=1
+            else
+              selected specs/ai-pane/tc-818-proof.spec.ts 'same message|saved defaults|cached search|during startup|refusal|other catalog|Haiku|stale model|unavailable effort|Codex Ultra|source check' 19 || result=1
+            fi
+            popd
+          done
+          exit "$result"
+      - name: Render the recorded interaction and sample the GIF
+        if: success() || hashFiles('tmp/picker.mkv') != ''
+        run: |
+          set -euo pipefail
+          ffmpeg -loglevel error -i tmp/picker.mkv -filter_complex 'fps=12,split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=bayer' -loop 0 evidence/picker.gif
+          frames=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 evidence/picker.gif)
+          echo "$frames" > evidence/frame-count.txt
+          test "$frames" -gt 36
+          ffmpeg -loglevel error -i evidence/picker.gif -vf "select='eq(n,0)+eq(n,$((frames/2)))+eq(n,$((frames-1)))'" -fps_mode vfr evidence/sample-%d.png
+          test -s evidence/sample-3.png
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: picker-proof
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14
