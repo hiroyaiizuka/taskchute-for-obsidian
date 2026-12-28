@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from "node:child_process"
 import { once } from "node:events"
 import { writeFileSync } from "node:fs"
+import { join } from "node:path"
 import type { Locator } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import {
@@ -8,6 +9,7 @@ import {
   openTaskChute, processAlive, readRunningTaskPaths, rowState, taskRow, todayKey,
 } from "../../helpers/aiTask"
 import { reply, writeFakeAgent, type FakeStep } from "../../helpers/fakeAgent"
+import { readJsonFile } from "../../helpers/readJsonFile"
 import { createNotes } from "../../helpers/vault"
 
 const task = TASK_FOLDER + "/Morning briefing.md"
@@ -18,6 +20,20 @@ const reasons = {
   idle: "",
 }
 const x11 = (...args: string[]) => execFileSync("xdotool", args, { encoding: "utf8" }).trim()
+
+// The fake keeps both turns in its private session, but only indexes the first prompt in Claude's file.
+async function writeFakeTranscript(home: string, cwd: string, id: string) {
+  const turns = await readJsonFile<{ sessionUpdate: string; content: { text: string } }[]>(
+    join(home, ".fake-claude", "sessions", id + ".json"),
+  )
+  expect(turns.map(t => t.sessionUpdate)).toEqual(["user_message_chunk", "agent_message_chunk", "user_message_chunk", "agent_message_chunk"])
+  const lines = turns.map(({ content }, i) => {
+    const type = i % 2 === 0 ? "user" : "assistant"
+    const message = type === "user" ? { role: type, content: content.text } : { role: type, id: "m" + i, content: [content] }
+    return JSON.stringify({ type, uuid: "u" + i, parentUuid: i ? "u" + (i - 1) : null, cwd, message })
+  })
+  writeFileSync(join(home, ".claude", "projects", "e2e", id + ".jsonl"), lines.join("\n") + "\n")
+}
 
 for (const state of ["working", "asking", "unsent", "idle"] as const) {
   test("Play after continuing from history - " + state, async ({ obsidian, home }) => {
@@ -123,9 +139,11 @@ for (const state of ["working", "asking", "unsent", "idle"] as const) {
       else await expect(replies.last()).toHaveText(state === "working" ? "Checking the agenda." : "The meeting starts at ten.")
       if (state === "unsent") await input.fill("Keep this draft")
       if (state === "idle" || state === "unsent") await expect(page.locator(".ai-chat__working")).toHaveCount(0)
+      if (state === "idle") await writeFakeTranscript(home!, vaultDir, String(original))
       if (record) await page.waitForTimeout(1000)
       await click(back)
       await expect(input).toBeHidden()
+      await expect(page.locator(".notice:visible")).toHaveCount(0)
       const before = await snapshot("before-play")
       expect(before).toMatchObject({ row: "idle", timers: [], completed: [], threads: [original], tabs: 1, active: [{ taskPath: "" }] })
       await page.screenshot({ path: prefix + "-before.png" })
@@ -141,6 +159,7 @@ for (const state of ["working", "asking", "unsent", "idle"] as const) {
         await expect.poll(() => prompts().length, { timeout: 20_000 }).toBe(3)
         await expect(replies).toHaveText("The agenda is ready.")
         await expect.poll(timers).toEqual([task])
+        await expect(page.locator(".notice:visible")).toHaveCount(0)
       }
       await page.waitForTimeout(1500)
       const after = await snapshot("after-play")
@@ -162,10 +181,12 @@ for (const state of ["working", "asking", "unsent", "idle"] as const) {
         if (candidate) {
           await back.click()
           await history.click()
-          await expect(replies.first()).toHaveText("The agenda is ready.")
+          await expect(replies).toHaveText(["The agenda is ready.", "The meeting starts at ten."])
+          await expect(page.locator(".ai-chat__user-text").last()).toHaveText("What time is it?")
           await expect(tabs).toHaveCount(2)
           const restored = await snapshot("original-reopened")
           expect(restored.prompts).toEqual(after.prompts)
+          expect(restored.starts).toBe(after.starts)
           expect(restored.timers).toEqual([task])
           await page.screenshot({ path: prefix + "-restored.png" })
         }
