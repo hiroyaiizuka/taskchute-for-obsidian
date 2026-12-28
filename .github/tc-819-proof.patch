@@ -1,15 +1,23 @@
 diff --git a/src/features/ai-task/chat/openChatTabs.ts b/src/features/ai-task/chat/openChatTabs.ts
-index e2ec0e853c900b5c8f699127f6e87260935acde2..db09c90474a50bec880ffc8e09f97c087c6ca0af 100644
+index e2ec0e853c900b5c8f699127f6e87260935acde2..c81c8f6d8d40b9b05d80b8c52543b93beb0d3971 100644
 --- a/src/features/ai-task/chat/openChatTabs.ts
 +++ b/src/features/ai-task/chat/openChatTabs.ts
-@@ -19,16 +19,57 @@ interface OpenTabs {
+@@ -19,16 +19,65 @@ interface OpenTabs {
  /** A new chat that no AI was started for yet. */
  export const NEW_CHAT = ''
  
++type Replacement = { id: string } | { closedIndex: number }
++
 +/** Shared by panes of the same Bot blank, never persisted with the list. */
 +export interface BotTabGeneration {
-+  replacedBy?: string
-+  closedIndex?: number
++  replacement?: Replacement
++}
++
++function followReplacement(peers: BotTabGeneration[], id: string, next: Replacement): void {
++  for (const peer of peers) {
++    const target = peer.replacement
++    if (target && 'id' in target && target.id === id) peer.replacement = next
++  }
 +}
 +
 +type AppStorage = Pick<App, 'loadLocalStorage' | 'saveLocalStorage'>
@@ -62,7 +70,7 @@ index e2ec0e853c900b5c8f699127f6e87260935acde2..db09c90474a50bec880ffc8e09f97c08
    }
  
    /** Nothing was opened or closed here yet. */
-@@ -44,42 +85,135 @@ export class OpenChatTabs {
+@@ -44,42 +93,139 @@ export class OpenChatTabs {
      return this.tabs?.active ?? NEW_CHAT
    }
  
@@ -93,7 +101,7 @@ index e2ec0e853c900b5c8f699127f6e87260935acde2..db09c90474a50bec880ffc8e09f97c08
 +    })
 +  }
 +
-+  replace(before: string, after: string, blank?: BotTabGeneration): void {
++  replace(before: string, after: string, blank?: BotTabGeneration, peers: BotTabGeneration[] = []): void {
 +    if (before === after) return
 +    const replace = (tabs: OpenTabs) => {
 +      if (!tabs.ids.includes(before)) return
@@ -106,20 +114,23 @@ index e2ec0e853c900b5c8f699127f6e87260935acde2..db09c90474a50bec880ffc8e09f97c08
 +    this.tabs ??= initial()
 +    replace(this.tabs)
 +    this.save(tabs => {
-+      // Only the saved list can establish which run actually replaced the shared blank.
++      // A picker can replace a blank, then a start can replace the picker's tab.
 +      if (tabs.ids.includes(before)) {
 +        replace(tabs)
-+        if (blank) blank.replacedBy = after
++        if (blank) blank.replacement = { id: after }
++        followReplacement(peers, before, { id: after })
 +        return
 +      }
-+      if (!blank?.replacedBy || tabs.ids.includes(after)) return
-+      const at = tabs.ids.indexOf(blank.replacedBy)
-+      if (at >= 0) tabs.ids.splice(at + 1, 0, after)
-+      else if (blank.closedIndex !== undefined) {
-+        // Only the first run was closed. The other pane started its own conversation.
++      const target = blank?.replacement
++      if (!target || tabs.ids.includes(after)) return
++      if ('id' in target) {
++        const at = tabs.ids.indexOf(target.id)
++        if (at >= 0) tabs.ids.splice(at + 1, 0, after)
++      } else {
++        // A closed tab's provisional id may already belong to another conversation.
 +        if (tabs.active === NEW_CHAT) open(tabs, after)
-+        else tabs.ids.splice(blank.closedIndex, 0, after)
-+        delete blank.closedIndex
++        else tabs.ids.splice(target.closedIndex, 0, after)
++        blank.replacement = { id: after }
 +      }
 +    })
    }
@@ -131,7 +142,7 @@ index e2ec0e853c900b5c8f699127f6e87260935acde2..db09c90474a50bec880ffc8e09f97c08
 -    const ids = this.ids.filter((other) => other !== id)
 -    if (ids.length === 0) ids.push(NEW_CHAT)
 -    this.set({ ids, active: this.active === id ? ids[Math.min(at, ids.length - 1)] : this.active })
-+  close(id: string, blank?: BotTabGeneration): void {
++  close(id: string, peers: BotTabGeneration[] = []): void {
 +    const remove = (tabs: OpenTabs) => {
 +      const at = tabs.ids.indexOf(id)
 +      if (at < 0) return
@@ -144,7 +155,8 @@ index e2ec0e853c900b5c8f699127f6e87260935acde2..db09c90474a50bec880ffc8e09f97c08
 +    remove(this.tabs)
 +    this.save(tabs => {
 +      const at = tabs.ids.indexOf(id)
-+      if (at >= 0 && blank?.replacedBy === id) blank.closedIndex = at
++      if (at < 0) return
++      followReplacement(peers, id, { closedIndex: at })
 +      remove(tabs)
 +    })
    }
@@ -218,7 +230,7 @@ index e2ec0e853c900b5c8f699127f6e87260935acde2..db09c90474a50bec880ffc8e09f97c08
    }
  
    private all(): Record<string, unknown> {
-@@ -92,7 +226,7 @@ function readSource(value: unknown): ChatModelSelection['modelSource'] {
+@@ -92,7 +238,7 @@ function readSource(value: unknown): ChatModelSelection['modelSource'] {
    return value === 'explicit' || value === 'current' || value === 'saved' || value === 'task' ? value : undefined
  }
  
@@ -227,7 +239,7 @@ index e2ec0e853c900b5c8f699127f6e87260935acde2..db09c90474a50bec880ffc8e09f97c08
    if (typeof value !== 'object' || value === null) return null
    const { ids, active, blanks } = value as Record<string, unknown>
    if (!Array.isArray(ids)) return null
-@@ -101,10 +235,15 @@ function readTabs(value: unknown): OpenTabs | null {
+@@ -101,10 +247,15 @@ function readTabs(value: unknown): OpenTabs | null {
    const saved: Record<string, BlankChat> = {}
    if (blanks && typeof blanks === 'object') {
      for (const id of read) {
@@ -245,7 +257,7 @@ index e2ec0e853c900b5c8f699127f6e87260935acde2..db09c90474a50bec880ffc8e09f97c08
          project: typeof project === 'string' ? project : undefined,
          bot: typeof bot === 'string' ? bot : undefined,
 diff --git a/src/features/ai-task/ui/chat/ChatView.ts b/src/features/ai-task/ui/chat/ChatView.ts
-index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..da6836f8a3137475ba26b723245c1704dd69c6c0 100644
+index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..432db38eeaee5f6a6bc004966a72a0060e376566 100644
 --- a/src/features/ai-task/ui/chat/ChatView.ts
 +++ b/src/features/ai-task/ui/chat/ChatView.ts
 @@ -5,7 +5,8 @@ import { showConfirmModal } from '@/ui/modals/ConfirmModal'
@@ -533,7 +545,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..da6836f8a3137475ba26b723245c1704
        if (id === NEW_CHAT) this.showStart()
        else void this.openPastTab(id)
      }
-@@ -1051,33 +1185,92 @@ export class ChatView extends ItemView {
+@@ -1051,33 +1185,93 @@ export class ChatView extends ItemView {
      this.openTab(this.openTabs?.active ?? NEW_CHAT)
    }
  
@@ -553,6 +565,9 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..da6836f8a3137475ba26b723245c1704
 +        if (view.onlyBot?.id !== this.onlyBot.id) continue
 +        for (const existing of view.openTabs?.ids ?? []) used.add(existing)
 +      }
++      for (const { replacement } of this.peerBlanks()) {
++        if (replacement && 'id' in replacement) used.add(replacement.id)
++      }
        do id = `new:${agent}:${++this.nextLocal}`
 -      while (this.openTabs.ids.includes(id))
 +      while (used.has(id) || this.drafts.has(id))
@@ -570,7 +585,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..da6836f8a3137475ba26b723245c1704
        this.paneTabs.splice(this.paneTabs.indexOf(previous), 1)
 -      this.replaceBotTab(previous.id, id)
 -    }
-+      this.replaceBotTab(previous.id, id, previous.draft, interrupted ? undefined : 'picker')
++      this.replaceBotTab(previous.id, id, previous.draft, !interrupted)
 +    } else if (!savedId) this.openTabs.select(id, true)
      this.paneTabs.push(tab)
      this.show({ kind: 'new', tab }, tab.local)
@@ -613,21 +628,19 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..da6836f8a3137475ba26b723245c1704
 +      conversation.phase.kind === 'ended' && !conversation.undelivered && !conversation.items.length && !conversation.queue.length
 +  }
 +
-+  private replaceBotTab(before: string, after: string, paneDraft: ChatDraft | undefined, source?: AiRunRecord | 'picker'): void {
++  private peerBlanks(): BotTabGeneration[] {
++    return this.draftPeers().flatMap(view => view.onlyBot?.room === this.onlyBot?.room ? [...view.botBlanks.values()] : [])
++  }
++
++  private replaceBotTab(before: string, after: string, paneDraft: ChatDraft | undefined, ownChange: boolean): void {
      if (!this.openTabs) return
 -    const { ids, active } = this.openTabs
 -    this.updateBotTabs(tabs => tabs.remember(ids.map((id) => id === before ? after : id), active === before ? after : active))
-+    const blank = source && this.botBlanks.get(before)
++    const blank = ownChange ? this.botBlanks.get(before) : undefined
 +    this.botBlanks.delete(before)
-+    const replacement = blank?.replacedBy
-+    const first = replacement && this.manager?.getRun(replacement)
-+    const related = !replacement || (source !== 'picker' && (blank?.closedIndex !== undefined || replacement.startsWith('new:'))) ||
-+      (first && first.id !== after && before.startsWith(`new:${first.host}:`) &&
-+        (source === 'picker' || first.host === source?.host) && first.origin?.bot === this.onlyBot?.room && !first.viewClosed)
-+    const generation = related ? blank : undefined
-+    this.updateBotTabs(tabs => tabs.replace(before, after, generation))
-+    const parked = generation && this.parkedDrafts.get(before)
-+    this.supersedeDraft(before, generation)
++    const parked = blank && this.parkedDrafts.get(before)
++    this.updateBotTabs(tabs => tabs.replace(before, after, blank, blank && this.peerBlanks()))
++    this.supersedeDraft(before, blank)
      const draft = this.drafts.get(before)
 +    // Only this pane's own parked draft follows its start or explicit AI choice.
 +    if (parked && parked !== draft) {
@@ -639,21 +652,18 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..da6836f8a3137475ba26b723245c1704
      if (draft) this.drafts.set(after, draft)
      this.drafts.delete(before)
    }
-@@ -1090,7 +1283,12 @@ export class ChatView extends ItemView {
+@@ -1090,7 +1284,9 @@ export class ChatView extends ItemView {
      if (record && isAtWork && !(await this.confirmStop(record, tab.title))) return
      const wasShown = this.openTabs?.active === tab.id
      if (wasShown) this.leaveChat()
 -    this.updateBotTabs(tabs => tabs.close(tab.id))
 +    this.botBlanks.delete(tab.id)
-+    const split = record && record.origin?.bot === this.onlyBot?.room
-+      ? this.draftPeers().flatMap(view => [...view.botBlanks.values()]).find(blank => blank.replacedBy === record.id)
-+      : undefined
-+    this.updateBotTabs(tabs => tabs.close(tab.id, split))
++    this.updateBotTabs(tabs => tabs.close(tab.id, this.peerBlanks()))
 +    this.supersedeDraft(tab.id)
      this.drafts.delete(tab.id)
      if (pane?.local) this.paneTabs.splice(this.paneTabs.indexOf(pane), 1)
      if (wasShown && !this.terminal) this.openTab(this.openTabs?.active ?? NEW_CHAT)
-@@ -1110,10 +1308,54 @@ export class ChatView extends ItemView {
+@@ -1110,10 +1306,54 @@ export class ChatView extends ItemView {
        .map((item) => ({ item, title: threads.get(threadKey(item.host, item.id))?.name || item.title, when: dayAndTime(item.updatedAt) }))
      new PastChatsModal(this.host.app, choices, (item) => {
        const id = threads.get(threadKey(item.host, item.id))?.id
@@ -675,7 +685,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..da6836f8a3137475ba26b723245c1704
 +    for (const view of this.draftPeers()) {
 +      const received = view.chatTab?.id === id ? view.receivedDraft : undefined
 +      // The other pane can keep editing its own copy after a start or AI change.
-+      if (generation?.replacedBy && view.botBlanks.get(id) === generation) {
++      if (generation?.replacement && view.botBlanks.get(id) === generation) {
 +        const parked = view.parkedDrafts.get(id)
 +        if (parked && this.drafts.get(id) === parked) this.drafts.delete(id)
 +        continue
@@ -701,7 +711,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..da6836f8a3137475ba26b723245c1704
 +      return false
 +    }
 +    if (openViews.has(this)) this.parkedDrafts.set(id, draft)
-+    if (this.botBlanks.get(id)?.replacedBy || this.drafts.has(id)) return false
++    if (this.botBlanks.get(id)?.replacement || this.drafts.has(id)) return false
 +    if (!openViews.has(this) && !unchanged) this.supersedeDraft(id)
 +    return true
 +  }
@@ -709,7 +719,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..da6836f8a3137475ba26b723245c1704
    /** What is being written stays with its tab: called while that is the active one. */
    private keepDraft(draft: ChatDraft | undefined): void {
      const id = this.openTabs?.active
-@@ -1123,14 +1365,31 @@ export class ChatView extends ItemView {
+@@ -1123,14 +1363,31 @@ export class ChatView extends ItemView {
    }
  
    private bringDraftBack({ sessionId, isBlank }: ChatConversation): void {
@@ -747,7 +757,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..da6836f8a3137475ba26b723245c1704
    }
  
    private lastChatWith(room: string, isShown: (status: AiRunRecord['status']) => boolean): AiRunRecord | undefined {
-@@ -1294,14 +1553,22 @@ export class ChatView extends ItemView {
+@@ -1294,14 +1551,22 @@ export class ChatView extends ItemView {
      }
      tab.replaces = undefined
      if (local.pendingSettings) chat.setWantedSettings(local.pendingSettings)
@@ -761,7 +771,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..da6836f8a3137475ba26b723245c1704
 +    if (pane.onlyBot) {
 +      const ownStart = pane === this && !tab.fromInterruptedBot && pane.isBotTarget(tab, record) &&
 +        manager.getRun(record.id) === record && chat.host === tab.host
-+      pane.replaceBotTab(previousId, record.id, tab.draft, ownStart ? record : undefined)
++      pane.replaceBotTab(previousId, record.id, tab.draft, ownStart)
 +    }
      if (pane.chatTab === tab) pane.fill(tab, { kind: 'run', runId: record.id, record }, chat)
 -    for (const sent of local.submitted) chat.send(sent)
@@ -772,7 +782,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..da6836f8a3137475ba26b723245c1704
      tab.title = titleOf(record.taskName, chat)
      pane.draw()
      pane.drawTabs()
-@@ -1354,12 +1621,15 @@ export class ChatView extends ItemView {
+@@ -1354,12 +1619,16 @@ export class ChatView extends ItemView {
      const open = (runId: string): boolean => {
        const selection = pick?.settings ?? (!same ? chatModelDefaults(settings, wanted, manager.getModelCatalog?.()) : undefined)
        if (selection) manager.getConversation(runId)?.setWantedSettings(selection)
@@ -785,13 +795,14 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..da6836f8a3137475ba26b723245c1704
 -        const ids = this.openTabs.ids.filter((id) => id !== runId)
 -        this.updateBotTabs(tabs => tabs.remember(ids.map((id) => id === shownId ? runId : id), runId))
 +      if (this.openTabs) {
-+        if (switching && !same && leaves && shownId) this.openTabs.replace(shownId, this.openTabs.active)
-+        else if (handoffToBot && shownId) this.openTabs.select(this.openTabs.active, true, shownId)
++        if (switching && !same && leaves && shownId) {
++          this.openTabs.replace(shownId, this.openTabs.active, undefined, this.peerBlanks())
++        } else if (handoffToBot && shownId) this.openTabs.select(this.openTabs.active, true, shownId)
 +        else this.openTabs.select(this.openTabs.active, !same)
        }
        if (leaves && shownId !== undefined) this.drafts.delete(shownId)
        const written = leaves ? left?.draft : draft
-@@ -1632,8 +1902,10 @@ export class ChatView extends ItemView {
+@@ -1632,8 +1901,10 @@ export class ChatView extends ItemView {
    private fill(tab: PaneChat, shown: Shown, conversation: ChatConversation): void {
      const changed = () => {
        // A live pick can finish before the next scheduled draw.
@@ -804,7 +815,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..da6836f8a3137475ba26b723245c1704
        this.scheduleDraw()
      }
      if (this.chatTab === tab && this.shown?.kind === 'new' && shown.kind === 'run' && this.screen) {
-@@ -1661,7 +1933,29 @@ export class ChatView extends ItemView {
+@@ -1661,7 +1932,29 @@ export class ChatView extends ItemView {
        this.unwatchConversation = conversation.onChange(changed)
        this.unwatchQueue = held?.onChange(() => this.scheduleDraw())
        this.shown = shown
@@ -835,7 +846,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..da6836f8a3137475ba26b723245c1704
        this.buildChat(conversation)
        if (this.openTabs) this.bringDraftBack(conversation)
        else if (tab.draft) this.screen?.composer.restore(tab.draft)
-@@ -1695,8 +1989,10 @@ export class ChatView extends ItemView {
+@@ -1695,8 +1988,10 @@ export class ChatView extends ItemView {
      const keepQueue = !closed && (this.conversation?.sessionId !== undefined || !!this.chatTab?.record?.taskPath)
      // Another stop can replace the tab's queue while the first unsent message is still on screen.
      const draft = joinDrafts([isGone && this.chatTab?.conversation ? this.conversation?.takeUndelivered(keepQueue) : null, this.screen?.composer.draft])
@@ -848,7 +859,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..da6836f8a3137475ba26b723245c1704
      if (this.chatTab && isGone && this.conversation?.isBlank) this.chatTab.sessionId = undefined
      this.unwatchConversation?.()
      this.unwatchConversation = null
-@@ -1711,6 +2007,7 @@ export class ChatView extends ItemView {
+@@ -1711,6 +2006,7 @@ export class ChatView extends ItemView {
      this.shown = null
      const last = this.chatTab?.conversation
      if (this.chatTab && last?.phase.kind === 'ended' && last.queue.length === 0 && last.sessionId !== undefined) this.chatTab.conversation = undefined
@@ -856,7 +867,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..da6836f8a3137475ba26b723245c1704
      this.chatTab = null
      this.elsewhere = null
      this.chatEl.empty()
-@@ -1813,14 +2110,18 @@ export class ChatView extends ItemView {
+@@ -1813,14 +2109,18 @@ export class ChatView extends ItemView {
      return {
        app: this.host.app,
        recordsFolder: () => this.host.recordsFolder(),
@@ -877,7 +888,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..da6836f8a3137475ba26b723245c1704
        } : undefined,
        onSend: (draft) => void this.send(draft),
        onOpenNewTab: (host, settings) => {
-@@ -1828,10 +2129,10 @@ export class ChatView extends ItemView {
+@@ -1828,10 +2128,10 @@ export class ChatView extends ItemView {
          const newTab = !fresh || hasMessages(conversation)
          if (this.onlyBot && (this.chatTab?.local || newTab)) return this.createTab(host, undefined, settings)
          const origin = this.shownOrigin()
@@ -892,7 +903,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..da6836f8a3137475ba26b723245c1704
          }
          this.openNew({
            host, pick: { settings, newTab }, draft: newTab ? undefined : this.screen?.composer.draft,
-@@ -1885,7 +2186,10 @@ export class ChatView extends ItemView {
+@@ -1885,7 +2185,10 @@ export class ChatView extends ItemView {
      const { phase } = conversation
      const record = this.shownRecord()
      const cutOff = record !== undefined && wasCutOff(record) && phase.kind === 'ended'
@@ -904,7 +915,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..da6836f8a3137475ba26b723245c1704
      if (state === screen.drawnEnd) return
      screen.drawnEnd = state
      const { endEl } = screen.messages
-@@ -1902,6 +2206,13 @@ export class ChatView extends ItemView {
+@@ -1902,6 +2205,13 @@ export class ChatView extends ItemView {
      }
      const ask = t('aiChat.interrupted.ask', 'Continue')
      if (this.chatTab?.resuming) screen.messages.drawSent(endEl, this.chatTab.resuming.draft)
@@ -918,7 +929,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..da6836f8a3137475ba26b723245c1704
      if (this.chatTab?.resuming || phase.kind === 'working' || (phase.kind === 'opening' && (this.shown?.kind === 'past' || hasMessages(conversation)))) {
        workingRow(endEl, conversation)
      } else if (phase.kind === 'setup') setupCard(endEl, conversation, phase, cards)
-@@ -1940,6 +2251,21 @@ export class ChatView extends ItemView {
+@@ -1940,6 +2250,21 @@ export class ChatView extends ItemView {
      }
    }
  
@@ -940,7 +951,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..da6836f8a3137475ba26b723245c1704
    private async send(draft: ChatDraft): Promise<void> {
      const { conversation, shown, manager, chatTab: tab } = this
      if (!conversation || !shown || !manager || !tab) return
-@@ -1952,11 +2278,17 @@ export class ChatView extends ItemView {
+@@ -1952,11 +2277,17 @@ export class ChatView extends ItemView {
        return
      }
      if (shown.kind === 'run' && conversation.phase.kind !== 'ended') {
@@ -958,7 +969,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..da6836f8a3137475ba26b723245c1704
      if (sessionId === undefined && !record?.taskPath) {
        this.screen?.composer.restore(draft)
        return
-@@ -2013,13 +2345,30 @@ export class ChatView extends ItemView {
+@@ -2013,13 +2344,30 @@ export class ChatView extends ItemView {
    private giveBack(tab: PaneChat, draft: ChatDraft | undefined): void {
      if (!draft) return
      if (tab.resuming?.draft === draft) tab.resuming = undefined
@@ -990,7 +1001,7 @@ index 8ca4c8f5c6515f55238130b8370e15a9d8712f97..da6836f8a3137475ba26b723245c1704
      }
      if (this.selectedTab() === tab.id) {
        this.screen?.composer.focus()
-@@ -2183,6 +2532,27 @@ function stateOf(record: AiRunRecord, conversation: ChatConversation): ActiveCha
+@@ -2183,6 +2531,27 @@ function stateOf(record: AiRunRecord, conversation: ChatConversation): ActiveCha
    return wasCutOff(record) || conversation.phase.kind === 'interrupted' ? 'interrupted' : chatActivity(conversation)
  }
  
@@ -1082,10 +1093,10 @@ index 6e9830636cf4e39addb6863a6ea1be8f542680a9..8b57a0d7020b36e0ba1898936dde5fcd
        body: "ここまでの会話は残っています。「続ける」を押すと、この会話の続きから始めます。",
 diff --git a/tests/features/ai-task/bot-draft-ownership.test.ts b/tests/features/ai-task/bot-draft-ownership.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..0e147401e4265c2707fd49977c495ba46aa79ee7
+index 0000000000000000000000000000000000000000..547c1957bf09b893fac7f40733449e3cd9040f11
 --- /dev/null
 +++ b/tests/features/ai-task/bot-draft-ownership.test.ts
-@@ -0,0 +1,1020 @@
+@@ -0,0 +1,1160 @@
 +import { OpenChatTabs } from '@/features/ai-task/chat/openChatTabs'
 +import { chatPrompt } from '@/features/bot/botPrompt'
 +import { ACTIONS } from './chatTabs/chatTabsActions'
@@ -1906,6 +1917,146 @@ index 0000000000000000000000000000000000000000..0e147401e4265c2707fd49977c495ba4
 +    { type: 'text', text: 'A only' },
 +    { type: 'image', data: 'WA==', mimeType: 'image/png' },
 +  ])
++})
++
++async function closeCurrent(pane: Pane) {
++  pane.tabs.find(tab => tab.id === pane.shown)!.close!.click()
++  await world.pass(500)
++}
++
++test.each(['picker', 'closed', 'prepick', 'preclose'])('the second picker keeps its visible image after %s', async action => {
++  const a = await openBot()
++  await plus(a)
++  const shared = await plus(a)
++  const b = await openBot()
++  expect(b.shown).toBe(shared)
++  const closing = action.includes('clos')
++  if (closing) await type(a, 'discard')
++  const original = a.shown
++  if (action.startsWith('pre')) await write(b, 'Y', true)
++  if (closing) {
++    await closeCurrent(a)
++    expect(world.manager!.getRun(original)).toBeUndefined()
++  } else await chooseCodex(a)
++  if (!action.startsWith('pre')) await write(b, 'Y', true)
++  expect(draft(b)).toEqual(['', ['Y.png']])
++  await chooseCodex(b)
++  expect(draft(b)).toEqual(['', ['Y.png']])
++  expect(draft(a)).toEqual(['', []])
++  await type(b, 'Y body')
++  expectBotMessage(b, 'Y', false)
++  expect(world.processes.flatMap(p => p.prompts)).toEqual([])
++  await enter(b)
++  const receiver = world.processes.find(p => p.host === 'codex')!
++  expect(world.processes.flatMap(p => p.prompts)).toHaveLength(1)
++  expect(receiver.prompts[0].slice(0, 2)).toEqual([
++    { type: 'text', text: 'Y body' },
++    { type: 'image', data: 'WQ==', mimeType: 'image/png' },
++  ])
++  expectBotMessage(b, 'Y', true)
++})
++
++test.each<[string, number]>([
++  ['start', 2], ['close', 1], ['switch', 3], ['second picker', 1], ['second closed', 2],
++])(
++  'the later draft stays reachable when the first replacement changes: %s', async (action, expectedStarts) => {
++    const a = await openBot()
++    const sibling = await plus(a)
++    const shared = await plus(a)
++    const b = await openBot()
++    expect(b.shown).toBe(shared)
++    const manager = world.manager!
++    const stops = jest.spyOn(manager, 'stopRun')
++    const starts = jest.spyOn(manager, 'startAgentSession')
++    const saved = () => new OpenChatTabs(a.view.app, world.botId)
++    const close = action === 'close' || action === 'second closed'
++    let stopped: string | undefined
++    if (action === 'switch' || action === 'second closed') {
++      await write(a, 'X', true)
++      await type(a, 'X body')
++      stopped = a.shown
++      if (action === 'switch') {
++        expect(ACTIONS['new:codex'](world, a)).not.toBeNull()
++        await world.pass(500)
++      }
++    } else {
++      await chooseCodex(a)
++      if (action === 'start') {
++        await write(a, 'X', true)
++        await type(a, 'X body')
++      }
++    }
++    if (close) await closeCurrent(a)
++    const selected = a.shown
++    const first = saved().ids
++    expect(first).toEqual(close ? [sibling] : [sibling, selected])
++    await write(b, 'Y', true)
++    if (action.startsWith('second')) await chooseCodex(b)
++    await type(b, 'Y body')
++    const later = b.shown
++    expect(saved().ids).toEqual([...first, later])
++    expect(saved().active).toBe(selected)
++    expect(a.shown).toBe(selected)
++    expect(stops.mock.calls.map(call => call[0])).toEqual(stopped ? [stopped] : [])
++    expect(manager.getRun(later)?.origin?.bot).toBe(BOT)
++    expect(manager.getRun(later)?.host).toBe(action.startsWith('second') ? 'codex' : 'claude')
++    world.closePane()
++    world.closePane()
++    const restored = await openBot()
++    expect(restored.shown).toBe(selected)
++    if (action === 'start' || action === 'switch') {
++      expectBotMessage(restored, 'X', false)
++      expect(manager.getRun(selected)?.status).toBe('running')
++    } else expect(draft(restored)).toEqual(['', []])
++    await switchTo(restored, later)
++    expectBotMessage(restored, 'Y', false)
++    expect(manager.getRun(later)?.status).toBe('running')
++    expect(starts).toHaveBeenCalledTimes(expectedStarts)
++    expect(world.processes.flatMap(p => p.prompts)).toEqual([])
++  },
++)
++
++test('a reused picker id cannot take the old replacement’s position or draft', async () => {
++  const b = await openBot()
++  const sibling = await plus(b)
++  await plus(b)
++  const a = await openBot()
++  const old = await chooseCodex(a)
++  await closeCurrent(a)
++  world.closePane()
++  const other = await openBot()
++  expect(await plus(other, 'Codex')).toBe(old)
++  await write(other, 'X', true)
++  await write(b, 'Y', true)
++  await type(b, 'Y body')
++  const saved = new OpenChatTabs(b.view.app, world.botId)
++  expect(saved.ids).toEqual([sibling, b.shown, old])
++  expect(saved.active).toBe(old)
++  expect(draft(other)).toEqual(['', ['X.png']])
++  expectBotMessage(b, 'Y', false)
++  expect(world.processes).toHaveLength(1)
++})
++
++test('a second picker cannot restore a removed image or a discarded tab', async () => {
++  const a = await openBot()
++  const shared = await plus(a)
++  const b = await openBot()
++  const first = await chooseCodex(a)
++  await write(a, 'X', true)
++  await write(b, 'Y', true)
++  b.find('.ai-chat__attachment button')!.click()
++  const changed = await chooseCodex(b)
++  expect(draft(b)).toEqual(['', []])
++  await write(b, 'Z', true)
++  await closeCurrent(b)
++  world.closePane()
++  expect(draft(a)).toEqual(['', ['X.png']])
++  world.closePane()
++  const restored = await openBot()
++  expect(restored.tabs.map(tab => tab.id)).toEqual([first])
++  expect([shared, changed]).not.toContain(first)
++  expect(draft(restored)).toEqual(['', ['X.png']])
++  expect(world.processes).toHaveLength(0)
 +})
 +
 +test.each(['keep', 'close first', 'close second'])('a split keeps the other selection and draft: %s', async action => {
