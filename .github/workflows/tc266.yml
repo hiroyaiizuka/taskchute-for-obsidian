@@ -1,0 +1,101 @@
+name: TC266 folder exit
+on:
+  push:
+    branches: [verify/tc266-folder-exit]
+permissions:
+  contents: read
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - name: Capture tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb xauth ffmpeg xdotool
+      - name: Build release, product and isolated project combination
+        shell: bash
+        run: |
+          set -euo pipefail
+          before=b8bc1b86249082d6ac30df5f7a5da053d486dd98
+          after=e0b1e9dd48bc87a60065f155ea67fee2dcf00903
+          combined=5b1b3230a9d7f3f1929da1bbd33902c07a81676e
+          test "$(git rev-parse refs/remotes/origin/release/3.2.0)" = "$before"
+          test "$(git rev-parse refs/remotes/origin/hiroyaiizuka/tc266-folder-exit)" = "$after"
+          test "$(git rev-parse refs/remotes/origin/hiroyaiizuka/lev-822-project-comments)" = "$combined"
+          git diff --exit-code "$before" HEAD -- . ':(exclude).github'
+          git diff --exit-code "$before" "$after" -- . ':(exclude)src/services/PathService.ts' ':(exclude)tests/settings/storage-paths.test.ts'
+          mkdir -p tmp evidence
+          cc -std=gnu11 -Wall -Wextra -O2 .github/tc266.observe.c -o tmp/tc266-observe
+          node --check .github/tc266.trace.js
+          patch="$RUNNER_TEMP/guard.patch"
+          git diff "$before" "$after" -- src/services/PathService.ts > "$patch"
+          test "$(git apply --numstat "$patch" | cut -f3)" = src/services/PathService.ts
+          for version in before after combined; do
+            dir="$RUNNER_TEMP/$version"
+            mkdir "$dir"
+            git archive "${!version}" | tar -x -C "$dir"
+            if [[ "$version" = combined ]]; then
+              (cd "$dir" && git apply --check "$patch" && git apply "$patch" && git apply --reverse --check "$patch")
+              cmp "$dir/src/services/PathService.ts" "$RUNNER_TEMP/after/src/services/PathService.ts"
+            fi
+            ln -s "$PWD/node_modules" "$dir/node_modules"
+            (cd "$dir" && npm run build)
+            for mode in held natural plain; do
+              out="$dir-$mode"
+              mkdir "$out"
+              cp "$dir"/{main.js,manifest.json,styles.css} "$out"
+              if [[ "$mode" = held ]]; then
+                printf '\n;globalThis.tc266Control = true\n' >> "$out/main.js"
+              fi
+              if [[ "$mode" != plain ]]; then
+                cat .github/tc266.trace.js >> "$out/main.js"
+              fi
+            done
+          done
+          cp .github/tc266.ts tests/e2e/specs/settings/tc266.spec.ts
+          cp .github/tc266.extra.ts tests/e2e/specs/settings/tc266-extra.spec.ts
+      - name: Fifteen single attempts in separate vaults
+        shell: bash
+        env:
+          TZ: Asia/Tokyo
+          TASKCHUTE_E2E_SKIP_BUILD: '1'
+        run: |
+          set -euo pipefail
+          command -v xvfb-run
+          command -v xauth
+          real_home="$HOME"
+          unset ZDOTDIR HISTFILE XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          export HOME="$(mktemp -d)"
+          export USERPROFILE="$HOME"
+          export TC266_CANDIDATES="$RUNNER_TEMP"
+          node -e 'const h = require("os").homedir(); if(h !== process.env.HOME || h === process.argv[1] || process.platform !== "linux") process.exit(1)' "$real_home"
+          args=(specs/settings/tc266.spec.ts specs/settings/tc266-extra.spec.ts -g "folder exit" --workers=1 --retries=0 --reporter=list)
+          list="$(nice -n 15 npm run test:e2e -- "${args[@]}" --list)"
+          echo "$list"
+          grep -q '^Total: 15 tests in 2 files' <<< "$list"
+          for version in before after combined; do
+            for mode in held natural plain; do
+              grep -q "folder exit $version-$mode" <<< "$list"
+            done
+          done
+          for version in before after; do
+            for mode in cancel simulated manual; do
+              grep -q "folder exit $version-$mode" <<< "$list"
+            done
+          done
+          xvfb-run -a -s "-screen 0 1600x1000x24" nice -n 15 npm run test:e2e -- "${args[@]}"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tc266-guard
+          path: evidence/
+          retention-days: 7
