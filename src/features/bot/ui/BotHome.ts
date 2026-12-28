@@ -7,8 +7,9 @@ import { drawQuota } from '@/features/ai-task/ui/quotaRow'
 import type { BotRunner } from '../BotRunner'
 import type { TopGoal } from '../botScope'
 import { JobNameTakenError, type BotStore } from '../BotStore'
-import type { Bot, BotItem, BotJob, BotRun, BotRunStatus, BotSuggestion } from '../botTypes'
+import type { Bot, BotItem, BotItemStatus, BotJob, BotRun, BotRunStatus, BotSuggestion } from '../botTypes'
 import { iconTextButton } from './botButton'
+import { BotItemCard, itemRowTimestamp } from './BotItemCard'
 import { jobText, runText } from './botText'
 import { BotJobModal } from './BotJobModal'
 import { trashIsRecoverable } from '@/features/goal/ui/trashWording'
@@ -16,13 +17,25 @@ import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 
 const FOLDED_STORAGE_KEY = 'taskchute-plus.bot-folded.v1'
 
-type Section = 'items' | 'suggestions' | 'schedule' | 'runs'
+type Section = 'items' | 'done' | 'suggestions' | 'schedule' | 'runs'
 
 const RUN_ICONS: Record<BotRunStatus, string> = {
   running: 'loader',
   done: 'check',
   failed: 'circle-x',
   skipped: 'circle-minus',
+}
+
+const ITEM_ICONS: Record<Exclude<BotItemStatus, 'canceled'>, string> = {
+  needs_you: 'circle-dot',
+  in_progress: 'loader',
+  done: 'circle-check',
+}
+
+function itemKindLabel(status: Exclude<BotItemStatus, 'canceled'>): string {
+  if (status === 'needs_you') return t('bot.item.needsYou', 'Needs your answer')
+  if (status === 'in_progress') return t('bot.received', 'Waiting for the bot')
+  return t('bot.item.done', 'Done')
 }
 
 export interface BotHomeHost {
@@ -46,22 +59,88 @@ function hasReport(run: BotRun): boolean {
 export class BotHome {
   /** Null for all of them. */
   private goal: string | null = null
-  /** The question that is open, once the user chose one other than the first. */
-  private openItem: string | null = null
+  private selectedItemId: string | null = null
+  private lastBot: Bot | null = null
+  private readonly card: BotItemCard
 
   constructor(
     private readonly el: HTMLElement,
     private readonly host: BotHomeHost,
-  ) {}
+  ) {
+    this.el.tabIndex = -1
+    this.card = new BotItemCard(this.el, {
+      onBack: () => this.closeCard(),
+      onAnswer: (itemId, text) => this.host.store.answer(itemId, text),
+      onDismiss: (itemId) => this.dismissFromCard(itemId),
+    })
+    const scope = this.el.parentElement ?? this.el
+    const onKeydown = (event: KeyboardEvent): void => {
+      if (scope !== this.el && !scope.contains(this.el)) {
+        scope.removeEventListener('keydown', onKeydown, true)
+        return
+      }
+      if (event.key !== 'Escape' || event.isComposing || this.selectedItemId === null) return
+      event.preventDefault()
+      event.stopPropagation()
+      this.closeCard()
+    }
+    scope.addEventListener('keydown', onKeydown, true)
+  }
 
   draw(bot: Bot): void {
+    this.lastBot = bot
     const now = new Date()
+    if (this.selectedItemId !== null) {
+      const selected = this.host.store
+        .items(bot.id)
+        .find((item) => item.itemId === this.selectedItemId && item.status !== 'canceled')
+      if (selected) {
+        this.card.draw(selected, now)
+        return
+      }
+      this.selectedItemId = null
+    }
+
+    const active = this.el.ownerDocument.activeElement
+    const focusedRowId =
+      active && this.el.contains(active) ? active.closest<HTMLElement>('.tc-bot-item-row')?.dataset.item : undefined
+
+    this.card.unmount()
     this.el.empty()
     this.drawRunner()
     this.drawItems(bot, now)
+    this.drawDoneItems(bot, now)
     this.drawSuggestions(bot)
     this.drawSchedule(bot)
     this.drawRuns(bot, now)
+
+    if (focusedRowId) this.focusRow(focusedRowId)
+  }
+
+  private openCard(bot: Bot, itemId: string): void {
+    this.selectedItemId = itemId
+    this.draw(bot)
+  }
+
+  private closeCard(): void {
+    const closedId = this.selectedItemId
+    if (closedId === null) return
+    this.selectedItemId = null
+    if (this.lastBot) this.draw(this.lastBot)
+    this.focusRow(closedId)
+  }
+
+  private dismissFromCard(itemId: string): void {
+    this.selectedItemId = null
+    if (this.lastBot) this.draw(this.lastBot)
+    this.el.focus({ preventScroll: true })
+    this.save(this.host.store.cancel(itemId))
+  }
+
+  private focusRow(itemId: string): void {
+    const row = Array.from(this.el.querySelectorAll<HTMLElement>('.tc-bot-item-row')).find((candidate) => candidate.dataset.item === itemId)
+    row?.focus({ preventScroll: true })
+    if (this.el.ownerDocument.activeElement !== row) this.el.focus({ preventScroll: true })
   }
 
   /** Folded, only its heading is left, with what is counted there. */
@@ -116,16 +195,48 @@ export class BotHome {
     if (low) drawQuota(right, low.host, low.limit, now)
     this.drawGoalPicker(right, bot)
     const shown = items.filter((item) => this.isOfGoal(item))
-    const waiting = shown.filter((item) => item.status === 'needs_you')
-    const answered = shown.filter((item) => item.status === 'in_progress')
-    if (waiting.length + answered.length === 0) this.none(body)
-    // One at a time: once it is answered, the next one opens.
-    const open = waiting.find(({ itemId }) => itemId === this.openItem) ?? waiting[0]
-    for (const item of waiting) {
-      if (item === open) this.drawItem(body, item)
-      else this.drawClosedItem(body, bot, item)
+    const waiting = shown.filter((item): item is BotItem & { status: 'needs_you' } => item.status === 'needs_you')
+    const answered = shown.filter((item): item is BotItem & { status: 'in_progress' } => item.status === 'in_progress')
+    const active = [...waiting, ...answered]
+    if (active.length === 0) {
+      this.none(body)
+      return
     }
-    for (const item of answered) this.drawAnswered(body, item)
+    body.addClass('tc-bot-item-list')
+    for (const item of active) this.drawItemRow(body, bot, item, now)
+  }
+
+  private drawDoneItems(bot: Bot, now: Date): void {
+    const { head, body } = this.section('done', t('bot.item.done', 'Done'))
+    const done = this.host.store
+      .items(bot.id)
+      .filter((item): item is BotItem & { status: 'done' } => item.status === 'done' && this.isOfGoal(item))
+    if (done.length > 0) head.createSpan({ cls: 'bot-section__count', text: String(done.length) })
+    if (done.length === 0) {
+      this.none(body)
+      return
+    }
+    body.addClass('tc-bot-item-list')
+    for (const item of done) this.drawItemRow(body, bot, item, now)
+  }
+
+  private drawItemRow(
+    body: HTMLElement,
+    bot: Bot,
+    item: BotItem & { status: Exclude<BotItemStatus, 'canceled'> },
+    now: Date,
+  ): void {
+    const row = body.createEl('button', {
+      cls: `tc-bot-item-row is-${item.status}`,
+      attr: { type: 'button', 'data-item': item.itemId, title: item.question },
+    })
+    const kind = createIconSpan(row, ITEM_ICONS[item.status], 'tc-bot-item-row__kind')
+    kind.setAttr('aria-hidden', 'true')
+    row.setAttr('aria-label', `${itemKindLabel(item.status)} · ${item.question}`)
+    row.createSpan({ cls: 'tc-bot-item-row__title', text: item.question })
+    const time = itemRowTimestamp(item, now)
+    if (time) row.createSpan({ cls: 'tc-bot-item-row__time', text: time })
+    row.addEventListener('click', () => this.openCard(bot, item.itemId))
   }
 
   /** In a menu; on the heading only while it leaves something out. */
@@ -155,46 +266,6 @@ export class BotHome {
     })
     button.addClass('bot-goal')
     button.setAttr('aria-haspopup', 'menu')
-  }
-
-  private itemCard(body: HTMLElement, item: BotItem, cls: string): HTMLElement {
-    return body.createDiv({ cls: `bot-card ${cls}`, attr: { 'data-item': item.itemId } })
-  }
-
-  private dismissButton(parent: HTMLElement, item: BotItem): void {
-    iconButton(parent, 'x', t('bot.dismiss', 'Dismiss'), () => this.save(this.host.store.cancel(item.itemId)))
-  }
-
-  private drawItem(body: HTMLElement, item: BotItem): void {
-    const card = this.itemCard(body, item, 'is-open')
-    const head = card.createDiv({ cls: 'bot-card__head' })
-    head.createDiv({ cls: 'bot-card__title', text: item.question })
-    this.dismissButton(head, item)
-    if (item.reason) card.createDiv({ cls: 'bot-row__reason', text: item.reason })
-    const actions = card.createDiv({ cls: 'bot-card__actions' })
-    item.options.forEach((option, index) => {
-      textButton(actions, option, () => this.save(this.host.store.answer(item.itemId, option)), index === 0 ? 'mod-cta' : '')
-    })
-  }
-
-  private drawClosedItem(body: HTMLElement, bot: Bot, item: BotItem): void {
-    const button = textButton(
-      this.itemCard(body, item, 'is-closed'),
-      item.question,
-      () => {
-        this.openItem = item.itemId
-        this.draw(bot)
-      },
-      'bot-card__title',
-    )
-    button.setAttr('aria-expanded', 'false')
-  }
-
-  private drawAnswered(body: HTMLElement, item: BotItem): void {
-    const head = this.itemCard(body, item, 'is-answered').createDiv({ cls: 'bot-card__head' })
-    head.createDiv({ cls: 'bot-card__title', text: item.question })
-    head.createSpan({ cls: 'bot-card__state', text: t('bot.received', 'Waiting for the bot'), attr: { title: item.answer ?? '' } })
-    this.dismissButton(head, item)
   }
 
   private drawSuggestions(bot: Bot): void {

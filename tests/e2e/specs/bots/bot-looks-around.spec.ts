@@ -29,8 +29,11 @@ test("a Bot looks around by itself at its time, and is not let change anything",
   await expect(view(page)).not.toContainText("Runs today")
   await makePatrolDue(page)
 
-  await expect(view(page).locator(".bot-card")).toHaveCount(1)
-  await expect(view(page).locator(".bot-card")).toContainText("Shall we add the FAQ this week?")
+  await expect(view(page).locator(".tc-bot-item-row")).toHaveCount(1)
+  await expect(view(page).locator(".tc-bot-item-row")).toContainText("Shall we add the FAQ this week?")
+  await view(page).locator(".tc-bot-item-row").click()
+  await expect(view(page).locator(".tc-bot-item-card")).toContainText("Untouched since 12/15.")
+  await view(page).locator(".tc-bot-item-card__back").click()
   await expect(view(page).locator("[data-suggestion]")).toContainText("Collect three voices")
   await expect(view(page).locator(".bot-run")).toHaveCount(1)
   await expect(view(page).locator(".bot-run")).toContainText("Patrol · waiting for you 1 · suggestions 1")
@@ -48,7 +51,7 @@ test("a Bot looks around by itself at its time, and is not let change anything",
   await expect.poll(() => runNotes(vaultDir)).toBe(12)
   await expect(view(page).locator(".bot-run")).toHaveCount(1)
   await expect(view(page).locator(".bot-run").first()).toHaveClass(/is-done/)
-  await expect(view(page).locator(".bot-card")).toHaveCount(1)
+  await expect(view(page).locator(".tc-bot-item-row")).toHaveCount(1)
   await expect(view(page).locator("[data-suggestion]")).toHaveCount(1)
 
   await view(page).locator("[data-suggestion]").getByRole("button", { name: "Make it a task" }).click()

@@ -1,4 +1,5 @@
 import { parseYaml, stringifyYaml } from 'obsidian'
+import type { BotAnswerVia, BotItemExchange } from './botTypes'
 
 export interface NoteParts {
   fields: Record<string, unknown>
@@ -37,4 +38,56 @@ export function textField(fields: Record<string, unknown>, key: string): string 
 export function countField(fields: Record<string, unknown>, key: string): number {
   const value = fields[key]
   return typeof value === 'number' && Number.isFinite(value) ? value : 0
+}
+
+export function viaField(fields: Record<string, unknown>): BotAnswerVia | null {
+  const value = fields['answeredVia']
+  return value === 'ui' || value === 'cli' ? value : null
+}
+
+/**
+ * Reads structured exchanges recorded on an item note. An older note (or an
+ * external CLI edit) that only wrote top-level `answer` keeps that user turn
+ * without guessing any Bot reply from `runs/*.md`.
+ */
+export function readItemExchanges(fields: Record<string, unknown>): BotItemExchange[] {
+  const inProgress = fields['status'] === 'in_progress'
+  const raw = fields['exchanges']
+  const list: BotItemExchange[] = []
+  if (Array.isArray(raw)) {
+    for (const entry of raw) {
+      if (typeof entry !== 'object' || entry === null) continue
+      const record = entry as Record<string, unknown>
+      const answer = textField(record, 'answer')
+      const id = textField(record, 'id')
+      if (!answer || !id) continue
+      const answeredAt = textField(record, 'answeredAt') ?? ''
+      list.push({
+        id,
+        answer,
+        answeredAt,
+        answeredVia: viaField(record),
+        pending: inProgress && record['pending'] === true && !textField(record, 'reply'),
+        reply: textField(record, 'reply'),
+        repliedAt: textField(record, 'repliedAt'),
+        movedTo: textField(record, 'movedTo'),
+      })
+    }
+  }
+  const topAnswer = textField(fields, 'answer')
+  const last = list[list.length - 1]
+  const answeredAt = textField(fields, 'answeredAt') ?? ''
+  if (topAnswer && (!last || (inProgress && (last.answer !== topAnswer || last.answeredAt !== answeredAt)))) {
+    list.push({
+      id: `legacy:${textField(fields, 'itemId') ?? ''}:${list.length}:${answeredAt}:${topAnswer}`,
+      answer: topAnswer,
+      answeredAt,
+      answeredVia: viaField(fields),
+      pending: inProgress,
+      reply: null,
+      repliedAt: null,
+      movedTo: null,
+    })
+  }
+  return list
 }

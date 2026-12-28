@@ -2187,6 +2187,16 @@ export const en = {
     screen: "Command center",
     title: "Bot",
     unarchive: "Back to the list",
+    item: {
+      back: "Home",
+      botReply: "Bot",
+      done: "Done",
+      history: "Conversation",
+      needsYou: "Needs your answer",
+      placeholder: "Write a reply…",
+      send: "Send",
+      you: "You",
+    },
     waiting: "Waiting for you",
   },
 };
