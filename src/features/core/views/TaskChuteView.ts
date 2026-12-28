@@ -327,6 +327,7 @@ export class TaskChuteView
   private pendingFullReloadAfterBarrier = false
   private isClosingOrClosed = false
   private retryInitialFolders?: () => Promise<boolean>
+  private initialWatch?: { active: () => boolean; needsRender: boolean }
 
   // Debug helper flag
   // Task Name Validator
@@ -1053,9 +1054,23 @@ export class TaskChuteView
         }
       }
     }
+    // The initial load can finish between beforeunload and a cancelled exit.
+    const initial = { active, needsRender: false }
+    this.initialWatch = initial
+    let loaded = false
+    const startWatching = () => {
+      if (!loaded || !active()) return
+      resumeWatch?.()
+      this.initialWatch = undefined
+      this.setupEventListeners()
+      if (initial.needsRender) this.renderTaskList()
+    }
+    const resumeWatch = paths.onWindowRestored?.(startWatching)
+    if (resumeWatch) this.registerManagedDisposer(resumeWatch)
     // During restoration bootstrap already checks both folders. A later open is itself a retry.
     if (!restored || !this.retryInitialFolders) await reload()
-    if (active()) this.setupEventListeners()
+    loaded = true
+    startWatching()
   }
 
   private getContentContainer(): HTMLElement {
@@ -2920,6 +2935,10 @@ export class TaskChuteView
   }
 
   renderTaskList(): void {
+    if (this.initialWatch) {
+      this.initialWatch.needsRender = !this.initialWatch.active()
+      if (this.initialWatch.needsRender) return
+    }
     chatScreenChanged(this.app)
     // Rebuilding replaces the comment inputs; keep the one being typed in.
     preserveCommentFocus(this.taskListElement?.closest<HTMLElement>(".taskchute-view-root"), () => {
