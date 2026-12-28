@@ -15,11 +15,12 @@ test.describe("Open several chats beside the chat list", () => {
     const chat = pane.locator(".ai-chat__chat")
     const input = pane.locator(".ai-chat__input")
     await expect(add).toBeVisible()
-    await page.evaluate(() => {
+    const resize = (width: number) => page.evaluate((px) => {
       const workspace = window.app.workspace as unknown as { rightSplit: { setSize(width: number): void } }
-      workspace.rightSplit.setSize(680)
-    })
-    await expect(pane).toHaveClass(/is-wide/)
+      workspace.rightSplit.setSize(px)
+    }, width)
+    await resize(630)
+    await expect(pane).not.toHaveClass(/is-wide/)
 
     const topics = ["Planning", "Research", "Design", "Testing", "Launch"]
     for (const [i, topic] of topics.entries()) {
@@ -29,6 +30,16 @@ test.describe("Open several chats beside the chat list", () => {
       await input.fill(topic)
       await input.press("Enter")
       await expect(chat.locator(".ai-chat__reply")).toHaveText("The outline is ready.")
+    }
+    const selected = tabs.locator(".ai-chat__open-tab.is-active")
+    for (const width of [645, 630, 680]) {
+      await resize(width)
+      await expect(pane).toHaveCSS("width", width + "px")
+      if (width < 640) await expect(list).toBeHidden()
+      else await expect(list).toBeVisible()
+      await expect(selected).toHaveText("Launch")
+      await expect(selected).toBeInViewport({ ratio: 1 })
+      await expect(chat.locator(".ai-chat__user-text")).toHaveText("Launch")
     }
     await pane.screenshot({ path: testInfo.outputPath("chats.png") })
 
@@ -47,7 +58,14 @@ test.describe("Open several chats beside the chat list", () => {
     const button = await bounds(add)
     expect(button.right).toBeLessThanOrEqual(column.right)
     expect(button.left).toBeGreaterThanOrEqual(column.left)
-    await expect(tabs.getByRole("tab").last()).toBeInViewport()
+
+    await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+    await expect(chat).toBeHidden()
+    expect(await bounds(list)).toEqual(sidebar)
+    expect((await bounds(tabs)).left).toBe(sidebar.right)
+    await tabs.getByRole("tab").last().click()
+    await expect(chat.locator(".ai-chat__user-text")).toHaveText("Launch")
+    await expect(selected).toBeInViewport({ ratio: 1 })
 
     await add.click()
     await page.locator(".menu-item", { hasText: "New terminal" }).click()
