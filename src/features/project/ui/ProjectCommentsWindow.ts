@@ -1,4 +1,4 @@
-import { Notice, Platform, TFile } from 'obsidian'
+import { type App, Notice, Platform, TFile } from 'obsidian'
 import { t } from '@/i18n'
 import type { DayComment, TaskChutePluginLike } from '@/types'
 import { formatDate, formatTime } from '@/utils/date'
@@ -40,6 +40,15 @@ interface Entry {
  * today's own, as today's list has them.
  */
 export class ProjectCommentsWindow {
+  // A project in the command center has no workspace leaf of its own.
+  private static readonly windows = new Set<ProjectCommentsWindow>()
+
+  static settingsChanged(app: App): void {
+    for (const panel of this.windows) {
+      if (panel.host.plugin.app === app) void panel.update(true)
+    }
+  }
+
   private readonly button: DayCommentsButton
   private el: HTMLElement | null = null
   private listEl: HTMLElement | null = null
@@ -51,29 +60,35 @@ export class ProjectCommentsWindow {
   constructor(private readonly host: ProjectCommentsHost) {
     this.button = new DayCommentsButton(host.root, () => (this.isOpen ? this.close() : this.open()))
     this.updateButton()
+    ProjectCommentsWindow.windows.add(this)
   }
 
   destroy(): void {
+    ProjectCommentsWindow.windows.delete(this)
     this.updates += 1
     this.el?.remove()
     this.button.el.remove()
   }
 
   /** Reads the list again; what is being typed stays. */
-  async update(): Promise<void> {
-    this.updateButton()
-    if (this.isOpen && !this.host.getProject()) this.close()
-    if (this.tab === 'today' && !this.hasDay()) {
-      this.tab = 'project'
+  async update(settingsChanged = false): Promise<void> {
+    if (this.isOpen && !this.enabled()) this.close()
+    else this.updateButton()
+    if (settingsChanged || (this.tab === 'today' && !this.hasDay())) {
+      if (!this.hasDay()) this.tab = 'project'
       if (this.isOpen) this.draw()
       return
     }
     await this.renderList(false)
   }
 
+  private enabled(): boolean {
+    return this.host.plugin.settings.projectCommentsEnabled === true && this.host.getProject() !== null
+  }
+
   private updateButton(): void {
     this.button.update({
-      visible: this.host.getProject() !== null,
+      visible: this.enabled(),
       open: this.isOpen && !Platform.isPhone,
       label: this.isOpen ? this.closeLabel() : t('taskChuteView.comments.buttonTitle', 'Comments'),
     })
@@ -89,6 +104,7 @@ export class ProjectCommentsWindow {
   }
 
   private open(): void {
+    if (!this.enabled()) return
     this.isOpen = true
     this.updateButton()
     this.draw()
@@ -100,7 +116,7 @@ export class ProjectCommentsWindow {
     this.el?.remove()
     this.el = this.listEl = null
     this.updateButton()
-    this.button.el.focus()
+    if (!this.button.el.hidden) this.button.el.focus()
   }
 
   private draw(): void {

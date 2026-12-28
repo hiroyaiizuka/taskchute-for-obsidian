@@ -187,6 +187,8 @@ export const ja = {
       collapsibleTimeSlotsDesc: "セクションヘッダーをクリックして折りたためるようにします",
       dayComments: "今日のコメント",
       dayCommentsDesc: "タスク一覧の右下に、その日のコメントを開くボタンを出します。実行中のタスクへのコメント（行の 💬）は、この設定に関係なく使えます。",
+      projectComments: "プロジェクト一覧にコメントを表示する",
+      projectCommentsDesc: "プロジェクトを開いたときに、右下にコメントの読み書きができるボタンを表示します。",
       rowComments: "タスク一覧にコメントを表示する",
       rowCommentsDesc: "実行中や実行後に残したコメントを、タスク名の下に表示します。",
     },
