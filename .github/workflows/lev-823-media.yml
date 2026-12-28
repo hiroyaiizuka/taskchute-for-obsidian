@@ -34,19 +34,26 @@ jobs:
             await page.goto("https://github.com/hiroyaiizuka/taskchute-for-obsidian/pull/548", {waitUntil:"domcontentloaded"})
             const images = page.locator('img[src*="lev-823-548-fb1206ce"]')
             await images.first().waitFor({state:"attached"})
-            assert.equal(await images.count(), 9)
+            console.log("Media elements",await images.evaluateAll(nodes=>nodes.map(i=>[i.src.split("/").pop(),i.offsetWidth,i.alt])))
             const detail = page.locator("details").filter({has:page.locator('img[src*="bot-stop-before.png"]')}).last()
             if (await detail.count() && !(await detail.evaluate(d=>d.open))) await detail.locator("summary").first().click()
-            for (const img of await images.all()) {
+            const files = ['chat-composer.gif',...['sidebar','bot'].flatMap(s=>['send','stop'].flatMap(k=>['before','after'].map(p=>s+'-'+k+'-'+p+'.png')))]
+            for (const file of files) {
+              const img=page.locator('img[src="'+base+file+'"]:visible').first()
+              await img.waitFor({state:"visible"})
               await img.scrollIntoViewIfNeeded()
               await img.evaluate(i=>i.decode())
               assert(await img.isVisible())
               console.log(await img.evaluate(i=>[i.alt,i.naturalWidth,i.naturalHeight]))
             }
-            const gif=page.locator('img[src*="chat-composer.gif"]').first()
+            const gif=page.locator('img[src*="chat-composer.gif"]:visible').first()
             const one=await gif.screenshot()
-            await page.waitForTimeout(2200)
-            assert(!one.equals(await gif.screenshot()))
+            let moved=false
+            for(let i=0;i<6;i++){
+              await page.waitForTimeout(850)
+              if(!one.equals(await gif.screenshot())){moved=true;break}
+            }
+            assert(moved)
             console.log("GIF moved")
             const link = page.locator('a[href="'+base+'chat-composer.mp4"]').first()
             assert(await link.isVisible())
