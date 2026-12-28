@@ -200,6 +200,8 @@ export class ChatConversation {
   private options_: readonly SessionConfigOption[] = []
   private restoringMode?: Promise<void>
   private openingMode?: OpeningMode
+  /** Only a Plan notification after this refusal can make a checked Plan a new choice. */
+  private manualRefusal?: 'refused' | SessionConfigOption | 'checking'
   /** Only the latest live mode request can release a send deferred by this choice. */
   private changingMode?: ModeChange
   private readonly pendingModeWrites = new Set<ModeChange>()
@@ -221,6 +223,7 @@ export class ChatConversation {
   /** Bumped when the agent is started or left, so that what an earlier one still does is dropped. */
   private generation = 0
   private modeSelection = 0
+  private modeMenu = 0
   /** The reply that is being written, for the log. */
   private replyText = ''
   private wantedSettings: ChatLaunchSettings
@@ -285,15 +288,27 @@ export class ChatConversation {
   /** The composer can still show the previous value until its next draw. */
   checkModeSelection(drawn: SessionConfigOption): (value: string) => boolean {
     const { generation, modeSelection } = this
+    const menu = ++this.modeMenu
+    const notified = this.notifiedPlan()
     return (value) => {
       if (this.ended || this.modeSelection !== modeSelection) return false
       const mode = this.options.find((entry) => entry.category === 'mode' && entry.id === drawn.id)
       if (mode?.type !== 'select' || mode === MANUAL_MODE_OPTION || !choicesOf(mode).some((choice) => choice.value === value)) return false
+      if (value === 'plan' && drawn.currentValue === value) {
+        return menu === this.modeMenu && mode.currentValue === value && notified !== undefined && notified === this.notifiedPlan()
+      }
       if (mode.currentValue === value) return false
       if (this.generation === generation && mode.currentValue === drawn.currentValue) return true
       // A reconnect or refusal changes the snapshot, not the user's last choice.
       return this.canRetryMode(value)
     }
+  }
+
+  private notifiedPlan(): SessionConfigOption | undefined {
+    if (this.changingMode || this.changingModel || this.settingReports.size || this.modeUnconfirmed ||
+        (this.phase_.kind !== 'idle' && this.phase_.kind !== 'working')) return
+    const plan = this.manualRefusal
+    return typeof plan === 'object' && this.options_.includes(plan) ? plan : undefined
   }
 
   /** Whether it waits for the user: a question, a sign-in, or something to install. */
@@ -643,7 +658,10 @@ export class ChatConversation {
       if (choicesOf(option).some((choice) => choice.value === value)) this.setWantedSettings(this.recoverySelection(value))
       return
     }
-    if (option?.category === 'mode') this.modeSelection++
+    if (option?.category === 'mode') {
+      this.modeSelection++
+      this.manualRefusal = value === 'plan' && this.notifiedPlan() ? 'checking' : undefined
+    }
     const client = this.client
     // Sign-in requested by a prompt can still have a live session accepting settings.
     const signingInWithSession = this.phase_.kind === 'signIn' && this.phase_.state !== 'checking' && client?.currentSessionId
@@ -699,7 +717,7 @@ export class ChatConversation {
     }
     this.changingMode = pick
     // A failed or interrupted restriction must be checked again before Continue.
-    if (restriction) this.openingMode = pick
+    if (restriction && this.manualRefusal !== 'checking') this.openingMode = pick
     const request = client.setConfigOption(id, value, (mode) => { if (mode !== value) pick.conflict = true })
     // A later response cannot tell us whether this write took effect before or after it.
     const report = request.then(() => value, () => undefined)
@@ -718,9 +736,13 @@ export class ChatConversation {
       }
       if (refused) pick.outcome = 'refused'
       if (this.changingMode !== pick) return
+      if (refused && this.host === 'claude' && value === 'default' && this.openingMode === pick && !rechecking) {
+        this.manualRefusal = 'refused'
+      }
       const priorWrites = refused ? pick.beforePlan : undefined
       const authOnly = error instanceof AcpAuthRequiredError && !pick.beforePlan
-      if (!refused && !authOnly && this.openingMode !== pick) this.requireModeSelection()
+      if (this.manualRefusal === 'checking') this.modeUnconfirmed = true
+      else if (!refused && !authOnly && this.openingMode !== pick) this.requireModeSelection()
       if (rechecking || this.needsModeCheck) this.modeUnconfirmed = true
       this.holdQueue()
       this.addError(error)
@@ -811,6 +833,7 @@ export class ChatConversation {
     if (confirmed && (this.changingMode === pick || !superseded)) {
       this.wantedSettings.mode = value
       this.openingMode = undefined
+      this.manualRefusal = undefined
       if (this.changingMode === pick) {
         this.modeUnconfirmed = false
         this.needsModeCheck = false
@@ -973,6 +996,7 @@ export class ChatConversation {
         // Only a live agent's change supersedes the requested mode, never the opening snapshot.
         const live = this.phase_.kind === 'idle' || this.phase_.kind === 'working'
         if (live && !this.deps.isReplyOnly && this.wantedSettings.mode !== undefined && changedMode !== undefined &&
+            !(changedMode === 'plan' && this.manualRefusal) &&
             (!this.changingMode || this.canRetryMode(changedMode))) {
           this.wantedSettings = { ...this.wantedSettings, mode: changedMode }
         }
@@ -1445,6 +1469,10 @@ export class ChatConversation {
 
   private receive(client: AcpClient, update: SessionUpdate): void {
     if (this.client !== client) return
+    if (update.sessionUpdate === 'config_option_update' && this.manualRefusal && this.manualRefusal !== 'checking') {
+      const mode = update.configOptions.find((item) => item.category === 'mode')
+      this.manualRefusal = mode?.currentValue === 'plan' ? mode : 'refused'
+    }
     if (update.sessionUpdate === 'config_option_update' && this.changingMode) {
       const mode = update.configOptions.find((item) => item.category === 'mode')
       const pick = this.changingMode
@@ -1528,6 +1556,9 @@ export class ChatConversation {
 
   private leaveClient(): void {
     this.generation += 1
+    // An interrupted or unsuccessful confirmation still owes the user's Manual restriction.
+    if (this.manualRefusal === 'checking') this.openingMode = { value: 'default', explicit: true }
+    this.manualRefusal = undefined
     this.settingReports.clear()
     this.needsModeCheck = false
     this.restoringMode = undefined

@@ -2754,6 +2754,76 @@ describe('permission choices during recovery', () => {
   const work = { text: 'Work', attachments: [] }
   const planContinue = [{ ...manualContinue[0], mode: 'plan' }]
 
+  async function notifiedPlanAfterManualRefusal() {
+    const opened = await openChat('claude', 'right sidebar + menu', { loadInAuto: true })
+    const { chat, peer, view } = opened
+    chat.send(work)
+    await drawPickers(view)
+    peer.rejectNextConfig = true
+    pickMode(view, 'Manual')
+    await drawPickers(view)
+    chat.send({ text: 'Waiting', attachments: [] })
+    peer.releaseRejection()
+    await drawPickers(view)
+    openModePicker(view)
+    const stale = mockMenu.get('Plan')!
+    peer.reportMode('plan')
+    await drawPickers(view)
+    expect(pickerLabels(view)).toContain('Mode: Plan')
+    stale()
+    expect(peer.setConfigCalls.map(({ value }) => value)).toEqual(['auto', 'default'])
+    openModePicker(view)
+    return { ...opened, choosePlan: mockMenu.get('Plan')! }
+  }
+
+  test.each(['confirmed', 'refused', 'disconnected', 'conflict'])(
+    'checks a notified Plan chosen after Manual was refused (%s)', async (result) => {
+      const { chat, peer, peers, view, choosePlan } = await notifiedPlanAfterManualRefusal()
+      peer.rejectNextConfig = result === 'refused'
+      peer.holdNextConfig = result !== 'refused'
+      choosePlan()
+      choosePlan()
+      await drawPickers(view)
+      pickMode(view, 'Plan')
+      expect(peer.setConfigCalls.map(({ value }) => value)).toEqual(['auto', 'default', 'plan'])
+      if (result === 'conflict') peer.reportMode('auto')
+      if (result === 'refused') peer.releaseRejection()
+      else if (result !== 'disconnected') peer.releaseConfig()
+      await settle()
+      peer.disconnect()
+      await settle()
+      chat.goOn('Continue')
+      await settle()
+      if (result === 'disconnected') peer.releaseConfig()
+      await settle()
+      const mode = result === 'confirmed' ? 'plan' : 'default'
+      expect(peers[1].setConfigCalls).toEqual([{ configId: 'mode', value: mode }])
+      expect(peers[1].prompts).toEqual(mode === 'plan' ? planContinue : manualContinue)
+      expect(chat.queue).toMatchObject([{ text: 'Waiting', isHeld: true }])
+    },
+  )
+
+  test.each(['conversation', 'connection', 'new choice', 'choices', 'new notification', 'menu'])(
+    'discards an old checked Plan menu after a change of %s', async (change) => {
+      const { chat, peer, peers, view, choosePlan } = await notifiedPlanAfterManualRefusal()
+      if (change === 'conversation') view.openNew({ host: 'claude' })
+      if (change === 'connection') peer.disconnect()
+      if (change === 'new choice') pickMode(view, 'Auto')
+      if (change === 'choices') {
+        peer['options'] = [select('mode', 'plan', { default: 'Manual', auto: 'Auto' })]
+        peer.reportMode('plan')
+      }
+      if (change === 'new notification') peer.reportMode('auto')
+      if (change === 'menu') openModePicker(view)
+      await drawPickers(view)
+      choosePlan()
+      await settle()
+      if (change === 'connection') chat.goOn('Continue')
+      await settle()
+      expect(peers.flatMap((p) => p.setConfigCalls).map(({ value }) => value)).not.toContain('plan')
+    },
+  )
+
   test.each(['confirmed', 'refused'])('waits for an interrupted Plan choice to be %s on the new connection', async (result) => {
     const { chat, peer, peers } = await openChat('claude', 'right sidebar + menu', { holdReopen: 'session/load', loadInAuto: true })
     chat.send(work)
