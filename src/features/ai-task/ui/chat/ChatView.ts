@@ -1603,7 +1603,7 @@ export class ChatView extends ItemView {
     const tab = this.tabOf({ kind: 'run', runId: record.id, record }, conversation)
     tab.title ||= this.botOf(tab.origin ?? {})?.name ?? titleOf(record.taskName, conversation)
     if (keepQueue) {
-      if (tab.conversation) conversation.takeQueue(tab.conversation)
+      if (tab.conversation?.phase.kind === 'ended') conversation.takeQueue(tab.conversation)
       tab.conversation = conversation
     }
     if (conversation.isBlank) tab.sessionId = undefined

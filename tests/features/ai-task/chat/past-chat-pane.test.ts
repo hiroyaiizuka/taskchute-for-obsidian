@@ -1198,6 +1198,33 @@ describe('the chats with a Bot, in the middle', () => {
     expect(pane.agents).toHaveLength(0)
   })
 
+  test('stopping one of two runs of the same chat leaves the live run its waiting message', async () => {
+    await begin('A')
+    await at(right).openPast('A')
+    const manager = pane.manager!
+    const resume = manager.resumeAgentSession.bind(manager)
+    const start = pane.waits.hold('resume')
+    jest.spyOn(manager, 'resumeAgentSession').mockImplementation(async (options) => {
+      await pane.waits.of('resume')
+      return resume(options)
+    })
+    await at(right).send('right')
+    await at(middle).send('middle')
+    await start()
+    await settle(500)
+    expect(pane.agents.length).toBe(2)
+    await at(right).send('after right')
+    await at(middle).send('after middle')
+    const stopped = manager.getRuns().find(({ id }) => manager.getConversation(id)?.queue[0]?.text === 'after middle')!
+    const live = pane.agents.find((agent) => agent.lastPrompt === 'right')!
+    await pane.close()
+    await pane.stopRun(stopped.id)
+    live.finish()
+    await settle(500)
+    expect(live.lastPrompt).toBe('after right')
+    expect(pane.given).not.toContain('after middle')
+  })
+
   test.each(['right', 'middle'])('a run stopped with both panes on it leaves one queue when the %s is opened again first', async (first) => {
     await begin('A', 'B')
     await at(right).openPast('A')
