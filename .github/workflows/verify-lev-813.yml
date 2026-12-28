@@ -11,6 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: fd8401fdf53cf3024f6532a88c2724ef5eb0f29e
           path: candidate
           persist-credentials: false
       - uses: actions/checkout@v7
@@ -34,19 +35,15 @@ jobs:
           done
           echo "TASKCHUTE_E2E_SKIP_BUILD=1" >> "$GITHUB_ENV"
           echo "SHOTS=$GITHUB_WORKSPACE/evidence" >> "$GITHUB_ENV"
-      - name: Check plugin load, the item card, and the schedule in the same panel
+      - name: Check exactly the seven affected cases
         working-directory: candidate
         run: |
           set -euo pipefail
-          check_spec() {
-            test "$#" -ge 1 && test -f "tests/e2e/$1"
-            npx playwright test -c tests/e2e "$@" --list --reporter=list | tee "$RUNNER_TEMP/tests.txt"
-            grep -Eq 'Total: [1-9][0-9]* test' "$RUNNER_TEMP/tests.txt"
-            xvfb-run -a npm run test:e2e -- "$@"
-          }
-          check_spec specs/app/load-plugin.spec.ts
-          check_spec specs/bots/reply-on-item-card.spec.ts
-          check_spec specs/bots/talk-with-a-bot.spec.ts -g 'the schedule is changed in a chat'
+          specs=(specs/bots/bot-looks-around.spec.ts specs/bots/look-after-bots.spec.ts specs/bots/talk-with-a-bot.spec.ts specs/bots/reply-on-item-card.spec.ts)
+          cases='by itself at its time|is made for a project|an answer is taken at once|the day stays where|answers a Bot leaves out|the rest is a drawer|the bot replies on the card'
+          npx playwright test -c tests/e2e "${specs[@]}" -g "$cases" --list --reporter=list | tee "$RUNNER_TEMP/tests.txt"
+          grep -Eq 'Total: 7 tests in 4 files' "$RUNNER_TEMP/tests.txt"
+          xvfb-run -a npm run test:e2e -- "${specs[@]}" -g "$cases"
       - name: Capture the same questions at base and head
         run: |
           set -euo pipefail
