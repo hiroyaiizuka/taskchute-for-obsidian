@@ -6,6 +6,10 @@ permissions:
   contents: read
 jobs:
   linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [product, integration]
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -18,6 +22,8 @@ jobs:
           node-version: '22'
           package-manager-cache: false
       - name: Measure Obsidian 1.13.7 adapter under isolated Linux run
+        env:
+          VARIANT: ${{ matrix.variant }}
         shell: bash
         run: |
           set -eu
@@ -25,10 +31,35 @@ jobs:
           sudo apt-get update -qq >/dev/null 2>&1
           sudo apt-get install -y -qq xvfb xauth >/dev/null 2>&1
           home="$(mktemp -d)"
-          env -i PATH="$PATH" HOME="$home" USERPROFILE="$home" LANG=C.UTF-8 SHELL=/bin/bash CI=true TASKCHUTE_E2E_SKIP_BUILD=1 nice -n 15 bash .github/tc266-e5055-adapter.sh
+          env -i PATH="$PATH" HOME="$home" USERPROFILE="$home" LANG=C.UTF-8 SHELL=/bin/bash VARIANT="$VARIANT" CI=true TASKCHUTE_E2E_SKIP_BUILD=1 nice -n 15 bash .github/tc266-e5055-adapter.sh
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: tc266-e5055-linux
+          name: tc266-e5055-linux-${{ matrix.variant }}
+          path: evidence/
+          retention-days: 7
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Check remembered Task after moving notes on macOS
+        shell: bash
+        run: |
+          set -eu
+          mkdir evidence
+          home="$(mktemp -d)"
+          env -i PATH="$PATH" HOME="$home" USERPROFILE="$home" LANG=en_US.UTF-8 SHELL=/bin/bash VARIANT=macos CI=true TASKCHUTE_E2E_SKIP_BUILD=1 nice -n 15 bash .github/tc266-e5055-adapter.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tc266-e5055-macos
           path: evidence/
           retention-days: 7

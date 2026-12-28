@@ -9,37 +9,61 @@ exec 2>"$HOME/diagnostics"
 test "$(id -u)" -ne 0
 node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME||os.homedir()===os.userInfo().homedir||Object.keys(process.env).some(k=>/KEY|TOKEN|SECRET|PASSWORD/i.test(k))) process.exit(1)'
 
-stage=integration
-base=57664809c466b38cc222f052d57f26c9586d4d61
+stage=restore
+ref=4da1c487583978a3e367c4ce9197b08926b68c8d
+base=ff5af2b1f7119ca17c88683627a702113e51c410
 pr=192d4876257364a3beecb0e55956619bd500a2a1
-old=d4b5497707b1baca0027521d8e4e7c93fc990918
-ref=a4f6abd1f1b010d464758d3288c6bfdb48dbea34
-
+target=452945abb47bfcc2427fbd65fe8b660c25b08acb
+product=a57724a2849a57e03de47f163a527b19de16657a
 test "$(git merge-base "$ref" HEAD)" = "$ref"
 git diff --quiet "$ref" HEAD -- . \
   ':(exclude).github/workflows/tc266-e5055-linux.yml' \
+  ':(exclude).github/tc266-e5055-product.patch' \
   ':(exclude).github/tc266-e5055-adapter.sh' \
   ':(exclude).github/tc266-e5055-adapter.ts'
-test "$(git merge-base "$base" "$pr")" = "$old"
-tree="$(git merge-tree --write-tree "$base" "$pr")"
-test "$tree" = 2a5a48320ed83c4f5f2ba22c8a5fe3aa0894677f
-src="$(git rev-parse "$tree:src")"
-test "$src" = a757ad84b0f5e93d36c5e5a46188aa33a40e9847
-
-export GIT_INDEX_FILE="$HOME/product-index"
-git read-tree "$tree"
-test "$(git write-tree)" = "$tree"
+restore() {
+  GIT_INDEX_FILE="$HOME/product-index" git read-tree "$1"
+  GIT_INDEX_FILE="$HOME/product-index" git apply --cached --whitespace=nowarn .github/tc266-e5055-product.patch
+  test "$(GIT_INDEX_FILE="$HOME/product-index" git write-tree)" = "$2"
+}
+restore "$pr" "$product"
+case "$VARIANT" in
+  integration)
+    intermediate="$(git merge-tree --write-tree "$base" "$pr")"
+    test "$intermediate" = 3fd63cd9db766b6d625f51588e351f6eaa918e53
+    tree=32532c5ada3800ddd3a969d959f149af55f29162
+    restore "$intermediate" "$tree" ;;
+  product|macos) tree="$product" ;;
+  *) exit 1 ;;
+esac
 mkdir "$HOME/product"
-git checkout-index --all --prefix="$HOME/product/"
-unset GIT_INDEX_FILE
-
-printf 'verification=%s\nreference=%s\nbase=%s\npr=%s\nancestor=%s\nproductTree=%s\nsourceTree=%s\n' \
-  "$(git rev-parse HEAD)" "$ref" "$base" "$pr" "$old" "$tree" "$src" | tee "$root/evidence/versions.txt"
+GIT_INDEX_FILE="$HOME/product-index" git checkout-index --all --prefix="$HOME/product/"
+printf 'verification=%s\nreference=%s\nbase=%s\npr=%s\ntarget=%s\nproductTree=%s\nvariant=%s\nbuildTree=%s\n' \
+  "$(git rev-parse HEAD)" "$ref" "$base" "$pr" "$target" "$product" "$VARIANT" "$tree" | tee "$root/evidence/versions.txt"
 
 cd "$HOME/product"
 stage=build
 npm ci --ignore-scripts --no-audit --no-fund >"$HOME/packages"
 npm run build >"$HOME/build"
+
+if [ "$VARIANT" = macos ]; then
+  stage=dmg
+  curl -fsSL --retry 2 https://github.com/obsidianmd/obsidian-releases/releases/download/v1.13.7/Obsidian-1.13.7.dmg -o "$HOME/app.dmg"
+  echo "05daa54f5e1a4458f75da29f8faaa17e8e37ae16998432537f674c626db99bce  $HOME/app.dmg" | shasum -a 256 -c -
+  hdiutil attach -readonly -nobrowse -mountpoint "$HOME/image" "$HOME/app.dmg"
+  ditto "$HOME/image/Obsidian.app" "$HOME/Obsidian.app"
+  hdiutil detach "$HOME/image"
+  export TASKCHUTE_E2E_OBSIDIAN_PATH="$HOME/Obsidian.app/Contents/MacOS/Obsidian"
+else
+  stage=regressions
+  cases=(tests/settings/{storage-paths,folder-names}.test.ts tests/execution/execution-log-service.test.ts
+    tests/project-board/project-board-{view,service}.test.ts tests/views/taskchute-view/redraw-on-note-change.test.ts)
+  jest=(./node_modules/.bin/jest --runInBand --runTestsByPath "${cases[@]}")
+  "${jest[@]}" --listTests | sed "s|$PWD/||" | sort | tee "$root/evidence/targets.txt"
+  diff -u <(printf '%s\n' "${cases[@]}" | sort) "$root/evidence/targets.txt"
+  "${jest[@]}" >"$HOME/unit" 2>&1 || { grep -E 'FAIL|Tests:|Test Suites:' "$HOME/unit"; exit 1; }
+  grep -E 'PASS|Tests:|Test Suites:' "$HOME/unit" | tee "$root/evidence/regression.txt"
+fi
 
 stage=launcher
 node -e '
@@ -53,40 +77,7 @@ const replacements = [
     /if \(!opened\) seedVaultFiles\(vaultDir, options\.seedVault \?\? \{\}\)/,
     "$&\n  if (opened) (options as { beforeRestore?: (vaultDir: string) => void }).beforeRestore?.(vaultDir)",
   ],
-  [
-    /    await page\.reload\(\)\n    await page\.waitForFunction\(\(\) => window\.app\?\.workspace\?\.layoutReady === true, undefined, \{\n      timeout: READY_TIMEOUT_MS,\n    \}\)\n    \/\/ Community plugins load around layout-ready\.[\s\S]*?throw new Error\(\n          `\$\{PLUGIN_ID\} did not load\. Console errors:\\n\$\{errors\.join\("\\n"\) \|\| "\(none\)"\}`,\n        \)\n      \}\)/,
-    `    if (!opened) await page.reload()
-    const allowUnreadyMs = (options as { allowUnreadyStartupMs?: number }).allowUnreadyStartupMs
-    if (allowUnreadyMs !== undefined) {
-      const becameReady = await page
-        .waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, {
-          timeout: allowUnreadyMs,
-        })
-        .then(() => true)
-        .catch(() => false)
-      if (becameReady) {
-        await page
-          .waitForFunction((id) => !!window.app.plugins.plugins[id], PLUGIN_ID, {
-            timeout: PLUGIN_LOAD_TIMEOUT_MS,
-          })
-          .catch(() => undefined)
-      }
-    } else {
-      await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, {
-        timeout: READY_TIMEOUT_MS,
-      })
-      await page
-        .waitForFunction((id) => !!window.app.plugins.plugins[id], PLUGIN_ID, {
-          timeout: PLUGIN_LOAD_TIMEOUT_MS,
-        })
-        .catch((error: unknown) => {
-          if (windowWasClosed(error)) throw error
-          throw new Error(
-            \`\${PLUGIN_ID} did not load. Console errors:\\n\${errors.join("\\n") || "(none)"}\`,
-          )
-        })
-    }`,
-  ],
+  [/    await page\.reload\(\)/, "    if (!opened) await page.reload()"],
 ];
 for (const [pattern, replacement] of replacements) {
   const next = src.replace(pattern, replacement);
@@ -104,31 +95,32 @@ for line in \
   'await launchOnce(options, directories)' \
   'return ["--use-mock-keychain"]' \
   ').beforeRestore?.(vaultDir)' \
-  'allowUnreadyStartupMs' \
   'if (!opened) await page.reload()'; do
   grep -Fq "$line" tests/e2e/obsidian/tc266-e5055-launch.ts
 done
 
 cp "$root/.github/tc266-e5055-adapter.ts" tests/e2e/specs/log/tc266-e5055-adapter.spec.ts
-./node_modules/.bin/tsc -p tests/e2e/tsconfig.json --noEmit
+./node_modules/.bin/tsc -p tests/e2e/tsconfig.json --noEmit 2>&1 | tee "$root/evidence/types.txt"
 
 stage=listing
 args=(specs/log/tc266-e5055-adapter.spec.ts --workers=1 --retries=0 --timeout=150000 --reporter=list)
 npm run test:e2e -- "${args[@]}" --list >"$HOME/list"
-grep -q '^Total: 1 test in 1 file' "$HOME/list"
-grep -q 'tc266 e5055 real adapter observations$' "$HOME/list"
-echo 'tc266 e5055 real adapter observations, listed=1 workers=1 retries=0' | tee -a "$TC266_RESULT"
+count=8
+if [ "$VARIANT" = macos ]; then count=3; fi
+grep -q "^Total: $count tests in 1 file" "$HOME/list"
+cat "$HOME/list" | tee -a "$TC266_RESULT"
 
 stage=exercise
-if xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- "${args[@]}" >"$HOME/run" 2>&1; then
-  grep -q '1 passed' "$HOME/run"
-  echo 'passed=1' | tee -a "$TC266_RESULT"
+display=(env)
+if [ "$VARIANT" != macos ]; then display=(xvfb-run -a -s "-screen 0 1600x1000x24"); fi
+if "${display[@]}" npm run test:e2e -- "${args[@]}" >"$HOME/run" 2>&1; then
+  grep -q "$count passed" "$HOME/run"
+  echo "passed=$count" | tee -a "$TC266_RESULT"
 else
-  echo 'failed=1' | tee -a "$TC266_RESULT"
-  sed -E "s|$HOME|<HOME>|g; s|/tmp/[^ '\"/]+|<TMP>|g" "$HOME/run" | tail -n 80 >>"$TC266_RESULT" || true
+  echo 'exercise failed' | tee -a "$TC266_RESULT"
+  sed -E "s|$HOME|<HOME>|g" "$HOME/run" | tail -n 120 >>"$TC266_RESULT" || true
+  cat "$TC266_RESULT"
   exit 1
 fi
-
-grep -q 'Downloading Obsidian 1.13.7' "$HOME/run" && echo 'downloadedObsidian=1.13.7' | tee -a "$TC266_RESULT"
 test -s "$TC266_OBSERVATIONS"
 cat "$TC266_OBSERVATIONS"
