@@ -1,0 +1,1859 @@
+diff --git a/src/features/ai-task/chat/openChatTabs.ts b/src/features/ai-task/chat/openChatTabs.ts
+index e2ec0e853c900b5c8f699127f6e87260935acde2..6ccf504245cbf7f84c8446a5d9d7d263bf9118ae 100644
+--- a/src/features/ai-task/chat/openChatTabs.ts
++++ b/src/features/ai-task/chat/openChatTabs.ts
+@@ -19,16 +19,51 @@ interface OpenTabs {
+ /** A new chat that no AI was started for yet. */
+ export const NEW_CHAT = ''
+ 
++type AppStorage = Pick<App, 'loadLocalStorage' | 'saveLocalStorage'>
++type Edit = (tabs: OpenTabs) => void
++
++// All Bots share a single synchronous storage key. A save can itself trigger another edit.
++const saving = new WeakMap<AppStorage, (() => void)[]>()
++
++function initial(): OpenTabs {
++  return { ids: [NEW_CHAT], active: NEW_CHAT }
++}
++
++function open(tabs: OpenTabs, id: string): void {
++  if (!tabs.ids.includes(id)) {
++    const at = tabs.ids.indexOf(NEW_CHAT)
++    if (at < 0) tabs.ids.push(id)
++    else tabs.ids[at] = id
++  }
++  tabs.active = id
++}
++
++/** The picker includes the untouched default along with the field the user changed. */
++function mergeChoice(latest: ChatModelSelection = {}, before: ChatModelSelection = {}, pick: ChatModelSelection = {}): ChatModelSelection | undefined {
++  const selection = { ...latest }
++  if ((pick.model !== before.model || pick.modelSource !== before.modelSource) &&
++    (pick.modelSource === 'explicit' || (latest.model === before.model && latest.modelSource === before.modelSource))) {
++    selection.model = pick.model
++    selection.modelSource = pick.modelSource
++  }
++  if ((pick.thought_level !== before.thought_level || pick.effortSource !== before.effortSource) &&
++    (pick.effortSource === 'explicit' || (latest.thought_level === before.thought_level && latest.effortSource === before.effortSource))) {
++    selection.thought_level = pick.thought_level
++    selection.effortSource = pick.effortSource
++  }
++  return selection.model !== undefined || selection.thought_level !== undefined ? selection : undefined
++}
++
+ /** Which chats of a Bot are open as tabs, and the one on screen, kept on this device. */
+ export class OpenChatTabs {
+   private tabs: OpenTabs | null
+ 
+   constructor(
+-    private readonly app: Pick<App, 'loadLocalStorage' | 'saveLocalStorage'>,
++    private readonly app: AppStorage,
+     /** Without a Bot id, the right sidebar. */
+     private readonly owner?: string,
+   ) {
+-    this.tabs = readTabs(owner === undefined ? app.loadLocalStorage(RIGHT_TABS) : this.all()[owner])
++    this.tabs = readTabs(owner === undefined ? app.loadLocalStorage(RIGHT_TABS) : this.all()[owner], owner !== undefined)
+   }
+ 
+   /** Nothing was opened or closed here yet. */
+@@ -44,42 +79,109 @@ export class OpenChatTabs {
+     return this.tabs?.active ?? NEW_CHAT
+   }
+ 
+-  /** Brings a chat to the front: in place of the new one that nothing was asked in, or last. */
++  /** Opening a tab already known to this pane must not undo a close elsewhere. */
+   show(id: string): void {
+-    const ids = this.ids.includes(id) ? this.ids.filter((other) => other === id || other !== NEW_CHAT) : [...this.ids]
+-    if (!ids.includes(id)) {
+-      const at = ids.indexOf(NEW_CHAT)
+-      if (at < 0) ids.push(id)
+-      else ids[at] = id
+-    }
+-    if (id === this.active && ids.length === this.ids.length && !this.isUntouched) return
+-    this.set({ ids, active: id })
++    const add = !this.ids.includes(id)
++    this.display(id)
++    this.select(id, add)
++  }
++
++  /** Rendering, including a fallback after close, only moves this pane's selection. */
++  display(id: string): void {
++    this.tabs ??= initial()
++    open(this.tabs, id)
++  }
++
++  /** An explicit tab click affects the next restore, even when this pane already shows it. */
++  select(id: string, add = false, from?: string): void {
++    this.save(tabs => {
++      if (from !== undefined && !tabs.ids.includes(from)) return
++      if (add || tabs.ids.includes(id)) open(tabs, id)
++    })
++  }
++
++  replace(before: string, after: string): void {
++    if (before === after) return
++    this.edit(tabs => {
++      if (!tabs.ids.includes(before)) return
++      tabs.ids = tabs.ids.filter(id => id !== after).map(id => id === before ? after : id)
++      if (tabs.active === before) tabs.active = after
++      if (tabs.blanks) delete tabs.blanks[before]
++    })
+   }
+ 
+   /** The one beside it comes to the front when it was there; after the last one there is a new one. */
+   close(id: string): void {
+-    const at = this.ids.indexOf(id)
+-    if (at < 0) return
+-    const ids = this.ids.filter((other) => other !== id)
+-    if (ids.length === 0) ids.push(NEW_CHAT)
+-    this.set({ ids, active: this.active === id ? ids[Math.min(at, ids.length - 1)] : this.active })
++    this.edit(tabs => {
++      const at = tabs.ids.indexOf(id)
++      if (at < 0) return
++      tabs.ids.splice(at, 1)
++      if (!tabs.ids.length) tabs.ids.push(NEW_CHAT)
++      if (tabs.active === id) tabs.active = tabs.ids[Math.min(at, tabs.ids.length - 1)]
++      if (tabs.blanks) delete tabs.blanks[id]
++    })
+   }
+ 
+   blank(id: string): BlankChat | undefined {
+     return this.tabs?.blanks?.[id]
+   }
+ 
+-  /** The sidebar also has terminals, which are kept separately. */
++  /** The sidebar owns its list. Bot panes report only choices changed since their last edit. */
+   remember(ids: string[], active: string, blanks?: Record<string, BlankChat>): void {
+     if (this.active === active && this.ids.length === ids.length && this.ids.every((id, index) => id === ids[index]) &&
+       JSON.stringify(this.tabs?.blanks) === JSON.stringify(blanks)) return
+-    this.set({ ids, active, blanks })
++    if (this.owner === undefined) {
++      this.tabs = { ids, active, blanks }
++      return this.app.saveLocalStorage(RIGHT_TABS, this.tabs)
++    }
++    const changes = this.ids.flatMap(id => {
++      const before = this.blank(id)
++      const after = blanks?.[id]
++      return JSON.stringify(before) === JSON.stringify(after) ? [] : [{ id, before, after }]
++    })
++    if (!changes.length) return
++    this.edit(tabs => {
++      for (const { id, before, after } of changes) {
++        if (!tabs.ids.includes(id)) continue
++        if (!after) {
++          if (tabs.blanks) delete tabs.blanks[id]
++          continue
++        }
++        tabs.blanks ??= {}
++        const selection = mergeChoice(tabs.blanks[id]?.selection, before?.selection, after.selection)
++        tabs.blanks[id] = { ...after, selection }
++      }
++    })
++  }
++
++  private edit(change: Edit): void {
++    this.tabs ??= initial()
++    change(this.tabs)
++    this.save(change)
+   }
+ 
+-  private set(tabs: OpenTabs): void {
+-    this.tabs = tabs
+-    if (this.owner === undefined) return this.app.saveLocalStorage(RIGHT_TABS, tabs)
+-    this.app.saveLocalStorage(STORAGE_KEY, { ...this.all(), [this.owner]: tabs })
++  private save(change: Edit): void {
++    const { owner, app } = this
++    if (owner === undefined) return
++    const write = () => {
++      const all = this.all()
++      const latest = readTabs(all[owner], true) ?? initial()
++      const before = JSON.stringify(latest)
++      change(latest)
++      if (JSON.stringify(latest) !== before) app.saveLocalStorage(STORAGE_KEY, { ...all, [owner]: latest })
++    }
++    const pending = saving.get(app)
++    if (pending) {
++      pending.push(write)
++      return
++    }
++    const queue = [write]
++    saving.set(app, queue)
++    try {
++      for (const next of queue) next()
++    } finally {
++      saving.delete(app)
++    }
+   }
+ 
+   private all(): Record<string, unknown> {
+@@ -92,7 +194,7 @@ function readSource(value: unknown): ChatModelSelection['modelSource'] {
+   return value === 'explicit' || value === 'current' || value === 'saved' || value === 'task' ? value : undefined
+ }
+ 
+-function readTabs(value: unknown): OpenTabs | null {
++function readTabs(value: unknown, forBot: boolean): OpenTabs | null {
+   if (typeof value !== 'object' || value === null) return null
+   const { ids, active, blanks } = value as Record<string, unknown>
+   if (!Array.isArray(ids)) return null
+@@ -101,10 +203,15 @@ function readTabs(value: unknown): OpenTabs | null {
+   const saved: Record<string, BlankChat> = {}
+   if (blanks && typeof blanks === 'object') {
+     for (const id of read) {
+-      if (!id.includes(':')) continue
++      if (!id.includes(':') && !(forBot && id.startsWith('ai-run-'))) continue
+       const blank = (blanks as Record<string, BlankChat>)[id]
+       if (!blank || typeof blank !== 'object') continue
+       const { project, bot, selection } = blank
++      if (forBot && id.startsWith('ai-run-') && selection !== undefined &&
++        (!selection || typeof selection !== 'object' ||
++          (selection.model !== undefined && (selection.modelSource !== 'explicit' || typeof selection.model !== 'string')) ||
++          (selection.thought_level !== undefined && (selection.effortSource !== 'explicit' || typeof selection.thought_level !== 'string')) ||
++          (selection.model === undefined && selection.thought_level === undefined))) continue
+       saved[id] = {
+         project: typeof project === 'string' ? project : undefined,
+         bot: typeof bot === 'string' ? bot : undefined,
+diff --git a/src/features/ai-task/ui/chat/ChatView.ts b/src/features/ai-task/ui/chat/ChatView.ts
+index 8ac00a7c65fb8f993d7d247fa9d1bedb1a2b8637..afa4acde3d2b3483549372baf4511cf3cc497ed7 100644
+--- a/src/features/ai-task/ui/chat/ChatView.ts
++++ b/src/features/ai-task/ui/chat/ChatView.ts
+@@ -6,6 +6,7 @@ import { chatActivity } from '@/features/ai-task/chat/chatActivity'
+ import { joinDrafts, type ChatConversation, type ChatDraft } from '@/features/ai-task/chat/ChatConversation'
+ import { chatName } from '@/features/ai-task/chat/chatName'
+ import { NEW_CHAT, OpenChatTabs, type BlankChat } from '@/features/ai-task/chat/openChatTabs'
++import { missingSettings, nextSetting } from '@/features/ai-task/chat/chatLaunchSettings'
+ import { CurrentChatScreen } from '@/features/ai-task/chat/chatScreen'
+ import { threadKey, type ChatOrigin } from '@/features/ai-task/chat/ChatThreadStore'
+ import type { SharedChat, SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
+@@ -113,9 +114,12 @@ type Shown = { kind: 'new'; tab: PaneChat } | { kind: 'run'; runId: string; reco
+ /** A chat that was opened in the pane. Its × ends it, as that of the list does. */
+ interface PaneChat {
+   local?: LocalChat
+-  /** Only a new sidebar chat, until its first message. */
++  /** The choices to keep until the first message. */
+   blank?: BlankChat
++  botPicker?: LocalChat
+   replaces?: PaneChat
++  /** The first message after replacing an interrupted Bot chat still needs its Bot. */
++  fromInterruptedBot?: boolean
+   initial?: boolean
+   kind: 'chat'
+   id: string
+@@ -251,7 +255,10 @@ export class ChatView extends ItemView {
+       this.tabs = new ChatTabs(this.contentEl, {
+         tabs: () => this.chatTabs(),
+         active: () => this.terminal ?? this.openTabs?.active ?? NEW_CHAT,
+-        open: (id) => this.openTab(id),
++        open: (id) => {
++          if (this.openTabs?.ids.includes(id)) this.openTabs.select(id)
++          this.openTab(id)
++        },
+         close: (tab) => void this.closeTab(tab),
+         add: (button) => this.openAddMenu(button),
+         drawEnd: this.onlyBot.drawEnd?.bind(this.onlyBot),
+@@ -508,7 +515,14 @@ export class ChatView extends ItemView {
+     if (!tab.blank || !pick || pick.fromDefaults || (pick.model === undefined && pick.thought_level === undefined)) return
+     if (!tab.local && pick.modelSource !== 'explicit' && pick.effortSource !== 'explicit') return
+     const { model, modelSource, thought_level, effortSource } = pick
+-    tab.blank = { ...tab.blank, selection: { model, modelSource, thought_level, effortSource } }
++    const selection = { model, modelSource, thought_level, effortSource }
++    if (this.onlyBot && !tab.local) {
++      // A live picker reports the unchanged half of the choice as "current".
++      const before = tab.blank.selection
++      if (before?.modelSource === 'explicit' && before.model === model) selection.modelSource = 'explicit'
++      if (before?.effortSource === 'explicit' && before.thought_level === thought_level) selection.effortSource = 'explicit'
++    }
++    tab.blank = { ...tab.blank, selection }
+     tab.initial = false
+   }
+ 
+@@ -724,7 +738,8 @@ export class ChatView extends ItemView {
+     const next = failed ? undefined : (this.paneTabs[at] ?? this.paneTabs[at - 1])
+     const isEmpty = this.contentEl.hasClass('is-chat') && !this.terminal && !this.conversation && !this.elsewhere
+     if (!isEmpty || this.opening || this.onlyBot !== undefined) this.drawTabs()
+-    else if (next?.kind === 'terminal' && this.botTerminalOwner(next.id)) this.toList()
++    // Restoring the sidebar must not focus or create a Bot terminal before it is selected.
++    else if (next?.kind === 'terminal' && this.manager?.getRun(next.id)?.terminalBotId) this.toList()
+     else if (next) void this.openPaneTab(next.id)
+     else if (this.manager && !failed) this.newInput()
+     else this.toList()
+@@ -805,10 +820,91 @@ export class ChatView extends ItemView {
+   // --- the terminals ---
+ 
+   private openTerminal(): void {
++    if (this.onlyBot && !openViews.has(this)) return
++    if (this.onlyBot && this.inPopout()) {
++      void this.openMainTerminal(this.onlyBot.id)
++      return
++    }
+     const id = this.startTerminal()
+     if (id !== undefined) this.showTerminal(id)
+   }
+ 
++  private inPopout(): boolean {
++    const main = this.host.app.workspace.rootSplit?.doc ?? document
++    return this.terminalsEl.ownerDocument !== main || (this.leaf?.getContainer?.().doc ?? main) !== main
++  }
++
++  private mainBotView(bot: string, doc: Document): ChatView | undefined {
++    const { app } = this.host
++    return [...openViews].find(view => view.host.app === app && view.manager === this.manager &&
++      view.onlyBot?.id === bot && view.terminalsEl.ownerDocument === doc && view.contentEl.isShown() &&
++      view.leaf.getContainer().doc === doc && view.leaf.getRoot() === app.workspace.rootSplit)
++  }
++
++  /** Create the first screen in the main document. A live screen can then move as usual. */
++  private async openMainTerminal(bot: string, id?: string): Promise<void> {
++    const { manager } = this
++    const { app } = this.host
++    const { workspace } = app
++    const doc = workspace.rootSplit?.doc
++    const source = this.terminalsEl.ownerDocument
++    const active = this.openTabs?.active
++    const request = { runId: id }
++    this.opening = request
++    const current = () => openViews.has(this) && this.opening === request && this.openTabs?.active === active
++    const available = (view: ChatView) => openViews.has(view) && view.host.app === app &&
++      view.manager === manager && view.host.manager() === manager && view.contentEl.isShown()
++    const mainRight = (leaf: WorkspaceLeaf) => leaf.getRoot() === workspace.rightSplit && leaf.getContainer().doc === doc
++    const failed = (): void => {
++      new Notice(t('aiChat.noMainTerminal', 'No safe place to show this terminal in the main window. Open the bot there and try again.'))
++    }
++    try {
++      if (!manager || !doc || !available(this)) return failed()
++      const central = this.mainBotView(bot, doc)
++      let leaf = central?.leaf ?? workspace.getLeavesOfType(VIEW_TYPE_AI_CHAT).find(mainRight)
++      if (!leaf) {
++        const empty = workspace.getRightLeaf(false)
++        if (!empty || !mainRight(empty) || empty.getViewState().type !== 'empty') return failed()
++        await empty.setViewState({ type: VIEW_TYPE_AI_CHAT })
++        if (!current()) return
++        if (!available(this) || !mainRight(empty) || empty.view.getViewType() !== VIEW_TYPE_AI_CHAT) return failed()
++        leaf = empty
++      }
++
++      // A deferred sidebar loads during reveal. A Bot's leaf belongs to its enclosing BotView.
++      const before = central ?? (leaf.view instanceof ChatView ? leaf.view : undefined)
++      const selected = before?.selectedTab()
++      const shown = before?.shown
++      await workspace.revealLeaf(leaf)
++      if (!current()) return
++      const target = central ?? leaf.view
++      if (!available(this) || workspace.rootSplit.doc !== doc ||
++        this.terminalsEl.ownerDocument !== source || this.leaf.getContainer().doc !== source) return failed()
++      if (!(target instanceof ChatView) || !available(target) || target.leaf !== leaf || target.inPopout() ||
++        target.opening || (before && (before !== target || shown !== target.shown || selected !== target.selectedTab()))) return failed()
++      if (central) {
++        if (leaf.getRoot() !== workspace.rootSplit || target.onlyBot?.id !== bot) return failed()
++      } else if (!mainRight(leaf) || target.onlyBot) return failed()
++
++      if (id !== undefined) {
++        const record = manager.getRun(id)
++        if (record?.terminalBotId !== bot || record.host !== 'shell' || record.mode !== 'terminal' ||
++          record.id !== id || record.terminalSessionId !== id || !LIVE.has(record.status)) return failed()
++        if (this.terminals.has(id) || this.botTerminalOwner(id)) return
++      } else if (this.onlyBot?.id !== bot || !this.botOf({ bot: this.onlyBot.room })) return failed()
++      const runId = id ?? this.startTerminal()
++      if (runId === undefined) return
++      target.followTerminals()
++      target.showTerminal(runId)
++      if (target.terminal !== runId) return failed()
++      new Notice(t('aiChat.mainTerminal', 'Opened the bot terminal in the main window.'))
++    } catch {
++      if (current()) failed()
++    } finally {
++      if (this.opening === request) this.opening = null
++    }
++  }
++
+   /** Starts a terminal in the folder of the vault. */
+   private startTerminal(): string | undefined {
+     const { manager } = this
+@@ -877,6 +973,12 @@ export class ChatView extends ItemView {
+   }
+ 
+   private showTerminal(id: string): void {
++    const bot = this.manager?.getRun(id)?.terminalBotId
++    if (this.onlyBot && bot !== this.onlyBot.id) return
++    if (bot && this.inPopout() && !this.terminals.has(id) && !this.botTerminalOwner(id)) {
++      void this.openMainTerminal(bot, id)
++      return
++    }
+     if (!this.terminalPane(id)) return
+     this.opening = null
+     this.removeInitial()
+@@ -937,19 +1039,39 @@ export class ChatView extends ItemView {
+ 
+   // --- the tabs of a Bot ---
+ 
++  private updateBotTabs(change: (tabs: OpenChatTabs) => void): void {
++    if (!this.openTabs) return
++    change(this.openTabs)
++    if (this.manager) this.rememberBotChoices(this.openTabs)
++  }
++
+   private rememberBotChoices(tabs: OpenChatTabs): void {
+     const blanks: Record<string, BlankChat> = {}
++    for (const id of tabs.ids) {
++      const blank = tabs.blank(id)
++      if (blank) blanks[id] = blank
++    }
+     for (const tab of this.paneTabs) {
++      if (tab.kind === 'chat' && tab.runId === tab.id && tabs.ids.includes(tab.id)) {
++        const chat = tab.conversation
++        if (chat && (hasMessages(chat) || chat.undelivered)) {
++          tab.blank = undefined
++          delete blanks[tab.id]
++        } else if (tab.blank && tab.blank.bot === this.onlyBot?.room) {
++          // An entry without a selection means we know the defaults were left alone.
++          blanks[tab.id] = { bot: tab.blank.bot, selection: explicitChoice(tab.blank.selection) }
++        }
++        continue
++      }
+       if (tab.kind !== 'chat' || !tab.local || tab.local.attempted || !tab.id.startsWith(`new:${tab.host}:`)) continue
+       this.rememberChoice(tab, tab.local)
+       const selection = tab.blank?.selection
+-      if (selection) blanks[tab.id] = { selection }
++      if (selection && tabs.ids.includes(tab.id)) blanks[tab.id] = { selection }
+     }
+     tabs.remember([...tabs.ids], tabs.active, Object.keys(blanks).length ? blanks : undefined)
+   }
+ 
+   private showTabs(room: string): void {
+-    // Showing or replacing one tab rewrites the list, so recover its siblings' choices first.
+     if (this.openTabs && this.manager) {
+       const enabled = getEnabledAiHosts(this.host.settings())
+       for (const id of this.openTabs.ids) {
+@@ -1021,7 +1143,7 @@ export class ChatView extends ItemView {
+     else {
+       this.leaveChat()
+       this.closeViewed()
+-      this.openTabs?.show(id)
++      this.updateBotTabs(tabs => tabs.display(id))
+       if (id === NEW_CHAT) this.showStart()
+       else void this.openPastTab(id)
+     }
+@@ -1036,37 +1158,77 @@ export class ChatView extends ItemView {
+     else if (this.manager?.getChatThreads()?.list().some((thread) => thread.id === id)) notifyGone()
+     // Its file is gone, or nothing was ever sent in it. Without AI there is nothing to say about it.
+     if (!isWanted() || !this.manager) return
+-    this.openTabs?.close(id)
++    this.updateBotTabs(tabs => tabs.close(id))
+     this.giveBack({ kind: 'chat', id, host: resolveDefaultAiHost(this.host.settings()), title: t('aiChat.newChat', 'New chat') }, this.drafts.get(id))
+     this.drafts.delete(id)
+     this.openTab(this.openTabs?.active ?? NEW_CHAT)
+   }
+ 
+-  private createTab(host?: AiTaskHost, savedId?: string, selection?: ChatModelSelection): void {
+-    const room = this.onlyBot?.room
+-    if (room === undefined || !this.openTabs || !this.manager) return
++  private createTab(host?: AiTaskHost, savedId?: string, selection?: ChatModelSelection, interrupted?: { first?: ChatDraft }): void {
++    if (!this.onlyBot || !this.openTabs || !this.manager) return
++    const { room } = this.onlyBot
+     const agent = host ?? this.host.bots?.()?.host(room) ?? resolveDefaultAiHost(this.host.settings())
+     let id = savedId
+     if (!id) {
++      // Each view holds its own copy of the tab list, but drafts are shared by Bot.
++      const used = new Set(new OpenChatTabs(this.host.app, this.onlyBot.id).ids)
++      for (const tab of this.closed) used.add(tab.id)
++      for (const view of openViews) {
++        if (view.onlyBot?.id !== this.onlyBot.id) continue
++        for (const existing of view.openTabs?.ids ?? []) used.add(existing)
++      }
+       do id = `new:${agent}:${++this.nextLocal}`
+-      while (this.openTabs.ids.includes(id))
++      while (used.has(id) || this.drafts.has(id))
+     }
+     const tab = this.blankTab(id, agent, { bot: room }, selection)
+     const previous = this.chatTab
+-    if (selection && previous?.local && !previous.local.submitted.length) {
++    if (previous && (interrupted || (selection && previous.local && !previous.local.submitted.length))) {
++      tab.fromInterruptedBot = !!interrupted || previous.fromInterruptedBot
+       this.leaveChat()
+       this.paneTabs.splice(this.paneTabs.indexOf(previous), 1)
+       this.replaceBotTab(previous.id, id)
+-    }
++    } else if (!savedId) this.openTabs.select(id, true)
+     this.paneTabs.push(tab)
+     this.show({ kind: 'new', tab }, tab.local)
+     if (!savedId) this.screen?.composer.focus()
++    if (interrupted?.first) this.startInput(tab, interrupted.first)
++  }
++
++  /** A reload may shed the transcript even when the Bot still knows the conversation. */
++  private interruptedBot(record: AiRunRecord | undefined, chat: ChatConversation): 'first' | 'unknown' | undefined {
++    if (!this.onlyBot || record?.status !== 'interrupted' || hasMessages(chat)) return
++    const thread = this.manager?.getChatThreads()?.find(chat.host, chat.sessionId)
++    if (thread && thread.bot === this.onlyBot.room && thread.id === this.openTabs?.active &&
++      this.manager === this.host.manager() && this.manager?.getRun(record.id) === record &&
++      this.manager.getConversation(record.id) === chat && this.chatTab?.runId === record.id &&
++      record.host === chat.host && record.sessionId === chat.sessionId && this.botOf(thread) &&
++      (!record.origin || record.origin.bot === thread.bot)) return
++    return this.isUnsentBotRun(record, chat) ? 'first' : 'unknown'
++  }
++
++  /** Reload keeps the run id in the Bot's tabs, but the first message has yet to create a thread. */
++  private isUnsentBotRun(record: AiRunRecord, conversation: ChatConversation): boolean {
++    const { onlyBot, manager, chatTab } = this
++    const threads = manager?.getChatThreads()
++    if (!onlyBot || !manager || !threads || manager !== this.host.manager() ||
++      manager.getRun(record.id) !== record || manager.getConversation(record.id) !== conversation) return false
++    if (this.openTabs?.active !== record.id || chatTab?.runId !== record.id || chatTab.host !== record.host ||
++      !getEnabledAiHosts(this.host.settings()).includes(chatTab.host) ||
++      !new OpenChatTabs(this.host.app, onlyBot.id).ids.includes(record.id) || !this.botOf({ bot: onlyBot.room }) ||
++      (record.origin && record.origin.bot !== onlyBot.room)) return false
++    const { host, sessionId } = conversation
++    if (!sessionId || record.sessionId !== sessionId || record.host !== host || this.liveRun(host, sessionId) ||
++      threads.find(host, sessionId) || threads.list().some(thread => thread.id === record.id)) return false
++    const [init] = record.events
++    return record.mode === 'chat' && record.taskPath === '' && record.status === 'interrupted' &&
++      record.events.length === 1 && init.kind === 'init' && init.sessionId === sessionId &&
++      record.usedAt === undefined && record.replyEndedAt === undefined && !record.undelivered &&
++      conversation.phase.kind === 'ended' && !conversation.undelivered && !conversation.items.length && !conversation.queue.length
+   }
+ 
+   private replaceBotTab(before: string, after: string): void {
+     if (!this.openTabs) return
+-    const { ids, active } = this.openTabs
+-    this.openTabs.remember(ids.map((id) => id === before ? after : id), active === before ? after : active)
++    this.updateBotTabs(tabs => tabs.replace(before, after))
+     const draft = this.drafts.get(before)
+     if (draft) this.drafts.set(after, draft)
+     this.drafts.delete(before)
+@@ -1080,7 +1242,7 @@ export class ChatView extends ItemView {
+     if (record && isAtWork && !(await this.confirmStop(record, tab.title))) return
+     const wasShown = this.openTabs?.active === tab.id
+     if (wasShown) this.leaveChat()
+-    this.openTabs?.close(tab.id)
++    this.updateBotTabs(tabs => tabs.close(tab.id))
+     this.drafts.delete(tab.id)
+     if (pane?.local) this.paneTabs.splice(this.paneTabs.indexOf(pane), 1)
+     if (wasShown && !this.terminal) this.openTab(this.openTabs?.active ?? NEW_CHAT)
+@@ -1100,7 +1262,10 @@ export class ChatView extends ItemView {
+       .map((item) => ({ item, title: threads.get(threadKey(item.host, item.id))?.name || item.title, when: dayAndTime(item.updatedAt) }))
+     new PastChatsModal(this.host.app, choices, (item) => {
+       const id = threads.get(threadKey(item.host, item.id))?.id
+-      if (id !== undefined && openViews.has(this) && manager === this.manager) this.openTab(id)
++      if (id !== undefined && openViews.has(this) && manager === this.manager) {
++        this.openTabs?.select(id, true)
++        this.openTab(id)
++      }
+     }).open()
+   }
+ 
+@@ -1240,6 +1405,7 @@ export class ChatView extends ItemView {
+   private startInput(tab: PaneChat, draft?: ChatDraft): void {
+     const local = tab.local
+     if (!local || this.chatTab !== tab) return
++    if (tab.fromInterruptedBot && !this.isBotTarget(tab)) return this.giveBack(tab, draft)
+     if (draft) local.submitted.push(draft)
+     if (local.starting || (local.attempted && !draft)) return
+     local.attempted = true
+@@ -1249,13 +1415,19 @@ export class ChatView extends ItemView {
+     this.openNew({ host: tab.host, ...tab.origin, starting: tab })
+   }
+ 
++  private isBotTarget(tab: PaneChat, record = tab.record): boolean {
++    return !!this.onlyBot && record?.host === tab.host && record.origin?.bot === this.onlyBot.room &&
++      !!this.botOf(record.origin) && getEnabledAiHosts(this.host.settings()).includes(tab.host)
++  }
++
+   private finishInput(tab: PaneChat, manager: AiTaskManager, record?: AiRunRecord): boolean {
+     const local = tab.local
+     if (!local) return false
+     local.starting = false
+     const pane = this.paneOf(tab)
+     const chat = record && manager.getConversation(record.id)
+-    if (!record || !chat || chat.phase.kind === 'ended' || pane.manager !== manager || !pane.paneTabs.includes(tab)) {
++    if (!record || !chat || chat.phase.kind === 'ended' || pane.manager !== manager || !pane.paneTabs.includes(tab) ||
++      (tab.fromInterruptedBot && (!pane.isBotTarget(tab, record) || chat.host !== tab.host))) {
+       if (record && !pane.chatTabOf(record.id)) manager.stopRun(record.id)
+       pane.giveBack(tab, joinDrafts(local.submitted.splice(0)))
+       return false
+@@ -1277,14 +1449,18 @@ export class ChatView extends ItemView {
+     }
+     tab.replaces = undefined
+     if (local.pendingSettings) chat.setWantedSettings(local.pendingSettings)
+-    if (pane.onlyBot) pane.replaceBotTab(tab.id, record.id)
++    const previousId = tab.id
+     tab.local = undefined
+     tab.id = tab.runId = record.id
+     tab.record = record
+     tab.conversation = chat
+     tab.sessionId = chat.sessionId
++    if (pane.onlyBot) pane.replaceBotTab(previousId, record.id)
+     if (pane.chatTab === tab) pane.fill(tab, { kind: 'run', runId: record.id, record }, chat)
+-    for (const sent of local.submitted) chat.send(sent)
++    for (const sent of local.submitted) {
++      if (pane.onlyBot && explicitChoice(tab.blank?.selection)) pane.sendAfterChoice(tab, chat, sent)
++      else chat.send(sent)
++    }
+     tab.title = titleOf(record.taskName, chat)
+     pane.draw()
+     pane.drawTabs()
+@@ -1337,12 +1513,15 @@ export class ChatView extends ItemView {
+     const open = (runId: string): boolean => {
+       const selection = pick?.settings ?? (!same ? chatModelDefaults(settings, wanted, manager.getModelCatalog?.()) : undefined)
+       if (selection) manager.getConversation(runId)?.setWantedSettings(selection)
++      // An explicit switch can bring the matching conversation on the right here for the first time.
++      const handoffToBot = switching && same && !this.openTabs?.ids.includes(runId)
+       this.openRun(runId)
+       // It may have ended meanwhile: what was written stays where it is.
+       if (this.shown?.kind !== 'run' || this.shown.runId !== runId) return false
+-      if (switching && !same && leaves && this.openTabs) {
+-        const ids = this.openTabs.ids.filter((id) => id !== runId)
+-        this.openTabs.remember(ids.map((id) => id === shownId ? runId : id), runId)
++      if (this.openTabs) {
++        if (switching && !same && leaves && shownId) this.openTabs.replace(shownId, this.openTabs.active)
++        else if (handoffToBot && shownId) this.openTabs.select(this.openTabs.active, true, shownId)
++        else this.openTabs.select(this.openTabs.active, !same)
+       }
+       if (leaves && shownId !== undefined) this.drafts.delete(shownId)
+       const written = leaves ? left?.draft : draft
+@@ -1392,7 +1571,7 @@ export class ChatView extends ItemView {
+           const tab = this.chatTabOf(id)
+           if ((starting && tab === this.chatTab) || tab?.draft || !empty.has(id) || isShownElsewhere(id, this) || isHalfWritten(id)) continue
+           manager.stopRun(id)
+-          this.openTabs?.close(id)
++          this.updateBotTabs(tabs => tabs.close(id))
+           if (tab) this.dropTab(tab)
+         }
+         this.tabs?.render()
+@@ -1615,7 +1794,10 @@ export class ChatView extends ItemView {
+   private fill(tab: PaneChat, shown: Shown, conversation: ChatConversation): void {
+     const changed = () => {
+       // A live pick can finish before the next scheduled draw.
+-      if (tab.blank) this.rememberChoice(tab, conversation)
++      if (this.openTabs && (tab.local || tab.blank)) {
++        if (!tab.local) this.rememberChoice(tab, conversation)
++        this.rememberBotChoices(this.openTabs)
++      } else if (tab.blank) this.rememberChoice(tab, conversation)
+       this.scheduleDraw()
+     }
+     if (this.chatTab === tab && this.shown?.kind === 'new' && shown.kind === 'run' && this.screen) {
+@@ -1643,7 +1825,29 @@ export class ChatView extends ItemView {
+       this.unwatchConversation = conversation.onChange(changed)
+       this.unwatchQueue = held?.onChange(() => this.scheduleDraw())
+       this.shown = shown
+-      this.openTabs?.show(shown.kind === 'new' ? tab.id : this.chatIdOf(this.shownRecord(), conversation))
++      if (this.onlyBot && shown.kind === 'run') {
++        const saved = this.openTabs?.blank(shown.runId)
++        tab.blank = saved?.bot === this.onlyBot.room ? saved : undefined
++      }
++      this.updateBotTabs(tabs => {
++        const id = shown.kind === 'new' ? tab.id : this.chatIdOf(this.shownRecord(), conversation)
++        if (tabs.isUntouched) tabs.show(id)
++        else tabs.display(id)
++      })
++      if (this.interruptedBot(this.shownRecord(), conversation) === 'first') {
++        const defaults = chatModelDefaults(this.host.settings(), tab.host, this.manager?.getModelCatalog?.())
++        const selection = tab.blank?.selection
++        // The old conversation has ended. Let the picker use the catalog without opening a session.
++        const picker = localChat(tab.host, selection
++          ? { ...defaults, ...explicitChoice(selection), fromDefaults: undefined }
++          : tab.blank && defaults)
++        tab.botPicker = picker
++        this.unwatchQueue = picker.onChange(() => {
++          tab.blank = { bot: this.onlyBot?.room, selection: explicitChoice(picker.pendingSettings) }
++          if (this.openTabs) this.rememberBotChoices(this.openTabs)
++          this.scheduleDraw()
++        })
++      }
+       this.buildChat(conversation)
+       if (this.openTabs) this.bringDraftBack(conversation)
+       else if (tab.draft) this.screen?.composer.restore(tab.draft)
+@@ -1693,6 +1897,7 @@ export class ChatView extends ItemView {
+     this.shown = null
+     const last = this.chatTab?.conversation
+     if (this.chatTab && last?.phase.kind === 'ended' && last.queue.length === 0 && last.sessionId !== undefined) this.chatTab.conversation = undefined
++    if (this.chatTab) this.chatTab.botPicker = undefined
+     this.chatTab = null
+     this.elsewhere = null
+     this.chatEl.empty()
+@@ -1795,7 +2000,7 @@ export class ChatView extends ItemView {
+     return {
+       app: this.host.app,
+       recordsFolder: () => this.host.recordsFolder(),
+-      conversation,
++      conversation: this.chatTab?.botPicker ?? conversation,
+       isOver: conversation.phase.kind === 'ended' && conversation.sessionId === undefined && !record?.taskPath,
+       hosts: getEnabledAiHosts(this.host.settings()),
+       settings: this.host.settings(),
+@@ -1810,6 +2015,11 @@ export class ChatView extends ItemView {
+         const newTab = !fresh || hasMessages(conversation)
+         if (this.onlyBot && (this.chatTab?.local || newTab)) return this.createTab(host, undefined, settings)
+         const origin = this.shownOrigin()
++        if (this.onlyBot && record?.status === 'interrupted') {
++          if (this.isUnsentBotRun(record, conversation)) this.createTab(host, undefined, settings, {})
++          else this.createTab(host, undefined, settings)
++          return
++        }
+         this.openNew({
+           host, pick: { settings, newTab }, draft: newTab ? undefined : this.screen?.composer.draft,
+           project: origin.project, bot: origin.bot,
+@@ -1862,7 +2072,10 @@ export class ChatView extends ItemView {
+     const { phase } = conversation
+     const record = this.shownRecord()
+     const cutOff = record !== undefined && wasCutOff(record) && phase.kind === 'ended'
+-    const state = JSON.stringify([phase, cutOff, this.chatTab?.resuming !== undefined])
++    const uncertain = this.interruptedBot(record, conversation) === 'unknown'
++    const reselect = this.onlyBot && this.chatTab && (this.chatTab.botPicker ? !this.chatTab.blank :
++      phase.kind === 'idle' && !hasMessages(conversation) && !choiceApplied(this.chatTab.blank?.selection, conversation))
++    const state = JSON.stringify([phase, cutOff, this.chatTab?.resuming !== undefined, uncertain, reselect])
+     if (state === screen.drawnEnd) return
+     screen.drawnEnd = state
+     const { endEl } = screen.messages
+@@ -1879,6 +2092,13 @@ export class ChatView extends ItemView {
+     }
+     const ask = t('aiChat.interrupted.ask', 'Continue')
+     if (this.chatTab?.resuming) screen.messages.drawSent(endEl, this.chatTab.resuming.draft)
++    if (uncertain) {
++      endEl.createDiv({ cls: 'ai-chat__card', text: t('aiChat.interrupted.delivery', 'Delivery unconfirmed. Sending again may duplicate a message. Use + to choose an AI and write a new message in an empty tab.') })
++    }
++    if (reselect || (uncertain && record?.events.some(event => event.kind === 'stderr'))) {
++      endEl.createDiv({ cls: 'ai-chat__card', text: t('aiChat.interrupted.settings', 'Choose the model and effort again before sending. The previous settings could not be confirmed.') })
++    }
++    if (uncertain) return
+     if (this.chatTab?.resuming || phase.kind === 'working' || (phase.kind === 'opening' && (this.shown?.kind === 'past' || hasMessages(conversation)))) {
+       workingRow(endEl, conversation)
+     } else if (phase.kind === 'setup') setupCard(endEl, conversation, phase, cards)
+@@ -1917,10 +2137,26 @@ export class ChatView extends ItemView {
+     }
+   }
+ 
++  private sendAfterChoice(tab: PaneChat, chat: ChatConversation, draft: ChatDraft): void {
++    const selected = tab.blank?.selection
++    const check = () => {
++      if (chat.phase.kind === 'opening' || (chat.phase.kind === 'idle' && chat.pendingSettings)) return
++      off()
++      const pane = this.paneOf(tab)
++      tab.sessionId = chat.sessionId
++      if (chat.phase.kind === 'idle' && pane.manager?.getConversation(tab.id) === chat &&
++        pane.paneTabs.includes(tab) && pane.isBotTarget(tab) && choiceApplied(selected, chat)) chat.send(draft)
++      else pane.giveBack(tab, draft)
++    }
++    const off = chat.onChange(check)
++    check()
++  }
++
+   private async send(draft: ChatDraft): Promise<void> {
+     const { conversation, shown, manager, chatTab: tab } = this
+     if (!conversation || !shown || !manager || !tab) return
+     if (shown.kind === 'new') return this.startInput(tab, draft)
++    if (tab.fromInterruptedBot && !hasMessages(conversation) && !this.isBotTarget(tab)) return this.giveBack(tab, draft)
+     this.screen?.messages.showEnd()
+     // The one before is not with the AI yet, though it may run already.
+     if (tab.resuming) {
+@@ -1928,11 +2164,17 @@ export class ChatView extends ItemView {
+       return
+     }
+     if (shown.kind === 'run' && conversation.phase.kind !== 'ended') {
++      if (this.onlyBot && !hasMessages(conversation) && explicitChoice(tab.blank?.selection)) return this.sendAfterChoice(tab, conversation, draft)
+       conversation.send(draft)
+       return
+     }
+     const { sessionId } = conversation
+     const record = this.shownRecord()
++    const interrupted = this.interruptedBot(record, conversation)
++    if (interrupted) {
++      if (interrupted === 'unknown' || !tab.blank) return this.giveBack(tab, draft)
++      return this.createTab(tab.host, undefined, tab.botPicker?.pendingSettings, { first: draft })
++    }
+     if (sessionId === undefined && !record?.taskPath) {
+       this.screen?.composer.restore(draft)
+       return
+@@ -2159,6 +2401,27 @@ function stateOf(record: AiRunRecord, conversation: ChatConversation): ActiveCha
+   return wasCutOff(record) || conversation.phase.kind === 'interrupted' ? 'interrupted' : chatActivity(conversation)
+ }
+ 
++function explicitChoice(pick?: ChatModelSelection): ChatModelSelection | undefined {
++  if (!pick || pick.fromDefaults) return
++  const choice: ChatModelSelection = {}
++  if (pick.modelSource === 'explicit' && pick.model !== undefined) {
++    choice.model = pick.model
++    choice.modelSource = 'explicit'
++  }
++  if (pick.effortSource === 'explicit' && pick.thought_level !== undefined) {
++    choice.thought_level = pick.thought_level
++    choice.effortSource = 'explicit'
++  }
++  return choice.model !== undefined || choice.thought_level !== undefined ? choice : undefined
++}
++
++function choiceApplied(selection: ChatModelSelection | undefined, chat: ChatConversation): boolean {
++  const pick = explicitChoice(selection)
++  if (!pick) return true
++  const wanted = { model: pick.model || undefined, thought_level: pick.thought_level }
++  return !missingSettings(chat.options, wanted).length && !nextSetting(chat.options, wanted, new Set())
++}
++
+ function hasMessages(conversation: ChatConversation): boolean {
+   return conversation.items.some(({ kind }) => kind === 'user') || conversation.queue.length > 0
+ }
+diff --git a/src/i18n/locales/en.ts b/src/i18n/locales/en.ts
+index ea25d5b8d5692c4ca5871d80b57aeb3d74a71d0a..0daea5835acc35ff77d1c65bd98f7f7d73404571 100644
+--- a/src/i18n/locales/en.ts
++++ b/src/i18n/locales/en.ts
+@@ -1882,6 +1882,8 @@ export const en = {
+     open: "New chat or terminal",
+     terminal: "Terminal",
+     newTerminal: "New terminal",
++    mainTerminal: "Opened the bot terminal in the main window.",
++    noMainTerminal: "No safe place to show this terminal in the main window. Open the bot there and try again.",
+     toTerminal: "Put in terminal",
+     toTerminalHint: "Put in the terminal. Enter runs it.",
+     severalLines: "This shell would run the lines at once, so they were copied instead. Paste them when you are ready.",
+@@ -1997,6 +1999,8 @@ export const en = {
+       checking: "Checking what is missing…",
+     },
+     interrupted: {
++      settings: "Choose the model and effort again before sending. The previous settings could not be confirmed.",
++      delivery: "Delivery unconfirmed. Sending again may duplicate a message. Use + to choose an AI and write a new message in an empty tab.",
+       title: "It stopped on the way",
+       cause: "The connection was lost and the AI stopped.",
+       body: "The conversation so far is kept. “Continue” goes on from here.",
+diff --git a/src/i18n/locales/ja.ts b/src/i18n/locales/ja.ts
+index 6e9830636cf4e39addb6863a6ea1be8f542680a9..8b57a0d7020b36e0ba1898936dde5fcdbfb9e681 100644
+--- a/src/i18n/locales/ja.ts
++++ b/src/i18n/locales/ja.ts
+@@ -1875,6 +1875,8 @@ export const ja = {
+     open: "新しい会話やターミナルを開く",
+     terminal: "ターミナル",
+     newTerminal: "新しいターミナル",
++    mainTerminal: "本体ウィンドウでBotのターミナルを開きました。",
++    noMainTerminal: "本体ウィンドウに安全な表示先がありません。本体でBotを開いてからもう一度お試しください。",
+     toTerminal: "ターミナルに入れる",
+     toTerminalHint: "ターミナルに入れます。動かすのは Enter です",
+     severalLines: "このシェルでは入れたとたんに動くので、代わりにコピーしました。準備ができたら貼り付けてください。",
+@@ -1990,6 +1992,8 @@ export const ja = {
+       checking: "足りないものを確かめています…",
+     },
+     interrupted: {
++      settings: "前の設定を確認できません。送信前にモデルと思考量を選び直してください。",
++      delivery: "送信未確認です。もう一度送ると重複する可能性があります。＋から AI を選び、新しい空のタブで入力してください。",
+       title: "途中で止まりました",
+       cause: "つながりが切れて、AI の処理が止まりました。",
+       body: "ここまでの会話は残っています。「続ける」を押すと、この会話の続きから始めます。",
+diff --git a/tests/features/ai-task/bot-draft-ownership.test.ts b/tests/features/ai-task/bot-draft-ownership.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b435b3c4219d4f7f2c9b7aaa3eaa046024235809
+--- /dev/null
++++ b/tests/features/ai-task/bot-draft-ownership.test.ts
+@@ -0,0 +1,312 @@
++import { OpenChatTabs } from '@/features/ai-task/chat/openChatTabs'
++import { chatPrompt } from '@/features/bot/botPrompt'
++import { BOT, Pane, World } from './chatTabs/chatTabsWorld'
++import { closeMenu, itemsOfMenu } from './chatTabs/fakeObsidian'
++
++jest.mock('obsidian', () =>
++  jest.requireActual<typeof import('./chatTabs/fakeObsidian')>('./chatTabs/fakeObsidian').fakeObsidian(jest.requireActual('obsidian')),
++)
++
++let world: World
++beforeEach(() => {
++  jest.useFakeTimers()
++  world = new World()
++})
++afterEach(() => {
++  while (world.panes.length) world.closePane()
++  jest.restoreAllMocks()
++  jest.useRealTimers()
++})
++
++async function plus(pane: Pane, host = 'Claude') {
++  closeMenu()
++  pane.find('.ai-chat__new')!.click()
++  itemsOfMenu().find(item => item.title === host)!.press()
++  await world.pass(500)
++  return pane.shown
++}
++
++async function write(pane: Pane, who: string, image: boolean) {
++  if (image) {
++    const file = { name: who + '.png', type: 'image/png', size: 1, arrayBuffer: async () => new Uint8Array([who.charCodeAt(0)]).buffer }
++    pane.input!.dispatchEvent(Object.assign(new Event('paste'), { clipboardData: { files: [file] } }))
++  } else {
++    jest.spyOn(world.manager!, 'startAgentSession').mockRejectedValueOnce(new Error('No agent'))
++    pane.input!.value += who + ' only'
++    pane.input!.dispatchEvent(new Event('input'))
++  }
++  await world.pass(500)
++}
++
++async function enter(pane: Pane) {
++  pane.input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
++  await world.pass(500)
++}
++
++function draft(pane: Pane) {
++  return [pane.input!.value, Array.from(pane.el.querySelectorAll('.ai-chat__attachment.is-image img'), img => img.getAttribute('alt'))]
++}
++
++// Force two central views of the same Bot before either of them has created a tab.
++test.each([
++  ['A', 'Claude', true], ['B', 'Claude', true], ['A', 'Claude', false], ['B', 'Claude', false],
++  ['A', 'Codex', true], ['A', 'Codex', false],
++] as const)('draft from %s stays out of another pane opening %s (image %s)', async (first, host, image) => {
++  world.openPane(true)
++  world.openPane(true)
++  await world.pass(500)
++  const [source, other] = first === 'A' ? world.panes : [...world.panes].reverse()
++  const second = first === 'A' ? 'B' : 'A'
++  const id = await plus(source)
++  await write(source, first, image)
++  const expected = image ? ['', [first + '.png']] : [first + ' only', []]
++  expect(draft(source)).toEqual(expected)
++  await plus(source)
++  const next = await plus(other, host)
++  const before = draft(other)
++  await enter(other)
++  expect({ before, sent: world.processes.flatMap(agent => agent.prompts) }).toEqual({ before: ['', []], sent: [] })
++  expect(next).not.toBe(id)
++  await write(other, second, image)
++  await enter(other)
++  expect(world.processes.map(agent => agent.host)).toEqual([host.toLowerCase()])
++  const message = image ? { type: 'image', data: second === 'A' ? 'QQ==' : 'Qg==', mimeType: 'image/png' } : { type: 'text', text: second + ' only' }
++  expect(world.processes[0].prompts).toEqual([[message, { type: 'text', text: '\n\n<taskchute-context>\nYou are a coach.\n</taskchute-context>' }]])
++  source.tabs.find(tab => tab.id === id)!.button!.click()
++  await world.pass(500)
++  expect(draft(source)).toEqual(expected)
++})
++
++test('a restored Bot tab keeps its id and new tabs avoid saved and still open ids', async () => {
++  world.openPane(true)
++  world.openPane(true)
++  await world.pass(500)
++  const [older, newer] = world.panes
++  const saved = await plus(newer)
++  world.closePane()
++  const next = await plus(older)
++  expect(next).not.toBe(saved)
++  world.openPane(true)
++  await world.pass(500)
++  expect(world.pane!.shown).toBe(next)
++  const another = await plus(older)
++  const fresh = await plus(world.pane!)
++  expect([next, another]).not.toContain(fresh)
++  expect(world.processes).toHaveLength(0)
++})
++
++test('a draft left behind by an overwritten Bot tab list cannot be taken by a new tab', async () => {
++  world.openPane(true)
++  world.openPane(true)
++  await world.pass(500)
++  const [older, newer] = world.panes
++  const id = await plus(newer)
++  await write(newer, 'A', true)
++  world.closePane()
++  await plus(older, 'Codex')
++  world.closePane()
++  world.openPane(true)
++  await world.pass(500)
++  const next = await plus(world.pane!)
++  expect(draft(world.pane!)).toEqual(['', []])
++  expect(next).not.toBe(id)
++  expect(world.processes).toHaveLength(0)
++})
++
++async function type(pane: Pane, text: string) {
++  pane.input!.value = text
++  pane.input!.dispatchEvent(new Event('input'))
++  await world.pass(500)
++}
++
++test.each(['left', 'right'])('closing the %s Bot pane preserves its image tab across a stale sibling save', async side => {
++  const host = world['host']()
++  host.settings().aiTaskEnabledHosts = ['claude', 'antigravity']
++  const split = () => world.panes.push(new Pane(world, host, true))
++  split()
++  split()
++  await world.pass(500)
++  if (side === 'left') world.panes.reverse()
++  const [older, source] = world.panes
++  const image = await plus(source)
++  await write(source, 'B', true)
++  world.closePane()
++  const other = await plus(older, 'Antigravity')
++  expect(draft(older)).toEqual(['', []])
++  world.closePane()
++  split()
++  await world.pass(500)
++  const restored = world.pane!
++  expect(restored.tabs.map(tab => tab.id)).toEqual([image, other])
++  expect(restored.shown).toBe(other)
++  expect(draft(restored)).toEqual(['', []])
++  restored.tabs[0].button!.click()
++  await world.pass(500)
++  expect(restored.shown).toBe(image)
++  expect(draft(restored)).toEqual(['', ['B.png']])
++  restored.tabs[1].button!.click()
++  await world.pass(500)
++  expect(draft(restored)).toEqual(['', []])
++  expect(world.processes).toHaveLength(0)
++})
++
++test.each(['select', 'late start'])('another pane cannot reopen a closed Bot tab by %s', async action => {
++  world.openPane(true)
++  await world.pass(500)
++  const a = world.pane!
++  const kept = await plus(a)
++  const removed = await plus(a, 'Codex')
++  world.openPane(true)
++  await world.pass(500)
++  const b = world.pane!
++  expect(b.shown).toBe(removed)
++  let release!: () => void
++  const gate = new Promise<void>(resolve => { release = resolve })
++  const start = world.manager!.startAgentSession.bind(world.manager!)
++  const starts = jest.spyOn(world.manager!, 'startAgentSession').mockImplementationOnce(async options => {
++    await gate
++    return start(options)
++  })
++  if (action === 'late start') await type(a, 'not submitted')
++  else a.tabs[0].button!.click()
++  await world.pass(500)
++  b.tabs[1].close!.click()
++  await world.pass(500)
++  expect(b.shown).toBe(kept)
++  if (action === 'select') a.tabs[1].button!.click()
++  release()
++  await world.pass(500)
++  expect(starts).toHaveBeenCalledTimes(action === 'late start' ? 1 : 0)
++  expect(world.processes.flatMap(agent => agent.prompts)).toEqual([])
++  world.closePane()
++  world.closePane()
++  const saved = new OpenChatTabs(a.view.app, world.botId)
++  expect([saved.ids, saved.active]).toEqual([[kept], kept])
++})
++
++async function interrupt(history?: 'sent' | 'queued' | 'answered') {
++  world.openPane(true)
++  await world.pass(500)
++  const original = world.pane!
++  await plus(original)
++  await type(original, 'before reload')
++  const id = original.shown
++  if (history) await enter(original)
++  if (history === 'answered') world.processes[0].reply()
++  if (history === 'queued') {
++    await type(original, 'waiting')
++    await enter(original)
++  }
++  const sibling = await plus(original, 'Codex')
++  original.tabs.find(tab => tab.id === id)!.button!.click()
++  await world.pass(500)
++  world.manager!.persistSessionStateForRendererReload()
++  world.reload()
++  await world.pass(500)
++  const pane = world.pane!
++  const manager = world.manager!
++  const record = manager.getRun(id)!
++  expect(record.status).toBe('interrupted')
++  expect(pane.shown).toBe(id)
++  expect(world.processes).toHaveLength(1)
++  return { pane, manager, record, sibling, resume: jest.spyOn(manager, 'resumeAgentSession') }
++}
++
++test.each(['send', 'retry', 'switch', 'close tab', 'close pane'])('first send to the same AI after interruption: %s', async path => {
++  const { pane, manager, sibling, resume } = await interrupt()
++  const prompt = chatPrompt({ notes: { soul: 'Coach', agents: 'RULE_819', memory: 'MEMORY_819', skills: [] },
++    digest: 'DIGEST_819', items: [], suggestions: [], jobs: [] })
++  const read = manager.readInstructions.bind(manager)
++  jest.spyOn(manager, 'readInstructions').mockImplementation(async record =>
++    record.origin?.bot === BOT && await read(record) === 'You are a coach.' ? prompt : undefined)
++  const start = manager.startAgentSession.bind(manager)
++  let release!: () => void
++  const gate = new Promise<void>(resolve => { release = resolve })
++  const starts = jest.spyOn(manager, 'startAgentSession').mockImplementationOnce(async options => {
++    if (path === 'retry') throw new Error('No agent')
++    await gate
++    return start(options)
++  })
++  await type(pane, 'current')
++  await write(pane, 'A', true)
++  expect(starts).not.toHaveBeenCalled()
++  expect(world.processes[0].prompts).toEqual([])
++  await enter(pane)
++  expect(resume).not.toHaveBeenCalled()
++  expect(starts).toHaveBeenCalledTimes(1)
++  expect(world.processes).toHaveLength(1)
++  if (path === 'retry') expect(draft(pane)).toEqual(['current', ['A.png']])
++  await enter(pane)
++  if (path === 'switch') pane.tabs[1].button!.click()
++  if (path === 'close tab') pane.tabs[0].close!.click()
++  if (path === 'close pane') world.closePane()
++  if (path === 'send') world.holding = 'instructions'
++  release()
++  await world.pass(500)
++  if (path === 'send') {
++    expect(world.processes.flatMap(agent => agent.prompts)).toEqual([])
++    expect(world.waits.map(wait => wait.what)).toContain('instructions')
++    world.holding = null
++    for (const wait of world.waits.splice(0)) wait.answer(true)
++    await world.pass(500)
++  }
++  expect(starts).toHaveBeenCalledTimes(path === 'retry' ? 2 : 1)
++  const received = world.processes.flatMap(agent => agent.prompts)
++  if (path.startsWith('close')) {
++    expect(received).toEqual([])
++    return
++  }
++  expect(pane.tabs.map(tab => tab.id)).toEqual([expect.any(String), sibling])
++  const run = manager.getRun(pane.tabs[0].id)!
++  expect(run.origin?.bot).toBe(BOT)
++  expect(world.processes.map(agent => agent.host)).toEqual(['claude', 'claude'])
++  expect(received).toEqual([[
++    { type: 'text', text: 'current' },
++    { type: 'image', data: 'QQ==', mimeType: 'image/png' },
++    { type: 'text', text: '\n\n<taskchute-context>\n' + prompt + '\n</taskchute-context>' },
++  ]])
++  expect(world.processes[1].prompts).toEqual(received)
++  if (path === 'switch') {
++    expect(pane.shown).toBe(sibling)
++    expect(draft(pane)).toEqual(['', []])
++    pane.tabs[0].button!.click()
++    await world.pass(500)
++  }
++  expect(pane.input!.value).toBe('')
++  expect(pane.input!.parentElement!.querySelectorAll('.ai-chat__attachment')).toHaveLength(0)
++  expect(draft(pane)[1]).toEqual(['A.png'])
++})
++
++test.each(['used', 'no init', 'different Bot', 'pending', 'no saved tab'])('uncertain interrupted Bot tab retains the draft: %s', async path => {
++  const { pane, manager, record, resume } = await interrupt()
++  if (path === 'used') record.usedAt = Date.now()
++  if (path === 'no init') record.events = []
++  if (path === 'different Bot') record.origin = { bot: 'Bots/Another' }
++  if (path === 'pending') record.undelivered = { text: 'held', attachments: [] }
++  if (path === 'no saved tab') new OpenChatTabs(pane.view.app, world.botId).close(record.id)
++  const start = jest.spyOn(manager, 'startAgentSession')
++  await type(pane, 'do not send')
++  await write(pane, 'B', true)
++  await enter(pane)
++  expect(resume).not.toHaveBeenCalled()
++  expect(start).not.toHaveBeenCalled()
++  expect(draft(pane)).toEqual(['do not send', ['B.png']])
++  expect(world.processes.flatMap(agent => agent.prompts)).toEqual([])
++})
++
++test.each(['sent', 'queued', 'answered'] as const)('an interrupted %s conversation keeps its history without replay', async path => {
++  const { manager, pane, record, resume } = await interrupt(path)
++  expect(world.processes[0].prompts).toHaveLength(1)
++  expect(manager.getChatThreads()?.find('claude', record.sessionId)?.bot).toBe(BOT)
++  expect(manager.getConversation(record.id)?.items).toContainEqual(expect.objectContaining({ kind: 'user', text: 'before reload' }))
++  if (path === 'queued') expect(record.undelivered?.text).toBe('waiting')
++  if (path !== 'answered') return
++  await type(pane, 'follow up')
++  await enter(pane)
++  expect(resume).toHaveBeenCalledTimes(1)
++  expect(world.processes[1].session?.id).toBe(record.sessionId)
++  expect(world.processes[1].prompts).toEqual([[
++    { type: 'text', text: 'follow up' },
++    { type: 'text', text: '\n\n<taskchute-context>\nYou are a coach.\n</taskchute-context>' },
++  ]])
++})
+diff --git a/tests/features/ai-task/bot-empty-choice.test.ts b/tests/features/ai-task/bot-empty-choice.test.ts
+index 305336e232d67adab0929f6fe307191e1913edf1..8254cf47d42130f5b4aaff722bb1e524739c7c35 100644
+--- a/tests/features/ai-task/bot-empty-choice.test.ts
++++ b/tests/features/ai-task/bot-empty-choice.test.ts
+@@ -78,16 +78,17 @@ function setup() {
+   const title = () => el().querySelector('.ai-chat-model-picker__trigger')?.getAttribute('aria-label')
+   const input = () => el().querySelector<HTMLTextAreaElement>('.ai-chat__input')!
+   const active = () => el().querySelector<HTMLElement>('.ai-chat__tab.is-active')?.dataset.chat
+-  const pick = async () => {
++  const pick = async (agent = 'Codex') => {
+     closeMenu()
+     el().querySelector<HTMLElement>('.ai-chat__new')!.click()
+-    itemsOfMenu().find(({ title }) => title === 'Codex')!.press()
++    itemsOfMenu().find(({ title }) => title === agent)!.press()
+     await settle()
+     return active()!
+   }
+-  const choose = async (model?: string, effort?: string) => {
++  const choose = async (model?: string, effort?: string, agent?: string) => {
+     el().querySelector<HTMLElement>('.ai-chat-model-picker__trigger')!.click()
+     const dialog = document.querySelector('.ai-chat-model-picker')!
++    if (agent) dialog.querySelector<HTMLElement>(`[data-host="${agent}"]`)!.click()
+     if (effort) dialog.querySelector<HTMLElement>(`[data-effort="${effort}"]`)!.click()
+     dialog.querySelector<HTMLElement>(model ? `[data-model-id="${model}"]` : '.mod-cta')!.click()
+     await settle()
+@@ -106,9 +107,164 @@ function setup() {
+     input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+     await settle()
+   }
+-  return { world, host, requests, a, b, show, title, input, active, pick, choose, switchTo, type, send }
++  const reload = async (close: boolean) => {
++    world.manager!.persistSessionStateForRendererReload()
++    // Without a close callback only the writes made before teardown survive.
++    const freeze = close ? undefined : jest.spyOn(host.app, 'saveLocalStorage').mockImplementation(() => {})
++    await show('project')
++    freeze?.mockRestore()
++    world.reload()
++    await show(a)
++  }
++  return { world, host, requests, a, b, show, title, input, active, pick, choose, switchTo, type, send, reload, el }
+ }
+ 
++test.each([false, true])('closing a stale Bot pane keeps the newer selection, sibling order and model, edit effort=%s', async edit => {
++  const { world, host, a, show, pick, choose, active, switchTo, title } = setup()
++  await show(a)
++  const first = await pick()
++  await choose(sol, 'low')
++  world.openPane(true)
++  await world.pass(500)
++  expect(world.pane!.shown).toBe(first)
++  await choose(terra, edit ? 'low' : 'high')
++  const second = await pick()
++  await choose(sol, 'medium')
++  expect(world.pane!.shown).toBe(first)
++  if (edit) {
++    world.pane!.find('.ai-chat-model-picker__trigger')!.click()
++    const dialog = document.querySelector('.ai-chat-model-picker')!
++    dialog.querySelector<HTMLElement>('[data-effort="high"]')!.click()
++    dialog.querySelector<HTMLElement>('.mod-cta')!.click()
++    await world.pass(500)
++  }
++  world.closePane()
++  const saved = new OpenChatTabs(host.app, a.id)
++  expect([saved.ids, saved.active]).toEqual([[first, second], second])
++  expect(saved.blank(first)?.selection).toMatchObject({ model: terra, thought_level: 'high' })
++  await show('project')
++  await show(a)
++  expect(active()).toBe(second)
++  expect(title()).toMatch(/sol.*medium/i)
++  await switchTo(first)
++  expect(title()).toMatch(/terra.*high/i)
++  expect(world.processes).toHaveLength(0)
++})
++
++test.each(['no close', 'close', 'switch sibling', 'close sibling', 'start sibling'])('empty Bot choice survives reload after %s', async path => {
++  const { world, host, a, show, pick, choose, active, switchTo, type, title, requests, send, reload, el } = setup()
++  await show(a)
++  const first = await pick()
++  await choose(terra, 'high')
++  if (path.endsWith('sibling')) {
++    const sibling = await pick()
++    await choose(sol, 'low')
++    if (path === 'close sibling') el().querySelector<HTMLElement>(`[data-chat="${sibling}"] .ai-chat__tab-close`)!.click()
++    else {
++      if (path === 'start sibling') await type('sibling draft')
++      await switchTo(first)
++    }
++  }
++  const count = path === 'start sibling' ? 1 : 0
++  await reload(path === 'close')
++  expect(active()).toBe(first)
++  expect(world.processes).toHaveLength(count)
++  expect(title()).toMatch(/terra.*high/i)
++  if (path === 'switch sibling') {
++    const tabs = new OpenChatTabs(host.app, a.id)
++    expect(tabs.blank(tabs.ids[1])?.selection).toMatchObject({ model: sol, thought_level: 'low' })
++  }
++  await type('first choice')
++  expect(world.processes).toHaveLength(count + 1)
++  expect(requests.get(world.processes[count])).toEqual(wanted)
++  expect(world.processes.flatMap(agent => agent.sent)).toEqual([])
++  await send()
++  expect(world.processes.flatMap(agent => agent.messages)).toEqual(['first choice'])
++  expect(world.processes[count].sent).toEqual(['first choice\n\n\n<taskchute-context>\nYou are a coach.\n</taskchute-context>'])
++})
++
++test.each(['send', 'delayed', 'failed start', 'lost Bot', 'lost during start', 'lost after start'])('changing AI in an interrupted unsent Bot tab: %s', async path => {
++  const { world, host, a, show, pick, choose, active, switchTo, type, title, requests, send, input, reload, el } = setup()
++  await show(a)
++  await pick('Claude')
++  await type('only this draft')
++  const source = active()!
++  const sibling = await pick()
++  await choose(sol, 'low')
++  await switchTo(source)
++  await reload(true)
++  const manager = world.manager!
++  expect(manager.getRun(source)?.status).toBe('interrupted')
++  expect(active()).toBe(source)
++  const resume = jest.spyOn(manager, 'resumeAgentSession')
++  const stop = jest.spyOn(manager, 'stopRun')
++  const start = manager.startAgentSession.bind(manager)
++  let release!: () => void
++  const gate = new Promise<void>(resolve => { release = resolve })
++  jest.spyOn(manager, 'startAgentSession').mockImplementationOnce(async options => {
++    if (path === 'failed start') throw new Error('unavailable')
++    if (path === 'delayed' || path === 'lost during start') await gate
++    return start(options)
++  })
++  const file = { name: 'plan.png', type: 'image/png', size: 1, arrayBuffer: async () => new Uint8Array([1]).buffer }
++  input().dispatchEvent(Object.assign(new Event('paste'), { clipboardData: { files: [file] } }))
++  await world.pass(100)
++  const images = () => Array.from(el().querySelectorAll('.ai-chat__attachment.is-image img'), img => img.getAttribute('alt'))
++  const tabs = () => new OpenChatTabs(host.app, a.id).ids
++  await choose(terra, 'high', 'codex')
++  expect([input().value, images()]).toEqual(['only this draft', ['plan.png']])
++  expect(tabs()).toEqual([active(), sibling])
++  expect(world.processes.flatMap(agent => agent.sent)).toEqual([])
++  if (path === 'lost after start') await type('!')
++  if (path === 'lost Bot' || path === 'lost after start') host.bots = () => undefined
++  if (path === 'delayed') await type(' continued')
++  await send()
++  expect(resume).not.toHaveBeenCalled()
++  expect(stop).not.toHaveBeenCalled()
++  expect(world.processes[0].sent).toEqual([])
++  if (path === 'lost during start') {
++    host.bots = () => undefined
++    release()
++    await world.pass(500)
++  }
++  if (path.startsWith('lost') || path === 'failed start') {
++    expect([input().value, images()]).toEqual([path === 'lost after start' ? 'only this draft!' : 'only this draft', ['plan.png']])
++    expect(world.processes.flatMap(agent => agent.sent)).toEqual([])
++    if (path.startsWith('lost')) {
++      expect(resume).not.toHaveBeenCalled()
++      expect(stop).not.toHaveBeenCalledWith(source)
++      expect(tabs()).toEqual([active(), sibling])
++      return
++    }
++    await send()
++  }
++  if (path === 'delayed') {
++    expect(world.processes).toHaveLength(1)
++    world.holding = 'instructions'
++    release()
++    await world.pass(500)
++    expect(world.processes.flatMap(agent => agent.sent)).toEqual([])
++    expect(world.waits.map(wait => wait.what)).toContain('instructions')
++    world.holding = null
++    for (const wait of world.waits.splice(0)) wait.answer(true)
++    await world.pass(500)
++  }
++  expect(world.processes.map(agent => agent.host)).toEqual(['claude', 'codex'])
++  expect(title()).toMatch(/codex.*terra.*high/i)
++  expect(manager.getRun(active()!)?.origin?.bot).toBe(BOT)
++  expect(tabs()).toEqual([active(), sibling])
++  const target = world.processes[1]
++  expect(requests.get(target)).toEqual(wanted)
++  expect(target.prompts).toEqual([[
++    { type: 'text', text: path === 'delayed' ? 'only this draft continued' : 'only this draft' },
++    { type: 'image', data: 'AQ==', mimeType: 'image/png' },
++    { type: 'text', text: '\n\n<taskchute-context>\nYou are a coach.\n</taskchute-context>' },
++  ]])
++  await switchTo(sibling)
++  expect(title()).toMatch(/sol.*low/i)
++  expect([input().value, images()]).toEqual(['', []])
++})
++
+ test.each(['other Bot', 'project', 'other Bot plus', 'untouched', 'already typed', 'sibling', 'no detour', 'model only', 'effort only'])('empty Codex choice after %s', async (path) => {
+   const { world, host, requests, a, b, show, title, input, active, pick, choose, switchTo, type, send } = setup()
+   const message = '本人の依頼「空タブの照合」 ' + path + ' 末尾まで。'
+@@ -200,3 +356,180 @@ test('a disabled host cannot pass its saved settings to the fallback host', asyn
+   expect(requests.get(world.processes[0])).toBeUndefined()
+   expect(world.processes[0].sent).toEqual([])
+ })
++
++test.each(['login', 'no init', 'restart', 'setting failure'])('uncertain Bot delivery offers an independent chat after %s', async path => {
++  const { world, show, a, pick, active, type, input, choose, send, reload, el, switchTo } = setup()
++  await show(a)
++  await pick()
++  if (path === 'login' || path === 'no init') jest.spyOn(FakeAcpClient.prototype, 'authState').mockResolvedValueOnce('unauthenticated')
++  if (path === 'setting failure') {
++    await choose(terra, 'high')
++    jest.mocked(FakeAcpClient.prototype.setConfigOption).mockRejectedValueOnce(new Error('refused'))
++  }
++  await type('original')
++  if (path === 'restart') {
++    world.processes[0].die()
++    await world.pass(500)
++    el().querySelector<HTMLElement>('.is-interrupted button.mod-cta')!.click()
++  }
++  if (path === 'login') el().querySelector<HTMLElement>('.is-sign-in .ai-chat__card-buttons button:last-child')!.click()
++  await world.pass(500)
++  const original = active()!
++  const count = world.processes.length
++  await reload(true)
++  const images = () => Array.from(input().parentElement!.querySelectorAll('img'), img => img.alt)
++  if (path !== 'no init') {
++    const file = { name: 'old.png', type: 'image/png', size: 1, arrayBuffer: async () => new Uint8Array([1]).buffer }
++    input().dispatchEvent(Object.assign(new Event('paste'), { clipboardData: { files: [file] } }))
++    await type(' draft')
++    await send()
++    expect([input().value, images()]).toEqual(['original draft', ['old.png']])
++  }
++  expect(el().textContent).toContain('Delivery unconfirmed')
++  if (path === 'login') await pick()
++  else await choose(undefined, undefined, 'claude')
++  expect(active()).not.toBe(original)
++  expect([input().value, images()]).toEqual(['', []])
++  expect(world.processes).toHaveLength(count)
++  await type('new message')
++  await send()
++  expect(world.processes.flatMap(agent => agent.sent)).toEqual(['new message\n\n\n<taskchute-context>\nYou are a coach.\n</taskchute-context>'])
++  expect(world.processes[count].host).toBe(path === 'login' ? 'codex' : 'claude')
++  await switchTo(original)
++  expect([input().value, images()]).toEqual(path === 'no init' ? ['original', []] : ['original draft', ['old.png']])
++})
++
++test.each([false, true])('Bot thread with missing events keeps the existing conversation, change=%s', async change => {
++  const { world, show, a, pick, active, type, input, choose, send, reload, switchTo } = setup()
++  await show(a)
++  await pick()
++  await type('previous')
++  await send()
++  const original = active()!
++  const manager = world.manager!
++  const prepare = manager.prepareForRendererReload.bind(manager)
++  jest.spyOn(manager, 'prepareForRendererReload').mockImplementationOnce(() => {
++    manager.getRun(original)!.events = []
++    prepare()
++  })
++  await reload(true)
++  expect(world.manager!.getRun(original)?.events).toEqual([])
++  expect(world.processes[0].sent).toHaveLength(1)
++  await type('next')
++  if (change) {
++    await choose(undefined, undefined, 'claude')
++    expect(input().value).toBe('')
++    await type('fresh')
++  }
++  await send()
++  expect(world.processes[1]?.messages).toEqual([change ? 'fresh' : 'next'])
++  expect(world.processes[1].sent[0]).toContain('You are a coach.')
++  expect(world.processes[1].isNew).toBe(change)
++  if (change) {
++    await switchTo(original)
++    expect(input().value).toBe('next')
++  }
++})
++
++test.each(['both', 'model', 'effort', 'default', 'refused'])('first Bot send after reload preserves the selected settings: %s', async path => {
++  const { world, show, a, pick, type, input, choose, send, reload, title, requests, el } = setup()
++  await show(a)
++  await pick()
++  if (path !== 'default') await choose(path === 'effort' ? undefined : terra, path === 'model' ? undefined : 'high')
++  await type('before')
++  const expected = [path === 'default' || path === 'effort' ? defaults[0] : wanted[0], path === 'default' || path === 'model' ? defaults[1] : wanted[1]]
++  expect(requests.get(world.processes[0])).toEqual(expected)
++  await reload(false)
++  expect(world.processes).toHaveLength(1)
++  const label = title()
++  if (path === 'refused') jest.mocked(FakeAcpClient.prototype.setConfigOption).mockRejectedValueOnce(new Error('refused'))
++  await send()
++  const agent = world.processes[1]
++  if (path === 'refused') {
++    expect(agent.sent).toEqual([])
++    expect(input().value).toBe('before')
++    expect(el().textContent).toContain('Choose the model')
++    await send()
++    expect(agent.sent).toEqual([])
++    await choose(terra, 'high')
++    await send()
++  } else expect(requests.get(agent)).toEqual(expected)
++  expect(agent.configOptions.map(option => [option.id, option.currentValue])).toEqual(expected)
++  expect(agent.sent).toEqual(['before\n\n\n<taskchute-context>\nYou are a coach.\n</taskchute-context>'])
++  expect(label).toMatch(expected[0] === wanted[0] ? /terra/i : /sol/i)
++  expect(label).toMatch(expected[1] === wanted[1] ? /high/i : /medium/i)
++})
++
++test('a Bot run without saved settings requires an explicit choice before first send', async () => {
++  const { world, host, show, a, pick, type, active, input, choose, send, reload, requests, el } = setup()
++  await show(a)
++  await pick()
++  await choose(terra, 'high')
++  await type('private')
++  const id = active()!
++  new OpenChatTabs(host.app, a.id).remember([id], id)
++  await reload(false)
++  await send()
++  expect(el().textContent).toContain('Choose the model')
++  expect(input().value).toBe('private')
++  expect(world.processes).toHaveLength(1)
++  await choose(terra, 'high')
++  expect(world.processes).toHaveLength(1)
++  await send()
++  expect(requests.get(world.processes[1])).toEqual(wanted)
++  expect(world.processes.flatMap(agent => agent.messages)).toEqual(['private'])
++})
++
++test('an effort change after startup keeps the explicit Bot model and the sibling uses its own settings', async () => {
++  const { world, show, a, pick, type, active, choose, send, reload, requests, title, switchTo } = setup()
++  await show(a)
++  await pick()
++  await choose(terra)
++  await type('first')
++  await choose(undefined, 'high')
++  const first = active()!
++  await pick()
++  await choose(sol, 'low')
++  await type('second')
++  const second = active()!
++  await reload(true)
++  expect(title()).toMatch(/sol.*low/i)
++  await switchTo(first)
++  expect(title()).toMatch(/terra.*high/i)
++  await send()
++  expect(requests.get(world.processes[2])).toEqual(wanted)
++  await switchTo(second)
++  await send()
++  expect(requests.get(world.processes[3])).toEqual([defaults[0], ['thought_level', 'low']])
++  expect(world.processes.map(agent => agent.messages)).toEqual([[], [], ['first'], ['second']])
++})
++
++test.each([true, false])('the first Bot prompt waits for the restored settings, accepted=%s', async accepted => {
++  const { world, show, a, pick, type, choose, active, switchTo, input, send, reload } = setup()
++  await show(a)
++  await pick()
++  await choose(terra, 'high')
++  await type('first')
++  await reload(true)
++  const apply = jest.mocked(FakeAcpClient.prototype.setConfigOption)
++  const original = apply.getMockImplementation()!
++  let release!: () => void
++  const pending = new Promise<void>(resolve => { release = resolve })
++  apply.mockImplementationOnce(async function (this: FakeAcpClient, key, value) {
++    await pending
++    if (!accepted) throw new Error('refused')
++    await original.call(this, key, value)
++  })
++  await send()
++  const id = active()!
++  expect(world.processes).toHaveLength(2)
++  expect(world.processes[1].prompts).toEqual([])
++  const sibling = await pick()
++  release()
++  await world.pass(500)
++  expect(active()).toBe(sibling)
++  expect(input().value).toBe('')
++  expect(world.processes[1].messages).toEqual(accepted ? ['first'] : [])
++  await switchTo(id)
++  expect(input().value).toBe(accepted ? '' : 'first')
++})
+diff --git a/tests/features/ai-task/bot-terminal.test.ts b/tests/features/ai-task/bot-terminal.test.ts
+index 3f584b922a08470a1e752c819c7cec902ec1de26..eee6549a200e48f94963342c5ec65808123c5751 100644
+--- a/tests/features/ai-task/bot-terminal.test.ts
++++ b/tests/features/ai-task/bot-terminal.test.ts
+@@ -1,3 +1,5 @@
++import { Notice, type WorkspaceLeaf } from 'obsidian'
++import { itemsOfMenu } from './chatTabs/fakeObsidian'
+ import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
+ import { ACTIONS, type Step } from './chatTabs/chatTabsActions'
+ import { run } from './chatTabs/chatTabsRules'
+@@ -11,6 +13,8 @@ jest.mock('@xterm/addon-fit', () => ({ FitAddon: jest.requireActual<typeof impor
+ jest.mock('@xterm/xterm', () => {
+   const { FakeXterm } = jest.requireActual<typeof import('./chatTabs/fakeShells')>('./chatTabs/fakeShells')
+   class Terminal extends FakeXterm {
++    readonly rows = 24
++    refresh = jest.fn()
+     private host?: HTMLElement
+     private resize?: (size: { cols: number; rows: number }) => void
+     open(host: HTMLElement): void {
+@@ -75,6 +79,240 @@ async function select(pane: Pane, id: string): Promise<void> {
+   expect(pane.xterm).toBeDefined()
+ }
+ 
++describe('first display of a Bot terminal requested in a popout', () => {
++  const popout = document.implementation.createHTMLDocument()
++  const rootSplit = { doc: document }
++  const rightSplit = {}
++  const place = (pane: Pane, doc = document) => {
++    doc.body.appendChild(pane.view.containerEl)
++    return Object.assign(pane.view.leaf, {
++      view: pane.view,
++      getContainer: () => ({ doc: pane.el.ownerDocument }),
++      getRoot: () => pane.isMiddle ? rootSplit : rightSplit,
++    })
++  }
++  const arrange = () => {
++    for (const pane of world.panes) place(pane, pane === middle ? popout : document)
++    const workspace = middle.view.app.workspace
++    Object.assign(workspace, {
++      rootSplit, rightSplit,
++      getLeavesOfType: () => world.rightPanes.map(pane => pane.view.leaf),
++      getRightLeaf: () => null,
++    })
++    return jest.spyOn(workspace, 'revealLeaf')
++  }
++  const request = () => {
++    middle.find('.ai-chat__new')!.click()
++    itemsOfMenu().find(item => item.title === 'New terminal')!.press()
++  }
++
++  test('prefers the same Bot in the main window and moves its single screen on subsequent selections', async () => {
++    await openPanes()
++    world.openPane(true)
++    const main = world.pane!
++    await world.pass(400)
++    arrange()
++    const subscribe = jest.spyOn(world.manager!, 'onTerminalData')
++    request()
++    await world.pass(400)
++    const shell = world.broker.alive[0]
++    expect(world.manager!.getRun(shell.id)?.terminalBotId).toBe(world.botId)
++    expect(main.shown).toBe(shell.id)
++    expect(middle.xterm).toBeUndefined()
++    expect(right.xterm).toBeUndefined()
++    expect(Notice).toHaveBeenCalledWith(expect.stringContaining('main window'))
++    const screen = main.xterm!
++    screen.type('t')
++    await select(middle, shell.id)
++    expect(middle.xterm).toBe(screen)
++    middle.xterm!.type('op\r')
++    await select(main, shell.id)
++    expect([shell.keys, shell.asked, shell.answered]).toEqual(['top\r', 1, 1])
++    expect(subscribe).toHaveBeenCalledTimes(1)
++    expect(world.broker.shells).toHaveLength(1)
++    middle.tabs.find(tab => tab.id === shell.id)!.close!.click()
++    await world.pass(400)
++    const stop = Array.from(world.confirm!.querySelectorAll('button')).find(button => button.textContent === 'Stop and close')
++    stop!.click()
++    await world.pass(400)
++    expect(shell.alive).toBe(false)
++  })
++
++  test('skips another Bot and a popout sidebar and leaves the main sidebar draft intact', async () => {
++    await openPanes()
++    const bot = world.botId
++    Object.defineProperty(world, 'botId', { value: bot + '-other' })
++    world.openPane(true)
++    const other = world.pane!
++    world.openPane()
++    const floating = world.pane!
++    await world.pass(400)
++    const reveal = arrange()
++    place(floating, popout)
++    world.panes.unshift(world.panes.pop()!)
++    for (const pane of [other, right]) {
++      ACTIONS.new(world, pane)
++      await world.pass(400)
++      const file = { name: 'keep.png', type: 'image/png', size: 1, arrayBuffer: async () => new Uint8Array([1]).buffer }
++      pane.input!.dispatchEvent(Object.assign(new Event('paste'), { clipboardData: { files: [file] } }))
++      pane.input!.value = pane === other ? 'other' : 'right'
++    }
++    const previous = right.shown
++    request()
++    await world.pass(400)
++    const shell = world.broker.alive[0]
++    expect(reveal).toHaveBeenCalledWith(right.view.leaf)
++    expect(right.shown).toBe(shell.id)
++    expect(world.manager!.getRun(shell.id)?.terminalBotId).toBe(bot)
++    expect(floating.xterm).toBeUndefined()
++    expect(other.input!.value).toBe('other')
++    right.tabs.find(tab => tab.id === previous)!.button!.click()
++    await world.pass(400)
++    expect(right.input!.value).toBe('right')
++    for (const pane of [other, right]) expect(pane.find('img[alt="keep.png"]')).toBeDefined()
++    expect(world.processes).toHaveLength(0)
++  })
++
++  test('uses a newly allocated empty right leaf without starting a sidebar shell', async () => {
++    await openPanes()
++    arrange()
++    place(right, popout)
++    const leaf = {
++      getContainer: () => rootSplit, getRoot: () => rightSplit, getViewState: () => ({ type: 'empty' }),
++      setViewState: async () => {
++        world.openPane()
++        const added = world.pane!
++        Object.assign(leaf, { view: added.view })
++        Object.assign(added.view, { leaf })
++        await world.settle()
++      },
++    }
++    jest.spyOn(middle.view.app.workspace, 'getRightLeaf').mockReturnValue(leaf as unknown as WorkspaceLeaf)
++    request()
++    await world.pass(400)
++    expect(world.broker.alive).toHaveLength(1)
++    expect(world.pane!.isMiddle).toBe(false)
++    expect(world.pane!.shown).toBe(world.broker.alive[0].id)
++    expect(middle.xterm).toBeUndefined()
++  })
++
++  test.each(['missing', 'occupied', 'moved', 'hidden', 'closed', 'cancelled', 'changed', 'disabled', 'failed'])('does not start or forward input when the destination is %s', async (why) => {
++    await openPanes()
++    const reveal = arrange()
++    const replace = jest.fn()
++    const input = jest.spyOn(world.manager!, 'sendTerminalInput')
++    if (why === 'missing' || why === 'occupied') place(right, popout)
++    if (why === 'occupied') {
++      jest.spyOn(middle.view.app.workspace, 'getRightLeaf').mockReturnValue({
++        getContainer: () => rootSplit, getRoot: () => rightSplit, getViewState: () => ({ type: 'markdown' }), setViewState: replace,
++      } as unknown as WorkspaceLeaf)
++    }
++    reveal.mockImplementation(async () => {
++      if (why === 'moved') place(right, popout)
++      if (why === 'hidden') jest.spyOn(right.el, 'isShown').mockReturnValue(false)
++      if (why === 'closed') world.closePane()
++      if (why === 'cancelled') ACTIONS.new(world, middle)
++      if (why === 'changed') ACTIONS.new(world, right)
++      if (why === 'disabled') world.turnOff()
++      if (why === 'failed') throw new Error('cannot reveal')
++    })
++    request()
++    await world.pass(400)
++    expect(replace).not.toHaveBeenCalled()
++    expect(world.broker.shells).toHaveLength(0)
++    expect(input).not.toHaveBeenCalled()
++    if (!['cancelled', 'closed', 'disabled'].includes(why)) expect(Notice).toHaveBeenCalledWith(expect.stringContaining('main window'))
++  })
++
++  test('only the latest request can start a shell after reveal', async () => {
++    await openPanes()
++    const reveal = arrange()
++    let finish!: () => void
++    reveal.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
++    request()
++    expect(world.broker.shells).toHaveLength(0)
++    request()
++    await world.pass(400)
++    finish()
++    await world.pass(400)
++    expect(world.broker.shells).toHaveLength(1)
++    expect(right.shown).toBe(world.broker.alive[0].id)
++  })
++
++  test.each(['live', 'ended', 'another Bot', 'another session'])('reload is passive and selection rechecks the %s shell after reveal', async (status) => {
++    await openPanes()
++    const shell = await start(middle)
++    world.reload()
++    right = world.rightPanes[0]
++    middle = world.pane!
++    const reveal = arrange()
++    const subscribe = jest.spyOn(world.manager!, 'onTerminalData')
++    await world.pass(400)
++    expect(reveal).not.toHaveBeenCalled()
++    expect(subscribe).not.toHaveBeenCalled()
++    expect(middle.xterm ?? right.xterm).toBeUndefined()
++    let endedBeforeReveal = false
++    reveal.mockImplementation(async () => {
++      if (status === 'ended') {
++        shell.end()
++        // Deliver the broker's exit notification before reveal finishes.
++        await world.pass(20)
++        endedBeforeReveal = world.manager!.getRun(shell.id)?.status !== 'running'
++      }
++      if (status === 'another Bot') world.manager!.getRun(shell.id)!.terminalBotId = 'another'
++      if (status === 'another session') world.manager!.getRun(shell.id)!.terminalSessionId = 'another'
++    })
++    middle.tabs.find(tab => tab.id === shell.id)!.button!.click()
++    await world.pass(400)
++    expect(endedBeforeReveal).toBe(status === 'ended')
++    expect(middle.xterm).toBeUndefined()
++    expect(world.broker.shells).toHaveLength(1)
++    expect(subscribe).toHaveBeenCalledTimes(status === 'live' ? 1 : 0)
++    if (status === 'live') {
++      expect(right.shown).toBe(shell.id)
++      right.xterm!.type('x')
++      await world.pass(400)
++      expect(shell.keys).toBe('x')
++    } else expect(right.xterm).toBeUndefined()
++  })
++
++  test('does not take back a restored shell selected elsewhere while revealing the sidebar', async () => {
++    await openPanes()
++    const shell = await start(middle)
++    world.reload()
++    middle = world.pane!
++    right = world.rightPanes[0]
++    world.openPane()
++    const other = world.pane!
++    const reveal = arrange()
++    await world.pass(400)
++    const subscribe = jest.spyOn(world.manager!, 'onTerminalData')
++    reveal.mockImplementationOnce(async () => {
++      other.tabs.find(tab => tab.id === shell.id)!.button!.click()
++    })
++    middle.tabs.find(tab => tab.id === shell.id)!.button!.click()
++    await world.pass(400)
++    expect(reveal).toHaveBeenCalledWith(right.view.leaf)
++    expect(other.shown).toBe(shell.id)
++    expect(right.xterm ?? middle.xterm).toBeUndefined()
++    other.xterm!.type('a')
++    await world.pass(400)
++    expect(shell.keys).toBe('a')
++    expect(subscribe).toHaveBeenCalledTimes(1)
++    expect(world.broker.shells).toHaveLength(1)
++  })
++
++  test('a shell started from the popout sidebar stays there without a Bot', async () => {
++    await openPanes()
++    const reveal = arrange()
++    place(right, popout)
++    const shell = await start(right)
++    expect(world.manager!.getRun(shell.id)?.terminalBotId).toBeUndefined()
++    expect(reveal).not.toHaveBeenCalled()
++    expect(middle.tabs.some(tab => tab.id === shell.id)).toBe(false)
++  })
++})
++
+ test('reload restores the same live shell to its Bot, never the sidebar shell', async () => {
+   await openPanes()
+   const other = await start(right)
+diff --git a/tests/features/ai-task/chat/openChatTabs.test.ts b/tests/features/ai-task/chat/openChatTabs.test.ts
+index c3cff9fecc803f3794cc99633bd64154ccf25994..8f35e63a70ac2e0170d30bf6894650881cba7d88 100644
+--- a/tests/features/ai-task/chat/openChatTabs.test.ts
++++ b/tests/features/ai-task/chat/openChatTabs.test.ts
+@@ -9,6 +9,41 @@ function storage() {
+ }
+ 
+ describe('the open chats of a Bot', () => {
++  it('serializes another pane opening a tab during a save', () => {
++    const app = storage()
++    const left = new OpenChatTabs(app, 'bot')
++    const right = new OpenChatTabs(app, 'bot')
++    const save = app.saveLocalStorage
++    jest.spyOn(app, 'saveLocalStorage').mockImplementationOnce((key, value) => {
++      right.show('b')
++      save(key, value)
++    })
++    left.show('a')
++    const restored = new OpenChatTabs(app, 'bot')
++    expect([left.active, right.active, restored.ids, restored.active]).toEqual(['a', 'b', ['a', 'b'], 'b'])
++  })
++
++  it('keeps other panes’ choices, order and selection when closing a background tab', () => {
++    const app = storage()
++    const a = new OpenChatTabs(app, 'bot')
++    const id = 'new:codex:1'
++    a.show('one')
++    a.show(id)
++    a.show('three')
++    const b = new OpenChatTabs(app, 'bot')
++    b.show('four')
++    b.remember([...b.ids], b.active, { [id]: { selection: { model: 'terra', modelSource: 'explicit' } } })
++    a.remember([...a.ids], a.active, { [id]: { selection: {
++      model: 'sol', modelSource: 'saved', thought_level: 'high', effortSource: 'explicit',
++    } } })
++    a.close('three')
++    const restored = new OpenChatTabs(app, 'bot')
++    expect(restored.blank(id)?.selection).toEqual({
++      model: 'terra', modelSource: 'explicit', thought_level: 'high', effortSource: 'explicit',
++    })
++    expect([restored.ids, restored.active, a.active]).toEqual([['one', id, 'four'], 'four', id])
++  })
++
+   it('starts with a new one, whose place the first chat takes', () => {
+     const tabs = new OpenChatTabs(storage(), 'bot-1')
+     expect(tabs.isUntouched).toBe(true)
+@@ -18,6 +53,27 @@ describe('the open chats of a Bot', () => {
+     expect(tabs.active).toBe('a')
+   })
+ 
++  it('replaces only a surviving id and only an explicit reopen can add it back', () => {
++    const app = storage()
++    const left = new OpenChatTabs(app, 'bot')
++    const id = 'new:codex:1'
++    left.show(id)
++    left.show('two')
++    const right = new OpenChatTabs(app, 'bot')
++    right.show('three')
++    left.replace('two', 'run')
++    const saved = () => new OpenChatTabs(app, 'bot')
++    expect([saved().ids, saved().active]).toEqual([[id, 'run', 'three'], 'three'])
++    right.close(id)
++    left.remember([...left.ids], left.active, { [id]: { selection: { model: 'terra', modelSource: 'explicit' } } })
++    left.select(id)
++    left.select('from-right', true, id)
++    left.replace(id, 'late')
++    expect([saved().ids, saved().active, saved().blank(id)]).toEqual([['run', 'three'], 'three', undefined])
++    right.select('two', true)
++    expect([saved().ids, saved().active]).toEqual([['run', 'three', 'two'], 'two'])
++  })
++
+   it('goes to the one beside the closed one, and keeps the others where they are', () => {
+     const tabs = new OpenChatTabs(storage(), 'bot-1')
+     for (const id of ['a', 'b', 'c']) tabs.show(id)

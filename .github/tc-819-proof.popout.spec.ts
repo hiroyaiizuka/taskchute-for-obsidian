@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process"
+import { once } from "node:events"
 import { appendFileSync, copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
 import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
@@ -5,124 +7,20 @@ import { enableAiTasks, PLUGIN_ID } from "../../helpers/aiTask"
 import { botView, makeBot } from "../../helpers/bots"
 import { writeFakeAgent } from "../../helpers/fakeAgent"
 
-// Locate call sites in the exact production bundle. The two xterm _innerRefresh
-// callers, selection, decorations and the adapter's fit all use the same API.
-function frameSites() {
-  const lines = readFileSync("tmp/before/main.js", "utf8").split("\n")
-  return lines.flatMap((line, i) => [...line.matchAll(/requestAnimationFrame\(/g)].flatMap(({ index }) => {
-    const left = line.slice(Math.max(0, index - 180), index)
-    const right = line.slice(index, index + 95)
-    let issuer: string | undefined
-    if (right.includes("_innerRefresh(")) {
-      issuer = left.includes("_rowEnd") ? "xterm.refresh" : "xterm.addRefreshCallback"
-    } else if (right.includes("postLayoutFitFrame")) issuer = "adapter.fit"
-    else if (left.endsWith("_coreBrowserService.window.")) issuer = "xterm.other"
-    return issuer ? [{ issuer, line: i + 1, column: index + 1 }] : []
-  }))
-}
+const fixed = process.env.EDITION === "after"
+const routes = fixed ? ["popout", "central", "same", "move", "restore", "fresh"] : ["popout", "same"]
 
-async function observeFrames(page: Page, prefix: string) {
-  const browser = page.context().browser()!
-  const session = await browser.newBrowserCDPSession()
-  const frames = new Map<string, string>()
-  const targets = new Map<string, string>()
-  const lifecycle: { at: number; frame: string; event: string }[] = []
-  const identify = async (win: Page, frame: string) => {
-    const cdp = await win.context().newCDPSession(win)
-    const { frameTree } = await cdp.send("Page.getFrameTree")
-    frames.set(frameTree.frame.id, frame)
-    const { targetInfo } = await cdp.send("Target.getTargetInfo")
-    targets.set(targetInfo.targetId, frame)
-    await cdp.detach()
-    win.once("close", () => lifecycle.push({ at: Date.now(), frame, event: "page.close" }))
-  }
-  await identify(page, "main")
-  page.context().once("page", pop => {
-    void identify(pop, "popout").catch(() => lifecycle.push({ at: Date.now(), frame: "popout", event: "identity unavailable" }))
-  })
-  session.on("Target.targetDestroyed", ({ targetId }) => {
-    const frame = targets.get(targetId)
-    if (frame) lifecycle.push({ at: Date.now(), frame, event: "targetDestroyed" })
-  })
-  await session.send("Target.setDiscoverTargets", { discover: true })
-  const clock = await page.context().newCDPSession(page)
-  await clock.send("Performance.enable")
-  const sites = frameSites()
-  const sync = new Map<string, number>()
-  const stamps = new Map<string, number>()
-  type Point = { lineNumber: number; columnNumber: number; functionName: string; url: string }
-  type Entry = { ts: number; name: string; args: { frame?: string; data?: { frame?: string; id?: number; stackTrace?: Point[] } } }
-  const events: { us: number; frame: string; id: number; event: string; issuer?: string; line?: number; column?: number }[] = []
-  let withoutFrame = 0
-  session.on("Tracing.dataCollected", ({ value }) => {
-    for (const { ts, name, args } of value as Entry[]) {
-      if (name === "tc819-start" || name === "tc819-end") stamps.set(name, ts)
-      if (!["RequestAnimationFrame", "FireAnimationFrame", "CancelAnimationFrame", "FrameDeletedInBrowser"].includes(name)) continue
-      const data = args?.data
-      const frame = frames.get(data?.frame ?? args?.frame ?? "") ?? "unknown"
-      if (frame === "unknown") withoutFrame++
-      const event = { us: ts, frame, id: data?.id ?? -1, event: name }
-      if (name !== "RequestAnimationFrame") {
-        events.push(event)
-        continue
-      }
-      const top = data?.stackTrace?.[0]
-      const site = top && sites.find(s => Math.abs(s.line - top.lineNumber) <= 5 && Math.abs(s.column - top.columnNumber) <= 2)
-      const fromPlugin = top?.url?.includes("taskchute-plus")
-      const method = top?.functionName?.split(".").at(-1)
-      const match = site && (fromPlugin || method === site.issuer.split(".")[1] ||
-        (site.issuer === "adapter.fit" && method === "schedulePostLayoutFit"))
-      if (top && (match || (fromPlugin && ["refresh", "addRefreshCallback", "schedulePostLayoutFit"].includes(method ?? "")))) {
-        events.push({ ...event, issuer: match ? site.issuer : "plugin.unresolved", line: top.lineNumber, column: top.columnNumber })
-      } else events.push({ ...event, issuer: top ? "other" : "missing" })
-    }
-  })
-  const bounds: { offset: number; latency: number }[] = []
-  const anchor = async (name: string) => {
-    const start = Date.now()
-    const { metrics } = await clock.send("Performance.getMetrics")
-    const end = Date.now()
-    const timestamp = metrics.find(m => m.name === "Timestamp")
-    if (timestamp) bounds.push({ offset: (start + end) / 2 - timestamp.value * 1000, latency: end - start })
-    sync.set(name, await page.evaluate(label => performance.timeOrigin + performance.mark(label).startTime, name))
-  }
-  await session.send("Tracing.start", {
-    categories: "-*,devtools.timeline,disabled-by-default-devtools.timeline,disabled-by-default-devtools.timeline.stack,blink.user_timing",
-    transferMode: "ReportEvents",
-  })
-  await anchor("tc819-start")
-  return async () => {
-    await anchor("tc819-end")
-    const done = new Promise<boolean>(resolve => session.once("Tracing.tracingComplete", e => resolve(e.dataLossOccurred)))
-    await session.send("Tracing.end")
-    const lost = await done
-    await session.detach()
-    await clock.detach()
-    const offsets = [...stamps].map(([name, us]) => sync.get(name)! - us / 1000)
-    const offset = offsets[0] ?? bounds[0]?.offset
-    const key = (e: (typeof events)[number]) => e.frame + "/" + e.id
-    const requested = events.filter(e => e.event === "RequestAnimationFrame")
-    const tracked = new Set(requested.filter(e => e.issuer !== "other" && e.issuer !== "missing").map(key))
-    const timeline = events.filter(e => tracked.has(key(e)) || (e.event === "FrameDeletedInBrowser" && e.frame !== "unknown"))
-      .sort((a, b) => a.us - b.us).map(e => ({ ...e, at: offset !== undefined ? Math.round(e.us / 1000 + offset) : null }))
-    const report = {
-      sites, offsets, bounds, anchors: Object.fromEntries(sync), lost, lifecycle, withoutFrame, totalRequests: requested.length,
-      noStack: requested.filter(e => e.issuer === "missing").length, timeline,
-    }
-    writeFileSync(prefix + "-frames.json", JSON.stringify(report, null, 2))
-    return report
-  }
-}
-
-for (const route of ["center", "right", "hidden"]) test("main terminal via tab menu " + route, async ({ obsidian: { page }, home }) => {
-  const prefix = "evidence/main-" + route
+for (const route of routes) test("Bot terminal first display " + route, async ({ obsidian: { page }, home }) => {
+  const prefix = process.env.PROOF + "/" + process.env.EDITION + "-" + route
+  const oldFailure = !fixed && route === "popout"
+  const fromPop = ["popout", "central", "fresh"].includes(route)
   const log = (step: string, data: object) =>
     appendFileSync(prefix + ".jsonl", JSON.stringify({ step, at: Date.now(), ...data }) + "\n")
   test.setTimeout(100_000)
   const gently = expect.configure({ soft: true })
   if (!home) throw Error("Missing isolated home")
-  writeFileSync(home + "/.bash_profile", "PS1='Sample $ '\n")
-  copyFileSync(".github/tc-819-proof.popout.py", home + "/probe.py")
+  writeFileSync(home + "/.bash_profile", "case $- in *i*) echo $$ >> ~/starts;; esac\nPS1='Sample $ '\n")
+  copyFileSync(process.env.PROOF + "/../.github/tc-819-proof.popout.py", home + "/probe.py")
   const file = home + "/probe.jsonl"
   const sample = () => {
     const last = existsSync(file) && readFileSync(file, "utf8").split("\n").at(-2)
@@ -131,18 +29,20 @@ for (const route of ["center", "right", "hidden"]) test("main terminal via tab m
   const agent = writeFakeAgent(home)
   await enableAiTasks(page, agent.cli)
   await makeBot(page)
-  await page.setViewportSize({ width: 1920, height: 900 })
+  await page.setViewportSize({ width: route === "central" ? 3200 : 1920, height: 900 })
   const right = page.locator(".mod-right-split .ai-chat")
-  await page.evaluate(async () => {
-    const ws = window.app.workspace as unknown as {
-      getRightLeaf(split: boolean): { setViewState(state: object): Promise<void> }
-      revealLeaf(leaf: object): Promise<void>
-    }
-    const leaf = ws.getRightLeaf(false)
-    await leaf.setViewState({ type: "taskchute-ai-chat", active: true })
-    await ws.revealLeaf(leaf)
-  })
-  await expect(right).toBeVisible()
+  if (route !== "fresh") {
+    await page.evaluate(async () => {
+      const ws = window.app.workspace as unknown as {
+        getRightLeaf(split: boolean): { setViewState(state: object): Promise<void> }
+        revealLeaf(leaf: object): Promise<void>
+      }
+      const leaf = ws.getRightLeaf(false)
+      await leaf.setViewState({ type: "taskchute-ai-chat", active: true })
+      await ws.revealLeaf(leaf)
+    })
+    await expect(right).toBeVisible()
+  }
   const resize = async (width: number) => {
     await page.evaluate(size => {
       const ws = window.app.workspace as unknown as { rightSplit: { setSize(px: number): void } }
@@ -150,23 +50,103 @@ for (const route of ["center", "right", "hidden"]) test("main terminal via tab m
     }, width)
     await expect(right).toHaveCSS("width", width + "px")
   }
-  await resize(360)
+  if (route !== "fresh") await resize(360)
   const bot = botView(page).locator(".ai-chat")
-  await expect(bot).toBeVisible()
-  log("opened in main", { rightVisible: await right.isVisible() })
-  await bot.getByRole("button", { name: "New chat or terminal" }).click()
-  await page.locator(".menu .menu-item", { hasText: "New terminal" }).click()
+  const owner = (p: Page) => botView(p).locator("[data-bot].is-shown").first().getAttribute("data-bot")
+  const botId = await owner(page)
+  expect(botId).toBeTruthy()
+  const runs = () => page.evaluate(pluginId => {
+    type Run = { id: string; host: string; mode: string; status: string; terminalSessionId: string; terminalBotId: string }
+    const plugin = window.app.plugins.plugins[pluginId] as { aiTaskManager: { getRuns(): Run[] } }
+    return plugin.aiTaskManager.getRuns().filter(r => r.host === "shell")
+      .map(r => ({ id: r.id, session: r.terminalSessionId, bot: r.terminalBotId, mode: r.mode, status: r.status }))
+  }, PLUGIN_ID)
+  const header = page.locator(".workspace-tab-header", { hasText: "Command center" })
+  if (route === "central") {
+    await header.click({ button: "right" })
+    await page.locator(".menu .menu-item", { hasText: /Split right/i }).first().click()
+    await expect(botView(page).locator("[data-bot].is-shown")).toHaveCount(2)
+  }
+  const move = async () => {
+    await header.last().click({ button: "right" })
+    const item = page.locator(".menu:visible .menu-item:visible", { hasText: /\bmove\b.*\bnew window/i }).first()
+    const [pop] = await Promise.all([page.context().waitForEvent("page", { timeout: 15000 }), item.click()])
+    await expect(botView(pop).locator(".ai-chat")).toBeVisible()
+    log("moved via tab menu", { botId: await owner(pop), centers: await botView(page).count() })
+    expect(await owner(pop)).toBe(botId)
+    await expect(botView(page)).toHaveCount(route === "central" ? 1 : 0)
+    return pop
+  }
+  let pop = fromPop ? await move() : null
+  const source = pop ?? page
+  if (pop) {
+    await pop.bringToFront()
+    await pop.setViewportSize({ width: 1440, height: 900 })
+  }
+  const sourceChat = botView(source).locator(".ai-chat")
   const shell = (root: Locator) => root.locator(".ai-chat__terminal:not(.is-hidden)")
-  const origin = shell(bot)
+  const observe = async (step: string) => {
+    const live = pop && !pop.isClosed() ? pop : null
+    const notices = /Opened the bot terminal in the main window|No safe place to show this terminal/i
+    const seen = async (p: Page) => p.locator(".notice", { hasText: notices }).allTextContents()
+    const data = { runs: await runs(), main: await shell(bot).count(), side: await shell(right).count(),
+      separate: live ? await shell(botView(live)).count() : 0, notices: [...await seen(page), ...(live ? await seen(live) : [])] }
+    log(step, data)
+    return data
+  }
+  const checkOpening = async (where: "main" | "side" | "separate", step: string) => {
+    const pane = where === "side" ? shell(right) : where === "main" ? shell(bot) : shell(botView(pop!))
+    const visible = await pane.waitFor({ state: "visible", timeout: 2500 }).then(() => true, () => false)
+    const current = await observe(step)
+    await page.screenshot({ path: prefix + "-" + step + "-main.png" })
+    if (pop) await pop.screenshot({ path: prefix + "-" + step + "-pop.png" })
+    expect(visible).toBe(true)
+    expect.soft(current).toMatchObject({ main: +(where === "main"), side: +(where === "side"), separate: +(where === "separate") })
+    if (pop && fixed) expect.soft(current.notices.join(" ")).toContain("Opened the bot terminal in the main window")
+    if (where === "main") expect.soft(await owner(page)).toBe(botId)
+    return pane
+  }
+  expect(await runs()).toHaveLength(0)
+  await sourceChat.getByRole("button", { name: "New chat or terminal" }).click()
+  const choice = source.locator(".menu .menu-item", { hasText: "New terminal" })
+  await choice.hover()
+  await source.screenshot({ path: prefix + "-plus.png" })
+  log("choose new terminal", { botId, pop: !!pop, rightVisible: await right.isVisible() })
+  const video = fixed && route === "popout" && process.env.PROOF_VIDEO === "1"
+    ? spawn("ffmpeg", ["-loglevel", "error", "-f", "x11grab", "-draw_mouse", "1",
+      "-framerate", "10", "-video_size", "1920x1080", "-i", process.env.DISPLAY + "+0,0",
+      "-c:v", "libx264", "-preset", "ultrafast", "-crf", "14", "-pix_fmt", "yuv420p", prefix + ".mp4"],
+      { stdio: ["pipe", "ignore", "inherit"] }) : null
+  const recorded = video && once(video, "close")
+  let origin: Locator
+  try {
+    if (video) await page.waitForTimeout(800)
+    await choice.click()
+    origin = await checkOpening(!fromPop || route === "central" ? "main" : fixed ? "side" : "separate", "created")
+    if (video) await page.waitForTimeout(1600)
+  } finally {
+    if (video) {
+      video.stdin.end("q")
+      await recorded
+    }
+  }
   await expect(origin.locator(".xterm-rows")).toContainText("Sample $", { timeout: 20000 })
-  const id = await bot.locator(".ai-chat__tab.is-active").getAttribute("data-chat")
-  expect(id).toBeTruthy()
+  const [run] = await runs()
+  const id = run.id
+  const checkRun = async (step: string) => {
+    const current = await runs()
+    log(step, { runs: current })
+    expect.soft(current).toEqual([{ id, session: id, bot: botId, mode: "terminal", status: "running" }])
+  }
+  await checkRun("first run")
   const tab = right.locator('.ai-chat__open-tab[data-tab="' + id + '"]')
   await expect(tab).toHaveCount(1)
+  if (route === "fresh") await resize(360)
+  await origin.page().bringToFront()
   await origin.locator(".xterm-screen").click()
   const originalNode = await origin.elementHandle()
-  await page.keyboard.type("saved=$$; python3 ~/probe.py $$\n")
-  await expect.poll(sample).toBeTruthy()
+  await origin.page().keyboard.type("saved=$$; python3 ~/probe.py $$\n")
+  await expect.poll(sample, { timeout: 10000 }).toBeTruthy()
   const shellPid = sample().shellPid
   log("started", { id, shellPid })
   const snapshot = async (pane: Locator, step: string, png = false) => {
@@ -214,9 +194,12 @@ for (const route of ["center", "right", "hidden"]) test("main terminal via tab m
     }
     const last = await snapshot(pane, name + "-idle", true)
     const expected = [1, 2, 3, 4].map(n => name + "-" + n)
-    for (const source of [Object.keys(last.emitted), last.manager, last.buffer, last.drawn]) {
+    for (const source of [Object.keys(last.emitted), last.manager, last.buffer]) {
       expect.soft(source, name + " before click").toEqual(expect.arrayContaining(expected))
     }
+    if (oldFailure && name !== "FIRST") {
+      expect.soft(last.drawn.filter((mark: string) => mark.startsWith(name + "-"))).toHaveLength(0)
+    } else expect.soft(last.drawn).toEqual(expect.arrayContaining(expected))
     return last
   }
   const click = async (pane: Locator, name: string) => {
@@ -227,140 +210,115 @@ for (const route of ["center", "right", "hidden"]) test("main terminal via tab m
   await press(origin, "a")
   const first = await burst(origin, "FIRST")
   expect.soft(first.drawn).toContain("ORIGIN-147")
-  const onRight = route === "right"
-  if (onRight) {
-    await tab.getByRole("tab").click()
-    await expect(shell(right)).toBeVisible()
-    await expect(origin).toHaveCount(0)
-  } else if (route === "hidden") {
-    await bot.getByRole("button", { name: "New chat or terminal" }).click()
-    await page.locator(".menu .menu-item", { hasText: "Claude" }).click()
-    await expect(bot.locator(".ai-chat__terminal.is-hidden")).toHaveCount(1)
+  if (route === "restore") {
+    await page.evaluate(() => (window.app.workspace as unknown as { saveLayout(): Promise<void> }).saveLayout())
+    await page.waitForTimeout(1000)
+    await page.addInitScript(() => document.addEventListener("focusin", event => {
+      if ((event.target as Element)?.closest?.(".xterm")) performance.mark("focus819")
+    }, true))
+    await page.reload()
+    await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
+    await enableAiTasks(page, agent.cli)
+    await expect(tab).toBeVisible({ timeout: 20000 })
+    const restored = botView(page).locator('.ai-chat__tab[data-chat="' + id + '"]')
+    await expect(restored).toHaveCount(1)
+    await checkRun("real reload")
+    const focus = await page.evaluate(() => performance.getEntriesByName("focus819").length)
+    const screens = await page.locator(".ai-chat__terminal").count()
+    log("before first selection", { focus, screens, probe: sample() })
+    expect.soft({ focus, screens }).toEqual({ focus: 0, screens: 0 })
+    await page.screenshot({ path: prefix + "-reload.png" })
+    await resize(360)
+    pop = await move()
+    await pop.bringToFront()
+    await pop.setViewportSize({ width: 1440, height: 900 })
+    const existing = botView(pop).locator('.ai-chat__tab[data-chat="' + id + '"]')
+    await expect(existing).toHaveCount(1)
+    log("select restored tab", { id })
+    await existing.getByRole("tab").click()
+    await checkOpening("side", "restored")
+    await checkRun("after first selection")
   }
-  const header = onRight
-    ? page.locator(".mod-right-split .workspace-tabs:has(.ai-chat:visible) .workspace-tab-header.is-active")
-    : page.locator(".workspace-tab-header", { hasText: "Command center" })
-  log("before move", { id, shellPid, headers: await header.count(), center: await origin.isVisible(),
-    hidden: await bot.locator(".ai-chat__terminal.is-hidden").count(), right: await shell(right).isVisible() })
-  await expect(header).toHaveCount(1)
-  await header.click({ button: "right" })
-  const menu = page.locator(".menu:visible").last()
-  const shown = await menu.waitFor({ state: "visible", timeout: 2000 }).then(() => true, () => false)
-  const moveLabel = /\bmove\b.*\bnew window/i
-  let move = menu.locator(".menu-item:visible", { hasText: moveLabel }).first()
-  const offered = await move.isVisible()
-  log("menu", { shown, offered, disabled: offered && await move.evaluate(el => el.matches(".is-disabled,[aria-disabled=true]")) })
-  if (shown) await menu.screenshot({ path: prefix + "-menu.png" })
-  const palette = async (query: string, title: RegExp) => {
-    await page.keyboard.press("Control+p")
-    const prompt = page.locator(".prompt-input:visible")
-    await prompt.fill(query, { timeout: 3500 })
-    const item = page.locator(".suggestion-item:visible", { hasText: title }).first()
-    const found = await item.waitFor({ state: "visible", timeout: 3500 }).then(() => true, () => false)
-    log("palette", { query, found })
-    expect(found).toBe(true)
-    return item
+  if (route === "move") {
+    pop = await move()
+    await expect(shell(botView(pop))).toBeVisible()
   }
-  if (!offered) {
-    if (shown) await page.keyboard.press("Escape")
-    log("look for move in palette", {})
-    move = await palette("move to new window", moveLabel)
-    await move.screenshot({ path: prefix + "-command.png" })
-  }
-  const finish = await observeFrames(page, prefix)
-  try {
-    const opened = page.context().waitForEvent("page", { timeout: 12000 }).catch(() => null)
-    log("move command", { via: offered ? "tab menu" : "command palette" })
-    await move.click({ timeout: 4000 })
-    const pop = await opened
-    if (!pop) throw Error("No separate window detected")
-    log("window opened", {})
-
-    // Wait only for the transferred view and a hit-testable window close button.
-    // No frame, screenshot, focus change or terminal selection before closing.
-    const atMove = await pop.waitForFunction(({ runId, rightSide }) => {
-      const chat = document.querySelector(rightSide ? ".ai-chat:not(.is-only-chat)" : ".bot-view .ai-chat")
-      const button = Array.from(document.querySelectorAll(".titlebar-button.mod-close"))
-        .find(el => el.getBoundingClientRect().width > 0)
-      if (!chat || !button) return null
-      const box = button.getBoundingClientRect()
-      const x = box.left + box.width / 2
-      const y = box.top + box.height / 2
-      if (!button.contains(document.elementFromPoint(x, y))) return null
-      const terminal = chat.querySelector(".ai-chat__terminal")
-      const tabs = Array.from(chat.querySelectorAll("[data-tab], [data-chat]"))
-      const same = tabs.find(el => (el.getAttribute("data-tab") ?? el.getAttribute("data-chat")) === runId)
-      return { atWindow: Date.now(), x, y, rightSide, sameTab: !!same, active: same?.classList.contains("is-active"),
-        terminal: !!terminal, hidden: terminal?.classList.contains("is-hidden"), visible: !!terminal?.getClientRects().length,
-        history: terminal?.querySelector(".xterm-rows")?.textContent?.includes("ORIGIN-147") }
-    }, { runId: id, rightSide: onRight }, { polling: 5, timeout: 8000 }).catch(async error => {
-      log("transfer or titlebar not confirmed", { closed: pop.isClosed(), ...await pop.evaluate(() => ({
-        bot: !!document.querySelector(".bot-view"), right: !!document.querySelector(".ai-chat:not(.is-only-chat)"),
-        terminal: !!document.querySelector(".ai-chat__terminal"), titlebar: !!document.querySelector(".titlebar-button.mod-close"),
-      })).catch(() => ({})) })
-      throw error
-    })
-    const location = (await atMove.jsonValue())!
-    const closed = pop.waitForEvent("close", { timeout: 12000 }).catch(() => null)
-    log("before titlebar click", location)
-    await pop.mouse.click(location.x, location.y)
+  if (pop) {
+    await pop.bringToFront()
+    const closed = pop.waitForEvent("close", { timeout: 12000 })
+    log("titlebar close", { id, displayedInPop: await shell(botView(pop)).isVisible() })
+    await pop.locator(".titlebar-button.mod-close:visible").first().click()
     await closed
-    log("titlebar click", { closed: pop.isClosed() })
     expect(pop.isClosed()).toBe(true)
-    log("main after close", { centerViews: await botView(page).count(), rightViews: await right.count() })
-    expect.soft(location.terminal, "terminal transferred with the requested view").toBe(true)
-    expect.soft(location.hidden).toBe(route === "hidden")
     await page.bringToFront()
-    if (onRight && !await right.isVisible()) {
-      log("reopen right via palette", {})
-      const open = await palette("Open AI chats", /Open AI chats/i)
-      await open.click()
-    }
-    await expect(right).toBeVisible()
-    if (onRight) await resize(360)
-    await expect(tab).toHaveCount(1)
-    log("before selection", { id, closed: pop.isClosed(), rightVisible: await right.isVisible(), alreadyShown: await shell(right).isVisible() })
-    await tab.getByRole("tab").click()
-    const moved = shell(right)
-    await expect(moved).toBeVisible()
-    await expect(tab).toHaveClass(/is-active/)
-    const sameNode = await moved.evaluate((el, first) => first === el, originalNode).catch(() => null)
-    log("selected run", { id: await tab.getAttribute("data-tab"), sameNode })
-    await page.waitForTimeout(750)
-    const selected = await snapshot(moved, "selected", true)
-    expect.soft(selected.drawn).toContain("ORIGIN-147")
-    const narrow = await burst(moved, "MOVED")
-    await page.waitForTimeout(900)
-    await press(moved, "ab")
-    const received = await snapshot(moved, "received", true)
-    expect.soft(received.drawn).toContain("RECEIVED-258")
-    log("before resize", {})
-    await resize(540)
-    await gently.poll(() => sample().cols, { timeout: 4000 }).toBeGreaterThan(narrow.cols)
-    const wide = await burst(moved, "WIDE")
-    expect.soft(wide.grid).toBeGreaterThan(narrow.grid)
-    expect.soft(wide.cols).toBeGreaterThan(narrow.cols)
-    await page.waitForTimeout(900)
-    await press(moved, "abc")
-    const resized = await snapshot(moved, "resized", true)
-    expect.soft(resized.drawn).toContain("RESIZED-369")
-    await page.keyboard.type("q")
-    await page.waitForTimeout(500)
-    await page.keyboard.type('test "$saved" = "$$" && echo SAME_$((400+19)) | tee ~/alive\n')
-    await page.waitForTimeout(3000)
-    const alive = existsSync(home + "/alive") && readFileSync(home + "/alive", "utf8").trim() === "SAME_419"
-    const final = await snapshot(moved, "shell-idle", true)
-    log("before terminal click", {})
-    const after = await click(moved, "shell")
-    log("end", { alive, ai: agent.starts().length })
-    for (const source of [final.manager, final.buffer, final.drawn]) {
-      expect.soft(source).toEqual(expect.arrayContaining(["ORIGIN-147", "RECEIVED-258", "RESIZED-369", "SAME_419"]))
-    }
-    expect.soft(after.drawn).toContain("SAME_419")
-    expect.soft(after).toMatchObject({ keys: "abc", answers: 3 })
-    expect({ alive, ai: agent.starts().length }).toEqual({ alive: true, ai: 0 })
-  } finally {
-    const post = await finish()
-    log("trace", { lost: post.lost, lifecycle: post.lifecycle })
+    await observe("after titlebar close")
   }
+  await expect(right).toBeVisible()
+  await expect(tab).toHaveCount(1)
+  await checkRun("before continuation")
+  const moved = shell(right)
+  const continuing = await moved.isVisible() && await tab.evaluate(el => el.classList.contains("is-active"))
+  log("right continuation", { id, continuing, clickTab: !continuing })
+  if (!continuing) await tab.getByRole("tab").click()
+  await expect(moved).toBeVisible()
+  await expect(tab).toHaveClass(/is-active/)
+  const sameNode = await moved.evaluate((el, first) => first === el, originalNode).catch(() => null)
+  log("selected run", { id: await tab.getAttribute("data-tab"), sameNode })
+  await page.waitForTimeout(750)
+  const selected = await snapshot(moved, "selected", true)
+  expect.soft(selected.drawn).toContain("ORIGIN-147")
+  const narrow = await burst(moved, "MOVED")
+  await page.waitForTimeout(900)
+  if (!narrow.focused) {
+    log("activate right tab for keyboard after idle evidence", {})
+    await tab.getByRole("tab").click()
+  }
+  await expect(moved.locator("textarea:focus")).toHaveCount(1)
+  await press(moved, "ab")
+  const received = await snapshot(moved, "received", true)
+  expect.soft(received.drawn.includes("RECEIVED-258")).toBe(!oldFailure)
+  log("before resize", {})
+  await resize(540)
+  await gently.poll(() => sample().cols, { timeout: 4000 }).toBeGreaterThan(narrow.cols)
+  const wide = await burst(moved, "WIDE")
+  expect.soft(wide.grid).toBeGreaterThan(narrow.grid)
+  expect.soft(wide.cols).toBeGreaterThan(narrow.cols)
+  await page.waitForTimeout(900)
+  await press(moved, "abc")
+  const resized = await snapshot(moved, "resized", true)
+  expect.soft(resized.drawn.includes("RESIZED-369")).toBe(!oldFailure)
+  await page.keyboard.type("q")
+  await page.waitForTimeout(500)
+  await page.keyboard.type('test "$saved" = "$$" && echo SAME_$((400+19)) | tee ~/alive\n')
+  await page.waitForTimeout(3000)
+  const alive = existsSync(home + "/alive") && readFileSync(home + "/alive", "utf8").trim() === "SAME_419"
+  const final = await snapshot(moved, "shell-idle", true)
+  log("before terminal click", {})
+  const after = await click(moved, "shell")
+  log("end", { alive, ai: agent.starts().length })
+  const critical = ["ORIGIN-147", "RECEIVED-258", "RESIZED-369", "SAME_419"]
+  for (const source of [final.manager, final.buffer, after.drawn]) {
+    expect.soft(source).toEqual(expect.arrayContaining(critical))
+  }
+  expect.soft(final.drawn.includes("SAME_419")).toBe(!oldFailure)
+  if (!oldFailure) expect.soft(final.drawn).toEqual(expect.arrayContaining(critical))
+  expect.soft(after).toMatchObject({ keys: "abc", answers: 3 })
+  await checkRun("still running after window transfer")
+  const starts = readFileSync(home + "/starts", "utf8").trim().split("\n")
+  log("verdict", { starts, shellPid, alive, oldFailure, finalVisible: final.drawn.includes("SAME_419"),
+    moved: narrow.drawn.filter((mark: string) => mark.startsWith("MOVED-")).length,
+    wide: wide.drawn.filter((mark: string) => mark.startsWith("WIDE-")).length })
+  expect.soft(starts).toEqual([String(shellPid)])
+  expect.soft({ alive, ai: agent.starts().length }).toEqual({ alive: true, ai: 0 })
+  await page.keyboard.type("sleep 60\n")
+  await expect(tab).toContainText("sleep", { timeout: 15000 })
+  await tab.hover()
+  await tab.locator(".ai-chat__open-tab-close").click()
+  const stop = page.locator(".taskchute-confirm-modal").getByRole("button", { name: "Stop and close" })
+  await expect(stop).toBeVisible()
+  await page.screenshot({ path: prefix + "-stop.png" })
+  await stop.click()
+  await expect(tab).toHaveCount(0, { timeout: 15000 })
+  await expect.poll(async () => (await runs()).filter(r => r.status === "running" || r.status === "stopping")).toHaveLength(0)
+  await observe("terminal tab closed")
 })

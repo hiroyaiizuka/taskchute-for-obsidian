@@ -16,22 +16,56 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
-      - name: Extract the original control product
+      - name: Restore both pinned product trees
         run: |
           set -euo pipefail
           test "$(uname -sm)" = "Linux x86_64"
           product=02e272c226af98e8064ec16ed83954a3a5bbdd69
-          test "$(git rev-parse HEAD~1)" = 7c9c94ed91a551dfc4f1ed27ed4014abfa5ffde2
-          test "$(git rev-parse HEAD~7)" = "$product"
+          prior=fbea16322cb64eb1a4254b8911c75d5db7773b6d
+          base=d5e88a5292e8c309469d01e99c78e57ac353bebc
+          git merge-base --is-ancestor "$prior" HEAD
+          test "$(git rev-parse "$prior~7")" = "$product"
+          test "$(git rev-parse "$product~5")" = "$base"
           git diff --exit-code "$product" HEAD -- . ':!.github/workflows/tc-819-proof.yml' ':!.github/tc-819-proof.*'
-          mkdir -p evidence tmp/before
-          git archive "$product" | tar -x -C tmp/before
-          echo "before $product" >> evidence/revisions.txt
-          git rev-parse HEAD >> evidence/revisions.txt
+          mkdir -p evidence tmp/{before,after}
+          printf '%s\n' "$base" "$product" "$prior" "$(git rev-parse HEAD)" > evidence/revisions.txt
+          restore() (
+            edition=$1
+            revision=$2
+            tree=$3
+            patch=".github/tc-819-proof.$edition.patch"
+            export GIT_INDEX_FILE="$RUNNER_TEMP/tc819-$edition.index"
+            git read-tree "$product"
+            git apply --cached --check "$patch"
+            git apply --cached "$patch"
+            test "$(git write-tree)" = "$tree"
+            git diff --cached --name-only "$product" > "evidence/$edition-paths.txt"
+            diff -u "tmp/$edition.paths" "evidence/$edition-paths.txt"
+            git archive "$tree" | tar -x -C "tmp/$edition"
+            cmp package-lock.json "tmp/$edition/package-lock.json"
+            echo "$edition $revision $tree" >> evidence/revisions.txt
+          )
+          printf '%s\n' src/features/ai-task/chat/openChatTabs.ts \
+            src/features/ai-task/ui/chat/ChatView.ts \
+            src/i18n/locales/en.ts \
+            src/i18n/locales/ja.ts \
+            tests/features/ai-task/bot-draft-ownership.test.ts \
+            tests/features/ai-task/bot-empty-choice.test.ts \
+            tests/features/ai-task/chat/openChatTabs.test.ts > tmp/before.paths
+          printf '%s\n' src/features/ai-task/chat/openChatTabs.ts \
+            src/features/ai-task/ui/chat/ChatView.ts \
+            src/i18n/locales/en.ts \
+            src/i18n/locales/ja.ts \
+            tests/features/ai-task/bot-draft-ownership.test.ts \
+            tests/features/ai-task/bot-empty-choice.test.ts \
+            tests/features/ai-task/bot-terminal.test.ts \
+            tests/features/ai-task/chat/openChatTabs.test.ts > tmp/after.paths
+          restore before f02bd3c14fb122e323cf7b2a42910f1221da0459 65ea1dcf2b139a8749cbc02a004ccb632cf11238
+          restore after 3f51660202c6a94fce650f9a0b4df1f959782e85 d276dbdba50fdb79e412ef1a5cc3b415dc7298cb
           npm ci
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
-      - name: Measure main-created terminals after immediate popout closure
+      - name: Compare initial display in the main window and the popout
         run: |
           env -i PATH="$PATH" CI=true LANG=C.UTF-8 TZ=Asia/Tokyo SHELL=/bin/bash \
             HOME="$(mktemp -d)" nice -n 15 bash .github/tc-819-proof.sh "$HOME"

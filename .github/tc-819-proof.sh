@@ -1,10 +1,29 @@
 set -euo pipefail
 export USERPROFILE="$HOME"
 node -e 'const h = require("os").homedir(); if (h !== process.env.HOME || h === process.argv[1]) process.exit(1)' "$1"
-ln -s "$PWD/node_modules" tmp/before/node_modules
-(cd tmp/before && npm run build)
-sha256sum tmp/before/main.js > evidence/builds.txt
-grep -q '^60bae3546cf5905b6d76aa834ff61f71f022a971e98eaa92f139fd6a7f041109 ' evidence/builds.txt
+result=0
+for edition in before after; do
+  ln -s "$PWD/node_modules" "tmp/$edition/node_modules"
+  (cd "tmp/$edition" && npm run build)
+  sha256sum "tmp/$edition/main.js" >> evidence/builds.txt
+done
+export PROOF="$PWD/evidence"
+area=tests/features/ai-task
+paths=("$area/bot-terminal.test.ts")
+for edition in before after; do
+  unit=(npm --prefix "tmp/$edition" run --silent test:unit -- --runInBand --runTestsByPath "${paths[@]}")
+  cases="$("${unit[@]}" --listTests)"
+  echo "$cases" | tee -a evidence/cases.txt
+  test "$(grep -c '^/' <<< "$cases")" -eq 1
+  for path in "${paths[@]}"; do
+    grep -Fxq "$PWD/tmp/$edition/$path" <<< "$cases"
+  done
+  echo "$edition unit" >> evidence/checks.txt
+  "${unit[@]}" --verbose > "tmp/$edition-jest.txt" 2>&1 || result=1
+  grep -E '^(Tests:|Test Suites:|PASS |FAIL | +[✓✕] )' "tmp/$edition-jest.txt" >> evidence/checks.txt || result=1
+  grep -Eq '^Tests: +[1-9][0-9]* passed, [1-9][0-9]* total' "tmp/$edition-jest.txt" || result=1
+done
+
 # Use the repository installer and add the mock keychain before the first launch.
 node_modules/.bin/esbuild tests/e2e/obsidian/locate.ts --bundle --platform=node --outfile=tmp/locate.cjs
 node -e 'require("./tmp/locate.cjs").locateObsidian().then(x => require("fs").writeFileSync("tmp/obsidian.json", JSON.stringify(x)))'
@@ -13,19 +32,31 @@ export TC819_LIB="$(node -p 'require("./tmp/obsidian.json").ldLibraryPath')"
 export TASKCHUTE_E2E_OBSIDIAN_PATH="$PWD/tmp/obsidian"
 printf '%s\n' '#!/bin/bash' 'export LD_LIBRARY_PATH="$TC819_LIB"' 'exec "$TC819_APP" --use-mock-keychain "$@"' > "$TASKCHUTE_E2E_OBSIDIAN_PATH"
 chmod +x "$TASKCHUTE_E2E_OBSIDIAN_PATH"
-cp .github/tc-819-proof.popout.spec.ts tests/e2e/specs/bots/
-spec=specs/bots/tc-819-proof.popout.spec.ts
-export EDITION=before TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/before"
-cmd=(npm run test:e2e -- "$spec" --reporter=list)
-list="$("${cmd[@]}" --list)"
-echo "$list" | tee evidence/cases.txt
-grep -Fxq "Total: 3 tests in 1 file" <<< "$list"
-for route in center right hidden; do
-  grep -Eq "bots/tc-819-proof[.]popout[.]spec[.]ts:[0-9]+:[0-9]+ › main terminal via tab menu ${route}$" <<< "$list"
+if command -v ffmpeg >/dev/null; then export PROOF_VIDEO=1; fi
+for EDITION in before after; do
+  export EDITION TASKCHUTE_E2E_PLUGIN_DIR="$PWD/tmp/$EDITION"
+  cp .github/tc-819-proof.popout.spec.ts "tmp/$EDITION/tests/e2e/specs/bots/"
+  routes=(popout same)
+  if test "$EDITION" = after; then routes+=(central move restore fresh); fi
+  count=${#routes[@]}
+  cmd=(npm --prefix "tmp/$EDITION" run test:e2e -- specs/bots/tc-819-proof.popout.spec.ts --reporter=list)
+  list="$("${cmd[@]}" --list)"
+  echo "$EDITION" | tee -a evidence/cases.txt evidence/checks.txt
+  echo "$list" | tee -a evidence/cases.txt
+  grep -Fxq "Total: $count tests in 1 file" <<< "$list"
+  for route in "${routes[@]}"; do
+    grep -Eq "bots/tc-819-proof[.]popout[.]spec[.]ts:[0-9]+:[0-9]+ › Bot terminal first display ${route}$" <<< "$list"
+  done
+  status=0
+  xvfb-run -a -s "-screen 0 3360x1080x24" "${cmd[@]}" --workers=1 --retries=0 > "tmp/$EDITION.txt" 2>&1 || status=$?
+  echo "$EDITION exit=$status (before popout asserts the old display failure)" >> evidence/checks.txt
+  grep -E '^  (✓|✘|[0-9]+ (passed|failed|skipped|did not run))' "tmp/$EDITION.txt" >> evidence/checks.txt || result=1
+  grep -E '(^    (Error: (expect|locator|page)|Test timeout|TimeoutError: locator)|^    (Expected: (true|false|[0-9])|Received: (true|false|[0-9]))|^ +> [0-9]+ )' "tmp/$EDITION.txt" | cut -c1-140 >> evidence/checks.txt || true
+  test "$status" = 0 || result=1
+  grep -q "^  $count passed" "tmp/$EDITION.txt" || result=1
 done
-status=0
-xvfb-run -a -s "-screen 0 1920x1080x24" "${cmd[@]}" --workers=1 --retries=0 > tmp/before.txt 2>&1 || status=$?
-echo "before exit=$status" > evidence/checks.txt
-grep -Eo '^  [0-9]+ (passed|failed|skipped|did not run)' tmp/before.txt | tee -a evidence/checks.txt
-grep -Eo 'main terminal via tab menu (center|right|hidden)|tc-819-proof[.]popout[.]spec[.]ts:[0-9]+:[0-9]+' tmp/before.txt >> evidence/checks.txt || true
-test "$status" = 0 && grep -q '^  3 passed' tmp/before.txt
+if test -s evidence/after-popout.mp4; then
+  frames=$(ffprobe -v error -show_entries stream=nb_frames -of csv=p=0 evidence/after-popout.mp4)
+  ffmpeg -loglevel error -i evidence/after-popout.mp4 -vf "select='eq(n,0)+eq(n,$((frames/2)))+eq(n,$((frames-1)))'" -vsync 0 evidence/frame-%d.png
+fi
+exit "$result"
