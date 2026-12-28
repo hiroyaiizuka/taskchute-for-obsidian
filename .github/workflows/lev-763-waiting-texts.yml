@@ -1,0 +1,123 @@
+name: LEV-763 waiting texts
+# Which message goes to the AI, when and how often, when a chat is stopped or
+# closed while its AI starts: a few temporary Jest tests in ci-proof/, on the
+# version of #532 merged with release/3.2.0 (594279f4) and on that release
+# before it (46eedb09). Nothing else runs. Lives on ci/lev-763-waiting-texts only.
+on:
+  push:
+    branches: [ci/lev-763-waiting-texts]
+permissions:
+  contents: read
+concurrency:
+  group: lev-763-waiting-texts
+  cancel-in-progress: false
+jobs:
+  texts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: with-the-change
+            version: 594279f4849f784514d2597eede3080dbadffbae
+            tests: tmp-stop-send-continue tmp-close-while-starting tmp-close-while-starting-task
+            count: "22"
+          - name: before-it
+            version: 46eedb0957a1c953c6bca4a9ad7201407e774d6b
+            tests: tmp-close-while-starting tmp-close-while-starting-task
+            count: "8"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.version }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: branch
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Run
+        shell: bash
+        env:
+          VERSION: ${{ matrix.version }}
+          TESTS: ${{ matrix.tests }}
+          COUNT: ${{ matrix.count }}
+          NAME: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          test "$(git rev-parse HEAD)" = "$VERSION"
+          npm ci --no-fund --no-audit --ignore-scripts
+          mkdir -p proof
+          git rev-parse HEAD | tee proof/head.txt
+          to=tests/features/ai-task/chat
+          cp branch/ci-proof/waitingTexts.ts "$to/"
+          files=()
+          for test in $TESTS; do
+            cp "branch/ci-proof/$test.test.ts" "$to/"
+            files+=("$to/$test.test.ts")
+          done
+          rm -rf branch
+
+          # Only these files, or nothing runs.
+          npx jest --listTests --runTestsByPath "${files[@]}" | sed "s|^$PWD/||" | sort | tee proof/list.txt
+          test "$(printf '%s\n' "${files[@]}" | sort)" = "$(cat proof/list.txt)"
+
+          status=0
+          SEEN_ROWS="$PWD/proof/rows.jsonl" npx jest --runTestsByPath "${files[@]}" --verbose --json --outputFile=proof/result.json > proof/jest.log 2>&1 || status=$?
+          cat proof/jest.log
+          node -e '
+            const { numPassedTests: passed, numFailedTests: failed, numTotalTests: total } = JSON.parse(require("node:fs").readFileSync("proof/result.json", "utf8"))
+            console.log(JSON.stringify({ passed, failed, total, expected: Number(process.env.COUNT) }))
+            if (failed !== 0 || total !== Number(process.env.COUNT) || passed !== total) process.exit(1)
+          '
+          test "$status" = 0
+      # The tests of A have to fail when one of the two rules is broken, each in turn.
+      - name: Break each rule
+        if: matrix.name == 'with-the-change'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          code=src/features/ai-task/chat/ChatConversation.ts
+          test=tests/features/ai-task/chat/tmp-stop-send-continue.test.ts
+          cp "$code" "$RUNNER_TEMP/code.ts"
+          break_it() {
+            cp "$RUNNER_TEMP/code.ts" "$code"
+            node -e '
+              const fs = require("node:fs")
+              const [file, from, to] = process.argv.slice(1)
+              const text = fs.readFileSync(file, "utf8")
+              if (text.split(from).length !== 2) throw new Error(`Not there once: ${from}`)
+              fs.writeFileSync(file, text.replace(from, () => to))
+            ' "$code" "$2" "$3"
+            npx jest --runTestsByPath "$test" --json --outputFile="proof/broken-$1.json" > "proof/broken-$1.log" 2>&1 || true
+            node -e '
+              const { numPassedTests: passed, numFailedTests: failed, testResults } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))
+              const names = testResults.flatMap(({ assertionResults }) => assertionResults).filter(({ status }) => status === "failed").map(({ fullName }) => fullName)
+              console.log(JSON.stringify({ broken: process.argv[1], passed, failed, names }, null, 1))
+              if (passed + failed !== 8 || failed === 0) process.exit(1)
+            ' "proof/broken-$1.json"
+          }
+          break_it waiting-goes-too 'isHeld: draft !== first' 'isHeld: first === undefined'
+          break_it sent-after-stop-stays 'id: this.nextDraftId++, isHeld: false }]' "id: this.nextDraftId++, isHeld: this.phase_.kind === 'interrupted' }]"
+          cp "$RUNNER_TEMP/code.ts" "$code"
+          git diff --exit-code -- src
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ${{ matrix.name }}
+          path: proof/
+          retention-days: 30
+          if-no-files-found: error
