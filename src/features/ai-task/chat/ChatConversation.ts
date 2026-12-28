@@ -25,6 +25,7 @@ import {
 import { AcpRequestError } from '../acp/AcpConnection'
 import { isAcpReady, type AcpSetupItem } from '../acp/acpSetup'
 import { getAcpAgent, MANUAL_MODE_OPTION, type AcpLaunch } from '../acp/acpAgents'
+import { getAvailableReasoningModes } from '../config/AiTaskAdvancedOptions'
 import type { AiStreamEvent, AiTaskHost } from '../types'
 import type { AiRunExitOutcome, AiRunProcessHandle } from '../services/dispatchers/Dispatcher'
 import { ChatTranscript, addEvents, type ChatAttachment, type ChatItem } from './ChatTranscript'
@@ -546,6 +547,23 @@ export class ChatConversation {
     }
   }
 
+  private get needsModelConfirmation(): boolean {
+    return this.recoveryModel !== undefined || (this.phase_.kind === 'interrupted' && this.modeUnconfirmed)
+  }
+
+  private recoverySelection(model: string): ChatModelSelection {
+    const pending = this.pendingSettings
+    if (pending?.thought_level) {
+      return { model, thought_level: pending.thought_level, effortSource: pending.effortSource }
+    }
+    const current = (category: ChatSettingCategory) =>
+      this.options_.find((option) => option.category === category && option.type === 'select')?.currentValue
+    const selected = pending?.model ?? current('model')
+    if (selected && !getAvailableReasoningModes(this.host, String(selected)).includes('specified')) return { model }
+    const effort = current('thought_level')
+    return typeof effort === 'string' && effort ? { model, thought_level: effort, effortSource: 'current' } : { model }
+  }
+
   /** An omitted model keeps the pending one. An empty model explicitly clears it. */
   setWantedSettings({ model, thought_level, modelSource, effortSource, fromDefaults }: ChatModelSelection): void {
     if (this.ended) return
@@ -558,7 +576,7 @@ export class ChatConversation {
       effortSource: thought_level === undefined ? undefined : effortSource ?? source,
       fromDefaults,
     }
-    if (model !== undefined && (this.recoveryModel !== undefined || (this.phase_.kind === 'interrupted' && this.modeUnconfirmed))) {
+    if (model !== undefined && this.needsModelConfirmation) {
       this.recoveryModel = model || undefined
     }
     if (!this.changingModel && this.client && (this.phase_.kind === 'idle' || this.phase_.kind === 'working')) {
@@ -618,9 +636,8 @@ export class ChatConversation {
   async setOption(id: string, value: string): Promise<void> {
     const option = this.options_.find((candidate) => candidate.id === id)
     if (option === MANUAL_MODE_OPTION || (option?.category === 'mode' && this.deps.isReplyOnly)) return
-    // A slash-menu retry must use the same pending selection and confirmation as the model picker.
-    if (option?.category === 'model' && this.recoveryModel !== undefined) {
-      if (choicesOf(option).some((choice) => choice.value === value)) this.setWantedSettings({ model: value })
+    if (option?.category === 'model' && this.needsModelConfirmation) {
+      if (choicesOf(option).some((choice) => choice.value === value)) this.setWantedSettings(this.recoverySelection(value))
       return
     }
     if (option?.category === 'mode') this.modeSelection++
@@ -1066,9 +1083,13 @@ export class ChatConversation {
         continue
       }
       const source = category === 'model' ? pick.modelSource : pick.effortSource
+      // An agent can keep a generic effort list even for a model without effort controls.
+      const unsupported = category === 'thought_level' && this.recoveryModel &&
+        !getAvailableReasoningModes(this.host, this.recoveryModel).includes('specified')
+      const options = unsupported ? [] : client.configOptions
       const wanted = { [category]: value }
-      const next = nextSetting(client.configOptions, wanted, tried)
-      let unavailable = !next && missingSettings(client.configOptions, wanted).length > 0
+      const next = nextSetting(options, wanted, tried)
+      let unavailable = !next && missingSettings(options, wanted).length > 0
       if (next) {
         try {
           await this.setOtherOption(client, next.id, next.value)

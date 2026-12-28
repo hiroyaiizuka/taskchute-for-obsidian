@@ -104,7 +104,7 @@ interface AcpPeerOptions {
   loadInAuto?: boolean
   loadWithoutEdits?: boolean
   loadWithoutMode?: boolean
-  currentOpusId?: string
+  currentModelId?: string
   history?: string[]
   refuseFirstLoad?: boolean
   modeByModel?: Record<string, string>
@@ -119,6 +119,7 @@ class FakeAcpPeer {
   readonly opened: string[] = []
   readonly prompts: unknown[] = []
   readonly receivedModels: unknown[] = []
+  readonly receivedEfforts: unknown[] = []
   ignoreModel = false
   meta: unknown
   private write: (chunk: string) => void = () => undefined
@@ -144,8 +145,8 @@ class FakeAcpPeer {
     this.holdNextConfig = config.firstConfig === 'hold'
     this.rejectNextConfig = config.firstConfig === 'refuse'
     this.options = initialOptionsFor(host)
-    if (config.currentOpusId && this.options) {
-      this.options[0] = select('model', config.currentOpusId, { [config.currentOpusId]: 'Opus' })
+    if (config.currentModelId && this.options) {
+      this.options[0] = select('model', config.currentModelId, { [config.currentModelId]: config.currentModelId })
     }
     if (config.effort) this.options?.push(select('thought_level', 'low', { low: 'Low', high: 'High' }))
     const mode = this.options?.find((option) => option.category === 'mode')
@@ -277,6 +278,7 @@ class FakeAcpPeer {
         }
         case 'session/prompt':
           this.receivedModels.push(this.options?.find((option) => option.category === 'model')?.currentValue)
+          this.receivedEfforts.push(this.options?.find((option) => option.category === 'thought_level')?.currentValue)
           this.prompts.push({ prompt: params.prompt, mode: this.mode })
           this.promptId = id
           if (this.requireSignIn && this.config.signIn) {
@@ -1128,7 +1130,7 @@ describe('permission recovery after a connection change', () => {
   }
 
   test.each(['opus', 'opus[1m]'])('an effort-only pick keeps the resolved current model %s', async (currentOpusId) => {
-    const { chat, next, peers } = await interruptedWithoutModes({ effort: true, currentOpusId })
+    const { chat, next, peers } = await interruptedWithoutModes({ effort: true, currentModelId: currentOpusId })
     chat.setWantedSettings({ model: 'opus', modelSource: 'current', thought_level: 'high', effortSource: 'explicit' })
     next['config'].loadWithoutMode = false
     chat.goOn('Continue')
@@ -1162,6 +1164,92 @@ describe('permission recovery after a connection change', () => {
     await settle()
     expect(next.prompts).toEqual([])
     expect(chat.queue.map(({ text }) => text)).toEqual(['Waiting', 'Fresh'])
+  })
+
+  test.each(['refusal', 'mismatch'])('the first interrupted slash pick blocks the old model after %s', async (failure) => {
+    const { chat, next } = await interruptedWithoutModes()
+    next.rejectNextConfig = failure === 'refusal'
+    next.ignoreModel = failure === 'mismatch'
+    void chat.setOption('model', 'opus')
+    await settle()
+    expect(next.setConfigCalls).toEqual([])
+    next.restoreMode()
+    await settle()
+    expect(next.setConfigCalls).toEqual([{ configId: 'model', value: 'opus' }])
+    if (failure === 'refusal') next.releaseRejection()
+    await settle()
+    chat.send({ text: 'Early', attachments: [] })
+    chat.sendQueued()
+    await settle()
+    expect(next.prompts).toEqual([])
+    await chat.setOption('mode', 'default')
+    chat.send({ text: 'Blocked', attachments: [] })
+    chat.sendQueued()
+    await settle()
+    expect(next.prompts).toEqual([])
+
+    next.ignoreModel = false
+    await chat.setOption('model', 'opus')
+    await settle()
+    expect(next.prompts).toEqual([])
+    chat.send({ text: 'Fresh', attachments: [] })
+    await settle()
+    expect(next.prompts).toEqual([manual('Fresh')])
+    chat.sendQueued()
+    await settle()
+    const expected = ['Fresh', 'Waiting', 'Early', 'Blocked']
+    expect(next.prompts).toEqual(expected.map(manual))
+    expect(next.receivedModels).toEqual(expected.map(() => 'opus'))
+  })
+
+  test.each(['current', 'pending', 'unavailable', 'unsupported'])('a recovery slash pick respects %s effort', async (source) => {
+    const currentModelId = source === 'unsupported' ? 'haiku' : undefined
+    const { chat, next, peers } = await interruptedWithoutModes({ effort: true, currentModelId })
+    if (source === 'current') {
+      chat.setWantedSettings({ model: 'opus' })
+      next.ignoreModel = true
+      next.restoreMode()
+      await settle()
+      next.ignoreModel = false
+      await chat.setOption('thought_level', 'high')
+    } else {
+      chat.setWantedSettings({ model: 'sonnet', thought_level: 'high', effortSource: 'explicit' })
+      if (source === 'unavailable') {
+        next['options'] = next['options']?.map((option) =>
+          option.category === 'thought_level' ? select('thought_level', 'low', { low: 'Low' }) : option)
+      }
+    }
+    await chat.setOption('model', currentModelId ?? 'opus')
+    if (source !== 'current') next.restoreMode()
+    await settle()
+    await chat.setOption('mode', 'default')
+    chat.send({ text: 'Fresh', attachments: [] })
+    await settle()
+    if (source === 'unavailable' || source === 'unsupported') {
+      chat.sendQueued()
+      await settle()
+      expect(next.prompts).toEqual([])
+      expect(noticeTexts(chat)).toContain('The selected effort is unavailable. Choose another effort.')
+      expect(chat.queue.map(({ text }) => text)).toEqual(['Waiting', 'Fresh'])
+      return
+    }
+    expect(next.prompts).toEqual([manual('Fresh')])
+    chat.sendQueued()
+    await settle()
+    expect(next.prompts).toEqual(['Fresh', 'Waiting'].map(manual))
+    expect(next.receivedModels).toEqual(['opus', 'opus'])
+    expect(next.receivedEfforts).toEqual(['high', 'high'])
+
+    next['config'].loadWithoutMode = false
+    next.disconnect()
+    await settle()
+    chat.goOn('Continue')
+    await settle()
+    chat.send({ text: 'Reopened', attachments: [] })
+    await settle()
+    expect(peers[3].prompts).toEqual([manual('Reopened')])
+    expect(peers[3].receivedModels).toEqual(['opus'])
+    expect(peers[3].receivedEfforts).toEqual(['high'])
   })
 
   test.each(['refusal', 'mismatch'])('a slash model pick after %s waits for confirmation', async (failure) => {
