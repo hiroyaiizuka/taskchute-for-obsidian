@@ -154,6 +154,37 @@ describe('DayStatePersistenceService.renameTaskPath', () => {
     expect(await service.isCurrent('2025-09')).toBe(true)
   })
 
+  it('does not know a month that it read but did not take in', async () => {
+    const { plugin, store, vault } = createPlugin()
+    const service = new DayStatePersistenceService(plugin)
+    const [day, path] = [new Date(2025, 8, 14), 'LOGS/2025-09-state.json']
+    const text = (order: number) => JSON.stringify({ days: { '2025-09-14': { orders: { 'TASKS/a.md::none': order } } }, metadata: {} })
+    const read = vault.read.bind(vault)
+    let release = () => undefined as void
+    const later = new Promise<void>((done) => { release = done })
+    store.set(path, text(100))
+    const first = service.loadDay(day)
+    vault.read = (async (file: Parameters<typeof read>[0]) => {
+      await later
+      return await read(file)
+    }) as typeof vault.read
+    const second = service.loadDay(day)
+    await first
+    store.set(path, text(200))
+    release()
+    expect((await second).orders).toEqual({ 'TASKS/a.md::none': 100 })
+    vault.read = read
+    expect(await service.isCurrent('2025-09')).toBe(false)
+
+    const half = text(200).slice(0, -5)
+    store.set(path, half)
+    await service.mergeExternalChange('2025-09')
+    expect(await service.isCurrent('2025-09')).toBe(false)
+    store.set(path, text(200))
+    await service.mergeExternalChange('2025-09')
+    expect(await service.isCurrent('2025-09')).toBe(true)
+  })
+
   it('updates recipe progress keys and recipePath when a recipe note path changes', async () => {
     const { plugin, store, vault } = createPlugin()
     const service = new DayStatePersistenceService(plugin)

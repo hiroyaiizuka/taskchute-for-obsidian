@@ -170,12 +170,12 @@ export async function followLateIds(app: Pick<App, 'vault'>, state: DayState, sa
 
 // A new assignment to a free day at a reused path does not claim other days.
 type SlotPaths = Partial<Pick<PathService, 'peekGroupFolderPath'>>
-type Assignment = { paths: SlotPaths; base: string; path: string; slot: string }
+type Assignment = { paths: SlotPaths; base: string; path: string; slot: string; at: number }
 const assigned = new WeakMap<TFile, Map<string, Assignment>>()
 
 export function recordAssignment(file: TFile, paths: SlotPaths, base: string, date: string, slot?: string) {
   const days = assigned.get(file) ?? new Map<string, Assignment>()
-  if (slot) days.set(date, { paths, base, path: file.path, slot })
+  if (slot) days.set(date, { paths, base, path: file.path, slot, at: Date.now() })
   else days.delete(date)
   assigned.set(file, days)
 }
@@ -198,10 +198,13 @@ export async function moveAssignedSlots(plugin: TaskChutePluginLike, store: DayS
       file.path === to && plugin.app.vault.getAbstractFileByPath(to) === file
     if (!current()) continue
     // The month as another device saved it meanwhile, not as it was read before.
-    if (await plugin.dayStateService.isCurrent?.(date.slice(0, 7)) === false) store.clear()
+    const same = await plugin.dayStateService.isCurrent?.(date.slice(0, 7)).catch(() => null)
+    if (same === null) continue
+    if (same === false) store.clear()
     const saved = await store.mutateSnapshot(date, state => {
       const slots = state.slotOverrides
       const meta = state.slotOverridesMeta
+      if (slots[from] && Number(meta?.[from]?.updatedAt) > entry.at) entry.slot = slots[from] // An older one is not of this note.
       if (!current() || slots[from] !== entry.slot || slots[to] !== undefined || meta?.[to]) return
       slots[to] = entry.slot
       delete slots[from]

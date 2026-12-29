@@ -1763,6 +1763,135 @@ describe('what another device saved', () => {
     expect(view.taskInstances.map((row) => [row.task.path, row.slotKey])).toEqual([[RENAMED, '8:00-12:00']])
   })
 
+  describe.each(['at once', 'when the log folder is chosen'])('about a note that took the name of another and gets its own: %s', (follows) => {
+    const RENAMED = `${TASKS}/Renamed.md`
+    const ELSE = `${TASKS}/Else.md`
+    const MORNING = '8:00-12:00'
+    type Day = { slotOverrides: Record<string, string>; slotOverridesMeta: Record<string, { slotKey: string; updatedAt: number }> }
+    const month = (b: Board) => read<{ days: Record<string, Day> }>(b, DAY_FILE)
+    const slots = (b: Board) => month(b).days[b.app.today].slotOverrides
+    const places = (view: TaskChuteView) => view.taskInstances.map((row) => [row.task.path, row.slotKey])
+
+    /** The first note had its place the day before, the one that took its name has one today. */
+    const taken = async () => {
+      const on = (b: Pick<Board, 'app'>, day: string, more?: string) => noteText(undefined, more).replace(b.app.today, day)
+      const b = await board({ before: (app) => app.vault.put(PATH, on({ app }, '2026-12-15')) })
+      const view = await b.app.openView()
+      const place = async (day: number, slot: string) => {
+        view.currentDate = new Date(2026, 11, day)
+        await b.reload(view)
+        await view.taskMutationService.moveInstanceToSlot(view.taskInstances.find((row) => row.task.path === PATH)!, slot, 0)
+        await settled(view)
+      }
+      await place(15, EVENING)
+      b.app.vault.files.delete(PATH)
+      b.app.vault.put(PATH, on(b, b.app.today, 'note: another'))
+      await place(16, MORNING)
+      expect(slots(b)).toEqual({ [PATH]: MORNING })
+      return { b, view, placedAt: Date.now() }
+    }
+    /** What `come` does happens after the month was last read here, and before the place follows. */
+    const rename = async (b: Board, view: TaskChuteView, to: string, come: () => void | Promise<unknown>) => {
+      const paths = b.app.plugin.pathManager as PathService
+      const peek = paths.peekGroupFolderPath.bind(paths)
+      const held = follows === 'at once' ? undefined : jest.spyOn(paths, 'peekGroupFolderPath')
+      held?.mockImplementation((kind) => kind === 'log' ? null : peek(kind))
+      if (!held) await come()
+      // The view listens to the vault, as in Obsidian.
+      await b.app.vault.rename(PATH, to)
+      await settled(view)
+      if (held) {
+        held.mockRestore()
+        await b.app.plugin.dayStateService.loadDay(view.currentDate)
+        await come()
+        await paths.chooseFolderName('log', 'Log')
+        await settled(view)
+      }
+    }
+    const saveElsewhere = (b: Board, saved: Record<string, string>, updatedAt: number) => {
+      const theirs = month(b)
+      const day = theirs.days[b.app.today]
+      for (const [path, slotKey] of Object.entries(saved)) {
+        day.slotOverrides[path] = slotKey
+        day.slotOverridesMeta[path] = { slotKey, updatedAt }
+      }
+      b.app.vault.put(DAY_FILE, JSON.stringify(theirs))
+    }
+
+    test('the place it was given elsewhere since goes with it, and again with its next name', async () => {
+      const { b, view } = await taken()
+      b.app.wait(1)
+      await rename(b, view, RENAMED, () => saveElsewhere(b, { [PATH]: NOON }, Date.now()))
+      await b.reload(view)
+      expect(slots(b)).toEqual({ [RENAMED]: NOON })
+      expect(places(view)).toEqual([[RENAMED, NOON]])
+
+      const again = `${TASKS}/Again.md`
+      await b.app.vault.rename(RENAMED, again)
+      await settled(view)
+      await b.reload(view)
+      expect(slots(b)).toEqual({ [again]: NOON })
+      expect(places(view)).toEqual([[again, NOON]])
+    })
+
+    test('a place the name had before does not go with it', async () => {
+      const { b, view, placedAt } = await taken()
+      b.app.wait(1)
+      await rename(b, view, RENAMED, () => saveElsewhere(b, { [PATH]: EVENING }, placedAt - 60_000))
+      await b.reload(view)
+      expect(slots(b)).toEqual({ [PATH]: EVENING })
+      expect(places(view)).toEqual([[RENAMED, 'none']])
+    })
+
+    test('a place that is there under the new name stays', async () => {
+      const { b, view } = await taken()
+      b.app.wait(1)
+      await rename(b, view, RENAMED, () => saveElsewhere(b, { [PATH]: NOON, [RENAMED]: EVENING }, Date.now()))
+      await b.reload(view)
+      expect(slots(b)).toEqual({ [PATH]: NOON, [RENAMED]: EVENING })
+    })
+
+    test('a month that came half written is left as it is', async () => {
+      const { b, view } = await taken()
+      const half = String(b.text(DAY_FILE)).slice(0, -40)
+      await rename(b, view, RENAMED, () => {
+        b.app.vault.put(DAY_FILE, half)
+        return (b.app.plugin.dayStateService as DayStatePersistenceService).mergeExternalChange('2026-12')
+      })
+      expect(b.text(DAY_FILE)).toBe(half)
+      expect(places(view).map(([path]) => path)).toEqual([RENAMED])
+    })
+
+    test('the timer and the log go with it, and the list is read again, when the month cannot be read', async () => {
+      const { b, view } = await taken()
+      await view.startInstance(view.taskInstances.find((row) => row.task.path === PATH)!)
+      await settled(view)
+      const [{ noteId }] = b.timers()
+      expect(noteId).toEqual(expect.any(String))
+      await b.stop(view)
+      const start = async () => {
+        await b.reload(view)
+        const { instanceId } = await b.app.duplicate(PATH)
+        await view.startInstance(find(view, instanceId))
+        await settled(view)
+        return instanceId
+      }
+      const logged = await start()
+      await b.stop(view)
+      const timed = await start()
+      const before = b.text(DAY_FILE)
+
+      await rename(b, view, RENAMED, () => {
+        b.app.vault.put(ELSE, noteText('tc-E'))
+        b.failing.add(DAY_FILE)
+      })
+      if (follows === 'at once') expect(view.taskInstances.map((row) => row.task.path)).toContain(ELSE)
+      expect(b.timers()).toEqual([expect.objectContaining({ instanceId: timed, taskPath: RENAMED })])
+      expect(b.runs()).toContainEqual(expect.objectContaining({ instanceId: logged, taskId: noteId, taskPath: RENAMED }))
+      expect(b.text(DAY_FILE)).toBe(before)
+    })
+  })
+
   describe('while the order and the checks of a note follow it to its new ID', () => {
     const RECIPE = 'TaskChute/Recipe/R.md'
     const ELSE = `${TASKS}/Else.md`
@@ -1875,6 +2004,34 @@ describe('what another device saved', () => {
       expect(Object.keys(recipeProgress)).toEqual([`task:${id}::${RECIPE}`])
       expect(Object.keys(orders)).toContain(`${id}::none`)
       expect(Object.keys(orders).filter((key) => key === `${PATH}::none`)).toEqual([])
+      expect(checks(b, view)).toEqual(['mine'])
+    })
+
+    test('nothing is written while the month cannot be read, and they follow once it can', async () => {
+      const { b, view, id } = await timed()
+      const theirs = month(b)
+      const at = Date.now()
+      theirs.days[b.app.today].comments = [{ id: 'c1', at, text: 'theirs', updatedAt: at }]
+      const half = JSON.stringify(theirs).slice(0, -40)
+      const store = view['dayStateManager']
+      const end = store.endWriteBarrier.bind(store)
+      jest.spyOn(store, 'endWriteBarrier').mockImplementationOnce(async () => {
+        b.app.vault.put(DAY_FILE, half)
+        view['scheduleExternalStateChangeProcessing'](DAY_FILE, b.app.plugin.dayStateService as DayStatePersistenceService)
+        await end()
+      })
+      await b.reload(view)
+      await settled(view)
+      expect(b.text(DAY_FILE)).toBe(half)
+
+      b.app.vault.put(DAY_FILE, JSON.stringify(theirs))
+      await told(b, view)
+      await b.reload(view)
+      await settled(view)
+      const { orders, recipeProgress, comments } = month(b).days[b.app.today]
+      expect(Object.keys(recipeProgress)).toEqual([`task:${id}::${RECIPE}`])
+      expect(Object.keys(orders)).toContain(`${id}::none`)
+      expect(comments).toEqual([expect.objectContaining({ text: 'theirs' })])
       expect(checks(b, view)).toEqual(['mine'])
     })
 

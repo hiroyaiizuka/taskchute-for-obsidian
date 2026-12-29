@@ -83,7 +83,7 @@ type MonthFileRead =
   | { kind: 'missing' }
   | { kind: 'empty' }
   | { kind: 'unreadable'; error: unknown }
-  | { kind: 'parsed'; month: MonthlyDayStateFile };
+  | { kind: 'parsed'; month: MonthlyDayStateFile; raw: string };
 
 export class DayStatePersistenceService {
   private plugin: TaskChutePluginLike;
@@ -412,11 +412,10 @@ export class DayStatePersistenceService {
     }
     try {
       const raw = await this.plugin.app.vault.read(existing);
-      this.lastSeen.set(monthKey, raw);
       if (!raw.trim()) {
         return { kind: 'empty' };
       }
-      return { kind: 'parsed', month: this.normalizeMonthlyState(JSON.parse(raw)) };
+      return { kind: 'parsed', month: this.normalizeMonthlyState(JSON.parse(raw)), raw };
     } catch (error) {
       return { kind: 'unreadable', error };
     }
@@ -461,6 +460,7 @@ export class DayStatePersistenceService {
     }
     const monthly = read.kind === 'parsed' ? read.month : this.normalizeMonthlyState({});
     this.ensureMetadata(monthly);
+    if (read.kind === 'parsed') this.lastSeen.set(monthKey, read.raw);
     this.cache.set(monthKey, monthly);
     return monthly;
   }
@@ -863,6 +863,7 @@ export class DayStatePersistenceService {
       };
     }
     const remoteState = read.month;
+    this.lastSeen.set(monthKey, read.raw);
 
     // A month read unreadable may have left the view's day caches built from
     // nothing, so the view reloads every day in the file.
