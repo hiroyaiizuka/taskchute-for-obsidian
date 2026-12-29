@@ -1326,8 +1326,10 @@ describe('what a day keeps under the path of a note without an ID', () => {
   const checks = (b: Board, view: TaskChuteView) =>
     view['dayStateManager'].getRecipeProgress(view.getCurrentDateString())[key(b, view)]?.checkedStepIds
   /** As its popover does. */
-  const check = (b: Board, view: TaskChuteView, day: string, ...steps: string[]) =>
+  const check = (b: Board, view: TaskChuteView, day: string, ...steps: string[]) => {
+    view['recipeNote'] = b.app.row(PATH, view).task.file
     view['recipeRunPopover']['host'].setProgress(key(b, view), checked(...steps), day)
+  }
   const arrange = async (b: Board, view: TaskChuteView) => {
     const { slotKey } = b.app.row(PATH, view)
     await view.taskMutationService.moveInstanceToSlot(b.app.row(FIRST, view), slotKey, 0)
@@ -1487,5 +1489,175 @@ describe('what a day keeps under the path of a note without an ID', () => {
     expect(keysOf(b)).toEqual([expect.stringMatching(`^${taskId}::`), `task:${taskId}::${RECIPE}`])
     expect(checks(b, view)).toEqual(['s1', 's2'])
     expect(b.rows(view)).toHaveLength(1)
+  })
+
+  describe('recipe checks made in a popover', () => {
+    const LIST = 'TaskChute/Recipes/R.md'
+    const text = (id?: string) => noteText(id, `recipe: ${LIST}`)
+    const start = async (b: Board, view: TaskChuteView) => {
+      await view.startInstance(b.app.row(PATH, view))
+      await settled(view)
+    }
+    const reload = async (b: Board, view: TaskChuteView) => {
+      await b.reload(view)
+      await settled(view)
+    }
+    /** The recipe icon of the row. */
+    const popup = async (b: Board, view: TaskChuteView) => {
+      view['showRecipeRunPopover'](b.app.row(PATH, view), document.body.appendChild(document.createElement('button')))
+      await flush()
+    }
+    const steps = () => Array.from(document.querySelectorAll('.recipe-run-step'))
+    const shown = () => steps().filter((step) => step.querySelector('input')?.checked).map((step) => step.textContent)
+    const tick = async (b: Board, view: TaskChuteView, ...names: string[]) => {
+      for (const name of names) {
+        b.app.wait(1)
+        steps().find((step) => step.textContent === name)?.querySelector('input')?.click()
+      }
+      await settled(view)
+    }
+    /** What the popover says once opened anew, and how many the row says. */
+    const again = async (b: Board, view: TaskChuteView) => {
+      await popup(b, view)
+      const summary = await view['getRecipeProgressSummary'](b.app.row(PATH, view))
+      return [...shown(), summary?.checked]
+    }
+    const withRecipe = async () => {
+      const b = await board({
+        before: (app) => {
+          app.vault.put(PATH, text())
+          app.vault.put(LIST, ['---', 'title: R', '---', '- [ ] a', '- [ ] b', '- [ ] c', ''].join('\n'))
+        },
+        settings: { recipeFeatureEnabled: true },
+      })
+      return { b, view: sorted(await b.app.openView()) }
+    }
+    const when = {
+      'after ▶': async (b: Board, view: TaskChuteView) => {
+        await start(b, view)
+        await popup(b, view)
+      },
+      'before the project board starts the timer': async (b: Board, view: TaskChuteView) => {
+        await popup(b, view)
+        const file = b.app.row(PATH, view).task.file
+        if (!file) throw new Error('No note')
+        const views = { getViews: () => b.app.views } as unknown as Parameters<typeof changeTaskTimer>[0]
+        expect(await changeTaskTimer(views, file, { kind: 'start' })).toBe('changed')
+        await settled(view)
+      },
+    }
+    type When = keyof typeof when
+    const cases = (Object.keys(when) as When[]).flatMap((opened) => [[opened, 'one check'], [opened, 'no check']] as const)
+
+    afterEach(() => document.body.empty())
+
+    test.each(cases)('are kept when it was opened %s, on a note with %s', async (opened, before) => {
+      const { b, view } = await withRecipe()
+      const first = before === 'one check' ? ['a'] : []
+      await popup(b, view)
+      await tick(b, view, ...first)
+      view['recipeRunPopover'].close()
+
+      await when[opened](b, view)
+      expect(b.timers()[0].noteId).toBeDefined()
+      expect(shown()).toEqual(first)
+      await tick(b, view, 'b')
+      expect(shown()).toEqual([...first, 'b'])
+      // The list is read again under the open popover.
+      await reload(b, view)
+      expect(shown()).toEqual([...first, 'b'])
+      await tick(b, view, 'c', 'b')
+      expect(shown()).toEqual([...first, 'c'])
+
+      expect(await again(b, view)).toEqual([...first, 'c', first.length + 1])
+      await reload(b, view)
+      expect(await again(b, view)).toEqual([...first, 'c', first.length + 1])
+      // The last check can go, too.
+      await tick(b, view, ...first, 'c')
+      expect(await again(b, view)).toEqual([0])
+      await tick(b, view, 'b')
+
+      document.body.empty()
+      const later = await reopen(b)
+      later.b.app.plugin.settings.recipeFeatureEnabled = true
+      expect(await again(later.b, later.view)).toEqual(['b', 1])
+    })
+
+    test.each(['one check', 'no check'])('are there at once, before the list is read again (%s)', async (before) => {
+      const { b, view } = await withRecipe()
+      const first = before === 'one check' ? ['a'] : []
+      await popup(b, view)
+      await tick(b, view, ...first)
+      b.lagging.set(PATH, undefined)
+      await start(b, view)
+      expect(await again(b, view)).toEqual([...first, first.length])
+      await tick(b, view, 'b')
+      expect(await again(b, view)).toEqual([...first, 'b', first.length + 1])
+      // What is checked now adds to it.
+      await tick(b, view, 'c')
+      b.lagging.clear()
+      await reload(b, view)
+      expect(await again(b, view)).toEqual([...first, 'b', 'c', first.length + 2])
+    })
+
+    test.each([
+      [undefined, 'after ▶'], ['tc-B', 'after ▶'],
+      [undefined, 'before the project board starts the timer'], ['tc-B', 'before the project board starts the timer'],
+    ] as Array<[string | undefined, When]>)('are of no other note that takes the name (ID %s, opened %s)', async (other, opened) => {
+      const { b, view } = await withRecipe()
+      await when[opened](b, view)
+      const id = String(b.timers()[0].noteId)
+      await tick(b, view, 'a')
+      await reload(b, view)
+      b.remove()
+      b.app.vault.put(PATH, text(other))
+      await reload(b, view)
+      await tick(b, view, 'b')
+      const row = () => view.taskInstances.find((it) => it.task.file && it.state === 'idle')
+      const next = row()
+      if (!next) throw new Error('No row of the other note')
+      await view.startInstance(next)
+      await settled(view)
+      // Also once the other note has an ID of its own.
+      await tick(b, view, 'c')
+      await reload(b, view)
+      const now = b.app.row(PATH, view).task.file && view.taskInstances.find((it) => it.instanceId === next.instanceId)
+      if (!now) throw new Error('No timer of the other note')
+      expect(now.task.taskId).toEqual(other ?? expect.any(String))
+      expect(now.task.taskId).not.toBe(id)
+      expect(await view['getRecipeProgressSummary'](now)).toEqual({ total: 3, checked: 0 })
+      const kept = saved(b).recipeProgress
+      expect(kept[`task:${now.task.taskId}::${LIST}`]).toBeUndefined()
+      expect(kept[`task:${id}::${LIST}`].checkedStepIds).toHaveLength(1)
+    })
+
+    test('stay with the note when it is made again with its ID', async () => {
+      const { b, view } = await withRecipe()
+      await start(b, view)
+      await popup(b, view)
+      await tick(b, view, 'a')
+      const written = String(b.text())
+      b.remove()
+      b.app.vault.put(PATH, written)
+      await reload(b, view)
+      await tick(b, view, 'b')
+      expect(shown()).toEqual(['a', 'b'])
+      expect(await again(b, view)).toEqual(['a', 'b', 2])
+    })
+
+    test('are of the day the popover was opened on', async () => {
+      const { b, view } = await withRecipe()
+      const [today, other] = [b.app.today, '2026-12-15']
+      await start(b, view)
+      await popup(b, view)
+      view.currentDate = new Date(2026, 11, 15)
+      await reload(b, view)
+      await tick(b, view, 'a')
+      expect(saved(b, other)?.recipeProgress ?? {}).toEqual({})
+      view.currentDate = new Date(2026, 11, 16)
+      await reload(b, view)
+      expect(view.getCurrentDateString()).toBe(today)
+      expect(await again(b, view)).toEqual(['a', 1])
+    })
   })
 })

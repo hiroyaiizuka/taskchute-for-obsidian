@@ -124,6 +124,12 @@ function noteOfKey(app: Pick<App, 'vault'>, key: string) {
   return file instanceof TFile ? file : undefined
 }
 
+/** Where the checks of a row are kept by now: its note may have got an ID since the row was read. */
+export function lateKey(app: Context, key: string, file?: TFile | null) {
+  const id = file && lateIds.get(file)
+  return id && belongs(app, file.path, id) ? key.replace(/^task:.+?\.md(?=::)/, () => `task:${id}`) : key
+}
+
 /** What a day keeps under a path is of the note that was there when it was written or first seen. */
 export function rememberKeys(app: Pick<App, 'vault'>, keys: string[]) {
   for (const key of keys) {
