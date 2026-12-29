@@ -126,6 +126,73 @@ describe('a past year with a heatmap file', () => {
     expect(vault.months()).toEqual(months)
   })
 
+  test.each(['read fails', 'not indexed', 'existence check fails'])('keeps year-only days while months are readable (%s)', async (fault) => {
+    const vault = createVault()
+    const path = yearFile(2026)
+    const kept = { '2026-03-01': day(1, 2) }
+    vault.seed(path, saved(kept))
+    vault.seed(MONTH, JSON.stringify({ taskExecutions: { '2026-06-01': [run('a')] }, dailySummary: {} }))
+    const months = vault.months()
+    const files = vault.plugin.app.vault
+    const { read, getAbstractFileByPath } = files
+    const { exists } = files.adapter
+    if (fault === 'read fails') {
+      files.read = async (file) => {
+        if (file.path === path) throw new Error('read failed')
+        return read(file)
+      }
+    } else {
+      files.getAbstractFileByPath = (key) => key === path ? null : getAbstractFileByPath(key)
+      files.adapter.exists = async (key) => {
+        if (key !== path) return exists(key)
+        if (fault === 'not indexed') return true
+        throw new Error('lookup failed')
+      }
+    }
+
+    const log = await vault.openLog(2026)
+    expect(log.level('2026-06-01')).toBe('4')
+    log.close()
+    const during = { writes: vault.writes.filter((key) => key !== yearFile(2027)), year: vault.store.get(path) }
+
+    files.read = read
+    files.getAbstractFileByPath = getAbstractFileByPath
+    files.adapter.exists = exists
+    const reopened = await vault.openLog(2026)
+    expect(during).toEqual({ writes: [], year: saved(kept) })
+    expect(reopened.level('2026-03-01')).toBe('2')
+    expect(vault.savedYear(2026)?.days).toEqual({ ...kept, '2026-06-01': day(1, 1) })
+    expect(vault.months()).toEqual(months)
+  })
+
+  test('a daily update cannot replace an unreadable year with a legacy copy or a single day', async () => {
+    const vault = createVault()
+    const file = saved({ '2026-03-01': day(1, 2) })
+    vault.seed(yearFile(2026), file)
+    vault.seed('LOGS/2026/yearly-heatmap.json', saved({}))
+    vault.seed(MONTH, JSON.stringify({ taskExecutions: { '2026-06-01': [run('a')] } }))
+    const files = vault.plugin.app.vault
+    const read = files.read
+    files.read = async (target) => {
+      if (target.path === yearFile(2026)) throw new Error('read failed')
+      return read(target)
+    }
+
+    await new HeatmapService(vault.plugin).updateDailyStats('2026-06-01')
+    expect(vault.writes).toEqual([])
+    expect(vault.store.get(yearFile(2026))).toBe(file)
+  })
+
+  test('creates a missing year from the month without changing a correct summary', async () => {
+    const vault = createVault()
+    vault.seed(MONTH, JSON.stringify({ dailySummary: { '2026-06-01': day(1, 2) } }))
+    const months = vault.months()
+    await new HeatmapService(vault.plugin).loadYearlyData(2026)
+    expect(vault.writes).toEqual([yearFile(2026)])
+    expect(vault.savedYear(2026)?.days).toEqual({ '2026-06-01': day(1, 2) })
+    expect(vault.months()).toEqual(months)
+  })
+
   test('is not written over while neither it nor a month file can be read', async () => {
     const vault = createVault()
     // Twelve days that only the heatmap file still has, and two months with a file.
@@ -135,6 +202,7 @@ describe('a past year with a heatmap file', () => {
     for (const key of ['2026-06-01', '2026-07-01']) {
       vault.seed(`LOGS/${key.slice(0, 7)}-tasks.json`, JSON.stringify({ taskExecutions: { [key]: [run('a')] }, dailySummary: {} }))
     }
+    const months = vault.months()
     const files = vault.plugin.app.vault
     const read = files.read
     files.read = async (target) => {
@@ -144,12 +212,13 @@ describe('a past year with a heatmap file', () => {
 
     ;(await vault.openLog(2026)).close()
     expect(vault.store.get(yearFile(2026))).toBe(file)
-    expect(vault.writes).not.toContain(yearFile(2026))
+    expect(vault.writes.filter((key) => key !== yearFile(2027))).toEqual([])
 
     files.read = read
     const log = await vault.openLog(2026)
     expect(kept.map(log.level)).toEqual(kept.map(() => '2'))
     expect([log.level('2026-06-01'), log.level('2026-07-01')]).toEqual(['4', '4'])
+    expect(vault.months()).toEqual(months)
   })
 
   test('is not read again when it is picked again in the same log', async () => {
