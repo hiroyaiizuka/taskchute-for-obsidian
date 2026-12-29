@@ -8,6 +8,7 @@ import { getScheduledTime } from '@/utils/fieldMigration'
 import { SectionConfigService } from '@/services/SectionConfigService'
 
 export interface ReuseTaskAtDateOptions {
+  onReuseWrite?: (instanceId: string) => void
   slotKey?: string
   scheduledTime?: string
   reminderTime?: string | null
@@ -146,6 +147,7 @@ export class TaskReuseService {
       originalTaskId: taskId,
     })
 
+    options?.onReuseWrite?.(instanceId)
     await this.plugin.dayStateService.saveDay(date, dayState)
     return instanceId
   }

@@ -1,4 +1,4 @@
-import { belongs, keepPathSlot, slotPathForDay, linkedRun } from '@/services/observedRename'
+import { ambiguousSlot, belongs, unverifiedRun, keepPathSlot, slotPathForDay, linkedRun } from '@/services/observedRename'
 import { Notice, TFile, TAbstractFile } from 'obsidian'
 import type { App, CachedMetadata } from 'obsidian'
 import { parseFrontmatterFromContent, readTaskFrontmatter } from '@/utils/taskFrontmatter'
@@ -108,6 +108,21 @@ export interface TaskLoaderHost {
   isInstanceHidden?: (instanceId?: string, path?: string, dateKey?: string) => boolean
   isInstanceDeleted?: (instanceId?: string, path?: string, dateKey?: string, taskId?: string) => boolean
   getSectionConfig: () => SectionConfigService
+}
+
+// A separate idle row observed beside a detached timer can stay visible.
+// This never identifies the owner of the timer or its eventual execution.
+type SeparateRow = { paths: PathManagerLike; folder: TAbstractFile; id: string }
+const separateRows = new WeakMap<TFile, Map<string, SeparateRow>>()
+
+export function rememberSeparateRow(app: App, paths: PathManagerLike, row: TaskInstance) {
+  const { file, path, taskId } = row.task
+  const base = paths.peekGroupFolderPath?.('log')
+  const folder = base && app.vault.getAbstractFileByPath(base)
+  if (!folder || !file || !taskId || app.vault.getAbstractFileByPath(path) !== file) return
+  const rows = separateRows.get(file) ?? new Map<string, SeparateRow>()
+  rows.set(row.instanceId, { paths, folder, id: taskId })
+  separateRows.set(file, rows)
 }
 
 const DEFAULT_SLOT_KEY = 'none'
@@ -301,7 +316,8 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
     for (const group of groups.values()) {
       const { taskPath, taskTitle, taskId } = group[0]
       const local = !taskId && linkedRun(context.app, taskPath, dateKey, group[0].instanceId)
-      const matchedFile = taskPath && !local && !belongs(context.app, taskPath, taskId, true) ? null : filesByPath.get(taskPath) ??
+      const unverified = !local && unverifiedRun(context.app, taskId)
+      const matchedFile = taskPath && !local && !belongs(context.app, taskPath, taskId, !unverified) ? null : filesByPath.get(taskPath) ??
         (taskId && taskPath ? null : taskFiles.find(file => file.basename === taskTitle) ?? null)
       const hadVisibleInstance = await createTaskFromExecutions(context, group, matchedFile, dateKey)
       // Even if the path has been reused, another base row for that path
@@ -310,6 +326,20 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
       const onlyCopies = group.every(({ instanceId }) => instanceId && copies.has(instanceId))
       if (hadVisibleInstance && matchedFile && !onlyCopies) {
         processedPaths.add(matchedFile.path)
+      } else if (hadVisibleInstance && unverified && !onlyCopies) {
+        // Reserve the occupied base row without assigning its history to this note.
+        const file = filesByPath.get(taskPath)
+        const metadata = file && getFrontmatter(context, file)
+        const instance = baseInstanceId(taskPath, dateKey)
+        const other = file && separateRows.get(file)?.get(instance + '2')
+        const paths = context.plugin.pathManager
+        const base = other && paths.peekGroupFolderPath?.('log')
+        if (other && base && other.paths === paths && other.id === resolveTaskId(metadata) &&
+            context.app.vault.getAbstractFileByPath(base) === other.folder) continue
+        if (file && resolveTaskId(metadata) && !metadata?.isRoutine && !ambiguousSlot(context.app, taskPath, file) &&
+            group.some(run => run.instanceId === instance)) {
+          processedPaths.add(taskPath)
+        }
       }
     }
 

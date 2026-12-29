@@ -125,8 +125,13 @@ function legacyHistory(app: Context, id?: string) {
   return !id && !competingLogs.has(app.vault)
 }
 
+export function unverifiedRun(app: Context, id?: string) {
+  return !id && competingLogs.has(app.vault)
+}
+
 export function runBelongs(app: Context, path: string, id?: string) {
-  return belongs(app, path, id, legacyHistory(app, id))
+  // Reading a card is not evidence that a path changed hands.
+  return !unverifiedRun(app, id) && belongs(app, path, id, legacyHistory(app, id))
 }
 
 export function discardMoves(pm: PathService) {

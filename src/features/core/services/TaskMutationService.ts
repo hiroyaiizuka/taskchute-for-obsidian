@@ -32,6 +32,8 @@ type DuplicatedEntry = {
 }
 
 export interface DuplicateInstanceOptions {
+  current?: () => boolean
+  onReuseWrite?: (instanceId: string) => void
   returnInstance?: boolean
   slotKey?: string
   scheduledTime?: string | null
@@ -116,6 +118,7 @@ export default class TaskMutationService {
       await this.host.ensureDayStateForCurrentDate()
       const dateKey = this.host.getCurrentDateString()
       const dayState = this.host.getCurrentDayState()
+      if (options.current && !options.current()) return
       const sourceDuplicateEntry = this.findDuplicateEntry(dayState, inst)
       const resolvedOptions = this.resolveDuplicateScheduleOptions(options, sourceDuplicateEntry)
       const createdMillis = Date.now()
@@ -154,6 +157,7 @@ export default class TaskMutationService {
           ...(resolvedOptions.scheduledTime !== undefined ? { scheduledTime: resolvedOptions.scheduledTime } : {}),
           ...(resolvedOptions.reminderTime !== undefined ? { reminderTime: resolvedOptions.reminderTime } : {}),
         })
+        options.onReuseWrite?.(newInstance.instanceId)
         await this.host.persistDayState(dateKey)
       }
 
@@ -170,14 +174,20 @@ export default class TaskMutationService {
         return newInstance
       }
     } catch (error) {
-      if (isAmbiguousFolderError(error)) return undefined
-      if (materialized) {
+      if (isAmbiguousFolderError(error) && !options.onReuseWrite) return undefined
+      if (materialized && options.onReuseWrite) {
+        // The add dialog verifies this exact ID on retry. A compensating
+        // write could erase a committed row whose acknowledgement was lost.
+        this.removeDuplicateFromMemory(materialized.instance, materialized.dayState)
+        this.duplicateRollbackContext.delete(materialized.instance)
+      } else if (materialized) {
         await this.rollbackDuplicateMaterialization(
           materialized.instance,
           materialized.dateKey,
           materialized.dayState,
         )
       }
+      if (isAmbiguousFolderError(error)) return undefined
       console.error('[TaskMutationService] duplicateInstance failed', error)
       new Notice(this.host.tv('notices.taskDuplicateFailed', 'Failed to duplicate task'))
     }

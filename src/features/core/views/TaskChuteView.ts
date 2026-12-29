@@ -1,4 +1,4 @@
-import { belongs, keepPathSlot, ambiguousSlot, moveAssignedSlots, moveSlotOwner, protectedPath, trackRename } from '@/services/observedRename'
+import { unverifiedRun, belongs, keepPathSlot, ambiguousSlot, moveAssignedSlots, moveSlotOwner, protectedPath, trackRename } from '@/services/observedRename'
 import { viewIconId } from '@/ui/viewIcons'
 import { EventRef, ItemView, Notice, Platform, TAbstractFile, TFile, WorkspaceLeaf } from 'obsidian'
 import {
@@ -129,7 +129,8 @@ import {
 import { AiTaskEditService } from "@/features/ai-task/services/AiTaskEditService"
 import { AiTaskObsidianLinkCoordinator } from "@/features/ai-task/services/AiTaskObsidianLinkCoordinator"
 import { AiTaskLinkSync } from "@/features/ai-task/services/AiTaskLinkSync"
-import { baseInstanceId, loadTaskCandidateForDate } from "@/features/core/services/TaskLoaderService"
+import { readTaskFrontmatter } from "@/utils/taskFrontmatter"
+import { baseInstanceId, loadTaskCandidateForDate, rememberSeparateRow, taskDataFromNote } from "@/features/core/services/TaskLoaderService"
 import { createTaskActionRunner, findTaskFileByTaskId } from "@/features/task-actions/createTaskActionRunner"
 import type { TaskActionRunner } from "@/features/task-actions/TaskActionRunner"
 import {
@@ -572,8 +573,8 @@ export class TaskChuteView
       showBoardOf: (path) => this.showBoardOf(path),
       taskReuseService: this.taskReuseService,
       hasInstanceForPathToday: (path) => this.hasInstanceForPathToday(path),
-      duplicateInstanceForPath: (path, options) =>
-        this.duplicateInstanceForPath(path, options),
+      duplicateInstanceForPath: (path, options, selected) =>
+        this.duplicateInstanceForPath(path, options, selected),
       invalidateDayStateCache: (dateKey) => this.invalidateDayStateCache(dateKey),
       registerAutocompleteCleanup: (cleanup) =>
         this.registerAutocompleteCleanup(cleanup),
@@ -3150,6 +3151,7 @@ export class TaskChuteView
   private async duplicateInstanceForPath(
     path: string,
     options?: Omit<DuplicateInstanceOptions, 'returnInstance' | 'slotKey'>,
+    selected?: () => TFile | undefined,
   ): Promise<CreatedTaskTarget | null> {
     if (!path) return null
     const split = this.taskMutationService.hasDetachedSibling(path)
@@ -3159,6 +3161,25 @@ export class TaskChuteView
     if (split && !existing) {
       const date = this.getCurrentDateString()
       const entry = this.removedBase(path, date)
+      // Only a confirmed selection can add the current note beside an unowned completion.
+      const file = selected?.()
+      const base = baseInstanceId(path, date)
+      const folder = this.plugin.pathManager.peekGroupFolderPath?.("log")
+      if (!entry && file && folder && this.taskInstances.some(row => row.state === "done" &&
+          !row.task.file && row.task.path === path && row.instanceId === base && unverifiedRun(this.app, row.task.taskId))) {
+        const metadata = await readTaskFrontmatter(this.app, file)
+        const task = taskDataFromNote(this, file, metadata, true)
+        const current = () => selected?.() === file && file.path === path && !!task.taskId &&
+          this.plugin.pathManager.peekGroupFolderPath?.("log") === folder &&
+          extractTaskIdFromFrontmatter(this.app.metadataCache.getFileCache(file)?.frontmatter) === task.taskId &&
+          belongs(this.app, path, task.taskId)
+        if (!task.isRoutine && current()) {
+          const copy = await this.duplicateInstance({ task, date, instanceId: "", state: "idle", slotKey: "none" },
+            true, undefined, { ...options, current })
+          if (copy) return { path, instanceId: copy.instanceId }
+        }
+        throw new Error("Cannot add the selected note")
+      }
       if (!entry || options?.scheduledTime || options?.reminderTime || !await this.restoreDeletedTask(entry, date)) {
         throw new Error('Cannot safely reuse detached task')
       }
@@ -4323,6 +4344,14 @@ export class TaskChuteView
             this.taskInstances.splice(this.taskInstances.indexOf(row), 1)
           }
         }
+      }
+      for (const timer of restoredInstances) {
+        const path = timer.task.path
+        if (!path || timer.task.taskId || !isDetachedTimer(timer) ||
+            timer.instanceId !== baseInstanceId(path, dateKey)) continue
+        const separate = this.taskInstances.find(row => row.state === 'idle' && !row.isDuplicate &&
+          !row.task.isRoutine && row.task.path === path && row.instanceId === timer.instanceId + '2')
+        if (separate) rememberSeparateRow(this.app, this.plugin.pathManager, separate)
       }
       const lastRestored =
         restoredInstances.length > 0
