@@ -1,0 +1,33 @@
+name: TC263 renamed project draft
+on:
+  push:
+    branches: [verify/tc263-rename-cf6dd31d]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Compare one project per build
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d "$RUNNER_TEMP/tc263.XXXXXX")"
+          env -i PATH="$PATH" HOME="$root" USERPROFILE="$root" SHELL=/bin/bash \
+            LANG=C.UTF-8 TZ=Asia/Tokyo CI=true nice -n 15 bash .github/tc263.rename.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tc263-rename
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: error

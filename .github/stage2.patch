@@ -1,0 +1,1138 @@
+diff --git a/src/app/bootstrap.ts b/src/app/bootstrap.ts
+index a992b8cc750c5731c67b67038b9b786078f03d3e..01d28dec5927432b3254a92f4db9ffa86a7fc19f 100644
+--- a/src/app/bootstrap.ts
++++ b/src/app/bootstrap.ts
+@@ -32,6 +32,8 @@ import { ensureRequiredFolders, initializeServices } from "./serviceFactory"
+ import { isRendererReloadRequested } from "@/features/ai-task/registerProcessCleanup"
+ import { DEFAULT_SETTINGS } from "../settings"
+ import type { TaskChuteSettings } from "../types"
++import { createProjectCommentsInitializer } from "@/features/project/services/initialProjectComments"
++import { ProjectCommentsWindow } from "@/features/project/ui/ProjectCommentsWindow"
+ import { ProjectView } from "@/features/project/ui/ProjectView"
+ import ProjectBoardView from "../ui/project/ProjectBoardView"
+ import {
+@@ -66,6 +68,8 @@ export async function prepareSettings(
+   if (typeof settings.showTaskCreationAdvancedSettings !== "boolean") {
+     settings.showTaskCreationAdvancedSettings = false
+   }
++  // Leave the choice unset until the project folder is available at layout ready.
++  if (loaded.projectCommentsEnabled === undefined) delete settings.projectCommentsEnabled
+   if (typeof loaded.estimateEnabled !== "boolean") {
+     // Always on until 3.2.0-beta.14: who set a time to end by goes on using it.
+     settings.estimateEnabled = Array.isArray(settings.desiredEndTimes) && settings.desiredEndTimes.some(Boolean)
+@@ -168,6 +172,7 @@ export async function prepareSettings(
+ export async function bootstrapPlugin(
+   plugin: TaskChutePlugin,
+ ): Promise<PluginContext> {
++  const initializeProjectComments = createProjectCommentsInitializer(plugin)
+   const { pathManager, dayStateService, routineAliasService } =
+     await initializeServices(plugin)
+ 
+@@ -192,7 +197,15 @@ export async function bootstrapPlugin(
+   plugin.app.workspace.onLayoutReady(() => {
+     if (unloaded) return
+     void (async () => {
+-      await ensureRequiredFolders(pathManager)
++      const foldersSaved = await ensureRequiredFolders(pathManager)
++      if (unloaded) return
++      try {
++        if (foldersSaved && await initializeProjectComments(() => !unloaded && pathManager.canSaveSettingsNow())) {
++          ProjectCommentsWindow.settingsChanged(plugin.app)
++        }
++      } catch (error) {
++        plugin._log?.("warn", "Failed to initialize the project comments setting", error)
++      }
+       if (unloaded) return
+       try {
+         settingTab?.update()
+diff --git a/src/features/project/services/initialProjectComments.ts b/src/features/project/services/initialProjectComments.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ce473a7b87cb4f4246ac2396c462a8c36ac163a9
+--- /dev/null
++++ b/src/features/project/services/initialProjectComments.ts
+@@ -0,0 +1,76 @@
++import type { DataAdapter, Plugin } from 'obsidian'
++import type { TaskChutePluginLike } from '@/types'
++import { listFilesInFolder } from '@/utils/vaultFiles'
++import { isProjectInstructionsFrontmatter } from '../instructions/ProjectInstructionsConfig'
++import { readProjectComments } from './projectNoteComments'
++
++function isHidden(path: string): boolean {
++  return path.startsWith('.', path.lastIndexOf('/') + 1)
++}
++
++async function matchesIndex(adapter: DataAdapter, folder: string, remaining: Set<string>): Promise<boolean> {
++  const pending = [folder]
++  while (pending.length) {
++    const current = pending.pop()
++    if (!current) return false
++    const { files, folders } = await adapter.list(current)
++    for (const path of files) {
++      if (path.endsWith('.md') && !isHidden(path) && !remaining.delete(path)) return false
++    }
++    for (const child of folders) {
++      if (!isHidden(child)) pending.push(child)
++    }
++  }
++  return remaining.size === 0
++}
++
++/** Only a post on a project, not one on its tasks, shows prior use. */
++async function hasProjectComments(plugin: TaskChutePluginLike): Promise<boolean | null> {
++  const folder = plugin.pathManager.getProjectFolderPath()
++  // An undecided folder may contain posts. Retry on the next start.
++  if (folder === null) return null
++  if (/^[./\s]*$/u.test(folder)) return false
++
++  const notes = listFilesInFolder(plugin.app, folder, { markdownOnly: true })
++  const indexed = new Set(notes.map(note => note.path))
++  let readFailed = false
++  for (const project of notes) {
++    if (isProjectInstructionsFrontmatter(plugin.app.metadataCache.getFileCache(project)?.frontmatter)) continue
++    try {
++      const note = await plugin.app.vault.cachedRead(project)
++      if (readProjectComments(note).length > 0) return true
++    } catch {
++      readFailed = true
++    }
++  }
++  // Leave it unset to try again on the next start.
++  if (readFailed) throw new Error('Could not check all projects for comments')
++  // A later settings save would make a false negative permanent if the index is behind.
++  try {
++    return await matchesIndex(plugin.app.vault.adapter, folder, indexed) ? false : null
++  } catch {
++    return null
++  }
++}
++
++/** Start watching before the folder check, which can itself outlast the window. */
++export function createProjectCommentsInitializer(plugin: TaskChutePluginLike & Pick<Plugin, 'registerDomEvent'>) {
++  let leaving = false
++  if (plugin.settings.projectCommentsEnabled === undefined) {
++    plugin.registerDomEvent(window, 'beforeunload', () => { leaving = true }, true)
++  }
++
++  return async (canSave: () => boolean): Promise<boolean> => {
++    const { settings } = plugin
++    if (settings.projectCommentsEnabled !== undefined) return false
++    const enabled = await hasProjectComments(plugin)
++    if (enabled === null) return false
++    // The user may have changed the switch while a note was being read.
++    if (!canSave() || settings.projectCommentsEnabled !== undefined) return false
++    settings.projectCommentsEnabled = enabled
++    // A canceled close keeps the button usable and the next regular save includes
++    // the choice. A replacement window can rediscover the same posts itself.
++    if (enabled && !leaving) await plugin.saveSettings()
++    return true
++  }
++}
+diff --git a/src/features/project/ui/ProjectCommentsWindow.ts b/src/features/project/ui/ProjectCommentsWindow.ts
+index 1e09a1948227f438c0ed6832ad3e120ac246c98f..e6734575c0c7086ffcad8c4bbe4d7a24f33cb7c8 100644
+--- a/src/features/project/ui/ProjectCommentsWindow.ts
++++ b/src/features/project/ui/ProjectCommentsWindow.ts
+@@ -1,4 +1,4 @@
+-import { Notice, Platform, TFile } from 'obsidian'
++import { type App, Notice, Platform, TFile } from 'obsidian'
+ import { t } from '@/i18n'
+ import type { DayComment, TaskChutePluginLike } from '@/types'
+ import { formatDate, formatTime } from '@/utils/date'
+@@ -40,6 +40,15 @@ interface Entry {
+  * today's own, as today's list has them.
+  */
+ export class ProjectCommentsWindow {
++  // A project in the command center has no workspace leaf of its own.
++  private static readonly windows = new Set<ProjectCommentsWindow>()
++
++  static settingsChanged(app: App): void {
++    for (const panel of this.windows) {
++      if (panel.host.plugin.app === app) void panel.update(true)
++    }
++  }
++
+   private readonly button: DayCommentsButton
+   private el: HTMLElement | null = null
+   private listEl: HTMLElement | null = null
+@@ -51,29 +60,35 @@ export class ProjectCommentsWindow {
+   constructor(private readonly host: ProjectCommentsHost) {
+     this.button = new DayCommentsButton(host.root, () => (this.isOpen ? this.close() : this.open()))
+     this.updateButton()
++    ProjectCommentsWindow.windows.add(this)
+   }
+ 
+   destroy(): void {
++    ProjectCommentsWindow.windows.delete(this)
+     this.updates += 1
+     this.el?.remove()
+     this.button.el.remove()
+   }
+ 
+   /** Reads the list again; what is being typed stays. */
+-  async update(): Promise<void> {
+-    this.updateButton()
+-    if (this.isOpen && !this.host.getProject()) this.close()
+-    if (this.tab === 'today' && !this.hasDay()) {
+-      this.tab = 'project'
+-      if (this.isOpen) this.draw()
++  async update(settingsChanged = false): Promise<void> {
++    if (this.isOpen && !this.enabled()) this.close()
++    else this.updateButton()
++    if (settingsChanged || (this.tab === 'today' && !this.hasDay())) {
++      if (!this.hasDay()) this.tab = 'project'
++      if (this.isOpen) this.draw(!settingsChanged)
+       return
+     }
+     await this.renderList(false)
+   }
+ 
++  private enabled(): boolean {
++    return this.host.plugin.settings.projectCommentsEnabled === true && this.host.getProject() !== null
++  }
++
+   private updateButton(): void {
+     this.button.update({
+-      visible: this.host.getProject() !== null,
++      visible: this.enabled(),
+       open: this.isOpen && !Platform.isPhone,
+       label: this.isOpen ? this.closeLabel() : t('taskChuteView.comments.buttonTitle', 'Comments'),
+     })
+@@ -89,6 +104,7 @@ export class ProjectCommentsWindow {
+   }
+ 
+   private open(): void {
++    if (!this.enabled()) return
+     this.isOpen = true
+     this.updateButton()
+     this.draw()
+@@ -100,10 +116,10 @@ export class ProjectCommentsWindow {
+     this.el?.remove()
+     this.el = this.listEl = null
+     this.updateButton()
+-    this.button.el.focus()
++    if (!this.button.el.hidden) this.button.el.focus()
+   }
+ 
+-  private draw(): void {
++  private draw(focusInput = true): void {
+     this.el?.remove()
+     const label = t('taskChuteView.comments.buttonTitle', 'Comments')
+     const select = (id: string) => {
+@@ -124,11 +140,11 @@ export class ProjectCommentsWindow {
+     })
+     this.el = parts.el
+     this.listEl = parts.body
+-    this.drawInput(parts.composer)
++    this.drawInput(parts.composer, focusInput)
+     void this.renderList(true)
+   }
+ 
+-  private drawInput(composer: HTMLElement): void {
++  private drawInput(composer: HTMLElement, focusInput: boolean): void {
+     const tab = this.tab
+     const project = this.host.getProject()
+     if (!project) return
+@@ -171,7 +187,7 @@ export class ProjectCommentsWindow {
+     })
+     add.addEventListener('click', () => void submit(input.value))
+     // A phone's keyboard would cover half the drawer; it comes up on a tap in the input.
+-    if (!Platform.isPhone) input.focus()
++    if (focusInput && !Platform.isPhone) input.focus()
+   }
+ 
+   private async add(tab: Tab, project: TFile, text: string): Promise<void> {
+diff --git a/src/i18n/locales/en.ts b/src/i18n/locales/en.ts
+index 1463c4ba25feb69f0ed6cfb7d074fa028ae2b825..8c9e44e462ed10f168c50d0d6e0ee24155186d4b 100644
+--- a/src/i18n/locales/en.ts
++++ b/src/i18n/locales/en.ts
+@@ -190,6 +190,8 @@ export const en = {
+       collapsibleTimeSlotsDesc: "Click time slot headers to collapse/expand sections",
+       dayComments: "Comments for the day",
+       dayCommentsDesc: "Show a button at the bottom right of the task list that opens the comments for the day. Comments on a running task (💬 on its row) work either way.",
++      projectComments: "Show the comment button on projects",
++      projectCommentsDesc: "Show a button at the bottom right of each project to read and write comments.",
+       rowComments: "Show comments in the task list",
+       rowCommentsDesc: "Show comments left on a task while running and after completion under its name.",
+     },
+diff --git a/src/i18n/locales/ja.ts b/src/i18n/locales/ja.ts
+index 7186d8a16fb103bd4541561d0732e0a7887258dd..f186a6bb33db484fb65017dcf1929a906c14793c 100644
+--- a/src/i18n/locales/ja.ts
++++ b/src/i18n/locales/ja.ts
+@@ -187,6 +187,8 @@ export const ja = {
+       collapsibleTimeSlotsDesc: "セクションヘッダーをクリックして折りたためるようにします",
+       dayComments: "今日のコメント",
+       dayCommentsDesc: "タスク一覧の右下に、その日のコメントを開くボタンを出します。実行中のタスクへのコメント（行の 💬）は、この設定に関係なく使えます。",
++      projectComments: "プロジェクトにコメントボタンを表示する",
++      projectCommentsDesc: "プロジェクトを開いたときに、右下にコメントの読み書きができるボタンを表示します。",
+       rowComments: "タスク一覧にコメントを表示する",
+       rowCommentsDesc: "実行中や実行後に残したコメントを、タスク名の下に表示します。",
+     },
+diff --git a/src/settings/defaults.ts b/src/settings/defaults.ts
+index 134411a5586d86f6a5347c05d6d6177170c972ec..f9e0b0b4827f92254cf99d5b637aa76c0d3f4029 100644
+--- a/src/settings/defaults.ts
++++ b/src/settings/defaults.ts
+@@ -32,6 +32,7 @@ export const DEFAULT_SETTINGS: TaskChuteSettings = {
+ 
+   // The day's comments box (off until the user turns it on)
+   dayCommentsEnabled: false,
++  projectCommentsEnabled: false,
+ 
+   // A task's comments (while running and after completion), under its row (off until turned on)
+   rowCommentsEnabled: false,
+diff --git a/src/settings/sections/advanced/dayComments.ts b/src/settings/sections/advanced/dayComments.ts
+index 816f5fbb592960790891b858178857b4a5d10fe0..ee4833f81282630a17cb57d2360fce64a0f898fd 100644
+--- a/src/settings/sections/advanced/dayComments.ts
++++ b/src/settings/sections/advanced/dayComments.ts
+@@ -1,13 +1,9 @@
++import { ProjectCommentsWindow } from "@/features/project/ui/ProjectCommentsWindow"
+ import { t } from "@/i18n"
+ import { toggle } from "@/settings/controlHandlers"
+ import { rerenderTaskLists } from "@/settings/services/viewNotifications"
+ import type { SectionModule } from "@/settings/types"
+ 
+-/**
+- * Comments: the button for the day's comments at the bottom right of the task
+- * list (#181, LEV-346), and a task's comments from while it ran under its row
+- * (LEV-412). Both off until turned on.
+- */
+ export const dayCommentsSection: SectionModule = {
+   items: () => [
+     {
+@@ -34,6 +30,18 @@ export const dayCommentsSection: SectionModule = {
+         defaultValue: false,
+       },
+     },
++    {
++      name: t("settings.advanced.projectComments", "Show the comment button on projects"),
++      desc: t(
++        "settings.advanced.projectCommentsDesc",
++        "Show a button at the bottom right of each project to read and write comments.",
++      ),
++      control: {
++        type: "toggle",
++        key: "projectCommentsEnabled",
++        defaultValue: false,
++      },
++    },
+   ],
+ 
+   handlers: {
+@@ -45,7 +53,15 @@ export const dayCommentsSection: SectionModule = {
+       // Only whether the button is drawn changes, so a re-render is enough.
+       after: (_value, ctx) => {
+         rerenderTaskLists(ctx.app)
++        ProjectCommentsWindow.settingsChanged(ctx.app)
++      },
++    }),
++    projectCommentsEnabled: toggle({
++      read: (settings) => settings.projectCommentsEnabled,
++      write: (settings, value) => {
++        settings.projectCommentsEnabled = value
+       },
++      after: (_value, ctx) => ProjectCommentsWindow.settingsChanged(ctx.app),
+     }),
+     // LEV-412: the lists under the rows are drawn with the task list.
+     rowCommentsEnabled: toggle({
+diff --git a/src/types/index.ts b/src/types/index.ts
+index a912888bb3e2c9bd8df69209032a2060a633c1d9..e5a294b72b580bc94343014c15d6f680da50901a 100644
+--- a/src/types/index.ts
++++ b/src/types/index.ts
+@@ -94,6 +94,7 @@ export interface TaskChuteSettings {
+ 
+   // The box of the day's comments above the task list (#181); default false
+   dayCommentsEnabled?: boolean
++  projectCommentsEnabled?: boolean
+ 
+   // A task's comments (while running and after completion), listed under its row (LEV-412, LEV-463); default false
+   rowCommentsEnabled?: boolean
+diff --git a/tests/app/project-comments-startup.test.ts b/tests/app/project-comments-startup.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..dec9b6cee5db1c3f913464bbb56a391c1393c64d
+--- /dev/null
++++ b/tests/app/project-comments-startup.test.ts
+@@ -0,0 +1,228 @@
++import { TFolder } from 'obsidian'
++import { bootstrapPlugin, prepareSettings } from '@/app/bootstrap'
++import * as services from '@/app/serviceFactory'
++import { ProjectCommentsWindow } from '@/features/project/ui/ProjectCommentsWindow'
++import TaskChutePlusPlugin from '@/main'
++import { PathService } from '@/services/PathService'
++import { TaskIdManager } from '@/services/TaskIdManager'
++import type { TaskChutePlugin, TaskChuteSettings } from '@/types'
++
++const project = 'TaskChute/Project'
++const post = '## Log\n- [[2026-12-18]]\n    - 💬 11:02 Ready'
++const cleanup: (() => void)[] = []
++
++beforeEach(() => {
++  jest.useFakeTimers()
++  jest.spyOn(ProjectCommentsWindow, 'settingsChanged').mockImplementation(() => {})
++  jest.spyOn(TaskIdManager.prototype, 'ensureAllTaskIds').mockResolvedValue(undefined)
++})
++
++afterEach(() => {
++  for (const remove of cleanup.splice(0)) remove()
++  jest.restoreAllMocks()
++  jest.useRealTimers()
++})
++
++async function load(saved?: TaskChuteSettings) {
++  const initial = { defaultReminderMinutes: 37, folderNames: { task: 'Tasks', log: 'Logs', review: 'Reviews' } }
++  return prepareSettings({ loadData: async () => saved ?? initial } as TaskChutePlugin)
++}
++
++type Mode = 'normal' | 'failure' | 'conflict' | 'EIO' | 'earlyFailure' | 'addReview' | 'overlap'
++
++async function start(mode: Mode = 'normal', saved?: TaskChuteSettings) {
++  const settings = await load(saved)
++  if (mode === 'addReview') delete settings.folderNames?.review
++  const reads = jest.fn(async () => post)
++  const writes: TaskChuteSettings[] = []
++  const events: string[] = []
++  const unload: (() => void)[] = []
++  const folder = Object.assign(Object.create(TFolder.prototype) as TFolder, {
++    children: [{ path: project + '/A.md' }],
++  })
++  let ready!: () => void
++  let finish!: () => void
++  const pending = new Promise<void>(resolve => { finish = resolve })
++  let finishSecond!: () => void
++  const second = new Promise<void>(resolve => { finishSecond = resolve })
++  const captured = new Error('layout callback registered')
++  const plugin = {
++    settings,
++    register: (fn: () => void) => unload.push(fn),
++    registerDomEvent(target: Window, type: string, listener: EventListener, capture = false) {
++      target.addEventListener(type, listener, capture)
++      cleanup.push(() => target.removeEventListener(type, listener, capture))
++    },
++    app: {
++      metadataCache: { getFileCache: () => null },
++      workspace: {
++        layoutReady: true,
++        onLayoutReady(callback: () => void) {
++          ready = callback
++          throw captured
++        },
++      },
++      vault: {
++        getAbstractFileByPath: (path: string) => {
++          if (mode === 'addReview' && path === 'TaskChute/Reviews') {
++            return Object.assign(Object.create(TFolder.prototype) as TFolder, { children: [{ path: path + '/review.md' }] })
++          }
++          return path === project || (mode === 'conflict' && path === project + 's') ? folder : null
++        },
++        cachedRead: reads,
++        adapter: {
++          async list() {
++            if (mode === 'EIO') throw new Error('EIO')
++            return { files: [], folders: [] }
++          },
++        },
++        createFolder: async (path: string) => {
++          // Let the one-second folder save start before the layout check finishes.
++          if (path === 'TaskChute/Logs') await new Promise<void>(resolve => window.setTimeout(resolve, 1100))
++        },
++      },
++    },
++    saveSettings(this: TaskChutePlusPlugin) { return TaskChutePlusPlugin.prototype.saveSettings.call(this) },
++    async saveData(data: TaskChuteSettings) {
++      const snapshot = JSON.parse(JSON.stringify(data)) as TaskChuteSettings
++      const value = String(snapshot.projectCommentsEnabled ?? 'unset')
++      events.push('start ' + value)
++      if (events.length === 1) {
++        if (mode === 'earlyFailure') throw new Error('disk full')
++        await pending
++        if (mode === 'failure') throw new Error('disk full')
++      } else if (mode === 'overlap' && events.length === 2) {
++        await second
++      }
++      writes.push(snapshot)
++      events.push('end ' + value)
++    },
++  } as unknown as TaskChutePlugin
++  const pathManager = new PathService(plugin)
++  plugin.pathManager = pathManager
++  cleanup.push(() => pathManager.dispose())
++  jest.spyOn(services, 'initializeServices').mockResolvedValueOnce({ pathManager } as services.InitializedServices)
++  // Stop before unrelated managers start, then run the real layout callback.
++  await expect(bootstrapPlugin(plugin)).rejects.toBe(captured)
++  ready()
++  await jest.advanceTimersByTimeAsync(1101)
++  return { plugin, settings, pathManager, reads, writes, events, unload: () => unload.forEach(fn => fn()), finish, finishSecond }
++}
++
++test('a failed folder save defers discovery until a successful startup', async () => {
++  const failed = await start('failure')
++  failed.finish()
++  await jest.advanceTimersByTimeAsync(5000)
++  expect(failed.events).toEqual(['start unset'])
++  expect(failed.reads).not.toHaveBeenCalled()
++  expect(failed.settings.projectCommentsEnabled).toBeUndefined()
++  expect(TaskIdManager.prototype.ensureAllTaskIds).toHaveBeenCalledTimes(1)
++  failed.unload()
++
++  const next = await start()
++  expect(next.events).toEqual(['start unset'])
++  expect(next.reads).not.toHaveBeenCalled()
++  next.finish()
++  await jest.advanceTimersByTimeAsync(5000)
++  expect(next.events).toEqual(['start unset', 'end unset', 'start true', 'end true'])
++  expect(next.reads).toHaveBeenCalledTimes(1)
++  expect(await load(next.writes[1])).toMatchObject({
++    projectCommentsEnabled: true, defaultReminderMinutes: 37, folderNames: { project: 'Project' },
++  })
++})
++
++test('a successful final retry still leaves discovery for the next startup', async () => {
++  const failed = await start('earlyFailure')
++  await jest.advanceTimersByTimeAsync(5000)
++  expect(failed.events).toEqual(['start unset', 'start unset', 'end unset'])
++  expect(failed.reads).not.toHaveBeenCalled()
++  expect(failed.writes[0].folderNames?.project).toBe('Project')
++  expect((await load(failed.writes[0])).projectCommentsEnabled).toBeUndefined()
++  failed.unload()
++
++  const next = await start('normal', failed.writes[0])
++  next.finish()
++  await jest.advanceTimersByTimeAsync(5000)
++  expect(next.events).toEqual(['start true', 'end true'])
++  expect(next.reads).toHaveBeenCalledTimes(1)
++  expect((await load(next.writes[0])).projectCommentsEnabled).toBe(true)
++})
++
++test('discovery follows the save of the review name found during startup', async () => {
++  const s = await start('addReview')
++  await jest.advanceTimersByTimeAsync(1100)
++  expect(s.events).toEqual(['start unset'])
++  expect(s.reads).not.toHaveBeenCalled()
++  s.finish()
++  await jest.advanceTimersByTimeAsync(5000)
++  expect(s.events).toEqual(['start unset', 'end unset', 'start unset', 'end unset', 'start true', 'end true'])
++  expect(s.writes.map(write => write.folderNames?.review)).toEqual([undefined, 'Reviews', 'Reviews'])
++  expect(s.reads).toHaveBeenCalledTimes(1)
++  expect(await load(s.writes[2])).toMatchObject({
++    projectCommentsEnabled: true, folderNames: { project: 'Project', review: 'Reviews' },
++  })
++})
++
++test('discovery waits for a second save of the same names', async () => {
++  const s = await start('overlap')
++  const later = s.plugin.saveSettings()
++  s.finish()
++  await jest.advanceTimersByTimeAsync(1100)
++  expect(s.events).toEqual(['start unset', 'start unset', 'end unset'])
++  expect(s.reads).not.toHaveBeenCalled()
++  s.finishSecond()
++  await later
++  await jest.advanceTimersByTimeAsync(5000)
++  expect(s.events).toEqual(['start unset', 'start unset', 'end unset', 'end unset', 'start true', 'end true'])
++  expect(s.writes[0].folderNames).toEqual(s.writes[1].folderNames)
++  expect(s.reads).toHaveBeenCalledTimes(1)
++  expect((await load(s.writes[2])).projectCommentsEnabled).toBe(true)
++})
++
++test.each(['exit', 'dispose', 'unload', 'reload'])('no discovery when startup stops during the save (%s)', async reason => {
++  const s = await start()
++  if (reason === 'exit') window.dispatchEvent(new Event('beforeunload'))
++  if (reason === 'dispose') s.pathManager.dispose()
++  if (reason === 'unload') s.unload()
++  if (reason === 'reload') s.pathManager.canSaveSettingsNow = () => false
++  s.finish()
++  await jest.advanceTimersByTimeAsync(5000)
++  expect(s.events).toEqual(['start unset', 'end unset'])
++  expect(s.reads).not.toHaveBeenCalled()
++  expect(s.settings.projectCommentsEnabled).toBeUndefined()
++  expect(TaskIdManager.prototype.ensureAllTaskIds).toHaveBeenCalledTimes(reason === 'unload' ? 0 : 1)
++})
++
++test('a cancelled exit keeps discovery in memory until a regular save', async () => {
++  const s = await start()
++  window.dispatchEvent(new Event('beforeunload'))
++  window.dispatchEvent(new Event('pageshow'))
++  s.finish()
++  await jest.advanceTimersByTimeAsync(5000)
++  expect(s.events).toEqual(['start unset', 'end unset'])
++  expect(s.settings.projectCommentsEnabled).toBe(true)
++  await s.plugin.saveSettings()
++  expect((await load(s.writes[1])).projectCommentsEnabled).toBe(true)
++})
++
++test.each([true, false])('a choice of %s made while waiting wins', async enabled => {
++  const s = await start()
++  s.settings.projectCommentsEnabled = enabled
++  s.finish()
++  await jest.advanceTimersByTimeAsync(5000)
++  expect(s.reads).not.toHaveBeenCalled()
++  expect(s.events).toEqual(['start unset', 'end unset'])
++  await s.plugin.saveSettings()
++  expect((await load(s.writes[1])).projectCommentsEnabled).toBe(enabled)
++})
++
++test.each(['conflict', 'EIO'] as const)('a settled check can still leave the project folder unresolved (%s)', async mode => {
++  const check = jest.spyOn(services, 'ensureRequiredFolders')
++  const s = await start(mode)
++  await expect(check.mock.results[0].value).resolves.toBe(true)
++  expect(TaskIdManager.prototype.ensureAllTaskIds).toHaveBeenCalledTimes(1)
++  expect(s.pathManager.getProjectFolderPath()).toBeNull()
++  expect(s.settings.projectCommentsEnabled).toBeUndefined()
++  expect(s.reads).not.toHaveBeenCalled()
++  expect(s.events).toEqual([])
++})
+diff --git a/tests/e2e/specs/projects/project-comments.spec.ts b/tests/e2e/specs/projects/project-comments.spec.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..198171415d7c8f581f62438cd679a5d0fd9f6cec
+--- /dev/null
++++ b/tests/e2e/specs/projects/project-comments.spec.ts
+@@ -0,0 +1,175 @@
++import fs from "node:fs"
++import path from "node:path"
++import type { Page } from "@playwright/test"
++import { expect, test } from "../../fixtures"
++import { PLUGIN_ID, enableAiTasks, openTaskChute } from "../../helpers/aiTask"
++import { writeFakeAgent } from "../../helpers/fakeAgent"
++import { readJsonFile } from "../../helpers/readJsonFile"
++
++const settings = `.obsidian/plugins/${PLUGIN_ID}/data.json`
++const project = "TaskChute/Projects/Course site.md"
++const note = "---\nstatus: todo\n---\n"
++const button = ".project-screen-frame > .taskchute-day-comments-button"
++const panel = ".project-screen-frame > .taskchute-day-comments-window"
++
++async function change(page: Page, key: "projectCommentsEnabled" | "dayCommentsEnabled", value: boolean) {
++  const popout = page.context().waitForEvent("page", { timeout: 3000 }).catch(() => null)
++  await page.evaluate((id) => {
++    window.app.setting.open()
++    window.app.setting.openTabById(id)
++  }, PLUGIN_ID)
++  const preferences = (await popout) ?? page
++  await preferences.waitForLoadState()
++  const row = (name: string) => preferences.locator(".setting-item").filter({ has: preferences.getByText(name, { exact: true }) })
++  await row("Advanced settings").click()
++  const name = key === "dayCommentsEnabled" ? "Comments for the day" : "Show the comment button on projects"
++  const toggle = row(name).locator(".checkbox-container")
++  await toggle.click()
++  await expect.poll(() => page.evaluate(([id, field]) => {
++    const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
++    return plugin.settings[field]
++  }, [PLUGIN_ID, key] as const)).toBe(value)
++  if (value) await expect(toggle).toHaveClass(/is-enabled/)
++  else await expect(toggle).not.toHaveClass(/is-enabled/)
++  if (key === "projectCommentsEnabled") await expect(page.locator(button)).toHaveJSProperty("hidden", !value)
++  // Closing the popout during its redraw can raise "illegal access" even after the setting is saved.
++  await toggle.evaluate(async (el) => {
++    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
++    await Promise.all(el.getAnimations({ subtree: true }).map((animation) => animation.finished))
++  })
++  if (preferences !== page && process.platform === "linux") {
++    const close = preferences.locator([
++      ".titlebar-button.mod-close:visible",
++      ".titlebar .mod-close:visible",
++      '.titlebar [aria-label="Close window" i]:visible',
++      '.titlebar [aria-label="Close" i]:visible',
++    ].join(","))
++    await close.click()
++  } else {
++    await page.evaluate(() => window.app.setting.close())
++  }
++  if (preferences !== page) await expect.poll(() => preferences.isClosed()).toBe(true)
++}
++
++async function openProject(page: Page) {
++  await openTaskChute(page)
++  const view = page.locator(".taskchute-view-root")
++  await view.locator(".drawer-toggle").click()
++  await view.locator('.navigation-nav-item[data-section="projects"]').click()
++  await page.locator(".project-board-card", { hasText: "Course site" }).click()
++  await expect(page.locator(".project-screen__title")).toHaveText("📁 Course site")
++}
++
++test.describe("project comments", () => {
++  test.use({ seedVault: { [project]: note } })
++
++  test("the switch hides the button and keeps a post and draft, independently of today", async ({ obsidian }) => {
++    const { page, vaultDir } = obsidian
++    await openProject(page)
++    const comments = page.locator(panel)
++    await expect(page.locator(button)).toBeHidden()
++    await change(page, "dayCommentsEnabled", true)
++    await expect(page.locator(button)).toBeHidden()
++    await change(page, "projectCommentsEnabled", true)
++    await page.locator(button).click()
++    await expect(comments.getByText("Today", { exact: true })).toBeVisible()
++    await change(page, "dayCommentsEnabled", false)
++    await expect(comments.getByText("Today", { exact: true })).toHaveCount(0)
++    const input = comments.locator("textarea")
++    await input.fill("The outline is ready")
++    await input.press("Enter")
++    await expect(comments.locator("li")).toContainText("The outline is ready")
++    await input.fill("Next lesson")
++    const saved = fs.readFileSync(path.join(vaultDir, project), "utf8")
++    expect(saved).toContain("The outline is ready")
++    await change(page, "projectCommentsEnabled", false)
++    await expect(page.locator(button)).toBeHidden()
++    await expect(comments).toHaveCount(0)
++    await change(page, "projectCommentsEnabled", true)
++    await page.locator(button).click()
++    await expect(input).toHaveValue("Next lesson")
++    await expect(comments.locator("li")).toContainText("The outline is ready")
++    expect(fs.readFileSync(path.join(vaultDir, project), "utf8")).toBe(saved)
++  })
++
++  test("the switch also reaches the open project inside the command center", async ({ obsidian, home }) => {
++    const { page } = obsidian
++    await page.setViewportSize({ width: 1440, height: 900 })
++    await enableAiTasks(page, writeFakeAgent(home!).cli)
++    await openTaskChute(page)
++    await page.locator('.taskchute-view-root [data-screen="bots"]').click()
++    await page.locator(".bot-view__row", { hasText: "Course site" }).click()
++    const toggle = page.locator(".bot-view").locator(button)
++    await expect(toggle).toHaveCount(1)
++    await expect(toggle).toBeHidden()
++    await change(page, "projectCommentsEnabled", true)
++    await toggle.click()
++    await page.locator(panel).locator("textarea").fill("Draft")
++    await change(page, "projectCommentsEnabled", false)
++    await expect(toggle).toBeHidden()
++    await change(page, "projectCommentsEnabled", true)
++    await toggle.click()
++    await expect(page.locator(panel).locator("textarea")).toHaveValue("Draft")
++  })
++})
++
++test.describe("no previous project posts", () => {
++  const previous = {
++    dayCommentsEnabled: true,
++    defaultReminderMinutes: 37,
++    folderNames: { task: "Tasks", log: "Logs", review: "Reviews", project: "Projects", goal: "Goals" },
++  }
++  test.use({ seedVault: { [project]: note, [settings]: JSON.stringify(previous) } })
++
++  test("an unset switch stays off across a plugin reload without a settings write", async ({ obsidian }) => {
++    const { page, vaultDir } = obsidian
++    const check = async () => {
++      await expect.poll(() => page.evaluate((id) => {
++        const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
++        const { projectCommentsEnabled, dayCommentsEnabled, defaultReminderMinutes } = plugin.settings
++        return { projectCommentsEnabled, dayCommentsEnabled, defaultReminderMinutes }
++      }, PLUGIN_ID)).toEqual({ projectCommentsEnabled: false, dayCommentsEnabled: true, defaultReminderMinutes: 37 })
++      await openProject(page)
++      await expect(page.locator(button)).toHaveJSProperty("hidden", true)
++      expect(fs.readFileSync(path.join(vaultDir, settings), "utf8")).toBe(JSON.stringify(previous))
++      expect(fs.readFileSync(path.join(vaultDir, project), "utf8")).toBe(note)
++    }
++    await check()
++    const reloaded = await page.evaluate(async (id) => {
++      window.app.workspace.detachLeavesOfType("taskchute-project")
++      window.app.workspace.detachLeavesOfType("taskchute-view")
++      const plugins = window.app.plugins as typeof window.app.plugins & { enablePlugin(id: string): Promise<void> }
++      const original = plugins.plugins[id]
++      await plugins.disablePlugin(id)
++      await plugins.enablePlugin(id)
++      return !!plugins.plugins[id] && plugins.plugins[id] !== original
++    }, PLUGIN_ID)
++    expect(reloaded).toBe(true)
++    await check()
++  })
++})
++
++test.describe("an upgrade with comments in the old project folder", () => {
++  const before = note + "## Log\n- [[2026-01-05]]\n    - 💬 18:10 Opens on 1/31\n"
++  const oldProject = "TaskChute/Project/Course site.md"
++  test.use({ seedVault: { [oldProject]: before, [settings]: '{"dayCommentsEnabled":false}' } })
++
++  test("keeps the button only until explicitly switched off, even across a restart", async ({ obsidian }) => {
++    const { page, vaultDir } = obsidian
++    const saved = async () => (await readJsonFile<{ projectCommentsEnabled?: boolean }>(path.join(vaultDir, settings))).projectCommentsEnabled
++    await expect.poll(saved).toBe(true)
++    await openProject(page)
++    await page.locator(button).click()
++    await expect(page.locator(panel)).toContainText("Opens on 1/31")
++    await change(page, "projectCommentsEnabled", false)
++    await expect.poll(saved).toBe(false)
++    await obsidian.reopen()
++    await openProject(obsidian.page)
++    await expect(obsidian.page.locator(button)).toBeHidden()
++    await expect.poll(saved).toBe(false)
++    await change(obsidian.page, "projectCommentsEnabled", true)
++    await obsidian.page.locator(button).click()
++    await expect(obsidian.page.locator(panel)).toContainText("Opens on 1/31")
++    expect(fs.readFileSync(path.join(vaultDir, oldProject), "utf8")).toBe(before)
++  })
++})
+diff --git a/tests/e2e/specs/projects/project-screen.spec.ts b/tests/e2e/specs/projects/project-screen.spec.ts
+index 4fdb644bd94ea4bd2ac8afc61860e5db787e845e..95549d78d81101cbad5f9f6487392f07b06a510c 100644
+--- a/tests/e2e/specs/projects/project-screen.spec.ts
++++ b/tests/e2e/specs/projects/project-screen.spec.ts
+@@ -272,6 +272,7 @@ test("the round button opens the comments on the project, and today's", async ({
+   fs.appendFileSync(projectNote, "\n## Log\n- [[2026-01-05]]\n    - 💬 18:10 Opens on 1/31\n")
+   await page.evaluate(async (id) => {
+     const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown>; saveSettings(): Promise<void> }
++    plugin.settings.projectCommentsEnabled = true
+     plugin.settings.dayCommentsEnabled = true
+     await plugin.saveSettings()
+   }, PLUGIN_ID)
+diff --git a/tests/project-screen/initial-project-comments.test.ts b/tests/project-screen/initial-project-comments.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..7b75e7a0d232fbe7a401e9e73e1b32add8405866
+--- /dev/null
++++ b/tests/project-screen/initial-project-comments.test.ts
+@@ -0,0 +1,244 @@
++import { createProjectCommentsInitializer } from '@/features/project/services/initialProjectComments'
++
++const post = '## Log\n- [[2026-12-18]]\n    - 💬 11:02 Ready'
++const task = '## Log\n- [[2026-12-18]]\n    - 11:00 Meeting\n        - 11:02 Ready'
++
++const cleanup: (() => void)[] = []
++afterEach(() => cleanup.splice(0).forEach(remove => remove()))
++
++function vault(
++  notes: Record<string, string | Error>,
++  folder: string | null = 'Projects',
++  settings: { dayCommentsEnabled: boolean; projectCommentsEnabled?: boolean } = { dayCommentsEnabled: true },
++) {
++  const list = jest.fn(async (path: string) => ({
++    files: Object.keys(notes).filter(file => file.startsWith(path + '/')),
++    folders: [] as string[],
++  }))
++  const cachedRead = jest.fn(async ({ path }: { path: string }) => {
++    const note = notes[path]
++    if (note instanceof Error) throw note
++    return note
++  })
++  const saved: typeof settings[] = []
++  const plugin = {
++    settings,
++    registerDomEvent(target: Window, type: string, listener: EventListener, capture: boolean) {
++      target.addEventListener(type, listener, capture)
++      cleanup.push(() => target.removeEventListener(type, listener, capture))
++    },
++    saveSettings: async () => { saved.push({ ...settings }) },
++    pathManager: { getProjectFolderPath: () => folder },
++    app: {
++      vault: {
++        adapter: { list },
++        cachedRead,
++        getAbstractFileByPath: () => ({ children: Object.keys(notes).map((path) => ({ path })) }),
++      },
++      metadataCache: {
++        getFileCache: ({ path }: { path: string }) =>
++          path === 'Projects/Instructions.md' ? { frontmatter: { taskchute_kind: 'project-instructions' } } : {},
++      },
++    },
++  } as unknown as Parameters<typeof createProjectCommentsInitializer>[0]
++  const initialize = createProjectCommentsInitializer(plugin)
++  return { plugin, cachedRead, list, saved, start: () => initialize(() => true) }
++}
++
++test('only a project post counts, even when another project cannot be read', async () => {
++  const { start, saved, list } = vault({ 'Projects/A.md': new Error(), 'Projects/B.md': task, 'Projects/C.md': post })
++  await start()
++  expect(saved).toEqual([{ dayCommentsEnabled: true, projectCommentsEnabled: true }])
++  expect(list).not.toHaveBeenCalled()
++})
++
++test('task comments, instructions and notes outside the folder do not count', async () => {
++  const { plugin, start, saved } = vault({ 'Projects/A.md': task, 'Projects/Instructions.md': post, 'Other/B.md': post })
++  await start()
++  expect(plugin.settings.projectCommentsEnabled).toBe(false)
++  expect(saved).toEqual([])
++})
++
++test.each(['', '/'])('never searches the entire vault for folder "%s"', async (folder) => {
++  const { plugin, start, saved, cachedRead } = vault({ 'Other/B.md': post }, folder)
++  await start()
++  expect(plugin.settings.projectCommentsEnabled).toBe(false)
++  expect(saved).toEqual([])
++  expect(cachedRead).not.toHaveBeenCalled()
++})
++
++test.each(['empty index', 'partial index', 'list error'])('%s defers discovery across a day setting save', async mode => {
++  const partial = mode !== 'empty index'
++  const missing = partial ? 'Projects/Sub/B.md' : 'Projects/B.md'
++  const held = vault(partial ? { 'Projects/A.md': task } : {})
++  if (partial) held.list.mockResolvedValueOnce({ files: ['Projects/A.md'], folders: ['Projects/Sub'] })
++  if (mode === 'list error') held.list.mockRejectedValueOnce(new Error('EIO'))
++  else held.list.mockResolvedValueOnce({ files: [missing], folders: [] })
++
++  await held.start()
++  held.plugin.settings.dayCommentsEnabled = false
++  await held.plugin.saveSettings()
++  expect(held.saved).toStrictEqual([{ dayCommentsEnabled: false }])
++
++  const next = vault({ [missing]: post }, 'Projects', { ...held.saved[0] })
++  await next.start()
++  expect(next.saved).toStrictEqual([{ dayCommentsEnabled: false, projectCommentsEnabled: true }])
++})
++
++test('a hidden Markdown file does not keep the default pending', async () => {
++  const { plugin, start, list, saved } = vault({ 'Projects/A.md': task })
++  list.mockResolvedValueOnce({ files: ['Projects/A.md', 'Projects/._A.md'], folders: [] })
++  await start()
++  expect(plugin.settings.projectCommentsEnabled).toBe(false)
++  expect(saved).toEqual([])
++})
++
++test('hidden folders are never listed when checking for posts', async () => {
++  const { plugin, start, list } = vault({})
++  list.mockResolvedValueOnce({ files: [], folders: ['Projects/.claude'] })
++  list.mockResolvedValueOnce({ files: ['Projects/.claude/notes.md'], folders: [] })
++  await start()
++  expect(list.mock.calls).toEqual([['Projects']])
++  expect(plugin.settings.projectCommentsEnabled).toBe(false)
++})
++
++test('dots inside a folder or note name do not hide an unindexed project', async () => {
++  const { plugin, start, list } = vault({})
++  list.mockResolvedValueOnce({ files: [], folders: ['Projects/Client.v2'] })
++  list.mockResolvedValueOnce({ files: ['Projects/Client.v2/A.v2.md'], folders: [] })
++  await start()
++  expect(list.mock.calls).toEqual([['Projects'], ['Projects/Client.v2']])
++  expect(plugin.settings.projectCommentsEnabled).toBeUndefined()
++})
++
++test('an incomplete disk listing cannot confirm that there are no posts', async () => {
++  const { plugin, start, list } = vault({ 'Projects/A.md': task })
++  list.mockResolvedValueOnce({ files: [], folders: [] })
++  await start()
++  expect(plugin.settings.projectCommentsEnabled).toBeUndefined()
++})
++
++test('a manual switch while checking the folder beats the default', async () => {
++  const { plugin, start, list, saved } = vault({})
++  list.mockImplementationOnce(async () => {
++    plugin.settings.projectCommentsEnabled = true
++    await plugin.saveSettings()
++    return { files: [], folders: [] }
++  })
++  await start()
++  expect(plugin.settings.projectCommentsEnabled).toBe(true)
++  expect(saved).toStrictEqual([{ dayCommentsEnabled: true, projectCommentsEnabled: true }])
++})
++
++test('an undecided folder leaves comments unset across a day setting save until the next start', async () => {
++  const notes = { 'Projects/A.md': post }
++  const held = vault(notes, null)
++  const changed = await held.start()
++  expect(held.plugin.settings.projectCommentsEnabled).toBeUndefined()
++  expect(changed).toBe(false)
++  expect(held.cachedRead).not.toHaveBeenCalled()
++  expect(held.saved).toEqual([])
++
++  held.plugin.settings.dayCommentsEnabled = false
++  await held.plugin.saveSettings()
++  expect(held.saved).toStrictEqual([{ dayCommentsEnabled: false }])
++
++  const next = vault(notes, 'Projects', { ...held.saved[0] })
++  await next.start()
++  expect(next.cachedRead).toHaveBeenCalledTimes(1)
++  expect(next.saved).toEqual([{ dayCommentsEnabled: false, projectCommentsEnabled: true }])
++})
++
++test.each([false, true])('a manual choice of %s while the folder is undecided survives restart', async (enabled) => {
++  const notes = { 'Projects/A.md': post }
++  const held = vault(notes, null)
++  await held.start()
++  held.plugin.settings.projectCommentsEnabled = enabled
++  await held.plugin.saveSettings()
++
++  const next = vault(notes, 'Projects', { ...held.saved[0] })
++  expect(await next.start()).toBe(false)
++  expect(next.plugin.settings.projectCommentsEnabled).toBe(enabled)
++  expect(next.cachedRead).not.toHaveBeenCalled()
++  expect(next.saved).toEqual([])
++})
++
++test('an unreadable project leaves the decision for the next start', async () => {
++  const { plugin, start, saved, cachedRead } = vault({ 'Projects/A.md': new Error() })
++  await expect(start()).rejects.toThrow()
++  expect(saved).toEqual([])
++  expect(plugin.settings.projectCommentsEnabled).toBeUndefined()
++  cachedRead.mockResolvedValueOnce(post)
++  await start()
++  expect(saved).toEqual([{ dayCommentsEnabled: true, projectCommentsEnabled: true }])
++})
++
++test('a choice made during the read wins and is not overwritten at the next start', async () => {
++  const { plugin, start, saved, cachedRead } = vault({ 'Projects/A.md': post })
++  cachedRead.mockImplementationOnce(async () => {
++    plugin.settings.projectCommentsEnabled = true
++    await plugin.saveSettings()
++    plugin.settings.projectCommentsEnabled = false
++    await plugin.saveSettings()
++    return post
++  })
++  await start()
++  await start()
++  expect(cachedRead).toHaveBeenCalledTimes(1)
++  expect(saved).toEqual([
++    { dayCommentsEnabled: true, projectCommentsEnabled: true },
++    { dayCommentsEnabled: true, projectCommentsEnabled: false },
++  ])
++  expect(plugin.settings.projectCommentsEnabled).toBe(false)
++})
++
++test('starting with no posts does not rewrite the settings file just to store the default', async () => {
++  const { plugin, start, saved } = vault({})
++  await start()
++  expect(plugin.settings.projectCommentsEnabled).toBe(false)
++  expect(saved).toEqual([])
++  await plugin.saveSettings()
++  expect(saved).toEqual([{ dayCommentsEnabled: true, projectCommentsEnabled: false }])
++})
++
++describe('first project comment save during a reload', () => {
++  const notes = { 'Projects/A.md': post }
++
++  test('does not start a save when the project read finishes after beforeunload', async () => {
++    const old = vault(notes)
++    const reading = old.start()
++    expect(old.cachedRead).toHaveBeenCalledTimes(1)
++    window.dispatchEvent(new Event('beforeunload'))
++    await reading
++    expect(old.saved).toHaveLength(0)
++
++    const next = vault(notes)
++    await next.start()
++    expect(next.saved).toEqual([{ dayCommentsEnabled: true, projectCommentsEnabled: true }])
++  })
++
++  test('does not save if leaving while waiting for the folder check', async () => {
++    const old = vault(notes)
++    window.dispatchEvent(new Event('beforeunload'))
++    await old.start()
++    expect(old.saved).toHaveLength(0)
++  })
++
++  test('leaves a completed migration alone', async () => {
++    const old = vault(notes)
++    await old.start()
++    window.dispatchEvent(new Event('beforeunload'))
++    expect(old.saved).toEqual([{ dayCommentsEnabled: true, projectCommentsEnabled: true }])
++  })
++
++  test('the surviving view can show the posts and save a manual choice', async () => {
++    const old = vault(notes)
++    const reading = old.start()
++    window.dispatchEvent(new Event('beforeunload'))
++    await reading
++    expect(old.plugin.settings.projectCommentsEnabled).toBe(true)
++    old.plugin.settings.projectCommentsEnabled = false
++    await old.plugin.saveSettings()
++    expect(old.saved).toEqual([{ dayCommentsEnabled: true, projectCommentsEnabled: false }])
++  })
++})
+diff --git a/tests/project-screen/project-comments-window.test.ts b/tests/project-screen/project-comments-window.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c2bc2ab7cc95820ff809bb11b977c065a75fe138
+--- /dev/null
++++ b/tests/project-screen/project-comments-window.test.ts
+@@ -0,0 +1,74 @@
++import { mockApp, type TFile } from 'obsidian'
++import { ProjectNoteSyncService } from '@/features/project/services/ProjectNoteSyncService'
++import { ProjectCommentsWindow } from '@/features/project/ui/ProjectCommentsWindow'
++import type TaskChutePlusPlugin from '@/main'
++import { DEFAULT_SETTINGS } from '@/settings'
++import { TaskChuteSettingTab } from '@/settings/SettingsTab'
++import type { TaskChutePluginLike } from '@/types'
++
++test('a new project screen hides the comments button by default', () => {
++  const root = document.createElement('div')
++  const comments = new ProjectCommentsWindow({
++    root,
++    plugin: { settings: { ...DEFAULT_SETTINGS } } as TaskChutePluginLike,
++    getProject: () => ({ path: 'Projects/Course.md' }) as TFile,
++    getCards: () => [],
++    openCard: jest.fn(),
++    reloadLists: jest.fn(),
++  })
++  expect(root.querySelector<HTMLButtonElement>('.taskchute-day-comments-button')?.hidden).toBe(true)
++  comments.destroy()
++})
++
++test.each(['same', 'separate'])('changing day comments keeps focus in settings in the %s document', async where => {
++  const root = document.body.appendChild(document.createElement('div'))
++  const frame = where === 'separate' ? root.appendChild(document.createElement('iframe')) : null
++  const preferences = frame ? frame.contentDocument! : document
++  const toggle = (frame ? preferences.body : root).appendChild(preferences.createElement('input'))
++  toggle.type = 'checkbox'
++  const plugin = {
++    app: { ...mockApp, vault: { ...mockApp.vault, cachedRead: async () => '' } },
++    settings: { ...DEFAULT_SETTINGS, projectCommentsEnabled: true, dayCommentsEnabled: false },
++    saveSettings: jest.fn(),
++  } as unknown as TaskChutePlusPlugin
++  const tab = new TaskChuteSettingTab(plugin.app, plugin)
++  const project = { path: 'Projects/Course.md' } as TFile
++  const comments = new ProjectCommentsWindow({
++    root,
++    plugin,
++    getProject: () => project,
++    getCards: () => [],
++    openCard: jest.fn(),
++    reloadLists: jest.fn(),
++  })
++  const post = jest.spyOn(ProjectNoteSyncService.prototype, 'changeProjectComment').mockResolvedValue(true)
++  const enter = () => new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
++  try {
++    root.querySelector<HTMLButtonElement>('.taskchute-day-comments-button')!.click()
++    const input = root.querySelector('textarea')!
++    expect(document.activeElement).toBe(input)
++    input.value = 'Next lesson'
++    input.dispatchEvent(new Event('input'))
++
++    toggle.focus()
++    expect(preferences.activeElement).toBe(toggle)
++    expect(document.activeElement).toBe(frame ?? toggle)
++    await tab.setControlValue('dayCommentsEnabled', true)
++    preferences.activeElement!.dispatchEvent(enter())
++    expect(post).not.toHaveBeenCalled()
++    expect(preferences.activeElement).toBe(toggle)
++    expect(document.activeElement).toBe(frame ?? toggle)
++    expect(root.querySelector('.ai-board-view-switch')).not.toBeNull()
++    const draft = root.querySelector('textarea')!
++    expect(draft.value).toBe('Next lesson')
++
++    draft.focus()
++    document.activeElement!.dispatchEvent(enter())
++    expect(post).toHaveBeenCalledTimes(1)
++    expect(post).toHaveBeenCalledWith(project.path, 'add', expect.objectContaining({ text: 'Next lesson' }))
++  } finally {
++    post.mockRestore()
++    comments.destroy()
++    root.remove()
++  }
++})
+diff --git a/tests/settings/settings-day-comments.test.ts b/tests/settings/settings-day-comments.test.ts
+index c817a128d1bfecca2ad5faea76ad84ebc2dc81c1..7eb98abd55344fb0c72e772b7c3425be83ad8c1c 100644
+--- a/tests/settings/settings-day-comments.test.ts
++++ b/tests/settings/settings-day-comments.test.ts
+@@ -1,7 +1,7 @@
+ import { mockApp } from 'obsidian'
+ import { DEFAULT_SETTINGS } from '@/settings'
+ import { TaskChuteSettingTab } from '@/settings/SettingsTab'
+-import { findByKey } from './definitionHelpers'
++import { findByKey, flatten } from './definitionHelpers'
+ 
+ function createTab() {
+   const plugin = {
+@@ -79,3 +79,21 @@ describe('the setting for showing comments in the task list (LEV-412, LEV-463)',
+     expect(view.renderTaskList).toHaveBeenCalled()
+   })
+ })
++
++test('project comments have their own switch in the regular settings', async () => {
++  const { tab, plugin } = createTab()
++  const items = flatten(tab.getSettingDefinitions())
++  const names = items.flatMap((item) => 'name' in item ? [item.name] : [])
++  const first = names.indexOf('Comments for the day')
++  expect(names.slice(first, first + 3)).toEqual([
++    'Comments for the day', 'Show comments in the task list', 'Show the comment button on projects',
++  ])
++  expect(tab.getControlValue('projectCommentsEnabled')).toBe(false)
++  await tab.setControlValue('projectCommentsEnabled', true)
++  expect(tab.getControlValue('dayCommentsEnabled')).toBe(false)
++  await tab.setControlValue('dayCommentsEnabled', true)
++  await tab.setControlValue('projectCommentsEnabled', false)
++  expect(plugin.settings.projectCommentsEnabled).toBe(false)
++  expect(plugin.settings.dayCommentsEnabled).toBe(true)
++  expect(plugin.saveSettings).toHaveBeenCalledTimes(3)
++})

@@ -1,0 +1,183 @@
+diff --git a/src/features/project/services/ProjectNoteSyncService.ts b/src/features/project/services/ProjectNoteSyncService.ts
+index 514ac6a97148c52b54a4cb325f9608367cd4bb51..fd9469c5f502fd62850a7234bdfbb65369c2bded 100644
+--- a/src/features/project/services/ProjectNoteSyncService.ts
++++ b/src/features/project/services/ProjectNoteSyncService.ts
+@@ -199,11 +199,14 @@ export class ProjectNoteSyncService {
+ 
+   /** Writes a comment on the project itself to its log, or takes one out; false when there was nothing to do. */
+   changeProjectComment(projectPath: string, type: 'add' | 'delete', comment: ProjectComment): Promise<boolean> {
+-    return this.runSerialized(`project:${projectPath}`, () =>
+-      this.mutateLog(this.getProjectFileOrThrow(projectPath), type === 'add', (body, options) =>
++    const expected = this.getProjectFile(projectPath)
++    return this.runSerialized(`project:${projectPath}`, () => {
++      const file = this.getProjectFileOrThrow(projectPath)
++      if (file !== expected) throw new Error('The project note changed while the comment was waiting')
++      return this.mutateLog(file, type === 'add', (body, options) =>
+         (type === 'add' ? addProjectComment : removeProjectComment)(body, comment, options),
+-      ),
+-    )
++      )
++    })
+   }
+ 
+   /** Order changes before their asynchronous link reads, then serialize
+diff --git a/src/features/project/ui/ProjectCommentsWindow.ts b/src/features/project/ui/ProjectCommentsWindow.ts
+index fd6a8c26a68d52b7dec7334689577e3554c30fad..e0b343317c6bf1fd018c89f1dcb285c58857d41d 100644
+--- a/src/features/project/ui/ProjectCommentsWindow.ts
++++ b/src/features/project/ui/ProjectCommentsWindow.ts
+@@ -60,7 +60,7 @@ export class ProjectCommentsWindow {
+   private listEl: HTMLElement | null = null
+   private isOpen = false
+   private tab: Tab = 'project'
+-  private readonly drafts = new Map<string, Draft>()
++  private readonly drafts = new WeakMap<TFile, Partial<Record<Tab, Draft>>>()
+   private activeInput?: { draft: Draft; refresh: () => void }
+   private updates = 0
+ 
+@@ -157,9 +157,9 @@ export class ProjectCommentsWindow {
+     const tab = this.tab
+     const project = this.host.getProject()
+     if (!project) return
+-    const key = `${tab}:${project.path}`
+-    const draft: Draft = this.drafts.get(key) ?? { text: '', revision: 0, failed: [] }
+-    this.drafts.set(key, draft)
++    const tabs: Partial<Record<Tab, Draft>> = this.drafts.get(project) ?? {}
++    this.drafts.set(project, tabs)
++    const draft: Draft = tabs[tab] ??= { text: '', revision: 0, failed: [] }
+     const group = composer.createDiv({ cls: 'taskchute-day-comments-window__input' })
+     const row = group.createDiv({ cls: 'taskchute-comment-composer' })
+     const submit = async (text: string) => {
+@@ -230,7 +230,10 @@ export class ProjectCommentsWindow {
+   private async add(tab: Tab, project: TFile, text: string): Promise<void> {
+     const now = new Date()
+     if (tab === 'today') await this.dayComments(formatDate(now)).add(text)
+-    else await this.notes().changeProjectComment(project.path, 'add', { date: formatDate(now), time: formatTime(now), text })
++    else {
++      if (this.host.getProject() !== project) throw new Error('The project note changed before submission')
++      await this.notes().changeProjectComment(project.path, 'add', { date: formatDate(now), time: formatTime(now), text })
++    }
+   }
+ 
+   private notes(): ProjectNoteSyncService {
+diff --git a/tests/project-screen/project-comments-window.test.ts b/tests/project-screen/project-comments-window.test.ts
+index b4f2f53c703de447152f7d941facac3abc09105b..a470a66960f76852f7cd6e26cdd83043a1afc807 100644
+--- a/tests/project-screen/project-comments-window.test.ts
++++ b/tests/project-screen/project-comments-window.test.ts
+@@ -162,3 +162,117 @@ test.each(['day', 'project'])('a failed post leaves the newer draft in place aft
+     root.remove()
+   }
+ })
++
++function openRenamableProject() {
++  const root = document.body.appendChild(document.createElement('div'))
++  const original = Object.assign(new TFile(), {
++    path: 'Projects/One.md',
++    body: '## Log\n- [[2026-12-18]]\n    - 💬 11:02 Earlier\n',
++  })
++  const other = Object.assign(new TFile(), { path: original.path, body: 'Another project\n' })
++  const files = [original]
++  const read = jest.fn(async (file: typeof original) => file.body)
++  const write = jest.fn(async (file: typeof original, update: (body: string) => string) => {
++    file.body = update(file.body)
++    return file.body
++  })
++  const vault = {
++    ...mockApp.vault,
++    getAbstractFileByPath: (path: string) => files.find(file => file.path === path) ?? null,
++    cachedRead: async (file: typeof original) => file.body,
++    read,
++    process: write,
++  }
++  const plugin = {
++    app: { ...mockApp, vault },
++    settings: { ...DEFAULT_SETTINGS, projectCommentsEnabled: true, dayCommentsEnabled: false },
++    dayStateService: { loadDay: async () => ({ comments: [] }) },
++    saveSettings: jest.fn(),
++  } as unknown as TaskChutePlusPlugin
++  const settings = new TaskChuteSettingTab(plugin.app, plugin)
++  const host = { root, plugin, getProject: () => original, getCards: () => [], openCard: jest.fn(), reloadLists: jest.fn() }
++  const comments = new ProjectCommentsWindow(host)
++  const toggle = () => root.querySelector<HTMLButtonElement>('.taskchute-day-comments-button')!.click()
++  const input = () => root.querySelector<HTMLTextAreaElement>('.taskchute-comment-input')!
++  const type = (text: string) => {
++    input().value = text
++    input().dispatchEvent(new Event('input'))
++  }
++  const enter = async () => {
++    input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
++    await new Promise(resolve => setTimeout(resolve, 0))
++  }
++  const rename = () => {
++    original.path = 'Projects/Moved.md'
++    files.push(other)
++  }
++  const destroy = () => {
++    comments.destroy()
++    root.remove()
++  }
++  toggle()
++  return { original, other, host, read, write, settings, input, type, enter, rename, toggle, destroy }
++}
++
++test('a queued comment waits for a manual retry when another note takes the old name', async () => {
++  const { original, other, read, write, input, type, enter, rename, toggle, destroy } = openRenamableProject()
++  let release!: () => void
++  const pending = new Promise<void>(resolve => { release = resolve })
++  read.mockImplementationOnce(async file => {
++    await pending
++    return file.body
++  })
++  const posts = (body: string) => readProjectComments(body).map(comment => comment.text)
++  const otherBody = other.body
++  try {
++    type('A')
++    await enter()
++    type('B')
++    await enter()
++    expect(read).toHaveBeenCalledTimes(1)
++    expect(write).not.toHaveBeenCalled()
++    rename()
++    release()
++    await new Promise(resolve => setTimeout(resolve, 0))
++    expect(other.body).toBe(otherBody)
++    expect(posts(other.body)).toEqual([])
++    expect(posts(original.body)).toEqual(['Earlier', 'A'])
++    expect(write).toHaveBeenCalledTimes(1)
++    expect(input().value).toBe('B')
++    toggle()
++    toggle()
++    expect(input().value).toBe('B')
++    expect(write).toHaveBeenCalledTimes(1)
++    await enter()
++    expect(posts(original.body)).toEqual(['Earlier', 'A', 'B'])
++    expect(other.body).toBe(otherBody)
++    expect(posts(other.body)).toEqual([])
++    expect(write).toHaveBeenCalledTimes(2)
++    expect(input().value).toBe('')
++  } finally {
++    release()
++    destroy()
++  }
++})
++
++test('a draft follows its note through a rename, never a replacement at its old path', async () => {
++  const { host, other, settings, input, type, enter, rename, toggle, write, destroy } = openRenamableProject()
++  try {
++    type('Draft')
++    rename()
++    await settings.setControlValue('dayCommentsEnabled', true)
++    expect(input().value).toBe('Draft')
++    toggle()
++    toggle()
++    expect(input().value).toBe('Draft')
++    host.getProject = () => other
++    await enter()
++    expect(write).not.toHaveBeenCalled()
++    toggle()
++    toggle()
++    expect(input().value).toBe('')
++    expect(other.body).toBe('Another project\n')
++  } finally {
++    destroy()
++  }
++})

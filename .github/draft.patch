@@ -1,0 +1,223 @@
+diff --git a/src/features/project/ui/ProjectCommentsWindow.ts b/src/features/project/ui/ProjectCommentsWindow.ts
+index e6734575c0c7086ffcad8c4bbe4d7a24f33cb7c8..fd6a8c26a68d52b7dec7334689577e3554c30fad 100644
+--- a/src/features/project/ui/ProjectCommentsWindow.ts
++++ b/src/features/project/ui/ProjectCommentsWindow.ts
+@@ -13,6 +13,12 @@ import { dayName, dayWithWeekday } from './taskCardText'
+ 
+ type Tab = 'project' | 'today'
+ 
++interface Draft {
++  text: string
++  revision: number
++  failed: string[]
++}
++
+ export interface ProjectCommentsHost {
+   /** The view's own frame, which does not scroll. */
+   root: HTMLElement
+@@ -54,7 +60,8 @@ export class ProjectCommentsWindow {
+   private listEl: HTMLElement | null = null
+   private isOpen = false
+   private tab: Tab = 'project'
+-  private readonly drafts = new Map<string, string>()
++  private readonly drafts = new Map<string, Draft>()
++  private activeInput?: { draft: Draft; refresh: () => void }
+   private updates = 0
+ 
+   constructor(private readonly host: ProjectCommentsHost) {
+@@ -64,6 +71,7 @@ export class ProjectCommentsWindow {
+   }
+ 
+   destroy(): void {
++    this.activeInput = undefined
+     ProjectCommentsWindow.windows.delete(this)
+     this.updates += 1
+     this.el?.remove()
+@@ -111,6 +119,7 @@ export class ProjectCommentsWindow {
+   }
+ 
+   private close(): void {
++    this.activeInput = undefined
+     this.isOpen = false
+     this.updates += 1
+     this.el?.remove()
+@@ -149,20 +158,23 @@ export class ProjectCommentsWindow {
+     const project = this.host.getProject()
+     if (!project) return
+     const key = `${tab}:${project.path}`
+-    const row = composer.createDiv({ cls: 'taskchute-day-comments-window__input' }).createDiv({ cls: 'taskchute-comment-composer' })
++    const draft: Draft = this.drafts.get(key) ?? { text: '', revision: 0, failed: [] }
++    this.drafts.set(key, draft)
++    const group = composer.createDiv({ cls: 'taskchute-day-comments-window__input' })
++    const row = group.createDiv({ cls: 'taskchute-comment-composer' })
+     const submit = async (text: string) => {
+       if (!text.trim()) return
+-      input.value = ''
+-      this.drafts.delete(key)
++      const revision = ++draft.revision
++      draft.text = ''
++      refresh()
+       try {
+         await this.add(tab, project, text.trim())
+       } catch (error) {
+         this.reportFailed(error)
+-        // Unless something else was typed meanwhile.
+-        if (!input.value) {
+-          input.value = text
+-          this.drafts.set(key, text)
+-        }
++        // Settings can replace the textarea while the save is pending.
++        if (draft.revision === revision) draft.text = text
++        else draft.failed.push(text)
++        if (this.activeInput?.draft === draft) this.activeInput.refresh()
+         return
+       }
+       await this.renderList(true)
+@@ -170,16 +182,41 @@ export class ProjectCommentsWindow {
+     const input = createCommentTextarea(row, {
+       cls: 'taskchute-comment-input',
+       focusKey: 'project-comments',
+-      value: this.drafts.get(key) ?? '',
++      value: draft.text,
+       // A phone has no Shift: Enter is a new line there.
+       submitOnEnter: !Platform.isPhone,
+       placeholder:
+         tab === 'project'
+           ? t('projectScreen.comments.placeholder', 'Add a comment on the project…')
+           : t('taskChuteView.comments.dayPlaceholder', 'Add a comment for today…'),
+-      onInput: (value) => this.drafts.set(key, value),
++      onInput: (value) => {
++        draft.text = value
++        draft.revision++
++        if (recover) recover.disabled = !!value
++      },
+       onSubmit: (text) => void submit(text),
+     })
++    let recover: HTMLButtonElement | undefined
++    const refresh = () => {
++      if (input.value !== draft.text) input.value = draft.text
++      recover?.remove()
++      if (!draft.failed.length) return
++      recover = group.createEl('button', {
++        cls: 'taskchute-comment-tap has-draft',
++        text: `${t('projectScreen.edit', 'Edit')} · ${draft.failed[0]}`,
++        attr: { type: 'button', title: t('projectScreen.dialog.commentFailed', 'Could not save the comment.') },
++      })
++      recover.disabled = !!draft.text
++      recover.addEventListener('click', () => {
++        if (draft.text) return
++        draft.text = draft.failed.shift() ?? ''
++        draft.revision++
++        refresh()
++        input.focus()
++      })
++    }
++    this.activeInput = { draft, refresh }
++    refresh()
+     const add = row.createEl('button', {
+       cls: 'mod-cta taskchute-comment-composer__add',
+       text: t('taskChuteView.comments.add', 'Add'),
+diff --git a/tests/project-screen/project-comments-window.test.ts b/tests/project-screen/project-comments-window.test.ts
+index c2bc2ab7cc95820ff809bb11b977c065a75fe138..b4f2f53c703de447152f7d941facac3abc09105b 100644
+--- a/tests/project-screen/project-comments-window.test.ts
++++ b/tests/project-screen/project-comments-window.test.ts
+@@ -1,4 +1,5 @@
+-import { mockApp, type TFile } from 'obsidian'
++import { mockApp, TFile } from 'obsidian'
++import { readProjectComments } from '@/features/project/services/projectNoteComments'
+ import { ProjectNoteSyncService } from '@/features/project/services/ProjectNoteSyncService'
+ import { ProjectCommentsWindow } from '@/features/project/ui/ProjectCommentsWindow'
+ import type TaskChutePlusPlugin from '@/main'
+@@ -72,3 +73,92 @@ test.each(['same', 'separate'])('changing day comments keeps focus in settings i
+     root.remove()
+   }
+ })
++
++test.each(['day', 'project'])('a failed post leaves the newer draft in place after changing the %s setting', async setting => {
++  const root = document.body.appendChild(document.createElement('div'))
++  const project = Object.assign(new TFile(), { path: 'Projects/Course.md' })
++  let body = '## Log\n- [[2026-12-18]]\n    - 💬 11:02 Earlier\n'
++  let fail!: (error: Error) => void
++  const pending = new Promise<string>((_, reject) => { fail = reject })
++  const processNote = jest.fn(async (_file: TFile, update: (source: string) => string) => {
++    body = update(body)
++    return body
++  }).mockReturnValueOnce(pending)
++  const vault = {
++    ...mockApp.vault,
++    cachedRead: async () => body,
++    read: async () => body,
++    getAbstractFileByPath: (path: string) => path === project.path ? project : null,
++    process: processNote,
++  }
++  const plugin = {
++    app: { ...mockApp, vault },
++    settings: { ...DEFAULT_SETTINGS, projectCommentsEnabled: true, dayCommentsEnabled: setting === 'project' },
++    dayStateService: { loadDay: async () => ({ comments: [] }) },
++    saveSettings: jest.fn(),
++  } as unknown as TaskChutePlusPlugin
++  const settings = new TaskChuteSettingTab(plugin.app, plugin)
++  const comments = new ProjectCommentsWindow({
++    root, plugin, getProject: () => project, getCards: () => [], openCard: jest.fn(), reloadLists: jest.fn(),
++  })
++  const toggle = () => root.querySelector<HTMLButtonElement>('.taskchute-day-comments-button')!.click()
++  const input = () => root.querySelector<HTMLTextAreaElement>('.taskchute-comment-input')!
++  const type = (text: string) => {
++    input().value = text
++    input().dispatchEvent(new Event('input'))
++  }
++  const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0))
++  const enter = async () => {
++    input().focus()
++    input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
++    await tick()
++  }
++  const posts = () => readProjectComments(body).map(comment => comment.text)
++  const tabs = () => root.querySelectorAll<HTMLButtonElement>('.taskchute-day-comments-window__title .ai-board-view-switch__segment')
++  const recover = () => root.querySelector<HTMLButtonElement>('.taskchute-day-comments-window__composer .has-draft')
++  try {
++    toggle()
++    type('A')
++    await enter()
++    expect(processNote).toHaveBeenCalledTimes(1)
++    if (setting === 'day') {
++      await settings.setControlValue('dayCommentsEnabled', true)
++    } else {
++      await settings.setControlValue('projectCommentsEnabled', false)
++      await settings.setControlValue('projectCommentsEnabled', true)
++      toggle()
++    }
++    type('B')
++    fail(new Error('disk full'))
++    await tick()
++    expect(input().value).toBe('B')
++    toggle()
++    toggle()
++    expect(input().value).toBe('B')
++    tabs()[1].click()
++    expect(input().value).toBe('')
++    expect(recover()).toBeNull()
++    tabs()[0].click()
++    expect(input().value).toBe('B')
++    expect(posts()).toEqual(['Earlier'])
++
++    await enter()
++    expect(posts()).toEqual(['Earlier', 'B'])
++    toggle()
++    toggle()
++    expect(input().value).toBe('')
++    await enter()
++    expect(recover()?.textContent).toContain('A')
++    recover()!.click()
++    expect(input().value).toBe('A')
++    expect(processNote).toHaveBeenCalledTimes(2)
++    await enter()
++    expect(posts()).toEqual(['Earlier', 'B', 'A'])
++    expect(processNote).toHaveBeenCalledTimes(3)
++    expect(input().value).toBe('')
++    expect(recover()).toBeNull()
++  } finally {
++    comments.destroy()
++    root.remove()
++  }
++})
