@@ -1,0 +1,104 @@
+name: Verify map on Linux Obsidian
+# Looks into the five failures of run 52624237064. Lives on ci/verify-map-1230-probe only.
+on:
+  push:
+    branches: [ci/verify-map-1230-probe]
+    paths: [.github/workflows/verify-map.yml]
+permissions:
+  contents: read
+concurrency:
+  group: verify-map-1230-probe
+  cancel-in-progress: true
+jobs:
+  probe:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: startup, spec: specs/ai-pane/leave-stuck-start.spec.ts, title: "nothing was sent has no Stop", times: "5" }
+          - { name: cut-off, spec: specs/ai-pane/keep-timer-when-obsidian-closes.spec.ts, title: "without a question", times: "5" }
+          - { name: terminal, spec: specs/ai-pane/terminal-tabs.spec.ts, title: "asks first and ends it", times: "5" }
+          - { name: bot-1, spec: specs/bots/keep-schedules.spec.ts, title: "is read from its run", times: "20" }
+          - { name: bot-2, spec: specs/bots/keep-schedules.spec.ts, title: "is read from its run", times: "20" }
+          - { name: instructions-1, spec: specs/projects/write-project-instructions.spec.ts, title: "an old instructions note moves", times: "30" }
+          - { name: instructions-2, spec: specs/projects/write-project-instructions.spec.ts, title: "an old instructions note moves", times: "30" }
+    env:
+      BASE: caf848451766a9d91842177575084542eb160657
+      SPEC: ${{ matrix.spec }}
+      TITLE: ${{ matrix.title }}
+      TIMES: ${{ matrix.times }}
+      TZ: Asia/Tokyo
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run one test several times
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code --stat "$BASE" HEAD -- src tests/e2e package.json package-lock.json esbuild.config.mjs styles.css manifest.json
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          npm run build
+          export TASKCHUTE_E2E_SKIP_BUILD=1
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          cat > "$RUNNER_TEMP/expect-now.mjs" <<'EOF'
+          // The three tests as #567 means the chats to work: the AI starts with the first
+          // character, and closing the last tab leaves an empty chat.
+          import fs from "node:fs"
+          const change = (file, from, to) => {
+            const text = fs.readFileSync(file, "utf8")
+            if (text.split(from).length !== 2) throw new Error(`${file}: not found once: ${from}`)
+            fs.writeFileSync(file, text.replace(from, () => to))
+          }
+          const poll = '    await expect.poll(() => agent.received().filter(({ method }) => method === "initialize").length, { timeout: 30_000 }).toBe(2)\n'
+          change("tests/e2e/specs/ai-pane/leave-stuck-start.spec.ts", poll, [
+            '    await page.waitForTimeout(5_000)\n',
+            '    expect(agent.received().filter(({ method }) => method === "initialize"), "no AI before the first character").toHaveLength(1)\n',
+            '    await page.locator(".ai-chat__input").fill("C")\n',
+            '    await page.locator(".ai-chat__input").fill("")\n',
+            poll,
+          ].join(""))
+          const gone = 'await expect(page.locator(".ai-chat__open-tab")).toHaveCount(0)'
+          const empty = 'await expect(page.locator(".ai-chat__open-tab")).toHaveText(["New chat"])'
+          change("tests/e2e/specs/ai-pane/keep-timer-when-obsidian-closes.spec.ts", gone, empty)
+          change("tests/e2e/specs/ai-pane/terminal-tabs.spec.ts", gone, empty)
+          EOF
+          node "$RUNNER_TEMP/expect-now.mjs"
+          git diff --stat
+          mkdir -p proof
+          export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/result.json"
+          status=0
+          xvfb-run -a npm run test:e2e -- "$SPEC" -g "$TITLE" --repeat-each="$TIMES" --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/result.log || status=1
+          node -e '
+            const { stats } = JSON.parse(require("node:fs").readFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_NAME, "utf8"))
+            const ran = stats.expected + stats.unexpected + stats.flaky
+            console.log(`COUNT passed=${stats.expected} failed=${stats.unexpected + stats.flaky} of ${process.env.TIMES}`)
+            if (ran !== Number(process.env.TIMES)) { console.log("not every repetition ran"); process.exit(1) }' | tee proof/count.txt
+          cp -R e2e-results/output proof/output || true
+          find proof/output -type d \( -name run -o -name home \) -prune -exec rm -rf {} + || true
+          exit "$status"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: probe-${{ matrix.name }}
+          path: proof/
+          retention-days: 14
+          if-no-files-found: error
