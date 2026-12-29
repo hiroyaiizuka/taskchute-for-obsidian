@@ -90,42 +90,40 @@ export class HeatmapService {
     return folder
   }
 
-  private async readHeatmapFile(path: string): Promise<HeatmapYearData | null> {
+  private async readHeatmapFile(path: string, hidden = false): Promise<HeatmapYearData | null> {
     const { vault } = this.plugin.app
     const file = vault.getAbstractFileByPath(path)
-    if (!file && await vault.adapter.exists(path) === false) return null
-    if (!(file instanceof TFile)) {
-      throw new Error('Yearly heatmap is unavailable')
+    let content: string
+    if (file instanceof TFile) {
+      content = await vault.read(file)
+    } else {
+      if (file) throw new Error('Expected a yearly heatmap file')
+      const exists = await vault.adapter.exists(path)
+      if (exists === false) return null
+      // Obsidian can leave the old .heatmap folder out of its index.
+      if (!hidden || exists !== true) throw new Error('Yearly heatmap is unavailable')
+      content = await vault.adapter.read(path)
     }
-    const data = JSON.parse(await vault.read(file)) as HeatmapYearData
+    const data = JSON.parse(content) as HeatmapYearData
     if (!data || typeof data !== 'object' || typeof data.year !== 'number' || !data.days) {
       throw new Error('Invalid yearly heatmap')
     }
     return data
   }
 
-  private async loadExistingYearlyData(year: number): Promise<HeatmapYearData | null> {
+  private async readYearSource(year: number): Promise<{ data: HeatmapYearData | null; createOnly: boolean }> {
     const modern = await this.readHeatmapFile(this.getModernHeatmapFile(year))
-    if (modern) {
-      return modern
-    }
-    const hiddenLegacy = await this.readHeatmapFile(this.getHiddenLegacyHeatmapFile(year))
-    if (hiddenLegacy) {
-      await this.persistYearlyData(year, hiddenLegacy)
-      return hiddenLegacy
-    }
-    const legacy = await this.readHeatmapFile(this.getLegacyHeatmapFile(year))
-    if (legacy) {
-      await this.persistYearlyData(year, legacy)
-      return legacy
-    }
-    return null
+    if (modern) return { data: modern, createOnly: false }
+    const legacy = await this.readHeatmapFile(this.getHiddenLegacyHeatmapFile(year), true)
+      ?? await this.readHeatmapFile(this.getLegacyHeatmapFile(year))
+    return { data: legacy, createOnly: true }
   }
 
-  private async persistYearlyData(year: number, yearlyData: HeatmapYearData): Promise<void> {
+  private async persistYearlyData(year: number, yearlyData: HeatmapYearData, createOnly: boolean): Promise<void> {
     const folder = await this.ensureModernHeatmapFolder(year)
     const targetPath = normalizePath(`${folder}/yearly-heatmap.json`)
     const file = this.plugin.app.vault.getAbstractFileByPath(targetPath)
+    if (file && createOnly) return
     const content = JSON.stringify(yearlyData, null, 2)
     if (file && file instanceof TFile) {
       await this.plugin.app.vault.modify(file, content)
@@ -185,8 +183,10 @@ export class HeatmapService {
   }
 
   async generateYearlyData(year: number, previous: HeatmapYearData | null = null): Promise<HeatmapYearData> {
-    // Only null confirms absence. On a failed read, show the months without saving either file.
-    const existing = previous ?? await this.loadExistingYearlyData(year).catch(() => undefined)
+    const source = previous
+      ? { data: previous, createOnly: false }
+      : await this.readYearSource(year).catch(() => undefined)
+    const existing = source?.data
     const yearlyData: HeatmapYearData = {
       year,
       days: { ...existing?.days },
@@ -312,9 +312,11 @@ export class HeatmapService {
         }
       }
 
-      if (existing === undefined) return yearlyData
+      if (!source) return yearlyData
       if (!existing || JSON.stringify(existing.days) !== JSON.stringify(yearlyData.days)) {
-        await this.persistYearlyData(year, yearlyData)
+        await this.persistYearlyData(year, yearlyData, source.createOnly)
+      } else if (source.createOnly) {
+        await this.persistYearlyData(year, existing, true)
       }
     } catch {
       // ignore generation errors; return current yearlyData (may be partial)
@@ -785,18 +787,18 @@ export class HeatmapService {
       if (!Number.isFinite(year)) {
         return
       }
-      const yearly: HeatmapYearData =
-        (await this.loadExistingYearlyData(year)) ?? {
-          year,
-          days: {},
-          metadata: { version: '1.0' },
-        }
+      const source = await this.readYearSource(year)
+      const yearly: HeatmapYearData = source.data ?? {
+        year,
+        days: {},
+        metadata: { version: '1.0' },
+      }
 
       yearly.days[dateString] = stats
       if (!yearly.metadata) yearly.metadata = { version: '1.0' }
       yearly.metadata.lastUpdated = new Date().toISOString()
 
-      await this.persistYearlyData(year, yearly)
+      await this.persistYearlyData(year, yearly, source.createOnly)
     } catch {
       // ignore
     }
@@ -820,16 +822,16 @@ export class HeatmapService {
       if (!Number.isFinite(year)) {
         return
       }
-      const yearly = await this.loadExistingYearlyData(year)
-      if (!yearly || !yearly.days || !yearly.days[dateString]) {
+      const { data: yearly, createOnly } = await this.readYearSource(year)
+      if (!yearly) return
+      if (yearly.days[dateString]) {
+        delete yearly.days[dateString]
+        yearly.metadata = yearly.metadata ?? { version: '1.0' }
+        yearly.metadata.lastUpdated = new Date().toISOString()
+      } else if (!createOnly) {
         return
       }
-
-      delete yearly.days[dateString]
-      yearly.metadata = yearly.metadata ?? { version: '1.0' }
-      yearly.metadata.lastUpdated = new Date().toISOString()
-
-      await this.persistYearlyData(year, yearly)
+      await this.persistYearlyData(year, yearly, createOnly)
     } catch {
       // ignore removal errors
     }
