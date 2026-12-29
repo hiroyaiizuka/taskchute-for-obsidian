@@ -5,14 +5,16 @@ on:
 permissions:
   contents: read
 jobs:
-  compare:
+  build:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    outputs:
+      manifest: ${{ steps.pin.outputs.manifest }}
     env:
       BASE: 84e70becc0a035c12aa0a2691f263ad2234864a6
       PREVIOUS: a37f920b82bdfc7e3c48b411bba70a86d352bf09
-      TARGET: 17b41790d87ceca5643269a1afe3790aa95ea598
-      TARGET_TREE: 3fccc99763c49bd8f0454ae9422cdb649a36ff69
+      TARGET: 35632b1b6cbe2f1b675653187bdeb4185912fcf3
+      TARGET_TREE: 8fda0c46a1021aafb9275321a4d94cba505e9088
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -27,13 +29,17 @@ jobs:
           test "$(git -C proof rev-parse 56809da705e7a2e22c5538452873490123bbd3e6^)" = "$PREVIOUS"
           git -C proof merge-base --is-ancestor 56809da705e7a2e22c5538452873490123bbd3e6 HEAD
           git -C proof merge-base --is-ancestor "$BASE" "$PREVIOUS"
+          test "$(git -C proof rev-parse "$BASE^{tree}")" = 45886b6a3446803699b73c32aafb979302372efc
+          echo "31e6d37edbba6583c68f9a086b68cc2cc261e0d51011a21f1c15e56b4855f521  proof/.github/tc-827-proof.patch" | sha256sum -c -
           export GIT_INDEX_FILE="$RUNNER_TEMP/lev827.index"
           git -C proof read-tree "$PREVIOUS"
           git -C proof apply --cached --binary .github/tc-827-proof.patch
           actual="$(git -C proof write-tree)"
           test "$actual" = "$TARGET_TREE"
           unset GIT_INDEX_FILE
-          mkdir control candidate evidence
+          git -C proof diff --exit-code "$actual" HEAD -- tests/e2e package.json package-lock.json
+          mkdir control candidate evidence pair
+          git -C proof rev-parse "$BASE^{tree}" HEAD^{tree} > evidence/parent-proof-trees.txt
           git -C proof archive "$BASE" | tar -x -C control
           git -C proof archive "$actual" | tar -x -C candidate
           printf '%s\n' "$PREVIOUS" "$actual" > evidence/patch-base-and-tree.txt
@@ -45,13 +51,48 @@ jobs:
           package-manager-cache: false
       - name: Build isolated copies
         run: |
-          sudo apt-get -o Acquire::Retries=3 update -qq
-          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth xdotool ffmpeg fonts-noto-cjk libnss3 libasound2t64 python3-pil
+          set -euo pipefail
+          unset ZDOTDIR HISTFILE XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          export HOME="$(mktemp -d)"
+          export USERPROFILE="$HOME"
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
+          export EVIDENCE="$GITHUB_WORKSPACE/evidence"
           for tree in control candidate; do
             (cd "$tree" && nice -n 15 npm ci && nice -n 15 npm run build)
+            mkdir "pair/$tree"
+            cp "$tree"/{main.js,manifest.json,styles.css} "pair/$tree/"
           done
-          sha256sum {control,candidate}/main.js > evidence/builds.txt
-      - name: Check the candidate and exercise the same actions on both builds
+          (cd pair && sha256sum {control,candidate}/{main.js,manifest.json,styles.css}) > evidence/builds.txt
+      - name: Freeze names and loaded files
+        id: pin
+        working-directory: candidate
+        env:
+          FORCE_COLOR: "0"
+        run: |
+          set -euo pipefail
+          unset ZDOTDIR HISTFILE XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          export HOME="$(mktemp -d)"
+          export USERPROFILE="$HOME"
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
+          export EVIDENCE="$GITHUB_WORKSPACE/evidence"
+          cp ../proof/.github/tc-827-proof.ts tests/e2e/specs/ai-pane/tc-827-proof.spec.ts
+          for edition in control candidate; do
+            EDITION="$edition" nice -n 15 npm run test:e2e -- specs/ai-pane/tc-827-proof.spec.ts --list --reporter=list > "$HOME/list"
+            sed -n 's/.* › //p' "$HOME/list" > "../pair/$edition.txt"
+          done
+          cd ../pair
+          echo "9dc9e38223303f87e2f1b9ea8ee3c6d3dfbbe7fc84411b87a16361d2c3ffc4d6  control.txt" | sha256sum -c -
+          echo "4d0d04ae8f1c6232aca9cded1bb070412b1f026dddaa2c5c30f8920068d8195f  candidate.txt" | sha256sum -c -
+          cp ../evidence/*.txt .
+          sha256sum *.txt > manifest.sha256
+          echo "manifest=$(sha256sum manifest.sha256 | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tc-827-pair
+          path: pair/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Check the pinned candidate
         working-directory: candidate
         shell: bash
         run: |
@@ -74,6 +115,83 @@ jobs:
           nice -n 15 npm run test:unit -- "${args[@]}" --verbose --json --outputFile="$HOME/unit.json" || result=1
           node -e 'const r=require(process.argv[1]); console.log(JSON.stringify(r.testResults.flatMap(s=>s.assertionResults.map(t=>[t.fullName,t.status]))))' "$HOME/unit.json" > "$EVIDENCE/unit.json"
 
+          file=tests/features/ai-task/chat/chat-conversation.test.ts
+          args=(--runInBand --runTestsByPath "$file" -t 'what the agent never got is told once|a message is not one the agent has while')
+          listed="$(nice -n 15 npm run --silent test:unit -- "${args[@]}" --listTests)"
+          test "$listed" = "$PWD/$file"
+          nice -n 15 npm run test:unit -- "${args[@]}" --json --outputFile="$HOME/files.json" || result=1
+          node -e 'const r=require(process.argv[1]); const selected=r.testResults.flatMap(s=>s.assertionResults.filter(t=>t.status!=="pending").map(t=>[t.fullName,t.status]));console.log(JSON.stringify(selected));if(selected.length!==3)process.exit(1)' "$HOME/files.json" > "$EVIDENCE/attachments.json"
+          exit "$result"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tc-827-proof-build
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: error
+
+  compare:
+    needs: build
+    if: always() && !cancelled() && needs.build.outputs.manifest != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { group: parent, edition: control, first: 1, last: 17 }
+          - { group: plus, edition: candidate, first: 1, last: 39 }
+          - { group: queue, edition: candidate, first: 40, last: 85 }
+          - { group: choices, edition: candidate, first: 86, last: 130 }
+          - { group: recovery, edition: candidate, first: 131, last: 175 }
+          - { group: models, edition: candidate, first: 176, last: 217 }
+          - { group: final, edition: candidate, first: 218, last: 266 }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      TZ: Asia/Tokyo
+      FORCE_COLOR: "0"
+      EDITION: ${{ matrix.edition }}
+      FIRST: ${{ matrix.first }}
+      LAST: ${{ matrix.last }}
+      GROUP: ${{ matrix.group }}
+      MANIFEST: ${{ needs.build.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: tc-827-pair
+          path: pair
+      - name: Verify the build pair and plan
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = "$(tail -1 pair/revisions.txt)"
+          [[ "$MANIFEST" =~ ^[0-9a-f]{64}$ ]]
+          (cd pair && echo "$MANIFEST  manifest.sha256" | sha256sum -c - && sha256sum -c manifest.sha256 && sha256sum -c builds.txt)
+          mkdir evidence
+          cp pair/{manifest.sha256,*.txt} evidence/
+          sed -n "${FIRST},${LAST}p" "pair/$EDITION.txt" > evidence/selected.txt
+          test -s evidence/selected.txt
+          test "$(sort -u evidence/selected.txt | wc -l)" = "$((LAST-FIRST+1))"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Prepare isolated runner
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth xdotool ffmpeg fonts-noto-cjk libnss3 libasound2t64 python3-pil
+          nice -n 15 npm ci
+      - name: Exercise the selected conversations
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset ZDOTDIR HISTFILE XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          export HOME="$(mktemp -d)"
+          export USERPROFILE="$HOME"
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
+          export EVIDENCE="$GITHUB_WORKSPACE/evidence"
           # Use the pinned AppImage installer and pass the extra Linux flag through its executable override.
           node_modules/.bin/esbuild tests/e2e/obsidian/locate.ts --bundle --platform=node --outfile="$HOME/locate.cjs"
           node -e 'require(process.argv[1]).locateObsidian().then(x=>require("node:fs").writeFileSync(process.argv[2],x.executable))' "$HOME/locate.cjs" "$HOME/app"
@@ -82,27 +200,38 @@ jobs:
           export TASKCHUTE_E2E_OBSIDIAN_PATH="$HOME/start-obsidian"
           printf '%s\n' '#!/bin/sh' 'exec "$PROOF_APP" --use-mock-keychain "$@"' > "$TASKCHUTE_E2E_OBSIDIAN_PATH"
           chmod +x "$TASKCHUTE_E2E_OBSIDIAN_PATH"
-          cp ../proof/.github/tc-827-proof.ts tests/e2e/specs/ai-pane/tc-827-proof.spec.ts
+          cp .github/tc-827-proof.ts tests/e2e/specs/ai-pane/tc-827-proof.spec.ts
+          export TASKCHUTE_E2E_PLUGIN_DIR="$PWD/pair/$EDITION"
+          result=0
           selected() {
-            local count="$1" spec="$2" list
-            list="$(nice -n 15 npm run test:e2e -- "$spec" --list --reporter=list)" || exit 1
+            local count="$1" spec="$2" key="$3" list
+            shift 3
+            list="$(nice -n 15 npm run test:e2e -- "$spec" "$@" --list --reporter=list)" || exit 1
             echo "$list"
             grep -Fq "$(basename "$spec"):" <<< "$list" || exit 1
-            grep -Eq "^Total: $count tests in 1 file" <<< "$list" || exit 1
-            xvfb-run -a -s "-screen 0 1600x1000x24" nice -n 15 npm run test:e2e -- "$spec" --workers=1 --retries=0 --reporter=list
+            grep -Eq "^Total: $count tests? in 1 file" <<< "$list" || exit 1
+            sed -n 's/.* › //p' <<< "$list" > "$EVIDENCE/$key-list.txt"
+            if [[ "$key" == proof ]]; then diff -u "$EVIDENCE/selected.txt" "$EVIDENCE/$key-list.txt" || exit 1; fi
+            PLAYWRIGHT_JSON_OUTPUT_NAME="$HOME/$key.json" xvfb-run -a -s "-screen 0 1600x1000x24" nice -n 15 npm run test:e2e -- "$spec" "$@" --workers=1 --retries=0 --reporter=list,json || result=1
+            node -e '
+              const all=s=>[...(s.specs||[]),...(s.suites||[]).flatMap(all)]
+              const rows=all(require(process.argv[1])).flatMap(s=>s.tests.map(t=>[s.title,t.results.map(r=>r.status)]))
+              console.log(JSON.stringify(rows))
+              if(rows.length!==Number(process.argv[2])||rows.some(([,r])=>r.length!==1||r[0]!=="passed"))process.exit(1)
+            ' "$HOME/$key.json" "$count" > "$EVIDENCE/$key-results.json" || result=1
           }
-          export TASKCHUTE_E2E_PLUGIN_DIR="$PWD"
-          selected 6 specs/app/load-plugin.spec.ts
-          for edition in control candidate; do
-            export EDITION="$edition" TASKCHUTE_E2E_PLUGIN_DIR="$GITHUB_WORKSPACE/$edition"
-            if [[ "$edition" == candidate ]]; then count=238; else count=17; fi
-            selected "$count" specs/ai-pane/tc-827-proof.spec.ts || result=1
-          done
+          if [[ "$GROUP" == plus ]]; then
+            selected 6 specs/app/load-plugin.spec.ts startup
+            selected 1 specs/bots/bot-looks-around.spec.ts patrol --grep 'a Bot looks around by itself'
+          fi
+          pattern=" ($(paste -sd'|' evidence/selected.txt))$"
+          selected "$((LAST-FIRST+1))" specs/ai-pane/tc-827-proof.spec.ts proof --grep "$pattern"
+          (cd pair && sha256sum -c builds.txt)
           exit "$result"
       - name: Render the recorded pointer and inspect the GIF
-        if: always()
+        if: always() && matrix.group == 'plus'
         run: |
-          ffmpeg -loglevel error -i candidate/chat.mkv -filter_complex "fps=12,split[a][b];[a]palettegen[p];[b][p]paletteuse" evidence/chat.gif
+          ffmpeg -loglevel error -i chat.mkv -filter_complex "fps=12,split[a][b];[a]palettegen[p];[b][p]paletteuse" evidence/chat.gif
           /usr/bin/python3 - <<'PY'
           from PIL import Image
           import json
@@ -118,7 +247,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: tc-827-proof
+          name: tc-827-proof-${{ matrix.group }}
           path: evidence/
           retention-days: 7
           if-no-files-found: error

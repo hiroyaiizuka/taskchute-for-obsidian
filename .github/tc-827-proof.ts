@@ -55,9 +55,8 @@ function fake(home: string, host: Host, reconnect: boolean, planning: boolean) {
       [{ ask: "Review after reconnect" }, reply("Review complete.")],
     ],
   })
-  if (host === "claude") return agent
   const bin = join(home, ".local", "bin")
-  const source = host === "codex" ? join(bin, "claude-agent-acp") : agent.cli
+  const source = host === "codex" || host === "claude" ? join(bin, "claude-agent-acp") : agent.cli
   const script = readFileSync(source + ".js", "utf8")
   const modeLine = /^ +\{ id: "mode", category: "mode", .*$/m
   expect(script).toMatch(modeLine)
@@ -65,10 +64,43 @@ function fake(home: string, host: Host, reconnect: boolean, planning: boolean) {
     id: "mode", category: "mode", name: "Mode", type: "select", currentValue: "workspace-write",
     options: [{ value: "workspace-write", name: "Workspace access" }, { value: "agent", name: "Auto review" }],
   }
-  const adapted = script.replace(modeLine, host === "codex" ? JSON.stringify(mode) + "," : "")
+  const adapted = monitorPeer(host === "claude" ? script : script.replace(modeLine, host === "codex" ? JSON.stringify(mode) + "," : ""), host)
   if (host === "codex") writeNodeCli(bin, "codex-acp", adapted)
   else writeFileSync(source + ".js", adapted)
   return agent
+}
+
+// Record only synthetic labels, connection, request and effective settings.
+function monitorPeer(script: string, host: Host) {
+  const dispatch = "void answer(message).then((result) => send({ id: message.id, result }))"
+  expect(script.split(dispatch)).toHaveLength(2)
+  return script.replace(dispatch, `{
+        const { id, method, params } = message
+        const body = params?.prompt?.find(block => block.type === "text")?.text || ""
+        const label = ["Fresh", "New", "Plan the course", "Check the outline", "Review again", "Continue"].find(x => body === x)
+        const logPeer = (stage, result) => record({ method:"proof/peer", params:{
+          stage, id, method, host:"${host}", label, session:result?.sessionId || params?.sessionId,
+          connection:process.pid, stop:result?.stopReason, at:Date.now(),
+          ...Object.fromEntries(config.map(x => [x.id, x.currentValue]))
+        } })
+        if (method.startsWith("session/")) logPeer("request")
+        // Leave the scripted conversation and its turn count intact for the reconnect checks.
+        const probe = method === "session/prompt" && (label === "Fresh" || label === "New")
+        const respond = async () => {
+          if (!probe) return answer(message)
+          if (!config.some(item => item.id === "mode")) {
+            const { outcome } = await ask("session/request_permission", { sessionId:params.sessionId,
+              toolCall:{toolCallId:"confirm",title:"Review selection"},
+              options:[{optionId:"allow",kind:"allow_once",name:"Allow"}, {optionId:"reject",kind:"reject_once",name:"Reject"}] })
+            record({method:"answered", params:outcome})
+          }
+          return {stopReason:"end_turn"}
+        }
+        void respond().then(result => {
+          if (method.startsWith("session/")) logPeer("response", result)
+          send({ id, result })
+        })
+      }`)
 }
 
 const xdo = (...args: string[]) => execFileSync("xdotool", args, { encoding: "utf8" }).trim()
@@ -208,6 +240,8 @@ for (const surface of ["right", "project", "bot"]) {
         const load = requests.findIndex(r => r.method === "session/load")
         const firstPrompt = requests.find(r => r.method === "session/prompt")
         const item = {
+          peer: requests.filter(r => r.method === "proof/peer").map(r => r.params),
+          firstSession: agent.received().slice(0, start).find(r => r.method === "session/prompt")?.params.sessionId,
           stage, pickers: await pickers.allTextContents(), modes: modes(requests),
           models: agent.chosen("model"),
           responses: requests.filter(r => r.method === "proof/response").map(r => r.params),
@@ -239,12 +273,39 @@ for (const surface of ["right", "project", "bot"]) {
         const label = candidate ? next : old
         if (label) await expect(picker).toHaveText("Mode: " + label)
         else await expect(picker).toHaveCount(0)
-        if (candidate && surface === "right" && scenario === host && mode && manual && old) {
+        const session = initial.peer.find(x => x.method === "session/new" && x.stage === "response")?.session
+        expect(session).toBeTruthy()
+        if (surface === "bot") {
+          expect(initial.firstSession).toBeTruthy()
+          expect(session).not.toBe(initial.firstSession)
+        }
+        async function probe(body: string, effective: string | null) {
+          await send(root, body)
+          const packets = () => calls().filter(x => x.method === "proof/peer" && x.params.label === body).map(x => x.params)
+          if (!effective) {
+            const card = root.locator(".ai-chat__card", { hasText: "Review selection" })
+            await expect(card).toBeVisible()
+            expect((await measure("question")).answers).toEqual([])
+            await card.getByRole("button", {name:"Allow", exact:true}).click()
+            await expect.poll(() => agent.answers()).toEqual(["allow"])
+          }
+          await expect.poll(() => packets().length).toBe(2)
+          const [receipt, done] = packets()
+          expect(receipt).toMatchObject({stage:"request", session, host, model:"opus", effort:"high"})
+          expect(receipt.mode ?? null).toBe(effective)
+          expect(done).toMatchObject({stage:"response", session, id:receipt.id, connection:receipt.connection, stop:"end_turn"})
+          await measure("received " + body)
+          await root.screenshot({path:file + "-" + body + ".png"})
+        }
+        if (candidate && !mode && !reconnect) await probe("New", null)
+        if (candidate && scenario === host && mode && manual && old) {
+          await probe("Fresh", mode)
           await page.waitForTimeout(750)
           await click(picker)
           await click(menu(old))
           await expect(picker).toHaveText("Mode: " + old)
           expect((await measure("picker")).modes).toEqual([mode, manual])
+          await probe("New", manual)
           await slash(root, next)
           await expect(picker).toHaveText("Mode: " + next)
           expect((await measure("slash")).modes).toEqual([mode, manual, mode])
@@ -260,7 +321,7 @@ for (const surface of ["right", "project", "bot"]) {
         } else await slash(root, "Manual")
         await expect(picker).toHaveText("Mode: Manual")
       }
-      const expectedModes = planning || offline || modelChange ? ["auto"] : host === "claude" ? ["auto", "default", "auto", "default"] : []
+      const expectedModes = planning ? ["auto", "default", "auto"] : offline || modelChange ? ["auto"] : host === "claude" ? ["auto", "default", "auto", "default"] : []
       const afterLoad = offline ? ["default"] : []
       await test.step("Permission before disconnect", async () => {
         await send(root, "Check the outline")
@@ -269,6 +330,9 @@ for (const surface of ["right", "project", "bot"]) {
         await expect(picker).toHaveText(planning ? "Mode: Plan" : offline || modelChange ? "Mode: Auto" : "Mode: Manual")
         const waiting = await measure("waiting")
         expect(waiting.answers).toEqual([])
+        const check = waiting.peer.filter(x => x.stage === "request" && x.label === "Check the outline")
+        expect(check).toHaveLength(1)
+        expect(check[0]).toMatchObject({host, session:waiting.peer.find(x => x.method === "session/new" && x.stage === "response")?.session, model:"opus"})
         expect(waiting.modes).toEqual(expectedModes)
         await card.getByRole("button", { name: "Allow", exact: true }).click()
         await expect(replies).toHaveText("Outline ready.")
@@ -340,7 +404,12 @@ function holdClaudeResponses(home: string) {
   expect(source.split(send)).toHaveLength(2)
   const wire = `
 const trace = (...parts) => record({ method: "proof", params: { parts, at: Date.now() } })
+const replyTo = new Map()
 const send = message => {
+  if (!message.method && replyTo.has(message.id)) {
+    replyTo.get(message.id)(message)
+    replyTo.delete(message.id)
+  }
   if (message.method === "session/update") trace("notification", message.params.update.sessionUpdate)
   if (message.method === "session/request_permission") trace("permission", message.params.toolCall.title)
   transmit(message)
@@ -369,15 +438,29 @@ const transmit = (message) =>`
     trace("holding", name, mode.currentValue)
     while (!flag("release-" + name)) await new Promise(resolve => setTimeout(resolve, 15))
   }
+  let slot = 0
   let manualWrites = 0
   const respond = async message => {
     const { id, method, params } = message
     const setting = method === "session/set_config_option" ? params.configId : ""
     const stage = method === "session/load" ? "load" : method
+    if (method.startsWith("session/")) {
+      const text = params.prompt?.find(item => item.type === "text")?.text
+      const body = ["Continue", "Check the outline", "Review again", "Fresh", "Waiting", "New", "A", "B", "Draft it."].includes(text) ? text : undefined
+      const envelope = (stage, response) => record({method:"envelope", params:{
+        at:Date.now(), peer:process.pid, id, method, stage, session:response?.result?.sessionId || params.sessionId,
+        body, setting, value:setting ? params.value : undefined, error:response?.error?.code, stop:response?.result?.stopReason,
+        mode:mode.currentValue, model:model.currentValue, effort:effort.currentValue
+      }})
+      envelope("request")
+      replyTo.set(id, message => envelope("response", message))
+    }
     if (observe && setting) trace("write", connection, setting, params.value, model.currentValue, effort.currentValue)
     if (method === "session/prompt") {
       const body = params.prompt.map(block => block.text).join("")
       const safe = ["Continue", "Check the outline", "Review again", "Fresh", "Waiting", "New", "A", "B", "Draft it."].includes(body)
+      if (flag("packets")) trace("packet", connection, params.sessionId, id, safe ? body : "unexpected content",
+        params.prompt.filter(block => block.type === "image").length)
       trace("prompt", mode.currentValue, safe ? body : "unexpected content")
       if (connection) trace("receipt", connection, mode.currentValue, model.currentValue, safe ? body : "unexpected content")
       if (observe) trace("delivery", connection, mode.currentValue, model.currentValue, effort.currentValue, safe ? body : "unexpected content")
@@ -411,6 +494,24 @@ const transmit = (message) =>`
       return
     }
     if (method === "session/new" && flag("new-auto")) mode.currentValue = "auto"
+    const index = connection === "1" && setting === "mode" && flag("sequence") ? ++slot : 0
+    if (index) {
+      trace("choice", index, id, params.value)
+      await hold("choice-" + index)
+      if (!flag("ok-" + index)) {
+        const auth = flag("login-" + index)
+        send({id, error:{code:auth ? -32000 : -32602, message:auth ? "Authentication required" : "Mode refused"}})
+        trace(auth ? "sign-in" : "denied", index, id, params.value)
+        if (index === 1 && flag("signal-plan")) {
+          await hold("announce")
+          mode.currentValue = "plan"
+          trace("applied", "notification", mode.currentValue)
+          send({method:"session/update", params:{sessionId:params.sessionId,
+            update:{sessionUpdate:"config_option_update",configOptions:config}}})
+        }
+        return
+      }
+    }
     const overlap = flag("overlap") && !flag("retry")
     const live = setting === "mode" && (flag("live") || overlap) && !flag("retry")
     const manual = live && params.value === "default" ? ++manualWrites : 0
@@ -592,8 +693,10 @@ const transmit = (message) =>`
     }
     if (method === "session/prompt" && flag("cut-turn") && !flag("retry") && !flag("resumed")) {
       await hold("turn")
-      trace("disconnect", mode.currentValue)
-      process.exit(1)
+      if (!flag("complete-turn")) {
+        trace("disconnect", mode.currentValue)
+        process.exit(1)
+      }
     }
     if (paired) {
       await hold("pair-" + setting)
@@ -626,11 +729,14 @@ const transmit = (message) =>`
     const beforePlan = setting === "mode" && connection === "1" && flag("z-notify")
     if (beforePlan && flag("z-mismatch")) result.configOptions.find(item => item.id === "mode").currentValue = "auto"
     const reported = result.configOptions?.find(option => option.id === "mode")?.currentValue
+    if (index && flag("defer-" + index)) await hold("reply-" + index)
     if (observe && result.configOptions) trace("report", connection, setting || stage, reported || "",
       result.configOptions.find(option => option.id === "model").currentValue,
       result.configOptions.find(option => option.id === "effort").currentValue)
     trace("response", method, reported || "", setting, mode.currentValue)
     send({ id, result })
+    if (index) trace("accepted", index, id, reported)
+    if (method === "session/prompt" && flag("packets")) trace("done", connection, params.sessionId, id, result.stopReason)
     if (beforePlan) {
       await hold("update")
       if (flag("z-changed")) mode.currentValue = "auto"
@@ -667,6 +773,30 @@ const transmit = (message) =>`
   expect(source.split('let buffer = ""')).toHaveLength(2)
   writeFileSync(script, source.replace(send, wire).replace('let buffer = ""', handler).replace(dispatch, "void respond(message)"))
 }
+
+const sequences = {
+  // Mode initials in click order, successful request number, response order, expected restore.
+  "z2-in-order": ["ape", 1, "123", "a"],
+  "z2-reverse": ["ape", 1, "231", "a"],
+  "z2-model": ["ape", 1, "123", "a"],
+  "z2-model-cut": ["ape", 1, "123", "?"],
+  "z3-both": ["ep", 0, "21", "a"],
+  "z3-unknown": ["ep", 0, "2", "?"],
+  "a2-plan-last": ["apep", 1, "1423", "a"],
+  "a2-plan-first": ["apep", 1, "1243", "a"],
+  "a2-slash": ["app", 1, "132", "a"],
+  "a1-auth": ["ape", 1, "123", "live"],
+  "b1-auto": ["pap", 2, "213", "a"],
+  "b1-edits": ["pep", 2, "123", "e"],
+  "mp-notice": ["m", 0, "1", "m"],
+  "mp-confirm": ["mp", 2, "12", "p"],
+  "mp-refuse": ["mp", 0, "12", "m"],
+  "mp-cut": ["mp", 0, "1", "m"],
+  "n1-picker": ["mpa", 2, "123", "p"],
+  "n1-slash": ["mpe", 2, "132", "p"],
+  "n1-late": ["mpa", 2, "132", "p"],
+  "n1-manual": ["mpm", 2, "123", "m"],
+} as const
 
 const zRoutes = ["task-auto", "task-edits", "picked-auto", "picked-edits"]
 for (const scenario of candidate ? [
@@ -716,10 +846,12 @@ for (const scenario of candidate ? [
     ["keep", "reset", "invalid"].map(result => "y1-" + stage + "-" + result)),
   ...[...zRoutes, "plus-edits"].flatMap(route => ["success", "reverse", "notify"].map(order => "z1-" + route + "-" + order)),
   ...["changed", "removed", "mismatch", "unfinished", "pending", "manual"].map(reason => "z1-picked-edits-" + reason),
+  ...Object.keys(sequences),
 ] : ["parent-manual", ...zRoutes.map(route => "parent-z1-" + route + "-success")]) {
   test("Claude " + scenario, async ({ obsidian: { page }, home }) => {
     const file = join(process.env.EVIDENCE!, "timing-" + scenario)
-    const z1 = scenario.includes("z1-")
+    const sequence = sequences[scenario as keyof typeof sequences]
+    const z1 = scenario.includes("z1-") || !!sequence
     const skipTask = scenario.includes("z1-task-")
     const opening = scenario === "initialize" || scenario === "load"
     const restore = scenario.startsWith("restore-")
@@ -793,6 +925,7 @@ for (const scenario of candidate ? [
     if (w3 || y1 || z1) flag("observe-effort")
     if (z1) {
       flag("edits")
+      flag("packets")
       flag("cut-turn")
     }
     if (y1) {
@@ -1271,6 +1404,139 @@ for (const scenario of candidate ? [
     }
     const receipts = () => events().filter(([kind]) => kind === "receipt").map(row => row.slice(1))
     const deliveries = () => events().filter(([kind]) => kind === "delivery").map(row => row.slice(1))
+    function checkPackets(sent: string[]) {
+      const packets = events().filter(row => row[0] === "packet")
+      expect(packets.slice(1).map(row => row[4])).toEqual(sent)
+      expect(new Set(packets.map(row => row[2])).size).toBe(1)
+      expect(new Set(packets.map(row => row[1] + "/" + row[3])).size).toBe(packets.length)
+      expect(events().filter(row => row[0] === "done")).toEqual(packets.slice(1).map(row => ["done", ...row.slice(1, 4), "end_turn"]))
+    }
+    async function checkSequence() {
+      const [choices, success, order, restored] = sequence
+      const labels = { a:"Auto", p:"Plan", e:"Accept edits", m:"Manual" }
+      const modes = { a:"auto", p:"plan", e:"acceptEdits", m:"default" }
+      const prior = ["Check the outline"]
+      const notified = choices.startsWith("m")
+      const bypass = !notified && !scenario.startsWith("z3-")
+      const modelWait = scenario.startsWith("z2-model")
+      const blocked = restored === "?"
+      await expect.poll(phase).toBe("idle")
+      if (bypass) {
+        await pick("Bypass permissions")
+        await expect(picker).toHaveText("Mode: Bypass permissions")
+      }
+      await send(pane, prior[0])
+      await held("turn")
+      expect(deliveries()).toEqual([["1", bypass ? "bypassPermissions" : "auto", "sonnet", "high", prior[0]]])
+      await checkpoint("before", prior, true)
+      flag("sequence")
+      if (notified) flag("signal-plan")
+      if (success) flag("ok-" + success)
+      if (scenario === "a1-auth") flag("login-3")
+      const defer = scenario === "n1-slash" || modelWait
+      if (defer) flag("defer-" + success)
+      const slot = (i: number) => "choice-" + i
+      const writes = () => events().filter(row => row[0] === "choice")
+      const answer = async (i: number) => {
+        const status = i === success ? "accepted" : scenario === "a1-auth" && i === 3 ? "sign-in" : "denied"
+        flag("release-" + (defer && i === success ? "reply-" + i : slot(i)))
+        await expect.poll(events).toContainEqual([status, ...writes()[i-1].slice(1)])
+        await checkpoint(status + "-" + i, prior)
+      }
+      for (let i=1; i<=choices.length; i++) {
+        const label = labels[choices[i-1] as keyof typeof labels]
+        if (scenario === "a2-slash" && i === 3 || scenario === "n1-slash" && i === 2) {
+          await slash(pane, label)
+          await mark("slash " + label)
+        } else await pick(label)
+        await held(slot(i))
+        if (defer && i === success) {
+          flag("release-" + slot(i))
+          await held("reply-" + i)
+        }
+        if (i === choices.length || notified && i === 1) {
+          if (i === 1 || !notified) await send(pane, "Waiting")
+          await expect(queued).toHaveText(["Waiting"])
+        }
+        if (notified && i === 1) {
+          await answer(1)
+          await held("announce")
+          flag("release-announce")
+          await expect(picker).toHaveText("Mode: Plan")
+          await checkpoint("notification", prior, true)
+        } else if (modelWait && i === 2) {
+          flag("wait-model")
+          await chooseModel(pane, "Opus")
+          await held("model")
+          await answer(1)
+          await answer(2)
+        } else if (i < choices.length) {
+          await expect(picker).toHaveText("Mode: " + label)
+        }
+      }
+      expect(writes().map(row => row[3])).toEqual([...choices].map(c => modes[c as keyof typeof modes]))
+      expect(new Set(writes().map(row => row[2])).size).toBe(choices.length)
+      for (const i of order.slice(notified ? 1 : modelWait ? 2 : 0)) await answer(Number(i))
+      if (modelWait && !blocked) await release("model")
+      await checkpoint("before-cut", prior, true)
+      if (restored === "live") {
+        flag("complete-turn")
+        flag("release-turn")
+        await expect.poll(phase).toBe("idle")
+        expect(await queued.allTextContents()).toEqual(["Waiting"])
+        expect(events().filter(x => x[0] === "done")).toHaveLength(1)
+        flag("ok-4")
+        await pick("Manual")
+        await held(slot(4))
+        flag("release-" + slot(4))
+        await expect.poll(events).toContainEqual(["accepted", ...writes()[3].slice(1)])
+        await checkpoint("confirmed", prior)
+        await sendHeld.click()
+        await expect.poll(phase).toBe("idle")
+        await checkpoint("resent", [...prior, "Waiting"], true)
+        expect(deliveries()[1]).toEqual(["1", "default", "sonnet", "high", "Waiting"])
+        expect(events().filter(x => x[0] === "done")).toHaveLength(2)
+        return
+      }
+      flag("release-turn")
+      await expect.poll(phase).toBe("interrupted")
+      if (modelWait && blocked) flag("release-model")
+      flag("retry")
+      flag("restore-gate")
+      const key = blocked ? "m" : restored
+      if (key === "m") flag("load-auto")
+      const recovered = () => events().filter(row => row[0] === "write" && row[1] === "2" && row[2] === "mode").map(row => row[3])
+      await resume()
+      if (blocked) {
+        await expect.poll(phase).toBe("idle")
+        await expect(picker).toHaveText(unconfirmed)
+        await sendHeld.click()
+        await checkpoint("blocked", prior, true)
+        expect(recovered()).toEqual([])
+        await pick("Manual")
+      }
+      await held("restore")
+      await checkpoint("awaiting-restore", prior, true)
+      expect(recovered()).toEqual([modes[key]])
+      await release("mode", "restore")
+      await expect.poll(phase).toBe("idle")
+      await expect(picker).toHaveText("Mode: " + labels[key])
+      const sent = blocked ? [] : ["Continue"]
+      await checkpoint("restored", [...prior, ...sent], true)
+      await send(pane, "Fresh")
+      sent.push("Fresh")
+      await expect.poll(phase).toBe("idle")
+      await checkpoint("new-message", [...prior, ...sent])
+      await expect(queued).toHaveText(["Waiting"])
+      await sendHeld.click()
+      sent.push("Waiting")
+      await expect(queued).toHaveCount(0)
+      await expect.poll(phase).toBe("idle")
+      await checkpoint("final", [...prior, ...sent], true)
+      expect(recovered()).toEqual([modes[key]])
+      expect(deliveries().slice(1)).toEqual(sent.map(body => ["2", modes[key], modelWait ? "opus" : "sonnet", "high", body]))
+      checkPackets(sent)
+    }
     async function checkPlanRecovery() {
       const [, origin, option, order] = scenario.replace(/^parent-/, "").split("-")
       const first = option === "auto" ? "auto" : "acceptEdits"
@@ -1297,6 +1563,12 @@ for (const scenario of candidate ? [
       if (candidate) await expect(picker).toHaveText("Mode: " + label)
       await pick("Plan")
       await held("refusal")
+      const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+      const attach = scenario === "z1-picked-edits-success"
+      if (attach) {
+        await pane.locator(".ai-chat__file-input").setInputFiles({name:"sketch.png",mimeType:"image/png",buffer:Buffer.from(pixel,"base64")})
+        await expect(pane.locator(".ai-chat__attachments")).toBeVisible()
+      }
       await send(pane, "Waiting")
       await expect(queued).toHaveText(["Waiting"])
       expect(agent.chosen("mode")).toEqual([...before, first, "plan"])
@@ -1326,6 +1598,11 @@ for (const scenario of candidate ? [
       await checkpoint("before-cut", prior, true)
       flag("release-turn")
       await expect.poll(phase).toBe("interrupted")
+      if (order === "unfinished") {
+        expect(events()).toContainEqual(["disconnect", first])
+        expect(events()).not.toContainEqual(["report", "1", "mode", first, "sonnet", "high"])
+        flag("release-mode") // old peer exited, keep the separate restore gate closed
+      }
       if (manual) await pick("Manual")
       if (manual || uncertain) flag("load-auto")
       flag("retry")
@@ -1349,7 +1626,9 @@ for (const scenario of candidate ? [
       expect(writes()).toEqual([target])
       if (uncertain) await sendHeld.click()
       await checkpoint("awaiting-restore", prior, true)
+      expect(events().filter(([kind, conn, key]) => kind === "effective" && conn === "2" && key === "mode")).toEqual([])
       await release("mode", "restore")
+      expect(events()).toContainEqual(["effective", "2", "mode", target, "sonnet", "high"])
       await expect.poll(phase).toBe("idle")
       await expect(picker).toHaveText("Mode: " + (uncertain || manual ? "Manual" : order === "pending" ? "Plan" : label))
       const sent = uncertain ? [] : ["Continue"]
@@ -1371,6 +1650,13 @@ for (const scenario of candidate ? [
       expect(events()).toContainEqual(["report", "2", "mode", target, "sonnet", "high"])
       expect(deliveries()).toEqual([["1", start, "sonnet", "high", prior[0]],
         ...sent.map(body => ["2", target, "sonnet", "high", body])])
+      checkPackets(sent)
+      if (attach) {
+        const images = agent.received().filter(x => x.method === "session/prompt").map(x =>
+          (x.params.prompt as {type:string; data:string}[]).filter(b => b.type === "image").map(b => b.data))
+        expect(images).toEqual([[], [], [], [pixel]])
+        await mark("only Waiting contained the exact sample image")
+      }
     }
     async function checkSkippedContinue() {
       const unknown = scenario === "w1-unknown"
@@ -3017,6 +3303,7 @@ for (const scenario of candidate ? [
       await page.locator(".menu .menu-item-title").filter({ hasText: "Claude" }).first().click()
     }
     try {
+      if (sequence) return await checkSequence()
       if (z1) return await checkPlanRecovery()
       if (!candidate) return await checkParent()
       if (ordinary) return await checkRecoveryEffort(["Check the outline"])
@@ -3182,7 +3469,132 @@ for (const scenario of candidate ? [
         await pane.screenshot({ path: file + "-end.png" })
       }
       const clock = agent.received().filter(e => e.method === "proof").map(e => e.params)
-      writeFileSync(file + ".json", JSON.stringify({ snapshots, events: events(), clock }, null, 2))
+      const envelopes = agent.received().filter(e => e.method === "envelope").map(e => e.params)
+      writeFileSync(file + ".json", JSON.stringify({ snapshots, events: events(), clock, envelopes }, null, 2))
+    }
+  })
+}
+
+if (candidate) for (const route of ["question", "cut", "opening", "auth", "setup", "cut-missing", "auth-missing", "setup-missing"]) {
+  test("Cursor " + route, async ({ obsidian: { page }, home }) => {
+    const file = join(process.env.EVIDENCE!, "cursor-" + route)
+    const auth = route.startsWith("auth")
+    const setup = route.startsWith("setup")
+    const absent = route.endsWith("-missing")
+    const question = route === "question"
+    const agent = writeFakeAgent(home!, {host:"cursor", turns:question ? [[{ask:"Review selection"},reply("Done.")]]
+      : auth ? [[reply("Done.")]] : [[{crash:"Sample disconnect"}],[reply("Done.")]]})
+    const script = agent.cli + ".js"
+    const flag = (key: string) => writeFileSync(join(home!, ".fake-cursor", key), "1")
+    const fake = monitorPeer(readFileSync(script, "utf8"), "cursor")
+      .replace("const waiting = new Map()", `
+        const flag = key => fs.existsSync(path.join(path.dirname(CONFIG),key))
+        config.length = 0
+        if (flag("recover")) {
+          const options = [{value:"live-1", name:"Live Ruby"}]
+          if (!flag("absent")) options.push({value:"cr-205", name:"Live Pearl"})
+          config.push({id:"model",category:"model",type:"select",name:"Model",currentValue:"live-1",options})
+        }
+        const waiting = new Map()`)
+      .replace('if (method === "initialize") return {', `
+        if (method === "initialize" && flag("delay")) {
+          record({method:"holding",params:{}})
+          while(!flag("release")) await new Promise(resolve => setTimeout(resolve,15))
+        }
+        if (method === "initialize") return {`)
+      .replace(/authMethods: \[.*\],/, 'authMethods: [{id:"mock",name:"Sample sign in"}],')
+      .replace("const probe =", `
+        if(method === "session/prompt" && flag("auth") && !flag("recover")){
+          record({method:"challenge",params:{id}})
+          send({id,error:{code:-32000,message:"Authentication required"}})
+          continue
+        }
+        const probe =`)
+    writeFileSync(script, fake)
+    if (auth) flag("auth")
+    if (absent) flag("absent")
+    await frame(page)
+    await enableAiTasks(page, writeFakeAgent(home!).cli)
+    await page.evaluate(id => {
+      const plugin = window.app.plugins.plugins[id] as any
+      plugin.aiTaskManager.getModelCatalog().stored.hosts.cursor = {
+        models:[{id:"cr-205",label:"Saved Cedar"}], fetchedAt:Date.now(), firstSeen:{"cr-205":0}, chosen:[]
+      }
+      window.app.commands.executeCommandById(id + ":open-session-history")
+    }, PLUGIN_ID)
+    const pane = page.locator(".mod-right-split .ai-chat")
+    const trigger = pane.locator(".ai-chat-model-picker__trigger")
+    const history: unknown[] = []
+    const peer = () => agent.received().filter(r => r.method === "proof/peer").map(r=>r.params)
+    const prompts = () => peer().filter(x => x.stage === "request" && x.method === "session/prompt")
+    async function capture(stage:string) {
+      history.push({stage, trigger:await trigger.allTextContents(), writes:agent.chosen("model"), answers:agent.answers(),
+        notices:await pane.locator(".ai-chat__notice").allTextContents(), peer:peer()})
+      writeFileSync(file + ".json",JSON.stringify(history,null,2))
+      await pane.screenshot({path:file + "-" + stage + ".png"})
+    }
+    try {
+      await pane.locator(".ai-chat__new").click()
+      await page.locator(".menu .menu-item-title").filter({hasText:"Cursor"}).first().click()
+      await expect(pane.locator(".ai-chat__picker").filter({hasText:"Mode: Manual"})).toBeVisible()
+      await send(pane,"Check the outline")
+      const next = pane.locator(".is-interrupted").getByRole("button",{name:"Continue"})
+      const allow = pane.locator(".ai-chat__card").getByRole("button",{name:"Allow",exact:true})
+      const login = pane.locator(".is-sign-in").getByRole("button",{name:"Sign in",exact:true})
+      await expect(auth ? login : question ? allow : next).toBeVisible()
+      if (auth) expect(agent.received().some(x => x.method === "challenge")).toBe(true)
+      if (route === "opening") {
+        flag("delay")
+        flag("recover")
+        await next.click()
+        await expect.poll(()=>agent.received().some(x=>x.method==="holding")).toBe(true)
+      } else if (setup) {
+        chmodSync(agent.cli, 0o644)
+        await next.click()
+        await expect(pane.locator(".is-setup")).toBeVisible()
+        chmodSync(agent.cli, 0o755)
+      }
+      await capture("before")
+      await trigger.click()
+      const cedar = page.locator('.ai-chat-model-picker__model[data-model-id="cr-205"]')
+      await expect(cedar).toContainText("Saved Cedar")
+      await page.screenshot({path:file + "-options.png"})
+      await cedar.click()
+      await page.waitForTimeout(300)
+      await capture("chosen")
+      expect(agent.chosen("model")).toEqual([])
+      expect(agent.answers()).toEqual([])
+      expect(prompts()).toHaveLength(1)
+      if (question) {
+        await expect(pane.locator(".ai-chat__notice")).toContainText("The model was not changed")
+        await allow.click()
+        await expect.poll(()=>agent.answers()).toEqual(["allow"])
+        await expect(pane.locator(".ai-chat__reply")).toHaveText("Done.")
+        expect(agent.chosen("model")).toEqual([])
+        return
+      }
+      await expect(trigger).toContainText("Saved Cedar")
+      flag("recover")
+      if (route === "opening") flag("release")
+      else if (setup) await pane.locator(".is-setup").getByRole("button",{name:"Check again"}).click()
+      else await (auth ? login : next).click()
+      await expect.poll(()=>peer().some(x=>x.stage==="response" && x.model==="live-1")).toBe(true)
+      if (absent) {
+        await expect(pane.locator(".ai-chat__notice").last()).toBeVisible()
+        await page.waitForTimeout(500)
+        expect(agent.chosen("model")).toEqual([])
+        expect(prompts()).toHaveLength(1)
+      } else {
+        await expect(trigger).toContainText("Live Pearl")
+        await expect(pane.locator(".ai-chat__reply").last()).toHaveText("Done.")
+        expect(agent.chosen("model")).toEqual(["cr-205"])
+        expect(prompts()).toHaveLength(2)
+        const applied = peer().find(x => x.method === "session/set_config_option" && x.stage === "response")!
+        expect(applied.model).toBe("cr-205")
+        expect(prompts()[1]).toMatchObject({label:auth ? "Check the outline" : "Continue",model:"cr-205",session:applied.session,connection:applied.connection})
+      }
+    } finally {
+      await capture("end")
     }
   })
 }

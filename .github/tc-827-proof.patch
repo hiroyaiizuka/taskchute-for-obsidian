@@ -1,5 +1,5 @@
 diff --git a/src/features/ai-task/chat/ChatConversation.ts b/src/features/ai-task/chat/ChatConversation.ts
-index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d2053846b2165db 100644
+index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..db560649d7f52c8d4b069361a6434ead7b56bec4 100644
 --- a/src/features/ai-task/chat/ChatConversation.ts
 +++ b/src/features/ai-task/chat/ChatConversation.ts
 @@ -25,6 +25,7 @@ import {
@@ -10,24 +10,30 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
  import type { AiStreamEvent, AiTaskHost } from '../types'
  import type { AiRunExitOutcome, AiRunProcessHandle } from '../services/dispatchers/Dispatcher'
  import { ChatTranscript, addEvents, type ChatAttachment, type ChatItem } from './ChatTranscript'
-@@ -32,13 +33,26 @@ import { choicesOf, missingSettings, nextSetting, type ChatLaunchSettings, type
+@@ -32,13 +33,31 @@ import { choicesOf, missingSettings, nextSetting, type ChatLaunchSettings, type
  import { unseen } from './unseen'
  import { getCurrentLocale } from '@/i18n'
  
+-interface ModeChange {
 +/** A refused setting has no effect (undefined). A success without a mode leaves it unknown (null). */
 +type ModeReport = Promise<string | null | undefined>
 +
 +interface OpeningMode {
-+  value: string
+   value: string
++  /** A later Plan can still refer to this one when its refusal arrives. */
++  refusedPlan?: { previous?: OpeningMode }
 +  explicit?: boolean
 +  requested?: boolean
 +  result?: Promise<void | { error: unknown }>
 +  reports?: ModeReport[]
 +}
 +
- interface ModeChange {
-   value: string
++interface ModeChange extends OpeningMode {
 +  outcome?: 'confirmed' | 'refused'
++  /** The exact Manual restriction still in force while confirming a notified Plan. */
++  replacesManual?: OpeningMode
++  /** A later choice can arrive before a refused Plan has finished checking earlier writes. */
++  beforePlan?: ModeChange[]
    previous: string | boolean
    sendFrom?: number
 -  reports: Promise<string | undefined>[]
@@ -38,7 +44,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
  }
  
  type SettingSource = 'explicit' | 'current' | 'saved' | 'task'
-@@ -59,6 +73,12 @@ export interface QueuedDraft extends ChatDraft {
+@@ -59,6 +78,12 @@ export interface QueuedDraft extends ChatDraft {
    id: number
    /** It waited when the AI was stopped: it goes out only when the user says so. */
    isHeld: boolean
@@ -51,7 +57,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
  }
  
  /** The messages as one, in their order; undefined when there is nothing in them. */
-@@ -160,6 +180,8 @@ export class ChatConversation {
+@@ -160,6 +185,8 @@ export class ChatConversation {
    private given: ChatDraft | null = null
    /** Sent for the user, who did not write it. */
    private automatic: ChatDraft | null = null
@@ -60,13 +66,15 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
    /** On screen, but the agent never got it before the chat was over. */
    private left: ChatDraft | undefined
    private sessionId_: string | undefined
-@@ -173,10 +195,14 @@ export class ChatConversation {
+@@ -173,10 +200,16 @@ export class ChatConversation {
    private steered: { texts: string[]; stopped?: true; isHeld?: true } = { texts: [] }
    private commands_: readonly AvailableCommand[] | null = null
    private options_: readonly SessionConfigOption[] = []
 -  private openingMode?: { value: string; result?: Promise<void | { error: unknown }> }
 +  private restoringMode?: Promise<void>
 +  private openingMode?: OpeningMode
++  /** Only a Plan notification after this refusal can make a checked Plan a new choice. */
++  private manualRefusal?: 'refused' | SessionConfigOption | 'checking'
    /** Only the latest live mode request can release a send deferred by this choice. */
    private changingMode?: ModeChange
 -  private readonly settingReports = new Set<Promise<string | undefined>>()
@@ -77,7 +85,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
    private modeUnconfirmed = false
    /** Answers of the questions that are open, by the item that shows them. */
    private readonly questions = new Map<number, (outcome: RequestPermissionOutcome) => void>()
-@@ -186,16 +212,20 @@ export class ChatConversation {
+@@ -186,16 +219,21 @@ export class ChatConversation {
    private replay: ChatTranscript | null = null
    /** Only the agent can tell what was said: what is on screen is of before. */
    private isOutdated = false
@@ -87,6 +95,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
    /** Bumped when the agent is started or left, so that what an earlier one still does is dropped. */
    private generation = 0
 +  private modeSelection = 0
++  private modeMenu = 0
    /** The reply that is being written, for the log. */
    private replyText = ''
    private wantedSettings: ChatLaunchSettings
@@ -98,7 +107,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
    /** Resume only a send deferred by this change. An earlier error may have left other drafts waiting. */
    private changingModel: false | { sendFrom?: number } = false
    /** The process ended while it was answering. */
-@@ -237,21 +267,32 @@ export class ChatConversation {
+@@ -237,21 +275,44 @@ export class ChatConversation {
    /** What the user can choose: not the mode, where it may only answer. */
    get options(): readonly SessionConfigOption[] {
      if (this.deps.isReplyOnly) return this.options_.filter(({ category }) => category !== 'mode')
@@ -122,10 +131,15 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
 +  /** The composer can still show the previous value until its next draw. */
 +  checkModeSelection(drawn: SessionConfigOption): (value: string) => boolean {
 +    const { generation, modeSelection } = this
++    const menu = ++this.modeMenu
++    const notified = this.notifiedPlan()
 +    return (value) => {
 +      if (this.ended || this.modeSelection !== modeSelection) return false
 +      const mode = this.options.find((entry) => entry.category === 'mode' && entry.id === drawn.id)
 +      if (mode?.type !== 'select' || mode === MANUAL_MODE_OPTION || !choicesOf(mode).some((choice) => choice.value === value)) return false
++      if (value === 'plan' && drawn.currentValue === value) {
++        return menu === this.modeMenu && mode.currentValue === value && notified !== undefined && notified === this.notifiedPlan()
++      }
 +      if (mode.currentValue === value) return false
 +      if (this.generation === generation && mode.currentValue === drawn.currentValue) return true
 +      // A reconnect or refusal changes the snapshot, not the user's last choice.
@@ -133,10 +147,17 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
 +    }
 +  }
 +
++  private notifiedPlan(): SessionConfigOption | undefined {
++    if (this.changingMode || this.changingModel || this.settingReports.size || this.modeUnconfirmed ||
++        (this.phase_.kind !== 'idle' && this.phase_.kind !== 'working')) return
++    const plan = this.manualRefusal
++    return typeof plan === 'object' && this.options_.includes(plan) ? plan : undefined
++  }
++
    /** Whether it waits for the user: a question, a sign-in, or something to install. */
    get needsUser(): boolean {
      return this.questions.size > 0 || this.phase_.kind === 'signIn' || this.phase_.kind === 'setup' || this.phase_.kind === 'interrupted'
-@@ -294,7 +335,7 @@ export class ChatConversation {
+@@ -294,7 +355,7 @@ export class ChatConversation {
    send(draft: ChatDraft): void {
      if (this.ended || (draft.text.trim().length === 0 && draft.attachments.length === 0)) return
      this.deps.onUsed?.()
@@ -145,7 +166,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
        this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++, isHeld: true }]
        this.changed()
        return
-@@ -313,6 +354,7 @@ export class ChatConversation {
+@@ -313,6 +374,7 @@ export class ChatConversation {
      if (this.phase_.kind === 'idle' && this.changingMode) this.changingMode.sendFrom ??= this.nextDraftId
      if (this.phase_.kind === 'idle' && this.changingModel) this.changingModel.sendFrom ??= this.nextDraftId
      this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++, isHeld: false }]
@@ -153,7 +174,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
      this.changed()
    }
  
-@@ -332,13 +374,17 @@ export class ChatConversation {
+@@ -332,13 +394,17 @@ export class ChatConversation {
    /** The user sends what a stop or an error left waiting: the first one now, the others after the replies. */
    sendQueued(): void {
      this.deps.onUsed?.()
@@ -173,7 +194,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
      const next = this.queue.find(({ id, isHeld }) => id >= fromId && !isHeld)
      if (!next) return
      const pending = this.changingMode ?? this.changingModel
-@@ -348,15 +394,32 @@ export class ChatConversation {
+@@ -348,15 +414,32 @@ export class ChatConversation {
        return
      }
      this.queue_ = this.queue_.filter((queued) => queued !== next)
@@ -208,7 +229,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
      return this.left
    }
  
-@@ -381,6 +444,7 @@ export class ChatConversation {
+@@ -381,6 +464,7 @@ export class ChatConversation {
  
    /** What waits now was written for the reply that is stopped. */
    private holdQueue(): void {
@@ -216,7 +237,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
      this.steered.isHeld = true
      this.queue_ = this.queue_.map((draft) => ({ ...draft, isHeld: true }))
      this.changed()
-@@ -389,7 +453,13 @@ export class ChatConversation {
+@@ -389,7 +473,13 @@ export class ChatConversation {
    /** Takes over what waits in the conversation that this one goes on from. */
    takeQueue(from: ChatConversation): void {
      if (from === this || from.queue_.length === 0) return
@@ -231,7 +252,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
      from.queue_ = []
      from.changed()
      this.changed()
-@@ -412,9 +482,15 @@ export class ChatConversation {
+@@ -412,9 +502,15 @@ export class ChatConversation {
      this.changed()
      let taken: boolean | undefined
      try {
@@ -249,7 +270,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
        })
      } catch (error) {
        if (this.client === client) this.addError(error)
-@@ -471,6 +547,23 @@ export class ChatConversation {
+@@ -471,6 +567,23 @@ export class ChatConversation {
      }
    }
  
@@ -273,7 +294,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
    /** An omitted model keeps the pending one. An empty model explicitly clears it. */
    setWantedSettings({ model, thought_level, modelSource, effortSource, fromDefaults }: ChatModelSelection): void {
      if (this.ended) return
-@@ -483,12 +576,27 @@ export class ChatConversation {
+@@ -483,12 +596,27 @@ export class ChatConversation {
        effortSource: thought_level === undefined ? undefined : effortSource ?? source,
        fromDefaults,
      }
@@ -301,7 +322,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
    private async changeModel(client: AcpClient): Promise<void> {
      this.changingModel = {}
      try {
-@@ -501,6 +609,7 @@ export class ChatConversation {
+@@ -501,6 +629,7 @@ export class ChatConversation {
        if (this.client === client) {
          const { sendFrom } = this.changingModel
          this.changingModel = false
@@ -309,7 +330,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
          this.changed()
          if (sendFrom !== undefined) this.sendNext(sendFrom)
        }
-@@ -508,15 +617,15 @@ export class ChatConversation {
+@@ -508,15 +637,15 @@ export class ChatConversation {
    }
  
    private async setOtherOption(client: AcpClient, id: string, value: string): Promise<void> {
@@ -329,7 +350,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
      try {
        await request
      } finally {
-@@ -527,49 +636,35 @@ export class ChatConversation {
+@@ -527,49 +656,38 @@ export class ChatConversation {
    async setOption(id: string, value: string): Promise<void> {
      const option = this.options_.find((candidate) => candidate.id === id)
      if (option === MANUAL_MODE_OPTION || (option?.category === 'mode' && this.deps.isReplyOnly)) return
@@ -337,7 +358,10 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
 +      if (choicesOf(option).some((choice) => choice.value === value)) this.setWantedSettings(this.recoverySelection(value))
 +      return
 +    }
-+    if (option?.category === 'mode') this.modeSelection++
++    if (option?.category === 'mode') {
++      this.modeSelection++
++      this.manualRefusal = value === 'plan' && this.notifiedPlan() ? 'checking' : undefined
++    }
      const client = this.client
      // Sign-in requested by a prompt can still have a live session accepting settings.
      const signingInWithSession = this.phase_.kind === 'signIn' && this.phase_.state !== 'checking' && client?.currentSessionId
@@ -398,22 +422,30 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
      }
      try {
        if (client) await this.setOtherOption(client, id, value)
-@@ -584,7 +679,80 @@ export class ChatConversation {
+@@ -584,7 +702,108 @@ export class ChatConversation {
      this.changed()
    }
  
 -  private async confirmMode(client: AcpClient, id: string, pick: ModeChange, earlier: number): Promise<void> {
 +  private async changeMode(client: AcpClient, id: string, value: string, previous: string | boolean, rechecking = false): Promise<void> {
 +    const previousRestriction = this.openingMode
-+    const priorWrites = value === 'plan' ? [...this.pendingModeWrites] : []
++    const previousPick = this.changingMode
 +    const reports = [...this.settingReports]
 +    const earlier = reports.length
 +    const pick: ModeChange = {
-+      value, previous, sendFrom: this.changingMode?.sendFrom, reports, conflict: false,
++      value, previous, sendFrom: previousPick?.sendFrom, reports, conflict: false,
++      replacesManual: this.manualRefusal === 'checking' && value === 'plan' ? previousRestriction : undefined,
++    }
++    const restriction = this.canRetryMode(value)
++    if (previousPick?.beforePlan && (!restriction || value === 'plan')) {
++      pick.beforePlan = [...previousPick.beforePlan, previousPick]
++    } else if (value === 'plan' && this.pendingModeWrites.size && (!previousRestriction || previousRestriction.value === 'plan')) {
++      // Both Plans can be refused, leaving a choice made between them as the only successful write.
++      pick.beforePlan = [...this.pendingModeWrites]
 +    }
 +    this.changingMode = pick
 +    // A failed or interrupted restriction must be checked again before Continue.
-+    if (this.canRetryMode(value)) this.openingMode = pick
++    if (restriction && this.manualRefusal !== 'checking') this.openingMode = pick
 +    const request = client.setConfigOption(id, value, (mode) => { if (mode !== value) pick.conflict = true })
 +    // A later response cannot tell us whether this write took effect before or after it.
 +    const report = request.then(() => value, () => undefined)
@@ -425,24 +457,36 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
 +    } catch (error) {
 +      this.pendingModeWrites.delete(pick)
 +      // A refused Plan must not discard a pending Manual choice. A disconnect still needs a Plan retry.
-+      const refusedPlan = this.openingMode === pick && value === 'plan' && error instanceof AcpRequestError
-+      if (refusedPlan) this.openingMode = previousRestriction
-+      const reconcile = refusedPlan && !previousRestriction && priorWrites.length > 0
-+      const refused = error instanceof AcpRequestError || error instanceof AcpAuthRequiredError
-+      // Until reconciliation finishes, a disconnect must still require a new choice.
-+      if (refused && !reconcile) pick.outcome = 'refused'
++      const refused = error instanceof AcpRequestError
++      if (refused && value === 'plan') {
++        pick.refusedPlan = { previous: previousRestriction }
++        while (this.openingMode?.refusedPlan) this.openingMode = this.openingMode.refusedPlan.previous
++      }
++      if (refused) pick.outcome = 'refused'
 +      if (this.changingMode !== pick) return
-+      if (!refused && this.openingMode !== pick) this.requireModeSelection()
++      if (refused && this.host === 'claude' && value === 'default' && this.openingMode === pick && !rechecking) {
++        this.manualRefusal = 'refused'
++      }
++      const priorWrites = refused ? pick.beforePlan : undefined
++      const authOnly = error instanceof AcpAuthRequiredError && !pick.beforePlan
++      if (this.manualRefusal === 'checking') this.modeUnconfirmed = true
++      else if (!refused && !authOnly && this.openingMode !== pick) this.requireModeSelection()
 +      if (rechecking || this.needsModeCheck) this.modeUnconfirmed = true
 +      this.holdQueue()
 +      this.addError(error)
 +      // Even after refusal an older write can still take effect.
-+      if (earlier || reconcile) {
++      if (earlier || priorWrites) {
 +        void Promise.all(reports).then((modes) => {
 +          if (this.changingMode !== pick) return
 +          const applied = new Set(modes.filter((mode) => mode !== undefined))
 +          if (this.needsModeCheck || applied.has(null) || applied.size > 1) this.modeUnconfirmed = true
-+          if (reconcile && !this.openingMode) this.restoreBeforePlan(id, priorWrites)
++          if (priorWrites && !this.openingMode) this.restoreBeforePlan(id, priorWrites, applied)
++          if (refused && (value === 'auto' || value === 'acceptEdits') && !pick.conflict &&
++              previousPick?.replacesManual && previousPick.replacesManual === this.openingMode &&
++              previousPick.outcome === 'confirmed' && applied.has('plan') && this.canRestoreMode(id, 'plan')) {
++            this.wantedSettings.mode = 'plan'
++            this.openingMode = undefined
++          }
 +          this.holdQueue()
 +          this.changingMode = undefined
 +          this.changed()
@@ -461,26 +505,34 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
 +    else await settled
 +  }
 +
-+  /** Plan hid an earlier success. A model report alone cannot establish a user choice. */
-+  private restoreBeforePlan(id: string, priorWrites: ModeChange[]): void {
++  /** Use the original mode only if every overlapping write was explicitly refused. */
++  private restoreBeforePlan(id: string, priorWrites: ModeChange[], applied: ReadonlySet<string | null>): void {
 +    const writes = priorWrites.filter((write) => write.outcome !== 'refused')
 +    const [choice] = writes
-+    const mode = this.options_.find((option) => option.id === id && option.category === 'mode')
-+    if (writes.length === 1 && choice.outcome === 'confirmed' && !this.modeUnconfirmed &&
-+        !this.pendingModeWrites.size && !this.settingReports.size && mode?.currentValue === choice.value &&
-+        choicesOf(mode).some((item) => item.value === choice.value)) {
-+      this.wantedSettings.mode = choice.value
++    const previous = priorWrites[0].previous
++    let value: string | undefined
++    if (!writes.length && previous === this.wantedSettings.mode) value = previous
++    if (writes.length === 1 && choice.outcome === 'confirmed') value = choice.value
++    if (value && (!applied.size || applied.has(value)) && this.canRestoreMode(id, value)) {
++      this.wantedSettings.mode = value
 +    } else {
 +      this.modeUnconfirmed = true
 +      delete this.wantedSettings.mode
 +    }
 +  }
 +
++  private canRestoreMode(id: string, value: string): boolean {
++    const mode = this.options_.find((option) => option.id === id && option.category === 'mode')
++    return !this.modeUnconfirmed && !this.pendingModeWrites.size && !this.settingReports.size &&
++      mode?.currentValue === value &&
++      choicesOf(mode).some((item) => item.value === value)
++  }
++
 +  private async confirmMode(client: AcpClient, id: string, pick: ModeChange, earlier: number, rechecking: boolean): Promise<void> {
      const { value } = pick
      let repeat = false
      for (const [index, report] of pick.reports.entries()) {
-@@ -593,38 +761,51 @@ export class ChatConversation {
+@@ -593,38 +812,52 @@ export class ChatConversation {
        if (index < earlier && this.canRetryMode(value)) repeat = true
        else pick.conflict = true
      }
@@ -523,6 +575,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
        this.wantedSettings.mode = value
        this.openingMode = undefined
 -      if (this.changingMode === pick) this.modeUnconfirmed = false
++      this.manualRefusal = undefined
 +      if (this.changingMode === pick) {
 +        this.modeUnconfirmed = false
 +        this.needsModeCheck = false
@@ -537,7 +590,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
      if (pick.sendFrom !== undefined) this.sendNext(pick.sendFrom)
      this.changed()
    }
-@@ -672,10 +853,12 @@ export class ChatConversation {
+@@ -672,10 +905,12 @@ export class ChatConversation {
    goOn(text: string): void {
      if (this.phase_.kind !== 'interrupted') return
      this.deps.onUsed?.()
@@ -553,7 +606,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
      }
      void this.open()
    }
-@@ -713,10 +896,13 @@ export class ChatConversation {
+@@ -713,10 +948,13 @@ export class ChatConversation {
        if (!current()) return
        do {
          await this.applySettings(true)
@@ -568,7 +621,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
        if (error instanceof AcpAuthRequiredError) {
          this.askSignIn(error, checkingSignIn)
        } else if (error instanceof AcpRequestError && this.client?.isRunning) {
-@@ -732,10 +918,13 @@ export class ChatConversation {
+@@ -732,10 +970,13 @@ export class ChatConversation {
      }
      if (!current()) return
      void this.readQuota()
@@ -585,7 +638,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
      }
      if (this.unsent) void this.run(this.unsent)
      else {
-@@ -760,6 +949,11 @@ export class ChatConversation {
+@@ -760,9 +1001,15 @@ export class ChatConversation {
        onConfig: (options, changedMode) => {
          if (this.client !== client) return
          this.options_ = options
@@ -597,7 +650,11 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
          // Only a live agent's change supersedes the requested mode, never the opening snapshot.
          const live = this.phase_.kind === 'idle' || this.phase_.kind === 'working'
          if (live && !this.deps.isReplyOnly && this.wantedSettings.mode !== undefined && changedMode !== undefined &&
-@@ -811,7 +1005,18 @@ export class ChatConversation {
++            !(changedMode === 'plan' && this.manualRefusal) &&
+             (!this.changingMode || this.canRetryMode(changedMode))) {
+           this.wantedSettings = { ...this.wantedSettings, mode: changedMode }
+         }
+@@ -811,7 +1058,18 @@ export class ChatConversation {
        if (replay) {
          this.transcript = replay
          this.isOutdated = false
@@ -616,7 +673,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
          if (this.unsent) this.place(this.unsent)
          this.changed()
        }
-@@ -825,6 +1030,16 @@ export class ChatConversation {
+@@ -825,6 +1083,16 @@ export class ChatConversation {
      }
    }
  
@@ -633,7 +690,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
    private async recheckShown(): Promise<void> {
      if (!this.owesRecheck) return
      this.owesRecheck = false
-@@ -843,6 +1058,37 @@ export class ChatConversation {
+@@ -843,6 +1111,38 @@ export class ChatConversation {
      return value === agent.replyOnly?.mode || (value === agent.modes?.manual && this.wantedSettings.mode !== agent.replyOnly?.mode)
    }
  
@@ -664,14 +721,15 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
 +    this.modeUnconfirmed = true
 +    this.openingMode = undefined
 +    delete this.wantedSettings.mode
-+    if (this.unsent) this.deferShown(this.unsent, true)
++    // Once prompt has started, only its own result can decide whether to offer a resend.
++    if (this.unsent && this.unsent !== this.given) this.deferShown(this.unsent, true)
 +    this.holdQueue()
 +  }
 +
    private get openingSettings(): ChatLaunchSettings {
      return this.openingMode ? { ...this.wantedSettings, mode: this.openingMode.value } : this.wantedSettings
    }
-@@ -857,9 +1103,13 @@ export class ChatConversation {
+@@ -857,9 +1157,13 @@ export class ChatConversation {
          continue
        }
        const source = category === 'model' ? pick.modelSource : pick.effortSource
@@ -687,7 +745,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
        if (next) {
          try {
            await this.setOtherOption(client, next.id, next.value)
-@@ -869,6 +1119,17 @@ export class ChatConversation {
+@@ -869,6 +1173,17 @@ export class ChatConversation {
          }
          if (this.client !== client) return
        }
@@ -705,7 +763,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
        if (unavailable) {
          if (pick !== this.modelPending) return
          if (source === 'explicit') throw new Error(this.deps.noticeText(category === 'model' ? 'modelUnchanged' : 'effortUnavailable'))
-@@ -883,6 +1144,33 @@ export class ChatConversation {
+@@ -883,6 +1198,33 @@ export class ChatConversation {
      }
    }
  
@@ -739,7 +797,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
    private async applySettings(opening: boolean): Promise<void> {
      const { client } = this
      if (!client) return
-@@ -898,6 +1186,7 @@ export class ChatConversation {
+@@ -898,6 +1240,7 @@ export class ChatConversation {
          if (this.client !== client || pick !== this.modelPending) return
          if (opening && (error instanceof AcpAuthRequiredError || error instanceof AcpExitError || !client.isRunning)) throw error
          this.modelPending = undefined
@@ -747,7 +805,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
          this.holdQueue()
          if (opening && this.unsent) throw error
          this.addError(error)
-@@ -910,12 +1199,20 @@ export class ChatConversation {
+@@ -910,12 +1253,20 @@ export class ChatConversation {
      let next = nextSetting(client.configOptions, this.openingSettings, tried)
      while (next && this.client === client) {
        tried.add(next.category)
@@ -771,7 +829,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
        }
        // A later pick needs a fresh pass, even for a category already tried.
        if (this.modelPending) return
-@@ -933,14 +1230,29 @@ export class ChatConversation {
+@@ -933,14 +1284,29 @@ export class ChatConversation {
        if (this.client !== client) return
        if (pick !== this.openingMode) continue
        if (failure) throw failure.error
@@ -805,7 +863,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
        missing.delete('mode')
        this.wantedSettings.mode = pick.value
        this.openingMode = undefined
-@@ -956,6 +1268,7 @@ export class ChatConversation {
+@@ -956,6 +1322,7 @@ export class ChatConversation {
  
    private askSignIn(error: AcpAuthRequiredError, stillSignedOut: boolean): void {
      this.given = null
@@ -813,20 +871,20 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
      this.setPhase({
        kind: 'signIn',
        methods: error.methods,
-@@ -1017,6 +1330,12 @@ export class ChatConversation {
+@@ -1017,6 +1384,12 @@ export class ChatConversation {
        const prompt = await this.toPrompt(draft, client)
        const instructions = owed ? await this.deps.instructions?.() : undefined
        if (this.client !== client) return
 +      // Preparing attachments or instructions can yield to another permission choice.
 +      if (this.changingMode || this.modeUnconfirmed || this.steered.isHeld) {
-+        this.deferShown(draft, this.modeUnconfirmed || !!this.steered.isHeld)
++        if (this.unsent === draft) this.deferShown(draft, this.modeUnconfirmed || !!this.steered.isHeld)
 +        this.setPhase({ kind: 'idle' })
 +        return
 +      }
        if (owed) {
          // After the user's words, which the agents name the conversation after.
          if (instructions) prompt.push({ type: 'text', text: unseen(instructions) })
-@@ -1049,6 +1368,7 @@ export class ChatConversation {
+@@ -1049,6 +1422,7 @@ export class ChatConversation {
      // Some agents answer that nobody is signed in instead of failing.
      if (await this.saysSignedOut(client)) {
        if (this.client !== client) return
@@ -834,9 +892,24 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
        this.transcript.takeLastReply()
        this.replyText = ''
        this.askSignIn(new AcpAuthRequiredError('', client.signInMethods), false)
-@@ -1192,17 +1512,32 @@ export class ChatConversation {
+@@ -1108,6 +1482,10 @@ export class ChatConversation {
+ 
+   private receive(client: AcpClient, update: SessionUpdate): void {
+     if (this.client !== client) return
++    if (update.sessionUpdate === 'config_option_update' && this.manualRefusal && this.manualRefusal !== 'checking') {
++      const mode = update.configOptions.find((item) => item.category === 'mode')
++      this.manualRefusal = mode?.currentValue === 'plan' ? mode : 'refused'
++    }
+     if (update.sessionUpdate === 'config_option_update' && this.changingMode) {
+       const mode = update.configOptions.find((item) => item.category === 'mode')
+       const pick = this.changingMode
+@@ -1191,18 +1569,38 @@ export class ChatConversation {
+ 
    private leaveClient(): void {
      this.generation += 1
++    // An interrupted or unsuccessful confirmation still owes the user's Manual restriction.
++    if (this.manualRefusal === 'checking') this.openingMode = { value: 'default', explicit: true }
++    this.manualRefusal = undefined
      this.settingReports.clear()
 +    this.needsModeCheck = false
 +    this.restoringMode = undefined
@@ -845,7 +918,9 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
 +    // A live write (including one on the sign-in card) may have applied without a reply.
 +    // Only a pending restriction can be checked again on the next connection.
 +    // A refusal settles only its own write. An earlier permission change may still be in flight.
-+    const unresolved = this.changingMode?.outcome === 'refused' ? [...this.pendingModeWrites].at(-1) : this.changingMode
++    const pick = this.changingMode
++    const checkingPlan = pick?.beforePlan && !this.openingMode
++    const unresolved = pick?.outcome === 'refused' && !checkingPlan ? [...this.pendingModeWrites].at(-1) : pick
 +    this.pendingModeWrites.clear()
 +    if (!this.ended && unresolved && this.openingMode !== unresolved && !this.openingMode?.explicit) {
 +      this.requireModeSelection()
@@ -869,7 +944,7 @@ index 92f5ce1c2f8e1f8e2678ba1dea0ef0cb35cbeaa2..487f294176fed85cda76a7279d205384
      }
      client?.stop()
    }
-@@ -1211,6 +1546,11 @@ export class ChatConversation {
+@@ -1211,6 +1609,11 @@ export class ChatConversation {
      this.transcript.add({ kind: 'user', text: draft.text, attachments: draft.attachments })
    }
  
@@ -922,6 +997,28 @@ index 853505a49de2dd4eb6e662c8a3767a26f2e8e016..7b42c3898b3fad0ec4af23c74a69786e
      })
    }
  }
+diff --git a/src/features/ai-task/ui/chat/ChatModelPicker.ts b/src/features/ai-task/ui/chat/ChatModelPicker.ts
+index 02354a779efaba85658fa16a712a9c256d24b48a..57827b1a152632c17ad7f7461a447985578ad311 100644
+--- a/src/features/ai-task/ui/chat/ChatModelPicker.ts
++++ b/src/features/ai-task/ui/chat/ChatModelPicker.ts
+@@ -1,6 +1,7 @@
+ import { t } from '@/i18n'
+ import type { TaskChuteSettings } from '@/types'
+ import { createIconSpan } from '@/ui/icons'
++import { MANUAL_MODE_OPTION } from '@/features/ai-task/acp/acpAgents'
+ import type { ChatConversation, ChatModelSelection } from '@/features/ai-task/chat/ChatConversation'
+ import { agentText, chatAgentName } from '@/features/ai-task/chat/chatWording'
+ import { choicesOf, type ChatChoice } from '@/features/ai-task/chat/chatLaunchSettings'
+@@ -50,7 +51,8 @@ function choices({ conversation, settings, catalog = builtIn }: ChatModelPickerO
+   // Some agents keep a generic list even on a model such as Haiku with no effort setting.
+   const canSetEffort = acceptsEffort(host, selected)
+   const level = canSetEffort ? pending?.thought_level ?? String(effort?.currentValue ?? '') : ''
+-  const cached = !current || (options.length === 0 && (conversation.phase.kind === 'opening' || conversation.needsUser))
++  const noSettings = options.length === 0 || (host === 'cursor' && options.length === 1 && options[0] === MANUAL_MODE_OPTION)
++  const cached = !current || (noSettings && (conversation.phase.kind === 'opening' || conversation.needsUser))
+   const listed = catalog.state(host).models
+   const models: ChatChoice[] = model ? choicesOf(model) : !cached ? [] : [
+     { value: '', name: defaultModel() },
 diff --git a/src/features/ai-task/ui/chat/chatPicker.ts b/src/features/ai-task/ui/chat/chatPicker.ts
 index 71f08f15b581101dd55796626281ace63983a867..4b0d6ee37a520767d6a566de745919619ee992c5 100644
 --- a/src/features/ai-task/ui/chat/chatPicker.ts
@@ -950,8 +1047,78 @@ index 71f08f15b581101dd55796626281ace63983a867..4b0d6ee37a520767d6a566de74591961
          })
        })
      }
+diff --git a/tests/features/ai-task/chat/chat-model-picker.test.ts b/tests/features/ai-task/chat/chat-model-picker.test.ts
+index 1f7535fb270a3277e465c672d76fda7176c1d25d..c3362d4c760f35b328bcd5d9c8d165a3fc19e107 100644
+--- a/tests/features/ai-task/chat/chat-model-picker.test.ts
++++ b/tests/features/ai-task/chat/chat-model-picker.test.ts
+@@ -2,6 +2,7 @@ import type { SessionConfigOption } from '@agentclientprotocol/sdk'
+ import type { App, WorkspaceLeaf } from 'obsidian'
+ import { AcpAuthRequiredError } from '@/features/ai-task/acp/AcpClient'
+ import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
++import { MANUAL_MODE_OPTION } from '@/features/ai-task/acp/acpAgents'
+ import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
+ import { chatLaunchSettings } from '@/features/ai-task/chat/chatLaunchSettings'
+ import { AI_MODEL_CATALOG_STORAGE_KEY, AiModelCatalog } from '@/features/ai-task/models/AiModelCatalog'
+@@ -347,6 +348,57 @@ describe('ChatModelPicker (LEV-818)', () => {
+ 
+   const press = (selector: string) => pickerDialog()!.querySelector<HTMLButtonElement>(selector)!.click()
+ 
++  test('shows saved Cursor models during a permission question without answering it', async () => {
++    settings.aiTaskDefaultHost = 'cursor'
++    catalog = new AiModelCatalog(app, async () => [{ id: 'cr-205', label: 'Saved Cedar' }])
++    await catalog.refresh('cursor')
++    nextConfigOptions = () => [MANUAL_MODE_OPTION]
++    const { chat, client, trigger, calls } = await startChat()
++    trigger.click()
++    expect(modelTitles()).toEqual([])
++    trigger.click()
++    chat.send({ text: 'Draft', attachments: [] })
++    await settle()
++    const answer = client.events.onPermission({
++      sessionId: 'session-run-1',
++      toolCall: { toolCallId: 't', title: 'Write' },
++      options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }],
++    }, new AbortController().signal)
++    await settle()
++    trigger.click()
++    expect(modelTitles()).toEqual(['Default model', 'Saved Cedar'])
++    press('[data-model-id="cr-205"]')
++    await settle()
++    expect(chat.items).toContainEqual(expect.objectContaining({ kind: 'notice', text: 'modelUnchanged' }))
++    expect(calls).toEqual(['newSession:run-1', 'prompt:Draft'])
++    expect(chat.needsUser).toBe(true)
++    view!.contentEl.querySelector<HTMLButtonElement>('.ai-chat__permission button')!.click()
++    await expect(answer).resolves.toEqual({ outcome: 'selected', optionId: 'yes' })
++  })
++
++  test.each([
++    ['cursor', MANUAL_MODE_OPTION, ['Default model', 'Saved Cedar']],
++    ['cursor', { ...MANUAL_MODE_OPTION }, []],
++    ['antigravity', MANUAL_MODE_OPTION, []],
++  ] as const)('saved models after interruption on %s with a Manual field (%#)', async (agent, mode, titles) => {
++    settings.aiTaskDefaultHost = agent
++    catalog = new AiModelCatalog(app, async () => [{ id: 'cr-205', label: 'Saved Cedar' }])
++    await catalog.refresh(agent)
++    nextConfigOptions = () => [mode]
++    const { client, trigger, chat } = await startChat()
++    client.die()
++    await settle()
++    trigger.click()
++    expect(modelTitles()).toEqual(titles)
++    expect(chat.options[0]).toBe(mode)
++    if (titles.length) {
++      press('[data-model-id="cr-205"]')
++      await settle()
++      expect(chat.pendingSettings?.model).toBe('cr-205')
++      expect(trigger.textContent).toBe('Cursor · Saved Cedar')
++    }
++  })
++
+   test.each(['after error', 'during error', 'during success', 'send now', 'new message'])(
+     'a model change only resumes a pending send (%s)',
+     async (scenario) => {
 diff --git a/tests/features/ai-task/chat/new-chat-auto-mode.test.ts b/tests/features/ai-task/chat/new-chat-auto-mode.test.ts
-index a6c12bd25f510d30872308bcd71792b965e075d2..0b38c0b5d2cb87dbedacfe9656e1a2171c69edd8 100644
+index a6c12bd25f510d30872308bcd71792b965e075d2..80aec9c50fb1f364882be8d8b81fc938d0a0e83a 100644
 --- a/tests/features/ai-task/chat/new-chat-auto-mode.test.ts
 +++ b/tests/features/ai-task/chat/new-chat-auto-mode.test.ts
 @@ -95,12 +95,18 @@ function initialOptionsFor(host: AiTaskHost): SessionConfigOption[] | undefined
@@ -1124,7 +1291,7 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..0b38c0b5d2cb87dbedacfe9656e1a217
      expect(peers[1].prompts).toEqual([{ mode: 'edits', prompt: [{ type: 'text', text: 'Continue' }] }])
    })
  
-@@ -830,194 +884,1375 @@ describe('conflicting permission reports', () => {
+@@ -830,116 +884,1577 @@ describe('conflicting permission reports', () => {
    })
  })
  
@@ -1270,6 +1437,236 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..0b38c0b5d2cb87dbedacfe9656e1a217
 -      test.each(['none', ...settings] as const)('refused %s', async (refused) => {
 -        const { chat, peer, replies } = await startChanges(firstRequest, refused === 'none' ? undefined : refused)
 -        replies[firstResponse]()
++  test.each([
++    'auto plan edits', 'auto edits plan', 'edits auto plan',
++    'plan auto edits', 'plan edits auto', 'edits plan auto',
++    'model pending', 'model cut', 'model conflict',
++  ])(
++    'keeps the only successful choice across two later refusals (%s)', async (order) => {
++      const { chat, peer, peers, view } = await openChat('claude', 'right sidebar + menu', { holdReopen: 'session/load' })
++      await chat.setOption('mode', 'bypassPermissions')
++      chat.send({ text: 'Work', attachments: [] })
++      await drawPickers(view)
++      peer.delayNextMode = true
++      pickMode(view, 'Auto')
++      await drawPickers(view)
++      peer.rejectNextConfig = true
++      pickMode(view, 'Plan')
++      const plan = peer.releaseRejection
++      await drawPickers(view)
++      const model = order.startsWith('model')
++      const conflict = order === 'model conflict'
++      const blocked = order === 'model cut' || conflict
++      let modelReply: (() => void) | undefined
++      if (!conflict) peer.applyMode()
++      const auto = peer.releaseConfig
++      if (model) {
++        // A model applied before Auto returns a conflicting snapshot of Bypass.
++        peer.holdNextConfig = true
++        chat.setWantedSettings({ model: 'opus' })
++        modelReply = peer.releaseConfig
++        if (conflict) {
++          peer.applyMode()
++          peer.releaseConfig()
++        } else auto()
+         await settle()
+-        expect(peer.prompts).toEqual([])
+-        replies[firstResponse === 'model' ? 'mode' : 'model']()
++        plan()
++        await drawPickers(view)
++      }
++      peer.rejectNextConfig = true
++      pickMode(view, 'Accept edits')
++      expect(peer.setConfigCalls.filter((call) => call.configId === 'mode').slice(-3).map((call) => call.value))
++        .toEqual(['auto', 'plan', 'edits'])
++      chat.send({ text: 'Waiting', attachments: [] })
++      const replies: Record<string, () => void> = { auto, plan, edits: peer.releaseRejection }
++      for (const key of model ? ['edits'] : order.split(' ')) {
++        replies[key]()
+         await settle()
+-        if (refused === 'none') {
+-          expect(peer.prompts).toEqual([prompt('Both')])
+-          expect(chat.queue).toEqual([])
+-          return
++      }
++      if (order !== 'model cut') modelReply?.()
++      await settle()
++      expect(peer.mode).toBe('auto')
++      expect(chat.queue).toMatchObject([{ text: 'Waiting', isHeld: true }])
++      peer.disconnect()
++      await settle()
++      chat.goOn('Continue')
++      await drawPickers(view)
++      if (order === 'model cut') modelReply?.()
++      const next = peers[1]
++      next['config'].askPermissionOnPrompt = false
++      next.releaseOpening()
++      await drawPickers(view)
++      expect(next.setConfigCalls.filter((call) => call.configId === 'mode').map((call) => call.value))
++        .toEqual(blocked ? [] : ['auto'])
++      if (blocked) {
++        chat.sendQueued()
++        await settle()
++        expect(next.prompts).toEqual([])
++        pickMode(view, 'Manual')
++        await settle()
++      }
++      const received = blocked ? [] : ['Continue']
++      const prompt = (text: string) => ({ ...manual(text), mode: blocked ? 'default' : 'auto' })
++      expect(next.prompts).toEqual(received.map(prompt))
++      chat.send({ text: 'Fresh', attachments: [] })
++      await settle()
++      expect(next.prompts).toEqual([...received, 'Fresh'].map(prompt))
++      chat.sendQueued()
++      await settle()
++      expect(next.prompts).toEqual([...received, 'Fresh', 'Waiting'].map(prompt))
++    },
++  )
++
++  test.each(['auto first', 'first Plan refused first', 'slash repeat', 'late Auto'])(
++    'restores Auto after both Plan requests are refused (%s)', async (order) => {
++      const slash = order === 'slash repeat'
++      if (slash) setObsidianLanguage('ja')
++      const { chat, peer, peers, view } = await openChat('claude', 'right sidebar + menu', { holdReopen: 'session/load' })
++      await chat.setOption('mode', 'bypassPermissions')
++      chat.send({ text: 'Work', attachments: [] })
++      await settle()
++      peer.delayNextMode = true
++      void chat.setOption('mode', 'auto')
++      const refuse = (mode: string) => {
++        peer.rejectNextConfig = true
++        void chat.setOption('mode', mode)
++        return peer.releaseRejection
++      }
++      const first = refuse('plan')
++      const edits = slash ? undefined : refuse('edits')
++      peer.rejectNextConfig = true
++      if (slash) await chooseModeWithSlash(view, '計画')
++      else void chat.setOption('mode', 'plan')
++      const second = peer.releaseRejection
++      expect(peer.setConfigCalls.slice(2).map(({ value }) => value))
++        .toEqual(slash ? ['auto', 'plan', 'plan'] : ['auto', 'plan', 'edits', 'plan'])
++      chat.send({ text: 'Waiting', attachments: [] })
++      peer.applyMode()
++      const replies = order === 'first Plan refused first' ? [first, second] : [second, first]
++      if (edits) replies.push(edits)
++      if (order === 'late Auto') replies.push(peer.releaseConfig)
++      else replies.unshift(peer.releaseConfig)
++      for (const reply of replies) {
++        reply()
++        await settle()
++      }
++      expect(peer.mode).toBe('auto')
++      expect(chat.queue).toMatchObject([{ text: 'Waiting', isHeld: true }])
++      peer.disconnect()
++      await settle()
++      chat.goOn('Continue')
++      await settle()
++      const next = peers[1]
++      next['config'].askPermissionOnPrompt = false
++      next.releaseOpening()
++      await settle()
++      expect(next.setConfigCalls.map(({ value }) => value)).toEqual(['auto'])
++      const auto = (text: string) => ({ ...manual(text), mode: 'auto' })
++      expect(next.prompts).toEqual([auto('Continue')])
++      chat.sendQueued()
++      await settle()
++      expect(next.prompts).toEqual([auto('Continue'), auto('Waiting')])
++    },
++  )
++
++  for (const mode of ['auto', 'edits']) {
++    test.each(['abc', 'acb', 'bac', 'bca', 'cab', 'cba'])(
++      `restores ${mode} chosen between two refused Plans (reply order %s)`, async (order) => {
++        const { chat, peer, peers } = await openChat('claude', 'right sidebar + menu', { holdReopen: 'session/load' })
++        await chat.setOption('mode', 'bypassPermissions')
++        chat.send({ text: 'Work', attachments: [] })
++        await settle()
++        const refusePlan = () => {
++          peer.rejectNextConfig = true
++          void chat.setOption('mode', 'plan')
++          return peer.releaseRejection
+         }
+-        expect(peer.prompts).toEqual([])
+-        if (refused === 'mode') await chat.setOption('mode', 'default')
+-        await checkHeldMessage(chat, peer)
+-      })
+-    })
+-  })
++        const first = refusePlan()
++        peer.delayNextMode = true
++        void chat.setOption('mode', mode)
++        const second = refusePlan()
++        expect(peer.setConfigCalls.slice(2).map(({ value }) => value)).toEqual(['plan', mode, 'plan'])
++        chat.send({ text: 'Waiting', attachments: [] })
++        peer.applyMode()
++        const replies: Record<string, () => void> = { a: first, b: peer.releaseConfig, c: second }
++        for (const key of order) {
++          replies[key]()
++          await settle()
++        }
++        expect(peer.mode).toBe(mode)
++        expect(chat.queue).toMatchObject([{ text: 'Waiting', isHeld: true }])
++        peer.disconnect()
++        await settle()
++        chat.goOn('Continue')
++        await settle()
++        const next = peers[1]
++        next['config'].askPermissionOnPrompt = false
++        next.releaseOpening()
++        await settle()
++        expect(next.setConfigCalls.map(({ value }) => value)).toEqual([mode])
++        const received = (text: string) => ({ ...manual(text), mode })
++        expect(next.prompts).toEqual([received('Continue')])
++        chat.sendQueued()
++        await settle()
++        expect(next.prompts).toEqual(['Continue', 'Waiting'].map(received))
++      },
++    )
++  }
+ 
+-  test.each(['neither', ...settings] as const)('disconnect after confirming %s holds the message until resend', async (confirmed) => {
+-    const { chat, peer, peers, replies } = await startChanges('model')
+-    if (confirmed !== 'neither') replies[confirmed]()
++  test.each(['edits first', 'Plan first', 'auth', 'changed mode', 'removed choice'])(
++    'keeps the previous mode only after two explicit refusals (%s)', async (order) => {
++      const signIn = { ready: true }
++      const { chat, peer, peers, view } = await openChat('claude', 'right sidebar + menu', { signIn })
++      chat.send({ text: 'Work', attachments: [] })
++      await drawPickers(view)
++      peer.rejectNextConfig = true
++      pickMode(view, 'Accept edits')
++      const edits = peer.releaseRejection
++      await drawPickers(view)
++      peer.rejectNextConfig = true
++      pickMode(view, 'Plan')
++      const plan = peer.releaseRejection
++      expect(peer.setConfigCalls.slice(-2).map((call) => call.value)).toEqual(['edits', 'plan'])
++      chat.send({ text: 'Waiting', attachments: [] })
++      if (order === 'changed mode') peer.reportMode('default')
++      if (order === 'removed choice') {
++        peer['options'] = [select('mode', 'auto', { default: 'Manual', plan: 'Plan' })]
++        peer.reportMode('auto')
++      }
++      for (const reply of order === 'Plan first' ? [plan, edits] : [edits, plan]) {
++        peer.requireConfigSignIn = order === 'auth' && reply === edits
++        reply()
++        await settle()
++      }
++      signIn.ready = true
++      expect(chat.queue).toMatchObject([{ text: 'Waiting', isHeld: true }])
++      peer.disconnect()
++      await settle()
++      chat.goOn('Continue')
++      await drawPickers(view)
++      const next = peers[1]
++      const confirmed = order.endsWith('first')
++      expect(next.setConfigCalls.map((call) => call.value)).toEqual(confirmed ? ['auto'] : [])
++      expect(next.prompts).toEqual(confirmed ? [{ ...manual('Continue'), mode: 'auto' }] : [])
++      expect(chat.queue).toMatchObject([{ text: 'Waiting', isHeld: true }])
++    },
++  )
++
 +  test.each(['success first', 'refusal first', 'changed value', 'removed choice', 'two successes'])(
 +    'a refused Plan restores only an unambiguous earlier choice (%s)', async (order) => {
 +      const { chat, peer, peers, view } = await openChat('claude', 'right sidebar + menu', { holdReopen: 'session/load' })
@@ -1290,9 +1687,7 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..0b38c0b5d2cb87dbedacfe9656e1a217
 +      chat.send({ text: 'Waiting', attachments: [] })
 +      if (order === 'refusal first') {
 +        peer.releaseRejection()
-         await settle()
--        expect(peer.prompts).toEqual([])
--        replies[firstResponse === 'model' ? 'mode' : 'model']()
++        await settle()
 +      }
 +      edits()
 +      await settle()
@@ -1320,18 +1715,7 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..0b38c0b5d2cb87dbedacfe9656e1a217
 +      if (!confirmed) {
 +        expect(pickerLabels(view)).toContain('Mode: Unconfirmed — select again')
 +        chat.sendQueued()
-         await settle()
--        if (refused === 'none') {
--          expect(peer.prompts).toEqual([prompt('Both')])
--          expect(chat.queue).toEqual([])
--          return
--        }
--        expect(peer.prompts).toEqual([])
--        if (refused === 'mode') await chat.setOption('mode', 'default')
--        await checkHeldMessage(chat, peer)
--      })
--    })
--  })
++        await settle()
 +        expect(next.prompts).toEqual([])
 +        pickMode(view, 'Manual')
 +        await settle()
@@ -1347,10 +1731,7 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..0b38c0b5d2cb87dbedacfe9656e1a217
 +      expect(next.prompts).toEqual([...received, 'Fresh', 'Waiting'].map(prompt))
 +    },
 +  )
- 
--  test.each(['neither', ...settings] as const)('disconnect after confirming %s holds the message until resend', async (confirmed) => {
--    const { chat, peer, peers, replies } = await startChanges('model')
--    if (confirmed !== 'neither') replies[confirmed]()
++
 +  test.each(['Bypass permissions', 'Plan'])('a refused %s cannot settle an earlier write on exit', async (last) => {
 +    const { chat, peer, peers, view } = await openChat('claude')
 +    chat.send({ text: 'Work', attachments: [] })
@@ -1368,27 +1749,6 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..0b38c0b5d2cb87dbedacfe9656e1a217
      peer.disconnect()
      await settle()
      chat.goOn('Continue')
--    await settle()
--    expect(peers[1].prompts).toEqual([])
--    for (const key of settings) if (key !== confirmed) replies[key]()
--    await settle()
--    expect(peer.prompts).toEqual([])
--    await checkHeldMessage(chat, peers[1])
--  })
--})
--
--describe('live permission change', () => {
--  const draft = { text: 'Wait for Manual', attachments: [] }
--  const prompt = { mode: 'default', prompt: [{ type: 'text', text: draft.text }] }
--
--  test.each(['old first', 'new first'])('only the last selection can release the message (%s)', async (order) => {
--    const { chat, peer } = await openChat('claude')
--    peer.holdNextConfig = true
--    const older = chat.setOption('mode', 'plan')
--    const plan = peer.releaseConfig
--    chat.send(draft)
--    peer.delayNextMode = true
--    const newer = chat.setOption('mode', 'default')
 +    await drawPickers(view)
 +    const next = peers[1]
 +    expect(next.prompts).toEqual([])
@@ -1396,95 +1756,49 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..0b38c0b5d2cb87dbedacfe9656e1a217
 +    expect(pickerLabels(view)).toContain('Mode: Unconfirmed — select again')
 +    next['config'].askPermissionOnPrompt = false
 +    chat.send({ text: 'New', attachments: [] })
-     chat.sendQueued()
--    if (order === 'old first') {
--      plan()
--      await older
--    }
--    await settle()
--    expect(peer.prompts).toEqual([])
--    peer.applyMode()
--    peer.releaseConfig()
--    await newer
--    await settle()
--    expect(peer.prompts).toEqual([prompt])
--    if (order === 'new first') {
--      plan()
--      await older
--    }
--    await settle()
--    expect(chat.queue).toEqual([])
--    expect(peer.prompts).toEqual([prompt])
--  })
--
--  test.each(['refused', 'disconnected'])('keeps the message until explicit resend when %s', async (reason) => {
--    const { chat, peer, peers } = await openChat('claude')
--    peer.rejectNextConfig = reason === 'refused'
--    peer.delayNextMode = reason === 'disconnected'
--    const pending = chat.setOption('mode', 'default')
--    chat.send(draft)
++    chat.sendQueued()
 +    next.holdNextConfig = true
 +    pickMode(view, 'Manual')
 +    if (last === 'Plan') peer.releaseConfig()
      await settle()
--    expect(peer.prompts).toEqual([])
--    if (reason === 'refused') peer.releaseRejection()
--    else peer.disconnect()
--    await pending
+-    expect(peers[1].prompts).toEqual([])
+-    for (const key of settings) if (key !== confirmed) replies[key]()
 +    expect(next.prompts).toEqual([])
 +    next.releaseConfig()
      await settle()
--    expect(chat.queue).toMatchObject([{ ...draft, isHeld: true }])
--    if (reason === 'disconnected') {
--      chat.goOn('Continue')
--      await settle()
--      peer.applyMode()
--      peer.releaseConfig()
--    } else {
--      expect(noticeTexts(chat)).toContain('Mode refused')
--    }
--    const current = peers[peers.length - 1]
--    if (reason === 'refused') await chat.setOption('mode', 'default')
+-    expect(peer.prompts).toEqual([])
+-    await checkHeldMessage(chat, peers[1])
 +    chat.send({ text: 'After', attachments: [] })
-     await settle()
--    expect(peers.flatMap((p) => p.prompts)).toEqual([])
--    expect(chat.queue).toMatchObject([{ ...draft, isHeld: true }])
++    await settle()
 +    expect(next.prompts).toEqual([manual('After')])
-     chat.sendQueued()
-     await settle()
--    expect(current.prompts).toEqual([prompt])
--    expect(chat.queue).toEqual([])
++    chat.sendQueued()
++    await settle()
 +    expect(next.prompts).toEqual(['After', 'Waiting', 'New'].map(manual))
    })
+-})
  
--  test.each(['success first', 'refusal first', 'later Plan notification'])('restores the confirmed mode after Bypass fails (%s)', async (order) => {
--    const { chat, view, peer, peers } = await openChat('claude')
+-describe('live permission change', () => {
+-  const draft = { text: 'Wait for Manual', attachments: [] }
+-  const prompt = { mode: 'default', prompt: [{ type: 'text', text: draft.text }] }
 +  test('an accepted mode still awaiting a model report survives a later refusal as unconfirmed', async () => {
 +    const { chat, peer, peers, view } = await openChat('claude')
-     chat.send({ text: 'Work', attachments: [] })
-     await settle()
-     peer.holdNextConfig = true
--    pickMode(view, 'Manual')
++    chat.send({ text: 'Work', attachments: [] })
++    await settle()
++    peer.holdNextConfig = true
 +    chat.setWantedSettings({ model: 'opus' })
 +    await drawPickers(view)
 +    pickMode(view, 'Accept edits')
-     await drawPickers(view)
++    await drawPickers(view)
 +    expect(peer.mode).toBe('edits')
-     peer.rejectNextConfig = true
-     pickMode(view, 'Bypass permissions')
++    peer.rejectNextConfig = true
++    pickMode(view, 'Bypass permissions')
 +    chat.send({ text: 'Waiting', attachments: [] })
 +    peer.releaseRejection()
 +    await settle()
 +    peer.disconnect()
 +    await settle()
 +    chat.goOn('Continue')
-     await drawPickers(view)
--    const replies = [peer.releaseConfig, peer.releaseRejection]
--    if (order === 'refusal first') replies.reverse()
--    for (const reply of replies) {
--      reply()
--      await drawPickers(view)
--    }
++    await drawPickers(view)
 +    const next = peers[1]
 +    expect(next.prompts).toEqual([])
 +    expect(next.setConfigCalls).toEqual([{ configId: 'model', value: 'opus' }])
@@ -1525,6 +1839,71 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..0b38c0b5d2cb87dbedacfe9656e1a217
 +    expect(peers[1].prompts).toEqual([{ mode: 'auto', prompt: [{ type: 'text', text: 'Continue' }] }])
 +    expect(peers[1].receivedModels).toEqual(['opus'])
 +  })
++
++  test.each(['completed', 'same text', 'preparing', 'login reply', 'refused'])(
++    'keeps delivery separate from a setting sign-in request (%s)', async (route) => {
++      const signIn = { ready: true }
++      const { chat, peer, peers, manager } = await openChat('claude', 'right sidebar + menu', { signIn })
++      const preparing = route === 'preparing'
++      const login = route === 'login reply'
++      const repeated = route === 'same text'
++      let release!: () => void
++      if (preparing) {
++        const wait = new Promise<void>((resolve) => { release = resolve })
++        const prepare = chat['toPrompt'].bind(chat)
++        chat['toPrompt'] = async (...args) => {
++          await wait
++          return prepare(...args)
++        }
++      }
++      await chat.setOption('mode', 'bypassPermissions')
++      const draft = { text: 'Work', attachments: [] }
++      chat.send(draft)
++      await settle()
++      const first = { ...manual('Work'), mode: 'bypassPermissions' }
++      expect(peer.prompts).toEqual(preparing ? [] : [first])
++      peer.holdNextConfig = true
++      void chat.setOption('mode', 'auto')
++      peer.rejectNextConfig = true
++      void chat.setOption('mode', 'plan')
++      const refusePlan = peer.releaseRejection
++      peer.rejectNextConfig = true
++      void chat.setOption('mode', 'edits')
++      if (repeated) chat.send({ ...draft })
++      peer.releaseConfig()
++      await settle()
++      refusePlan()
++      await settle()
++      peer.requireConfigSignIn = route !== 'refused'
++      peer.releaseRejection()
++      await settle()
++      if (login) peer['config'].replyText = 'Please run /login'
++      if (preparing) release()
++      else chat.answer(chat.items.find((item) => item.kind === 'permission')!.id, 'allow')
++      await settle()
++      peer['config'].askPermissionOnPrompt = false
++      if (login) {
++        if (chat.phase.kind !== 'signIn') throw new Error('Expected sign-in')
++        peer['config'].replyText = undefined
++        await chat.signIn(chat.phase.methods[0])
++        await settle()
++        expect(noticeTexts(chat)).toContain('Delivery unconfirmed. Check the history before resending.')
++      }
++      const held = preparing || repeated || login
++      expect(chat.queue).toMatchObject(held ? [{ text: 'Work', isHeld: true }] : [])
++      expect(chat.items.filter((item) => item.kind === 'user')).toHaveLength(1)
++      const next = peers[peers.length - 1]
++      next['config'].askPermissionOnPrompt = false
++      await chat.setOption('mode', 'default')
++      const original = preparing || login ? [] : [first]
++      expect(next.prompts).toEqual(original)
++      chat.sendQueued()
++      await settle()
++      expect(next.prompts).toEqual(held ? [...original, manual('Work')] : original)
++      const recorded = manager.getRuns()[0].events.flatMap((event) => event.kind === 'user-text' ? [event.text] : [])
++      expect(recorded).toEqual(repeated ? ['Work', 'Work'] : ['Work'])
++    },
++  )
 +
 +  test.each(['auth error', 'login reply'])('a skipped Continue cannot replace a later draft after %s', async (reason) => {
 +    const signIn = { ready: true }
@@ -2579,88 +2958,20 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..0b38c0b5d2cb87dbedacfe9656e1a217
 +    expect(peer.prompts).toEqual([])
 +    expect(pickerLabels(view)).toContain('Mode: Unconfirmed — select again')
 +  })
-+
-+  test.each(['old first', 'new first'])('only the last selection can release the message (%s)', async (order) => {
-+    const { chat, peer } = await openChat('claude')
-+    peer.holdNextConfig = true
-+    const older = chat.setOption('mode', 'plan')
-+    const plan = peer.releaseConfig
-+    chat.send(draft)
-+    peer.delayNextMode = true
-+    const newer = chat.setOption('mode', 'default')
-+    chat.sendQueued()
-+    if (order === 'old first') {
-+      plan()
-+      await older
-+    }
-+    await settle()
-+    expect(peer.prompts).toEqual([])
-+    peer.applyMode()
-+    peer.releaseConfig()
-+    await newer
-+    await settle()
-+    if (order === 'new first') {
+ 
+   test.each(['old first', 'new first'])('only the last selection can release the message (%s)', async (order) => {
+     const { chat, peer } = await openChat('claude')
+@@ -960,8 +2475,8 @@ describe('live permission change', () => {
+     peer.releaseConfig()
+     await newer
+     await settle()
+-    expect(peer.prompts).toEqual([prompt])
+     if (order === 'new first') {
 +      expect(peer.prompts).toEqual([])
-+      plan()
-+      await older
-+    }
-+    await settle()
-+    expect(chat.queue).toEqual([])
-+    expect(peer.prompts).toEqual([prompt])
-+  })
-+
-+  test.each(['refused', 'disconnected'])('keeps the message until explicit resend when %s', async (reason) => {
-+    const { chat, peer, peers } = await openChat('claude')
-+    peer.rejectNextConfig = reason === 'refused'
-+    peer.delayNextMode = reason === 'disconnected'
-+    const pending = chat.setOption('mode', 'default')
-+    chat.send(draft)
-+    await settle()
-+    expect(peer.prompts).toEqual([])
-+    if (reason === 'refused') peer.releaseRejection()
-+    else peer.disconnect()
-+    await pending
-+    await settle()
-+    expect(chat.queue).toMatchObject([{ ...draft, isHeld: true }])
-+    if (reason === 'disconnected') {
-+      chat.goOn('Continue')
-+      await settle()
-+      peer.applyMode()
-+      peer.releaseConfig()
-+    } else {
-+      expect(noticeTexts(chat)).toContain('Mode refused')
-+    }
-+    const current = peers[peers.length - 1]
-+    if (reason === 'refused') await chat.setOption('mode', 'default')
-+    await settle()
-+    expect(peers.flatMap((p) => p.prompts)).toEqual([])
-+    expect(chat.queue).toMatchObject([{ ...draft, isHeld: true }])
-+    chat.sendQueued()
-+    await settle()
-+    expect(current.prompts).toEqual([prompt])
-+    expect(chat.queue).toEqual([])
-+  })
-+
-+  test.each(['success first', 'refusal first', 'later Plan notification'])('restores the confirmed mode after Bypass fails (%s)', async (order) => {
-+    const { chat, view, peer, peers } = await openChat('claude')
-+    chat.send({ text: 'Work', attachments: [] })
-+    await settle()
-+    peer.holdNextConfig = true
-+    pickMode(view, 'Manual')
-+    await drawPickers(view)
-+    peer.rejectNextConfig = true
-+    pickMode(view, 'Bypass permissions')
-+    await drawPickers(view)
-+    const replies = [peer.releaseConfig, peer.releaseRejection]
-+    if (order === 'refusal first') replies.reverse()
-+    for (const reply of replies) {
-+      reply()
-+      await drawPickers(view)
-+    }
-     expect(noticeTexts(chat)).toContain('Mode refused')
-     expect(pickerLabels(view)).toContain('Mode: Manual')
-     if (order === 'later Plan notification') {
-@@ -1080,6 +2315,7 @@ describe('live permission change', () => {
+       plan()
+       await older
+     }
+@@ -1080,6 +2595,7 @@ describe('live permission change', () => {
      await settle()
      expect(next.prompts).toEqual([])
      expect(chat.phase.kind).toBe('interrupted')
@@ -2668,7 +2979,7 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..0b38c0b5d2cb87dbedacfe9656e1a217
      expect(chat.queue).toMatchObject([{ ...draft, isHeld: true }])
    })
  
-@@ -1106,8 +2342,15 @@ describe('live permission change', () => {
+@@ -1106,8 +2622,15 @@ describe('live permission change', () => {
      chat.goOn('Continue')
      await settle()
      peers[2].releaseOpening()
@@ -2685,7 +2996,124 @@ index a6c12bd25f510d30872308bcd71792b965e075d2..0b38c0b5d2cb87dbedacfe9656e1a217
      expect(peers[2].prompts).toEqual(manualContinue)
    })
  
-@@ -1495,6 +2738,78 @@ test.each(['model first', 'mode first'])('waits for Manual during model restorat
+@@ -1231,6 +2754,116 @@ describe('permission choices during recovery', () => {
+   const work = { text: 'Work', attachments: [] }
+   const planContinue = [{ ...manualContinue[0], mode: 'plan' }]
+ 
++  async function notifiedPlanAfterManualRefusal(withEdits = false) {
++    const opened = await openChat('claude', 'right sidebar + menu', { loadInAuto: true })
++    const { chat, peer, view } = opened
++    chat.send(work)
++    await drawPickers(view)
++    peer.rejectNextConfig = true
++    pickMode(view, 'Manual')
++    await drawPickers(view)
++    chat.send({ text: 'Waiting', attachments: [] })
++    peer.releaseRejection()
++    await drawPickers(view)
++    openModePicker(view)
++    const stale = mockMenu.get('Plan')!
++    if (withEdits) {
++      peer['options'] = [select('mode', 'auto', { default: 'Manual', auto: 'Auto', plan: 'Plan', acceptEdits: 'Accept edits' })]
++    }
++    peer.reportMode('plan')
++    await drawPickers(view)
++    expect(pickerLabels(view)).toContain('Mode: Plan')
++    stale()
++    expect(peer.setConfigCalls.map(({ value }) => value)).toEqual(['auto', 'default'])
++    openModePicker(view)
++    return { ...opened, choosePlan: mockMenu.get('Plan')! }
++  }
++
++  test.each([
++    ['Auto', 'Plan first'], ['Auto', 'refusal first'], ['Auto', 'late application'],
++    ['Accept edits', 'Plan first'], ['Accept edits', 'refusal first'], ['Accept edits', 'late application'],
++    ['Manual', 'Plan first'], ['Manual', 'refusal first'], ['Auto', 'removed choice'], ['Auto', 'changed mode'],
++  ])('restores the confirmed choice after reselecting Plan and refusing %s (%s)', async (label, order) => {
++    const { chat, peer, peers, view, choosePlan } = await notifiedPlanAfterManualRefusal(label === 'Accept edits')
++    peer.delayNextMode = true
++    choosePlan()
++    await drawPickers(view)
++    peer.rejectNextConfig = true
++    pickMode(view, label)
++    const later = label === 'Auto' ? 'auto' : label === 'Manual' ? 'default' : 'acceptEdits'
++    expect(peer.setConfigCalls.map(({ value }) => value)).toEqual(['auto', 'default', 'plan', later])
++    if (order !== 'late application') peer.applyMode()
++    const refusalFirst = order === 'refusal first' || order === 'late application'
++    if (refusalFirst) peer.releaseRejection()
++    else peer.releaseConfig()
++    await settle()
++    if (order === 'removed choice') {
++      peer['options'] = [select('mode', 'plan', { default: 'Manual', auto: 'Auto' })]
++      peer.reportMode('plan')
++    }
++    if (order === 'changed mode') peer.reportMode('auto')
++    if (order === 'late application') peer.applyMode()
++    if (refusalFirst) peer.releaseConfig()
++    else peer.releaseRejection()
++    await settle()
++    peer.disconnect()
++    await settle()
++    chat.goOn('Continue')
++    await settle()
++    const manual = label === 'Manual' || order === 'removed choice' || order === 'changed mode'
++    expect(peers[1].setConfigCalls).toEqual([{ configId: 'mode', value: manual ? 'default' : 'plan' }])
++    expect(peers[1].prompts).toEqual(manual ? manualContinue : planContinue)
++    expect(chat.queue).toMatchObject([{ text: 'Waiting', isHeld: true }])
++  })
++
++  test.each(['confirmed', 'refused', 'disconnected', 'conflict'])(
++    'checks a notified Plan chosen after Manual was refused (%s)', async (result) => {
++      const { chat, peer, peers, view, choosePlan } = await notifiedPlanAfterManualRefusal()
++      peer.rejectNextConfig = result === 'refused'
++      peer.holdNextConfig = result !== 'refused'
++      choosePlan()
++      choosePlan()
++      await drawPickers(view)
++      pickMode(view, 'Plan')
++      expect(peer.setConfigCalls.map(({ value }) => value)).toEqual(['auto', 'default', 'plan'])
++      if (result === 'conflict') peer.reportMode('auto')
++      if (result === 'refused') peer.releaseRejection()
++      else if (result !== 'disconnected') peer.releaseConfig()
++      await settle()
++      peer.disconnect()
++      await settle()
++      chat.goOn('Continue')
++      await settle()
++      if (result === 'disconnected') peer.releaseConfig()
++      await settle()
++      const mode = result === 'confirmed' ? 'plan' : 'default'
++      expect(peers[1].setConfigCalls).toEqual([{ configId: 'mode', value: mode }])
++      expect(peers[1].prompts).toEqual(mode === 'plan' ? planContinue : manualContinue)
++      expect(chat.queue).toMatchObject([{ text: 'Waiting', isHeld: true }])
++    },
++  )
++
++  test.each(['conversation', 'connection', 'new choice', 'choices', 'new notification', 'menu'])(
++    'discards an old checked Plan menu after a change of %s', async (change) => {
++      const { chat, peer, peers, view, choosePlan } = await notifiedPlanAfterManualRefusal()
++      if (change === 'conversation') view.openNew({ host: 'claude' })
++      if (change === 'connection') peer.disconnect()
++      if (change === 'new choice') pickMode(view, 'Auto')
++      if (change === 'choices') {
++        peer['options'] = [select('mode', 'plan', { default: 'Manual', auto: 'Auto' })]
++        peer.reportMode('plan')
++      }
++      if (change === 'new notification') peer.reportMode('auto')
++      if (change === 'menu') openModePicker(view)
++      await drawPickers(view)
++      choosePlan()
++      await settle()
++      if (change === 'connection') chat.goOn('Continue')
++      await settle()
++      expect(peers.flatMap((p) => p.setConfigCalls).map(({ value }) => value)).not.toContain('plan')
++    },
++  )
++
+   test.each(['confirmed', 'refused'])('waits for an interrupted Plan choice to be %s on the new connection', async (result) => {
+     const { chat, peer, peers } = await openChat('claude', 'right sidebar + menu', { holdReopen: 'session/load', loadInAuto: true })
+     chat.send(work)
+@@ -1495,6 +3128,78 @@ test.each(['model first', 'mode first'])('waits for Manual during model restorat
    expect(next.setConfigCalls).toEqual([{ configId: 'model', value: 'opus' }, { configId: 'mode', value: 'default' }])
  })
  
