@@ -585,7 +585,8 @@ describe('the list', () => {
         ['claude:p', { name: '', project: course, goal, isTask: true, onScreen: false }],
         ['claude:t', { name: '', isTask: true, onScreen: false }],
       ])
-    const { list, titles, host } = setUp(['b', 'c', 'd', 'g', 'p', 't'].map((id) => past(id)), {
+    const updatedAt = Date.now() - 3 * 3_600_000
+    const { list, titles, host } = setUp(['b', 'c', 'd', 'g', 'p', 't'].map((id) => past(id, { updatedAt })), {
       active: () => [{ ...running, project: 'Projects/News.md' }],
       known: places,
     })
