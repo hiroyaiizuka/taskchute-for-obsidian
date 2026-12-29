@@ -1,0 +1,42 @@
+name: TC290 Linux heatmap comparison
+on:
+  push:
+    branches: [verify/tc290-lev798-linux]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Prepare one disposable Linux runner
+        id: ready
+        run: |
+          set -euo pipefail
+          mkdir evidence
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Observe the original plugin
+        run: |
+          home="$(mktemp -d)"
+          env -i PATH="$PATH" HOME="$home" USERPROFILE="$home" LANG=C.UTF-8 TZ=Asia/Tokyo SHELL=/bin/bash CI=true nice -n 15 bash .github/tc290-linux.sh base
+      - name: Check the reviewed plugin even if the original run failed
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: |
+          home="$(mktemp -d)"
+          env -i PATH="$PATH" HOME="$home" USERPROFILE="$home" LANG=C.UTF-8 TZ=Asia/Tokyo SHELL=/bin/bash CI=true nice -n 15 bash .github/tc290-linux.sh head
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tc290-lev798-linux
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: error
