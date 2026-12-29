@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { assertIsolatedHome } from '@tests/setup/isolated-home'
+import { keepNeededEnvOnly } from '@tests/setup/needed-env-only'
 
 const JEST_CONFIG = path.resolve(__dirname, '../../jest.config.js')
 const GUARDED = ['ZDOTDIR', 'HISTFILE', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME']
@@ -112,10 +113,20 @@ it('jest.config.js moves HOME into a temp folder it removes on exit, and runs th
   expect(seen).toEqual({
     HOME: expect.stringMatching(/taskchute-jest-home-/),
     USERPROFILE: seen.HOME,
-    setupFiles: ['<rootDir>/tests/setup/isolated-home.ts'],
+    setupFiles: ['<rootDir>/tests/setup/isolated-home.ts', '<rootDir>/tests/setup/needed-env-only.ts'],
   })
   expect(path.dirname(String(seen.HOME))).toBe(scratch)
   expect(fs.readdirSync(scratch)).toEqual([])
+})
+
+it('a test file sees only the variables a run needs, so a failure cannot print the others', () => {
+  Object.assign(process.env, { SAMPLE_CREDENTIALS: 'sample', ProgramW6432: 'sample' })
+
+  keepNeededEnvOnly()
+
+  const names = Object.keys(process.env)
+  expect(names).not.toContain('SAMPLE_CREDENTIALS')
+  expect(names).toEqual(expect.arrayContaining(['HOME', 'ProgramW6432']))
 })
 
 it('stops the run when HOME is the real home folder, written another way', () => {
