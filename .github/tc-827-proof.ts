@@ -256,7 +256,7 @@ for (const surface of ["right", "project", "bot"]) {
         return item
       }
       const film = candidate && surface === "right" && scenario === "claude" ? await record(page) : null
-      const click = film?.click ?? ((el: Locator) => el.click({ timeout: 8000 }))
+      const click = (el: Locator) => film ? film.click(el) : el.click({ timeout: 8000 })
       try {
         await click(plus)
         if (surface === "bot") await expect(root.getByRole("tab")).toHaveCount(2)
@@ -850,8 +850,8 @@ for (const scenario of candidate ? [
 ] : ["parent-manual", ...zRoutes.map(route => "parent-z1-" + route + "-success")]) {
   test("Claude " + scenario, async ({ obsidian: { page }, home }) => {
     const file = join(process.env.EVIDENCE!, "timing-" + scenario)
-    const sequence = sequences[scenario as keyof typeof sequences]
-    const z1 = scenario.includes("z1-") || !!sequence
+    const recoverySequence = sequences[scenario as keyof typeof sequences]
+    const z1 = scenario.includes("z1-") || !!recoverySequence
     const skipTask = scenario.includes("z1-task-")
     const opening = scenario === "initialize" || scenario === "load"
     const restore = scenario.startsWith("restore-")
@@ -969,7 +969,7 @@ for (const scenario of candidate ? [
     const replies = pane.locator(".ai-chat__reply")
     const queued = pane.locator(".ai-chat__queued-text")
     const phase = () => page.evaluate(() => {
-      const view = window.app.workspace.getLeavesOfType("taskchute-ai-chat")[0]?.view as
+      const view = (window.app.workspace.getLeavesOfType("taskchute-ai-chat")[0] as { view?: unknown } | undefined)?.view as
         { conversation?: { phase: { kind: string; state?: string } } }
       const current = view?.conversation?.phase
       return current?.state ?? current?.kind
@@ -1067,7 +1067,7 @@ for (const scenario of candidate ? [
       await picker.click()
       await expect(manual).toBeVisible()
       if (stale) {
-        const previous = (await manual.elementHandle())!
+        const previous = await manual.elementHandle()
         await mark("menu open before auto response")
         await finishOpening()
         expect(await previous.evaluate(el => el.isConnected)).toBe(true)
@@ -1142,8 +1142,8 @@ for (const scenario of candidate ? [
         await expect(queued).toHaveCount(0)
         await mark("before consent")
         const order = events()
-        const confirmed = order.findLastIndex(([type, method, value, key]) => type === "response" && value === "default" &&
-          (key === "mode" || ((disconnect || rejected || scenario === "first-stop") && method === "session/new")))
+        const confirmed = order.reduce((last, [type, method, value, key], index) => type === "response" && value === "default" &&
+          (key === "mode" || ((disconnect || rejected || scenario === "first-stop") && method === "session/new")) ? index : last, -1)
         expect(confirmed).toBeGreaterThan(0)
         expect(order.findIndex(([type]) => type === "prompt")).toBeGreaterThan(confirmed)
         expect(order.filter(([type]) => type === "prompt")).toEqual([["prompt", "default", draft]])
@@ -1412,7 +1412,7 @@ for (const scenario of candidate ? [
       expect(events().filter(row => row[0] === "done")).toEqual(packets.slice(1).map(row => ["done", ...row.slice(1, 4), "end_turn"]))
     }
     async function checkSequence() {
-      const [choices, success, order, restored] = sequence
+      const [choices, success, order, restored] = recoverySequence
       const labels = { a:"Auto", p:"Plan", e:"Accept edits", m:"Manual" }
       const modes = { a:"auto", p:"plan", e:"acceptEdits", m:"default" }
       const prior = ["Check the outline"]
@@ -1741,7 +1741,7 @@ for (const scenario of candidate ? [
       await expect(model).toContainText("Sonnet")
       if (y2) {
         const connected = await page.evaluate(() => {
-          const view = window.app.workspace.getLeavesOfType("taskchute-ai-chat")[0]?.view as
+          const view = (window.app.workspace.getLeavesOfType("taskchute-ai-chat")[0] as { view?: unknown } | undefined)?.view as
             { conversation?: { client?: { isRunning: boolean } } }
           return !!view.conversation?.client?.isRunning
         })
@@ -1920,7 +1920,7 @@ for (const scenario of candidate ? [
       await dialog.locator('[data-effort="high"]').click()
       await dialog.getByRole("button", { name: "Apply", exact: true }).click()
       const pending = await page.evaluate(() => {
-        const view = window.app.workspace.getLeavesOfType("taskchute-ai-chat")[0]?.view as
+        const view = (window.app.workspace.getLeavesOfType("taskchute-ai-chat")[0] as { view?: unknown } | undefined)?.view as
           { conversation?: { pendingSettings?: { model?: string; thought_level?: string } } }
         return [view.conversation?.pendingSettings?.model, view.conversation?.pendingSettings?.thought_level]
       })
@@ -2371,7 +2371,7 @@ for (const scenario of candidate ? [
       await picker.click()
       const option = page.locator(".menu .menu-item-title").filter({ hasText: choice })
       await expect(option).toBeVisible()
-      const item = (await option.elementHandle())!
+      const item = await option.elementHandle()
       await mark("menu open")
       if (plan) {
         await release("refusal")
@@ -2842,8 +2842,8 @@ for (const scenario of candidate ? [
       if (past) {
         const first = agent.received().find(e => e.method === "session/prompt")!.params.sessionId
         expect(first).toMatch(/^[a-f0-9-]{36}$/)
-        const history = join(home!, ".claude", "projects", "e2e", first + ".jsonl")
-        const { cwd } = JSON.parse(readFileSync(history, "utf8").split("\n")[0])
+        const history = join(home!, ".claude", "projects", "e2e", String(first) + ".jsonl")
+        const { cwd } = JSON.parse(readFileSync(history, "utf8").split("\n")[0]) as { cwd: string }
         writeFileSync(history, [
           { type: "user", uuid: "a", parentUuid: null, cwd, message: { role: "user", content: "Check the outline" } },
           { type: "assistant", uuid: "b", parentUuid: "a", cwd, message: { id: "m1", role: "assistant", content: [{ type: "text", text: "Known reply." }] } },
@@ -3303,7 +3303,7 @@ for (const scenario of candidate ? [
       await page.locator(".menu .menu-item-title").filter({ hasText: "Claude" }).first().click()
     }
     try {
-      if (sequence) return await checkSequence()
+      if (recoverySequence) return await checkSequence()
       if (z1) return await checkPlanRecovery()
       if (!candidate) return await checkParent()
       if (ordinary) return await checkRecoveryEffort(["Check the outline"])
@@ -3475,11 +3475,13 @@ for (const scenario of candidate ? [
   })
 }
 
-if (candidate) for (const route of ["question", "cut", "opening", "auth", "setup", "cut-missing", "auth-missing", "setup-missing"]) {
+if (candidate) for (const route of ["question", "cut", "opening", "auth", "setup", "cut-missing", "auth-missing", "setup-missing", "cut-unlisted", "auth-unlisted", "setup-continue"]) {
   test("Cursor " + route, async ({ obsidian: { page }, home }) => {
     const file = join(process.env.EVIDENCE!, "cursor-" + route)
     const auth = route.startsWith("auth")
-    const setup = route.startsWith("setup")
+    const againAfterExit = route === "setup-continue"
+    const setup = route.startsWith("setup") && !againAfterExit
+    const unlisted = route.endsWith("-unlisted")
     const absent = route.endsWith("-missing")
     const question = route === "question"
     const agent = writeFakeAgent(home!, {host:"cursor", turns:question ? [[{ask:"Review selection"},reply("Done.")]]
@@ -3487,16 +3489,21 @@ if (candidate) for (const route of ["question", "cut", "opening", "auth", "setup
     const script = agent.cli + ".js"
     const flag = (key: string) => writeFileSync(join(home!, ".fake-cursor", key), "1")
     const fake = monitorPeer(readFileSync(script, "utf8"), "cursor")
+      .replace("stop:result?.stopReason,", "stop:result?.stopReason, value:params?.value, offered:config.find(x=>x.id==='model')?.options.map(x=>x.value) ?? null,")
       .replace("const waiting = new Map()", `
         const flag = key => fs.existsSync(path.join(path.dirname(CONFIG),key))
         config.length = 0
-        if (flag("recover")) {
+        if (flag("recover") && !flag("absent")) {
           const options = [{value:"live-1", name:"Live Ruby"}]
-          if (!flag("absent")) options.push({value:"cr-205", name:"Live Pearl"})
+          if (!flag("unlisted")) options.push({value:"cr-205", name:"Live Pearl"})
           config.push({id:"model",category:"model",type:"select",name:"Model",currentValue:"live-1",options})
         }
         const waiting = new Map()`)
       .replace('if (method === "initialize") return {', `
+        if (method === "initialize" && flag("fail-reopen") && !flag("recover")) {
+          record({method:"second-exit",params:{connection:process.pid}})
+          process.exit(1)
+        }
         if (method === "initialize" && flag("delay")) {
           record({method:"holding",params:{}})
           while(!flag("release")) await new Promise(resolve => setTimeout(resolve,15))
@@ -3513,10 +3520,11 @@ if (candidate) for (const route of ["question", "cut", "opening", "auth", "setup
     writeFileSync(script, fake)
     if (auth) flag("auth")
     if (absent) flag("absent")
+    if (unlisted) flag("unlisted")
     await frame(page)
     await enableAiTasks(page, writeFakeAgent(home!).cli)
     await page.evaluate(id => {
-      const plugin = window.app.plugins.plugins[id] as any
+      const plugin = window.app.plugins.plugins[id] as { aiTaskManager: { getModelCatalog(): { stored: { hosts: Record<string, unknown> } } } }
       plugin.aiTaskManager.getModelCatalog().stored.hosts.cursor = {
         models:[{id:"cr-205",label:"Saved Cedar"}], fetchedAt:Date.now(), firstSeen:{"cr-205":0}, chosen:[]
       }
@@ -3529,6 +3537,8 @@ if (candidate) for (const route of ["question", "cut", "opening", "auth", "setup
     const prompts = () => peer().filter(x => x.stage === "request" && x.method === "session/prompt")
     async function capture(stage:string) {
       history.push({stage, trigger:await trigger.allTextContents(), writes:agent.chosen("model"), answers:agent.answers(),
+        controls:await pane.locator(".ai-chat__card button:enabled").allTextContents(),
+        shown:await pane.locator(".ai-chat__user-text").allTextContents(), exits:agent.received().filter(r=>r.method==="second-exit"),
         notices:await pane.locator(".ai-chat__notice").allTextContents(), peer:peer()})
       writeFileSync(file + ".json",JSON.stringify(history,null,2))
       await pane.screenshot({path:file + "-" + stage + ".png"})
@@ -3543,6 +3553,8 @@ if (candidate) for (const route of ["question", "cut", "opening", "auth", "setup
       const login = pane.locator(".is-sign-in").getByRole("button",{name:"Sign in",exact:true})
       await expect(auth ? login : question ? allow : next).toBeVisible()
       if (auth) expect(agent.received().some(x => x.method === "challenge")).toBe(true)
+      const card = pane.locator(".is-setup")
+      const again = card.getByRole("button",{name:"Check again"})
       if (route === "opening") {
         flag("delay")
         flag("recover")
@@ -3551,8 +3563,13 @@ if (candidate) for (const route of ["question", "cut", "opening", "auth", "setup
       } else if (setup) {
         chmodSync(agent.cli, 0o644)
         await next.click()
-        await expect(pane.locator(".is-setup")).toBeVisible()
-        chmodSync(agent.cli, 0o755)
+        await expect(card).toContainText("was not found")
+        await expect(again).toBeEnabled()
+      } else if (againAfterExit) {
+        flag("fail-reopen")
+        await next.click()
+        await expect.poll(()=>agent.received().some(r=>r.method==="second-exit")).toBe(true)
+        await expect(next).toBeVisible()
       }
       await capture("before")
       await trigger.click()
@@ -3576,21 +3593,35 @@ if (candidate) for (const route of ["question", "cut", "opening", "auth", "setup
       await expect(trigger).toContainText("Saved Cedar")
       flag("recover")
       if (route === "opening") flag("release")
-      else if (setup) await pane.locator(".is-setup").getByRole("button",{name:"Check again"}).click()
-      else await (auth ? login : next).click()
-      await expect.poll(()=>peer().some(x=>x.stage==="response" && x.model==="live-1")).toBe(true)
+      else if (setup) {
+        await expect(again).toBeEnabled()
+        chmodSync(agent.cli, 0o755)
+        await again.click()
+      } else await (auth ? login : next).click()
+      const original = prompts()[0]
+      const reopened = () => peer().find(x => x.stage === "response" && x.connection !== original.connection &&
+        (x.method === "session/load" || x.method === "session/new"))
+      await expect.poll(reopened).toBeDefined()
+      const session = reopened()!
+      expect(session.offered).toEqual(absent ? null : unlisted ? ["live-1"] : ["live-1", "cr-205"])
+      if (!auth) expect(session.session).toEqual(original.session)
       if (absent) {
+        expect(session.model).toBeUndefined()
         await expect(pane.locator(".ai-chat__notice").last()).toBeVisible()
         await page.waitForTimeout(500)
+        expect(peer().filter(x=>x.method==="session/set_config_option")).toEqual([])
         expect(agent.chosen("model")).toEqual([])
         expect(prompts()).toHaveLength(1)
       } else {
-        await expect(trigger).toContainText("Live Pearl")
+        expect(session.model).toBe("live-1")
+        await expect(trigger).toContainText(unlisted ? "cr-205" : "Live Pearl")
         await expect(pane.locator(".ai-chat__reply").last()).toHaveText("Done.")
         expect(agent.chosen("model")).toEqual(["cr-205"])
         expect(prompts()).toHaveLength(2)
         const applied = peer().find(x => x.method === "session/set_config_option" && x.stage === "response")!
-        expect(applied.model).toBe("cr-205")
+        expect(applied).toMatchObject({model:"cr-205", value:"cr-205", connection:session.connection, session:session.session})
+        expect(peer().filter(x => x.method === "session/prompt" && x.stage === "response" && x.stop === "end_turn"))
+          .toMatchObject([{connection:applied.connection, session:applied.session, id:prompts()[1].id, model:"cr-205"}])
         expect(prompts()[1]).toMatchObject({label:auth ? "Check the outline" : "Continue",model:"cr-205",session:applied.session,connection:applied.connection})
       }
     } finally {

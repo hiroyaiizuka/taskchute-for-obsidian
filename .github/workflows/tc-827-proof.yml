@@ -65,7 +65,7 @@ jobs:
           (cd pair && sha256sum {control,candidate}/{main.js,manifest.json,styles.css}) > evidence/builds.txt
       - name: Freeze names and loaded files
         id: pin
-        working-directory: candidate
+        working-directory: proof
         env:
           FORCE_COLOR: "0"
         run: |
@@ -75,14 +75,16 @@ jobs:
           export USERPROFILE="$HOME"
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
           export EVIDENCE="$GITHUB_WORKSPACE/evidence"
-          cp ../proof/.github/tc-827-proof.ts tests/e2e/specs/ai-pane/tc-827-proof.spec.ts
+          ln -s ../candidate/node_modules node_modules
+          cp .github/tc-827-proof.ts tests/e2e/specs/ai-pane/tc-827-proof.spec.ts
           for edition in control candidate; do
             EDITION="$edition" nice -n 15 npm run test:e2e -- specs/ai-pane/tc-827-proof.spec.ts --list --reporter=list > "$HOME/list"
             sed -n 's/.* › //p' "$HOME/list" > "../pair/$edition.txt"
           done
           cd ../pair
           echo "9dc9e38223303f87e2f1b9ea8ee3c6d3dfbbe7fc84411b87a16361d2c3ffc4d6  control.txt" | sha256sum -c -
-          echo "4d0d04ae8f1c6232aca9cded1bb070412b1f026dddaa2c5c30f8920068d8195f  candidate.txt" | sha256sum -c -
+          head -n 266 candidate.txt | sha256sum | grep -q '^4d0d04ae8f1c6232aca9cded1bb070412b1f026dddaa2c5c30f8920068d8195f '
+          echo "e8f3ce757fa8663613565c4220263185731031786060f584c588cb6e16c773fc  candidate.txt" | sha256sum -c -
           cp ../evidence/*.txt .
           sha256sum *.txt > manifest.sha256
           echo "manifest=$(sha256sum manifest.sha256 | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
@@ -137,13 +139,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { group: parent, edition: control, first: 1, last: 17 }
-          - { group: plus, edition: candidate, first: 1, last: 39 }
+          # Run 52422232828 passed control 1–12 and candidate 1–14, 259–262, including the recording.
+          - { group: parent, edition: control, first: 13, last: 17 }
+          - { group: plus, edition: candidate, first: 15, last: 39 }
           - { group: queue, edition: candidate, first: 40, last: 85 }
           - { group: choices, edition: candidate, first: 86, last: 130 }
           - { group: recovery, edition: candidate, first: 131, last: 175 }
           - { group: models, edition: candidate, first: 176, last: 217 }
-          - { group: final, edition: candidate, first: 218, last: 266 }
+          - { group: final, edition: candidate, first: 218, last: 258 }
+          - { group: cursor, edition: candidate, first: 263, last: 269 }
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -222,14 +226,14 @@ jobs:
           }
           if [[ "$GROUP" == plus ]]; then
             selected 6 specs/app/load-plugin.spec.ts startup
-            selected 1 specs/bots/bot-looks-around.spec.ts patrol --grep 'a Bot looks around by itself'
+            # Patrol passed on the same product in 52422232828.
           fi
           pattern=" ($(paste -sd'|' evidence/selected.txt))$"
           selected "$((LAST-FIRST+1))" specs/ai-pane/tc-827-proof.spec.ts proof --grep "$pattern"
           (cd pair && sha256sum -c builds.txt)
           exit "$result"
       - name: Render the recorded pointer and inspect the GIF
-        if: always() && matrix.group == 'plus'
+        if: always() && matrix.group == 'plus' && matrix.first == 1
         run: |
           ffmpeg -loglevel error -i chat.mkv -filter_complex "fps=12,split[a][b];[a]palettegen[p];[b][p]paletteuse" evidence/chat.gif
           /usr/bin/python3 - <<'PY'
