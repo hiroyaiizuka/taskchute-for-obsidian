@@ -338,6 +338,37 @@ describe.each(['task', 'routine'] as const)('a duplicated %s', (kind) => {
     expect((await slotsLater()).restarted.original).toBe(MORNING);
   });
 
+  test.each(['here', 'on another device'])('moved last %s has that slot on both devices once they have met', async (where) => {
+    await move(copy, EVENING);
+    const farVault = new Vault();
+    farVault.put(STATE, app.vault.files.get(STATE)!.text);
+    const far = new DayStatePersistenceService({ ...app.plugin, app: farVault.app });
+    const farDay = new Date(2026, 11, 16);
+    const farCopy = async () => (await far.loadDay(farDay)).duplicatedInstances.find((entry) => entry.instanceId === copy)!;
+    const moveThere = () => far.updateDay(farDay, (day) => {
+      Object.assign(day.duplicatedInstances.find((entry) => entry.instanceId === copy)!, {
+        slotKey: NIGHT, changedAt: { slotKey: Date.now() },
+      });
+    });
+    expect((await farCopy()).slotKey).toBe(EVENING);
+
+    if (where === 'here') await moveThere();
+    app.wait(1);
+    await move(copy, NOON);
+    app.wait(1);
+    if (where !== 'here') await moveThere();
+    const here = app.vault.files.get(STATE)!.text;
+    app.vault.files.get(STATE)!.text = farVault.files.get(STATE)!.text;
+    farVault.files.get(STATE)!.text = here;
+    await far.mergeExternalChange('2026-12');
+    await (app.plugin.dayStateService as DayStatePersistenceService).mergeExternalChange('2026-12');
+
+    const last = where === 'here' ? NOON : NIGHT;
+    expect((await farCopy()).slotKey).toBe(last);
+    expect(savedDay().duplicatedInstances).toEqual([expect.objectContaining({ instanceId: copy, slotKey: last })]);
+    expect(await slotsLater()).toEqual(always({ original: MORNING, copy: last }));
+  });
+
   test('that took the original along in an older version lets it be moved back', async () => {
     const state = JSON.parse(app.vault.files.get(STATE)!.text) as { days: Record<string, DayState> };
     Object.assign(state.days[app.today], {

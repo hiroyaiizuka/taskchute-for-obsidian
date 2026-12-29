@@ -6,6 +6,7 @@ import {
   HiddenRoutine,
   DeletedInstance,
   ReminderManagerLike,
+  DuplicatedInstance,
   SlotOverrideEntry,
 } from '@/types'
 import type DayStateStoreService from '@/services/DayStateStoreService'
@@ -27,6 +28,7 @@ type DuplicatedEntry = {
   originalTaskId?: string
   scheduledTime?: string | null
   reminderTime?: string | null
+  changedAt?: DuplicatedInstance['changedAt']
 }
 
 export interface DuplicateInstanceOptions {
@@ -648,6 +650,12 @@ export default class TaskMutationService {
       }
     }
 
+    const duplicateEntry = dayState.duplicatedInstances.find((entry) => entry.instanceId === inst.instanceId)
+    if (duplicateEntry) {
+      duplicateEntry.slotKey = inst.slotKey
+      duplicateEntry.changedAt = { ...duplicateEntry.changedAt, slotKey: Date.now() }
+    }
+
     if (isCopy || overrideKey) {
       const dateKey = this.host.getCurrentDateString()
       void this.host.persistDayState(dateKey).catch((error) => {
@@ -659,10 +667,6 @@ export default class TaskMutationService {
       const key = this.host.getOrderKey(inst)
       if (key && dayState.orders && dayState.orders[key] != null) {
         // Keep existing order entry when present
-      }
-      const duplicateEntry = dayState.duplicatedInstances.find((entry) => entry.instanceId === inst.instanceId)
-      if (duplicateEntry) {
-        duplicateEntry.slotKey = inst.slotKey
       }
     }
   }
