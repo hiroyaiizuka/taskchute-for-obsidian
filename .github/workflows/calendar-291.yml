@@ -1,0 +1,111 @@
+name: Calendar preview on Linux Obsidian
+on:
+  push:
+    branches: [verify/tc291-calendar-b7075252]
+permissions:
+  contents: read
+jobs:
+  calendar:
+    if: github.event.created && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Prepare two fixed products and cache the pinned Linux app
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = b7075252d5c2a9adf26bfa097b961318b6fffc70
+          test "$(git rev-parse HEAD~3)" = e980e0952905e92e485b3e99198cbc5a3fe26d7f
+          git diff --quiet HEAD^ HEAD -- . ':!.github/workflows/calendar-291.yml' ':!ci-proof/export-calendar.spec.ts'
+          git diff --quiet HEAD~3 HEAD^ -- package.json package-lock.json tests/e2e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64 iproute2 util-linux
+          mkdir -p proof-run/home
+          export HOME="$PWD/proof-run/home" USERPROFILE="$PWD/proof-run/home"
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
+          npm ci
+          unset TASKCHUTE_E2E_OBSIDIAN_PATH TASKCHUTE_E2E_OBSIDIAN_VERSION
+          export TASKCHUTE_E2E_CACHE="$HOME/.cache/taskchute-e2e"
+          node_modules/.bin/esbuild tests/e2e/obsidian/locate.ts --platform=node --bundle --outfile=proof-run/locate.cjs
+          node -e 'require("./proof-run/locate.cjs").locateObsidian().catch(e=>{console.error(e);process.exit(1)})'
+          test -x "$TASKCHUTE_E2E_CACHE/obsidian-1.13.7/squashfs-root/obsidian"
+          for side in before after; do
+            if [[ "$side" = before ]]; then rev=HEAD~3; else rev=HEAD^; fi
+            root="proof-run/$side"
+            mkdir -p "$root"
+            git archive "$rev" | tar -x -C "$root"
+            git rev-parse "$rev" > "$root/revision"
+            ln -s "$PWD/node_modules" "$root/node_modules"
+          done
+      - name: Build and capture offline, without a route to Google
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo unshare --net /bin/bash -ec '
+            ip link set lo up
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs \
+              /usr/bin/env -i PATH="$3" HOME="$4" USERPROFILE="$4" CI=true LANG=C.UTF-8 TZ=Asia/Tokyo \
+              SHELL=/bin/bash npm_config_offline=true /bin/bash -seu
+          ' calendar "$(id -u)" "$(id -g)" "$PATH" "$PWD/proof-run/home" <<'OFFLINE'
+          set -o pipefail
+          test "$(id -u)" != 0
+          test "$(ip -o link show | awk -F': ' '{print $2}')" = lo
+          test -z "$(ip -4 route show default)"
+          test -z "$(ip -6 route show default)"
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
+          export TASKCHUTE_E2E_CACHE="$HOME/.cache/taskchute-e2e"
+          test -x "$TASKCHUTE_E2E_CACHE/obsidian-1.13.7/squashfs-root/obsidian"
+          export CALENDAR_OFFLINE=1 TASKCHUTE_E2E_SKIP_BUILD=1
+          spec=specs/today/export-calendar.spec.ts
+          failed=0
+          for side in before after; do
+            set +e
+            (
+              set -e
+              cd "proof-run/$side"
+              CALENDAR_SHA=$(cat revision)
+              export CALENDAR_SHA
+              echo "$side $CALENDAR_SHA"
+              npm run build
+              sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+              grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+              sed -i 's/^  return launch(options)$/  return launchOnce(options)/' tests/e2e/obsidian/launch.ts
+              grep -Fx '  return launchOnce(options)' tests/e2e/obsidian/launch.ts
+              test ! -e "tests/e2e/$spec"
+              cp ../../ci-proof/export-calendar.spec.ts "tests/e2e/$spec"
+              npm run test:e2e -- "$spec" --list --reporter=list | tee cases.txt
+              grep -F 'Total: 2 tests in 1 file' cases.txt
+              mkdir proof
+              xvfb-run -a npm run test:e2e -- "$spec" --reporter=list --workers=1 --retries=0
+              for lang in ja en; do
+                for sample in Weekdays Weekends Fortnight Monthly Once; do
+                  test -s "proof/$lang-$sample.png"
+                  test -s "proof/$lang-$sample.json"
+                done
+              done
+            )
+            status=$?
+            set -e
+            echo "$side exit=$status"
+            if (( status != 0 )); then failed=1; fi
+          done
+          exit "$failed"
+          OFFLINE
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: calendar-291-b7075252
+          path: |
+            proof-run/*/proof/*.png
+            proof-run/*/proof/*.json
+          retention-days: 7
+          if-no-files-found: error
