@@ -9,7 +9,15 @@ import type { PathService } from './PathService'
 type Context = Pick<App, 'vault' | 'metadataCache'>
 type Move = (base: string) => Promise<void>
 const pending = new WeakMap<PathService, Map<string, Map<TFile, Move>>>()
-const protectedPaths = new WeakMap<object, Map<string, Set<string | undefined>>>()
+
+/**
+ * Why a path no longer vouches for the note of an ID.
+ * - replaced: the note there said it has another ID. Its own word lifts this again.
+ * - settled: a rename or a second note with the ID was seen. Nothing lifts this.
+ * - copies, moved: these notes have to be read before it is one or the other.
+ */
+type Dispute = 'replaced' | 'settled' | { copies: TFile[] } | { moved: TFile }
+const disputes = new WeakMap<object, Map<string, Map<string | undefined, Dispute>>>()
 
 // The saved folder name says nothing about an unkeyed timer at a reused path.
 const competingLogs = new WeakSet<object>()
@@ -24,12 +32,49 @@ export function keepPathSlot(app: Pick<App, 'vault'>, taskId?: string): boolean 
   return !!taskId && competingLogs.has(app?.vault)
 }
 
-function protect(app: Context, path: string, id?: string) {
-  let paths = protectedPaths.get(app.vault)
-  if (!paths) protectedPaths.set(app.vault, paths = new Map<string, Set<string | undefined>>())
+function disputesOf(app: Pick<App, 'vault'>, path: string) {
+  return disputes.get(app?.vault)?.get(path)
+}
+
+function protect(app: Context, path: string, id: string | undefined, why: Dispute) {
+  let paths = disputes.get(app.vault)
+  if (!paths) disputes.set(app.vault, paths = new Map<string, Map<string | undefined, Dispute>>())
   let owners = paths.get(path)
-  if (!owners) paths.set(path, owners = new Set<string | undefined>())
-  owners.add(id)
+  if (!owners) paths.set(path, owners = new Map<string | undefined, Dispute>())
+  if (owners.get(id) !== 'settled') owners.set(id, why)
+}
+
+function lift(app: Context, path: string, id: string) {
+  const owners = disputesOf(app, path)
+  owners?.delete(id)
+  if (owners?.size === 0) disputes.get(app.vault)?.delete(path)
+}
+
+// The index can lag behind a note. What the note itself said stands in for the
+// index until either of them changes.
+type NoteId = { id?: string }
+const readings = new WeakMap<TFile, NoteId & { indexed?: string; mtime?: number }>()
+
+function indexedId(app: Context, file: TFile): NoteId | undefined {
+  const frontmatter = app.metadataCache?.getFileCache?.(file)?.frontmatter
+  return frontmatter && { id: idOf(frontmatter) }
+}
+
+function knownId(app: Context, file: TFile): NoteId | undefined {
+  const indexed = indexedId(app, file)
+  const reading = readings.get(file)
+  return reading && reading.indexed === indexed?.id && reading.mtime === file.stat?.mtime ? reading : indexed
+}
+
+/** Undefined when the note cannot be read, which says nothing about its ID. */
+async function readNote(app: Context, file: TFile): Promise<NoteId | undefined> {
+  const indexed = indexedId(app, file)?.id
+  const mtime = file.stat?.mtime
+  const fields = await readTaskFrontmatter(app, file)
+  if (!fields) return
+  const reading = { id: idOf(fields), indexed, mtime }
+  readings.set(file, reading)
+  return reading
 }
 
 // A folder choice is unrelated to the owner of a path-only slot. Keep the
@@ -103,20 +148,61 @@ export function moveSlotOwner(app: Pick<App, 'vault'>, from: string, to: string)
 }
 
 export function protectedPath(app: Pick<App, 'vault'>, path: string) {
-  return protectedPaths.get(app?.vault)?.has(path) === true
+  return disputesOf(app, path) !== undefined
 }
 
 // A path may now name a different task. A missing ID cannot break that tie.
+// This only judges by what is known: a lagging index is no reason to remember a conflict.
 export function belongs(app: Context, path: string, id?: string, metadataOnly = false) {
+  const owners = disputesOf(app, path)
   const file = app?.vault?.getAbstractFileByPath?.(path)
-  if (!(file instanceof TFile)) return !protectedPath(app, path)
-  const frontmatter = app.metadataCache?.getFileCache?.(file)?.frontmatter
-  const current = idOf(frontmatter)
-  if (!id && !current && competingLogs.has(app.vault)) protect(app, path)
+  if (!(file instanceof TFile)) return !owners
+  const known = knownId(app, file)
+  if (owners) return !!id && known?.id === id && !owners.has(id)
+  if (!id && !known?.id) return !competingLogs.has(app.vault)
   // Preserve legacy display metadata on paths without an observed conflict.
-  if (current !== id && frontmatter && (!metadataOnly || (id && current))) protect(app, path, id)
-  const owners = protectedPaths.get(app.vault)?.get(path)
-  return !owners || (!!id && current === id && !owners.has(id))
+  return !known || known.id === id || (metadataOnly && !(id && known.id))
+}
+
+/** Whether a note is the one of an ID. Unknown is neither: ask again on the next load. */
+export type Owner = 'own' | 'other' | 'unknown'
+
+/** Asks the note where the index cannot confirm the ID, and remembers only what the note said. */
+export async function settleOwner(app: Context, path: string, id?: string, metadataOnly = false): Promise<Owner> {
+  const file = app?.vault?.getAbstractFileByPath?.(path)
+  await settleDispute(app, path, id)
+  if (file instanceof TFile) {
+    const indexed = indexedId(app, file)?.id
+    const doubtful = id ? indexed !== id || disputesOf(app, path)?.get(id) === 'replaced' : !!indexed && !metadataOnly
+    if (doubtful) {
+      const note = await readNote(app, file)
+      if (app.vault.getAbstractFileByPath(path) !== file) return 'unknown'
+      if (!note || (id && !note.id)) {
+        // A note without an ID may still get this one, by sync or from the index of another device.
+        if (!disputesOf(app, path)?.has(id)) return 'unknown'
+      } else if (note.id !== id) protect(app, path, id, 'replaced')
+      else if (id && disputesOf(app, path)?.get(id) === 'replaced') lift(app, path, id)
+    }
+  }
+  if (typeof disputesOf(app, path)?.get(id) === 'object') return 'unknown'
+  return belongs(app, path, id, metadataOnly) ? 'own' : 'other'
+}
+
+/** Reads the notes a dispute waits for. It stays open while one that matters cannot be read. */
+async function settleDispute(app: Context, path: string, id?: string) {
+  const why = disputesOf(app, path)?.get(id)
+  if (!id || typeof why !== 'object') return
+  if ('copies' in why) {
+    const notes = await Promise.all(why.copies.map(file => readNote(app, file)))
+    const same = notes.filter(note => note?.id === id).length
+    if (same > 1) protect(app, path, id, 'settled')
+    else if (same + notes.filter(note => !note).length < 2) lift(app, path, id)
+    return
+  }
+  const note = await readNote(app, why.moved)
+  if (note?.id && note.id !== id) protect(app, path, id, 'replaced')
+  // The row of the renamed note is found by the ID in the index.
+  else if (note?.id && indexedId(app, why.moved)?.id === id) lift(app, path, id)
 }
 
 // A note can acquire an ID after its runs. This exception is for history only,
@@ -144,18 +230,15 @@ export async function selectedLog(pm: PathService, base: string, app: App, confl
   if (!pm.canVerify() || pm.peekGroupFolderPath('log') !== base) return
   const task = pm.peekGroupFolderPath('task')
   if (task && app?.vault && app.metadataCache) {
-    const byId = new Map<string, string>()
+    const byId = new Map<string, TFile[]>()
     for (const file of listFilesInFolder(app, task, { markdownOnly: true })) {
-      const id = idOf(app.metadataCache.getFileCache(file)?.frontmatter)
+      const id = knownId(app, file)?.id
       // An explicit choice cannot identify a legacy run.
-      if (conflict) protect(app, file.path)
-      if (!id) continue
-      const previous = byId.get(id)
-      if (previous && previous !== file.path) {
-        protect(app, previous, id)
-        protect(app, file.path, id)
-      }
-      byId.set(id, file.path)
+      if (conflict) protect(app, file.path, undefined, 'settled')
+      if (id) byId.set(id, [...byId.get(id) ?? [], file])
+    }
+    for (const [id, copies] of byId) {
+      if (copies.length > 1) for (const { path } of copies) protect(app, path, id, { copies })
     }
   }
   const moves = pending.get(pm)
@@ -190,16 +273,19 @@ export function linkedRun(app: Context, path: string, date?: string, instance?: 
 export type RenameMatch = (id?: string, date?: string, instance?: string) => boolean
 
 export async function trackRename(plugin: TaskChutePluginLike, file: TFile, old: string,
-  id: string | undefined, store: DayStateStoreService, apply: (to: string, match: RenameMatch) => Promise<void>) {
+  cachedId: string | undefined, store: DayStateStoreService, apply: (to: string, match: RenameMatch) => Promise<void>) {
   const pm = plugin.pathManager as PathService
   const app = plugin.app
   const vault = app.vault
+  if (pm.canVerify?.() === false) return
+  const note = await readNote(app, file)
+  const id = note ? note.id : cachedId
   const base = pm.peekGroupFolderPath?.('log')
   if (pm.canVerify?.() === false) return
   if (base === null) {
     const taskRoot = pm.peekGroupFolderPath('task')
     if (!taskRoot || !old.startsWith(taskRoot + '/')) return
-    protect(app, old, id)
+    protect(app, old, id, 'settled')
     if (!ambiguousSlot(app, old, file)) rememberSlot(app, old, file)
     if (!id && !assigned.has(file)) return
     const { singularPath, pluralPath } = pm.getCandidateFolderPaths('log')
@@ -215,22 +301,28 @@ export async function trackRename(plugin: TaskChutePluginLike, file: TFile, old:
       const current = () => pending.get(pm) === moves && pm === plugin.pathManager && app.vault === vault &&
         pm.canVerify() && pm.peekGroupFolderPath('task') === taskRoot && pm.peekGroupFolderPath('log') === selected &&
         folder && vault.getAbstractFileByPath(selected) === folder &&
-        file.path === to && vault.getAbstractFileByPath(to) === file && idOf(app.metadataCache.getFileCache(file)?.frontmatter) === id
-      if (!current() || idOf(await readTaskFrontmatter(app, file)) !== id || !current()) return
+        file.path === to && vault.getAbstractFileByPath(to) === file && knownId(app, file)?.id === id
+      if (!current()) return
+      const now = await readNote(app, file)
+      if (!now || now.id !== id || !current()) return
       if (!ambiguousSlot(app, to, file)) await moveAssignedSlots(plugin, store, file, old, to)
       if (!id || !current()) return
-      const hits = listFilesInFolder(app, taskRoot, { markdownOnly: true }).filter(f => idOf(app.metadataCache.getFileCache(f)?.frontmatter) === id)
+      const hits = listFilesInFolder(app, taskRoot, { markdownOnly: true }).filter(f => knownId(app, f)?.id === id)
       if (hits.length !== 1 || hits[0] !== file) return
       await apply(to, saved => saved === id && !!current())
     })
     return
   }
   const dest = file.path
-  if (!id && competingLogs.has(vault)) protect(app, old)
-  if (id && protectedPath(app, old) && app.vault.getMarkdownFiles?.().some(other =>
-    other !== file && idOf(app.metadataCache.getFileCache(other)?.frontmatter) === id)) {
-    protect(app, old, id)
-    return
+  if (!id && competingLogs.has(vault)) protect(app, old, id, 'settled')
+  if (id && protectedPath(app, old)) {
+    const copies = listFilesInFolder(app, pm.peekGroupFolderPath?.('task'), { markdownOnly: true })
+      .filter(other => other === file || knownId(app, other)?.id === id)
+    if (copies.length > 1) {
+      protect(app, old, id, { copies })
+      await settleDispute(app, old, id)
+      if (disputesOf(app, old)?.has(id)) return
+    } else if (note && disputesOf(app, old)?.get(id) === 'replaced') lift(app, old, id)
   }
   await apply(dest, (saved, date, instance) => {
     if (pm.canVerify?.() === false || pm.peekGroupFolderPath?.('log') !== base || file.path !== dest) return false
@@ -238,8 +330,12 @@ export async function trackRename(plugin: TaskChutePluginLike, file: TFile, old:
     // Only the log supplies a date. An unlinked timer still needs matching IDs.
     if (date && id && legacyHistory(app, saved) && !protectedPath(app, old) &&
       vault.getAbstractFileByPath(dest) === file && !vault.getAbstractFileByPath(old)) return true
-    if (saved !== id && (saved || id)) protect(app, old, saved)
-    const owners = protectedPaths.get(vault)?.get(old)
+    if (saved !== id && (saved || id)) {
+      // The rename is certain. Whose note it was is not, while it cannot be read or has no ID.
+      protect(app, old, saved, note && (id || !saved) ? 'replaced' : { moved: file })
+      return false
+    }
+    const owners = disputesOf(app, old)
     return !owners || (!!saved && saved === id && !owners.has(saved))
   })
 }

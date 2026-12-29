@@ -19,7 +19,7 @@ import {
   isDetachedTimer,
   isNewDetachedCopy,
   rowBelongs,
-  timerBelongs,
+  timersOfNotes,
   RunningTasksService,
   taskFromRunningRecord,
   timerSelector,
@@ -3912,11 +3912,11 @@ export class TaskChuteView
     ).map(inst => ({
       inst, date: inst.date ?? this.getCurrentDateString(), id: inst.instanceId, start: inst.startTime?.getTime(),
     }))
-    const pending = new Set((await this.runningTasksService.loadAll()).filter(record =>
-      record.taskPath === taskPath && timerBelongs(this.plugin, record) && startedBy(Date.parse(record.startTime)) &&
+    const pending = new Set(await timersOfNotes(this.plugin, (await this.runningTasksService.loadAll()).filter(record =>
+      record.taskPath === taskPath && startedBy(Date.parse(record.startTime)) &&
       (!only || (record.date === only.timer.date && record.instanceId === only.timer.instanceId &&
         record.startTime === only.timer.startTime)),
-    ))
+    )))
     const stop = async (inst: TaskInstance): Promise<void> => {
       if (only && !only.atWork()) return
       // One failing must not leave the note's other timers running.
@@ -3996,12 +3996,12 @@ export class TaskChuteView
       loadTimersOffList: async (taskPath) => {
         const today = this.getCurrentDateString()
         const onList = new Set(this.taskInstances.map((inst) => inst.instanceId))
-        const records = (await this.runningTasksService.loadAll()).filter(
+        const records = await timersOfNotes(this.plugin, (await this.runningTasksService.loadAll()).filter(
           (record) =>
-            record.taskPath === taskPath && timerBelongs(this.plugin, record) &&
+            record.taskPath === taskPath &&
             record.date !== today &&
             !(record.instanceId && onList.has(record.instanceId)),
-        )
+        ))
         return Promise.all(records.map((record) => this.createRunningInstanceFromRecord(record)))
       },
       resetTimerOffList: async (timer) => {

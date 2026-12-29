@@ -1,4 +1,4 @@
-import { belongs, protectedPath, type RenameMatch } from '@/services/observedRename'
+import { belongs, protectedPath, settleOwner, type Owner, type RenameMatch } from '@/services/observedRename'
 import type { PathService } from '@/services/PathService'
 import { TFile } from 'obsidian'
 import type {
@@ -124,8 +124,14 @@ function liveTimer(plugin: TaskChutePluginLike, row: RunningTaskRecord, destinat
       live.file.path === destination && plugin.app.vault.getAbstractFileByPath(destination) === live.file) return live
 }
 
-export function timerBelongs(plugin: TaskChutePluginLike, row: RunningTaskRecord, metadataOnly = false) {
-  return !!liveTimer(plugin, row) || belongs(plugin.app, row.taskPath, row.taskId, metadataOnly)
+export async function timerOwner(plugin: TaskChutePluginLike, row: RunningTaskRecord, metadataOnly = false): Promise<Owner> {
+  return liveTimer(plugin, row) ? 'own' : settleOwner(plugin.app, row.taskPath, row.taskId, metadataOnly)
+}
+
+/** The timers that are certainly of the note at their path now. */
+export async function timersOfNotes(plugin: TaskChutePluginLike, rows: RunningTaskRecord[]): Promise<RunningTaskRecord[]> {
+  const owners = await Promise.all(rows.map((row) => timerOwner(plugin, row)))
+  return rows.filter((_, i) => owners[i] === 'own')
 }
 
 export function rowBelongs(plugin: TaskChutePluginLike, inst: TaskInstance) {
@@ -281,7 +287,7 @@ export class RunningTasksService {
     const folder = base && vault?.getAbstractFileByPath?.(base)
     if (!base || !folder) return
     const adapter = vault.adapter
-    return (inst: TaskInstance, record: RunningTaskRecord, restored = false) => {
+    return (inst: TaskInstance, record: RunningTaskRecord, restored?: Owner) => {
       const previous = restored ? undefined : timerSources.get(inst)
       const fileAtStart = inst.task.file
       if (!restored && !previous?.detached && !record.taskId && record.instanceId &&
@@ -297,8 +303,8 @@ export class RunningTasksService {
       const ownStart = !live && !restored && !record.taskId && !!record.instanceId && protectedPath(this.plugin.app, record.taskPath)
       const occupant = (restored || ownStart) && vault.getAbstractFileByPath(record.taskPath)
       // Show the saved timer itself when its path now leads to an unverified note.
-      const detached = previous?.detached || ownStart || (restored && !live && !belongs(this.plugin.app, record.taskPath, record.taskId)) ||
-        (occupant instanceof TFile && (record.taskId !== inst.task.taskId || (!!record.taskId && !inst.task.file)))
+      const detached = previous?.detached || ownStart || (!!restored && restored !== 'own') ||
+        (!live && occupant instanceof TFile && (record.taskId !== inst.task.taskId || (!!record.taskId && !inst.task.file)))
       if (detached && restored) inst.task = taskFromRunningRecord(record)
       const file = inst.task.file
       let key = timerKey(base, record)
@@ -404,6 +410,9 @@ export class RunningTasksService {
 
       if (mode === 'replace-day') await adapter.write(dataPath, JSON.stringify(merged, null, 2))
       else await this.writeAndConfirm(dataPath, merged, records.length === 1 ? records[0] : undefined)
+      // The row took its ID from the note, which the index may not have yet.
+      if (mode === 'start') await Promise.all(records.filter(({ taskId }) => taskId)
+        .map(({ taskPath, taskId }) => settleOwner(this.plugin.app, taskPath, taskId)))
       if (mode === 'start') runningInstances.forEach((inst, i) => {
         restoredTimers.get(adapter)?.delete(timerKey(logDataPath, records[i]))
         liveTimers.get(this.plugin.pathManager)?.delete(timerKey(logDataPath, records[i]))
@@ -658,10 +667,12 @@ export class RunningTasksService {
         if (options.stop) {
           const { instance, prepare, current } = options.stop
           const source = timerSources.get(instance)
-          if (target.taskId !== taskId || (source && !source.matches(logDataPath, target))) return 0
+          const live = source && liveTimer(this.plugin, target)
+          // The note of a live timer may have got its ID after the start.
+          if ((target.taskId !== taskId && !live) || (source && !source.matches(logDataPath, target))) return 0
           // An explicitly selected row may have siblings at that path. selectTimer
           // already required a unique start on that day for a legacy row.
-          if (source?.detached || (source && liveTimer(this.plugin, target))) {
+          if (source?.detached || live) {
             if (records.some(r => r !== target && r.date === target.date && r.instanceId === instanceId)) return 0
           } else if (!target.taskId && records.some(r => r !== target && r.date === target.date &&
             (r.instanceId === instanceId || r.taskPath === taskPath))) return 0
@@ -929,14 +940,18 @@ export class RunningTasksService {
       // An id is made from the note's path, so a new note under a timer's old
       // name has the id of that timer: the timer's own note comes first.
       const sameId = instances.filter((inst) => inst.instanceId === record.instanceId)
-      const separate = !timerBelongs(this.plugin, record, !remember)
+      const owner = await timerOwner(this.plugin, record, !remember)
+      const separate = owner === 'other'
       // A copy started from yesterday already has its own row in today's day state.
       const copy = sameId[0]
       const detachedCopy = record.instanceId && sameId.length === 1 && copy.isDuplicate &&
         copy.state === 'idle' && !copy.task.file && copy.date === record.date &&
         copy.task.path === record.taskPath && copy.task.taskId === record.taskId &&
         timers.filter(timer => timer.instanceId === record.instanceId).length === 1 ? copy : undefined
-      const runningInstance = separate ? detachedCopy :
+      // While the note cannot tell, its row is most likely this task: keep one row, without the note.
+      const runningInstance = separate ? detachedCopy : owner === 'unknown' ?
+        sameId.find((inst) => inst.task.path === record.taskPath) ??
+        instances.find((inst) => inst.task.path === record.taskPath && inst.state === 'idle' && !inst.isDuplicate) :
         sameId.find((inst) => inst.task.path === record.taskPath) ??
         instances.find((inst) => inst.task.path === record.taskPath && inst.state === 'idle') ??
         sameId.find((inst) => !record.taskId || !inst.task.taskId || inst.task.taskId === record.taskId) ??
@@ -946,7 +961,7 @@ export class RunningTasksService {
         )
 
       if (runningInstance) {
-        runningInstance.task = separate ? taskFromRunningRecord(record)
+        runningInstance.task = owner !== 'own' ? taskFromRunningRecord(record)
           : await this.refreshRunningTask(runningInstance.task, record, runningInstance.isDuplicate)
         try {
           const desiredSlot = record.slotKey || (this.sectionConfig?.getCurrentTimeSlot(new Date()) ?? getCurrentTimeSlot(new Date()))
@@ -971,14 +986,14 @@ export class RunningTasksService {
           runningInstance.originalSlotKey = record.originalSlotKey
         }
         if (!restoredInstances.includes(runningInstance)) {
-          remember?.(runningInstance, record, true)
+          remember?.(runningInstance, record, owner)
           restoredInstances.push(runningInstance)
         }
         continue
       }
 
       const taskData = record.taskPath ? findTaskByPath(record.taskPath) : undefined
-      let resolvedTask = separate ? taskFromRunningRecord(record) : taskData
+      let resolvedTask = owner !== 'own' ? taskFromRunningRecord(record) : taskData
         ? await this.refreshRunningTask(taskData, record)
         : await this.resolveTaskDataFromPath(record.taskPath, record.taskId)
       if (!resolvedTask) {
@@ -1004,7 +1019,7 @@ export class RunningTasksService {
         createdMillis: resolvedTask.createdMillis,
       }
       instances.push(recreated)
-      remember?.(recreated, record, true)
+      remember?.(recreated, record, owner)
       restoredInstances.push(recreated)
     }
 

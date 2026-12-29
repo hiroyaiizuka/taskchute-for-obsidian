@@ -5,7 +5,7 @@ import { formatDate } from '@/utils/date'
 import { readProjectTasks } from '@/features/goal/GoalTreeData'
 import type { TreeTaskInput } from '@/features/goal/GoalTreeModel'
 import { TASK_STATUS_KEY } from '@/features/goal/taskDate'
-import { RunningTasksService, timerBelongs, type RunningTaskRecord } from '@/features/core/services/RunningTasksService'
+import { RunningTasksService, timerOwner, type RunningTaskRecord } from '@/features/core/services/RunningTasksService'
 import type { ExecutionLogService, LoggedRun } from '@/features/log/services/ExecutionLogService'
 import { readSyncedDays } from './readSyncedDays'
 import { readRunComments } from './TaskRunComments'
@@ -30,7 +30,7 @@ export async function readTaskCards(
   const runs = await logs.loggedRuns()
   const timers = new Map<string, RunningTaskRecord>()
   for (const record of await new RunningTasksService(plugin).loadAll()) {
-    if (!timerBelongs(plugin, record)) continue
+    if (await timerOwner(plugin, record) !== 'own') continue
     const known = timers.get(record.taskPath)
     if (!known || record.startTime < known.startTime) timers.set(record.taskPath, record)
   }

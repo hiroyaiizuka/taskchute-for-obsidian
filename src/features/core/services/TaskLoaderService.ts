@@ -1,4 +1,4 @@
-import { ambiguousSlot, belongs, unverifiedRun, keepPathSlot, slotPathForDay, linkedRun } from '@/services/observedRename'
+import { ambiguousSlot, settleOwner, unverifiedRun, keepPathSlot, slotPathForDay, linkedRun } from '@/services/observedRename'
 import { Notice, TFile, TAbstractFile } from 'obsidian'
 import type { App, CachedMetadata } from 'obsidian'
 import { parseFrontmatterFromContent, readTaskFrontmatter } from '@/utils/taskFrontmatter'
@@ -317,7 +317,8 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
       const { taskPath, taskTitle, taskId } = group[0]
       const local = !taskId && linkedRun(context.app, taskPath, dateKey, group[0].instanceId)
       const unverified = !local && unverifiedRun(context.app, taskId)
-      const matchedFile = taskPath && !local && !belongs(context.app, taskPath, taskId, !unverified) ? null : filesByPath.get(taskPath) ??
+      const owner = local || !taskPath ? 'own' : await settleOwner(context.app, taskPath, taskId, !unverified)
+      const matchedFile = owner === 'other' ? null : filesByPath.get(taskPath) ??
         (taskId && taskPath ? null : taskFiles.find(file => file.basename === taskTitle) ?? null)
       const hadVisibleInstance = await createTaskFromExecutions(context, group, matchedFile, dateKey)
       // Even if the path has been reused, another base row for that path
@@ -1145,7 +1146,7 @@ async function addDuplicatedInstances(
 
       const createdMillis = record.createdMillis ?? record.timestamp ?? Date.now()
 
-      const linked = belongs(context.app, originalPath, record.originalTaskId, true)
+      const linked = await settleOwner(context.app, originalPath, record.originalTaskId, true) !== 'other'
       let taskData = linked ? originalTasksByPath.get(originalPath) : undefined
       if (linked && (!taskData || (record.originalTaskId && record.originalTaskId !== taskData.taskId))) {
         const file = context.app.vault.getAbstractFileByPath(originalPath)
