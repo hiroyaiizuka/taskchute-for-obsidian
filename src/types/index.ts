@@ -318,6 +318,8 @@ export interface DuplicatedInstance {
   scheduledTime?: string | null
   /** Per-duplicate reminder override. null explicitly clears inherited reminder_time. */
   reminderTime?: string | null
+  /** When each of these was last changed here (epoch ms). The newer one wins on merge, as for an original's slot. */
+  changedAt?: { slotKey?: number; scheduledTime?: number; reminderTime?: number }
   /** Timestamp when the duplicate was removed. If restoredAt > createdMillis, duplicate is removed. */
   restoredAt?: number
 }

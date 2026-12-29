@@ -590,6 +590,39 @@ describe('TaskCompletionController', () => {
       })
     })
 
+    test.each([
+      { by: 'tco, which does not say when', stamp: {} },
+      { by: 'a device whose clock is behind', stamp: { timestamp: '2020-01-01T00:00:00.000Z' } },
+    ])('a comment rewritten elsewhere by $by, before it received the one saved here, is not overwritten unseen', async ({ stamp }) => {
+      const log = setup()
+      const inst = finished()
+      await log.finish(inst, 3600)
+      await log.comment(inst, 'Before')
+      const had = await log.record()
+      await log.comment(inst, 'Went well')
+
+      await log.otherDevice({ executionComment: 'Took too long', ...stamp }, had)
+      const input = await log.open(inst)
+      expect(input.value).toBe('Took too long')
+      await log.otherDevice({ executionComment: 'Took far too long', ...stamp }, had)
+      expect(await log.save(input, 'Split it')).toContain('changed elsewhere')
+      expect(input.value).toBe('Split it')
+      expect(await log.record()).toMatchObject({ executionComment: 'Took far too long' })
+    })
+
+    test('a rating given elsewhere before the comment saved here arrived stays, and so does the comment', async () => {
+      const log = setup()
+      const inst = finished()
+      await log.finish(inst, 3600)
+      await log.comment(inst, 'Before')
+      const had = await log.record()
+      await log.comment(inst, 'Went well')
+
+      await log.otherDevice({ focusLevel: 4, timestamp: had!.timestamp }, had)
+      await log.save(await log.open(inst), 'Went very well')
+      expect(await log.record()).toMatchObject({ executionComment: 'Went very well', focusLevel: 4 })
+    })
+
     test('a comment removed on a device that had received it does not come back', async () => {
       const log = setup()
       const inst = finished()

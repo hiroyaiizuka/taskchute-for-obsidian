@@ -45,11 +45,11 @@ class TaskCompletionModal extends Modal {
 }
 
 /**
- * Instances whose comment this window saved, and when: their fields are newer than a
+ * Instances whose comment this window saved, when, and what each save replaced: their fields are newer than a
  * log that does not have that save. Any other instance holds what was
  * read at load, which another pane or device may have changed since.
  */
-const savedHere = new WeakMap<TaskInstance, string>()
+const savedHere = new WeakMap<TaskInstance, { at: string; replaced: CompletionValue[] }>()
 
 interface CompletionValue {
   comment: string
@@ -257,9 +257,21 @@ export default class TaskCompletionController {
   private async getCurrentRecord(inst: TaskInstance): Promise<TaskLogEntry | null> {
     if (!inst.instanceId) return null
     const logged = await this.host.loggedEntry(inst.instanceId, inst.startTime ?? this.host.getCurrentDate()).catch(() => null)
-    if (logged && (logged.timestamp as string ?? '') >= (savedHere.get(inst) ?? '')) return logged
+    const saved = savedHere.get(inst)
+    if (logged && (logged.timestamp as string ?? '') >= (saved?.at ?? '')) return logged
     const onHand = await this.getExistingTaskComment(inst)
-    return logged ? { ...logged, ...onHand } : onHand
+    if (!logged || !saved) return logged ? { ...logged, ...onHand } : onHand
+
+    // The log is behind the save made here. What it has that was not replaced here was written elsewhere.
+    const inLog = this.completionOf(logged)
+    const changedElsewhere = (key: keyof CompletionValue) => !saved.replaced.some((value) => value[key] === inLog[key])
+    return {
+      ...logged,
+      ...onHand,
+      ...(changedElsewhere('comment') && { executionComment: logged.executionComment }),
+      ...(changedElsewhere('focus') && { focusLevel: logged.focusLevel }),
+      ...(changedElsewhere('energy') && { energyLevel: logged.energyLevel }),
+    }
   }
 
   /** What the dialog shows of a record. */
@@ -336,7 +348,10 @@ export default class TaskCompletionController {
     inst.comment = payload.executionComment ?? ''
     inst.focusLevel = payload.focusLevel
     inst.energyLevel = payload.energyLevel
-    savedHere.set(inst, nowIso)
+    savedHere.set(inst, {
+      at: nowIso,
+      replaced: [...(savedHere.get(inst)?.replaced ?? []), this.completionOf(previousEntry)],
+    })
 
     new Notice(this.host.tv('comment.saved', 'Comment saved'))
   }

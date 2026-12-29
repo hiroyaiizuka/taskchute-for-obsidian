@@ -4674,6 +4674,7 @@ export class TaskChuteView
 
     this.detachTaskDataForDuplicateOverride(inst)
     duplicateEntry.scheduledTime = time ?? null
+    duplicateEntry.changedAt = { ...duplicateEntry.changedAt, scheduledTime: Date.now() }
     this.applyScheduledTimeToInstance(inst, time)
     await this.persistDayState(dateKey)
     return true
@@ -4689,6 +4690,7 @@ export class TaskChuteView
       if (duplicateEntry) {
         this.detachTaskDataForDuplicateOverride(inst)
         duplicateEntry.reminderTime = time
+        duplicateEntry.changedAt = { ...duplicateEntry.changedAt, reminderTime: Date.now() }
         await this.persistDayState(dateKey)
       } else {
         const file = inst.task.file
