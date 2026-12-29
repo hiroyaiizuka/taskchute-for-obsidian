@@ -1913,6 +1913,7 @@ export const ja = {
     emptyArchived: "アーカイブした会話はありません。",
     noMatch: "一致する会話はありません。",
     unavailable: "AI がオフか、この端末では動かせません。",
+    chooseEnabledAgent: "この AI はオフです。有効な AI を選び直してください。",
     archive: "アーカイブ",
     restore: "アーカイブから戻す",
     close: "止めて閉じる",

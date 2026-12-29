@@ -409,6 +409,7 @@ test("no agent starts before the user wants to talk, and the chats on the right 
   })
   const right = page.locator(".mod-right-split .ai-chat")
   const middle = botView(page).locator(".ai-chat")
+  await right.getByRole("button", { name: "Back to the list" }).click()
   await right.locator(".ai-chat__list-nav").getByRole("button", { name: "New chat" }).click()
   await right.locator("textarea").fill("Not sent yet")
 
@@ -454,6 +455,7 @@ test("what is half written to a Bot is still there after a new chat on the right
     await workspace.revealLeaf(leaf)
   })
   const right = page.locator(".mod-right-split .ai-chat")
+  await right.getByRole("button", { name: "Back to the list" }).click()
   await right.locator(".ai-chat__list-nav").getByRole("button", { name: "New chat" }).click()
   await expect(right.locator("textarea")).toHaveValue("")
 

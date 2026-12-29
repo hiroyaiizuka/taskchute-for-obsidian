@@ -260,6 +260,15 @@ describe('ChatModelPicker (LEV-818)', () => {
     jest.useRealTimers()
   })
 
+  const typeAndClear = async (pane: ChatView) => {
+    const input = pane.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
+    for (const value of ['x', '']) {
+      input.value = value
+      input.dispatchEvent(new Event('input'))
+    }
+    await settle()
+  }
+
   test('shows cached catalog models immediately on open, filters via search, swaps to live ACP options when startup finishes, and keeps mode as a separate button', async () => {
     stored.set(AI_MODEL_CATALOG_STORAGE_KEY, {
       version: 1,
@@ -297,6 +306,8 @@ describe('ChatModelPicker (LEV-818)', () => {
     const pane = await openView()
     pane.openNew({})
     await settle()
+    expect(runs.size).toBe(0)
+    await typeAndClear(pane)
 
     const trigger = pane.contentEl.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')
     expect(trigger).not.toBeNull()
@@ -341,9 +352,11 @@ describe('ChatModelPicker (LEV-818)', () => {
     const pane = await openView()
     pane.openNew({})
     await settle()
+    expect(runs.size).toBe(0)
+    await typeAndClear(pane)
     const trigger = pane.contentEl.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!
     const entry = runs.get('run-1')!
-    return { ...entry, client: entry.clients[0], trigger }
+    return { ...entry, client: entry.clients[0], trigger, pane }
   }
 
   const press = (selector: string) => pickerDialog()!.querySelector<HTMLButtonElement>(selector)!.click()
@@ -493,6 +506,7 @@ describe('ChatModelPicker (LEV-818)', () => {
     if (action !== 'switch') press('[data-effort="high"]')
     press('.mod-cta')
     await settle()
+    if (!direct) await typeAndClear(view!)
     const { chat, clients, releaseSession } = runs.get(direct ? 'run-1' : 'run-2')!
     const request = jest.spyOn(clients[0], 'setConfigOption').mockRejectedValueOnce(new AcpRequestError(-32602, 'Retired'))
     const denied = action === 'switch-high-denied'
@@ -519,6 +533,7 @@ describe('ChatModelPicker (LEV-818)', () => {
     if (explicit) press('[data-effort="max"]')
     press(switching || explicit ? '.mod-cta' : '[data-model-id="sonnet"]')
     await settle()
+    if (switching) await typeAndClear(view!)
     const { chat, clients, releaseSession } = runs.get(switching ? 'run-2' : 'run-1')!
     if (!task) chat.send({ text: 'Ask', attachments: [] })
     releaseSession?.()
@@ -598,8 +613,13 @@ describe('ChatModelPicker (LEV-818)', () => {
     const pane = await openView()
     pane.openNew(kind === 'bot' ? { bot: 'helper', send: 'Start' } : {})
     await settle()
+    if (kind === 'queued') {
+      expect(runs.size).toBe(0)
+      await typeAndClear(pane)
+    }
     const { chat, clients, calls, releaseSession } = runs.get('run-1')!
     if (kind === 'queued') {
+      expect(chat.pendingSettings).toMatchObject({ model: 'retired', fromDefaults: true })
       jest.spyOn(clients[0], 'setConfigOption').mockRejectedValueOnce(new AcpRequestError(-32602, 'Retired'))
       chat.send({ text: 'Start', attachments: [] })
     }
@@ -756,12 +776,14 @@ describe('ChatModelPicker (LEV-818)', () => {
       defaultOptionsFor(agent)[0],
       selectOption('effort', 'thought_level', 'low', [{ value: 'low', name: 'Low' }, { value: 'max', name: 'Max' }]),
     ]
-    const { trigger } = await startChat()
+    const { trigger, pane } = await startChat()
     trigger.click()
     press('[data-host="claude"]')
     press('[data-effort="max"]')
     press('[data-model-id="haiku"]')
     await settle()
+    expect(runs.has('run-2')).toBe(false)
+    await typeAndClear(pane)
     const second = runs.get('run-2')!
     second.chat.send({ text: 'Question', attachments: [] })
     second.releaseSession?.()
@@ -837,11 +859,142 @@ describe('ChatModelPicker (LEV-818)', () => {
     expect(chat.pendingSettings).toBeUndefined()
   })
 
+  test('device storage keeps only the blank tab identity, not attachments or draft contents', async () => {
+    const pane = await openView()
+    pane.openNew({ project: 'Course.md', draft: {
+      text: 'private draft', attachments: [{ kind: 'image', name: 'image.png', mimeType: 'image/png', data: 'AQ==' }],
+    } })
+    expect(pane.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!.value).toBe('private draft')
+    expect(pane.contentEl.querySelector('.ai-chat__attachment img')).not.toBeNull()
+    expect(runs.size).toBe(0)
+    await pane.onClose()
+    const saved = stored.get('taskchute-plus.right-chat-tabs.v1') as { active: string }
+    expect(saved.active).toMatch(/^new:claude:/u)
+    expect(JSON.parse(JSON.stringify(saved))).toEqual({
+      ids: [saved.active], active: saved.active, blanks: { [saved.active]: { project: 'Course.md' } },
+    })
+  })
+
+  test('restores an explicit pending model and effort before the first input', async () => {
+    const pane = await openView()
+    pane.contentEl.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!.click()
+    press('[data-effort="high"]')
+    press('[data-model-id="opus"]')
+    await pane.onClose()
+    pane.unload()
+    const again = await openView()
+    expect(runs.size).toBe(0)
+    holdNextSession = true
+    await typeAndClear(again)
+    const entry = runs.get('run-1')!
+    expect(entry.chat.pendingSettings).toEqual({ model: 'opus', modelSource: 'explicit', thought_level: 'high', effortSource: 'explicit' })
+    entry.releaseSession?.()
+    await settle()
+    expect(entry.calls).toEqual(['newSession:run-1', 'setConfig:model=opus', 'setConfig:thought_level=high'])
+  })
+
+  test.each([
+    { model: 'opus', modelSource: 'saved', thought_level: 'high', effortSource: 'explicit' },
+    { model: 'sonnet', modelSource: 'explicit', thought_level: 'low', effortSource: 'current' },
+    { model: 'opus', modelSource: 'task', thought_level: 'high', effortSource: 'saved' },
+    { model: '', modelSource: 'explicit' },
+  ] as const)('a blank tab restores independent choices %j', async (choice) => {
+    settings.aiTaskAgentDefaults = { claude: { modelId: 'haiku', effort: 'automatic' } }
+    const pane = await openView()
+    pane.openNew({ pick: { settings: choice, newTab: false } })
+    await pane.onClose()
+    pane.unload()
+    const again = await openView()
+    expect(made).toBe(0)
+    holdNextSession = true
+    await typeAndClear(again)
+    const entry = runs.get('run-1')!
+    expect(entry.chat.pendingSettings).toEqual(choice)
+    entry.releaseSession?.()
+    await settle()
+    expect(entry.clients[0].prompts).toEqual([])
+  })
+
+  test.each(['untouched', 'before typing', 'after typing'])('reopens a started but unsent tab with its model choice (%s)', async (when) => {
+    settings.aiTaskAgentDefaults = { claude: { modelId: 'sonnet', effort: 'low' } }
+    const pane = await openView()
+    const pick = () => {
+      pane.contentEl.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!.click()
+      press('[data-effort="high"]')
+      press('[data-model-id="opus"]')
+    }
+    if (when === 'before typing') pick()
+    await typeAndClear(pane)
+    if (when === 'after typing') pick()
+    await settle()
+    const first = runs.get('run-1')!
+    expect(first.clients[0].prompts).toEqual([])
+    await pane.onClose()
+    pane.unload()
+    app = makeApp()
+    first.record.status = 'interrupted'
+    first.record.sessionId = first.chat.sessionId
+    first.record.origin = undefined
+    settings.aiTaskAgentDefaults = { claude: { modelId: 'opus', effort: 'medium' } }
+    const again = await openView()
+    expect(made).toBe(1)
+    holdNextSession = true
+    await typeAndClear(again)
+    expect(made).toBe(2)
+    const next = runs.get('run-2')!
+    expect(next.chat.pendingSettings).toEqual(when === 'untouched'
+      ? { model: 'opus', modelSource: 'saved', thought_level: 'medium', effortSource: 'saved', fromDefaults: true }
+      : { model: 'opus', modelSource: 'explicit', thought_level: 'high', effortSource: 'explicit' })
+    next.releaseSession?.()
+    await settle()
+    expect(next.clients[0].prompts).toEqual([])
+  })
+
+  test('switching to an existing empty tab carries the draft just once', async () => {
+    const pane = await openView()
+    pane.openNew({})
+    pane.openNew({ host: 'codex', pick: { settings: {}, newTab: true } })
+    const input = pane.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
+    input.value = 'move me'
+    input.dispatchEvent(new Event('input'))
+    await settle()
+    pane.contentEl.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!.click()
+    press('[data-host="claude"]')
+    press('[data-model-id="opus"]')
+    await settle()
+    const next = pane.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
+    expect(next.value).toBe('move me')
+    expect(runs.size).toBe(1)
+    next.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    await settle()
+    expect([...runs.keys()]).toEqual(['run-2'])
+    expect(runs.get('run-2')?.calls).toEqual(['newSession:run-2', 'setConfig:model=opus', 'prompt:move me'])
+  })
+
+  test('applies a model and effort picked before typing to the first send without starting on selection', async () => {
+    const pane = await openView()
+    pane.contentEl.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!.click()
+    effortButtons().find((button) => button.dataset['effort'] === 'high')!.click()
+    pickerDialog()!.querySelector<HTMLButtonElement>('[data-model-id="opus"]')!.click()
+    expect(runs.size).toBe(0)
+    const input = pane.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
+    input.value = 'Hello'
+    input.dispatchEvent(new Event('input'))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    await settle()
+    expect(runs.size).toBe(1)
+    expect(runs.get('run-1')?.calls).toEqual([
+      'newSession:run-1', 'setConfig:model=opus', 'setConfig:thought_level=high', 'prompt:Hello',
+    ])
+  })
+
   test('holds model, effort, and user message chosen while opening and applies model settings before the first prompt', async () => {
     holdNextSession = true
     const pane = await openView()
     pane.openNew({})
     await settle()
+    expect(runs.size).toBe(0)
+    await typeAndClear(pane)
 
     const entry = runs.get('run-1')!
     expect(entry.chat.phase.kind).toBe('opening')
@@ -888,6 +1041,8 @@ describe('ChatModelPicker (LEV-818)', () => {
     const pane = await openView()
     pane.openNew({})
     await settle()
+    expect(runs.size).toBe(0)
+    await typeAndClear(pane)
     const entry = runs.get('run-1')!
     const client = entry.clients[0]
     let release!: () => void
@@ -924,6 +1079,12 @@ describe('ChatModelPicker (LEV-818)', () => {
     const pane = await openView()
     pane.openNew({})
     await settle()
+    expect(runs.size).toBe(0)
+    const before = pane.contentEl.querySelector<HTMLElement>('.ai-chat-model-picker__trigger')?.textContent
+    expect(before).toContain('Antigravity')
+    expect(before).toContain('Gemini 4 Carbon')
+    expect(before).toContain('High')
+    await typeAndClear(pane)
 
     const entry = runs.get('run-1')!
     expect(entry.record.host).toBe('antigravity')
@@ -943,6 +1104,8 @@ describe('ChatModelPicker (LEV-818)', () => {
     const pane = await openView()
     pane.openNew({})
     await settle()
+    expect(runs.size).toBe(0)
+    await typeAndClear(pane)
     const trigger = pane.contentEl.querySelector<HTMLButtonElement>('.ai-chat-model-picker__trigger')!
     trigger.click()
     const search = pickerDialog()!.querySelector('input')!
@@ -977,6 +1140,8 @@ describe('ChatModelPicker (LEV-818)', () => {
     const pane = await openView()
     pane.openNew({})
     await settle()
+    expect(runs.size).toBe(0)
+    await typeAndClear(pane)
 
     const input = pane.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
     input.value = 'Keep this draft across AI switch'
@@ -988,6 +1153,10 @@ describe('ChatModelPicker (LEV-818)', () => {
     pickerDialog()?.querySelector<HTMLButtonElement>('.ai-chat-model-picker__model[data-model-id="gpt-5.6-terra"]')?.click()
     await settle()
 
+    const switchedInput = pane.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
+    expect(switchedInput.value).toBe('Keep this draft across AI switch')
+    switchedInput.dispatchEvent(new Event('input'))
+    await settle()
     // Old empty run-1 was stopped and replaced by run-2 on codex
     expect(Array.from(runs.keys())).toEqual(['run-2'])
     const switched = runs.get('run-2')!
@@ -1007,6 +1176,8 @@ describe('ChatModelPicker (LEV-818)', () => {
     const pane = await openView()
     pane.openNew({})
     await settle()
+    expect(runs.size).toBe(0)
+    await typeAndClear(pane)
 
     const firstRun = runs.get('run-1')!
     const input = pane.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
@@ -1035,6 +1206,8 @@ describe('ChatModelPicker (LEV-818)', () => {
     pickerDialog()?.querySelector<HTMLButtonElement>('.ai-chat-model-picker__model[data-model-id="gpt-5.6-luna"]')?.click()
     await settle()
 
+    expect(Array.from(runs.keys())).toEqual(['run-1'])
+    await typeAndClear(pane)
     expect(Array.from(runs.keys())).toEqual(['run-1', 'run-2'])
     expect(firstRun.record.status).toBe('running')
     expect(firstRun.clients[0]?.stopped).toBe(false)
