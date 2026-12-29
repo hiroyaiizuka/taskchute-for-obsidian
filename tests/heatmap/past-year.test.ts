@@ -165,6 +165,71 @@ describe('a past year with a heatmap file', () => {
     expect(vault.months()).toEqual(months)
   })
 
+  test('creates the visible year when the hidden legacy file is not indexed', async () => {
+    const vault = createVault()
+    const hidden = 'LOGS/.heatmap/2026/yearly-heatmap.json'
+    const legacy = saved({ '2026-03-01': day(1, 2) })
+    const { adapter } = vault.plugin.app.vault
+    await adapter.write(hidden, legacy)
+    vault.seed(MONTH, JSON.stringify({ dailySummary: { '2026-06-01': day(1, 1) } }))
+    const months = vault.months()
+
+    const log = await vault.openLog(2026)
+
+    expect(vault.savedYear(2026)?.days).toEqual({ '2026-03-01': day(1, 2), '2026-06-01': day(1, 1) })
+    expect(log.level('2026-03-01')).toBe('2')
+    expect(await adapter.read(hidden)).toBe(legacy)
+    expect(vault.months()).toEqual(months)
+  })
+
+  test('keeps legacy days when migration fails and the year is picked again', async () => {
+    const vault = createVault()
+    const legacy = 'LOGS/2026/yearly-heatmap.json'
+    const file = saved({ '2026-03-01': day(1, 2) })
+    vault.seed(legacy, file)
+    vault.seed(MONTH, JSON.stringify({ taskExecutions: { '2026-06-01': [run('a')] } }))
+    const months = vault.months()
+    const files = vault.plugin.app.vault
+    const create = files.create
+    files.create = async (path, data) => {
+      if (path === yearFile(2026)) throw new Error('migration failed')
+      return create(path, data)
+    }
+
+    const log = await vault.openLog(2026)
+    const first = [log.level('2026-03-01'), log.level('2026-06-01')]
+    expect(vault.savedYear(2026)).toBeNull()
+    files.create = create
+    await log.pick(2027)
+    await log.pick(2026)
+
+    const again = [log.level('2026-03-01'), log.level('2026-06-01')]
+    expect({ first, again }).toEqual({ first: ['2', '4'], again: ['2', '4'] })
+    log.close()
+    ;(await vault.openLog(2026)).close()
+    expect(vault.savedYear(2026)?.days).toEqual({ '2026-03-01': day(1, 2), '2026-06-01': day(1, 1) })
+    expect(vault.store.get(legacy)).toBe(file)
+    expect(vault.months()).toEqual(months)
+  })
+
+  test('does not replace a visible year that appears during legacy migration', async () => {
+    const vault = createVault()
+    const path = yearFile(2026)
+    const current = saved({ '2026-05-01': day(2, 3) })
+    vault.seed('LOGS/2026/yearly-heatmap.json', saved({ '2026-03-01': day(1, 2) }))
+    const files = vault.plugin.app.vault
+    const read = files.read
+    files.read = async (file) => {
+      if (file.path === 'LOGS/2026/yearly-heatmap.json') vault.seed(path, current)
+      return read(file)
+    }
+
+    await new HeatmapService(vault.plugin).loadYearlyData(2026)
+
+    expect(vault.store.get(path)).toBe(current)
+    expect(vault.writes).toEqual([])
+  })
+
   test('a daily update cannot replace an unreadable year with a legacy copy or a single day', async () => {
     const vault = createVault()
     const file = saved({ '2026-03-01': day(1, 2) })
