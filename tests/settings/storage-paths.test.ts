@@ -182,6 +182,37 @@ describe('saving without pageshow after beforeunload', () => {
     return { ...fixture, files, timers, days, store, host }
   }
 
+  test.each(['same note', 'replacement'])('an unkeyed timer follows only the note it started on (%s)', async mode => {
+    const { plugin, host, timers, files } = setup()
+    const old = 'TaskChute/Tasks/Original.md'
+    const next = 'TaskChute/Tasks/Moved.md'
+    const note = () => Object.assign(new TFile(), { path: old, basename: 'Original', extension: 'md' })
+    const original = note()
+    const { vault } = plugin.app
+    const lookup = vault.getAbstractFileByPath
+    const folder = lookup(log)
+    let current = original
+    vault.getAbstractFileByPath = path => path === log ? folder : path === current.path ? current : lookup(path)
+    const row = { ...instance, date, state: 'running' as const, task: { ...instance.task, name: 'Original', path: old, taskId: undefined, file: original } }
+    await timers.save([row], date, 'start')
+    if (mode === 'replacement') current = note()
+    current.path = next
+    const view = {
+      app: plugin.app, plugin: host, tasks: [row.task], taskInstances: [row],
+      aiTaskLinkSync: { rememberPair: jest.fn() }, runningTasksService: timers,
+      executionLogService: new ExecutionLogService(host), dayStateManager: { renameTaskPath: jest.fn() },
+      reloadTasksAndRestore: jest.fn(),
+    }
+    const rename = (TaskChuteView.prototype as unknown as {
+      handleFileRename(file: TFile, oldPath: string): Promise<void>
+    }).handleFileRename
+    await rename.call(view, current, old)
+    expect(await timers.loadAll()).toEqual([expect.objectContaining({
+      instanceId: row.instanceId, taskPath: mode === 'replacement' ? old : next,
+    })])
+    expect(files['TaskChute/Logs/running-task.json']).toBeUndefined()
+  })
+
   test('the timer start is readable in the remembered folder', async () => {
     const { timers, files, saveSettings } = setup()
     window.dispatchEvent(new Event('beforeunload'))

@@ -57,7 +57,9 @@ test.each([
     expect(next).toMatchObject({ date: app.today, taskPath: path })
     expect(next!.taskId).toBe(taskId)
     expect(next!.instanceId).not.toBe(original.instanceId)
-    const copy = view.taskInstances.find(item => item.instanceId === next!.instanceId)!
+    const copies = view.taskInstances.filter(item => item.instanceId === next!.instanceId)
+    expect(copies).toHaveLength(1)
+    const copy = copies[0]
     expect(copy.state).toBe('running')
     app.wait(1)
     await view['stopDisplayedRow'](copy)

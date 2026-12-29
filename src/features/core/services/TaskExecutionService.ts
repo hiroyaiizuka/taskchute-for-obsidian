@@ -256,7 +256,7 @@ export class TaskExecutionService {
         } else if (!await refreshTaskProject({ app, plugin }, accepted.task)) return false
         return current()
       },
-      finish: () => finish(accepted, { base, isCurrent }),
+      finish: startedFile => finish(accepted, { base, isCurrent, startedFile }),
     }
     return true
   }

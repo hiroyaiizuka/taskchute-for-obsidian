@@ -1,3 +1,4 @@
+import { belongs, keepPathSlot, ambiguousSlot, moveAssignedSlots, moveSlotOwner, protectedPath, trackRename } from '@/services/observedRename'
 import { viewIconId } from '@/ui/viewIcons'
 import { EventRef, ItemView, Notice, Platform, TAbstractFile, TFile, WorkspaceLeaf } from 'obsidian'
 import {
@@ -17,6 +18,8 @@ import {
   InvalidRunningTasksDataError,
   isDetachedTimer,
   isNewDetachedCopy,
+  rowBelongs,
+  timerBelongs,
   RunningTasksService,
   taskFromRunningRecord,
   timerSelector,
@@ -126,7 +129,7 @@ import {
 import { AiTaskEditService } from "@/features/ai-task/services/AiTaskEditService"
 import { AiTaskObsidianLinkCoordinator } from "@/features/ai-task/services/AiTaskObsidianLinkCoordinator"
 import { AiTaskLinkSync } from "@/features/ai-task/services/AiTaskLinkSync"
-import { loadTaskCandidateForDate } from "@/features/core/services/TaskLoaderService"
+import { baseInstanceId, loadTaskCandidateForDate } from "@/features/core/services/TaskLoaderService"
 import { createTaskActionRunner, findTaskFileByTaskId } from "@/features/task-actions/createTaskActionRunner"
 import type { TaskActionRunner } from "@/features/task-actions/TaskActionRunner"
 import {
@@ -2862,12 +2865,17 @@ export class TaskChuteView
     dateKey?: string,
   ): Promise<boolean> {
     const targetDate = dateKey ?? this.getCurrentDateString()
+    const exact = entry.deletionType === 'temporary' && entry.path && entry.taskId && entry.instanceId &&
+      this.taskMutationService.hasDetachedSibling(entry.path)
     await this.ensureDayStateForDate(targetDate)
+    if (exact && entry.path && this.removedBase(entry.path, targetDate)?.taskId !== entry.taskId) return false
     const deleted = [...this.dayStateManager.getDeleted(targetDate)]
 
-    // Find the entry to restore
     const targetIdx = deleted.findIndex((candidate) =>
-      this.isSameDeletedEntry(candidate, entry),
+      exact ? candidate.path === entry.path && candidate.taskId === entry.taskId &&
+        candidate.instanceId === entry.instanceId && candidate.deletionType === 'temporary' &&
+        getEffectiveDeletedAt(candidate) === getEffectiveDeletedAt(entry) && isDeletedEntry(candidate)
+        : this.isSameDeletedEntry(candidate, entry),
     )
     if (targetIdx === -1) {
       return false
@@ -2890,7 +2898,7 @@ export class TaskChuteView
     // hiddenRoutines のパスレベルエントリも同時に復元する
     // deleteRoutineTask() は hiddenRoutines と deletedInstances の両方に記録するが、
     // 復元時に hiddenRoutines を戻さないと isVisibleInstance() がブロックする
-    if (entry.path) {
+    if (!exact && entry.path) {
       const hiddenEntries = [...(this.dayStateManager.getHidden(targetDate) ?? [])]
       let hiddenChanged = false
       const restoredHidden = hiddenEntries.map((h) => {
@@ -3129,12 +3137,33 @@ export class TaskChuteView
     return this.taskInstances.some((inst) => inst.task?.path === path)
   }
 
+  private removedBase(path: string, date: string): DeletedInstance | undefined {
+    if (!this.taskMutationService.hasDetachedSibling(path)) return
+    const base = baseInstanceId(path, date)
+    const matches = this.dayStateManager.getDeleted(date).filter(entry =>
+      entry.path === path && entry.deletionType === 'temporary' && isDeletedEntry(entry) &&
+      entry.instanceId?.startsWith(base) && /^2*$/.test(entry.instanceId.slice(base.length)) &&
+      entry.taskId && belongs(this.app, path, entry.taskId))
+    return matches.length === 1 ? matches[0] : undefined
+  }
+
   private async duplicateInstanceForPath(
     path: string,
     options?: Omit<DuplicateInstanceOptions, 'returnInstance' | 'slotKey'>,
   ): Promise<CreatedTaskTarget | null> {
     if (!path) return null
-    const existing = this.taskInstances.find((inst) => inst.task?.path === path)
+    const split = this.taskMutationService.hasDetachedSibling(path)
+    const existing = this.taskInstances.find((inst) => inst.task?.path === path &&
+      (!split || (inst.task.file && inst.task.file === this.app.vault.getAbstractFileByPath(path) &&
+        rowBelongs(this.plugin, inst))))
+    if (split && !existing) {
+      const date = this.getCurrentDateString()
+      const entry = this.removedBase(path, date)
+      if (!entry || options?.scheduledTime || options?.reminderTime || !await this.restoreDeletedTask(entry, date)) {
+        throw new Error('Cannot safely reuse detached task')
+      }
+      return { path, instanceId: entry.instanceId }
+    }
     if (!existing) return null
     const slotKey = options?.scheduledTime ? undefined : 'none'
     const duplicated = await this.duplicateInstance(existing, true, slotKey, options)
@@ -3433,7 +3462,8 @@ export class TaskChuteView
         return
       }
 
-      const taskPath = typeof inst.task.path === 'string' ? inst.task.path : ''
+      const taskPath = typeof inst.task.path === 'string' && !ambiguousSlot(this.app, inst.task.path) &&
+        !keepPathSlot(this.app, inst.task.taskId) ? inst.task.path : ''
       const taskId = typeof inst.task.taskId === 'string' && inst.task.taskId.trim().length > 0
         ? inst.task.taskId
         : undefined
@@ -3762,12 +3792,13 @@ export class TaskChuteView
     // Freeze both sets before the first stop. A later start during a log
     // write is outside this request, even if it reuses the same id.
     const onScreen = this.taskInstances.filter(
-      inst => inst.state === 'running' && inst.task?.path === taskPath && startedBy(inst.startTime?.getTime()),
+      inst => inst.state === 'running' && inst.task?.path === taskPath && !isDetachedTimer(inst) &&
+        rowBelongs(this.plugin, inst) && startedBy(inst.startTime?.getTime()),
     ).map(inst => ({
       inst, date: inst.date ?? this.getCurrentDateString(), id: inst.instanceId, start: inst.startTime?.getTime(),
     }))
     const pending = new Set((await this.runningTasksService.loadAll()).filter(record =>
-      record.taskPath === taskPath && startedBy(Date.parse(record.startTime)) &&
+      record.taskPath === taskPath && timerBelongs(this.plugin, record) && startedBy(Date.parse(record.startTime)) &&
       (!only || (record.date === only.timer.date && record.instanceId === only.timer.instanceId &&
         record.startTime === only.timer.startTime)),
     ))
@@ -3811,7 +3842,8 @@ export class TaskChuteView
 
   private createRequestedTaskChange(): RequestedTaskChange {
     return new RequestedTaskChange({
-      getRows: () => this.taskInstances,
+      getRows: () => this.taskInstances.filter(row => !isDetachedTimer(row) &&
+        rowBelongs(this.plugin, row)),
       // A paused routine can still be done once by hand.
       loadCandidate: (file) =>
         loadTaskCandidateForDate(this, file, this.getCurrentDateString(), { paused: true }),
@@ -3851,7 +3883,7 @@ export class TaskChuteView
         const onList = new Set(this.taskInstances.map((inst) => inst.instanceId))
         const records = (await this.runningTasksService.loadAll()).filter(
           (record) =>
-            record.taskPath === taskPath &&
+            record.taskPath === taskPath && timerBelongs(this.plugin, record) &&
             record.date !== today &&
             !(record.instanceId && onList.has(record.instanceId)),
         )
@@ -3890,7 +3922,8 @@ export class TaskChuteView
   /** Whether a row of this note runs on screen here (LEV-459 `stop-timer` stops it in this view). */
   hasRunningTimerOnScreen(taskPath: string): boolean {
     return this.taskInstances.some(
-      (inst) => inst.state === 'running' && inst.task?.path === taskPath,
+      (inst) => inst.state === 'running' && inst.task?.path === taskPath &&
+        !isDetachedTimer(inst) && rowBelongs(this.plugin, inst),
     )
   }
 
@@ -4278,6 +4311,19 @@ export class TaskChuteView
         generateInstanceId: (task) => this.generateInstanceId(task, dateKey),
       })
 
+      // The detached timer or execution can take the base ID during restore.
+      const removed = new Set(deletedInstances.filter(e =>
+        e.deletionType === 'temporary' && e.taskId && isDeletedEntry(e)).map(e => e.instanceId))
+      if (removed.size) {
+        for (const row of [...this.taskInstances]) {
+          if (!removed.has(row.instanceId) || row.state !== 'idle' || row.isDuplicate || row.task.isRoutine || !row.task.taskId ||
+              !row.task.file || row.task.file !== this.app.vault.getAbstractFileByPath(row.task.path)) continue
+          const entry = this.removedBase(row.task.path, dateKey)
+          if (entry?.instanceId === row.instanceId && entry.taskId === row.task.taskId) {
+            this.taskInstances.splice(this.taskInstances.indexOf(row), 1)
+          }
+        }
+      }
       const lastRestored =
         restoredInstances.length > 0
           ? restoredInstances[restoredInstances.length - 1]
@@ -5345,11 +5391,15 @@ export class TaskChuteView
       const frontmatterTitle = typeof metadata.title === 'string' ? metadata.title.trim() : ''
       const displayTitle = frontmatterTitle.length > 0 ? frontmatterTitle : file.basename
 
+      const id = extractTaskIdFromFrontmatter(metadata)
+      const follows = (task: TaskData) => task.path === oldPathNormalized &&
+        (!task.file || task.file === file) && (!task.taskId || !id || task.taskId === id) &&
+        (!protectedPath(this.app, oldPathNormalized) || task.file === file)
       // Update in-memory task references
-      this.taskInstances.filter((inst) => inst.task?.path === oldPathNormalized)
+      this.taskInstances.filter((inst) => follows(inst.task) && !isDetachedTimer(inst))
         .forEach((inst) => this.aiTaskLinkSync.rememberPair(inst))
       this.tasks.forEach((task) => {
-        if (task.path !== oldPathNormalized) return
+        if (!follows(task)) return
         task.path = newPathNormalized
         task.file = file
         task.name = file.basename
@@ -5358,7 +5408,7 @@ export class TaskChuteView
       })
 
       this.taskInstances.forEach((inst) => {
-        if (!inst.task || inst.task.path !== oldPathNormalized) return
+        if (!inst.task || isDetachedTimer(inst) || !follows(inst.task)) return
         inst.task.path = newPathNormalized
         inst.task.file = file
         inst.task.name = file.basename
@@ -5367,7 +5417,7 @@ export class TaskChuteView
         }
       })
 
-      if (this.currentInstance?.task?.path === oldPathNormalized) {
+      if (this.currentInstance && !isDetachedTimer(this.currentInstance) && follows(this.currentInstance.task)) {
         this.currentInstance.task.path = newPathNormalized
         this.currentInstance.task.file = file
         this.currentInstance.task.name = file.basename
@@ -5377,20 +5427,37 @@ export class TaskChuteView
       }
 
       let settingsChanged = false
-      if (this.plugin.settings.slotKeys && this.plugin.settings.slotKeys[oldPathNormalized]) {
+      const paths: Partial<PathService> = this.plugin.pathManager
+      const held = paths.peekGroupFolderPath?.('log') === null
+      const logs = this.executionLogService
+      const timers = this.runningTasksService
+      await trackRename(this.plugin, file, oldPathNormalized, id, this.dayStateManager, async (to, matches) => {
+        await Promise.allSettled([
+          logs.renameTaskPath(oldPathNormalized, to, matches),
+          timers.renameTaskPath(oldPathNormalized, to, { newTitle: frontmatterTitle || file.basename, matches, file }),
+        ])
+        if (held && this.plugin.pathManager === paths && paths.canVerify?.()) await logs.ensureReconciled()
+      })
+      const day = !held && keepPathSlot(this.app, id) ? this.getCurrentDayState() : undefined
+      const separateSlot = day && id && day.slotOverrides[oldPathNormalized] !== undefined &&
+        (day.slotOverrides[id] !== undefined || day.slotOverridesMeta?.[id] !== undefined)
+      const moveSlots = !held && !separateSlot &&
+        !(protectedPath(this.app, oldPathNormalized) && this.taskMutationService.hasDetachedSibling(oldPathNormalized)) &&
+        paths.canVerify?.() !== false && paths.peekGroupFolderPath?.('log') !== null &&
+        !ambiguousSlot(this.app, oldPathNormalized, file) && !ambiguousSlot(this.app, newPathNormalized, file)
+      if (moveSlots && this.plugin.settings.slotKeys && this.plugin.settings.slotKeys[oldPathNormalized]) {
         const slot = this.plugin.settings.slotKeys[oldPathNormalized]
         delete this.plugin.settings.slotKeys[oldPathNormalized]
         this.plugin.settings.slotKeys[newPathNormalized] = slot
         settingsChanged = true
       }
 
-      await Promise.allSettled([
-        this.executionLogService.renameTaskPath(oldPathNormalized, newPathNormalized),
-        this.dayStateManager.renameTaskPath(oldPathNormalized, newPathNormalized),
-        this.runningTasksService.renameTaskPath(oldPathNormalized, newPathNormalized, {
-          newTitle: displayTitle,
-        }),
-      ])
+      if (moveSlots) {
+        await this.dayStateManager.renameTaskPath(oldPathNormalized, newPathNormalized)
+        moveSlotOwner(this.app, oldPathNormalized, newPathNormalized)
+      } else if (!held && paths.canVerify?.() && !ambiguousSlot(this.app, newPathNormalized, file)) {
+        await moveAssignedSlots(this.plugin, this.dayStateManager, file, oldPathNormalized, newPathNormalized)
+      }
 
       if (settingsChanged) {
         await this.plugin.saveSettings()

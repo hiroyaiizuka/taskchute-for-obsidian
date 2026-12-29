@@ -1,4 +1,4 @@
-import { normalizePath } from 'obsidian'
+import { normalizePath, type TFile } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
 import type { TaskLogEntry } from '@/types/ExecutionLog'
 import { DeviceIdentityService } from '@/services/DeviceIdentityService'
@@ -9,6 +9,7 @@ import { MonthSyncCoordinator } from './MonthSyncCoordinator'
 export interface StopDestination {
   base: string
   isCurrent: () => boolean
+  startedFile?: TFile
 }
 
 export type ExecutionLogDeltaOperation = 'upsert' | 'delete' | 'summary'

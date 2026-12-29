@@ -1,3 +1,4 @@
+import { discardMoves, noteLogConflict, selectedLog } from '@/services/observedRename'
 import { Plugin, TFolder, normalizePath } from 'obsidian';
 import { showChooseFolderModal } from '@/ui/modals/ChooseFolderModal';
 import { isMissingPathError } from '@/utils/missingPath';
@@ -64,6 +65,7 @@ export class PathService {
       (event: Event) => {
         if (event.target && event.target !== hostWindow && event.target !== hostWindow.document) return;
         this.leaving = true;
+        discardMoves(this);
         this.departure++;
         if (this.flushTimer !== null) {
           hostWindow.clearTimeout(this.flushTimer);
@@ -164,6 +166,7 @@ export class PathService {
   peekGroupFolderPath(kind: FolderKind): string | null {
     const { group, decision, singular, plural, remembered, bothFilled, singularState, pluralState } =
       this.inspectGroupFolder(kind);
+    if (kind === 'log') noteLogConflict(this.plugin.app, bothFilled);
     if (remembered === singular || remembered === plural) {
       const path = this.join(group, remembered);
       // A choice made from the disk listing can precede the vault's child events.
@@ -358,7 +361,8 @@ export class PathService {
     name: string,
     beforeSave?: (chosenPath: string) => (() => void) | void,
   ): Promise<string> {
-    const { group, singular, plural, singularPath } = this.inspectGroupFolder(kind);
+    const { group, singular, plural, singularPath, bothFilled, remembered } = this.inspectGroupFolder(kind);
+    const conflict = (bothFilled && remembered !== singular && remembered !== plural) || this.listedConflicts.has(singularPath);
     if (name !== singular && name !== plural) {
       throw new Error(`Invalid folder choice for ${kind}: ${name}`);
     }
@@ -395,6 +399,14 @@ export class PathService {
       throw error;
     }
     this.listedConflicts.delete(singularPath);
+    if (kind === 'log') {
+      try {
+        await selectedLog(this, chosenPath, this.plugin.app, conflict);
+      } catch (error) {
+        discardMoves(this);
+        console.warn('[PathService] Could not verify observed renames', error);
+      }
+    }
     for (const listener of this.chosenListeners) {
       try {
         listener(kind, chosenPath);
@@ -529,6 +541,7 @@ export class PathService {
    */
   dispose(): void {
     this.disposed = true;
+    discardMoves(this);
     if (this.flushTimer !== null) window.clearTimeout(this.flushTimer);
     this.flushTimer = null;
     this.chosenListeners.clear();

@@ -1,3 +1,4 @@
+import { rememberRun, type RenameMatch } from '@/services/observedRename'
 import { normalizePath, TFile, TFolder } from 'obsidian'
 ;
 import type { TaskChutePluginLike } from '@/types';
@@ -54,6 +55,7 @@ function summaryTotalsFor(plugin: TaskChutePluginLike): Map<string, number> {
 
 /** One execution of a task as the logs have it. */
 export interface LoggedRun {
+  taskId?: string;
   /** The day of its list, `YYYY-MM-DD`. */
   date: string;
   /** `HH:mm:ss`, or empty when the entry has none. */
@@ -224,17 +226,17 @@ export class ExecutionLogService {
     }
   }
 
-  async renameTaskPath(oldPath: string, newPath: string): Promise<void> {
+  async renameTaskPath(oldPath: string, newPath: string, matches?: RenameMatch): Promise<void> {
     const normalizedOld = typeof oldPath === 'string' ? oldPath.trim() : '';
     const normalizedNew = typeof newPath === 'string' ? newPath.trim() : '';
     if (!normalizedOld || !normalizedNew || normalizedOld === normalizedNew) {
       return;
     }
 
-    await MonthSyncCoordinator.withRenameLock(() => this.renameLogEntries(normalizedOld, normalizedNew));
+    await MonthSyncCoordinator.withRenameLock(() => this.renameLogEntries(normalizedOld, normalizedNew, matches));
   }
 
-  private async renameLogEntries(normalizedOld: string, normalizedNew: string): Promise<void> {
+  private async renameLogEntries(normalizedOld: string, normalizedNew: string, matches?: RenameMatch): Promise<void> {
     const snapshotsByMonth = new Map<string, MonthSnapshotSource>();
     const logBase = this.plugin.pathManager.getLogDataPath();
     const files = this.collectLogFiles();
@@ -299,6 +301,8 @@ export class ExecutionLogService {
         normalizedOld,
       );
       for (const target of targets) {
+        const isCurrent = () => !matches || matches(target.entry.taskId, target.dateKey, target.entry.instanceId)
+        if (!isCurrent()) continue;
         const key = this.buildRenameKey(target.dateKey, target.entry);
         if (renamedKeys.has(key)) {
           continue;
@@ -317,7 +321,7 @@ export class ExecutionLogService {
           dateKey: target.dateKey,
           entry: updatedEntry,
           operation: 'upsert',
-        }, 'rename');
+        }, 'rename', matches ? { base: logBase, isCurrent } : undefined);
         renamedKeys.add(key);
         appended += 1;
       }
@@ -362,6 +366,7 @@ export class ExecutionLogService {
         for (const entry of entries) {
           if (!entry || typeof entry !== 'object' || typeof entry.taskPath !== 'string' || !entry.taskPath) continue;
           const run: LoggedRun = {
+            ...(entry.taskId ? { taskId: entry.taskId } : {}),
             date,
             start: typeof entry.startTime === 'string' ? entry.startTime : '',
             stop: typeof entry.stopTime === 'string' ? entry.stopTime : '',
@@ -552,6 +557,9 @@ export class ExecutionLogService {
         entry: payload.entry,
         operation: payload.operation,
       }, source, stop);
+      if (stop?.startedFile && 'instanceId' in payload.entry && payload.entry.instanceId) {
+        rememberRun(this.plugin, stop.startedFile, payload.dateKey, payload.entry.instanceId, stop.base, stop.isCurrent)
+      }
     } catch (error) {
       console.warn('[ExecutionLogService] Failed to append delta record', error);
     }

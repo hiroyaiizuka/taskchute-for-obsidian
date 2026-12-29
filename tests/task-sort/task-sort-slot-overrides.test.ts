@@ -1,3 +1,5 @@
+import { TFolder } from 'obsidian';
+import { PathService } from '@/services/PathService';
 import TaskMutationService, { TaskMutationHost } from '@/features/core/services/TaskMutationService';
 import type { DayState, TaskData, TaskInstance, DeletedInstance } from '@/types';
 import type DayStateStoreService from '@/services/DayStateStoreService';
@@ -438,6 +440,101 @@ describe.each([['with a task ID', 'tc-work'], ['without a task ID', undefined]])
     await app.reload();
     return { reopened, restarted: slot() };
   }
+
+  if (!taskId) describe('with two log folders', () => {
+    const renamed = 'TaskChute/Task/Renamed.md';
+
+    function folders(chosen: boolean) {
+      app.vault.put('TaskChute/Logs/seed.json', '{}');
+      app.vault.put('TaskChute/Log/seed.json', '{}');
+      const vault = app.plugin.app.vault;
+      const lookup = vault.getAbstractFileByPath;
+      vault.getAbstractFileByPath = path => {
+        const entry = lookup(path);
+        if (entry && (path === 'TaskChute/Log' || path === 'TaskChute/Logs')) Object.setPrototypeOf(entry, TFolder.prototype);
+        return entry;
+      };
+      app.plugin.settings.folderNames = chosen ? { task: 'Task', log: 'Log' } : { task: 'Task' };
+      const paths = new PathService(app.plugin as unknown as ConstructorParameters<typeof PathService>[0]);
+      app.plugin.pathManager = paths;
+      expect(paths.hasConflictingFolders('log')).toBe(true);
+      expect(paths.peekGroupFolderPath('log')).toBe(chosen ? 'TaskChute/Log' : null);
+      return paths;
+    }
+
+    test('moving the new task to tomorrow transfers only its own slot', async () => {
+      folders(true);
+      app.closeViews();
+      await app.vault.rename(note, renamed);
+      app.humanTask('Work', 'tc-B');
+      app.vault.put(STATE, JSON.stringify({ days: { [app.today]: { slotOverrides: { [note]: NOON, 'tc-B': EVENING } } } }));
+      await app.openView();
+      const tomorrow = '2026-12-17';
+      await app.moveToDate(note, tomorrow);
+      expect(savedSlots()).toEqual({ [note]: NOON });
+      expect((JSON.parse(stateText()!) as Month).days[tomorrow].slotOverrides).toEqual({ 'tc-B': EVENING });
+    });
+
+    test('after a cold choice, assigning the new task by ID leaves the path-only slot intact', async () => {
+      const paths = folders(false);
+      app.vault.put(STATE, JSON.stringify({ days: { [app.today]: { slotOverrides: { [note]: NOON } } } }));
+      app.closeViews();
+      await app.vault.rename(note, renamed);
+      addRoutine('Work', 'tc-B');
+      await paths.chooseFolderName('log', 'Log');
+      const reopen = async () => { app.closeViews(); await app.openView() };
+      await reopen();
+      await move(EVENING);
+      await reopen();
+      expect(slot()).toBe(EVENING);
+      expect(savedSlots()).toEqual({ [note]: NOON, 'tc-B': EVENING });
+      await move(MORNING);
+      await reopen();
+      expect(slot()).toBe(MORNING);
+      expect(savedSlots()[note]).toBe(NOON);
+      await app.vault.rename(note, 'TaskChute/Task/NewB.md');
+      expect(savedSlots()[note]).toBe(NOON);
+    });
+
+    test('a manual slot survives reopening without a rename', async () => {
+      folders(true);
+      await move(NOON);
+      await app.reload({ view: false });
+      folders(true);
+      await app.openView();
+      expect(slot()).toBe(NOON);
+    });
+
+    test('a renamed routine keeps its slot when a new occupant moves', async () => {
+      folders(true);
+      await move(NOON);
+      await app.vault.rename(note, renamed);
+      addRoutine('Work', 'tc-B');
+      app.closeViews();
+      await app.openView();
+      expect(app.row(renamed).slotKey).toBe(NOON);
+      expect(slot()).toBe(MORNING);
+      await move(EVENING);
+      expect(savedSlots()).toEqual({ [renamed]: NOON, 'tc-B': EVENING });
+    });
+
+    test('a path left pending stays intact when the new occupant moves and renames', async () => {
+      const paths = folders(false);
+      const initial = JSON.stringify({ days: { [app.today]: { slotOverrides: { [note]: NOON } } } });
+      app.vault.put(STATE, initial);
+      const writes = jest.spyOn(app.vault, 'put');
+      await app.vault.rename(note, renamed);
+      addRoutine('Work', 'tc-B');
+      expect(writes.mock.calls.filter(([path]) => path.startsWith('TaskChute/Log'))).toEqual([]);
+      await paths.chooseFolderName('log', 'Log');
+      app.closeViews();
+      await app.openView();
+      expect(slot()).toBe(MORNING);
+      await move(EVENING);
+      await app.vault.rename(note, 'TaskChute/Task/NewB.md');
+      expect(savedSlots()).toEqual({ [note]: NOON, 'tc-B': EVENING });
+    });
+  });
 
   test('moved to another slot stays there with nothing else saved', async () => {
     await move(NOON);

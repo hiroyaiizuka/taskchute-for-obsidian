@@ -1,3 +1,4 @@
+import { belongs, keepPathSlot, slotPathForDay, linkedRun } from '@/services/observedRename'
 import { Notice, TFile, TAbstractFile } from 'obsidian'
 import type { App, CachedMetadata } from 'obsidian'
 import { parseFrontmatterFromContent, readTaskFrontmatter } from '@/utils/taskFrontmatter'
@@ -153,10 +154,12 @@ function promoteDeletedEntriesToTaskId(
 }
 
 function getSlotOverrideValue(
-  overrides: Record<string, string> | undefined,
+  state: DayState,
   taskId: string | undefined,
   path: string,
+  preservePath: boolean,
 ): { value?: string; migrated: boolean } {
+  const overrides = state.slotOverrides
   if (!overrides) {
     return { migrated: false }
   }
@@ -166,6 +169,10 @@ function getSlotOverrideValue(
   const legacy = overrides[path]
   if (legacy === undefined) {
     return { migrated: false }
+  }
+  if (taskId && preservePath) {
+    // An explicit reset to the scheduled time wins over the path fallback.
+    return { value: state.slotOverridesMeta?.[taskId] ? undefined : legacy, migrated: false }
   }
   if (taskId) {
     overrides[taskId] = legacy
@@ -278,7 +285,8 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
     const processedPaths = new Set<string>()
     const groups = new Map<string, NormalizedExecution[]>()
     for (const execution of executions) {
-      const key = JSON.stringify([execution.taskPath, execution.taskId, execution.taskTitle])
+      const local = !execution.taskId && linkedRun(context.app, execution.taskPath, dateKey, execution.instanceId)
+      const key = JSON.stringify([execution.taskPath, execution.taskId, execution.taskTitle, local])
       const group = groups.get(key)
       if (group) group.push(execution)
       else groups.set(key, [execution])
@@ -292,7 +300,8 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
       .filter((instanceId) => !instanceId?.endsWith(originalSuffix)))
     for (const group of groups.values()) {
       const { taskPath, taskTitle, taskId } = group[0]
-      const matchedFile = filesByPath.get(taskPath) ??
+      const local = !taskId && linkedRun(context.app, taskPath, dateKey, group[0].instanceId)
+      const matchedFile = taskPath && !local && !belongs(context.app, taskPath, taskId, true) ? null : filesByPath.get(taskPath) ??
         (taskId && taskPath ? null : taskFiles.find(file => file.basename === taskTitle) ?? null)
       const hadVisibleInstance = await createTaskFromExecutions(context, group, matchedFile, dateKey)
       // Even if the path has been reused, another base row for that path
@@ -540,10 +549,11 @@ async function createNonRoutineTask(
 
   if (!options.candidateOnly) context.tasks.push(taskData)
 
+  const slotPath = slotPathForDay(context.app, context.plugin.pathManager, dateKey, file.path)
   let rawStoredSlot: string | undefined
   if (isRoutineTask) {
     const dayState = await ensureDayState(context, dateKey)
-    const { value: dayStateSlot, migrated } = getSlotOverrideValue(dayState.slotOverrides, taskId, file.path)
+    const { value: dayStateSlot, migrated } = getSlotOverrideValue(dayState, taskId, slotPath, keepPathSlot(context.app, taskId))
     rawStoredSlot = dayStateSlot
     if (migrated) {
       migrateSlotOverrideMetaKey(dayState, taskId, file.path, dayStateSlot)
@@ -551,7 +561,7 @@ async function createNonRoutineTask(
     }
   } else {
     const dayState = await ensureDayState(context, dateKey)
-    const { value: dayStateSlot, migrated } = getSlotOverrideValue(dayState.slotOverrides, taskId, file.path)
+    const { value: dayStateSlot, migrated } = getSlotOverrideValue(dayState, taskId, slotPath, keepPathSlot(context.app, taskId))
     rawStoredSlot = dayStateSlot
     if (migrated) {
       migrateSlotOverrideMetaKey(dayState, taskId, file.path, dayStateSlot)
@@ -561,7 +571,7 @@ async function createNonRoutineTask(
     let shouldPersistSettings = false
 
     if (!rawStoredSlot) {
-      const legacyStoredSlot = consumeStoredSlotKey(context.plugin.settings.slotKeys, taskId, file.path)
+      const legacyStoredSlot = consumeStoredSlotKey(context.plugin.settings.slotKeys, taskId, slotPath)
       if (legacyStoredSlot.value) {
         const sectionConfig = context.getSectionConfig()
         const normalizedLegacySlot = sectionConfig.isValidSlotKey(legacyStoredSlot.value)
@@ -569,7 +579,7 @@ async function createNonRoutineTask(
           : sectionConfig.migrateSlotKey(legacyStoredSlot.value)
         const overrideKey = taskId ?? file.path
         dayState.slotOverrides[overrideKey] = normalizedLegacySlot
-        if (taskId && file.path && overrideKey !== file.path) {
+        if (taskId && slotPath && overrideKey !== file.path) {
           delete dayState.slotOverrides[file.path]
         }
         if (!dayState.slotOverridesMeta) {
@@ -579,7 +589,7 @@ async function createNonRoutineTask(
           slotKey: normalizedLegacySlot,
           updatedAt: Date.now(),
         }
-        if (taskId && file.path && overrideKey !== file.path) {
+        if (taskId && slotPath && overrideKey !== file.path) {
           delete dayState.slotOverridesMeta[file.path]
         }
         rawStoredSlot = normalizedLegacySlot
@@ -766,7 +776,8 @@ async function createRoutineTask(
   }
   const { createdMillis, taskId } = taskData
 
-  const { value: rawStoredSlot } = getSlotOverrideValue(dayState.slotOverrides, taskId, file.path)
+  const slotPath = slotPathForDay(context.app, context.plugin.pathManager, dateKey, file.path)
+  const { value: rawStoredSlot } = getSlotOverrideValue(dayState, taskId, slotPath, keepPathSlot(context.app, taskId))
   const storedSlot = rawStoredSlot && context.getSectionConfig().isValidSlotKey(rawStoredSlot) ? rawStoredSlot : undefined
   const slotKey = storedSlot ?? context.getSectionConfig().calculateSlotKeyFromTime(getScheduledTime(metadata) || undefined) ?? DEFAULT_SLOT_KEY
   const instance: TaskInstance = {
@@ -1088,8 +1099,9 @@ async function addDuplicatedInstances(
 
       const createdMillis = record.createdMillis ?? record.timestamp ?? Date.now()
 
-      let taskData = originalTasksByPath.get(originalPath)
-      if (!taskData || (record.originalTaskId && record.originalTaskId !== taskData.taskId)) {
+      const linked = belongs(context.app, originalPath, record.originalTaskId, true)
+      let taskData = linked ? originalTasksByPath.get(originalPath) : undefined
+      if (linked && (!taskData || (record.originalTaskId && record.originalTaskId !== taskData.taskId))) {
         const file = context.app.vault.getAbstractFileByPath(originalPath)
         taskData = file instanceof TFile ? await loadRecordedTask(context, file, record.originalTaskId) : undefined
         if (taskData) originalTasksByPath.set(originalPath, taskData)
