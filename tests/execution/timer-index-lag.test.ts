@@ -1,6 +1,7 @@
 import { Notice, TFile, TFolder } from 'obsidian'
 import { ensureRequiredFolders, initializeServices } from '@/app/serviceFactory'
 import { watchNoteIds } from '@/services/observedRename'
+import type { DayStatePersistenceService } from '@/services/DayStatePersistenceService'
 import { TaskIdManager } from '@/services/TaskIdManager'
 import { parseFrontmatterFromContent } from '@/utils/taskFrontmatter'
 import { AiRequestHandler } from '@/features/ai-task/uri/AiRequestHandler'
@@ -1658,6 +1659,130 @@ describe('what a day keeps under the path of a note without an ID', () => {
       await reload(b, view)
       expect(view.getCurrentDateString()).toBe(today)
       expect(await again(b, view)).toEqual(['a', 1])
+    })
+  })
+})
+
+/** What another device changed last wins, also for a note that gets its ID or loses its name to another one. */
+describe('what another device saved', () => {
+  const DAY_FILE = 'TaskChute/Log/2026-12-state.json'
+  const TIMERS = 'TaskChute/Log/running-task.json'
+  const TIMES = 'TaskChute/Log/2026-12-tasks.json'
+  const [NOON, EVENING] = ['12:00-16:00', '16:00-0:00']
+  const owners = [['tc-A', 'tc-B'], ['tc-A', undefined], [undefined, 'tc-B'], [undefined, undefined]] as const
+  type Month<Entry> = { days: Record<string, { duplicatedInstances: Entry[] }> }
+  type Copy = { instanceId: string; slotKey?: string; scheduledTime?: string; changedAt?: Record<string, number> }
+  type Run = ReturnType<Board['runs']>[number] & { executionComment?: string }
+  const read = <T>(b: Board, path: string) => JSON.parse(b.app.vault.files.get(path)?.text ?? '{}') as T
+  const copies = (b: Board) => read<Month<Copy>>(b, DAY_FILE).days[b.app.today].duplicatedInstances
+  const find = (view: TaskChuteView, instanceId: string, state?: string) => {
+    const row = view.taskInstances.find((it) => it.instanceId === instanceId && (!state || it.state === state))
+    if (!row) throw new Error('No row')
+    return row
+  }
+
+  describe.each(owners)('about a copy of a note with the ID %s, whose name a note with the ID %s takes', (mine, other) => {
+    test.each(['the slot and the time', 'the timer'])('%s stays when the copy is stopped', async (what) => {
+      const b = await board({ before: (app) => app.vault.put(PATH, noteText(mine)) })
+      const view = await b.app.openView()
+      const { instanceId } = await b.app.duplicate(PATH)
+      await view.taskMutationService.moveInstanceToSlot(find(view, instanceId), EVENING)
+      await view.startInstance(find(view, instanceId))
+      await settled(view)
+      await b.reload(view)
+      const id = mine ?? b.timers()[0].noteId
+      expect(id).toBeDefined()
+      b.replace(other)
+      const text = b.text()
+      await b.reload(view)
+
+      b.app.wait(1)
+      if (what === 'the timer') {
+        b.app.vault.put(TIMERS, JSON.stringify(b.timers().map(({ noteId, ...timer }) => ({ ...timer, taskId: timer.taskId ?? noteId }))))
+      } else {
+        const month = read<Month<Copy>>(b, DAY_FILE)
+        const at = Date.now()
+        Object.assign(month.days[b.app.today].duplicatedInstances[0], { slotKey: NOON, scheduledTime: '13:00', changedAt: { slotKey: at, scheduledTime: at } })
+        b.app.vault.put(DAY_FILE, JSON.stringify(month))
+        await (b.app.plugin.dayStateService as DayStatePersistenceService).mergeExternalChange('2026-12')
+      }
+      await b.reload(view)
+      expect(await b.stop(view)).toEqual([expect.objectContaining({ instanceId, taskId: id })])
+      await b.reload(view)
+      expect(b.timers()).toEqual([])
+      expect(find(view, instanceId, 'done').task.file).toBeNull()
+      expect(copies(b)).toEqual([expect.objectContaining(what === 'the timer' ? { instanceId, slotKey: EVENING } : { instanceId, slotKey: NOON, scheduledTime: '13:00' })])
+      expect(find(view, b.id)).toMatchObject({ state: 'idle', task: { file: expect.any(TFile) } })
+      expect(b.text()).toBe(text)
+    })
+  })
+
+  describe('as a comment', () => {
+    afterEach(() => document.body.empty())
+    const dialog = async (view: TaskChuteView, instanceId: string) => {
+      await view['taskCompletionController'].showTaskCompletionModal(find(view, instanceId, 'done'))
+      const input = Array.from(document.querySelectorAll<HTMLTextAreaElement>('.taskchute-comment-setting textarea')).pop()
+      if (!input) throw new Error('No dialog')
+      return input
+    }
+    const comment = async (b: Board, view: TaskChuteView, instanceId: string, text: string) => {
+      const input = await dialog(view, instanceId)
+      b.app.wait(1)
+      input.value = text
+      Array.from(input.closest('.modal')?.querySelectorAll('button') ?? []).find((it) => it.textContent === 'Save')?.click()
+      for (let i = 0; i < 5; i++) await settled(view)
+    }
+    const comments = (b: Board) => (b.runs() as Run[]).map((run) => [run.instanceId, run.executionComment])
+    /** The other device had the run with the comment `had`, not the one saved here since. */
+    const saveElsewhere = (b: Board, had: Run, text: string) => {
+      b.app.wait(1)
+      const log = read<{ taskExecutions: Record<string, unknown[]>; meta: { revision: number } }>(b, TIMES)
+      const changed = { ...had, executionComment: text, recordedAt: new Date().toISOString(), deviceId: 'other', entryId: 'other:1' }
+      log.taskExecutions[b.app.today][0] = changed
+      log.meta.revision += 1
+      b.app.vault.put('TaskChute/Log/inbox/other/2026-12.jsonl', `${JSON.stringify({
+        schemaVersion: 1, op: 'upsert', entryId: 'other:1', deviceId: 'other', monthKey: '2026-12', dateKey: b.app.today,
+        recordedAt: changed.recordedAt, payload: changed,
+      })}\n`)
+      b.app.vault.put(TIMES, JSON.stringify(log))
+    }
+
+    test.each(owners)('it is of the run of the note with the ID %s, not of the note with the ID %s that takes the name', async (mine, other) => {
+      const b = await board({ before: (app) => app.vault.put(PATH, noteText(mine)) })
+      const view = await b.start()
+      // The note has its ID by now.
+      await b.reload(view)
+      await b.stop(view)
+      await comment(b, view, b.id, 'Before')
+      const [had] = b.runs()
+      await comment(b, view, b.id, 'Went well')
+      saveElsewhere(b, had, 'Took too long')
+      expect((await dialog(view, b.id)).value).toBe('Took too long')
+
+      const id = had.taskId
+      expect(id).toEqual(mine ?? expect.any(String))
+      b.replace(other)
+      await b.reload(view)
+      expect(find(view, b.id, 'done').task.file).toBeNull()
+      expect((await dialog(view, b.id)).value).toBe('Took too long')
+      await comment(b, view, b.id, 'Split it')
+      const next = view.taskInstances.find((row) => row.state === 'idle')
+      if (!next) throw new Error('No row of the other note')
+      await view.startInstance(next)
+      await settled(view)
+      await b.reload(view)
+      await b.stop(view)
+      await comment(b, view, next.instanceId, 'Of the other note')
+      const both = [[b.id, 'Split it'], [next.instanceId, 'Of the other note']]
+      expect(comments(b)).toEqual(both)
+      expect(b.runs()[0].taskId).toBe(id)
+
+      b.app.closeViews()
+      const again = await b.app.openView()
+      await settled(again)
+      expect((await dialog(again, b.id)).value).toBe('Split it')
+      expect((await dialog(again, next.instanceId)).value).toBe('Of the other note')
+      expect(comments(b)).toEqual(both)
     })
   })
 })
