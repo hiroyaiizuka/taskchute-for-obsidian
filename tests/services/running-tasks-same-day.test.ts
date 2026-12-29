@@ -1,4 +1,4 @@
-import { Notice } from 'obsidian'
+import { Notice, type WorkspaceLeaf } from 'obsidian'
 import { InvalidRunningTasksDataError, RunningTasksService, timerSelector, type RunningTaskRecord } from '@/features/core/services/RunningTasksService'
 import { ExecutionService } from '@/features/core/services/ExecutionService'
 import { TaskExecutionService, calculateCrossDayDuration, type TaskExecutionHost } from '@/features/core/services/TaskExecutionService'
@@ -752,5 +752,59 @@ test.each(['added ID', 'reused path', 'ambiguous', 'replaced', 'stale'])(
     expect(host.saveTaskOrders).not.toHaveBeenCalled()
     await new ExecutionLogService(plugin).ensureReconciled()
     expect(await monthly()).toEqual([expect.objectContaining({ instanceId: 'A', startTime: '09:01:00', stopTime: '09:05:00' })])
+  },
+)
+
+test.each(['added ID', 'reused path', 'reset', 'resumed', 'other edit', 'same time restart'])(
+  'only a confirmed edit on the restored timer changes the start it can stop (%s)', async mode => {
+    const { plugin, adapter, open, records, monthly, seedNote } = vault()
+    Object.assign(plugin.pathManager, {
+      peekGroupFolderPath: () => 'LOGS',
+      requireGroupFolderPath: async () => 'LOGS',
+    })
+    seedNote(renamed, 'tc-new')
+    const saved = { ...legacy, taskPath: renamed, instanceId: 'A', taskId: mode === 'reused path' ? 'tc-old' : undefined }
+    await adapter.write(path, JSON.stringify([saved, yesterday]))
+    const { host, row, execution } = await open(renamed)
+    const view = new TaskChuteView({ containerEl: document.createElement('div') } as unknown as WorkspaceLeaf, plugin)
+    Object.assign(view, host, { taskExecutionService: execution, currentDate: at(0) })
+    const selected = row('A')
+    const stop = () => view['createTaskListRendererHost']().stopInstance(selected)
+    const times = view.taskTimeController
+    jest.setSystemTime(at(5))
+    if (mode === 'reset') {
+      expect(await times.resetTaskToIdle(selected)).toBe(true)
+      await times.restoreTimer(selected, at(2))
+    }
+    if (mode === 'resumed') {
+      await stop()
+      await new ExecutionLogService(plugin).ensureReconciled()
+      jest.setSystemTime(at(6))
+      await times.resumeDone(selected)
+      await new ExecutionLogService(plugin).ensureReconciled()
+    }
+    await times['updateRunningInstanceStartTime'](selected, '09:03')
+    expect(records()).toContainEqual(expect.objectContaining({ instanceId: 'A', startTime: at(3).toISOString() }))
+    if (mode === 'same time restart' || mode === 'other edit') {
+      const peer = await open(renamed)
+      const active = peer.row('A')
+      if (mode === 'same time restart') {
+        expect(await peer.runningTasksService.deleteByInstanceOrPathStrict(timerSelector(active, day))).toBe(1)
+        await peer.runningTasksService.save([active], day, 'start')
+      } else {
+        await peer.runningTasksService.updateTimer(active, day, { startTime: at(4).toISOString(), slotKey: active.slotKey })
+      }
+      const before = records()
+      await stop()
+      expect(records()).toEqual(before)
+      expect(await monthly()).toEqual([])
+      return
+    }
+    jest.setSystemTime(at(7))
+    await stop()
+    expect(records()).toEqual([yesterday])
+    await new ExecutionLogService(plugin).ensureReconciled()
+    expect(await monthly()).toEqual([expect.objectContaining({ instanceId: 'A', startTime: '09:03:00', stopTime: '09:07:00' })])
+    expect(host.saveTaskOrders).not.toHaveBeenCalled()
   },
 )

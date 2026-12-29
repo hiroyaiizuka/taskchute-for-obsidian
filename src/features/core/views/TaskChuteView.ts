@@ -502,7 +502,7 @@ export class TaskChuteView
       renderTaskList: () => this.renderTaskList(),
       reloadTasksAndRestore: (options) => this.reloadTasksAndRestore(options),
       getInstanceDisplayTitle: (inst) => this.getInstanceDisplayTitle(inst),
-      persistSlotAssignment: (inst) => this.persistSlotAssignment(inst),
+      persistSlotAssignment: (inst) => { if (!isDetachedTimer(inst)) this.persistSlotAssignment(inst) },
       executionLogService: this.executionLogService,
       calculateCrossDayDuration: (start, stop) =>
         this.calculateCrossDayDuration(start, stop),
@@ -522,8 +522,9 @@ export class TaskChuteView
         this.taskMutationService.syncDuplicateSlotWithScheduledTime(inst, params),
       saveScheduledTime: (inst, scheduledTime) =>
         this.updateTaskScheduledTime(inst, scheduledTime),
-      captureAiStop: (inst) => this.captureAiStop(inst),
+      captureAiStop: (inst) => isDetachedTimer(inst) ? () => Promise.resolve() : this.captureAiStop(inst),
       onInstanceResetToIdle: async (inst, { wasRunning, previousState }) => {
+        if (isDetachedTimer(inst)) return
         if (wasRunning) {
           await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst)
         }
@@ -533,6 +534,7 @@ export class TaskChuteView
         }
       },
       onInstanceStopped: async (inst) => {
+        if (isDetachedTimer(inst)) return
         await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst)
         await this.aiTaskLinkSync.afterStopped(inst)
       },
@@ -544,6 +546,7 @@ export class TaskChuteView
           !(await this.isRunOfEarlierDay(run)) || this.endEarlierChat(inst, run, 'manual')
       },
       onInstanceStarted: async (inst) => {
+        if (isDetachedTimer(inst)) return
         this.maybeStartAiRunForInstance(inst)
         await this.aiTaskObsidianLinkCoordinator.handleSourceStarted(inst)
         await this.aiTaskLinkSync.afterStarted(inst)
@@ -3664,6 +3667,12 @@ export class TaskChuteView
   // ===========================================
 
   async startInstance(inst: TaskInstance): Promise<void> {
+    if (isDetachedTimer(inst)) {
+      if (inst.state === 'idle' && this.isDisplayedTimer(inst) && inst.date === this.formatDateKey(new Date())) {
+        await this.taskExecutionService.startInstance(inst)
+      }
+      return
+    }
     if (this.reopenSessionTask(inst)) return
     // A start mirrored from a linked AI routine (AiTaskLinkSync) is not the
     // user's own start, so it does not run the task's actions (LEV-338).
@@ -4097,11 +4106,14 @@ export class TaskChuteView
     }
   }
 
+  private isDisplayedTimer(inst: TaskInstance): boolean {
+    return !this.isClosingOrClosed && this.taskInstances.includes(inst) && inst.date === this.getCurrentDateString()
+  }
+
   private async stopDisplayedRow(inst: TaskInstance, stopTime?: Date): Promise<void> {
     if (!isDetachedTimer(inst)) return this.stopInstance(inst, stopTime)
     // This stop belongs to the displayed timer only, including a manually entered end.
-    await this.taskExecutionService.stopInstance(inst, stopTime, () =>
-      !this.isClosingOrClosed && this.taskInstances.includes(inst) && inst.date === this.getCurrentDateString())
+    await this.taskExecutionService.stopInstance(inst, stopTime, () => this.isDisplayedTimer(inst))
   }
 
   async stopInstance(inst: TaskInstance, stopTime?: Date): Promise<void> {
@@ -4192,16 +4204,23 @@ export class TaskChuteView
   async saveRunningTasksState(started?: TaskInstance, previous?: TaskInstance): Promise<void> {
     if (previous) {
       const board = previous.date ?? this.getCurrentDateString()
+      const detached = isDetachedTimer(previous)
+      if (detached && !this.isDisplayedTimer(previous)) {
+        throw new Error('Timer row is no longer displayed')
+      }
       if (previous.state === 'running') {
         if (started?.state === 'running') {
           await this.runningTasksService.updateTimer(previous, board, {
             startTime: started.startTime?.toISOString(), slotKey: started.slotKey,
           })
-        } else if (!await this.removeRunningTaskRecord(timerSelector(previous, board))) {
-          throw new Error('Timer changed before reset')
+        } else {
+          const selector = timerSelector(previous, board)
+          if (detached) selector.resetRow = previous
+          if (!await this.removeRunningTaskRecord(selector)) throw new Error('Timer changed before reset')
         }
       } else if (started?.state === 'running') {
-        await this.runningTasksService.save([started], board, 'start')
+        if (detached) await this.runningTasksService.save([started], board, 'start', previous)
+        else await this.runningTasksService.save([started], board, 'start')
       }
       return
     }

@@ -36,6 +36,7 @@ export interface RunningTaskDeletion {
   taskPath?: string
   taskId?: string
   stoppedTimer?: { date: string; startMs: number }
+  resetRow?: TaskInstance
   /** Refuse to hide a row that still owns a different live timer. */
   rejectChanged?: boolean
   stop?: {
@@ -100,10 +101,18 @@ function selectTimer(records: RunningTaskRecord[], options: RunningTaskDeletion)
   return matches.length === 1 ? matches[0] : undefined
 }
 
+// Two views may see the same timer. A new start can reuse even its exact time.
+// Keep an identity only for detached rows, until their timer is removed.
+const restoredTimers = new WeakMap<object, Map<string, object>>()
+const timerKey = (base: string, row: RunningTaskRecord) =>
+  JSON.stringify([base, row.date, row.instanceId ?? [row.taskPath, row.startTime]])
+
 // A restored timer may predate task IDs. Its source identifies the timer only,
 // never a note to edit or delete.
 const timerSources = new WeakMap<TaskInstance, {
   detached: boolean
+  savedStart: (row: RunningTaskRecord) => void
+  sameLocation: (path: string) => boolean
   matches: (base: string, row: RunningTaskRecord) => boolean
 }>()
 
@@ -221,21 +230,40 @@ export class RunningTasksService {
     if (!base || !folder) return
     const adapter = vault.adapter
     return (inst: TaskInstance, record: RunningTaskRecord, restored = false) => {
+      const previous = restored ? undefined : timerSources.get(inst)
       const occupant = restored && vault.getAbstractFileByPath(record.taskPath)
       // Show the saved timer itself when its path now leads to an unverified note.
-      const detached = occupant instanceof TFile &&
-        (record.taskId !== inst.task.taskId || (!!record.taskId && !inst.task.file))
-      if (detached) inst.task = taskFromRunningRecord(record)
+      const detached = previous?.detached || (occupant instanceof TFile &&
+        (record.taskId !== inst.task.taskId || (!!record.taskId && !inst.task.file)))
+      if (detached && restored) inst.task = taskFromRunningRecord(record)
       const file = inst.task.file
+      let key = timerKey(base, record)
+      const token = restoredTimers.get(adapter)?.get(key) ?? {}
+      if (detached) {
+        if (!restoredTimers.has(adapter)) restoredTimers.set(adapter, new Map())
+        restoredTimers.get(adapter)?.set(key, token)
+      }
+      let start = record.startTime
+      const sameLocation = previous?.detached ? previous.sameLocation : (path: string) =>
+        path === base && paths === this.plugin.pathManager &&
+        vault === this.plugin.app.vault && vault.adapter === adapter && vault.getAbstractFileByPath(base) === folder &&
+        file === inst.task.file && (!detached || (vault.getAbstractFileByPath(record.taskPath) === occupant &&
+          inst.task.path === record.taskPath && inst.task.taskId === record.taskId))
       timerSources.set(inst, {
-        detached,
-        matches: (path, row) => path === base && paths === this.plugin.pathManager &&
-          vault === this.plugin.app.vault && vault.adapter === adapter && vault.getAbstractFileByPath(base) === folder &&
-          file === inst.task.file && row.instanceId === record.instanceId && row.taskId === record.taskId &&
+        detached, sameLocation,
+        savedStart: row => {
+          if (!detached) return
+          // Legacy rows without an instance ID can share a path at different times.
+          restoredTimers.get(adapter)?.delete(key)
+          key = timerKey(base, row)
+          restoredTimers.get(adapter)?.set(key, token)
+          start = row.startTime
+        },
+        matches: (path, row) => sameLocation(path) && row.instanceId === record.instanceId && row.taskId === record.taskId &&
           (row.taskId !== undefined || row.taskPath === record.taskPath) &&
-          (!detached || (vault.getAbstractFileByPath(record.taskPath) === occupant &&
+          (!detached || (restoredTimers.get(adapter)?.get(key) === token &&
             row.taskPath === record.taskPath && row.taskTitle === record.taskTitle &&
-            row.date === record.date && row.startTime === record.startTime)),
+            row.date === record.date && row.startTime === start)),
       })
     }
   }
@@ -244,6 +272,7 @@ export class RunningTasksService {
     runningInstances: TaskInstance[],
     viewDateString?: string,
     mode: 'replace-day' | 'upsert' | 'start' = 'replace-day',
+    resumedRow?: TaskInstance,
   ): Promise<void> {
     const records: RunningTaskRecord[] = runningInstances.map((inst) => {
       const base = inst.startTime ? new Date(inst.startTime) : new Date();
@@ -288,6 +317,12 @@ export class RunningTasksService {
         existing = parseTimers(await adapter.read(dataPath))
       }
 
+      const original = resumedRow ?? runningInstances[0]
+      if (mode === 'start' && original && isDetachedTimer(original) &&
+          (!remember || !timerSources.get(original)?.sameLocation(logDataPath) ||
+            original.task !== runningInstances[0].task || original.instanceId !== records[0].instanceId)) {
+        throw new TimerChangedError('Timer changed before restart')
+      }
       if (mode === 'start' && existing.some(entry => this.isRunningTaskRecord(entry) &&
         records.some(next => next.date === entry.date && next.instanceId === entry.instanceId))) {
         throw new TimerChangedError('Timer already running on this board')
@@ -304,8 +339,12 @@ export class RunningTasksService {
 
       if (mode === 'replace-day') await adapter.write(dataPath, JSON.stringify(merged, null, 2))
       else await this.writeAndConfirm(dataPath, merged, records.length === 1 ? records[0] : undefined)
+      if (mode === 'start') runningInstances.forEach((inst, i) => {
+        restoredTimers.get(adapter)?.delete(timerKey(logDataPath, records[i]))
+        // The time editor saves a copy, then updates the displayed object in place.
+        remember?.(resumedRow ?? inst, records[i])
+      })
     }))
-    if (remember) runningInstances.forEach((inst, i) => remember(inst, records[i]))
   }
 
   private async writeAndConfirm(path: string, entries: unknown[], started?: RunningTaskRecord): Promise<void> {
@@ -349,11 +388,21 @@ export class RunningTasksService {
     const adapter = this.plugin.app.vault.adapter
     await this.trackSave(() => serializeRunningTaskMutation(adapter, path, async () => {
       const entries = parseTimers(await adapter.read(path))
-      const target = selectTimer(entries.filter((entry): entry is RunningTaskRecord => this.isRunningTaskRecord(entry)), selector)
+      const records = entries.filter((entry): entry is RunningTaskRecord => this.isRunningTaskRecord(entry))
+      const target = selectTimer(records, selector)
+      const source = timerSources.get(inst)
       if (!target) throw new TimerChangedError('Timer changed before update')
+      if (source?.detached) {
+        const conflict = records.some(r => r !== target && r.date === target.date && (
+          r.instanceId === inst.instanceId ||
+          (!target.instanceId && !r.instanceId && r.taskPath === target.taskPath && r.startTime === changes.startTime)
+        ))
+        if (conflict || !source.matches(logDataPath, target)) throw new TimerChangedError('Timer changed before update')
+      }
       target.slotKey = changes.slotKey
       if (changes.startTime) target.startTime = changes.startTime
       await this.writeAndConfirm(path, entries)
+      if (changes.startTime) source?.savedStart(target)
     }))
   }
 
@@ -537,6 +586,8 @@ export class RunningTasksService {
           )) throw new Error('Timer changed before row deletion')
           return 0
         }
+        if (options.resetRow && (!timerSources.get(options.resetRow)?.matches(logDataPath, target) ||
+          records.some(r => r !== target && r.date === target.date && r.instanceId === instanceId))) return 0
         if (options.stop) {
           const { instance, prepare, current } = options.stop
           const source = timerSources.get(instance)
@@ -583,8 +634,9 @@ export class RunningTasksService {
         count = await remove(true)
       }
       // Keep a later start behind this append. An append failure must never retry deletion.
+      if (count === 1 && attempted) restoredTimers.get(adapter)?.delete(timerKey(logDataPath, attempted))
       if (count === 1 && options.stop) {
-        timerSources.delete(options.stop.instance)
+        if (!isDetachedTimer(options.stop.instance)) timerSources.delete(options.stop.instance)
         await options.stop.finish()
       }
       return count
