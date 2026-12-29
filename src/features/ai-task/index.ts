@@ -16,6 +16,7 @@ import { memoryLearner } from '@/features/project/learned/projectMemoryOf'
 import { Platform, type App } from 'obsidian'
 import type { PathManagerLike, PluginLogFn, TaskChutePluginLike, TaskChuteSettings } from '@/types'
 import { evaluateAiTaskAvailability } from './availability'
+import { listFilesInFolder } from '@/utils/vaultFiles'
 import { joinVaultPath } from '@/utils/vaultPath'
 import { resolveAcpLaunch } from './acp/acpAgents'
 import { checkAcpSetup, signInToAgent, type AcpSetupDeps } from './acp/acpSetup'
@@ -443,6 +444,7 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
     getRunMode: (): AiRunMode => 'chat',
     isOwnedByTaskNote: (owner, taskPath) =>
       isOwnedByTaskNote(plugin.app, plugin.pathManager.getTaskFolderPath(), owner, taskPath),
+    listTaskNotes: () => listFilesInFolder(plugin.app, plugin.pathManager.getTaskFolderPath(), { markdownOnly: true }),
     // A folder (or trust) this device has not approved never spawns (LEV-390).
     isWorkingFolderAllowed: (run) => folderConsentNeeded(localStorageApp, run) === null,
     sessionState,

@@ -25,10 +25,11 @@ async function card(same=false){
     const view={host:{app,manager:()=>m,settings:()=>({aiTaskEnabledHosts:[host]})},
       get chatTab(){return current},get paneTabs(){return [current]}}
     Object.assign(app.vault,{getAbstractFileByPath:(p:string)=>p===path?file:null,
-      getMarkdownFiles:()=>duplicate?[file,taskFile('other.md')]:[file],adapter:{getBasePath:()=>base},
+      adapter:{getBasePath:()=>base},
       cachedRead:async()=>'## Prompt\nfirst75'})
     Object.assign(app,{workspace:{getLeavesOfType:()=>[{view}]}})
     Object.assign(app.metadataCache,{getFileCache:()=>({frontmatter:config})})
+    w.deps.listTaskNotes=()=>duplicate?[file,taskFile('other.md')]:[file]
     w.deps.chatThreads=new ChatThreadStore(d.storage())
     w.deps.chatOriginProvider={getOrigin:()=>({project}),getInstructions:async()=>{throw Error('duplicate instructions')}}
     w.deps.chat!.createConversation=options=>fakeConversation({...options,createClient:undefined,gateway:{spawnProcess:()=>{

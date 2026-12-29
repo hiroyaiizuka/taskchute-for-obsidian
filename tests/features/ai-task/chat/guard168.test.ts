@@ -82,12 +82,12 @@ async function setup(task = false) {
   let duplicate = false
   Object.assign(base.app.vault, {
     getAbstractFileByPath: (p:string) => p === path ? file : null,
-    getMarkdownFiles: () => duplicate ? [file,taskFile('Copy.md')] : [file],
   })
   Object.assign(base.app.metadataCache, {getFileCache: () => ready ? {frontmatter:device.frontmatter.get(path)} : null})
   const open = (missingVault = false) => {
     const deps:AiTaskManagerDeps = {...base,chat:{...base.chat!},sessionState:new AiRunSessionStateStore(storage),
       sessionHistory:new AgentSessionHistory(memory.fs,new Map([['claude',claudeSessions]]),new SessionArchiveStore({}))}
+    deps.listTaskNotes = () => duplicate ? [file,taskFile('Copy.md')] : [file]
     const threads = deps.chatThreads = new ChatThreadStore(storage)
     deps.chatOriginProvider = { getOrigin: () => ({ project }), getInstructions: async () => null }
     deps.recordChat = (chat, thread) => {

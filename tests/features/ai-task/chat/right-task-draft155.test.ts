@@ -87,12 +87,13 @@ test.each(['unknown', 'none'])('issued unmarked rows stay private while the draf
   mockTaskSource = deps => {
     const app=w['app']
     Object.assign(app.vault,deps.app.vault,{
-      getMarkdownFiles:()=>[file], getAbstractFileByPath:(path:string)=>path===taskPath?file:null,
+      getAbstractFileByPath:(path:string)=>path===taskPath?file:null,
       getFileByPath:(path:string)=>path===taskPath?file:null,
       cachedRead:async()=> '## Prompt\nfirst72',
     })
     Object.assign(app.metadataCache,{getFileCache:(f:TFile)=>f===file?{frontmatter:{taskId,ai_task:true,ai_task_host:'claude'}}:null})
     Object.assign(deps,{app})
+    deps.listTaskNotes=()=>[file]
     deps.chatOriginProvider!.getOrigin=()=>({project})
   }
   const configure=(m:NonNullable<World['manager']>)=>{

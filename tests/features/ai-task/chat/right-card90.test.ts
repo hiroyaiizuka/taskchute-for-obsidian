@@ -74,13 +74,13 @@ async function exercise(stage:Stage){
     const deps=m['deps']
     const app=w['app']
     Object.assign(app.vault,deps.app.vault,{
-      getMarkdownFiles:()=>[file],
       getAbstractFileByPath:(path:string)=>path===taskPath?file:null,
       getFileByPath:(path:string)=>path===taskPath?file:null,
       cachedRead:async()=> '## Prompt\nfirst72',
     })
     Object.assign(app.metadataCache,{getFileCache:(f:TFile)=>f===file?{frontmatter:{taskId,ai_task:true,ai_task_host:'claude'}}:null})
     Object.assign(deps,{app})
+    deps.listTaskNotes=()=>[file]
     deps.chatOriginProvider!.getOrigin=()=>({project})
     deps.chat!.createConversation=opts=>new ChatConversation({
       ...opts,clientVersion:'1.0.0',resolveLaunch:async()=>({command:'test',args:[],env:{}}),

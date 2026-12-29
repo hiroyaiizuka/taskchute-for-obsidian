@@ -35,7 +35,6 @@ const pane = (): Pane => w.pane!
 function withTask(deps: AiTaskManagerDeps): void {
   const app = w['app']
   Object.assign(app.vault, deps.app.vault, {
-    getMarkdownFiles: () => [file],
     getAbstractFileByPath: (path: string) => (path === TASK ? file : null),
     getFileByPath: (path: string) => (path === TASK ? file : null),
     cachedRead: () => Promise.resolve('## Prompt\nDo it'),
@@ -44,6 +43,7 @@ function withTask(deps: AiTaskManagerDeps): void {
     getFileCache: (each: TFile) => (each === file ? { frontmatter: { taskId: TASK_ID, ai_task: true, ai_task_host: 'claude' } } : null),
   })
   Object.assign(deps, { app })
+  deps.listTaskNotes = () => [file]
   deps.chatOriginProvider!.getOrigin = () => ({ project: 'Projects/Course.md' })
 }
 

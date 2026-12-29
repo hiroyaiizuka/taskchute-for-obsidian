@@ -313,7 +313,7 @@ export interface AiTaskManagerDeps {
       cachedRead(file: TFile): Promise<string>
       adapter?: unknown
       getAbstractFileByPath?(path: string): unknown
-    } & Partial<Pick<Vault, 'on' | 'offref' | 'getMarkdownFiles'>>
+    } & Partial<Pick<Vault, 'on' | 'offref'>>
     workspace?: Pick<App['workspace'], 'getLeavesOfType'>
     metadataCache: {
       getFileCache(file: TFile): AiTaskFileCacheLike | null | undefined
@@ -321,6 +321,8 @@ export interface AiTaskManagerDeps {
   }
   /** See isOwnedByTaskNote. Without it a renamed note no longer reaches its AI. */
   isOwnedByTaskNote?(owner: TaskRunOwner, taskPath: string): boolean
+  /** The notes of the task folder. Without it no message can be tied to the note of a task. */
+  listTaskNotes?(): readonly TFile[]
   dispatchers: Record<AiTaskHost, AiDispatcher>
   binaryLocator: {
     resolve(
@@ -1491,6 +1493,11 @@ export class AiTaskManager {
   // copied frontmatter alone cannot authenticate a new file after restart.
   private static readonly cardOwners = new WeakMap<TFile, Map<string, string>>()
 
+  /** Whether no other note of the task folder has this id. A copy elsewhere is told apart by the file itself (cardOwners). */
+  private isOnlyTaskNote(file: TFile, taskId: string): boolean {
+    return this.deps.listTaskNotes?.().every(note => note === file || this.readTaskId(note) !== taskId) === true
+  }
+
   private cardFile(owner: Owner, original?: TFile): TFile | undefined {
     const {taskPath, taskId, host, project, tabId} = owner
     const base = this.getVaultBasePath()
@@ -1504,8 +1511,7 @@ export class AiTaskManager {
         this.deps.isWorkingFolderAllowed?.({cwd:base,cwdIsVault:true,trust:false}) === false ||
         this.readTaskId(file) !== taskId || this.chatOriginOf(file, meta).project !== project ||
         this.isHeldByAnotherNote({taskPath, taskId})) return
-    const matches = vault.getMarkdownFiles?.().filter(f => this.readTaskId(f) === taskId)
-    if (matches?.length !== 1 || matches[0] !== file) return
+    if (!this.isOnlyTaskNote(file, taskId)) return
     const known = AiTaskManager.cardOwners.get(file)
     if (original) {
       const entries = known ?? new Map<string,string>()
@@ -2540,8 +2546,7 @@ export class AiTaskManager {
             this.deps.isWorkingFolderAllowed?.({cwd:place.cwd,cwdIsVault:place.cwd === place.folder,trust:false}) === false ||
             this.isHeldByAnotherNote({taskPath:owner.taskPath,taskId:owner.taskId}) ||
             AiTaskManager.cardOwners.get(file)?.get(owner.runId) !== this.issuedCardKey(owner, card, place)) return false
-        const sameId = this.deps.app.vault.getMarkdownFiles?.().filter(f => this.readTaskId(f) === owner.taskId)
-        if (sameId?.length !== 1 || sameId[0] !== file) return false
+        if (!this.isOnlyTaskNote(file, owner.taskId)) return false
       }
       const origin = this.chatOriginOf(file, meta)
       if (origin.project !== owner.project || origin.bot !== owner.bot) return false

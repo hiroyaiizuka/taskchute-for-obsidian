@@ -108,7 +108,7 @@ async function exercise(stage:Stage) {
   mockTaskSource = deps => {
     const app=w['app']
     Object.assign(app.vault,deps.app.vault,{
-      getMarkdownFiles:()=>available?[file,course]:[course], getAbstractFileByPath:lookup,
+      getAbstractFileByPath:lookup,
       getFileByPath:lookup,
       cachedRead:async()=> '## Prompt\nfirst72',
     })
@@ -117,6 +117,7 @@ async function exercise(stage:Stage) {
       project_path:project,ai_task:true,ai_task_host:'claude',
     }}:null})
     Object.assign(deps,{app})
+    deps.listTaskNotes=()=>available?[file]:[]
     deps.chatOriginProvider!.getOrigin=(task,meta)=>({project:resolveTaskProjectFile(app,task.path,meta)?.path})
   }
   const configure=(m:NonNullable<World['manager']>)=>{
