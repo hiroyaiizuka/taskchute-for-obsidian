@@ -87,7 +87,7 @@ class Run {
     const asked = world.waits[0]?.during
     const askedLast = world.waits[world.waits.length - 1]?.during
     this.before()
-    const firstWrite = name === 'write' && world.pane ? this.firstWriteIn(world.pane) : undefined
+    const firstInput = (name === 'write' || name === 'send') && world.pane ? this.firstInputIn(world.pane) : undefined
     const done = act(name, world)
     if (!done) return false
     // What comes late was asked for by an earlier action.
@@ -95,7 +95,7 @@ class Run {
     if (name === 'on') await world.turnOn()
     if (['open', 'reload', 'pane:2'].includes(name)) this.redrawn = name
     await world.settle()
-    if (done.wrote !== undefined) firstWrite?.(done.wrote)
+    firstInput?.(done)
     this.follow(done, name)
     if (step.startsWith('!')) {
       this.look(false)
@@ -457,9 +457,9 @@ class Run {
     return what === 'terminal' ? pane.showsTerminal : (pane.shown !== '' && this.isEmptyChat(pane.shown)) || this.wantedBy.get(pane) === 'bot'
   }
 
-  /** 6: a local id belongs to one pane only. The first input replaces it with
-   * the run that started for that input, even before the first send. */
-  private firstWriteIn(pane: Pane): ((word: string) => void) | undefined {
+  /** 5 and 6: the first input can be Enter on a draft carried over to another AI.
+   * Bind only the drafts in this pane, even if a second pane has the same local id. */
+  private firstInputIn(pane: Pane): ((done: Done) => void) | undefined {
     const { world } = this
     const { manager } = world
     const wanted = this.wanted.get(pane)
@@ -467,24 +467,33 @@ class Run {
     if (!manager || !input || !wanted || !('tab' in wanted) || wanted.tab !== pane.shown) return
     const host = /^new:([^:]+):\d+$/u.exec(wanted.tab)?.[1]
     if (!host) return
+    if (this.wantedBy.get(pane) === 'new:codex' && host !== 'codex') return
     const tabs = pane.tabs
     const index = tabs.findIndex(({ id }) => id === wanted.tab)
     if (index < 0) return
     const bot = pane.isMiddle || input.placeholder === 'Talk to the bot' ? BOT : undefined
     const project = tabs[index].name.startsWith('Course › ') ? COURSE : undefined
     const text = input.value
+    const drafts = this.drafts.filter((draft) => draft.pane === pane && draft.tab === wanted.tab && !draft.isGone && text.includes(draft.word))
     const runs = new Set(manager.getRuns().map(({ id }) => id))
     const started = world.processes.length
-    return (word) => {
+    const received = world.processes.map((agent) => ({ agent, count: agent.sent.length }))
+    return ({ wrote, sent }) => {
       const fresh = manager.getRuns().filter(({ id }) => !runs.has(id))
       const [run] = fresh
       const agent = world.processes[started]
       if (fresh.length !== 1 || run.mode !== 'chat' || run.host !== host || run.origin?.bot !== bot || run.origin?.project !== project) return
-      if (world.processes.length !== started + 1 || !agent.isNew || !agent.isAlive || agent.host !== host || agent.sent.length > 0) return
-      if (!agent.session || manager.getConversation(run.id)?.sessionId !== agent.session.id) return
+      if (world.processes.length !== started + 1 || !agent.isNew || !agent.isAlive || agent.host !== host) return
+      const session = agent.session?.id
+      if (!session || manager.getConversation(run.id)?.sessionId !== session) return
       const after = pane.tabs
-      if (pane.shown !== run.id || pane.input !== input || input.value !== text + word) return
+      if (world.pane !== pane || pane.shown !== run.id || pane.input !== input) return
       if (after.length !== tabs.length || after.some(({ id }, i) => id !== (i === index ? run.id : tabs[i].id))) return
+      if (sent) {
+        if (input.value || agent.sent.length !== 1 || agent.messages[0] !== text) return
+        if (received.some(({ agent: old, count }) => old.sent.length !== count || old.session?.id === session)) return
+      } else if (wrote === undefined || input.value !== text + wrote || agent.sent.length > 0) return
+      for (const draft of drafts) draft.tab = run.id
       this.wanted.set(pane, { tab: run.id })
     }
   }

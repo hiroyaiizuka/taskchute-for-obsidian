@@ -14,6 +14,7 @@
 import { ACTIONS, nameOf, type Step } from './chatTabs/chatTabsActions'
 import { everyOrder, orderOf, shortest } from './chatTabs/chatTabsOrders'
 import { run } from './chatTabs/chatTabsRules'
+import { AgentProcess } from './chatTabs/chatTabsWorld'
 
 jest.mock('obsidian', () =>
   jest.requireActual<typeof import('./chatTabs/fakeObsidian')>('./chatTabs/fakeObsidian').fakeObsidian(jest.requireActual('obsidian')),
@@ -81,7 +82,8 @@ const KEPT: readonly (readonly Step[])[] = [
   ['files', 'middle', 'past', 'past:first', 'write', 'send', 'pane:other', 'reload', 'row:live', 'write', 'send', 'pane:other', 'write', 'send'],
   // The chat that is to come on screen ends before it does: what is being written stays where it is.
   ['new', 'write', '~new:course', 'middle', 'new', 'disk'],
-  ['middle', 'new', 'pane:other', 'bot', 'new:codex', 'pane:other', 'past', 'past:first', 'tab:0', 'write', '~new:codex', '~tab:1', 'pane:other', 'new:course', 'disk', 'disk'],
+  // Start both right-hand chats with input. The second ends the first while its instructions and the past chat are still pending.
+  ['middle', 'new', 'pane:other', 'bot', 'new:codex', 'write', 'pane:other', 'past', 'past:first', 'tab:0', 'write', '~new:codex', '~tab:1', 'pane:other', 'new:course', 'write', 'disk', 'disk'],
 ]
 
 const env = (name: string, otherwise: number): number => Number(process.env[`CHAT_TABS_${name}`] ?? otherwise)
@@ -175,6 +177,83 @@ if (isAll && known.size > 0) {
 })
 
 if (isAll) {
+  const seed288: Step[] = ['pane:other', '~now:twice', 'reload', 'write', 'make', 'enter', 'new', 'new:codex', 'send', 'disk', '~now', '~now:twice']
+  const switchAndSend: Step[] = ['write', 'new:codex', 'send']
+  const twoPanes: Step[] = ['write', 'new:codex', 'pane:2', 'pane:other', 'send']
+  test.each<{ steps: Step[]; pressed: Step[] }>([
+    { steps: seed288, pressed: ['reload', 'write', 'new', 'new:codex', 'send'] },
+    { steps: switchAndSend, pressed: switchAndSend },
+    { steps: twoPanes, pressed: twoPanes },
+  ])('the first send belongs to the selected Codex tab: $steps', async ({ steps, pressed }) => {
+    const send = ACTIONS.send
+    let text = ''
+    const enter = jest.spyOn(ACTIONS, 'send').mockImplementationOnce((world, pane) => {
+      expect(pane.shown).toMatch(/^new:codex:\d+$/u)
+      expect(world.processes.map((agent) => agent.host)).toEqual(['claude'])
+      text = pane.input!.value
+      expect(text).not.toBe('')
+      return send(world, pane)
+    })
+    try {
+      const { did, broken } = await run(steps)
+      expect(did).toEqual(pressed)
+      expect(broken).toEqual([])
+      expect(enter).toHaveBeenCalledTimes(1)
+      const [[world]] = enter.mock.calls
+      expect(world.processes.map(({ host, sent }) => [host, sent])).toEqual([['claude', []], ['codex', [text]]])
+    } finally {
+      enter.mockRestore()
+    }
+  })
+
+  test.each(['another AI', 'twice', 'another pane', 'another tab'] as const)('first send detects delivery or display in error: %s', async (fault) => {
+    const steps: Step[] = fault === 'another pane' ? twoPanes : fault === 'another tab' ? ['row:a', 'new', ...switchAndSend] : switchAndSend
+    const send = ACTIONS.send
+    try {
+      jest.spyOn(ACTIONS, 'send').mockImplementationOnce((world, pane) => {
+        if (fault === 'another pane') {
+          const other = world.panes[0]
+          expect(other).not.toBe(pane)
+          expect(other.shown).toBe(pane.shown)
+          other.input!.value = pane.input!.value
+          pane.input!.value = ''
+          return send(world, other)
+        }
+        if (fault === 'another AI') {
+          const manager = world.manager!
+          const start = manager.startAgentSession.bind(manager)
+          jest.spyOn(manager, 'startAgentSession').mockImplementationOnce((options) => start({ ...options, host: 'claude' }))
+        }
+        if (fault === 'twice') {
+          const prompt = AgentProcess.prototype.prompt
+          jest.spyOn(AgentProcess.prototype, 'prompt').mockImplementationOnce(function (this: AgentProcess, blocks) {
+            void prompt.call(this, blocks)
+            return prompt.call(this, blocks)
+          })
+        }
+        const done = send(world, pane)
+        if (fault === 'another tab') {
+          const settle = world.settle.bind(world)
+          jest.spyOn(world, 'settle').mockImplementationOnce(async () => {
+            await settle()
+            const other = pane.tabs[0]
+            expect(other.id).not.toBe(pane.shown)
+            other.button!.click()
+            await settle()
+            expect(pane.shown).toBe(other.id)
+          })
+        }
+        return done
+      })
+      const { did, broken } = await run(steps)
+      expect(did).toEqual(steps)
+      const key = fault === 'twice' ? '5:sent twice' : fault === 'another tab' ? '6:send takes the screen' : '5:sent to another chat'
+      expect(broken).toContainEqual(expect.objectContaining({ key }))
+    } finally {
+      jest.restoreAllMocks()
+    }
+  })
+
   // Keep the shortest orders, then require both original tabs and the delayed answer to be reachable.
   const otherTab: Step[] = ['new:course', 'row:a', 'pane:2', 'new:codex']
   const lateOpen: Step[] = ['~new:course', 'pane:2', 'new']
