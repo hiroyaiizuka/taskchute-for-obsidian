@@ -1,5 +1,6 @@
 import { Notice, TFile, TFolder } from 'obsidian'
 import { ensureRequiredFolders, initializeServices } from '@/app/serviceFactory'
+import type { DayStatePersistenceService } from '@/services/DayStatePersistenceService'
 import { Obsidian } from '@tests/features/ai-task/renamedNoteHarness'
 import { flush } from '@tests/features/ai-task/aiRunTurnsHarness'
 
@@ -105,11 +106,15 @@ async function open(files: Files, minutesAfterStart = 0) {
   return { app, view, settle, read, close, current }
 }
 
-async function deleteBaseRow(session: Awaited<ReturnType<typeof open>>) {
+function openRowMenu(session: Awaited<ReturnType<typeof open>>, instanceId: string) {
   const row = Array.from(session.view.taskList.querySelectorAll<HTMLElement>('.task-item')).find(
-    e => e.dataset.instanceId === base,
+    e => e.dataset.instanceId === instanceId,
   )!
   row.querySelector<HTMLButtonElement>('.settings-task-button')!.click()
+}
+
+async function deleteRow(session: Awaited<ReturnType<typeof open>>, instanceId = base) {
+  openRowMenu(session, instanceId)
   document.querySelector<HTMLElement>('.task-settings-tooltip .delete-item')!.click()
   await session.settle()
   Array.from(document.querySelectorAll<HTMLButtonElement>('.modal-container button'))
@@ -182,7 +187,7 @@ test.each([
     [log, JSON.stringify({ taskExecutions: { [day]: [run] }, dailySummary: { [day]: summary } })],
   ])
   expect((await today.read()).dom).toHaveLength(2)
-  await deleteBaseRow(today)
+  await deleteRow(today)
   const removed = await today.read()
   expect(removed.dom).not.toContain(base)
   expect(removed.deleted).toEqual([
@@ -203,7 +208,7 @@ test.each([
     expect(restoredOnce.summary).toMatchObject({ ...summary, totalTasks: 2, completionRate: 0.5 })
 
     next.app.wait(1)
-    await deleteBaseRow(next)
+    await deleteRow(next)
     const redeleted = await next.read()
     const redeletedColdSession = await open(next.close(), reopenMinutes + 2)
     const redeletedCold = await redeletedColdSession.read()
@@ -350,5 +355,78 @@ test.each([
     expect(changed.summary).toMatchObject(summary)
   } else {
     cold.close()
+  }
+})
+
+test('Restore brings back the deleted task and keeps its deleted copy deleted', async () => {
+  const seed = new Obsidian()
+  seed.vault.note(path, { tags: ['task'], taskId: 'tc-B', target_date: day })
+  const session = await open([
+    [path, seed.vault.files.get(path)!.text],
+    [other, '{}'],
+    [log, JSON.stringify({ taskExecutions: {}, dailySummary: {} })],
+  ])
+  await session.read()
+  openRowMenu(session, base)
+  Array.from(document.querySelectorAll<HTMLElement>('.task-settings-tooltip .tooltip-item'))
+    .find(e => e.textContent?.includes('Duplicate'))!
+    .click()
+  await session.settle()
+  const withCopy = await session.read()
+  expect(withCopy.dom).toHaveLength(2)
+  const copy = withCopy.copies[0].instanceId
+  const staleState = session.app.vault.files.get(state)!.text
+
+  session.app.wait(1)
+  await deleteRow(session, copy)
+  await session.read()
+  session.app.wait(1)
+  await deleteRow(session)
+  const removed = await session.read()
+  expect(removed.dom).toEqual([])
+  expect(removed.note).toBeUndefined()
+  expect(removed.deleted).toEqual([
+    expect.objectContaining({ taskId: 'tc-B', instanceId: copy, deletionType: 'temporary' }),
+    expect.objectContaining({ taskId: 'tc-B', path, deletionType: 'permanent' }),
+  ])
+
+  session.app.wait(1)
+  session.view.taskCreationController.showAddTaskModal()
+  const modal = document.querySelector<HTMLElement>('.modal-container')!
+  const name = modal.querySelector<HTMLInputElement>('input.form-input')!
+  name.value = 'Work'
+  name.dispatchEvent(new Event('input', { bubbles: true }))
+  const banner = modal.querySelector<HTMLElement>('.task-restore-banner')!
+  expect(banner.classList.contains('hidden')).toBe(false)
+  banner.querySelector('button')!.click()
+  await session.settle()
+  expect(modal.isConnected).toBe(false)
+
+  const restored = await session.read()
+  const restoredState = session.app.vault.files.get(state)!.text
+  const reopenedSession = await open(session.close(), 4)
+  const reopened = await reopenedSession.read()
+  for (const result of [restored, reopened]) {
+    expect(result.dom).toEqual([base])
+    expect(result.copies).toEqual([])
+    const [copyDeletion, taskDeletion] = result.deleted
+    expect(taskDeletion?.restoredAt).toBeGreaterThan(taskDeletion?.deletedAt ?? 0)
+    expect(copyDeletion).toEqual(removed.deleted[0])
+  }
+
+  // A device that still lists the copy syncs its old day state, in either direction.
+  const files = reopenedSession.close()
+  for (const [mine, theirs] of [[restoredState, staleState], [staleState, restoredState]]) {
+    const device = await open(files.map(([p, text]) => [p, p === state ? mine : text]), 5)
+    await device.read()
+    device.app.vault.put(state, theirs)
+    device.view['scheduleExternalStateChangeProcessing'](
+      state,
+      device.app.plugin.dayStateService as DayStatePersistenceService,
+    )
+    await new Promise(resolve => setTimeout(resolve, 550))
+    await device.settle()
+    expect((await device.read()).dom).toEqual([base])
+    device.close()
   }
 })

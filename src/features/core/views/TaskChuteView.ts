@@ -2880,7 +2880,7 @@ export class TaskChuteView
           candidate.instanceId === entry.instanceId &&
           candidate.deletionType === 'temporary' &&
           (isDeletedEntry(candidate) || isLegacyDeletionEntry(candidate))
-        : this.isSameDeletedEntry(candidate, entry)
+        : candidate.deletionType === entry.deletionType && this.isSameDeletedEntry(candidate, entry)
     const restoreDeletedEntries = (entries: DeletedInstance[]) => {
       let matched = false
       const updated = entries.map((candidate) => {
