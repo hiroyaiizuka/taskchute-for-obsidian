@@ -2507,6 +2507,8 @@ export class AiTaskManager {
   private readonly resumedOrigins = new WeakMap<ChatConversation, { thread: ChatThread; file?: TFile }>()
   private readonly pendingClose = new Map<string, Recovery>()
   private readonly closedRuns = new Set<string>()
+  // Runs whose words could not be kept yet. They ended, and their tab may ask for it again.
+  private readonly unkept = new Map<string, InternalRun>()
   private readonly sources = new Map<string, { chat: ChatConversation; thread?: ChatThread; earlier?: ReadonlySet<string> }>()
   private readonly proofs = new WeakMap<AiStreamEvent, Receipt>()
   private readonly owners = new WeakMap<InternalRun, Owner>()
@@ -2580,16 +2582,27 @@ export class AiTaskManager {
     this.prepareChatClose(this.ownerOf(run), undefined, intent)
   }
 
+  /** ■ kept what waited. What was written after it goes to the same copy. */
+  private addToCopy(input: Owner, text = '', hadAttachments?: boolean): 'saved' | 'unsaved' | 'unavailable' {
+    const copy = this.disposed || this.isLeaving ? undefined : this.currentRows()?.find(({ owner }) => owner.runId === input.runId)
+    if (!copy || (Object.keys({ ...copy.owner, ...input }) as (keyof Owner)[]).some(key => copy.owner[key] !== input[key])) return 'unavailable'
+    if (!text || copy.draft?.endsWith(text)) return 'saved'
+    return this.deps.sessionState?.writeClosed?.({ ...copy, revision: copy.revision + 1, draft: [copy.draft, text].filter(Boolean).join('\n'),
+      draftHadAttachments: copy.draftHadAttachments || hadAttachments ? true : hadAttachments }) ?? 'unavailable'
+  }
+
   prepareChatClose(input: Owner, draft?: string, detail?: boolean | 'stopped' | 'closed'): 'saved' | 'unsaved' | 'unavailable' {
     const intent = detail === 'stopped' ? 'stopped' : 'closed'
     let draftHadAttachments = draft && typeof detail === 'boolean' ? detail : undefined
     const { runId } = input
-    const run = this.runs.get(runId)
+    if (this.closedRuns.has(runId)) return this.addToCopy(input, draft, draftHadAttachments)
+    const run = this.runs.get(runId) ?? this.unkept.get(runId)
     const chat = run?.chat
     const store = this.deps.sessionState
-    if (this.disposed || !store?.writeClosed || this.closedRuns.has(runId) || !run || !chat || this.holdingInitial.has(run.record)) return 'unavailable'
+    if (this.disposed || !store?.writeClosed || !run || !chat || this.holdingInitial.has(run.record)) return 'unavailable'
     // Before issuance only the original ticket may hold the queue and draft.
     if (!run.record.sessionId || chat.sessionId !== run.record.sessionId) return 'unavailable'
+    if (intent === 'closed') this.unkept.set(runId, run)
     const pending = this.pendingClose.get(runId)
     const past = this.resumedOrigins.get(chat)
     const owner = this.ownerAtClose(run)
@@ -2629,11 +2642,12 @@ export class AiTaskManager {
       }
       return result
     }
-    if (run.exited ||
-        run.record.mode !== 'chat' || (!past && !run.record.origin) || run.record.status !== 'running' ||
+    const hasEnded = run.exited && this.unkept.get(runId) === run && !pending
+    if ((run.exited && !hasEnded) ||
+        run.record.mode !== 'chat' || (!past && !run.record.origin) || (run.record.status !== 'running' && !hasEnded) ||
         (draft !== undefined && typeof draft !== 'string')) return 'unavailable'
     if (chat.host !== owner.host || chat.sessionId !== owner.sessionId || !this.original(owner) ||
-        (owner.sessionId && this.liveRunOf(owner.runId) !== run.record)) return 'unavailable'
+        (owner.sessionId && this.liveRunOf(owner.runId) !== (hasEnded ? undefined : run.record))) return 'unavailable'
     const deliveries = identified(chat)
     if (!deliveries) return 'unavailable'
     const rows: Recovery['rows'][number][] = deliveries.flatMap(r => {
@@ -2660,6 +2674,7 @@ export class AiTaskManager {
     const result = store.writeClosed(value)
     if (result === 'saved') {
       this.closedRuns.add(runId)
+      this.unkept.delete(runId)
       this.pendingClose.delete(runId)
       this.sources.set(owner.runId, source)
       // A reply can arrive after the snapshot but before the original turn stops.
@@ -4018,6 +4033,7 @@ export class AiTaskManager {
       return
     }
     internal.terminalListeners.clear()
+    if (internal.chat?.queue.length && !this.closedRuns.has(runId)) this.unkept.set(runId, internal)
     this.runs.delete(runId)
     this.shellForeground.untrack(runId)
     this.shellTitles.forget(runId)

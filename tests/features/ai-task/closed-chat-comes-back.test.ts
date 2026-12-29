@@ -66,7 +66,7 @@ beforeEach(() => {
     const reason = await prompt.call(this, blocks)
     if (reason === 'end_turn') received?.()
     return reason
-  } as never)
+  })
   Object.defineProperty(AgentProcess.prototype, 'currentSessionId', { configurable: true, get(this: AgentProcess) { return this.session?.id ?? null } })
   note = noteAt(TASK)
   notes = [note]
@@ -404,5 +404,131 @@ describe('the note of the task', () => {
     expect(w.manager!.chatRecoveries()).toEqual([])
     expect(copies()).toEqual([])
     expect(sent()).not.toContain('waits')
+  })
+})
+
+describe('what could not be kept when the chat was closed', () => {
+  const KEPT = 'taskchute-plus.258-local47'
+  const rows = ['Delivery unconfirmed: sent', 'Not sent: waits']
+  let isFailing = false
+  /** Each makes keeping it fail, and is over once `isFailing` is false again. */
+  const causes: Record<string, { ofTask?: true; begin(): void; end(): void }> = {
+    'the device is full': { begin: () => fail('set'), end: () => undefined },
+    'the device cannot be read': { begin: () => fail('get'), end: () => undefined },
+    'another note has the id of the task': { ofTask: true, begin: () => void notes.push(noteAt('Tasks/Copy.md')), end: () => void notes.pop() },
+    'the note of the task is away': { ofTask: true, begin: () => void notes.splice(0), end: () => void notes.push(note) },
+  }
+  function fail(what: 'get' | 'set'): void {
+    const storage = w['storage']
+    const real = storage[what].bind(storage) as (...args: unknown[]) => unknown
+    Object.assign(storage, { [what]: (...args: unknown[]) => {
+      if (isFailing && args[0] === KEPT) throw new Error('Not now')
+      return real(...args)
+    } })
+  }
+  const copiesKept = () => (w['storage'].get(KEPT) as unknown[] | undefined)?.length ?? 0
+  const isUnsaved = () => /Not saved/.test(w.pane!.el.querySelector('.ai-chat__bottom')?.textContent ?? '')
+  const open = () => press(copies()[0]?.querySelector<HTMLElement>('.ai-chat__row-self'), 'the row')
+
+  const cases = Object.keys(causes).flatMap((cause) =>
+    Object.keys(chats).filter((chat) => !chats[chat].ofBot && (chats[chat].ofTask || !causes[cause].ofTask)).map((chat) => [cause, chat]))
+  test.each(cases)('%s, %s: it can be read, stays when its tab is closed, and is there once when it is saved after all', async (cause, chat) => {
+    isFailing = false
+    await start(chat)
+    await say('sent')
+    await say('waits')
+    await type('half')
+    const before = sent()
+    causes[cause].begin()
+    isFailing = true
+    await close()
+    const shows = () => {
+      expect(isUnsaved()).toBe(true)
+      expect(seen()).toEqual({ rows, written: 'half' })
+      expect(w.pane!.input?.readOnly).toBe(true)
+      expect(copies()).toHaveLength(1)
+    }
+    shows()
+
+    await press(button('Retry saving'), 'Retry saving')
+    shows()
+    await close()
+    shows()
+    await pastRow('past-bot')
+    expect(seen()).toEqual({ rows: [], written: '' })
+    await open()
+    shows()
+
+    isFailing = false
+    causes[cause].end()
+    w.pane!.view['list']?.render()
+    await w.pass(500)
+    shows()
+    await press(button('Retry saving'), 'Retry saving')
+    expect(copies()).toHaveLength(1)
+    expect(copies()[0].textContent).not.toContain('Not saved')
+    expect(copiesKept()).toBe(1)
+    await open()
+    expect(isUnsaved()).toBe(false)
+    expect(seen()).toEqual({ rows, written: 'half' })
+    expect(sent()).toEqual(before)
+  })
+
+  test.each(Object.keys(chats).filter((chat) => !chats[chat].ofBot))('%s that was stopped before, with more written after it: the same copy gets that too', async (chat) => {
+    await start(chat)
+    await say('sent')
+    await say('waits')
+    w.manager!.stopRun(w.manager!.getRuns().find(({ status }) => status === 'running')!.id)
+    await w.pass(500)
+    await type('half')
+    const before = sent()
+    await close()
+    expect(isUnsaved()).toBe(true)
+    expect(copies()).toHaveLength(1)
+    await press(button('Retry saving'), 'Retry saving')
+    expect(copies()).toHaveLength(1)
+    expect(copiesKept()).toBe(1)
+    await open()
+    expect(isUnsaved()).toBe(false)
+    expect(seen()).toEqual({ rows, written: 'half' })
+    expect(sent()).toEqual(before)
+  })
+
+  test.each(Object.keys(ways).filter((way) => ways[way].rows.length > 0))('nothing need wait for it: %s', async (way) => {
+    isFailing = false
+    await start('a new chat')
+    await ways[way].go()
+    causes['the device cannot be read'].begin()
+    isFailing = true
+    await close()
+    expect(isUnsaved()).toBe(true)
+    isFailing = false
+    await press(button('Retry saving'), 'Retry saving')
+    expect(copiesKept()).toBe(1)
+    await open()
+    expect(isUnsaved()).toBe(false)
+    expect(seen()).toEqual({ rows: ways[way].rows, written: ways[way].written })
+  })
+
+  test('a message that was to go on with the chat is kept as well', async () => {
+    await start('a past chat of a project')
+    await say('sent')
+    await say('waits')
+    w.manager!.stopRun(w.manager!.getRuns().find(({ status }) => status === 'running')!.id)
+    await w.pass(500)
+    await type('more')
+    // It is still being started when the tab is closed.
+    const { resumeTask } = w.pane!.view['host'] as { resumeTask?: unknown }
+    Object.assign(w.pane!.view['host'], { resumeTask: () => new Promise(() => undefined) })
+    ACTIONS.send(w, w.pane!)
+    await Promise.resolve()
+    await close()
+    Object.assign(w.pane!.view['host'], { resumeTask })
+    expect(isUnsaved()).toBe(true)
+    expect(waiting()).toEqual(['Not sent: waits', 'Not sent: more'])
+    await press(button('Retry saving'), 'Retry saving')
+    await open()
+    expect(seen()).toEqual({ rows, written: 'more' })
+    expect(sent()).not.toContain('more')
   })
 })

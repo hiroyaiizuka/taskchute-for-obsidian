@@ -13784,6 +13784,34 @@ button.ai-product:hover {
   white-space: nowrap;
 }
 
+/* A kept copy: the rows are right in .ai-chat__bottom, not in the queue of a chat. They are there to be
+   read and copied whole. A long one scrolls in itself, and all of them in the pane, so every button is in reach. */
+.ai-chat__bottom:only-child {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.ai-chat__bottom:only-child > * {
+  flex: none;
+}
+
+.ai-chat__bottom > .ai-chat__queued {
+  flex-wrap: wrap;
+  height: auto;
+  min-height: 34px;
+  padding-block: var(--size-2-2);
+}
+
+.ai-chat__bottom > .ai-chat__queued > .ai-chat__queued-text {
+  flex-basis: 100%;
+  max-height: 30vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
 .ai-chat__queued > button.ai-chat__queued-send {
   flex: none;
   height: 24px;

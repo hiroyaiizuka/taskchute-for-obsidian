@@ -195,6 +195,10 @@ type Copy = {
   draft?: ChatDraft; waiting: readonly ChatDraft[]
   rows: { text: string; unknown: boolean }[]
   checkingStop?: boolean
+  /** It was written, but could not be offered yet: it is not written again. */
+  isStored?: boolean
+  /** The message that was to go on with the chat. It has no attempt of its own yet: it is kept as if still being written. */
+  unissued?: ChatDraft
   images: boolean
   retry?: { port: ClosePort; owner: Owner; initial?: () => string }
 }
@@ -1927,7 +1931,8 @@ export class ChatView extends ItemView {
         const { runId, sessionId, project, taskPath } = owner
         const host = AI_TASK_HOSTS.find(name => name === owner.host)
         if (!host || owner.surface !== 'right' || owner.bot || recovered.some(r => r.runId === runId) ||
-          this.chatTabOf(runId)?.unsaved) continue
+          this.paneTabs.some(tab => tab.kind === 'chat' && tab.unsaved && (tab.runId === runId ||
+            (sessionId && tab.host === host && tab.unsaved.retry?.owner.sessionId === sessionId)))) continue
         const copy = this.currentCopy(item)
         if (copy === null) {
           unreadable = true
@@ -2244,7 +2249,7 @@ export class ChatView extends ItemView {
         : 'Not saved. Copy your text before leaving this pane.' })
       const { images, retry } = tab.unsaved
       if (images) body.createDiv({ text: 'Images are not saved. Attach them again before sending.' })
-      if (retry) {
+      if (retry && !tab.unsaved.checkingStop) {
         const save = textButton(body, 'Retry saving', () => {
           if (save.disabled || !this.chatEl.contains(save) || this.chatTab !== tab ||
               !this.contentEl.hasClass('is-chat') || this.host.manager() !== this.manager ||
@@ -2611,21 +2616,24 @@ export class ChatView extends ItemView {
   }
 
   private saveCopy(port: ClosePort, owner: Owner, copy: Copy): 'saved' | 'unsaved' | 'unavailable' {
-    const draft = copy.draft?.text || undefined
+    const written = joinDrafts([copy.unissued, copy.draft])
+    const draft = written?.text || undefined
     try {
       const { sessionId, host, project } = owner
       if (!sessionId) return 'unavailable'
       const thread = this.manager?.getChatThreads()?.find(host, sessionId)
-      const attached = draft && copy.draft ? copy.draft.attachments.length > 0 : undefined
-      const outcome = port.prepareChatClose(owner, draft, attached)
+      const wasStored = copy.isStored
+      const attached = draft && written ? written.attachments.length > 0 : undefined
+      const outcome = wasStored ? 'saved' : port.prepareChatClose(owner, draft, attached)
       if (outcome !== 'saved') return outcome
+      copy.isStored = true
       if (this.manager?.getChatThreads()?.find(host, sessionId) !== thread) return 'unavailable'
       // A past chat keeps its own number, whichever run went on with it.
       const id = thread?.id ?? owner.runId
       const item = port.chatRecovery(id)
-      if (item && item.rows.length >= copy.waiting.length && (item.rows.length > 0 || draft) &&
+      if (item && (wasStored || (item.rows.length >= copy.waiting.length && (item.rows.length > 0 || draft) &&
+          (!draft || item.draft?.endsWith(draft)))) &&
           item.owner.host === host && item.owner.sessionId === sessionId && item.owner.project === project &&
-          (!draft || item.draft?.endsWith(draft)) &&
           port.chatRecoveries().filter(r => r.revision === item.revision && sameOwner(r.owner, item.owner)).length === 1) return 'saved'
     } catch { /* Keep the text available for copying. */ }
     return 'unavailable'
@@ -2676,6 +2684,12 @@ export class ChatView extends ItemView {
       }
       tab.unsaved = { rows, waiting: held.queue, draft: writing,
         images: !!pendingStart?.draft.attachments.length || !!writing?.attachments.length || held.queue.some(d => d.attachments.length) }
+      const port = this.closePort()
+      if (port && tab.runId) {
+        tab.unsaved.unissued = pendingStart?.draft
+        tab.unsaved.retry = { port, owner: { runId: tab.runId, tabId: tab.id, surface: 'right', host: tab.host, project,
+          taskPath: (record ?? tab.record)?.taskPath || undefined, taskId: (record ?? tab.record)?.taskId, sessionId: held.sessionId } }
+      }
       if (tab === this.chatTab) this.showCopy(tab)
       else new Notice('Not saved. Return to the original tab.')
       return
@@ -2702,6 +2716,7 @@ export class ChatView extends ItemView {
       }
       const copy: Copy = { rows, waiting, draft, images }
       let saved = false
+      let isRefused = false
       if (port && tab.host === record.host && original.host === tab.host && tab.conversation === original &&
           project === tab.origin?.project && (resumed ? thread === tab.origin : project === record.origin?.project) && !record.origin?.bot &&
           taskPath === record.taskPath && taskId === record.taskId && sessionId === original.sessionId && !isShownElsewhere(record.id, this)) {
@@ -2709,7 +2724,8 @@ export class ChatView extends ItemView {
         // A copy is opened through the history of the AI, which has nothing of a chat without a message.
         const outcome = initial ? initial() : original.isBlank ? 'unavailable' : this.saveCopy(port, owner, copy)
         saved = outcome === 'saved'
-        if (outcome === 'unsaved' || (initial && !saved)) copy.retry = { port, owner, initial }
+        isRefused = outcome === 'unsaved' || (!!initial && !saved)
+        if (!saved) copy.retry = { port, owner, initial }
         // The first prompt can move to a saved conversation only during stop.
         // Keep the tab until the manager exposes the exact attempt in durable storage.
         const [first] = original.deliveries
@@ -2753,9 +2769,9 @@ export class ChatView extends ItemView {
       }
       // Nothing of it is with the AI, and it could not be kept apart: it goes back to the box of its chat.
       const isWritten = rows.length > 0 || !!draft?.text || !!draft?.attachments.length
-      if (saved || copy.retry || !isWritten || rows.some(({ unknown }) => unknown)) {
+      if (saved || isRefused || !isWritten || rows.some(({ unknown }) => unknown)) {
         closedHere.add(record)
-        if (saved || (!isWritten && !copy.retry && !waiting.length && !original.undelivered)) {
+        if (saved || (!isWritten && !isRefused && !waiting.length && !original.undelivered)) {
           if (!pressed) this.showList()
           this.dropTab(tab)
           this.closed.delete(tab)
