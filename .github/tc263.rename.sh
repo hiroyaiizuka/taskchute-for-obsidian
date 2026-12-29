@@ -9,11 +9,13 @@ check_home() {
 check_home
 base=e980e0952905e92e485b3e99198cbc5a3fe26d7f
 first=4f4f1247ef1fe60ed33649c6d88a21ec087c2fab
-previous=fb85d2f50d221d7260ddec031923ab684ee83d7c
+second=fb85d2f50d221d7260ddec031923ab684ee83d7c
+previous=ff23091d48567f7cb9b0cb4985be3ffa665b1360
 test "$(git show -s --format=%P HEAD)" = "$previous"
-test "$(git show -s --format=%P "$previous")" = "$first"
+test "$(git show -s --format=%P "$previous")" = "$second"
+test "$(git show -s --format=%P "$second")" = "$first"
 test "$(git show -s --format=%P "$first")" = "$base"
-git diff --quiet "$previous" HEAD -- . ':(exclude).github/tc263.*' ':(exclude).github/workflows/tc263-rename.yml'
+git diff --quiet "$previous" HEAD -- . ':(exclude).github/tc263.rename.sh' ':(exclude).github/timer.patch' ':(exclude).github/workflows/tc263-rename.yml'
 git rev-parse HEAD > "$out/versions.txt"
 export GIT_INDEX_FILE="$scratch/index"
 git read-tree "$base"
@@ -25,10 +27,15 @@ restore() {
 }
 restore stage1 7d1f56961552d1e605839bc9578de87142796609 b9664c774f90b73a001dd9cb8e8bd1a329ec8dbc
 restore stage2 038be17ef688deba5050888e41bdb62327e56ec4 9409a652176218f08d260687d149c65d8c19f9b1
-left=6262c19eee3c0b9f7570a51b1143b161811fba01
-right=70a23647ce4378785b2b0cbbf4f2194c4eb01f1b
-restore draft "$left" d08a6add0f1405201bf94beb502a6e5be7ebcdf0
-restore rename "$right" cf6dd31d8b85151f2f5122696310d0c634790962
+draft=6262c19eee3c0b9f7570a51b1143b161811fba01
+left=4b3c6ab62f7b952a9263569ddaa5cd04bd8f0cdb
+right=80480d82d9bbd50391cbcebc863929a45d430843
+restore draft "$draft" d08a6add0f1405201bf94beb502a6e5be7ebcdf0
+# The same timer fix goes on top of each side of the comparison.
+restore timer "$left" 3f6efd5d5ba8149f311fc30daf0903a1b064b8eb
+git read-tree "$draft"
+restore rename 70a23647ce4378785b2b0cbbf4f2194c4eb01f1b cf6dd31d8b85151f2f5122696310d0c634790962
+restore timer "$right" 2605a9c6ae411ae7d6c2a75aa0e17bc2a7de7dca
 unset GIT_INDEX_FILE
 sha256sum -c .github/tc263.sums.txt
 sha256sum .github/*.patch .github/tc263.rename.ts .github/tc263.errors.* > "$out/inputs.txt"

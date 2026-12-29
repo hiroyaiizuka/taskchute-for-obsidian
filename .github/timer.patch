@@ -1,0 +1,108 @@
+diff --git a/src/features/core/services/RunningTasksService.ts b/src/features/core/services/RunningTasksService.ts
+index d1f1fcb0122a6d26a894f5ed5200ef0f7c8fbe98..164868e05b42ac5752ed969ebcbc62cd35b0f13c 100644
+--- a/src/features/core/services/RunningTasksService.ts
++++ b/src/features/core/services/RunningTasksService.ts
+@@ -273,7 +273,9 @@ export class RunningTasksService {
+     );
+   }
+ 
+-  private captureTimerSource(base = this.plugin.pathManager?.peekGroupFolderPath?.('log')) {
++  private captureTimerSource(base?: string | null) {
++    // Not a default parameter: esbuild 0.25 breaks this `?.` chain there for ES2018.
++    if (base === undefined) base = this.plugin.pathManager?.peekGroupFolderPath?.('log')
+     const paths = this.plugin.pathManager
+     const vault = this.plugin.app?.vault
+     const folder = base && vault?.getAbstractFileByPath?.(base)
+diff --git a/tests/guardrails/running-timer-production-build.test.ts b/tests/guardrails/running-timer-production-build.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3a712c1d971eb17215a07e96a51d2969a87eb289
+--- /dev/null
++++ b/tests/guardrails/running-timer-production-build.test.ts
+@@ -0,0 +1,87 @@
++import { execFileSync } from 'node:child_process'
++import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
++import path from 'node:path'
++import { TFile } from 'obsidian'
++import type { TaskChutePluginLike, TaskData, TaskInstance } from '@/types'
++
++const ROOT = path.resolve(__dirname, '../..')
++const SCRATCH = path.join(ROOT, 'node_modules', '.cache')
++const SERVICE = path.join(ROOT, 'src/features/core/services/RunningTasksService')
++
++type Service = typeof import('@/features/core/services/RunningTasksService')
++
++// ts-jest compiles the other suites, so they cannot see what esbuild breaks.
++// Build the service with the release config itself, in a scratch project.
++function buildService(dir: string): Service {
++  mkdirSync(path.join(dir, 'src'))
++  writeFileSync(path.join(dir, 'src/main.ts'), `export { RunningTasksService } from ${JSON.stringify(SERVICE)}`)
++  writeFileSync(path.join(dir, 'build-number.json'), '{"number":1}')
++  execFileSync(process.execPath, [path.join(ROOT, 'esbuild.config.mjs'), 'production'], {
++    cwd: dir,
++    stdio: 'pipe',
++  })
++  return jest.requireActual(path.join(dir, 'main.js'))
++}
++
++const day = '2026-12-16'
++const note = 'Tasks/Work.md'
++
++function createPlugin(): TaskChutePluginLike {
++  const files = new Map<string, { file: TFile; text: string }>()
++  const put = async (p: string, text: string) => {
++    const file = files.get(p)?.file ?? Object.assign(new TFile(), { path: p, basename: 'Work', extension: 'md' })
++    files.set(p, { file, text })
++  }
++  void put(note, '')
++  const logFolder = { path: 'Logs' }
++  const read = async (p: string) => files.get(p)!.text
++  return {
++    app: {
++      vault: {
++        getAbstractFileByPath: (p: string) => (p === logFolder.path ? logFolder : files.get(p)?.file ?? null),
++        read: (file: TFile) => read(file.path),
++        adapter: { exists: async (p: string) => files.has(p), read, write: put },
++      },
++      metadataCache: { getFileCache: () => ({ frontmatter: { taskId: 'tc-work' } }) },
++    },
++    pathManager: { getLogDataPath: () => logFolder.path, peekGroupFolderPath: () => logFolder.path },
++  } as unknown as TaskChutePluginLike
++}
++
++test('the production build restores a running timer when the list opens and reloads', async () => {
++  mkdirSync(SCRATCH, { recursive: true })
++  const dir = mkdtempSync(path.join(SCRATCH, 'taskchute-timer-'))
++  try {
++    const { RunningTasksService } = buildService(dir)
++    const plugin = createPlugin()
++    const task: TaskData = {
++      file: plugin.app.vault.getAbstractFileByPath(note) as TFile,
++      frontmatter: {},
++      path: note,
++      name: 'Work',
++      isRoutine: false,
++      taskId: 'tc-work',
++    }
++    const row = (): TaskInstance => ({ task: { ...task }, instanceId: 'work-1', state: 'idle', slotKey: 'none', date: day })
++    const startTime = new Date(2026, 11, 16, 9)
++    await new RunningTasksService(plugin).save([{ ...row(), state: 'running', startTime }], day, 'start')
++
++    const reopened = new RunningTasksService(plugin)
++    for (let load = 0; load < 2; load++) {
++      const instances = [row()]
++      const restored = await reopened.restoreForDate({
++        dateString: day,
++        instances,
++        deletedPaths: [],
++        hiddenRoutines: [],
++        deletedInstances: [],
++        findTaskByPath: () => task,
++        generateInstanceId: () => 'generated',
++      })
++      expect(restored).toEqual(instances)
++      expect(instances).toEqual([expect.objectContaining({ instanceId: 'work-1', state: 'running', startTime })])
++    }
++  } finally {
++    rmSync(dir, { recursive: true, force: true })
++  }
++}, 30_000)
