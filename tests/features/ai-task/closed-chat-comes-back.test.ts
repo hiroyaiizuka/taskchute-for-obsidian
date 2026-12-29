@@ -1,0 +1,317 @@
+/**
+ * A chat is closed while its AI still answers, or while something waits or is
+ * being written. Its tab goes, and a row in the list leads back to those words,
+ * whichever way the chat was started, also once Obsidian was started again.
+ * Nothing is sent by itself. Looked at on the screen and at what the AI got.
+ */
+import { TFile } from 'obsidian'
+import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
+import { ACTIONS } from './chatTabs/chatTabsActions'
+import { AgentProcess, COURSE, World } from './chatTabs/chatTabsWorld'
+
+jest.mock('obsidian', () =>
+  jest.requireActual<typeof import('./chatTabs/fakeObsidian')>('./chatTabs/fakeObsidian').fakeObsidian(jest.requireActual('obsidian')),
+)
+jest.mock('@xterm/xterm', () => ({ Terminal: jest.requireActual<typeof import('./chatTabs/fakeShells')>('./chatTabs/fakeShells').FakeXterm }))
+jest.mock('@xterm/addon-fit', () => ({ FitAddon: jest.requireActual<typeof import('./chatTabs/fakeShells')>('./chatTabs/fakeShells').FakeFitAddon }))
+
+const TASK = 'Tasks/T.md'
+const TASK_ID = '00000000-0000-4000-8000-000000000001'
+const noteAt = (path: string) => Object.assign(new TFile(), { path, basename: 'T', stat: { mtime: 10, size: 20, ctime: 1 } })
+let note = noteAt(TASK)
+/** Every note with the id of the task; those in the folder of the tasks are looked through. */
+let notes = [note]
+const inTaskFolder = () => notes.filter(({ path }) => path.startsWith('Tasks/'))
+let w: World
+
+/** As in Obsidian: one app, and a task note that is there. */
+function share(): void {
+  const deps = w.manager!['deps']
+  const app = w['app']
+  const find = (path: string) => notes.find((each) => each.path === path) ?? null
+  Object.assign(app.vault, deps.app.vault, { getAbstractFileByPath: find, getFileByPath: find })
+  Object.assign(app.metadataCache, {
+    getFileCache: (file: unknown) => (notes.includes(file as TFile) ? { frontmatter: { taskId: TASK_ID, ai_task: true, ai_task_host: 'claude' } } : null),
+  })
+  Object.assign(deps, { app })
+  deps.listTaskNotes = inTaskFolder
+  deps.chatOriginProvider!.getOrigin = () => ({ project: COURSE })
+}
+async function openRight(): Promise<void> {
+  w.openPane()
+  // What the plugin does for a chat of a task whose note is there.
+  w.pane!.view['host'].resumeTask = (async (chat: { host: 'claude'; sessionId?: string; cwd?: string; taskPath?: string }) => {
+    if (chat.taskPath !== note.path) return undefined
+    const manager = w.manager!
+    const session = { prompt: '', cwd: chat.cwd ?? '/vault', resumeSessionId: chat.sessionId }
+    const options = { host: chat.host, modelId: '', effort: 'automatic', mode: 'brainstorm', session }
+    return (await manager.startPreparedRun(await manager.prepareSessionRun(note, options as never))).id
+  }) as never
+  await w.pass(500)
+}
+/** Obsidian starts anew: of what was in memory nothing is left. */
+async function restart(): Promise<void> {
+  while (w.panes.length) w.closePane()
+  w.reload()
+  while (w.panes.length) w.closePane()
+  Object.assign(AiTaskManager, { cardOwners: new WeakMap() })
+  share()
+  await openRight()
+}
+
+beforeEach(() => {
+  jest.useFakeTimers()
+  const prompt = AgentProcess.prototype.prompt
+  jest.spyOn(AgentProcess.prototype, 'prompt').mockImplementation(async function (this: AgentProcess, blocks: Parameters<typeof prompt>[0], received?: () => void) {
+    const reason = await prompt.call(this, blocks)
+    if (reason === 'end_turn') received?.()
+    return reason
+  } as never)
+  Object.defineProperty(AgentProcess.prototype, 'currentSessionId', { configurable: true, get(this: AgentProcess) { return this.session?.id ?? null } })
+  note = noteAt(TASK)
+  notes = [note]
+  w = new World()
+  w.canRead = true
+})
+afterEach(() => {
+  while (w.panes.length) w.closePane()
+  w.manager?.dispose()
+  jest.restoreAllMocks()
+  Reflect.deleteProperty(AgentProcess.prototype, 'currentSessionId')
+  jest.useRealTimers()
+})
+
+const all = <T extends HTMLElement = HTMLElement>(selector: string): T[] => Array.from(w.pane!.el.querySelectorAll<T>(selector))
+const sent = (): string[] => w.processes.flatMap(({ messages }) => messages)
+async function press(el: HTMLElement | null | undefined, what: string): Promise<void> {
+  if (!el) throw new Error(`Nothing to press for ${what}`)
+  el.click()
+  await w.pass(500)
+}
+const button = (text: string, near: ParentNode = w.pane!.el) =>
+  Array.from(near.querySelectorAll<HTMLButtonElement>('button:enabled')).find((each) => each.textContent === text)
+async function type(text: string): Promise<void> {
+  const { input } = w.pane!
+  if (!input || input.readOnly) throw new Error('Nothing to write in')
+  input.value = text
+  input.dispatchEvent(new Event('input'))
+  await w.pass(500)
+}
+async function say(text: string): Promise<void> {
+  await type(text)
+  ACTIONS.send(w, w.pane!)
+  await w.pass(500)
+}
+const pastRow = (id: string) => press(w.pane!.find(`[data-session="${id}"] .ai-chat__row-self`), id)
+async function close(): Promise<void> {
+  const { tabs, shown } = w.pane!
+  await press(tabs.find(({ id }) => id === shown)?.close, '×')
+  if (w.confirm) await press(button('Stop and close', w.confirm), 'the confirmation')
+}
+/** The rows that lead back to words that were not sent. */
+const copies = () => all('[data-run]').filter((row) => /Delivery unconfirmed|Not sent|Draft|Not saved/.test(row.textContent ?? ''))
+const waiting = () => all('.ai-chat__queued').map((row) =>
+  `${row.querySelector('.ai-chat__queued-label')?.textContent}: ${row.querySelector('.ai-chat__queued-text')?.textContent}`)
+const seen = () => ({ rows: waiting(), written: w.pane!.input?.value })
+
+const chats: Record<string, { ofTask?: true; ofBot?: true; open(): Promise<void> }> = {
+  'a past chat of a project': { open: () => pastRow('past-b') },
+  'a past chat that was started in a terminal': { open: () => pastRow('past-a') },
+  'a new chat': {
+    async open() {
+      ACTIONS.new(w, w.pane!)
+      await w.pass(500)
+    },
+  },
+  'a past chat with a Bot': { ofBot: true, open: () => pastRow('past-bot') },
+  'a past chat of a task': { ofTask: true, open: () => pastRow('past-b') },
+  'a new chat of a task': {
+    ofTask: true,
+    async open() {
+      const run = await w.manager!.startRun(note, { mode: 'chat' })
+      await w.pass(500)
+      w.pane!.view.openRun(run.id)
+      await w.pass(500)
+      // What the task itself asked for is answered.
+      ACTIONS.reply(w)
+      await w.pass(500)
+    },
+  },
+}
+const ways: Record<string, { rows: string[]; written: string; go(): Promise<void> }> = {
+  'one is being answered, one waits': {
+    rows: ['Delivery unconfirmed: sent', 'Not sent: waits'],
+    written: '',
+    async go() {
+      await say('sent')
+      await say('waits')
+    },
+  },
+  'one is being answered, more is being written': {
+    rows: ['Delivery unconfirmed: sent'],
+    written: 'half',
+    async go() {
+      await say('sent')
+      await type('half')
+    },
+  },
+  'the reply was stopped, and one was sent after it': {
+    rows: ['Delivery unconfirmed: sent', 'Delivery unconfirmed: later'],
+    written: '',
+    async go() {
+      await say('sent')
+      w.manager!.getConversation(w.manager!.getRuns().find(({ status }) => status === 'running')!.id)!.stopReply()
+      await w.pass(500)
+      await say('later')
+    },
+  },
+  'all is answered, more is being written': {
+    rows: [],
+    written: 'half',
+    async go() {
+      await say('sent')
+      ACTIONS.reply(w)
+      await w.pass(500)
+      await type('half')
+    },
+  },
+}
+
+async function start(chat: string): Promise<void> {
+  if (chat === 'a past chat of a task') {
+    const stored = w['storage'].get('taskchute-plus.ai-chat-threads') as { threads: { task?: string }[] }
+    stored.threads[0].task = note.path
+    w.manager!.dispose()
+    w.manager = w['newManager']()
+  }
+  share()
+  await openRight()
+  await chats[chat].open()
+}
+
+describe.each(Object.keys(chats).filter((chat) => !chats[chat].ofBot))('%s', (chat) => {
+  test.each(Object.keys(ways))('that is closed while %s', async (way) => {
+    const { rows, written, go } = ways[way]
+    await start(chat)
+    await go()
+    const before = sent()
+    const { shown } = w.pane!
+    await close()
+
+    expect(w.pane!.tabs.map(({ id }) => id)).not.toContain(shown)
+    expect(w.pane!.el.textContent).not.toContain('Not saved')
+    expect(copies()).toHaveLength(1)
+    await press(copies()[0].querySelector<HTMLElement>('.ai-chat__row-self'), 'the row')
+    expect(seen()).toEqual({ rows, written })
+
+    // Another chat has none of it.
+    await pastRow('past-bot')
+    expect(seen()).toEqual({ rows: [], written: '' })
+    expect(sent()).toEqual(before)
+
+    if (chats[chat].ofTask) return
+    await restart()
+    expect(copies()).toHaveLength(1)
+    await press(copies()[0].querySelector<HTMLElement>('.ai-chat__row-self'), 'the row')
+    expect(seen()).toEqual({ rows, written })
+    expect(sent()).toEqual(before)
+  })
+})
+
+type Threads = { threads: { id: string; sessionId: string; project?: string; bot?: string }[] }
+const changes: Record<string, (threads: Threads, of: () => Threads['threads'][number]) => void> = {
+  'the chat is of another project': (_, of) => { of().project = 'Projects/Other.md' },
+  'the chat is with a Bot': (_, of) => { of().bot = 'Bots/Other.md' },
+  'the chat was put down as another': (_, of) => { of().id = 'someone-else' },
+  'nothing is known of the chat': (all) => { all.threads = all.threads.filter(({ sessionId }) => sessionId !== 'past-b') },
+  'its AI has no such chat': () => { w['sessions'].delete('past-b') },
+}
+test.each(['', ...Object.keys(changes)])('after Obsidian was started again the words are shown only in the chat they were written in: %s', async (change) => {
+  await start('a past chat of a project')
+  await say('sent')
+  await say('waits')
+  await close()
+  const threads = w['storage'].get('taskchute-plus.ai-chat-threads') as Threads
+  changes[change]?.(threads, () => threads.threads.find(({ sessionId }) => sessionId === 'past-b')!)
+  await restart()
+  const before = sent()
+  const shown = new Set<string>()
+  for (const key of all('[data-run], [data-session]').map(({ dataset }) => dataset.run ? `[data-run="${dataset.run}"]` : `[data-session="${dataset.session}"]`)) {
+    w.pane!.find(`${key} .ai-chat__row-self`)?.click()
+    await w.pass(500)
+    for (const text of [...waiting(), w.pane!.input?.value ?? '']) if (/sent|waits/.test(text)) shown.add(text)
+  }
+  if (change) expect([...shown]).toEqual([])
+  else expect([...shown]).toEqual(expect.arrayContaining(['Delivery unconfirmed: sent', 'Not sent: waits']))
+  expect(sent()).toEqual(before)
+})
+
+describe('the note of the task', () => {
+  const openCopy = () => press(copies()[0]?.querySelector<HTMLElement>('.ai-chat__row-self'), 'the row')
+  async function closedWithOneWaiting(): Promise<void> {
+    await start('a new chat of a task')
+    await say('sent')
+    await say('waits')
+    await close()
+  }
+  /** Goes on with the chat of the copy on screen and sends what waits in it. */
+  async function sendIt(): Promise<void> {
+    await press(button('Resume conversation'), 'Resume conversation')
+    await openCopy()
+    await press(button('Send now', all('.ai-chat__queued').find((each) => each.textContent?.includes('waits'))), 'Send now')
+  }
+
+  test('has a copy outside the task folder: only its own chat has the words, and they go out once, in it', async () => {
+    const copy = noteAt('Elsewhere/T.md')
+    notes.push(copy)
+    await closedWithOneWaiting()
+    const own = w.processes.find(({ messages }) => messages.includes('sent'))!.session!.id
+
+    const other = await w.manager!.startRun(copy, { mode: 'chat' })
+    await w.pass(500)
+    w.pane!.view.openRun(other.id)
+    await w.pass(500)
+    ACTIONS.reply(w)
+    await w.pass(500)
+    expect(seen()).toEqual({ rows: [], written: '' })
+    await close()
+    // While the AI of the other one runs, neither of the two is given anything.
+    expect(w.manager!.chatRecoveries().map(({ owner }) => [owner.taskPath, owner.sessionId])).toEqual([[TASK, own]])
+    expect(copies()).toHaveLength(1)
+
+    await openCopy()
+    expect(waiting()).toEqual(['Delivery unconfirmed: sent', 'Not sent: waits'])
+    await sendIt()
+    const got = w.processes.filter(({ messages }) => messages.includes('waits'))
+    expect(got.map(({ session }) => session?.id)).toEqual([own])
+    expect(sent().filter((text) => text === 'waits')).toHaveLength(1)
+  })
+
+  test('is outside the task folder itself: its words come back and go out once', async () => {
+    note = noteAt('Elsewhere/T.md')
+    notes = [note]
+    await closedWithOneWaiting()
+    await openCopy()
+    expect(waiting()).toEqual(['Delivery unconfirmed: sent', 'Not sent: waits'])
+    await sendIt()
+    expect(sent().filter((text) => text === 'waits')).toHaveLength(1)
+  })
+
+  test('has a copy in the task folder: the words stay on the screen, and nothing is sent', async () => {
+    notes.push(noteAt('Tasks/Copy.md'))
+    await closedWithOneWaiting()
+    // It is not known whose they are: they stay on the screen to be copied.
+    expect(w.pane!.el.textContent).toContain('Not saved. Copy your text')
+    expect(waiting()).toEqual(['Delivery unconfirmed: sent', 'Not sent: waits'])
+    expect(sent()).not.toContain('waits')
+  })
+
+  test.each(['Elsewhere/T.md', 'Tasks/Copy.md'])('is one of two after Obsidian was started again: neither gets the words (%s)', async (path) => {
+    await closedWithOneWaiting()
+    notes.push(noteAt(path))
+    await restart()
+    expect(w.manager!.chatRecoveries()).toEqual([])
+    expect(copies()).toEqual([])
+    expect(sent()).not.toContain('waits')
+  })
+})

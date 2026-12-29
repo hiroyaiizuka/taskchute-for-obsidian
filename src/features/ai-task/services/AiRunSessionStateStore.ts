@@ -695,10 +695,10 @@ export class AiRunSessionStateStore {
     const index = entries.findIndex(e => entryRun(e) === entryRun(value))
     const prev = entries[index]
     if (prev && value.revision === 1 && JSON.stringify(prev) === JSON.stringify(value)) return 'saved'
-    if (prev && (!('owner' in prev) || value.revision !== prev.revision + 1 ||
-        ('owner' in value && (JSON.stringify(prev.owner) !== JSON.stringify(value.owner) ||
-          (prev.draft && value.draft && prev.draftHadAttachments !== value.draftHadAttachments) ||
-          prev.place?.folder !== value.place?.folder || prev.place?.cwd !== value.place?.cwd)))) return 'unavailable'
+    if (prev && (value.revision !== prev.revision + 1 || (!('owner' in prev) && !('owner' in value)) ||
+        ('owner' in prev && 'owner' in value && (JSON.stringify(prev.owner) !== JSON.stringify(value.owner) ||
+          (prev.draft && value.draft && prev.draftHadAttachments !== value.draftHadAttachments && !value.draftHadAttachments) ||
+          (prev.place && (prev.place.folder !== value.place?.folder || prev.place.cwd !== value.place.cwd)))))) return 'unavailable'
     if (!prev && (!('owner' in value) || value.revision !== 1)) return 'unavailable'
     const before = JSON.stringify(entries)
     entries[index < 0 ? entries.length : index] = value

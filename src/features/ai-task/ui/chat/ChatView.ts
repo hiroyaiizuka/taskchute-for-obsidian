@@ -179,6 +179,7 @@ interface ClosePort {
   chatRecovery(runId: string): Recovery | undefined
   prepareChatRecoveryResend?(runId: string, revision: number, id: string, attempt: number): ResendChoice | undefined
   discardChatRecovery(runId: string, revision: number): boolean
+  unsentOf?(host: AiTaskHost, sessionId: string): { text: string; remove(): void } | undefined
 }
 function sameOwner(a: Owner, b: Owner): boolean {
   return a.runId === b.runId && a.tabId === b.tabId && a.surface === b.surface && a.host === b.host &&
@@ -2590,26 +2591,18 @@ export class ChatView extends ItemView {
     try {
       const { sessionId, host, project } = owner
       if (!sessionId) return 'unavailable'
-      const manager = this.manager
-      const thread = manager?.getChatThreads()?.find(host, sessionId)
-      const resumed = thread && thread.id !== owner.runId
-      const retry = this.chatTab?.unsaved?.retry
-      const sameRetry = retry?.owner === owner && this.chatTab?.origin === thread && retry.port === port
-      if (resumed && (thread.host !== host || thread.sessionId !== sessionId || thread.project !== project ||
-          thread.bot || thread.task || thread.goal || owner.taskPath || owner.taskId ||
-          (!sameRetry && (this.currentDraftTab()?.origin !== thread || !this.selectedGrant?.() ||
-            manager?.liveRunOf(thread.id)?.id !== owner.runId)))) return 'unavailable'
+      const thread = this.manager?.getChatThreads()?.find(host, sessionId)
       const attached = draft && copy.draft ? copy.draft.attachments.length > 0 : undefined
       const outcome = port.prepareChatClose(owner, draft, attached)
       if (outcome !== 'saved') return outcome
-      if (resumed) {
-        if (manager?.getChatThreads()?.find(host, sessionId) !== thread) return 'unavailable'
-        owner = { ...owner, runId: thread.id, tabId: thread.id }
-      }
-      const item = port.chatRecovery(owner.runId)
+      if (this.manager?.getChatThreads()?.find(host, sessionId) !== thread) return 'unavailable'
+      // A past chat keeps its own number, whichever run went on with it.
+      const id = thread?.id ?? owner.runId
+      const item = port.chatRecovery(id)
       if (item && item.rows.length >= copy.waiting.length && (item.rows.length > 0 || draft) &&
-          sameOwner(item.owner, owner) && item.draft === draft && item.draftHadAttachments === attached &&
-          port.chatRecoveries().filter(r => r.revision === item.revision && sameOwner(r.owner, owner)).length === 1) return 'saved'
+          item.owner.host === host && item.owner.sessionId === sessionId && item.owner.project === project &&
+          (!draft || item.draft?.endsWith(draft)) &&
+          port.chatRecoveries().filter(r => r.revision === item.revision && sameOwner(r.owner, item.owner)).length === 1) return 'saved'
     } catch { /* Keep the text available for copying. */ }
     return 'unavailable'
   }
@@ -2689,7 +2682,8 @@ export class ChatView extends ItemView {
           project === tab.origin?.project && (resumed ? thread === tab.origin : project === record.origin?.project) && !record.origin?.bot &&
           taskPath === record.taskPath && taskId === record.taskId && sessionId === original.sessionId && !isShownElsewhere(record.id, this)) {
         const initial = this.holdInitial(tab, original, copy)
-        const outcome = initial ? initial() : this.saveCopy(port, owner, copy)
+        // A copy is opened through the history of the AI, which has nothing of a chat without a message.
+        const outcome = initial ? initial() : original.isBlank ? 'unavailable' : this.saveCopy(port, owner, copy)
         saved = outcome === 'saved'
         if (outcome === 'unsaved' || (initial && !saved)) copy.retry = { port, owner, initial }
         // The first prompt can move to a saved conversation only during stop.
@@ -2728,24 +2722,29 @@ export class ChatView extends ItemView {
           return
         }
         if (saved) {
+          if (rows.some(({ unknown }) => !unknown)) notifyNotSent(tab)
           this.noImages.set(record.id, new Map(original.deliveries.filter(r => !r.images).map(r => [r.id, r.attempt])))
           if (images) new Notice('Images were not saved. Attach them again before sending.')
         }
       }
-      closedHere.add(record)
-      if (saved || (!rows.length && !draft?.text && !draft?.attachments.length && !copy.retry && !waiting.length && !original.undelivered)) {
-        if (!pressed) this.showList()
-        this.dropTab(tab)
-        this.closed.delete(tab)
-        this.forgetDraft(tab)
-      } else {
-        tab.unsaved = copy
-        if (tab === this.chatTab) this.showCopy(tab)
-        new Notice('Not saved. Return to the original tab.')
+      // Nothing of it is with the AI, and it could not be kept apart: it goes back to the box of its chat.
+      const isWritten = rows.length > 0 || !!draft?.text || !!draft?.attachments.length
+      if (saved || copy.retry || !isWritten || rows.some(({ unknown }) => unknown)) {
+        closedHere.add(record)
+        if (saved || (!isWritten && !copy.retry && !waiting.length && !original.undelivered)) {
+          if (!pressed) this.showList()
+          this.dropTab(tab)
+          this.closed.delete(tab)
+          this.forgetDraft(tab)
+        } else {
+          tab.unsaved = copy
+          if (tab === this.chatTab) this.showCopy(tab)
+          new Notice('Not saved. Return to the original tab.')
+        }
+        await this.host.stop(record)
+        this.list?.render()
+        return
       }
-      await this.host.stop(record)
-      this.list?.render()
-      return
     }
     if (tab) {
       tab.isEnded = tab.resuming !== undefined
@@ -2850,6 +2849,7 @@ export class ChatView extends ItemView {
       this.chatTab = tab
       // Panes can share a replay. A stopped run's queue stays with its tab until a new run takes it.
       const held = shown.kind === 'past' && tab.conversation?.queue.length ? tab.conversation : undefined
+      const unsent = shown.kind === 'past' ? this.unsentOf(conversation) : undefined
       if (!held) {
         if (tab.conversation) conversation.takeQueue(tab.conversation)
         tab.conversation = conversation
@@ -2862,8 +2862,12 @@ export class ChatView extends ItemView {
       if (this.openTabs) this.bringDraftBack(conversation)
       else {
         const saved = this.savedDraftOf(tab)
-        const draft = tab.draft ?? saved
+        const draft = joinDrafts([unsent && { text: unsent.text, attachments: [] }, tab.draft ?? saved])
         if (draft) this.screen?.composer.restore(draft)
+        if (unsent) {
+          this.saveDraft(tab)
+          if (!this.draftSaveFailed) unsent.remove()
+        }
       }
       tab.draft = undefined
       this.rereadPassed()
@@ -2873,6 +2877,15 @@ export class ChatView extends ItemView {
     tab.record = this.shownRecord()
     // The history on screen is of a chat that ended: its agent is not needed.
     if (shown.kind !== 'past') this.closeViewed()
+  }
+
+  /** What was left when a past chat was closed, unless a tab still shows it. */
+  private unsentOf({ host, sessionId }: ChatConversation): ReturnType<NonNullable<ClosePort['unsentOf']>> {
+    if (this.onlyBot || sessionId === undefined) return undefined
+    const shows = (tab: PaneChat | TerminalTab) => tab.kind === 'chat' && tab.host === host &&
+      (tab.recovery?.owner.sessionId === sessionId || (tab.sessionId === sessionId && !!tab.conversation?.queue.length))
+    if ([...openViews].some((view) => [...view.paneTabs, ...view.closed].some(shows))) return undefined
+    return this.closePort()?.unsentOf?.(host, sessionId)
   }
 
   /** Another view may have one open. */

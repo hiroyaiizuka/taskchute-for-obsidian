@@ -73,14 +73,12 @@ async function opened() {
       await tick()
     }
   }
-  return {device,peer,record,thread,chat,manager,tab,input,surface,select,close,send,quota:(on:boolean)=>{full=on}}
+  return {device,deps,peer,record,thread,chat,manager,tab,input,surface,select,close,send,quota:(on:boolean)=>{full=on}}
 }
 
 test('selected reopened conversation closes under its original thread, preserving both attempts and draft',async()=>{
   const x=await opened()
   await x.send()
-  expect(x.close()).toBe('unavailable')
-  x.select()
   expect(x.close()).toBe('saved')
   expect(x.manager.chatRecovery(x.record.id)).toBeUndefined()
   const item=x.manager.chatRecovery(x.thread.id)!
@@ -110,25 +108,29 @@ test('matching receipt before stop removes just the handed message from the orig
   x.manager.stopRun(x.record.id)
 })
 
-test('an existing copy, reservation, deletion, wrong owner, replaced tab or stale grant cannot be overwritten',async()=>{
-  const x=await opened()
-  x.select()
-  const key=x.thread.id
-  const owner={...x.input,runId:key,tabId:key}
-  for(const entry of [{runId:key,revision:2},{owner,revision:1,rows:[],draft:'OLD'},
-    {owner,revision:2,rows:[{id:'held',text:'OLD',attempt:2,intent:'unverified',evidence:'unknown',hasImage:false}]}]){
-    x.device.stored.set(local,[entry])
-    expect(x.close()).toBe('unavailable')
-    expect(x.device.stored.get(local)).toEqual([entry])
+test.each([
+  ['a deleted copy', () => [], undefined, ['DRAFT', 3]],
+  ['an earlier draft', () => [], 'OLD', ['OLD\nDRAFT', 3]],
+  ['a reserved message', () => [{ id: 'held', text: 'OLD', attempt: 2, intent: 'unverified', evidence: 'unknown', hasImage: false }], undefined, ['DRAFT', 3]],
+] as const)('what an earlier close left stays beside what this one leaves: %s', async (what, rows, draft, expected) => {
+  const x = await opened()
+  const key = x.thread.id
+  const owner = { ...x.input, runId: key, tabId: key }
+  const earlier = what === 'a deleted copy' ? { runId: key, revision: 2 } : { owner, revision: 2, rows: rows(), draft }
+  x.device.stored.set(local, [JSON.parse(JSON.stringify(earlier))])
+  expect(x.close()).toBe('saved')
+  const copy = x.manager.chatRecovery(key)!
+  expect([copy.draft, copy.revision]).toEqual(expected)
+  expect(copy.rows).toEqual(rows())
+})
+
+test('a wrong owner cannot leave a copy in the name of the chat', async () => {
+  const x = await opened()
+  for (const change of [{ project: 'other' }, { sessionId: 'other' }, { surface: 'bot' as const }, { taskPath: 'other' }]) {
+    expect(x.manager.prepareChatClose({ ...x.input, ...change }, 'DRAFT')).toBe('unavailable')
   }
-  x.device.stored.delete(local)
-  for(const change of [{tabId:'wrong'},{project:'other'},{sessionId:'other'},{surface:'bot' as const},{taskPath:'other'}]){
-    expect(x.manager.prepareChatClose({...x.input,...change},'DRAFT')).toBe('unavailable')
-  }
-  x.surface.release()
-  expect(x.close()).toBe('unavailable')
-  x.select()
-  x.tab.origin={...x.thread}
+  // Neither can one whose chat was put down again as another.
+  jest.spyOn(x.deps.chatThreads!, 'find').mockReturnValue({ ...x.thread, id: 'replaced' })
   expect(x.close()).toBe('unavailable')
   expect(x.device.stored.has(local)).toBe(false)
 })

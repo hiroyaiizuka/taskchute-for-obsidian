@@ -266,10 +266,9 @@ describe('after ■, the messages that waited', () => {
         await does('tab:0')
       },
       'closes its tab and opens it from the list': async () => {
-        const tab = pane().shown
         await does('x:0')
         if (world.confirm) await does('yes')
-        const row = pane().find('[data-run="unsaved:' + tab + '"] .ai-chat__row-self')
+        const row = pane().find('[data-run] .ai-chat__row-self, [data-session^="new-"] .ai-chat__row-self')
         expect(row).toBeDefined()
         expect(row!.closest('.is-hidden,[hidden]')).toBeNull()
         row!.click()
@@ -317,11 +316,14 @@ describe('after ■, the messages that waited', () => {
       await ACTS['closes its tab and opens it from the list']()
       opened()
       await finish()
-      const { sent, waiting: left } = now()
+      const { sent } = now()
+      // The one that was stopped before its reply came may have arrived: that is said beside it, and it is not sent again.
+      const rows = waiting().map((text, i) => [labels()[i], text])
+      expect(rows.filter(([label]) => label === 'Delivery unconfirmed')).toEqual([['Delivery unconfirmed', 'one']])
+      const left = rows.filter(([label]) => label === 'Not sent').map(([, text]) => text)
       expect([...sent, ...left, ...box().split('\n').filter(Boolean)].sort()).toEqual(['one', 'two', ...both])
       expect(sent).toEqual(['one'])
       expect(left).toEqual([...both, 'two'])
-      expect(labels()).toEqual(['Not sent', 'Not sent', 'Not sent'])
     })
 
     test('the new one is sent when the chat was pressed just before it started, and came up after', async () => {

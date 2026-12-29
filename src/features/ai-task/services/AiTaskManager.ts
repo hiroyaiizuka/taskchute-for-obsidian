@@ -1762,12 +1762,7 @@ export class AiTaskManager {
     let pendingName: ChatThread | undefined
     let first: ChatDraft | null | undefined
     const resumed = this.deps.chatThreads?.find(host, sessionId)
-    if (internal.resumedChat && resumed && sessionId && resumed.id !== internal.record.id &&
-        !resumed.bot && !resumed.task && !resumed.goal) {
-      this.resumedOrigins.set(conversation, { thread: resumed, owner: {
-        runId: resumed.id, tabId: resumed.id, surface: 'right', host, sessionId, project: resumed.project,
-      } })
-    }
+    this.rememberPast(internal, resumed)
     learningClaims.set(conversation, (thread, receipts) => {
       const owner = this.ownerOf(internal)
       if (internal.resumedChat) {
@@ -1787,6 +1782,7 @@ export class AiTaskManager {
       const now = `${conversation.phase.kind} ${conversation.needsUser} ${conversation.sessionId ?? ''}`
       const created = this.keepThread(internal.record, conversation, sessionId === undefined)
       if (created && !created.name && sessionId === undefined) pendingName = created
+      this.rememberPast(internal, created)
       const { kind } = conversation.phase
       if (busy && (kind === 'ended' || kind === 'idle')) {
         const active = AiTaskManager.busyThreads.get(busy)
@@ -2507,12 +2503,11 @@ export class AiTaskManager {
   }
 
   private static readonly busyThreads = new Map<string, Set<ChatConversation>>()
-  private readonly resumedOrigins = new WeakMap<ChatConversation, {
-    thread: ChatThread; owner: Owner; retry?: { input: Owner; showing(): boolean }
-  }>()
+  // The past chat that a conversation goes on with, and the note it was of at that time.
+  private readonly resumedOrigins = new WeakMap<ChatConversation, { thread: ChatThread; file?: TFile }>()
   private readonly pendingClose = new Map<string, Recovery>()
   private readonly closedRuns = new Set<string>()
-  private readonly sources = new Map<string, { chat: ChatConversation; thread?: ChatThread }>()
+  private readonly sources = new Map<string, { chat: ChatConversation; thread?: ChatThread; earlier?: ReadonlySet<string> }>()
   private readonly proofs = new WeakMap<AiStreamEvent, Receipt>()
   private readonly owners = new WeakMap<InternalRun, Owner>()
   private cancelChoice?: () => void
@@ -2521,6 +2516,26 @@ export class AiTaskManager {
     const { id, host, origin, sessionId, taskPath, taskId } = run.record
     return { runId: id, tabId: id, host, surface: origin?.bot ? 'bot' : 'right',
       project: origin?.project, bot: origin?.bot, taskPath: taskPath || undefined, taskId, sessionId }
+  }
+
+  private rememberPast(run: InternalRun, thread?: ChatThread): void {
+    const { chat, record } = run
+    if (!chat || !run.resumedChat || !thread || thread.bot || thread.goal || this.resumedOrigins.has(chat)) return
+    const file = this.cardFiles.get(record) ??
+      (thread.task === undefined ? undefined : this.deps.app.vault.getAbstractFileByPath?.(thread.task))
+    this.resumedOrigins.set(chat, { thread, file: file instanceof TFile ? file : undefined })
+    const folder = this.getVaultBasePath()
+    if (!folder || !record.cwd || this.recoveryFolders.has(thread)) return
+    this.recoveryFolders.set(thread, { id: thread.id, host: thread.host, session: thread.sessionId, folder, cwd: record.cwd })
+  }
+
+  /** Whose words are kept when a chat is closed: its own, or those of the past chat it goes on with. */
+  private ownerAtClose(run: InternalRun): Owner {
+    const past = run.chat && this.resumedOrigins.get(run.chat)
+    if (!past) return this.ownerOf(run)
+    const { thread, file } = past
+    return { ...this.ownerOf(run), runId: thread.id, tabId: thread.id, project: thread.project, taskPath: thread.task,
+      taskId: thread.task !== undefined && file ? this.readTaskId(file) : undefined }
   }
 
   // The task index may finish after the manager starts. A deferred lookup
@@ -2565,7 +2580,7 @@ export class AiTaskManager {
 
   prepareChatClose(input: Owner, draft?: string, detail?: boolean | 'stopped' | 'closed'): 'saved' | 'unsaved' | 'unavailable' {
     const intent = detail === 'stopped' ? 'stopped' : 'closed'
-    const draftHadAttachments = draft && typeof detail === 'boolean' ? detail : undefined
+    let draftHadAttachments = draft && typeof detail === 'boolean' ? detail : undefined
     const { runId } = input
     const run = this.runs.get(runId)
     const chat = run?.chat
@@ -2574,51 +2589,48 @@ export class AiTaskManager {
     // Before issuance only the original ticket may hold the queue and draft.
     if (!run.record.sessionId || chat.sessionId !== run.record.sessionId) return 'unavailable'
     const pending = this.pendingClose.get(runId)
-    const origin = this.resumedOrigins.get(chat)
-    const owner = origin?.owner ?? this.ownerOf(run)
-    const sameRun = () => origin ? run.record.id === runId && run.record.host === owner.host &&
-      run.record.sessionId === owner.sessionId && chat.sessionId === owner.sessionId && chat.host === owner.host &&
-      !run.record.origin && !run.record.taskPath && !run.record.taskId && !origin.thread.goal &&
-      this.deps.chatThreads?.find(owner.host, owner.sessionId) === origin.thread &&
-      origin.thread.host === owner.host && origin.thread.sessionId === owner.sessionId :
-      JSON.stringify(this.ownerOf(run)) === JSON.stringify(owner)
-    if (run.resumedChat) {
-      // A grant identifies the live tab. Only the exact original thread owns the saved copy.
-      if (!origin || this.isLeaving || !sameRun() || input.surface !== 'right' || input.host !== owner.host ||
-          input.project !== owner.project || input.sessionId !== owner.sessionId || input.taskPath !== undefined ||
-          input.taskId !== undefined || input.bot !== undefined || !input.tabId ||
-          store.readClosed?.()?.some(e => ('owner' in e ? e.owner.runId : e.runId) === owner.runId) !== false ||
-          store.readBeforeFirst?.()?.some(e => e.owner.runId === owner.runId || e.targetRun === owner.runId) !== false)
-        return 'unavailable'
-      if (pending) {
-        if (!run.exited || origin.retry?.input !== input || !origin.retry.showing() ||
-            this.liveRunOf(owner.runId)) return 'unavailable'
-      } else {
-        const selected = this.selected.get(owner.runId)
-        if (!selected || selected.record !== run.record || (selected.tab as {id?: string}).id !== input.tabId ||
-            this.draftGrant(selected.tab, selected.grant) !== selected.generation) return 'unavailable'
-        const { tabId } = input
-        origin.retry = { input, showing: () => input.tabId === tabId && selected.showing() }
-      }
+    const past = this.resumedOrigins.get(chat)
+    const owner = this.ownerAtClose(run)
+    const thread = this.deps.chatThreads?.find(owner.host, owner.sessionId)
+    const sameRun = () => JSON.stringify(this.ownerAtClose(run)) === JSON.stringify(owner) &&
+      (!past || this.deps.chatThreads?.find(owner.host, owner.sessionId) === past.thread)
+    // The view knows a past chat by the run that goes on with it, which need not be the task's own.
+    const mismatch = past ? input.surface !== 'right' || !input.tabId || input.host !== owner.host || input.bot !== undefined ||
+      input.project !== owner.project || input.sessionId !== owner.sessionId ||
+      (input.taskPath !== undefined && input.taskPath !== owner.taskPath) ||
+      (input.taskId !== undefined && input.taskId !== owner.taskId) :
+      Object.entries(owner).some(([key, value]) => input[key as keyof Owner] !== value)
+    const entries = store.readClosed?.()
+    if (!entries || mismatch || !sameRun() || (run.resumedChat && (!past || this.isLeaving ||
+        store.readBeforeFirst?.()?.some(e => e.owner.runId === owner.runId || e.targetRun === owner.runId) !== false))) return 'unavailable'
+    // What an earlier close left of the same chat stays beside what this one leaves.
+    const entry = past && entries.find(e => ('owner' in e ? e.owner.runId : e.runId) === owner.runId)
+    const prior = entry && 'owner' in entry ? entry : undefined
+    if (prior && (!this.original(prior.owner, true) || (Object.keys({ ...owner, ...prior.owner }) as (keyof Owner)[])
+      .some(key => prior.owner[key] !== owner[key]))) return 'unavailable'
+    const earlier = new Set(prior?.rows.map(({ id }) => id).filter(id => !identified(chat)?.some(row => row.id === id)))
+    const source = { chat, thread, earlier }
+    if (prior?.draft) {
+      draftHadAttachments = prior.draftHadAttachments || draftHadAttachments ? true : prior.draftHadAttachments
+      draft = !draft || draft === prior.draft ? prior.draft : prior.draft + '\n' + draft
     }
     if (pending && run.exited && run.record.status === 'stopped') {
-      if (draft !== pending.draft || draftHadAttachments !== pending.draftHadAttachments || !this.original(owner, true) || chat.host !== owner.host ||
-          (!origin && Object.entries(owner).some(([k,v]) => input[k as keyof Owner] !== v)) ||
-          JSON.stringify(pending.owner) !== JSON.stringify(owner)) return 'unavailable'
+      if (draft !== pending.draft || draftHadAttachments !== pending.draftHadAttachments || !this.original(owner, true) ||
+          chat.host !== owner.host || (past && this.liveRunOf(owner.runId)) ||
+          JSON.stringify(pending.owner) !== JSON.stringify(prior?.owner ?? owner)) return 'unavailable'
       const result = store.writeClosed(pending)
       if (result === 'saved') {
         this.closedRuns.add(runId)
         this.pendingClose.delete(runId)
-        this.sources.set(owner.runId, { chat, thread: this.deps.chatThreads?.find(owner.host, owner.sessionId) })
+        this.sources.set(owner.runId, source)
         this.notifyPersisted(run)
       }
       return result
     }
     if (run.exited ||
-        run.record.mode !== 'chat' || (!origin && !run.record.origin) || run.record.status !== 'running' ||
+        run.record.mode !== 'chat' || (!past && !run.record.origin) || run.record.status !== 'running' ||
         (draft !== undefined && typeof draft !== 'string')) return 'unavailable'
-    if ((!origin && Object.entries(owner).some(([key, value]) => input[key as keyof Owner] !== value)) ||
-        chat.host !== owner.host || chat.sessionId !== owner.sessionId || !this.original(owner) ||
+    if (chat.host !== owner.host || chat.sessionId !== owner.sessionId || !this.original(owner) ||
         (owner.sessionId && this.liveRunOf(owner.runId) !== run.record)) return 'unavailable'
     const deliveries = identified(chat)
     if (!deliveries) return 'unavailable'
@@ -2636,30 +2648,38 @@ export class AiTaskManager {
       return [{ id: r.id, attempt: r.attempt, text: r.text, hasImage: r.images > 0, ...mark, evidence, intent: r.intent === 'active' ? intent : r.intent }]
     })
     if (!rows.length && !draft) return 'unavailable'
-    const value = { owner, revision: 1, rows, draft, draftHadAttachments, place: this.creationPlace(owner, run) }
+    const place = this.creationPlace(owner, run)
+    // Without its place a copy could never be opened again.
+    if (!place) return 'unavailable'
+    const value: Recovery = { owner: prior?.owner ?? owner, revision: (entry?.revision ?? 0) + 1,
+      rows: [...prior?.rows.filter(({ id }) => earlier.has(id)) ?? [], ...rows], draft, draftHadAttachments, place }
     if (pending && JSON.stringify(pending) !== JSON.stringify(value)) return 'unavailable'
     this.pendingClose.set(runId, value)
     const result = store.writeClosed(value)
     if (result === 'saved') {
       this.closedRuns.add(runId)
       this.pendingClose.delete(runId)
-      this.sources.set(owner.runId, { chat, thread: this.deps.chatThreads?.find(owner.host, owner.sessionId) })
+      this.sources.set(owner.runId, source)
       // A reply can arrive after the snapshot but before the original turn stops.
       if (rows.some(r => r.evidence === 'unknown')) {
         const off = chat.onChange(() => {
           if (chat.phase.kind === 'ended') off()
           const delivered = identified(chat)?.filter(r => r.handed && r.evidence === 'received')
-          const rest = rows.filter(r => !delivered?.some(d => d.id === r.id && d.attempt === r.attempt &&
+          const left = (all: Recovery['rows']) => all.filter(r => !delivered?.some(d => d.id === r.id && d.attempt === r.attempt &&
             d.text === r.text && r.hasImage === (d.images > 0)))
-          if (rest.length === rows.length) return
+          if (left(rows).length === rows.length) return
           off()
           this.cleanReceipt(owner.runId, () => {
             if (this.disposed || this.sources.get(owner.runId)?.chat !== chat || chat.sessionId !== owner.sessionId ||
                 !this.original(owner, true) || !sameRun()) return
             const saved = store.readClosed?.()
             if (!saved) return false
-            if (!saved.some(e => JSON.stringify(e) === JSON.stringify(value))) return
-            const next = rest.length || draft ? { ...value, rows: rest, revision: 2 } : { runId: owner.runId, revision: 2 }
+            const kept = saved.find(e => 'owner' in e && e.owner.runId === owner.runId)
+            if (!kept || !('owner' in kept)) return
+            const rest = left(kept.rows)
+            if (rest.length === kept.rows.length) return
+            const revision = kept.revision + 1
+            const next = rest.length || kept.draft ? { ...kept, rows: rest, revision } : { runId: owner.runId, revision }
             if (store.writeClosed?.(next) !== 'saved') return false
           })
         })
@@ -2693,13 +2713,15 @@ export class AiTaskManager {
   }
 
   private creationPlace(owner: Owner, run: InternalRun, file = this.cardFiles.get(run.record)): Recovery['place'] {
+    const past = run.chat && this.resumedOrigins.get(run.chat)
+    if (past) file = past.file
     const thread = this.deps.chatThreads?.find(owner.host, owner.sessionId)
     const origin = thread && this.recoveryFolders.get(thread)
     if (!origin || origin.id !== owner.runId || origin.host !== owner.host || origin.session !== owner.sessionId ||
         origin.folder !== this.getVaultBasePath() || origin.cwd !== run.cwd || run.record.cwd !== run.cwd ||
         run.chat?.['deps'].cwd !== run.cwd || (origin.taskId && origin.taskId !== owner.taskId)) return
     if (file && owner.taskPath && owner.taskId && file.path === owner.taskPath &&
-        this.deps.app.vault.getAbstractFileByPath?.(file.path) === file && thread?.startedAt === run.record.startedAt) {
+        this.deps.app.vault.getAbstractFileByPath?.(file.path) === file && (past || thread?.startedAt === run.record.startedAt)) {
       const cards = AiTaskManager.cardOwners.get(file) ?? new Map<string, string>()
       cards.set(owner.runId, this.issuedCardKey(owner, thread, origin))
       AiTaskManager.cardOwners.set(file, cards)
@@ -2846,6 +2868,29 @@ export class AiTaskManager {
     return stored ?? (pending && this.original(pending.owner, true) ? JSON.parse(JSON.stringify(pending)) as Recovery : undefined)
   }
 
+  /** What the AI of a closed chat never got, for the box of that chat. It stays here until it is removed. */
+  unsentOf(host: AiTaskHost, sessionId: string): { text: string; remove(): void } | undefined {
+    const thread = this.deps.chatThreads?.find(host, sessionId)
+    const store = this.deps.sessionState
+    if (!thread || this.disposed || this.isLeaving || this.pendingClose.has(thread.id) || this.receiptCleanup.has(thread.id) ||
+        this.liveRunOf(thread.id) || store?.readBeforeFirst?.()?.some(e => e.targetRun === thread.id) !== false) return
+    const copy = this.currentRows()?.find(({ owner }) => owner.runId === thread.id)
+    // A copy that cannot be checked is for reading only.
+    if (!copy?.place) return
+    const goes = new Set(copy.rows.filter(row => row.evidence !== 'unknown' && row.intent !== 'unverified' && row.hasImage === false &&
+      (!copy.owner.taskPath || row.taskPrompt === false) && store.canOfferRetry?.(copy.owner, row) === true))
+    const draft = copy.draftHadAttachments === false ? copy.draft : undefined
+    const text = [...[...goes].map(row => row.text), draft ?? ''].filter(Boolean).join('\n')
+    if (!text) return
+    return { text, remove: () => {
+      const revision = copy.revision + 1
+      const rows = copy.rows.filter(row => !goes.has(row))
+      const { draft: left, draftHadAttachments, ...rest } = copy
+      const kept = left && draft === undefined ? { draft: left, draftHadAttachments } : {}
+      store.writeClosed?.(rows.length || kept.draft ? { ...rest, ...kept, rows, revision } : { runId: thread.id, revision })
+    } }
+  }
+
   discardChatRecovery(runId: string, revision: number): boolean {
     this.cancelChoice?.()
     this.retryReceiptCleanup()
@@ -2903,7 +2948,9 @@ export class AiTaskManager {
     edit?: { row: Recovery['rows'][number]; saved: Recovery; selected(): boolean }):
     ReturnType<ChatConversation['prepareResend']> {
     this.cancelChoice?.()
-    const source = this.sources.get(runId)
+    const closedLast = this.sources.get(runId)
+    // A row that an earlier close left is not in that one.
+    const source = edit || !closedLast?.earlier?.has(id) ? closedLast : undefined
     const recovery = this.currentRows()?.find(r => r.owner.runId === runId && r.revision === revision)
     if (edit && (moved || JSON.stringify(edit.saved) !== JSON.stringify(recovery) || recovery?.rows.some(r => r.id === id))) return
     const stored = edit?.row ?? recovery?.rows.find(r => r.id === id && r.attempt === attempt)
@@ -2948,7 +2995,7 @@ export class AiTaskManager {
         (!edit || edit.selected()) && (!moved || moved.owns()) && !this.disposed && !this.isLeaving && live.length === 1 && live[0] === run &&
         (!busy || (used && busy.size === 1 && busy.has(target))) &&
         this.deps.sessionState?.canOfferRetry?.(owner, stored) === true &&
-        run.chat === target && this.sources.get(runId) === source && (!source || source.chat.sessionId === owner.sessionId) &&
+        run.chat === target && this.sources.get(runId) === closedLast && (!source || source.chat.sessionId === owner.sessionId) &&
         (!active || this.draftGrant(active.tab, active.grant) === active.generation) &&
         this.deps.chatThreads?.find(owner.host, owner.sessionId) === thread &&
         JSON.stringify(saved) === JSON.stringify(expected)
@@ -2999,7 +3046,7 @@ export class AiTaskManager {
         off()
         this.cleanReceipt(runId, () => {
           if (!this.original(owner, true) || this.runs.get(run.record.id) !== run || run.chat !== target ||
-              target.sessionId !== owner.sessionId || this.sources.get(runId) !== source ||
+              target.sessionId !== owner.sessionId || this.sources.get(runId) !== closedLast ||
               this.deps.chatThreads?.find(owner.host, owner.sessionId) !== thread ||
               !identified(target)?.includes(next)) return
           const entries = this.deps.sessionState?.readClosed?.()
