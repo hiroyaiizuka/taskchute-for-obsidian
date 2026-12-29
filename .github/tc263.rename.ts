@@ -1,6 +1,6 @@
 import fs from "node:fs"
 import path from "node:path"
-import { test, expect } from "../../fixtures"
+import { test, expect } from "../../fixtures"; import { step } from "../../obsidian/errorRecord"
 import { PLUGIN_ID, openTaskChute } from "../../helpers/aiTask"
 
 const old = "TaskChute/Projects/Course site.md"
@@ -23,21 +23,21 @@ test("a renamed project retains its draft and receives the only post", async ({ 
     fs.appendFileSync(path.join(out, "rename.jsonl"), JSON.stringify({ step, ...data }) + "\n")
   const raw = (name: string) => fs.readFileSync(path.join(vaultDir, name), "utf8")
   const count = (text: string) => text.split(message).length - 1
-  await openTaskChute(page)
+  step("test:open-taskchute"); await openTaskChute(page)
   const view = page.locator(".taskchute-view-root")
-  await view.locator(".drawer-toggle").click()
-  await view.locator('.navigation-nav-item[data-section="projects"]').click()
-  await page.locator(".project-board-card", { hasText: "Course site" }).click()
+  step("test:open-drawer"); await view.locator(".drawer-toggle").click()
+  step("test:open-projects"); await view.locator('.navigation-nav-item[data-section="projects"]').click()
+  step("test:open-project"); await page.locator(".project-board-card", { hasText: "Course site" }).click()
   const title = page.locator(".project-screen__title")
   await expect(title).toHaveText("📁 Course site")
   const button = page.locator(".project-screen-frame > .taskchute-day-comments-button")
   const panel = page.locator(".project-screen-frame > .taskchute-day-comments-window")
   const input = panel.locator("textarea")
-  await button.click()
-  await input.fill(message)
+  step("test:open-comments"); await button.click()
+  step("test:type-draft"); await input.fill(message)
   await expect(input).toHaveValue(message)
   expect(raw(old) === source).toBe(true)
-  const ref = await page.evaluateHandle(async ({ old, moved, replacement }) => {
+  step("test:rename"); const ref = await page.evaluateHandle(async ({ old, moved, replacement }) => {
     const { workspace, vault, fileManager } = window.app
     const leaf = workspace.activeLeaf
     const original = vault.getFileByPath(old)
@@ -80,14 +80,14 @@ test("a renamed project retains its draft and receives the only post", async ({ 
   }
   const unchanged = { sameTab: true, pointsToMoved: true, sameFile: true, distinct: true,
     reread: true, originalIntact: true, otherIntact: true, originalCount: 0, otherCount: 0 }
-  expect(await observe("reused")).toMatchObject(unchanged)
+  step("test:check-after-rename"); expect(await observe("reused")).toMatchObject(unchanged)
   await expect(title).toHaveText("📁 Course archive")
-  await button.click()
+  step("test:close-comments"); await button.click()
   await expect(panel).toHaveCount(0)
-  await button.click()
+  step("test:reopen-comments"); await button.click()
   await expect(panel).toBeVisible()
   // Do not retype a missing draft or submit an empty replacement.
-  expect(await observe("reopened")).toMatchObject({ ...unchanged, draft: "original" })
+  step("test:check-after-reopen"); expect(await observe("reopened")).toMatchObject({ ...unchanged, draft: "original" })
   const send = panel.locator(".taskchute-comment-composer__add")
   const receipt = await send.evaluateHandle(el => {
     const r = { clicks: 0, trusted: false }
@@ -95,10 +95,10 @@ test("a renamed project retains its draft and receives the only post", async ({ 
     return r
   })
   try {
-    await send.click()
+    step("test:send"); await send.click()
     await expect(panel.locator("li").filter({ hasText: message })).toHaveCount(1)
   } finally {
-    const click = await receipt.jsonValue()
+    step("test:check-after-send"); const click = await receipt.jsonValue()
     emit("submit", click)
     const end = await observe("readback")
     expect(click).toEqual({ clicks: 1, trusted: true })

@@ -8,10 +8,12 @@ check_home() {
 }
 check_home
 base=e980e0952905e92e485b3e99198cbc5a3fe26d7f
-previous=4f4f1247ef1fe60ed33649c6d88a21ec087c2fab
+first=4f4f1247ef1fe60ed33649c6d88a21ec087c2fab
+previous=fb85d2f50d221d7260ddec031923ab684ee83d7c
 test "$(git show -s --format=%P HEAD)" = "$previous"
-test "$(git show -s --format=%P "$previous")" = "$base"
-git diff --quiet "$previous" HEAD -- . ':(exclude).github/tc263.rename.sh' ':(exclude).github/workflows/tc263-rename.yml'
+test "$(git show -s --format=%P "$previous")" = "$first"
+test "$(git show -s --format=%P "$first")" = "$base"
+git diff --quiet "$previous" HEAD -- . ':(exclude).github/tc263.*' ':(exclude).github/workflows/tc263-rename.yml'
 git rev-parse HEAD > "$out/versions.txt"
 export GIT_INDEX_FILE="$scratch/index"
 git read-tree "$base"
@@ -28,8 +30,8 @@ right=70a23647ce4378785b2b0cbbf4f2194c4eb01f1b
 restore draft "$left" d08a6add0f1405201bf94beb502a6e5be7ebcdf0
 restore rename "$right" cf6dd31d8b85151f2f5122696310d0c634790962
 unset GIT_INDEX_FILE
-echo '152e7d173d755c0e63f79307e5b95630a6d241cad2134940b8efedb103e4f962  .github/tc263.rename.ts' | sha256sum -c -
-sha256sum .github/*.patch .github/tc263.rename.ts > "$out/inputs.txt"
+sha256sum -c .github/tc263.sums.txt
+sha256sum .github/*.patch .github/tc263.rename.ts .github/tc263.errors.* > "$out/inputs.txt"
 npm ci --no-audit --no-fund
 test -x .husky/_/pre-commit
 
@@ -52,6 +54,7 @@ run_case() (
   spec=specs/projects/tc263-rename.spec.ts
   cp "$root/.github/tc263.rename.ts" "tests/e2e/$spec"
   cmp "$root/.github/tc263.rename.ts" "tests/e2e/$spec"
+  cp "$root/.github/tc263.errors.ts" tests/e2e/obsidian/errorRecord.ts
   # Only the temporary launcher and fixture change. Do not retry a failed launch.
   node <<'NODE'
 const fs = require('node:fs')
@@ -67,20 +70,42 @@ replace(launch, '    fs.copyFileSync(source, path.join(pluginDir, file))', [
   '    fs.copyFileSync(source, path.join(pluginDir, file))',
   '    if (!fs.readFileSync(source).equals(fs.readFileSync(path.join(pluginDir, file)))) throw Error("bundle_mismatch")',
 ].join('\n'))
+replace(launch, 'import { PLUGIN_ID, REPO_ROOT', 'import * as errorRecord from "./errorRecord"\nimport { PLUGIN_ID, REPO_ROOT')
+replace(launch, '  const home = homeEnv(options.home)\n', '  errorRecord.openingWindow()\n  const home = homeEnv(options.home)\n')
+replace(launch, '  const close = async () => {\n', '  const close = async () => {\n    errorRecord.closingWindow()\n')
+replace(launch, '      if (message.type() === "error") errors.push(line)\n', [
+  '      if (message.type() === "error") {',
+  '        errors.push(line)',
+  '        errorRecord.recordConsole(message)',
+  '      }\n',
+].join('\n'))
+replace(launch, '      errors.push(`[pageerror] ${error.message}`)\n', '      errors.push(`[pageerror] ${error.message}`)\n      errorRecord.recordPageError(error)\n')
+replace(launch, '    await page.reload()\n', [
+  '    await errorRecord.watchDevTools(page)',
+  '    errorRecord.startingStep("reload")',
+  '    await page.reload()',
+  '    errorRecord.startingStep("wait-layout")\n',
+].join('\n'))
+replace(launch, '    // Community plugins load around layout-ready.', '    errorRecord.startingStep("wait-plugin")\n    // Community plugins load around layout-ready.')
 const fixture = 'tests/e2e/fixtures.ts'
-replace(fixture, 'import fs from "node:fs"', 'import fs from "node:fs"\nimport path from "node:path"')
+replace(fixture, 'import fs from "node:fs"', 'import fs from "node:fs"\nimport path from "node:path"\nimport * as errorRecord from "./obsidian/errorRecord"')
 replace(fixture, '      await use(session)', [
   '      const out = process.env.TC_EVIDENCE!',
   '      fs.writeFileSync(path.join(out, "installed.txt"), "bundle matched\\n")',
   '      const phase = path.join(out, "phase.txt")',
   '      fs.writeFileSync(phase, "in-test")',
+  '      errorRecord.step("test:start")',
   '      try { await use(session) } finally {',
+  '        errorRecord.step("cleanup:screenshot")',
   '        fs.writeFileSync(phase, testInfo.status === "passed" ? "after-test" : "in-test")',
   '        const panel = session.page.locator(".project-screen-frame > .taskchute-day-comments-window")',
   '        await panel.screenshot({ path: path.join(out, "panel.png"), timeout: 2000 }).catch(() => {})',
   '        fs.writeFileSync(path.join(out, "errors.txt"), String(session.errors.length))',
+  '        errorRecord.step("cleanup:check-errors")',
   '      }',
 ].join('\n'))
+replace(fixture, '      if (testInfo.status !== testInfo.expectedStatus) {', '      errorRecord.step("cleanup:attach")\n      if (testInfo.status !== testInfo.expectedStatus) {')
+replace(fixture, '      await session.close()\n', '      await session.close()\n      errorRecord.finish(session.errors.length)\n')
 NODE
   args=("$spec" --workers=1 --retries=0)
   npm run test:e2e -- "${args[@]}" --list --reporter=list > "$TC_EVIDENCE/list.txt"
@@ -90,6 +115,8 @@ NODE
   status=0
   PLAYWRIGHT_JSON_OUTPUT_FILE="$dir/result.json" xvfb-run -a npm run test:e2e -- "${args[@]}" --reporter=json > "$dir/private.log" 2>&1 || status=$?
   echo "$status" > "$TC_EVIDENCE/exit.txt"
+  # Reports only. The verdict below keeps its own conditions.
+  node "$root/.github/tc263.errors.check.cjs" "$TC_EVIDENCE" || echo "記録不備: 記録を読めない"
   node - "$side" "$status" <<'NODE'
 const fs = require('node:fs')
 const dir = process.env.TC_EVIDENCE
