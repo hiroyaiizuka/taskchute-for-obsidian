@@ -238,7 +238,9 @@ test("an old instructions note moves into the project's AI room", async ({ obsid
 
   await expect.poll(() => fs.existsSync(path.join(vaultDir, NOTE_PATH)), { timeout: 15_000 }).toBe(true)
   expect(fs.readFileSync(path.join(vaultDir, NOTE_PATH), "utf8")).toBe(`${INSTRUCTIONS}\n`)
-  expect(fs.readFileSync(path.join(vaultDir, ROOM, "CLAUDE.md"), "utf8")).toBe("@AGENTS.md\n")
+  // Written after AGENTS.md.
+  const claude = path.join(vaultDir, ROOM, "CLAUDE.md")
+  await expect.poll(() => (fs.existsSync(claude) ? fs.readFileSync(claude, "utf8") : null)).toBe("@AGENTS.md\n")
   await expect.poll(() => fs.readFileSync(path.join(vaultDir, PROJECT_PATH), "utf8")).toContain(LINK)
   await expect.poll(() => fs.existsSync(path.join(vaultDir, OLD))).toBe(false)
   await expect(page.locator(".notice", { hasText: "Moved the AI instructions of 1 project(s)" })).toBeVisible()
