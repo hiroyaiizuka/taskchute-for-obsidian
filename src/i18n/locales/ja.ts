@@ -1997,6 +1997,7 @@ export const ja = {
       list: "会話の一覧を開く",
       ask: "続けて",
     },
+    applyModel: "適用",
     notice: {
       stopped: "停止しました。",
       refused: "{agent} はこの依頼に答えませんでした。",
@@ -2004,6 +2005,8 @@ export const ja = {
       notReplayed: "前のやりとりはここに出ませんが、{agent} は覚えています。",
       noImages: "{agent} は画像を受け取れないので、画像は送っていません。",
       model: "選んだモデルが使えないので、標準のモデルで動かします。",
+      modelUnchanged: "{agent} からモデルの選択肢が届かなかったため、モデルを変更できませんでした。",
+      effortUnavailable: "選んだ思考量は使えません。別の思考量を選んでください。",
       thought_level: "選んだ思考量が使えないので、標準の思考量で動かします。",
       mode: "選んだ許可の方法が使えないので、{agent} は毎回確認します。",
     },

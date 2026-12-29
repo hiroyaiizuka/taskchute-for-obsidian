@@ -15405,3 +15405,98 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
   color: var(--diff-color, var(--text-muted));
   font-weight: var(--font-bold);
 }
+
+/* Chat model picker (LEV-818) */
+.ai-chat button.ai-chat-model-picker__trigger {
+  max-width: 100%;
+}
+
+.ai-chat-model-picker__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-chat-model-picker {
+  --picker-width: min(390px, 100vw - 16px);
+  --taskchute-icon-size: var(--icon-s);
+
+  position: fixed;
+  z-index: var(--layer-menu);
+  left: clamp(8px, var(--picker-left), 100vw - var(--picker-width) - 8px);
+  bottom: clamp(8px, 100vh - var(--picker-top) + 4px, 100vh - min(440px, 100vh - 16px) - 8px);
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+  width: var(--picker-width);
+  max-height: min(440px, 100vh - 16px);
+  padding: var(--size-4-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-l);
+  background: var(--background-primary);
+  box-shadow: var(--shadow-l);
+  font-size: var(--font-ui-small);
+}
+
+.ai-chat-model-picker input.ai-chat-model-picker__search-input {
+  width: 100%;
+}
+
+.ai-chat-model-picker__body {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: var(--size-4-2);
+  min-height: 0;
+}
+
+.ai-chat-model-picker__agents,
+.ai-chat-model-picker__models {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-2-1);
+  overflow-y: auto;
+}
+
+.ai-chat-model-picker button:not(.mod-cta) {
+  flex: none;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: inherit;
+  padding: var(--size-4-2);
+}
+
+.ai-chat-model-picker button[aria-pressed="true"] {
+  background: var(--background-modifier-active-hover);
+  color: var(--text-normal);
+}
+
+.ai-chat-model-picker button:not(.mod-cta):hover {
+  background: var(--background-modifier-hover);
+}
+
+.ai-chat-model-picker button.ai-chat-model-picker__model {
+  justify-content: space-between;
+  height: auto;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.ai-chat-model-picker__footer {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--size-2-1);
+  border-top: 1px solid var(--background-modifier-border);
+  padding-top: var(--size-4-2);
+  color: var(--text-muted);
+  max-height: 30vh;
+  overflow-y: auto;
+}
+
+.ai-chat-model-picker__footer .mod-cta {
+  margin-inline-start: auto;
+}

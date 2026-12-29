@@ -31,6 +31,15 @@ import { ChatTranscript, addEvents, type ChatAttachment, type ChatItem } from '.
 import { missingSettings, nextSetting, type ChatLaunchSettings, type ChatSettingCategory } from './chatLaunchSettings'
 import { unseen } from './unseen'
 
+type SettingSource = 'explicit' | 'current' | 'saved' | 'task'
+
+export type ChatModelSelection = Pick<ChatLaunchSettings, 'model' | 'thought_level'> & {
+  modelSource?: SettingSource
+  effortSource?: SettingSource
+  /** A blank tab can reload untouched defaults from preferences. */
+  fromDefaults?: true
+}
+
 export interface ChatDraft {
   text: string
   attachments: readonly ChatAttachment[]
@@ -72,6 +81,8 @@ export type ChatNotice =
   | 'limit'
   | 'notReplayed'
   | 'noImages'
+  | 'modelUnchanged'
+  | 'effortUnavailable'
   | { missing: ChatSettingCategory }
 
 export interface ChatConversationDeps {
@@ -167,6 +178,11 @@ export class ChatConversation {
   /** The reply that is being written, for the log. */
   private replyText = ''
   private wantedSettings: ChatLaunchSettings
+  private launchSettingsApplied = false
+  /** Separate from the settings to restore: an agent can refuse a pick. */
+  private modelPending?: ChatModelSelection
+  /** Resume only a send deferred by this change. An earlier error may have left other drafts waiting. */
+  private changingModel: false | { sendFrom?: number } = false
   /** The process ended while it was answering. */
   private wasCutOff = false
   private ended = false
@@ -250,7 +266,7 @@ export class ChatConversation {
   send(draft: ChatDraft): void {
     if (this.ended || (draft.text.trim().length === 0 && draft.attachments.length === 0)) return
     this.deps.onUsed?.()
-    if (this.phase_.kind === 'idle' && this.client) {
+    if (this.phase_.kind === 'idle' && this.client && !this.changingModel) {
       this.show(draft)
       void this.run(draft)
       return
@@ -261,6 +277,7 @@ export class ChatConversation {
       this.show(draft)
       return
     }
+    if (this.phase_.kind === 'idle' && this.changingModel) this.changingModel.sendFrom ??= this.nextDraftId
     this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++, isHeld: false }]
     this.changed()
   }
@@ -286,9 +303,13 @@ export class ChatConversation {
     this.sendNext()
   }
 
-  private sendNext(): void {
+  private sendNext(fromId = 0): void {
     if (this.phase_.kind !== 'idle' || !this.client) return
-    const next = this.queue.find(({ isHeld }) => !isHeld)
+    if (this.changingModel) {
+      this.changingModel.sendFrom = fromId
+      return
+    }
+    const next = this.queue.find(({ id, isHeld }) => id >= fromId && !isHeld)
     if (!next) return
     this.queue_ = this.queue_.filter((queued) => queued !== next)
     this.show(next)
@@ -402,6 +423,54 @@ export class ChatConversation {
     this.questions.get(itemId)?.({ outcome: 'selected', optionId })
   }
 
+  get pendingSettings(): Readonly<ChatLaunchSettings & ChatModelSelection> | undefined {
+    if (this.modelPending) return this.modelPending
+    const { kind } = this.phase_
+    if (kind !== 'opening' && kind !== 'setup' && kind !== 'signIn' && kind !== 'interrupted') return undefined
+    const source = this.launchSettingsApplied ? 'current' : 'task'
+    return {
+      ...this.wantedSettings,
+      modelSource: this.wantedSettings.model === undefined ? undefined : source,
+      effortSource: this.wantedSettings.thought_level === undefined ? undefined : source,
+    }
+  }
+
+  /** An omitted model keeps the pending one. An empty model explicitly clears it. */
+  setWantedSettings({ model, thought_level, modelSource, effortSource, fromDefaults }: ChatModelSelection): void {
+    if (this.ended) return
+    const previous = this.pendingSettings
+    const source = fromDefaults ? 'saved' : 'explicit'
+    this.modelPending = {
+      model: model ?? previous?.model,
+      modelSource: model === undefined ? previous?.modelSource : modelSource ?? source,
+      thought_level,
+      effortSource: thought_level === undefined ? undefined : effortSource ?? source,
+      fromDefaults,
+    }
+    if (!this.changingModel && this.client && (this.phase_.kind === 'idle' || this.phase_.kind === 'working')) {
+      void this.changeModel(this.client)
+    }
+    this.changed()
+  }
+
+  private async changeModel(client: AcpClient): Promise<void> {
+    this.changingModel = {}
+    try {
+      do {
+        await this.applySettings(false)
+      } while (this.client === client && this.modelPending)
+    } catch (error) {
+      if (this.client === client) this.addError(error)
+    } finally {
+      if (this.client === client) {
+        const { sendFrom } = this.changingModel
+        this.changingModel = false
+        this.changed()
+        if (sendFrom !== undefined) this.sendNext(sendFrom)
+      }
+    }
+  }
+
   async setOption(id: string, value: string): Promise<void> {
     const option = this.options_.find((candidate) => candidate.id === id)
     try {
@@ -499,7 +568,9 @@ export class ChatConversation {
       if (!current()) return
       await this.openSession()
       if (!current()) return
-      await this.applySettings()
+      do {
+        await this.applySettings(true)
+      } while (current() && this.modelPending)
     } catch (error) {
       if (!current()) return
       if (error instanceof AcpAuthRequiredError) {
@@ -611,12 +682,68 @@ export class ChatConversation {
     this.changed()
   }
 
-  private async applySettings(): Promise<void> {
+  /** Only remember successful changes. A new model can replace the list of efforts. */
+  private async applyModelSelection(client: AcpClient, pick: ChatModelSelection, tried: Set<ChatSettingCategory>): Promise<void> {
+    for (const category of ['model', 'thought_level'] as const) {
+      const value = pick[category]
+      if (value === undefined) continue
+      if (category === 'model' && value === '') {
+        delete this.wantedSettings.model
+        continue
+      }
+      const source = category === 'model' ? pick.modelSource : pick.effortSource
+      const wanted = { [category]: value }
+      const next = nextSetting(client.configOptions, wanted, tried)
+      let unavailable = !next && missingSettings(client.configOptions, wanted).length > 0
+      if (next) {
+        try {
+          await client.setConfigOption(next.id, next.value)
+        } catch (error) {
+          if (source === 'explicit' || !(error instanceof AcpRequestError) || !client.isRunning) throw error
+          unavailable = true
+        }
+        if (this.client !== client) return
+      }
+      if (unavailable) {
+        if (pick !== this.modelPending) return
+        if (source === 'explicit') throw new Error(this.deps.noticeText(category === 'model' ? 'modelUnchanged' : 'effortUnavailable'))
+        delete this.wantedSettings[category]
+        if (source !== 'current') this.addNotice({ missing: category })
+      } else {
+        if (category === 'model' && (next || pick.thought_level === undefined)) delete this.wantedSettings.thought_level
+        this.wantedSettings[category] = value
+      }
+      tried.add(category)
+      if (pick !== this.modelPending) return
+    }
+  }
+
+  private async applySettings(opening: boolean): Promise<void> {
     const { client } = this
+    if (!client) return
+    const pick = this.modelPending
     const tried = new Set<ChatSettingCategory>()
+    if (pick) {
+      try {
+        // Even a locally missing choice must hold a prompt submitted together with the pick.
+        await this.applyModelSelection(client, pick, tried)
+        if (this.client !== client || pick !== this.modelPending) return
+      } catch (error) {
+        // A newer choice still needs its own attempt before the queued prompt can go out.
+        if (this.client !== client || pick !== this.modelPending) return
+        if (opening && (error instanceof AcpAuthRequiredError || error instanceof AcpExitError || !client.isRunning)) throw error
+        this.modelPending = undefined
+        this.holdQueue()
+        if (opening && this.unsent) throw error
+        this.addError(error)
+        if (this.modelPending) return
+      }
+      this.modelPending = undefined
+    }
+    if (!opening) return
     const refused = new Set<ChatSettingCategory>()
-    let next = client ? nextSetting(client.configOptions, this.wantedSettings, tried) : null
-    while (next && client && this.client === client) {
+    let next = nextSetting(client.configOptions, this.wantedSettings, tried)
+    while (next && this.client === client) {
       tried.add(next.category)
       try {
         await client.setConfigOption(next.id, next.value)
@@ -624,9 +751,11 @@ export class ChatConversation {
         if (!(error instanceof AcpRequestError)) throw error
         refused.add(next.category)
       }
+      // A later pick needs a fresh pass, even for a category already tried.
+      if (this.modelPending) return
       next = nextSetting(client.configOptions, this.wantedSettings, tried)
     }
-    if (!client || this.client !== client) return
+    if (this.client !== client) return
     const missing = new Set([
       ...refused,
       ...missingSettings(client.configOptions, this.wantedSettings).filter((category) => !tried.has(category)),
@@ -637,6 +766,7 @@ export class ChatConversation {
     this.wantedSettings = Object.fromEntries(
       Object.entries(this.wantedSettings).filter(([category]) => !missing.has(category as ChatSettingCategory)),
     )
+    this.launchSettingsApplied = true
   }
 
   private askSignIn(error: AcpAuthRequiredError, stillSignedOut: boolean): void {
@@ -868,6 +998,7 @@ export class ChatConversation {
 
   private leaveClient(): void {
     this.generation += 1
+    this.changingModel = false
     const { client } = this
     this.client = null
     client?.stop()
