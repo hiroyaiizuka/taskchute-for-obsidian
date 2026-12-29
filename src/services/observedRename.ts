@@ -2,7 +2,7 @@ import { TFile, type App, type Plugin } from 'obsidian'
 import { extractTaskIdFromFrontmatter as idOf } from './TaskIdManager'
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import { readTaskFrontmatter } from '@/utils/taskFrontmatter'
-import type { TaskChutePluginLike } from '@/types'
+import type { DayState, TaskChutePluginLike } from '@/types'
 import type DayStateStoreService from './DayStateStoreService'
 import type { PathService } from './PathService'
 
@@ -113,6 +113,48 @@ export function rememberSlot(app: Pick<App, 'vault'>, path: string, file: TFile)
 export function ambiguousSlot(app: Pick<App, 'vault'>, path: string, file?: TFile) {
   const owner = slotOwners.get(app?.vault)?.get(path)
   return !!owner && owner !== (file ?? app.vault.getAbstractFileByPath(path))
+}
+
+/** The IDs that notes got while their timer ran here. */
+export const lateIds = new WeakMap<TFile, string>()
+
+function noteOfKey(app: Pick<App, 'vault'>, key: string) {
+  const path = /^(?:task:)?(.+?\.md)::/.exec(key)?.[1]
+  const file = path && app.vault.getAbstractFileByPath(path)
+  return file instanceof TFile ? file : undefined
+}
+
+/** What a day keeps under a path is of the note that was there when it was written or first seen. */
+export function rememberKeys(app: Pick<App, 'vault'>, keys: string[]) {
+  for (const key of keys) {
+    const file = noteOfKey(app, key)
+    if (file) rememberSlot(app, key, file)
+  }
+}
+
+/** The order and the recipe checks of a note without an ID follow it to the ID it got: at once in `state`, then in the file. */
+export async function followLateIds(app: Pick<App, 'vault'>, state: DayState, save: () => Promise<void>) {
+  const moved: Array<() => void> = []
+  for (const kept of [state.orders, state.ordersMeta, state.recipeProgress] as Array<Record<string, unknown> | undefined>) {
+    for (const key of Object.keys(kept ?? {})) {
+      const file = noteOfKey(app, key)
+      if (!kept || !file || ambiguousSlot(app, key, file)) continue
+      rememberSlot(app, key, file)
+      const id = lateIds.get(file)
+      const to = id && key.replace(file.path, () => id)
+      if (!to || to in kept) continue
+      kept[to] = kept[key]
+      moved.push(() => { delete kept[key] })
+    }
+  }
+  if (moved.length === 0) return
+  try {
+    await save()
+    for (const drop of moved) drop()
+    await save()
+  } catch (error) {
+    console.warn('Could not save what a note kept before it had an ID', error)
+  }
 }
 
 // A new assignment to a free day at a reused path does not claim other days.

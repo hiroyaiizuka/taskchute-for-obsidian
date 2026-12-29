@@ -1,4 +1,4 @@
-import { unverifiedRun, belongs, keepPathSlot, ambiguousSlot, moveAssignedSlots, moveSlotOwner, protectedPath, trackRename } from '@/services/observedRename'
+import { unverifiedRun, belongs, followLateIds, keepPathSlot, ambiguousSlot, moveAssignedSlots, moveSlotOwner, protectedPath, rememberKeys, trackRename } from '@/services/observedRename'
 import { viewIconId } from '@/ui/viewIcons'
 import { EventRef, ItemView, Notice, Platform, TAbstractFile, TFile, WorkspaceLeaf } from 'obsidian'
 import {
@@ -430,7 +430,10 @@ export class TaskChuteView
       service: this.recipeService,
       getDateKey: () => this.getCurrentDateString(),
       getProgress: (key, dateKey) => this.dayStateManager.getRecipeProgress(dateKey)[key],
-      setProgress: (key, progress, dateKey) => this.dayStateManager.setRecipeProgress(key, progress, dateKey),
+      setProgress: (key, progress, dateKey) => {
+        rememberKeys(this.app, [key])
+        this.dayStateManager.setRecipeProgress(key, progress, dateKey)
+      },
       openRecipeEditor: (path) => {
         if (!this.isRecipeFeatureEnabled()) return
         new RecipeManagerModal(this.app, this.plugin, {
@@ -2214,8 +2217,7 @@ export class TaskChuteView
     if (unsettled) throw new Error('A linked AI timer could not be stopped')
   }
 
-  /** With `sameStart`, a timer started or edited since does not count. */
-  private async isTimerSaved(inst: TaskInstance, sameStart = false): Promise<boolean> {
+  private async isTimerSaved(inst: TaskInstance): Promise<boolean> {
     try {
       // loadForDate reports an unreadable file as no timers.
       await this.runningTasksService.findByInstanceOrPathStrict({ instanceId: inst.instanceId })
@@ -2224,8 +2226,7 @@ export class TaskChuteView
     }
     const timers = await this.runningTasksService.loadForDate(inst.date ?? this.getCurrentDateString())
     return timers.some(timer =>
-      (timer.instanceId ? timer.instanceId === inst.instanceId : timer.taskPath === inst.task.path) &&
-      (!sameStart || Date.parse(timer.startTime) === inst.startTime?.getTime()),
+      timer.instanceId ? timer.instanceId === inst.instanceId : timer.taskPath === inst.task.path,
     )
   }
 
@@ -2595,6 +2596,10 @@ export class TaskChuteView
         console.warn('[TaskChuteView] endWriteBarrier failed during loadTasks:', error)
       }
     }
+
+    // Not before: a save within the barrier only looks done.
+    const day = this.getCurrentDateString()
+    void followLateIds(this.app, this.getCurrentDayState(), () => this.dayStateManager.persist(day))
 
     // Process any external changes that arrived during the barrier
     await this.processBarrierPendingExternalChanges()
@@ -3945,6 +3950,12 @@ export class TaskChuteView
       await stop(inst)
     }
     for (const record of pending) await stop(await this.createRunningInstanceFromRecord(record))
+    // A row that still shows another note's timer under this name is left running.
+    if (!only && !endedAt && this.taskInstances.some(inst => inst.state === 'running' &&
+      inst.task?.path === taskPath && !isDetachedTimer(inst) && !rowBelongs(this.plugin, inst))) {
+      new Notice(this.tv('notices.taskStopFailed', 'Failed to stop task'))
+      await this.reloadTasksAndRestore({ runBoundaryCheck: true })
+    }
   }
 
   /**
@@ -4037,8 +4048,7 @@ export class TaskChuteView
   /** Whether a row of this note runs on screen here (LEV-459 `stop-timer` stops it in this view). */
   hasRunningTimerOnScreen(taskPath: string): boolean {
     return this.taskInstances.some(
-      (inst) => inst.state === 'running' && inst.task?.path === taskPath &&
-        !isDetachedTimer(inst) && rowBelongs(this.plugin, inst),
+      (inst) => inst.state === 'running' && inst.task?.path === taskPath && !isDetachedTimer(inst),
     )
   }
 
@@ -4302,10 +4312,14 @@ export class TaskChuteView
         )
       }
     } else if (cause === 'user' && inst.state === 'running' && this.taskInstances.includes(inst)) {
-      const saved = await this.isTimerSaved(inst, true)
-      // Another view stopped or changed this timer, so the row on screen is
-      // stale. On a double click the first stop has marked the row by now.
-      if (!saved && inst.state === 'running') await this.reloadTasksAndRestore({ runBoundaryCheck: true })
+      // The row on screen may be stale: another view or device can have changed
+      // its timer. An unreadable file would only take the row away.
+      const readable = await this.runningTasksService.findByInstanceOrPathStrict({ instanceId: inst.instanceId })
+        .then(() => true, () => false)
+      // On a double click the first stop is still at work, or has marked the row by now.
+      if (readable && inst.state === 'running' && !this.taskExecutionService.isStopping(inst)) {
+        await this.reloadTasksAndRestore({ runBoundaryCheck: true })
+      }
     }
     // A reload during the stop can read the log before this run is in it, and lists the task as not started.
     const ofShownDay = !inst.date || inst.date === this.getCurrentDateString()
@@ -5044,6 +5058,7 @@ export class TaskChuteView
 
   public async saveTaskOrders(): Promise<void> {
     await this.taskOrderManager.saveTaskOrders(this.taskInstances)
+    rememberKeys(this.app, Object.keys(this.getCurrentDayState().orders))
   }
 
   public registerManagedDomEvent(

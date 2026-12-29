@@ -1,4 +1,4 @@
-import { belongs, protectedPath, settleOwner, type Owner, type RenameMatch } from '@/services/observedRename'
+import { belongs, lateIds, protectedPath, settleOwner, type Owner, type RenameMatch } from '@/services/observedRename'
 import type { PathService } from '@/services/PathService'
 import { TFile } from 'obsidian'
 import type {
@@ -446,6 +446,7 @@ export class RunningTasksService {
     try {
       const id = await new TaskIdManager(this.plugin).ensureIdInNote(file, current)
       if (!id) return
+      lateIds.set(file, id)
       // Remembers this file as the one with the ID.
       await settleOwner(app, file.path, id)
       const { adapter } = app.vault
@@ -466,9 +467,16 @@ export class RunningTasksService {
   private byNoteId<T>(entries: T): T {
     if (!Array.isArray(entries)) return entries
     for (const entry of entries as unknown[]) {
-      if (!this.isRunningTaskRecord(entry) || entry.taskId || !entry.noteId || liveTimer(this.plugin, entry)) continue
-      entry.taskId = entry.noteId
-      delete entry.noteId
+      if (!this.isRunningTaskRecord(entry)) continue
+      const live = liveTimer(this.plugin, { ...entry, taskId: undefined })
+      // Another device saves the ID as the timer's own. Here it is still the timer of this file.
+      if (live && entry.taskId && lateIds.get(live.file) === entry.taskId) {
+        entry.noteId = entry.taskId
+        delete entry.taskId
+      } else if (!live && !entry.taskId && entry.noteId) {
+        entry.taskId = entry.noteId
+        delete entry.noteId
+      }
     }
     return entries
   }

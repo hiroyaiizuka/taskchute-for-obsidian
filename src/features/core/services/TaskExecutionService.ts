@@ -203,6 +203,10 @@ export class TaskExecutionService {
     }
   }
 
+  isStopping(inst: TaskInstance): boolean {
+    return this.stopping.has(inst)
+  }
+
   private prepareStop(
     inst: TaskInstance,
     selector: RunningTaskDeletion,

@@ -1,11 +1,16 @@
-import { TFile, TFolder } from 'obsidian'
+import { Notice, TFile, TFolder } from 'obsidian'
 import { ensureRequiredFolders, initializeServices } from '@/app/serviceFactory'
 import { watchNoteIds } from '@/services/observedRename'
 import { TaskIdManager } from '@/services/TaskIdManager'
 import { parseFrontmatterFromContent } from '@/utils/taskFrontmatter'
+import { AiRequestHandler } from '@/features/ai-task/uri/AiRequestHandler'
+import { createAiRequestHost } from '@/features/ai-task/uri/aiRequestHost'
+import { changeTaskTimer } from '@/features/core/services/changeTaskTimer'
 import { isDetachedTimer, type RunningTaskRecord } from '@/features/core/services/RunningTasksService'
 import type { TaskChuteView } from '@/features/core/views/TaskChuteView'
+import { stopTaskOfRun, type SessionTaskEndPlugin } from '@/features/goal/sessionTaskEnd'
 import { readTaskCards } from '@/features/project/board/readTaskCards'
+import { createRecipeProgressKeyForInstance } from '@/features/recipe/services/RecipeService'
 import * as chooser from '@/ui/modals/ChooseFolderModal'
 import { Obsidian, TASKS } from '@tests/features/ai-task/renamedNoteHarness'
 import { flush } from '@tests/features/ai-task/aiRunTurnsHarness'
@@ -1096,5 +1101,391 @@ describe('a note without an ID gets one when its timer starts', () => {
       expect(b.timers()).toEqual([])
       expect(b.app.vault.files.get(TIMERS)?.text).toBe('[]')
     })
+  })
+})
+
+describe('a timer started before its note had an ID, saved again by another device', () => {
+  const TIMERS = 'TaskChute/Log/running-task.json'
+  const aiText = (id?: string) => noteText(id, 'ai_task: true\nai_task_host: claude') + 'Do the thing'
+  const ways = ['■', 'the project board', 'the board on a list not read again', 'a request from outside'] as const
+  type Way = (typeof ways)[number]
+  const change = (b: Board, edit: (timer: RunningTaskRecord) => RunningTaskRecord) =>
+    b.app.vault.put(TIMERS, JSON.stringify(b.timers().map(edit)))
+  /** The other device does not know the file, so there the ID is the timer's own. */
+  const saveElsewhere = (b: Board) => change(b, ({ noteId, ...timer }) => ({ ...timer, taskId: timer.taskId ?? noteId }))
+  const later = (timer: RunningTaskRecord) =>
+    ({ ...timer, startTime: new Date(Date.parse(timer.startTime) + 60_000).toISOString() })
+  const viewsOf = (b: Board) => ({
+    getViews: () => b.app.views,
+    createBackgroundView: async () => {
+      const shown = [...b.app.views]
+      const view = await b.app.openView()
+      b.app.views = shown
+      return { view, close: () => undefined }
+    },
+  }) as unknown as Parameters<typeof createAiRequestHost>[1]
+  const timed = async () => {
+    const b = await board({ before: (app) => app.vault.put(PATH, aiText()) })
+    const view = await b.start()
+    await b.reload(view)
+    const id = b.timers()[0].noteId
+    expect(id).toBeDefined()
+    return { b, view, id }
+  }
+  const notice = Notice as unknown as jest.Mock
+  const said = () => notice.mock.calls.map(([text]) => String(text))
+  const by = async (way: Way, b: Board, view: TaskChuteView, taskId = b.timers()[0].taskId) => {
+    const reload = jest.spyOn(view, 'reloadTasksAndRestore')
+    notice.mockClear()
+    b.app.wait(10)
+    const file = b.app.vault.files.get(PATH)?.file
+    if (!file) throw new Error('No note')
+    let answer: unknown
+    if (way === '■') await view['createTaskListRendererHost']().stopInstance(b.running(view))
+    else if (way === 'the project board') answer = await changeTaskTimer(viewsOf(b), file, { kind: 'stop' })
+    else if (way === 'the board on a list not read again') answer = await view.changeTaskTimerForRequest(file, { kind: 'stop' })
+    else {
+      const host = createAiRequestHost(b.app.plugin, viewsOf(b))
+      answer = await new AiRequestHandler({ ...host, unavailableReason: () => null })
+        .handle({ requestId: 'request', op: 'stop-timer', taskId: String(taskId) })
+    }
+    await settled(view)
+    const reloads = reload.mock.calls.length
+    reload.mockRestore()
+    return { answer, reloads }
+  }
+
+  test.each(ways)('stops by %s, and is logged once', async (way) => {
+    const { b, view, id } = await timed()
+    saveElsewhere(b)
+    const { answer, reloads } = await by(way, b, view)
+    expect(b.timers()).toEqual([])
+    expect(b.runs()).toEqual([expect.objectContaining({ instanceId: b.id, durationSec: 600 })])
+    if (way === 'a request from outside') expect(answer).toMatchObject({ ok: true, timers: [expect.anything()] })
+    else if (way !== '■') expect(answer).toBe('changed')
+    expect(said()).not.toContain('Failed to stop task')
+    // The project board always reads the list before it changes anything.
+    expect(reloads).toBe(way === 'the project board' ? 1 : 0)
+    expect(b.app.manager.getRuns().map((run) => run.status)).not.toContain('running')
+    await b.reload(view)
+    expect(b.rows(view)).toEqual([[id, 'done', 'note']])
+  })
+
+  test.each(ways)('is not stopped by %s once another note has taken the name', async (way) => {
+    const { b, view, id } = await timed()
+    saveElsewhere(b)
+    b.remove()
+    b.app.vault.put(PATH, aiText('tc-B'))
+    const { answer, reloads } = await by(way, b, view, 'tc-B')
+    expect(b.timers()).toEqual([expect.objectContaining({ taskId: id, instanceId: b.id })])
+    expect(b.runs()).toEqual([])
+    if (way === 'a request from outside') expect(answer).toMatchObject({ ok: false, reason: 'stop_failed', timers: [] })
+    else if (way !== '■') expect(answer).toBe('unchanged')
+    if (!way.includes('board')) expect(said()).toEqual(['Failed to stop task'])
+    expect(reloads).toBe(way === 'the board on a list not read again' ? 0 : 1)
+    await b.reload(view)
+    expect(b.rows(view)).toEqual([['tc-B', 'idle', 'note'], [id, 'running', 'no note']])
+    expect(b.text()).toBe(aiText('tc-B'))
+  })
+
+  test.each(['a session whose AI ended', 'another run of the name'])('is not stopped by %s once another note has taken the name', async (what) => {
+    const { b, view, id } = await timed()
+    const [run] = b.app.manager.getRuns()
+    saveElsewhere(b)
+    b.remove()
+    b.app.vault.put(PATH, aiText('tc-B'))
+    b.app.wait(10)
+    if (what === 'another run of the name') {
+      const plugin = Object.assign(b.app.plugin, { taskChuteViews: viewsOf(b) }) as unknown as SessionTaskEndPlugin
+      await stopTaskOfRun(plugin, { ...run, id: 'another', instanceId: 'another', taskId: 'tc-B', status: 'succeeded' })
+    } else await view.stopTaskTimersForRequest(PATH, new Date())
+    await settled(view)
+    expect(b.timers()).toEqual([expect.objectContaining({ taskId: id, instanceId: b.id })])
+    expect(b.runs()).toEqual([])
+  })
+
+  test.each(ways)('says so and reads the list again, once, when %s cannot stop it', async (way) => {
+    const { b, view, id } = await timed()
+    // The start was changed there, so this may be another timer.
+    saveElsewhere(b)
+    change(b, later)
+    const { answer, reloads } = await by(way, b, view)
+    expect(reloads).toBe(1)
+    if (way === 'the project board') {
+      expect(answer).toBe('changed')
+      expect(b.timers()).toEqual([])
+      return
+    }
+    expect(said()).toEqual(['Failed to stop task'])
+    expect(b.timers()).toHaveLength(1)
+    expect(b.runs()).toEqual([])
+    if (way === 'a request from outside') expect(answer).toMatchObject({ ok: false, reason: 'stop_failed' })
+    else if (way !== '■') expect(answer).toBe('failed')
+    expect(b.app.manager.getRuns().map((run) => run.status)).toEqual(['running'])
+    // The row is that of the saved timer now.
+    await by(way, b, view, id)
+    expect(b.timers()).toEqual([])
+    expect(b.runs()).toHaveLength(1)
+  })
+
+  test.each(['■', 'a request from outside'] as const)('is not stopped by %s when it came back with an ID its note never had', async (way) => {
+    const { b, view, id } = await timed()
+    change(b, (timer) => ({ ...timer, noteId: undefined, taskId: 'tc-X' }))
+    const { reloads } = await by(way, b, view, id)
+    expect(b.timers()).toEqual([expect.objectContaining({ taskId: 'tc-X' })])
+    expect(b.runs()).toEqual([])
+    expect(said()).toContain('Failed to stop task')
+    expect(reloads).toBe(1)
+  })
+
+  test('goes on with its AI when the stop cannot be saved, and stops at the next ■', async () => {
+    const { b, view } = await timed()
+    const { adapter } = b.app.plugin.app.vault
+    const write = adapter.write.bind(adapter)
+    adapter.write = async (path, text) => {
+      if (path === TIMERS) throw new Error('EBUSY')
+      await write(path, text)
+    }
+    jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { reloads } = await by('■', b, view)
+    expect(reloads).toBe(1)
+    expect(said()).toEqual(['Failed to stop task'])
+    expect(b.timers()).toHaveLength(1)
+    expect(b.runs()).toEqual([])
+    expect(b.app.manager.getRuns().map((run) => run.status)).toEqual(['running'])
+    adapter.write = write
+    await by('■', b, view)
+    expect(b.timers()).toEqual([])
+    expect(b.runs()).toEqual([expect.objectContaining({ instanceId: b.id, durationSec: 1200 })])
+  })
+
+  test.each(ways.slice(1))('one of two timers that cannot be stopped is told by %s', async (way) => {
+    const { b, view } = await timed()
+    await view.startInstance(await b.app.duplicate(PATH))
+    await settled(view)
+    await b.reload(view)
+    saveElsewhere(b)
+    change(b, (timer) => timer.instanceId === b.id ? later(timer) : timer)
+    const { answer, reloads } = await by(way, b, view)
+    if (way === 'the project board') {
+      expect(answer).toBe('changed')
+      expect(b.timers()).toEqual([])
+      return
+    }
+    expect(b.runs()).toEqual([expect.not.objectContaining({ instanceId: b.id })])
+    expect(b.timers()).toEqual([expect.objectContaining({ instanceId: b.id })])
+    expect(said()).toContain('Failed to stop task')
+    expect(reloads).toBe(1)
+    if (way === 'a request from outside') {
+      expect(answer).toMatchObject({ ok: false, reason: 'stop_failed', timers: [expect.anything()] })
+    } else expect(answer).toBe('failed')
+  })
+})
+
+describe('what a day keeps under the path of a note without an ID', () => {
+  const [FIRST, LAST] = [`${TASKS}/Bbb.md`, `${TASKS}/Ccc.md`]
+  const RECIPE = 'TaskChute/Recipe/R.md'
+  const DAY_FILE = 'TaskChute/Log/2026-12-state.json'
+  const checked = (...checkedStepIds: string[]) => ({ recipePath: RECIPE, checkedStepIds, stepsUpdatedAt: 1, updatedAt: 1 })
+  type Kept = { orders: Record<string, number>; ordersMeta: Record<string, unknown>; recipeProgress: Record<string, { checkedStepIds: string[] }> }
+  const saved = (b: Board, day = b.app.today) =>
+    (JSON.parse(b.app.vault.files.get(DAY_FILE)?.text ?? '{"days":{}}') as { days: Record<string, Kept> }).days[day]
+  const keysOf = (b: Board) => [...Object.keys(saved(b).orders), ...Object.keys(saved(b).recipeProgress)]
+    .filter((key) => !key.startsWith('tc-b') && !key.startsWith('tc-c'))
+  /** Drawing the list sorts it. */
+  const sorted = (view: TaskChuteView) => {
+    view.renderTaskList = () => view.sortTaskInstancesByTimeOrder()
+    view.renderTaskList()
+    return view
+  }
+  const open = async (id: string | undefined) => {
+    const b = await board({
+      before: (app) => {
+        app.vault.put(PATH, noteText(id))
+        app.vault.put(FIRST, noteText('tc-b'))
+        app.vault.put(LAST, noteText('tc-c'))
+        app.plugin.settings.useOrderBasedSort = true
+      },
+    })
+    return { b, view: sorted(await b.app.openView()) }
+  }
+  const reopen = async (closed: Board) => {
+    closed.app.closeViews()
+    const { files } = closed.app.vault
+    const b = await board({
+      before: (app) => {
+        app.vault.files.clear()
+        for (const [path, { text }] of files) app.vault.put(path, text)
+        app.plugin.settings.useOrderBasedSort = true
+      },
+    })
+    return { b, view: sorted(await b.app.openView()) }
+  }
+  const order = (view: TaskChuteView) => view['sortByOrder'](view.taskInstances).map((row) => row.isDuplicate ? 'copy' : row.task.name)
+  const key = (b: Board, view: TaskChuteView) => createRecipeProgressKeyForInstance(b.app.row(PATH, view), RECIPE)
+  const checks = (b: Board, view: TaskChuteView) =>
+    view['dayStateManager'].getRecipeProgress(view.getCurrentDateString())[key(b, view)]?.checkedStepIds
+  /** As its popover does. */
+  const check = (b: Board, view: TaskChuteView, day: string, ...steps: string[]) =>
+    view['recipeRunPopover']['host'].setProgress(key(b, view), checked(...steps), day)
+  const arrange = async (b: Board, view: TaskChuteView) => {
+    const { slotKey } = b.app.row(PATH, view)
+    await view.taskMutationService.moveInstanceToSlot(b.app.row(FIRST, view), slotKey, 0)
+    await view.taskMutationService.moveInstanceToSlot(b.app.row(PATH, view), slotKey, 1)
+    check(b, view, b.app.today, 's1', 's2')
+    await settled(view)
+    await b.reload(view)
+    expect(order(view)).toEqual(['Bbb', 'Work', 'Ccc'])
+    expect(checks(b, view)).toEqual(['s1', 's2'])
+  }
+  const startAndPutBack = async (b: Board, view: TaskChuteView, row = b.app.row(PATH, view)) => {
+    await view.startInstance(row)
+    await settled(view)
+    await b.reload(view)
+    await view.taskTimeController.resetTaskToIdle(b.running(view))
+    await settled(view)
+    await b.reload(view)
+  }
+
+  test.each([undefined, 'tc-A'])('stays with the note with the ID %s when its timer starts, and after Obsidian is opened again', async (own) => {
+    const { b, view } = await open(own)
+    await arrange(b, view)
+    // When it was put there decides between two devices.
+    const placed = saved(b).ordersMeta[`${own ?? PATH}::none`]
+    expect(placed).toBeDefined()
+    await startAndPutBack(b, view)
+    const { taskId } = b.app.row(PATH, view).task
+    expect(taskId).toEqual(own ?? expect.any(String))
+    expect(saved(b).ordersMeta).toMatchObject({ [`${taskId}::none`]: placed })
+    expect(order(view)).toEqual(['Bbb', 'Work', 'Ccc'])
+    expect(checks(b, view)).toEqual(['s1', 's2'])
+    expect(b.rows(view)).toHaveLength(1)
+    expect(keysOf(b)).toEqual([expect.stringMatching(`^${taskId}::`), `task:${taskId}::${RECIPE}`])
+
+    const again = await reopen(b)
+    expect(order(again.view)).toEqual(['Bbb', 'Work', 'Ccc'])
+    expect(checks(again.b, again.view)).toEqual(['s1', 's2'])
+  })
+
+  test('does not take the place of what the ID already has', async () => {
+    const { b, view } = await open(undefined)
+    await arrange(b, view)
+    const path = key(b, view)
+    await view.startInstance(b.app.row(PATH, view))
+    await flush()
+    const id = b.timers()[0].noteId
+    view['dayStateManager'].setRecipeProgress(`task:${id}::${RECIPE}`, checked('later'))
+    await settled(view)
+    await b.reload(view)
+    expect(checks(b, view)).toEqual(['later'])
+    // Both are there, and there is one row with one set of checks.
+    expect(saved(b).recipeProgress[path].checkedStepIds).toEqual(['s1', 's2'])
+    expect(b.rows(view)).toHaveLength(1)
+  })
+
+  test.each(['checked and read again', 'checked just now', 'there when Obsidian was opened'])('does not go to another note that takes the name (%s)', async (when) => {
+    let { b, view } = await open(undefined)
+    if (when === 'checked just now') check(b, view, b.app.today, 's1')
+    else await arrange(b, view)
+    await settled(view)
+    if (when === 'there when Obsidian was opened') ({ b, view } = await reopen(b))
+    b.replace(undefined)
+    await b.reload(view)
+    await startAndPutBack(b, view)
+    expect(b.app.row(PATH, view).task.taskId).toBeDefined()
+    expect(checks(b, view)).toBeUndefined()
+    expect(Object.keys(saved(b).recipeProgress)).toEqual([`task:${PATH}::${RECIPE}`])
+  })
+
+  test('is of the other note once that one is checked and put in order', async () => {
+    const { b, view } = await open(undefined)
+    const move = (path: string, to: number) =>
+      view.taskMutationService.moveInstanceToSlot(b.app.row(path, view), b.app.row(path, view).slotKey, to)
+    // The places of all rows are saved, and the first note was never moved itself.
+    await move(FIRST, 0)
+    check(b, view, b.app.today, 's1')
+    await settled(view)
+    await b.reload(view)
+    b.replace(undefined)
+    await b.reload(view)
+    await move(PATH, 2)
+    check(b, view, b.app.today, 's3')
+    await settled(view)
+    expect(order(view)).toEqual(['Bbb', 'Ccc', 'Work'])
+    await startAndPutBack(b, view)
+    expect(order(view)).toEqual(['Bbb', 'Ccc', 'Work'])
+    expect(checks(b, view)).toEqual(['s3'])
+  })
+
+  test('the order of a copy stays when the copy is timed', async () => {
+    const { b, view } = await open(undefined)
+    await arrange(b, view)
+    const { instanceId, slotKey } = await b.app.duplicate(PATH)
+    const copy = () => {
+      const row = view.taskInstances.find((it) => it.instanceId === instanceId)
+      if (!row) throw new Error('No copy')
+      return row
+    }
+    await view.taskMutationService.moveInstanceToSlot(copy(), slotKey, 0)
+    await settled(view)
+    await b.reload(view)
+    const before = order(view)
+    expect(before[0]).toBe('copy')
+    const place = Object.entries(saved(b).orders).find(([name]) => name.startsWith(instanceId))
+    expect(place).toBeDefined()
+    await startAndPutBack(b, view, copy())
+    expect(order(view)).toEqual(before)
+    expect(Object.entries(saved(b).orders)).toContainEqual(place)
+  })
+
+  test('is there on another day too, once that day is opened', async () => {
+    const { b, view } = await open(undefined)
+    const other = '2026-12-15'
+    await view['dayStateManager'].ensure(other, false)
+    check(b, view, other, 's9')
+    await settled(view)
+    await startAndPutBack(b, view)
+    const { taskId } = b.app.row(PATH, view).task
+    view.currentDate = new Date(2026, 11, 15)
+    await b.reload(view)
+    await settled(view)
+    expect(saved(b, other).recipeProgress).toEqual({ [`task:${taskId}::${RECIPE}`]: checked('s9') })
+  })
+
+  test('stays where it was while it cannot be saved, and follows at the next chance', async () => {
+    const { b, view } = await open(undefined)
+    await arrange(b, view)
+    const before = saved(b)
+    const { vault } = b.app.plugin.app
+    const modify = vault.modify.bind(vault)
+    let refused = 0
+    vault.modify = async (file, text) => {
+      if (file.path === DAY_FILE) {
+        refused++
+        throw new Error('EBUSY')
+      }
+      await modify(file, text)
+    }
+    jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    await view.startInstance(b.app.row(PATH, view))
+    await settled(view)
+    await b.reload(view)
+    expect(refused).toBeGreaterThan(0)
+    expect(Object.keys(view['dayStateManager'].getRecipeProgress())).toContain(`task:${PATH}::${RECIPE}`)
+    expect(saved(b)).toEqual(before)
+    // The timer and the list do not depend on it.
+    expect(b.rows(view)).toEqual([[expect.any(String), 'running', 'note']])
+    expect(checks(b, view)).toEqual(['s1', 's2'])
+    expect(await b.stop(view)).toHaveLength(1)
+    expect(b.timers()).toEqual([])
+    expect(saved(b)).toEqual(before)
+
+    vault.modify = modify
+    await b.reload(view)
+    await settled(view)
+    const { taskId } = b.app.row(PATH, view).task
+    expect(keysOf(b)).toEqual([expect.stringMatching(`^${taskId}::`), `task:${taskId}::${RECIPE}`])
+    expect(checks(b, view)).toEqual(['s1', 's2'])
+    expect(b.rows(view)).toHaveLength(1)
   })
 })
