@@ -2203,4 +2203,8 @@ export const ja = {
     },
     waiting: "あなた待ち",
   },
+  chooseFolder: {
+    message: "{first} と {second} の両方にファイルがあります。使うフォルダを選んでください。",
+    unselected: "フォルダを選択…",
+  },
 };

@@ -15,6 +15,8 @@ import { TimerService } from "@/services/TimerService"
 import { loadTasksRefactored } from "../helpers"
 import {
   InvalidRunningTasksDataError,
+  isDetachedTimer,
+  isNewDetachedCopy,
   RunningTasksService,
   taskFromRunningRecord,
   timerSelector,
@@ -81,6 +83,8 @@ import { showDisambiguateStopTimeDateModal } from "@/ui/modals/DisambiguateStopT
 import TaskViewLayout from "@/ui/layout/TaskViewLayout"
 import { ReminderSettingsModal } from "@/features/reminder/modals/ReminderSettingsModal"
 import { isDeleted as isDeletedEntry, isLegacyDeletionEntry, getEffectiveDeletedAt } from "@/services/dayState/conflictResolver"
+import { peekTaskFolder } from "@/services/folderNames"
+import type { PathService } from "@/services/PathService"
 import { SectionConfigService } from "@/services/SectionConfigService"
 import { normalizeReminderTime } from "@/features/reminder/services/ReminderFrontmatterService"
 import { RecipeService, createRecipeProgressKeyForInstance } from "@/features/recipe/services/RecipeService"
@@ -324,6 +328,8 @@ export class TaskChuteView
   private pendingReloadAfterBarrier = false
   private pendingFullReloadAfterBarrier = false
   private isClosingOrClosed = false
+  private retryInitialFolders?: () => Promise<boolean>
+  private initialWatch?: { active: () => boolean; needsRender: boolean }
 
   // Debug helper flag
   // Task Name Validator
@@ -458,7 +464,7 @@ export class TaskChuteView
       tv: (key, fallback, vars) => this.tv(key, fallback, vars),
       app: this.app,
       startInstance: (instance) => this.startInstance(instance),
-      stopInstance: (instance) => this.stopInstance(instance),
+      stopInstance: (instance) => this.stopDisplayedRow(instance),
       resetTaskToIdle: (instance) => this.resetTaskToIdle(instance),
       duplicateInstance: (instance) => this.duplicateInstance(instance),
       deleteRoutineTask: (instance, choice) => this.deleteRoutineTask(instance, choice),
@@ -497,12 +503,12 @@ export class TaskChuteView
       renderTaskList: () => this.renderTaskList(),
       reloadTasksAndRestore: (options) => this.reloadTasksAndRestore(options),
       getInstanceDisplayTitle: (inst) => this.getInstanceDisplayTitle(inst),
-      persistSlotAssignment: (inst) => this.persistSlotAssignment(inst),
+      persistSlotAssignment: (inst) => { if (!isDetachedTimer(inst)) this.persistSlotAssignment(inst) },
       executionLogService: this.executionLogService,
       calculateCrossDayDuration: (start, stop) =>
         this.calculateCrossDayDuration(start, stop),
       saveRunningTasksState: (next, previous) => this.saveRunningTasksState(next, previous),
-      stopInstance: (instance, stopTime) => this.stopInstance(instance, stopTime),
+      stopInstance: (instance, stopTime) => this.stopDisplayedRow(instance, stopTime),
       confirmStopNextDay: () => this.confirmStopNextDay(),
       disambiguateStopTimeDate: (sameDayDate, nextDayDate) =>
         this.disambiguateStopTimeDate(sameDayDate, nextDayDate),
@@ -517,8 +523,9 @@ export class TaskChuteView
         this.taskMutationService.syncDuplicateSlotWithScheduledTime(inst, params),
       saveScheduledTime: (inst, scheduledTime) =>
         this.updateTaskScheduledTime(inst, scheduledTime),
-      captureAiStop: (inst) => this.captureAiStop(inst),
+      captureAiStop: (inst) => isDetachedTimer(inst) ? () => Promise.resolve() : this.captureAiStop(inst),
       onInstanceResetToIdle: async (inst, { wasRunning, previousState }) => {
+        if (isDetachedTimer(inst)) return
         if (wasRunning) {
           await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst)
         }
@@ -528,6 +535,7 @@ export class TaskChuteView
         }
       },
       onInstanceStopped: async (inst) => {
+        if (isDetachedTimer(inst)) return
         await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst)
         await this.aiTaskLinkSync.afterStopped(inst)
       },
@@ -539,6 +547,7 @@ export class TaskChuteView
           !(await this.isRunOfEarlierDay(run)) || this.endEarlierChat(inst, run, 'manual')
       },
       onInstanceStarted: async (inst) => {
+        if (isDetachedTimer(inst)) return
         this.maybeStartAiRunForInstance(inst)
         await this.aiTaskObsidianLinkCoordinator.handleSourceStarted(inst)
         await this.aiTaskLinkSync.afterStarted(inst)
@@ -580,11 +589,10 @@ export class TaskChuteView
           return ''
         }
       },
-      getAiTaskWorkingDirectoryCandidates: () =>
-        collectAiTaskWorkingDirectoryCandidates(
-          this.app,
-          this.plugin.pathManager.getTaskFolderPath(),
-        ),
+      getAiTaskWorkingDirectoryCandidates: () => {
+        const folder = peekTaskFolder(this.plugin.pathManager)
+        return folder ? collectAiTaskWorkingDirectoryCandidates(this.app, folder) : []
+      },
       getDocumentContext: () => {
         const doc = this.containerEl?.ownerDocument ?? activeDocument
         const defaultView = (doc.defaultView) ?? null
@@ -762,7 +770,7 @@ export class TaskChuteView
       findTaskFileByTaskId: (taskId) =>
         findTaskFileByTaskId(
           this.app,
-          this.plugin.pathManager.getTaskFolderPath?.(),
+          peekTaskFolder(this.plugin.pathManager) ?? undefined,
           taskId,
         ),
       getVisibleInstances: () => this.taskInstances,
@@ -850,7 +858,7 @@ export class TaskChuteView
         view.taskDragController.handleDrop(event, taskItem, inst, payload),
       handleSlotDrop: (event, slot, payload) => view.handleSlotDrop(event, slot, payload),
       startInstance: (inst) => view.startInstance(inst),
-      stopInstance: (inst) => view.stopInstance(inst),
+      stopInstance: (inst) => view.stopDisplayedRow(inst),
       duplicateAndStartInstance: (inst) => {
         void view.duplicateAndStartInstance(inst)
       },
@@ -978,17 +986,23 @@ export class TaskChuteView
     container.empty()
 
     this.setupUI(container)
-    await this.reloadTasksAndRestore({
-      runBoundaryCheck: true,
-      clearDayStateCache: 'all',
-    })
+    if (this.app.workspace?.layoutReady === false) {
+      // Don't block layout restoration on the layout-ready callback.
+      let active = true
+      this.registerManagedDisposer(() => { active = false })
+      this.app.workspace.onLayoutReady(() => {
+        if (active) void this.loadInitialTasks(true)
+      })
+    } else {
+      await this.loadInitialTasks(false)
+    }
+    if (this.isClosingOrClosed) return
 
     // Styles are now provided via styles.css (no dynamic CSS injection)
     // Initialize timer service (ticks update timer displays)
     this.ensureTimerService()
     this.setupAccentContrast()
     this.navigationController.initializeNavigationEventListeners()
-    this.setupEventListeners()
 
     // Settle entitlement against the server now that the view is up. Opening
     // the task list is the most common way into the plugin, and this is the
@@ -997,6 +1011,73 @@ export class TaskChuteView
     // Deliberately not awaited: the list must not wait on the license server,
     // and a change re-renders through the license listener in main.ts.
     void checkSeatRegistration(this.plugin)
+  }
+
+  private async loadInitialTasks(restored: boolean): Promise<void> {
+    const paths: Partial<PathService> = this.plugin.pathManager
+    let closed = false
+    this.registerManagedDisposer(() => { closed = true })
+    const established = !restored && paths.captureEstablishedRead?.(['task', 'log'])
+    const active = () => !closed && !this.isClosingOrClosed && (paths.canVerify?.() !== false || (!!established && established()))
+    if (!active()) {
+      // Layout readiness is delivered only once, even if leaving is cancelled.
+      const resume = paths.onWindowRestored?.(() => {
+        resume?.()
+        if (active()) void this.loadInitialTasks(false)
+      })
+      if (resume) this.registerManagedDisposer(resume)
+      return
+    }
+    const pending = () => (['task', 'log'] as const).filter(kind =>
+      paths.peekGroupFolderPath?.(kind) === null && !paths.hasConflictingFolders?.(kind))
+    const reload = () => this.reloadTasksAndRestore({ runBoundaryCheck: true, clearDayStateCache: 'all' })
+    if (paths.onFolderVerified && paths.verifyGroupFolderPath && pending().length) {
+      const verify = paths.verifyGroupFolderPath.bind(paths)
+      let retrying = false
+      const stop = () => {
+        unsubscribe()
+        resume?.()
+        this.retryInitialFolders = undefined
+      }
+      const resume = paths.onWindowRestored?.(() => {
+        if (active()) void reload()
+      })
+      const unsubscribe = paths.onFolderVerified(kind => {
+        if (retrying || (kind !== 'task' && kind !== 'log') || !active() || pending().length) return
+        stop()
+        void reload()
+      })
+      this.registerManagedDisposer(stop)
+      this.retryInitialFolders = async () => {
+        if (!active() || retrying) return false
+        retrying = true
+        try {
+          await Promise.all(pending().map(kind => verify(kind, active)))
+          if (!active() || pending().length) return false
+          stop()
+          return true
+        } finally {
+          retrying = false
+        }
+      }
+    }
+    // The initial load can finish between beforeunload and a cancelled exit.
+    const initial = { active, needsRender: false }
+    this.initialWatch = initial
+    let loaded = false
+    const startWatching = () => {
+      if (!loaded || !active()) return
+      resumeWatch?.()
+      this.initialWatch = undefined
+      this.setupEventListeners()
+      if (initial.needsRender) this.renderTaskList()
+    }
+    const resumeWatch = paths.onWindowRestored?.(startWatching)
+    if (resumeWatch) this.registerManagedDisposer(resumeWatch)
+    // During restoration bootstrap already checks both folders. A later open is itself a retry.
+    if (!restored || !this.retryInitialFolders) await reload()
+    loaded = true
+    startWatching()
   }
 
   private getContentContainer(): HTMLElement {
@@ -2361,6 +2442,15 @@ export class TaskChuteView
   public async reloadTasksAndRestore(
     options: { runBoundaryCheck?: boolean; clearDayStateCache?: DayStateCacheClearMode; queueIfInProgress?: boolean } = {},
   ): Promise<void> {
+    const paths: Partial<PathService> = this.plugin.pathManager
+    if (this.retryInitialFolders) {
+      if (!(await this.retryInitialFolders())) return
+    } else if (paths.verifyGroupFolderPath && paths.peekGroupFolderPath?.('task') === null &&
+      !paths.hasConflictingFolders?.('task')) {
+      // A rename or sync can make a previously settled path need checking again.
+      const path = await paths.verifyGroupFolderPath('task', () => !this.isClosingOrClosed)
+      if (path === null || this.isClosingOrClosed || paths.canVerify?.() === false) return
+    }
     await this.taskReloadCoordinator.reloadTasksAndRestore(options)
   }
 
@@ -2873,6 +2963,10 @@ export class TaskChuteView
   }
 
   renderTaskList(): void {
+    if (this.initialWatch) {
+      this.initialWatch.needsRender = !this.initialWatch.active()
+      if (this.initialWatch.needsRender) return
+    }
     chatScreenChanged(this.app)
     // Rebuilding replaces the comment inputs; keep the one being typed in.
     preserveCommentFocus(this.taskListElement?.closest<HTMLElement>(".taskchute-view-root"), () => {
@@ -3575,6 +3669,14 @@ export class TaskChuteView
   // ===========================================
 
   async startInstance(inst: TaskInstance): Promise<void> {
+    if (isDetachedTimer(inst)) {
+      if (inst.state !== 'idle' || !this.isDisplayedTimer(inst)) return
+      const today = this.formatDateKey(new Date())
+      if (inst.date === today || (inst.date && inst.date < today && isNewDetachedCopy(inst) && this.isDuplicateInstance(inst))) {
+        await this.taskExecutionService.startInstance(inst)
+      }
+      return
+    }
     if (this.reopenSessionTask(inst)) return
     // A start mirrored from a linked AI routine (AiTaskLinkSync) is not the
     // user's own start, so it does not run the task's actions (LEV-338).
@@ -3802,7 +3904,7 @@ export class TaskChuteView
     if (task) return task.displayTitle ?? task.name
     const file = findTaskFileByTaskId(
       this.app,
-      this.plugin.pathManager.getTaskFolderPath?.(),
+      peekTaskFolder(this.plugin.pathManager) ?? undefined,
       taskId,
     )
     return file?.basename
@@ -3817,7 +3919,7 @@ export class TaskChuteView
       file,
       taskTitle: inst.task.displayTitle ?? inst.task.name,
       aiAvailability: evaluateAiTaskAvailability(this.plugin),
-      taskFolderPath: this.plugin.pathManager.getTaskFolderPath?.(),
+      taskFolderPath: peekTaskFolder(this.plugin.pathManager) ?? undefined,
       proUpgrade: shouldOfferProUpgrade(this.plugin)
         ? { app: this.app, pluginId: this.plugin.manifest.id }
         : null,
@@ -4008,6 +4110,16 @@ export class TaskChuteView
     }
   }
 
+  private isDisplayedTimer(inst: TaskInstance): boolean {
+    return !this.isClosingOrClosed && this.taskInstances.includes(inst) && inst.date === this.getCurrentDateString()
+  }
+
+  private async stopDisplayedRow(inst: TaskInstance, stopTime?: Date): Promise<void> {
+    if (!isDetachedTimer(inst)) return this.stopInstance(inst, stopTime)
+    // This stop belongs to the displayed timer only, including a manually entered end.
+    await this.taskExecutionService.stopInstance(inst, stopTime, () => this.isDisplayedTimer(inst))
+  }
+
   async stopInstance(inst: TaskInstance, stopTime?: Date): Promise<void> {
     await this.stopInstanceFor('user', inst, stopTime)
   }
@@ -4096,16 +4208,23 @@ export class TaskChuteView
   async saveRunningTasksState(started?: TaskInstance, previous?: TaskInstance): Promise<void> {
     if (previous) {
       const board = previous.date ?? this.getCurrentDateString()
+      const detached = isDetachedTimer(previous)
+      if (detached && !this.isDisplayedTimer(previous)) {
+        throw new Error('Timer row is no longer displayed')
+      }
       if (previous.state === 'running') {
         if (started?.state === 'running') {
           await this.runningTasksService.updateTimer(previous, board, {
             startTime: started.startTime?.toISOString(), slotKey: started.slotKey,
           })
-        } else if (!await this.removeRunningTaskRecord(timerSelector(previous, board))) {
-          throw new Error('Timer changed before reset')
+        } else {
+          const selector = timerSelector(previous, board)
+          if (detached) selector.resetRow = previous
+          if (!await this.removeRunningTaskRecord(selector)) throw new Error('Timer changed before reset')
         }
       } else if (started?.state === 'running') {
-        await this.runningTasksService.save([started], board, 'start')
+        if (detached) await this.runningTasksService.save([started], board, 'start', previous)
+        else await this.runningTasksService.save([started], board, 'start')
       }
       return
     }
@@ -4523,8 +4642,10 @@ export class TaskChuteView
       if (!file.path.endsWith("-state.json")) return
 
       // Check if this is our state file (under logDataPath)
-      const logDataPath = this.plugin.pathManager.getLogDataPath()
-      if (!this.isPathWithinDirectory(file.path, logDataPath)) return
+      const logDataPath = this.plugin.pathManager.peekGroupFolderPath
+        ? this.plugin.pathManager.peekGroupFolderPath("log")
+        : this.plugin.pathManager.getLogDataPath()
+      if (!logDataPath || !this.isPathWithinDirectory(file.path, logDataPath)) return
 
       const dayStateService = this.plugin.dayStateService as {
         consumeLocalStateWrite?: (path: string, content?: string, maxRecordedAt?: number) => boolean
@@ -4565,8 +4686,10 @@ export class TaskChuteView
     const handleStateFileDelete = (file: TAbstractFile) => {
       if (!(file instanceof TFile)) return
       if (!file.path.endsWith("-state.json")) return
-      const logDataPath = this.plugin.pathManager.getLogDataPath()
-      if (!this.isPathWithinDirectory(file.path, logDataPath)) return
+      const logDataPath = this.plugin.pathManager.peekGroupFolderPath
+        ? this.plugin.pathManager.peekGroupFolderPath("log")
+        : this.plugin.pathManager.getLogDataPath()
+      if (!logDataPath || !this.isPathWithinDirectory(file.path, logDataPath)) return
 
       if (this.dayStateManager.isBarrierActive()) {
         this.pendingReloadAfterBarrier = true
@@ -4586,10 +4709,13 @@ export class TaskChuteView
     const handleStateFileRename = (file: TAbstractFile, oldPath: string) => {
       if (!(file instanceof TFile)) return
       if (!oldPath.endsWith("-state.json") && !file.path.endsWith("-state.json")) return
-      const logDataPath = this.plugin.pathManager.getLogDataPath()
+      const logDataPath = this.plugin.pathManager.peekGroupFolderPath
+        ? this.plugin.pathManager.peekGroupFolderPath("log")
+        : this.plugin.pathManager.getLogDataPath()
       if (
-        !this.isPathWithinDirectory(oldPath, logDataPath)
-        && !this.isPathWithinDirectory(file.path, logDataPath)
+        !logDataPath
+        || (!this.isPathWithinDirectory(oldPath, logDataPath)
+          && !this.isPathWithinDirectory(file.path, logDataPath))
       ) return
 
       if (this.dayStateManager.isBarrierActive()) {
@@ -4613,7 +4739,16 @@ export class TaskChuteView
 
     const noteWatcher = new TaskNoteWatcher({
       app: this.app,
-      getTaskFolderPath: () => this.plugin.pathManager.getTaskFolderPath(),
+      getTaskFolderPath: () =>
+        this.plugin.pathManager.peekGroupFolderPath
+          ? this.plugin.pathManager.peekGroupFolderPath("task")
+          : this.plugin.pathManager.getTaskFolderPath(),
+      getPendingTaskFolders: () => {
+        const paths = this.plugin.pathManager
+        if (paths.hasConflictingFolders?.('task')) return []
+        const pair = paths.getCandidateFolderPaths?.('task')
+        return pair ? [pair.singularPath, pair.pluralPath] : []
+      },
       registerEvent: (ref) => this.registerManagedEvent(ref),
       isDragging: () => this.taskListRenderer.dragging,
       onTaskNotesChanged: () => {
@@ -4625,6 +4760,14 @@ export class TaskChuteView
     })
     noteWatcher.start()
     this.registerManagedDisposer(() => noteWatcher.stop())
+    if (this.plugin.pathManager.onFolderChosen) {
+      const unsubscribe = this.plugin.pathManager.onFolderChosen((kind) => {
+        if (this.isClosingOrClosed || (kind !== "task" && kind !== "log")) return
+        this.dayStateManager.clear()
+        void this.reloadTasksAndRestore({ runBoundaryCheck: true, clearDayStateCache: "all" })
+      })
+      this.registerManagedDisposer(unsubscribe)
+    }
   }
 
   // ===========================================
@@ -5100,7 +5243,10 @@ export class TaskChuteView
     if (!validation.isValid) {
       return null
     }
-    const folder = this.plugin.pathManager.getTaskFolderPath?.() ?? "TaskChute/Task"
+    const folder = this.plugin.pathManager.peekGroupFolderPath
+      ? this.plugin.pathManager.peekGroupFolderPath("task")
+      : (this.plugin.pathManager.getTaskFolderPath?.() ?? "TaskChute/Task")
+    if (!folder) return null
     const normalizedFolder = folder.endsWith("/") ? folder.slice(0, -1) : folder
     return `${normalizedFolder}/${trimmed}.md`
   }

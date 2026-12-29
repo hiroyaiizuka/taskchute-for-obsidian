@@ -2210,4 +2210,8 @@ export const en = {
     },
     waiting: "Waiting for you",
   },
+  chooseFolder: {
+    message: "Both {first} and {second} contain files. Choose which folder to use.",
+    unselected: "Choose a folder…",
+  },
 };

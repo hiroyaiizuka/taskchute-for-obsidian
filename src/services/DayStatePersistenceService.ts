@@ -17,6 +17,7 @@ import {
 } from './dayState/conflictResolver';
 import { mergeDayComments, normalizeDayComments } from './dayState/comments';
 import { DayStateUnreadableError } from './dayState/DayStateUnreadableError';
+import { peekLogFolder } from './folderNames';
 import { t } from '../i18n';
 import {
   type BackupClaim,
@@ -156,7 +157,10 @@ export class DayStatePersistenceService {
   }
 
   private collectStateFiles(): TFile[] {
-    const base = this.plugin.pathManager.getLogDataPath();
+    const base = this.plugin.pathManager.peekGroupFolderPath
+      ? this.plugin.pathManager.peekGroupFolderPath('log')
+      : this.plugin.pathManager.getLogDataPath();
+    if (!base) return [];
     const suffix = '-state.json';
     const files = listFilesInFolder(this.plugin.app, base, { suffix });
     if (files.length > 0) {
@@ -180,7 +184,11 @@ export class DayStatePersistenceService {
   }
 
   private extractMonthKeyFromPath(path: string): string | null {
-    const base = `${this.plugin.pathManager.getLogDataPath()}/`;
+    const folder = this.plugin.pathManager.peekGroupFolderPath
+      ? this.plugin.pathManager.peekGroupFolderPath('log')
+      : this.plugin.pathManager.getLogDataPath();
+    if (!folder) return null;
+    const base = `${folder}/`;
     const suffix = '-state.json';
     if (!path.startsWith(base) || !path.endsWith(suffix)) {
       return null;
@@ -404,6 +412,16 @@ export class DayStatePersistenceService {
   }
 
   private async loadMonth(monthKey: string): Promise<MonthlyDayStateFile> {
+    const currentFolder = peekLogFolder(this.plugin.pathManager);
+    if (!currentFolder) {
+      const held = this.normalizeMonthlyState({});
+      this.ensureMetadata(held);
+      return held;
+    }
+    if (this.cachedLogFolder !== null && this.cachedLogFolder !== currentFolder) {
+      this.clearCache();
+    }
+    this.cachedLogFolder = currentFolder;
     if (this.cache.has(monthKey)) {
       return this.cache.get(monthKey)!;
     }
@@ -547,6 +565,9 @@ export class DayStatePersistenceService {
    * Replaces the month as a whole; the cache then holds the restored file.
    */
   async restoreMonth(monthKey: string, raw: string): Promise<void> {
+    if (this.plugin.pathManager.requireGroupFolderPath) {
+      await this.plugin.pathManager.requireGroupFolderPath('log');
+    }
     const parsed: unknown = raw ? JSON.parse(raw) : {};
     const month = this.normalizeMonthlyState(parsed);
     this.ensureMetadata(month);
@@ -585,17 +606,39 @@ export class DayStatePersistenceService {
     );
   }
 
+  private cachedLogFolder: string | null = null;
+  private readonly heldDays = new WeakSet<DayState>();
+
+  isFolderHeld(): boolean {
+    return Boolean(this.plugin.pathManager.peekGroupFolderPath && this.plugin.pathManager.peekGroupFolderPath('log') === null);
+  }
+
+  async requireFolder(): Promise<void> {
+    if (this.plugin.pathManager.requireGroupFolderPath) {
+      await this.plugin.pathManager.requireGroupFolderPath('log');
+    }
+  }
+
   async loadDay(date: Date): Promise<DayState> {
+    const held = this.isFolderHeld();
     const monthKey = this.getMonthKey(date);
     const dateKey = this.getDateKey(date);
     const month = await this.loadMonth(monthKey);
     if (!month.days[dateKey]) {
       month.days[dateKey] = createEmptyDayState();
     }
-    return cloneDayState(month.days[dateKey]);
+    const day = cloneDayState(month.days[dateKey]);
+    if (held) this.heldDays.add(day);
+    return day;
   }
 
   async saveDay(date: Date, state: DayState): Promise<void> {
+    if (this.heldDays.has(state) && this.areDayStatesEqual(createEmptyDayState(), state)) {
+      return;
+    }
+    if (this.plugin.pathManager.requireGroupFolderPath) {
+      await this.plugin.pathManager.requireGroupFolderPath('log');
+    }
     const monthKey = this.getMonthKey(date);
     const dateKey = this.getDateKey(date);
     const month = await this.loadMonth(monthKey);
@@ -618,6 +661,9 @@ export class DayStatePersistenceService {
     date: Date,
     mutator: (state: DayState) => DayState | void,
   ): Promise<DayState> {
+    if (this.plugin.pathManager.requireGroupFolderPath) {
+      await this.plugin.pathManager.requireGroupFolderPath('log');
+    }
     const monthKey = this.getMonthKey(date);
     const dateKey = this.getDateKey(date);
     const month = await this.loadMonth(monthKey);
@@ -760,6 +806,7 @@ export class DayStatePersistenceService {
   }
 
   clearCache(): void {
+    this.cachedLogFolder = null;
     this.cache.clear();
     this.unreadableMonths.clear();
     this.provisionalMonths.clear();

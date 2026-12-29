@@ -2,6 +2,7 @@ import { ChangedElsewhereError, guardFrontmatter, noticeChangedElsewhere } from 
 import { Modal, Notice, TFile } from 'obsidian'
 import type { App } from 'obsidian'
 import { getCurrentLocale, t, type ScopedKey, type ScopedTranslator, type Variables } from '@/i18n'
+import { peekTaskFolder } from '@/services/folderNames'
 import { DATE_FORMAT_DISPLAY } from '@/constants'
 import { applyRoutineFrontmatterMerge, editedRoutineSettings, resolveTargetDateOnDisable, type RoutineDialogValues } from '../utils/RoutineFrontmatterUtils'
 import { TaskValidator } from '@/features/core/services/TaskValidator'
@@ -392,7 +393,7 @@ export default class RoutineController {
         app: this.host.app,
         initialValue: task.frontmatter?.obsidian_sync,
         excludePath: task.path,
-        taskFolderPath: this.host.plugin.pathManager.getTaskFolderPath(),
+        taskFolderPath: peekTaskFolder(this.host.plugin.pathManager) ?? undefined,
       })
     }
 
@@ -1028,7 +1029,8 @@ export default class RoutineController {
       }
     }
     const fallbackBase = this.getTaskTitle(task)
-    const taskFolderPath = this.host.plugin.pathManager.getTaskFolderPath()
+    const taskFolderPath = peekTaskFolder(this.host.plugin.pathManager)
+    if (!taskFolderPath) return null
     const fallbackPath = `${taskFolderPath}/${fallbackBase}.md`
     const fallbackFile = this.host.app.vault.getAbstractFileByPath(fallbackPath)
     if (fallbackFile && fallbackFile instanceof TFile) {

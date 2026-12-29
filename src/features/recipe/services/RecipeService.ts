@@ -227,6 +227,7 @@ export class RecipeService {
   }
 
   async deleteRecipe(path: string): Promise<void> {
+    await this.plugin.pathManager.requireGroupFolderPath?.('task')
     const { path: normalizedPath, file } = resolveExistingRecipeReference(
       path,
       this.getRecipeFolderPath(),

@@ -12,6 +12,7 @@ import {
 } from '@/types';
 import { getScheduledTime } from '@/utils/fieldMigration';
 import { getToday } from '@/utils/date';
+import { peekTaskFolder } from '@/services/folderNames';
 import { listFilesInFolder } from '@/utils/vaultFiles';
 import RoutineEditModal from './RoutineEditModal';
 import { resolveTargetDateOnDisable } from '../utils/RoutineFrontmatterUtils';
@@ -179,8 +180,8 @@ export class RoutineManagerModal extends Modal {
   }
 
   private loadRows(): void {
-    const taskFolderPath = this.plugin.pathManager.getTaskFolderPath();
-    const files = listFilesInFolder(this.app, taskFolderPath, { markdownOnly: true });
+    const taskFolderPath = peekTaskFolder(this.plugin.pathManager);
+    const files = taskFolderPath ? listFilesInFolder(this.app, taskFolderPath, { markdownOnly: true }) : [];
 
     this.rows = files
       .map((file) => {

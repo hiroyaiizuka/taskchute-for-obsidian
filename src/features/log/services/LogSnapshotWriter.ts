@@ -40,6 +40,9 @@ export class LogSnapshotWriter {
     expectedRevision: number,
     options?: SnapshotWriteOptions
   ): Promise<void> {
+    if (this.plugin.pathManager.requireGroupFolderPath) {
+      await this.plugin.pathManager.requireGroupFolderPath('log')
+    }
     const logPath = this.getSnapshotPath(monthKey)
 
     // LEGACY_REVISION(-1)の場合: 現在のファイルを再読込して判定

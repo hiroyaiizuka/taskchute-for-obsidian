@@ -3,6 +3,7 @@ import { normalizePath, TFile, TFolder } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types';
 import type { TaskInstance } from '@/types';
 import { DeviceIdentityService } from '@/services/DeviceIdentityService';
+import type { PathService } from '@/services/PathService';
 import { readEstimateMinutes } from '@/features/estimate/estimateMinutes';
 import { projectLogFields, refreshTaskProject } from '@/features/project/taskProject';
 import {
@@ -15,6 +16,7 @@ import type { TaskLogEntry } from '@/types/ExecutionLog';
 import {
   ExecutionLogDeltaWriter,
   type ExecutionLogDeltaOperation,
+  type StopDestination,
   type ExecutionLogDeltaPayloadEntry,
   type ExecutionLogDeltaRecord,
 } from './ExecutionLogDeltaWriter';
@@ -115,14 +117,14 @@ export class ExecutionLogService {
     return 'Untitled task';
   }
 
-  async saveTaskLog(inst: TaskInstance, durationSec: number, options?: { preserveProject?: boolean }): Promise<void> {
+  async saveTaskLog(inst: TaskInstance, durationSec: number, options?: { preserveProject?: boolean; stop?: StopDestination }): Promise<void> {
     if (!inst.startTime || !inst.stopTime) return;
     const deviceId = await this.deviceIdentity.getOrCreateDeviceId();
     const start = new Date(inst.startTime);
     const monthKey = this.getMonthKey(start);
     const dateKey = this.getDateKey(start);
     const wasLinked = !!inst.task.projectPath;
-    const verified = !options?.preserveProject &&
+    const verified = options?.stop ? !!inst.task.projectPath : !options?.preserveProject &&
       await refreshTaskProject({ app: this.plugin.app, plugin: this.plugin }, inst.task);
 
     // Editing a finished run keeps the estimate it was finished with.
@@ -142,7 +144,9 @@ export class ExecutionLogService {
       deviceId,
     };
 
-    await this.appendDeltaRecord({ monthKey, dateKey, entry: exec });
+    await this.appendDeltaRecord({ monthKey, dateKey, entry: exec }, undefined, options?.stop);
+    if (options?.stop && ((this.plugin.pathManager as Partial<PathService>).canVerify?.() === false ||
+        this.plugin.pathManager.peekGroupFolderPath?.('log') !== options.stop.base)) return;
     this.enqueueReconcile();
   }
 
@@ -390,6 +394,13 @@ export class ExecutionLogService {
     if (!Number.isFinite(totalTasks)) {
       return;
     }
+    if (
+      this.plugin.pathManager.peekGroupFolderPath &&
+      (this.plugin.pathManager.peekGroupFolderPath('log') === null ||
+        this.plugin.pathManager.peekGroupFolderPath('task') === null)
+    ) {
+      return;
+    }
 
     const written = summaryTotalsFor(this.plugin);
     if (written.get(dateKey) === totalTasks) {
@@ -408,7 +419,10 @@ export class ExecutionLogService {
   }
 
   private collectLogFiles(): TFile[] {
-    const logBase = this.plugin.pathManager.getLogDataPath();
+    const logBase = this.plugin.pathManager.peekGroupFolderPath
+      ? this.plugin.pathManager.peekGroupFolderPath('log')
+      : this.plugin.pathManager.getLogDataPath();
+    if (!logBase) return [];
     const suffix = '-tasks.json';
     const files = listFilesInFolder(this.plugin.app, logBase, { suffix });
     if (files.length > 0) {
@@ -434,7 +448,10 @@ export class ExecutionLogService {
   }
 
   private async collectDeltaFiles(): Promise<string[]> {
-    const logBase = this.plugin.pathManager.getLogDataPath();
+    const logBase = this.plugin.pathManager.peekGroupFolderPath
+      ? this.plugin.pathManager.peekGroupFolderPath('log')
+      : this.plugin.pathManager.getLogDataPath();
+    if (!logBase) return [];
     const inboxPaths = [
       normalizePath(`${logBase}/${LOG_INBOX_FOLDER}`),
       normalizePath(`${logBase}/${LOG_INBOX_LEGACY_FOLDER}`),
@@ -527,27 +544,32 @@ export class ExecutionLogService {
     dateKey: string;
     entry: ExecutionLogDeltaPayloadEntry;
     operation?: ExecutionLogDeltaOperation;
-  }, source?: 'rename'): Promise<void> {
+  }, source?: 'rename', stop?: StopDestination): Promise<void> {
     try {
       await this.deltaWriter.appendEntry({
         monthKey: payload.monthKey,
         dateKey: payload.dateKey,
         entry: payload.entry,
         operation: payload.operation,
-      }, source);
+      }, source, stop);
     } catch (error) {
       console.warn('[ExecutionLogService] Failed to append delta record', error);
     }
   }
 
   private enqueueReconcile(): void {
+    if (this.plugin.app?.workspace?.layoutReady === false) return;
+    const paths: Partial<PathService> = this.plugin.pathManager;
+    const held = paths?.peekGroupFolderPath?.('log') === null;
+    if (held && (paths.hasConflictingFolders?.('log') || typeof paths.verifyGroupFolderPath !== 'function')) return;
     if (this.reconcilePromise) {
       this.reconcilePending = true;
       return;
     }
-    this.reconcilePromise = this.logReconciler
-      .reconcilePendingDeltas()
-      .then(() => { /* return void */ })
+    this.reconcilePromise = (async () => {
+      if (held && (await paths.verifyGroupFolderPath?.('log')) === null) return;
+      await this.logReconciler.reconcilePendingDeltas();
+    })()
       .catch((error) => {
         console.warn('[ExecutionLogService] Failed to reconcile logs', error);
       })

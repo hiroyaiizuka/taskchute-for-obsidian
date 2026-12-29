@@ -26,8 +26,12 @@ describe('decideFolderName: singular or plural', () => {
     expect(decide({ Task: empty })).toEqual({ name: 'Task', remember: true })
   })
 
-  test('both exist: plural', () => {
-    expect(decide({ Task: filled, Tasks: filled })).toEqual({ name: 'Tasks', remember: true })
+  test('both exist and neither has files: plural', () => {
+    expect(decide({ Task: empty, Tasks: empty })).toEqual({ name: 'Tasks', remember: true })
+  })
+
+  test('both exist and both have files: holds without choosing either', () => {
+    expect(decide({ Task: filled, Tasks: filled })).toEqual({ name: null, remember: false })
   })
 
   test('both exist but only singular has files: singular', () => {

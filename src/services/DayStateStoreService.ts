@@ -2,6 +2,7 @@ import { DayComment, DayState, DeletedInstance, HiddenRoutine, DayStateServiceAP
 import { generateCommentId, visibleComments } from './dayState/comments';
 import { renamePathsInDayState } from './dayState/pathRename';
 import { DayStateUnreadableError } from './dayState/DayStateUnreadableError';
+import { isAmbiguousFolderError } from './folderNames';
 import { getEffectiveDeletedAt, isDeleted as isDeletedEntry, isHidden as isHiddenEntry, isLegacyDeletionEntry, mergeDeletedInstances } from './dayState/conflictResolver';
 
 export interface DayStateStoreServiceOptions {
@@ -59,6 +60,10 @@ export class DayStateStoreService {
 
   async ensure(dateKey?: string, makeCurrent = true): Promise<DayState> {
     const key = dateKey ?? this.options.getCurrentDateString();
+    if (this.options.dayStateService.isFolderHeld?.()) {
+      const provisional = this.getStateFor(key);
+      return makeCurrent ? this.setCurrent(key, provisional) : provisional;
+    }
     const cached = this.cache.get(key);
     if (cached && !this.unread.has(key)) {
       return makeCurrent ? this.setCurrent(key, cached) : cached;
@@ -202,6 +207,10 @@ export class DayStateStoreService {
 
   async persist(dateKey?: string): Promise<void> {
     const key = dateKey ?? this.options.getCurrentDateString();
+    if (!this.cache.has(key) && !this.unread.has(key)) return;
+    if (this.options.dayStateService.isFolderHeld?.()) {
+      await this.options.dayStateService.requireFolder?.();
+    }
     const requestedState = this.unread.has(key) ? await this.ensure(key, false) : this.cache.get(key);
     if (!requestedState) return;
 
@@ -456,7 +465,7 @@ export class DayStateStoreService {
   private persistAsync(dateKey?: string): void {
     void this.persist(dateKey).catch((error: unknown) => {
       // The persistence layer has already reported the skipped write.
-      if (!(error instanceof DayStateUnreadableError)) throw error;
+      if (!(error instanceof DayStateUnreadableError) && !isAmbiguousFolderError(error)) throw error;
     });
   }
 

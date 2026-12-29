@@ -9,7 +9,21 @@ import { readJsonFile } from "../../helpers/readJsonFile"
 // older version made keeps its singular ones, and nothing is moved.
 
 type PluginWindow = {
-  plugins: { plugins: Record<string, { pathManager?: { getTaskFolderPath(): string; getLogDataPath(): string; getReviewDataPath(): string; getProjectFolderPath(): string | null } }> }
+  plugins: {
+    plugins: Record<
+      string,
+      {
+        pathManager?: {
+          getTaskFolderPath(): string
+          getLogDataPath(): string
+          getReviewDataPath(): string
+          getProjectFolderPath(): string | null
+          peekGroupFolderPath?(kind: "task" | "log" | "review" | "project" | "goal"): string | null
+          flushRememberedFolderNames?(): Promise<void>
+        }
+      }
+    >
+  }
 }
 
 async function folders(page: Page): Promise<{ task: string; log: string; review: string; project: string | null }> {
@@ -93,11 +107,31 @@ test.describe("a vault with both spellings, both holding notes", () => {
     },
   })
 
-  test("uses the plural one and leaves the singular one where it is", async ({ obsidian }) => {
+  test("waits for a choice, keeps both notes and saves no guess", async ({ obsidian }) => {
     const { page, vaultDir } = obsidian
-    expect((await folders(page)).task).toBe("TaskChute/Tasks")
-    await expect.poll(async () => (await rememberedNames(vaultDir))?.task).toBe("Tasks")
+    await page.waitForFunction((id) => !!(window.app as unknown as PluginWindow).plugins.plugins[id]?.pathManager, PLUGIN_ID)
+    await page.waitForFunction(() => window.app.workspace.layoutReady)
+    for (const name of ["Logs", "Reviews"]) {
+      await expect.poll(() => isDir(path.join(vaultDir, "TaskChute", name)), name).toBe(true)
+    }
+    const state = await page.evaluate(async (id) => {
+      const pm = (window.app as unknown as PluginWindow).plugins.plugins[id].pathManager!
+      const peeked = pm.peekGroupFolderPath ? pm.peekGroupFolderPath("task") : "unsupported"
+      let threw = false
+      try {
+        pm.getTaskFolderPath()
+      } catch {
+        threw = true
+      }
+      pm.getLogDataPath()
+      await pm.flushRememberedFolderNames?.()
+      return { peeked, threw }
+    }, PLUGIN_ID)
+    expect(state).toEqual({ peeked: null, threw: true })
+    await expect.poll(async () => (await rememberedNames(vaultDir))?.log).toBe("Logs")
+    expect((await rememberedNames(vaultDir))?.task).toBeUndefined()
     expect(fs.existsSync(path.join(vaultDir, "TaskChute", "Task", "Old task.md"))).toBe(true)
+    expect(fs.existsSync(path.join(vaultDir, "TaskChute", "Tasks", "New task.md"))).toBe(true)
   })
 })
 

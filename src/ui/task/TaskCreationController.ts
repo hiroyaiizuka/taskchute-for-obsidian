@@ -4,6 +4,7 @@ import { describeTaskGoalPath } from "@/features/goal/GoalPath"
 import { goalFolderForUi, setNoteGoal } from "@/features/goal/GoalLinks"
 import { ProjectInstructionsProvider } from "@/features/project/instructions/ProjectInstructionsProvider"
 import { App, Notice, TFile } from 'obsidian'
+import { isAmbiguousFolderError } from "@/services/folderNames"
 import { t, type ScopedKey, type ScopedTranslator } from "@/i18n"
 import {
   TaskNameAutocomplete,
@@ -1901,6 +1902,7 @@ export default class TaskCreationController {
       }
       return true
     } catch (error) {
+      if (isAmbiguousFolderError(error)) return false
       console.error("[TaskCreationController] Failed to create task", error)
       let errorMessage = this.host.tv(
         "notices.taskCreationFailed",
@@ -1958,6 +1960,7 @@ export default class TaskCreationController {
       }
       return true
     } catch (error) {
+      if (isAmbiguousFolderError(error)) return false
       console.error("[TaskCreationController] Failed to reuse task", error)
       new Notice(
         this.host.tv("addTask.reuseFailure", "Failed to reuse task"),

@@ -36,8 +36,15 @@ export interface RunningTaskDeletion {
   taskPath?: string
   taskId?: string
   stoppedTimer?: { date: string; startMs: number }
+  resetRow?: TaskInstance
   /** Refuse to hide a row that still owns a different live timer. */
   rejectChanged?: boolean
+  stop?: {
+    prepare: (base: string, row: RunningTaskRecord) => Promise<boolean>
+    current: () => boolean
+    instance: TaskInstance
+    finish: () => Promise<void>
+  }
 }
 
 /** The timer may be on disk after all: the file could not be read back. */
@@ -92,6 +99,46 @@ function selectTimer(records: RunningTaskRecord[], options: RunningTaskDeletion)
     (record.taskId ? record.taskId === taskId : record.taskPath === taskPath),
   )
   return matches.length === 1 ? matches[0] : undefined
+}
+
+// Two views may see the same timer. A new start can reuse even its exact time.
+// Keep an identity only for detached rows, until their timer is removed.
+const restoredTimers = new WeakMap<object, Map<string, object>>()
+const timerKey = (base: string, row: RunningTaskRecord) =>
+  JSON.stringify([base, row.date, row.instanceId ?? [row.taskPath, row.startTime]])
+
+// A restored timer may predate task IDs. Its source identifies the timer only,
+// never a note to edit or delete.
+const timerSources = new WeakMap<TaskInstance, {
+  detached: boolean
+  newCopy?: boolean
+  savedStart: (row: RunningTaskRecord) => void
+  sameLocation: (path: string) => boolean
+  matches: (base: string, row: RunningTaskRecord) => boolean
+}>()
+
+export function isDetachedTimer(inst: TaskInstance): boolean {
+  return timerSources.get(inst)?.detached === true
+}
+
+export function isNewDetachedCopy(inst: TaskInstance): boolean {
+  return timerSources.get(inst)?.newCopy === true
+}
+
+// A copy of a restored row can start its own timer at the same location.
+// It never inherits permission to edit or stop the original timer.
+export function detachCopy(original: TaskInstance, copy: TaskInstance) {
+  const source = timerSources.get(original)
+  if (!source?.detached) return
+  const { path, taskId } = original.task
+  timerSources.set(copy, {
+    detached: true,
+    newCopy: true,
+    sameLocation: base => source.sameLocation(base) && !copy.task.file &&
+      copy.task.path === path && copy.task.taskId === taskId,
+    savedStart: () => {},
+    matches: () => false,
+  })
 }
 
 export function timerSelector(inst: TaskInstance, board: string): RunningTaskDeletion {
@@ -197,10 +244,56 @@ export class RunningTasksService {
     );
   }
 
+  private captureTimerSource(base = this.plugin.pathManager?.peekGroupFolderPath?.('log')) {
+    const paths = this.plugin.pathManager
+    const vault = this.plugin.app?.vault
+    const folder = base && vault?.getAbstractFileByPath?.(base)
+    if (!base || !folder) return
+    const adapter = vault.adapter
+    return (inst: TaskInstance, record: RunningTaskRecord, restored = false) => {
+      const previous = restored ? undefined : timerSources.get(inst)
+      const occupant = restored && vault.getAbstractFileByPath(record.taskPath)
+      // Show the saved timer itself when its path now leads to an unverified note.
+      const detached = previous?.detached || (occupant instanceof TFile &&
+        (record.taskId !== inst.task.taskId || (!!record.taskId && !inst.task.file)))
+      if (detached && restored) inst.task = taskFromRunningRecord(record)
+      const file = inst.task.file
+      let key = timerKey(base, record)
+      const token = restoredTimers.get(adapter)?.get(key) ?? {}
+      if (detached) {
+        if (!restoredTimers.has(adapter)) restoredTimers.set(adapter, new Map())
+        restoredTimers.get(adapter)?.set(key, token)
+      }
+      let start = record.startTime
+      const sameLocation = previous?.detached ? previous.sameLocation : (path: string) =>
+        path === base && paths === this.plugin.pathManager &&
+        vault === this.plugin.app.vault && vault.adapter === adapter && vault.getAbstractFileByPath(base) === folder &&
+        file === inst.task.file && (!detached || (vault.getAbstractFileByPath(record.taskPath) === occupant &&
+          inst.task.path === record.taskPath && inst.task.taskId === record.taskId))
+      timerSources.set(inst, {
+        detached, sameLocation,
+        savedStart: row => {
+          if (!detached) return
+          // Legacy rows without an instance ID can share a path at different times.
+          restoredTimers.get(adapter)?.delete(key)
+          key = timerKey(base, row)
+          restoredTimers.get(adapter)?.set(key, token)
+          start = row.startTime
+        },
+        matches: (path, row) => sameLocation(path) && row.instanceId === record.instanceId && row.taskId === record.taskId &&
+          (row.taskId !== undefined || row.taskPath === record.taskPath) &&
+          (!detached || (restoredTimers.get(adapter)?.get(key) === token &&
+            row.taskPath === record.taskPath && row.taskTitle === record.taskTitle &&
+            row.date === record.date && row.startTime === start)),
+      })
+    }
+  }
+
   async save(
     runningInstances: TaskInstance[],
     viewDateString?: string,
     mode: 'replace-day' | 'upsert' | 'start' = 'replace-day',
+    resumedRow?: TaskInstance,
   ): Promise<void> {
     const records: RunningTaskRecord[] = runningInstances.map((inst) => {
       const base = inst.startTime ? new Date(inst.startTime) : new Date();
@@ -232,16 +325,25 @@ export class RunningTasksService {
     const datesToReplace = new Set(records.map((r) => r.date));
     if (viewDateString) datesToReplace.add(viewDateString);
 
-    const logDataPath = this.plugin.pathManager.getLogDataPath();
+    const logDataPath = this.plugin.pathManager.requireGroupFolderPath
+      ? await this.plugin.pathManager.requireGroupFolderPath('log')
+      : this.plugin.pathManager.getLogDataPath();
     const dataPath = `${logDataPath}/running-task.json`;
 
     const adapter = this.plugin.app.vault.adapter;
+    const remember = mode === 'start' ? this.captureTimerSource(logDataPath) : undefined
     await this.trackSave(() => serializeRunningTaskMutation(adapter, dataPath, async () => {
       let existing: unknown[] = [];
       if (await adapter.exists(dataPath)) {
         existing = parseTimers(await adapter.read(dataPath))
       }
 
+      const original = resumedRow ?? runningInstances[0]
+      if (mode === 'start' && original && isDetachedTimer(original) &&
+          (!remember || !timerSources.get(original)?.sameLocation(logDataPath) ||
+            original.task !== runningInstances[0].task || original.instanceId !== records[0].instanceId)) {
+        throw new TimerChangedError('Timer changed before restart')
+      }
       if (mode === 'start' && existing.some(entry => this.isRunningTaskRecord(entry) &&
         records.some(next => next.date === entry.date && next.instanceId === entry.instanceId))) {
         throw new TimerChangedError('Timer already running on this board')
@@ -258,6 +360,11 @@ export class RunningTasksService {
 
       if (mode === 'replace-day') await adapter.write(dataPath, JSON.stringify(merged, null, 2))
       else await this.writeAndConfirm(dataPath, merged, records.length === 1 ? records[0] : undefined)
+      if (mode === 'start') runningInstances.forEach((inst, i) => {
+        restoredTimers.get(adapter)?.delete(timerKey(logDataPath, records[i]))
+        // The time editor saves a copy, then updates the displayed object in place.
+        remember?.(resumedRow ?? inst, records[i])
+      })
     }))
   }
 
@@ -295,15 +402,28 @@ export class RunningTasksService {
 
   async updateTimer(inst: TaskInstance, board: string, changes: { slotKey: string; startTime?: string }): Promise<void> {
     const selector = timerSelector(inst, board)
-    const path = `${this.plugin.pathManager.getLogDataPath()}/running-task.json`
+    const logDataPath = this.plugin.pathManager.requireGroupFolderPath
+      ? await this.plugin.pathManager.requireGroupFolderPath('log')
+      : this.plugin.pathManager.getLogDataPath()
+    const path = `${logDataPath}/running-task.json`
     const adapter = this.plugin.app.vault.adapter
     await this.trackSave(() => serializeRunningTaskMutation(adapter, path, async () => {
       const entries = parseTimers(await adapter.read(path))
-      const target = selectTimer(entries.filter((entry): entry is RunningTaskRecord => this.isRunningTaskRecord(entry)), selector)
+      const records = entries.filter((entry): entry is RunningTaskRecord => this.isRunningTaskRecord(entry))
+      const target = selectTimer(records, selector)
+      const source = timerSources.get(inst)
       if (!target) throw new TimerChangedError('Timer changed before update')
+      if (source?.detached) {
+        const conflict = records.some(r => r !== target && r.date === target.date && (
+          r.instanceId === inst.instanceId ||
+          (!target.instanceId && !r.instanceId && r.taskPath === target.taskPath && r.startTime === changes.startTime)
+        ))
+        if (conflict || !source.matches(logDataPath, target)) throw new TimerChangedError('Timer changed before update')
+      }
       target.slotKey = changes.slotKey
       if (changes.startTime) target.startTime = changes.startTime
       await this.writeAndConfirm(path, entries)
+      if (changes.startTime) source?.savedStart(target)
     }))
   }
 
@@ -332,7 +452,10 @@ export class RunningTasksService {
     const { instanceId, taskPath, taskId } = options
     if (!instanceId && !taskPath && !taskId) return undefined
 
-    const logDataPath = this.plugin.pathManager.getLogDataPath()
+    const logDataPath = this.plugin.pathManager.peekGroupFolderPath
+      ? this.plugin.pathManager.peekGroupFolderPath('log')
+      : this.plugin.pathManager.getLogDataPath()
+    if (!logDataPath) return undefined
     const dataPath = `${logDataPath}/running-task.json`
     const adapter = this.plugin.app.vault.adapter
 
@@ -379,7 +502,9 @@ export class RunningTasksService {
     }
     if (!instanceId && !taskPath && !taskId) return 0
 
-    const logDataPath = this.plugin.pathManager.getLogDataPath()
+    const logDataPath = this.plugin.pathManager.requireGroupFolderPath
+      ? await this.plugin.pathManager.requireGroupFolderPath('log')
+      : this.plugin.pathManager.getLogDataPath()
     const dataPath = `${logDataPath}/running-task.json`
     const adapter = this.plugin.app.vault.adapter
 
@@ -450,7 +575,9 @@ export class RunningTasksService {
     }
     if (!instanceId && !taskPath && !taskId) return 0
 
-    const logDataPath = this.plugin.pathManager.getLogDataPath();
+    const logDataPath = this.plugin.pathManager.requireGroupFolderPath
+      ? await this.plugin.pathManager.requireGroupFolderPath('log')
+      : this.plugin.pathManager.getLogDataPath();
     const dataPath = `${logDataPath}/running-task.json`;
     const adapter = this.plugin.app.vault.adapter;
     let attempted: RunningTaskRecord | undefined
@@ -480,6 +607,20 @@ export class RunningTasksService {
           )) throw new Error('Timer changed before row deletion')
           return 0
         }
+        if (options.resetRow && (!timerSources.get(options.resetRow)?.matches(logDataPath, target) ||
+          records.some(r => r !== target && r.date === target.date && r.instanceId === instanceId))) return 0
+        if (options.stop) {
+          const { instance, prepare, current } = options.stop
+          const source = timerSources.get(instance)
+          if (target.taskId !== taskId || (source && !source.matches(logDataPath, target))) return 0
+          // An explicitly selected row may have siblings at that path. selectTimer
+          // already required a unique start on that day for a legacy row.
+          if (source?.detached) {
+            if (records.some(r => r !== target && r.date === target.date && r.instanceId === instanceId)) return 0
+          } else if (!target.taskId && records.some(r => r !== target && r.date === target.date &&
+            (r.instanceId === instanceId || r.taskPath === taskPath))) return 0
+          if (!await prepare(logDataPath, target) || await adapter.read(dataPath) !== raw || !current()) return 0
+        }
         if (attempted && attempted.instanceId !== target.instanceId) return 0
         attempted = target
         filtered = records.filter(record => record !== target)
@@ -505,13 +646,21 @@ export class RunningTasksService {
       return records.length - filtered.length
     }
     return await serializeRunningTaskMutation(adapter, dataPath, async () => {
+      let count: number
       try {
-        return await remove(false)
+        count = await remove(false)
       } catch (error) {
         // Only a normal stop gets a second attempt.
         if (!stoppedTimer || !instanceId) throw error
-        return await remove(true)
+        count = await remove(true)
       }
+      // Keep a later start behind this append. An append failure must never retry deletion.
+      if (count === 1 && attempted) restoredTimers.get(adapter)?.delete(timerKey(logDataPath, attempted))
+      if (count === 1 && options.stop) {
+        if (!isDetachedTimer(options.stop.instance)) timerSources.delete(options.stop.instance)
+        await options.stop.finish()
+      }
+      return count
     })
   }
 
@@ -621,6 +770,7 @@ export class RunningTasksService {
       findTaskByPath,
       generateInstanceId,
     } = options
+    const remember = this.captureTimerSource()
     const [records, all] = await Promise.all([this.loadForDate(dateString), this.loadAll()])
     // Today's are the ones read first: a timer only the second read saw would cost its own row the id.
     const timers = [...records, ...all.filter((record) => record.date !== dateString)]
@@ -759,6 +909,7 @@ export class RunningTasksService {
           runningInstance.originalSlotKey = record.originalSlotKey
         }
         if (!restoredInstances.includes(runningInstance)) {
+          remember?.(runningInstance, record, true)
           restoredInstances.push(runningInstance)
         }
         continue
@@ -787,6 +938,7 @@ export class RunningTasksService {
         createdMillis: resolvedTask.createdMillis,
       }
       instances.push(recreated)
+      remember?.(recreated, record, true)
       restoredInstances.push(recreated)
     }
 
