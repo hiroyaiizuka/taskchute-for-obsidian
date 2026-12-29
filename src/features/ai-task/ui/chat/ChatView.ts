@@ -608,9 +608,11 @@ export class ChatView extends ItemView {
     }
   }
 
-  /** What the device has of a tab that this window has not shown yet. From then on the tab knows best. */
+  /** What the device has of a tab that no pane has shown yet. From then on the tab knows best. */
   private savedDraftOf(tab: PaneChat, id = this.rememberedId(tab)): ChatDraft | undefined {
     if (this.onlyBot || tab.saved) return undefined
+    // Beside the pane that writes it, it would still be here once it was sent there.
+    if ([...openViews].some((view) => view !== this && view.paneTabs.some((each) => each.kind === 'chat' && each.saved?.id === id))) return undefined
     try {
       tab.saved = readDraft(this.host.app, id)
       return tab.saved.text ? { text: tab.saved.text, attachments: [] } : undefined

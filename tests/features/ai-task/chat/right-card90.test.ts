@@ -195,9 +195,7 @@ async function exercise(stage:Stage){
     other.view.openRun(id)
     await wait()
     expect(other.view['chatTab']?.initialQueue).toBeUndefined()
-    // The same chat in two panes: each new box starts with what is on the device.
-    expect(other.input?.value).toBe('draft72')
-    expect(p.input?.value).toBe('draft72')
+    expect(other.input?.value).not.toBe('draft72')
     expect(p.view['chatTab']?.initialQueue?.ticket).toBe(originalTicket)
     expect(connections).toBe(1)
     expect(messages).toEqual([])
@@ -443,7 +441,7 @@ test('C4 issued same task and project retain ordinary recovery only',()=>exercis
 test('C10 late session response cannot send or change the saved selection',()=>exercise('late'))
 test('C11 replacement after selection revokes confirmation',()=>exercise('swapped'))
 test('C12 only the matching personal ID can be chosen after cancellation',()=>exercise('same'))
-test('C13 a second right pane cannot acquire the current task ticket; the box of the first stays as it is',()=>exercise('takeover'))
+test('C13 a second right pane cannot acquire the current task ticket or copy its draft',()=>exercise('takeover'))
 
 test('issued task with identical text only offers the personal row',()=>exercise('issuedSame'))
 test('unissued unmarked task rows keep their draft and stay private',()=>exercise('old'))

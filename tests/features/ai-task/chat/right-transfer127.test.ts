@@ -335,19 +335,20 @@ test('the attached draft and new writing on the continuation survive separately'
   expect(sent()).toEqual(['first', 'two', 'waits'])
 })
 
-test('another pane that writes in the same chat leaves the box of the first as it is, and the copy', async () => {
+test('another pane does not show the draft that is being written, and leaves its box as it is', async () => {
   const { continued, saved, sent } = await continuedDraft()
   await open(continued)
-  const first = pane()
-  expect(first.input?.value).toBe('half')
+  const selected = pane()
+  expect(selected.input?.value).toBe('half')
   w.openPane()
   await wait()
   await open(continued)
-  expect(pane().input?.value).toBe('half')
+  expect(pane().input?.value).toBe('')
   await type(pane(), 'second pane')
-  expect(first.input?.value).toBe('half')
+  expect(selected.input?.value).toBe('half')
+  // Of the same chat in two panes the device has what was written last.
   expect(drafts()).toEqual(['second pane'])
-  await type(first, 'first pane')
+  await type(selected, 'first pane')
   expect(pane().input?.value).toBe('second pane')
   expect(drafts()).toEqual(['first pane'])
   expect(saved().draft).toBe('earlier')
