@@ -91,21 +91,17 @@ export class HeatmapService {
   }
 
   private async readHeatmapFile(path: string): Promise<HeatmapYearData | null> {
-    if (!path) return null
-    const file = this.plugin.app.vault.getAbstractFileByPath(path)
-    if (!file || !(file instanceof TFile)) {
-      return null
+    const { vault } = this.plugin.app
+    const file = vault.getAbstractFileByPath(path)
+    if (!file && await vault.adapter.exists(path) === false) return null
+    if (!(file instanceof TFile)) {
+      throw new Error('Yearly heatmap is unavailable')
     }
-    try {
-      const content = await this.plugin.app.vault.read(file)
-      const data = JSON.parse(content) as HeatmapYearData
-      if (!data || typeof data !== 'object' || typeof data.year !== 'number' || !data.days) {
-        return null
-      }
-      return data
-    } catch {
-      return null
+    const data = JSON.parse(await vault.read(file)) as HeatmapYearData
+    if (!data || typeof data !== 'object' || typeof data.year !== 'number' || !data.days) {
+      throw new Error('Invalid yearly heatmap')
     }
+    return data
   }
 
   private async loadExistingYearlyData(year: number): Promise<HeatmapYearData | null> {
@@ -185,11 +181,12 @@ export class HeatmapService {
   }
 
   async loadYearlyData(year: number): Promise<HeatmapYearData> {
-    return await this.generateYearlyData(year, await this.loadExistingYearlyData(year))
+    return await this.generateYearlyData(year)
   }
 
-  /** Corrects `existing` from the month files, which are then only read. */
-  async generateYearlyData(year: number, existing: HeatmapYearData | null = null): Promise<HeatmapYearData> {
+  async generateYearlyData(year: number, previous: HeatmapYearData | null = null): Promise<HeatmapYearData> {
+    // Only null confirms absence. On a failed read, show the months without saving either file.
+    const existing = previous ?? await this.loadExistingYearlyData(year).catch(() => undefined)
     const yearlyData: HeatmapYearData = {
       year,
       days: { ...existing?.days },
@@ -310,12 +307,12 @@ export class HeatmapService {
           }
         }
 
-        if (monthlyChanged && !existing) {
+        if (monthlyChanged && existing === null) {
           await this.plugin.app.vault.modify(file, JSON.stringify(raw, null, 2))
         }
       }
 
-      // Save generated file
+      if (existing === undefined) return yearlyData
       if (!existing || JSON.stringify(existing.days) !== JSON.stringify(yearlyData.days)) {
         await this.persistYearlyData(year, yearlyData)
       }
