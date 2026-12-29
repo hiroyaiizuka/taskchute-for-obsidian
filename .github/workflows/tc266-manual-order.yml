@@ -1,0 +1,55 @@
+name: TC266 manual order
+on:
+  push:
+    branches: [verify/tc266-manual-order-0c3c7e1e]
+permissions:
+  contents: read
+jobs:
+  observe:
+    if: github.run_attempt == 1 && github.event.created
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check the only parent and the verification files
+        run: |
+          set -euo pipefail
+          test "$(git show -s --format=%P)" = 0c3c7e1eaae1f8889e9c8a921f41a58b2cc50222
+          test "$(git rev-parse HEAD^:)" = 78a40d2cc90f24a5353a1c5686c00f8214d69e18
+          test "$(git diff --name-only HEAD^ HEAD)" = "$(printf '%s\n' .github/tc266-manual-order* .github/workflows/tc266-manual-order.yml | LC_ALL=C sort)"
+      - uses: actions/checkout@v7
+        with:
+          ref: 0c3c7e1eaae1f8889e9c8a921f41a58b2cc50222
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Run one Linux observation
+        run: |
+          set -euo pipefail
+          cd product
+          test "$(git rev-parse HEAD)" = 0c3c7e1eaae1f8889e9c8a921f41a58b2cc50222
+          test "$(git rev-parse HEAD:)" = 78a40d2cc90f24a5353a1c5686c00f8214d69e18
+          cp ../.github/tc266-manual-order* .github/
+          home=$(mktemp -d)
+          env -i PATH="$PATH" HOME="$home" USERPROFILE="$home" CI=true LANG=C.UTF-8 bash -eu -o pipefail <<'RUN'
+          node -e 'const os=require("node:os"); if(os.homedir()===os.userInfo().homedir) process.exit(1)'
+          npm ci --no-audit --no-fund --logs-max=0 >/dev/null 2>&1
+          npm run build >/dev/null 2>&1
+          export TASKCHUTE_E2E_SKIP_BUILD=1
+          suite=(node_modules/.bin/playwright test -c .github/tc266-manual-order.config.ts tc266-manual-order.spec.js --workers=1 --retries=0)
+          listing=$("${suite[@]}" --list 2>/dev/null)
+          grep -Fq 'tc266-manual-order.spec.js' <<<"$listing"
+          grep -Fxq 'Total: 1 test in 1 file' <<<"$listing"
+          echo 'TC266 one test selected, zero retries'
+          code=0
+          xvfb-run -a "${suite[@]}" >/dev/null 2>&1 || code=$?
+          test -s "$HOME/evidence.json"
+          printf 'TC266_RESULT %s\n' "$(cat "$HOME/evidence.json")"
+          exit "$code"
+          RUN
