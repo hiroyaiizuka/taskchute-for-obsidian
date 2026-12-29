@@ -10,11 +10,15 @@
 import {
   AI_TASK_HOSTS,
   type AiRunHost,
+  type Recovery,
+  type Owner,
+  type BeforeFirst,
   type AiRunRecord,
   type AiRunStatus,
   type AiRunTurns,
   type AiStreamEvent,
 } from '../types'
+import { CHAT_THREADS_STORAGE_KEY, ChatThreadStore } from '../chat/ChatThreadStore'
 import type { ChatDraft } from '../chat/ChatConversation'
 import { EARLIER_RUN_ID_LIMIT, entriesForLastEvents } from './aiRunTurns'
 import { CLI_ENDED_AT } from './cliExit'
@@ -47,7 +51,14 @@ export const AI_RUN_SESSION_SAVE_DELAY_MS = 300
  */
 export const AI_RUN_SESSION_SAVE_IDLE_DELAY_MS = 5000
 
+export interface Receipt {
+  id: string
+  attempt: number
+}
+export type LocalUser = { kind: 'user-text'; text: string; receipt?: Receipt }
+
 export interface AiRunSessionSnapshot {
+  receiptOwner?: Owner
   record: AiRunRecord
   terminalReplay?: string
   extraArgs: string[]
@@ -158,6 +169,10 @@ function normalizeEvent(value: unknown): AiStreamEvent | null {
     case 'stderr':
     case 'raw': {
       const text = boundedString(event.text)
+      if (event.kind === 'user-text' && validReceipt(event.receipt) && text !== undefined) {
+        const user: LocalUser = { kind: 'user-text', text, receipt: event.receipt }
+        return user
+      }
       return text === undefined ? null : { kind: event.kind, text }
     }
     case 'tool-use': {
@@ -235,7 +250,7 @@ function withWholeTexts(events: readonly AiStreamEvent[], sources: readonly unkn
       const text = texts.pop() ?? event.text
       const size = Math.min(text.length, Math.max(left, AI_RUN_SESSION_EVENT_TEXT_LIMIT))
       left -= size
-      return [...kept, { kind: event.kind, text: size < text.length ? `${text.slice(0, size)}…` : text }]
+      return [...kept, { ...(size < text.length ? {} : event), kind: event.kind, text: size < text.length ? `${text.slice(0, size)}…` : text }]
     }, [])
     .reverse()
 }
@@ -424,6 +439,7 @@ function normalizeSnapshot(value: unknown): AiRunSessionSnapshot | null {
     : []
   return {
     record,
+    ...(validOwner(source.receiptOwner) ? { receiptOwner: source.receiptOwner } : {}),
     ...(terminalReplay !== undefined && terminalReplay.length > 0
       ? { terminalReplay }
       : {}),
@@ -546,6 +562,89 @@ function fitStateToSerializedLimit(
   return state
 }
 
+// Separate experimental key. Never interpret the earlier positional rows as receipts.
+const RECOVERY_KEY = 'taskchute-plus.258-local47'
+const LEGACY_INITIAL = RECOVERY_KEY + '.before'
+const TRIAL_INITIAL = RECOVERY_KEY + '.before177'
+type InitialCopies = { legacy: BeforeFirst[]; trial: BeforeFirst[] }
+
+function plainInitial(e: BeforeFirst): boolean {
+  return e.unissued === true && e.owner.surface === 'right' && !e.owner.project && !e.owner.taskPath &&
+    !e.owner.bot && e.rows.every(r => r.hasImage === false)
+}
+
+function validTrial(e: BeforeFirst): boolean {
+  const reserved = e.rows.filter(r => r.intent === 'unverified').length
+  return plainInitial(e) && positive(e.revision) && reserved <= 1 &&
+    (e.targetRun === undefined || (present(e.targetRun) && e.targetRun !== e.owner.runId && reserved === 1)) &&
+    e.rows.every(r =>
+      (r.evidence === 'notDelivered' && (r.intent === 'closed' ? r.attempt === 1 :
+        r.intent === 'cancelled' && r.attempt >= 2)) ||
+      (r.evidence === 'unknown' && r.intent === 'unverified' && r.attempt >= 2))
+}
+
+function trialStep(previous: BeforeFirst, next?: BeforeFirst): boolean {
+  if (!next) return !!previous.targetRun
+  if (previous.targetRun) return false
+  const pending = previous.rows.find(r => r.intent === 'unverified')
+  const expected = { ...previous, revision: previous.revision + 1 }
+  if (next.targetRun) {
+    if (!pending) return false
+    expected.targetRun = next.targetRun
+  } else {
+    const id = pending?.id ?? next.rows.find(r => r.intent === 'unverified')?.id
+    if (!id) return false
+    expected.rows = previous.rows.map(r => r.id !== id ? r : pending
+      ? { ...r, evidence: 'notDelivered', intent: 'cancelled' }
+      : { ...r, attempt: r.attempt + 1, evidence: 'unknown', intent: 'unverified' })
+  }
+  return JSON.stringify(expected) === JSON.stringify(next)
+}
+
+type Deleted = { runId: string; revision: number }
+type LocalEntry = Recovery | Deleted
+const present = (s: unknown): s is string => typeof s === 'string' && s.trim().length > 0
+const positive = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n > 0
+
+function validReceipt(value: unknown): value is Receipt {
+  return exact(value, ['id', 'attempt']) && present(value.id) && positive(value.attempt)
+}
+
+function validOwner(o: unknown): o is Owner {
+  return exact(o, ['runId','tabId','host','surface','bot','project','sessionId','taskPath','taskId']) &&
+    present(o.runId) && o.tabId === o.runId && AI_TASK_HOSTS.some(h => h === o.host) &&
+    [o.bot,o.project,o.sessionId,o.taskPath,o.taskId].every(v => v === undefined || present(v)) &&
+    !!o.taskPath === !!o.taskId && o.surface === (o.bot ? 'bot' : 'right')
+}
+
+function exact(value: unknown, names: string[]): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value) &&
+    Object.keys(value).every(k => names.includes(k))
+}
+
+function validEntry(entry: unknown): entry is LocalEntry {
+  if (exact(entry, ['runId', 'revision'])) return present(entry.runId) && positive(entry.revision) && entry.revision > 1
+  if (!exact(entry, ['owner', 'revision', 'rows', 'draft', 'place', 'draftHadAttachments']) || !positive(entry.revision) ||
+      (entry.draftHadAttachments !== undefined && (typeof entry.draftHadAttachments !== 'boolean' || !entry.draft)) ||
+      (entry.draft !== undefined && typeof entry.draft !== 'string')) return false
+  // An incomplete pair may still be read and preserved beside unrelated copies.
+  if (entry.place !== undefined && (!exact(entry.place, ['folder', 'cwd']) ||
+      Object.values(entry.place).some(v => typeof v !== 'string'))) return false
+  const {owner, rows} = entry
+  return validOwner(owner) && Array.isArray(rows) && rows.every((r: unknown) =>
+    exact(r, ['id','text','attempt','evidence','intent','hasImage','taskPrompt']) &&
+    (r.taskPrompt === undefined || (!!owner.taskPath && typeof r.taskPrompt === 'boolean')) &&
+    (r.hasImage === undefined || typeof r.hasImage === 'boolean') &&
+    present(r.id) && positive(r.attempt) && present(r.text) &&
+    ['queued','unknown','notDelivered','authRefused'].some(v => v === r.evidence) &&
+    ['closed','stopped','cancelled','unverified'].some(v => v === r.intent)) &&
+    new Set(rows.map((r: {id:string}) => r.id)).size === rows.length
+}
+
+function entryRun(entry: LocalEntry): string {
+  return 'owner' in entry ? entry.owner.runId : entry.runId
+}
+
 /**
  * Synchronous local-storage boundary with coalesced writes. Storage failures
  * are contained: the manager keeps its in-memory runs even when persistence
@@ -569,14 +668,243 @@ export class AiRunSessionStateStore {
       : AI_RUN_SESSION_SAVE_DELAY_MS
   }
 
+  private recoveryEntries(): LocalEntry[] | undefined {
+    const raw = this.storage.loadLocalStorage(RECOVERY_KEY)
+    if (raw == null) return []
+    if (!Array.isArray(raw) || !raw.every(validEntry) || new Set(raw.map(entryRun)).size !== raw.length) return
+    return JSON.parse(JSON.stringify(raw)) as LocalEntry[]
+  }
+
+  readClosed(): LocalEntry[] | undefined {
+    try {
+      return this.recoveryEntries()
+    } catch {
+      return undefined
+    }
+  }
+
+  writeClosed(value: Recovery | Deleted): 'saved' | 'unsaved' | 'unavailable' {
+    let entries: LocalEntry[] | undefined
+    try {
+      entries = this.recoveryEntries()
+    } catch {
+      return 'unavailable'
+    }
+    if (!entries || !validEntry(value) || ('owner' in value && value.place &&
+        (!value.owner.sessionId || !present(value.place.folder) || !present(value.place.cwd)))) return 'unavailable'
+    const index = entries.findIndex(e => entryRun(e) === entryRun(value))
+    const prev = entries[index]
+    if (prev && value.revision === 1 && JSON.stringify(prev) === JSON.stringify(value)) return 'saved'
+    if (prev && (!('owner' in prev) || value.revision !== prev.revision + 1 ||
+        ('owner' in value && (JSON.stringify(prev.owner) !== JSON.stringify(value.owner) ||
+          (prev.draft && value.draft && prev.draftHadAttachments !== value.draftHadAttachments) ||
+          prev.place?.folder !== value.place?.folder || prev.place?.cwd !== value.place?.cwd)))) return 'unavailable'
+    if (!prev && (!('owner' in value) || value.revision !== 1)) return 'unavailable'
+    const before = JSON.stringify(entries)
+    entries[index < 0 ? entries.length : index] = value
+    try {
+      const written = JSON.stringify(entries)
+      if (JSON.stringify(this.recoveryEntries()) !== before) return 'unavailable'
+      this.storage.saveLocalStorage(RECOVERY_KEY, JSON.parse(written))
+      return JSON.stringify(this.recoveryEntries()) === written ? 'saved' : 'unsaved'
+    } catch {
+      return 'unsaved'
+    }
+  }
+
+  private validInitial(raw: unknown, trial = false): raw is BeforeFirst[] {
+      return Array.isArray(raw) && raw.every((e: BeforeFirst) =>
+        exact(e, ['owner','revision','rows','botId','botCreatedAt','draft','unissued','targetRun']) &&
+        (e.draft === undefined || typeof e.draft === 'string') &&
+        (e.botCreatedAt === undefined || (!!e.owner?.bot && present(e.botCreatedAt))) &&
+        exact(e.owner,['runId','tabId','host','surface','project','bot','sessionId','taskPath','taskId']) &&
+        (!e.owner.taskPath || (e.unissued && !e.owner.bot && e.owner.surface === 'right')) &&
+        present(e.owner.tabId) && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(e.owner.tabId) && e.owner.tabId !== e.owner.runId &&
+        (e.unissued === true ? e.owner.sessionId === undefined : e.unissued === undefined && present(e.owner.sessionId)) &&
+        (e.owner.bot ? present(e.botId) : e.botId === undefined) &&
+        validEntry({ revision:1, owner:{ ...e.owner, tabId:e.owner.runId }, rows:e.rows }) &&
+        e.rows.length && (trial ? validTrial(e) :
+        (e.targetRun === undefined || (e.revision === 3 && present(e.targetRun))) &&
+        (e.revision === 1 || (e.unissued && (e.revision === 2 || (e.revision === 3 && e.targetRun)))) &&
+        e.rows.filter(r=>r.intent==='unverified').length === (e.revision === 1 ? 0 : 1) &&
+        e.rows.every(r => typeof r.hasImage === 'boolean' && (
+          (r.evidence === 'notDelivered' && r.intent === 'closed' && r.attempt === 1) ||
+          (!r.hasImage && r.evidence === 'unknown' && r.intent === 'unverified' && r.attempt === 2)))))
+  }
+
+  private initialCopies(): InitialCopies | undefined {
+    try {
+      const legacy = this.storage.loadLocalStorage(LEGACY_INITIAL) ?? []
+      const trial = this.storage.loadLocalStorage(TRIAL_INITIAL) ?? []
+      if (!this.validInitial(legacy) || !this.validInitial(trial, true)) return
+      const all = [...legacy, ...trial]
+      if (new Set(all.map(e => e.owner.runId)).size !== all.length ||
+          new Set(all.map(e => e.owner.tabId)).size !== all.length) return
+      return JSON.parse(JSON.stringify({ legacy, trial })) as InitialCopies
+    } catch { return }
+  }
+
+  readBeforeFirst(): BeforeFirst[] | undefined {
+    const copies = this.initialCopies()
+    if (copies) return [...copies.legacy, ...copies.trial]
+  }
+
+  isTrialBeforeFirst(value: BeforeFirst): boolean {
+    try {
+      return this.initialCopies()?.trial.some(e => JSON.stringify(e) === JSON.stringify(value)) === true
+    } catch { return false }
+  }
+
+  private writeInitial(before: InitialCopies, side: keyof InitialCopies, entries: BeforeFirst[]) {
+    try {
+      const written = JSON.stringify({ ...before, [side]: entries })
+      if (JSON.stringify(this.initialCopies()) !== JSON.stringify(before)) return 'unavailable'
+      this.storage.saveLocalStorage(side === 'trial' ? TRIAL_INITIAL : LEGACY_INITIAL, JSON.parse(JSON.stringify(entries)))
+      return JSON.stringify(this.initialCopies()) === written ? 'saved' : 'unsaved'
+    } catch { return 'unsaved' }
+  }
+
+  saveBeforeFirst(entry: BeforeFirst): 'saved' | 'unsaved' | 'unavailable' {
+    const before = this.initialCopies()
+    if (!before || !this.validInitial([entry])) return 'unavailable'
+    const conflict = [...before.legacy, ...before.trial].find(e =>
+      e.owner.runId === entry.owner.runId || e.owner.tabId === entry.owner.tabId)
+    if (conflict) return JSON.stringify(conflict) === JSON.stringify(entry) ? 'saved' : 'unavailable'
+    const side = plainInitial(entry) ? 'trial' : 'legacy'
+    if (side === 'trial' && entry.revision !== 1) return 'unavailable'
+    return this.writeInitial(before, side, [...before[side], entry])
+  }
+
+  // Only the manager still holding the original reservation can settle an unlinked attempt.
+  private readonly reservations = new WeakMap<BeforeFirst, { snapshot: string; cancelling: boolean }>()
+
+  changeBeforeFirst(previous: BeforeFirst, next?: BeforeFirst): boolean {
+    const snapshot = JSON.stringify(previous)
+    const active = this.reservations.get(previous)
+    if (active) {
+      if (active.snapshot !== snapshot || !next || !this.validInitial([next], true) || !trialStep(previous, next)) return false
+      // Commit the choice before storage access. A failed cancellation cannot revive a late link.
+      if (!next.targetRun) active.cancelling = true
+      else if (active.cancelling) return false
+    }
+    const before = this.initialCopies()
+    if (!before) return false
+    const side = before.trial.some(e => JSON.stringify(e) === snapshot) ? 'trial' : 'legacy'
+    const index = before[side].findIndex(e => JSON.stringify(e) === snapshot)
+    if (index < 0 || (next && (next.revision !== previous.revision + 1 ||
+        JSON.stringify(next.owner) !== JSON.stringify(previous.owner)))) return false
+    const pending = !previous.targetRun && previous.rows.some(r => r.intent === 'unverified')
+    if (side === 'legacy' && (active || (!next && pending && plainInitial(previous)))) return false
+    const after = before[side].slice()
+    after.splice(index, 1, ...(next ? [next] : []))
+    if (!this.validInitial(after, side === 'trial')) return false
+    if (side === 'trial' && !active && (pending || !trialStep(previous, next))) return false
+    if (this.writeInitial(before, side, after) !== 'saved') return false
+    if (side === 'trial') {
+      this.reservations.delete(previous)
+      if (next && !next.targetRun && next.rows.some(r => r.intent === 'unverified')) {
+        this.reservations.set(next, { snapshot: JSON.stringify(next), cancelling: false })
+      }
+    }
+    return true
+  }
+
+  absentThread(owner: Owner): boolean {
+    try {
+      const value = this.storage.loadLocalStorage(CHAT_THREADS_STORAGE_KEY) as {version?:number;threads?:unknown[]} | null
+      return value == null || (value.version === 1 && Array.isArray(value.threads) &&
+        value.threads.every(t => !!t && typeof t === 'object' && 'host' in t && 'sessionId' in t && 'id' in t &&
+          t.id !== owner.runId && (t.host !== owner.host || t.sessionId !== owner.sessionId)))
+    } catch { return false }
+  }
+
+  matchesRun(record: AiRunRecord): boolean {
+    // Fresh read without moving this writer's conflict-detection baseline.
+    const matches = new AiRunSessionStateStore(this.storage).load().filter(s => s.record.id === record.id)
+    const saved = matches[0]?.record
+    return matches.length === 1 && !!saved && saved.host === record.host && saved.mode === record.mode &&
+      saved.status === record.status && saved.sessionId === record.sessionId && saved.taskPath === record.taskPath &&
+      saved.taskId === record.taskId && saved.startedAt === record.startedAt && !saved.viewClosed
+  }
+
+  matchesThread(owner: Owner): boolean {
+    if (!owner.sessionId) return false
+    const t = new ChatThreadStore(this.storage).find(owner.host, owner.sessionId)
+    return !!t && t.id === owner.runId && t.task === owner.taskPath &&
+      t.project === owner.project && t.bot === owner.bot
+  }
+
+  // An output claim is a veto, never permission to erase a body or to infer a reply.
+  canOfferRetry(owner: Owner, row: Receipt): boolean {
+    if (!this.matchesThread(owner)) return false
+    const same = (r: Receipt) => r.id === row.id && r.attempt === row.attempt
+    try {
+      for (const sink of ['log', 'learn']) {
+        const claim = this.storage.loadLocalStorage(RECOVERY_KEY + '.' + sink + '.' + owner.runId)
+        if (claim == null) continue
+        if (!exact(claim, ['state','receipts']) || (claim.state !== 'pending' && claim.state !== 'done') ||
+            !Array.isArray(claim.receipts) || !claim.receipts.every(validReceipt) || claim.receipts.some(same)) return false
+      }
+      const reader = new AiRunSessionStateStore(this.storage)
+      const runs = reader.load()
+      return !reader.unreadable && !runs.some(({ record, receiptOwner }) =>
+        record.id === owner.runId && record.host === owner.host && record.sessionId === owner.sessionId &&
+        receiptOwner?.runId === owner.runId && receiptOwner.sessionId === owner.sessionId &&
+        receiptOwner.host === owner.host && receiptOwner.project === owner.project && receiptOwner.bot === owner.bot &&
+        receiptOwner.taskId === owner.taskId && receiptOwner.taskPath === owner.taskPath &&
+        record.events.some(event => {
+          const receipt = event.kind === 'user-text' && (event as LocalUser).receipt
+          return receipt && same(receipt)
+        }))
+    } catch { return false }
+  }
+
+  // A crash after claiming a batch leaves it pending, never an automatic retry.
+  claimOutput(owner: Owner, sink: 'log' | 'learn', receipts: readonly Receipt[]): (() => boolean) | undefined {
+    if (!validOwner(owner) || !this.matchesThread(owner) || !receipts.length ||
+        !receipts.every(validReceipt) || new Set(receipts.map(r => r.id)).size !== receipts.length) return
+    const key = RECOVERY_KEY + '.' + sink + '.' + owner.runId
+    const read = () => this.storage.loadLocalStorage(key)
+    try {
+      const previous = read()
+      if (previous != null) {
+        if (sink !== 'learn' || !exact(previous, ['state','receipts']) || previous.state !== 'done' ||
+            !Array.isArray(previous.receipts) || !previous.receipts.every(validReceipt) ||
+            previous.receipts.some(old => receipts.some(r => r.id === old.id))) return
+        receipts = [...previous.receipts, ...receipts]
+      }
+      const pending = { receipts, state: 'pending' }
+      const owns = () => JSON.stringify(read()) === JSON.stringify(pending)
+      if (JSON.stringify(read()) !== JSON.stringify(previous)) return
+      this.storage.saveLocalStorage(key, pending)
+      if (!owns()) return
+      return () => {
+        try {
+          if (!owns() || !this.matchesThread(owner)) return false
+          const done = { receipts, state: 'done' }
+          this.storage.saveLocalStorage(key, done)
+          return JSON.stringify(read()) === JSON.stringify(done)
+        } catch { return false }
+      }
+    } catch { return }
+  }
+
+  private unreadable = false
+  private lastState?: string
+
   load(): AiRunSessionSnapshot[] {
     try {
       const value = this.storage.loadLocalStorage(AI_RUN_SESSION_STATE_STORAGE_KEY)
+      this.unreadable = value != null
+      this.lastState = JSON.stringify(value ?? null)
       if (!value || typeof value !== 'object' || Array.isArray(value)) return []
       const state = value as { version?: unknown; runs?: unknown }
-      if (state.version !== AI_RUN_SESSION_STATE_VERSION) return []
-      return normalizeSnapshots(state.runs)
+      if (state.version !== AI_RUN_SESSION_STATE_VERSION || !Array.isArray(state.runs)) return []
+      const runs = normalizeSnapshots(state.runs)
+      this.unreadable = false
+      return runs
     } catch (error) {
+      this.unreadable = true
       this.options.log?.('warn', '[AiRunSessionStateStore] Failed to load state', error)
       return []
     }
@@ -632,10 +960,20 @@ export class AiRunSessionStateStore {
     }
     this.pendingSource = null
     try {
-      this.storage.saveLocalStorage(
-        AI_RUN_SESSION_STATE_STORAGE_KEY,
-        fitStateToSerializedLimit(snapshots),
-      )
+      if (this.unreadable) {
+        this.options.log?.('warn', '[AiRunSessionStateStore] Write skipped after a failed read')
+        return
+      }
+      if (this.lastState !== undefined) {
+        const current = this.storage.loadLocalStorage(AI_RUN_SESSION_STATE_STORAGE_KEY)
+        if (JSON.stringify(current ?? null) !== this.lastState) {
+          this.options.log?.('warn', '[AiRunSessionStateStore] Write skipped after another writer changed the state')
+          return
+        }
+      }
+      const next = fitStateToSerializedLimit(snapshots)
+      this.storage.saveLocalStorage(AI_RUN_SESSION_STATE_STORAGE_KEY, next)
+      if (this.lastState !== undefined) this.lastState = JSON.stringify(next)
     } catch (error) {
       this.options.log?.('warn', '[AiRunSessionStateStore] Failed to save state', error)
     }

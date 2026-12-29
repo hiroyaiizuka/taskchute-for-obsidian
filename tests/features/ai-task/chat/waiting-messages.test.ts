@@ -266,9 +266,13 @@ describe('after ■, the messages that waited', () => {
         await does('tab:0')
       },
       'closes its tab and opens it from the list': async () => {
+        const tab = pane().shown
         await does('x:0')
         if (world.confirm) await does('yes')
-        pane().find('[data-run] .ai-chat__row-self, [data-session^="new-"] .ai-chat__row-self')?.click()
+        const row = pane().find('[data-run="unsaved:' + tab + '"] .ai-chat__row-self')
+        expect(row).toBeDefined()
+        expect(row!.closest('.is-hidden,[hidden]')).toBeNull()
+        row!.click()
         await world.pass(500)
       },
       'takes the first one into the box': () => press('Edit'),
@@ -281,7 +285,7 @@ describe('after ■, the messages that waited', () => {
     const both = ['waits 1', 'waits 2']
     test.each<[keyof typeof MOMENTS, keyof typeof ACTS, ReturnType<typeof now> & { box: string }]>([
       ['before it has started', 'goes to another chat and comes back', { sent: ['one', 'two'], waiting: both, box: '' }],
-      ['before it has started', 'closes its tab and opens it from the list', { sent: ['one', 'two'], waiting: both, box: '' }],
+      ['before it has started', 'closes its tab and opens it from the list', { sent: ['one'], waiting: [...both, 'two'], box: '' }],
       ['before it has started', 'takes the first one into the box', { sent: ['one', 'two'], waiting: ['waits 2'], box: 'waits 1' }],
       ['before it has started', 'removes the first one', { sent: ['one', 'two'], waiting: ['waits 2'], box: '' }],
       ['before it has started', 'sends one more', { sent: ['one', 'two'], waiting: both, box: 'three' }],
@@ -301,6 +305,10 @@ describe('after ■, the messages that waited', () => {
       opened()
       await finish()
       expect({ ...now(), box: box() }).toEqual(expected)
+      if (act === 'closes its tab and opens it from the list') {
+        expect(labels()).toEqual(expected.waiting.map(() => 'Not sent'))
+        expect(pane().el.textContent).toContain('Not saved')
+      }
     })
 
     // × may end the AI that has started: then what it did not get can also be in the box.
@@ -311,7 +319,9 @@ describe('after ■, the messages that waited', () => {
       await finish()
       const { sent, waiting: left } = now()
       expect([...sent, ...left, ...box().split('\n').filter(Boolean)].sort()).toEqual(['one', 'two', ...both])
-      expect(sent.filter((text) => both.includes(text))).toEqual([])
+      expect(sent).toEqual(['one'])
+      expect(left).toEqual([...both, 'two'])
+      expect(labels()).toEqual(['Not sent', 'Not sent', 'Not sent'])
     })
 
     test('the new one is sent when the chat was pressed just before it started, and came up after', async () => {
@@ -701,4 +711,175 @@ describe('going on with a past chat that can be read without its AI', () => {
     expect(now()).toEqual({ sent: ['first'], waiting: [] })
     expect(pane().input?.value).toBe('')
   })
+})
+
+test('a failed right tab write does not stop rendering, retry or teardown', async () => {
+  await world.pass(500)
+  const tabs = pane().view['rightTabs']!
+  const ids = [...tabs.ids]
+  const app = world['app']
+  const save = app.saveLocalStorage.bind(app)
+  let blocked = true
+  const writes = jest.spyOn(app, 'saveLocalStorage').mockImplementation((key, data) => {
+    if (blocked && key === 'taskchute-plus.right-chat-tabs.v1') throw new Error('full')
+    save(key, data)
+  })
+  await does('new')
+  expect(pane().input).toBeDefined()
+  expect(tabs.ids).toEqual(ids)
+  blocked = false
+  await say('fresh')
+  expect(now().sent).toEqual(['fresh'])
+  expect(tabs.ids).not.toEqual(ids)
+  blocked = true
+  await does('new')
+  expect(writes.mock.results.filter(r => r.type === 'throw').length).toBeGreaterThan(1)
+  world.closePane()
+  expect(world.panes).toHaveLength(0)
+})
+
+test('a live uncertain row needs new consent for just that attempt', async () => {
+  await working('next')
+  await stopReply()
+  await finish()
+  const row = () => Array.from(pane().el.querySelectorAll('.ai-chat__queued'))
+    .find(el => el.querySelector('.ai-chat__queued-text')?.textContent === 'one')
+  expect(row()?.querySelector('.ai-chat__queued-label')?.textContent).toBe('Delivery unconfirmed')
+  const resend = () => Array.from(row()!.querySelectorAll('button')).find(b => b.textContent === 'Resend')!
+  const client = agent()
+  Object.defineProperty(client, 'currentSessionId', { get: () => client.session?.id })
+  const old = resend()
+  old.click()
+  await world.pass(500)
+  expect(world.confirm?.textContent).toMatch(/duplicate/i)
+  expect(now().sent).toEqual(['one'])
+  await does('no')
+  expect(now().sent).toEqual(['one'])
+  resend().click()
+  await world.pass(500)
+  Array.from(world.confirm!.querySelectorAll('button')).find(b => b.textContent === 'Resend')!.click()
+  await world.pass(500)
+  old.click()
+  await finish()
+  expect(now()).toEqual({ sent: ['one', 'one'], waiting: ['next'] })
+  expect(world.confirm).toBeFalsy()
+})
+
+test('right stops two identical multiline entries and sends only the selected original once', async () => {
+  const text = 'same\nline'
+  await working(text, text)
+  const chat = world.manager!.getConversation(pane().shown)!
+  const [first, second] = chat.deliveries.filter(d => d.text === text)
+  await stopReply()
+  const rows = Array.from(pane().el.querySelectorAll('.ai-chat__queued'))
+    .filter(el => el.querySelector('.ai-chat__queued-text')?.textContent === text)
+  expect(rows).toHaveLength(2)
+  const send = Array.from(rows[1].querySelectorAll('button')).find(b => b.textContent === 'Send now')!
+  send.click()
+  send.click()
+  await finish()
+  expect(now().sent).toEqual(['one', text])
+  expect(chat.deliveries.find(d => d.id === first.id)).toMatchObject({ attempt: 1, handed: false })
+  expect(chat.deliveries.find(d => d.id === second.id)).toMatchObject({ attempt: 2, handed: true })
+  expect(waiting().filter(t => t === text)).toEqual([text])
+})
+
+test.each([false, true])('closing a resumed project chat reads back the original thread and no other conversation, retry %s', async retry => {
+  await world.pass(500)
+  // The original right view must remain attached to the same app for the retry.
+  world.closePane()
+  const deps = world.manager!['deps']
+  const app = world['app']
+  Object.assign(app.vault, deps.app.vault)
+  Object.assign(deps, { app })
+  world.openPane()
+  await world.pass(500)
+  const disk = world['storage']
+  const save = disk.set.bind(disk)
+  let block = false
+  jest.spyOn(disk, 'set').mockImplementation((key, data) =>
+    block && key === 'taskchute-plus.258-local47' ? disk : save(key, data))
+  await does('row:b')
+  await say('first')
+  await say('later')
+  const run = world.manager!.getRuns().find(r => r.status === 'running')!
+  expect(agent().session?.id).toBe('past-b')
+  const input = pane().input!
+  input.value = 'draft'
+  input.dispatchEvent(new Event('input'))
+  block = retry
+  await does('x:0')
+  await does('yes')
+  const manager = world.manager!
+  if (retry) {
+    expect(manager.chatRecovery('old-run')).toBeUndefined()
+    expect(pane().input?.value).toBe('draft')
+    expect(waiting()).toEqual(['first', 'later'])
+    block = false
+    const button = Array.from(pane().el.querySelectorAll('button')).find(b => b.textContent === 'Retry saving')!
+    button.click()
+    await world.pass(500)
+  }
+  expect(manager.chatRecovery(run.id)).toBeUndefined()
+  const copy = manager.chatRecovery('old-run')
+  expect(copy?.owner).toMatchObject({ runId: 'old-run', tabId: 'old-run', sessionId: 'past-b',
+    project: manager.getChatThreads()!.find('claude', 'past-b')!.project })
+  expect(copy?.draft).toBe('draft')
+  const row = pane().find('[data-run="old-run"] .ai-chat__row-self')!
+  expect(row.closest('.is-hidden,[hidden]')).toBeNull()
+  row.click()
+  await world.pass(500)
+  expect(now()).toEqual({ sent: ['first'], waiting: ['first', 'later'] })
+  expect(labels()).toEqual(['Delivery unconfirmed', 'Not sent'])
+  expect(pane().input?.value).toBe('draft')
+  const pressCopy = (label: string) => Array.from(pane().el.querySelectorAll<HTMLButtonElement>('button:enabled'))
+    .find(b => b.textContent === label)!
+  const starts = world.processes.length
+  pressCopy('Resume conversation').click()
+  await world.pass(500)
+  expect(world.processes).toHaveLength(starts + 1)
+  expect(now().sent).toEqual(['first'])
+  const client = agent()
+  expect(client.session?.id).toBe('past-b')
+  Object.defineProperty(client, 'currentSessionId', { get: () => client.session?.id })
+  const next = pressCopy('Send now')
+  expect(next.closest('.ai-chat__queued')?.querySelector('.ai-chat__queued-text')?.textContent).toBe('later')
+  next.click()
+  next.click()
+  await finish()
+  expect(now().sent).toEqual(['first', 'later'])
+  expect(pane().input?.value).toBe('draft')
+})
+
+test('an old duplicate confirmation cannot send after switching chats', async () => {
+  await working('next')
+  await stopReply()
+  await finish()
+  const client = agent()
+  Object.defineProperty(client, 'currentSessionId', { get: () => client.session?.id })
+  await press('Resend')
+  const confirm = Array.from(world.confirm!.querySelectorAll('button')).find(b => b.textContent === 'Resend')!
+  await does('row:b')
+  confirm.click()
+  await finish()
+  expect(now().sent).toEqual(['one'])
+  expect(pane().shown).toBe('claude:past-b')
+  expect(pane().input?.value).toBe('')
+})
+
+test('right after Stop a close and reopen preserves the warning and both equal multiline rows', async () => {
+  const text = 'same\nline'
+  await working(text, text)
+  await stopReply()
+  await finish()
+  const run = pane().shown
+  await does('x:0')
+  await does('yes')
+  const row = pane().find('[data-run="' + run + '"] .ai-chat__row-self')!
+  expect(row.closest('.is-hidden,[hidden]')).toBeNull()
+  row.click()
+  await world.pass(500)
+  expect(now()).toEqual({ sent: ['one'], waiting: ['one', text, text] })
+  expect(labels()).toEqual(['Delivery unconfirmed', 'Not sent', 'Not sent'])
+  expect(pane().input?.value ?? '').toBe('')
 })

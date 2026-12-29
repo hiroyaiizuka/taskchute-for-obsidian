@@ -8,6 +8,7 @@ import { fakeConversation, READY, type FakeAcpClient } from './fakeAcpClient'
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
 const text = (value: string) => ({ text: value, attachments: [] })
+const unconfirmed = expect.stringMatching(/^notice: Delivery unconfirmed.*duplicate/i)
 /** What is on screen, one line for each item. */
 const shown = (chat: ChatConversation) =>
   chat.items.map((item) => ('text' in item ? `${item.kind}: ${item.text}` : item.kind === 'tool' ? `tool: ${item.title} ${item.status}` : item.kind))
@@ -87,12 +88,13 @@ describe('ChatConversation', () => {
     expect(shown(chat)).toEqual(['user: first', 'reply: Looking', 'user: second', 'reply: Both, then.'])
     expect(chat.queue.map((draft) => draft.text)).toEqual(['third'])
 
-    // After a stop the agent hears of it again: it may not have come to it.
     chat.stopReply()
     await flush()
+    expect(chat.queue.find(draft => draft.text === 'second')?.deliveryWarning).toMatch(/duplicate/i)
     chat.sendQueued()
     await flush()
-    expect(JSON.stringify(clients[0].prompts[1])).toContain('second')
+    expect(clients[0].prompts).toEqual([[{ type: 'text', text: 'first' }]])
+    expect(chat.queue.map(draft => draft.text)).toEqual(['first', 'second', 'third'])
   })
 
   describe('the agent says in one piece, or in several, that it has the message, and goes on', () => {
@@ -161,7 +163,7 @@ describe('ChatConversation', () => {
     })
   })
 
-  test('a message that was on its way when the reply was stopped is told of again', async () => {
+  test('a message accepted across a stop keeps its warning and is not attached to the next one', async () => {
     const { chat, clients } = await started({
       setUp: (client) => (client.steering = async () => {
         chat.stopReply()
@@ -173,7 +175,9 @@ describe('ChatConversation', () => {
     await chat.sendNow(chat.queue[0].id)
     chat.send(text('third'))
     await flush()
-    expect(JSON.stringify(clients[0].prompts[1])).toContain('second')
+    expect(clients[0].steered).toEqual([[{ type: 'text', text: 'second' }]])
+    expect(clients[0].prompts).toEqual([[{ type: 'text', text: 'first' }], [{ type: 'text', text: 'third' }]])
+    expect(chat.queue.find(draft => draft.text === 'second')?.deliveryWarning).toMatch(/duplicate/i)
   })
 
   test('a message that comes too late for the turn is sent after it, and one that fails waits', async () => {
@@ -208,11 +212,17 @@ describe('ChatConversation', () => {
     chat.stopReply()
     await flush()
     expect(chat.phase.kind).toBe('idle')
-    expect(shown(chat)).toEqual(['user: first', 'notice: stopped'])
+    expect(shown(chat)).toEqual(['user: first', unconfirmed, 'notice: stopped'])
     expect(clients[0].prompts).toHaveLength(1)
     chat.sendQueued()
     await flush()
+    expect(clients[0].prompts).toHaveLength(1)
+    const second = chat.queue.find(draft => draft.text === 'second')!
+    await chat.sendNow(second.id)
+    await flush()
     expect(clients[0].lastPrompt).toBe('second')
+    expect(clients[0].prompts).toHaveLength(2)
+    expect(chat.queue).toMatchObject([{ text: 'first', deliveryWarning: expect.stringMatching(/duplicate/i) }])
   })
 
   test('what the agent never got is told once when the chat is over, with what goes along', async () => {
@@ -266,7 +276,7 @@ describe('ChatConversation', () => {
     expect(chat.queue.map((draft) => draft.text)).toEqual(['second'])
   })
 
-  test('what is written while the agent still stops is sent, and what waited before is not', async () => {
+  test('a new message while stopping waits for its own send and does not release earlier ones', async () => {
     const { chat, clients } = await started()
     chat.send(text('second'))
     clients[0].cancelTurn = () => undefined
@@ -274,8 +284,13 @@ describe('ChatConversation', () => {
     chat.send(text('third'))
     clients[0].finish('cancelled')
     await flush()
-    expect(clients[0].lastPrompt).toBe('third')
-    expect(chat.queue.map((draft) => draft.text)).toEqual(['second'])
+    expect(clients[0].prompts).toHaveLength(1)
+    expect(chat.queue.map(draft => draft.text)).toEqual(['first', 'second', 'third'])
+    const third = chat.queue.find(draft => draft.text === 'third')!
+    await chat.sendNow(third.id)
+    await flush()
+    expect(clients[0].prompts).toEqual([[{ type: 'text', text: 'first' }], [{ type: 'text', text: 'third' }]])
+    expect(chat.queue.map(draft => draft.text)).toEqual(['first', 'second'])
   })
 
   test('messages wait for the user when the agent stops its reply by itself', async () => {
@@ -284,7 +299,13 @@ describe('ChatConversation', () => {
     clients[0].finish('cancelled')
     await flush()
     expect(clients[0].prompts).toHaveLength(1)
-    expect(chat.queue.map((draft) => draft.text)).toEqual(['second'])
+    expect(chat.queue).toMatchObject([
+      { text: 'first', isHeld: true, deliveryWarning: expect.stringMatching(/duplicate/i) },
+      { text: 'second', isHeld: true },
+    ])
+    chat.sendQueued()
+    await flush()
+    expect(clients[0].prompts).toHaveLength(1)
   })
 
   test.each(['the reply', 'the run'])('a message that the agent did not take before %s was stopped waits for the user', async (what) => {
@@ -301,25 +322,37 @@ describe('ChatConversation', () => {
     await asked
     await flush()
     expect(clients[0].prompts).toHaveLength(1)
-    expect(chat.queue.map((draft) => draft.text)).toEqual(['second'])
+    expect(chat.queue.map((draft) => draft.text)).toEqual(what === 'the reply' ? ['first', 'second'] : ['second'])
+    expect(chat.queue.find(draft => draft.text === 'second')).toMatchObject({ isHeld: true })
+    if (what === 'the reply') expect(chat.queue[0].deliveryWarning).toMatch(/duplicate/i)
   })
 
   test('of the messages left by a stop, only the one that the user sends goes to the agent while it works', async () => {
     const { chat, clients } = await started()
     chat.send(text('second'))
+    const waiting = new Set(chat.queue.map(draft => draft.id))
+    const messages = new Set(chat.deliveries.map(row => row.id))
     chat.send(text('third'))
+    const selected = chat.queue.find(draft => !waiting.has(draft.id))!
+    const original = chat.deliveries.find(row => !messages.has(row.id))!
+    expect(selected.text).toBe('third')
     chat.stopReply()
     await flush()
     chat.send(text('fourth'))
     clients[0].steering = async () => false
-    await chat.sendNow(chat.queue[1].id)
+    expect(chat.queue.find(draft => draft.id === selected.id)?.text).toBe('third')
+    await chat.sendNow(selected.id)
+    expect(clients[0].steered).toEqual([[{ type: 'text', text: 'third' }]])
     clients[0].finish()
     await flush()
     expect(clients[0].lastPrompt).toBe('third')
     clients[0].finish()
     await flush()
-    expect(clients[0].prompts).toHaveLength(3)
-    expect(chat.queue.map((draft) => draft.text)).toEqual(['second'])
+    expect(clients[0].prompts.map(blocks => blocks[0])).toEqual(
+      ['first', 'fourth', 'third'].map(value => ({ type: 'text', text: value })),
+    )
+    expect(chat.deliveries.find(row => row.id === original.id)).toMatchObject({ text: 'third', handed: true })
+    expect(chat.queue.map((draft) => draft.text)).toEqual(['first', 'second'])
   })
 
   test('notes and images go along as the agent takes them', async () => {
@@ -394,7 +427,9 @@ describe('ChatConversation', () => {
     expect(clients[1].sessions).toEqual(['session-1'])
     expect(clients[1].lastPrompt).toBe('Go on')
     // What the agent says again of the conversation is on screen already.
-    expect(shown(chat)).toEqual(['user: first', 'reply: Half', 'user: Go on'])
+    expect(shown(chat)).toEqual(['user: first', 'reply: Half', unconfirmed, 'user: Go on'])
+    expect(clients[1].prompts).toEqual([[{ type: 'text', text: 'Go on' }]])
+    expect(chat.deliveries).toMatchObject([{ text: 'first', evidence: 'unknown' }])
   })
 
   test('a past conversation shows what the agent says of it', async () => {
@@ -684,7 +719,8 @@ describe('ChatConversation', () => {
     const { chat, clients } = await started()
     clients[0].fail(new AcpRequestError(-32603, 'Overloaded'))
     await flush()
-    expect(shown(chat)).toEqual(['user: first', 'notice: Overloaded'])
+    expect(shown(chat)).toEqual(['user: first', unconfirmed, 'notice: Overloaded'])
+    expect(chat.queue).toMatchObject([{ text: 'first', isHeld: true, deliveryWarning: expect.stringMatching(/duplicate/i) }])
     expect(chat.phase.kind).toBe('idle')
   })
 
@@ -739,4 +775,200 @@ describe('ChatConversation', () => {
     expect(clients.filter((client) => !client.stopped)).toEqual([])
     expect(chat.phase.kind).toBe('ended')
   })
+})
+
+describe('individual holds', () => {
+  test('the resumed session sends only the chosen copy of the same multiline draft', async () => {
+    const { chat } = await started({ sessionId: 'past' })
+    const draft = (data: string) => ({ text: 'two\nlines', attachments: [{ kind: 'image' as const, name: 'a.png', mimeType: 'image/png', data }] })
+    chat.send(draft('AA'))
+    chat.send(draft('BB'))
+    const selected = chat.deliveries.at(-1)!
+    chat.end()
+    const next = fakeConversation({ sessionId: 'past' })
+    next.chat.takeQueue(chat)
+    next.chat.start()
+    await flush()
+    next.chat.sendQueued()
+    await flush()
+    expect(next.clients[0].prompts).toEqual([])
+    const chosen = next.chat.queue.find(row => row.attachments[0]?.kind === 'image' && row.attachments[0].data === 'BB')!
+    await next.chat.sendNow(chosen.id)
+    await next.chat.sendNow(chosen.id)
+    await flush()
+    expect(next.clients[0].prompts).toEqual([[{ type: 'text', text: 'two\nlines' }, { type: 'image', mimeType: 'image/png', data: 'BB' }]])
+    expect(next.chat.deliveries.find(row => row.id === selected.id)).toMatchObject({ attempt: 2, handed: true })
+    expect(next.chat.queue).toMatchObject([{ attachments: [{ data: 'AA' }], isHeld: true }])
+    expect(chat.deliveries).not.toContainEqual(selected)
+    next.chat.end()
+  })
+
+  test('the transferred warning requires fresh duplicate consent for the same session', async () => {
+    const { chat } = await started({ sessionId: 'past' })
+    chat.stopReply()
+    await flush()
+    chat.end()
+    const next = fakeConversation({ sessionId: 'past', setUp: client => Object.assign(client, { currentSessionId: 'past' }) })
+    next.chat.start()
+    await flush()
+    const [original] = chat.deliveries
+    const previous = chat.prepareResend(original, next.chat, () => true)!
+    next.chat.takeQueue(chat)
+    await previous.confirmDuplicate!()
+    const [held] = next.chat.queue
+    expect(held.deliveryWarning).toMatch(/duplicate/i)
+    await next.chat.sendNow(held.id)
+    next.chat.sendQueued()
+    await flush()
+    expect(next.clients[0].prompts).toEqual([])
+    const [row] = next.chat.deliveries
+    expect(row).toMatchObject({ id: original.id, evidence: 'unknown' })
+    const choice = next.chat.prepareResend(row, next.chat, () => true)!
+    expect(choice.warning).toMatch(/duplicate/i)
+    await choice.confirmDuplicate!()
+    await choice.confirmDuplicate!()
+    await flush()
+    expect(next.clients[0].prompts).toEqual([[{ type: 'text', text: 'first' }]])
+    next.chat.end()
+  })
+
+  test.each([false, true])('promptRequired after a turn change respects a later stop (%s)', async (stop) => {
+    const { chat, clients: [client] } = await started()
+    let refuse!: (accepted: boolean) => void
+    client.steering = () => new Promise(resolve => { refuse = resolve })
+    chat.send(text('B'))
+    chat.send(text('C'))
+    const id = chat.queue[0].id
+    const pending = chat.sendNow(id)
+    await flush()
+    expect(client.steered).toEqual([[{ type: 'text', text: 'B' }]])
+    client.finish()
+    await flush()
+    expect(client.lastPrompt).toBe('C')
+    if (stop) chat.stopReply()
+    await flush()
+    refuse(false)
+    await pending
+    const row = chat.queue.find(item => item.id === id)!
+    expect(row.deliveryWarning).toBeUndefined()
+    expect(chat.deliveries.find(item => item.text === 'B')?.evidence).toBe(stop ? 'notDelivered' : 'queued')
+    if (!stop) client.finish()
+    else chat.sendQueued()
+    await flush()
+    expect(client.prompts.map(([block]) => block)).toEqual((stop ? ['first', 'C'] : ['first', 'C', 'B']).map(value => ({ type: 'text', text: value })))
+    chat.end()
+  })
+
+  test('only text entered after Continue starts with the next client', async () => {
+    const { chat, clients } = fakeConversation()
+    chat.start(text('old'))
+    chat.stopReply()
+    chat.send(text('during stop'))
+    chat.goOn('Continue')
+    chat.send(text('after Continue'))
+    await flush()
+    expect(clients.flatMap(client => client.prompts)).toEqual([[{ type: 'text', text: 'after Continue' }]])
+    expect(chat.queue.map(row => row.text)).toEqual(['old', 'during stop'])
+    chat.end()
+  })
+
+  test('stopping a task keeps the original and its warning separate from identical user text', async () => {
+    const { chat } = fakeConversation({ env: { TCO_RUN_ID: 'run' } })
+    chat.start(text('Report'), true)
+    await flush()
+    chat.send(text('Report'))
+    chat.stopReply()
+    await flush()
+    expect(chat.deliveries).toMatchObject([{ text: 'Report', evidence: 'unknown' }, { text: 'Report', evidence: 'notDelivered' }])
+    expect(chat.deliveries.map(row => chat.isTaskPrompt(row.message))).toEqual([true, false])
+    expect(shown(chat)).toContainEqual(unconfirmed)
+    expect(chat.queue).toMatchObject([{ text: 'Report', stopped: true }])
+    expect(chat.undelivered).toEqual(text('Report'))
+    chat.end()
+  })
+})
+describe('transferred delivery ownership', () => {
+  const resume = (options: Parameters<typeof fakeConversation>[0] = {}) => fakeConversation({
+    sessionId: 'past', setUp: client => Object.assign(client, { currentSessionId: 'past' }), ...options,
+  })
+
+  test('the original chat follows only the chosen multiline copy across two moves', async () => {
+    const { chat } = await started({ sessionId: 'past' })
+    chat.send(text('same\nline'))
+    chat.send(text('same\nline'))
+    chat.end()
+    const [, first, selected] = chat.deliveries
+    const middle = resume()
+    middle.chat.start()
+    await flush()
+    middle.chat.takeQueue(chat)
+    const old = middle.chat.deliveries.find(row => row.id === selected.id)!
+    const previous = middle.chat.prepareResend(old, middle.chat, () => true)!
+    middle.chat.end()
+    const next = resume()
+    next.chat.takeQueue(middle.chat)
+    next.chat.start()
+    await flush()
+    await previous.send!()
+    expect(middle.clients[0].prompts).toEqual([])
+    const row = next.chat.deliveries.find(r => r.id === selected.id)!
+    expect(next.chat.transferredFrom(row)).toBe(chat)
+    expect(next.chat.transferredFrom({ ...row })).toBeUndefined()
+    expect(next.chat.transferredFrom(old)).toBeUndefined()
+    expect(middle.chat.transferredFrom(old)).toBeUndefined()
+    const choice = next.chat.prepareResend(row, next.chat, () => next.chat.transferredFrom(row) === chat)!
+    expect(choice.confirmDuplicate).toBeUndefined()
+    await Promise.all([choice.send!(), choice.send!()])
+    expect(next.clients[0].prompts).toEqual([[{ type: 'text', text: 'same\nline' }]])
+    expect(next.chat.deliveries.find(r => r.id === first.id)).toMatchObject({ attempt: 1, handed: false })
+    expect(next.chat.deliveries.find(r => r.id === selected.id)).toMatchObject({ attempt: 2, handed: true })
+    expect(next.chat.transferredFrom(row)).toBeUndefined()
+    expect(next.chat.queue).toHaveLength(1)
+    next.chat.end()
+  })
+
+  test.each(['unknown', 'notDelivered'])('revocation during onUsed leaves the original %s row intact', async evidence => {
+    const { chat } = await started({ sessionId: 'past' })
+    chat.send(text('more'))
+    chat.stopReply()
+    await flush()
+    chat.end()
+    let allowed = true
+    const next = resume({ onUsed: () => { allowed = false } })
+    next.chat.start()
+    await flush()
+    next.chat.takeQueue(chat)
+    const row = next.chat.deliveries.find(r => r.evidence === evidence)!
+    const choice = next.chat.prepareResend(row, next.chat, () => allowed)!
+    const send = evidence === 'unknown' ? choice.confirmDuplicate! : choice.send!
+    await send()
+    allowed = true
+    await send()
+    expect(next.clients[0].prompts).toEqual([])
+    expect(next.chat.deliveries.find(r => r.id === row.id)).toBe(row)
+    expect(next.chat.queue.map(d => d.text)).toEqual(['first', 'more'])
+    if (evidence === 'unknown') {
+      expect(choice.send).toBeUndefined()
+      expect(choice.warning).toMatch(/duplicate/i)
+      const again = next.chat.prepareResend(row, next.chat, () => true)!
+      await again.confirmDuplicate!()
+      await again.confirmDuplicate!()
+      expect(next.clients[0].prompts).toEqual([[{ type: 'text', text: 'first' }]])
+      expect(next.chat.queue.map(d => d.text)).toEqual(['more'])
+    }
+    next.chat.end()
+  })
+
+  test.each([{ cwd: '/different' }, { sessionId: 'other' }, { host: 'codex' as const }])(
+    'a mismatch never transfers a delivery (%j)', async options => {
+      const { chat } = await started({ sessionId: 'past' })
+      chat.send(text('waits'))
+      chat.end()
+      const row = chat.deliveries[1]
+      const next = resume(options)
+      next.chat.takeQueue(chat)
+      expect(next.chat.transferredFrom(row)).toBeUndefined()
+      expect(next.chat.deliveries).toEqual([])
+      expect(chat.deliveries[1]).toBe(row)
+    })
 })

@@ -10,6 +10,7 @@ const OPENING: ReadonlySet<ChatPhase['kind']> = new Set(['opening', 'setup', 'si
 export class ChatRecorder {
   /** The tool calls that were looked at, or are of before. */
   private readonly seen = new Set<string>()
+  private unnamed?: { id: string; startedAt: number }
   private phase: ChatPhase['kind'] = 'opening'
 
   constructor(
@@ -62,6 +63,7 @@ export class ChatRecorder {
     const { id, host, name, project, task, bot, startedAt } = thread
     const about = bot === undefined ? { project, ...(task === undefined ? {} : { task }) } : { bot }
     const files = written.flatMap((product) => (product.kind === 'file' ? [{ path: product.path, at: now }] : []))
+    let createdBlank = false
     this.store
       .change(id, (known) => {
         // Of a Bot's chats only what they made is asked for.
@@ -71,13 +73,22 @@ export class ChatRecorder {
           const { url } = product
           return [{ url, title: titleOf(product, known?.artifacts?.find((each) => each.url === url)?.title), at: now }]
         })
+        createdBlank = !known && !name
+        const fill = known && !known.name && name && this.unnamed?.id === id &&
+          known.id === id && known.startedAt === this.unnamed.startedAt && known.host === host &&
+          known.project === project && known.bot === bot && known.task === task
         return {
           ...(known ?? { id, host, name, startedAt: startedAt ?? now, ...about }),
+          ...(fill ? { name } : {}),
           ...status,
           updatedAt: now,
           outputs: [...without(known?.outputs, files, ({ path }) => path), ...files],
           ...(known?.artifacts || artifacts.length > 0 ? { artifacts: [...without(known?.artifacts, artifacts, ({ url }) => url), ...artifacts] } : {}),
         }
+      })
+      .then(() => {
+        if (createdBlank) this.unnamed = { id, startedAt: startedAt ?? now }
+        else if (name) this.unnamed = undefined
       })
       .catch((error: unknown) => console.error('[AiTask] Could not keep a chat in the vault', error))
   }

@@ -10,6 +10,8 @@ import { iconButton } from './chatDom'
 
 /** A chat that has an agent now, or had one when Obsidian closed. */
 export interface ActiveChat extends ChatPlace {
+  recover?: () => void
+  select?: () => void
   runId: string
   host: AiTaskHost
   title: string
@@ -572,10 +574,13 @@ export class ChatList {
     const row = this.row(parent, {
       ...chat,
       at: chat.startedAt,
-      open: () => this.host.openActive(chat.runId),
+      open: () => {
+        if (this.el.contains(row.el)) (chat.recover ?? chat.select ?? (() => this.host.openActive(chat.runId)))()
+      },
       isOpen: this.host.selected().runId === chat.runId,
     })
     row.el.dataset['run'] = chat.runId
+    if (chat.recover) return
     if (chat.state === 'waiting') row.tagsEl.createSpan({ cls: 'ai-chat__waiting-tag', text: t('aiChat.waiting', 'Needs you') })
     else if (chat.state !== 'idle') row.titleEl.prepend(row.titleEl.createSpan({ cls: `ai-chat__state is-${chat.state}` }))
     iconButton(row.actionsEl, 'x', t('aiChat.close', 'Stop and close'), () => this.host.close(chat))
@@ -641,7 +646,7 @@ export class ChatList {
     const meta = self.createDiv({ cls: 'ai-chat__row-meta' })
     if (!inTree) renderAiAgentIcon(meta, chat.host, 14)
     meta.createSpan({ text: agentLabel(chat.host) })
-    meta.createSpan({ text: timeAgo(chat.at) })
+    if (chat.at) meta.createSpan({ text: timeAgo(chat.at) })
     return { el, titleEl, tagsEl, actionsEl, metaEl: meta }
   }
 }

@@ -141,6 +141,23 @@ class RealPane extends ChatPane {
     return this.manager?.getRuns().find(({ sessionId }) => sessionId === chats[name].id)?.id
   }
 
+  // A handoff to the transport is not a reply. A retained warning refers to the
+  // same attempt, so check the transport and the displayed originals separately.
+  get retained(): boolean {
+    return !!this.view.contentEl.querySelector('.ai-chat__input[readonly]') &&
+      !!this.view.contentEl.textContent?.includes('Not saved')
+  }
+
+  checkRetained(sent: string[], handed: string[]): void {
+    expect(this.retained).toBe(true)
+    expect(this.given).toEqual(handed)
+    expect(this.input.value).toBe('')
+    expect(this.words).toEqual(sent)
+    const labels = Array.from(this.view.contentEl.querySelectorAll('.ai-chat__queued-label'), el => el.textContent)
+    expect(labels).toEqual(sent.map((_, i) => i < handed.length ? 'Delivery unconfirmed' : 'Not sent'))
+    if (handed.length) expect(this.view.contentEl.textContent).toContain('duplicate')
+  }
+
   /** The words on screen, from the first to those in the input. */
   get words(): string[] {
     const { contentEl } = this.view
@@ -269,7 +286,7 @@ describe('messages to a past chat are each in one place, in their order, whateve
     const sent = texts.split(' ')
     const found = (): string[] => {
       // A confirmed close stops the run. The fake history file has no new lines for what was already sent.
-      const given = action.startsWith('the tab is closed') && pane.runOf(name) === undefined ? pane.given : []
+      const given = !pane.retained && action.startsWith('the tab is closed') && pane.runOf(name) === undefined ? pane.given : []
       return [...given, ...pane.words.filter((text) => sent.includes(text))]
     }
     const { well, badly } = await begin()
@@ -277,7 +294,11 @@ describe('messages to a past chat are each in one place, in their order, whateve
     await settle(100)
     expect(found()).toEqual(sent)
 
-    const act = () => actions[action](name)
+    let atClose: string[] = []
+    const act = () => {
+      atClose = pane.given
+      return actions[action](name)
+    }
     const finish = end.startsWith('goes well') ? well : end.startsWith('goes badly') ? badly : () => Promise.resolve()
     for (const step of end.endsWith('after') ? [act, finish] : [finish, act]) await step()
     await settle(200)
@@ -301,7 +322,10 @@ describe('messages to a past chat are each in one place, in their order, whateve
     }
     expect(found()).toEqual(sent)
     const isOver = !end.startsWith('goes well') || action.includes('off')
-    expect(pane.given).toEqual(isOver ? sent.slice(0, pane.given.length) : sent.filter((text) => !waiting.includes(text)))
+    if (action.startsWith('the tab is closed') && pane.retained) {
+      expect(atClose).toEqual(sent.slice(0, atClose.length))
+      pane.checkRetained(sent, atClose)
+    } else expect(pane.given).toEqual(isOver ? sent.slice(0, pane.given.length) : sent.filter((text) => !waiting.includes(text)))
   })
 
   /** How the chat is over, and whether what its AI never got is in the input at once. */
@@ -440,7 +464,10 @@ describe('messages to a past chat are each in one place, in their order, whateve
     }
     // They are to be sent again, or not, by the user.
     expect(found()).toEqual(kept)
-    expect(pane.input.value).toBe(kept.filter((text) => !held || text !== 'two').join('\n'))
+    if (over.startsWith('it was stopped by closing') || over === 'it was stopped and closed in the list') {
+      if (pane.retained) pane.checkRetained(sent, before)
+      else expect(pane.input.value).toBe(kept.join('\n'))
+    } else expect(pane.input.value).toBe(kept.filter((text) => !held || text !== 'two').join('\n'))
     if (held) {
       expect(pane.view.contentEl.querySelector('.ai-chat__queued-label')?.textContent).toBe('Not sent')
       expect(pane.view.contentEl.querySelector('.ai-chat__queued-text')?.textContent).toBe('two')
@@ -567,23 +594,35 @@ describe('a chat whose tab is closed is stopped', () => {
     await pane.send('one')
     await pane.send('two')
     await ways[way]()
-    if (way === 'with its tab') {
-      expect(pane.tabs).toEqual(['B'])
-      await pane.openPast('A')
-    }
+    // A has no stored thread. The pane must retain both originals if it cannot save.
     expect(pane.tabs).toEqual(['B', 'A'])
-    expect(jest.mocked(Notice).mock.calls).toEqual([[expect.stringContaining('“A” was not sent. It is still there')]])
-    await pane.press('A')
+    expect(jest.mocked(Notice).mock.calls).toEqual([[expect.stringContaining('Not saved')]])
+    await pane.press('B')
+    expect(pane.words).not.toContain('two')
+    if (way === 'with its tab') await pane.openPast('A')
+    else await pane.press('A')
     await settle(100)
-    expect(pane.input.value).toBe('two')
-    expect(pane.given).toEqual(['one'])
+    pane.checkRetained(['one', 'two'], ['one'])
   })
 
   test.each(Object.keys(ways))('%s: its tab stays closed when nothing is left', async (way) => {
+    // A transport without a response is the preceding case. Here it actually finishes.
+    pane.onAgent = client => {
+      const send = client.prompt.bind(client)
+      Object.defineProperty(client, 'currentSessionId', { get: () => chats.A.id })
+      client.prompt = async (blocks, received?: () => void) => {
+        const reason = await send(blocks)
+        if (reason === 'end_turn') received?.()
+        return reason
+      }
+    }
     await pane.openPast('B')
     await pane.openPast('A')
     await pane.send('one')
     await settle(100)
+    pane.agents[0].finish()
+    await settle(100)
+    expect(pane.manager!.getConversation(pane.runOf('A')!)!.deliveries[0].evidence).toBe('received')
     await ways[way]()
     expect(pane.tabs).toEqual(['B'])
     await pane.close()
@@ -984,15 +1023,24 @@ describe('a new chat is stopped before its AI got a message, so that it cannot b
 
       await pane.press(other())
       await settle(400)
-      expect(pane.input.value).toBe('one\ntwo')
+      const closed = way === 'after its tab was closed' || way === 'by closing it in the list'
+      if (closed) pane.checkRetained(['one', 'two'], [])
+      else expect(pane.input.value).toBe('one\ntwo')
       expect(pane.words.filter((text) => ['one', 'two'].includes(text))).toHaveLength(2)
       expect(pane.tabs).toHaveLength(2)
       expect(chatRuns()).toHaveLength(0)
-      pane.write(pane.input.value)
+      if (closed) {
+        expect(pane.view['chatTab']?.origin?.project).toBe(PROJECT)
+        list().createIn(PROJECT)
+        await settle(100)
+        expect(pane.input.value).toBe('')
+        pane.write('new draft')
+      } else pane.write(pane.input.value)
       await settle(400)
       expect(chatRuns().map(({ status, origin }) => [status, origin?.project])).toEqual([['running', PROJECT]])
       expect(pane.given).toEqual([])
-      expect(jest.mocked(Notice).mock.calls).toEqual(way.startsWith('and ') ? [] : [[expect.stringContaining('was not sent. It is still there')]])
+      if (closed) expect(jest.mocked(Notice).mock.calls).toEqual([[expect.stringContaining('Not saved')]])
+      else expect(jest.mocked(Notice).mock.calls).toEqual(way.startsWith('and ') ? [] : [[expect.stringContaining('was not sent. It is still there')]])
     },
   )
 
@@ -1205,7 +1253,21 @@ describe('what the user did not write', () => {
     }
     await settle(400)
     expect(pane.words.filter((text) => text === 'automatic')).toEqual([])
-    expect(pane.view.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')?.value ?? '').toBe(sent.join())
+    if (end === 'its tab is closed, and its AI is stopped' && sent.length) pane.checkRetained([...sent], [])
+    else expect(pane.view.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')?.value ?? '').toBe(sent.join())
+  })
+
+  test('only the user copy survives an identical automatic opening', async () => {
+    pane.waits.hold('up')
+    const run = await pane.manager!.startAgentSession({ host: 'claude', cwd: '/vault', name: 'Task', prompt: 'automatic' })
+    await pane.openRun(run.id)
+    await pane.send('automatic')
+    await settle(100)
+    expect(pane.manager!.getConversation(run.id)!.deliveries.map(d => d.text)).toEqual(['automatic', 'automatic'])
+    await ends['its tab is closed, and its AI is stopped'](run.id)
+    await pressRun(run.id, 'button')
+    await settle(400)
+    pane.checkRetained(['automatic'], [])
   })
 
   test('is not in the input either when it asks the AI to go on', async () => {
@@ -1876,7 +1938,11 @@ describe('a waiting message that is handed over in the middle of a reply is in o
     await pane.press('A')
     await settle(400)
     expect([places(), pane.input.value]).toEqual([['two'], ''])
-    expect(pane.view.contentEl.querySelector('.ai-chat__queued-label')?.textContent).toBe('Not sent')
+    const row = Array.from(pane.view.contentEl.querySelectorAll('.ai-chat__queued'))
+      .find(el => el.querySelector('.ai-chat__queued-text')?.textContent === 'two')
+    expect(row?.querySelector('.ai-chat__queued-label')?.textContent).toBe('Delivery unconfirmed')
+    expect(row?.textContent).toMatch(/duplicate/i)
+    expect(pane.agents[0].steered).toHaveLength(1)
   })
 
   test('when AI is turned off and on: it is in the chat, and in the input once that is gone on with', async () => {

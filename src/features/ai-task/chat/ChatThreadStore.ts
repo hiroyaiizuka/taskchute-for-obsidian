@@ -52,6 +52,9 @@ const PASSED_KINDS: readonly unknown[] = ['goal', 'instructions', 'memory']
 export class ChatThreadStore {
   private readonly threads: Map<string, ChatThread>
 
+  private previous?: string
+  private unreadable = false
+
   constructor(private readonly storage: ChatThreadStorage) {
     this.threads = this.load()
   }
@@ -76,6 +79,12 @@ export class ChatThreadStore {
     this.save()
   }
 
+  finishNaming(thread: ChatThread, name: string): void {
+    if (!name || thread.name || this.find(thread.host, thread.sessionId) !== thread) return
+    thread.name = name
+    this.save()
+  }
+
   /** What was handed over in the end. */
   passed(host: string, sessionId: string | undefined, passed: readonly PassedNote[] | undefined): void {
     const thread = this.find(host, sessionId)
@@ -89,8 +98,9 @@ export class ChatThreadStore {
   learned(host: string, sessionId: string, count: number): void {
     const thread = this.find(host, sessionId)
     if (!thread || thread.learned === count) return
+    const before = thread.learned
     thread.learned = count
-    this.save()
+    if (!this.save()) thread.learned = before
   }
 
   /** A note, or a folder of notes, was renamed or moved. */
@@ -108,20 +118,27 @@ export class ChatThreadStore {
   private load(): Map<string, ChatThread> {
     try {
       const stored = this.storage.loadLocalStorage?.(CHAT_THREADS_STORAGE_KEY)
+      this.previous = JSON.stringify(stored ?? null)
       const items = typeof stored === 'object' && stored !== null && 'threads' in stored ? stored.threads : undefined
+      if (stored != null && (!Array.isArray(items) || !items.every(isThread))) this.unreadable = true
       if (!Array.isArray(items)) return new Map()
       return new Map(items.filter(isThread).map(withPassed).map((thread) => [threadKey(thread.host, thread.sessionId), thread]))
     } catch {
+      this.unreadable = true
       return new Map()
     }
   }
 
-  private save(): void {
+  private save(): boolean {
     try {
-      this.storage.saveLocalStorage?.(CHAT_THREADS_STORAGE_KEY, { version: 1, threads: this.list() })
-    } catch {
-      // Kept in memory until Obsidian closes.
-    }
+      const read = () => JSON.stringify(this.storage.loadLocalStorage?.(CHAT_THREADS_STORAGE_KEY) ?? null)
+      if (this.unreadable || read() !== this.previous) return false
+      const value = JSON.stringify({ version: 1, threads: this.list() })
+      this.storage.saveLocalStorage?.(CHAT_THREADS_STORAGE_KEY, JSON.parse(value))
+      if (read() !== value) return false
+      this.previous = value
+      return true
+    } catch { return false }
   }
 }
 

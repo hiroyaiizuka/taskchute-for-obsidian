@@ -312,3 +312,49 @@ export interface AiTerminalNotice {
    */
   quiet?: boolean
 }
+
+// Item 258 experiment. Local to this device, never part of a run or a shared chat.
+export interface Owner {
+  runId: string
+  tabId: string
+  taskId?: string
+  surface: 'right' | 'bot'
+  host: string
+  project?: string
+  bot?: string
+  taskPath?: string
+  sessionId?: string
+}
+
+export interface Row {
+  /** Only set on a device-local task row when its source is known. */
+  taskPrompt?: boolean
+  hasImage?: boolean
+  id: string
+  attempt: number
+  text: string
+  evidence: 'queued' | 'authRefused' | 'notDelivered' | 'unknown'
+  intent: 'stopped' | 'closed' | 'cancelled' | 'unverified'
+}
+
+export interface Recovery {
+  /** Issued copies only. Never infer these from a later history listing. */
+  place?: { folder: string; cwd: string }
+  draftHadAttachments?: boolean
+  owner: Owner
+  revision: number
+  rows: readonly Row[]
+  draft?: string
+}
+
+// Local preview only. A saved pre-thread body cannot authorize delivery.
+export interface BeforeFirst {
+  owner: Owner
+  botId?: string
+  botCreatedAt?: string
+  unissued?: true
+  draft?: string
+  targetRun?: string
+  revision: number
+  rows: readonly (Row & { hasImage: boolean })[]
+}

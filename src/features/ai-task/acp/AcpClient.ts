@@ -38,6 +38,14 @@ const STDERR_KEEP = 4_000
 /** How long an agent told to stop has before it is killed. */
 const STOP_GRACE_MS = 3_000
 
+function promptStopReason(answer: PromptResponse, sessionId: string): StopReason | undefined {
+  if (!answer || typeof answer !== 'object' || Array.isArray(answer) ||
+      ('sessionId' in answer && answer.sessionId !== sessionId) ||
+      (answer._meta != null && (typeof answer._meta !== 'object' || Array.isArray(answer._meta)))) return
+  const { stopReason } = answer
+  if (['end_turn', 'cancelled', 'refusal', 'max_tokens', 'max_turn_requests'].includes(stopReason)) return stopReason
+}
+
 export interface AcpClientEvents {
   onUpdate(update: SessionUpdate): void
   /** `signal` aborts when the question is over without an answer: the turn was stopped, or the agent withdrew it. */
@@ -61,6 +69,7 @@ export class AcpAuthRequiredError extends Error {
   constructor(
     message: string,
     readonly methods: readonly AcpSignInMethod[],
+    readonly refused = true,
   ) {
     super(message)
     this.name = 'AcpAuthRequiredError'
@@ -106,6 +115,8 @@ export class AcpClient {
   private stderr = ''
   private stopping = false
   private sessionId: string | null = null
+  private sessionRevision = 0
+  private protocolConfirmed = false
   private manualMode?: SessionConfigOption
   private confirmedModeRevision = 0
   private configRevision = 0
@@ -194,6 +205,7 @@ export class AcpClient {
       },
       clientInfo: { name: 'taskchute-plus', version: this.options.clientVersion },
     })
+    this.protocolConfirmed = agent.protocolVersion === PROTOCOL_VERSION
     this.capabilities = agent.agentCapabilities ?? {}
     this.methods = signInMethods(agent.authMethods ?? [])
     this.agentVersion = agent.agentInfo?.version
@@ -298,6 +310,7 @@ export class AcpClient {
     try {
       const { id, configOptions, manualMode } = await open()
       if (this.sessionId !== null && this.sessionId !== id) this.leaveSession(this.sessionId)
+      this.sessionRevision += 1
       this.sessionId = id
       this.manualMode = manualMode
       this.setConfig(configOptions ?? (manualMode ? [] : undefined))
@@ -318,12 +331,28 @@ export class AcpClient {
   }
 
   /** Sends a message; resolves when the agent has finished its turn. */
-  async prompt(prompt: ContentBlock[]): Promise<StopReason> {
+  async prompt(prompt: ContentBlock[], onEndTurn?: () => void): Promise<StopReason> {
     const sessionId = this.requireSession()
+    const { connection, sessionRevision } = this
+    const current = () => this.connection === connection &&
+      this.sessionRevision === sessionRevision && this.sessionId === sessionId && !!sessionId && !this.stopping
     this.cancelling = false
     this.turns += 1
     try {
-      return (await this.request<PromptResponse>('session/prompt', { sessionId, prompt })).stopReason
+      // A process can exit after its answer, before the awaiting caller runs.
+      let reason: StopReason | undefined
+      await this.request<PromptResponse>('session/prompt', { sessionId, prompt }, undefined, (answer) => {
+        reason = promptStopReason(answer, sessionId)
+        if (reason === 'end_turn' && this.protocolConfirmed && current() && !this.cancelling) onEndTurn?.()
+      })
+      if (!reason) throw new Error('Invalid session/prompt result')
+      return reason
+    } catch (error) {
+      if (error instanceof AcpAuthRequiredError) {
+        if (!current()) throw new Error('Unmatched session/prompt error')
+        if (!this.protocolConfirmed) throw new AcpAuthRequiredError(error.message, error.methods, false)
+      }
+      throw error
     } finally {
       this.turns -= 1
       if (this.turns === 0) this.cancelling = false
@@ -464,7 +493,7 @@ export class AcpClient {
       return await this.connection.request<T>(method, params, signal, onAnswer)
     } catch (error) {
       if (error instanceof AcpRequestError && (error.code === AUTH_REQUIRED || AUTH_MESSAGE.test(error.message))) {
-        throw new AcpAuthRequiredError(error.message, this.methods)
+        throw new AcpAuthRequiredError(error.message, this.methods, error.code === AUTH_REQUIRED)
       }
       throw error
     }

@@ -27,12 +27,18 @@
  * file is consumed before the closing 'persisted' notification.
  */
 
+import { defaultChatSessionArgs } from '../acp/acpAgents'
+import { getEnabledAiHosts } from '../config/enabledAgents'
 import { advanceCodexModes, codexReplayPrefix, requestCodexRedraw } from './CodexTerminalReplay'
 import { TFile, type App, type EventRef, type Vault } from 'obsidian'
 import { allowPlayWithPastChats } from '../ui/chat/showAiChat'
+import { VIEW_TYPE_AI_CHAT } from '@/types'
 import { stableTimeoutSource } from '@/utils/stableTimer'
 import { joinVaultPath } from '@/utils/vaultPath'
 import type {
+  Owner,
+  BeforeFirst,
+  Recovery,
   AiResultEvent,
   AiRunMode,
   AiRunRecord,
@@ -60,16 +66,19 @@ import {
 import type { AcpSetupItem } from '../acp/acpSetup'
 import { getAcpAgent } from '../acp/acpAgents'
 import { AiAskError, answerOf, type AiAskOptions } from '../chat/askOnce'
-import { runHandle, type ChatConversation, type ChatConversationDeps } from '../chat/ChatConversation'
+import { runHandle, type ChatConversation, type ChatConversationDeps, type ChatDraft } from '../chat/ChatConversation'
 import { PastChats, type PastRecord, type PastSession } from '../chat/PastChats'
+import { continuedDraftVersion, recoveryDraftSlotsEmpty } from '../chat/ChatDraftStore'
 import { moveOrigin, type ChatOrigin, type ChatThread, type PassedNote, type ChatThreadStore } from '../chat/ChatThreadStore'
 import type { ChatRecorder } from '../chat/chatRecorder'
+import { ChatOutputTurns, bound, identified, learningClaims } from '../chat/ChatLearner'
 import { chatName } from '../chat/chatName'
 import { allowsEverything, chatLaunchSettings } from '../chat/chatLaunchSettings'
 import type { FollowUpLogInfo } from './AiTaskLogWriter'
 import { readAiTaskConfig } from './AiTaskFrontmatterReader'
 import { getAiAgent } from '../agents'
-import type { AgentSessionHistory } from '../sessions/AgentSessionHistory'
+import type { AgentSessionHistory, AgentSessionListItem } from '../sessions/AgentSessionHistory'
+import { sessionArchiveKey } from '../sessions/SessionArchiveStore'
 import type { AiModelCatalog } from '../models/AiModelCatalog'
 import { extractPromptSection, type PromptHeadingInfo } from './PromptExtractor'
 import { stripAnsiSequences } from './streams/AnsiStripper'
@@ -109,7 +118,9 @@ import {
 import {
   AI_RUN_SESSION_SAVE_IDLE_DELAY_MS,
   type AiRunSessionSnapshot,
-  type AiRunSessionStateStore,
+  type Receipt,
+  type LocalUser,
+  AiRunSessionStateStore,
   wasActiveBeforeRestore,
 } from './AiRunSessionStateStore'
 import type { ShellForegroundProbe } from './terminal-title/ShellForegroundProbe'
@@ -302,7 +313,8 @@ export interface AiTaskManagerDeps {
       cachedRead(file: TFile): Promise<string>
       adapter?: unknown
       getAbstractFileByPath?(path: string): unknown
-    } & Partial<Pick<Vault, 'on' | 'offref'>>
+    } & Partial<Pick<Vault, 'on' | 'offref' | 'getMarkdownFiles'>>
+    workspace?: Pick<App['workspace'], 'getLeavesOfType'>
     metadataCache: {
       getFileCache(file: TFile): AiTaskFileCacheLike | null | undefined
     }
@@ -397,7 +409,7 @@ export interface AiTaskManagerDeps {
   sessionState?: Pick<
     AiRunSessionStateStore,
     'load' | 'scheduleSave' | 'saveNow' | 'flush'
-  >
+  > & Partial<Pick<AiRunSessionStateStore, 'readClosed' | 'writeClosed' | 'matchesThread' | 'absentThread' | 'readBeforeFirst' | 'saveBeforeFirst' | 'changeBeforeFirst' | 'isTrialBeforeFirst' | 'matchesRun' | 'claimOutput' | 'canOfferRetry'>>
   /**
    * The AI instructions of the task's project (LEV-419), or null when the
    * task has no project or the project has none. `notePath` is vault-relative.
@@ -964,6 +976,7 @@ export class AiTaskManager {
    * listener has run.
    */
   private followRename(from: string, to: string): void {
+    for (const active of this.selected.values()) active.revoke()
     const moved = (path: string) =>
       path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path
     for (const owners of [this.pendingStarts, this.preparedStartReservations] as Map<string, TaskRunOwner>[]) {
@@ -1434,7 +1447,7 @@ export class AiTaskManager {
       assertAiRunLaunchSize({ binaryPath, binaryArgsPrefix, extraArgs: runArgs.args, prompt })
     }
 
-    return Object.freeze({
+    const prepared: PreparedAiRun = Object.freeze({
       // The note may be renamed before the run starts.
       get taskPath() { return file.path },
       taskId: extractTaskIdFromFrontmatter(cache?.frontmatter),
@@ -1468,6 +1481,38 @@ export class AiTaskManager {
         passed: passedNotes(goalPath?.entries ?? [], projectInstructions, projectMemory),
       },
     })
+    if (mode === 'chat' && !choice && prepared.taskId) this.preparedFiles.set(prepared, file)
+    return prepared
+  }
+
+  private readonly preparedFiles = new WeakMap<PreparedAiRun, TFile>()
+  private readonly cardFiles = new WeakMap<AiRunRecord, TFile>()
+  // A renderer can be replaced while the same file survives. A path and
+  // copied frontmatter alone cannot authenticate a new file after restart.
+  private static readonly cardOwners = new WeakMap<TFile, Map<string, string>>()
+
+  private cardFile(owner: Owner, original?: TFile): TFile | undefined {
+    const {taskPath, taskId, host, project, tabId} = owner
+    const base = this.getVaultBasePath()
+    if (!base || !taskPath || !taskId || owner.bot || owner.sessionId || owner.surface !== 'right') return
+    const { vault, metadataCache } = this.deps.app
+    const file = vault.getAbstractFileByPath?.(taskPath)
+    if (!(file instanceof TFile) || (original && original !== file) || file.path !== taskPath) return
+    const meta = metadataCache.getFileCache(file)?.frontmatter
+    const config = readAiTaskConfig(meta)
+    if (!config || config.host !== host || this.resolveCwd(config.cwd) !== base ||
+        this.deps.isWorkingFolderAllowed?.({cwd:base,cwdIsVault:true,trust:false}) === false ||
+        this.readTaskId(file) !== taskId || this.chatOriginOf(file, meta).project !== project ||
+        this.isHeldByAnotherNote({taskPath, taskId})) return
+    const matches = vault.getMarkdownFiles?.().filter(f => this.readTaskId(f) === taskId)
+    if (matches?.length !== 1 || matches[0] !== file) return
+    const known = AiTaskManager.cardOwners.get(file)
+    if (original) {
+      const entries = known ?? new Map<string,string>()
+      entries.set(tabId, JSON.stringify([base, owner]))
+      AiTaskManager.cardOwners.set(file, entries)
+    }
+    return AiTaskManager.cardOwners.get(file)?.get(tabId) === JSON.stringify([base, owner]) ? file : undefined
   }
 
   private chatOriginOf(file: TFile, frontmatter: Record<string, unknown> | undefined): ChatOrigin {
@@ -1567,6 +1612,11 @@ export class AiTaskManager {
 
     try {
       if (mode === 'chat') {
+        const file = this.preparedFiles.get(prepared)
+        if (file && !prepared.resumeSessionId && !options?.recoveringTimer && !prepared.session) {
+          this.cardFiles.set(record, file)
+          this.unissuedRuns.add(record)
+        }
         this.startChat(internal, {
           host,
           args: extraArgs,
@@ -1659,6 +1709,8 @@ export class AiTaskManager {
     return record
   }
 
+  private readonly receivedLogEvents = new WeakSet<AiStreamEvent>()
+
   /** Opens the conversation of a run. It goes on until the run is stopped. */
   private startChat(
     internal: InternalRun,
@@ -1668,6 +1720,9 @@ export class AiTaskManager {
     if (!chat) throw new Error('Chats are not available')
     const { host, args, prompt, sessionId, withInstructions } = options
     const viewed = sessionId === undefined ? {} : this.takeViewed(host, sessionId)
+    const logTurns = new ChatOutputTurns()
+    const replies = new WeakMap<object, AiStreamEvent[]>()
+    let pendingLog: { draft: ChatDraft | null; event: AiStreamEvent } | undefined
     const conversation: ChatConversation = chat.createConversation({
       host,
       cwd: internal.cwd ?? this.getVaultBasePath() ?? '',
@@ -1684,7 +1739,11 @@ export class AiTaskManager {
         : undefined,
       sessionId,
       ...viewed,
-      onEvent: (event) => this.handleEvent(internal, event),
+      onEvent: (event) => {
+        if (event.kind === 'user-text' && !conversation['given']) pendingLog = { draft: conversation['unsent'], event }
+        if (event.kind !== 'user-text' && event.kind !== 'init') replies.get(conversation['turn'])?.push(event)
+        this.handleEvent(internal, event)
+      },
       onUsed: () => (internal.record.usedAt = Date.now()),
     })
     if (sessionId !== undefined) internal.record.sessionId = sessionId
@@ -1694,12 +1753,80 @@ export class AiTaskManager {
     // Whoever lists the runs hears when one starts or stops waiting for the user.
     let shown = ''
     let wasWorking = false
+    let pendingName: ChatThread | undefined
+    let first: ChatDraft | null | undefined
+    const resumed = this.deps.chatThreads?.find(host, sessionId)
+    if (internal.resumedChat && resumed && sessionId && resumed.id !== internal.record.id &&
+        !resumed.bot && !resumed.task && !resumed.goal) {
+      this.resumedOrigins.set(conversation, { thread: resumed, owner: {
+        runId: resumed.id, tabId: resumed.id, surface: 'right', host, sessionId, project: resumed.project,
+      } })
+    }
+    learningClaims.set(conversation, (thread, receipts) => {
+      const owner = this.ownerOf(internal)
+      if (internal.resumedChat) {
+        if (!sessionId || thread !== resumed || thread.sessionId !== sessionId || thread.host !== host ||
+            thread.bot || thread.task || owner.sessionId !== sessionId) return
+        owner.runId = owner.tabId = thread.id
+        owner.project = thread.project
+      }
+      if (this.disposed || this.isLeaving || !this.original(owner) || thread.id !== owner.runId ||
+          this.runs.get(internal.record.id) !== internal || internal.chat !== conversation ||
+          conversation.sessionId !== owner.sessionId) return
+      return this.deps.sessionState?.claimOutput?.(owner, 'learn', receipts)
+    })
     const recorder = this.deps.recordChat?.(conversation, () => this.deps.chatThreads?.find(host, conversation.sessionId))
+    let busy: string | undefined
     conversation.onChange(() => {
       const now = `${conversation.phase.kind} ${conversation.needsUser} ${conversation.sessionId ?? ''}`
-      this.keepThread(internal.record, conversation, sessionId === undefined)
-      recorder?.look()
+      const created = this.keepThread(internal.record, conversation, sessionId === undefined)
+      if (created && !created.name && sessionId === undefined) pendingName = created
       const { kind } = conversation.phase
+      if (busy && (kind === 'ended' || kind === 'idle')) {
+        const active = AiTaskManager.busyThreads.get(busy)
+        active?.delete(conversation)
+        if (!active?.size) AiTaskManager.busyThreads.delete(busy)
+        busy = undefined
+      }
+      if (!busy && kind === 'working') {
+        busy = this.deps.chatThreads?.find(host, conversation.sessionId)?.id ?? internal.record.id
+        const active = AiTaskManager.busyThreads.get(busy) ?? new Set<ChatConversation>()
+        AiTaskManager.busyThreads.set(busy, active.add(conversation))
+      }
+      if (pendingName && first === undefined && kind === 'working') first = conversation['unsent']
+      if (first && (kind === 'idle' || kind === 'interrupted' || kind === 'ended')) {
+        const turn = conversation['turn']
+        if (kind === 'idle' && wasWorking && pendingName && pendingName.sessionId === conversation.sessionId &&
+            internal.chat === conversation && !internal.exited && this.runs.get(internal.record.id) === internal &&
+            conversation['given'] === first && bound(conversation, first)?.evidence === 'received' && bound(conversation, first)?.handed && !turn.stopped && !turn.injected.length &&
+            internal.cliResult?.subtype === 'end_turn' && !internal.cliResult.isError &&
+            conversation.items.filter(item => item.kind === 'user').length === 1) {
+          this.deps.chatThreads?.finishNaming(pendingName, chatName('', conversation.items))
+        }
+        first = null
+      }
+      if (internal.record.taskPath) logTurns.look(conversation, draft => {
+        const responses: AiStreamEvent[] = []
+        replies.set(conversation['turn'], responses)
+        const shown = pendingLog
+        pendingLog = undefined
+        const event = shown && (shown.draft === draft || (!shown.draft && conversation['automatic'] === draft))
+          ? shown.event : undefined
+        // sendNow can hand over an already displayed line with no new user-text event.
+        const entry: AiStreamEvent = event ?? { kind: 'user-text', text: draft.text }
+        if (!event) appendBoundedEvent(internal.unlogged, entry)
+        return receipt => {
+          const owner = this.ownerOf(internal)
+          const previous = this.owners.get(internal)
+          if (internal.chat !== conversation || owner.sessionId !== conversation.sessionId || !this.original(owner) ||
+              (previous && JSON.stringify(previous) !== JSON.stringify(owner))) return
+          this.proofs.set(entry, receipt)
+          this.owners.set(internal, owner)
+          this.receivedLogEvents.add(entry)
+          for (const response of responses) this.receivedLogEvents.add(response)
+        }
+      })
+      recorder?.look()
       if (kind === 'working') internal.record.replyEndedAt = undefined
       else if (wasWorking && kind === 'idle') internal.record.replyEndedAt = Date.now()
       wasWorking = kind === 'working'
@@ -1729,19 +1856,25 @@ export class AiTaskManager {
   }
 
   /** Remembers what a chat was started from, once something was said in it. */
-  private keepThread(record: AiRunRecord, conversation: ChatConversation, isNew: boolean): void {
+  private keepThread(record: AiRunRecord, conversation: ChatConversation, isNew: boolean): ChatThread | undefined {
     const { chatThreads } = this.deps
     const { host, sessionId, items } = conversation
     if (!chatThreads || sessionId === undefined || chatThreads.find(host, sessionId)) return
     if (!items.some(({ kind }) => kind === 'user')) return
-    chatThreads.keep({
+    const thread: ChatThread = {
       ...record.origin,
       id: record.id,
       host,
       sessionId,
-      name: chatName(record.taskName, items),
+      name: record.taskName,
       ...(isNew ? { startedAt: record.startedAt, learned: 0 } : {}),
-    })
+    }
+    chatThreads.keep(thread)
+    const run = this.runs.get(record.id)
+    if (run?.record === record && run.chat === conversation && run.cwd === conversation['deps'].cwd) {
+      this.rememberRecoveryFolder(thread, record)
+    }
+    return thread
   }
 
   getChatThreads(): ChatThreadStore | undefined {
@@ -1776,6 +1909,1125 @@ export class AiTaskManager {
 
   async signInToAgent(host: AiTaskHost, signal: AbortSignal): Promise<void> {
     await this.deps.chat?.signIn(host, signal)
+  }
+
+  private readonly unissuedRuns = new WeakSet<AiRunRecord>()
+  private readonly retryInitial = new Set<string>()
+  private readonly holdingInitial = new WeakSet<AiRunRecord>()
+  private static readonly firstChoices = new WeakMap<object, Map<string,object>>()
+  private readonly initialTabs = new WeakSet<object>()
+  private readonly initialRuns = new WeakSet<AiRunRecord>()
+  private readonly beforeLeave = new WeakMap<AiRunRecord, () => void>()
+  private readonly registeredScreens = new WeakSet<object>()
+  private readonly shownBy = new WeakMap<object, object>()
+  private readonly selected = new Map<string, {
+    tab: object; grant: object; generation: object; record: AiRunRecord
+    valid(): boolean; revoke(): void; showing(): boolean
+  }>()
+  private screenNumber = 0
+  private readonly lastScreen = new Map<string, { number: number; retired: boolean }>()
+
+  // Only the registered view may attest to a real selection. A thread/key
+  // match on its own never issues a capability to a tab or its copy.
+  registerDraftSurface(screen: object, current: () => object | undefined) {
+    if (this.disposed || this.isLeaving || this.registeredScreens.has(screen)) return
+    this.registeredScreens.add(screen)
+    const lifetime = { number: ++this.screenNumber, retired: false }
+    const originals = new WeakMap<AiRunRecord, object>()
+    let releaseCurrent: (() => void) | undefined
+    const release = () => releaseCurrent?.()
+    const select = (obj: object, record: AiRunRecord): object | undefined => {
+      if (lifetime.retired || this.disposed || this.isLeaving || !record || current() !== obj ||
+          (originals.has(record) && originals.get(record) !== obj) ||
+          (this.shownBy.has(obj) && this.shownBy.get(obj) !== screen)) return
+      const tab = obj as { kind?: string; id?: string; runId?: string; host?: string; sessionId?: string
+        origin?: object; conversation?: object; record?: object; local?: object }
+      const { host, sessionId } = record
+      const thread = this.deps.chatThreads?.find(host, sessionId)
+      const run = this.runs.get(record.id)
+      const chat = run?.chat
+      if (!thread || !sessionId || !run || !chat || !this.deps.sessionState?.matchesRun) return
+      const key = thread.id
+      const taken = this.selected.get(key)
+      if (taken && this.draftGrant(taken.tab, taken.grant) && taken.tab !== obj) return
+      const last = this.lastScreen.get(key)
+      const reclaim = last && last.number > lifetime.number
+      if (reclaim && (!last.retired || !right())) return
+      const { id: tabId } = tab
+      const records = this.deps.sessionState.readClosed?.()
+      if (!records) return
+      const entry = records.find(r => 'owner' in r ? r.owner.runId === key : r.runId === key)
+      const old = entry && 'owner' in entry ? entry.owner : undefined
+      const owner: Owner = { runId: key, tabId: key, host, sessionId, project: thread.project,
+        bot: thread.bot, surface: thread.bot ? 'bot' : 'right', taskPath: thread.task,
+        taskId: record.taskId ?? old?.taskId }
+      // A restored continuation can edit its existing thread draft, never resume an agent.
+      const restoredDraft = () => {
+        if (!run.exited || record.status !== 'interrupted' || !right() || !view.host ||
+            tabId !== record.id || record.taskPath !== '' || record.taskId || record.origin ||
+            !record.cwd || record.cwd !== this.getVaultBasePath() || thread.task || thread.goal || thread.bot ||
+            !old || old.tabId !== key || old.surface !== 'right' || old.host !== host ||
+            old.sessionId !== sessionId || old.project !== thread.project || old.taskPath || old.taskId || old.bot ||
+            this.restoredThreads.get(run) !== thread) return false
+        const saved = new AiRunSessionStateStore(view.host.app).load().filter(({ record: r }) =>
+          r.mode === 'chat' && r.host === host && r.sessionId === sessionId)
+        return saved.length === 1 && saved[0].record.id === record.id && saved[0].record.cwd === record.cwd &&
+          saved[0].record.events.some(e => e.kind === 'init' && e.sessionId === sessionId) &&
+          !saved[0].record.events.some(e => e.kind === 'init' && e.sessionId !== sessionId)
+      }
+      const valid = () => {
+        const live = this.liveRunOf(key)
+        const latest = this.deps.sessionState?.readClosed?.()
+        if (!latest || (old && !latest.some(r => 'owner' in r &&
+            JSON.stringify(r.owner) === JSON.stringify(old)))) return false
+        return ((!reclaim && !this.deferredCards.has(key)) || right()) && !owner.bot && owner.surface === 'right' && view.onlyBot === undefined &&
+          !lifetime.retired && !this.disposed && !this.isLeaving && current() === obj && tab.kind === 'chat' &&
+          !tab.local && tab.id === tabId && (tabId === record.id || tabId === key || tabId === host + ':' + sessionId) &&
+          tab.runId === record.id && tab.record === record && tab.conversation === chat && tab.host === host &&
+          tab.sessionId === sessionId && tab.origin === thread && this.deps.chatThreads?.find(host, sessionId) === thread &&
+          thread.id === key && thread.host === host && thread.sessionId === sessionId && this.original(owner, !!old) &&
+          this.runs.get(record.id) === run && run.record === record && run.chat === chat &&
+          chat.host === host && chat.sessionId === sessionId && record.sessionId === sessionId &&
+          record.mode === 'chat' && record.host === host && !record.viewClosed &&
+          (record.taskPath ? record.taskPath === owner.taskPath && record.taskId === owner.taskId :
+            !owner.taskPath || run.resumedChat === true) &&
+          (!record.origin || (record.origin.bot === owner.bot && (run.resumedChat ||
+            (record.origin.task === owner.taskPath && record.origin.project === owner.project)))) &&
+          (!owner.taskPath || !!owner.taskId) &&
+          (key === record.id || run.resumedChat === true ||
+            (restoredDraft() && latest.some(r => JSON.stringify(r) === JSON.stringify(entry)))) &&
+          (run.exited ? record.status === 'interrupted' && !live && chat.phase.kind === 'ended' :
+            record.status === 'running' && live === record && chat.phase.kind !== 'ended') &&
+          this.deps.sessionState?.matchesRun?.(record) === true
+      }
+      if (!valid()) return
+      const restored = key !== record.id && !run.resumedChat
+      const source = this.sources.get(key)
+      const moved = run.resumedChat && this.resumedOrigins.get(chat)?.thread === thread &&
+        source?.thread === thread && chat.deliveries.some(row => chat.transferredFrom(row) === source.chat)
+      const generation = restored || moved ? continuedDraftVersion(thread, record.id, restored ? view.host?.app : undefined) : {}
+      if (!generation) return
+      release()
+      const grant = Object.freeze({})
+      const revoke = () => {
+        if (this.selected.get(key)?.grant !== grant) return
+        this.selected.delete(key)
+        releaseCurrent = undefined
+        this.cancelChoice?.()
+      }
+      originals.set(record, obj)
+      this.shownBy.set(obj, screen)
+      this.lastScreen.set(key, lifetime)
+      releaseCurrent = revoke
+      const showing = () => {
+        const pane = screen as {chatTab?: object; paneTabs?: object[]}
+        return !lifetime.retired && this.lastScreen.get(key) === lifetime && tab.id === tabId && tab.record === record &&
+          tab.origin === thread && tab.runId === record.id && tab.host === host && tab.sessionId === sessionId &&
+          (current() === obj || (right() && pane.chatTab === obj && pane.paneTabs?.includes(obj) === true))
+      }
+      this.selected.set(key, { tab: obj, record, grant, generation, valid, revoke, showing })
+      return grant
+    }
+    // The view attests to creation and membership. A later tab with the
+    // same local number cannot claim an existing registration.
+    const view = screen as { host?: { app: App; manager(): unknown; settings?(): Parameters<typeof getEnabledAiHosts>[0] }
+      onlyBot?: unknown }
+    const app = this.deps.app
+    if (view.onlyBot !== undefined) return
+    const attached = () => !lifetime.retired && !this.disposed && !this.isLeaving && this.deps.app === app &&
+      view.host?.app === app && view.host.manager() === this && view.onlyBot === undefined
+    let epoch = 0
+    const right = () => {
+      if (!attached()) return false
+      const leaves = app.workspace?.getLeavesOfType(VIEW_TYPE_AI_CHAT)
+      const pane = screen as {chatTab?: object; paneTabs?: object[]}
+      const tab = current()
+      return leaves?.length === 1 && leaves[0].view === screen &&
+        (!tab || (pane.chatTab === tab && pane.paneTabs?.includes(tab) === true))
+    }
+    let boundInitial: AiRunRecord | undefined
+    const forgetInitial = () => {
+      if (boundInitial) this.beforeLeave.delete(boundInitial)
+      boundInitial = undefined
+    }
+    const beginFor = (obj: object, task?: AiRunRecord) => {
+      const tab = obj as {kind?:string; local?:object; host?:string; origin?: {project?:string; bot?:string}
+        id?:string; runId?:string; record?: AiRunRecord; conversation?: ChatConversation; sessionId?:string}
+      const { local, host, origin, record: initial } = tab
+      if (!attached() || current() !== obj || tab.kind !== 'chat' || !host || !origin || origin.bot !== undefined ||
+          !initial || initial.origin !== origin || initial.host !== host || initial.mode !== 'chat' ||
+          initial.id !== tab.id || this.initialTabs.has(obj)) return
+      if (task ? !right() || local || task !== initial || task.id !== tab.runId ||
+          !task.taskPath || !task.taskId || task.sessionId || !this.cardFiles.has(task) :
+          !local || initial.status !== 'starting' || tab.runId) return
+      forgetInitial()
+      this.initialTabs.add(obj)
+      items = new WeakMap()
+      const generation = ++epoch
+      const tabId = window.crypto.randomUUID()
+      const project = origin.project
+      let mounted = true
+      const valid = () => mounted &&= attached() && generation === epoch && current() === obj &&
+        tab.kind === 'chat' && tab.host === host && tab.origin === origin &&
+        origin.project === project && origin.bot === undefined && initial.origin === origin
+      const bind = (promoted: object, record: AiRunRecord) => {
+        const run = this.runs.get(record.id)
+        const chat = run?.chat
+        if (obj !== promoted || !valid() || !chat || !run || run.record !== record || (task ? record !== task : record === initial) ||
+            this.initialRuns.has(record) || tab.local || run.resumedChat || (!task && (record.taskPath || record.taskId)) ||
+            !record.origin || record.origin.project !== project || record.origin.bot !== undefined) return
+        const owner: Owner = { runId:record.id, tabId, host, surface:'right',
+          project, taskPath:task?.taskPath, taskId:task?.taskId, sessionId:chat.sessionId }
+        const file = task && this.cardFiles.get(task)
+        const automatic = task && chat['automatic']
+        const first = automatic && bound(chat, automatic)
+        if (task && (!file || !automatic || !first || !chat.isTaskPrompt(first.message) || task.origin?.task !== task.taskPath ||
+            !this.cardFile(owner, file) || chat.deliveries.length !== 1 || first.images)) return
+        const sameCard = () => !task || (right() && this.cardFile(owner) === file && task.origin?.task === owner.taskPath &&
+          task.taskId === owner.taskId && task.taskPath === owner.taskPath && !!automatic && bound(chat, automatic)?.id === first?.id)
+        const boundDelivery = bound
+        const unissued = !owner.sessionId && this.unissuedRuns.has(record)
+        const interrupted = () => unissued && !task && project === undefined && chat.phase.kind === 'interrupted' &&
+          chat['turn'].stopped === true
+        const pendingRows = () => {
+          const rows = chat.deliveries
+          if (!unissued) return !rows.length
+          if (!rows.every(r => r.attempt === 1 && !r.handed)) return false
+          if (!interrupted()) return rows.every(r => r.evidence === 'queued')
+          return right() && rows.length > 0 && rows.length === chat.queue.length &&
+            rows.every(r => r.intent === 'stopped' && r.evidence === 'notDelivered') &&
+            chat.queue.every(q => q.isHeld && !q.transferred && !q.deliveryWarning)
+        }
+        let stillBound = true
+        const same = () => stillBound &&= valid() && sameCard() && !tab.local && tab.id === record.id && tab.runId === record.id &&
+          tab.record === record && tab.conversation === chat && record.mode === 'chat' &&
+          this.runs.get(record.id) === run && run.chat === chat && !run.exited && record.status === 'running' &&
+          !!record.origin && record.host === host && chat.host === host && (!!owner.sessionId ||
+            (unissued && this.unissuedRuns.has(record) && !chat['client']?.currentSessionId)) &&
+          record.sessionId === owner.sessionId && tab.sessionId === owner.sessionId && chat.sessionId === owner.sessionId &&
+          chat.phase.kind !== 'ended' && JSON.stringify({ ...this.ownerOf(run), tabId }) === JSON.stringify(owner) &&
+          !this.closedRuns.has(record.id) && !this.pendingClose.has(record.id) &&
+          !!this.deps.chatThreads && !this.deps.chatThreads.find(host, owner.sessionId) &&
+          pendingRows() && (task ? chat['unsent'] === automatic && chat['automatic'] === automatic &&
+            chat.items.filter(i=>i.kind==='user').length === 1 && record.events.filter(e=>e.kind==='user-text').length === 1 :
+            !chat.items.some(i => i.kind === 'user') && !record.events.some(e=>e.kind==='user-text'))
+        if (!same()) return
+        this.initialRuns.add(record)
+        // The caller must freeze its unsent queue before hold, and cancel
+        // this ticket before handing any of these drafts to the conversation.
+        const queued = (draft:ChatDraft,id:string) => {
+          if (!unissued || !chat.deliveries.length) return !chat.deliveries.length
+          const row = boundDelivery(chat,draft)
+          return row?.id === id && row.text === draft.text && row.images === draft.attachments.filter(a=>a.kind==='image').length &&
+            chat.queue.some(item => item === draft)
+        }
+        // Stop replaces queued objects. The original and its replacement must
+        // still identify the same live message, even for identical texts.
+        const originalQueue = () => (tab as {initialQueue?: {ticket:object; drafts:Map<ChatDraft,string>}}).initialQueue
+        const registered = (draft: ChatDraft, id: string) => {
+          const initial = originalQueue()
+          if (initial?.ticket !== ticket || initial.drafts.size !== chat.queue.length) return false
+          const row = boundDelivery(chat, draft)
+          for (const [original, key] of initial.drafts) {
+            if (key === id) return row?.id === id && boundDelivery(chat, original) === row
+          }
+          return false
+        }
+        const queue = new Map<ChatDraft, BeforeFirst['rows'][number]>()
+        let sealed = false
+        const stage = (draft: ChatDraft, id: string = window.crypto.randomUUID()) => {
+          if (sealed || !same() || !queued(draft,id) || (interrupted() && !registered(draft,id)) ||
+              !draft.text.trim() || !id.trim() || queue.has(draft) ||
+              [...queue.values()].some(r => r.id === id)) return
+          const row = Object.freeze({ id, attempt:1, evidence:'notDelivered' as const, intent:'closed' as const,
+            text:draft.text, hasImage:draft.attachments.some(a=>a.kind==='image'), ...(task ? {taskPrompt:false} : {}) })
+          queue.set(draft,row)
+          return row
+        }
+        let retry: {draft?:string; waiting:readonly ChatDraft[]} | undefined
+        const cancel = () => {
+          retry = undefined
+          if (generation === epoch) { forgetInitial(); epoch++ }
+        }
+        const hold = (waiting: readonly ChatDraft[], draft?:string): 'saved' | 'unavailable' | 'unsaved' => {
+          const store = this.deps.sessionState
+          const rows = [...queue.values()]
+          const stopped = () => !!retry && unissued && valid() && sameCard() && this.unissuedRuns.has(record) &&
+            attached() && current() === obj && this.runs.get(record.id) === run && run.chat === chat &&
+            run.record === record && tab.id === record.id && tab.runId === record.id && tab.record === record &&
+            tab.conversation === chat && tab.host === host && tab.origin === origin && origin.project === project &&
+            !origin.bot && !record.origin?.bot && record.origin?.project === project && record.host === host &&
+            !record.sessionId && !chat.sessionId && !tab.sessionId && run.exited && record.status === 'stopped' &&
+            !this.closedRuns.has(record.id) && !chat.deliveries.some(r=>r.handed) &&
+            retry.draft === draft && retry.waiting.length === waiting.length && retry.waiting.every((d,i)=>d === waiting[i])
+          if (!store?.saveBeforeFirst || !(stopped() || same()) || (!rows.length && !first) || waiting.length !== rows.length ||
+              (draft !== undefined && typeof draft !== 'string') ||
+              (!stopped() && chat.deliveries.length && (chat.deliveries.length !== rows.length + (first ? 1 : 0) || waiting.some((d,i)=>!queued(d,rows[i].id)))) ||
+              waiting.some((d,i) => queue.get(d) !== rows[i] || d.text !== rows[i].text ||
+                d.attachments.some(a=>a.kind==='image') !== rows[i].hasImage)) return 'unavailable'
+          if (unissued) {
+            this.holdingInitial.add(record)
+            this.retryInitial.add(record.id)
+            if (retry && retry.draft !== draft) return 'unavailable'
+            retry ??= {draft,waiting:waiting.slice()}
+          }
+          sealed = true
+          if (!store.matchesRun?.(record)) store.flush()
+          // Stopped runs are intentionally absent from snapshots. Only the retained,
+          // still mounted original and the exact frozen input can retry that local write.
+          if (!(stopped() || (same() && store.matchesRun?.(record))) || !store.absentThread?.(owner) ||
+              store.readClosed?.()?.some(r => ('owner' in r ? r.owner.runId : r.runId) === record.id) !== false) return 'unavailable'
+          if (first) rows.unshift({id:first.id, attempt:1, evidence:'notDelivered', intent:'closed', text:first.text, hasImage:false, taskPrompt:true})
+          const status = store.saveBeforeFirst({ owner,
+            unissued: unissued ? true : undefined, revision:1, rows, draft })
+          if (status === 'saved') {
+            this.closedRuns.add(record.id)
+            this.retryInitial.delete(record.id)
+            cancel()
+            if (run.exited) this.releaseRun(record.id)
+          }
+          return status
+        }
+        const ticket = { stage, hold, cancel }
+        if (unissued && !task && project === undefined) {
+          boundInitial = record
+          this.beforeLeave.set(record, () => {
+            if (sealed || queue.size || !interrupted() || !same() || originalQueue()?.ticket !== ticket) return
+            const pane = screen as Partial<Pick<import('../ui/chat/ChatView').ChatView, 'openChatTabs'>>
+            const tabs = pane.openChatTabs?.().filter(t => t.record?.id === record.id || t.conversation === chat)
+            if (tabs?.length !== 1) return
+            const t = tabs[0]
+            if (t.record !== record || t.conversation !== chat || t.host !== host || t.sessionId || t.resuming ||
+                !t.draft || t.draft.attachments.length) return
+            const waiting = chat.queue
+            for (const draft of waiting) {
+              const id = boundDelivery(chat, draft)?.id
+              if (!id || !stage(draft, id)) return
+            }
+            hold(waiting, t.draft.text || undefined)
+          })
+        }
+        return ticket
+      }
+      return { bind }
+    }
+    const begin = (obj:object) => beginFor(obj)
+    const bindTask = (obj:object, task:AiRunRecord) => beginFor(obj,task)?.bind(obj,task)
+    let items = new WeakMap<object, BeforeFirst>()
+    const enumerated = new Set<string>()
+    let picked: {value:BeforeFirst; snapshot:string; generation:object; tab?:object; rows:readonly object[]} | undefined
+    const choices = AiTaskManager.firstChoices.get(app) ?? new Map<string,object>()
+    AiTaskManager.firstChoices.set(app,choices)
+    let invalidate: (()=>void) | undefined
+    const forget = () => {
+      invalidate?.()
+      if (picked && choices.get(picked.value.owner.tabId) === picked.generation) choices.delete(picked.value.owner.tabId)
+      picked = undefined
+    }
+    const currentEntry = (value:BeforeFirst) => {
+      const store = this.deps.sessionState
+      const closed = store?.readClosed?.()
+      return (!value.owner.taskPath || (right() && !!this.cardFile(value.owner))) && !!closed && (!value.targetRun || !closed.some(r=>('owner' in r?r.owner.runId:r.runId) === value.targetRun)) &&
+        store?.absentThread?.(value.owner) === true &&
+        store.readBeforeFirst?.()?.some(e=>JSON.stringify(e)===JSON.stringify(value)) === true
+    }
+    const pending = (scope: {host:string;project?:string}) => {
+      forget()
+      const page = JSON.stringify([scope.host,scope.project])
+      if (enumerated.has(page)) { items = new WeakMap(); enumerated.clear() }
+      enumerated.add(page)
+      const unavailable = () => { items = new WeakMap(); return undefined }
+      if (!attached()) return unavailable()
+      this.retryReceiptCleanup()
+      const entries = this.deps.sessionState?.readBeforeFirst?.()
+      if (!entries) return unavailable()
+      const result = []
+      for (const e of entries) {
+        const o = e.owner
+        if (o.host !== scope.host || o.project !== scope.project || o.surface !== 'right' || o.bot || e.botId || e.botCreatedAt) continue
+        if (!currentEntry(e)) return unavailable()
+        const draftOnly = o.taskPath && !e.rows.some(row => row.taskPrompt === false)
+        if (draftOnly && !e.draft) continue
+        const item = Object.freeze({ tabId:o.tabId, runId:o.runId, revision:e.revision, count:draftOnly ? 0 : e.rows.length })
+        items.set(item,e)
+        result.push(item)
+      }
+      return result
+    }
+    const recover = (item: object): BeforeFirst | undefined => {
+      const chosen = items.get(item)
+      items.delete(item)
+      if (!chosen || !attached() || current() !== undefined || !this.deps.sessionState?.absentThread?.(chosen.owner)) return
+      if (!currentEntry(chosen)) return
+      forget()
+      const generation = {}
+      choices.set(chosen.owner.tabId,generation)
+      picked = {value:chosen,snapshot:JSON.stringify(chosen),generation,rows:chosen.rows.slice()}
+      return chosen
+    }
+    const prepareFirst = (value: BeforeFirst, obj: object, row: BeforeFirst['rows'][number]) => {
+      invalidate?.()
+      const selection = picked
+      const store = this.deps.sessionState
+      const tab = obj as { kind?:string; id?:string; runId?:string; host?:string; recovery?:object }
+      if (!selection || value !== selection.value || selection.snapshot !== JSON.stringify(value) ||
+          !selection.rows.includes(row) || !value.rows.includes(row) || !value.unissued || value.targetRun ||
+          value.owner.sessionId || (!value.owner.taskPath && value.owner.project) || row.hasImage !== false ||
+          (value.owner.taskPath && row.taskPrompt !== false) ||
+          value.rows.some(r => r.evidence !== 'notDelivered') ||
+          !store?.changeBeforeFirst || !store.writeClosed || (selection.tab && selection.tab !== obj)) return
+      const trial = store.isTrialBeforeFirst?.(value) === true
+      const nextAttempt = row.attempt + 1
+      if ((!trial && (value.revision !== 1 || row.attempt !== 1 || row.intent !== 'closed')) ||
+          !Number.isSafeInteger(value.revision + 2) || !Number.isSafeInteger(nextAttempt)) return
+      const {owner} = value
+      const enabled = () => view.host?.settings && getEnabledAiHosts(view.host.settings()).find(h=>h===owner.host)
+      const host = enabled()
+      const folder = this.getSessionHistory()?.folder ?? this.getVaultBasePath()
+      if (!host || !folder || (owner.taskPath && folder !== this.getVaultBasePath())) return
+      let expected = value
+      let active = true
+      let used = false
+      let stop = () => {}
+      type CloseResult = 'saved' | 'unsaved' | 'unavailable'
+      let closeOpening: (() => CloseResult) | undefined
+      const cancel = () => { active = false; closeOpening = undefined; stop() }
+      const cancelBeforeHandoff = (): CloseResult => closeOpening?.() ?? 'unavailable'
+      const selectedHere = () => picked === selection && choices.get(owner.tabId) === selection.generation &&
+        this.deps.sessionState === store && attached() && enabled() === host &&
+        (this.getSessionHistory()?.folder ?? this.getVaultBasePath()) === folder &&
+        current() === obj && tab.recovery === value && tab.host === host && tab.id === owner.runId &&
+        tab.kind === 'chat' && tab.runId === owner.runId && selection.snapshot === JSON.stringify(value) &&
+        value.rows.includes(row) && !this.isLeaving
+      const owns = () => active &&= selectedHere() && currentEntry(expected) &&
+        (!trial || (right() && store.isTrialBeforeFirst?.(expected) === true))
+      if (!owns()) return
+      selection.tab = obj
+      invalidate = cancel
+      const send = async () => {
+        if (used || !owns()) return
+        used = true
+        const reserved:BeforeFirst = {...value,revision:value.revision + 1,rows:value.rows.map(r=>r === row ?
+          {...r,attempt:nextAttempt,evidence:'unknown',intent:'unverified'} : r)}
+        if (!store.changeBeforeFirst?.(value,reserved)) { cancel(); return }
+        expected = reserved
+        if (!owns()) return
+        // Start a blank conversation for this note, without replaying the
+        // card action, timer, automatic prompt or project instructions.
+        const record = owner.taskPath ? this.launchChatSession({host,cwd:folder,name:''}, {
+          args:defaultChatSessionArgs(host),prompt:'',origin:{task:owner.taskPath,project:owner.project},
+        }) : await this.startAgentSession({host,cwd:folder,name:'',prompt:'',extraArgs:defaultChatSessionArgs(host)})
+        const run = this.runs.get(record.id)
+        const target = run?.chat
+        if (!run || !target || run.record !== record || run.resumedChat) return
+        const currentRun = (stopping = false) => this.runs.get(record.id) === run && run.chat === target && run.record === record &&
+          !run.exited && record.status === (stopping ? 'stopping' : 'running') && target.host === host && record.host === host &&
+          record.origin?.bot === undefined && !record.taskPath && record.origin?.project === owner.project && record.origin?.task === owner.taskPath &&
+          (!owner.taskPath || (right() && !!this.cardFile(owner)))
+        if (!owns() || !currentRun()) return
+        if (target.phase.kind === 'opening') await new Promise<void>(resolve => {
+          const off = target.onChange(()=>{ if (target.phase.kind !== 'opening' || !owns()) stop() })
+          stop = () => { off(); resolve() }
+          if (!trial) return
+          const generation = target['generation']
+          const sameOpening = () => invalidate === cancel && selectedHere() && right() && currentRun() &&
+            expected === reserved && target['generation'] === generation && !record.taskId &&
+            run.cwd === folder && record.cwd === folder && target['deps'].cwd === folder &&
+            !target.deliveries.length && !target.queue.length
+          let cancelled: BeforeFirst | undefined
+          let attempted = false
+          let writing = false
+          closeOpening = () => {
+            if (writing) return 'unavailable'
+            if (!sameOpening()) { cancel(); return 'unavailable' }
+            if (!cancelled) {
+              if (!active || target.phase.kind !== 'opening' || target.sessionId || record.sessionId) return 'unavailable'
+              // Revoke before any storage access. A late session can no longer pass owns().
+              active = false
+              stop()
+              cancelled = { ...reserved, revision: reserved.revision + 1, rows: reserved.rows.map(r =>
+                r.id === row.id ? { ...r, evidence: 'notDelivered', intent: 'cancelled' } : r) }
+            }
+            writing = true
+            try {
+              // A failed readback can leave the exact cancellation already on disk.
+              if (!attempted || !store.isTrialBeforeFirst?.(cancelled)) {
+                const entries = store.readBeforeFirst?.()
+                if (!entries) return 'unsaved'
+                if (!entries.some(e => JSON.stringify(e) === JSON.stringify(reserved))) {
+                  cancel()
+                  return 'unavailable'
+                }
+                if (!currentEntry(reserved) || !store.isTrialBeforeFirst?.(reserved)) return 'unsaved'
+                if (!sameOpening()) { cancel(); return 'unavailable' }
+                attempted = true
+                if (!store.changeBeforeFirst?.(reserved, cancelled)) return 'unsaved'
+              }
+              if (!currentEntry(cancelled) || !store.isTrialBeforeFirst?.(cancelled)) return 'unsaved'
+              if (!sameOpening()) { cancel(); return 'unavailable' }
+              closeOpening = undefined
+              return 'saved'
+            } finally {
+              writing = false
+            }
+          }
+        })
+        if (active) closeOpening = undefined
+        const session = target.sessionId
+        if (!session || target.phase.kind !== 'idle' || !currentRun() || !owns() ||
+            this.deps.chatThreads?.find(host,session) || !store.absentThread?.({...owner,sessionId:session})) return
+        const linked:BeforeFirst = {...reserved,revision:reserved.revision + 1,targetRun:record.id}
+        if (!store.changeBeforeFirst?.(reserved,linked)) return
+        expected = linked
+        const check = () => owns() && currentRun() && target.sessionId === session && record.sessionId === session &&
+          !this.deps.chatThreads?.find(host,session)
+        const choice = target.prepareFirstDelivery({id:row.id,text:row.text,attempt:row.attempt,evidence:'notDelivered',hasImage:false},check)
+        if (!choice || !check()) return
+        // The reservation survives a failed cleanup. Never re-offer it from the live run.
+        this.holdingInitial.add(record)
+        const off = target.onChange(()=>{
+          if (this.disposed || this.isLeaving) { off(); return }
+          const ended = target.phase.kind === 'ended'
+          const deliveries = identified(target)
+          const attempt = deliveries?.find(r => r.id === row.id && r.attempt === nextAttempt && r.handed)
+          if (!ended && attempt?.evidence !== 'received') return
+          off()
+          // stopRun ends this exact conversation synchronously, before releasing
+          // the run. Preserve the uncertain attempt for an explicit duplicate check.
+          if (!attempt || (ended && (owner.taskPath || owner.project || owner.bot || record.taskId ||
+              deliveries?.length !== 1 || attempt.evidence !== 'unknown' || attempt.text !== row.text ||
+              attempt.images || target.queue.length || !this.holdingInitial.has(record)))) return
+          const next = { ...this.ownerOf(run), taskPath:owner.taskPath, taskId:owner.taskId }
+          if (!currentRun(ended) || !currentEntry(linked) || target.sessionId !== session ||
+              next.sessionId !== session || !this.original(next) || this.liveRunOf(record.id) !== record) return
+          const rows = ended ? linked.rows.map(r => r.id === row.id ? { ...r, intent:'stopped' as const } : r)
+            : linked.rows.filter(r=>r.id !== row.id)
+          const thread = this.deps.chatThreads?.find(host, session)
+          let transferred = false
+          this.cleanReceipt(record.id, () => {
+            if (!currentRun(ended) || target.sessionId !== session || !this.original(next) ||
+                this.liveRunOf(record.id) !== record || this.deps.chatThreads?.find(host, session) !== thread ||
+                !identified(target)?.includes(attempt)) return
+            const entries = store.readBeforeFirst?.()
+            if (!entries || !store.absentThread?.(owner)) return false
+            if (!entries.some(e => JSON.stringify(e) === JSON.stringify(linked))) return
+            // The first write is idempotent only for the exact original transfer.
+            if (rows.length || linked.draft) {
+              const value = {owner:next,rows,revision:1,draft:linked.draft,place:this.creationPlace(next,run,this.cardFile(owner))}
+              if (ended && (value.place?.cwd !== folder || thread?.startedAt !== record.startedAt ||
+                  entries.filter(e => e.targetRun === record.id).length !== 1)) return
+              const closed = store.readClosed?.()
+              if (!closed) return false
+              const prior = closed.find(e => ('owner' in e ? e.owner.runId : e.runId) === record.id)
+              if (prior || transferred) {
+                if (JSON.stringify(prior) !== JSON.stringify(value)) return
+              } else if (store.writeClosed?.(value) !== 'saved') return false
+              transferred = true
+            }
+            if (!store.changeBeforeFirst?.(linked)) return false
+            this.holdingInitial.delete(record)
+          })
+        })
+        stop = () => choice.cancel()
+        await choice.send()
+        if (!target.deliveries.some(r=>r.id===row.id && r.attempt===nextAttempt)) off()
+      }
+      return {cancel,send,cancelBeforeHandoff}
+    }
+
+    // A draft is edited in the original copy, never in the separate draft store.
+    const opened = new WeakSet<object>()
+    const openRecoveryDraft = async (item: Recovery, tab: object, record: AiRunRecord, owns: () => boolean) => {
+      const { runId } = item.owner
+      const active = this.selected.get(runId)
+      const run = this.runs.get(record.id)
+      const target = run?.chat
+      const saved = this.currentRows()?.find(r => r.owner.runId === runId)
+      if (!active || active.tab !== tab || active.record !== record || opened.has(active) ||
+          !target || !run.resumedChat || !saved?.draft || !saved.place ||
+          JSON.stringify(item) !== JSON.stringify(saved)) return
+      const storage = view.host?.app
+      const thread = this.deps.chatThreads?.find(saved.owner.host, saved.owner.sessionId)
+      if (!storage || !thread || thread.id !== runId) return
+      const { folder, cwd } = saved.place
+      let expected = saved
+      let valid = true
+      let busy = false
+      const cancel = () => { valid = false }
+      const selected = () => {
+        try {
+          valid = valid && attached() && current() === tab && this.shownBy.get(tab) === screen &&
+            this.selected.get(runId) === active && active.valid() && owns() && run.chat === target &&
+            this.getVaultBasePath() === folder && run.cwd === cwd && record.cwd === cwd && target['deps'].cwd === cwd &&
+            target['client']?.currentSessionId === saved.owner.sessionId && !this.pendingClose.has(runId) &&
+            !this.receiptCleanup.has(runId) && recoveryDraftSlotsEmpty(storage, thread, record.id)
+        } catch { cancel() }
+        return valid
+      }
+      const currentVersion = () => {
+        valid = selected() && this.currentRows()?.some(r => JSON.stringify(r) === JSON.stringify(expected)) === true
+        return valid
+      }
+      if (!currentVersion() || !await this.checkRecoveryTarget(expected) || !currentVersion() || opened.has(active)) return
+      opened.add(active)
+      const read = () => currentVersion() ? expected.draft : undefined
+      const save = async (text: string) => {
+        if (busy || !text.trim() || !currentVersion()) return false
+        busy = true
+        try {
+          if (!await this.checkRecoveryTarget(expected) || !currentVersion()) return false
+          if (text === expected.draft) return true
+          const next = { ...expected, revision: expected.revision + 1, draft: text }
+          if (this.deps.sessionState?.writeClosed?.(next) !== 'saved') return false
+          expected = next
+          return currentVersion()
+        } finally { busy = false }
+      }
+      const send = async (text: string, confirmedTextOnly = false) => {
+        if (busy || !text.trim() || !currentVersion() ||
+            (expected.draftHadAttachments !== false && confirmedTextOnly !== true)) return false
+        busy = true
+        try {
+          const id = window.crypto.randomUUID()
+          const row: Recovery['rows'][number] = { id, text, attempt: 1, hasImage: false, intent: 'closed',
+            evidence: 'notDelivered', ...(expected.owner.taskPath ? {taskPrompt: false} : {}) }
+          const choice = this.prepareRecovery(runId, expected.revision, id, 1, undefined, { row, saved: expected, selected })
+          if (!choice?.send) return false
+          await choice.send()
+          return target.deliveries.some(d => d.id === id && d.attempt === 2 && d.handed)
+        } finally { cancel() }
+      }
+      return { read, save, send, cancel }
+    }
+
+    return { select, begin, bindTask, pending, recover, prepareFirst, openRecoveryDraft, release: () => { forgetInitial(); forget(); epoch++; items = new WeakMap(); release() },
+      dispose: () => { forgetInitial(); forget(); lifetime.retired = true; release() } }
+
+  }
+
+  draftGrant(tab: object, grant: object): object | undefined {
+    for (const active of this.selected.values()) {
+      if (active.grant !== grant || active.tab !== tab) continue
+      try {
+        if (active.valid()) return active.generation
+      } catch { /* An unreadable owner is not a grant. */ }
+      active.revoke()
+      return
+    }
+    return
+  }
+
+  private static readonly busyThreads = new Map<string, Set<ChatConversation>>()
+  private readonly restoredThreads = new WeakMap<InternalRun, ChatThread>()
+  private readonly resumedOrigins = new WeakMap<ChatConversation, {
+    thread: ChatThread; owner: Owner; retry?: { input: Owner; showing(): boolean }
+  }>()
+  private readonly pendingClose = new Map<string, Recovery>()
+  private readonly closedRuns = new Set<string>()
+  private readonly sources = new Map<string, { chat: ChatConversation; thread?: ChatThread }>()
+  private readonly proofs = new WeakMap<AiStreamEvent, Receipt>()
+  private readonly owners = new WeakMap<InternalRun, Owner>()
+  private cancelChoice?: () => void
+
+  private ownerOf(run: InternalRun): Owner {
+    const { id, host, origin, sessionId, taskPath, taskId } = run.record
+    return { runId: id, tabId: id, host, surface: origin?.bot ? 'bot' : 'right',
+      project: origin?.project, bot: origin?.bot, taskPath: taskPath || undefined, taskId, sessionId }
+  }
+
+  // The task index may finish after the manager starts. A deferred lookup
+  // must still prove the original file, even if a copy has the same task id.
+  private readonly deferredCards = new Map<string, ChatThread>()
+
+  private original(owner: Owner, closed = false): boolean {
+    if (owner.surface !== 'right' || owner.bot !== undefined) return false
+    const deferred = this.deferredCards.get(owner.runId)
+    if (deferred && (!owner.taskPath || this.deps.chatThreads?.find(owner.host, owner.sessionId) !== deferred)) return false
+    if (owner.taskPath) {
+      const file = this.deps.app.vault.getAbstractFileByPath?.(owner.taskPath)
+      if (!(file instanceof TFile) || !owner.taskId || this.readTaskId(file) !== owner.taskId) return false
+      const meta = this.deps.app.metadataCache.getFileCache(file)?.frontmatter
+      // A ready index can also point to a replacement with identical metadata.
+      if (deferred || closed) {
+        const card = deferred ?? this.deps.chatThreads?.find(owner.host, owner.sessionId)
+        if (!card) return false
+        const place = this.recoveryFolders.get(card)
+        const config = readAiTaskConfig(meta)
+        if (!place || place.folder !== this.getVaultBasePath() || file.path !== owner.taskPath ||
+            config?.host !== owner.host || this.resolveCwd(config.cwd) !== place.cwd ||
+            this.deps.isWorkingFolderAllowed?.({cwd:place.cwd,cwdIsVault:place.cwd === place.folder,trust:false}) === false ||
+            this.isHeldByAnotherNote({taskPath:owner.taskPath,taskId:owner.taskId}) ||
+            AiTaskManager.cardOwners.get(file)?.get(owner.runId) !== this.issuedCardKey(owner, card, place)) return false
+        const sameId = this.deps.app.vault.getMarkdownFiles?.().filter(f => this.readTaskId(f) === owner.taskId)
+        if (sameId?.length !== 1 || sameId[0] !== file) return false
+      }
+      const origin = this.chatOriginOf(file, meta)
+      if (origin.project !== owner.project || origin.bot !== owner.bot) return false
+    }
+    if (!owner.sessionId) return !owner.taskPath
+    const thread = this.deps.chatThreads?.find(owner.host, owner.sessionId)
+    if (this.deps.chatThreads && (!thread || thread.id !== owner.runId || thread.project !== owner.project ||
+        thread.task !== owner.taskPath || thread.bot !== owner.bot)) return false
+    return this.deps.sessionState?.matchesThread?.(owner) === true
+  }
+
+  private capture(run: InternalRun, intent: 'stopped' | 'closed'): void {
+    if (!run.chat || run.resumedChat || run.exited || this.closedRuns.has(run.record.id) || this.pendingClose.has(run.record.id)) return
+    this.prepareChatClose(this.ownerOf(run), undefined, intent)
+  }
+
+  prepareChatClose(input: Owner, draft?: string, detail?: boolean | 'stopped' | 'closed'): 'saved' | 'unsaved' | 'unavailable' {
+    const intent = detail === 'stopped' ? 'stopped' : 'closed'
+    const draftHadAttachments = draft && typeof detail === 'boolean' ? detail : undefined
+    const { runId } = input
+    const run = this.runs.get(runId)
+    const chat = run?.chat
+    const store = this.deps.sessionState
+    if (this.disposed || !store?.writeClosed || this.closedRuns.has(runId) || !run || !chat || this.holdingInitial.has(run.record)) return 'unavailable'
+    // Before issuance only the original ticket may hold the queue and draft.
+    if (!run.record.sessionId || chat.sessionId !== run.record.sessionId) return 'unavailable'
+    const pending = this.pendingClose.get(runId)
+    const origin = this.resumedOrigins.get(chat)
+    const owner = origin?.owner ?? this.ownerOf(run)
+    const sameRun = () => origin ? run.record.id === runId && run.record.host === owner.host &&
+      run.record.sessionId === owner.sessionId && chat.sessionId === owner.sessionId && chat.host === owner.host &&
+      !run.record.origin && !run.record.taskPath && !run.record.taskId && !origin.thread.goal &&
+      this.deps.chatThreads?.find(owner.host, owner.sessionId) === origin.thread &&
+      origin.thread.host === owner.host && origin.thread.sessionId === owner.sessionId :
+      JSON.stringify(this.ownerOf(run)) === JSON.stringify(owner)
+    if (run.resumedChat) {
+      // A grant identifies the live tab. Only the exact original thread owns the saved copy.
+      if (!origin || this.isLeaving || !sameRun() || input.surface !== 'right' || input.host !== owner.host ||
+          input.project !== owner.project || input.sessionId !== owner.sessionId || input.taskPath !== undefined ||
+          input.taskId !== undefined || input.bot !== undefined || !input.tabId ||
+          store.readClosed?.()?.some(e => ('owner' in e ? e.owner.runId : e.runId) === owner.runId) !== false ||
+          store.readBeforeFirst?.()?.some(e => e.owner.runId === owner.runId || e.targetRun === owner.runId) !== false)
+        return 'unavailable'
+      if (pending) {
+        if (!run.exited || origin.retry?.input !== input || !origin.retry.showing() ||
+            this.liveRunOf(owner.runId)) return 'unavailable'
+      } else {
+        const selected = this.selected.get(owner.runId)
+        if (!selected || selected.record !== run.record || (selected.tab as {id?: string}).id !== input.tabId ||
+            this.draftGrant(selected.tab, selected.grant) !== selected.generation) return 'unavailable'
+        const { tabId } = input
+        origin.retry = { input, showing: () => input.tabId === tabId && selected.showing() }
+      }
+    }
+    if (pending && run.exited && run.record.status === 'stopped') {
+      if (draft !== pending.draft || draftHadAttachments !== pending.draftHadAttachments || !this.original(owner, true) || chat.host !== owner.host ||
+          (!origin && Object.entries(owner).some(([k,v]) => input[k as keyof Owner] !== v)) ||
+          JSON.stringify(pending.owner) !== JSON.stringify(owner)) return 'unavailable'
+      const result = store.writeClosed(pending)
+      if (result === 'saved') {
+        this.closedRuns.add(runId)
+        this.pendingClose.delete(runId)
+        this.sources.set(owner.runId, { chat, thread: this.deps.chatThreads?.find(owner.host, owner.sessionId) })
+        this.notifyPersisted(run)
+      }
+      return result
+    }
+    if (run.exited ||
+        run.record.mode !== 'chat' || (!origin && !run.record.origin) || run.record.status !== 'running' ||
+        (draft !== undefined && typeof draft !== 'string')) return 'unavailable'
+    if ((!origin && Object.entries(owner).some(([key, value]) => input[key as keyof Owner] !== value)) ||
+        chat.host !== owner.host || chat.sessionId !== owner.sessionId || !this.original(owner) ||
+        (owner.sessionId && this.liveRunOf(owner.runId) !== run.record)) return 'unavailable'
+    const deliveries = identified(chat)
+    if (!deliveries) return 'unavailable'
+    const rows: Recovery['rows'][number][] = deliveries.flatMap(r => {
+      if (r.evidence === 'received' && r.handed) return []
+      // A rejected steer returns the exact message to the queue. An outstanding
+      // steer, a warning or a different attempt cannot establish non-delivery.
+      const refused = r.handed && (r.evidence === 'notDelivered' || r.evidence === 'queued') &&
+        chat.queue.some(draft => !draft.deliveryWarning && bound(chat, draft) === r)
+      const evidence = r.evidence === 'received' || (r.handed && r.evidence !== 'authRefused' && !refused)
+        ? 'unknown' as const : r.evidence
+      // The first conversation owns the symbol even after a queue transfer.
+      const source = chat['messages'].get(r.message)?.origin ? chat.transferredFrom(r) : chat
+      const mark = owner.taskPath && source ? {taskPrompt: source.isTaskPrompt(r.message)} : {}
+      return [{ id: r.id, attempt: r.attempt, text: r.text, hasImage: r.images > 0, ...mark, evidence, intent: r.intent === 'active' ? intent : r.intent }]
+    })
+    if (!rows.length && !draft) return 'unavailable'
+    const value = { owner, revision: 1, rows, draft, draftHadAttachments, place: this.creationPlace(owner, run) }
+    if (pending && JSON.stringify(pending) !== JSON.stringify(value)) return 'unavailable'
+    this.pendingClose.set(runId, value)
+    const result = store.writeClosed(value)
+    if (result === 'saved') {
+      this.closedRuns.add(runId)
+      this.pendingClose.delete(runId)
+      this.sources.set(owner.runId, { chat, thread: this.deps.chatThreads?.find(owner.host, owner.sessionId) })
+      // A reply can arrive after the snapshot but before the original turn stops.
+      if (rows.some(r => r.evidence === 'unknown')) {
+        const off = chat.onChange(() => {
+          if (chat.phase.kind === 'ended') off()
+          const delivered = identified(chat)?.filter(r => r.handed && r.evidence === 'received')
+          const rest = rows.filter(r => !delivered?.some(d => d.id === r.id && d.attempt === r.attempt &&
+            d.text === r.text && r.hasImage === (d.images > 0)))
+          if (rest.length === rows.length) return
+          off()
+          this.cleanReceipt(owner.runId, () => {
+            if (this.disposed || this.sources.get(owner.runId)?.chat !== chat || chat.sessionId !== owner.sessionId ||
+                !this.original(owner, true) || !sameRun()) return
+            const saved = store.readClosed?.()
+            if (!saved) return false
+            if (!saved.some(e => JSON.stringify(e) === JSON.stringify(value))) return
+            const next = rest.length || draft ? { ...value, rows: rest, revision: 2 } : { runId: owner.runId, revision: 2 }
+            if (store.writeClosed?.(next) !== 'saved') return false
+          })
+        })
+      }
+    }
+    return result
+  }
+
+  // A stopped run leaves the run list. Keep its creation facts on the original
+  // thread, never on a continuation that merely has the same session id.
+  private readonly recoveryFolders = new WeakMap<ChatThread, {
+    id: string; host: AiTaskHost; session: string; folder: string; cwd: string; taskId?: string; path?: string
+  }>()
+
+  private rememberRecoveryFolder(thread: ChatThread, record: AiRunRecord): void {
+    const folder = this.getVaultBasePath()
+    if (!folder || !record.cwd || record.mode !== 'chat' || thread.id !== record.id ||
+        thread.host !== record.host || thread.sessionId !== record.sessionId ||
+        // Interrupted snapshots retain the task and cwd, but not record.origin.
+        // original() checks the persisted owner and thread project on each read.
+        (record.origin && thread.project !== record.origin.project) ||
+        thread.task !== (record.taskPath || record.origin?.task) ||
+        thread.bot || thread.goal) return
+    this.recoveryFolders.set(thread, { id: record.id, host: record.host, session: record.sessionId,
+      folder, cwd: record.cwd, taskId: record.taskId })
+  }
+
+  private issuedCardKey(owner: Owner, thread: ChatThread, place: {folder: string; cwd: string}): string {
+    return JSON.stringify([owner.runId, owner.tabId, owner.host, owner.sessionId, owner.taskPath, owner.taskId,
+      owner.project, thread.startedAt, place.folder, place.cwd])
+  }
+
+  private creationPlace(owner: Owner, run: InternalRun, file = this.cardFiles.get(run.record)): Recovery['place'] {
+    const thread = this.deps.chatThreads?.find(owner.host, owner.sessionId)
+    const origin = thread && this.recoveryFolders.get(thread)
+    if (!origin || origin.id !== owner.runId || origin.host !== owner.host || origin.session !== owner.sessionId ||
+        origin.folder !== this.getVaultBasePath() || origin.cwd !== run.cwd || run.record.cwd !== run.cwd ||
+        run.chat?.['deps'].cwd !== run.cwd || (origin.taskId && origin.taskId !== owner.taskId)) return
+    if (file && owner.taskPath && owner.taskId && file.path === owner.taskPath &&
+        this.deps.app.vault.getAbstractFileByPath?.(file.path) === file && thread?.startedAt === run.record.startedAt) {
+      const cards = AiTaskManager.cardOwners.get(file) ?? new Map<string, string>()
+      cards.set(owner.runId, this.issuedCardKey(owner, thread, origin))
+      AiTaskManager.cardOwners.set(file, cards)
+    }
+    return { folder: origin.folder, cwd: origin.cwd }
+  }
+
+  // prepareFirst opens a blank chat. Its snapshot drops origin, but the
+  // transferred card still has its marked original and the exact thread.
+  private interruptedCard(entry: Recovery, thread: ChatThread, snapshot: AiRunSessionSnapshot): boolean {
+    const { owner, place, rows } = entry
+    const { record } = snapshot
+    const init = record.events.filter(e => e.kind === 'init')
+    return record.mode === 'chat' && (wasActiveBeforeRestore(record.status) || record.status === 'interrupted') &&
+      !snapshot.receiptOwner && !record.viewClosed && !record.origin && record.taskPath === '' && !record.taskId &&
+      record.host === owner.host && record.sessionId === owner.sessionId && record.startedAt === thread.startedAt &&
+      init.length === 1 && init[0].sessionId === owner.sessionId && !!place && record.cwd === place.cwd &&
+      place.cwd === place.folder && !!owner.taskPath && !!owner.taskId && owner.tabId === record.id &&
+      owner.surface === 'right' && !owner.bot && owner.taskPath === thread.task && owner.project === thread.project &&
+      rows.filter(row => row.taskPrompt === true).length === 1 && this.deps.sessionState?.matchesThread?.(owner) === true
+  }
+
+  // Only at startup, bind a stopped owner's saved evidence to the actual thread.
+  // A surviving snapshot has its own independent proof and must agree.
+  private restoreClosedPlaces(snapshots: AiRunSessionSnapshot[]): void {
+    for (const entry of this.deps.sessionState?.readClosed?.() ?? []) {
+      if (!('owner' in entry) || !entry.place?.cwd || entry.place.folder !== this.getVaultBasePath()) continue
+      const { owner, place } = entry
+      const thread = this.deps.chatThreads?.find(owner.host, owner.sessionId)
+      if (!owner.sessionId || !thread || thread.goal || thread.bot || thread.id !== owner.runId) continue
+      const matching = snapshots.filter(s => s.record.id === thread.id)
+      // currentRows checks the live task and project via original() on every access.
+      if (matching.length) {
+        if (matching.length !== 1 || !this.interruptedCard(entry, thread, matching[0])) continue
+      } else if (!this.original(owner)) {
+        if (!owner.taskPath || !owner.taskId || owner.tabId !== owner.runId || owner.surface !== 'right' ||
+            owner.bot || thread.task !== owner.taskPath || thread.project !== owner.project ||
+            !this.deps.sessionState?.matchesThread?.(owner)) continue
+        this.deferredCards.set(owner.runId, thread)
+      }
+      this.recoveryFolders.set(thread, { id: thread.id, host: thread.host, session: thread.sessionId,
+        folder: place.folder, cwd: place.cwd, taskId: owner.taskId })
+    }
+  }
+
+  // Listing all recoveries also cancels a pending choice. A read-back must not.
+  async checkRecoveryTarget(item: Recovery): Promise<AgentSessionListItem | undefined> {
+    try {
+      const { host, sessionId, runId, tabId } = item.owner
+      const thread = this.deps.chatThreads?.find(host, sessionId)
+      const origin = thread && this.recoveryFolders.get(thread)
+      const history = this.deps.sessionHistory
+      if (!origin || !thread || !history || item.place?.folder !== origin.folder || item.place.cwd !== origin.cwd ||
+          origin.id !== runId || tabId !== runId ||
+          origin.host !== host || origin.session !== sessionId ||
+          (origin.taskId && origin.taskId !== item.owner.taskId)) return
+      const snapshot = JSON.stringify(item)
+      const current = () => {
+        const source = this.sources.get(runId)
+        return !this.disposed && !this.isLeaving && history === this.deps.sessionHistory &&
+          this.getVaultBasePath() === origin.folder && this.deps.chatThreads?.find(host, sessionId) === thread &&
+          thread.host === host && thread.sessionId === sessionId && this.recoveryFolders.get(thread) === origin &&
+          (!source || (source.thread === thread && source.chat['deps'].cwd === origin.cwd)) &&
+          snapshot === JSON.stringify(item) && this.currentRows()?.some(r => JSON.stringify(r) === snapshot)
+      }
+      if (!current()) return
+      await history.refresh()
+      const only = new Set([sessionArchiveKey(host, sessionId)])
+      const { items } = await history.page({ folder: origin.folder, only, limit: 2 })
+      const [found] = items
+      if (items.length !== 1 || found.host !== host || found.id !== sessionId || !found.path ||
+          found.cwd !== origin.cwd || found.archived || !await history.canResume(found) || !current() ||
+          (origin.path !== undefined && origin.path !== found.path)) return
+      origin.path = found.path
+      return found
+    } catch { return }
+  }
+
+  private currentRows(): Recovery[] | undefined {
+    const entries = this.deps.sessionState?.readClosed?.()
+    if (!entries) return
+    for (const entry of entries) {
+      if ('owner' in entry) continue
+      this.pendingClose.delete(entry.runId)
+      this.sources.delete(entry.runId)
+      this.closedRuns.add(entry.runId)
+    }
+    return entries.flatMap(entry => {
+      if (!('owner' in entry)) return []
+      const { owner } = entry
+      // A failed read-back or source cleanup can leave both copies. Neither
+      // can grant access to the interrupted transfer until the source is gone.
+      if (entry.rows.some(r => r.attempt === 2 && r.intent === 'stopped' && r.evidence === 'unknown') &&
+          this.deps.sessionState?.readBeforeFirst?.()?.some(e => e.targetRun === owner.runId) !== false) return []
+      return this.original(owner, true) ? [entry] : []
+    })
+  }
+
+  // Only failed local writes are retried. No consent or send operation is retained.
+  private readonly receiptCleanup = new Map<string, () => false | void>()
+
+  private cleanReceipt(runId: string, clean: () => false | void): void {
+    if (clean() === false) this.receiptCleanup.set(runId, clean)
+    else this.receiptCleanup.delete(runId)
+  }
+
+  private retryReceiptCleanup(): void {
+    if (this.disposed || this.isLeaving) return
+    for (const [id, clean] of this.receiptCleanup) this.cleanReceipt(id, clean)
+    // After restart the receipt is gone. Only a completed transfer with the
+    // original remaining message IDs, attempts and draft proves redundancy.
+    const store = this.deps.sessionState
+    const before = store?.readBeforeFirst?.()
+    if (!before || !store) return
+    for (const source of before) {
+      const id = source.targetRun
+      if (!id || this.receiptCleanup.has(id) || before.filter(e => e.targetRun === id).length !== 1) continue
+      const moved = store.readClosed?.()?.find(e => 'owner' in e && e.owner.runId === id)
+      if (!moved || !('owner' in moved) || moved.revision !== 1 || !moved.rows.length ||
+          moved.draft !== source.draft || !store.absentThread?.(source.owner)) continue
+      const { owner } = moved
+      if (!owner.sessionId || owner.taskPath || owner.project || owner.host !== source.owner.host ||
+          owner.bot || source.owner.bot || source.owner.project || !this.original(owner)) continue
+      const remaining = source.rows.filter(r => r.intent !== 'unverified')
+      if (JSON.stringify(remaining) !== JSON.stringify(moved.rows)) continue
+      if (store.changeBeforeFirst?.(source)) {
+        const run = this.runs.get(id)
+        if (run) this.holdingInitial.delete(run.record)
+      }
+    }
+  }
+
+  chatRecoveries(): readonly Recovery[] {
+    this.cancelChoice?.()
+    this.retryReceiptCleanup()
+    const rows = this.currentRows()
+    if (!rows) throw new Error('Cannot read saved chat recoveries')
+    return rows
+  }
+
+  chatRecovery(runId: string): Recovery | undefined {
+    const stored = this.chatRecoveries().find(r => r.owner.runId === runId)
+    const pending = this.pendingClose.get(runId)
+    return stored ?? (pending && this.original(pending.owner, true) ? JSON.parse(JSON.stringify(pending)) as Recovery : undefined)
+  }
+
+  discardChatRecovery(runId: string, revision: number): boolean {
+    this.cancelChoice?.()
+    this.retryReceiptCleanup()
+    const before = this.deps.sessionState?.readBeforeFirst?.()
+    if (this.disposed || this.isLeaving || this.pendingClose.has(runId) || AiTaskManager.busyThreads.has(runId) ||
+        (this.deps.sessionState?.readBeforeFirst && (!before || before.some(e => e.targetRun === runId))) ||
+        !this.currentRows()?.some(r => r.owner.runId === runId && r.revision === revision)) return false
+    const deleted = this.deps.sessionState?.writeClosed?.({ runId, revision: revision + 1 }) === 'saved'
+    if (deleted) {
+      this.receiptCleanup.delete(runId)
+      this.sources.delete(runId)
+      this.selected.get(runId)?.revoke()
+    }
+    return deleted
+  }
+
+  // Only a genuinely unsaved live queue can use the ordinary send path.
+  prepareTransferredResend(target: ChatConversation, view: ChatConversation['deliveries'][number], owns: () => boolean):
+    ReturnType<ChatConversation['prepareResend']> | null {
+    const from = target.transferredFrom(view)
+    if (!from || from.isTaskPrompt(view.message) || !owns() || this.disposed || this.isLeaving || view.evidence === 'received' ||
+        !target.queue.some(draft => bound(target, draft) === view)) return
+    const thread = this.deps.chatThreads?.find(target.host, target.sessionId)
+    if (!thread) return
+    const runId = thread.id
+    // Finish an earlier acknowledged row before advancing this copy's revision.
+    const clean = this.receiptCleanup.get(runId)
+    if (clean) this.cleanReceipt(runId, clean)
+    const entries = this.deps.sessionState?.readClosed?.()
+    const before = this.deps.sessionState?.readBeforeFirst?.()
+    if (!entries || !before || this.receiptCleanup.has(runId) || this.pendingClose.has(runId) ||
+        before.some(e => e.targetRun === runId || e.rows.some(r => r.id === view.id))) return
+    const source = this.sources.get(runId)
+    const saved = entries.find(e => ('owner' in e ? e.owner.runId : e.runId) === runId)
+    if (saved && !('owner' in saved)) return
+    if (source?.chat !== from) {
+      // A later continuation may have added its own unsaved messages.
+      if ((saved || source || this.closedRuns.has(runId)) && this.resumedOrigins.get(from)?.thread !== thread) return
+      if ([...this.sources.values()].some(s => s.chat === from) ||
+          [...this.pendingClose.values()].some(r => r.rows.some(row => row.id === view.id)) ||
+          entries.some(e => 'owner' in e && e.rows.some(row => row.id === view.id))) return
+      return null
+    }
+    if (!saved || source.thread !== thread) return
+    return this.prepareRecovery(runId, saved.revision, view.id, view.attempt, { target, view, owns, saved })
+  }
+
+  prepareChatRecoveryResend(runId: string, revision: number, id: string, attempt: number):
+    ReturnType<ChatConversation['prepareResend']> {
+    return this.prepareRecovery(runId, revision, id, attempt)
+  }
+
+  private prepareRecovery(runId: string, revision: number, id: string, attempt: number,
+    moved?: { target: ChatConversation; view: ChatConversation['deliveries'][number]; owns(): boolean; saved: Recovery },
+    edit?: { row: Recovery['rows'][number]; saved: Recovery; selected(): boolean }):
+    ReturnType<ChatConversation['prepareResend']> {
+    this.cancelChoice?.()
+    const source = this.sources.get(runId)
+    const recovery = this.currentRows()?.find(r => r.owner.runId === runId && r.revision === revision)
+    if (edit && (moved || JSON.stringify(edit.saved) !== JSON.stringify(recovery) || recovery?.rows.some(r => r.id === id))) return
+    const stored = edit?.row ?? recovery?.rows.find(r => r.id === id && r.attempt === attempt)
+    if (!recovery || !stored || stored.intent === 'unverified' || this.pendingClose.has(runId) || this.receiptCleanup.has(runId)) return
+    const { owner } = recovery
+    if (owner.taskPath && stored.taskPrompt !== false) return
+    const thread = this.deps.chatThreads?.find(owner.host, owner.sessionId)
+    if (!owner.sessionId || !thread || (source && source.thread !== thread)) return
+    const holding = edit ? undefined : moved?.target ?? source?.chat
+    const row = holding && identified(holding)?.find(r => r.id === id && r.attempt === attempt)
+    if (moved && (!source || row !== moved.view || JSON.stringify(moved.saved) !== JSON.stringify(recovery) ||
+        moved.target.transferredFrom(row) !== source.chat || stored.text !== row.text ||
+        stored.hasImage !== (row.images > 0))) return
+    if (source && !edit && (!row || row.evidence === 'received' || row.evidence === 'queued' ||
+        (stored.evidence !== row.evidence && !(stored.evidence === 'queued' && row.evidence === 'notDelivered')))) return
+    const destination = () => [...this.runs.values()].filter(r => !r.exited && r.chat &&
+      r.record.status === 'running' && r.record.host === owner.host && r.chat.host === owner.host &&
+      r.record.sessionId === owner.sessionId && r.chat.sessionId === owner.sessionId)
+    const [run, other] = destination()
+    const target = run?.chat
+    if (!target || other || (moved && target !== moved.target) || (target !== source?.chat && (!run.resumedChat || run.record.origin?.bot !== owner.bot ||
+        (run.record.origin?.project !== undefined && run.record.origin.project !== owner.project)))) return
+    let valid = true
+    let used = false
+    const active = this.selected.get(runId)
+    if (target !== source?.chat && (!active || active.record !== run.record)) return
+    if ((!source || edit) && (stored.hasImage !== false ||
+        owner.surface !== 'right' || !run.resumedChat || target.phase.kind !== 'idle' ||
+        target['client']?.currentSessionId !== owner.sessionId || target.deliveries.some(r => r.id === id))) return
+    const origin = this.recoveryFolders.get(thread)
+    const viaHistory = !moved && target !== source?.chat
+    let expected = recovery
+    const owns = () => {
+      const live = destination()
+      const saved = this.currentRows()?.find(r => r.owner.runId === runId)
+      const busy = AiTaskManager.busyThreads.get(runId)
+      valid = valid && !!origin && recovery.place?.folder === origin.folder && recovery.place.cwd === origin.cwd &&
+        origin.id === runId && origin.host === owner.host &&
+        origin.session === owner.sessionId && origin.folder === this.getVaultBasePath() &&
+        run.cwd === origin.cwd && run.record.cwd === origin.cwd && target['deps'].cwd === origin.cwd &&
+        (!source || source.chat['deps'].cwd === origin.cwd) &&
+        (!edit || edit.selected()) && (!moved || moved.owns()) && !this.disposed && !this.isLeaving && live.length === 1 && live[0] === run &&
+        (!busy || (used && busy.size === 1 && busy.has(target))) &&
+        this.deps.sessionState?.canOfferRetry?.(owner, stored) === true &&
+        run.chat === target && this.sources.get(runId) === source && (!source || source.chat.sessionId === owner.sessionId) &&
+        (!active || this.draftGrant(active.tab, active.grant) === active.generation) &&
+        this.deps.chatThreads?.find(owner.host, owner.sessionId) === thread &&
+        JSON.stringify(saved) === JSON.stringify(expected)
+      return valid
+    }
+    if (!owns()) return
+    // Implemented by the separate conversation increment. Missing support is a refusal.
+    const restored = target as ChatConversation & {
+      prepareRestoredResend?(value: Pick<typeof stored & object, 'id' | 'text' | 'attempt' | 'evidence'>,
+        check: () => boolean): ReturnType<ChatConversation['prepareResend']>
+    }
+    const choice = holding && row ? holding.prepareResend(row, target, owns) :
+      restored.prepareRestoredResend?.({ id, attempt, text: stored.text,
+        evidence: stored.evidence === 'queued' ? 'notDelivered' : stored.evidence }, owns)
+    if (!choice || (stored.evidence === 'unknown' ? !choice.confirmDuplicate || !choice.warning || typeof choice.send !== 'undefined' :
+      !choice.send || typeof choice.confirmDuplicate !== 'undefined')) return
+    const observed = holding ?? target
+    const stopWatching = observed.onChange(() => {
+      const latest = identified(observed)?.find(r => r.id === id)
+      if (!valid || used || !latest || latest.attempt !== attempt || latest.evidence !== 'received' || !latest.handed) return
+      if (owns()) {
+        const rows = recovery.rows.filter(r => r.id !== id)
+        this.deps.sessionState?.writeClosed?.(rows.length || recovery.draft
+          ? { ...recovery, rows, revision: revision + 1 } : { runId, revision: revision + 1 })
+      }
+      cancel()
+    })
+    const cancel = () => { valid = false; stopWatching(); choice.cancel() }
+    this.cancelChoice = cancel
+    const once = async () => {
+      if (used || !owns() || (holding && !identified(holding)?.some(r => r === row))) { if (!used) cancel(); return }
+      used = true
+      if (viaHistory && (!await this.checkRecoveryTarget(expected) || !owns() ||
+          (holding && !identified(holding)?.some(r => r === row)))) { cancel(); return }
+      stopWatching()
+      // A durable reservation also blocks automatic replay after an uncertain cleanup.
+      const reservation = { ...stored, attempt: attempt + 1, evidence: 'unknown' as const, intent: 'unverified' as const }
+      const reserved: Recovery = { ...recovery, revision: revision + 1, ...(edit ?
+        { draft: undefined, draftHadAttachments: undefined, rows: [...recovery.rows, reservation] } :
+        { rows: recovery.rows.map(r => r.id === id ? reservation : r) }) }
+      if (this.deps.sessionState?.writeClosed?.(reserved) !== 'saved') { cancel(); return }
+      expected = reserved
+      if (!owns() || (viaHistory && (!await this.checkRecoveryTarget(expected) || !owns()))) { cancel(); return }
+      const off = target.onChange(() => {
+        if (this.disposed || target.phase.kind === 'ended') { off(); return }
+        const next = identified(target)?.find(r => r.id === id && r.attempt === attempt + 1)
+        if (!next || next.evidence !== 'received' || !next.handed || target['client']?.currentSessionId !== owner.sessionId) return
+        off()
+        this.cleanReceipt(runId, () => {
+          if (!this.original(owner, true) || this.runs.get(run.record.id) !== run || run.chat !== target ||
+              target.sessionId !== owner.sessionId || this.sources.get(runId) !== source ||
+              this.deps.chatThreads?.find(owner.host, owner.sessionId) !== thread ||
+              !identified(target)?.includes(next)) return
+          const entries = this.deps.sessionState?.readClosed?.()
+          if (!entries) return false
+          if (!entries.some(e => JSON.stringify(e) === JSON.stringify(reserved))) return
+          const rows = reserved.rows.filter(r => r.id !== id)
+          const updated = rows.length || reserved.draft ? { ...reserved, rows, revision: revision + 2 } :
+            { runId, revision: revision + 2 }
+          if (this.deps.sessionState?.writeClosed?.(updated) !== 'saved') return false
+        })
+      })
+      await (choice.confirmDuplicate ?? choice.send)?.()
+      if (!identified(target)?.some(r => r.id === id && r.attempt === attempt + 1)) off()
+    }
+    return choice.confirmDuplicate ? { cancel, warning: choice.warning, confirmDuplicate: once } : { cancel, send: once }
   }
 
   /** The conversation of a chat run; undefined for one an earlier release ran. */
@@ -2280,6 +3532,7 @@ export class AiTaskManager {
     internal.exited = false
     internal.exitPersisted = false
     this.runs.set(record.id, internal)
+    if (!chat.sessionId) this.unissuedRuns.add(record)
     this.startChat(internal, { host: options.host, ...chat })
     record.status = 'running'
     this.persistSessionStateNow()
@@ -2538,6 +3791,7 @@ export class AiTaskManager {
     const internal = this.runs.get(runId)
     if (!internal || internal.exited || !internal.handle) return
     if (!ACTIVE_STATUSES.has(internal.record.status)) return
+    this.capture(internal, 'stopped')
     internal.record.status = 'stopping'
     this.notifyChange(internal.record)
     internal.handle.stop()
@@ -2694,6 +3948,7 @@ export class AiTaskManager {
    * the last of them releases it too.
    */
   releaseRun(runId: string): void {
+    if (this.pendingClose.has(runId) || this.retryInitial.has(runId)) return
     const internal = this.runs.get(runId)
     if (!internal) return
     if (!internal.exited || ACTIVE_STATUSES.has(internal.record.status)) return
@@ -3157,19 +4412,30 @@ export class AiTaskManager {
   private isLeaving = false
 
   private leaveChats(): void {
+    // Renderer reload retires the manager before the view. Only a successful
+    // ticket write suppresses the ordinary interrupted-run snapshot below.
+    for (const { record } of this.runs.values()) {
+      try { this.beforeLeave.get(record)?.() } catch { /* keep the existing fallback */ }
+      this.beforeLeave.delete(record)
+    }
     this.isLeaving = true
+    this.receiptCleanup.clear()
     this.closeViewedConversation()
-    for (const { chat, record } of this.runs.values()) {
+    this.cancelChoice?.()
+    for (const run of this.runs.values()) {
+      const { chat, record } = run
+      this.capture(run, 'closed')
       chat?.end()
-      if (chat) record.undelivered = chat.keepQueued()
+      if (chat && !this.closedRuns.has(record.id)) record.undelivered = chat.keepQueued()
     }
   }
 
   /** Stop every active run. Idempotent; see disposeAndWait for app quit. */
   dispose(): void {
+    for (const run of this.runs.values()) this.capture(run, 'closed')
     for (const conversation of [...this.asking]) conversation.end()
     if (this.disposed) return
-    for (const { chat, record } of this.runs.values()) if (chat) record.undelivered = chat.keepQueued()
+    for (const { chat, record } of this.runs.values()) if (chat && !this.closedRuns.has(record.id)) record.undelivered = chat.keepQueued()
     this.disposed = true
     this.ledger?.switchOff()
     const unstarted = [...this.runs.values()].filter((internal) => internal.relaunching && !internal.exited)
@@ -3525,6 +4791,7 @@ export class AiTaskManager {
     ) {
       // Keep the LATEST session id: resuming a claude session mints a new
       // one, and the next follow-up must chain from it.
+      this.unissuedRuns.delete(internal.record)
       internal.record.sessionId = event.sessionId
     }
     const { turns } = internal.record
@@ -3731,7 +4998,7 @@ export class AiTaskManager {
    * alive. Skipped after dispose (listeners are cleared there anyway).
    */
   private notifyPersisted(internal: InternalRun): void {
-    if (this.disposed) return
+    if (this.disposed || this.pendingClose.has(internal.record.id)) return
     internal.exitPersisted = true
     this.notifyChange(internal.record, 'persisted')
     // The conversation itself stays in the agent's own history.
@@ -3948,7 +5215,20 @@ export class AiTaskManager {
    */
   private async persistTurnLog(internal: InternalRun): Promise<void> {
     const { record } = internal
-    const entry = turnLogRecord(record, internal.unlogged.events)
+    const events = record.mode === 'chat'
+      ? internal.unlogged.events.filter(event => event.kind === 'init' || this.receivedLogEvents.has(event))
+      : internal.unlogged.events
+    let finish: (() => boolean) | undefined
+    if (record.mode === 'chat') {
+      const owner = this.owners.get(internal)
+      const receipts = events.flatMap(e => this.proofs.get(e) ?? [])
+      if (owner && this.original(owner) && owner.sessionId === record.sessionId && owner.taskPath === record.taskPath &&
+          owner.taskId === record.taskId && owner.host === record.host && owner.runId === record.id) {
+        finish = this.deps.sessionState?.claimOutput?.(owner, 'log', receipts)
+      }
+      if (!finish) { this.ledger?.logged(record.id, false); return }
+    }
+    const entry = turnLogRecord(record, events)
     try {
       const path = await this.deps.logWriter.writeRunLog(
         entry,
@@ -3966,6 +5246,7 @@ export class AiTaskManager {
               previousNote: record.turns?.lastNote,
             },
       )
+      if (finish && typeof path === 'string' && path) finish()
       this.setTurnLogged(internal, entry.id, path)
       this.ledger?.logged(entry.id, true)
     } catch (error) {
@@ -4068,6 +5349,7 @@ export class AiTaskManager {
     let snapshots: AiRunSessionSnapshot[] = []
     try {
       snapshots = state?.load() ?? []
+      this.restoreClosedPlaces(snapshots)
     } catch (error) {
       this.deps.log?.('warn', '[AiTaskManager] Failed to restore run state', error)
     }
@@ -4079,7 +5361,20 @@ export class AiTaskManager {
     for (const snapshot of snapshots) {
       const record: AiRunRecord = {
         ...snapshot.record,
-        events: snapshot.record.events.map((event) => ({ ...event })),
+        events: snapshot.record.events.map(event => {
+          if (event.kind !== 'user-text') {
+            const restored = { ...event }
+            if (snapshot.receiptOwner) this.receivedLogEvents.add(restored)
+            return restored
+          }
+          const restored = { kind: 'user-text' as const, text: event.text }
+          const receipt = (event as LocalUser).receipt
+          if (receipt && snapshot.receiptOwner) {
+            this.proofs.set(restored, receipt)
+            this.receivedLogEvents.add(restored)
+          }
+          return restored
+        }),
       }
       const wasActive = wasActiveBeforeRestore(record.status)
       const dispatcher = this.deps.terminal?.dispatcher
@@ -4155,6 +5450,14 @@ export class AiTaskManager {
       }
       this.runs.set(record.id, internal)
       this.runSequence += 1
+      if (snapshot.receiptOwner) this.owners.set(internal, snapshot.receiptOwner)
+      if (record.mode === 'chat' && record.status === 'interrupted' && record.sessionId) {
+        const thread = this.deps.chatThreads?.find(record.host, record.sessionId)
+        if (thread && !record.taskPath && thread.id !== record.id) this.restoredThreads.set(internal, thread)
+        if (thread?.id === record.id && snapshots.filter(s => s.record.id === record.id).length === 1) {
+          this.rememberRecoveryFolder(thread, record)
+        }
+      }
       if (record.mode === 'chat' && wasActive && record.taskPath !== '') this.logCutOffChat(internal)
       if (canAttachLiveTerminal) {
         // Until the broker confirms the reattach, anything wrong is about a
@@ -4362,7 +5665,16 @@ export class AiTaskManager {
         typeof internal.record.terminalSessionId === 'string'
       const record: AiRunRecord = {
         ...internal.record,
-        events: internal.record.events.map((event) => ({ ...event })),
+        events: internal.record.events.flatMap((event): AiStreamEvent[] => {
+          if (internal.record.mode !== 'chat' || event.kind === 'init') return [{ ...event }]
+          if (event.kind !== 'user-text') {
+            return !this.owners.has(internal) || this.receivedLogEvents.has(event) ? [{ ...event }] : []
+          }
+          const receipt = this.proofs.get(event)
+          if (!receipt && this.closedRuns.has(internal.record.id)) return []
+          const user: LocalUser = { ...event, receipt }
+          return [user]
+        }),
         // Temp paths are never trusted after crossing localStorage.
         transcriptPath: undefined,
         terminalSessionId: preserveLiveTerminalAttachment
@@ -4376,6 +5688,7 @@ export class AiTaskManager {
         : internal.terminalData?.chunks.join('')
       snapshots.push({
         record,
+        receiptOwner: this.owners.get(internal),
         ...(terminalReplay ? { terminalReplay } : {}),
         extraArgs: [...internal.extraArgs],
         ...(record.mode === 'headless'

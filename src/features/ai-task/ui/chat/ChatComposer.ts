@@ -28,6 +28,13 @@ const MAX_INPUT_HEIGHT = 240
 
 /** The box a message is written in, and the row under it with the agent and its settings. */
 export class ChatComposer {
+  static recoveredText(parent: HTMLElement, text: string): void {
+    const input = parent.createEl('textarea', { cls: 'ai-chat__input' })
+    input.setAttribute('aria-label', 'Draft')
+    input.readOnly = true
+    input.value = text
+  }
+
   private readonly boxEl: HTMLElement
   private readonly attachmentsEl: HTMLElement
   private readonly input: HTMLTextAreaElement
@@ -149,6 +156,16 @@ export class ChatComposer {
     this.input.value = [draft.text, this.input.value].filter((text) => text !== '').join('\n')
     this.attachments = [...draft.attachments, ...this.attachments]
     this.renderAttachments()
+    this.changed()
+  }
+
+  watchDraft(changed: () => void): () => void {
+    this.input.addEventListener('input', changed)
+    return () => this.input.removeEventListener('input', changed)
+  }
+
+  hideDraftText(): void {
+    this.input.value = ''
     this.changed()
   }
 
