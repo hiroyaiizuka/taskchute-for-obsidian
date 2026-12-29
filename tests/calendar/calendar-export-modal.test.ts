@@ -49,10 +49,12 @@ describe.each(["ja", "en"] as const)("calendar preview and outgoing address (%s)
     [{ routine_type: "weekly", weekdays: [0, 3] }, "WEEKLY;INTERVAL=2;WKST=SU;BYDAY=SU,WE",
       "2週ごと: 日, 水", "Every 2 weeks: Sun, Wed"],
     [{ routine_type: "daily" }, "DAILY;INTERVAL=2", "2日ごと", "Every 2 days"],
+    [{ routine_type: "monthly_date", routine_monthday: 17, routine_interval: 1 }, "MONTHLY;INTERVAL=1;BYMONTHDAY=17",
+      "毎月繰り返します", "Repeats monthly"],
     [{ routine_type: "monthly_date", routine_monthday: 17 }, "MONTHLY;INTERVAL=2;BYMONTHDAY=17",
       "2か月ごと", "Every 2 months"],
   ])("shows the interval and inclusive local end for %j", async (fields, rule, ja, en) => {
-    const result = await exportFromDialog({ ...fields, routine_interval: 2, routine_end: "2026-02-26" })
+    const result = await exportFromDialog({ routine_interval: 2, ...fields, routine_end: "2026-02-26" })
     expect(result.recur).toBe(`RRULE:FREQ=${rule};UNTIL=${localTime("2026-02-26T23:59:59")}`)
     expect(result.label).toBe(locale === "ja" ? `${ja}（2026-02-26まで）` : `${en} through 2026-02-26`)
   })

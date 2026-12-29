@@ -893,7 +893,7 @@ export const en = {
         recurrenceNone: "Register as a one-time event",
         recurrenceDaily: "Repeats daily",
         recurrenceWeekly: "Repeats weekly: {days}",
-        recurrenceMonthly: "Registers as a monthly routine",
+        recurrenceMonthly: "Repeats monthly",
         recurrenceDays: "Every {interval} days",
         recurrenceWeeks: "Every {interval} weeks: {days}",
         recurrenceMonths: "Every {interval} months",

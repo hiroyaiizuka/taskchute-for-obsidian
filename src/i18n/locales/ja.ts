@@ -884,7 +884,7 @@ export const ja = {
         recurrenceNone: "単発イベントとして登録します",
         recurrenceDaily: "毎日繰り返します",
         recurrenceWeekly: "毎週: {days}",
-        recurrenceMonthly: "毎月のルーチンとして登録します",
+        recurrenceMonthly: "毎月繰り返します",
         recurrenceDays: "{interval}日ごと",
         recurrenceWeeks: "{interval}週ごと: {days}",
         recurrenceMonths: "{interval}か月ごと",

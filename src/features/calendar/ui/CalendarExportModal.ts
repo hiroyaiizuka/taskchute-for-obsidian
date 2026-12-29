@@ -331,7 +331,7 @@ export class CalendarExportModal extends Modal {
       if (interval > 1) {
         return this.opts.tv("calendar.export.recurrenceMonths", "Every {interval} months", { interval })
       }
-      return this.opts.tv("calendar.export.recurrenceMonthly", "Registers as a monthly routine")
+      return this.opts.tv("calendar.export.recurrenceMonthly", "Repeats monthly")
     }
     return this.opts.tv("calendar.export.recurrenceOther", "Registers as a recurring event")
   }
