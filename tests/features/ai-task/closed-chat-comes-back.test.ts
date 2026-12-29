@@ -246,6 +246,69 @@ describe.each(Object.keys(chats))('%s that was stopped and is gone on with', (ch
   })
 })
 
+describe.each(Object.keys(chats))('%s: a message that may have arrived', (chat) => {
+  const { ofTask, ofBot } = chats[chat]
+  const remove = (text: string) => press(
+    all('.ai-chat__queued').find((each) => each.querySelector('.ai-chat__queued-text')?.textContent === text)?.querySelector<HTMLElement>('[aria-label="Remove"]'), `Remove of ${text}`)
+  const stored = () => w.manager!.chatRecoveries().flatMap(({ rows }) => rows.map(({ text }) => text))
+
+  if (!ofBot) test('is removed from the copy of a closed chat, alone and for good', async () => {
+    await start(chat)
+    await say('sent')
+    await say('waits')
+    await type('half')
+    await close()
+    await press(copies()[0].querySelector<HTMLElement>('.ai-chat__row-self'), 'the row')
+    const before = sent()
+    await remove('sent')
+    expect(seen()).toEqual({ rows: ['Not sent: waits'], written: 'half' })
+    expect(sent()).toEqual(before)
+
+    await pastRow('past-bot')
+    await press(copies()[0].querySelector<HTMLElement>('.ai-chat__row-self'), 'the row')
+    expect(seen()).toEqual({ rows: ['Not sent: waits'], written: 'half' })
+    if (ofTask) return
+    await restart()
+    await press(copies()[0].querySelector<HTMLElement>('.ai-chat__row-self'), 'the row')
+    expect(seen()).toEqual({ rows: ['Not sent: waits'], written: 'half' })
+    expect(sent()).toEqual(before)
+  })
+
+  if (!ofBot) test('is all that was left of a closed chat: the row in the list goes too', async () => {
+    await start(chat)
+    await say('sent')
+    await close()
+    await press(copies()[0].querySelector<HTMLElement>('.ai-chat__row-self'), 'the row')
+    await remove('sent')
+    expect(copies()).toEqual([])
+    expect(stored()).toEqual([])
+    expect(sent().filter((text) => text === 'sent')).toHaveLength(1)
+  })
+
+  test('is removed where it waits in a chat that is gone on with, and does not come back', async () => {
+    await start(chat)
+    await say('sent')
+    w.processes[w.processes.length - 1].die()
+    await w.pass(500)
+    expect(waiting()).toEqual(['Delivery unconfirmed: sent'])
+    await press(button('Continue'), 'Continue')
+    const before = sent()
+    await remove('sent')
+    expect(waiting()).toEqual([])
+    ACTIONS.reply(w)
+    await w.pass(500)
+
+    await say('last')
+    await close()
+    expect(stored()).toEqual(ofBot ? [] : ['last'])
+    if (!ofTask) {
+      await restart()
+      expect(stored()).toEqual(ofBot ? [] : ['last'])
+    }
+    expect(sent()).toEqual([...before, 'last'])
+  })
+})
+
 type Threads = { threads: { id: string; sessionId: string; project?: string; bot?: string }[] }
 const changes: Record<string, (threads: Threads, of: () => Threads['threads'][number]) => void> = {
   'the chat is of another project': (_, of) => { of().project = 'Projects/Other.md' },

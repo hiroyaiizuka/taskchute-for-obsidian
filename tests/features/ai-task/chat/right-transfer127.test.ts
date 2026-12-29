@@ -244,7 +244,8 @@ test.each(['reserve write', 'reserve read', 'cleanup write', 'cleanup read'])('%
   if (cleanup) await finish()
   if (fault === 'reserve read') {
     expect(held()).toContainEqual(['waits', 'Delivery unconfirmed'])
-    expect(all(hold('waits'), 'button:enabled')).toHaveLength(0)
+    // It can only be removed.
+    expect(all(hold('waits'), 'button:enabled').map(button => button.getAttribute('aria-label'))).toEqual(['Remove'])
   }
   writes.mockRestore()
   reads.mockRestore()

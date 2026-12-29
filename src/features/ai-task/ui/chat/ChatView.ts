@@ -179,6 +179,7 @@ interface ClosePort {
   chatRecovery(runId: string): Recovery | undefined
   prepareChatRecoveryResend?(runId: string, revision: number, id: string, attempt: number): ResendChoice | undefined
   discardChatRecovery(runId: string, revision: number): boolean
+  removeUnconfirmed?(runId: string, id: string): boolean
   unsentOf?(host: AiTaskHost, sessionId: string): { text: string; remove(): void } | undefined
 }
 function sameOwner(a: Owner, b: Owner): boolean {
@@ -2331,6 +2332,13 @@ export class ChatView extends ItemView {
         })
         const imageFree = message.hasImage === false || (message.hasImage === undefined && this.noImages.get(item.owner.runId)?.get(message.id) === message.attempt)
         if (!imageFree) row.createSpan({ text: 'Attachments cannot be verified. Review before sending.' })
+        if (unknown && session) {
+          iconButton(row, 'x', t('aiChat.remove', 'Remove'), () => {
+            if (this.cancelResend || this.currentDraftTab() !== tab || tab.recovery !== item) return
+            if (!this.closePort()?.removeUnconfirmed?.(item.owner.runId, message.id)) this.warnDiscard()
+            else this.showCopiesAgain(item)
+          })
+        }
         if (message.intent === 'unverified') row.createSpan({ text: 'The last attempt could not be verified. Resend is unavailable.' })
         send.disabled = message.intent === 'unverified' || !authorized || !live || !imageFree || !this.closePort()?.prepareChatRecoveryResend
       }
@@ -2454,6 +2462,23 @@ export class ChatView extends ItemView {
     input.addEventListener('input', changed)
   }
 
+  /** After something of a copy was removed: a copy with nothing left has no tab. */
+  private showCopiesAgain(item: Recovery): void {
+    for (const view of openViews) {
+      if (view.manager !== this.manager || view.onlyBot) continue
+      const tab = view.chatTabOf(item.owner.runId)
+      if (tab?.recovery && sameOwner(tab.recovery.owner, item.owner)) {
+        const left = view.closePort()?.chatRecovery(item.owner.runId)
+        if (!left || view.selectedGrant) view.refreshCopy(tab)
+        else {
+          tab.recovery = left
+          if (view.currentDraftTab() === tab) view.showCopy(tab)
+        }
+      }
+      view.list?.render()
+    }
+  }
+
   private async discardCopy(tab: PaneChat, item: Recovery, snapshot: string, button: HTMLButtonElement): Promise<void> {
     const port = this.closePort()
     const { runId, host, sessionId, taskPath, project } = item.owner
@@ -2486,12 +2511,7 @@ export class ChatView extends ItemView {
       if (!confirmed || this.cancelResend !== cancel) return
       if (!await this.copyTarget(tab, item) || this.cancelResend !== cancel || !current() ||
           !port.discardChatRecovery(runId, item.revision)) return this.warnDiscard()
-      for (const view of openViews) {
-        if (view.manager !== this.manager || view.onlyBot) continue
-        const copy = view.chatTabOf(runId)
-        if (copy?.recovery && sameOwner(copy.recovery.owner, item.owner)) view.dropTab(copy)
-        view.list?.render()
-      }
+      this.showCopiesAgain(item)
     } catch {
       this.warnDiscard()
     } finally {
@@ -3188,6 +3208,13 @@ export class ChatView extends ItemView {
         if (!reserved && individual && tab && run && conversation.sessionId && delivery?.evidence === 'unknown') {
           const resend = textButton(row, 'Resend', () => void this.resendLive(tab, run, conversation, delivery, resend))
         }
+        iconButton(row, 'x', t('aiChat.remove', 'Remove'), () => {
+          const thread = this.manager?.getChatThreads()?.find(conversation.host, conversation.sessionId)
+          const id = bound(conversation, draft)?.id
+          if (this.cancelResend || (thread && id && !this.closePort()?.removeUnconfirmed?.(thread.id, id))) return this.warnDiscard()
+          conversation.unqueue(draft.id)
+          this.list?.render()
+        })
         continue
       }
       row.createSpan({ cls: 'ai-chat__queued-label', text: draft.isHeld ? t('aiChat.held', 'Not sent') : t('aiChat.sendLater', 'Send later') })

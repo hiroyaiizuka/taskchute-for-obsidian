@@ -2893,6 +2893,29 @@ export class AiTaskManager {
     } }
   }
 
+  /** The person is done with one message that may have arrived. It goes from this device; the chat and its AI keep what they have. */
+  removeUnconfirmed(runId: string, id: string): boolean {
+    this.cancelChoice?.()
+    const store = this.deps.sessionState
+    const entries = store?.readClosed?.()
+    if (!entries || this.disposed || this.isLeaving || this.pendingClose.has(runId) || this.receiptCleanup.has(runId) ||
+        store?.readBeforeFirst?.()?.some(e => e.targetRun === runId || e.rows.some(row => row.id === id)) !== false) return false
+    const chats = [this.sources.get(runId)?.chat, ...[...this.runs.values()].map(({ chat }) => chat)]
+    if (entries.some(e => 'owner' in e && e.owner.runId === runId && e.rows.some(row => row.id === id))) {
+      const copy = this.currentRows()?.find(({ owner }) => owner.runId === runId)
+      if (copy?.rows.find(row => row.id === id)?.evidence !== 'unknown') return false
+      const rows = copy.rows.filter(row => row.id !== id)
+      const revision = copy.revision + 1
+      if (store?.writeClosed?.(rows.length || copy.draft ? { ...copy, rows, revision } : { runId, revision }) !== 'saved') return false
+    }
+    // It is nowhere left to be handed on from.
+    for (const chat of chats) {
+      const draft = chat?.queue.find(each => bound(chat, each)?.id === id)
+      if (draft) chat?.unqueue(draft.id)
+    }
+    return true
+  }
+
   discardChatRecovery(runId: string, revision: number): boolean {
     this.cancelChoice?.()
     this.retryReceiptCleanup()
