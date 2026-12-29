@@ -1,6 +1,7 @@
 import { TFile } from 'obsidian'
 import type { TaskChutePluginLike } from '../types'
 import { listFilesInFolder } from '../utils/vaultFiles'
+import { readTaskFrontmatter } from '../utils/taskFrontmatter'
 
 export const TASK_ID_FRONTMATTER_KEY = 'taskId'
 const LEGACY_TASK_ID_KEYS = ['taskchuteId'] as const
@@ -54,12 +55,7 @@ export class TaskIdManager {
 
   async ensureAllTaskIds(): Promise<void> {
     try {
-      const folderPath = this.plugin.pathManager.peekGroupFolderPath
-        ? this.plugin.pathManager.peekGroupFolderPath('task')
-        : this.plugin.pathManager.getTaskFolderPath?.()
-      if (!folderPath) return
-      const files = listFilesInFolder(this.plugin.app, folderPath, { markdownOnly: true })
-      for (const file of files) {
+      for (const file of this.taskNotes()) {
         try {
           await this.ensureTaskIdForFile(file)
         } catch (error) {
@@ -69,6 +65,34 @@ export class TaskIdManager {
     } catch (error) {
       this.plugin._log?.('warn', '[TaskIdManager] Failed to ensure task IDs', error)
     }
+  }
+
+  /** The notes that get an ID when Obsidian opens. */
+  private taskNotes(): TFile[] {
+    const folderPath = this.plugin.pathManager.peekGroupFolderPath
+      ? this.plugin.pathManager.peekGroupFolderPath('task')
+      : this.plugin.pathManager.getTaskFolderPath?.()
+    return folderPath ? listFilesInFolder(this.plugin.app, folderPath, { markdownOnly: true }) : []
+  }
+
+  /**
+   * The ID in the note itself, given now if it has none: the index can be late with it.
+   * Nothing is written once `current` says that this is no longer the note at its path.
+   */
+  async ensureIdInNote(file: TFile, current: () => boolean): Promise<string | undefined> {
+    if (!this.taskNotes().includes(file)) return
+    const fields = await readTaskFrontmatter(this.plugin.app, file)
+    if (!fields || !current()) return
+    let id = extractTaskIdFromFrontmatter(fields)
+    if (id) return id
+    await this.plugin.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+      if (!current()) return
+      id = extractTaskIdFromFrontmatter(frontmatter)
+      if (id) return
+      id = generateTaskId()
+      syncTaskIdFrontmatter(frontmatter, id)
+    })
+    return id
   }
 
   async ensureTaskIdForFile(file: TFile): Promise<string | null> {

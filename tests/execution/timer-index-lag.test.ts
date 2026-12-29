@@ -1,6 +1,8 @@
 import { TFile, TFolder } from 'obsidian'
 import { ensureRequiredFolders, initializeServices } from '@/app/serviceFactory'
 import { watchNoteIds } from '@/services/observedRename'
+import { TaskIdManager } from '@/services/TaskIdManager'
+import { parseFrontmatterFromContent } from '@/utils/taskFrontmatter'
 import { isDetachedTimer, type RunningTaskRecord } from '@/features/core/services/RunningTasksService'
 import type { TaskChuteView } from '@/features/core/views/TaskChuteView'
 import { readTaskCards } from '@/features/project/board/readTaskCards'
@@ -17,6 +19,10 @@ const PATH = `${TASKS}/Work.md`
 const PROJECT = 'TaskChute/Project/Atlas.md'
 const OTHER_PROJECT = 'TaskChute/Project/Other.md'
 const LINK = '"[[TaskChute/Project/Atlas]]"'
+
+/** The note of a timer cannot be given an ID, as when it is read-only. */
+const refuseIds = () => jest.spyOn(TaskIdManager.prototype, 'ensureIdInNote').mockRejectedValue(new Error('EPERM'))
+const ids = ['given', 'refused'] as const
 
 type Views = { app: Obsidian; dispose: () => void }
 const opened: Views[] = []
@@ -77,6 +83,24 @@ async function board({ twoLogs = false, before, settings = {} }: {
     const found = indexed(file)
     if (!found?.frontmatter || !lagging.has(file.path)) return found
     return { ...found, frontmatter: { ...found.frontmatter, taskId: lagging.get(file.path) } }
+  }
+  // As in Obsidian, what is not changed stays as it was written.
+  app.plugin.app.fileManager.processFrontMatter = async (file: TFile, change: (fields: Record<string, unknown>) => void) => {
+    const entry = app.vault.files.get(file.path)
+    if (!entry) throw new Error('ENOENT')
+    const [, head, body] = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(entry.text) ?? ['', '', entry.text]
+    const fields: Record<string, unknown> = { ...parseFrontmatterFromContent(entry.text) }
+    const old = { ...fields }
+    change(fields)
+    const kept = head.split('\n').filter((line) => line && fields[line.split(':')[0]] === old[line.split(':')[0]])
+    const changed = Object.keys(fields).filter((key) => fields[key] !== old[key]).map((key) => `${key}: ${JSON.stringify(fields[key])}`)
+    entry.text = ['---', ...kept, ...changed, '---', body].join('\n')
+  }
+  const made = new Map<string, number>()
+  const stat = vault.adapter.stat.bind(vault.adapter)
+  vault.adapter.stat = async (path) => {
+    const found = await stat(path)
+    return found && { ...found, ctime: made.get(path) ?? found.ctime }
   }
   metadataCache.getFirstLinkpathDest = (path) =>
     app.vault.files.get(path)?.file ?? app.vault.files.get(`${path}.md`)?.file ?? null
@@ -144,12 +168,49 @@ async function board({ twoLogs = false, before, settings = {} }: {
     runs: (day = app.today) => (json(`${log}/${app.today.slice(0, 7)}-tasks.json`).taskExecutions?.[day] ?? []) as Array<{
       taskId?: string; instanceId: string; durationSec: number
     }>,
+    make: (taskId: string | undefined) => {
+      app.wait(1)
+      app.vault.put(PATH, noteText(taskId))
+      made.set(PATH, Date.now())
+    },
     /** The note goes away and another one takes its name. */
     replace: (taskId: string | undefined) => {
       remove()
       app.vault.put(PATH, noteText(taskId))
     },
   }
+}
+
+type Board = Awaited<ReturnType<typeof board>>
+
+const settled = async (view: TaskChuteView) => {
+  await flush()
+  await view.executionLogService.ensureReconciled()
+}
+const deleteDone = async (view: TaskChuteView) => {
+  const done = view.taskInstances.find((row) => row.state === 'done')
+  if (!done) throw new Error('No finished row')
+  await view['deleteTask'](done)
+  await settled(view)
+}
+/** The new note is there on every load, can be timed, and its run is logged as its own. */
+const usable = async (b: Board, view: TaskChuteView, id?: string) => {
+  const own = () => view.taskInstances.filter((row) => row.task.file && row.task.path === PATH)
+  for (let load = 0; load < 2; load++) {
+    await b.reload(view)
+    expect(own()).toEqual([expect.objectContaining({ state: 'idle' })])
+  }
+  const { instanceId } = own()[0]
+  await view.startInstance(own()[0])
+  await settled(view)
+  await b.reload(view)
+  expect(own()).toEqual([expect.objectContaining({ state: 'running', instanceId })])
+  const runs = await b.stop(view)
+  expect(runs).toContainEqual(expect.objectContaining({ instanceId, durationSec: 600 }))
+  expect(runs.find((run: { instanceId: string }) => run.instanceId === instanceId).taskId).toBe(id)
+  await b.reload(view)
+  expect(own()).toEqual([expect.objectContaining({ state: 'done', instanceId })])
+  expect(b.text()).toContain('tags: [task]')
 }
 
 const attached = [['tc-A', 'running', 'note']]
@@ -404,12 +465,15 @@ test.each(['the ID', 'the ID, then a new name', 'a new name, then the ID'])(
     expect(await stop(view)).toEqual([expect.objectContaining({ instanceId: id, taskPath: path })])
   })
 
-test('a timer started before its note had an ID is not taken by another note under the name', async () => {
-  const { start, replace, reload, rows } = await board({ before: (o) => o.vault.put(PATH, noteText(undefined)) })
+test.each(ids)('a timer started before its note had an ID is not taken by another note under the name (ID %s)', async (how) => {
+  if (how === 'refused') refuseIds()
+  const { start, replace, reload, rows, timers } = await board({ before: (o) => o.vault.put(PATH, noteText(undefined)) })
   const view = await start()
+  const { noteId } = timers()[0]
+  expect(noteId).toEqual(how === 'given' ? expect.any(String) : undefined)
   replace('tc-B')
   await reload(view)
-  expect(rows(view)).toEqual([['tc-B', 'idle', 'note'], [undefined, 'running', 'no note']])
+  expect(rows(view)).toEqual([['tc-B', 'idle', 'note'], [noteId, 'running', 'no note']])
 })
 
 describe('what stays apart', () => {
@@ -475,37 +539,6 @@ describe('what stays apart', () => {
 
 describe('when a note without an ID takes the name of a task', () => {
   const idless = [undefined, 'idle', 'note']
-  type Board = Awaited<ReturnType<typeof board>>
-
-  const settled = async (view: TaskChuteView) => {
-    await flush()
-    await view.executionLogService.ensureReconciled()
-  }
-  const deleteDone = async (view: TaskChuteView) => {
-    const done = view.taskInstances.find((row) => row.state === 'done')
-    if (!done) throw new Error('No finished row')
-    await view['deleteTask'](done)
-    await settled(view)
-  }
-  /** The new note is there on every load, can be timed, and its run is logged as its own. */
-  const usable = async (b: Board, view: TaskChuteView, id?: string) => {
-    const own = () => view.taskInstances.filter((row) => row.task.file && row.task.path === PATH)
-    for (let load = 0; load < 2; load++) {
-      await b.reload(view)
-      expect(own()).toEqual([expect.objectContaining({ state: 'idle' })])
-    }
-    const { instanceId } = own()[0]
-    await view.startInstance(own()[0])
-    await settled(view)
-    await b.reload(view)
-    expect(own()).toEqual([expect.objectContaining({ state: 'running', instanceId })])
-    const runs = await b.stop(view)
-    expect(runs).toContainEqual(expect.objectContaining({ instanceId, durationSec: 600 }))
-    expect(runs.find((run: { instanceId: string }) => run.instanceId === instanceId).taskId).toBe(id)
-    await b.reload(view)
-    expect(own()).toEqual([expect.objectContaining({ state: 'done', instanceId })])
-    expect(b.text()).toContain('tags: [task]')
-  }
 
   test('it has a row of its own beside the timer, and outlives the finished run', async () => {
     const b = await board()
@@ -517,6 +550,10 @@ describe('when a note without an ID takes the name of a task', () => {
     await b.reload(view)
     expect(b.rows(view)).toEqual([['tc-A', 'done', 'no note'], idless])
     await deleteDone(view)
+    await b.reload(view)
+    // The name is in dispute, so the deletion is refused and the run stays.
+    expect(b.rows(view)).toEqual([['tc-A', 'done', 'no note'], idless])
+    expect(b.runs()).toEqual([expect.objectContaining({ taskId: 'tc-A' })])
     await usable(b, view)
   })
 
@@ -559,18 +596,85 @@ describe('when a note without an ID takes the name of a task', () => {
     expect(b.rows(view)).toEqual(attached)
     expect(await b.stop(view)).toHaveLength(1)
   })
+})
 
-  test.each([undefined, 'tc-B'])('deleting the finished run of a lost note hides no later note with the ID %s', async (id) => {
-    const b = await board()
+describe.each(([
+  ['tc-A', 'tc-B'], ['tc-A', undefined], [undefined, 'tc-B'], [undefined, undefined],
+] as const).flatMap(([mine, other]) => ids.map((how) => [mine, other, how] as const)))('a task with the ID %s, then another note with the ID %s under its name (an ID at the start is %s)', (mine, other, how) => {
+  beforeEach(() => { if (how === 'refused') refuseIds() })
+  const open = () => board({ before: (app) => app.vault.put(PATH, noteText(mine)) })
+  const note = [other, 'idle', 'note']
+  /** The task ran, and its note is gone. */
+  const finished = async () => {
+    const b = await open()
     const view = await b.start()
     await b.stop(view)
     b.remove()
     await b.reload(view)
+    expect(b.rows(view)).toEqual([[mine, 'done', 'no note']])
+    return { b, view }
+  }
+
+  test('a run stopped after the change is logged once, and deleting its row spares the note', async () => {
+    const b = await open()
+    const view = await b.start()
+    const id = mine ?? b.timers()[0].noteId
+    b.replace(other)
+    const before = b.text()
+    await b.reload(view)
+    expect(b.rows(view)).toEqual([note, [id, 'running', 'no note']])
+    const [run, ...more] = await b.stop(view)
+    expect(more).toEqual([])
+    expect(run).toMatchObject({ instanceId: b.id, durationSec: 600 })
+    expect(run.taskId).toBe(id)
+    await b.reload(view)
+    // Nothing tells whose run it is once neither has an ID: it is shown as one row, as before.
+    if (!id && !other) return expect(b.rows(view)).toEqual([[undefined, 'done', 'note']])
+    const apart = [[id, 'done', 'no note'], note]
+    expect(b.rows(view)).toEqual(apart)
     await deleteDone(view)
     await b.reload(view)
-    expect(b.rows(view)).toEqual([])
-    b.app.vault.put(PATH, noteText(id))
-    await usable(b, view, id)
+    // The name is in dispute, so the deletion is refused and the run stays.
+    expect(b.rows(view)).toEqual(apart)
+    expect(b.runs()).toHaveLength(1)
+    expect(b.text()).toBe(before)
+  })
+
+  test('the deleted run of a lost note stays away, and a note made later is on the list', async () => {
+    const { b, view } = await finished()
+    await deleteDone(view)
+    for (let load = 0; load < 2; load++) {
+      await b.reload(view)
+      expect(b.rows(view)).toEqual([])
+    }
+    expect(b.runs()).toEqual([])
+    b.make(other)
+    await usable(b, view, other)
+  })
+
+  test('the run of a lost note is deleted alone when the note was made before the list was read again', async () => {
+    const { b, view } = await finished()
+    b.make(other)
+    await deleteDone(view)
+    await b.reload(view)
+    expect(b.rows(view)).toEqual([note])
+    expect(b.runs()).toEqual([])
+    await usable(b, view, other)
+  })
+})
+
+test.each(['tc-A', undefined])('a running copy keeps its scheduled time and reminder without its note, which had the ID %s', async (id) => {
+  const b = await board({ before: (app) => app.vault.put(PATH, noteText(id)) })
+  const view = await b.app.openView()
+  const copy = (await view['duplicateInstance'](b.app.row(PATH), true, undefined, {
+    scheduledTime: '12:30', reminderTime: '12:15',
+  })) as ReturnType<typeof b.running>
+  await view.startInstance(copy)
+  await flush()
+  b.remove()
+  await b.reload(view)
+  expect(b.running(view)).toMatchObject({
+    instanceId: copy.instanceId, task: { file: null, scheduledTime: '12:30', reminder_time: '12:15' },
   })
 })
 
@@ -592,10 +696,6 @@ describe('while nothing tells whose note without an ID it is', () => {
     expect(b.rows(view)).toEqual([['tc-A', state, 'no note']])
     return { ...b, view, row: view.taskInstances[0], note: b.app.vault.files.get(PATH)!.file }
   }
-  const settled = async (view: TaskChuteView) => {
-    await flush()
-    await view.executionLogService.ensureReconciled()
-  }
   const states = ['running', 'done']
 
   test.each(states)('a comment, a project and a reminder of the %s row are not written into the note', async (state) => {
@@ -608,14 +708,16 @@ describe('while nothing tells whose note without an ID it is', () => {
     expect(text()).toBe(before)
   })
 
-  test.each(states.flatMap((state) => [[state, 'the project board'], [state, 'a request from outside']]))(
-    'beside the %s row the note can be started from the project board, and stopped by %s', async (state, by) => {
+  test.each(states.flatMap((state) => ['the project board', 'a request from outside'].flatMap((by) => ids.map((how) => [state, by, how]))))(
+    'beside the %s row the note can be started from the project board, and stopped by %s (ID %s)', async (state, by, how) => {
+      if (how === 'refused') refuseIds()
       const { app, id, view, note, reload, rows, runs, timers } = await reopened(state)
       const mine = timers()
       expect(await view.changeTaskTimerForRequest(note, { kind: 'start' })).toBe('changed')
       await reload(view)
       expect(rows(view)).toContainEqual(['tc-A', state, 'no note'])
-      expect(rows(view)).toContainEqual([undefined, 'running', 'note'])
+      const given = how === 'given' ? expect.any(String) : undefined
+      expect(rows(view)).toContainEqual([given, 'running', 'note'])
       app.wait(10)
       if (by === 'the project board') expect(await view.changeTaskTimerForRequest(note, { kind: 'stop' })).toBe('changed')
       else await view.stopTaskTimersForRequest(PATH)
@@ -626,7 +728,7 @@ describe('while nothing tells whose note without an ID it is', () => {
       expect(own.taskId).toBeUndefined()
       expect(runs()).toHaveLength(state === 'done' ? 2 : 1)
       await reload(view)
-      expect(rows(view)).toEqual(expect.arrayContaining([[undefined, 'done', 'note'], ['tc-A', state, 'no note']]))
+      expect(rows(view)).toEqual(expect.arrayContaining([[given, 'done', 'note'], ['tc-A', state, 'no note']]))
     },
   )
 
@@ -751,4 +853,248 @@ describe('a timer whose note got its ID after the start', () => {
       expect(b.timers()).toEqual(before)
     },
   )
+})
+
+/**
+ * A timer is known by the file it was started on until Obsidian closes. The ID its note
+ * gets at the start is kept with the timer for the time after that.
+ */
+describe('a note without an ID gets one when its timer starts', () => {
+  const TIMERS = 'TaskChute/Log/running-task.json'
+  const idless = (more?: string) => board({ before: (app) => app.vault.put(PATH, noteText(undefined, more)) })
+  const inNote = (b: Board) => /^taskId: "?([^"\n]+)/m.exec(b.text() ?? '')?.[1]
+  /** Obsidian is closed and opened again: only the files are left. */
+  const restart = async (b: Board, meanwhile: (app: Obsidian) => void = () => undefined) => {
+    b.app.closeViews()
+    const { files } = b.app.vault
+    const again = await board({
+      before: (app) => {
+        app.vault.files.clear()
+        for (const [path, { text }] of files) app.vault.put(path, text)
+        meanwhile(app)
+      },
+    })
+    return { b: again, view: await again.app.openView() }
+  }
+  /** The note is written only once `release` is called. */
+  const held = async () => {
+    const b = await idless()
+    const { fileManager } = b.app.plugin.app
+    const write = fileManager.processFrontMatter.bind(fileManager)
+    let release = () => undefined as void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    fileManager.processFrontMatter = async (...args) => {
+      await gate
+      await write(...args)
+    }
+    const view = await b.start()
+    expect(b.running(view).task.path).toBe(PATH)
+    expect(b.timers()).toEqual([expect.objectContaining({ instanceId: b.id })])
+    expect(b.timers()[0].noteId).toBeUndefined()
+    return { b, view, release: async () => { release(); await settled(view) } }
+  }
+
+  test('the timer has its note again after Obsidian is opened again, and is logged once', async () => {
+    const first = await idless()
+    await first.start()
+    const id = inNote(first)
+    expect(id).toBeDefined()
+    expect(first.timers()).toEqual([expect.objectContaining({ noteId: id })])
+    const { b, view } = await restart(first)
+    expect(b.rows(view)).toEqual([[id, 'running', 'note']])
+    expect(await b.stop(view)).toEqual([expect.objectContaining({ taskId: id, durationSec: 600 })])
+    expect(b.timers()).toEqual([])
+    await b.reload(view)
+    expect(b.rows(view)).toEqual([[id, 'done', 'note']])
+  })
+
+  test.each([undefined, 'tc-B'])('it does not go to another note with the ID %s that took the name while Obsidian was closed', async (other) => {
+    const first = await idless()
+    await first.start()
+    const id = inNote(first)
+    const { b, view } = await restart(first, (app) => {
+      app.vault.files.delete(PATH)
+      app.vault.put(PATH, noteText(other))
+    })
+    const before = b.text()
+    expect(b.rows(view)).toContainEqual([id, 'running', 'no note'])
+    expect(await b.stop(view)).toEqual([expect.objectContaining({ taskId: id })])
+    expect(b.text()).toBe(before)
+  })
+
+  test('a rename after that takes the timer along', async () => {
+    const first = await idless()
+    await first.start()
+    const { b, view } = await restart(first)
+    await b.app.vault.rename(PATH, `${TASKS}/Renamed.md`)
+    expect(b.timers()).toEqual([expect.objectContaining({ taskPath: `${TASKS}/Renamed.md` })])
+    expect(b.running(view).task.file?.path).toBe(`${TASKS}/Renamed.md`)
+  })
+
+  test.each(['with its ID', 'without an ID'])('the note made anew %s while it is timed', async (how) => {
+    const b = await idless()
+    const view = await b.start()
+    const text = b.text() ?? ''
+    const id = inNote(b)
+    // Obsidian need not know what the old note was.
+    b.remove(false)
+    b.app.vault.put(PATH, how === 'with its ID' ? text : noteText(undefined))
+    await b.reload(view)
+    if (how === 'without an ID') {
+      expect(b.rows(view)).toEqual([[undefined, 'idle', 'note'], [id, 'running', 'no note']])
+      b.app.vault.put(PATH, text)
+      await b.reload(view)
+    }
+    expect(b.rows(view)).toEqual([[id, 'running', 'note']])
+    await view.stopTaskTimersForRequest(PATH)
+    await settled(view)
+    expect(b.runs()).toEqual([expect.objectContaining({ taskId: id })])
+    expect(b.timers()).toEqual([])
+  })
+
+  test.each(['is refused', 'never ends'])('the start and the log do not depend on it when it %s', async (how) => {
+    const b = await idless()
+    const before = b.text()
+    const give = jest.spyOn(b.app.plugin.app.fileManager, 'processFrontMatter')
+    if (how === 'is refused') give.mockRejectedValue(new Error('EPERM'))
+    else give.mockReturnValue(new Promise<void>(() => undefined))
+    const view = await b.start()
+    expect(give).toHaveBeenCalledTimes(1)
+    expect(b.timers()).toEqual([expect.objectContaining({ instanceId: b.id })])
+    expect(b.timers()[0].noteId).toBeUndefined()
+    await b.reload(view)
+    expect(b.rows(view)).toEqual([[undefined, 'running', 'note']])
+    expect(await b.stop(view)).toEqual([expect.objectContaining({ instanceId: b.id, durationSec: 600 })])
+    expect(b.timers()).toEqual([])
+    expect(b.text()).toBe(before)
+    give.mockRestore()
+    await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+    expect(inNote(b)).toBeDefined()
+  })
+
+  test('what is written into the note meanwhile stays', async () => {
+    const { b, release } = await held()
+    b.app.vault.put(PATH, noteText(undefined, 'mine: kept') + 'typed just now')
+    await release()
+    expect(b.text()).toContain('mine: kept')
+    expect(b.text()).toContain('typed just now')
+    expect(b.timers()).toEqual([expect.objectContaining({ noteId: inNote(b) })])
+    expect(inNote(b)).toBeDefined()
+  })
+
+  test.each([undefined, 'tc-old'])('the ID that a sync brings meanwhile is the one of the timer, also when the index says %s', async (stale) => {
+    const { b, release } = await held()
+    b.app.vault.put(PATH, noteText('tc-S'))
+    b.lagging.set(PATH, stale)
+    await release()
+    expect(b.text()).toBe(noteText('tc-S'))
+    expect(b.timers()).toEqual([expect.objectContaining({ noteId: 'tc-S' })])
+  })
+
+  test.each([undefined, 'tc-old'])('the note is asked for its ID when the index says %s, and is not written', async (stale) => {
+    const b = await board()
+    b.lagging.set(PATH, stale)
+    const give = jest.spyOn(b.app.plugin.app.fileManager, 'processFrontMatter')
+    const { file } = b.app.vault.files.get(PATH) ?? {}
+    if (!file) throw new Error('No note')
+    expect(await new TaskIdManager(b.app.plugin).ensureIdInNote(file, () => true)).toBe('tc-A')
+    b.lagging.set(PATH, undefined)
+    const view = await b.app.openView()
+    b.lagging.set(PATH, stale)
+    await view.startInstance(b.app.row(PATH))
+    await settled(view)
+    expect(b.timers().map((timer) => timer.taskId ?? timer.noteId)).toEqual(['tc-A'])
+    expect(give).not.toHaveBeenCalled()
+    expect(b.text()).toBe(noteText('tc-A'))
+  })
+
+  test('there is one ID when it is started twice in a row, and for a second timer of the note', async () => {
+    const b = await idless()
+    const view = await b.app.openView()
+    const row = b.app.row(PATH)
+    await Promise.all([view.startInstance(row), view.startInstance(row)])
+    await settled(view)
+    expect(b.timers()).toHaveLength(1)
+    const id = inNote(b)
+    await view.startInstance(await b.app.duplicate(PATH))
+    await settled(view)
+    expect(b.text()?.match(/^taskId:/gm)).toHaveLength(1)
+    expect(inNote(b)).toBe(id)
+    expect(b.timers().map((timer) => timer.taskId ?? timer.noteId)).toEqual([id, id])
+  })
+
+  test.each([undefined, 'tc-B'])('another note with the ID %s that takes the name meanwhile is not written', async (other) => {
+    const { b, release } = await held()
+    b.replace(other)
+    await release()
+    expect(b.text()).toBe(noteText(other))
+    expect(b.timers()).toEqual([expect.objectContaining({ instanceId: b.id })])
+    expect(b.timers()[0].noteId).toBeUndefined()
+  })
+
+  test('a note outside the task folder is left alone', async () => {
+    const b = await idless()
+    const file = b.app.vault.put('Elsewhere/Work.md', noteText(undefined))
+    expect(await new TaskIdManager(b.app.plugin).ensureIdInNote(file, () => true)).toBeUndefined()
+    expect(b.text('Elsewhere/Work.md')).toBe(noteText(undefined))
+  })
+
+  describe('while the ID is on its way', () => {
+    test('■ logs one run, and the timer does not come back', async () => {
+      const { b, view, release } = await held()
+      expect(await b.stop(view)).toHaveLength(1)
+      await release()
+      await b.reload(view)
+      expect(b.timers()).toEqual([])
+      expect(b.runs()).toHaveLength(1)
+      expect(b.rows(view)).toEqual([[inNote(b), 'done', 'note']])
+    })
+
+    test('a deleted row does not come back', async () => {
+      const { b, view, release } = await held()
+      await view['deleteTask'](b.running(view))
+      await release()
+      await b.reload(view)
+      expect(b.timers()).toEqual([])
+      expect(b.runs()).toEqual([])
+      expect(b.rows(view)).toEqual([])
+    })
+
+    test('a copy and the timer of another note stay as they are', async () => {
+      const { b, view, release } = await held()
+      b.app.vault.put(`${TASKS}/Else.md`, noteText('tc-E'))
+      const copy = await b.app.duplicate(PATH)
+      await b.reload(view)
+      await view.startInstance(b.app.row(`${TASKS}/Else.md`))
+      await release()
+      const id = inNote(b)
+      expect(b.timers().map((timer) => [timer.instanceId, timer.taskId, timer.noteId]))
+        .toEqual([[b.id, undefined, id], [expect.any(String), 'tc-E', undefined]])
+      await b.reload(view)
+      expect(view.taskInstances.find((row) => row.instanceId === copy.instanceId)).toMatchObject({ state: 'idle' })
+      await view.stopTaskTimersForRequest(PATH)
+      await settled(view)
+      expect(b.runs()).toHaveLength(1)
+      expect(b.timers()).toHaveLength(1)
+    })
+
+    test('a timer stopped and put back is one timer with the ID', async () => {
+      const { b, view, release } = await held()
+      await b.stop(view)
+      const [row] = view.taskInstances
+      await view.taskTimeController.resumeDone(row)
+      await release()
+      expect(b.timers()).toEqual([expect.objectContaining({ instanceId: b.id, noteId: inNote(b) })])
+      expect(await b.stop(view)).toHaveLength(1)
+      expect(b.timers()).toEqual([])
+    })
+
+    test('Obsidian closed before that leaves one timer, which is logged once', async () => {
+      const first = await held()
+      const { b, view } = await restart(first.b)
+      expect(await b.stop(view)).toHaveLength(1)
+      expect(b.timers()).toEqual([])
+      expect(b.app.vault.files.get(TIMERS)?.text).toBe('[]')
+    })
+  })
 })

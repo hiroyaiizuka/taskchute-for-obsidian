@@ -510,8 +510,11 @@ export default class TaskMutationService {
         )
       } else if (!inst.task.isRoutine) {
         const hasValidPath = typeof inst.task.path === 'string' && inst.task.path.length > 0
+        const lost = hasValidPath && inst.task.file === null
         // Without its note, only this row goes: the path may be another note's, now or later.
-        if (hasValidPath && inst.task.file !== null) {
+        // Without an ID too, a deletion kept for the day would hide that note, so the row goes
+        // with its log entry alone.
+        if (hasValidPath && !lost) {
           deletedEntries.push({
             path: inst.task.path,
             deletionType: 'permanent',
@@ -519,7 +522,7 @@ export default class TaskMutationService {
             deletedAt: timestamp,
             taskId,
           })
-        } else {
+        } else if (!lost || taskId) {
           deletedEntries.push({
             instanceId: inst.instanceId,
             path: inst.task.path,

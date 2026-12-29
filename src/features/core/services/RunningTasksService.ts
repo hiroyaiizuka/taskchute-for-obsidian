@@ -9,7 +9,7 @@ import type {
   TaskInstance,
 } from '@/types'
 import { applyDuplicatedRecordOverrides, taskDataFromNote } from './TaskLoaderService'
-import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
+import { extractTaskIdFromFrontmatter, TaskIdManager } from '@/services/TaskIdManager'
 import { readTaskFrontmatter } from '@/utils/taskFrontmatter'
 import { refreshTaskProject } from '@/features/project/taskProject'
 import { isDeleted as isDeletedEntry, isHidden as isHiddenEntry, isLegacyDeletionEntry } from '@/services/dayState/conflictResolver'
@@ -31,6 +31,8 @@ export interface RunningTaskRecord {
   taskDescription?: string;
   isRoutine?: boolean;
   taskId?: string;
+  /** The ID its note got after the start. It counts once the file it was started on is not known. */
+  noteId?: string;
 }
 
 export interface RunningTaskDeletion {
@@ -131,8 +133,10 @@ export function liveTimer(plugin: TaskChutePluginLike, row: RunningTaskRecord, d
 
 export async function timerOwner(plugin: TaskChutePluginLike, row: RunningTaskRecord, metadataOnly = false): Promise<Owner> {
   if (liveTimer(plugin, row)) return 'own'
-  if (startedHere(plugin, row) && plugin.app.vault.getAbstractFileByPath(row.taskPath) instanceof TFile) return 'other'
-  return settleOwner(plugin.app, row.taskPath, row.taskId, metadataOnly)
+  const replaced = startedHere(plugin, row) && plugin.app.vault.getAbstractFileByPath(row.taskPath) instanceof TFile
+  // Also of a replaced note: its finished run stays apart from the new one by this.
+  const owner = await settleOwner(plugin.app, row.taskPath, row.taskId, metadataOnly)
+  return replaced ? 'other' : owner
 }
 
 /** The timers that are certainly of the note at their path now. */
@@ -392,7 +396,7 @@ export class RunningTasksService {
     await this.trackSave(() => serializeRunningTaskMutation(adapter, dataPath, async () => {
       let existing: unknown[] = [];
       if (await adapter.exists(dataPath)) {
-        existing = parseTimers(await adapter.read(dataPath))
+        existing = this.byNoteId(parseTimers(await adapter.read(dataPath)))
       }
 
       const original = resumedRow ?? runningInstances[0]
@@ -427,6 +431,46 @@ export class RunningTasksService {
         remember?.(resumedRow ?? inst, records[i])
       })
     }))
+    if (mode !== 'start') return
+    for (const record of records) {
+      const live = liveTimer(this.plugin, record)
+      if (live) void this.addNoteId(live, dataPath)
+    }
+  }
+
+  /** The saved timer never waits for its note, and stays as it is when the note cannot get an ID. */
+  private async addNoteId(live: LiveTimer, dataPath: string): Promise<void> {
+    const { app } = this.plugin
+    const { file } = live
+    const current = () => live.current() && app.vault.getAbstractFileByPath(file.path) === file
+    try {
+      const id = await new TaskIdManager(this.plugin).ensureIdInNote(file, current)
+      if (!id) return
+      // Remembers this file as the one with the ID.
+      await settleOwner(app, file.path, id)
+      const { adapter } = app.vault
+      await serializeRunningTaskMutation(adapter, dataPath, async () => {
+        const entries = parseTimers(await adapter.read(dataPath))
+        // Stopped, deleted or started anew meanwhile: that timer is not this one.
+        const record = entries.find((entry): entry is RunningTaskRecord =>
+          this.isRunningTaskRecord(entry) && startedHere(this.plugin, entry) === live)
+        if (!record) return
+        record.noteId = id
+        await adapter.write(dataPath, JSON.stringify(entries, null, 2))
+      })
+    } catch (error) {
+      console.warn('[RunningTasksService] Failed to give the note of a timer an ID', error)
+    }
+  }
+
+  private byNoteId<T>(entries: T): T {
+    if (!Array.isArray(entries)) return entries
+    for (const entry of entries as unknown[]) {
+      if (!this.isRunningTaskRecord(entry) || entry.taskId || !entry.noteId || liveTimer(this.plugin, entry)) continue
+      entry.taskId = entry.noteId
+      delete entry.noteId
+    }
+    return entries
   }
 
   private async writeAndConfirm(path: string, entries: unknown[], started?: RunningTaskRecord): Promise<void> {
@@ -469,7 +513,7 @@ export class RunningTasksService {
     const path = `${logDataPath}/running-task.json`
     const adapter = this.plugin.app.vault.adapter
     await this.trackSave(() => serializeRunningTaskMutation(adapter, path, async () => {
-      const entries = parseTimers(await adapter.read(path))
+      const entries = this.byNoteId(parseTimers(await adapter.read(path)))
       const records = entries.filter((entry): entry is RunningTaskRecord => this.isRunningTaskRecord(entry))
       const target = selectTimer(records, selector)
       const source = timerSources.get(inst)
@@ -524,7 +568,7 @@ export class RunningTasksService {
       if (!(await adapter.exists(dataPath))) return undefined
       const raw = await adapter.read(dataPath)
       if (!raw) return undefined
-      const parsed: unknown = JSON.parse(raw)
+      const parsed: unknown = this.byNoteId(JSON.parse(raw))
       if (!Array.isArray(parsed)) {
         throw new TypeError('running-task.json must contain an array')
       }
@@ -574,7 +618,7 @@ export class RunningTasksService {
       const raw = await adapter.read(dataPath)
       if (!raw) return 0
 
-      const parsed: unknown = JSON.parse(raw)
+      const parsed: unknown = this.byNoteId(JSON.parse(raw))
       if (!Array.isArray(parsed)) {
         throw new TypeError('running-task.json must contain an array')
       }
@@ -648,7 +692,7 @@ export class RunningTasksService {
       if (!(await adapter.exists(dataPath))) return 0
       const raw = await adapter.read(dataPath)
       if (!raw) return 0
-      const parsed: unknown = JSON.parse(raw)
+      const parsed: unknown = this.byNoteId(JSON.parse(raw))
       if (!Array.isArray(parsed)) return 0
 
       const records = parsed.filter(
@@ -744,7 +788,7 @@ export class RunningTasksService {
       const file = this.plugin.app.vault.getAbstractFileByPath(dataPath);
       if (!file || !(file instanceof TFile)) return [];
       const raw = await this.plugin.app.vault.read(file);
-      const parsed: unknown = JSON.parse(raw);
+      const parsed: unknown = this.byNoteId(JSON.parse(raw));
       if (!Array.isArray(parsed)) return [];
       return parsed.filter((entry): entry is RunningTaskRecord => this.isRunningTaskRecord(entry));
     } catch {
@@ -788,7 +832,7 @@ export class RunningTasksService {
           const live = liveTimer(this.plugin, entry, normalizedNew)
           if (live && options.file === live.file && (this.plugin.pathManager as Partial<PathService>).canVerify?.() !== false) {
             moved.push(live)
-          } else if (options.matches && !options.matches(entry.taskId)) return entry
+          } else if (options.matches && !options.matches(entry.taskId ?? entry.noteId)) return entry
           mutated = true;
           const next: RunningTaskRecord = { ...entry, taskPath: normalizedNew };
           if (options.newTitle && typeof options.newTitle === 'string' && options.newTitle.trim().length > 0) {
@@ -1104,11 +1148,12 @@ export class RunningTasksService {
       // A stale cache and a replacement note look alike until the note is read, and
       // the task found by the path may be the past run of another note.
       const verified = await this.resolveTaskDataFromPath(task.path, record.taskId)
-      if (!verified) return taskFromRunningRecord(record)
-      return isDuplicate ? applyDuplicatedRecordOverrides(verified, {
+      const current = verified ?? taskFromRunningRecord(record)
+      // A copy without a note has only the times saved with the copy itself.
+      return isDuplicate && (verified || task.file === null) ? applyDuplicatedRecordOverrides(current, {
         scheduledTime: task.scheduledTime ?? null,
         reminderTime: task.reminder_time ?? null,
-      }) : verified
+      }) : current
     }
     if (!this.plugin.app?.vault) return task
     const verified = await refreshTaskProject({ app: this.plugin.app, plugin: this.plugin }, task)
