@@ -137,6 +137,23 @@ describe('DayStatePersistenceService.renameTaskPath', () => {
     expect(cached.slotOverrides['TASKS/new.md']).toBe('8:00-12:00')
   })
 
+  it('knows its own writes, renames too, from those of another device', async () => {
+    const { plugin, store } = createPlugin()
+    const service = new DayStatePersistenceService(plugin)
+    const [day, path] = [new Date(2025, 8, 14), 'LOGS/2025-09-state.json']
+    const state = await service.loadDay(day)
+    await service.saveDay(day, { ...state, orders: { 'TASKS/old.md::none': 200 } })
+    expect(await service.isCurrent('2025-09')).toBe(true)
+    await service.renameTaskPath('TASKS/old.md', 'TASKS/new.md')
+    expect(store.get(path)).toContain('TASKS/new.md::none')
+    expect(await service.isCurrent('2025-09')).toBe(true)
+
+    store.set(path, String(store.get(path)).replace('200', '300'))
+    expect(await service.isCurrent('2025-09')).toBe(false)
+    await service.mergeExternalChange('2025-09')
+    expect(await service.isCurrent('2025-09')).toBe(true)
+  })
+
   it('updates recipe progress keys and recipePath when a recipe note path changes', async () => {
     const { plugin, store, vault } = createPlugin()
     const service = new DayStatePersistenceService(plugin)

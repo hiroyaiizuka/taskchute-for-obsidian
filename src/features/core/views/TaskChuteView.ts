@@ -2600,7 +2600,11 @@ export class TaskChuteView
 
     // Not before: a save within the barrier only looks done.
     const day = this.getCurrentDateString()
-    void followLateIds(this.app, this.getCurrentDayState(), () => this.dayStateManager.persist(day))
+    void followLateIds(this.app, this.getCurrentDayState(), async (move) => {
+      // What another device saved meanwhile is taken in first, and the list is read again after that.
+      if (await this.plugin.dayStateService.isCurrent?.(day.slice(0, 7)) === false) throw new Error('The day was changed elsewhere')
+      await this.dayStateManager.mutateSnapshot(day, move)
+    })
 
     // Process any external changes that arrived during the barrier
     await this.processBarrierPendingExternalChanges()

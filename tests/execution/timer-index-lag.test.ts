@@ -1717,6 +1717,154 @@ describe('what another device saved', () => {
     })
   })
 
+  describe('while the order and the checks of a note follow it to its new ID', () => {
+    const RECIPE = 'TaskChute/Recipe/R.md'
+    const ELSE = `${TASKS}/Else.md`
+    const checked = (...checkedStepIds: string[]) => ({ recipePath: RECIPE, checkedStepIds, stepsUpdatedAt: Date.now(), updatedAt: Date.now() })
+    type Day = {
+      duplicatedInstances: Copy[]; orders: Record<string, number>; recipeProgress: Record<string, { checkedStepIds: string[] }>
+      comments?: unknown[]; deletedInstances: unknown[]; hiddenRoutines: unknown[]; slotOverrides: Record<string, string>
+    }
+    const month = (b: Board) => read<{ days: Record<string, Day>; metadata: { lastUpdated: string } }>(b, DAY_FILE)
+    const checks = (b: Board, view: TaskChuteView) =>
+      view['dayStateManager'].getRecipeProgress()[createRecipeProgressKeyForInstance(find(view, b.id), RECIPE)]?.checkedStepIds
+    /** A note without an ID, checked, put in order and timed. The list has not been read since. */
+    const timed = async () => {
+      const b = await board({
+        before: (app) => {
+          app.vault.put(PATH, noteText(undefined))
+          app.vault.put(ELSE, noteText('tc-E'))
+          app.plugin.settings.useOrderBasedSort = true
+        },
+      })
+      const view = await b.app.openView()
+      const { instanceId } = await b.app.duplicate(PATH)
+      await view.taskMutationService.moveInstanceToSlot(find(view, instanceId), EVENING, 0)
+      await view.taskMutationService.moveInstanceToSlot(find(view, b.id), 'none', 0)
+      view['recipeRunPopover']['host'].setProgress(`task:${PATH}::${RECIPE}`, checked('mine'), b.app.today)
+      await settled(view)
+      await b.reload(view)
+      await view.startInstance(find(view, b.id))
+      await settled(view)
+      return { b, view, instanceId, id: String(b.timers()[0].noteId) }
+    }
+    /** Obsidian tells of a written file a little later, and it is read then. */
+    const told = async (b: Board, view: TaskChuteView) => {
+      const store = b.app.plugin.dayStateService as DayStatePersistenceService
+      if (!store.consumeLocalStateWrite(DAY_FILE, String(b.text(DAY_FILE)), Date.now())) {
+        view['scheduleExternalStateChangeProcessing'](DAY_FILE, store)
+      }
+      await new Promise((done) => setTimeout(done, 600))
+      await settled(view)
+    }
+    const moments = {
+      'just before the list is read': (_b: Board, _view: TaskChuteView, come: () => void | Promise<void>) => come(),
+      'as soon as the list is read': (_b: Board, view: TaskChuteView, come: () => void | Promise<void>) => {
+        const store = view['dayStateManager']
+        const end = store.endWriteBarrier.bind(store)
+        jest.spyOn(store, 'endWriteBarrier').mockImplementationOnce(async () => {
+          await end()
+          await come()
+        })
+      },
+      'right after the first save': (b: Board, _view: TaskChuteView, come: () => void | Promise<void>) => {
+        const { vault } = b.app.plugin.app
+        const modify = vault.modify.bind(vault)
+        const followed = () => String(b.text(DAY_FILE)).includes(`"task:${b.timers()[0].noteId}::`)
+        vault.modify = async (file, text) => {
+          await modify(file, text)
+          if (file.path !== DAY_FILE || !followed()) return
+          vault.modify = modify
+          await come()
+        }
+      },
+    }
+    type Moment = keyof typeof moments
+
+    test.each(Object.keys(moments) as Moment[])('nothing of it is lost when it comes %s', async (moment) => {
+      const { b, view, instanceId, id } = await timed()
+      const theirs = month(b)
+      b.app.wait(1)
+      const at = Date.now()
+      const day = theirs.days[b.app.today]
+      Object.assign(day.duplicatedInstances[0], { slotKey: NOON, scheduledTime: '13:00', changedAt: { slotKey: at, scheduledTime: at } })
+      day.recipeProgress[`task:${id}::${RECIPE}`] = checked('mine', 'theirs')
+      day.comments = [{ id: 'c1', at, text: 'today', updatedAt: at }]
+      day.deletedInstances.push({ path: ELSE, taskId: 'tc-E', deletionType: 'permanent', deletedAt: at, timestamp: at })
+      theirs.days['2026-12-15'] = {
+        duplicatedInstances: [], orders: {}, recipeProgress: {}, deletedInstances: [], hiddenRoutines: [], slotOverrides: {},
+        comments: [{ id: 'c0', at, text: 'the day before', updatedAt: at }],
+      }
+      void moments[moment](b, view, () => { b.app.vault.put(DAY_FILE, JSON.stringify(theirs)) })
+      await b.reload(view)
+      await told(b, view)
+      await b.reload(view)
+      await settled(view)
+
+      const { days } = month(b)
+      const now = days[b.app.today]
+      expect(now.duplicatedInstances).toEqual([expect.objectContaining({ instanceId, slotKey: NOON, scheduledTime: '13:00' })])
+      expect(find(view, instanceId)).toMatchObject({ slotKey: NOON, task: { scheduledTime: '13:00' } })
+      expect(checks(b, view)).toEqual(['mine', 'theirs'])
+      expect(now.recipeProgress[`task:${id}::${RECIPE}`].checkedStepIds).toEqual(['mine', 'theirs'])
+      expect(now.comments).toEqual([expect.objectContaining({ text: 'today' })])
+      expect(now.deletedInstances).toEqual([expect.objectContaining({ path: ELSE, deletionType: 'permanent' })])
+      expect(view.taskInstances.map((row) => row.task.path)).toEqual([PATH, PATH])
+      expect(days['2026-12-15'].comments).toEqual([expect.objectContaining({ text: 'the day before' })])
+      // The place given here followed, too.
+      expect(Object.keys(now.orders)).toContain(`${id}::none`)
+    })
+
+    test.each(['Obsidian tells of it', 'the list is read again'])('they follow all the same when it says nothing new, once %s', async (once) => {
+      const { b, view, id } = await timed()
+      let text = ''
+      void moments['as soon as the list is read'](b, view, () => { b.app.vault.put(DAY_FILE, text = JSON.stringify(month(b))) })
+      await b.reload(view)
+      expect(checks(b, view)).toEqual(['mine'])
+      expect(b.text(DAY_FILE)).toBe(text)
+      if (once === 'Obsidian tells of it') await told(b, view)
+      else await b.reload(view)
+      await settled(view)
+      const { orders, recipeProgress } = month(b).days[b.app.today]
+      expect(Object.keys(recipeProgress)).toEqual([`task:${id}::${RECIPE}`])
+      expect(Object.keys(orders)).toContain(`${id}::none`)
+      expect(Object.keys(orders).filter((key) => key === `${PATH}::none`)).toEqual([])
+      expect(checks(b, view)).toEqual(['mine'])
+    })
+
+    test('they follow, too, while a save made here is still being written', async () => {
+      const { b, view, id } = await timed()
+      const { vault } = b.app.plugin.app
+      const modify = vault.modify.bind(vault)
+      let writing = () => undefined as void
+      const started = new Promise<void>((done) => { writing = done })
+      void moments['as soon as the list is read'](b, view, () => {
+        vault.modify = async (file, text) => {
+          await modify(file, text)
+          writing()
+          await new Promise((done) => setTimeout(done, 30))
+        }
+        view['recipeRunPopover']['host'].setProgress('task:tc-E::Else.md', checked('else'), b.app.today)
+        return started
+      })
+      await b.reload(view)
+      await new Promise((done) => setTimeout(done, 120))
+      await settled(view)
+      expect(Object.keys(month(b).days[b.app.today].recipeProgress).sort()).toEqual([`task:${id}::${RECIPE}`, 'task:tc-E::Else.md'].sort())
+    })
+
+    test('they follow a note that got a new name since', async () => {
+      const { b, view, id } = await timed()
+      await b.app.vault.rename(PATH, `${TASKS}/Renamed.md`)
+      await settled(view)
+      await b.reload(view)
+      await settled(view)
+      const { orders, recipeProgress } = month(b).days[b.app.today]
+      expect(Object.keys(recipeProgress)).toEqual([`task:${id}::${RECIPE}`])
+      expect(Object.keys(orders)).toContain(`${id}::none`)
+    })
+  })
+
   describe('as a comment', () => {
     afterEach(() => document.body.empty())
     const dialog = async (view: TaskChuteView, instanceId: string) => {

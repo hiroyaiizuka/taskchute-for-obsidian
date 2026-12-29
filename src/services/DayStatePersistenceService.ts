@@ -395,6 +395,16 @@ export class DayStatePersistenceService {
     return day;
   }
 
+  /** Each month as it was last read or written here. */
+  private readonly lastSeen = new Map<string, string>();
+
+  /** Whether nothing else has written the month since. */
+  async isCurrent(monthKey: string): Promise<boolean> {
+    await this.monthWrites.get(monthKey);
+    const file = this.plugin.app.vault.getAbstractFileByPath(this.getStatePath(monthKey));
+    return !(file instanceof TFile) || await this.plugin.app.vault.read(file) === this.lastSeen.get(monthKey);
+  }
+
   private async readMonthFile(monthKey: string): Promise<MonthFileRead> {
     const existing = this.plugin.app.vault.getAbstractFileByPath(this.getStatePath(monthKey));
     if (!existing || !(existing instanceof TFile)) {
@@ -402,6 +412,7 @@ export class DayStatePersistenceService {
     }
     try {
       const raw = await this.plugin.app.vault.read(existing);
+      this.lastSeen.set(monthKey, raw);
       if (!raw.trim()) {
         return { kind: 'empty' };
       }
@@ -531,6 +542,7 @@ export class DayStatePersistenceService {
       throw error;
     }
     this.provisionalMonths.delete(monthKey);
+    this.lastSeen.set(monthKey, payload);
     this.cache.set(monthKey, month);
   }
 
@@ -785,6 +797,7 @@ export class DayStatePersistenceService {
         const monthKey = this.extractMonthKeyFromPath(file.path);
         if (monthKey) {
           this.cache.set(monthKey, monthly);
+          this.lastSeen.set(monthKey, payload);
         }
       } catch (error) {
         if (recordedPayload !== null) {

@@ -437,6 +437,7 @@ export interface DayStateServiceAPI {
   mergeDayState(date: Date, partial: Partial<DayState>): Promise<void>
   clearCache(): void | Promise<void>
   clearCacheForDate?(dateKey: string): void | Promise<void>
+  isCurrent?(monthKey: string): Promise<boolean>
   getDateFromKey(dateKey: string): Date
   renameTaskPath(oldPath: string, newPath: string): Promise<void>
   consumeLocalStateWrite?(path: string, content?: string, maxRecordedAt?: number): boolean

@@ -138,26 +138,31 @@ export function rememberKeys(app: Pick<App, 'vault'>, keys: string[]) {
   }
 }
 
-/** The order and the recipe checks of a note without an ID follow it to the ID it got: at once in `state`, then in the file. */
-export async function followLateIds(app: Pick<App, 'vault'>, state: DayState, save: () => Promise<void>) {
-  const moved: Array<() => void> = []
-  for (const kept of [state.orders, state.ordersMeta, state.recipeProgress] as Array<Record<string, unknown> | undefined>) {
-    for (const key of Object.keys(kept ?? {})) {
-      const file = noteOfKey(app, key)
-      if (!kept || !file || ambiguousSlot(app, key, file)) continue
-      rememberSlot(app, key, file)
-      const id = lateIds.get(file)
-      const to = id && key.replace(file.path, () => id)
-      if (!to || to in kept) continue
-      kept[to] = kept[key]
-      moved.push(() => { delete kept[key] })
+/**
+ * The order and the recipe checks of a note without an ID follow it to the ID it got: at once in `state`, then in the file.
+ * One write puts them there and takes the old ones away, so a write that fails leaves the old ones.
+ */
+export async function followLateIds(app: Pick<App, 'vault'>, state: DayState, save: (move: (day: DayState) => void) => Promise<unknown>) {
+  const moves = new Map<string, string>()
+  // The ID may have it already from here, when it could not be saved before. What else the ID has stays.
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+  const each = (day: DayState, act: (kept: Record<string, unknown>, key: string, to: string) => void) => {
+    for (const kept of [day.orders, day.ordersMeta, day.recipeProgress] as Array<Record<string, unknown> | undefined>) {
+      for (const [key, to] of moves) if (kept && key in kept && (!(to in kept) || same(kept[to], kept[key]))) act(kept, key, to)
     }
   }
-  if (moved.length === 0) return
+  for (const key of Object.keys({ ...state.orders, ...state.ordersMeta, ...state.recipeProgress })) {
+    const file = noteOfKey(app, key)
+    if (!file || ambiguousSlot(app, key, file)) continue
+    rememberSlot(app, key, file)
+    const id = lateIds.get(file)
+    if (id) moves.set(key, key.replace(file.path, () => id))
+  }
+  let found = false
+  each(state, (kept, key, to) => { kept[to] = kept[key]; found = true })
+  if (!found) return
   try {
-    await save()
-    for (const drop of moved) drop()
-    await save()
+    await save((day) => each(day, (kept, key, to) => { kept[to] = kept[key]; delete kept[key] }))
   } catch (error) {
     console.warn('Could not save what a note kept before it had an ID', error)
   }
