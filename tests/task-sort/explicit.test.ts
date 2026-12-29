@@ -28,7 +28,7 @@ const mark=(d:unknown)=>process.stdout.write('STEP '+JSON.stringify(d)+'\n')
 const path='TaskChute/Task/Work.md',project='Projects/Sample.md',day='2026-12-16'
 test.each(['seed','true-readOnly','false-readOnly','pending','cancelDuring','ordinary','direct','rapid'])('explicit add %s',async mode=>{
  const paired=mode.endsWith('Only')
- const raw=readFileSync('../'+(paired?mode:'seed')+'.json','utf8')
+ const raw=readFileSync(__dirname + '/fixtures/reuse/'+(paired?mode:'seed')+'.json','utf8')
  const seed=JSON.parse(raw)
  const id=paired?'tc-A':'tc-B'
  const root='TaskChute/'+seed.settings.folderNames.log+'/'

@@ -31,7 +31,7 @@ const cancel=(el:Element)=>Array.from(el.querySelectorAll('button')).find(btn=>b
 const matrix=['legacy cancel','ordinary cancel','offday cancel','ordinary close','legacy before','ordinary before','offday before','ordinary after','offday after','legacy after','ordinary reload','ordinary double','ordinary settings','legacy settings','offday settings','ordinary unread','offday unread','legacy unread','ordinary dismiss','live before','offday dismiss','ordinary singular']
 test.each(matrix)('reuse %s',async scenario=>{
  const [kind,mode]=scenario.split(' ')
- const input=JSON.parse(readFileSync('../seed.json','utf8')) as Input
+ const input=JSON.parse(readFileSync(__dirname + '/fixtures/reuse/seed.json','utf8')) as Input
  if(kind!=='legacy')input.bytes=input.bytes.filter(([p])=>!p.includes('/Logs/')||p===timers)
  if(kind==='offday')for(const entry of input.bytes)if(entry[0]===path)entry[1]=entry[1].replace(day,'2026-12-15')
  if(kind==='live'){
