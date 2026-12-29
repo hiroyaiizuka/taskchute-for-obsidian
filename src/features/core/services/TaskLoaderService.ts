@@ -336,10 +336,16 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
         const base = other && paths.peekGroupFolderPath?.('log')
         if (other && base && other.paths === paths && other.id === resolveTaskId(metadata) &&
             context.app.vault.getAbstractFileByPath(base) === other.folder) continue
-        if (file && resolveTaskId(metadata) && !metadata?.isRoutine && !ambiguousSlot(context.app, taskPath, file) &&
-            group.some(run => run.instanceId === instance)) {
-          processedPaths.add(taskPath)
-        }
+        if (!file || !resolveTaskId(metadata) || ambiguousSlot(context.app, taskPath, file)) continue
+        const past = dateKey < formatDate(new Date())
+        if (metadata?.isRoutine && !past) continue
+        // Older originals used the same timestamp/random IDs as copies.
+        // Only reserve a past day's row if it isn't a recorded copy.
+        const prefix = `${taskPath}_${dateKey}_`
+        if (group.some(({ instanceId: id }) => id === instance || (
+          past && !metadata?.isRoutine && id?.startsWith(prefix) && !copies.has(id) &&
+          /^\d{13}_[a-z0-9]{1,9}$/.test(id.slice(prefix.length))
+        ))) processedPaths.add(taskPath)
       }
     }
 
