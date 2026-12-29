@@ -1,0 +1,52 @@
+name: Task state order
+
+on:
+  pull_request:
+    paths:
+      - .agents/skills/task-state-order/**
+      - scripts/task-state-order/**
+      - tests/task-state-order/**
+      - .github/workflows/task-state-order.yml
+
+permissions:
+  contents: read
+
+jobs:
+  order:
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [models, replay]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22.22.1'
+          package-manager-cache: false
+      - name: Run the dedicated check
+        env:
+          CHECK: ${{ matrix.check }}
+          TZ: UTC
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD HEAD:src
+          unset ZDOTDIR HISTFILE XDG_DATA_HOME XDG_CONFIG_HOME XDG_STATE_HOME XDG_CACHE_HOME
+          export HOME="$(mktemp -d)"
+          export USERPROFILE="$HOME"
+          node -e 'const os = require("node:os"); if (os.homedir() === os.userInfo().homedir) process.exit(1)'
+          case "$CHECK" in
+            models)
+              export TLC_JAR="$HOME/tla2tools.jar"
+              curl -fsSL --retry 2 -o "$TLC_JAR" https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+              nice -n 15 node scripts/task-state-order/models.mjs
+              ;;
+            replay)
+              npm ci --ignore-scripts --no-fund --no-audit
+              nice -n 15 node scripts/task-state-order/replay.mjs
+              ;;
+            *) exit 2 ;;
+          esac
