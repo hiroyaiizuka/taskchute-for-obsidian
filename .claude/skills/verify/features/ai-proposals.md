@@ -37,5 +37,5 @@ Preconditions: For the English tests, AI tasks, Pro and goals are on. The spec m
 - Write the proposal under another name and rename it, as the spec does. Its `target.name` must be the note's file name, with a prefix such as `Goal - ` if it has one.
 - The inbox is a dot folder, so Obsidian does not show it. Read it from disk. A running session looks at its file every 1.5 seconds.
 - After a session's review the proposal file goes away only if all of it was saved or `Cancel` was pressed. After a partial save it stays, and that is correct. In the dialog for a leftover, `Cancel` keeps the file and `Discard this proposal` removes it.
-- Leftovers are looked for at start and every 30 seconds, and never while a session holds the file. The first notice stays 15 seconds. The scan remembers unchanged proposals, even fully matched ones. After editing a note, reload, or open the proposal's chat and close it, to force another comparison.
+- Leftovers are looked for at start and every 30 seconds, and never while a session holds the file. The first notice stays 15 seconds. The scan remembers unchanged proposals, even fully matched ones. Reload after editing a note to force another comparison.
 - Tasks are saved before the review opens. `Cancel` does not take them back.
