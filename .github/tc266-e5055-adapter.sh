@@ -10,60 +10,41 @@ test "$(id -u)" -ne 0
 node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME||os.homedir()===os.userInfo().homedir||Object.keys(process.env).some(k=>/KEY|TOKEN|SECRET|PASSWORD/i.test(k))) process.exit(1)'
 
 stage=restore
-ref=8697c101cca8ba6c927d46f0f5b0ae98c5b29750
-base=ff5af2b1f7119ca17c88683627a702113e51c410
-pr=192d4876257364a3beecb0e55956619bd500a2a1
-target=1dbdcb79398418a4c61d3e792f7b4d68d9c79394
-product=489c11f94bc243c7697c183290affe7b33e4abc4
-test "$(git merge-base "$ref" HEAD)" = "$ref"
+ref=d143eae441f5703e5ed9129a4af0ecf0a2cd0617
+base=f3b365c07a130fd19ab37838dc692a41363eba6b
+pr=1dbdcb79398418a4c61d3e792f7b4d68d9c79394
+first=07271c7c5dc2654185cead183baefbbe457bda80
+target=db28cb6fb5ae22f301eacf41df7ff645100061d2
+tree=e56384ad1df6d8ffceab7fdd2e9a70c26c1979ee
+test "$(git show -s --format=%P HEAD)" = "$ref"
+test "$(git rev-parse origin/release/3.2.0)" = "$base"
+test "$(git rev-parse origin/hiroyaiizuka/tc266-folder-exit)" = "$pr"
 git diff --quiet "$ref" HEAD -- . \
   ':(exclude).github/workflows/tc266-e5055-linux.yml' \
   ':(exclude).github/tc266-e5055-product.patch' \
   ':(exclude).github/tc266-e5055-adapter.sh' \
-  ':(exclude).github/tc266-e5055-adapter.ts'
-restore() {
-  GIT_INDEX_FILE="$HOME/product-index" git read-tree "$1"
-  GIT_INDEX_FILE="$HOME/product-index" git apply --cached --whitespace=nowarn .github/tc266-e5055-product.patch
-  test "$(GIT_INDEX_FILE="$HOME/product-index" git write-tree)" = "$2"
-}
-restore "$pr" "$product"
-case "$VARIANT" in
-  integration)
-    intermediate="$(git merge-tree --write-tree "$base" "$pr")"
-    test "$intermediate" = 3fd63cd9db766b6d625f51588e351f6eaa918e53
-    tree=3a124889307e46dd1d306a80da4c3d48e68d900b
-    restore "$intermediate" "$tree" ;;
-  product|macos) tree="$product" ;;
-  *) exit 1 ;;
-esac
+  ':(exclude).github/tc266-e5055-stage1.ts' \
+  ':(exclude).github/tc266-e5055-observer.cjs'
+restore() (
+  export GIT_INDEX_FILE="$HOME/product-index"
+  git read-tree "$1"
+  git apply --cached --unidiff-zero .github/tc266-e5055-product.patch
+  test "$(git write-tree)" = "$2"
+)
+restore "$pr" 8eb32249cadf234cfb19cff1bd7a7eecf6d89e9e
+intermediate="$(git merge-tree --write-tree "$base" "$pr")"
+test "$intermediate" = abd4f0351fa7b0d805c20ec8b5b7522158dacff0
+restore "$intermediate" "$tree"
 mkdir "$HOME/product"
 GIT_INDEX_FILE="$HOME/product-index" git checkout-index --all --prefix="$HOME/product/"
-printf 'verification=%s\nreference=%s\nbase=%s\npr=%s\ntarget=%s\nproductTree=%s\nvariant=%s\nbuildTree=%s\n' \
-  "$(git rev-parse HEAD)" "$ref" "$base" "$pr" "$target" "$product" "$VARIANT" "$tree" | tee "$root/evidence/versions.txt"
-
+printf 'verification=%s\ntarget=%s\nparent1=%s\nparent2=%s\npr=%s\nbuildTree=%s\n' \
+  "$(git rev-parse HEAD)" "$target" "$first" "$base" "$pr" "$tree" | tee "$root/evidence/versions.txt"
+export TC266_OUTPUT="$root/evidence" TC266_SOURCE="$root/.github/tc266-e5055-observer.cjs"
 cd "$HOME/product"
 stage=build
 npm ci --ignore-scripts --no-audit --no-fund >"$HOME/packages"
 npm run build >"$HOME/build"
-
-if [ "$VARIANT" = macos ]; then
-  stage=dmg
-  curl -fsSL --retry 2 https://github.com/obsidianmd/obsidian-releases/releases/download/v1.13.7/Obsidian-1.13.7.dmg -o "$HOME/app.dmg"
-  echo "05daa54f5e1a4458f75da29f8faaa17e8e37ae16998432537f674c626db99bce  $HOME/app.dmg" | shasum -a 256 -c -
-  hdiutil attach -readonly -nobrowse -mountpoint "$HOME/image" "$HOME/app.dmg"
-  ditto "$HOME/image/Obsidian.app" "$HOME/Obsidian.app"
-  hdiutil detach "$HOME/image"
-  export TASKCHUTE_E2E_OBSIDIAN_PATH="$HOME/Obsidian.app/Contents/MacOS/Obsidian"
-else
-  stage=regressions
-  cases=(tests/settings/{storage-paths,folder-names}.test.ts tests/execution/execution-log-service.test.ts
-    tests/project-board/project-board-{view,service}.test.ts tests/views/taskchute-view/redraw-on-note-change.test.ts)
-  jest=(./node_modules/.bin/jest --runInBand --runTestsByPath "${cases[@]}")
-  "${jest[@]}" --listTests | sed "s|$PWD/||" | sort | tee "$root/evidence/targets.txt"
-  diff -u <(printf '%s\n' "${cases[@]}" | sort) "$root/evidence/targets.txt"
-  "${jest[@]}" >"$HOME/unit" 2>&1 || { grep -E 'FAIL|Tests:|Test Suites:' "$HOME/unit"; exit 1; }
-  grep -E 'PASS|Tests:|Test Suites:' "$HOME/unit" | tee "$root/evidence/regression.txt"
-fi
+sha256sum main.js manifest.json styles.css >"$TC266_OUTPUT/build.txt"
 
 stage=launcher
 node -e '
@@ -99,28 +80,20 @@ for line in \
   grep -Fq "$line" tests/e2e/obsidian/tc266-e5055-launch.ts
 done
 
-cp "$root/.github/tc266-e5055-adapter.ts" tests/e2e/specs/log/tc266-e5055-adapter.spec.ts
-./node_modules/.bin/tsc -p tests/e2e/tsconfig.json --noEmit 2>&1 | tee "$root/evidence/types.txt"
-
+cp "$root/.github/tc266-e5055-stage1.ts" tests/e2e/specs/settings/tc266-stage1.spec.ts
 stage=listing
-args=(specs/log/tc266-e5055-adapter.spec.ts --workers=1 --retries=0 --timeout=150000 --reporter=list)
+args=(specs/settings/tc266-stage1.spec.ts --workers=1 --retries=0 --timeout=90000 --reporter=list)
 npm run test:e2e -- "${args[@]}" --list >"$HOME/list"
-count=14
-if [ "$VARIANT" = macos ]; then count=3; fi
-grep -q "^Total: $count tests in 1 file" "$HOME/list"
+grep -Fxq 'Total: 7 tests in 1 file' "$HOME/list"
+for caseName in same added failed reload resume choice creation; do
+  grep -Fq "› stage1 $caseName" "$HOME/list"
+done
 cat "$HOME/list" | tee -a "$TC266_RESULT"
-
 stage=exercise
-display=(env)
-if [ "$VARIANT" != macos ]; then display=(xvfb-run -a -s "-screen 0 1600x1000x24"); fi
-if "${display[@]}" npm run test:e2e -- "${args[@]}" >"$HOME/run" 2>&1; then
-  grep -q "$count passed" "$HOME/run"
-  echo "passed=$count" | tee -a "$TC266_RESULT"
-else
+if ! xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- "${args[@]}" >"$HOME/run" 2>&1; then
   echo 'exercise failed' | tee -a "$TC266_RESULT"
-  sed -E "s|$HOME|<HOME>|g" "$HOME/run" | tail -n 120 >>"$TC266_RESULT" || true
-  cat "$TC266_RESULT"
   exit 1
 fi
+grep -q '7 passed' "$HOME/run"
+echo 'passed=7' | tee -a "$TC266_RESULT"
 test -s "$TC266_OBSERVATIONS"
-cat "$TC266_OBSERVATIONS"

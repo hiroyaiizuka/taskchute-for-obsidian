@@ -1,1477 +1,487 @@
 diff --git a/src/app/serviceFactory.ts b/src/app/serviceFactory.ts
-index 4f0f0077852a2a4618af0bd330f054bde0aa1208..075eeb418353963ceb86137f6e6e5c42659e3e3d 100644
+index 075eeb418353963ceb86137f6e6e5c42659e3e3d..cc01823763adc462561c3c03eb5630fbf67f38cd 100644
 --- a/src/app/serviceFactory.ts
 +++ b/src/app/serviceFactory.ts
-@@ -38,38 +38,45 @@ export async function ensureRequiredFolders(pathManager: PathService): Promise<v
-   const targets: Array<{
-     labelKey: TranslationKey;
-     fallback: string;
--    getter: () => string | null;
-+    kind: "task" | "project" | "log" | "review";
-   }> = [
-     {
-       labelKey: "paths.taskFolder",
-       fallback: "Task folder",
--      getter: () => pathManager.peekGroupFolderPath("task"),
-+      kind: "task",
-     },
-     {
-       labelKey: "paths.projectFolder",
-       fallback: "Project folder",
--      // Not the default: an empty Projects folder would appear in every vault
--      // that never used projects. Creating a project makes it.
--      getter: () => pathManager.getChosenProjectFolderPath(),
-+      kind: "project",
-     },
-     {
-       labelKey: "paths.logDataFolder",
-       fallback: "Log data folder",
--      getter: () => pathManager.peekGroupFolderPath("log"),
-+      kind: "log",
-     },
-     {
-       labelKey: "paths.reviewDataFolder",
-       fallback: "Review data folder",
--      getter: () => pathManager.peekGroupFolderPath("review"),
-+      kind: "review",
-     },
-   ];
- 
-   for (const target of targets) {
-     const label = t(target.labelKey, target.fallback);
-     try {
--      const path = target.getter();
--      if (!path) continue; // Skip when projectFolder is unset
-+      const { kind } = target;
-+      if (kind === "project") {
-+        const chosen = pathManager.getChosenProjectFolderPath();
-+        if (chosen) await pathManager.ensureFolderExists(chosen);
-+        else await pathManager.verifyGroupFolderPath(kind); // Discover an older Project without creating Projects.
-+        continue;
-+      }
-+      const path = await pathManager.verifyGroupFolderPath(kind);
-+      if (!path) continue;
-       await pathManager.ensureFolderExists(path);
-+      // A new vault has no name to remember until the folder exists.
-+      if (pathManager.peekGroupFolderPath(kind) === null) await pathManager.verifyGroupFolderPath(kind);
-     } catch {
-       try {
-         new Notice(
-diff --git a/src/features/core/services/TaskNoteWatcher.ts b/src/features/core/services/TaskNoteWatcher.ts
-index 60e4976b7fd40b299e3e3eefc1894a69c33b0db1..44ff38a39d7a603e97c1690412725580087d3228 100644
---- a/src/features/core/services/TaskNoteWatcher.ts
-+++ b/src/features/core/services/TaskNoteWatcher.ts
-@@ -13,6 +13,7 @@ const MOST_WAIT_MS = 3_000
- export interface TaskNoteWatcherHost {
-   app: App
-   getTaskFolderPath(): string | null
-+  getPendingTaskFolders?(): string[]
-   registerEvent(ref: EventRef): void
-   /** While true a settled change waits: a redraw would drop the row being dragged. */
-   isDragging(): boolean
-@@ -95,19 +96,26 @@ export class TaskNoteWatcher {
-     }
-   }
- 
--  private isTaskNote(file: TAbstractFile): file is TFile {
-+  /** Candidate paths can trigger a check, but are never used to load notes. */
-+  private watchedFolders(): string[] {
-     const folder = this.host.getTaskFolderPath()
--    return Boolean(folder) && file instanceof TFile && isTaskFolderNote(file, folder!)
-+    return folder ? [folder] : this.host.getPendingTaskFolders?.() ?? []
-+  }
-+
-+  private isTaskNote(file: TAbstractFile): file is TFile {
-+    return file instanceof TFile && this.watchedFolders().some(folder => isTaskFolderNote(file, folder))
-   }
- 
--  /** A folder inside the task folder, whose notes go or move with it. */
-+  /** A task folder or a subfolder whose notes go or move with it. */
-   private isTaskFolder(file: TAbstractFile): boolean {
-     return !(file instanceof TFile) && this.isUnderTaskFolder(file.path)
-   }
- 
-   private isUnderTaskFolder(path: string): boolean {
--    const base = (this.host.getTaskFolderPath() ?? '').replace(/\/+$/, '')
--    return base.length > 0 && path.startsWith(`${base}/`)
-+    return this.watchedFolders().some(folder => {
-+      const base = folder.replace(/\/+$/, '')
-+      return base.length > 0 && (path === base || path.startsWith(`${base}/`))
-+    })
-   }
- 
-   private schedule(): void {
-diff --git a/src/features/core/views/TaskChuteView.ts b/src/features/core/views/TaskChuteView.ts
-index d80bcc406679851c46b381fac42ba1f520242f39..ed33391e65ab4d1e5cfb218144726b9d852b9f56 100644
---- a/src/features/core/views/TaskChuteView.ts
-+++ b/src/features/core/views/TaskChuteView.ts
-@@ -82,6 +82,7 @@ import TaskViewLayout from "@/ui/layout/TaskViewLayout"
- import { ReminderSettingsModal } from "@/features/reminder/modals/ReminderSettingsModal"
- import { isDeleted as isDeletedEntry, isLegacyDeletionEntry, getEffectiveDeletedAt } from "@/services/dayState/conflictResolver"
- import { peekTaskFolder } from "@/services/folderNames"
-+import type { PathService } from "@/services/PathService"
- import { SectionConfigService } from "@/services/SectionConfigService"
- import { normalizeReminderTime } from "@/features/reminder/services/ReminderFrontmatterService"
- import { RecipeService, createRecipeProgressKeyForInstance } from "@/features/recipe/services/RecipeService"
-@@ -325,6 +326,8 @@ export class TaskChuteView
-   private pendingReloadAfterBarrier = false
-   private pendingFullReloadAfterBarrier = false
-   private isClosingOrClosed = false
-+  private retryInitialFolders?: () => Promise<boolean>
-+  private initialWatch?: { active: () => boolean; needsRender: boolean }
- 
-   // Debug helper flag
-   // Task Name Validator
-@@ -977,17 +980,23 @@ export class TaskChuteView
-     container.empty()
- 
-     this.setupUI(container)
--    await this.reloadTasksAndRestore({
--      runBoundaryCheck: true,
--      clearDayStateCache: 'all',
--    })
-+    if (this.app.workspace?.layoutReady === false) {
-+      // Don't block layout restoration on the layout-ready callback.
-+      let active = true
-+      this.registerManagedDisposer(() => { active = false })
-+      this.app.workspace.onLayoutReady(() => {
-+        if (active) void this.loadInitialTasks(true)
-+      })
-+    } else {
-+      await this.loadInitialTasks(false)
-+    }
-+    if (this.isClosingOrClosed) return
- 
-     // Styles are now provided via styles.css (no dynamic CSS injection)
-     // Initialize timer service (ticks update timer displays)
-     this.ensureTimerService()
-     this.setupAccentContrast()
-     this.navigationController.initializeNavigationEventListeners()
--    this.setupEventListeners()
- 
-     // Settle entitlement against the server now that the view is up. Opening
-     // the task list is the most common way into the plugin, and this is the
-@@ -998,6 +1007,72 @@ export class TaskChuteView
-     void checkSeatRegistration(this.plugin)
-   }
- 
-+  private async loadInitialTasks(restored: boolean): Promise<void> {
-+    const paths: Partial<PathService> = this.plugin.pathManager
-+    let closed = false
-+    this.registerManagedDisposer(() => { closed = true })
-+    const active = () => !closed && !this.isClosingOrClosed && paths.canVerify?.() !== false
-+    if (!active()) {
-+      // Layout readiness is delivered only once, even if leaving is cancelled.
-+      const resume = paths.onWindowRestored?.(() => {
-+        resume?.()
-+        if (active()) void this.loadInitialTasks(false)
-+      })
-+      if (resume) this.registerManagedDisposer(resume)
-+      return
-+    }
-+    const pending = () => (['task', 'log'] as const).filter(kind =>
-+      paths.peekGroupFolderPath?.(kind) === null && !paths.hasConflictingFolders?.(kind))
-+    const reload = () => this.reloadTasksAndRestore({ runBoundaryCheck: true, clearDayStateCache: 'all' })
-+    if (paths.onFolderVerified && paths.verifyGroupFolderPath && pending().length) {
-+      const verify = paths.verifyGroupFolderPath.bind(paths)
-+      let retrying = false
-+      const stop = () => {
-+        unsubscribe()
-+        resume?.()
-+        this.retryInitialFolders = undefined
-+      }
-+      const resume = paths.onWindowRestored?.(() => {
-+        if (active()) void reload()
-+      })
-+      const unsubscribe = paths.onFolderVerified(kind => {
-+        if (retrying || (kind !== 'task' && kind !== 'log') || !active() || pending().length) return
-+        stop()
-+        void reload()
-+      })
-+      this.registerManagedDisposer(stop)
-+      this.retryInitialFolders = async () => {
-+        if (!active() || retrying) return false
-+        retrying = true
-+        try {
-+          await Promise.all(pending().map(kind => verify(kind, active)))
-+          if (!active() || pending().length) return false
-+          stop()
-+          return true
-+        } finally {
-+          retrying = false
-+        }
-+      }
-+    }
-+    // The initial load can finish between beforeunload and a cancelled exit.
-+    const initial = { active, needsRender: false }
-+    this.initialWatch = initial
-+    let loaded = false
-+    const startWatching = () => {
-+      if (!loaded || !active()) return
-+      resumeWatch?.()
-+      this.initialWatch = undefined
-+      this.setupEventListeners()
-+      if (initial.needsRender) this.renderTaskList()
-+    }
-+    const resumeWatch = paths.onWindowRestored?.(startWatching)
-+    if (resumeWatch) this.registerManagedDisposer(resumeWatch)
-+    // During restoration bootstrap already checks both folders. A later open is itself a retry.
-+    if (!restored || !this.retryInitialFolders) await reload()
-+    loaded = true
-+    startWatching()
-+  }
-+
-   private getContentContainer(): HTMLElement {
-     const content = this.containerEl.children.item(1)
-     if (!content?.instanceOf(HTMLElement)) {
-@@ -2339,6 +2414,15 @@ export class TaskChuteView
-   public async reloadTasksAndRestore(
-     options: { runBoundaryCheck?: boolean; clearDayStateCache?: DayStateCacheClearMode; queueIfInProgress?: boolean } = {},
-   ): Promise<void> {
-+    const paths: Partial<PathService> = this.plugin.pathManager
-+    if (this.retryInitialFolders) {
-+      if (!(await this.retryInitialFolders())) return
-+    } else if (paths.verifyGroupFolderPath && paths.peekGroupFolderPath?.('task') === null &&
-+      !paths.hasConflictingFolders?.('task')) {
-+      // A rename or sync can make a previously settled path need checking again.
-+      const path = await paths.verifyGroupFolderPath('task', () => !this.isClosingOrClosed)
-+      if (path === null || this.isClosingOrClosed || paths.canVerify?.() === false) return
-+    }
-     await this.taskReloadCoordinator.reloadTasksAndRestore(options)
-   }
- 
-@@ -2851,6 +2935,10 @@ export class TaskChuteView
-   }
- 
-   renderTaskList(): void {
-+    if (this.initialWatch) {
-+      this.initialWatch.needsRender = !this.initialWatch.active()
-+      if (this.initialWatch.needsRender) return
-+    }
-     chatScreenChanged(this.app)
-     // Rebuilding replaces the comment inputs; keep the one being typed in.
-     preserveCommentFocus(this.taskListElement?.closest<HTMLElement>(".taskchute-view-root"), () => {
-@@ -4561,6 +4649,12 @@ export class TaskChuteView
-         this.plugin.pathManager.peekGroupFolderPath
-           ? this.plugin.pathManager.peekGroupFolderPath("task")
-           : this.plugin.pathManager.getTaskFolderPath(),
-+      getPendingTaskFolders: () => {
-+        const paths = this.plugin.pathManager
-+        if (paths.hasConflictingFolders?.('task')) return []
-+        const pair = paths.getCandidateFolderPaths?.('task')
-+        return pair ? [pair.singularPath, pair.pluralPath] : []
-+      },
-       registerEvent: (ref) => this.registerManagedEvent(ref),
-       isDragging: () => this.taskListRenderer.dragging,
-       onTaskNotesChanged: () => {
-diff --git a/src/features/log/services/ExecutionLogService.ts b/src/features/log/services/ExecutionLogService.ts
-index b791960e032876b7d049343c6c3985cc6fcdb7fa..60462b667650ea4a7be998190e684eae02b85713 100644
---- a/src/features/log/services/ExecutionLogService.ts
-+++ b/src/features/log/services/ExecutionLogService.ts
-@@ -3,6 +3,7 @@ import { normalizePath, TFile, TFolder } from 'obsidian'
- import type { TaskChutePluginLike } from '@/types';
- import type { TaskInstance } from '@/types';
- import { DeviceIdentityService } from '@/services/DeviceIdentityService';
-+import type { PathService } from '@/services/PathService';
- import { readEstimateMinutes } from '@/features/estimate/estimateMinutes';
- import { projectLogFields, refreshTaskProject } from '@/features/project/taskProject';
- import {
-@@ -554,14 +555,18 @@ export class ExecutionLogService {
-   }
- 
-   private enqueueReconcile(): void {
--    if (this.plugin.pathManager?.peekGroupFolderPath?.('log') === null) return;
-+    if (this.plugin.app?.workspace?.layoutReady === false) return;
-+    const paths: Partial<PathService> = this.plugin.pathManager;
-+    const held = paths?.peekGroupFolderPath?.('log') === null;
-+    if (held && (paths.hasConflictingFolders?.('log') || typeof paths.verifyGroupFolderPath !== 'function')) return;
-     if (this.reconcilePromise) {
-       this.reconcilePending = true;
-       return;
-     }
--    this.reconcilePromise = this.logReconciler
--      .reconcilePendingDeltas()
--      .then(() => { /* return void */ })
-+    this.reconcilePromise = (async () => {
-+      if (held && (await paths.verifyGroupFolderPath?.('log')) === null) return;
-+      await this.logReconciler.reconcilePendingDeltas();
-+    })()
-       .catch((error) => {
-         console.warn('[ExecutionLogService] Failed to reconcile logs', error);
-       })
+@@ -37 +37,3 @@ export async function initializeServices(plugin: TaskChutePlugin): Promise<Initi
+-export async function ensureRequiredFolders(pathManager: PathService): Promise<void> {
++export async function ensureRequiredFolders(pathManager: PathService): Promise<boolean> {
++  const finish = pathManager.beginStartupFolderCheck();
++  let projectFolderFailed = false;
+@@ -80,0 +83 @@ export async function ensureRequiredFolders(pathManager: PathService): Promise<v
++      if (target.kind === "project") projectFolderFailed = true;
+@@ -90,2 +93,2 @@ export async function ensureRequiredFolders(pathManager: PathService): Promise<v
+-  // The names decided above (Task or Tasks, …) are saved once, here.
+-  await pathManager.flushRememberedFolderNames();
++  const saved = await finish();
++  return saved && !projectFolderFailed;
 diff --git a/src/services/PathService.ts b/src/services/PathService.ts
-index a01922b1917d3e7680da8fbfa52171ef8ef0b12d..c33baf2059d85c5aac55f298630056a761bcdef8 100644
+index c33baf2059d85c5aac55f298630056a761bcdef8..860ce9ef894218527042cb8b14c398bcdbea2565 100644
 --- a/src/services/PathService.ts
 +++ b/src/services/PathService.ts
-@@ -1,5 +1,6 @@
- import { Plugin, TFolder, normalizePath } from 'obsidian';
- import { showChooseFolderModal } from '@/ui/modals/ChooseFolderModal';
-+import { isMissingPathError } from '@/utils/missingPath';
- import { TaskChuteSettings } from '../types';
- import { t } from '../i18n';
- import {
-@@ -8,7 +9,6 @@ import {
-   decideFolderName,
-   type FolderKind,
-   type FolderNameChoices,
--  type FolderNameDecision,
-   type FolderState,
- } from './folderNames';
- 
-@@ -21,6 +21,7 @@ type PluginWithTaskChuteSettings = Omit<Plugin, "settings"> & {
- };
- 
- const FOLDER_KINDS = Object.keys(FOLDER_NAME_PAIRS) as FolderKind[];
-+const alwaysActive = () => true;
- 
- function sameFolderNames(a: FolderNameChoices | undefined, b: FolderNameChoices | undefined): boolean {
-   return FOLDER_KINDS.every((kind) => a?.[kind] === b?.[kind]);
-@@ -31,7 +32,15 @@ export class PathService {
-   private savedFolderNames: FolderNameChoices;
-   private readonly inFlightSaves = new Set<FolderNameChoices>();
-   private readonly pendingChoices = new Map<FolderKind, Promise<string | null>>();
-+  private readonly pendingChecks = new Map<FolderKind, {
-+    result: Promise<string | null>;
-+    callers: Set<() => boolean>;
-+  }>();
-+  private readonly listedConflicts = new Set<string>();
-+  private readonly choicesAwaitingIndex = new Set<string>();
-   private readonly chosenListeners = new Set<(kind: FolderKind, path: string) => void>();
-+  private readonly verifiedListeners = new Set<(kind: FolderKind) => void>();
-+  private readonly resumeListeners = new Set<() => void>();
- 
-   constructor(plugin: PluginWithTaskChuteSettings) {
-     this.plugin = plugin;
-@@ -59,6 +68,8 @@ export class PathService {
-       if (!this.leaving || this.disposed) return;
-       this.leaving = false;
-       if (this.hasUnsavedFolderNames()) this.scheduleFlush();
-+      // A resumed view may subscribe again while it checks its folders.
-+      for (const resume of Array.from(this.resumeListeners)) resume();
-     });
-   }
- 
-@@ -95,16 +106,7 @@ export class PathService {
-     return { exists: true, filled: folder.children.length > 0 };
-   }
- 
--  private inspectGroupFolder(kind: FolderKind): {
--    group: string;
--    singular: string;
--    plural: string;
--    singularPath: string;
--    pluralPath: string;
--    bothFilled: boolean;
--    remembered: string | undefined;
--    decision: FolderNameDecision;
--  } {
-+  private inspectGroupFolder(kind: FolderKind) {
-     const group = this.groupPath();
-     const { singular, plural } = FOLDER_NAME_PAIRS[kind];
-     const singularPath = this.join(group, singular);
-@@ -112,6 +114,7 @@ export class PathService {
-     const singularState = this.folderState(singularPath);
-     const pluralState = this.folderState(pluralPath);
-     const remembered = this.plugin.settings.folderNames?.[kind];
-+    const bothFilled = (singularState.filled && pluralState.filled) || this.listedConflicts.has(singularPath);
-     const decision = decideFolderName({
-       singular,
-       plural,
-@@ -124,7 +127,9 @@ export class PathService {
-       plural,
-       singularPath,
-       pluralPath,
--      bothFilled: singularState.filled && pluralState.filled,
-+      singularState,
-+      pluralState,
-+      bothFilled,
-       remembered,
-       decision,
-     };
-@@ -146,11 +151,21 @@ export class PathService {
-     return { singular, plural, singularPath, pluralPath };
-   }
- 
--  /** The decided folder path, or null while held awaiting a user choice. */
-+  /** Null while waiting for a directory listing or a user choice. */
-   peekGroupFolderPath(kind: FolderKind): string | null {
--    const { group, decision } = this.inspectGroupFolder(kind);
-+    const { group, decision, singular, plural, remembered, bothFilled, singularState, pluralState } =
-+      this.inspectGroupFolder(kind);
-+    if (remembered === singular || remembered === plural) {
-+      const path = this.join(group, remembered);
-+      // A choice made from the disk listing can precede the vault's child events.
-+      if ((remembered === singular ? singularState : pluralState).filled) this.choicesAwaitingIndex.delete(path);
-+      if (this.choicesAwaitingIndex.has(path)) return path;
-+    } else if (bothFilled) {
-+      return null;
-+    }
-     if (decision.name === null) return null;
--    if (decision.remember && this.plugin.app?.workspace?.layoutReady !== false) {
-+    if (decision.remember && typeof this.plugin.app?.vault?.adapter?.list === 'function') return null;
-+    if (decision.remember && this.canVerify()) {
-       this.rememberFolderName(kind, decision.name);
-     }
-     return this.join(group, decision.name);
-@@ -158,16 +173,92 @@ export class PathService {
- 
-   /** <base>/TaskChute/<Task|Tasks, …>, whichever this vault uses. Throws when held awaiting choice. */
-   getGroupFolderPath(kind: FolderKind): string {
--    const { group, singularPath, pluralPath, decision } = this.inspectGroupFolder(kind);
--    if (decision.name === null) {
--      throw new AmbiguousFolderError(kind, [singularPath, pluralPath]);
-+    const path = this.peekGroupFolderPath(kind);
-+    if (path !== null) return path;
-+    const { singularPath, pluralPath } = this.getCandidateFolderPaths(kind);
-+    throw new AmbiguousFolderError(kind, [singularPath, pluralPath]);
-+  }
+@@ -29,0 +30,6 @@ function sameFolderNames(a: FolderNameChoices | undefined, b: FolderNameChoices
++interface StartupCheck {
++  names: FolderNameChoices | undefined;
++  failedTimer?: FolderNameChoices;
++  deferred?: FolderNameChoices;
++}
 +
-+  canVerify(): boolean {
-+    return !this.disposed && !this.leaving && this.plugin.app?.workspace?.layoutReady !== false;
-+  }
-+
-+  /** Checks the unindexed candidates without opening a chooser. */
-+  verifyGroupFolderPath(kind: FolderKind, active = alwaysActive): Promise<string | null> {
-+    if (!this.canVerify() || !active()) return Promise.resolve(null);
-+    const pending = this.pendingChecks.get(kind);
-+    if (pending) {
-+      pending.callers.add(active);
-+      return pending.result;
-     }
--    // Before the layout is ready the vault's folders aren't listed yet, so an
--    // answer then may be wrong: use it, but don't keep it.
--    if (decision.remember && this.plugin.app?.workspace?.layoutReady !== false) {
--      this.rememberFolderName(kind, decision.name);
-+    const path = this.peekGroupFolderPath(kind);
-+    if (path !== null || this.hasConflictingFolders(kind)) return Promise.resolve(path);
-+    // Closing a view cancels only its own interest, not a shared bootstrap check.
-+    const callers = new Set([active]);
-+    const result = this.checkFolderContents(kind, callers).finally(() => this.pendingChecks.delete(kind));
-+    this.pendingChecks.set(kind, { result, callers });
-+    return result;
-+  }
-+
-+  private async listFolder(path: string, indexed: FolderState): Promise<FolderState | null> {
-+    if (indexed.filled) return indexed;
-+    try {
-+      const { files, folders } = await this.plugin.app.vault.adapter.list(path);
-+      // Finder can leave this file behind after every note has moved.
-+      const finderFile = `${path}/.DS_Store`;
-+      const filled = (folders?.length ?? 0) > 0 || (files?.some(file => file !== finderFile && file !== '.DS_Store') ?? false);
-+      return { exists: true, filled };
-+    } catch (error) {
-+      const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-+      const missing = code === undefined
-+        ? isMissingPathError(error) || (error instanceof Error && error.message === "The folder doesn't exist.")
-+        : code === 'ENOENT';
-+      return missing ? { exists: false, filled: false } : null;
-     }
--    return this.join(group, decision.name);
-+  }
-+
-+  private async checkFolderContents(kind: FolderKind, callers: Set<() => boolean>): Promise<string | null> {
-+    const { group, singular, plural, singularPath, pluralPath, singularState, pluralState, remembered } =
-+      this.inspectGroupFolder(kind);
-+    const [listedSingular, listedPlural] = await Promise.all([
-+      this.listFolder(singularPath, singularState),
-+      this.listFolder(pluralPath, pluralState),
-+    ]);
-+    if (!this.canVerify() || this.groupPath() !== group || !Array.from(callers).some(active => active())) return null;
-+    const current = this.inspectGroupFolder(kind);
-+    if (current.remembered === singular || current.remembered === plural) {
-+      const path = this.join(group, current.remembered);
-+      if (current.remembered !== remembered || this.choicesAwaitingIndex.has(path)) return path;
-+    }
-+    if (!listedSingular || !listedPlural) return null;
-+    const checkedSingular = current.singularState.filled ? current.singularState : listedSingular;
-+    const checkedPlural = current.pluralState.filled ? current.pluralState : listedPlural;
-+    const decision = decideFolderName({
-+      singular,
-+      plural,
-+      remembered,
-+      stateOf: name => name === singular ? checkedSingular : checkedPlural,
-+    });
-+    const path = decision.name === null ? null : this.join(group, decision.name);
-+    if (decision.name === null) this.listedConflicts.add(singularPath);
-+    else if (decision.remember) this.rememberFolderName(kind, decision.name);
-+    else if (path && decision.name === remembered) this.choicesAwaitingIndex.add(path);
-+    for (const listener of this.verifiedListeners) {
-+      listener(kind);
-+    }
-+    return path;
-+  }
-+
-+  /** Only after a beforeunload that left this window alive. */
-+  onWindowRestored(listener: () => void): () => void {
-+    this.resumeListeners.add(listener);
-+    return () => this.resumeListeners.delete(listener);
-+  }
-+
-+  /** A directory check settled, including when a user choice is still needed. */
-+  onFolderVerified(listener: (kind: FolderKind) => void): () => void {
-+    this.verifiedListeners.add(listener);
-+    return () => this.verifiedListeners.delete(listener);
-   }
- 
-   /** Subscribes to explicit folder choices committed by the user. */
-@@ -233,11 +324,14 @@ export class PathService {
-     name: string,
-     beforeSave?: (chosenPath: string) => (() => void) | void,
-   ): Promise<string> {
--    const { group, singular, plural } = this.inspectGroupFolder(kind);
-+    const { group, singular, plural, singularPath } = this.inspectGroupFolder(kind);
-     if (name !== singular && name !== plural) {
-       throw new Error(`Invalid folder choice for ${kind}: ${name}`);
-     }
-     const chosenPath = this.join(group, name);
-+    if (this.pendingChecks.has(kind) || this.listedConflicts.has(singularPath)) {
-+      this.choicesAwaitingIndex.add(chosenPath);
-+    }
-     const hadEntry = Boolean(
-       this.plugin.settings.folderNames &&
-         Object.prototype.hasOwnProperty.call(this.plugin.settings.folderNames, kind),
-@@ -253,6 +347,7 @@ export class PathService {
-       finish(true);
-     } catch (error) {
-       finish(false);
-+      this.choicesAwaitingIndex.delete(chosenPath);
-       rollbackExtra?.();
-       if (this.plugin.settings.folderNames?.[kind] === name) {
-         const next = { ...this.plugin.settings.folderNames };
-@@ -265,6 +360,7 @@ export class PathService {
-       }
-       throw error;
-     }
-+    this.listedConflicts.delete(singularPath);
-     for (const listener of this.chosenListeners) {
-       try {
-         listener(kind, chosenPath);
-@@ -292,9 +388,14 @@ export class PathService {
-       return null;
-     }
- 
-+    if (!this.canVerify()) return null;
-     const decided = this.peekGroupFolderPath(kind);
-     if (decided !== null) return decided;
--    if (this.disposed || this.leaving || !this.plugin.app) return null;
-+    if (!this.hasConflictingFolders(kind)) {
-+      const verified = await this.verifyGroupFolderPath(kind);
-+      if (verified !== null || !this.hasConflictingFolders(kind)) return verified;
-+    }
-+    if (!this.canVerify() || !this.plugin.app || this.groupPath() !== group) return null;
- 
-     const existing = this.pendingChoices.get(kind);
-     if (existing) return existing;
-@@ -383,6 +484,8 @@ export class PathService {
-     if (this.flushTimer !== null) window.clearTimeout(this.flushTimer);
-     this.flushTimer = null;
-     this.chosenListeners.clear();
-+    this.verifiedListeners.clear();
-+    this.resumeListeners.clear();
-   }
- 
-   /** Saves the names decided since the last call, if any and if it is safe to write now. */
-diff --git a/src/services/projects/ProjectBoardService.ts b/src/services/projects/ProjectBoardService.ts
-index 6d5439ac5ff7e210b0ab8f6979898eed9d64ff19..30d72ed494544802a83937651aa316fd1b77ef8f 100644
---- a/src/services/projects/ProjectBoardService.ts
-+++ b/src/services/projects/ProjectBoardService.ts
-@@ -2,6 +2,7 @@ import { isProjectInstructionsFrontmatter } from '@/features/project/instruction
- import { normalizePath, TFile } from 'obsidian'
- 
- import type { TaskChutePluginLike } from '@/types'
-+import type { PathService } from '../PathService'
- import {
-   ProjectBoardItem,
-   ProjectBoardStatus,
-@@ -163,6 +164,10 @@ export class ProjectBoardService {
-     }
- 
-     const file = await this.plugin.app.vault.create(filePath, initialContent)
-+    const paths: Partial<PathService> = this.plugin.pathManager
-+    if (!paths.getChosenProjectFolderPath?.() && paths.peekGroupFolderPath?.('project') === null) {
-+      await paths.verifyGroupFolderPath?.('project')
-+    }
- 
-     await this.plugin.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
-       delete frontmatter.title
-diff --git a/src/ui/project/ProjectBoardView.ts b/src/ui/project/ProjectBoardView.ts
-index 4ba238f06961459e5cd145f4dbfcd6a581db47e8..aa0342dab3ec19a837adde3bac282339908038cf 100644
---- a/src/ui/project/ProjectBoardView.ts
-+++ b/src/ui/project/ProjectBoardView.ts
-@@ -9,6 +9,7 @@ import { openProjectScreen } from '@/features/project/ui/openProjectScreen'
- import { EventRef, ItemView, Menu, Notice, TFile, WorkspaceLeaf, setIcon } from 'obsidian'
- 
- import type { TaskChutePluginLike } from '@/types'
-+import type { PathService } from '@/services/PathService'
- import {
-   ProjectBoardItem,
-   ProjectBoardStatus,
-@@ -85,6 +86,7 @@ export class ProjectBoardView extends ItemView {
-   private items: BoardCard[] = []
-   private statusDefs: StatusDefinition[] = []
-   private loadError: Error | null = null
-+  private stopFolderWatch?: () => void
-   private dragPath: string | null = null
-   private currentDropTarget: HTMLElement | null = null
-   private dragElement: HTMLElement | null = null
-@@ -145,12 +147,47 @@ export class ProjectBoardView extends ItemView {
-   }
- 
-   async onOpen(): Promise<void> {
-+    this.stopFolderWatch?.()
-     this.containerEl.empty()
-     this.containerEl.addClass('project-board-view')
- 
--    this.loadData()
--    this.render()
--    await Promise.resolve()
-+    const paths: Partial<PathService> = this.plugin.pathManager
-+    let closed = false
-+    let loaded = false
-+    const active = () => !closed && paths.canVerify?.() !== false
-+    const usingGroup = () => !paths.getChosenProjectFolderPath?.()
-+    const redraw = () => {
-+      if (!active()) return
-+      this.loadData()
-+      this.render()
-+      loaded = true
-+    }
-+    const load = async () => {
-+      if (!active()) return
-+      if (usingGroup() && paths.peekGroupFolderPath?.('project') === null && !paths.hasConflictingFolders?.('project')) {
-+        await paths.verifyGroupFolderPath?.('project', () => !closed && usingGroup())
+@@ -33 +39,3 @@ export class PathService {
+-  private readonly inFlightSaves = new Set<FolderNameChoices>();
++  private readonly inFlightSaves = new Map<FolderNameChoices, Promise<void>>();
++  private lastFailedSave?: FolderNameChoices;
++  private startupCheck?: StartupCheck;
+@@ -273 +281 @@ export class PathService {
+-    for (const saving of this.inFlightSaves) {
++    for (const saving of this.inFlightSaves.keys()) {
+@@ -282 +290,2 @@ export class PathService {
+-    this.inFlightSaves.add(snapshot);
++    let complete!: () => void;
++    this.inFlightSaves.set(snapshot, new Promise<void>(resolve => { complete = resolve; }));
+@@ -287,0 +297,2 @@ export class PathService {
++      // This save takes over the timer's work, but it can still fail.
++      if (this.startupCheck) this.startupCheck.deferred = this.startupCheck.names;
+@@ -291 +301,0 @@ export class PathService {
+-    let settled = false;
+@@ -293,4 +303,6 @@ export class PathService {
+-      if (settled) return;
+-      settled = true;
+-      this.inFlightSaves.delete(snapshot);
+-      if (!succeeded) return;
++      if (!this.inFlightSaves.delete(snapshot)) return;
++      complete();
++      if (!succeeded) {
++        this.lastFailedSave = snapshot;
++        return;
 +      }
-+      redraw()
-+    }
-+    const changed = (kind: string) => {
-+      if (loaded && kind === 'project' && usingGroup()) redraw()
-+    }
-+    const verified = paths.onFolderVerified?.(changed)
-+    const chosen = paths.onFolderChosen?.(changed)
-+    const resume = paths.onWindowRestored?.(() => {
-+      if (!loaded) void load()
-+    })
-+    this.stopFolderWatch = () => {
-+      closed = true
-+      verified?.()
-+      chosen?.()
-+      resume?.()
-+    }
-+    if (this.app.workspace?.layoutReady === false) {
-+      this.app.workspace.onLayoutReady(() => { void load() })
-+    } else {
-+      await load()
-+    }
-   }
- 
-   /** The chats about any project. */
-@@ -164,6 +201,8 @@ export class ProjectBoardView extends ItemView {
-   }
- 
-   async onClose(): Promise<void> {
-+    this.stopFolderWatch?.()
-+    this.stopFolderWatch = undefined
-     aiPickerWithin(this.containerEl)?.()
-     this.cancelCardDrag()
-     this.containerEl.empty()
+@@ -453 +465,4 @@ export class PathService {
+-    settings.folderNames = { ...settings.folderNames, [kind]: name };
++    const next = { ...settings.folderNames, [kind]: name };
++    // Follow automatic discoveries only. A manual choice replaces the object.
++    if (this.startupCheck && this.startupCheck.names === settings.folderNames) this.startupCheck.names = next;
++    settings.folderNames = next;
+@@ -469 +484,6 @@ export class PathService {
+-      void this.flushRememberedFolderNames();
++      // Startup will flush any later discoveries after the earlier write settles.
++      if (this.startupCheck && this.inFlightSaves.size) {
++        this.startupCheck.deferred = this.startupCheck.names;
++        return;
++      }
++      void this.flushRememberedFolderNames(true);
+@@ -490,0 +511,49 @@ export class PathService {
++  /** Only startup joins a timer save. A flush inside saveSettings must never wait on itself. */
++  beginStartupFolderCheck(): () => Promise<boolean> {
++    const settings = this.plugin.settings;
++    const group = this.groupPath();
++    const project = this.getChosenProjectFolderPath();
++    const check: StartupCheck = { names: settings.folderNames };
++    this.startupCheck = check;
++    const previousFailure = this.lastFailedSave;
++    const active = () => this.startupCheck === check && this.plugin.settings === settings &&
++      this.groupPath() === group && this.getChosenProjectFolderPath() === project &&
++      this.canVerify() && this.canSaveSettingsNow();
++    return async () => {
++      try {
++        const earlyFailure = check.failedTimer && check.failedTimer === this.lastFailedSave &&
++          sameFolderNames(check.names, check.failedTimer);
++        // Join the current saves and one overlapping batch. Never chase a
++        // continuous stream of settings changes or start a second flush.
++        let joins = 0;
++        let flushed = false;
++        while (active() && check.names === settings.folderNames && this.lastFailedSave === previousFailure) {
++          if (this.inFlightSaves.size) {
++            if (joins++ >= 2) return false;
++            for (const snapshot of this.inFlightSaves.keys()) {
++              if (FOLDER_KINDS.some(kind => snapshot[kind] !== undefined && snapshot[kind] !== check.names?.[kind])) {
++                return false;
++              }
++            }
++            await Promise.all(this.inFlightSaves.values());
++          } else {
++            if (!this.hasUnsavedFolderNames()) return true;
++            if (flushed) return false;
++            flushed = true;
++            await this.flushRememberedFolderNames();
++          }
++        }
++        // A failed choice rolls back to an equivalent object. Only recover
++        // the automatic names, using live settings, and still hold discovery.
++        const deferred = check.deferred && check.deferred === check.names;
++        if (!flushed && active() && this.lastFailedSave !== previousFailure && !this.inFlightSaves.size &&
++            (earlyFailure || deferred) && sameFolderNames(check.names, settings.folderNames)) {
++          await this.flushRememberedFolderNames();
++        }
++        return false;
++      } finally {
++        if (this.startupCheck === check) this.startupCheck = undefined;
++      }
++    };
++  }
++
+@@ -492 +561 @@ export class PathService {
+-  async flushRememberedFolderNames(): Promise<void> {
++  async flushRememberedFolderNames(fromTimer = false): Promise<void> {
+@@ -494,0 +564 @@ export class PathService {
++    const startup = fromTimer ? this.startupCheck : undefined;
+@@ -500,0 +571 @@ export class PathService {
++      if (startup) startup.failedTimer = this.lastFailedSave;
 diff --git a/tests/settings/storage-paths.test.ts b/tests/settings/storage-paths.test.ts
-index e745d6c55aacd0add089d08552ff63397ee3f0a4..735ab44e0fe8619fb4c80f792ae064051f3a1db8 100644
+index 735ab44e0fe8619fb4c80f792ae064051f3a1db8..004fc19d6470257d80d149b715eec1ddd4fb4ab8 100644
 --- a/tests/settings/storage-paths.test.ts
 +++ b/tests/settings/storage-paths.test.ts
-@@ -7,8 +7,11 @@ import { TaskReuseService } from '@/features/core/services/TaskReuseService'
- import { RunningTasksService } from '@/features/core/services/RunningTasksService'
- import { TaskChuteView } from '@/features/core/views/TaskChuteView'
- import { listProjectTaskFiles } from '@/features/goal/GoalTreeData'
-+import { BackupPruner } from '@/features/log/services/BackupPruner'
- import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
-+import { LogReconciler } from '@/features/log/services/LogReconciler'
- import { createTodayTask } from '@/features/project/addProjectTask'
-+import { listOpenProjects } from '@/features/project/openProjects'
- import { confirmAndDeleteProject } from '@/features/project/deleteProject'
- import { openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
- import RecipeManagerModal from '@/features/recipe/modals/RecipeManagerModal'
-@@ -24,6 +27,7 @@ import { DEFAULT_SETTINGS } from '@/settings/defaults'
- import { flatten } from './definitionHelpers'
- import NavigationReviewController from '@/ui/navigation/NavigationReviewController'
- import NavigationRoutineController from '@/ui/navigation/NavigationRoutineController'
-+import ProjectBoardView from '@/ui/project/ProjectBoardView'
- import { ProjectFolderUnsetError, type TaskChutePluginLike, type TaskChuteSettings, type TaskInstance } from '@/types'
- import type { Plugin, WorkspaceLeaf } from 'obsidian'
- 
-@@ -151,6 +155,776 @@ function trustedInput(type: 'keydown' | 'pointerdown'): Event {
-   return Object.assign(new Event(type, { bubbles: true }), { __trusted: true })
- }
- 
-+describe('checking folder contents before choosing a log destination', () => {
-+  const singular = 'TaskChute/Log'
-+  const plural = 'TaskChute/Logs'
-+  const month = '/2025-10-tasks.json'
-+  const delta = '/inbox/device/2025-10.jsonl'
-+  const empty = { files: [], folders: [] }
-+  const filled = { files: [], folders: [singular + '/inbox'] }
-+
-+  afterEach(() => {
-+    jest.restoreAllMocks()
-+    jest.useRealTimers()
-+    document.body.innerHTML = ''
-+  })
-+
-+  function setup(both: boolean, indexed = false, remembered?: string) {
-+    const files: Record<string, string> = {}
-+    for (const root of both ? [singular, plural] : [plural]) {
-+      files[root + month] = JSON.stringify({
-+        taskExecutions: {}, dailySummary: {}, meta: { revision: 7, processedCursor: {} },
-+      })
-+      files[root + delta] = JSON.stringify({
-+        schemaVersion: 1, op: 'upsert', entryId: 'device:1', deviceId: 'device',
-+        monthKey: '2025-10', dateKey: '2025-10-01', recordedAt: '2025-10-01T08:00:00.000Z',
-+        payload: { instanceId: root, taskId: 'tc-task', taskTitle: root, durationSec: 600, stopTime: '08:10' },
-+      }) + '\n'
-+    }
-+    const original = { ...files }
-+    const vault: Vault = { [plural]: 2, 'TaskChute/Tasks': 1, 'TaskChute/Reviews': 1 }
-+    if (indexed) vault[singular] = 0
-+    const fixture = makePathService({ folderNames: { task: 'Tasks', review: 'Reviews', log: remembered } }, vault, { files })
-+    const { pm, plugin, saveSettings, settings, adapterWrite, modify } = fixture
-+    const probe = jest.fn<Promise<{ files: string[]; folders: string[] }>, []>()
-+      .mockRejectedValue({ code: 'EACCES' })
-+    plugin.app.vault.adapter.list = async (path) => {
-+      if (path === singular) return probe()
-+      if (path.endsWith('/inbox')) return { files: [], folders: [path + '/device'] }
-+      if (path.endsWith('/inbox/device')) return { files: [path + '/2025-10.jsonl'], folders: [] }
-+      return empty
-+    }
-+    const reconcile = jest.spyOn(LogReconciler.prototype, 'reconcilePendingDeltas')
-+    const prune = jest.spyOn(BackupPruner.prototype, 'pruneIfDue')
-+    const chosen = jest.fn()
-+    pm.onFolderChosen(chosen)
-+    const start = () => new ExecutionLogService(plugin as unknown as TaskChutePluginLike)
-+
-+    function expectHeld() {
-+      expect(settings.folderNames?.log).toBe(remembered)
-+      expect(saveSettings).not.toHaveBeenCalled()
-+      expect(reconcile).not.toHaveBeenCalled()
-+      expect(prune).not.toHaveBeenCalled()
-+      expect(adapterWrite).not.toHaveBeenCalled()
-+      expect(files).toEqual(original)
-+      expect(document.querySelector('.modal-container')).toBeNull()
-+    }
-+
-+    async function expectAppliedOnce(service: ExecutionLogService, root: string) {
-+      expect(pm.getLogDataPath()).toBe(root)
-+      expect(pm.peekGroupFolderPath('log')).toBe(root)
-+      await pm.flushRememberedFolderNames()
-+      expect(reconcile).toHaveBeenCalledTimes(1)
-+      expect(prune).toHaveBeenCalledTimes(1)
-+      const snapshot = JSON.parse(files[root + month])
-+      expect(snapshot.meta).toMatchObject({ revision: 8, processedCursor: { device: 1 } })
-+      expect(snapshot.taskExecutions['2025-10-01']).toEqual([expect.objectContaining({ instanceId: root })])
-+      const applied = { ...files }
-+      await service.ensureReconciled()
-+      await pm.flushRememberedFolderNames()
-+      expect(files).toEqual(applied)
-+      expect(modify).toHaveBeenCalledTimes(1)
-+      expect(settings.folderNames?.log).toBe(root.split('/')[1])
-+      expect(saveSettings).toHaveBeenCalledTimes(remembered === root.split('/')[1] ? 0 : 1)
-+      const other = root === singular ? plural : singular
-+      expect(files[other + month]).toBe(original[other + month])
-+      for (const path of [singular, plural]) expect(files[path + delta]).toBe(original[path + delta])
-+    }
-+    return { ...fixture, probe, start, chosen, expectHeld, expectAppliedOnce }
-+  }
-+
-+  test.each(['filled', 'unindexed', 'empty', 'ENOENT'])('checks the remembered Log before switching to Logs: %s', async result => {
-+    const keep = result === 'filled' || result === 'unindexed'
-+    const { start, probe, pm, expectHeld, expectAppliedOnce, saveSettings, settings } =
-+      setup(keep, result === 'filled' || result === 'empty', 'Log')
-+    const service = start()
-+    await service.ensureReconciled()
-+    expectHeld()
-+    expect(pm.peekGroupFolderPath('log')).toBeNull()
-+    probe.mockRejectedValueOnce({ code: 'EIO' })
-+    await service.ensureReconciled()
-+    expectHeld()
-+    if (result === 'ENOENT') probe.mockRejectedValue({ code: 'ENOENT' })
-+    else probe.mockResolvedValue(keep ? filled : empty)
-+    await service.ensureReconciled()
-+    await expectAppliedOnce(service, keep ? singular : plural)
-+    expect(settings.folderNames?.log).toBe(keep ? 'Log' : 'Logs')
-+    expect(saveSettings).toHaveBeenCalledTimes(keep ? 0 : 1)
-+    expect(probe).toHaveBeenCalledTimes(3)
-+  })
-+
-+  test('checks older folders after layout and leaves explicit project paths alone', async () => {
-+    const { pm, plugin, settings, saveSettings } = makePathService(
-+      { projectsFolder: 'Work', folderNames: { log: 'Log' } },
-+      { 'TaskChute/Task': 1, 'TaskChute/Review': 0, 'TaskChute/Log': 1 },
-+      { layoutReady: false },
+@@ -1 +1 @@
+-import { TFile, TFolder, mockApp } from 'obsidian'
++import { Notice, TFile, TFolder, mockApp } from 'obsidian'
+@@ -1017,0 +1018,353 @@ describe('PathService: where TaskChute keeps its folders', () => {
++    test.each(['saved', 'failed', 'beforeunload', 'dispose', 'reload', 'changed'])(
++      'startup waits for the timer save while Logs is being created (%s)',
++      async outcome => {
++        const { pm, createFolder, saveData, settings } = makePathService(
++          { folderNames: { task: 'Tasks', log: 'Logs', review: 'Reviews' } },
++          { 'TaskChute/Tasks': 1, 'TaskChute/Project': 1, 'TaskChute/Reviews': 1 },
++        )
++        let created!: () => void
++        let finish!: () => void
++        createFolder.mockImplementationOnce(() => new Promise<void>(resolve => { created = resolve }))
++        saveData.mockImplementationOnce(async () => {
++          // A regular flush inside saveSettings must not wait for its own completion.
++          await pm.flushRememberedFolderNames()
++          await new Promise<void>(resolve => { finish = resolve })
++          if (outcome === 'failed') throw new Error('disk full')
++        })
++        const done = jest.fn()
++        const startup = ensureRequiredFolders(pm).then(done)
++        await jest.advanceTimersByTimeAsync(1100)
++        expect(createFolder).toHaveBeenCalledWith('TaskChute/Logs')
++        expect(saveData).toHaveBeenCalledTimes(1)
++        created()
++        await jest.advanceTimersByTimeAsync(1)
++        expect(done).not.toHaveBeenCalled()
++        if (outcome === 'dispose') pm.dispose()
++        if (outcome === 'beforeunload') window.dispatchEvent(new Event('beforeunload'))
++        if (outcome === 'reload') pm.canSaveSettingsNow = () => false
++        if (outcome === 'changed') await pm.chooseFolderName('project', 'Projects')
++        finish()
++        await startup
++        expect(done).toHaveBeenCalledWith(outcome === 'saved')
++        await jest.advanceTimersByTimeAsync(5000)
++        expect(saveData).toHaveBeenCalledTimes(outcome === 'changed' ? 2 : 1)
++        expect(settings.folderNames?.project).toBe(outcome === 'changed' ? 'Projects' : 'Project')
++        if (outcome === 'failed') {
++          await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
++          expect(saveData).toHaveBeenCalledTimes(2)
++        }
++        if (outcome === 'beforeunload' || outcome === 'dispose') {
++          await expect(ensureRequiredFolders(pm)).resolves.toBe(false)
++          window.dispatchEvent(new Event('pageshow'))
++          await expect(ensureRequiredFolders(pm)).resolves.toBe(outcome === 'beforeunload')
++          await jest.advanceTimersByTimeAsync(1100)
++          expect(saveData).toHaveBeenCalledTimes(1)
++        }
++      },
 +    )
-+    const list = jest.fn(async (path: string) => {
-+      if (path === 'TaskChute/Review') return empty
-+      throw Object.assign(new Error(), { code: 'ENOENT' })
-+    })
-+    plugin.app.vault.adapter.list = list
-+    await expect(pm.resolveGroupFolderPath('task')).resolves.toBeNull()
-+    expect(list).not.toHaveBeenCalled()
-+    expect(pm.getProjectFolderPath()).toBe('Work')
-+    expect(pm.getLogDataPath()).toBe(singular)
-+    plugin.app.workspace.layoutReady = true
-+    await ensureRequiredFolders(pm)
-+    expect(list.mock.calls.flat().sort()).toEqual(['TaskChute/Review', 'TaskChute/Reviews', 'TaskChute/Tasks'])
-+    expect(settings.folderNames).toEqual({ task: 'Task', log: 'Log', review: 'Review' })
-+    expect(saveSettings).toHaveBeenCalledTimes(1)
-+  })
 +
-+  test('startup holds both logs when listing Log fails', async () => {
-+    jest.useFakeTimers()
-+    const { pm, probe, start, expectHeld, createFolder } = setup(true, true)
-+    await ensureRequiredFolders(pm)
-+    expectHeld()
-+    expect(createFolder).not.toHaveBeenCalled()
-+    expect(probe).toHaveBeenCalledTimes(1)
-+    expect(pm.peekGroupFolderPath('log')).toBeNull()
-+    expect(() => pm.getLogDataPath()).toThrow(AmbiguousFolderError)
-+    const service = start()
-+    await service.ensureReconciled()
-+    await jest.advanceTimersByTimeAsync(5000)
-+    expect(probe).toHaveBeenCalledTimes(2)
-+    for (const code of ['ELOOP', 'EBUSY', 'EIO', 'ENOTDIR', 'UNKNOWN']) {
-+      probe.mockRejectedValueOnce({ code })
-+      await expect(pm.resolveGroupFolderPath('log')).resolves.toBeNull()
-+      expect(pm.hasConflictingFolders('log')).toBe(false)
-+    }
-+    await expect(pm.requireGroupFolderPath('log')).rejects.toThrow(AmbiguousFolderError)
-+    await service.ensureReconciled()
-+    expect(probe).toHaveBeenCalledTimes(9)
-+    expectHeld()
-+  })
-+
-+  test('keeps new folders usable after creation and discovers an older Project without creating Projects', async () => {
-+    const folders: Vault = { 'TaskChute/Project': 0 }
-+    const { pm, plugin, settings, createFolder } = makePathService({}, folders)
-+    plugin.app.vault.adapter.list = async path => {
-+      if (path in folders) return empty
-+      throw Object.assign(new Error(), { code: 'ENOENT' })
-+    }
-+    expect(pm.getTaskFolderPath()).toBe('TaskChute/Tasks')
-+    expect(settings.folderNames).toBeUndefined()
-+    await ensureRequiredFolders(pm)
-+    expect(pm.getTaskFolderPath()).toBe('TaskChute/Tasks')
-+    expect(pm.getLogDataPath()).toBe(plural)
-+    expect(pm.getReviewDataPath()).toBe('TaskChute/Reviews')
-+    expect(pm.getProjectFolderPath()).toBe('TaskChute/Project')
-+    expect(createFolder).not.toHaveBeenCalledWith('TaskChute/Projects')
-+    pm.dispose()
-+  })
-+
-+  // A folder that has not synced to disk yet and a truly absent one both return ENOENT.
-+  test.each(['ENOENT', 'empty'])('retries on demand and applies only Logs after %s', async result => {
-+    const { start, probe, chosen, expectHeld, expectAppliedOnce } = setup(false, result === 'empty')
-+    const service = start()
-+    await service.ensureReconciled()
-+    expectHeld()
-+    if (result === 'empty') probe.mockResolvedValue(empty)
-+    else probe.mockRejectedValue({ code: 'ENOENT' })
-+    await service.ensureReconciled()
-+    await expectAppliedOnce(service, plural)
-+    expect(probe).toHaveBeenCalledTimes(2)
-+    expect(chosen).not.toHaveBeenCalled()
-+  })
-+
-+  test.each([true, false])('holds through Cancel and applies only the chosen Log (indexed: %s)', async indexed => {
-+    const { pm, start, probe, expectHeld, expectAppliedOnce } = setup(true, indexed)
-+    probe.mockResolvedValue(filled)
-+    if (indexed) probe.mockRejectedValueOnce({ code: 'EACCES' })
-+    const service = start()
-+    await service.ensureReconciled()
-+    if (indexed) await service.ensureReconciled()
-+    expectHeld()
-+    expect(pm.hasConflictingFolders('log')).toBe(true)
-+    expect(pm.peekGroupFolderPath('log')).toBeNull()
-+    const cancel = pm.resolveGroupFolderPath('log')
-+    await Promise.resolve()
-+    document.querySelector<HTMLButtonElement>('button.mod-cancel')!.click()
-+    await expect(cancel).resolves.toBeNull()
-+    await ensureRequiredFolders(pm)
-+    await service.ensureReconciled()
-+    expectHeld()
-+    expect(probe).toHaveBeenCalledTimes(indexed ? 2 : 1)
-+    const choose = pm.resolveGroupFolderPath('log')
-+    await Promise.resolve()
-+    document.querySelector<HTMLButtonElement>('button[data-folder-choice="Log"]')!.click()
-+    await expect(choose).resolves.toBe(singular)
-+    expect(pm.getLogDataPath()).toBe(singular)
-+    await service.ensureReconciled()
-+    await expectAppliedOnce(service, singular)
-+  })
-+
-+  test.each(['beforeunload', 'dispose', 'ENOENT', 'filled', 'EIO'])(
-+    'shares one pending check and discards stale results after %s', async result => {
-+      const { pm, probe, start, expectHeld, expectAppliedOnce } = setup(true)
-+      let release!: () => void
-+      const gate = new Promise<void>(resolve => { release = resolve })
-+      probe.mockImplementation(async () => {
-+        await gate
-+        if (result === 'filled') return filled
-+        throw Object.assign(new Error(), { code: result === 'EIO' ? 'EIO' : 'ENOENT' })
-+      })
-+      const service = start()
-+      const pending = pm.resolveGroupFolderPath('log')
-+      expect(probe).toHaveBeenCalledTimes(1)
-+      if (result === 'dispose') pm.dispose()
-+      else if (result === 'beforeunload') window.dispatchEvent(new Event('beforeunload'))
-+      else await pm.chooseFolderName('log', 'Log')
-+      release()
-+      await service.ensureReconciled()
-+      if (result === 'dispose' || result === 'beforeunload') {
-+        await expect(pending).resolves.toBeNull()
-+        await pm.flushRememberedFolderNames()
-+        expectHeld()
-+      } else {
-+        await expect(pending).resolves.toBe(singular)
-+        await expectAppliedOnce(service, singular)
-+      }
-+      expect(probe).toHaveBeenCalledTimes(1)
-+    },
-+  )
-+})
-+
-+describe('folder checks on startup and first use', () => {
-+  afterEach(() => {
-+    jest.restoreAllMocks()
-+    jest.useRealTimers()
-+  })
-+
-+  function listedVault(folders: Vault, settings: Partial<TaskChuteSettings> = {}, mobile = false) {
-+    const files: Record<string, string> = {}
-+    const fixture = makePathService(settings, folders, { files })
-+    const vault = fixture.plugin.app.vault
-+    const lookup = vault.getAbstractFileByPath
-+    vault.getAbstractFileByPath = (path: string) => {
-+      const entry = lookup(path)
-+      if (entry instanceof TFolder) {
-+        entry.children.push(...vault.getFiles().filter(file => file.path.startsWith(path + '/')))
-+      }
-+      return entry
-+    }
-+    const list = jest.fn(async (path: string) => {
-+      if (!(path in folders)) throw new Error(mobile ? "The folder doesn't exist." : 'ENOENT')
-+      return { files: Object.keys(files).filter(file => file.startsWith(path + '/')), folders: [] }
-+    })
-+    vault.adapter.list = list
-+    return { ...fixture, list, files, folders }
-+  }
-+
-+  test.each([true, false])('recognizes the mobile missing-folder response (existing: %s)', async existing => {
-+    const { pm, settings, saveSettings } = listedVault(existing ? { 'TaskChute/Task': 1 } : {}, {}, true)
-+    await ensureRequiredFolders(pm)
-+    const expected = existing ? 'Task' : 'Tasks'
-+    expect(pm.peekGroupFolderPath('task')).toBe('TaskChute/' + expected)
-+    await expect(pm.requireGroupFolderPath('task')).resolves.toBe('TaskChute/' + expected)
-+    expect(settings.folderNames).toMatchObject({ task: expected, log: 'Logs', review: 'Reviews' })
-+    expect(saveSettings).toHaveBeenCalledTimes(1)
-+  })
-+
-+  test('keeps access failures held even with exists false and a missing-looking message', async () => {
-+    const { pm, settings, saveSettings, list } = listedVault({ 'TaskChute/Task': 1 }, {}, true)
-+    for (const code of ['EACCES', 'EIO', 'ELOOP']) {
-+      list.mockRejectedValueOnce(Object.assign(new Error("The folder doesn't exist."), { code }))
-+      await expect(pm.resolveGroupFolderPath('task')).resolves.toBeNull()
-+    }
-+    list.mockRejectedValueOnce(new Error('Cannot read folder'))
-+    await expect(pm.requireGroupFolderPath('task')).rejects.toThrow(AmbiguousFolderError)
-+    expect(settings.folderNames).toBeUndefined()
-+    expect(saveSettings).not.toHaveBeenCalled()
-+    await expect(pm.requireGroupFolderPath('task')).resolves.toBe('TaskChute/Task')
-+    await pm.flushRememberedFolderNames()
-+    expect(saveSettings).toHaveBeenCalledTimes(1)
-+  })
-+
-+  test.each([null, 'Work'])('the first project is immediately on the board and in the picker (override: %s)', async projectsFolder => {
-+    const { plugin, pm, list, settings } = listedVault({}, { projectsFolder })
-+    const board = new ProjectBoardService(plugin as unknown as TaskChutePluginLike)
-+    const item = await board.createProject({ title: 'First', status: 'todo' })
-+    expect(item.path).toBe((projectsFolder ?? 'TaskChute/Projects') + '/First.md')
-+    expect(listOpenProjects(plugin.app, pm).map(file => file.path)).toEqual([item.path])
-+    expect(board.loadProjectItems().map(project => project.path)).toEqual([item.path])
-+    if (projectsFolder) {
-+      expect(list).not.toHaveBeenCalled()
-+      expect(settings.folderNames).toBeUndefined()
-+    }
-+    pm.dispose()
-+  })
-+
-+  function projectBoard(settings: Partial<TaskChuteSettings> = {}) {
-+    jest.useFakeTimers()
-+    const fixture = listedVault({ 'TaskChute/Project': 0 }, settings)
-+    const { plugin, files } = fixture
-+    const path = 'TaskChute/Project/First.md'
-+    files[path] = '# First'
-+    const read = jest.spyOn(ProjectBoardService.prototype, 'loadProjectItems')
-+    const view = new ProjectBoardView({} as WorkspaceLeaf, plugin as unknown as TaskChutePluginLike)
-+    view.app = plugin.app
-+    view.containerEl = document.createElement('div')
-+    const open = () => ProjectBoardView.prototype.onOpen.call(view)
-+    const close = () => ProjectBoardView.prototype.onClose.call(view)
-+    const cards = () => Array.from(view.containerEl.querySelectorAll('.project-board-card'), el => el.getAttribute('data-path'))
-+    return { ...fixture, path, open, close, cards, read }
-+  }
-+
-+  test('reopening the board retries a failed startup check without creating a folder', async () => {
-+    const { pm, list, settings, saveSettings, path, open, close, cards, createFolder } = projectBoard()
-+    list.mockRejectedValueOnce({ code: 'EIO' })
-+    await expect(pm.verifyGroupFolderPath('project')).resolves.toBeNull()
-+    expect(settings.folderNames).toBeUndefined()
-+    await open()
-+    expect(cards()).toEqual([path])
-+    await jest.advanceTimersByTimeAsync(3000)
-+    expect(saveSettings).toHaveBeenCalledTimes(1)
-+    expect(createFolder).not.toHaveBeenCalled()
-+    await close()
-+  })
-+
-+  test('the board follows a renamed Project folder when reopened', async () => {
-+    const { open, close, cards, files, folders, path, saveSettings, settings } =
-+      projectBoard({ folderNames: { project: 'Project' } })
-+    await open()
-+    expect(cards()).toEqual([path])
-+    await close()
-+    const moved = 'TaskChute/Projects/First.md'
-+    folders['TaskChute/Projects'] = 0
-+    files[moved] = files[path]
-+    delete folders['TaskChute/Project']
-+    delete files[path]
-+    await open()
-+    expect(cards()).toEqual([moved])
-+    await jest.advanceTimersByTimeAsync(3000)
-+    expect(settings.folderNames?.project).toBe('Projects')
-+    expect(saveSettings).toHaveBeenCalledTimes(1)
-+    await close()
-+  })
-+
-+  test('the restored board loads when layout becomes ready', async () => {
-+    const { plugin, open, close, cards, path, list, saveSettings } = projectBoard()
-+    const callbacks: Array<() => void> = []
-+    plugin.app.workspace.layoutReady = false
-+    plugin.app.workspace.onLayoutReady = callback => { callbacks.push(callback) }
-+    await open()
-+    expect(list).not.toHaveBeenCalled()
-+    expect(saveSettings).not.toHaveBeenCalled()
-+    plugin.app.workspace.layoutReady = true
-+    for (const notify of callbacks) notify()
-+    await jest.advanceTimersByTimeAsync(3000)
-+    expect(cards()).toEqual([path])
-+    expect(saveSettings).toHaveBeenCalledTimes(1)
-+    await close()
-+  })
-+
-+  test('closing the board discards its late folder check and unsubscribes', async () => {
-+    const { pm, open, close, cards, list, saveSettings, settings, read } = projectBoard()
-+    let release!: () => void
-+    const gate = new Promise<void>(resolve => { release = resolve })
-+    list.mockImplementationOnce(async () => {
-+      await gate
-+      throw Object.assign(new Error(), { code: 'ENOENT' })
-+    })
-+    const opening = open()
-+    await Promise.resolve()
-+    expect(list).toHaveBeenCalledWith('TaskChute/Projects')
-+    await close()
-+    release()
-+    await opening
-+    await jest.advanceTimersByTimeAsync(2000)
-+    expect(cards()).toEqual([])
-+    expect(settings.folderNames).toBeUndefined()
-+    expect(saveSettings).not.toHaveBeenCalled()
-+    await pm.verifyGroupFolderPath('project')
-+    expect(read).not.toHaveBeenCalled()
-+    expect(cards()).toEqual([])
-+    pm.dispose()
-+  })
-+
-+  test('closing one board leaves a shared check active for another caller', async () => {
-+    const { pm, open, close, cards, list, saveSettings } = projectBoard()
-+    const opening = open()
-+    const shared = pm.verifyGroupFolderPath('project')
-+    await close()
-+    await opening
-+    await expect(shared).resolves.toBe('TaskChute/Project')
-+    await jest.advanceTimersByTimeAsync(2000)
-+    expect(cards()).toEqual([])
-+    expect(list).toHaveBeenCalledTimes(1)
-+    expect(saveSettings).toHaveBeenCalledTimes(1)
-+  })
-+
-+  test('the board resumes a folder check interrupted by leaving only after pageshow', async () => {
-+    const { open, close, cards, list, path, saveSettings } = projectBoard()
-+    const opening = open()
-+    window.dispatchEvent(new Event('beforeunload'))
-+    await opening
-+    await jest.advanceTimersByTimeAsync(2000)
-+    expect(cards()).toEqual([])
-+    expect(saveSettings).not.toHaveBeenCalled()
-+    window.dispatchEvent(new Event('pageshow'))
-+    await jest.advanceTimersByTimeAsync(2000)
-+    expect(cards()).toEqual([path])
-+    expect(list).toHaveBeenCalledTimes(2)
-+    expect(saveSettings).toHaveBeenCalledTimes(1)
-+    await close()
-+  })
-+
-+  test('an open board follows a later successful check and stops listening when closed', async () => {
-+    const { pm, open, close, cards, list, path, saveSettings, createFolder } = projectBoard()
-+    list.mockRejectedValueOnce({ code: 'EIO' })
-+    await open()
-+    await jest.advanceTimersByTimeAsync(3000)
-+    expect(cards()).toEqual([])
-+    expect(list).toHaveBeenCalledTimes(1)
-+    expect(saveSettings).not.toHaveBeenCalled()
-+    expect(createFolder).not.toHaveBeenCalled()
-+    await pm.verifyGroupFolderPath('project')
-+    expect(cards()).toEqual([path])
-+    await close()
-+    await pm.chooseFolderName('project', 'Project')
-+    expect(cards()).toEqual([])
-+  })
-+
-+  test('the board waits for a choice when both names have notes and respects explicit paths', async () => {
-+    const { pm, open, close, cards, list, path, folders, files, saveSettings } = projectBoard()
-+    folders['TaskChute/Projects'] = 0
-+    files['TaskChute/Projects/Second.md'] = '# Second'
-+    await open()
-+    expect(cards()).toEqual([])
-+    expect(saveSettings).not.toHaveBeenCalled()
-+    expect(list).not.toHaveBeenCalled()
-+    expect(document.querySelector('.modal-container')).toBeNull()
-+    await pm.chooseFolderName('project', 'Project')
-+    expect(cards()).toEqual([path])
-+    expect(saveSettings).toHaveBeenCalledTimes(1)
-+    await close()
-+    const explicit = projectBoard({ projectsFolder: 'Work' })
-+    explicit.folders.Work = 0
-+    explicit.files['Work/Other.md'] = '# Other'
-+    await explicit.open()
-+    expect(explicit.cards()).toEqual(['Work/Other.md'])
-+    expect(explicit.list).not.toHaveBeenCalled()
-+    await explicit.close()
-+  })
-+
-+  async function openBeforeLayout(remembered: boolean, name = 'Task', empty = false) {
-+    jest.useFakeTimers()
-+    const folders: Vault = { ['TaskChute/' + name]: 0, 'TaskChute/Log': 1, 'TaskChute/Reviews': 1 }
-+    const fixture = listedVault(folders, {
-+      ...DEFAULT_SETTINGS,
-+      folderNames: remembered ? { task: name, log: 'Log', review: 'Reviews' } : { review: 'Reviews' },
-+    })
-+    const { plugin, files, list, pm } = fixture
-+    const host = plugin as unknown as TaskChutePluginLike
-+    host.dayStateService = new DayStatePersistenceService(host)
-+    const { workspace, vault, metadataCache } = host.app
-+    workspace.layoutReady = false
-+    const ready: Array<() => void> = []
-+    workspace.onLayoutReady = callback => { ready.push(callback) }
-+    const created: Array<(file: TFile) => void> = []
-+    const renamed: Array<(file: TFolder, oldPath: string) => void> = []
-+    Object.assign(vault, { on: (event: string, listener: (file: TFile) => void) => {
-+      if (event === 'create') created.push(listener)
-+      if (event === 'rename') renamed.push(listener as unknown as (file: TFolder, oldPath: string) => void)
-+      return {}
-+    } })
-+    Object.assign(metadataCache, { on: () => ({}) })
-+    const chosen = jest.fn()
-+    pm.onFolderChosen(chosen)
-+    const reconcile = jest.spyOn(LogReconciler.prototype, 'reconcilePendingDeltas')
-+    const view = new TaskChuteView({} as WorkspaceLeaf, host)
-+    const reload = jest.spyOn(view, 'reloadTasksAndRestore')
-+    Object.assign(view, {
-+      getContentContainer: () => ({ empty: jest.fn() }),
-+      setupUI: jest.fn(), ensureTimerService: jest.fn(), setupAccentContrast: jest.fn(),
-+      renderTaskList: jest.fn(), buildReminderSchedules: jest.fn(),
-+    })
-+    view.navigationController.initializeNavigationEventListeners = jest.fn()
-+    view.taskReloadCoordinator.scheduleBoundaryCheck = jest.fn()
-+    view.taskReloadCoordinator.checkBoundaryTasks = jest.fn()
-+    await TaskChuteView.prototype.onOpen.call(view)
-+    const path = 'TaskChute/' + name + '/Restored.md'
-+    const note = '---\ntarget_date: ' + view.getCurrentDateString() + '\n---\n#task'
-+    if (!empty) {
-+      files[path] = note
-+      for (const notify of created) notify(vault.getFiles()[0])
-+    }
-+    await jest.advanceTimersByTimeAsync(600)
-+    expect(reconcile).not.toHaveBeenCalled()
-+    expect(list).not.toHaveBeenCalled()
-+    expect(fixture.saveSettings).not.toHaveBeenCalled()
-+    const layout = async () => {
-+      workspace.layoutReady = true
-+      const startup = ensureRequiredFolders(pm)
-+      for (const notify of ready) notify()
++    test.each(['project', 'log'])('startup waits for saved names after a %s folder creation error', async kind => {
++      const project = 'Work'
++      const log = 'TaskChute/Logs'
++      const failed = kind === 'project' ? project : log
++      const { pm, createFolder, saveData } = makePathService(
++        { projectsFolder: project, folderNames: { log: 'Logs', review: 'Reviews' } },
++        { 'TaskChute/Task': 1, [kind === 'project' ? log : project]: 1 },
++      )
++      const notice = jest.mocked(Notice).mockClear()
++      createFolder.mockRejectedValueOnce(new Error('EACCES'))
++      const finish = jest.fn(pm.beginStartupFolderCheck())
++      jest.spyOn(pm, 'beginStartupFolderCheck').mockReturnValueOnce(finish)
++      let saved!: () => void
++      saveData.mockImplementationOnce(() => new Promise<void>(resolve => { saved = resolve }))
++      const done = jest.fn()
++      const startup = ensureRequiredFolders(pm).then(done)
++      await jest.advanceTimersByTimeAsync(1)
++      expect(createFolder.mock.calls).toEqual([[failed], ['TaskChute/Reviews']])
++      expect(notice).toHaveBeenCalledTimes(1)
++      expect(finish).toHaveBeenCalledTimes(1)
++      expect(notice.mock.invocationCallOrder[0]).toBeLessThan(finish.mock.invocationCallOrder[0])
++      expect(saveData).toHaveBeenCalledTimes(1)
++      expect(done).not.toHaveBeenCalled()
++      saved()
 +      await startup
-+      await jest.advanceTimersByTimeAsync(600)
-+      await view.taskReloadCoordinator.settled()
-+    }
-+    function changeFolder() {
-+      const next = name === 'Task' ? 'Tasks' : 'Task'
-+      const root = 'TaskChute/' + next
-+      const target = root + '/Restored.md'
-+      folders[root] = 0
-+      files[target] = note
-+      if (empty) {
-+        for (const notify of created) notify(vault.getFiles()[0])
-+      } else {
-+        delete folders['TaskChute/' + name]
-+        delete files[path]
-+        const moved = Object.assign(folder(1), { path: root })
-+        for (const notify of renamed) notify(moved, 'TaskChute/' + name)
++      expect(done).toHaveBeenCalledWith(kind !== 'project')
++      await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
++      expect(createFolder).toHaveBeenLastCalledWith(failed)
++      expect(notice).toHaveBeenCalledTimes(1)
++      expect(saveData).toHaveBeenCalledTimes(1)
++    })
++
++    test.each(['conflict', 'EIO'])('startup leaves an unresolved project folder on hold (%s)', async reason => {
++      const { pm, plugin, saveData, settings, createFolder } = makePathService(
++        { folderNames: { task: 'Tasks', log: 'Logs', review: 'Reviews' } },
++        {
++          'TaskChute/Tasks': 1, 'TaskChute/Logs': 1, 'TaskChute/Reviews': 1,
++          'TaskChute/Project': 1, 'TaskChute/Projects': reason === 'conflict' ? 1 : 0,
++        },
++      )
++      const list = jest.fn().mockRejectedValue({ code: 'EIO' })
++      plugin.app.vault.adapter.list = list
++      await ensureRequiredFolders(pm)
++      await jest.advanceTimersByTimeAsync(1100)
++      expect(pm.getProjectFolderPath()).toBeNull()
++      expect(pm.hasConflictingFolders('project')).toBe(reason === 'conflict')
++      expect(settings.folderNames?.project).toBeUndefined()
++      expect(createFolder).not.toHaveBeenCalled()
++      expect(saveData).not.toHaveBeenCalled()
++      if (reason === 'EIO') {
++        expect(list).toHaveBeenCalledTimes(1)
++        list.mockResolvedValueOnce({ files: [], folders: [] })
++        await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
++        expect(pm.getProjectFolderPath()).toBe('TaskChute/Project')
++        expect(saveData).toHaveBeenCalledTimes(1)
 +      }
-+      return target
++    })
++
++    test('startup holds while a different folder choice is still being saved', async () => {
++      const { pm, settings, saveData } = makePathService(
++        { folderNames: { task: 'Tasks', log: 'Logs', review: 'Reviews', project: 'Projects' } },
++        { 'TaskChute/Tasks': 1, 'TaskChute/Logs': 1, 'TaskChute/Reviews': 1, 'TaskChute/Projects': 1 },
++      )
++      const previous = pm.noteFolderNamesSaving({ ...settings.folderNames, project: 'Project' })
++      await expect(ensureRequiredFolders(pm)).resolves.toBe(false)
++      previous(true)
++      await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
++      expect(pm.getProjectFolderPath()).toBe('TaskChute/Projects')
++      expect(saveData).not.toHaveBeenCalled()
++    })
++
++    test('a failed direct startup save holds the next step until a new folder check succeeds', async () => {
++      const { pm, saveData } = makePathService({}, { 'TaskChute/Task': 1 })
++      saveData.mockRejectedValueOnce(new Error('disk full'))
++      await expect(ensureRequiredFolders(pm)).resolves.toBe(false)
++      await jest.advanceTimersByTimeAsync(5000)
++      expect(saveData).toHaveBeenCalledTimes(1)
++      await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
++      expect(saveData).toHaveBeenCalledTimes(2)
++      await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
++      expect(saveData).toHaveBeenCalledTimes(2)
++    })
++
++    function slowLogs(rememberReview = true) {
++      const service = makePathService(
++        { folderNames: { task: 'Tasks', log: 'Logs', ...(rememberReview && { review: 'Reviews' }) } },
++        { 'TaskChute/Tasks': 1, 'TaskChute/Project': 1, 'TaskChute/Reviews': 1 },
++      )
++      let created!: () => void
++      service.createFolder.mockImplementationOnce(() => new Promise<void>(resolve => { created = resolve }))
++      const writes: TaskChuteSettings['folderNames'][] = []
++      service.saveData.mockImplementation(async () => { writes.push({ ...service.settings.folderNames }) })
++      return { ...service, writes, created: () => created() }
 +    }
-+    return { ...fixture, chosen, reconcile, reload, layout, view, path, changeFolder, renamed }
-+  }
 +
-+  test.each<[string, boolean]>([
-+    ['Task', false], ['Tasks', false], ['Tasks', true],
-+  ])('Today follows a candidate event after startup (from %s, empty: %s)', async (from, empty) => {
-+    const { view, layout, path, changeFolder, reload, saveSettings, settings, chosen } =
-+      await openBeforeLayout(true, from, empty)
-+    await layout()
-+    expect(view.taskInstances.map(row => row.task.path)).toEqual(empty ? [] : [path])
-+    reload.mockClear()
-+    const target = changeFolder()
-+    await jest.advanceTimersByTimeAsync(5000)
-+    await view.taskReloadCoordinator.settled()
-+    expect(reload).toHaveBeenCalledTimes(1)
-+    expect(view.taskInstances.map(row => row.task.path)).toEqual([target])
-+    expect(settings.folderNames?.task).toBe(target.split('/')[1])
-+    expect(saveSettings).toHaveBeenCalledTimes(1)
-+    expect(chosen).not.toHaveBeenCalled()
-+    await TaskChuteView.prototype.onClose.call(view)
-+  })
-+
-+  test('Today follows two moved notes when only .DS_Store remains in Task', async () => {
-+    const { view, layout, path, files, folders, list, settings, saveSettings, chosen } = await openBeforeLayout(true)
-+    const original = [path, 'TaskChute/Task/Second.md']
-+    files[original[1]] = files[path]
-+    await layout()
-+    expect(view.taskInstances.map(row => row.task.path).sort()).toEqual(original)
-+
-+    folders['TaskChute/Tasks'] = 0
-+    const moved = ['TaskChute/Tasks/Restored.md', 'TaskChute/Tasks/Second.md']
-+    original.forEach((source, index) => {
-+      files[moved[index]] = files[source]
-+      delete files[source]
++    test.each([false, true])('startup makes one final attempt after an early timer failure (fails again: %s)', async twice => {
++      const { pm, saveData, settings, created, writes } = slowLogs()
++      const names = { task: 'Tasks', log: 'Logs', review: 'Reviews', project: 'Project' }
++      const fail = async () => {
++        writes.push({ ...settings.folderNames })
++        throw new Error('disk full')
++      }
++      saveData.mockImplementationOnce(fail)
++      if (twice) saveData.mockImplementationOnce(fail)
++      const startup = ensureRequiredFolders(pm)
++      await jest.advanceTimersByTimeAsync(1100)
++      expect(writes).toEqual([names])
++      created()
++      const result = await startup
++      await jest.advanceTimersByTimeAsync(5000)
++      expect(writes).toEqual([names, names])
++      expect(result).toBe(false)
++      await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
++      expect(saveData).toHaveBeenCalledTimes(twice ? 3 : 2)
 +    })
-+    list.mockResolvedValueOnce({ files: ['TaskChute/Task/.DS_Store'], folders: [] })
-+    await view.reloadTasksAndRestore()
-+    await jest.advanceTimersByTimeAsync(2000)
-+    expect(list).toHaveBeenCalledWith('TaskChute/Task')
-+    expect(view.taskInstances.map(row => row.task.path).sort()).toEqual(moved)
-+    expect(settings.folderNames?.task).toBe('Tasks')
-+    expect(saveSettings).toHaveBeenCalledTimes(1)
-+    expect(chosen).not.toHaveBeenCalled()
-+    await TaskChuteView.prototype.onClose.call(view)
-+  })
 +
-+  test.each<[string[], string[], string]>([
-+    [[], [], 'Tasks'],
-+    [['readme.md'], [], 'Task'],
-+    [['.DS_Store', 'readme.md'], [], 'Task'],
-+    [['.hidden'], [], 'Task'],
-+    [['.DS_Store.bak'], [], 'Task'],
-+    [['.ds_store'], [], 'Task'],
-+    [['sub/.DS_Store'], [], 'Task'],
-+    [[], ['.DS_Store'], 'Task'],
-+  ])('checks files %j and directories %j before switching to %s', async (files, folders, expected) => {
-+    const { plugin, pm, settings, saveSettings } = makePathService(
-+      { folderNames: { task: 'Task' } }, { 'TaskChute/Task': 0, 'TaskChute/Tasks': 2 },
++    test.each(['exit', 'dispose', 'reload', 'manual'])('an early failure cannot trigger a stale save after %s', async reason => {
++      const { pm, saveData, created, settings } = slowLogs()
++      saveData.mockRejectedValueOnce(new Error('disk full'))
++      const startup = ensureRequiredFolders(pm)
++      await jest.advanceTimersByTimeAsync(1100)
++      if (reason === 'exit') window.dispatchEvent(new Event('beforeunload'))
++      if (reason === 'dispose') pm.dispose()
++      if (reason === 'reload') pm.canSaveSettingsNow = () => false
++      if (reason === 'manual') await pm.chooseFolderName('project', 'Projects')
++      created()
++      await expect(startup).resolves.toBe(false)
++      await jest.advanceTimersByTimeAsync(5000)
++      expect(saveData).toHaveBeenCalledTimes(reason === 'manual' ? 2 : 1)
++      expect(settings.folderNames?.project).toBe(reason === 'manual' ? 'Projects' : 'Project')
++    })
++
++    test.each(['manual', 'replacement', 'restart'])('startup ignores a superseded folder check (%s)', async reason => {
++      const { pm, plugin, saveData, created, settings } = slowLogs()
++      const startup = ensureRequiredFolders(pm)
++      await jest.advanceTimersByTimeAsync(1100)
++      if (reason === 'manual') await pm.chooseFolderName('project', 'Projects')
++      if (reason === 'replacement') plugin.settings = { ...settings }
++      if (reason === 'restart') await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
++      created()
++      await expect(startup).resolves.toBe(false)
++      expect(saveData).toHaveBeenCalledTimes(reason === 'manual' ? 2 : 1)
++    })
++
++    test('startup saves a later automatic Review choice only after the earlier write', async () => {
++      const { pm, saveData, settings, created, writes } = slowLogs(false)
++      let finish!: () => void
++      saveData.mockImplementationOnce(() => {
++        writes.push({ ...settings.folderNames })
++        return new Promise<void>(resolve => { finish = resolve })
++      })
++      const done = jest.fn()
++      const startup = ensureRequiredFolders(pm).then(done)
++      await jest.advanceTimersByTimeAsync(1100)
++      created()
++      await jest.advanceTimersByTimeAsync(1100)
++      const first = { task: 'Tasks', log: 'Logs', project: 'Project' }
++      expect(settings.folderNames?.review).toBe('Reviews')
++      const startsBeforeFinish = writes.length
++      const returnedEarly = done.mock.calls.length
++      finish()
++      await startup
++      await jest.advanceTimersByTimeAsync(5000)
++      expect(startsBeforeFinish).toBe(1)
++      expect(returnedEarly).toBe(0)
++      expect(writes).toEqual([first, { ...first, review: 'Reviews' }])
++      expect(done).toHaveBeenCalledWith(true)
++    })
++
++    test.each(['saved', 'failed', 'exit', 'dispose', 'reload'])(
++      'startup recovers a skipped Review timer after the earlier save fails (%s)', async outcome => {
++        const { pm, saveData, settings, created, writes } = slowLogs(false)
++        let release!: () => void
++        saveData.mockImplementation(async () => {
++          writes.push({ ...settings.folderNames })
++          if (writes.length === 1) {
++            await new Promise<void>(resolve => { release = resolve })
++            throw new Error('EIO')
++          }
++          if (outcome === 'failed' && writes.length === 2) throw new Error('EIO')
++        })
++        const startup = ensureRequiredFolders(pm)
++        await jest.advanceTimersByTimeAsync(1100)
++        created()
++        await jest.advanceTimersByTimeAsync(1100)
++        const first = { task: 'Tasks', log: 'Logs', project: 'Project' }
++        const latest = { ...first, review: 'Reviews' }
++        expect(settings.folderNames).toEqual(latest)
++        const beforeRelease = writes.length
++        if (outcome === 'exit') window.dispatchEvent(new Event('beforeunload'))
++        if (outcome === 'dispose') pm.dispose()
++        if (outcome === 'reload') pm.canSaveSettingsNow = () => false
++        release()
++        const result = await startup
++        await jest.advanceTimersByTimeAsync(5000)
++        expect(beforeRelease).toBe(1)
++        expect(result).toBe(false)
++        const active = outcome === 'saved' || outcome === 'failed'
++        expect(writes).toEqual(active ? [first, latest] : [first])
++        if (outcome === 'exit' || outcome === 'dispose') {
++          window.dispatchEvent(new Event('pageshow'))
++          await jest.advanceTimersByTimeAsync(1100)
++          expect(writes).toEqual(outcome === 'exit' ? [first, latest] : [first])
++        }
++        if (active) {
++          await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
++          expect(writes).toHaveLength(outcome === 'failed' ? 3 : 2)
++        }
++      },
 +    )
-+    plugin.app.vault.adapter.list = async path => ({
-+      files: files.map(file => path + '/' + file),
-+      folders: folders.map(folder => path + '/' + folder),
++
++    describe.each(['settings', 'choice'])('startup recovers the timer cancelled by a failed %s save', source => {
++      test.each(['saved', 'failed', 'already saved', 'replacement'])('%s', async outcome => {
++        const { pm, plugin, saveData, settings, created, writes } = slowLogs()
++        const names = { task: 'Tasks', log: 'Logs', review: 'Reviews', project: 'Project' }
++        const minutes: Array<number | undefined> = []
++        settings.defaultReminderMinutes = 37
++        saveData.mockImplementation(async () => {
++          writes.push({ ...plugin.settings.folderNames })
++          minutes.push(plugin.settings.defaultReminderMinutes)
++          if (writes.length === 1 || (outcome === 'failed' && writes.length === 2)) throw new Error('EIO')
++        })
++        const startup = ensureRequiredFolders(pm)
++        await jest.advanceTimersByTimeAsync(500)
++        const choice = source === 'choice'
++        await expect(choice ? pm.chooseFolderName('goal', 'Goal') : plugin.saveSettings()).rejects.toThrow('EIO')
++        expect(settings.folderNames).toEqual(names)
++        settings.defaultReminderMinutes = 49
++        if (outcome === 'already saved') await plugin.saveSettings()
++        if (outcome === 'replacement') plugin.settings = { ...settings }
++        await jest.advanceTimersByTimeAsync(600)
++        created()
++        await expect(startup).resolves.toBe(false)
++        await jest.advanceTimersByTimeAsync(5000)
++        const first = choice ? { ...names, goal: 'Goal' } : names
++        expect(writes).toEqual(outcome === 'replacement' ? [first] : [first, names])
++        expect(minutes).toEqual(outcome === 'replacement' ? [37] : [37, 49])
++        if (outcome !== 'replacement') {
++          await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
++          expect(saveData).toHaveBeenCalledTimes(outcome === 'failed' ? 3 : 2)
++        }
++      })
 +    })
-+    await expect(pm.verifyGroupFolderPath('task')).resolves.toBe('TaskChute/' + expected)
-+    expect(pm.getTaskFolderPath()).toBe('TaskChute/' + expected)
-+    expect(settings.folderNames?.task).toBe(expected)
-+    await pm.flushRememberedFolderNames()
-+    expect(saveSettings).toHaveBeenCalledTimes(expected === 'Tasks' ? 1 : 0)
-+  })
 +
-+  test('a failed listing holds the switch and a later .DS_Store result respects a manual choice', async () => {
-+    const { pm, list, settings, saveSettings } = listedVault(
-+      { 'TaskChute/Task': 0, 'TaskChute/Tasks': 2 }, { folderNames: { task: 'Task' } },
-+    )
-+    list.mockRejectedValueOnce({ code: 'EIO' })
-+    await expect(pm.verifyGroupFolderPath('task')).resolves.toBeNull()
-+    await pm.flushRememberedFolderNames()
-+    expect(settings.folderNames?.task).toBe('Task')
-+    expect(saveSettings).not.toHaveBeenCalled()
-+
-+    list.mockResolvedValueOnce({ files: ['TaskChute/Task/.DS_Store'], folders: [] })
-+    const pending = pm.verifyGroupFolderPath('task')
-+    await pm.chooseFolderName('task', 'Task')
-+    await expect(pending).resolves.toBe('TaskChute/Task')
-+    expect(pm.getTaskFolderPath()).toBe('TaskChute/Task')
-+    await pm.flushRememberedFolderNames()
-+    expect(saveSettings).toHaveBeenCalledTimes(1)
-+  })
-+
-+  test('Today holds a failed rename check and retries on the next reload', async () => {
-+    const { view, layout, path, list, changeFolder, settings, saveSettings, reconcile } = await openBeforeLayout(true)
-+    await layout()
-+    const normal = list.getMockImplementation()!
-+    const check = jest.fn().mockRejectedValue({ code: 'EIO' })
-+    list.mockImplementation(folder => folder === 'TaskChute/Task' ? check() : normal(folder))
-+    const target = changeFolder()
-+    await jest.advanceTimersByTimeAsync(5000)
-+    expect(check).toHaveBeenCalledTimes(1)
-+    expect(view.taskInstances.map(row => row.task.path)).toEqual([path])
-+    expect(settings.folderNames?.task).toBe('Task')
-+    expect(saveSettings).not.toHaveBeenCalled()
-+    expect(reconcile).toHaveBeenCalledTimes(1)
-+    list.mockImplementation(normal)
-+    await view.reloadTasksAndRestore()
-+    await jest.advanceTimersByTimeAsync(2000)
-+    expect(view.taskInstances.map(row => row.task.path)).toEqual([target])
-+    expect(settings.folderNames?.task).toBe('Tasks')
-+    expect(saveSettings).toHaveBeenCalledTimes(1)
-+    expect(reconcile).toHaveBeenCalledTimes(2)
-+    await TaskChuteView.prototype.onClose.call(view)
-+  })
-+
-+  test('a normal Today reload checks the renamed task folder even without an event', async () => {
-+    const { view, layout, files, folders, path, pm } = await openBeforeLayout(true)
-+    await layout()
-+    const moved = path.replace('Task/', 'Tasks/')
-+    folders['TaskChute/Tasks'] = 0
-+    files[moved] = files[path]
-+    delete folders['TaskChute/Task']
-+    delete files[path]
-+    await view.reloadTasksAndRestore()
-+    expect(view.taskInstances.map(row => row.task.path)).toEqual([moved])
-+    await pm.flushRememberedFolderNames()
-+    await TaskChuteView.prototype.onClose.call(view)
-+  })
-+
-+  test('Today resumes a missed layout after leaving is cancelled', async () => {
-+    const { view, layout, path, saveSettings, reconcile, reload } = await openBeforeLayout(false)
-+    window.dispatchEvent(new Event('beforeunload'))
-+    await layout()
-+    expect(reconcile).not.toHaveBeenCalled()
-+    expect(saveSettings).not.toHaveBeenCalled()
-+    window.dispatchEvent(new Event('pageshow'))
-+    window.dispatchEvent(new Event('pageshow'))
-+    await jest.advanceTimersByTimeAsync(3000)
-+    expect(view.taskInstances.map(row => row.task.path)).toEqual([path])
-+    expect(reload).toHaveBeenCalledTimes(1)
-+    expect(reconcile).toHaveBeenCalledTimes(1)
-+    expect(saveSettings).toHaveBeenCalledTimes(1)
-+    await TaskChuteView.prototype.onClose.call(view)
-+  })
-+
-+  async function pauseInitialLoad() {
-+    const fixture = await openBeforeLayout(true)
-+    const { view, layout } = fixture
-+    view.renderTaskList = TaskChuteView.prototype.renderTaskList
-+    const draw = jest.spyOn(view.taskListRenderer, 'render').mockImplementation(() => {})
-+    const load = view.loadTasks.bind(view)
-+    let release!: () => void
-+    const gate = new Promise<void>(resolve => { release = resolve })
-+    const loading = jest.spyOn(view, 'loadTasks').mockImplementationOnce(async options => {
-+      await gate
-+      await load(options)
++    test('startup waits for a second matching save started during the first', async () => {
++      const { pm, plugin, saveData, created } = slowLogs()
++      let first!: () => void
++      let second!: () => void
++      saveData.mockImplementationOnce(() => new Promise<void>(resolve => { first = resolve }))
++      saveData.mockImplementationOnce(() => new Promise<void>(resolve => { second = resolve }))
++      const done = jest.fn()
++      const startup = ensureRequiredFolders(pm).then(done)
++      await jest.advanceTimersByTimeAsync(1100)
++      created()
++      await jest.advanceTimersByTimeAsync(1)
++      const later = plugin.saveSettings()
++      first()
++      await jest.advanceTimersByTimeAsync(1100)
++      const returnedEarly = done.mock.calls.length
++      second()
++      await Promise.all([startup, later])
++      expect(returnedEarly).toBe(0)
++      expect(done).toHaveBeenCalledWith(true)
++      expect(saveData).toHaveBeenCalledTimes(2)
 +    })
-+    const ready = layout()
-+    expect(loading).toHaveBeenCalledTimes(1)
-+    return { ...fixture, draw, release, ready }
-+  }
 +
-+  test.each([false, true])('Today watches renames once after the initial load (interrupted: %s)', async interrupted => {
-+    const { view, renamed, draw, reload, ready, release, changeFolder, saveSettings } = await pauseInitialLoad()
-+    if (interrupted) window.dispatchEvent(new Event('beforeunload'))
-+    release()
-+    await ready
-+    if (interrupted) {
-+      expect(renamed).toHaveLength(0)
-+      window.dispatchEvent(new Event('pageshow'))
-+      expect(renamed).toHaveLength(3)
-+      expect(draw).toHaveBeenCalledTimes(1)
-+    }
-+    window.dispatchEvent(new Event('beforeunload'))
-+    window.dispatchEvent(new Event('pageshow'))
-+    window.dispatchEvent(new Event('pageshow'))
-+    expect(renamed).toHaveLength(3)
-+    expect(draw).toHaveBeenCalled()
-+    expect(reload).toHaveBeenCalledTimes(1)
-+    expect(saveSettings).not.toHaveBeenCalled()
-+    reload.mockClear()
-+    const target = changeFolder()
-+    await jest.advanceTimersByTimeAsync(2000)
-+    await view.taskReloadCoordinator.settled()
-+    expect(reload).toHaveBeenCalledTimes(1)
-+    expect(view.taskInstances.map(row => row.task.path)).toEqual([target])
-+    expect(saveSettings).toHaveBeenCalledTimes(1)
-+    await TaskChuteView.prototype.onClose.call(view)
-+  })
-+
-+  test.each(['leaving', 'close', 'dispose'])('a late initial load does not watch, draw or save after %s', async action => {
-+    const { pm, view, renamed, draw, ready, release, saveSettings } = await pauseInitialLoad()
-+    if (action === 'close') await TaskChuteView.prototype.onClose.call(view)
-+    else if (action === 'dispose') pm.dispose()
-+    else window.dispatchEvent(new Event('beforeunload'))
-+    release()
-+    await ready
-+    await jest.advanceTimersByTimeAsync(3000)
-+    expect(renamed).toHaveLength(0)
-+    expect(draw).not.toHaveBeenCalled()
-+    expect(saveSettings).not.toHaveBeenCalled()
-+    if (action !== 'close') await TaskChuteView.prototype.onClose.call(view)
-+    window.dispatchEvent(new Event('pageshow'))
-+    expect(renamed).toHaveLength(0)
-+    expect(draw).not.toHaveBeenCalled()
-+  })
-+
-+  test.each([false, true])('restores Today once after layout (remembered: %s)', async remembered => {
-+    const { view, layout, path, chosen, reconcile, reload } = await openBeforeLayout(remembered)
-+    await layout()
-+    expect(view.taskInstances.map(row => row.task.path)).toEqual([path])
-+    expect(reconcile).toHaveBeenCalledTimes(1)
-+    expect(reload).toHaveBeenCalledTimes(1)
-+    expect(chosen).not.toHaveBeenCalled()
-+    await TaskChuteView.prototype.onClose.call(view)
-+  })
-+
-+  test.each(['task', 'log', 'reload-task', 'reload-log'] as const)('restores Today after a failed check: %s', async kind => {
-+    const { view, layout, path, pm, list, chosen, reconcile } = await openBeforeLayout(false)
-+    const normal = list.getMockImplementation()!
-+    list.mockImplementation(async folderPath => {
-+      if (folderPath === (kind.endsWith('task') ? 'TaskChute/Tasks' : 'TaskChute/Logs')) throw new Error('I/O failure')
-+      return normal(folderPath)
++    test('startup stops joining saves when another one starts during the second wait', async () => {
++      const { pm, settings, saveData } = makePathService(
++        { folderNames: { task: 'Tasks', log: 'Logs', review: 'Reviews' } },
++        { 'TaskChute/Tasks': 1, 'TaskChute/Logs': 1, 'TaskChute/Reviews': 1 },
++      )
++      const first = pm.noteFolderNamesSaving(settings.folderNames)
++      const startup = ensureRequiredFolders(pm)
++      await jest.advanceTimersByTimeAsync(1)
++      const second = pm.noteFolderNamesSaving(settings.folderNames)
++      first(true)
++      await jest.advanceTimersByTimeAsync(1)
++      const third = pm.noteFolderNamesSaving(settings.folderNames)
++      second(true)
++      await expect(startup).resolves.toBe(false)
++      third(true)
++      await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
++      expect(saveData).not.toHaveBeenCalled()
 +    })
-+    await layout()
-+    expect(reconcile).not.toHaveBeenCalled()
-+    list.mockImplementation(normal)
-+    if (kind === 'task') await expect(pm.requireGroupFolderPath('task')).resolves.toBe('TaskChute/Task')
-+    else if (kind === 'log') await view.executionLogService.ensureReconciled()
-+    else await view.reloadTasksAndRestore()
-+    await view.taskReloadCoordinator.settled()
-+    expect(view.taskInstances.map(row => row.task.path)).toEqual([path])
-+    expect(chosen).not.toHaveBeenCalled()
-+    expect(reconcile).toHaveBeenCalledTimes(1)
-+    await TaskChuteView.prototype.onClose.call(view)
-+  })
 +
-+  test.each(['close', 'dispose', 'beforeunload'])('ignores layout readiness after %s', async action => {
-+    const { pm, view, layout, reconcile, reload } = await openBeforeLayout(true)
-+    reload.mockClear()
-+    if (action === 'close') await TaskChuteView.prototype.onClose.call(view)
-+    else if (action === 'dispose') pm.dispose()
-+    else window.dispatchEvent(new Event('beforeunload'))
-+    await layout()
-+    expect(reconcile).not.toHaveBeenCalled()
-+    expect(reload).not.toHaveBeenCalled()
-+  })
-+})
++    test('a matching save cannot mask the failure of another pending save', async () => {
++      const { pm, settings, saveData } = makePathService(
++        { folderNames: { task: 'Tasks', log: 'Logs', review: 'Reviews' } },
++        { 'TaskChute/Tasks': 1, 'TaskChute/Logs': 1, 'TaskChute/Reviews': 1 },
++      )
++      const first = pm.noteFolderNamesSaving(settings.folderNames)
++      const second = pm.noteFolderNamesSaving(settings.folderNames)
++      const done = jest.fn()
++      const startup = ensureRequiredFolders(pm).then(done)
++      await jest.advanceTimersByTimeAsync(1)
++      first(true)
++      await jest.advanceTimersByTimeAsync(1)
++      expect(done).not.toHaveBeenCalled()
++      second(false)
++      await startup
++      expect(done).toHaveBeenCalledWith(false)
++      await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
++      expect(saveData).not.toHaveBeenCalled()
++    })
 +
- describe('PathService: where TaskChute keeps its folders', () => {
-   test('a new vault gets plural folders under TaskChute', () => {
-     const { pm } = makePathService({ locationMode: 'vaultRoot' })
