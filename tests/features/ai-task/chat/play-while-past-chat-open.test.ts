@@ -1,5 +1,6 @@
 import * as confirm from '@/ui/modals/ConfirmModal'
 import { ChatThreadStore } from '@/features/ai-task/chat/ChatThreadStore'
+import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { AgentSessionHistory } from '@/features/ai-task/sessions/AgentSessionHistory'
 import { claudeSessions } from '@/features/ai-task/sessions/claudeSessions'
 import { SessionArchiveStore } from '@/features/ai-task/sessions/SessionArchiveStore'
@@ -47,7 +48,9 @@ beforeEach(async () => {
   const { fs } = memorySessionFs('/home/u', { [path]: { content, mtimeMs: 1 } }, ['/vault'])
   history = new AgentSessionHistory(fs, new Map([['claude', claudeSessions]]), new SessionArchiveStore({}))
   deps.sessionHistory = history
-  deps.chatThreads = new ChatThreadStore({})
+  // As in the plugin: what is known of a chat is where its messages are kept.
+  deps.chatThreads = new ChatThreadStore((deps.sessionState as AiRunSessionStateStore)['storage'])
+  deps.listTaskNotes = () => app.vault.app.vault.getMarkdownFiles()
   app.vault.onRename((file, from) => deps.chatThreads?.rename(from, file.path))
   jest.spyOn(FakeAcpClient.prototype, 'newSession').mockResolvedValueOnce(id)
   app.aiTask('Report', 'tc-report', days.daily())
@@ -460,6 +463,11 @@ test.each(['working', 'idle', 'interrupted'])('▶ on another row when the %s hi
     }
     expect(days.prompts()).toEqual([1, 1, 1])
     expect(pane.tabs).toHaveLength(1)
+    // It may have arrived: a row in the list leads to it.
+    if (state === 'interrupted') {
+      const rows = pane.manager!.chatRecoveries().flatMap((copy) => copy.rows)
+      expect(rows.filter(({ text }) => text === 'Go on').map(({ evidence }) => evidence)).toEqual(['unknown'])
+    }
   }
 })
 

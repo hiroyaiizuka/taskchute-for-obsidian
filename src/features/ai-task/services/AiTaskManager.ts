@@ -2574,7 +2574,9 @@ export class AiTaskManager {
   }
 
   private capture(run: InternalRun, intent: 'stopped' | 'closed'): void {
-    if (!run.chat || run.resumedChat || run.exited || this.closedRuns.has(run.record.id) || this.pendingClose.has(run.record.id)) return
+    // The tab of a chat gone on with keeps what waits. What only may have arrived is not a reason to keep that tab.
+    const onlyUncertain = !!run.chat?.queue.length && run.chat.queue.every(draft => draft.deliveryWarning)
+    if (!run.chat || (run.resumedChat && !onlyUncertain) || run.exited || this.closedRuns.has(run.record.id) || this.pendingClose.has(run.record.id)) return
     this.prepareChatClose(this.ownerOf(run), undefined, intent)
   }
 

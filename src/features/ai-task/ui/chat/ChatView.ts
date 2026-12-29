@@ -2661,7 +2661,7 @@ export class ChatView extends ItemView {
       return
     }
     if (tab && !this.onlyBot && record && original && !tab.origin?.bot && isAtWork &&
-        ((tab.initialQueue?.task === record && !record.sessionId && !original.sessionId) || writing?.text || writing?.attachments.length || original.undelivered ||
+        ((tab.initialQueue?.task === record && !record.sessionId && !original.sessionId) || writing?.text || writing?.attachments.length || original.queue.length || original.undelivered ||
           original.phase.kind === 'working' || original.phase.kind === 'signIn')) {
       if (last !== record || manager !== this.manager || this.host.manager() !== manager || conversation !== original ||
         closedHere.has(record) || !this.paneTabs.includes(tab) || tab.runId !== record.id || tab.record !== record) return
@@ -2903,6 +2903,16 @@ export class ChatView extends ItemView {
   isShowing(runId: string): boolean {
     if (this.drafts.has(runId) || this.chatTabOf(runId)?.draft) return true
     return this.shown?.kind === 'run' && this.shown.runId === runId
+  }
+
+  /** Only messages that may have arrived are left, and the list leads to a copy of each. */
+  private isKeptApart(conversation: ChatConversation): boolean {
+    const thread = this.manager?.getChatThreads()?.find(conversation.host, conversation.sessionId)
+    const rows = thread && this.closePort()?.chatRecovery(thread.id)?.rows
+    return !!rows && conversation.queue.every((draft) => {
+      const delivery = draft.deliveryWarning && bound(conversation, draft)
+      return !!delivery && rows.some(({ id }) => id === delivery.id)
+    })
   }
 
   private takeDraft(conversation: ChatConversation, keepQueue: boolean): ChatDraft | undefined {
@@ -3421,6 +3431,7 @@ export class ChatView extends ItemView {
     const keepQueue = !views.some((view) => view.closedRun === record.id) && (conversation.sessionId !== undefined || !!record.taskPath)
     const draft = this.takeDraft(conversation, keepQueue)
     if (!draft && !conversation.queue.length) return
+    if (!draft && this.isKeptApart(conversation)) return
     const tab = this.tabOf({ kind: 'run', runId: record.id, record }, conversation)
     tab.title ||= this.botOf(tab.origin ?? {})?.name ?? titleOf(record.taskName, conversation)
     if (keepQueue) {

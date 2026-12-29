@@ -669,7 +669,7 @@ export class ChatConversation {
 
   /** What the user wrote and the agent never got, and so does not know of when the chat is gone on with. */
   get undelivered(): ChatDraft | undefined {
-    return joinDrafts([this.unreceived, ...this.queue_])
+    return joinDrafts([this.unreceived, ...this.queue_.filter(draft => !draft.deliveryWarning)])
   }
 
   private get unreceived(): ChatDraft | undefined {
@@ -679,7 +679,7 @@ export class ChatConversation {
 
   /** It is given once. */
   takeUndelivered(keepQueue = false): ChatDraft | undefined {
-    const undelivered = keepQueue ? this.unreceived : this.undelivered
+    const undelivered = keepQueue ? this.unreceived : joinDrafts([this.unreceived, ...this.queue_])
     this.left = undefined
     this.unsent = null
     if (!keepQueue) this.queue_ = []
