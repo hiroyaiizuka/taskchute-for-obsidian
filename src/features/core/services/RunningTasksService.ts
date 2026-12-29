@@ -111,6 +111,7 @@ const timerKey = (base: string, row: RunningTaskRecord) =>
 // never a note to edit or delete.
 const timerSources = new WeakMap<TaskInstance, {
   detached: boolean
+  newCopy?: boolean
   savedStart: (row: RunningTaskRecord) => void
   sameLocation: (path: string) => boolean
   matches: (base: string, row: RunningTaskRecord) => boolean
@@ -118,6 +119,10 @@ const timerSources = new WeakMap<TaskInstance, {
 
 export function isDetachedTimer(inst: TaskInstance): boolean {
   return timerSources.get(inst)?.detached === true
+}
+
+export function isNewDetachedCopy(inst: TaskInstance): boolean {
+  return timerSources.get(inst)?.newCopy === true
 }
 
 // A copy of a restored row can start its own timer at the same location.
@@ -128,6 +133,7 @@ export function detachCopy(original: TaskInstance, copy: TaskInstance) {
   const { path, taskId } = original.task
   timerSources.set(copy, {
     detached: true,
+    newCopy: true,
     sameLocation: base => source.sameLocation(base) && !copy.task.file &&
       copy.task.path === path && copy.task.taskId === taskId,
     savedStart: () => {},

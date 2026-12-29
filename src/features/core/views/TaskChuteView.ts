@@ -16,6 +16,7 @@ import { loadTasksRefactored } from "../helpers"
 import {
   InvalidRunningTasksDataError,
   isDetachedTimer,
+  isNewDetachedCopy,
   RunningTasksService,
   taskFromRunningRecord,
   timerSelector,
@@ -3668,7 +3669,9 @@ export class TaskChuteView
 
   async startInstance(inst: TaskInstance): Promise<void> {
     if (isDetachedTimer(inst)) {
-      if (inst.state === 'idle' && this.isDisplayedTimer(inst) && inst.date === this.formatDateKey(new Date())) {
+      if (inst.state !== 'idle' || !this.isDisplayedTimer(inst)) return
+      const today = this.formatDateKey(new Date())
+      if (inst.date === today || (inst.date && inst.date < today && isNewDetachedCopy(inst) && this.isDuplicateInstance(inst))) {
         await this.taskExecutionService.startInstance(inst)
       }
       return
