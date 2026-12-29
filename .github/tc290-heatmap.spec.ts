@@ -4,6 +4,7 @@ import { createHash } from "node:crypto"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { openTaskChute } from "../../helpers/aiTask"
+import { mark, position } from "../../obsidian/record"
 
 const year = 2025
 const march = "2025-03-01"
@@ -33,9 +34,13 @@ function snapshot(dir: string) {
 }
 
 async function openLog(page: Page) {
+  mark("open-tasks")
   await openTaskChute(page)
+  mark("open-menu")
   await page.locator(".taskchute-view-root .drawer-toggle").click()
+  mark("open-log")
   await page.locator('.navigation-nav-item[data-section="log"]').click()
+  mark("wait-log")
   const log = page.locator(".taskchute-log-modal")
   await expect(log.locator('.heatmap-cell[data-selected="true"]')).toHaveCount(1)
   await expect(log.locator(".year-selector")).not.toHaveValue(String(year))
@@ -45,7 +50,8 @@ async function openLog(page: Page) {
 // Observe the application's own calls. Return the original value or Promise,
 // never a substitute. The independent probe runs outside the observation hooks.
 async function pick(page: Page, dir: string, source: string, insert: boolean) {
-  return page.evaluate(async ({ dir, source, insert, current, hidden, month, annual, march, june, year }) => {
+  mark("pick-prepare")
+  return page.evaluate(async ({ dir, source, insert, current, hidden, month, annual, march, june, year, record }) => {
     const req = (window as unknown as { require: NodeRequire }).require
     const disk = req("fs") as typeof import("node:fs")
     const vault = window.app.vault as unknown as {
@@ -53,6 +59,15 @@ async function pick(page: Page, dir: string, source: string, insert: boolean) {
       adapter: { basePath: string; exists(key: string): Promise<boolean> }
     }
     if (vault.adapter.basePath !== dir || new Date().getFullYear() <= year) throw Error("Unexpected vault or year")
+    let step = "pick-prepare"
+    // Same lines as mark(), written here because the whole pick is one evaluate().
+    const mark = (next: string) => {
+      const ms = Date.now()
+      const line = (event: string, name: string) => JSON.stringify({
+        event, case: record.case, window: record.window, step: name, time: new Date(ms).toISOString(), ms }) + "\n"
+      disk.appendFileSync(record.file, line("end", step) + line("start", next))
+      step = next
+    }
     const version = String(req("electron").ipcRenderer.sendSync("version"))
     const select = document.querySelector<HTMLSelectElement>(".taskchute-log-modal .year-selector")!
     const traces: { op: string; key: string; result: string | boolean }[] = []
@@ -86,6 +101,7 @@ async function pick(page: Page, dir: string, source: string, insert: boolean) {
     }
     // An exclusive disk create and the change event share one renderer turn.
     // The watcher is left running. A missed window is recorded, not simulated.
+    mark("pick-insert")
     if (insert) disk.writeFileSync(dir + "/" + current, annual, { flag: "wx" })
     const read = (key: string) => disk.existsSync(dir + "/" + key) ? disk.readFileSync(dir + "/" + key, "utf8") : null
     const before = { current: read(current), hidden: read(hidden), month: read(month) }
@@ -95,8 +111,10 @@ async function pick(page: Page, dir: string, source: string, insert: boolean) {
       observe(vault, "getAbstractFileByPath", "lookup")
       for (const method of ["create", "modify", "read"]) observe(vault, method, method)
       for (const method of ["exists", "read", "write"]) observe(vault.adapter, method, "adapter." + method)
+      mark("pick-select")
       select.value = String(year)
       select.dispatchEvent(new Event("change", { bubbles: true }))
+      mark("pick-wait-render")
       const frame = () => new Promise<void>(done => requestAnimationFrame(() => done()))
       const cell = (day: string) => document.querySelector<HTMLElement>('.taskchute-log-modal .heatmap-cell[data-date="' + day + '"]')
       const deadline = performance.now() + 15000
@@ -108,7 +126,7 @@ async function pick(page: Page, dir: string, source: string, insert: boolean) {
     } finally {
       for (const undo of restore.reverse()) undo()
     }
-  }, { dir, source, insert, current, hidden, month, annual, march, june, year })
+  }, { dir, source, insert, current, hidden, month, annual, march, june, year, record: position() })
 }
 
 for (const name of ["visible", "hidden"] as const) {
@@ -128,6 +146,7 @@ for (const name of ["visible", "hidden"] as const) {
         JSON.stringify({ stage, name, side, commit: process.env.TC290_COMMIT, ...data }) + "\n")
       record("input", { current, hidden, month, annual, monthly })
       await openLog(obsidian.page)
+      mark("read-files")
       const initial = snapshot(vaultDir)
       record("initial", initial)
       expect(initial.current).toBeNull()
@@ -135,16 +154,20 @@ for (const name of ["visible", "hidden"] as const) {
       expect(initial.month?.raw).toBe(monthly)
 
       const first = await pick(obsidian.page, vaultDir, source, visible)
+      mark("read-files-after-pick")
       const after = snapshot(vaultDir)
       record("first", { first, after })
       await obsidian.reopen()
       await openLog(obsidian.page)
+      mark("read-files")
       const restarted = snapshot(vaultDir)
       record("restarted", restarted)
       const again = await pick(obsidian.page, vaultDir, source, false)
+      mark("read-files-after-pick")
       const final = snapshot(vaultDir)
       record("again", { again, final })
 
+      mark("assertions")
       const lookup = first.traces.find(t => t.key === source && t.op === "lookup")
       const unindexed = first.before[visible ? "current" : "hidden"] === annual &&
         first.absent && lookup?.result === "absent"
