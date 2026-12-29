@@ -1015,6 +1015,142 @@ describe('PathService: where TaskChute keeps its folders', () => {
       expect(saveSettings).toHaveBeenCalledTimes(1)
     })
 
+    test.each(['saved', 'failed', 'beforeunload', 'dispose', 'reload', 'changed'])(
+      'startup waits for the timer save while Logs is being created (%s)',
+      async outcome => {
+        const { pm, createFolder, saveData, settings } = makePathService(
+          { folderNames: { task: 'Tasks', log: 'Logs', review: 'Reviews' } },
+          { 'TaskChute/Tasks': 1, 'TaskChute/Project': 1, 'TaskChute/Reviews': 1 },
+        )
+        let created!: () => void
+        let finish!: () => void
+        createFolder.mockImplementationOnce(() => new Promise<void>(resolve => { created = resolve }))
+        saveData.mockImplementationOnce(async () => {
+          // A regular flush inside saveSettings must not wait for its own completion.
+          await pm.flushRememberedFolderNames()
+          await new Promise<void>(resolve => { finish = resolve })
+          if (outcome === 'failed') throw new Error('disk full')
+        })
+        const done = jest.fn()
+        const startup = ensureRequiredFolders(pm).then(done)
+        await jest.advanceTimersByTimeAsync(1100)
+        expect(createFolder).toHaveBeenCalledWith('TaskChute/Logs')
+        expect(saveData).toHaveBeenCalledTimes(1)
+        created()
+        await jest.advanceTimersByTimeAsync(1)
+        expect(done).not.toHaveBeenCalled()
+        if (outcome === 'dispose') pm.dispose()
+        if (outcome === 'beforeunload') window.dispatchEvent(new Event('beforeunload'))
+        if (outcome === 'reload') pm.canSaveSettingsNow = () => false
+        if (outcome === 'changed') await pm.chooseFolderName('project', 'Projects')
+        finish()
+        await startup
+        expect(done).toHaveBeenCalledWith(outcome === 'saved')
+        await jest.advanceTimersByTimeAsync(5000)
+        expect(saveData).toHaveBeenCalledTimes(outcome === 'changed' ? 2 : 1)
+        expect(settings.folderNames?.project).toBe(outcome === 'changed' ? 'Projects' : 'Project')
+        if (outcome === 'failed') {
+          await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
+          expect(saveData).toHaveBeenCalledTimes(2)
+        }
+        if (outcome === 'beforeunload' || outcome === 'dispose') {
+          await expect(ensureRequiredFolders(pm)).resolves.toBe(false)
+          window.dispatchEvent(new Event('pageshow'))
+          await expect(ensureRequiredFolders(pm)).resolves.toBe(outcome === 'beforeunload')
+          await jest.advanceTimersByTimeAsync(1100)
+          expect(saveData).toHaveBeenCalledTimes(1)
+        }
+      },
+    )
+
+    test.each(['conflict', 'EIO'])('startup leaves an unresolved project folder on hold (%s)', async reason => {
+      const { pm, plugin, saveData, settings, createFolder } = makePathService(
+        { folderNames: { task: 'Tasks', log: 'Logs', review: 'Reviews' } },
+        {
+          'TaskChute/Tasks': 1, 'TaskChute/Logs': 1, 'TaskChute/Reviews': 1,
+          'TaskChute/Project': 1, 'TaskChute/Projects': reason === 'conflict' ? 1 : 0,
+        },
+      )
+      const list = jest.fn().mockRejectedValue({ code: 'EIO' })
+      plugin.app.vault.adapter.list = list
+      await ensureRequiredFolders(pm)
+      await jest.advanceTimersByTimeAsync(1100)
+      expect(pm.getProjectFolderPath()).toBeNull()
+      expect(pm.hasConflictingFolders('project')).toBe(reason === 'conflict')
+      expect(settings.folderNames?.project).toBeUndefined()
+      expect(createFolder).not.toHaveBeenCalled()
+      expect(saveData).not.toHaveBeenCalled()
+      if (reason === 'EIO') {
+        expect(list).toHaveBeenCalledTimes(1)
+        list.mockResolvedValueOnce({ files: [], folders: [] })
+        await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
+        expect(pm.getProjectFolderPath()).toBe('TaskChute/Project')
+        expect(saveData).toHaveBeenCalledTimes(1)
+      }
+    })
+
+    test('startup holds while a different folder choice is still being saved', async () => {
+      const { pm, settings, saveData } = makePathService(
+        { folderNames: { task: 'Tasks', log: 'Logs', review: 'Reviews', project: 'Projects' } },
+        { 'TaskChute/Tasks': 1, 'TaskChute/Logs': 1, 'TaskChute/Reviews': 1, 'TaskChute/Projects': 1 },
+      )
+      const previous = pm.noteFolderNamesSaving({ ...settings.folderNames, project: 'Project' })
+      await expect(ensureRequiredFolders(pm)).resolves.toBe(false)
+      previous(true)
+      await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
+      expect(pm.getProjectFolderPath()).toBe('TaskChute/Projects')
+      expect(saveData).not.toHaveBeenCalled()
+    })
+
+    test('a failed direct startup save holds the next step until a new folder check succeeds', async () => {
+      const { pm, saveData } = makePathService({}, { 'TaskChute/Task': 1 })
+      saveData.mockRejectedValueOnce(new Error('disk full'))
+      await expect(ensureRequiredFolders(pm)).resolves.toBe(false)
+      await jest.advanceTimersByTimeAsync(5000)
+      expect(saveData).toHaveBeenCalledTimes(1)
+      await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
+      expect(saveData).toHaveBeenCalledTimes(2)
+      await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
+      expect(saveData).toHaveBeenCalledTimes(2)
+    })
+
+    test('startup holds a timer failure that arrived before folder creation finished', async () => {
+      const { pm, saveData, createFolder } = makePathService(
+        { folderNames: { task: 'Tasks', log: 'Logs', review: 'Reviews' } },
+        { 'TaskChute/Tasks': 1, 'TaskChute/Project': 1, 'TaskChute/Reviews': 1 },
+      )
+      let created!: () => void
+      createFolder.mockImplementationOnce(() => new Promise<void>(resolve => { created = resolve }))
+      saveData.mockRejectedValueOnce(new Error('disk full'))
+      const startup = ensureRequiredFolders(pm)
+      await jest.advanceTimersByTimeAsync(1100)
+      created()
+      await expect(startup).resolves.toBe(false)
+      expect(saveData).toHaveBeenCalledTimes(1)
+      await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
+      expect(saveData).toHaveBeenCalledTimes(2)
+    })
+
+    test('a matching save cannot mask the failure of another pending save', async () => {
+      const { pm, settings, saveData } = makePathService(
+        { folderNames: { task: 'Tasks', log: 'Logs', review: 'Reviews' } },
+        { 'TaskChute/Tasks': 1, 'TaskChute/Logs': 1, 'TaskChute/Reviews': 1 },
+      )
+      const first = pm.noteFolderNamesSaving(settings.folderNames)
+      const second = pm.noteFolderNamesSaving(settings.folderNames)
+      const done = jest.fn()
+      const startup = ensureRequiredFolders(pm).then(done)
+      await jest.advanceTimersByTimeAsync(1)
+      first(true)
+      await jest.advanceTimersByTimeAsync(1)
+      expect(done).not.toHaveBeenCalled()
+      second(false)
+      await startup
+      expect(done).toHaveBeenCalledWith(false)
+      await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
+      expect(saveData).not.toHaveBeenCalled()
+    })
+
     test('a save already started finishes across beforeunload', async () => {
       const { pm, saveSettings } = makePathService({}, { 'TaskChute/Task': 1 })
       let finish!: () => void

@@ -30,7 +30,8 @@ function sameFolderNames(a: FolderNameChoices | undefined, b: FolderNameChoices 
 export class PathService {
   private plugin: PluginWithTaskChuteSettings;
   private savedFolderNames: FolderNameChoices;
-  private readonly inFlightSaves = new Set<FolderNameChoices>();
+  private readonly inFlightSaves = new Map<FolderNameChoices, Promise<void>>();
+  private lastFailedSave?: FolderNameChoices;
   private readonly pendingChoices = new Map<FolderKind, Promise<string | null>>();
   private readonly pendingChecks = new Map<FolderKind, {
     result: Promise<string | null>;
@@ -270,7 +271,7 @@ export class PathService {
   }
 
   private isCurrentSnapshotInFlight(): boolean {
-    for (const saving of this.inFlightSaves) {
+    for (const saving of this.inFlightSaves.keys()) {
       if (sameFolderNames(this.plugin.settings.folderNames, saving)) return true;
     }
     return false;
@@ -279,7 +280,8 @@ export class PathService {
   /** Marks a settings save in flight and returns its completion callback. */
   noteFolderNamesSaving(current: FolderNameChoices | undefined): (succeeded: boolean) => void {
     const snapshot: FolderNameChoices = { ...current };
-    this.inFlightSaves.add(snapshot);
+    let complete!: () => void;
+    this.inFlightSaves.set(snapshot, new Promise<void>(resolve => { complete = resolve; }));
     if (
       this.flushTimer !== null &&
       typeof window !== 'undefined' &&
@@ -288,12 +290,13 @@ export class PathService {
       window.clearTimeout(this.flushTimer);
       this.flushTimer = null;
     }
-    let settled = false;
     return (succeeded: boolean) => {
-      if (settled) return;
-      settled = true;
-      this.inFlightSaves.delete(snapshot);
-      if (!succeeded) return;
+      if (!this.inFlightSaves.delete(snapshot)) return;
+      complete();
+      if (!succeeded) {
+        this.lastFailedSave = snapshot;
+        return;
+      }
       this.noteFolderNamesSaved(snapshot);
       if (this.hasUnsavedFolderNames() && !this.isCurrentSnapshotInFlight() && !this.leaving && !this.disposed) {
         this.scheduleFlush();
@@ -486,6 +489,27 @@ export class PathService {
     this.chosenListeners.clear();
     this.verifiedListeners.clear();
     this.resumeListeners.clear();
+  }
+
+  /** Only startup joins a timer save. A flush inside saveSettings must never wait on itself. */
+  beginStartupFolderCheck(): () => Promise<boolean> {
+    // A timer write can fail before the last folder finishes loading.
+    const previousFailure = this.lastFailedSave;
+    const active = () => this.canVerify() && this.canSaveSettingsNow() && this.lastFailedSave === previousFailure;
+    return async () => {
+      if (!active()) return false;
+      const names = { ...this.plugin.settings.folderNames };
+      if (this.inFlightSaves.size) {
+        for (const snapshot of this.inFlightSaves.keys()) {
+          if (!sameFolderNames(names, snapshot)) return false;
+        }
+        await Promise.all(this.inFlightSaves.values());
+      } else {
+        await this.flushRememberedFolderNames();
+      }
+      return active() && sameFolderNames(names, this.plugin.settings.folderNames) &&
+        !this.hasUnsavedFolderNames() && !this.inFlightSaves.size;
+    };
   }
 
   /** Saves the names decided since the last call, if any and if it is safe to write now. */

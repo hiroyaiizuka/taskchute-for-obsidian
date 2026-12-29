@@ -34,7 +34,8 @@ export async function initializeServices(plugin: TaskChutePlugin): Promise<Initi
   };
 }
 
-export async function ensureRequiredFolders(pathManager: PathService): Promise<void> {
+export async function ensureRequiredFolders(pathManager: PathService): Promise<boolean> {
+  const finish = pathManager.beginStartupFolderCheck();
   const targets: Array<{
     labelKey: TranslationKey;
     fallback: string;
@@ -87,6 +88,5 @@ export async function ensureRequiredFolders(pathManager: PathService): Promise<v
       }
     }
   }
-  // The names decided above (Task or Tasks, …) are saved once, here.
-  await pathManager.flushRememberedFolderNames();
+  return finish();
 }
