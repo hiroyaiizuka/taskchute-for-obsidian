@@ -15,6 +15,8 @@ export interface PickerOptions {
   value: string
   /** Why it cannot be changed now. */
   locked?: string
+  /** Capture the menu's context at open and compare against the live choice on click. */
+  checkSelection?(): (value: string) => boolean
   onPick(value: string): void
 }
 
@@ -36,12 +38,13 @@ export function chatPicker(parent: HTMLElement, options: PickerOptions): HTMLBut
   button.setAttr('aria-haspopup', 'menu')
   button.addEventListener('click', () => {
     const menu = new Menu()
+    const changed = options.checkSelection?.() ?? ((candidate: string) => candidate !== value)
     for (const choice of choices) {
       menu.addItem((item) => {
         item.setTitle(choice.name).setChecked(choice.value === value)
         if (choice.icon) item.setIcon(choice.icon)
         item.onClick(() => {
-          if (choice.value !== value) options.onPick(choice.value)
+          if (changed(choice.value)) options.onPick(choice.value)
         })
       })
     }

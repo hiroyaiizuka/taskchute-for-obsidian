@@ -39,6 +39,7 @@ export class ChatComposer {
   private readonly resizing: ResizeObserver
   private attachments: ChatAttachment[] = []
   private drawnMode = ''
+  private destroyed = false
 
   constructor(
     parent: HTMLElement,
@@ -118,6 +119,7 @@ export class ChatComposer {
   }
 
   destroy(): void {
+    this.destroyed = true
     this.modelPicker.close()
     this.resizing.disconnect()
   }
@@ -128,6 +130,7 @@ export class ChatComposer {
 
   /** Goes on with another conversation; what is being written stays. */
   setOptions(options: ChatComposerOptions): void {
+    if (this.options.conversation !== options.conversation) this.drawnMode = ''
     this.options = options
     this.render()
   }
@@ -289,7 +292,11 @@ export class ChatComposer {
         return { value: choice.value, name, short: t('aiChat.mode', 'Mode: {name}', { name }) }
       }),
       value: String(mode.currentValue),
-      onPick: (value) => void this.options.conversation.setOption(mode.id, value),
+      checkSelection: () => {
+        const changed = conversation.checkModeSelection(mode)
+        return (value) => !this.destroyed && this.options.conversation === conversation && changed(value)
+      },
+      onPick: (value) => void conversation.setOption(mode.id, value),
     })
   }
 }

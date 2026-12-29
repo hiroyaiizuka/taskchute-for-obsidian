@@ -2,6 +2,7 @@ import type { SessionConfigOption } from '@agentclientprotocol/sdk'
 import type { App, WorkspaceLeaf } from 'obsidian'
 import { AcpAuthRequiredError } from '@/features/ai-task/acp/AcpClient'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
+import { MANUAL_MODE_OPTION } from '@/features/ai-task/acp/acpAgents'
 import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import { chatLaunchSettings } from '@/features/ai-task/chat/chatLaunchSettings'
 import { AI_MODEL_CATALOG_STORAGE_KEY, AiModelCatalog } from '@/features/ai-task/models/AiModelCatalog'
@@ -346,6 +347,57 @@ describe('ChatModelPicker (LEV-818)', () => {
   }
 
   const press = (selector: string) => pickerDialog()!.querySelector<HTMLButtonElement>(selector)!.click()
+
+  test('shows saved Cursor models during a permission question without answering it', async () => {
+    settings.aiTaskDefaultHost = 'cursor'
+    catalog = new AiModelCatalog(app, async () => [{ id: 'cr-205', label: 'Saved Cedar' }])
+    await catalog.refresh('cursor')
+    nextConfigOptions = () => [MANUAL_MODE_OPTION]
+    const { chat, client, trigger, calls } = await startChat()
+    trigger.click()
+    expect(modelTitles()).toEqual([])
+    trigger.click()
+    chat.send({ text: 'Draft', attachments: [] })
+    await settle()
+    const answer = client.events.onPermission({
+      sessionId: 'session-run-1',
+      toolCall: { toolCallId: 't', title: 'Write' },
+      options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }],
+    }, new AbortController().signal)
+    await settle()
+    trigger.click()
+    expect(modelTitles()).toEqual(['Default model', 'Saved Cedar'])
+    press('[data-model-id="cr-205"]')
+    await settle()
+    expect(chat.items).toContainEqual(expect.objectContaining({ kind: 'notice', text: 'modelUnchanged' }))
+    expect(calls).toEqual(['newSession:run-1', 'prompt:Draft'])
+    expect(chat.needsUser).toBe(true)
+    view!.contentEl.querySelector<HTMLButtonElement>('.ai-chat__permission button')!.click()
+    await expect(answer).resolves.toEqual({ outcome: 'selected', optionId: 'yes' })
+  })
+
+  test.each([
+    ['cursor', MANUAL_MODE_OPTION, ['Default model', 'Saved Cedar']],
+    ['cursor', { ...MANUAL_MODE_OPTION }, []],
+    ['antigravity', MANUAL_MODE_OPTION, []],
+  ] as const)('saved models after interruption on %s with a Manual field (%#)', async (agent, mode, titles) => {
+    settings.aiTaskDefaultHost = agent
+    catalog = new AiModelCatalog(app, async () => [{ id: 'cr-205', label: 'Saved Cedar' }])
+    await catalog.refresh(agent)
+    nextConfigOptions = () => [mode]
+    const { client, trigger, chat } = await startChat()
+    client.die()
+    await settle()
+    trigger.click()
+    expect(modelTitles()).toEqual(titles)
+    expect(chat.options[0]).toBe(mode)
+    if (titles.length) {
+      press('[data-model-id="cr-205"]')
+      await settle()
+      expect(chat.pendingSettings?.model).toBe('cr-205')
+      expect(trigger.textContent).toBe('Cursor · Saved Cedar')
+    }
+  })
 
   test.each(['after error', 'during error', 'during success', 'send now', 'new message'])(
     'a model change only resumes a pending send (%s)',

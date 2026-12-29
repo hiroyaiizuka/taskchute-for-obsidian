@@ -11,6 +11,7 @@ import { threadKey, type ChatOrigin } from '@/features/ai-task/chat/ChatThreadSt
 import type { SharedChat, SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
 import { wasCutOff } from '@/features/ai-task/chat/wasCutOff'
 import { splitReply } from '@/features/ai-task/chat/replyBlocks'
+import { defaultChatSessionArgs } from '@/features/ai-task/acp/acpAgents'
 import { chatAgentName, dayAndTime } from '@/features/ai-task/chat/chatWording'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import type { AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
@@ -982,7 +983,7 @@ export class ChatView extends ItemView {
       isLast()
       return
     }
-    manager.startAgentSession({ host: wanted, cwd: folder, name: '', prompt: send ?? '', project, bot }).then(
+    manager.startAgentSession({ host: wanted, cwd: folder, name: '', prompt: send ?? '', extraArgs: defaultChatSessionArgs(wanted), project, bot }).then(
       (record) => {
         if (!isLast()) {
           // An empty chat that nobody sees is of no use. It may have been asked for twice.
