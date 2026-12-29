@@ -273,7 +273,9 @@ export class RunningTasksService {
     );
   }
 
-  private captureTimerSource(base = this.plugin.pathManager?.peekGroupFolderPath?.('log')) {
+  private captureTimerSource(base?: string | null) {
+    // Not a default parameter: esbuild 0.25 breaks this `?.` chain there for ES2018.
+    if (base === undefined) base = this.plugin.pathManager?.peekGroupFolderPath?.('log')
     const paths = this.plugin.pathManager
     const vault = this.plugin.app?.vault
     const folder = base && vault?.getAbstractFileByPath?.(base)
