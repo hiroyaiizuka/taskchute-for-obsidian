@@ -629,7 +629,7 @@ test.each([
 test.each([
   { save: 'a completion read by the rename', before: true, id: 'new', monthly: [['new', undefined, 'renamed.md']] },
   { save: 'a comment read by the rename', before: true, id: 'old', monthly: [['old', 'after', 'renamed.md']] },
-  { save: 'a comment the rename did not read', before: false, id: 'old', monthly: [['old', 'after', 'task.md']] },
+  { save: 'a comment the rename did not read', before: false, id: 'old', monthly: [['old', 'after', 'renamed.md']] },
   { save: 'no save', before: true, id: undefined, monthly: [] },
 ])('restore requested during a rename with $save', async ({ before, id, monthly }) => {
   const { plugin, store, writer, restore, reread, adapter } = await prepared()
@@ -673,4 +673,338 @@ test.each([
   await reread()
   const file = JSON.parse(store.get(snapshot)!) as TaskLogSnapshot
   expect((file.taskExecutions[dateKey] ?? []).map(item => [item.instanceId, item.executionComment, item.taskPath])).toEqual(monthly)
+})
+
+const otherMonth = 'LOGS/inbox/one/2026-01.jsonl'
+const moments = [
+  'the save is already on its way',
+  'the month files are read',
+  'the delta files are read',
+  'another month was just renamed',
+  'the month is checked again',
+  'the rename is being written',
+  'the rename was just written',
+  'the rename has finished',
+] as const
+type Moment = typeof moments[number]
+type Save = 'after' | '' | 'delete' | 'none'
+
+/** Renames task.md while one execution of it is commented on or deleted, then reads everything again. */
+async function renameWithSave(moment: Moment, save: Save, restored: 'none' | 'failed' | 'done') {
+  const { plugin, store, adapter, writer, abstractStore } = fixture()
+  const { vault } = plugin.app
+  const { read } = adapter
+  const append = async (path: string, line: string) => adapter.write(path, (await read(path)) + line)
+  adapter.append = append
+  const row = (id: string, more = {}) => ({ ...entry(id), taskPath: 'task.md', slotKey: '8:00-12:00', ...more })
+  const commented = row('old', { executionComment: 'before' })
+  const neighbour = row('neighbour', { taskTitle: 'old', taskPath: 'other.md' })
+  const empty = { taskExecutions: {}, dailySummary: {}, meta: { revision: 1 } }
+  seedSnapshot(store, abstractStore, '2026-01', empty)
+  seedSnapshot(store, abstractStore, monthKey, empty)
+  await adapter.write(backup, JSON.stringify({ ...empty, taskExecutions: { [dateKey]: [commented, neighbour] } }))
+  await writer.appendEntry({ monthKey: '2026-01', dateKey: '2026-01-05', entry: row('january') })
+  for (const item of [commented, neighbour, row('not in backup'), row('deleted')]) {
+    await writer.appendEntry({ monthKey, dateKey, entry: item })
+  }
+  await nextMillisecond()
+  await writer.appendEntry({ monthKey, dateKey, entry: { instanceId: 'deleted' }, operation: 'delete' })
+  const service = new ExecutionLogService(plugin)
+  await service.ensureReconciled()
+  await nextMillisecond()
+
+  const work: Promise<unknown>[] = []
+  const { modify } = vault
+  let fired = false
+  const fire = async () => {
+    fired = true
+    await nextMillisecond()
+    if (restored !== 'none') {
+      if (restored === 'failed') vault.modify = async () => { throw new Error('commit failed') }
+      const restoring = new BackupRestoreService(plugin).restoreFromBackup(monthKey, backup)
+      work.push(restored === 'failed' ? expect(restoring).rejects.toThrow('commit failed') : restoring)
+    }
+    const saved = save === 'none' ? Promise.resolve() : writer.appendEntry(save === 'delete'
+      ? { monthKey, dateKey, entry: { instanceId: 'old', taskPath: 'task.md' }, operation: 'delete' }
+      : { monthKey, dateKey, entry: {
+        instanceId: 'old', taskId: 'tc-old', taskPath: 'task.md', taskName: 'task', executionComment: save,
+        startTime: '08:00:00', stopTime: '08:05:00', duration: 300, isCompleted: true,
+      } })
+    work.push(saved)
+    await nextMillisecond()
+    return saved
+  }
+  let reads = 0
+  jest.spyOn(vault, 'read').mockImplementationOnce(async file => {
+    const text = store.get(file.path)!
+    if (moment === 'the month files are read') await fire()
+    return text
+  })
+  adapter.read = async path => {
+    const text = await read(path)
+    if (path !== delta) return text
+    reads += 1
+    if (reads === 1 && moment === 'the delta files are read') await fire()
+    // The rename may hold the month here, so its saves are not waited for.
+    if (reads === 2 && moment === 'the month is checked again') void await Promise.race([fire(), nextMillisecond()])
+    return text
+  }
+  adapter.append = async (path, line) => {
+    adapter.append = path === otherMonth ? adapter.append : append
+    if (path === delta && moment === 'the rename is being written') void await Promise.race([fire(), nextMillisecond()])
+    await append(path, line)
+    if (path === otherMonth && moment === 'another month was just renamed') await fire()
+    if (path === delta && moment === 'the rename was just written') void await Promise.race([fire(), nextMillisecond()])
+  }
+  if (moment === 'the save is already on its way') {
+    const { pathManager } = plugin
+    jest.spyOn(pathManager, 'ensureFolderExists').mockImplementationOnce(() => new Promise(resolve => setTimeout(resolve, 30)))
+    void fire()
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  await service.renameTaskPath('task.md', 'renamed.md')
+  if (moment === 'the rename has finished') await fire()
+  expect(fired).toBe(true)
+  await Promise.all(work)
+  Object.assign(adapter, { read, append })
+  vault.modify = modify
+
+  await service.ensureReconciled()
+  await new ExecutionLogService(plugin).ensureReconciled()
+  const day = (month: string, date: string) =>
+    (JSON.parse(store.get(`LOGS/${month}-tasks.json`)!) as TaskLogSnapshot).taskExecutions[date] ?? []
+  const reopened = await new ExecutionService(plugin).loadTodayExecutions(dateKey)
+  return {
+    february: day(monthKey, dateKey),
+    january: day('2026-01', '2026-01-05'),
+    reopened: reopened.map(item => [item.instanceId, item.taskPath]).sort(),
+  }
+}
+
+const races = moments.flatMap(moment => (['none', 'failed', 'done'] as const).flatMap(restored =>
+  (['after', '', 'delete'] as const).map(save => ({ moment, restored, save }))))
+
+test.each(races)('a rename keeps the save "$save" made when $moment, restore=$restored', async ({ moment, restored, save }) => {
+  const { february, january, reopened } = await renameWithSave(moment, save, restored)
+  const full = (id: string, more = {}) => ({
+    ...entry(id), taskPath: 'renamed.md', slotKey: '8:00-12:00', ...more,
+  })
+  const kept = [
+    ...(save === 'delete' ? [] : [full('old', { executionComment: save })]),
+    full('neighbour', { taskTitle: 'old', taskPath: 'other.md' }),
+    ...(restored === 'done' ? [] : [full('not in backup')]),
+  ]
+  expect(february).toHaveLength(kept.length)
+  expect(february).toEqual(expect.arrayContaining(kept.map(item => expect.objectContaining(item) as unknown)))
+  expect(january).toEqual([expect.objectContaining(full('january'))])
+  expect(reopened).toEqual(kept.map(item => [item.instanceId, item.taskPath]).sort())
+})
+
+test.each(['none', 'failed'] as const)('a rename without a save changes only the path, restore=%s', async restored => {
+  const { february, january } = await renameWithSave('the delta files are read', 'none', restored)
+  expect(february.map(item => [item.instanceId, item.executionComment, item.taskPath]).sort()).toEqual([
+    ['neighbour', undefined, 'other.md'],
+    ['not in backup', undefined, 'renamed.md'],
+    ['old', 'before', 'renamed.md'],
+  ])
+  expect(january.map(item => item.taskPath)).toEqual(['renamed.md'])
+})
+
+/** Runs `during` once the rename has read the delta file for the first time. */
+async function renameAround(context: Awaited<ReturnType<typeof prepared>>, during: () => Promise<void> | void) {
+  const { plugin, adapter, writer } = context
+  await nextMillisecond()
+  await writer.appendEntry({ monthKey, dateKey, entry: { ...entry('old'), executionComment: 'before' } })
+  const service = new ExecutionLogService(plugin)
+  await service.ensureReconciled()
+  const { read } = adapter
+  let reads = 0
+  adapter.read = async path => {
+    const text = await read(path)
+    if (path === delta && ++reads === 1) await during()
+    return text
+  }
+  await nextMillisecond()
+  await service.renameTaskPath('old.md', 'renamed.md')
+  adapter.read = read
+  return service
+}
+
+const rowsOf = ({ store }: { store: Map<string, string> }) =>
+  (JSON.parse(store.get(snapshot)!) as TaskLogSnapshot).taskExecutions[dateKey]
+    .map(item => [item.instanceId, item.executionComment, item.taskPath])
+
+test.each([
+  { arrival: 'a newer comment', op: 'upsert' as const, late: 0, rows: [['old', 'synced', 'renamed.md']] },
+  { arrival: 'an older comment', op: 'upsert' as const, late: -60_000, rows: [['old', 'before', 'renamed.md']] },
+  { arrival: 'a newer deletion', op: 'delete' as const, late: 0, rows: [] },
+])('a rename keeps $arrival synced from another device meanwhile', async ({ op, late, rows }) => {
+  const context = await prepared()
+  const service = await renameAround(context, async () => {
+    await context.adapter.write(otherDelta, JSON.stringify({
+      schemaVersion: 1, op, entryId: 'two:1', deviceId: 'two', monthKey, dateKey,
+      recordedAt: new Date(Date.now() + late).toISOString(),
+      payload: { instanceId: 'old', taskPath: 'old.md', executionComment: 'synced' },
+    }) + '\n')
+    await nextMillisecond()
+  })
+  await service.ensureReconciled()
+  expect(rowsOf(context)).toEqual(rows)
+})
+
+const busy = () => new Error('Try again later.')
+
+test.each([
+  { state: 'the delta of another device is gone', path: otherDelta, error: goneOnDesktop, times: Infinity, name: 'renamed.md' },
+  { state: 'the month file is gone', path: snapshot, error: goneOnDesktop, times: Infinity, name: 'renamed.md' },
+  { state: 'the delta fails once', path: delta, error: busy, times: 1, name: 'renamed.md' },
+  { state: 'the month file fails once', path: snapshot, error: busy, times: 1, name: 'renamed.md' },
+  { state: 'the delta keeps failing', path: delta, error: busy, times: Infinity, name: 'old.md' },
+  { state: 'the month file keeps failing', path: snapshot, error: busy, times: Infinity, name: 'old.md' },
+])('a comment saved during a rename ends up under $name when $state', async ({ path, error, times, name }) => {
+  const context = await prepared()
+  const { plugin, adapter, deltaStore, writer, reread, records } = context
+  const { vault } = plugin.app
+  const { read } = adapter
+  const readFile = vault.read
+  adapter.append = async (at, line) => adapter.write(at, (await read(at)) + line)
+  await adapter.write(otherDelta, deltaStore.get(delta)!)
+  let failures = 0
+  const attempt = (at: string) => {
+    if (at !== path || failures >= times) return
+    failures += 1
+    throw error()
+  }
+  await renameAround(context, async () => {
+    await writer.appendEntry({ monthKey, dateKey, entry: { ...entry('old'), executionComment: 'after' } })
+    await nextMillisecond()
+    vault.read = async file => {
+      attempt(file.path)
+      return readFile(file)
+    }
+    adapter.read = async at => {
+      attempt(at)
+      return read(at)
+    }
+  })
+  adapter.read = read
+  vault.read = readFile
+  expect(failures).toBeGreaterThan(0)
+  expect(records()).toHaveLength(name === 'old.md' ? 3 : 4)
+  await reread()
+  expect(rowsOf(context)).toEqual([['old', 'after', name]])
+})
+
+test.each([
+  { reads: ['read', 'gone', 'read'], row: ['old', 'synced', 'renamed.md'] },
+  { reads: ['read', 'gone', 'gone'], row: ['old', 'synced', 'old.md'] },
+  { reads: ['read, then removed', 'gone', 'gone'], row: ['old', 'synced', 'old.md'] },
+  { reads: ['busy', 'gone', 'gone'], row: ['old', 'synced', 'old.md'] },
+  { reads: ['gone', 'busy', 'busy'], row: ['old', 'synced', 'old.md'] },
+  { reads: ['gone', 'busy', 'gone'], row: ['old', 'synced', 'old.md'] },
+  { reads: ['gone', 'gone'], row: ['old', 'before', 'renamed.md'] },
+])('a rename that finds the delta of another device $reads leaves $row', async ({ reads, row }) => {
+  const context = await prepared()
+  const { plugin, abstractStore, adapter, deltaStore, reread } = context
+  const { read } = adapter
+  const outcomes = [...reads]
+  let synced = ''
+  await adapter.write(otherDelta, deltaStore.get(delta)!)
+  await renameAround(context, async () => {
+    synced = deltaStore.get(otherDelta)! + JSON.stringify({
+      schemaVersion: 1, op: 'upsert', entryId: 'two:1', deviceId: 'two', monthKey, dateKey,
+      recordedAt: new Date().toISOString(),
+      payload: { instanceId: 'old', taskPath: 'old.md', executionComment: 'synced' },
+    }) + '\n'
+    await adapter.write(otherDelta, synced)
+    await nextMillisecond()
+    adapter.read = async path => {
+      const outcome = path === otherDelta ? outcomes.shift() : undefined
+      if (outcome === 'gone') throw goneOnDesktop()
+      if (outcome === 'busy') throw busy()
+      const text = await read(path)
+      if (outcome === 'read, then removed') await plugin.app.fileManager.trashFile(abstractStore.get(path)!)
+      return text
+    }
+  })
+  adapter.read = read
+  await adapter.write(otherDelta, synced)
+  await reread()
+  expect(rowsOf(context)).toEqual([row])
+  expect(outcomes).toEqual([])
+})
+
+test('a rename written only in part is finished without a second row', async () => {
+  const context = await prepared()
+  const { adapter, deltaStore, writer } = context
+  await writer.appendEntry({ monthKey, dateKey, entry: { ...entry('second'), taskPath: 'old.md' } })
+  const append = async (path: string, text: string) => { deltaStore.set(path, deltaStore.get(path)! + text) }
+  const service = await renameAround(context, () => {
+    adapter.append = async (path, text) => {
+      adapter.append = append
+      await append(path, text.slice(0, text.indexOf('\n') + 1))
+      throw new Error('Disk full.')
+    }
+  })
+  await service.ensureReconciled()
+  expect(rowsOf(context).sort()).toEqual([['old', 'before', 'renamed.md'], ['second', undefined, 'renamed.md']])
+})
+
+test.each([
+  { renames: ['b.md', 'c.md'], used: 'none', from: 'old.md', name: 'c.md' },
+  { renames: ['b.md', 'c.md'], used: 'b.md', from: 'old.md', name: 'c.md' },
+  { renames: ['b.md', 'c.md', 'old.md'], used: 'none', from: 'old.md', name: 'old.md' },
+  { renames: ['b.md', 'c.md', 'old.md'], used: 'none', from: 'b.md', name: 'old.md' },
+])('a late comment from $from follows the renames to $renames, name used by another note: $used', async ({ renames, used, from, name }) => {
+  const context = await prepared()
+  const { plugin, abstractStore, writer, reread } = context
+  const service = new ExecutionLogService(plugin)
+  for (const [index, next] of renames.entries()) {
+    await nextMillisecond()
+    await service.renameTaskPath(renames[index - 1] ?? 'old.md', next)
+  }
+  if (used !== 'none') abstractStore.set(used, abstractStore.get(delta)!)
+  await nextMillisecond()
+  await writer.appendEntry({ monthKey, dateKey, entry: { ...entry('old'), taskPath: from, executionComment: 'after' } })
+  await reread()
+  expect(rowsOf(context)).toEqual([['old', 'after', name]])
+})
+
+test.each([
+  { state: 'renamed back in the log', back: true, exists: false },
+  { state: 'renamed back while no view was open', back: false, exists: true },
+])('a comment keeps the old name of a note $state', async ({ back, exists }) => {
+  const context = await prepared()
+  const { abstractStore, writer, reread } = context
+  const service = await renameAround(context, () => undefined)
+  await nextMillisecond()
+  if (back) await service.renameTaskPath('renamed.md', 'old.md')
+  if (exists) abstractStore.set('old.md', abstractStore.get(delta)!)
+  await nextMillisecond()
+  await writer.appendEntry({ monthKey, dateKey, entry: { ...entry('old'), executionComment: 'after' } })
+  await reread()
+  expect(rowsOf(context)).toEqual([['old', 'after', 'old.md']])
+})
+
+test('saves in other months do not wait while a rename reads one month', async () => {
+  const context = await prepared()
+  const { adapter, writer, records } = context
+  const { read } = adapter
+  const entered = signal()
+  const resume = signal()
+  const renaming = renameAround(context, () => {
+    adapter.read = async path => {
+      const text = await read(path)
+      if (path === delta) {
+        entered.resolve()
+        await resume.promise
+      }
+      return text
+    }
+  })
+  await entered.promise
+  await writer.appendEntry({ monthKey: '2026-01', dateKey: '2026-01-05', entry: entry('january') })
+  expect(records(otherMonth).map(instanceId)).toEqual(['january'])
+  resume.resolve()
+  await renaming
 })
