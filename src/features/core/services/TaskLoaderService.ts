@@ -307,7 +307,7 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
       else groups.set(key, [execution])
     }
 
-    const { duplicatedInstances } = await ensureDayState(context, dateKey)
+    const { duplicatedInstances, deletedInstances } = await ensureDayState(context, dateKey)
     // The original may be saved among its copies, under the id it was given before any rename.
     const originalSuffix = baseInstanceId('', dateKey)
     const copies = new Set(duplicatedInstances
@@ -334,13 +334,28 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
         const other = file && separateRows.get(file)?.get(instance + '2')
         const paths = context.plugin.pathManager
         const base = other && paths.peekGroupFolderPath?.('log')
-        if (other && base && other.paths === paths && other.id === resolveTaskId(metadata) &&
+        const currentId = resolveTaskId(metadata)
+        if (other && base && other.paths === paths && other.id === currentId &&
             context.app.vault.getAbstractFileByPath(base) === other.folder) continue
-        if (!file || !resolveTaskId(metadata) || ambiguousSlot(context.app, taskPath, file)) continue
+        if (!file || !currentId || ambiguousSlot(context.app, taskPath, file)) continue
         const past = dateKey < formatDate(new Date())
         if (metadata?.isRoutine && !past) continue
+        // An explicit restore identifies a separate base row, never the owner of the run.
+        let maxDeletedAt = 0
+        let maxRestoredAt = 0
+        let hasActiveDeletion = false
+        if (past) {
+          for (const entry of deletedInstances) {
+            if (entry.deletionType !== 'temporary' || entry.path !== taskPath ||
+                entry.taskId !== currentId || entry.instanceId !== instance) continue
+            if (isDeletedEntry(entry) || isLegacyDeletionEntry(entry)) hasActiveDeletion = true
+            maxDeletedAt = Math.max(maxDeletedAt, getEffectiveDeletedAt(entry))
+            maxRestoredAt = Math.max(maxRestoredAt, entry.restoredAt ?? 0)
+          }
+        }
+        const restored = past && !hasActiveDeletion && maxDeletedAt > 0 && maxRestoredAt > maxDeletedAt
         if (group.some(({ instanceId: id }) => id === instance ||
-          (past && id && occupiesPastBase(id, dateKey, copies.has(id))))) processedPaths.add(taskPath)
+          (past && !restored && id && occupiesPastBase(id, dateKey, copies.has(id))))) processedPaths.add(taskPath)
       }
     }
 

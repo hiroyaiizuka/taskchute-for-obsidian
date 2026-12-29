@@ -2866,41 +2866,36 @@ export class TaskChuteView
     dateKey?: string,
   ): Promise<boolean> {
     const targetDate = dateKey ?? this.getCurrentDateString()
-    const exact = entry.deletionType === 'temporary' && entry.path && entry.taskId && entry.instanceId &&
-      this.taskMutationService.hasDetachedSibling(entry.path)
+    const exact = Boolean(
+      entry.deletionType === 'temporary' && entry.path && entry.taskId && entry.instanceId &&
+      this.taskMutationService.hasDetachedSibling(entry.path),
+    )
     await this.ensureDayStateForDate(targetDate)
     if (exact && entry.path && this.removedBase(entry.path, targetDate)?.taskId !== entry.taskId) return false
-    const deleted = [...this.dayStateManager.getDeleted(targetDate)]
-
-    const targetIdx = deleted.findIndex((candidate) =>
-      exact ? candidate.path === entry.path && candidate.taskId === entry.taskId &&
-        candidate.instanceId === entry.instanceId && candidate.deletionType === 'temporary' &&
-        getEffectiveDeletedAt(candidate) === getEffectiveDeletedAt(entry) && isDeletedEntry(candidate)
-        : this.isSameDeletedEntry(candidate, entry),
-    )
-    if (targetIdx === -1) {
-      return false
-    }
-
-    // Set restoredAt instead of removing the entry (for sync propagation)
-    const current = deleted[targetIdx]
     const now = Date.now()
-    const deletedAt = getEffectiveDeletedAt(current)
-    const minRestoredAt = deletedAt > 0 ? deletedAt + 1 : now
-    const prevRestoredAt = current.restoredAt ?? 0
-    const restoredAt = Math.max(prevRestoredAt, now, minRestoredAt)
-    deleted[targetIdx] = {
-      ...current,
-      restoredAt,
+    const matchesTarget = (candidate: DeletedInstance) =>
+      exact
+        ? candidate.path === entry.path &&
+          candidate.taskId === entry.taskId &&
+          candidate.instanceId === entry.instanceId &&
+          candidate.deletionType === 'temporary' &&
+          (isDeletedEntry(candidate) || isLegacyDeletionEntry(candidate))
+        : this.isSameDeletedEntry(candidate, entry)
+    const restoreDeletedEntries = (entries: DeletedInstance[]) => {
+      let matched = false
+      const updated = entries.map((candidate) => {
+        if (!matchesTarget(candidate)) return candidate
+        matched = true
+        const deletedAt = getEffectiveDeletedAt(candidate)
+        const minRestoredAt = deletedAt > 0 ? deletedAt + 1 : now
+        return {
+          ...candidate,
+          restoredAt: Math.max(candidate.restoredAt ?? 0, now, minRestoredAt),
+        }
+      })
+      return { updated, matched }
     }
-
-    this.dayStateManager.setDeleted(deleted, targetDate)
-
-    // hiddenRoutines のパスレベルエントリも同時に復元する
-    // deleteRoutineTask() は hiddenRoutines と deletedInstances の両方に記録するが、
-    // 復元時に hiddenRoutines を戻さないと isVisibleInstance() がブロックする
-    if (!exact && entry.path) {
-      const hiddenEntries = [...(this.dayStateManager.getHidden(targetDate) ?? [])]
+    const restoreHiddenEntries = (hiddenEntries: DayState['hiddenRoutines']) => {
       let hiddenChanged = false
       const restoredHidden = hiddenEntries.map((h) => {
         if (!h || typeof h === 'string') return h
@@ -2917,12 +2912,45 @@ export class TaskChuteView
         }
         return h
       })
-      if (hiddenChanged) {
-        this.dayStateManager.setHidden(restoredHidden, targetDate)
-      }
+      return { restoredHidden, hiddenChanged }
     }
 
-    await this.persistDayState(targetDate)
+    // Set restoredAt instead of removing the entry (for sync propagation)
+    if (typeof this.dayStateManager.mutateSnapshot === 'function') {
+      let matched = false
+      try {
+        await this.dayStateManager.mutateSnapshot(targetDate, (state) => {
+          const result = restoreDeletedEntries([...(state.deletedInstances ?? [])])
+          if (!result.matched) return
+          matched = true
+          state.deletedInstances = result.updated
+          if (!exact && entry.path) {
+            const { restoredHidden, hiddenChanged } = restoreHiddenEntries([...(state.hiddenRoutines ?? [])])
+            if (hiddenChanged) state.hiddenRoutines = restoredHidden
+          }
+        })
+      } catch (error) {
+        this.invalidateDayStateCache(targetDate)
+        throw error
+      }
+      if (!matched) return false
+    } else {
+      const result = restoreDeletedEntries([...this.dayStateManager.getDeleted(targetDate)])
+      if (!result.matched) {
+        return false
+      }
+      this.dayStateManager.setDeleted(result.updated, targetDate)
+      // hiddenRoutines のパスレベルエントリも同時に復元する
+      // deleteRoutineTask() は hiddenRoutines と deletedInstances の両方に記録するが、
+      // 復元時に hiddenRoutines を戻さないと isVisibleInstance() がブロックする
+      if (!exact && entry.path) {
+        const { restoredHidden, hiddenChanged } = restoreHiddenEntries([...(this.dayStateManager.getHidden(targetDate) ?? [])])
+        if (hiddenChanged) {
+          this.dayStateManager.setHidden(restoredHidden, targetDate)
+        }
+      }
+      await this.persistDayState(targetDate)
+    }
     const title = this.resolveDeletedTaskTitle(entry)
     if (typeof this.plugin._log === "function") {
       this.plugin._log("info", "Deleted task restored", {
@@ -3138,13 +3166,57 @@ export class TaskChuteView
     return this.taskInstances.some((inst) => inst.task?.path === path)
   }
 
-  private removedBase(path: string, date: string): DeletedInstance | undefined {
+  private removedBase(path: string, date: string, deletedOnly = true): DeletedInstance | undefined {
     if (!this.taskMutationService.hasDetachedSibling(path)) return
     const base = baseInstanceId(path, date)
-    const matches = this.dayStateManager.getDeleted(date).filter(entry =>
-      entry.path === path && entry.deletionType === 'temporary' && isDeletedEntry(entry) &&
-      entry.instanceId?.startsWith(base) && /^2*$/.test(entry.instanceId.slice(base.length)) &&
-      entry.taskId && belongs(this.app, path, entry.taskId))
+    const groups = new Map<
+      string,
+      {
+        latestActive?: DeletedInstance
+        latestRestored?: DeletedInstance
+        maxDeletedAt: number
+        maxRestoredAt: number
+      }
+    >()
+    for (const entry of this.dayStateManager.getDeleted(date)) {
+      if (
+        entry.path !== path ||
+        entry.deletionType !== 'temporary' ||
+        !entry.instanceId?.startsWith(base) ||
+        !/^2*$/.test(entry.instanceId.slice(base.length)) ||
+        !entry.taskId ||
+        !belongs(this.app, path, entry.taskId)
+      ) {
+        continue
+      }
+      const key = `${entry.taskId}\0${entry.instanceId}`
+      const group = groups.get(key) ?? { maxDeletedAt: 0, maxRestoredAt: 0 }
+      const deletedAt = getEffectiveDeletedAt(entry)
+      const restoredAt = entry.restoredAt ?? 0
+      group.maxDeletedAt = Math.max(group.maxDeletedAt, deletedAt)
+      group.maxRestoredAt = Math.max(group.maxRestoredAt, restoredAt)
+      if (isDeletedEntry(entry) || isLegacyDeletionEntry(entry)) {
+        if (!group.latestActive || deletedAt >= getEffectiveDeletedAt(group.latestActive)) {
+          group.latestActive = entry
+        }
+      } else if (deletedAt > 0 && (!group.latestRestored || restoredAt >= (group.latestRestored.restoredAt ?? 0))) {
+        group.latestRestored = entry
+      }
+      groups.set(key, group)
+    }
+    const matches: DeletedInstance[] = []
+    for (const group of groups.values()) {
+      if (deletedOnly) {
+        if (group.latestActive) matches.push(group.latestActive)
+      } else if (
+        !group.latestActive &&
+        group.latestRestored &&
+        group.maxDeletedAt > 0 &&
+        group.maxRestoredAt > group.maxDeletedAt
+      ) {
+        matches.push(group.latestRestored)
+      }
+    }
     return matches.length === 1 ? matches[0] : undefined
   }
 
@@ -3159,30 +3231,50 @@ export class TaskChuteView
       (!split || (inst.task.file && inst.task.file === this.app.vault.getAbstractFileByPath(path) &&
         rowBelongs(this.plugin, inst))))
     if (split && !existing) {
+      if (selected && !selected()) throw new Error("Cannot add the selected note")
       const date = this.getCurrentDateString()
+      await this.ensureDayStateForDate(date)
       const entry = this.removedBase(path, date)
+      const scheduled = Boolean(options?.scheduledTime || options?.reminderTime)
+      if (!entry && !scheduled) {
+        const restored = this.removedBase(path, date, false)
+        if (restored?.instanceId) {
+          await this.reloadTasksAndRestore({ runBoundaryCheck: false })
+          if (this.taskInstances.some((inst) => inst.instanceId === restored.instanceId &&
+              inst.task.file && inst.task.file === this.app.vault.getAbstractFileByPath(path) &&
+              rowBelongs(this.plugin, inst))) {
+            new Notice(
+              this.tv("notices.deletedTaskRestored", 'Restored "{title}" for {date}.', {
+                title: this.resolveDeletedTaskTitle(restored),
+                date,
+              }),
+            )
+            return { path, instanceId: restored.instanceId }
+          }
+        }
+      }
       // Only a confirmed selection can add the current note beside an unowned completion.
       const file = selected?.()
       const base = baseInstanceId(path, date)
       const past = date < this.formatDateKey(new Date())
       const folder = this.plugin.pathManager.peekGroupFolderPath?.("log")
-      if (!entry && file && folder && this.taskInstances.some(row => row.state === "done" &&
+      if ((!entry || scheduled) && file && folder && (entry || this.taskInstances.some(row => row.state === "done" &&
           !row.task.file && row.task.path === path && unverifiedRun(this.app, row.task.taskId) &&
-          (row.instanceId === base || (past && occupiesPastBase(row.instanceId, date, !!row.isDuplicate))))) {
+          (row.instanceId === base || (past && occupiesPastBase(row.instanceId, date, !!row.isDuplicate)))))) {
         const metadata = await readTaskFrontmatter(this.app, file)
         const task = taskDataFromNote(this, file, metadata, true)
         const current = () => selected?.() === file && file.path === path && !!task.taskId &&
           this.plugin.pathManager.peekGroupFolderPath?.("log") === folder &&
           extractTaskIdFromFrontmatter(this.app.metadataCache.getFileCache(file)?.frontmatter) === task.taskId &&
           belongs(this.app, path, task.taskId)
-        if ((past || !task.isRoutine) && current()) {
+        if ((entry ? task.taskId === entry.taskId : past || !task.isRoutine) && current()) {
           const copy = await this.duplicateInstance({ task, date, instanceId: "", state: "idle", slotKey: "none" },
             true, undefined, { ...options, current })
           if (copy) return { path, instanceId: copy.instanceId }
         }
         throw new Error("Cannot add the selected note")
       }
-      if (!entry || options?.scheduledTime || options?.reminderTime || !await this.restoreDeletedTask(entry, date)) {
+      if (!entry || scheduled || !await this.restoreDeletedTask(entry, date)) {
         throw new Error('Cannot safely reuse detached task')
       }
       return { path, instanceId: entry.instanceId }
