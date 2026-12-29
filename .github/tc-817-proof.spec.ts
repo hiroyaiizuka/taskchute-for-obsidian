@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from "node:child_process"
+import { createHash } from "node:crypto"
 import { once } from "node:events"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import type { Locator, Page } from "@playwright/test"
@@ -72,7 +73,7 @@ async function record(page: Page, action: (click: (el: Locator) => Promise<void>
     "-crf", "12", "-pix_fmt", "yuv420p", "../lazy.mkv"], { stdio: ["pipe", "ignore", "inherit"] })
   const closed = once(video, "close")
   try {
-    await page.waitForTimeout(1600)
+    await page.waitForTimeout(650)
     await action(async el => {
       await expect(el).toBeVisible()
       const box = (await el.boundingBox())!
@@ -91,7 +92,14 @@ async function record(page: Page, action: (click: (el: Locator) => Promise<void>
   }
 }
 
-test("sidebar opening, plus, typing and first send with saved defaults", async ({ obsidian: { page }, home }) => {
+test("sidebar opening, plus, typing and first send with saved defaults", async ({ obsidian: { page, vaultDir }, home }) => {
+  const hashes: Record<string, string> = {}
+  for (const file of ["main.js", "styles.css", "manifest.json"]) {
+    const installed = readFileSync(vaultDir + "/.obsidian/plugins/" + PLUGIN_ID + "/" + file)
+    expect(installed.equals(readFileSync(process.env.TASKCHUTE_E2E_PLUGIN_DIR + "/" + file))).toBe(true)
+    hashes[file] = createHash("sha256").update(installed).digest("hex")
+  }
+  save("installed", hashes)
   const win = mouse("search", "--onlyvisible", "--class", "obsidian").split("\n").at(-1)!
   expect(win).toMatch(/^\d+$/)
   mouse("windowmove", win, "0", "0", "windowsize", win, "1200", "800", "windowfocus", win)
@@ -111,13 +119,13 @@ test("sidebar opening, plus, typing and first send with saved defaults", async (
   }, { id: PLUGIN_ID, path: agent.cli })
   await enableAiTasks(page, claude.cli)
   mouse("mousemove", "730", "420")
-  await reveal(page)
-  expect(await input(page).isVisible()).toBe(candidate)
-  await wait(page)
-  await page.evaluate(() => (window.app.workspace as unknown as Workspace).rightSplit.setSize(540))
-  expect(await snapshot(page, "open", agent)).toMatchObject({ input: candidate, list: !candidate, starts: 0, prompts: 0 })
-  if (candidate) await expect(input(page)).toHaveAttribute("placeholder", /Antigravity/)
   await record(page, async click => {
+    await reveal(page)
+    expect(await input(page).isVisible()).toBe(candidate)
+    await wait(page)
+    await page.evaluate(() => (window.app.workspace as unknown as Workspace).rightSplit.setSize(540))
+    expect(await snapshot(page, "open", agent)).toMatchObject({ input: candidate, list: !candidate, starts: 0, prompts: 0 })
+    if (candidate) await expect(input(page)).toHaveAttribute("placeholder", /Antigravity/)
     await click(pane(page).locator(".ai-chat__new"))
     await click(page.locator(".menu-item", { hasText: "Antigravity" }).first())
     await expect(input(page)).toHaveAttribute("placeholder", /Antigravity/)
@@ -174,6 +182,103 @@ async function selectRow(page: Page, i: number) {
   await expect(list).toBeVisible()
   await list.locator(".ai-chat__row[data-session]", { hasText: titles[i] }).click()
 }
+
+test("right list Enter targets the live chat and the original history session", async ({ obsidian: { page }, home }) => {
+  const win = mouse("search", "--onlyvisible", "--class", "obsidian").split("\n").at(-1)!
+  expect(win).toMatch(/^\d+$/)
+  mouse("windowmove", win, "0", "0", "windowsize", win, "1440", "900", "windowfocus", win)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const agent = await history(page, home!, true)
+  const root = pane(page)
+  const list = root.locator(".ai-chat__list")
+  const toggle = root.locator(".ai-chat__toggle-list")
+  const log: object[] = []
+  const sample = async (step: string) => {
+    log.push({ step, active: await active(page).evaluateAll(rows => rows.map(row => row.getAttribute("data-tab"))),
+      input: await input(page).evaluateAll(els => els.map(el => (el as HTMLTextAreaElement).value)),
+      focused: await input(page).evaluateAll(els => els.some(el => el === document.activeElement)),
+      starts: agent.starts().length, received: prompts(agent).length })
+  }
+  try {
+    await reveal(page)
+    await page.evaluate(() => (window.app.workspace as unknown as Workspace).rightSplit.setSize(800))
+    await expect(root).toHaveCSS("width", "800px")
+    await expect(list).toBeVisible()
+    await sample("opened")
+    expect(events(agent)).toEqual([])
+    await root.locator(".ai-chat__new").click()
+    await page.locator(".menu-item", { hasText: "Claude" }).first().click()
+    await expect(input(page)).toBeVisible()
+    const chat = (await root.locator(".ai-chat__chat").boundingBox())!
+    const right = (await list.boundingBox())!
+    save("wide-layout", { chat, right })
+    expect(right.width).toBe(240)
+    expect(right.x).toBe(chat.x + chat.width)
+    expect(await snapshot(page, "wide-open", agent)).toMatchObject({ starts: candidate ? 0 : 1, prompts: 0 })
+    await toggle.click()
+    await expect(list).toBeHidden()
+    await say(page, "Current outline")
+    await expect(replies(page)).toHaveText(["Done."], { timeout: 20000 })
+    const live = await recipient(page)
+    expect(live.session).toBeTruthy()
+    expect(live.host).toBe("claude")
+    expect(prompts(agent).map(p => p.sessionId)).toEqual([live.session])
+    const sent = ["Current outline"]
+    for (const kind of ["run", "session"]) {
+      const past = kind === "session"
+      const id = past ? ids[0] : live.run
+      const text = past ? "Pack a second box" : "Next lesson"
+      await page.evaluate(id => window.app.commands.executeCommandById(id + ":open-session-history"), PLUGIN_ID)
+      const row = list.locator('.ai-chat__row[data-' + kind + '="' + id + '"]:visible .ai-chat__row-self').first()
+      await expect(row).toBeVisible()
+      await expect(toggle).toBeDisabled()
+      await row.focus()
+      await expect(row).toBeFocused()
+      await root.screenshot({ path: out + "wide-" + kind + "-row.png" })
+      await expect(row).toBeFocused()
+      const trace = await root.evaluateHandle(el => {
+        const inputs: string[] = []
+        el.addEventListener("beforeinput", e => inputs.push((e as InputEvent).inputType), { once: true })
+        return inputs
+      })
+      await page.keyboard.press("Enter")
+      await expect(list).toBeHidden()
+      await expect(input(page)).toBeFocused()
+      await sample(kind + " Enter")
+      await expect(input(page)).toHaveValue("")
+      await expect(active(page)).toHaveAttribute("data-tab", past ? "claude:" + id : id!)
+      if (past) await expect(replies(page)).toHaveText([answers[0]])
+      else expect(await recipient(page)).toEqual(live)
+      await page.keyboard.type(text)
+      await expect(input(page)).toHaveValue(text)
+      expect(await trace.jsonValue()).not.toContain("insertLineBreak")
+      if (past) await attach(page)
+      await sample(kind + " draft")
+      expect(await snapshot(page, "wide-" + kind + "-draft", agent)).toMatchObject({ starts: 1, prompts: sent.length })
+      expect(agent.messages()).toEqual(sent)
+      await input(page).press("Enter")
+      sent.push(text)
+      await expect.poll(() => agent.messages(), { timeout: 20000 }).toEqual(sent)
+      await expect(replies(page).last()).toHaveText("Done.")
+      await expect(root.locator(".ai-chat__user-text").last()).toHaveText(text)
+      await expect(input(page)).toHaveValue("")
+      await sample(kind + " sent")
+      expect(await snapshot(page, "wide-" + kind + "-sent", agent)).toMatchObject({ starts: past ? 2 : 1, prompts: sent.length })
+      expect(prompts(agent).at(-1)?.sessionId).toBe(past ? ids[0] : live.session)
+    }
+    expect(agent.received().filter(r => r.method === "session/load").map(r => r.params.sessionId)).toEqual([ids[0]])
+    expect(prompts(agent)[2].prompt).toEqual([expect.objectContaining({ type: "text", text: sent[2] }),
+      expect.objectContaining({ type: "image", data: draftImage, mimeType: "image/png" })])
+    await expect(composerImages(page)).toHaveCount(0)
+    await expect(root.locator(".ai-chat__messages .ai-chat__attachment img")).toHaveCount(1)
+  } catch (error) {
+    await page.screenshot({ path: out + "wide-failed.png" }).catch(() => {})
+    throw error
+  } finally {
+    save("wide", { log, order: events(agent), received: prompts(agent),
+      loads: agent.received().filter(r => r.method === "session/load").map(r => r.params.sessionId) })
+  }
+})
 
 test("history tabs switch, restore the last conversation on restart and close", async ({ obsidian, home }) => {
   test.setTimeout(120000)
