@@ -156,6 +156,10 @@ class Pane {
   async newChat(project?: string): Promise<void> {
     this.view.openNew({ project })
     await settle()
+    const before = this.input?.value ?? ''
+    this.write(before + 'x')
+    this.write(before)
+    await settle()
   }
 
   async press(selector: string, at = 0): Promise<void> {
@@ -185,10 +189,14 @@ class Pane {
 
   /** Of the AIs under the input. */
   async pick(ai: string): Promise<void> {
-    await this.press('.ai-chat__picker')
-    const press = mockMenu.get(ai)
-    if (!press) throw new Error(`No ${ai} in the menu`)
-    press()
+    await this.press('.ai-chat-model-picker__trigger')
+    const dialog = document.querySelector('.ai-chat-model-picker')
+    const host = dialog?.querySelector<HTMLButtonElement>(`[data-host][aria-label="${ai}"]`)
+    if (!host) throw new Error(`No ${ai} in the picker`)
+    host.click()
+    const apply = dialog?.querySelector<HTMLButtonElement>('.mod-cta')
+    if (!apply) throw new Error('No Apply button')
+    apply.click()
     await settle()
   }
 
@@ -393,6 +401,9 @@ describe('what is being written goes along', () => {
     right.view.openNew({ bot: room })
     await settle()
     await right.pick('Codex')
+    right.write('x')
+    right.write('')
+    await settle()
     if (where === 'was closed meanwhile') {
       bot = new Pane(room)
       await settle()
@@ -452,6 +463,9 @@ describe.each([
       await settle()
       bot.write('half')
       await right.pick('Codex')
+      right.write('x')
+      right.write('')
+      await settle()
     }
     bot.write('half')
     await bot.paste('plan.png')
@@ -505,6 +519,9 @@ describe('what is written to a Bot stays when a past chat is pressed, and the em
     right.view.openNew({ bot: room })
     await settle()
     await right.pick('Codex')
+    right.write('x')
+    right.write('')
+    await settle()
     await bot.pick('Codex')
     await bot.pick('Claude')
     bot.write('half')

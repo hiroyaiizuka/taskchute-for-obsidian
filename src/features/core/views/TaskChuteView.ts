@@ -636,6 +636,7 @@ export class TaskChuteView
       plugin: this.plugin,
       appendCommentDelta: (dateKey, entry) =>
         this.executionLogService.appendCommentDelta(dateKey, entry),
+      loggedEntry: (instanceId, startTime) => this.executionLogService.loggedEntry(instanceId, startTime),
       getRunningComments: (inst) =>
         inst.instanceId ? this.commentsController?.commentsFor(inst.instanceId) ?? [] : [],
       deleteRunningComment: (_inst, comment, redraw) => void this.commentsController?.deleteRunningComment(comment, redraw),
@@ -1102,7 +1103,7 @@ export class TaskChuteView
     inst: TaskInstance,
     manager: AiTaskManager,
     /** `show`: the user started it, wherever this list is. */
-    options: { suppressAlreadyActive?: boolean; show?: boolean } = {},
+    options: { suppressAlreadyActive?: boolean; show?: boolean; recoveringTimer?: boolean } = {},
     prepared?: PreparedAiRun,
     reservation?: AiTaskStartReservation,
   ): Promise<AiRunRecord | null> {
@@ -1116,7 +1117,7 @@ export class TaskChuteView
     try {
       // instanceId retains the originating task instance for timer/run ownership.
       const record = prepared
-        ? await manager.startPreparedRun(prepared, { instanceId: inst.instanceId }, reservation)
+        ? await manager.startPreparedRun(prepared, { instanceId: inst.instanceId, recoveringTimer: options.recoveringTimer }, reservation)
         : await manager.startRun(file, {
             mode: 'chat',
             allowSkipPermissions: isSkipPermissionsAllowedOnThisDevice(this.app),
@@ -1141,19 +1142,24 @@ export class TaskChuteView
     manager: AiTaskManager,
     trigger: AiRunTrigger,
     choice?: AiLaunchChoice,
-    guard?: { current: () => boolean; dateRevision: { mtime: number | undefined } },
+    guard?: { current: () => boolean; dateRevision?: { mtime: number | undefined } },
   ): Promise<
     | { kind: 'not-needed' }
-    | { kind: 'ready'; prepared: PreparedAiRun }
-    | { kind: 'failed'; heldByAnotherNote?: boolean }
+    | { kind: 'ready'; prepared: PreparedAiRun; beforeTimer?: () => boolean }
+    | { kind: 'failed'; heldByAnotherNote?: boolean; blockedByPastChat?: boolean }
   > {
     if (!readAiTaskConfig(inst.task.frontmatter)) return { kind: 'not-needed' }
     if (!inst.task.file || !inst.task.path) return { kind: 'not-needed' }
     const active = manager.getActiveRunForTask(inst.task.path)
-    if (active) {
-      if (!(await this.isRunOfEarlierDay(active))) return { kind: 'not-needed' }
-      if (!(await this.endEarlierChat(inst, active, trigger))) return { kind: 'failed' }
-    }
+    const earlier = active && await this.isRunOfEarlierDay(active)
+    const play = trigger === 'manual' && !choice && !!manager.canPlayWithPastChats &&
+      this.getCurrentDateString() <= this.formatDateKey(new Date())
+    if (active && !earlier && !(play && manager.isResumedChat(active.id))) return { kind: 'not-needed' }
+    const canPlay = (close = false) => manager.canPlayWithPastChats(
+      this.app, inst.task.path, this.getInstanceDisplayTitle(inst), { close, earlier: earlier ? active?.id : undefined },
+    )
+    if (play && !canPlay()) return { kind: 'failed', blockedByPastChat: true }
+    if (active && !play && !(await this.endEarlierChat(inst, active, trigger))) return { kind: 'failed' }
 
     // Older injected test doubles intentionally implement only startRun.
     // Production managers always expose prepareRun; keep the legacy fallback
@@ -1173,7 +1179,7 @@ export class TaskChuteView
       // LEV-386: the note only asks for skip-permissions; this device decides.
       const prepare = async (allowSkipPermissions: boolean) => {
         const options = { mode: 'chat' as const, allowSkipPermissions }
-        if (!choice) return manager.prepareRun(file, options)
+        if (!choice) return play && active ? manager.prepareRun(file, options, active) : manager.prepareRun(file, options)
         if (!checkPickedEffort(choice, manager)) return null
         const run = session
           ? await manager.prepareSessionRun(file, session, guard)
@@ -1225,7 +1231,19 @@ export class TaskChuteView
       }
       // A timer saved now would have the next copy of the plugin take the task for started.
       if (this.plugin.aiTaskLifecycleActive === false) return { kind: 'failed' }
+      // Check drafts again immediately before the first timer changes, including after consent dialogs.
+      if (play && active) {
+        if (guard) await this.taskReloadCoordinator.settled()
+        let blockedByPastChat = false
+        const ended = await this.endEarlierChat(inst, active, trigger, !earlier, () => {
+          blockedByPastChat = guard?.current() === false || !canPlay(true)
+          return !blockedByPastChat
+        })
+        // Today's active chat reaches here only when resumed, including a linked timer hold.
+        if (!ended) return { kind: 'failed', blockedByPastChat: !earlier || blockedByPastChat }
+      }
       this.notifyAiRunArgs(prepared, trigger)
+      if (play && !active) return { kind: 'ready', prepared, beforeTimer: () => canPlay(true) }
       return { kind: 'ready', prepared }
     } catch (error) {
       this.notifyAiRunError(error)
@@ -1247,14 +1265,18 @@ export class TaskChuteView
   }
 
   /** For the AI of today to start; false, and says why, when that chat is still needed. */
-  private async endEarlierChat(inst: TaskInstance, run: AiRunRecord, trigger: AiRunTrigger): Promise<boolean> {
-    const outcome = await endEarlierDayRun(this.plugin, run, { evenIfUsedToday: true })
+  private async endEarlierChat(
+    inst: TaskInstance, run: AiRunRecord, trigger: AiRunTrigger, resumedToday = false, beforeEnd?: () => boolean,
+  ): Promise<boolean> {
+    const outcome = await endEarlierDayRun(this.plugin, run, { evenIfUsedToday: true, resumedToday, beforeEnd })
     if (outcome === 'ended') return true
+    if (outcome !== 'failed' && outcome.notified) return false
     const { reason, human = '' }: Omit<EarlierChatHold, 'runId'> = outcome === 'failed' ? { reason: 'open' } : outcome
     new Notice(
       this.tv(
-        reason === 'open' ? "aiTask.notices.earlierChatOpen" : `aiTask.notices.earlierChatNeeded.${reason}`,
-        '"{name}" was not started. Its chat from an earlier day is still open. If you are done with it, close it with × and press ▶ again.',
+        resumedToday ? `aiTask.notices.pastChatNeeded.${reason}` :
+          reason === 'open' ? "aiTask.notices.earlierChatOpen" : `aiTask.notices.earlierChatNeeded.${reason}`,
+        '"{name}" was not started. Its chat is still open.',
         { name: this.getInstanceDisplayTitle(inst), human },
       ),
       10_000,
@@ -2982,6 +3004,12 @@ export class TaskChuteView
   private async duplicateAndStartInstance(inst: TaskInstance): Promise<void> {
     // ☑️ on a session's task reopens its conversation, which makes the row it needs.
     if (this.reopenSessionTask(inst)) return
+    if (this.plugin.aiTaskManager && readAiTaskConfig(inst.task.frontmatter)) {
+      const started = await whileStarting(() => this.startInstanceCore(inst, true))
+      if (started) await this.runTaskActions(started)
+      this.renderTaskList()
+      return
+    }
     const newInst = await this.duplicateInstance(inst, true)
     if (!newInst) return
     this.renderTaskList()
@@ -3605,7 +3633,7 @@ export class TaskChuteView
     })
     // ■ may have been pressed meanwhile.
     if (preflight.kind !== 'ready' || !await this.isTimerSaved(row)) return 'not-started'
-    const record = await this.startAiRunWithManager(row, manager, { show: true }, preflight.prepared)
+    const record = await this.startAiRunWithManager(row, manager, { show: true, recoveringTimer: true }, preflight.prepared)
     if (record) record.replyEndedAt ??= cutOff.replyEndedAt
     if (record && cutOff.linkedInstanceId) manager.linkTimer?.(record.id, cutOff.linkedInstanceId)
     return record ? 'started' : 'not-started'
@@ -3830,29 +3858,63 @@ export class TaskChuteView
     return written
   }
 
+  /** ☑️ can use a reloaded completion, but never a different run of the same note. */
+  private remeasurementSource(inst: TaskInstance, manager: AiTaskManager | undefined) {
+    const { instanceId, date, task: { file, path, taskId } } = inst
+    return () => {
+      if (!instanceId || this.isClosingOrClosed || date !== this.getCurrentDateString() ||
+        this.plugin.aiTaskManager !== manager) return undefined
+      const rows = this.taskInstances.filter((row) => row.instanceId === instanceId)
+      const [row] = rows
+      if (rows.length !== 1 || row.state !== 'done' || row.date !== date ||
+        row.task.path !== path || row.task.taskId !== taskId || row.task.file !== file) return undefined
+      return row
+    }
+  }
+
   /** Resolves the running instance the start produced, or null when it did not start. */
-  private async startInstanceCore(inst: TaskInstance): Promise<TaskInstance | null> {
-    let startGeneration = this.beginAiStartAttempt(inst)
+  private async startInstanceCore(inst: TaskInstance, remeasure = false): Promise<TaskInstance | null> {
+    let startGeneration = remeasure ? undefined : this.beginAiStartAttempt(inst)
     const manager = this.plugin.aiTaskManager
+    const source = remeasure ? this.remeasurementSource(inst, manager) : undefined
     const preflight = manager
-      ? await this.prepareAiRunForInstance(inst, manager, 'manual')
+      ? await this.prepareAiRunForInstance(inst, manager, 'manual', undefined, source && { current: () => !!source() })
       : { kind: 'not-needed' as const }
+    if (source) {
+      await this.taskReloadCoordinator.settled()
+      const done = source()
+      if (!done) return null
+      inst = done
+    }
     // A broken/missing recipe must fail closed before timer persistence.
-    if (preflight.kind === 'failed') return null
+    if (preflight.kind === 'failed') {
+      if (remeasure && !preflight.blockedByPastChat) await this.duplicateInstance(inst, true)
+      return null
+    }
     let reservation: AiTaskStartReservation | undefined
     if (preflight.kind === 'ready' && manager) {
       try {
-        reservation = this.reservePreparedAiRun(manager, preflight.prepared, inst)
+        reservation = this.reservePreparedAiRun(manager, preflight.prepared, remeasure ? undefined : inst)
       } catch (error) {
+        if (remeasure) await this.duplicateInstance(inst, true)
         this.notifyAiRunError(error)
         return null
       }
     }
 
     try {
+      // ☑️ commits the copy only after the last chat check. Once visible, it could
+      // already have been edited or started elsewhere, so it is never rolled back.
+      if (remeasure) {
+        if (preflight.kind === 'ready' && preflight.beforeTimer?.() === false) return null
+        const copy = await this.duplicateInstance(inst, true)
+        if (!copy || copy.state !== 'idle' || this.aiStartGenerations.has(copy)) return null
+        inst = copy
+        startGeneration = this.beginAiStartAttempt(copy)
+      }
       // A stop or a newer play action that happened during preflight wins.
       const row = manager && readAiTaskConfig(inst.task.frontmatter) ? await this.currentRowForAiStart(inst) : inst
-      if (!row || !this.isCurrentAiStartAttempt(inst, startGeneration)) return null
+      if (!row || startGeneration === undefined || !this.isCurrentAiStartAttempt(inst, startGeneration)) return null
       if (row !== inst) {
         inst = row
         startGeneration = this.beginAiStartAttempt(row)
@@ -3869,6 +3931,7 @@ export class TaskChuteView
         originalSlotKey: inst.originalSlotKey,
         currentInstance: this.currentInstance,
       }
+      if (!remeasure && preflight.kind === 'ready' && preflight.beforeTimer?.() === false) return null
       const started = await this.taskExecutionService.startInstance(inst)
       // Fire the coupled AI run only when the human start actually happened
       // (the service resolves false on refusals like the future-date guard).
@@ -4302,6 +4365,7 @@ export class TaskChuteView
 
     this.detachTaskDataForDuplicateOverride(inst)
     duplicateEntry.scheduledTime = time ?? null
+    duplicateEntry.changedAt = { ...duplicateEntry.changedAt, scheduledTime: Date.now() }
     this.applyScheduledTimeToInstance(inst, time)
     await this.persistDayState(dateKey)
     return true
@@ -4317,6 +4381,7 @@ export class TaskChuteView
       if (duplicateEntry) {
         this.detachTaskDataForDuplicateOverride(inst)
         duplicateEntry.reminderTime = time
+        duplicateEntry.changedAt = { ...duplicateEntry.changedAt, reminderTime: Date.now() }
         await this.persistDayState(dateKey)
       } else {
         const file = inst.task.file

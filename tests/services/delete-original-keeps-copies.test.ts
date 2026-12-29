@@ -123,3 +123,166 @@ test('a running copy keeps its timer and a finished copy its log entry when the 
   expect(logEntries()).toEqual(entries)
   expect(savedCopies()).toEqual(copies)
 })
+
+/**
+ * A run is logged on the day it started, and its row can be of an earlier day:
+ * deleting the row takes that run and no other (LEV-672). The list opens on
+ * 2026-12-16.
+ */
+describe.each(['task', 'routine'] as const)('deleting a %s takes its run off the day it started', (kind) => {
+  const ROW_DAY = '2026-12-16'
+  const NEXT_DAY = '2026-12-17'
+  let id: string
+
+  beforeEach(async () => {
+    if (kind === 'routine') {
+      note = app.humanRoutine('Routine', 'tc-routine')
+      await view().reloadTasksAndRestore()
+    }
+    id = app.row(note).instanceId
+  })
+
+  async function start(rowId: string): Promise<void> {
+    await view().startInstance(row(rowId))
+    await flush()
+  }
+
+  async function finish(rowId: string, minutes = 10): Promise<void> {
+    await start(rowId)
+    app.wait(minutes)
+    await view().stopInstance(row(rowId))
+    await flush()
+  }
+
+  /** Writes a finished run beside the one under test, through the log service. */
+  async function logRun(day: string, instanceId: string, more: Partial<TaskInstance> = {}): Promise<void> {
+    await view().executionLogService.saveTaskLog({
+      ...row(id), instanceId, startTime: new Date(`${day}T06:00:00`), stopTime: new Date(`${day}T06:10:00`), ...more,
+    }, 600)
+    await view().executionLogService.ensureReconciled()
+  }
+
+  function runs(day: string): { ids: string[]; completed: number | undefined } {
+    const log = JSON.parse(app.vault.files.get(LOG)!.text) as {
+      taskExecutions: Record<string, Array<{ instanceId: string }>>
+      dailySummary: Record<string, { completedTasks: number }>
+    }
+    return {
+      ids: (log.taskExecutions[day] ?? []).map(({ instanceId }) => instanceId).sort(),
+      completed: log.dailySummary[day]?.completedTasks,
+    }
+  }
+
+  /** The runs of both days once the logs are settled, and after a restart settles them again. */
+  async function runsLater() {
+    const both = async () => {
+      await view().executionLogService.ensureReconciled()
+      return { [ROW_DAY]: runs(ROW_DAY).ids, [NEXT_DAY]: runs(NEXT_DAY).ids }
+    }
+    const now = await both()
+    await app.reload()
+    expect(await both()).toEqual(now)
+    return now
+  }
+
+  async function openAgain(day?: Date): Promise<void> {
+    app.closeViews()
+    await app.openView(day)
+  }
+
+  const nextMorning = () => app.wait(24 * 60)
+
+  test.each([['at once', false], ['after the list is opened again', true]])('a row of yesterday finished today, deleted %s', async (_when, reopen) => {
+    nextMorning()
+    await finish(id)
+    expect(runs(NEXT_DAY)).toEqual({ ids: [id], completed: 1 })
+    if (reopen) await openAgain()
+    expect(row(id).state).toBe('done')
+
+    await remove(id)
+
+    expect(await runsLater()).toEqual({ [ROW_DAY]: [], [NEXT_DAY]: [] })
+    expect(runs(NEXT_DAY).completed).toBe(0)
+    expect(view().taskInstances.filter(({ state }) => state === 'done')).toEqual([])
+  })
+
+  test.each([['at once', false], ['from the list of the day it started', true]])('a run over midnight, deleted %s', async (_when, reopen) => {
+    app.wait(14 * 60 + 50)
+    await finish(id, 20)
+    expect(app.today).toBe(NEXT_DAY)
+    const other = `${id}-next-day`
+    await logRun(NEXT_DAY, id)
+    await logRun(NEXT_DAY, other)
+    expect(runs(ROW_DAY)).toEqual({ ids: [id], completed: 1 })
+    if (reopen) await openAgain(new Date(`${ROW_DAY}T00:00:00`))
+
+    await remove(id)
+
+    expect(await runsLater()).toEqual({ [ROW_DAY]: [], [NEXT_DAY]: [id, other] })
+    expect(runs(ROW_DAY).completed).toBe(0)
+  })
+
+  test('a row of yesterday started late today and finished tomorrow', async () => {
+    app.wait((24 + 14) * 60 + 50)
+    await finish(id, 20)
+    expect(app.today).toBe('2026-12-18')
+    expect(runs(NEXT_DAY)).toEqual({ ids: [id], completed: 1 })
+
+    await remove(id)
+
+    expect(await runsLater()).toEqual({ [ROW_DAY]: [], [NEXT_DAY]: [] })
+    expect(runs(NEXT_DAY).completed).toBe(0)
+  })
+
+  test('the run of its row day under the same id stays, as do other runs of the note', async () => {
+    const other = `${id}-other`
+    await logRun(ROW_DAY, id)
+    nextMorning()
+    await logRun(NEXT_DAY, other)
+    await finish(id)
+
+    await remove(id)
+
+    expect(await runsLater()).toEqual({ [ROW_DAY]: [id], [NEXT_DAY]: [other] })
+    expect(runs(ROW_DAY).completed).toBe(1)
+    expect(runs(NEXT_DAY).completed).toBe(1)
+  })
+
+  test.each(['original', 'copy'])('only the run of the %s', async (which) => {
+    const copy = (await app.duplicate(note)).instanceId
+    const yesterday = new Date()
+    nextMorning()
+    await finish(copy)
+    await openAgain(yesterday)
+    await finish(id)
+    await openAgain()
+    expect(runs(NEXT_DAY)).toEqual({ ids: [id, copy].sort(), completed: 2 })
+    const [gone, kept] = which === 'original' ? [id, copy] : [copy, id]
+
+    await remove(gone)
+
+    expect(await runsLater()).toEqual({ [ROW_DAY]: [], [NEXT_DAY]: [kept] })
+    expect(runs(NEXT_DAY).completed).toBe(1)
+  })
+
+  const unfinished: Array<[string, () => Promise<void>]> = [
+    ['not started', async () => undefined],
+    ['at work', () => start(id)],
+    ['put back to not started', async () => {
+      await finish(id)
+      await app.reset(note)
+    }],
+  ]
+  test.each(unfinished)('no run when the row is %s', async (_what, act) => {
+    nextMorning()
+    await act()
+    const other = `${id}-other`
+    await logRun(NEXT_DAY, id)
+    await logRun(NEXT_DAY, other)
+
+    await remove(id)
+
+    expect(await runsLater()).toEqual({ [ROW_DAY]: [], [NEXT_DAY]: [id, other].sort() })
+    expect(runs(NEXT_DAY).completed).toBe(2)
+  })
+})

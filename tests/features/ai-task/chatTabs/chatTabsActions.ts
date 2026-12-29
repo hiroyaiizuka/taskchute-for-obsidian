@@ -111,8 +111,18 @@ export const ACTIONS = {
     pane.isMiddle
       ? press(pane.find('.ai-chat__tab-row > [aria-label="New chat"]'), { wanted: { madeBy: 'new' } })
       : pickInMenu(world, pane.find('.ai-chat__new'), 'Claude', { wanted: { madeBy: 'new' } }),
-  // In the middle, the AI of a chat that nothing was sent in is changed.
-  'new:codex': (world, pane) => pickInMenu(world, pane.find(pane.isMiddle ? '.ai-chat__picker[aria-haspopup]' : '.ai-chat__new'), 'Codex', { wanted: { madeBy: 'new' } }),
+  'new:codex': (world, pane) => {
+    if (!pane.isMiddle) return pickInMenu(world, pane.find('.ai-chat__new'), 'Codex', { wanted: { madeBy: 'new' } })
+    const opener = pane.find('.ai-chat-model-picker__trigger')
+    if (!opener) return null
+    opener.click()
+    const dialog = opener.ownerDocument.querySelector('.ai-chat-model-picker')
+    const host = dialog?.querySelector<HTMLButtonElement>('[data-host="codex"]')
+    if (!host) return null
+    const wanted: Wanted = host.getAttribute('aria-pressed') === 'true' ? { tab: pane.shown } : { madeBy: 'new' }
+    host.click()
+    return press(dialog?.querySelector<HTMLButtonElement>('.mod-cta') ?? undefined, { wanted })
+  },
   'new:course': (world, pane) => pickInMenu(world, pane.find('.ai-chat__list-heading button'), 'Course', { wanted: { madeBy: 'new' } }),
   bot: (_world, pane) => (pane.isMiddle ? null : (pane.openBot(), { wanted: { madeBy: 'new' } })),
   term: newTerminal('quick'),

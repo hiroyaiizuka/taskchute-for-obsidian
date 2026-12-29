@@ -474,6 +474,13 @@ export const ja = {
         alreadyRunning: "このタスクのAI実行はすでに進行中です。",
         earlierChatOpen:
           "「{name}」は始めていません。前の日の会話が開いたままです。終わっていたら × で閉じて、もう一度 ▶ を押してください。",
+        pastChatNeeded: {
+          open: "「{name}」は始めていません。再開した会話が開いたままです。× で閉じて、もう一度 ▶ を押してください。",
+          human: "「{name}」は始めていません。「{human}」を計測中です。その行の ■ を押すと、両方の計測が終わります。",
+          working: "「{name}」は始めていません。過去の会話で AI がまだ動いています。終わってから、もう一度 ▶ を押してください。",
+          asking: "「{name}」は始めていません。過去の会話で AI があなたの返事を待っています。",
+          unsent: "「{name}」は始めていません。過去の会話に未送信のメッセージがあります。",
+        },
         earlierChatNeeded: {
           working: "「{name}」は始めていません。前の日の AI がまだ動いています。終わってから、もう一度 ▶ を押してください。",
           asking:
@@ -1906,6 +1913,7 @@ export const ja = {
     emptyArchived: "アーカイブした会話はありません。",
     noMatch: "一致する会話はありません。",
     unavailable: "AI がオフか、この端末では動かせません。",
+    chooseEnabledAgent: "この AI はオフです。有効な AI を選び直してください。",
     archive: "アーカイブ",
     restore: "アーカイブから戻す",
     close: "止めて閉じる",
@@ -1997,6 +2005,7 @@ export const ja = {
       list: "会話の一覧を開く",
       ask: "続けて",
     },
+    applyModel: "適用",
     notice: {
       stopped: "停止しました。",
       refused: "{agent} はこの依頼に答えませんでした。",
@@ -2004,6 +2013,8 @@ export const ja = {
       notReplayed: "前のやりとりはここに出ませんが、{agent} は覚えています。",
       noImages: "{agent} は画像を受け取れないので、画像は送っていません。",
       model: "選んだモデルが使えないので、標準のモデルで動かします。",
+      modelUnchanged: "{agent} からモデルの選択肢が届かなかったため、モデルを変更できませんでした。",
+      effortUnavailable: "選んだ思考量は使えません。別の思考量を選んでください。",
       thought_level: "選んだ思考量が使えないので、標準の思考量で動かします。",
       mode: "選んだ許可の方法が使えないので、{agent} は毎回確認します。",
     },

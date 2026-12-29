@@ -480,6 +480,13 @@ export const en = {
         alreadyRunning: "An AI run is already in progress for this task.",
         earlierChatOpen:
           '"{name}" was not started. Its chat from an earlier day is still open. If you are done with it, close it with × and press ▶ again.',
+        pastChatNeeded: {
+          open: '"{name}" was not started. Its resumed chat is still open. Close it with × and press ▶ again.',
+          human: '"{name}" was not started. "{human}" is still being timed. Press ■ on its row to end both timers.',
+          working: '"{name}" was not started. Its AI is still working in a past chat. Try again when it finishes.',
+          asking: '"{name}" was not started. A past chat is waiting for your answer.',
+          unsent: '"{name}" was not started. A message in a past chat was not sent yet.',
+        },
         earlierChatNeeded: {
           working: '"{name}" was not started. Its AI from an earlier day is still working. Press ▶ again when it is done.',
           asking:
@@ -1913,6 +1920,7 @@ export const en = {
     emptyArchived: "Nothing is archived.",
     noMatch: "No chats match.",
     unavailable: "AI is off, or this device cannot run it.",
+    chooseEnabledAgent: "This AI is turned off. Choose an enabled AI.",
     archive: "Archive",
     restore: "Take out of the archive",
     close: "Stop and close",
@@ -2004,6 +2012,7 @@ export const en = {
       list: "Open the list of chats",
       ask: "Continue",
     },
+    applyModel: "Apply",
     notice: {
       stopped: "Stopped.",
       refused: "{agent} declined to answer this.",
@@ -2011,6 +2020,8 @@ export const en = {
       notReplayed: "What was said before is not shown here, but {agent} remembers it.",
       noImages: "{agent} cannot take images, so the image was not sent.",
       model: "The chosen model is not available. The default one is used.",
+      modelUnchanged: "{agent} did not offer a model choice. The model was not changed.",
+      effortUnavailable: "The selected effort is unavailable. Choose another effort.",
       thought_level: "The chosen effort is not available. The default one is used.",
       mode: "The chosen way of asking for permission is not available. {agent} asks each time.",
     },
