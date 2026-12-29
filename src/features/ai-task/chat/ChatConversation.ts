@@ -193,7 +193,7 @@ export interface ChatConversationDeps {
 const AUTH_REPLY = /please run \/login|not logged in|invalid api key|oauth token (?:has )?expired/iu
 const AUTH_REPLY_LENGTH = 200
 
-function deliveryWarning(): string {
+export function deliveryWarning(): string {
   return getCurrentLocale() === 'ja'
     ? '送信未確認。再送すると重複する可能性があります。'
     : 'Delivery unconfirmed. Resending may create a duplicate.'
@@ -670,6 +670,8 @@ export class ChatConversation {
 
   /** AI goes away: what still waits is said in the chat, which is what is kept of it. Returns what the agent never got. */
   keepQueued(): ChatDraft | undefined {
+    // What the AI has said so far comes before what waits.
+    this.finishReply()
     const waiting = this.queue_
     // What may have arrived is not put in the box to be sent again.
     this.queue_ = waiting.filter(draft => !draft.deliveryWarning)

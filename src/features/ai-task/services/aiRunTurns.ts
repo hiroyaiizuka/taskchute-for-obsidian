@@ -97,6 +97,36 @@ export function turnLogRecord(record: AiRunRecord, events: readonly AiStreamEven
   }
 }
 
+/** The events of a chat, a list for each message. What came before the first one is in the first list. */
+export function messagesOf(events: readonly AiStreamEvent[]): AiStreamEvent[][] {
+  const lists: AiStreamEvent[][] = [[]]
+  for (const event of events) {
+    if (event.kind === 'user-text') lists.push([])
+    lists[lists.length - 1].push(event)
+  }
+  return lists
+}
+
+const answers = (event: AiStreamEvent): boolean =>
+  event.kind === 'assistant-text' || event.kind === 'tool-use' || event.kind === 'tool-result' ||
+  (event.kind === 'result' && !event.isError && event.subtype !== 'cancelled')
+
+/**
+ * What the log of a chat holds: each message the AI answered at least in part,
+ * or was done with. A reply that nothing ended is said to be cut off.
+ */
+export function answeredEvents(events: readonly AiStreamEvent[]): AiStreamEvent[] {
+  const lists = messagesOf(events)
+  return lists.flatMap((list, i) => {
+    if (list[0]?.kind !== 'user-text') return list
+    if (!list.some(answers)) return list.filter(({ kind }) => kind === 'init')
+    // A message put into a running reply is answered without a new start of the AI.
+    const next = lists[i + 1] ?? []
+    const goesOn = next.some(answers) && !next.some(({ kind }) => kind === 'init')
+    return goesOn || list.some(({ kind }) => kind === 'result') ? list : [...list, { kind: 'result', subtype: 'cut off', isError: true }]
+  })
+}
+
 /**
  * How many entries at the end of an event list hold its last `count` events,
  * once one marker stands for the `omitted` events before the last `tail` ones.

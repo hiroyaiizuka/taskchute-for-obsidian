@@ -9,6 +9,7 @@ import path from 'path'
 import type { RequestPermissionOutcome, RequestPermissionRequest } from '@agentclientprotocol/sdk'
 import { AcpAuthRequiredError } from '@/features/ai-task/acp/AcpClient'
 import type { ChatConversation, ChatConversationDeps } from '@/features/ai-task/chat/ChatConversation'
+import { answeredEvents } from '@/features/ai-task/services/aiRunTurns'
 import { createRunLedger } from '@/features/ai-task/ledger/createRunLedger'
 import type { LedgerRun } from '@/features/ai-task/ledger/runLedgerFormat'
 import { Device, flush, STATE_KEY, TASK_ID, taskFile, type Window } from '@tests/features/ai-task/aiRunTurnsHarness'
@@ -284,6 +285,7 @@ describe('chats in the run ledger (LEV-563)', () => {
 
     test('closed by the person', async () => {
       await start()
+      agent().say('Half an answer')
       expect(row().activity).toBe('working')
       window.manager.stopRun(id)
       over()
@@ -312,6 +314,7 @@ describe('chats in the run ledger (LEV-563)', () => {
 
   test('a chat stays in the ledger over a reload', async () => {
     await start()
+    agent().say('Half an answer')
     window.manager.stopRun(id)
     await flush()
     const before = row()
@@ -368,7 +371,12 @@ describe('chats in the run ledger (LEV-563)', () => {
       await flush()
       const { updatedAt } = read()
       if (how === 'closed') window.manager.prepareForRendererReload()
-      if (how === 'crashed') crash()
+      if (how === 'crashed') {
+        // What the AI said is saved with the next thing it does.
+        agent().events.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 'tool-1', title: 'Read', kind: 'read', status: 'pending' })
+        await new Promise((resolve) => setTimeout(resolve, 600))
+        crash()
+      }
       if (how === 'off and on') window.manager.dispose()
       device.clock.advance(5_000)
       history = []
@@ -485,6 +493,7 @@ describe('chats in the run ledger (LEV-563)', () => {
 
     test.each(['saved', 'failed'])('a chat that was closed keeps a log that %s, though its end was not kept', async (log) => {
       await start()
+      agent().say('Half an answer')
       const kept = JSON.stringify(device.stored.get(STATE_KEY))
       if (log === 'failed') device.notes.failNext()
       window.manager.stopRun(id)
@@ -497,6 +506,122 @@ describe('chats in the run ledger (LEV-563)', () => {
       await open()
       await settle()
       expect(row()).toEqual(before)
+    })
+  })
+
+  describe('what the log of a chat holds', () => {
+    const update = (value: object) => agent().events.onUpdate(value as never)
+    const parts: Record<string, () => void> = {
+      'a part of the text': () => agent().say('Half'),
+      'a tool alone': () => update({ sessionUpdate: 'tool_call', toolCallId: 'tool-1', title: 'Read', kind: 'read', status: 'pending' }),
+      'only what it thinks': () => update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Hmm' } }),
+      nothing: () => undefined,
+    }
+    const ends: Record<string, () => Promise<void> | void> = {
+      'the person closes it': () => window.manager.stopRun(id),
+      'Obsidian is closed': async () => {
+        window.manager.prepareForRendererReload()
+        await open()
+      },
+      'AI tasks go off and on': async () => {
+        window.manager.dispose()
+        await open()
+      },
+    }
+    /** The transcript, a line for each entry; what the AI wrote is in a block of its own. */
+    const logs = () => device.notes.all().map(({ body }) => body.replace(/```text\n([\s\S]*?)\n```/g, '[$1]').split('\n')
+      .filter((line) => line !== '' && !/^## Transcript|\[init\]/.test(line)))
+    const SAID = '> user: Do the thing'
+    const HALF: Record<string, string> = { 'a part of the text': '[Half]', 'a tool alone': '- [tool] Read' }
+
+    test.each(Object.keys(HALF).flatMap((part) => Object.keys(ends).map((end) => [part, end])))('%s, then %s: it is said to be cut off, once', async (part, end) => {
+      await start()
+      parts[part]()
+      await ends[end]()
+      await settle()
+      const log = [[SAID, HALF[part], '- [result] cut off']]
+      expect(logs()).toEqual(log)
+      expect(row().log).toBe('saved')
+      window.manager.prepareForRendererReload()
+      await open()
+      await settle()
+      expect(logs()).toEqual(log)
+      expect(row().log).toBe('saved')
+    })
+
+    test.each(['only what it thinks', 'nothing'].flatMap((part) => Object.keys(ends).map((end) => [part, end])))('%s, then %s: there is no log, and nothing waits for one', async (part, end) => {
+      await start()
+      parts[part]()
+      await ends[end]()
+      await settle()
+      expect(logs()).toEqual([])
+      expect(row().log).toBe('none')
+      for (let i = 0; i < 2; i += 1) {
+        window.manager.prepareForRendererReload()
+        await open()
+        await settle()
+        expect(logs()).toEqual([])
+        expect(row().log).toBe('none')
+      }
+    })
+
+    test.each<[string, () => void, string]>([
+      ['the person stops it', () => chat().stopReply(), 'cancelled'],
+      ['it fails', () => agent().fail(new Error('rate limit')), 'error'],
+      ['its AI ends', () => agent().die(), 'cut off'],
+    ])('a reply that ends early, %s: its line is there once, and stays when the chat goes on', async (_name, end, line) => {
+      await start()
+      agent().say('Half')
+      end()
+      await flush()
+      if (chat().phase.kind === 'idle') chat().send({ text: 'Continue', attachments: [] })
+      else chat().goOn('Continue')
+      await flush()
+      agent().say('The rest')
+      agent().finish()
+      await flush()
+      window.manager.stopRun(id)
+      await settle()
+      const [log] = logs()
+      expect(log.slice(0, 6)).toEqual([SAID, '[Half]', `- [result] ${line}`, '> user: Continue', '[The rest]', '- [result] end_turn'])
+      expect(log.filter((each) => each.startsWith('- [result]'))).toHaveLength(2)
+      expect(log.join()).not.toContain('Delivery unconfirmed')
+    })
+
+    test('a message put into a running reply: the reply was not cut off by it', () => {
+      const user = (text: string) => ({ kind: 'user-text', text }) as const
+      const says = (text: string) => ({ kind: 'assistant-text', text }) as const
+      const done = { kind: 'result', subtype: 'end_turn', isError: false } as const
+      const whole = [user('Do'), says('One'), user('And this'), says('Two'), done]
+      expect(answeredEvents(whole)).toEqual(whole)
+      const cut = [user('Do'), says('One'), user('And this')]
+      expect(answeredEvents(cut)).toEqual([user('Do'), says('One'), { kind: 'result', subtype: 'cut off', isError: true }])
+    })
+
+    test('a message its AI never got is not in the log', async () => {
+      await start()
+      agent().say('Half')
+      await send('Waits')
+      window.manager.prepareForRendererReload()
+      await open()
+      await settle()
+      expect(logs()).toEqual([[SAID, '[Half]', '- [result] cut off']])
+    })
+
+    test('Obsidian ends after the note is written and before that is saved: there is still one', async () => {
+      await start()
+      agent().say('Half')
+      window.manager.prepareForRendererReload()
+      const kept = JSON.stringify(device.stored.get(STATE_KEY))
+      await open()
+      await settle()
+      expect(logs()).toHaveLength(1)
+      crash()
+      device.stored.set(STATE_KEY, JSON.parse(kept))
+      await open()
+      await settle()
+      expect(logs()).toHaveLength(1)
+      expect(row().log).toBe('saved')
     })
   })
 })

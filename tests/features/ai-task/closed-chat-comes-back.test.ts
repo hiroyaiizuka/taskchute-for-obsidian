@@ -723,6 +723,9 @@ test('Obsidian is closed while a new chat of no task has a message that waits: a
   expect(waiting()).toEqual(['Delivery unconfirmed: sent', 'Not sent: waits'])
   await w.pass(60_000)
   expect(sent()).toEqual(before)
+  // They are in that copy alone, not also in the record of the run that was cut off.
+  const stored = w['storage'].get('taskchute-plus.ai-run-session-state.v1')
+  expect(JSON.stringify(stored)).not.toMatch(/"text":"(sent|waits)"/)
 })
 
 describe.each(['a new chat of a task', 'a past chat of a task'])('Obsidian is started again after %s was closed', (chat) => {
@@ -1018,18 +1021,33 @@ describe.each(['a new chat', 'a new chat of a task'])('what waits in the copy of
     ACTIONS.reply(w)
     await w.pass(60_000)
   }
-  const sendBox = async () => {
-    if (!w.pane!.input?.value || w.pane!.input.readOnly) return
+  /** Each presses what is there to send, and says what the AI got by it. */
+  const sendBox = async (): Promise<string[]> => {
+    const before = sent().length
+    if (!w.pane!.input?.value || w.pane!.input.readOnly) return []
     ACTIONS.send(w, w.pane!)
     await answered()
+    return sent().slice(before)
   }
-  const sendRow = async () => {
+  const sendRow = async (): Promise<string[]> => {
+    const before = sent().length
     if (button('Resume conversation')) {
       await press(button('Resume conversation'), 'Resume conversation')
       if (copies().length > 0) await openCopy()
     }
     button('Send now', row())?.click()
     await answered()
+    return sent().slice(before)
+  }
+  /** Each line went out once and is no longer to be sent, or did not and is in just one place. */
+  const expectOnePlaceEach = async () => {
+    const left = w.panes.flatMap(({ input }) => (input?.readOnly ? [] : input?.value.split('\n') ?? []))
+    if (copies().length > 0) {
+      await openCopy()
+      const { rows, written } = seen()
+      left.push(...rows.filter((each) => each !== COPY).map((each) => each.replace('Not sent: ', '')), ...(written ?? '').split('\n'))
+    }
+    expect(lines.map((line, i) => [line, times()[i] + left.filter((each) => each === line).length])).toEqual(lines.map((line) => [line, 1]))
   }
   beforeEach(async () => {
     await start(chat)
@@ -1056,27 +1074,40 @@ describe.each(['a new chat', 'a new chat of a task'])('what waits in the copy of
     isFull = false
     await openCopy()
     expect(seen()).toEqual({ rows: [COPY, 'Not sent: waits', 'Not sent: next'], written: 'half' })
-    await sendRow()
+    expect(await sendRow()).toEqual(['waits'])
     expect(times()).toEqual([1, 0, 0])
-    await openHistory()
-    await sendBox()
-    expect(times().every((count) => count <= 1)).toBe(true)
+    await expectOnePlaceEach()
   })
 
-  test.each([
-    ['history', 'box'], ['history', 'row'], ['copy', 'box'], ['copy', 'row'],
-  ])('the %s is opened first, the other beside it, and the %s is sent first: nothing goes out twice', async (first, pressed) => {
+  const whole = 'waits\nnext\nhalf'
+  // The box has all of it once the history is opened first; else all of it stays in the copy.
+  // After Obsidian was started again a task's copy offers no Send now while two panes are open.
+  const fromRow = chat === 'a new chat' ? ['waits'] : []
+  test.each<[string, string, string[][]]>([
+    ['history', 'box', [[whole], []]],
+    ['history', 'row', [[], [whole]]],
+    ['copy', 'box', [[], fromRow]],
+    ['copy', 'row', [fromRow, []]],
+  ])('the %s is opened first, the other beside it, and the %s is sent first: nothing goes out twice or is lost', async (first, pressed, got) => {
     await (first === 'history' ? openHistory() : openCopy())
     await openRight()
     if (first === 'copy') await openHistory()
     else if (copies().length > 0) await openCopy()
     const shown = first === 'copy' ? 'box' : 'row'
+    const results: string[][] = []
     for (const which of pressed === 'box' ? ['box', 'row'] : ['row', 'box']) {
-      if ((which === shown) !== (w.panes[1] === w.pane)) w.panes.reverse()
-      await (which === 'box' ? sendBox() : sendRow())
-      if ((which === shown) !== (w.panes[1] === w.pane)) w.panes.reverse()
+      if (which !== shown) w.panes.reverse()
+      results.push(await (which === 'box' ? sendBox() : sendRow()))
+      if (which !== shown) w.panes.reverse()
     }
-    expect(times().every((count) => count <= 1)).toBe(true)
+    expect(results).toEqual(got)
+    await expectOnePlaceEach()
     expect(sent().filter((text) => text === 'sent')).toHaveLength(1)
+  })
+  test('one after the other in one pane: all of it goes out, each once', async () => {
+    await openHistory()
+    expect(await sendBox()).toEqual([whole])
+    expect(times()).toEqual([1, 1, 1])
+    await expectOnePlaceEach()
   })
 })

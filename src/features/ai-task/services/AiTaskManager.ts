@@ -61,12 +61,14 @@ import {
   firstTurn,
   nextTurn,
   turnLogRecord,
+  answeredEvents,
+  messagesOf,
   unloggedEventsOfEarlierRelease,
 } from './aiRunTurns'
 import type { AcpSetupItem } from '../acp/acpSetup'
 import { getAcpAgent } from '../acp/acpAgents'
 import { AiAskError, answerOf, type AiAskOptions } from '../chat/askOnce'
-import { runHandle, type ChatConversation, type ChatConversationDeps, type ChatDraft } from '../chat/ChatConversation'
+import { deliveryWarning, runHandle, type ChatConversation, type ChatConversationDeps, type ChatDraft } from '../chat/ChatConversation'
 import { PastChats, type PastRecord, type PastSession } from '../chat/PastChats'
 import { readDraft, writeDraft } from '../chat/ChatDraftStore'
 import { moveOrigin, threadKey, type ChatOrigin, type ChatThread, type PassedNote, type ChatThreadStore } from '../chat/ChatThreadStore'
@@ -1717,8 +1719,6 @@ export class AiTaskManager {
     return record
   }
 
-  private readonly receivedLogEvents = new WeakSet<AiStreamEvent>()
-
   /** Opens the conversation of a run. It goes on until the run is stopped. */
   private startChat(
     internal: InternalRun,
@@ -1729,7 +1729,6 @@ export class AiTaskManager {
     const { host, args, prompt, sessionId, withInstructions } = options
     const viewed = sessionId === undefined ? {} : this.takeViewed(host, sessionId)
     const logTurns = new ChatOutputTurns()
-    const replies = new WeakMap<object, AiStreamEvent[]>()
     let pendingLog: { draft: ChatDraft | null; event: AiStreamEvent } | undefined
     const conversation: ChatConversation = chat.createConversation({
       host,
@@ -1749,7 +1748,6 @@ export class AiTaskManager {
       ...viewed,
       onEvent: (event) => {
         if (event.kind === 'user-text' && !conversation['given']) pendingLog = { draft: conversation['unsent'], event }
-        if (event.kind !== 'user-text' && event.kind !== 'init') replies.get(conversation['turn'])?.push(event)
         this.handleEvent(internal, event)
       },
       onUsed: () => (internal.record.usedAt = Date.now()),
@@ -1810,8 +1808,6 @@ export class AiTaskManager {
         first = null
       }
       if (internal.record.taskPath) logTurns.look(conversation, draft => {
-        const responses: AiStreamEvent[] = []
-        replies.set(conversation['turn'], responses)
         const shown = pendingLog
         pendingLog = undefined
         const event = shown && (shown.draft === draft || (!shown.draft && conversation['automatic'] === draft))
@@ -1826,8 +1822,6 @@ export class AiTaskManager {
               (previous && JSON.stringify(previous) !== JSON.stringify(owner))) return
           this.proofs.set(entry, receipt)
           this.owners.set(internal, owner)
-          this.receivedLogEvents.add(entry)
-          for (const response of responses) this.receivedLogEvents.add(response)
         }
       })
       recorder?.look()
@@ -5311,18 +5305,19 @@ export class AiTaskManager {
    */
   private async persistTurnLog(internal: InternalRun): Promise<void> {
     const { record } = internal
-    const events = record.mode === 'chat'
-      ? internal.unlogged.events.filter(event => event.kind === 'init' || this.receivedLogEvents.has(event))
-      : internal.unlogged.events
+    // The warning is about the message, which is said on the screen. It is no output of the AI.
+    const events = record.mode === 'chat' ? answeredEvents(internal.unlogged.events.filter((event) =>
+      event.kind !== 'stderr' || event.text !== deliveryWarning())) : internal.unlogged.events
     let finish: (() => boolean) | undefined
     if (record.mode === 'chat') {
       const owner = this.owners.get(internal)
       const receipts = events.flatMap(e => this.proofs.get(e) ?? [])
+      // Not for the log: what the AI is known to have is not offered to be sent again.
       if (owner && this.original(owner) && owner.sessionId === record.sessionId && owner.taskPath === record.taskPath &&
           owner.taskId === record.taskId && owner.host === record.host && owner.runId === record.id) {
         finish = this.deps.sessionState?.claimOutput?.(owner, 'log', receipts)
       }
-      if (!finish) { this.ledger?.logged(record.id, false); return }
+      if (events.every(({ kind }) => kind === 'init')) { this.ledger?.logged(record.id, 'none'); return }
     }
     const entry = turnLogRecord(record, events)
     try {
@@ -5342,7 +5337,7 @@ export class AiTaskManager {
               previousNote: record.turns?.lastNote,
             },
       )
-      if (finish && typeof path === 'string' && path) finish()
+      if (typeof path === 'string' && path) finish?.()
       this.setTurnLogged(internal, entry.id, path)
       this.ledger?.logged(entry.id, true)
     } catch (error) {
@@ -5459,15 +5454,12 @@ export class AiTaskManager {
         ...snapshot.record,
         events: snapshot.record.events.map(event => {
           if (event.kind !== 'user-text') {
-            const restored = { ...event }
-            if (snapshot.receiptOwner) this.receivedLogEvents.add(restored)
-            return restored
+            return { ...event }
           }
           const restored = { kind: 'user-text' as const, text: event.text }
           const receipt = (event as LocalUser).receipt
           if (receipt && snapshot.receiptOwner) {
             this.proofs.set(restored, receipt)
-            this.receivedLogEvents.add(restored)
           }
           return restored
         }),
@@ -5640,9 +5632,16 @@ export class AiTaskManager {
     internal.unlogged = bufferOf(internal.record.events)
     const { id } = internal.record
     this.ledger?.savesLogOf(id)
+    // A window that went away right after writing it had no time to save that it had.
+    internal.mayHaveUnknownNote = true
     const write = (): void => {
       if (this.disposed) this.ledger?.logged(id, false)
-      else internal.persistQueue = internal.persistQueue.then(() => this.persistTurnLog(internal))
+      else internal.persistQueue = internal.persistQueue.then(async () => {
+        const { unlogged } = internal
+        await this.adoptUnknownNote(internal)
+        if (internal.unlogged === unlogged) await this.persistTurnLog(internal)
+        else this.ledger?.logged(id, true)
+      })
     }
     if (this.deps.whenVaultReady) this.deps.whenVaultReady(write)
     else write()
@@ -5760,16 +5759,14 @@ export class AiTaskManager {
         typeof internal.record.terminalSessionId === 'string'
       const record: AiRunRecord = {
         ...internal.record,
-        events: internal.record.events.flatMap((event): AiStreamEvent[] => {
-          if (internal.record.mode !== 'chat' || event.kind === 'init') return [{ ...event }]
-          if (event.kind !== 'user-text') {
-            return !this.owners.has(internal) || this.receivedLogEvents.has(event) ? [{ ...event }] : []
-          }
-          const receipt = this.proofs.get(event)
-          if (!receipt && this.closedRuns.has(internal.record.id)) return []
-          const user: LocalUser = { ...event, receipt }
-          return [user]
-        }),
+        events: internal.record.mode !== 'chat' ? internal.record.events.map((event) => ({ ...event }))
+          : messagesOf(internal.record.events).flatMap((list) => {
+            const [first] = list
+            const receipt = this.proofs.get(first)
+            // The copy of a closed chat has what its AI may not have.
+            if (first?.kind === 'user-text' && !receipt && this.closedRuns.has(internal.record.id)) return list.filter(({ kind }) => kind === 'init')
+            return list.map((event): AiStreamEvent => (event === first && event.kind === 'user-text' ? { ...event, receipt } as LocalUser : { ...event }))
+          }),
         // Temp paths are never trusted after crossing localStorage.
         transcriptPath: undefined,
         terminalSessionId: preserveLiveTerminalAttachment

@@ -141,7 +141,7 @@ test('fresh confirmed turns after resume only, no history, cancelled partial or 
   expect(x.talks).toEqual(['User: FIRST\n\nAI: ANSWER','User: CASE-NEW\n\nAI: NEW REPLY'])
   expect(new ChatThreadStore(x.device.storage()).find('claude','s')?.learned).toBe(2)
 })
-test('configuration notification alone and partial after stop are excluded, corresponding normal completion qualifies',async()=>{
+test('a configuration notification is no answer; a partial reply that was stopped is in the log, and not learned',async()=>{
   const x=await setup(true)
   say(x.peer,'FIRST')
   x.peer.receive()
@@ -168,8 +168,9 @@ test('configuration notification alone and partial after stop are excluded, corr
   for(const text of [body,x.talks[0]]){
     expect(text).toContain('CONFIG')
     expect(text).toContain('OK')
-    expect(text).not.toMatch(/EARLY|PARTIAL/)
   }
+  expect(body).toMatch(/EARLY[\s\S]*PARTIAL/)
+  expect(x.talks[0]).not.toMatch(/EARLY|PARTIAL/)
 })
 test('receipt after close snapshot removes just the exact row before reload in project and task',async()=>{
   for(const task of [true,false]){
