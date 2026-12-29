@@ -31,61 +31,31 @@ jobs:
           for name in $(compgen -e); do
             case "$name" in *KEY*|*TOKEN*|*SECRET*|*PASSWORD*) unset "$name";; esac
           done
-          release=5b4cbebff9ef32ae7df50e613bd31f65f943b010
-          head=05e6614fde940953c6ecb968bbac67ba0e31f7da
-          guard=369e04a231b2944d87372a20aad13b9ce9a71c9e
-          test "$(git rev-parse HEAD^)" = "$head"
-          git diff --quiet "$head" HEAD -- . ':(exclude).github'
-          alone="$(git merge-tree --write-tree "$release" "$head")"
-          pair="$(git merge-tree --write-tree --merge-base=d4b5497707b1baca0027521d8e4e7c93fc990918 "$alone" "$guard")"
-          test "$alone" = 44e9588c5bef061e70893a1452802448c4af2ae9
-          test "$pair" = 6bea37482ac9a09b3ed85fc423197b43645f9893
-          mkdir evidence
-          git rev-parse HEAD "$release" "$head" "$guard" "$alone" "$pair" > evidence/versions.txt
-          node -e 'process.stdout.write(require("./.github/tc263.diagnostic.json"))' > "$RUNNER_TEMP/diag.patch"
-          echo "26d6fa51d66ea2ff6cabf431b7d0961ef0a25c177783825c752f4a914f2cda2f  $RUNNER_TEMP/diag.patch" | sha256sum -c -
+          release=0c3c7e1eaae1f8889e9c8a921f41a58b2cc50222
+          parent=5d9b18bbb8cedfe8d9796360ab1d53d5897b7b40
+          old=382bf5705cb5458fb5486537a0eab829659a1ade
+          test "$(git rev-parse HEAD^)" = "$old"
+          test "$(git rev-parse refs/remotes/origin/release/3.2.0)" = "$release"
+          test "$(git rev-parse refs/remotes/origin/hiroyaiizuka/lev-822-project-comments)" = "$parent"
+          git diff --quiet "$old" HEAD -- . ':(exclude).github/workflows/tc263-release-pair.yml' ':(exclude).github/tc263.*'
+          unset TASKCHUTE_E2E_REAL_CLAUDE TASKCHUTE_E2E_OBSIDIAN_PATH
+          export TASKCHUTE_E2E_OBSIDIAN_VERSION=1.13.7
+          export TCROOT="$(mktemp -d "$RUNNER_TEMP/tc263.XXXXXX")"
+          export TC_OBSERVER="$GITHUB_WORKSPACE/.github/tc263.observe.cjs"
           nice -n 15 npm ci --no-fund --no-audit --ignore-scripts
-          args=(specs/projects/project-comments.spec.ts specs/projects/tc263-extra.spec.ts --workers=1 --retries=0 --grep 'the switch hides the button|the switch also reaches the open project|tc263 posted project|tc263 renderer change')
-          for version in alone pair; do
-            dir="$RUNNER_TEMP/$version"
-            mkdir "$dir" "$dir-controlled" "evidence/$version"
-            git diff --quiet "$head" "${!version}" -- package.json package-lock.json tests/e2e/fixtures.ts tests/e2e/specs/projects/project-comments.spec.ts tests/e2e/obsidian
-            git archive "${!version}" | tar -x -C "$dir"
-            ln -s "$PWD/node_modules" "$dir/node_modules"
-            (cd "$dir" && nice -n 15 npm run build)
-            cp "$dir"/{main.js,styles.css,manifest.json} "$dir-controlled/"
-            cat .github/tc263.exit.js >> "$dir-controlled/main.js"
-            cp .github/tc263.more.ts "$dir/tests/e2e/specs/projects/tc263-extra.spec.ts"
-            (
-              cd "$dir"
-              git apply --check "$RUNNER_TEMP/diag.patch"
-              git apply "$RUNNER_TEMP/diag.patch"
-              [[ "$(git hash-object tests/e2e/specs/projects/project-comments.spec.ts)" = 6fa0b11e* ]]
-              launch=tests/e2e/obsidian/launch.ts
-              sed -i -e 's/return launch(options)$/return launchOnce(options)/' -e 's/await launch(options, directories)/await launchOnce(options, directories)/' -e 's/return process.platform === "darwin" ? \["--use-mock-keychain"\] : \[\]/return ["--use-mock-keychain"]/' "$launch"
-              grep -Fq 'return launchOnce(options)' "$launch"
-              grep -Fq 'await launchOnce(options, directories)' "$launch"
-              grep -Fq 'return ["--use-mock-keychain"]' "$launch"
-              # No screen or console attachments. Keep the original exception assertion and teardown.
-              sed -i '/^      if (testInfo.status !== testInfo.expectedStatus) {/,/^      }$/d' tests/e2e/fixtures.ts
-              grep -Fq 'expect(session.errors, "console errors / uncaught exceptions in Obsidian").toEqual([])' tests/e2e/fixtures.ts
-              grep -Fq 'await session.close()' tests/e2e/fixtures.ts
-              list="$GITHUB_WORKSPACE/evidence/$version/list.txt"
-              nice -n 15 npm run test:e2e -- "${args[@]}" --list --reporter=list > "$list"
-              grep -q '^Total: 4 tests in 2 files' "$list"
-              grep 'spec.ts:[0-9]' "$list" | sed -n '1p' | grep -q 'the switch hides the button'
-              grep 'spec.ts:[0-9]' "$list" | sed -n '2p' | grep -q 'the switch also reaches the open project'
-              grep 'spec.ts:[0-9]' "$list" | sed -n '3p' | grep -q 'tc263 posted project'
-              grep 'spec.ts:[0-9]' "$list" | sed -n '4p' | grep -q 'tc263 renderer change'
-            )
-          done
+          args=(specs/projects/project-comments.spec.ts --workers=1 --retries=0 --grep 'the switch also reaches the open project inside the command center$')
+          bash .github/tc263.prepare.sh "${args[@]}"
+          mkdir evidence
+          cp -R "$TCROOT/evidence/." evidence/
           failed=0
-          for version in alone pair; do
+          for version in left right; do
             export TC_EVIDENCE="$GITHUB_WORKSPACE/evidence/$version"
-            export TASKCHUTE_E2E_PLUGIN_DIR="$RUNNER_TEMP/$version"
-            export TC_CONTROL="$RUNNER_TEMP/$version-controlled"
+            export TASKCHUTE_E2E_PLUGIN_DIR="$TCROOT/$version"
             cd "$TASKCHUTE_E2E_PLUGIN_DIR"
             if ! nice -n 15 xvfb-run -a npm run test:e2e -- "${args[@]}" --reporter="$GITHUB_WORKSPACE/.github/tc263.report.cjs"; then
+              failed=1
+            fi
+            if ! node "$GITHUB_WORKSPACE/.github/tc263.check.cjs"; then
               failed=1
             fi
           done

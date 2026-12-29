@@ -1,0 +1,130 @@
+diff --git a/src/features/project/services/initialProjectComments.ts b/src/features/project/services/initialProjectComments.ts
+index de737a92e7cc3b916c37dca18cc108dac47339b2..ce473a7b87cb4f4246ac2396c462a8c36ac163a9 100644
+--- a/src/features/project/services/initialProjectComments.ts
++++ b/src/features/project/services/initialProjectComments.ts
+@@ -1 +1 @@
+-import type { Plugin } from 'obsidian'
++import type { DataAdapter, Plugin } from 'obsidian'
+@@ -3 +3,2 @@ import type { TaskChutePluginLike } from '@/types'
+-import { ProjectBoardService } from '@/services/projects/ProjectBoardService'
++import { listFilesInFolder } from '@/utils/vaultFiles'
++import { isProjectInstructionsFrontmatter } from '../instructions/ProjectInstructionsConfig'
+@@ -5,0 +7,20 @@ import { readProjectComments } from './projectNoteComments'
++function isHidden(path: string): boolean {
++  return path.startsWith('.', path.lastIndexOf('/') + 1)
++}
++
++async function matchesIndex(adapter: DataAdapter, folder: string, remaining: Set<string>): Promise<boolean> {
++  const pending = [folder]
++  while (pending.length) {
++    const current = pending.pop()
++    if (!current) return false
++    const { files, folders } = await adapter.list(current)
++    for (const path of files) {
++      if (path.endsWith('.md') && !isHidden(path) && !remaining.delete(path)) return false
++    }
++    for (const child of folders) {
++      if (!isHidden(child)) pending.push(child)
++    }
++  }
++  return remaining.size === 0
++}
++
+@@ -12,0 +34,2 @@ async function hasProjectComments(plugin: TaskChutePluginLike): Promise<boolean
++  const notes = listFilesInFolder(plugin.app, folder, { markdownOnly: true })
++  const indexed = new Set(notes.map(note => note.path))
+@@ -14 +37,2 @@ async function hasProjectComments(plugin: TaskChutePluginLike): Promise<boolean
+-  for (const project of new ProjectBoardService(plugin).listProjectFiles()) {
++  for (const project of notes) {
++    if (isProjectInstructionsFrontmatter(plugin.app.metadataCache.getFileCache(project)?.frontmatter)) continue
+@@ -24 +48,6 @@ async function hasProjectComments(plugin: TaskChutePluginLike): Promise<boolean
+-  return false
++  // A later settings save would make a false negative permanent if the index is behind.
++  try {
++    return await matchesIndex(plugin.app.vault.adapter, folder, indexed) ? false : null
++  } catch {
++    return null
++  }
+diff --git a/tests/project-screen/initial-project-comments.test.ts b/tests/project-screen/initial-project-comments.test.ts
+index 843cab976863888fd41466d43c52efbf0ef99726..7b75e7a0d232fbe7a401e9e73e1b32add8405866 100644
+--- a/tests/project-screen/initial-project-comments.test.ts
++++ b/tests/project-screen/initial-project-comments.test.ts
+@@ -13,0 +14,4 @@ function vault(
++  const list = jest.fn(async (path: string) => ({
++    files: Object.keys(notes).filter(file => file.startsWith(path + '/')),
++    folders: [] as string[],
++  }))
+@@ -29,0 +34 @@ function vault(
++        adapter: { list },
+@@ -40 +45 @@ function vault(
+-  return { plugin, cachedRead, saved, start: () => initialize(() => true) }
++  return { plugin, cachedRead, list, saved, start: () => initialize(() => true) }
+@@ -44 +49 @@ test('only a project post counts, even when another project cannot be read', asy
+-  const { start, saved } = vault({ 'Projects/A.md': new Error(), 'Projects/B.md': task, 'Projects/C.md': post })
++  const { start, saved, list } = vault({ 'Projects/A.md': new Error(), 'Projects/B.md': task, 'Projects/C.md': post })
+@@ -46,0 +52 @@ test('only a project post counts, even when another project cannot be read', asy
++  expect(list).not.toHaveBeenCalled()
+@@ -63,0 +70,63 @@ test.each(['', '/'])('never searches the entire vault for folder "%s"', async (f
++test.each(['empty index', 'partial index', 'list error'])('%s defers discovery across a day setting save', async mode => {
++  const partial = mode !== 'empty index'
++  const missing = partial ? 'Projects/Sub/B.md' : 'Projects/B.md'
++  const held = vault(partial ? { 'Projects/A.md': task } : {})
++  if (partial) held.list.mockResolvedValueOnce({ files: ['Projects/A.md'], folders: ['Projects/Sub'] })
++  if (mode === 'list error') held.list.mockRejectedValueOnce(new Error('EIO'))
++  else held.list.mockResolvedValueOnce({ files: [missing], folders: [] })
++
++  await held.start()
++  held.plugin.settings.dayCommentsEnabled = false
++  await held.plugin.saveSettings()
++  expect(held.saved).toStrictEqual([{ dayCommentsEnabled: false }])
++
++  const next = vault({ [missing]: post }, 'Projects', { ...held.saved[0] })
++  await next.start()
++  expect(next.saved).toStrictEqual([{ dayCommentsEnabled: false, projectCommentsEnabled: true }])
++})
++
++test('a hidden Markdown file does not keep the default pending', async () => {
++  const { plugin, start, list, saved } = vault({ 'Projects/A.md': task })
++  list.mockResolvedValueOnce({ files: ['Projects/A.md', 'Projects/._A.md'], folders: [] })
++  await start()
++  expect(plugin.settings.projectCommentsEnabled).toBe(false)
++  expect(saved).toEqual([])
++})
++
++test('hidden folders are never listed when checking for posts', async () => {
++  const { plugin, start, list } = vault({})
++  list.mockResolvedValueOnce({ files: [], folders: ['Projects/.claude'] })
++  list.mockResolvedValueOnce({ files: ['Projects/.claude/notes.md'], folders: [] })
++  await start()
++  expect(list.mock.calls).toEqual([['Projects']])
++  expect(plugin.settings.projectCommentsEnabled).toBe(false)
++})
++
++test('dots inside a folder or note name do not hide an unindexed project', async () => {
++  const { plugin, start, list } = vault({})
++  list.mockResolvedValueOnce({ files: [], folders: ['Projects/Client.v2'] })
++  list.mockResolvedValueOnce({ files: ['Projects/Client.v2/A.v2.md'], folders: [] })
++  await start()
++  expect(list.mock.calls).toEqual([['Projects'], ['Projects/Client.v2']])
++  expect(plugin.settings.projectCommentsEnabled).toBeUndefined()
++})
++
++test('an incomplete disk listing cannot confirm that there are no posts', async () => {
++  const { plugin, start, list } = vault({ 'Projects/A.md': task })
++  list.mockResolvedValueOnce({ files: [], folders: [] })
++  await start()
++  expect(plugin.settings.projectCommentsEnabled).toBeUndefined()
++})
++
++test('a manual switch while checking the folder beats the default', async () => {
++  const { plugin, start, list, saved } = vault({})
++  list.mockImplementationOnce(async () => {
++    plugin.settings.projectCommentsEnabled = true
++    await plugin.saveSettings()
++    return { files: [], folders: [] }
++  })
++  await start()
++  expect(plugin.settings.projectCommentsEnabled).toBe(true)
++  expect(saved).toStrictEqual([{ dayCommentsEnabled: true, projectCommentsEnabled: true }])
++})
++

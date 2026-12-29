@@ -3,6 +3,12 @@ const path = require("node:path")
 module.exports = class {
   rows = []
   errors = 0
+  steps = []
+  onStepEnd(test, result, step) {
+    const loc = step.location
+    if (step.category !== "pw:api" || !loc?.file.endsWith("/project-comments.spec.ts")) return
+    this.steps.push({line:loc.line, at:step.startTime.getTime(), duration:step.duration, failed:!!step.error})
+  }
   onError() { this.errors++ }
   onTestEnd(test,result) {
     const row = {
@@ -20,6 +26,6 @@ module.exports = class {
   }
   onEnd(result) {
     fs.writeFileSync(path.join(process.env.TC_EVIDENCE,"results.json"),
-      JSON.stringify({status:result.status,errors:this.errors,rows:this.rows},null,2))
+      JSON.stringify({status:result.status,errors:this.errors,rows:this.rows,steps:this.steps},null,2))
   }
 }
