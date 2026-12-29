@@ -1,0 +1,130 @@
+/* global expect, test -- Jest supplies these in jsdom outside the default test glob. */
+const {
+  setup, a, b, month, oldPath, newPath, preserved, comment, deletion, initial, edit,
+  staleSave, freshSave, orderedSaves, DayStateUnreadableError, setImmediate,
+} = require('./day-state.harness.cjs')
+
+test('background open cannot release a failed view', staleSave)
+test('reload the failed view and persist its latest comment', freshSave)
+test.each([[a, b], [b, a]])('save %s while %s reloads', orderedSaves)
+
+test('reuse restores temporary deletion on the refreshed view', async () => {
+  const h = setup()
+  const first = h.open()
+  h.failReads(true)
+  await first.getDayState(a)
+  h.failReads(false)
+  const second = h.open()
+  second.dayStateManager.clear()
+  await second.getDayState(a)
+  await second.taskReuseService.reuseTaskAtDate(oldPath, a, 'none')
+  const days = h.read()
+  expect(days[a].deletedInstances[0].restoredAt).toBeGreaterThan(10)
+  expect(days[a].duplicatedInstances[0].originalPath).toBe(oldPath)
+  expect(days[a].comments).toEqual([comment('first')])
+  expect(days[b].comments).toEqual([comment('second')])
+})
+
+test('rename reads the old month before a pending save lands', async () => {
+  const h = setup()
+  const first = h.open()
+  const second = h.open()
+  const writing = h.pause('write')
+  const saving = edit(first, b)
+  await writing.at
+  const wait = h.pause('read')
+  const renaming = second.dayStateManager.renameTaskPath(oldPath, newPath)
+  await setImmediate()
+  writing.resume()
+  await saving
+  await wait.at
+  expect(h.read()[b].comments).toContainEqual(comment('latest-' + b))
+  wait.resume()
+  await renaming
+  const days = h.read()
+  preserved(days, true)
+  expect(days[b].comments).toContainEqual(comment('latest-' + b))
+})
+
+test('failed read cannot write while file stays unreadable', async () => {
+  const h = setup()
+  const view = h.open()
+  h.failReads(true)
+  await expect(edit(view, a)).rejects.toBeInstanceOf(DayStateUnreadableError)
+  expect(h.writes).toHaveLength(0)
+  preserved(h.read())
+})
+
+test('reuse cannot save through a stale handle after background reload', async () => {
+  const h = setup()
+  const first = h.open()
+  h.failReads(true)
+  await first.getDayState(a)
+  h.failReads(false)
+  const second = h.open()
+  second.dayStateManager.clear()
+  await edit(second, b)
+  await expect(first.taskReuseService.reuseTaskAtDate(oldPath, a, 'none'))
+    .rejects.toBeInstanceOf(DayStateUnreadableError)
+  preserved(h.read())
+  expect(h.read()[b].comments).toContainEqual(comment('latest-' + b))
+})
+
+test('rename during a pending save retains the new path', async () => {
+  const h = setup()
+  const first = h.open()
+  const second = h.open()
+  const wait = h.pause('write')
+  const saving = edit(first, b)
+  await wait.at
+  const rename = second.dayStateManager.renameTaskPath(oldPath, newPath)
+  await setImmediate()
+  wait.resume()
+  await Promise.all([saving, rename])
+  const days = h.read()
+  expect(days[b].comments).toContainEqual(comment('latest-' + b))
+  preserved(days, true)
+})
+
+function backup() {
+  const data = initial()
+  data.days[b].comments = [comment('restored')]
+  return JSON.stringify(data)
+}
+
+function expectRestored(days, ...appended) {
+  expect(days[a]?.comments).toEqual([comment('first'), ...appended])
+  expect(days[a]?.deletedInstances).toEqual([deletion])
+  expect(days[b]?.comments).toEqual([comment('restored')])
+}
+
+test.each(['warm', 'cold'])('save after restore starts with %s cache', async mode => {
+  const h = setup()
+  const first = h.open()
+  const second = h.open()
+  await first.getDayState(a)
+  await second.getDayState(b)
+  const wait = h.pause('write')
+  const restore = h.files.restoreMonth(month, backup()).then(h.read)
+  await wait.at
+  if (mode === 'cold') second.dayStateManager.clear()
+  const saving = edit(first, a)
+  await setImmediate()
+  wait.resume()
+  const [restored] = await Promise.all([restore, saving])
+  expectRestored(restored)
+  expectRestored(h.read(), comment('latest-' + a))
+})
+
+test('restore queued behind a save replaces the whole month', async () => {
+  const h = setup()
+  const first = h.open()
+  const wait = h.pause('write')
+  const saving = edit(first, a)
+  await wait.at
+  const restoring = h.files.restoreMonth(month, backup())
+  wait.resume()
+  await Promise.all([saving, restoring])
+  expect(h.writes.map(days => days[a]?.comments)).toContainEqual([comment('first'), comment('latest-' + a)])
+  expectRestored(h.read())
+})

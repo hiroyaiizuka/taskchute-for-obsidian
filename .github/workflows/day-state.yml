@@ -1,0 +1,80 @@
+name: Day state
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/day-state.yml'
+      - '.agents/skills/day-state/**'
+      - 'scripts/day-state/**'
+      - 'tests/services/day-state.*.cjs'
+      - 'tests/views/taskchute-view/noteEventsHarness.ts'
+      - 'src/services/DayStatePersistenceService.ts'
+      - 'src/services/DayStateStoreService.ts'
+      - 'src/services/dayState/**'
+      - 'src/features/core/views/TaskChuteView.ts'
+      - 'src/features/core/services/TaskReuseService.ts'
+      - 'src/features/comments/CommentsController.ts'
+      - 'src/features/log/views/LogView.ts'
+      - 'src/features/log/services/BackupRestoreService.ts'
+      - 'src/features/log/modals/BackupRestoreModal.ts'
+      - 'src/features/log/services/MonthBackupSet.ts'
+
+permissions:
+  contents: read
+
+jobs:
+  month:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: current
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 15afb530b0bf82cc6383e242923cf51312300bd5
+          path: comparison
+          fetch-depth: 0
+          sparse-checkout: src
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Load the pinned comparison object
+        working-directory: current
+        run: git fetch --no-tags --no-write-fetch-head ../comparison 15afb530b0bf82cc6383e242923cf51312300bd5
+      - name: Check the PR merge and the temporary product merge
+        working-directory: current
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          env -u ZDOTDIR -u HISTFILE HOME="$(mktemp -d)" nice -n 15 node scripts/day-state/check.mjs
+
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PRODUCT_SHA: a929e6f137242f56aa3a87bfef2b995879132eec
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: current
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.PRODUCT_SHA }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Check the pinned product with the PR verifier
+        working-directory: current
+        run: |
+          test "$(git -C ../candidate rev-parse HEAD)" = "$PRODUCT_SHA"
+          git fetch --no-tags --no-write-fetch-head ../candidate "$PRODUCT_SHA"
+          npm ci --ignore-scripts --no-audit --no-fund
+          env -u ZDOTDIR -u HISTFILE HOME="$(mktemp -d)" nice -n 15 node scripts/day-state/check.mjs --product "$PRODUCT_SHA"
