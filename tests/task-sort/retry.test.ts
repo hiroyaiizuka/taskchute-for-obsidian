@@ -28,9 +28,11 @@ const timers='TaskChute/Logs/running-task.json'
 const log='TaskChute/Logs/2026-12-tasks.json'
 const prompts=()=>document.querySelector<HTMLButtonElement>('[data-folder-choice="Logs"]')
 const cancel=(el:Element)=>Array.from(el.querySelectorAll('button')).find(btn=>btn.textContent?.trim()==='Cancel')!
-const matrix=['legacy cancel','ordinary cancel','offday cancel','ordinary close','legacy before','ordinary before','offday before','ordinary after','offday after','legacy after','ordinary reload','ordinary double','ordinary settings','legacy settings','offday settings','ordinary unread','offday unread','legacy unread','ordinary dismiss','live before','offday dismiss','ordinary singular']
+const matrix=['legacy cancel','ordinary cancel','offday cancel','ordinary close','legacy before','ordinary before','offday before','ordinary after','offday after','legacy after','ordinary reload','ordinary double','ordinary settings','legacy settings','offday settings','ordinary unread','offday unread','legacy unread','ordinary dismiss','live before','offday dismiss','ordinary singular',
+ 'ordinary reselect','ordinary edit','ordinary switch','offday reload']
 test.each(matrix)('reuse %s',async scenario=>{
  const [kind,mode]=scenario.split(' ')
+ const changed=['reselect','edit','switch'].includes(mode)
  const input=JSON.parse(readFileSync(__dirname + '/fixtures/reuse/seed.json','utf8')) as Input
  if(kind!=='legacy')input.bytes=input.bytes.filter(([p])=>!p.includes('/Logs/')||p===timers)
  if(kind==='offday')for(const entry of input.bytes)if(entry[0]===path)entry[1]=entry[1].replace(day,'2026-12-15')
@@ -46,6 +48,7 @@ test.each(matrix)('reuse %s',async scenario=>{
   const app=new Obsidian()
   for(const [p,t] of data.bytes)app.vault.put(p,t)
   Object.assign(app.plugin.settings,data.settings)
+  if(changed)app.plugin.settings.showTaskCreationAdvancedSettings=true
   app.wait(1)
   app.plugin.app.metadataCache.getFirstLinkpathDest=name=>app.vault.files.get(name+'.md')?.file??null
   const pm=await setup(app)
@@ -63,12 +66,12 @@ test.each(matrix)('reuse %s',async scenario=>{
  let faults=0,armed=true
  app.vault.put=(p,t)=>{
   if(armed && p===state){
-   if((mode==='before'&&(kind!=='live'||faults===0))||(mode==='after'&&faults>0)){faults++;throw Error('fixture:before')}
-   if(mode==='after'||mode==='unread'){faults++;writes.push(p);put(p,t);throw Error('fixture:after')}
+   if(((mode==='before'||mode==='reselect')&&(kind!=='live'||faults===0))||(mode==='after'&&faults>0)){faults++;throw Error('fixture:before')}
+   if(mode==='after'||mode==='unread'||mode==='edit'||mode==='switch'){faults++;writes.push(p);put(p,t);throw Error('fixture:after')}
   }
   writes.push(p);return put(p,t)
  }
- const copies=():{instanceId:string,originalTaskId:string}[]=>JSON.parse(text(state)??'{}').days?.[day]?.duplicatedInstances??[]
+ const copies=():{instanceId:string,originalTaskId:string,scheduledTime?:string}[]=>JSON.parse(text(state)??'{}').days?.[day]?.duplicatedInstances??[]
  const rows=()=>view.taskInstances.map(i=>[i.task.taskId,i.state,i.instanceId])
  const snap=(step:string,modal:Element)=>{
   const notices=jest.mocked(Notice).mock.calls.map(c=>typeof c[0]==='string'?c[0]:c[0].textContent)
@@ -98,6 +101,13 @@ test.each(matrix)('reuse %s',async scenario=>{
   const {modal,name,radio,submit}=await form()
   expect(writes).toEqual([])
   if(kind==='live')expect(view.taskInstances.some(i=>i.task.taskId==='tc-A'&&i.state==='running')).toBe(true)
+  const setTime=(time:string)=>{
+   modal.querySelector('details')!.open=true
+   const field=modal.querySelector<HTMLInputElement>('.task-creation-scheduled-time')!
+   field.value=time
+   field.dispatchEvent(new Event('input',{bubbles:true}))
+  }
+  if(changed)setTime('11:12')
   if(mode==='settings')jest.spyOn(app.plugin,'saveSettings').mockRejectedValueOnce(Error('fixture:settings'))
   if(mode==='reload')jest.spyOn(view,'reloadTasksAndRestore').mockRejectedValueOnce(Error('fixture:reload'))
   submit.click();if(mode==='double')submit.click();await flush()
@@ -110,6 +120,53 @@ test.each(matrix)('reuse %s',async scenario=>{
   await settle()
   const notices=snap('first',modal)
   armed=false
+  if(mode==='reload'){
+   expect(notices.join(' ')).not.toMatch(/Failed to reuse/)
+   expect(notices.join(' ')).toMatch(/saved.*refresh/i)
+   expect(modal.isConnected).toBe(false)
+  }
+  if(changed){
+   expect(faults).toBeGreaterThan(0)
+   expect(modal.isConnected).toBe(true)
+   const prior=copies()[0]?.instanceId
+   if(mode==='edit')setTime('14:15')
+   else {
+    name.blur();name.focus()
+    name.value='Renamed'
+    name.dispatchEvent(new Event('input',{bubbles:true}))
+    await new Promise(resolve=>setTimeout(resolve,170))
+    Array.from(document.querySelectorAll<HTMLElement>('.suggestion-item')).find(e=>e.textContent?.includes('Renamed'))!.click()
+    await flush()
+    expect(radio.checked).toBe(true)
+   }
+   if(mode==='switch'){
+    const original=app.vault.adapter.read.bind(app.vault.adapter)
+    const read=jest.spyOn(app.vault.adapter,'read').mockImplementation(async p=>{
+     if(p===state)throw Error('fixture:unreadable')
+     return original(p)
+    })
+    submit.click();await settle()
+    const unknown=snap('unknown',modal)
+    expect(read).toHaveBeenCalledWith(state)
+    read.mockRestore()
+    expect(unknown.join(' ')).toMatch(/verify/i)
+    expect(modal.isConnected).toBe(true)
+    expect(writes).toEqual([state])
+   }
+   submit.click();await settle()
+   const result=snap('changed',modal)
+   if(mode==='reselect'){
+    expect(prior).toBeUndefined()
+    expect(modal.isConnected).toBe(false)
+   }else{
+    expect(modal.isConnected).toBe(true)
+    expect(result.join(' ')).toMatch(/Work.*11:12.*edit/i)
+    expect(copies()[0].instanceId).toBe(prior)
+    cancel(modal).click()
+   }
+   expect(writes).toEqual([state])
+   expect(copies()[0].scheduledTime).toBe('11:12')
+  }
   if(mode==='close'||mode==='dismiss'){expect(modal.isConnected).toBe(false);expect(writes).toEqual([]);expect(notices.join(' ')).not.toMatch(/Duplicated|Reused/);return}
   if(mode==='cancel'||mode==='before'||mode==='settings'||mode==='singular'){
    if(pending)expect(app.plugin.settings.folderNames?.log).toBeUndefined()
@@ -148,13 +205,18 @@ test.each(matrix)('reuse %s',async scenario=>{
    expect(modal.isConnected).toBe(false)
    expect(writes).toEqual([state])
   }
-  expect(copies().map(c=>c.originalTaskId)).toEqual(['tc-B'])
+  expect(copies().map(c=>c.originalTaskId)).toEqual([mode==='reselect'?'tc-A':'tc-B'])
   await view.reloadTasksAndRestore();await settle();snap('reload',modal)
   expect(view.taskInstances.filter(i=>i.instanceId===copies()[0].instanceId&&i.state==='idle')).toHaveLength(1)
   if(mode==='double'){
    const second=await form()
    second.submit.click();await settle();snap('independent',second.modal)
    expect(new Set(copies().map(c=>c.instanceId)).size).toEqual(2)
+  }
+  if(changed){
+   expect(copies()).toHaveLength(1)
+   expect(copies()[0].scheduledTime).toBe('11:12')
+   expect(text('TaskChute/Log/seed.json')).toBe(before['TaskChute/Log/seed.json'])
   }
   const saved={bytes:Array.from(app.vault.files,([p,f]):[string,string]=>[p,f.text]),settings:JSON.parse(JSON.stringify(app.plugin.settings))}
   close()

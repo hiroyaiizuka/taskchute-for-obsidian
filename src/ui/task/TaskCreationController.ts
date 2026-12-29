@@ -5,7 +5,7 @@ import { goalFolderForUi, setNoteGoal } from "@/features/goal/GoalLinks"
 import { ProjectInstructionsProvider } from "@/features/project/instructions/ProjectInstructionsProvider"
 import { App, Notice, TFile } from 'obsidian'
 import { isAmbiguousFolderError, peekLogFolder } from "@/services/folderNames"
-import { t, type ScopedKey, type ScopedTranslator } from "@/i18n"
+import { getCurrentLocale, t, type ScopedKey, type ScopedTranslator } from "@/i18n"
 import {
   TaskNameAutocomplete,
   TaskNameSelectionDetail,
@@ -752,13 +752,47 @@ export default class TaskCreationController {
           advancedOptions = advancedControls?.getOptions(creationMode)
         }
 
+        if (reusePending) return
+        if (pendingWrite) {
+          // Check the previous submission before using the new selection.
+          const write = pendingWrite
+          const selection = selectedNote
+          reusePending = true
+          try {
+            const saved = await this.readReuseWrite(write)
+            if (!form.isConnected || selection !== selectedNote || taskName !== nameInput.value.trim() ||
+                creationMode !== resolveCreationMode()) return
+            const current = selection?.()
+            if (creationMode === "reuse" && advancedControls?.getOptions(creationMode)?.scheduledTime !== advancedOptions?.scheduledTime) return
+            if (!saved) {
+              pendingWrite = undefined
+            } else if (creationMode !== "reuse" || selectedSuggestion?.path !== write.path ||
+                (saved.originalTaskId && (!current || saved.originalTaskId !==
+                  extractTaskIdFromFrontmatter(this.host.app.metadataCache.getFileCache(current)?.frontmatter))) ||
+                (saved.scheduledTime ?? undefined) !== advancedOptions?.scheduledTime ||
+                (saved.reminderTime ?? null) !== (advancedOptions?.reminderTime ?? null)) {
+              const when = saved.scheduledTime ? ` ${saved.scheduledTime}` : ""
+              new Notice(getCurrentLocale() === "ja"
+                ? `${write.path}（${write.day}${when}）は保存済みです。変更は反映していません。閉じて一覧を再読し、保存済みの行を編集してください。`
+                : `${write.path} (${write.day}${when}) was saved. Changes were not applied. Close and refresh the list to edit the saved row.`)
+              return
+            }
+          } catch {
+            new Notice(getCurrentLocale() === "ja"
+              ? "前回の保存を確認できません。一覧と保存先を確認してから再試行してください。"
+              : "Could not verify the previous save. Check the list and log folder before retrying.")
+            return
+          } finally {
+            reusePending = false
+          }
+        }
+
         let created = false
         if (
           creationMode === "reuse" &&
           selectedSuggestion?.type === "task" &&
           selectedSuggestion.path
         ) {
-          if (reusePending) return
           reusePending = true
           const path = selectedSuggestion.path
           const day = this.host.getCurrentDateString()
@@ -1975,34 +2009,37 @@ export default class TaskCreationController {
 
   // A rejected write may already be on disk. Never use the optimistic day cache
   // or another row at this path as confirmation of this modal's submission.
-  private async readReuseWrite(write: ReuseWrite, path: string, date: string): Promise<boolean> {
-    if (write.path !== path || date !== write.day || peekLogFolder(this.host.plugin.pathManager) !== write.folder) {
-      throw new Error("Reuse destination changed")
-    }
-    const file = `${write.folder}/${date.slice(0, 7)}-state.json`
+  private async readReuseWrite(write: ReuseWrite) {
+    const current = () => write.day === this.host.getCurrentDateString() &&
+      peekLogFolder(this.host.plugin.pathManager) === write.folder
+    if (!current()) throw new Error("Reuse destination changed")
+    const file = `${write.folder}/${write.day.slice(0, 7)}-state.json`
     const adapter = this.host.app.vault.adapter
-    if (!await adapter.exists(file)) return false
-    const month = JSON.parse(await adapter.read(file)) as MonthlyDayStateFile
-    const day = month.days[date]
-    if (!day) return false
+    const exists = await adapter.exists(file)
+    const month = exists ? JSON.parse(await adapter.read(file)) as MonthlyDayStateFile : undefined
+    if (!current()) throw new Error("Reuse destination changed")
+    if (!exists) return
+    if (!month?.days || typeof month.days !== "object" || Array.isArray(month.days)) throw new Error("Invalid month")
+    const day = month.days[write.day]
+    if (day === undefined) return
+    if (day.duplicatedInstances.some(row => !row.instanceId)) throw new Error("Invalid duplicate")
     const rows = day.duplicatedInstances.filter(row => row.instanceId === write.instanceId)
-    if (rows.length === 0) return false
-    if (rows.length !== 1 || rows[0].originalPath !== path) throw new Error("Reuse row changed")
-    return true
+    if (rows.length > 1 || (rows.length && rows[0].originalPath !== write.path)) throw new Error("Reuse row changed")
+    return rows[0]
   }
 
   private async reuseExistingTask(
     filePath: string,
     options?: TaskCreationAdvancedOptions,
     selected?: () => TFile | undefined,
-    pendingWrite?: ReuseWrite,
+    confirmedWrite?: ReuseWrite,
   ): Promise<boolean> {
     try {
       const dateStr = this.host.getCurrentDateString()
       const alreadyVisible = this.host.hasInstanceForPathToday(filePath)
       let target: CreatedTaskTarget | null = null
-      if (pendingWrite && await this.readReuseWrite(pendingWrite, filePath, dateStr)) {
-        target = { path: filePath, instanceId: pendingWrite.instanceId }
+      if (confirmedWrite) {
+        target = { path: filePath, instanceId: confirmedWrite.instanceId }
       } else if (alreadyVisible) {
         target = selected
           ? await this.host.duplicateInstanceForPath(filePath, options, selected)
@@ -2026,7 +2063,14 @@ export default class TaskCreationController {
         }
         this.host.invalidateDayStateCache(dateStr)
       }
-      await this.host.reloadTasksAndRestore({ runBoundaryCheck: true })
+      try {
+        await this.host.reloadTasksAndRestore({ runBoundaryCheck: true })
+      } catch {
+        new Notice(getCurrentLocale() === "ja"
+          ? "保存済みです。一覧を更新できませんでした。一覧を開き直してください。"
+          : "Task saved. Could not refresh the list. Reopen the list to see the saved row.")
+        return true
+      }
       this.host.showBoardOf?.(filePath)
       if (options?.openCalendarAfterCreate) {
         await this.host.openGoogleCalendarExportForCreatedTask?.(
