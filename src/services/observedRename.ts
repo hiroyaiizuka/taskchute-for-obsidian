@@ -119,6 +119,16 @@ export function belongs(app: Context, path: string, id?: string, metadataOnly = 
   return !owners || (!!id && current === id && !owners.has(id))
 }
 
+// A note can acquire an ID after its runs. This exception is for history only,
+// never for a timer or for a path with competing owners.
+function legacyHistory(app: Context, id?: string) {
+  return !id && !competingLogs.has(app.vault)
+}
+
+export function runBelongs(app: Context, path: string, id?: string) {
+  return belongs(app, path, id, legacyHistory(app, id))
+}
+
 export function discardMoves(pm: PathService) {
   pending.delete(pm)
 }
@@ -220,6 +230,9 @@ export async function trackRename(plugin: TaskChutePluginLike, file: TFile, old:
   await apply(dest, (saved, date, instance) => {
     if (pm.canVerify?.() === false || pm.peekGroupFolderPath?.('log') !== base || file.path !== dest) return false
     if (!saved && !id && vault.getAbstractFileByPath?.(dest) === file && linkedRun(app, dest, date, instance)) return true
+    // Only the log supplies a date. An unlinked timer still needs matching IDs.
+    if (date && id && legacyHistory(app, saved) && !protectedPath(app, old) &&
+      vault.getAbstractFileByPath(dest) === file && !vault.getAbstractFileByPath(old)) return true
     if (saved !== id && (saved || id)) protect(app, old, saved)
     const owners = protectedPaths.get(vault)?.get(old)
     return !owners || (!!saved && saved === id && !owners.has(saved))

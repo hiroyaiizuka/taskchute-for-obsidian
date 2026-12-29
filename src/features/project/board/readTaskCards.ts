@@ -1,4 +1,4 @@
-import { belongs, linkedRun } from '@/services/observedRename'
+import { runBelongs, linkedRun } from '@/services/observedRename'
 import { TFile, type App } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
 import { formatDate } from '@/utils/date'
@@ -109,7 +109,7 @@ export function readTaskCardFacts(
     handStatus: status === 'todo' || status === 'in-progress' || status === 'done' ? status : null,
     reopenedAt: text(REOPENED_AT_KEY),
     runningSince,
-    runs: runs.get(task.path)?.filter(run => belongs(app, task.path, run.taskId) ||
+    runs: runs.get(task.path)?.filter(run => runBelongs(app, task.path, run.taskId) ||
       (!run.taskId && linkedRun(app, task.path, run.date, run.instanceId))) ?? [],
   }
 }

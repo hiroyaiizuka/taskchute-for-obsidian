@@ -1,5 +1,7 @@
 import { Notice, TFile, TFolder } from 'obsidian'
 import { ensureRequiredFolders, initializeServices } from '@/app/serviceFactory'
+import { readTaskCards } from '@/features/project/board/readTaskCards'
+import { moveTaskCard } from '@/features/project/board/moveTaskCard'
 import * as chooser from '@/ui/modals/ChooseFolderModal'
 import { Obsidian } from '@tests/features/ai-task/renamedNoteHarness'
 import { flush } from '@tests/features/ai-task/aiRunTurnsHarness'
@@ -8,6 +10,10 @@ import { flush } from '@tests/features/ai-task/aiRunTurnsHarness'
 test.each(['running', 'completed', 'replacement'])('temporary removal after a base row collision: %s', async mode => {
   const app = new Obsidian()
   const path = app.humanTask('Work', 'tc-B')
+  const project = 'Projects/Sample.md'
+  app.vault.note(project, { status: 'todo' })
+  app.vault.note(path, { ...app.vault.frontmatter(path), project: '[[Projects/Sample]]' })
+  app.plugin.app.metadataCache.getFirstLinkpathDest = name => app.vault.files.get(name + '.md')?.file ?? null
   app.humanRoutine('Renamed', 'tc-A')
   const instanceId = path + '_' + app.today + '_base'
   const record = {
@@ -42,14 +48,28 @@ test.each(['running', 'completed', 'replacement'])('temporary removal after a ba
     let view = await open()
     const original = () => view.taskInstances.find(row => row.instanceId === instanceId)!
     const current = () => view.taskInstances.find(row => row.task.taskId === 'tc-B')
+    if (mode === 'running') {
+      const [card] = await readTaskCards(app.plugin, view.executionLogService, project, new Date())
+      await moveTaskCard({
+        app: app.plugin.app, changeTimer: (file, change) => view.changeTaskTimerForRequest(file, change),
+      }, card, 'today', new Date())
+      expect(app.vault.files.get(timers)!.text).toBe(JSON.stringify([record]))
+      expect(card.column).toBe('today')
+    }
     if (mode === 'completed') {
       await view['createTaskListRendererHost']().stopInstance(original())
       await flush()
       view = await open()
       expect(original().state).toBe('done')
+      const saved = app.vault.files.get(log)!.text
+      const trash = jest.spyOn(app.plugin.app.fileManager, 'trashFile')
       jest.mocked(Notice).mockClear()
       await view['deleteTask'](original())
       expect(Notice).toHaveBeenCalled()
+      expect(trash).not.toHaveBeenCalled()
+      view = await open()
+      expect(original().state).toBe('done')
+      expect(app.vault.files.get(log)!.text).toBe(saved)
     }
     const snapshot = () => [timers, log, path].map(p => app.vault.files.get(p)?.text)
     const before = snapshot()
