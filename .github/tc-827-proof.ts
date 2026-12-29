@@ -623,12 +623,22 @@ const transmit = (message) =>`
       trace("completed-A", connection, result.stopReason, mode.currentValue, model.currentValue)
     if (method === "_session/steering") trace("steered", mode.currentValue, result.outcome)
     if (setting && flag("wait-" + setting) && !flag("release-" + setting)) await hold(setting)
+    const beforePlan = setting === "mode" && connection === "1" && flag("z-notify")
+    if (beforePlan && flag("z-mismatch")) result.configOptions.find(item => item.id === "mode").currentValue = "auto"
     const reported = result.configOptions?.find(option => option.id === "mode")?.currentValue
     if (observe && result.configOptions) trace("report", connection, setting || stage, reported || "",
       result.configOptions.find(option => option.id === "model").currentValue,
       result.configOptions.find(option => option.id === "effort").currentValue)
     trace("response", method, reported || "", setting, mode.currentValue)
     send({ id, result })
+    if (beforePlan) {
+      await hold("update")
+      if (flag("z-changed")) mode.currentValue = "auto"
+      if (flag("z-removed")) mode.options = mode.options.filter(choice => choice.value !== "acceptEdits")
+      trace("update", connection, mode.currentValue, ...mode.options.map(choice => choice.value))
+      send({ method: "session/update", params: { sessionId: params.sessionId,
+        update: { sessionUpdate: "config_option_update", configOptions: config } } })
+    }
     if ((connection === "3" && setting === "mode" && params.value === "default" && flag("reopen-manual")) ||
         (connection === "1" && setting === "model" && flag("reopen-normal"))) {
       await hold("reopen")
@@ -658,6 +668,7 @@ const transmit = (message) =>`
   writeFileSync(script, source.replace(send, wire).replace('let buffer = ""', handler).replace(dispatch, "void respond(message)"))
 }
 
+const zRoutes = ["task-auto", "task-edits", "picked-auto", "picked-edits"]
 for (const scenario of candidate ? [
   "initialize", "load", "success-first", "refusal-first",
   "restore-model-first", "restore-mode-first", "undo-offline", "undo-load",
@@ -703,9 +714,13 @@ for (const scenario of candidate ? [
     ["success", "refusal", "mismatch"].map(result => "y2-" + route + "-" + result)),
   ...["saved", "model", "effort", "normal"].flatMap(stage =>
     ["keep", "reset", "invalid"].map(result => "y1-" + stage + "-" + result)),
-] : ["parent-manual"]) {
+  ...[...zRoutes, "plus-edits"].flatMap(route => ["success", "reverse", "notify"].map(order => "z1-" + route + "-" + order)),
+  ...["changed", "removed", "mismatch", "unfinished", "pending", "manual"].map(reason => "z1-picked-edits-" + reason),
+] : ["parent-manual", ...zRoutes.map(route => "parent-z1-" + route + "-success")]) {
   test("Claude " + scenario, async ({ obsidian: { page }, home }) => {
     const file = join(process.env.EVIDENCE!, "timing-" + scenario)
+    const z1 = scenario.includes("z1-")
+    const skipTask = scenario.includes("z1-task-")
     const opening = scenario === "initialize" || scenario === "load"
     const restore = scenario.startsWith("restore-")
     const undo = scenario.startsWith("undo-")
@@ -750,17 +765,17 @@ for (const scenario of candidate ? [
     const blank = scenario === "t1-task"
     const past = scenario === "t2-past"
     const transfer = scenario === "s3-transfer" || blank || past
-    const task = wTask || scenario === "r3-task" || scenario.startsWith("s1-model-task-") || blank || scenario.startsWith("t3-task-") || scenario.startsWith("u2-task-") || scenario.startsWith("v1-task-")
+    const task = skipTask || wTask || scenario === "r3-task" || scenario.startsWith("s1-model-task-") || blank || scenario.startsWith("t3-task-") || scenario.startsWith("u2-task-") || scenario.startsWith("v1-task-")
     const continuing = scenario === "r3-continue"
     const steer = scenario === "r1-steer"
     const lookup = scenario === "q3-lookup"
     const setup = scenario === "p3-setup"
     const signIn = scenario.startsWith("first-login-")
-    const models = y1 ? ["sonnet", "other", "opus"] : x2 ? [effortModel, "sonnet"] : w1 || w2 || w3 ? ["sonnet", "opus"] : undefined
+    const models = y1 ? ["sonnet", "other", "opus"] : x2 ? [effortModel, "sonnet"] : w1 || w2 || w3 || z1 ? ["sonnet", "opus"] : undefined
     const agent = writeFakeAgent(home!, { steers: steer, models, turns:
       steer ? [[reply("Working."), "until-stopped", reply("Done.")]]
       : continuing || scenario === "r1-restore" ? [[], [reply("Done.")]]
-      : auth || live || /^s[123]-/.test(scenario) || transfer || t3 || scenario === "guard-plan" || u1 || j4 || u2 || v1 || v2 || v3 || w1 ? [[reply("Done.")]]
+      : auth || live || /^s[123]-/.test(scenario) || transfer || t3 || scenario === "guard-plan" || u1 || j4 || u2 || v1 || v2 || v3 || w1 || z1 ? [[reply("Done.")]]
       : loginPlan ? [[{ ask: "Review after reconnect" }, reply("Review complete.")]]
       : scenario.startsWith("p2-") ? [[reply("First ready.")], [reply("Second ready.")]]
       : conflict ? [[reply("Fresh ready.")], [reply("First ready.")], [reply("Second ready.")]]
@@ -775,7 +790,11 @@ for (const scenario of candidate ? [
     if (firstSend && scenario !== "first-bypass") flag("first-send")
     if (signIn) flag("mock-login")
     if (models) flag("track-peer")
-    if (w3 || y1) flag("observe-effort")
+    if (w3 || y1 || z1) flag("observe-effort")
+    if (z1) {
+      flag("edits")
+      flag("cut-turn")
+    }
     if (y1) {
       flag("initial-low")
       flag(ordinary ? "reopen-normal" : "reopen-manual")
@@ -1252,6 +1271,107 @@ for (const scenario of candidate ? [
     }
     const receipts = () => events().filter(([kind]) => kind === "receipt").map(row => row.slice(1))
     const deliveries = () => events().filter(([kind]) => kind === "delivery").map(row => row.slice(1))
+    async function checkPlanRecovery() {
+      const [, origin, option, order] = scenario.replace(/^parent-/, "").split("-")
+      const first = option === "auto" ? "auto" : "acceptEdits"
+      const label = option === "auto" ? "Auto" : "Accept edits"
+      const start = origin === "plus" ? "auto" : "bypassPermissions"
+      const prior = [task ? "Draft it." : "Check the outline"]
+      if (!task) {
+        await expect.poll(phase).toBe("idle")
+        if (origin === "picked") {
+          await pick("Bypass permissions")
+          await expect.poll(events).toContainEqual(["response", "session/set_config_option", start, "mode", start])
+        }
+        await send(pane, prior[0])
+      }
+      await held("turn")
+      expect(deliveries()).toEqual([["1", start, "sonnet", "high", prior[0]]])
+      await expect(picker).toHaveText("Mode: " + (origin === "plus" ? "Auto" : "Bypass permissions"))
+      await checkpoint("before", prior, true)
+      const before = agent.chosen("mode")
+      flag("wait-mode")
+      flag("refuse-plan")
+      await pick(label)
+      await held("mode")
+      if (candidate) await expect(picker).toHaveText("Mode: " + label)
+      await pick("Plan")
+      await held("refusal")
+      await send(pane, "Waiting")
+      await expect(queued).toHaveText(["Waiting"])
+      expect(agent.chosen("mode")).toEqual([...before, first, "plan"])
+      const notify = ["notify", "changed", "removed", "mismatch"].includes(order)
+      if (notify) {
+        flag("z-notify")
+        if (order !== "notify") flag("z-" + order)
+      }
+      const reject = async () => {
+        await release("refusal")
+        await expect(pane.locator(".ai-chat__notice", { hasText: "Mode refused" })).toBeVisible()
+      }
+      if (order === "reverse" || order === "unfinished") await reject()
+      if (order !== "unfinished") {
+        await release("mode")
+        expect(events()).toContainEqual(["report", "1", "mode", order === "mismatch" ? "auto" : first, "sonnet", "high"])
+        if (notify) {
+          await held("update")
+          flag("release-update")
+          await expect.poll(events).toContainEqual(["notification", "config_option_update"])
+        }
+        if (order !== "reverse" && order !== "pending") await reject()
+      }
+      const uncertain = ["changed", "removed", "mismatch", "unfinished"].includes(order)
+      const manual = order === "manual"
+      const target = uncertain || manual ? "default" : order === "pending" ? "plan" : first
+      await checkpoint("before-cut", prior, true)
+      flag("release-turn")
+      await expect.poll(phase).toBe("interrupted")
+      if (manual) await pick("Manual")
+      if (manual || uncertain) flag("load-auto")
+      flag("retry")
+      flag("restore-gate")
+      await checkpoint("interrupted", prior, true)
+      const writes = () => events().filter(([kind, conn, key]) => kind === "write" && conn === "2" && key === "mode").map(row => row[3])
+      await resume()
+      const drafts = ["Waiting"]
+      if (uncertain) {
+        await expect.poll(phase).toBe("idle")
+        await expect(picker).toHaveText(unconfirmed)
+        await send(pane, "New")
+        drafts.push("New")
+        await expect(queued).toHaveText(drafts)
+        await sendHeld.click()
+        await checkpoint("blocked", prior, true)
+        expect(writes()).toEqual([])
+        await pick("Manual")
+      }
+      await held("restore")
+      expect(writes()).toEqual([target])
+      if (uncertain) await sendHeld.click()
+      await checkpoint("awaiting-restore", prior, true)
+      await release("mode", "restore")
+      await expect.poll(phase).toBe("idle")
+      await expect(picker).toHaveText("Mode: " + (uncertain || manual ? "Manual" : order === "pending" ? "Plan" : label))
+      const sent = uncertain ? [] : ["Continue"]
+      if (!candidate) sent.push("Waiting")
+      await checkpoint("restored", [...prior, ...sent], true)
+      await send(pane, "Fresh")
+      await expect.poll(phase).toBe("idle")
+      sent.push("Fresh")
+      await checkpoint("new-message", [...prior, ...sent])
+      if (candidate) {
+        await expect(queued).toHaveText(drafts)
+        await sendHeld.click()
+        sent.push(...drafts)
+      }
+      await expect(queued).toHaveCount(0)
+      await expect.poll(phase).toBe("idle")
+      await checkpoint("final", [...prior, ...sent], true)
+      expect(writes()).toEqual([target])
+      expect(events()).toContainEqual(["report", "2", "mode", target, "sonnet", "high"])
+      expect(deliveries()).toEqual([["1", start, "sonnet", "high", prior[0]],
+        ...sent.map(body => ["2", target, "sonnet", "high", body])])
+    }
     async function checkSkippedContinue() {
       const unknown = scenario === "w1-unknown"
       const warning = pane.locator(".ai-chat__notice", { hasText: "Delivery unconfirmed" })
@@ -2883,10 +3003,12 @@ for (const scenario of candidate ? [
     if (task) {
       const path = TASK_FOLDER + "/Draft the page.md"
       await createNotes(page, { [path]: ["---", "tags: [task]", 'target_date: "' + await todayKey(page) + '"',
-        "ai_task: true", "ai_task_host: claude", overlap || u2 ? 'ai_task_args: ["--model=sonnet", "--permission-mode", "auto"]' : 'ai_task_args: ["--permission-mode", "auto"]',
+        "ai_task: true", "ai_task_host: claude", skipTask ? 'ai_task_args: ["--dangerously-skip-permissions"]'
+          : overlap || u2 ? 'ai_task_args: ["--model=sonnet", "--permission-mode", "auto"]' : 'ai_task_args: ["--permission-mode", "auto"]',
         "---", "", "## Prompt", "", "Draft it.", ""].join("\n") })
       await openTaskChute(page)
       await taskRow(page, path).locator(".play-stop-button").click()
+      if (skipTask) await page.locator(".taskchute-confirm-modal").getByRole("button", { name: "Allow on this device" }).click()
     } else {
       await page.evaluate(id => window.app.commands.executeCommandById(id), PLUGIN_ID + ":open-session-history")
       await expect(pane.locator(".ai-chat__new")).toBeVisible()
@@ -2895,6 +3017,7 @@ for (const scenario of candidate ? [
       await page.locator(".menu .menu-item-title").filter({ hasText: "Claude" }).first().click()
     }
     try {
+      if (z1) return await checkPlanRecovery()
       if (!candidate) return await checkParent()
       if (ordinary) return await checkRecoveryEffort(["Check the outline"])
       if (w1) return await checkSkippedContinue()
