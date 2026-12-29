@@ -3500,9 +3500,13 @@ if (candidate) for (const route of ["question", "cut", "opening", "auth", "setup
         }
         const waiting = new Map()`)
       .replace('if (method === "initialize") return {', `
-        if (method === "initialize" && flag("fail-reopen") && !flag("recover")) {
+        if (method === "initialize" && flag("fail-reopen") && !flag("recover") && !flag("injected")) {
+          fs.writeFileSync(path.join(path.dirname(CONFIG),"injected"),"1",{flag:"wx"})
           record({method:"second-exit",params:{connection:process.pid}})
           process.exit(1)
+        }
+        if (method === "session/set_config_option" && flag("injected") && flag("recover")) {
+          while (!flag("apply")) await new Promise(resolve => setTimeout(resolve,15))
         }
         if (method === "initialize" && flag("delay")) {
           record({method:"holding",params:{}})
@@ -3510,6 +3514,11 @@ if (candidate) for (const route of ["question", "cut", "opening", "auth", "setup
         }
         if (method === "initialize") return {`)
       .replace(/authMethods: \[.*\],/, 'authMethods: [{id:"mock",name:"Sample sign in"}],')
+      .replace('if (method.startsWith("session/")) logPeer("response", result)', `
+          if (flag("injected") && !flag("recover") && (method === "initialize" || method === "auth/status")) {
+            record({method:"diagnostic",params:{connection:process.pid,id,method,state:result.state,version:result.protocolVersion}})
+          }
+          if (method.startsWith("session/")) logPeer("response", result)`)
       .replace("const probe =", `
         if(method === "session/prompt" && flag("auth") && !flag("recover")){
           record({method:"challenge",params:{id}})
@@ -3535,10 +3544,17 @@ if (candidate) for (const route of ["question", "cut", "opening", "auth", "setup
     const history: unknown[] = []
     const peer = () => agent.received().filter(r => r.method === "proof/peer").map(r=>r.params)
     const prompts = () => peer().filter(x => x.stage === "request" && x.method === "session/prompt")
+    const interrupted = pane.locator(".ai-chat__card.is-interrupted")
+    const next = interrupted.getByRole("button",{name:"Continue", exact:true})
+    const shown = pane.locator(".ai-chat__user-text")
+    const expectedText = auth ? ["Check the outline"] : ["Check the outline","Continue"]
+    const exits = () => agent.received().filter(r=>r.method==="second-exit")
+    const diagnostic = () => agent.received().filter(r=>r.method==="diagnostic").map(r=>r.params)
     async function capture(stage:string) {
       history.push({stage, trigger:await trigger.allTextContents(), writes:agent.chosen("model"), answers:agent.answers(),
         controls:await pane.locator(".ai-chat__card button:enabled").allTextContents(),
-        shown:await pane.locator(".ai-chat__user-text").allTextContents(), exits:agent.received().filter(r=>r.method==="second-exit"),
+        shown:await shown.allTextContents(), exits:exits(), diagnostic:diagnostic(),
+        card:await interrupted.allInnerTexts(), replies:await pane.locator(".ai-chat__reply").allTextContents(),
         notices:await pane.locator(".ai-chat__notice").allTextContents(), peer:peer()})
       writeFileSync(file + ".json",JSON.stringify(history,null,2))
       await pane.screenshot({path:file + "-" + stage + ".png"})
@@ -3548,7 +3564,6 @@ if (candidate) for (const route of ["question", "cut", "opening", "auth", "setup
       await page.locator(".menu .menu-item-title").filter({hasText:"Cursor"}).first().click()
       await expect(pane.locator(".ai-chat__picker").filter({hasText:"Mode: Manual"})).toBeVisible()
       await send(pane,"Check the outline")
-      const next = pane.locator(".is-interrupted").getByRole("button",{name:"Continue"})
       const allow = pane.locator(".ai-chat__card").getByRole("button",{name:"Allow",exact:true})
       const login = pane.locator(".is-sign-in").getByRole("button",{name:"Sign in",exact:true})
       await expect(auth ? login : question ? allow : next).toBeVisible()
@@ -3566,10 +3581,20 @@ if (candidate) for (const route of ["question", "cut", "opening", "auth", "setup
         await expect(card).toContainText("was not found")
         await expect(again).toBeEnabled()
       } else if (againAfterExit) {
+        await expect(shown).toHaveText(["Check the outline"])
+        await capture("cut")
+        const firstButton = await next.elementHandle()
         flag("fail-reopen")
         await next.click()
-        await expect.poll(()=>agent.received().some(r=>r.method==="second-exit")).toBe(true)
+        await expect.poll(exits).toHaveLength(1)
+        await expect.poll(diagnostic).toMatchObject([{method:"initialize",version:1},{method:"auth/status",state:"authenticated"}])
+        const [start, status] = diagnostic()
+        expect(status.connection).toBe(start.connection)
+        expect(new Set([prompts()[0].connection, exits()[0].params.connection, start.connection]).size).toBe(3)
+        await expect.poll(()=>firstButton.evaluate(button=>button.isConnected)).toBe(false)
         await expect(next).toBeVisible()
+        await expect(next).toBeEnabled()
+        await expect(shown).toHaveText(expectedText)
       }
       await capture("before")
       await trigger.click()
@@ -3591,6 +3616,10 @@ if (candidate) for (const route of ["question", "cut", "opening", "auth", "setup
         return
       }
       await expect(trigger).toContainText("Saved Cedar")
+      if (againAfterExit) {
+        await expect(next).toBeEnabled()
+        await expect(shown).toHaveText(expectedText)
+      }
       flag("recover")
       if (route === "opening") flag("release")
       else if (setup) {
@@ -3605,15 +3634,30 @@ if (candidate) for (const route of ["question", "cut", "opening", "auth", "setup
       const session = reopened()!
       expect(session.offered).toEqual(absent ? null : unlisted ? ["live-1"] : ["live-1", "cr-205"])
       if (!auth) expect(session.session).toEqual(original.session)
+      expect(original.label).toBe("Check the outline")
+      expect(session.method).toBe(auth ? "session/new" : "session/load")
       if (absent) {
         expect(session.model).toBeUndefined()
-        await expect(pane.locator(".ai-chat__notice").last()).toBeVisible()
+        const cause = interrupted.locator(".ai-chat__card-cause")
+        await expect(cause).toHaveText("Cursor did not offer a model choice. The model was not changed.")
+        await expect(cause).toBeVisible()
+        await expect(next).toBeVisible()
+        await expect(next).toBeEnabled()
+        await expect(shown).toHaveText(expectedText)
         await page.waitForTimeout(500)
         expect(peer().filter(x=>x.method==="session/set_config_option")).toEqual([])
         expect(agent.chosen("model")).toEqual([])
         expect(prompts()).toHaveLength(1)
       } else {
         expect(session.model).toBe("live-1")
+        const writes = () => peer().filter(x=>x.method==="session/set_config_option" && x.stage==="request")
+        if (againAfterExit) {
+          await expect.poll(writes).toMatchObject([{connection:session.connection,session:session.session,value:"cr-205",model:"live-1"}])
+          await capture("before-apply")
+          expect(prompts()).toHaveLength(1)
+          expect(peer().filter(x=>x.method==="session/set_config_option" && x.stage==="response")).toEqual([])
+          flag("apply")
+        }
         await expect(trigger).toContainText(unlisted ? "cr-205" : "Live Pearl")
         await expect(pane.locator(".ai-chat__reply").last()).toHaveText("Done.")
         expect(agent.chosen("model")).toEqual(["cr-205"])
@@ -3623,6 +3667,17 @@ if (candidate) for (const route of ["question", "cut", "opening", "auth", "setup
         expect(peer().filter(x => x.method === "session/prompt" && x.stage === "response" && x.stop === "end_turn"))
           .toMatchObject([{connection:applied.connection, session:applied.session, id:prompts()[1].id, model:"cr-205"}])
         expect(prompts()[1]).toMatchObject({label:auth ? "Check the outline" : "Continue",model:"cr-205",session:applied.session,connection:applied.connection})
+        if (againAfterExit) {
+          expect(exits()).toHaveLength(1)
+          expect(diagnostic()).toHaveLength(2)
+          expect(applied.id).toBe(writes()[0].id)
+          expect(prompts()[1].id).not.toBe(applied.id)
+          expect(peer().filter(x=>x.connection===session.connection && x.method!=="session/close")
+            .map(x=>[x.method,x.stage])).toEqual(["session/load","session/set_config_option","session/prompt"]
+              .flatMap(method=>[[method,"request"],[method,"response"]]))
+          await expect(shown).toHaveText(expectedText)
+          await expect(pane.locator(".ai-chat__reply")).toHaveText(["Done."])
+        }
       }
     } finally {
       await capture("end")

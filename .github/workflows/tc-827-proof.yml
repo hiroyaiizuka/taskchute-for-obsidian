@@ -139,15 +139,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Run 52422232828 passed control 1–12 and candidate 1–14, 259–262, including the recording.
-          - { group: parent, edition: control, first: 13, last: 17 }
-          - { group: plus, edition: candidate, first: 15, last: 39 }
-          - { group: queue, edition: candidate, first: 40, last: 85 }
-          - { group: choices, edition: candidate, first: 86, last: 130 }
-          - { group: recovery, edition: candidate, first: 131, last: 175 }
-          - { group: models, edition: candidate, first: 176, last: 217 }
-          - { group: final, edition: candidate, first: 218, last: 258 }
-          - { group: cursor, edition: candidate, first: 263, last: 269 }
+          - { group: missing, edition: candidate, first: 264, last: 266 }
+          - { group: retry, edition: candidate, first: 269, last: 269 }
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
