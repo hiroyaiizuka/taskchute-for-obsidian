@@ -18,7 +18,7 @@ import { closeChatRun } from "@/features/goal/closeChatRun"
 import { resumeChatTask } from "@/features/goal/resumeSessionTask"
 import { openCreateProject } from "@/features/project/createProjectFromDialog"
 import { openProjectInstructionsEditor, projectDisplayName } from "@/features/project/instructions/openProjectInstructionsEditor"
-import { listOpenProjects } from "@/features/project/openProjects"
+import { listOpenProjects, watchPinnedProjects } from "@/features/project/openProjects"
 import { chatScreenChanged } from "@/features/ai-task/chat/chatScreen"
 import { chatThreadStoreOf } from "@/features/ai-task/chat/ChatThreadStore"
 import { SharedChatStore } from "@/features/ai-task/chat/SharedChatStore"
@@ -243,6 +243,7 @@ export async function bootstrapPlugin(
     (leaf) => new ProjectBoardView(leaf, plugin),
   )
 
+  watchPinnedProjects(plugin)
   plugin.registerView(
     VIEW_TYPE_PROJECT,
     (leaf) => new ProjectView(leaf, plugin),
@@ -312,6 +313,7 @@ export async function bootstrapPlugin(
       // Also while AI is off: the chats are there again once it is on.
       const threads = plugin.aiTaskManager?.getChatThreads() ?? chatThreadStoreOf(plugin.app)
       threads.rename(oldPath, file.path)
+      ChatView.renameRightTabs(plugin.app, oldPath, file.path)
       sharedChats.rename(oldPath, file.path).catch((error: unknown) => console.error("[AiTask] Could not follow a rename in the chats", error))
       chatScreenChanged(plugin.app)
     }),

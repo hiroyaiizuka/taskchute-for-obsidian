@@ -26,6 +26,21 @@ export interface Bot {
 /** needs_you → in_progress (answered) → done (the Bot took it), or canceled. */
 export type BotItemStatus = 'needs_you' | 'in_progress' | 'done' | 'canceled'
 
+export type BotAnswerVia = 'ui' | 'cli'
+
+/** One user answer on an item card and the Bot's reply paired to that specific answer. */
+export interface BotItemExchange {
+  id: string
+  answer: string
+  answeredAt: string
+  answeredVia: BotAnswerVia | null
+  /** Older completed notes have no recorded reply and must not be sent again. */
+  pending: boolean
+  reply: string | null
+  repliedAt: string | null
+  movedTo: string | null
+}
+
 /** A question of a Bot: a note in `TaskChute/AI/Items`, shared by every Bot. */
 export interface BotItem {
   itemId: string
@@ -39,7 +54,9 @@ export interface BotItem {
   options: readonly string[]
   answer: string | null
   answeredAt: string | null
-  answeredVia: 'ui' | 'cli' | null
+  answeredVia: BotAnswerVia | null
+  /** Exchanges recorded on this item note itself; never inferred from `runs/*.md`. */
+  exchanges: readonly BotItemExchange[]
   /** Why it is asked; the note's text. */
   reason: string
   /** When its note was last written. */
