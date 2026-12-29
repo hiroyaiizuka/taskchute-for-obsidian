@@ -1702,6 +1702,31 @@ export class ChatView extends ItemView {
     this.isFollowing = false
   }
 
+  /** A send can still be looking up its task after the whole pane closed. */
+  static resumingAfterClose(app: App, manager: AiTaskManager) {
+    return [...(closedTabs.get(app) ?? [])]
+      .filter((tab) => !tab.isEnded && tab.resuming?.manager === manager)
+      .map((tab) => ({
+        host: tab.host, sessionId: tab.sessionId ?? tab.conversation?.sessionId, record: tab.record,
+        show: async () => {
+          const view = await showAiChats(app)
+          if (tab.item) await view?.openPast(tab.item)
+          else if (tab.runId) view?.openRun(tab.runId)
+        },
+      }))
+  }
+
+  /** Open conversations only. A hidden tab keeps its draft outside the composer. */
+  openChatTabs() {
+    return this.paneTabs.filter((tab): tab is PaneChat => tab.kind === 'chat').map((tab) => ({
+      host: tab.host, sessionId: tab.sessionId ?? tab.conversation?.sessionId, record: tab.record,
+      conversation: tab.conversation, resuming: !!tab.resuming,
+      draft: tab === this.chatTab ? this.screen?.composer.draft : tab.draft,
+      show: () => this.openPaneTab(tab.id),
+      close: () => this.dropTab(tab),
+    }))
+  }
+
   /** `reread` when a chat ended, whose row comes from the agent's own files then. */
   private scheduleList(reread: boolean): void {
     this.rereads ||= reread

@@ -28,7 +28,8 @@
  */
 
 import { advanceCodexModes, codexReplayPrefix, requestCodexRedraw } from './CodexTerminalReplay'
-import { TFile, type EventRef, type Vault } from 'obsidian'
+import { TFile, type App, type EventRef, type Vault } from 'obsidian'
+import { allowPlayWithPastChats } from '../ui/chat/showAiChat'
 import { stableTimeoutSource } from '@/utils/stableTimer'
 import { joinVaultPath } from '@/utils/vaultPath'
 import type {
@@ -524,7 +525,10 @@ interface InitialPick {
 export type AiPreparedRunStartOptions = Omit<
   AiRunStartOptions,
   'mode' | 'allowSkipPermissions'
->
+> & {
+  /** The original timer kept running while Obsidian was closed. */
+  recoveringTimer?: boolean
+}
 
 /**
  * Fully validated, immutable input produced before TaskChute changes a task
@@ -643,6 +647,7 @@ interface InternalRun {
   handle: AiRunProcessHandle | null
   /** The conversation of a chat run; also of one that is over, for reading it. */
   chat?: ChatConversation
+  resumedChat?: boolean
   /** Set alongside handle for terminal runs; carries the write() capability */
   terminalHandle: TerminalRunHandle | null
   /**
@@ -1073,9 +1078,11 @@ export class AiTaskManager {
   async prepareRun(
     file: TFile,
     options?: Pick<AiRunStartOptions, 'mode' | 'allowSkipPermissions'>,
+    replacing?: AiRunRecord,
   ): Promise<PreparedAiRun> {
     this.throwIfDisposed()
-    this.assertCanStart({ taskPath: file.path, taskId: this.readTaskId(file) })
+    // Only read-only preparation may overlap the exact run ▶ is about to end.
+    this.assertCanStart({ taskPath: file.path, taskId: this.readTaskId(file) }, undefined, replacing)
     return this.prepareRunCore(
       file,
       options?.mode,
@@ -1294,8 +1301,10 @@ export class AiTaskManager {
   private assertCanStart(
     owner: TaskRunOwner,
     reservation?: AiTaskStartReservation,
+    replacing?: AiRunRecord,
   ): void {
     const { taskPath } = owner
+    const active = this.getActiveRunForTask(taskPath)
     const currentReservation = this.preparedStartReservations.get(taskPath)
     if (
       this.pendingStarts.has(taskPath) ||
@@ -1310,7 +1319,7 @@ export class AiTaskManager {
           currentReservation !== reservation
         )
       ) ||
-      this.getActiveRunForTask(taskPath)
+      (active && active !== replacing)
     ) {
       throw new AiRunAlreadyActiveError(taskPath)
     }
@@ -1563,6 +1572,7 @@ export class AiTaskManager {
           args: extraArgs,
           prompt,
           sessionId: prepared.resumeSessionId,
+          recoveringTimer: options?.recoveringTimer,
         })
       } else if (terminal) {
         const cliExitFile = record.endsWithProcess ? this.createCliExitFile(record.id) : undefined
@@ -1652,7 +1662,7 @@ export class AiTaskManager {
   /** Opens the conversation of a run. It goes on until the run is stopped. */
   private startChat(
     internal: InternalRun,
-    options: { host: AiTaskHost; args: readonly string[]; prompt: string; sessionId?: string; withInstructions?: boolean },
+    options: { host: AiTaskHost; args: readonly string[]; prompt: string; sessionId?: string; withInstructions?: boolean; recoveringTimer?: boolean },
   ): void {
     const { chat } = this.deps
     if (!chat) throw new Error('Chats are not available')
@@ -1679,6 +1689,7 @@ export class AiTaskManager {
     })
     if (sessionId !== undefined) internal.record.sessionId = sessionId
     internal.chat = conversation
+    internal.resumedChat = sessionId !== undefined && !options.recoveringTimer
     internal.handle = runHandle(conversation, (outcome) => this.handleExit(internal, outcome))
     // Whoever lists the runs hears when one starts or stops waiting for the user.
     let shown = ''
@@ -1735,6 +1746,18 @@ export class AiTaskManager {
 
   getChatThreads(): ChatThreadStore | undefined {
     return this.deps.chatThreads
+  }
+
+  /** A history send can start a timed run, or continue on its own after ■ released the run. */
+  isResumedChat(runId: string): boolean {
+    return this.runs.get(runId)?.resumedChat === true
+  }
+
+  canPlayWithPastChats(app: App, path: string, name: string, options: { close?: boolean; earlier?: string } = {}): boolean {
+    return allowPlayWithPastChats(app, this, name, options, (host, sessionId, record) => {
+      const taskPath = this.deps.chatThreads?.find(host, sessionId)?.task ?? record?.taskPath
+      return !!taskPath && (taskPath === path || this.deps.isOwnedByTaskNote?.({ taskPath, taskId: record?.taskId }, path) === true)
+    })
   }
 
   /** The run that goes on with a chat now, by the chat's id. */
