@@ -155,6 +155,113 @@ function trustedInput(type: 'keydown' | 'pointerdown'): Event {
   return Object.assign(new Event(type, { bubbles: true }), { __trusted: true })
 }
 
+describe('saving without pageshow after beforeunload', () => {
+  const date = '2026-12-28'
+  const log = 'TaskChute/Log'
+  const instance = {
+    instanceId: 'focus',
+    slotKey: '8:00-12:00',
+    originalSlotKey: '8:00-12:00',
+    startTime: new Date(date + 'T09:00:00'),
+    task: { path: 'TaskChute/Tasks/Focus.md', name: 'Focus', taskId: 'tc-focus' },
+  } as TaskInstance
+
+  function setup(known = true, folders: Vault = { [log]: 1, 'TaskChute/Logs': 1 }) {
+    const files: Record<string, string> = {}
+    const fixture = makePathService(known ? { folderNames: { log: 'Log' } } : {}, folders, { files })
+    const { plugin } = fixture
+    plugin.app.vault.adapter.write = jest.fn(async (path: string, value: string) => { files[path] = value })
+    const host = plugin as unknown as TaskChutePluginLike
+    const timers = new RunningTasksService(host)
+    const days = () => new DayStatePersistenceService(host)
+    const store = new DayStateStoreService({
+      dayStateService: days(),
+      getCurrentDateString: () => date,
+      parseDateString: key => new Date(key + 'T00:00:00'),
+    })
+    return { ...fixture, files, timers, days, store, host }
+  }
+
+  test('the timer start is readable in the remembered folder', async () => {
+    const { timers, files, saveSettings } = setup()
+    window.dispatchEvent(new Event('beforeunload'))
+    await timers.save([instance], date, 'start')
+    expect((await timers.loadAll()).map(t => t.instanceId)).toEqual(['focus'])
+    expect(Object.keys(files)).toEqual([log + '/running-task.json'])
+    expect(saveSettings).not.toHaveBeenCalled()
+  })
+
+  test('an existing timer can stop and its completion is written to the same inbox', async () => {
+    const { timers, files, host, saveSettings } = setup()
+    await timers.save([instance], date, 'start')
+    const logs = new ExecutionLogService(host)
+    await logs.ensureReconciled()
+    window.dispatchEvent(new Event('beforeunload'))
+    expect(await timers.deleteByInstanceOrPathStrict({ instanceId: instance.instanceId })).toBe(1)
+    expect(await timers.loadAll()).toEqual([])
+    await logs.saveTaskLog({ ...instance, stopTime: new Date(date + 'T09:01:00') }, 60)
+    await logs.ensureReconciled()
+    const delta = Object.keys(files).find(path => path.endsWith('/2026-12.jsonl'))
+    expect(delta).toMatch(/^TaskChute\/Log\/inbox\//)
+    if (!delta) throw new Error('Missing completion log')
+    expect(JSON.parse(files[delta])).toMatchObject({ payload: { instanceId: 'focus', durationSec: 60 } })
+    expect(saveSettings).not.toHaveBeenCalled()
+  })
+
+  test('a day comment survives a fresh read of the remembered folder', async () => {
+    const { store, days, saveSettings } = setup()
+    window.dispatchEvent(new Event('beforeunload'))
+    await store.addCommentTo(date, { text: 'kept' })
+    await store.persist(date)
+    const day = await days().loadDay(new Date(date + 'T00:00:00'))
+    expect(day.comments?.map(c => c.text)).toEqual(['kept'])
+    expect(saveSettings).not.toHaveBeenCalled()
+  })
+
+  test('manual settings still persist the new value and folder exactly once', async () => {
+    const { plugin, saveData, settings } = setup()
+    let stored = ''
+    saveData.mockImplementation(async (value?: unknown) => { stored = JSON.stringify(value) })
+    window.dispatchEvent(new Event('beforeunload'))
+    settings.defaultReminderMinutes = 49
+    await plugin.saveSettings()
+    expect(JSON.parse(stored)).toMatchObject({ defaultReminderMinutes: 49, folderNames: { log: 'Log' } })
+    expect(saveData).toHaveBeenCalledTimes(1)
+  })
+
+  test.each(['unselected', 'unverified', 'no folder', 'disposed'])(
+    'does not guess or prompt while leaving with %s', async reason => {
+      const folders: Vault = reason === 'no folder' ? {} : { [log]: reason === 'unverified' ? 0 : 1, 'TaskChute/Logs': 1 }
+      const { pm, timers, files, plugin, store, saveSettings } = setup(
+        reason === 'unverified' || reason === 'disposed', folders,
+      )
+      const list = jest.fn(async () => { throw Object.assign(new Error('I/O'), { code: 'EIO' }) })
+      plugin.app.vault.adapter.list = list
+      if (reason === 'unverified') expect(await pm.verifyGroupFolderPath('log')).toBeNull()
+      window.dispatchEvent(new Event('beforeunload'))
+      if (reason === 'disposed') pm.dispose()
+      await expect(timers.save([instance], date, 'start')).rejects.toBeInstanceOf(AmbiguousFolderError)
+      await expect(timers.deleteByInstanceOrPathStrict({ instanceId: 'prev' })).rejects.toBeInstanceOf(AmbiguousFolderError)
+      await store.addCommentTo(date, { text: 'held' })
+      await expect(store.persist(date)).rejects.toBeInstanceOf(AmbiguousFolderError)
+      expect(files).toEqual({})
+      expect(list).toHaveBeenCalledTimes(reason === 'unverified' ? 1 : 0)
+      expect(saveSettings).not.toHaveBeenCalled()
+    },
+  )
+
+  test('uses a newly verified name without restarting automatic saves', async () => {
+    const { pm, timers, saveSettings } = setup(false, { [log]: 1 })
+    expect(await pm.verifyGroupFolderPath('log')).toBe(log)
+    window.dispatchEvent(new Event('beforeunload'))
+    await timers.save([instance], date, 'start')
+    expect((await timers.loadAll()).map(t => t.instanceId)).toEqual(['focus'])
+    expect(await pm.verifyGroupFolderPath('log')).toBeNull()
+    await pm.flushRememberedFolderNames()
+    expect(saveSettings).not.toHaveBeenCalled()
+  })
+})
+
 describe('checking folder contents before choosing a log destination', () => {
   const singular = 'TaskChute/Log'
   const plural = 'TaskChute/Logs'

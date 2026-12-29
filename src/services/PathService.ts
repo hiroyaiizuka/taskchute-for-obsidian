@@ -386,13 +386,21 @@ export class PathService {
   /**
    * Resolves the folder for `kind`, asking the user to choose when both
    * spellings hold files and neither is saved yet. Returns null when the
-   * layout is not ready yet, the window is leaving, or the user cancels.
+   * folder is still undecided and we cannot ask, or the user cancels.
    */
   async resolveGroupFolderPath(
     kind: FolderKind,
     beforeSave?: (chosenPath: string) => (() => void) | void,
   ): Promise<string | null> {
     const { group, singular, plural, singularPath, pluralPath, remembered } = this.inspectGroupFolder(kind);
+    if (this.disposed) return null;
+    if (this.leaving) {
+      // A cancelled close may never emit pageshow. Keep using an established
+      // folder without resuming discovery, prompting or saving folder names.
+      if (remembered !== singular && remembered !== plural) return null;
+      const path = this.join(group, remembered);
+      return this.peekGroupFolderPath(kind) === path ? path : null;
+    }
     if (this.plugin.app?.workspace?.layoutReady === false) {
       if (remembered === singular || remembered === plural) {
         return this.join(group, remembered);
@@ -400,7 +408,6 @@ export class PathService {
       return null;
     }
 
-    if (!this.canVerify()) return null;
     const decided = this.peekGroupFolderPath(kind);
     if (decided !== null) return decided;
     if (!this.hasConflictingFolders(kind)) {
