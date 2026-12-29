@@ -566,6 +566,10 @@ export class ChatView extends ItemView {
   // Only a person selecting the displayed row may acquire a grant.
   private selectDraft(tab: PaneChat, record: AiRunRecord): boolean {
     const manager = this.manager
+    // A chat that began in this tab is put down once its AI has named it.
+    const thread = manager?.getChatThreads()?.find(tab.host, tab.sessionId)
+    if (thread && tab.origin && !('id' in tab.origin) && !thread.goal && thread.project === tab.origin.project &&
+        thread.task === tab.origin.task && thread.bot === tab.origin.bot) tab.origin = thread
     if (!manager?.draftGrant || !this.surface || !record.sessionId || this.currentDraftTab() !== tab ||
         manager.getRun(record.id) !== record || tab.record !== record || tab.runId !== record.id ||
         tab.host !== record.host || tab.sessionId !== record.sessionId ||
@@ -3212,7 +3216,8 @@ export class ChatView extends ItemView {
     held?: ChatConversation['queue'][number]): Promise<void> {
     const manager = this.manager
     const session = chat.sessionId
-    const current = () => !!manager && this.manager === manager && this.currentDraftTab() === tab &&
+    const current = () => !!manager && this.manager === manager &&
+      (this.currentDraftTab() === tab || (!!tab.origin?.bot && this.chatTab === tab && this.contentEl.hasClass('is-chat'))) &&
       tab.record === run && tab.runId === run.id && tab.host === chat.host && tab.conversation === chat &&
       this.conversation === chat && manager.getConversation(run.id) === chat && manager.getRun(run.id) === run &&
       run.status === 'running' && !!session && chat.sessionId === session && run.sessionId === session &&
@@ -3222,10 +3227,16 @@ export class ChatView extends ItemView {
     // The selected row leaves the queue during handoff. Keep validating the selection, not the old DOM.
     const moved = chat.transferredFrom(delivery)
     if (held && !moved) return
-    if (moved && !this.selectedGrant?.() && !this.selectDraft(tab, run)) return notifyNoGrant()
-    const grant = this.selectedGrant
-    const owns = () => current() && (!moved || (this.selectedGrant === grant && grant?.() === true))
-    const prepared = moved ? manager.prepareTransferredResend(chat, delivery, owns) : null
+    let owns = current
+    let prepared = moved ? manager.prepareTransferredResend(chat, delivery, owns) : null
+    if (prepared !== null) {
+      // A copy of it is on this device: only the tab that was chosen for that may use it.
+      prepared?.cancel()
+      if (!this.selectedGrant?.() && !this.selectDraft(tab, run)) return notifyNoGrant()
+      const grant = this.selectedGrant
+      owns = () => current() && this.selectedGrant === grant && grant?.() === true
+      prepared = manager.prepareTransferredResend(chat, delivery, owns)
+    }
     if (prepared === null && held) return chat.sendNow(held.id)
     const choice = prepared === null ? chat.prepareResend(delivery, chat, owns) : prepared
     if (!choice || (held ? !choice.send || choice.confirmDuplicate || choice.warning :

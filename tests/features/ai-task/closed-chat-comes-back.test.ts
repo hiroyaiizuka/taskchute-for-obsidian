@@ -218,6 +218,34 @@ describe.each(Object.keys(chats).filter((chat) => !chats[chat].ofBot))('%s', (ch
   })
 })
 
+describe.each(Object.keys(chats))('%s that was stopped and is gone on with', (chat) => {
+  async function goOn(): Promise<void> {
+    await start(chat)
+    await say('sent')
+    await say('waits')
+    w.manager!.stopRun(w.manager!.getRuns().find(({ status }) => status === 'running')!.id)
+    await w.pass(500)
+    await say('more')
+    ACTIONS.reply(w)
+    await w.pass(500)
+  }
+  const row = (text: string) => all('.ai-chat__queued').find((each) => each.querySelector('.ai-chat__queued-text')?.textContent === text)
+
+  test('what waited goes out once, when the person sends it', async () => {
+    await goOn()
+    const before = sent()
+    expect(before.filter((text) => /^(sent|waits|more)$/.test(text))).toEqual(['sent', 'more'])
+    expect(waiting()).toContain('Not sent: waits')
+    await press(button('Send now', row('waits')), 'Send now')
+    expect(sent()).toEqual([...before, 'waits'])
+    ACTIONS.reply(w)
+    await w.pass(500)
+    expect(waiting()).not.toContain('Not sent: waits')
+    expect(sent()).toEqual([...before, 'waits'])
+    expect(all('.ai-chat__user-text').filter(({ textContent }) => textContent === 'waits')).toHaveLength(1)
+  })
+})
+
 type Threads = { threads: { id: string; sessionId: string; project?: string; bot?: string }[] }
 const changes: Record<string, (threads: Threads, of: () => Threads['threads'][number]) => void> = {
   'the chat is of another project': (_, of) => { of().project = 'Projects/Other.md' },

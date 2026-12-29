@@ -698,19 +698,21 @@ export class ChatConversation {
   takeQueue(from: ChatConversation): void {
     if (from === this || from.queue_.length === 0) return
     const sameSession = this.sessionId_ !== undefined && from.sessionId === this.sessionId_ && from.host === this.host
-    if (sameSession && from.ended && this.sessionId_ && from.deps.cwd === this.deps.cwd) {
+    // One that its AI never named has no other owner.
+    const isUnnamed = from.sessionId === undefined && from.host === this.host
+    if (isUnnamed || (sameSession && from.ended && from.deps.cwd === this.deps.cwd)) {
       for (const draft of from.queue_) {
         const entry = from.entry(draft)
         if (!entry) continue
         // Move the message, never a choice made against the previous owner.
         from.messages.delete(entry.view.message)
         this.messages.set(entry.view.message, {
-          draft: entry.draft, view: Object.freeze({ ...entry.view }), origin: entry.origin ?? from,
+          draft: entry.draft, view: Object.freeze({ ...entry.view }), origin: isUnnamed ? undefined : entry.origin ?? from,
         })
       }
     }
     const taken = from.queue_.map((draft) => ({
-      ...draft, id: this.nextDraftId++, isHeld: true,
+      ...draft, id: this.nextDraftId++, isHeld: true, stopped: isUnnamed ? undefined : draft.stopped,
       shown: sameSession ? draft.shown : undefined, transferred: sameSession ? draft.shown : undefined,
     }))
     this.queue_ = [...taken, ...this.queue_]
