@@ -1,4 +1,3 @@
-import { ChatDraftStore } from '@/features/ai-task/chat/ChatDraftStore'
 import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { AgentSessionHistory } from '@/features/ai-task/sessions/AgentSessionHistory'
 import { SessionArchiveStore } from '@/features/ai-task/sessions/SessionArchiveStore'
@@ -279,16 +278,11 @@ test('a stale pane, a replaced tab, a newer revision or a failed write never gra
 })
 
 const draftKey = 'taskchute-plus.ai-chat-drafts.v1'
-const slot = (id:string) => JSON.stringify([null,null,null,host,id])
 
 test('a separate ordinary draft stays untouched and bars the recovery editor', async () => {
   const x = await editor(false,false)
-  const store = new ChatDraftStore(x.app, undefined, x.manager)
-  const normal = store.open(x.tab,x.surface.select(x.tab,x.record))
-  if (normal.status !== 'ok') throw Error('no regular editor')
-  expect(normal.save('separate').status).toBe('ok')
-  const saved = x.storage.loadLocalStorage(draftKey)
-  expect(saved).toEqual({[slot(host + ':' + sid)]:'separate'})
+  const saved = {[host + ':' + sid]:'separate'}
+  x.storage.saveLocalStorage(draftKey,saved)
   expect(x.surface.select(x.tab,x.record)).toBeDefined()
   expect(await x.open()).toBeUndefined()
   expect(x.storage.loadLocalStorage(draftKey)).toEqual(saved)
@@ -297,11 +291,10 @@ test('a separate ordinary draft stays untouched and bars the recovery editor', a
   x.manager.dispose()
 })
 
-test('a matching run draft or unreadable store blocks, a different chat does not', async () => {
-  for (const key of ['source','target','unreadable','other']) {
+test('a draft of the same chat or an unreadable store blocks, a different chat does not', async () => {
+  for (const key of ['same','unreadable','other']) {
     const x = await editor(true,false)
-    const id = key==='source' ? 'run:'+x.id : key==='target' ? 'run:'+x.record.id : host+':other'
-    const other = key === 'unreadable' ? {bad:true} : {[slot(id)]:'other'}
+    const other = key === 'unreadable' ? ['bad'] : {[host + ':' + (key==='same' ? sid : 'other')]:'other'}
     x.storage.saveLocalStorage(draftKey,other)
     const grant = await x.open()
     if (key==='other') expect(grant?.read()).toBe('half')
@@ -318,7 +311,7 @@ test('a concurrent draft before save or reservation invalidates even a confirmed
     const x = await editor(false,true)
     const grant = (await x.open())!
     expect(grant.read()).toBe('half')
-    const other = {[slot(host + ':' + sid)]:'other'}
+    const other = {[host + ':' + sid]:'other'}
     const arrive = () => x.storage.saveLocalStorage(draftKey,other)
     if (action==='read') arrive()
     else jest.spyOn(x.history,'canResume').mockImplementationOnce(async()=>{arrive();return true})

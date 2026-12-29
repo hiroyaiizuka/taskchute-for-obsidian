@@ -68,8 +68,8 @@ import { getAcpAgent } from '../acp/acpAgents'
 import { AiAskError, answerOf, type AiAskOptions } from '../chat/askOnce'
 import { runHandle, type ChatConversation, type ChatConversationDeps, type ChatDraft } from '../chat/ChatConversation'
 import { PastChats, type PastRecord, type PastSession } from '../chat/PastChats'
-import { continuedDraftVersion, recoveryDraftSlotsEmpty } from '../chat/ChatDraftStore'
-import { moveOrigin, type ChatOrigin, type ChatThread, type PassedNote, type ChatThreadStore } from '../chat/ChatThreadStore'
+import { readDraft, writeDraft } from '../chat/ChatDraftStore'
+import { moveOrigin, threadKey, type ChatOrigin, type ChatThread, type PassedNote, type ChatThreadStore } from '../chat/ChatThreadStore'
 import type { ChatRecorder } from '../chat/chatRecorder'
 import { ChatOutputTurns, bound, identified, learningClaims } from '../chat/ChatLearner'
 import { chatName } from '../chat/chatName'
@@ -1961,20 +1961,6 @@ export class AiTaskManager {
       const owner: Owner = { runId: key, tabId: key, host, sessionId, project: thread.project,
         bot: thread.bot, surface: thread.bot ? 'bot' : 'right', taskPath: thread.task,
         taskId: record.taskId ?? old?.taskId }
-      // A restored continuation can edit its existing thread draft, never resume an agent.
-      const restoredDraft = () => {
-        if (!run.exited || record.status !== 'interrupted' || !right() || !view.host ||
-            tabId !== record.id || record.taskPath !== '' || record.taskId || record.origin ||
-            !record.cwd || record.cwd !== this.getVaultBasePath() || thread.task || thread.goal || thread.bot ||
-            !old || old.tabId !== key || old.surface !== 'right' || old.host !== host ||
-            old.sessionId !== sessionId || old.project !== thread.project || old.taskPath || old.taskId || old.bot ||
-            this.restoredThreads.get(run) !== thread) return false
-        const saved = new AiRunSessionStateStore(view.host.app).load().filter(({ record: r }) =>
-          r.mode === 'chat' && r.host === host && r.sessionId === sessionId)
-        return saved.length === 1 && saved[0].record.id === record.id && saved[0].record.cwd === record.cwd &&
-          saved[0].record.events.some(e => e.kind === 'init' && e.sessionId === sessionId) &&
-          !saved[0].record.events.some(e => e.kind === 'init' && e.sessionId !== sessionId)
-      }
       const valid = () => {
         const live = this.liveRunOf(key)
         const latest = this.deps.sessionState?.readClosed?.()
@@ -1994,19 +1980,13 @@ export class AiTaskManager {
           (!record.origin || (record.origin.bot === owner.bot && (run.resumedChat ||
             (record.origin.task === owner.taskPath && record.origin.project === owner.project)))) &&
           (!owner.taskPath || !!owner.taskId) &&
-          (key === record.id || run.resumedChat === true ||
-            (restoredDraft() && latest.some(r => JSON.stringify(r) === JSON.stringify(entry)))) &&
+          (key === record.id || run.resumedChat === true) &&
           (run.exited ? record.status === 'interrupted' && !live && chat.phase.kind === 'ended' :
             record.status === 'running' && live === record && chat.phase.kind !== 'ended') &&
           this.deps.sessionState?.matchesRun?.(record) === true
       }
       if (!valid()) return
-      const restored = key !== record.id && !run.resumedChat
-      const source = this.sources.get(key)
-      const moved = run.resumedChat && this.resumedOrigins.get(chat)?.thread === thread &&
-        source?.thread === thread && chat.deliveries.some(row => chat.transferredFrom(row) === source.chat)
-      const generation = restored || moved ? continuedDraftVersion(thread, record.id, restored ? view.host?.app : undefined) : {}
-      if (!generation) return
+      const generation = {}
       release()
       const grant = Object.freeze({})
       const revoke = () => {
@@ -2204,7 +2184,10 @@ export class AiTaskManager {
               const id = boundDelivery(chat, draft)?.id
               if (!id || !stage(draft, id)) return
             }
-            hold(waiting, t.draft.text || undefined)
+            if (hold(waiting, t.draft.text || undefined) !== 'saved' || !view.host) return
+            // The copy has the text now. In its box too, it would keep the copy from being opened.
+            const saved = readDraft(view.host.app, 'run:' + record.id)
+            if (saved.text) writeDraft(view.host.app, { ...saved, text: '' }, saved)
           })
         }
         return ticket
@@ -2460,7 +2443,7 @@ export class AiTaskManager {
             this.selected.get(runId) === active && active.valid() && owns() && run.chat === target &&
             this.getVaultBasePath() === folder && run.cwd === cwd && record.cwd === cwd && target['deps'].cwd === cwd &&
             target['client']?.currentSessionId === saved.owner.sessionId && !this.pendingClose.has(runId) &&
-            !this.receiptCleanup.has(runId) && recoveryDraftSlotsEmpty(storage, thread, record.id)
+            !this.receiptCleanup.has(runId) && !readDraft(storage, threadKey(thread.host, thread.sessionId)).text
         } catch { cancel() }
         return valid
       }
@@ -2518,7 +2501,6 @@ export class AiTaskManager {
   }
 
   private static readonly busyThreads = new Map<string, Set<ChatConversation>>()
-  private readonly restoredThreads = new WeakMap<InternalRun, ChatThread>()
   private readonly resumedOrigins = new WeakMap<ChatConversation, {
     thread: ChatThread; owner: Owner; retry?: { input: Owner; showing(): boolean }
   }>()
@@ -4426,8 +4408,21 @@ export class AiTaskManager {
       const { chat, record } = run
       this.capture(run, 'closed')
       chat?.end()
-      if (chat && !this.closedRuns.has(record.id)) record.undelivered = chat.keepQueued()
+      if (chat && !this.closedRuns.has(record.id)) this.keepQueued(chat, record)
     }
+  }
+
+  /** What still waits goes back to the box when the chat goes on, unless the copy of an earlier run has it. */
+  private keepQueued(chat: ChatConversation, record: AiRunRecord): void {
+    const thread = this.deps.chatThreads?.find(record.host, record.sessionId)
+    try {
+      const rows = thread && thread.id !== record.id ? this.chatRecovery(thread.id)?.rows : undefined
+      for (const draft of rows ? chat.queue : []) {
+        const delivery = bound(chat, draft)
+        if (delivery && chat.transferredFrom(delivery) && rows?.some(({ id }) => id === delivery.id)) chat.unqueue(draft.id)
+      }
+    } catch { /* Unreadable: rather twice than not at all. */ }
+    record.undelivered = chat.keepQueued()
   }
 
   /** Stop every active run. Idempotent; see disposeAndWait for app quit. */
@@ -4435,7 +4430,7 @@ export class AiTaskManager {
     for (const run of this.runs.values()) this.capture(run, 'closed')
     for (const conversation of [...this.asking]) conversation.end()
     if (this.disposed) return
-    for (const { chat, record } of this.runs.values()) if (chat && !this.closedRuns.has(record.id)) record.undelivered = chat.keepQueued()
+    for (const { chat, record } of this.runs.values()) if (chat && !this.closedRuns.has(record.id)) this.keepQueued(chat, record)
     this.disposed = true
     this.ledger?.switchOff()
     const unstarted = [...this.runs.values()].filter((internal) => internal.relaunching && !internal.exited)
@@ -5453,7 +5448,6 @@ export class AiTaskManager {
       if (snapshot.receiptOwner) this.owners.set(internal, snapshot.receiptOwner)
       if (record.mode === 'chat' && record.status === 'interrupted' && record.sessionId) {
         const thread = this.deps.chatThreads?.find(record.host, record.sessionId)
-        if (thread && !record.taskPath && thread.id !== record.id) this.restoredThreads.set(internal, thread)
         if (thread?.id === record.id && snapshots.filter(s => s.record.id === record.id).length === 1) {
           this.rememberRecoveryFolder(thread, record)
         }

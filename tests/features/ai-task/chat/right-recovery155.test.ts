@@ -290,7 +290,7 @@ test.each(['reread', 'conflict', 'failed reservation', 'other draft', 'other inp
   await box('half')
   await close(id)
   const other = 'taskchute-plus.ai-chat-drafts.v1'
-  const before = { [JSON.stringify([null, null, null, 'claude', 'claude:right1'])]: 'separate' }
+  const before = { 'claude:right1': 'separate' }
   if (mode === 'other draft') w['storage'].set(other, before)
   await again()
   await open(id)

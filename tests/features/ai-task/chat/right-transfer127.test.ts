@@ -335,101 +335,26 @@ test('the attached draft and new writing on the continuation survive separately'
   expect(sent()).toEqual(['first', 'two', 'waits'])
 })
 
-test('automatic display cannot acquire the interrupted continuation draft', async () => {
-  const { continued, sent } = await continuedDraft()
-  pane().view.openRun(continued)
-  await wait()
-  expect(pane().input?.value).toBe('')
-  await type(pane(), 'not selected')
-  expect(drafts()).toEqual(['half'])
-  await type(pane(), '')
-  await open(continued)
-  expect(pane().input?.value).toBe('half')
-  expect(sent()).toEqual(['first', 'two', 'waits'])
-})
-
-test('an expired selection cannot save, erase or submit a restored draft', async () => {
-  const { continued, sent, saved } = await continuedDraft()
-  await open(continued)
-  expect(pane().input?.value).toBe('half')
-  const original = saved()
-  const next = { ...original, revision: original.revision + 1, draft: 'newer' }
-  expect(w.manager!['deps'].sessionState!.writeClosed!(next)).toBe('saved')
-  await type(pane(), '')
-  await type(pane(), 'expired', true)
-  expect(drafts()).toEqual(['half'])
-  expect(saved()).toEqual(next)
-  expect(sent()).toEqual(['first', 'two', 'waits'])
-})
-
-test('a same-name replacement of the thread cannot read the continuation draft', async () => {
-  const { continued, sent } = await continuedDraft()
-  const threads = w.manager!.getChatThreads()!
-  const current = threads.find('claude', 'right1')!
-  const clone = { ...current }
-  const find = threads.find.bind(threads)
-  jest.spyOn(threads, 'find').mockImplementation((host, session) => {
-    const existing = find(host, session)
-    return existing === current ? clone : existing
-  })
-  await open(continued)
-  expect(pane().input?.value).toBe('')
-  await type(pane(), 'replacement')
-  expect(drafts()).toEqual(['half'])
-  expect(sent()).toEqual(['first', 'two', 'waits'])
-})
-
-test('a failed edit keeps the text in place until close can save it', async () => {
-  const { id, saved, continued, sent } = await continuedDraft()
-  await open(continued)
-  const store = w['storage']
-  const write = store.set.bind(store)
-  const writes = jest.spyOn(store, 'set').mockImplementation((name, value) => {
-    if (name === 'taskchute-plus.ai-chat-drafts.v1') throw new Error('write')
-    return write(name, value)
-  })
-  await type(pane(), 'new half')
-  single(pane().tabs.filter(t => t.id === continued)).close!.click()
-  await wait()
-  expect(pane().input?.value).toBe('new half')
-  expect(drafts()).toEqual(['half'])
-  writes.mockRestore()
-  await open(id)
-  expect(drafts()).toEqual(['new half'])
-  expect(saved().draft).toBe('earlier')
-  expect(sent()).toEqual(['first', 'two', 'waits'])
-})
-
-test('another pane cannot read or overwrite the selected interrupted draft', async () => {
+test('another pane that writes in the same chat leaves the box of the first as it is, and the copy', async () => {
   const { continued, saved, sent } = await continuedDraft()
   await open(continued)
-  const selected = pane()
-  expect(selected.input?.value).toBe('half')
+  const first = pane()
+  expect(first.input?.value).toBe('half')
   w.openPane()
   await wait()
   await open(continued)
-  expect(pane().input?.value).toBe('')
+  expect(pane().input?.value).toBe('half')
   await type(pane(), 'second pane')
-  await type(pane(), '')
-  expect(drafts()).toEqual(['half'])
-  expect(selected.input?.value).toBe('half')
+  expect(first.input?.value).toBe('half')
+  expect(drafts()).toEqual(['second pane'])
+  await type(first, 'first pane')
+  expect(pane().input?.value).toBe('second pane')
+  expect(drafts()).toEqual(['first pane'])
   expect(saved().draft).toBe('earlier')
   expect(sent()).toEqual(['first', 'two', 'waits'])
 })
 
-test('a different persisted run for the same session cannot expose the draft', async () => {
-  const { continued, sent } = await continuedDraft()
-  const state = w['storage'].get('taskchute-plus.ai-run-session-state.v1') as { runs: { record: { id: string } }[] }
-  const persisted = single(state.runs.filter(r => r.record.id === continued))
-  persisted.record.id += '-other'
-  await open(continued)
-  expect(pane().input?.value).toBe('')
-  await type(pane(), 'different run')
-  expect(drafts()).toEqual(['half'])
-  expect(sent()).toEqual(['first', 'two', 'waits'])
-})
-
-test('a changed owner revision during resume cancels submission from the old editor', async () => {
+test('a copy that changes while the chat starts again is left alone, and what was written is sent once', async () => {
   const { continued, sent, saved } = await continuedDraft()
   await open(continued)
   expect(pane().input?.value).toBe('half')
@@ -437,6 +362,7 @@ test('a changed owner revision during resume cancels submission from the old edi
   w.holding = 'disk'
   expect(ACTIONS.send(w, pane())).toEqual({ sent: true })
   await wait()
+  expect(drafts()).toEqual(['half'])
   const pending = single(w.waits.filter(item => item.what === 'task start'))
   const next = { ...original, revision: original.revision + 1, draft: 'newer' }
   expect(w.manager!['deps'].sessionState!.writeClosed!(next)).toBe('saved')
@@ -444,8 +370,8 @@ test('a changed owner revision during resume cancels submission from the old edi
   pending.answer(true)
   await wait()
   expect(saved()).toEqual(next)
-  expect(drafts()).toEqual(['half'])
-  expect(sent()).toEqual(['first', 'two', 'waits'])
+  expect(drafts()).toEqual([])
+  expect(sent()).toEqual(['first', 'two', 'waits', 'half'])
 })
 
 test('an authorized editor may continue the interrupted chat with a new message', async () => {

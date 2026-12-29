@@ -4,7 +4,7 @@ import { VIEW_TYPE_AI_CHAT, type TaskChuteSettings } from '@/types'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import { chatActivity } from '@/features/ai-task/chat/chatActivity'
 import { joinDrafts, type ChatConversation, type ChatDraft } from '@/features/ai-task/chat/ChatConversation'
-import { ChatDraftStore, type DraftResult, type DraftTab } from '@/features/ai-task/chat/ChatDraftStore'
+import { readDraft, writeDraft, type SavedDraft } from '@/features/ai-task/chat/ChatDraftStore'
 import { bound } from '@/features/ai-task/chat/ChatLearner'
 import { chatName } from '@/features/ai-task/chat/chatName'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
@@ -231,6 +231,8 @@ interface PaneChat {
   item?: AgentSessionListItem
   /** What was being written when another tab was opened. */
   draft?: ChatDraft
+  /** Its text as this tab last read or wrote it on the device; absent until then. */
+  saved?: SavedDraft
   /** The message a past chat is being started again with, and by whom. */
   resuming?: { draft: ChatDraft; manager: AiTaskManager }
   /** × was pressed meanwhile: it is ended once it has started, as its timer is that run's by then. */
@@ -307,9 +309,7 @@ export class ChatView extends ItemView {
   private copyScreen?: HTMLElement
   private readonly copyTargets = new WeakMap<PaneChat, { thread: object; path: string; cwd: string }>()
   private surface?: DraftSurface
-  private editing?: { save(): boolean; detach(): void; restored: boolean }
   private selectedGrant?: () => boolean
-  private readonly interruptedDrafts = new WeakSet<AiRunRecord>()
   private stopWatchingCopy?: () => void
   private unwatchManager: (() => void) | null = null
   private unwatchConversation: (() => void) | null = null
@@ -397,7 +397,7 @@ export class ChatView extends ItemView {
       const origin = this.chatTab?.origin
       if (origin && [origin.task, origin.project].includes(path)) {
         this.cancelResend?.()
-        this.releaseDraft(true)
+        this.releaseDraft()
       }
     }
     const removed = this.host.app.vault?.on?.('delete', file => invalidate(file.path))
@@ -515,7 +515,7 @@ export class ChatView extends ItemView {
     window.clearTimeout(this.drawTimer)
     window.clearTimeout(this.listTimer)
     this.rememberRightTabs()
-    this.releaseDraft(true)
+    this.releaseDraft()
     this.surface?.dispose()
     this.surface = undefined
     openViews.delete(this)
@@ -551,24 +551,19 @@ export class ChatView extends ItemView {
         !tab.unsaved) return tab
   }
 
-  private releaseDraft(force = false): boolean {
-    const saved = this.editing?.save() ?? true
-    if (!saved && !force) return false
+  private releaseDraft(): void {
     this.chatTab?.initialQueue?.ticket.cancel()
     if (this.chatTab) {
       this.chatTab.initialQueue = undefined
       this.chatTab.initialTab = undefined
     }
     this.cancelCopyEdit?.()
-    this.editing?.detach()
-    this.editing = undefined
     this.selectedGrant = undefined
     this.surface?.release()
-    return true
   }
 
-  // Only a person selecting the displayed row may acquire a grant. Never open a Store while rendering.
-  private selectDraft(tab: PaneChat, record: AiRunRecord, grantOnly = false): boolean {
+  // Only a person selecting the displayed row may acquire a grant.
+  private selectDraft(tab: PaneChat, record: AiRunRecord): boolean {
     const manager = this.manager
     if (!manager?.draftGrant || !this.surface || !record.sessionId || this.currentDraftTab() !== tab ||
         manager.getRun(record.id) !== record || tab.record !== record || tab.runId !== record.id ||
@@ -579,50 +574,55 @@ export class ChatView extends ItemView {
     const generation = grant && manager.draftGrant(tab, grant)
     if (!grant || !generation) {
       this.surface.release()
-      new Notice('This tab cannot edit the saved text. Check the original conversation.')
       return false
     }
-    const valid = () => this.currentDraftTab() === tab && this.manager === manager &&
+    this.selectedGrant = () => this.currentDraftTab() === tab && this.manager === manager &&
       manager.draftGrant?.(tab, grant) === generation
-    this.selectedGrant = valid
-    // Recovery drafts have their own version and editor.
-    const composer = this.screen?.composer
-    if (grantOnly || tab.recovery || !composer) return true
-    const store: { open(tab: DraftTab, grant: object): DraftResult } =
-      new ChatDraftStore(this.host.app, undefined, manager)
-    let edit = store.open(tab, grant)
-    const failed = () => {
-      new Notice('Draft not saved. Copy your text before leaving this pane.')
-      return false
+    return true
+  }
+
+  // --- what is not sent, on this device ---
+
+  private draftSaveFailed = false
+
+  /** Follows the text and the id of the tab; writes only when one of them is another. */
+  private saveDraft(tab: PaneChat): void {
+    if (this.onlyBot || tab.recovery || tab.unsaved || tab.beforeFirst) return
+    const writing = tab === this.chatTab && this.screen ? this.screen.composer.draft : tab.draft
+    // What waits for its AI to start is not with the chat yet.
+    const text = joinDrafts([tab.resuming?.draft, ...(tab.local?.submitted ?? []), writing])?.text ?? ''
+    const next = { id: this.rememberedId(tab), text: text.trim() ? text : '' }
+    const { saved } = tab
+    if (saved ? saved.text === next.text && (!next.text || saved.id === next.id) : !next.text) return
+    this.keepDraftOf(tab, next)
+  }
+
+  private keepDraftOf(tab: PaneChat, next: SavedDraft): void {
+    try {
+      writeDraft(this.host.app, next, tab.saved)
+      tab.saved = next
+      this.draftSaveFailed = false
+    } catch {
+      if (!this.draftSaveFailed) new Notice('Draft not saved. Copy your text before leaving this pane.')
+      this.draftSaveFailed = true
     }
-    if (edit.status !== 'ok' || !valid() ||
-        (edit.text && composer.draft.text && composer.draft.text !== edit.text)) {
-      this.releaseDraft(true)
-      return failed()
+  }
+
+  /** What the device has of a tab that this window has not shown yet. From then on the tab knows best. */
+  private savedDraftOf(tab: PaneChat, id = this.rememberedId(tab)): ChatDraft | undefined {
+    if (this.onlyBot || tab.saved) return undefined
+    try {
+      tab.saved = readDraft(this.host.app, id)
+      return tab.saved.text ? { text: tab.saved.text, attachments: [] } : undefined
+    } catch {
+      return undefined
     }
-    if (edit.text && !composer.draft.text) composer.restore({ text: edit.text, attachments: [] })
-    const save = () => {
-      if (edit.status !== 'ok' || !valid()) return failed()
-      const { text } = composer.draft
-      if ((edit.text ?? '') !== text) {
-        const next = text ? edit.save(text) : edit.clear()
-        if (next.status !== 'ok' || (next.text ?? '') !== text) return failed()
-        edit = next
-      }
-      if (record.status === 'interrupted' && tab.id === record.id &&
-          manager.getChatThreads()?.find(tab.host, tab.sessionId)?.id !== record.id) {
-        if (text) this.interruptedDrafts.add(record)
-        else this.interruptedDrafts.delete(record)
-      }
-      return true
-    }
-    const off = composer.watchDraft(save)
-    this.editing = { save, restored: record.status === 'interrupted', detach: () => {
-      off()
-      // A different view must not inherit text from the previous editor's memory.
-      if (edit.status === 'ok' && edit.text === composer.draft.text) composer.hideDraftText()
-    } }
-    return save()
+  }
+
+  /** The person threw it away, or the copy of the closed chat has it now. */
+  private forgetDraft(tab: PaneChat): void {
+    this.savedDraftOf(tab)
+    if (tab.saved?.text) this.keepDraftOf(tab, { id: tab.saved.id, text: '' })
   }
 
   openRun(runId: string): void {
@@ -738,9 +738,8 @@ export class ChatView extends ItemView {
   }
 
   private toList(): void {
-    const wasEditing = !!this.editing
-    if (!this.releaseDraft()) return
-    if (wasEditing || this.chatTab?.beforeFirst || this.copyScreen) this.leaveChat()
+    this.releaseDraft()
+    if (this.chatTab?.beforeFirst || this.copyScreen) this.leaveChat()
     this.returning = undefined
     this.cancelResend?.()
     if (this.elsewhere) this.leaveChat()
@@ -823,6 +822,7 @@ export class ChatView extends ItemView {
       // A background chat may get its session id just before its live conversation is detached.
       tab.sessionId = tab.conversation?.sessionId ?? tab.sessionId
       if (tab.local) this.rememberChoice(tab, tab.local)
+      this.saveDraft(tab)
       const id = this.rememberedId(tab)
       const chat = tab.conversation
       if (tab.blank && !tab.local && chat && (hasMessages(chat) || chat.undelivered)) tab.blank = undefined
@@ -902,6 +902,9 @@ export class ChatView extends ItemView {
             previous.draft = undefined
             this.closed.delete(previous)
           }
+          // It gets a new id: what was written goes along.
+          const written = fresh ? this.savedDraftOf(tab, id) : undefined
+          tab.draft ??= written
         }
         restored.push(tab)
         if (!active || id === tabs.active) active = tab
@@ -982,8 +985,11 @@ export class ChatView extends ItemView {
       if (tab.recovery) return this.dropTab(tab)
       if (tab.unsaved) return this.showCopy(tab)
       // One that nothing was sent in is there again, with what is being written, for the next new chat.
-      if (this.unsentRuns().some((record) => record.id === tab.runId) && !tab.conversation?.undelivered) this.dropTab(tab)
+      const isUnsent = this.unsentRuns().some((record) => record.id === tab.runId) && !tab.conversation?.undelivered
+      const isDiscarded = isUnsent || (tab.local && !tab.local.submitted.length)
+      if (isUnsent) this.dropTab(tab)
       else await this.closeChat(tab.title, tab.runId, tab)
+      if (isDiscarded && !this.paneTabs.includes(tab)) this.forgetDraft(tab)
       return
     }
     if (this.closing.has(id)) return
@@ -1022,7 +1028,7 @@ export class ChatView extends ItemView {
   private dropTab(tab: PaneChat | TerminalTab): void {
     const at = this.paneTabs.indexOf(tab)
     if (at < 0) return
-    if (tab === this.chatTab) this.releaseDraft(true)
+    if (tab === this.chatTab) this.releaseDraft()
     this.paneTabs.splice(at, 1)
     if (tab.kind === 'terminal') {
       this.terminals.get(tab.id)?.destroy()
@@ -1184,7 +1190,7 @@ export class ChatView extends ItemView {
     if (!this.terminalPane(id)) return
     this.opening = null
     this.removeInitial()
-    if (!this.releaseDraft()) return
+    this.releaseDraft()
     this.cancelResend?.()
     this.terminal = id
     this.lastTerminal = id
@@ -1444,6 +1450,16 @@ export class ChatView extends ItemView {
     }
   }
 
+  /** The number is only of this pane, and the text of another chat with it may still be on the device. */
+  private isTaken(id: string): boolean {
+    if ([...openViews].some((view) => view.paneTabs.some((tab) => tab.id === id))) return true
+    try {
+      return readDraft(this.host.app, id).text !== ''
+    } catch {
+      return false
+    }
+  }
+
   private newInput(options?: NewChat): void {
     const { project, bot, pick, from } = options ?? {}
     const settings = this.host.settings()
@@ -1460,7 +1476,7 @@ export class ChatView extends ItemView {
     } else {
       let id: string
       do id = 'new:' + host + ':' + String(++this.nextLocal)
-      while (this.paneTabs.some((each) => each.id === id))
+      while (this.isTaken(id))
       tab = this.blankTab(id, host, { project, bot }, pick?.settings)
       tab.independent = pick?.newTab
       tab.initial = !options
@@ -1476,6 +1492,7 @@ export class ChatView extends ItemView {
       if (pick && previous.runId) tab.replaces = previous
       previous.draft = undefined
       this.dropTab(previous)
+      this.forgetDraft(previous)
     }
     if (draft) this.screen?.composer.restore(draft)
     if (options) this.screen?.composer.focus()
@@ -1518,6 +1535,7 @@ export class ChatView extends ItemView {
     const previous = tab.replaces
     if (previous?.runId && pane.chatTab !== tab && !local.submitted.length && manager.getConversation(previous.runId)) {
       previous.draft = tab.draft
+      pane.forgetDraft(tab)
       pane.paneTabs[pane.paneTabs.indexOf(tab)] = previous
       manager.stopRun(record.id)
       pane.drawTabs()
@@ -1581,7 +1599,10 @@ export class ChatView extends ItemView {
       if (occupied) return true
       if (leaves && shownId !== undefined) this.drafts.delete(shownId)
       const written = leaves ? left?.draft : draft
-      if (leaves && left) left.draft = undefined
+      if (leaves && left) {
+        left.draft = undefined
+        this.saveDraft(left)
+      }
       if (from) this.dropTab(from)
       if (written) this.screen?.composer.restore(written)
       this.screen?.composer.focus()
@@ -1753,7 +1774,7 @@ export class ChatView extends ItemView {
         rows.push({ ...this.placeOf({ project }, scope), runId, host, title, snippet: '', state: 'idle', startedAt: 0,
           recover: () => {
             if (this.surface !== surface || this.manager !== this.host.manager() || !openViews.has(this) ||
-                this.editing || this.selectedGrant || this.chatTab?.initialQueue) return
+                this.selectedGrant || this.chatTab?.initialQueue) return
             const restored = this.chatTabOf(runId)
             if (restored && (project || !this.emptyInitialTab(restored, runId, host))) return
             // Deselect the visible editor without releasing the exact list item before recover.
@@ -1958,7 +1979,7 @@ export class ChatView extends ItemView {
                   thread !== manager.getChatThreads()?.find(conversation.host, conversation.sessionId)) return
               this.openRun(record.id)
               const tab = this.currentDraftTab()
-              if (tab && tab.record === record && tab.origin === origin && !tab.recovery && !this.editing &&
+              if (tab && tab.record === record && tab.origin === origin && !tab.recovery &&
                   manager.getChatThreads()?.find(tab.host, tab.sessionId) === origin) this.selectDraft(tab, record)
             },
           },
@@ -2116,7 +2137,7 @@ export class ChatView extends ItemView {
         tab.record === record && manager.getRun(runId) === record && record.status === 'interrupted' &&
         tab.origin === thread && manager.getChatThreads()?.find(host, sessionId) === thread &&
         tab.conversation === manager.getConversation(runId) && tab.conversation?.queue.length === 0 &&
-        !tab.recovery && !tab.resuming && !tab.local && !this.editing && !this.selectedGrant &&
+        !tab.recovery && !tab.resuming && !tab.local && !this.selectedGrant &&
         !tab.draft && !this.drafts.has(runId) && !draft.text && !draft.attachments.length
     }
     if (!available()) return
@@ -2195,8 +2216,8 @@ export class ChatView extends ItemView {
   private async renderCopy(tab: PaneChat, selected: boolean | 'list', redraw: boolean): Promise<void> {
     const keep = redraw && tab === this.currentDraftTab() && !!this.selectedGrant?.()
     // A failed first write stays on the same tab. Releasing the surface revokes its one retry.
-    const retryFirst = !!tab.unsaved?.retry?.initial && this.chatTab === tab && !this.editing && !this.selectedGrant
-    if (!keep && !retryFirst && !this.releaseDraft()) return
+    const retryFirst = !!tab.unsaved?.retry?.initial && this.chatTab === tab && !this.selectedGrant
+    if (!keep && !retryFirst) this.releaseDraft()
     const item = tab.recovery && this.currentCopy(tab.recovery)
     if (item === null) return
     if (!item && !tab.unsaved) return this.dropTab(tab)
@@ -2237,6 +2258,7 @@ export class ChatView extends ItemView {
             tab.unsaved = undefined
             this.dropTab(tab)
             this.closed.delete(tab)
+            this.forgetDraft(tab)
             this.list?.render()
           } else {
             save.disabled = false
@@ -2276,6 +2298,7 @@ export class ChatView extends ItemView {
         if (selected && this.surface && this.manager?.liveRunOf(item.owner.runId) === live) {
           Object.assign(tab, { runId: live.id, record: live, sessionId: session, conversation: target, origin: thread })
           authorized = this.selectDraft(tab, live)
+          if (!authorized) notifyNoGrant()
           if (authorized && selected === 'list' && item.draft) editRun = live
         }
         this.stopWatchingCopy = target.onChange(() => window.queueMicrotask(() => {
@@ -2606,13 +2629,13 @@ export class ChatView extends ItemView {
     const isAtWork = pendingStart !== undefined || (record !== undefined && LIVE.has(record.status))
     const screen = this.screen
     if (isAtWork && !(await this.confirmStop(record, title))) return
-    if (!isAtWork && tab === this.chatTab && !this.releaseDraft()) return
+    if (!isAtWork && tab === this.chatTab) this.releaseDraft()
     // It may have started again meanwhile.
     const last = tab?.resuming ? undefined : run()
     const conversation = last && this.manager?.getConversation(last.id)
-    // The interrupted run is the proof needed to reopen this draft. Close only its tab.
+    // Its row leads back to what was written, beside the copy of the run before it. Close only its tab.
     if (tab && resumed && record && record === last && record.status === 'interrupted' &&
-        tab.record === record && tab.id === record.id && this.interruptedDrafts.has(record)) {
+        tab.record === record && tab.id === record.id && tab.saved?.text) {
       if (!pressed) this.showList()
       this.dropTab(tab)
       this.closed.add(tab)
@@ -2712,6 +2735,7 @@ export class ChatView extends ItemView {
         if (!pressed) this.showList()
         this.dropTab(tab)
         this.closed.delete(tab)
+        this.forgetDraft(tab)
       } else {
         tab.unsaved = copy
         if (tab === this.chatTab) this.showCopy(tab)
@@ -2771,7 +2795,7 @@ export class ChatView extends ItemView {
 
   private show(shown: Shown, conversation: ChatConversation): void {
     const sameBlank = shown.kind === 'new' && shown.tab === this.chatTab && conversation === this.conversation
-    if (!sameBlank && !this.releaseDraft()) return
+    if (!sameBlank) this.releaseDraft()
     this.cancelResend?.()
     this.opening = null
     if (this.chatTab?.local !== conversation) this.removeInitial()
@@ -2834,7 +2858,11 @@ export class ChatView extends ItemView {
       this.openTabs?.show(this.chatIdOf(this.shownRecord(), conversation))
       this.buildChat(conversation)
       if (this.openTabs) this.bringDraftBack(conversation)
-      else if (tab.draft) this.screen?.composer.restore(tab.draft)
+      else {
+        const saved = this.savedDraftOf(tab)
+        const draft = tab.draft ?? saved
+        if (draft) this.screen?.composer.restore(draft)
+      }
       tab.draft = undefined
       this.rereadPassed()
       if (hadFocus) this.screen?.composer.focus()
@@ -2874,7 +2902,7 @@ export class ChatView extends ItemView {
     this.discardButton = undefined
     this.stopWatchingCopy?.()
     this.stopWatchingCopy = undefined
-    if (!enteringFirst) this.releaseDraft(true)
+    if (!enteringFirst) this.releaseDraft()
     if (this.chatTab?.beforeFirst) {
       const index = this.paneTabs.indexOf(this.chatTab)
       if (index >= 0) this.paneTabs.splice(index, 1)
@@ -3015,6 +3043,9 @@ export class ChatView extends ItemView {
       onInput: this.shown?.kind === 'new' ? () => {
         if (this.chatTab?.local === conversation) this.startInput(this.chatTab)
       } : undefined,
+      onDraft: () => {
+        if (this.chatTab && this.screen) this.saveDraft(this.chatTab)
+      },
       onSend: (draft) => {
         if (conversation === this.conversation) void this.send(draft)
       },
@@ -3176,7 +3207,7 @@ export class ChatView extends ItemView {
     // The selected row leaves the queue during handoff. Keep validating the selection, not the old DOM.
     const moved = chat.transferredFrom(delivery)
     if (held && !moved) return
-    if (moved && !this.selectedGrant?.() && !this.selectDraft(tab, run, true)) return
+    if (moved && !this.selectedGrant?.() && !this.selectDraft(tab, run)) return notifyNoGrant()
     const grant = this.selectedGrant
     const owns = () => current() && (!moved || (this.selectedGrant === grant && grant?.() === true))
     const prepared = moved ? manager.prepareTransferredResend(chat, delivery, owns) : null
@@ -3216,12 +3247,6 @@ export class ChatView extends ItemView {
   private async send(draft: ChatDraft): Promise<void> {
     const { conversation, shown, manager, chatTab: tab } = this
     if (!conversation || !shown || !manager || !tab) return
-    const editingGrant = this.editing?.restored ? this.selectedGrant : undefined
-    if (this.editing?.restored && !editingGrant?.()) {
-      this.screen?.composer.restore(draft)
-      new Notice('This tab cannot edit the saved text. Check the original conversation.')
-      return
-    }
     if (shown.kind === 'new') return this.startInput(tab, draft)
     this.screen?.messages.showEnd()
     // The one before is not with the AI yet, though it may run already.
@@ -3261,8 +3286,7 @@ export class ChatView extends ItemView {
     try {
       // The task it was of runs again, with its timer; otherwise it goes on by itself.
       const ofTask = this.shownOrigin().bot === undefined ? await this.host.resumeTask(chat) : undefined
-      const authorized = !editingGrant || (this.selectedGrant === editingGrant && editingGrant())
-      next = !authorized ? undefined : ofTask === undefined && isOn() ? await this.resumeAlone(chat) : ofTask
+      next = ofTask === undefined && isOn() ? await this.resumeAlone(chat) : ofTask
       const started = next && !tab.isEnded && isOn() ? manager.getConversation(next) : undefined
       if (next && started && started.phase.kind !== 'ended') {
         tab.resuming = undefined
@@ -3291,8 +3315,7 @@ export class ChatView extends ItemView {
         if (tab === pane.chatTab) pane.fill(tab, { kind: 'run', runId: next, record: manager.getRun(next) }, started)
         if (thread && !thread.task && !thread.bot && thread === tab.origin && tab.record && !tab.record.taskPath &&
             pane === this && this.currentDraftTab() === tab && thread === manager.getChatThreads()?.find(tab.host, sessionId)) {
-          const transferred = started.deliveries.some(row => started.transferredFrom(row))
-          this.selectDraft(tab, tab.record, !transferred)
+          this.selectDraft(tab, tab.record)
         }
         pane.giveBack(tab, conversation.takeUndelivered(true))
       }
@@ -3320,8 +3343,10 @@ export class ChatView extends ItemView {
     const id = this.openTabs ? this.chatIdOf(run, tab) : undefined
     if (tab === this.chatTab) this.screen?.composer.restore(draft)
     else {
-      tab.draft = joinDrafts([draft, id === undefined ? tab.draft : this.drafts.get(id)])
+      // A tab that was not shown yet may have a text on the device.
+      tab.draft = joinDrafts([draft, id === undefined ? tab.draft : this.drafts.get(id), this.savedDraftOf(tab)])
       if (id !== undefined && tab.draft) this.drafts.set(id, tab.draft)
+      this.saveDraft(tab)
     }
     if (this.selectedTab() === tab.id) {
       this.screen?.composer.focus()
@@ -3547,6 +3572,10 @@ function lastText(conversation: ChatConversation): string {
 
 function notifyNotSent({ title }: PaneChat): void {
   new Notice(t('aiChat.notSent', 'Your message to “{name}” was not sent. It is still there when you open the chat again.', { name: title }))
+}
+
+function notifyNoGrant(): void {
+  new Notice('This tab cannot edit the saved text. Check the original conversation.')
 }
 
 function notifyGone(): void {

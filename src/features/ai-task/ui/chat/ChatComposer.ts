@@ -20,6 +20,8 @@ export interface ChatComposerOptions extends ChatModelPickerOptions {
   /** Instead of "Message Claude". */
   placeholder?: string
   onInput?(): void
+  /** The text may be another one, also when nothing was typed. */
+  onDraft?(): void
   onSend(draft: ChatDraft): void
 }
 
@@ -159,16 +161,6 @@ export class ChatComposer {
     this.changed()
   }
 
-  watchDraft(changed: () => void): () => void {
-    this.input.addEventListener('input', changed)
-    return () => this.input.removeEventListener('input', changed)
-  }
-
-  hideDraftText(): void {
-    this.input.value = ''
-    this.changed()
-  }
-
   /** What is being written, to go on with it in another chat. */
   get draft(): ChatDraft {
     return { text: this.input.value, attachments: this.attachments }
@@ -190,11 +182,13 @@ export class ChatComposer {
     this.input.value = ''
     this.attachments = []
     this.renderAttachments()
-    this.changed()
     this.options.onSend(draft)
+    // Only now: until the chat has the message, it is still a draft.
+    this.changed()
   }
 
   private changed(): void {
+    this.options.onDraft?.()
     this.fitHeight()
     const { host, phase } = this.options.conversation
     const working = phase.kind === 'working'
