@@ -2,6 +2,7 @@ import { Notice, TFile, TFolder } from 'obsidian'
 import { ensureRequiredFolders, initializeServices } from '@/app/serviceFactory'
 import { watchNoteIds } from '@/services/observedRename'
 import type { DayStatePersistenceService } from '@/services/DayStatePersistenceService'
+import type { PathService } from '@/services/PathService'
 import { TaskIdManager } from '@/services/TaskIdManager'
 import { parseFrontmatterFromContent } from '@/utils/taskFrontmatter'
 import { AiRequestHandler } from '@/features/ai-task/uri/AiRequestHandler'
@@ -1715,6 +1716,51 @@ describe('what another device saved', () => {
       expect(find(view, b.id)).toMatchObject({ state: 'idle', task: { file: expect.any(TFile) } })
       expect(b.text()).toBe(text)
     })
+  })
+
+  test.each(['at once', 'when the log folder is chosen'])('stays when a note that took the name of another gets its own: its place follows %s', async (follows) => {
+    const NEXT = '2026-12-17'
+    const RENAMED = `${TASKS}/Renamed.md`
+    const b = await board({ before: (app) => app.vault.put(PATH, noteText(undefined)) })
+    const view = await b.app.openView()
+    const paths = b.app.plugin.pathManager as PathService
+    const place = async (slot: string) => {
+      await view.taskMutationService.moveInstanceToSlot(view.taskInstances.find((row) => row.task.path === PATH)!, slot, 0)
+      await settled(view)
+    }
+    await place(EVENING)
+    b.app.vault.files.delete(PATH)
+    b.app.vault.put(PATH, noteText(undefined, 'note: another').replace(b.app.today, NEXT))
+    view.currentDate = new Date(2026, 11, 17)
+    await b.reload(view)
+    await place('8:00-12:00')
+
+    const month = read<{ days: Record<string, { slotOverrides: Record<string, string>; comments?: unknown[] }> }>
+    const theirs = month(b, DAY_FILE)
+    theirs.days[NEXT].slotOverrides['tc-E'] = NOON
+    theirs.days[NEXT].comments = [{ id: 'c1', at: Date.now(), text: 'theirs', updatedAt: Date.now() }]
+    const file = b.app.vault.files.get(PATH)!.file
+    const peek = paths.peekGroupFolderPath.bind(paths)
+    const held = follows === 'at once' ? undefined : jest.spyOn(paths, 'peekGroupFolderPath')
+    held?.mockImplementation((kind) => kind === 'log' ? null : peek(kind))
+    if (!held) b.app.vault.put(DAY_FILE, JSON.stringify(theirs))
+    await b.app.vault.rename(PATH, RENAMED)
+    await view['handleFileRename'](file, PATH)
+    if (held) {
+      held.mockRestore()
+      // A month that is not on screen stays as it was read before.
+      await b.app.plugin.dayStateService.loadDay(view.currentDate)
+      expect(month(b, DAY_FILE).days[NEXT].slotOverrides).toEqual({ [PATH]: '8:00-12:00' })
+      b.app.vault.put(DAY_FILE, JSON.stringify(theirs))
+      await paths.chooseFolderName('log', 'Log')
+    }
+    await settled(view)
+    await b.reload(view)
+
+    const day = month(b, DAY_FILE).days[NEXT]
+    expect(day.slotOverrides).toEqual({ [RENAMED]: '8:00-12:00', 'tc-E': NOON })
+    expect(day.comments).toEqual([expect.objectContaining({ text: 'theirs' })])
+    expect(view.taskInstances.map((row) => [row.task.path, row.slotKey])).toEqual([[RENAMED, '8:00-12:00']])
   })
 
   describe('while the order and the checks of a note follow it to its new ID', () => {

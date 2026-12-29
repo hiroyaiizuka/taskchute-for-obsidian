@@ -197,6 +197,8 @@ export async function moveAssignedSlots(plugin: TaskChutePluginLike, store: DayS
       entry.paths === paths && plugin.pathManager === paths && paths.peekGroupFolderPath?.('log') === entry.base &&
       file.path === to && plugin.app.vault.getAbstractFileByPath(to) === file
     if (!current()) continue
+    // The month as another device saved it meanwhile, not as it was read before.
+    if (await plugin.dayStateService.isCurrent?.(date.slice(0, 7)) === false) store.clear()
     const saved = await store.mutateSnapshot(date, state => {
       const slots = state.slotOverrides
       const meta = state.slotOverridesMeta
