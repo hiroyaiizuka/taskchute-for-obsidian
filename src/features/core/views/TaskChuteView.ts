@@ -1011,7 +1011,8 @@ export class TaskChuteView
     const paths: Partial<PathService> = this.plugin.pathManager
     let closed = false
     this.registerManagedDisposer(() => { closed = true })
-    const active = () => !closed && !this.isClosingOrClosed && paths.canVerify?.() !== false
+    const established = !restored && paths.captureEstablishedRead?.(['task', 'log'])
+    const active = () => !closed && !this.isClosingOrClosed && (paths.canVerify?.() !== false || (!!established && established()))
     if (!active()) {
       // Layout readiness is delivered only once, even if leaving is cancelled.
       const resume = paths.onWindowRestored?.(() => {

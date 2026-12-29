@@ -64,6 +64,7 @@ export class PathService {
       (event: Event) => {
         if (event.target && event.target !== hostWindow && event.target !== hostWindow.document) return;
         this.leaving = true;
+        this.departure++;
         if (this.flushTimer !== null) {
           hostWindow.clearTimeout(this.flushTimer);
           this.flushTimer = null;
@@ -185,6 +186,27 @@ export class PathService {
     if (path !== null) return path;
     const { singularPath, pluralPath } = this.getCandidateFolderPaths(kind);
     throw new AmbiguousFolderError(kind, [singularPath, pluralPath]);
+  }
+
+  private establishedPath(kind: FolderKind): string | null {
+    const { group, singular, plural, remembered } = this.inspectGroupFolder(kind);
+    if (remembered !== singular && remembered !== plural) return null;
+    const path = this.join(group, remembered);
+    return this.peekGroupFolderPath(kind) === path ? path : null;
+  }
+
+  // A fresh view may read known paths after a cancelled close without
+  // re-enabling discovery or waking readers from an earlier departure.
+  captureEstablishedRead(kinds: readonly FolderKind[]): (() => boolean) | undefined {
+    if (!this.leaving || this.disposed || this.plugin.app?.workspace?.layoutReady === false) return;
+    const departure = this.departure;
+    const pathFor = (kind: FolderKind) => kind === 'project'
+      ? this.getChosenProjectFolderPath() ?? this.establishedPath(kind)
+      : this.establishedPath(kind);
+    const paths = kinds.map(pathFor);
+    if (paths.includes(null)) return;
+    return () => !this.disposed && this.leaving && departure === this.departure &&
+      this.plugin.app?.workspace?.layoutReady !== false && kinds.every((kind, i) => pathFor(kind) === paths[i]);
   }
 
   canVerify(): boolean {
@@ -397,9 +419,7 @@ export class PathService {
     if (this.leaving) {
       // A cancelled close may never emit pageshow. Keep using an established
       // folder without resuming discovery, prompting or saving folder names.
-      if (remembered !== singular && remembered !== plural) return null;
-      const path = this.join(group, remembered);
-      return this.peekGroupFolderPath(kind) === path ? path : null;
+      return this.establishedPath(kind);
     }
     if (this.plugin.app?.workspace?.layoutReady === false) {
       if (remembered === singular || remembered === plural) {
@@ -499,6 +519,7 @@ export class PathService {
 
   private disposed = false;
   private leaving = false;
+  private departure = 0;
 
   /**
    * Stops a pending save (plugin unload). The names stay in the settings

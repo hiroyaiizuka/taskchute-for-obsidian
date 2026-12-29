@@ -154,7 +154,8 @@ export class ProjectBoardView extends ItemView {
     const paths: Partial<PathService> = this.plugin.pathManager
     let closed = false
     let loaded = false
-    const active = () => !closed && paths.canVerify?.() !== false
+    const established = paths.captureEstablishedRead?.(['project'])
+    const active = () => !closed && (paths.canVerify?.() !== false || established?.() === true)
     const usingGroup = () => !paths.getChosenProjectFolderPath?.()
     const redraw = () => {
       if (!active()) return

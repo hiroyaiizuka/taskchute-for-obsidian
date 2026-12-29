@@ -662,6 +662,17 @@ describe('folder checks on startup and first use', () => {
     expect(saveSettings).toHaveBeenCalledTimes(1)
   })
 
+  test('a fresh board shows known projects after a cancelled close without pageshow', async () => {
+    const { open, close, cards, path, saveSettings, pm } = projectBoard({ folderNames: { project: 'Project' } })
+    window.dispatchEvent(new Event('beforeunload'))
+    await open()
+    await jest.advanceTimersByTimeAsync(2000)
+    expect(cards()).toEqual([path])
+    expect(pm.canVerify()).toBe(false)
+    expect(saveSettings).not.toHaveBeenCalled()
+    await close()
+  })
+
   test('the board resumes a folder check interrupted by leaving only after pageshow', async () => {
     const { open, close, cards, list, path, saveSettings } = projectBoard()
     const opening = open()
@@ -716,14 +727,14 @@ describe('folder checks on startup and first use', () => {
     await explicit.close()
   })
 
-  async function openBeforeLayout(remembered: boolean, name = 'Task', empty = false) {
+  function prepareToday(remembered: boolean, name: string) {
     jest.useFakeTimers()
     const folders: Vault = { ['TaskChute/' + name]: 0, 'TaskChute/Log': 1, 'TaskChute/Reviews': 1 }
     const fixture = listedVault(folders, {
       ...DEFAULT_SETTINGS,
       folderNames: remembered ? { task: name, log: 'Log', review: 'Reviews' } : { review: 'Reviews' },
     })
-    const { plugin, files, list, pm } = fixture
+    const { plugin, pm } = fixture
     const host = plugin as unknown as TaskChutePluginLike
     host.dayStateService = new DayStatePersistenceService(host)
     const { workspace, vault, metadataCache } = host.app
@@ -751,9 +762,30 @@ describe('folder checks on startup and first use', () => {
     view.navigationController.initializeNavigationEventListeners = jest.fn()
     view.taskReloadCoordinator.scheduleBoundaryCheck = jest.fn()
     view.taskReloadCoordinator.checkBoundaryTasks = jest.fn()
-    await TaskChuteView.prototype.onOpen.call(view)
     const path = 'TaskChute/' + name + '/Restored.md'
     const note = '---\ntarget_date: ' + view.getCurrentDateString() + '\n---\n#task'
+    return { fixture, view, path, note, chosen, reconcile, reload, workspace, vault, ready, renamed, created }
+  }
+
+  test('a fresh Today loads and watches known tasks after a cancelled close without pageshow', async () => {
+    const { fixture, view, path, note, workspace, renamed } = prepareToday(true, 'Task')
+    workspace.layoutReady = true
+    fixture.files[path] = note
+    window.dispatchEvent(new Event('beforeunload'))
+    await TaskChuteView.prototype.onOpen.call(view)
+    await jest.advanceTimersByTimeAsync(2000)
+    expect(view.taskInstances.map(row => row.task.path)).toEqual([path])
+    expect(renamed).toHaveLength(3)
+    expect(fixture.pm.canVerify()).toBe(false)
+    expect(fixture.saveSettings).not.toHaveBeenCalled()
+    await TaskChuteView.prototype.onClose.call(view)
+  })
+
+  async function openBeforeLayout(remembered: boolean, name = 'Task', empty = false) {
+    const { fixture, view, path, note, chosen, reconcile, reload, workspace, vault, ready, renamed, created } =
+      prepareToday(remembered, name)
+    const { files, folders, list, pm } = fixture
+    await TaskChuteView.prototype.onOpen.call(view)
     if (!empty) {
       files[path] = note
       for (const notify of created) notify(vault.getFiles()[0])
