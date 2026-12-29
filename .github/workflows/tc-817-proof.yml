@@ -1,0 +1,143 @@
+name: TC 817 lazy proof
+on:
+  push:
+    branches: [verify/lev-817-lazy-proof-v3]
+permissions:
+  contents: read
+jobs:
+  lazy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 12
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Pin both source trees
+        run: |
+          set -euo pipefail
+          test "$(uname -sm)" = "Linux x86_64"
+          candidate=4a69b988eee5b0e203a2c4f8b9aad4dca0c484a1
+          control=35632b1b6cbe2f1b675653187bdeb4185912fcf3
+          depth=$(git rev-list --first-parent --count "$candidate"..HEAD)
+          test "$(git rev-parse "HEAD~$depth")" = "$candidate"
+          test "$(git rev-parse "$candidate^")" = "$control"
+          test "$(git rev-parse "$candidate^{tree}")" = c8498561d54a59384a394282caf9c2aa2178d213
+          test "$(git rev-parse "$control^{tree}")" = 8fda0c46a1021aafb9275321a4d94cba505e9088
+          git rev-parse "$candidate^{tree}" "$control^{tree}" > "$RUNNER_TEMP/trees.txt"
+          git diff --exit-code "$candidate" HEAD -- . ':!.github/workflows/tc-817-proof.yml' ':!.github/tc-817-proof.*'
+          mkdir -p tmp/{candidate,control} evidence
+          git archive "$candidate" | tar -xC tmp/candidate
+          git archive "$control" | tar -xC tmp/control
+          git rev-parse HEAD "$candidate" "$control" | tee evidence/revisions.txt
+          cp "$RUNNER_TEMP/trees.txt" evidence/
+          cmp tmp/{control,candidate}/package-lock.json
+          npm ci
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth xdotool ffmpeg fonts-noto-cjk libnss3 libasound2t64
+      - name: Build, check and exercise the selected chats
+        env:
+          TZ: Asia/Tokyo
+        run: |
+          set -euo pipefail
+          unset ZDOTDIR HISTFILE XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          export HOME="$(mktemp -d)"
+          export USERPROFILE="$HOME"
+          node -e 'const os=require("os"); if(os.homedir()!==process.env.HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
+          for name in $(compgen -e); do
+            case "${name^^}" in *KEY*|*TOKEN*|*SECRET*|*PASSWORD*) unset "$name" ;; esac
+          done
+          export PROOF="$PWD/evidence"
+          result=0
+          for edition in control candidate; do
+            ln -s "$PWD/node_modules" "tmp/$edition/node_modules"
+            (cd "tmp/$edition" && nice -n 15 npm run build)
+          done
+          echo "control and candidate builds passed" > "$PROOF/checks.txt"
+          sha256sum tmp/{control,candidate}/{main.js,styles.css} > "$PROOF/builds.txt"
+          for check in typecheck lint review:obsidian; do
+            if (cd tmp/candidate && nice -n 15 npm run "$check"); then
+              echo "$check passed" >> "$PROOF/checks.txt"
+            else
+              echo "$check failed" >> "$PROOF/checks.txt"
+              result=1
+            fi
+          done
+
+          pushd tmp/candidate
+          units=(tests/features/ai-task/chat-tab-identity.test.ts tests/features/ai-task/chat/{right-chat-start,chat-model-picker,new-chat-auto-mode,chat-view-drafts,past-chat-pane}.test.ts)
+          nice -n 15 npm run --silent test:unit -- --runInBand --listTests --runTestsByPath "${units[@]}" > ../units.txt
+          test "$(wc -l < ../units.txt)" -eq "${#units[@]}"
+          for file in "${units[@]}"; do
+            grep -Fx "$PWD/$file" ../units.txt
+            echo "$file" >> "$PROOF/unit-cases.txt"
+          done
+          nice -n 15 npm run test:unit -- --runInBand --json --outputFile=../unit.json --runTestsByPath "${units[@]}" || result=1
+          unset CHAT_TABS_TRY
+          file=tests/features/ai-task/chat-tabs-order.test.ts
+          args=(--runInBand --runTestsByPath "$file" -t 'applying Codex again after sending|two panes keep their chats')
+          test "$(nice -n 15 npm run --silent test:unit -- "${args[@]}" --listTests)" = "$PWD/$file"
+          nice -n 15 npm run test:unit -- "${args[@]}" --json --outputFile=../orders.json || result=1
+          node -e 'for (const name of ["unit","orders"]) {
+            const r = require("../"+name+".json")
+            const cases = r.testResults.flatMap(s => s.assertionResults.map(t => [t.status, t.fullName]))
+            console.log(name, r.numPassedTests, r.numFailedTests, r.numPendingTests, JSON.stringify(cases))
+            if (name === "orders" && r.numPassedTests !== 5) process.exitCode = 1
+          }' >> "$PROOF/unit-cases.txt" || result=1
+          popd
+
+          # Keep the stock launcher and its isolated user-data-dir. Linux needs the extra flag.
+          node_modules/.bin/esbuild tests/e2e/obsidian/install.ts --bundle --platform=node --outfile=tmp/install.cjs
+          node -e 'require("./tmp/install.cjs").ensureObsidian().then(p=>require("fs").writeFileSync("tmp/bin-path",p))'
+          export PROOF_OBSIDIAN="$(cat tmp/bin-path)"
+          test -x "$PROOF_OBSIDIAN"
+          export TASKCHUTE_E2E_OBSIDIAN_PATH="$HOME/start-obsidian"
+          printf '%s\n' '#!/bin/sh' 'exec "$PROOF_OBSIDIAN" --use-mock-keychain "$@"' > "$TASKCHUTE_E2E_OBSIDIAN_PATH"
+          chmod +x "$TASKCHUTE_E2E_OBSIDIAN_PATH"
+          selected() {
+            local spec="$1" pattern="$2" count="$3" list
+            local args=("$spec" -g "$pattern" --reporter=list --workers=1 --retries=0)
+            list="$(nice -n 15 npm run test:e2e -- "${args[@]}" --list)" || exit 1
+            echo "$list"
+            grep -Eq "^Total: $count tests? in 1 file" <<< "$list" || exit 1
+            grep -F "$(basename "$spec"):" <<< "$list" >> "$PROOF/$EDITION-cases.txt" || exit 1
+            local status=0
+            xvfb-run -a -s "-screen 0 1920x1080x24" nice -n 15 npm run test:e2e -- "${args[@]}" | tee ../selected.txt || status=1
+            grep -E '^  [0-9]+ (passed|failed|skipped|did not run)' ../selected.txt >> "$PROOF/$EDITION-cases.txt" || status=1
+            return "$status"
+          }
+          for EDITION in control candidate; do
+            export EDITION
+            cp .github/tc-817-proof.spec.ts "tmp/$EDITION/tests/e2e/specs/ai-pane/"
+            pushd "tmp/$EDITION"
+            export TASKCHUTE_E2E_PLUGIN_DIR="$PWD"
+            selected specs/app/load-plugin.spec.ts 'loads the plugin|registers its commands|opens the TaskChute view|opens its settings tab' 4
+            selected specs/ai-pane/tc-817-proof.spec.ts 'sidebar|history|permission gate' 9 || result=1
+            if [[ "$EDITION" = candidate ]]; then
+              selected specs/bots/talk-with-a-bot.spec.ts 'no agent starts before|what is half written' 2 || result=1
+              selected specs/ai-pane/tc-817-proof.spec.ts 'unsent project|middle Bot|boundary ' 10 || result=1
+              selected specs/ai-pane/resume-past-session.spec.ts 'a past chat opens to be read|a past chat is read without its AI' 2 || result=1
+            fi
+            popd
+          done
+          exit "$result"
+      - name: Render the recorded interaction and sample the GIF
+        if: success() || hashFiles('tmp/lazy.mkv') != ''
+        run: |
+          set -euo pipefail
+          ffmpeg -loglevel error -i tmp/lazy.mkv -filter_complex 'fps=12,split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=bayer' -loop 0 evidence/lazy.gif
+          frames=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 evidence/lazy.gif)
+          echo "$frames" > evidence/frame-count.txt
+          test "$frames" -gt 36
+          ffmpeg -loglevel error -i evidence/lazy.gif -vf "select='eq(n,0)+eq(n,$((frames/2)))+eq(n,$((frames-1)))'" -fps_mode vfr evidence/sample-%d.png
+          test -s evidence/sample-3.png
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lazy-proof
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14
