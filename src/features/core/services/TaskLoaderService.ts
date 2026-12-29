@@ -339,13 +339,8 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
         if (!file || !resolveTaskId(metadata) || ambiguousSlot(context.app, taskPath, file)) continue
         const past = dateKey < formatDate(new Date())
         if (metadata?.isRoutine && !past) continue
-        // Older originals used the same timestamp/random IDs as copies.
-        // Only reserve a past day's row if it isn't a recorded copy.
-        const prefix = `${taskPath}_${dateKey}_`
-        if (group.some(({ instanceId: id }) => id === instance || (
-          past && !metadata?.isRoutine && id?.startsWith(prefix) && !copies.has(id) &&
-          /^\d{13}_[a-z0-9]{1,9}$/.test(id.slice(prefix.length))
-        ))) processedPaths.add(taskPath)
+        if (group.some(({ instanceId: id }) => id === instance ||
+          (past && id && occupiesPastBase(id, dateKey, copies.has(id))))) processedPaths.add(taskPath)
       }
     }
 
@@ -1473,6 +1468,14 @@ function toStringField(value: unknown): string | undefined {
  */
 export function baseInstanceId(path: string, dateKey: string): string {
   return `${path}_${dateKey}_base`
+}
+
+// Rename keeps the original ID. A timestamp ID can also be a copy, so
+// check the day's registrations. This reserves a row, never its ownership.
+export function occupiesPastBase(id: string, date: string, registered: boolean): boolean {
+  if (id.endsWith(baseInstanceId('', date))) return true
+  const legacy = /_(\d{4}-\d{2}-\d{2})_\d{13}_[a-z0-9]{1,9}$/.exec(id)
+  return !registered && legacy?.[1] === date
 }
 
 function derivePathFromInstanceId(instanceId: string | undefined): string | undefined {

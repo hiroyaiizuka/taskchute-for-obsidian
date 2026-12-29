@@ -130,7 +130,7 @@ import { AiTaskEditService } from "@/features/ai-task/services/AiTaskEditService
 import { AiTaskObsidianLinkCoordinator } from "@/features/ai-task/services/AiTaskObsidianLinkCoordinator"
 import { AiTaskLinkSync } from "@/features/ai-task/services/AiTaskLinkSync"
 import { readTaskFrontmatter } from "@/utils/taskFrontmatter"
-import { baseInstanceId, loadTaskCandidateForDate, rememberSeparateRow, taskDataFromNote } from "@/features/core/services/TaskLoaderService"
+import { baseInstanceId, loadTaskCandidateForDate, occupiesPastBase, rememberSeparateRow, taskDataFromNote } from "@/features/core/services/TaskLoaderService"
 import { createTaskActionRunner, findTaskFileByTaskId } from "@/features/task-actions/createTaskActionRunner"
 import type { TaskActionRunner } from "@/features/task-actions/TaskActionRunner"
 import {
@@ -3164,16 +3164,18 @@ export class TaskChuteView
       // Only a confirmed selection can add the current note beside an unowned completion.
       const file = selected?.()
       const base = baseInstanceId(path, date)
+      const past = date < this.formatDateKey(new Date())
       const folder = this.plugin.pathManager.peekGroupFolderPath?.("log")
       if (!entry && file && folder && this.taskInstances.some(row => row.state === "done" &&
-          !row.task.file && row.task.path === path && row.instanceId === base && unverifiedRun(this.app, row.task.taskId))) {
+          !row.task.file && row.task.path === path && unverifiedRun(this.app, row.task.taskId) &&
+          (row.instanceId === base || (past && occupiesPastBase(row.instanceId, date, !!row.isDuplicate))))) {
         const metadata = await readTaskFrontmatter(this.app, file)
         const task = taskDataFromNote(this, file, metadata, true)
         const current = () => selected?.() === file && file.path === path && !!task.taskId &&
           this.plugin.pathManager.peekGroupFolderPath?.("log") === folder &&
           extractTaskIdFromFrontmatter(this.app.metadataCache.getFileCache(file)?.frontmatter) === task.taskId &&
           belongs(this.app, path, task.taskId)
-        if (!task.isRoutine && current()) {
+        if ((past || !task.isRoutine) && current()) {
           const copy = await this.duplicateInstance({ task, date, instanceId: "", state: "idle", slotKey: "none" },
             true, undefined, { ...options, current })
           if (copy) return { path, instanceId: copy.instanceId }
