@@ -29,9 +29,6 @@ const KNOWN: readonly { key: string; steps: readonly Step[] }[] = [
   // A title that changes again and again keeps the row from being drawn.
   { key: '1:a tab without its terminal while a title counts up', steps: ['term', 'make', 'term', 'exit'] },
   { key: '1:no tab while it runs and a title counts up', steps: ['term', 'make', 'pane:2', 'term'] },
-  // A new chat in one pane ends the empty one of the other, where nothing is written in it and it is not on screen.
-  { key: '6:tab finds its chat gone with two panes', steps: ['new:course', 'row:a', 'pane:2', 'new:codex'] },
-  { key: '6:late new takes the screen with two panes', steps: ['~new:course', 'pane:2', 'new'] },
   // xterm is given the old output again when it is drawn anew, and answers the questions in it.
   { key: '7:a program is answered again after open', steps: ['term', 'top', 'close'] },
   { key: '7:a program is answered again after pane:2', steps: ['term', 'top', 'pane:2'] },
@@ -176,6 +173,22 @@ if (isAll && known.size > 0) {
   expect(did).toEqual(steps)
   expect(broken).toEqual([])
 })
+
+if (isAll) {
+  // Keep the shortest orders, then require both original tabs and the delayed answer to be reachable.
+  const otherTab: Step[] = ['new:course', 'row:a', 'pane:2', 'new:codex']
+  const lateOpen: Step[] = ['~new:course', 'pane:2', 'new']
+  test.each<{ steps: Step[] }>([
+    { steps: otherTab },
+    { steps: [...otherTab, 'pane:other', 'tab:0', 'tab:1'] },
+    { steps: lateOpen },
+    { steps: [...lateOpen, 'disk'] },
+  ])('two panes keep their chats: $steps', async ({ steps }) => {
+    const { did, broken } = await run(steps)
+    expect(did).toEqual(steps)
+    expect(broken).toEqual([])
+  })
+}
 
 ;(isAll ? test : test.skip)('orders that go well', async () => {
   for (const steps of KEPT) {
