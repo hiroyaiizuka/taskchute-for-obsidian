@@ -312,6 +312,7 @@ export async function bootstrapPlugin(
       // Also while AI is off: the chats are there again once it is on.
       const threads = plugin.aiTaskManager?.getChatThreads() ?? chatThreadStoreOf(plugin.app)
       threads.rename(oldPath, file.path)
+      ChatView.renameRightTabs(plugin.app, oldPath, file.path)
       sharedChats.rename(oldPath, file.path).catch((error: unknown) => console.error("[AiTask] Could not follow a rename in the chats", error))
       chatScreenChanged(plugin.app)
     }),

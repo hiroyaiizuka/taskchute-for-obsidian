@@ -1920,6 +1920,7 @@ export const en = {
     emptyArchived: "Nothing is archived.",
     noMatch: "No chats match.",
     unavailable: "AI is off, or this device cannot run it.",
+    chooseEnabledAgent: "This AI is turned off. Choose an enabled AI.",
     archive: "Archive",
     restore: "Take out of the archive",
     close: "Stop and close",
