@@ -541,7 +541,7 @@ test("boundary attachment and selection start only at explicit send", async ({ o
   expect(blocks.filter(b => b.type === "image")).toHaveLength(1)
 })
 
-async function toggle(page: Page, on: boolean) {
+async function openToggle(page: Page) {
   const popup = page.context().waitForEvent("page", { timeout: 5000 }).catch(() => null)
   await page.evaluate(id => {
     const plugin = window.app.plugins.plugins[id] as { licenseManager: { syncFromServer(): Promise<unknown> } }
@@ -556,42 +556,198 @@ async function toggle(page: Page, on: boolean) {
   const pro = settings.locator(".setting-item", { hasText: "Pro settings" }).first()
   await expect(enabled.or(pro).first()).toBeVisible()
   if (!(await enabled.isVisible())) await pro.click()
+  return enabled
+}
+
+async function toggle(page: Page, on: boolean, mark = (_event: string) => {}) {
+  mark(on ? "reopen settings" : "open settings")
+  const enabled = await openToggle(page)
   if (on) await expect(enabled).not.toHaveClass(/is-enabled/)
   else await expect(enabled).toHaveClass(/is-enabled/)
+  mark(on ? "checked off, click on" : "checked on, click off")
   await enabled.click()
   if (on) await expect(enabled).toHaveClass(/is-enabled/)
   else {
     await expect(tabs(page)).toHaveCount(0)
     await expect(enabled).not.toHaveClass(/is-enabled/)
   }
+  mark(on ? "checked on, close" : "checked off, close")
   await page.evaluate(() => window.app.setting.close())
+  mark("settings closed")
   await wait(page)
 }
 
-test("boundary AI off and on keeps one draft and image", async ({ obsidian: { page }, home }) => {
-  const agent = await history(page, home!, true)
-  await reveal(page)
-  const text = "Check the draft"
-  await input(page).fill(text)
-  await expect(modeButton(page)).toHaveText("Mode: Auto", { timeout: 20000 })
-  await attach(page)
-  await snapshot(page, "toggle-before", agent)
-  await selectRow(page, 0)
-  await expect(replies(page)).toHaveText([answers[0]])
-  await toggle(page, false)
-  await toggle(page, true)
-  await expect(tabs(page)).toHaveCount(2)
-  await expect(replies(page)).toHaveText([answers[0]])
-  await expect(input(page)).toHaveValue("")
-  await expect(pane(page).locator(".ai-chat__attachment img")).toHaveCount(0)
-  await tabs(page).first().getByRole("tab").click()
-  const after = await snapshot(page, "toggle-after", agent)
-  await expect(input(page)).toHaveValue(text)
-  await expect(pane(page).locator(".ai-chat__attachment img")).toHaveCount(1)
-  await expect(active(page)).toHaveAttribute("data-tab", /^new:claude:/)
-  expect(after).toMatchObject({ starts: 1, prompts: 0 })
-})
+// Only sample fields of the generated fixture. No page logs, settings objects or raw stack traces.
+async function observeC2(page: Page, vault: string, agent: FakeAgent, name: string) {
+  const timeline: object[] = []
+  const mark = (event: string, data?: object) => timeline.push({ at: Date.now(), event, ...data })
+  const source = (url = "") => url.includes("plugin:taskchute-plus") ? "plugin"
+    : url.includes("app.js") ? "app" : url.includes("electron") ? "electron" : "unknown"
+  const errors = (target: Page, where: string) => {
+    target.on("pageerror", error => mark("pageerror", { where,
+      kind: /illegal access/i.test(error.message) ? "illegal access" : "other",
+      stack: (error.stack ?? "").split("\n").slice(1, 9).map(line => ({
+        source: source(line), position: line.match(/\d+:\d+\)?$/)?.[0],
+      })),
+    }))
+    target.on("close", () => mark("window closed", { where }))
+  }
+  errors(page, "main")
+  page.context().on("page", popup => { mark("window opened"); errors(popup, "popup") })
+  const cdp = await page.context().newCDPSession(page)
+  cdp.on("Runtime.exceptionThrown", ({ exceptionDetails: d }) => {
+    mark("exception", { source: source(d.url), line: d.lineNumber, column: d.columnNumber,
+      kind: /illegal access/i.test(d.exception?.description ?? d.text) ? "illegal access" : "other",
+      frames: d.stackTrace?.callFrames.slice(0, 10).map(f => ({
+        source: source(f.url), line: f.lineNumber, column: f.columnNumber,
+        fn: /^[A-Za-z0-9_.$ ]{1,70}$/.test(f.functionName) ? f.functionName : undefined,
+      })),
+    })
+  })
+  await cdp.send("Runtime.enable")
+  const monitor = await page.evaluateHandle(({ id, key }) => {
+    type Tab = { id: string; sessionId?: string; draft?: { text: string; attachments: unknown[] } }
+    type View = { paneTabs?: Tab[]; closed?: Set<Tab>; manager?: object; chatTab?: Tab; restoringTabs?: object }
+    const plugin = window.app.plugins.plugins[id] as {
+      settings: { aiTaskEnabled: boolean }; aiTaskManager?: object; aiTaskManagersPendingDisposal?: Set<object>
+    }
+    const original = plugin.aiTaskManager
+    const changes: object[] = []
+    let previous = ""
+    const describe = (tab: Tab) => ({ id: tab.id, session: tab.sessionId,
+      draft: tab.draft?.text, images: tab.draft?.attachments.length })
+    const sample = (event?: string) => {
+      try {
+        const leaves = window.app.workspace.getLeavesOfType("taskchute-ai-chat") as { view: View }[]
+        const view = leaves[0]?.view
+        const root = document.querySelector(".mod-right-split .ai-chat")
+        const state = {
+          enabled: plugin.settings.aiTaskEnabled, pending: plugin.aiTaskManagersPendingDisposal?.size,
+          manager: !plugin.aiTaskManager ? "none" : plugin.aiTaskManager === original ? "original" : "new",
+          bound: !!view?.manager && view.manager === plugin.aiTaskManager, restoring: !!view?.restoringTabs,
+          leaves: leaves.length, exists: !!root, visible: !!root?.getClientRects().length,
+          selected: view?.chatTab?.id, tabs: Array.from(root?.querySelectorAll<HTMLElement>(".ai-chat__open-tab") ?? [],
+            t => ({ id: t.dataset.tab, active: t.classList.contains("is-active"), title: t.textContent })),
+          open: view?.paneTabs?.map(describe), closed: Array.from(view?.closed ?? [], describe),
+          input: root?.querySelector<HTMLTextAreaElement>(".ai-chat__input")?.value,
+          images: root?.querySelectorAll(".ai-chat__attachment img").length,
+          replies: Array.from(root?.querySelectorAll(".ai-chat__reply") ?? [], r => r.textContent),
+          saved: window.app.loadLocalStorage(key),
+        }
+        const value = JSON.stringify(state)
+        if (event || value !== previous) changes.push({ at: Date.now(), event: event ?? "state", ...state })
+        previous = value
+      } catch { changes.push({ at: Date.now(), event: "read failed" }) }
+    }
+    sample("initial")
+    const timer = window.setInterval(sample, 75)
+    return { sample, finish: () => { window.clearInterval(timer); sample("end"); return changes } }
+  }, { id: PLUGIN_ID, key })
+  let previous = ""
+  const io = () => {
+    let disk: boolean | null = null
+    try {
+      const data = JSON.parse(readFileSync(vault + "/.obsidian/plugins/" + PLUGIN_ID + "/data.json", "utf8"))
+      if (typeof data.aiTaskEnabled === "boolean") disk = data.aiTaskEnabled
+    } catch { /* Initial settings may only be in memory. */ }
+    const state = { disk, starts: agent.starts().length, prompts: agent.messages().length }
+    if (JSON.stringify(state) !== previous) mark("disk and ACP", state)
+    previous = JSON.stringify(state)
+  }
+  io()
+  const timer = setInterval(io, 75)
+  const capture = async (stage: string) => {
+    await monitor.evaluate((m, label) => m.sample(label), stage)
+    io()
+    await page.screenshot({ path: out + name + "-" + stage + ".png" })
+  }
+  return { mark(event: string, data?: object) {
+    mark(event, data)
+    if (event.startsWith("checked")) io()
+  }, capture, async finish() {
+    clearInterval(timer)
+    io()
+    const changes = await monitor.evaluate(m => m.finish()).catch(() => [])
+    save(name + "-timeline", [...timeline, ...changes].sort((a, b) => (a as {at:number}).at - (b as {at:number}).at))
+    save(name + "-acp", { starts: agent.starts().length, prompts: agent.messages().length, order: events(agent) })
+    await cdp.detach().catch(() => {})
+  } }
+}
 
+for (const route of ["continuous", "reopen"]) test("C2 " + route, async ({ obsidian: { page, vaultDir }, home }) => {
+  const agent = await history(page, home!, true)
+  const name = "c2-" + route
+  const { mark, capture, finish } = await observeC2(page, vaultDir, agent, name)
+  try {
+    await reveal(page)
+    const text = "Check the draft"
+    await input(page).fill(text)
+    await expect(modeButton(page)).toHaveText("Mode: Auto", { timeout: 20000 })
+    await attach(page)
+    await snapshot(page, name + "-before", agent)
+    await expect(input(page)).toHaveValue(text)
+    await expect(pane(page).locator(".ai-chat__attachment img")).toHaveCount(1)
+    await selectRow(page, 0)
+    await expect(replies(page)).toHaveText([answers[0]])
+    await expect(active(page)).toHaveText(titles[0])
+    await capture("packing")
+    if (route === "continuous") {
+      mark("open settings")
+      const enabled = await openToggle(page)
+      await expect(enabled).toHaveClass(/is-enabled/)
+      mark("checked on, click off")
+      await enabled.click()
+      await expect(tabs(page)).toHaveCount(0)
+      await expect(enabled).not.toHaveClass(/is-enabled/)
+      mark("checked off, click on")
+      await enabled.click()
+      await expect(enabled).toHaveClass(/is-enabled/)
+      mark("checked on, close")
+      await page.evaluate(() => window.app.setting.close())
+      mark("settings closed")
+    } else {
+      await toggle(page, false, mark)
+      await toggle(page, true, mark)
+    }
+    mark("automatic check")
+    try {
+      await expect(tabs(page)).toHaveCount(2)
+    } catch (failure) {
+      mark("automatic tab count failed")
+      await capture("automatic-failed")
+      // Preserve the first result. A separate diagnostic may only reveal the chat after that.
+      try {
+        const existing = await page.evaluate(() => window.app.workspace.getLeavesOfType("taskchute-ai-chat").length)
+        mark("manual reveal", { existing })
+        const ws = await reveal(page)
+        mark(ws ? "revealed existing" : "created view")
+        await capture("manual")
+        if (await tabs(page).count() === 2) {
+          await tabs(page).first().getByRole("tab").click()
+          await capture("manual-first")
+        }
+      } catch { mark("manual reveal failed") }
+      throw failure
+    }
+    await expect(replies(page)).toHaveText([answers[0]])
+    await expect(input(page)).toHaveValue("")
+    await expect(pane(page).locator(".ai-chat__attachment img")).toHaveCount(0)
+    await expect(active(page)).toHaveText(titles[0])
+    await expect(active(page)).toHaveAttribute("data-tab", "claude:" + ids[0])
+    await capture("automatic")
+    mark("select original draft")
+    await tabs(page).first().getByRole("tab").click()
+    const after = await snapshot(page, name + "-after", agent)
+    await expect(input(page)).toHaveValue(text)
+    await expect(pane(page).locator(".ai-chat__attachment img")).toHaveCount(1)
+    await expect(active(page)).toHaveAttribute("data-tab", /^new:claude:/)
+    expect(after).toMatchObject({ starts: 1, prompts: 0 })
+    mark("draft restored")
+  } catch (error) {
+    await capture("failure").catch(() => mark("capture failed"))
+    throw error
+  } finally { await finish() }
+})
 test("boundary AI round trip leaves both drafts separate", async ({ obsidian: { page }, home }) => {
   const claude = await history(page, home!, true)
   const cursor = writeFakeAgent(home!, { host: "cursor" })
