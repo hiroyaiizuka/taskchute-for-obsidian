@@ -7,18 +7,12 @@ name: Beta Release (manual)
 # publishes the result as a GitHub prerelease. BRAT (v1.1.0+) installs from
 # release assets, prereleases included; everyone else keeps the stable version.
 #
-# Run it from a release branch (release/*, "Use workflow from" in the Actions
-# tab). Each release branch holds one version's work, so a beta always comes
-# from the branch that will ship; other branches are refused.
+# Run it from a release branch named for its version (release/x.y.z, "Use
+# workflow from" in the Actions tab). The branch name is the version the beta
+# is a prerelease of, so release/3.2.0 gives 3.2.0-beta.N; other branches are
+# refused.
 on:
   workflow_dispatch:
-    inputs:
-      version_type:
-        description: "Bump the next stable release will make (the beta is a prerelease of it)"
-        required: true
-        default: "patch"
-        type: choice
-        options: [patch, minor, major]
 
 permissions:
   contents: write
@@ -47,13 +41,10 @@ jobs:
             echo "::error::beta release must run on a branch, got ${GITHUB_REF_TYPE} ${GITHUB_REF_NAME}"
             exit 1
           fi
-          case "$GITHUB_REF_NAME" in
-            release/?*) ;;
-            *)
-              echo "::error::beta release must run on a release/* branch, got ${GITHUB_REF_NAME}"
-              exit 1
-              ;;
-          esac
+          if ! [[ "$GITHUB_REF_NAME" =~ ^release/[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::beta release must run on a release/x.y.z branch, got ${GITHUB_REF_NAME}"
+            exit 1
+          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -93,25 +84,26 @@ jobs:
           path: obsidian-review.json
           if-no-files-found: warn
 
-      # The beta is a prerelease of the next stable version: the default branch's
-      # manifest.json version bumped the way release.yml will bump it, plus
-      # -beta.N. Read from the default branch, not from HEAD, so a branch that is
-      # behind main still numbers after what users already have. N counts up
-      # across every existing tag for that version, whichever branch it came from.
+      # The beta is a prerelease of the version in the branch name, plus -beta.N.
+      # That version must be newer than the default branch's manifest.json, which
+      # is what users already have. N counts up across every existing tag for
+      # that version, whichever run made it.
       - name: Compute beta version
         id: version
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          VERSION_TYPE: ${{ inputs.version_type }}
         run: |
           set -euo pipefail
           git fetch --tags origin "$DEFAULT_BRANCH"
           STABLE=$(git show "origin/${DEFAULT_BRANCH}:manifest.json" | node -pe 'JSON.parse(require("fs").readFileSync(0, "utf8")).version')
-          NEXT=$(node -e '
-            const [major, minor, patch] = process.argv[1].split(".").map(Number)
-            const next = { major: [major + 1, 0, 0], minor: [major, minor + 1, 0], patch: [major, minor, patch + 1] }
-            console.log(next[process.argv[2]].join("."))
-          ' "$STABLE" "$VERSION_TYPE")
+          NEXT="${GITHUB_REF_NAME#release/}"
+          if ! node -e '
+            const [a, b] = process.argv.slice(1).map((v) => v.split(".").map(Number))
+            process.exit((a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) > 0 ? 0 : 1)
+          ' "$NEXT" "$STABLE"; then
+            echo "::error::${GITHUB_REF_NAME} is not newer than ${STABLE} on ${DEFAULT_BRANCH}"
+            exit 1
+          fi
 
           LAST=$(git ls-remote --tags --refs origin "refs/tags/${NEXT}-beta.*" |
             sed -E 's|.*-beta\.||' |
