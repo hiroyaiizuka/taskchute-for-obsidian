@@ -510,7 +510,8 @@ export default class TaskMutationService {
         )
       } else if (!inst.task.isRoutine) {
         const hasValidPath = typeof inst.task.path === 'string' && inst.task.path.length > 0
-        if (hasValidPath) {
+        // Without its note, only this row goes: the path may be another note's, now or later.
+        if (hasValidPath && inst.task.file !== null) {
           deletedEntries.push({
             path: inst.task.path,
             deletionType: 'permanent',

@@ -1,4 +1,5 @@
 import { registerViewIcons } from "@/ui/viewIcons"
+import { watchNoteIds } from "@/services/observedRename"
 import { peekLogFolder } from "@/services/folderNames"
 import { goalName } from "@/features/goal/GoalConfig"
 import { startGoalSession } from "@/features/goal/goalSession"
@@ -175,6 +176,8 @@ export async function bootstrapPlugin(
   // settings writes: one cut short leaves data.json half-written.
   pathManager.canSaveSettingsNow = () => !isRendererReloadRequested(plugin.app)
   plugin.register(() => pathManager.dispose())
+
+  watchNoteIds(plugin)
 
   // Not during load: Obsidian lists the vault's folders only later, and
   // deciding Task or Tasks before that would make an empty Tasks (LEV-458).

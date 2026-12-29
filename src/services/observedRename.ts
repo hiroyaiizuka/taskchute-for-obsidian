@@ -1,4 +1,4 @@
-import { TFile, type App } from 'obsidian'
+import { TFile, type App, type Plugin } from 'obsidian'
 import { extractTaskIdFromFrontmatter as idOf } from './TaskIdManager'
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import { readTaskFrontmatter } from '@/utils/taskFrontmatter'
@@ -75,6 +75,28 @@ async function readNote(app: Context, file: TFile): Promise<NoteId | undefined> 
   const reading = { id: idOf(fields), indexed, mtime }
   readings.set(file, reading)
   return reading
+}
+
+// The file last seen with an ID at a path. Without an ID in the note, only this tells
+// another note under the name (another file) from one that has yet to get its ID.
+const holders = new WeakMap<object, Map<string, TFile>>()
+const holderKey = (path: string, id: string) => JSON.stringify([path, id])
+
+function rememberHolder(app: Context, path: string, id: string | undefined, file: TFile) {
+  if (!id) return
+  let files = holders.get(app.vault)
+  if (!files) holders.set(app.vault, files = new Map<string, TFile>())
+  files.set(holderKey(path, id), file)
+}
+
+/** Also while no view is open: a note that leaves its name takes its ID with it. */
+export function watchNoteIds(plugin: Plugin) {
+  const { app } = plugin
+  plugin.registerEvent(app.metadataCache.on('deleted', (file, cache) =>
+    rememberHolder(app, file.path, idOf(cache?.frontmatter), file)))
+  plugin.registerEvent(app.vault.on('rename', (file, old) => {
+    if (file instanceof TFile) rememberHolder(app, old, knownId(app, file)?.id, file)
+  }))
 }
 
 // A folder choice is unrelated to the owner of a path-only slot. Keep the
@@ -173,16 +195,24 @@ export async function settleOwner(app: Context, path: string, id?: string, metad
   await settleDispute(app, path, id)
   if (file instanceof TFile) {
     const indexed = indexedId(app, file)?.id
-    const doubtful = id ? indexed !== id || disputesOf(app, path)?.get(id) === 'replaced' : !!indexed && !metadataOnly
+    const holder = id && holders.get(app.vault)?.get(holderKey(path, id))
+    const anotherFile = !!holder && holder !== file
+    const doubtful = id ? anotherFile || indexed !== id || disputesOf(app, path)?.get(id) === 'replaced'
+      : !!indexed && !metadataOnly
     if (doubtful) {
       const note = await readNote(app, file)
       if (app.vault.getAbstractFileByPath(path) !== file) return 'unknown'
       if (!note || (id && !note.id)) {
         // A note without an ID may still get this one, by sync or from the index of another device.
-        if (!disputesOf(app, path)?.has(id)) return 'unknown'
+        if (note && anotherFile) protect(app, path, id, 'replaced')
+        else if (!disputesOf(app, path)?.has(id)) return 'unknown'
       } else if (note.id !== id) protect(app, path, id, 'replaced')
       else if (id && disputesOf(app, path)?.get(id) === 'replaced') lift(app, path, id)
     }
+    const known = knownId(app, file)?.id
+    if (known === id) rememberHolder(app, path, id, file)
+    // Nothing will ever tell whose run it is. The other rows of the path have to know.
+    if (!id && !known && competingLogs.has(app.vault)) protect(app, path, id, 'settled')
   }
   if (typeof disputesOf(app, path)?.get(id) === 'object') return 'unknown'
   return belongs(app, path, id, metadataOnly) ? 'own' : 'other'

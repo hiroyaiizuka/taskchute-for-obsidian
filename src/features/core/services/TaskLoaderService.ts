@@ -656,7 +656,7 @@ async function createNonRoutineTask(
   const slotKey = storedSlot ?? context.getSectionConfig().calculateSlotKeyFromTime(getScheduledTime(metadata) || undefined) ?? DEFAULT_SLOT_KEY
   const instance: TaskInstance = {
     task: taskData,
-    instanceId: baseInstanceId(file.path, dateKey),
+    instanceId: freeBaseId(context, file.path, dateKey, resolveTaskId(options.note) ?? taskId),
     state: 'idle',
     slotKey,
     date: dateKey,
@@ -829,7 +829,7 @@ async function createRoutineTask(
   const slotKey = storedSlot ?? context.getSectionConfig().calculateSlotKeyFromTime(getScheduledTime(metadata) || undefined) ?? DEFAULT_SLOT_KEY
   const instance: TaskInstance = {
     task: taskData,
-    instanceId: baseInstanceId(file.path, dateKey),
+    instanceId: freeBaseId(context, file.path, dateKey, resolveTaskId(options.note) ?? taskId),
     state: 'idle',
     slotKey,
     date: dateKey,
@@ -1484,6 +1484,16 @@ function toStringField(value: unknown): string | undefined {
  */
 export function baseInstanceId(path: string, dateKey: string): string {
   return `${path}_${dateKey}_base`
+}
+
+// The deleted run of another note keeps its id out of the list. The note that has the
+// name now needs an id of its own, the same on every load.
+function freeBaseId(context: TaskLoaderHost, path: string, dateKey: string, taskId?: string): string {
+  const deleted = context.dayStateManager?.getDeleted?.(dateKey) ?? []
+  let id = baseInstanceId(path, dateKey)
+  while (deleted.some(entry => entry.instanceId === id && entry.taskId && entry.taskId !== taskId &&
+    (isDeletedEntry(entry) || isLegacyDeletionEntry(entry)))) id += '2'
+  return id
 }
 
 // Rename keeps the original ID. A timestamp ID can also be a copy, so

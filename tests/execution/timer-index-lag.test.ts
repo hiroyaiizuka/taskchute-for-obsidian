@@ -1,6 +1,7 @@
 import { TFile, TFolder } from 'obsidian'
 import { ensureRequiredFolders, initializeServices } from '@/app/serviceFactory'
-import { isDetachedTimer } from '@/features/core/services/RunningTasksService'
+import { watchNoteIds } from '@/services/observedRename'
+import { isDetachedTimer, type RunningTaskRecord } from '@/features/core/services/RunningTasksService'
 import type { TaskChuteView } from '@/features/core/views/TaskChuteView'
 import { readTaskCards } from '@/features/project/board/readTaskCards'
 import * as chooser from '@/ui/modals/ChooseFolderModal'
@@ -34,7 +35,11 @@ function noteText(id: string | undefined, more = `project: ${LINK}`): string {
   return ['---', 'tags: [task]', `target_date: "${today}"`, ...(id ? [`taskId: ${id}`] : []), more, '---', '## Prompt', ''].join('\n')
 }
 
-async function board({ twoLogs = false, before }: { twoLogs?: boolean; before?: (app: Obsidian) => void } = {}) {
+async function board({ twoLogs = false, before, settings = {} }: {
+  twoLogs?: boolean
+  before?: (app: Obsidian) => void
+  settings?: Partial<Obsidian['plugin']['settings']>
+} = {}) {
   const app = new Obsidian()
   const log = twoLogs ? 'TaskChute/Logs' : 'TaskChute/Log'
   app.vault.put('TaskChute/Log/seed.json', '{}')
@@ -44,6 +49,7 @@ async function board({ twoLogs = false, before }: { twoLogs?: boolean; before?: 
   app.vault.put('TaskChute/Review/seed.md', '')
   app.vault.put(PATH, noteText('tc-A'))
   before?.(app)
+  Object.assign(app.plugin.settings, settings)
 
   /** What the index says instead of the note: another ID, or none. */
   const lagging = new Map<string, string | undefined>()
@@ -75,6 +81,13 @@ async function board({ twoLogs = false, before }: { twoLogs?: boolean; before?: 
   metadataCache.getFirstLinkpathDest = (path) =>
     app.vault.files.get(path)?.file ?? app.vault.files.get(`${path}.md`)?.file ?? null
   metadataCache.fileToLinktext = (file) => file.path.replace(/\.md$/, '')
+
+  const forgotten: Array<(file: TFile, cache: unknown) => void> = []
+  metadataCache.on = ((name: string, listener: (typeof forgotten)[number]) => {
+    if (name === 'deleted') forgotten.push(listener)
+    return {}
+  }) as unknown as typeof metadataCache.on
+  watchNoteIds(Object.assign(app.plugin, { registerEvent: () => undefined }) as unknown as Parameters<typeof watchNoteIds>[0])
 
   Object.assign(app.plugin.app.workspace, { layoutReady: true })
   const services = await initializeServices(app.plugin as Parameters<typeof initializeServices>[0])
@@ -117,12 +130,23 @@ async function board({ twoLogs = false, before }: { twoLogs?: boolean; before?: 
     return view
   }
   const text = (path = PATH) => app.vault.files.get(path)?.text
+  /** As Obsidian does it: the index says what the note was, if it still knows. */
+  const remove = (known = true) => {
+    const entry = app.vault.files.get(PATH)
+    if (!entry) throw new Error('No note')
+    const cache = metadataCache.getFileCache(entry.file)
+    app.vault.files.delete(PATH)
+    for (const listener of forgotten) listener(entry.file, known ? cache : null)
+  }
   return {
-    app, id, lagging, unreadable, failing, pm: services.pathManager, saveTimer, reload, rows, running, stop, start, text,
-    timers: () => json(timers),
+    app, id, lagging, unreadable, failing, pm: services.pathManager, saveTimer, reload, rows, running, stop, start, text, remove,
+    timers: () => json(timers) as RunningTaskRecord[],
+    runs: (day = app.today) => (json(`${log}/${app.today.slice(0, 7)}-tasks.json`).taskExecutions?.[day] ?? []) as Array<{
+      taskId?: string; instanceId: string; durationSec: number
+    }>,
     /** The note goes away and another one takes its name. */
     replace: (taskId: string | undefined) => {
-      app.vault.files.delete(PATH)
+      remove()
       app.vault.put(PATH, noteText(taskId))
     },
   }
@@ -445,6 +469,286 @@ describe('what stays apart', () => {
       await reload(view)
       if (linked) expect(rows(view)).toEqual(attached)
       else expect(rows(view)).toEqual([['tc-A', 'idle', 'note'], ['tc-A', 'running', 'no note']])
+    },
+  )
+})
+
+describe('when a note without an ID takes the name of a task', () => {
+  const idless = [undefined, 'idle', 'note']
+  type Board = Awaited<ReturnType<typeof board>>
+
+  const settled = async (view: TaskChuteView) => {
+    await flush()
+    await view.executionLogService.ensureReconciled()
+  }
+  const deleteDone = async (view: TaskChuteView) => {
+    const done = view.taskInstances.find((row) => row.state === 'done')
+    if (!done) throw new Error('No finished row')
+    await view['deleteTask'](done)
+    await settled(view)
+  }
+  /** The new note is there on every load, can be timed, and its run is logged as its own. */
+  const usable = async (b: Board, view: TaskChuteView, id?: string) => {
+    const own = () => view.taskInstances.filter((row) => row.task.file && row.task.path === PATH)
+    for (let load = 0; load < 2; load++) {
+      await b.reload(view)
+      expect(own()).toEqual([expect.objectContaining({ state: 'idle' })])
+    }
+    const { instanceId } = own()[0]
+    await view.startInstance(own()[0])
+    await settled(view)
+    await b.reload(view)
+    expect(own()).toEqual([expect.objectContaining({ state: 'running', instanceId })])
+    const runs = await b.stop(view)
+    expect(runs).toContainEqual(expect.objectContaining({ instanceId, durationSec: 600 }))
+    expect(runs.find((run: { instanceId: string }) => run.instanceId === instanceId).taskId).toBe(id)
+    await b.reload(view)
+    expect(own()).toEqual([expect.objectContaining({ state: 'done', instanceId })])
+    expect(b.text()).toContain('tags: [task]')
+  }
+
+  test('it has a row of its own beside the timer, and outlives the finished run', async () => {
+    const b = await board()
+    const view = await b.start()
+    b.replace(undefined)
+    await b.reload(view)
+    expect(b.rows(view)).toEqual([idless, ['tc-A', 'running', 'no note']])
+    expect(await b.stop(view)).toEqual([expect.objectContaining({ taskId: 'tc-A', durationSec: 600 })])
+    await b.reload(view)
+    expect(b.rows(view)).toEqual([['tc-A', 'done', 'no note'], idless])
+    await deleteDone(view)
+    await usable(b, view)
+  })
+
+  test('it has a row of its own also when Obsidian does not say what the old note was', async () => {
+    const b = await board()
+    const view = await b.start()
+    b.remove(false)
+    b.app.vault.put(PATH, noteText(undefined))
+    await b.reload(view)
+    expect(b.rows(view)).toEqual([idless, ['tc-A', 'running', 'no note']])
+  })
+
+  test('the index that still has the old ID changes nothing', async () => {
+    const b = await board()
+    const view = await b.start()
+    b.replace(undefined)
+    b.lagging.set(PATH, 'tc-A')
+    await b.reload(view)
+    expect(b.rows(view)).toContainEqual(['tc-A', 'running', 'no note'])
+    expect(view.taskInstances.filter((row) => row.task.file)).toHaveLength(1)
+  })
+
+  test.each(['deleted', 'renamed'])('also when the old note was %s while no view was open', async (how) => {
+    const b = await board()
+    b.saveTimer('tc-A')
+    if (how === 'deleted') b.remove()
+    else await b.app.vault.rename(PATH, `${TASKS}/Elsewhere.md`)
+    b.app.vault.put(PATH, noteText(undefined))
+    expect(b.rows(await b.app.openView())).toEqual([idless, ['tc-A', 'running', 'no note']])
+  })
+
+  test('the note that comes back with its ID has its timer back', async () => {
+    const b = await board()
+    const view = await b.start()
+    b.replace(undefined)
+    await b.reload(view)
+    expect(b.rows(view)).toHaveLength(2)
+    b.app.vault.put(PATH, noteText('tc-A'))
+    await b.reload(view)
+    expect(b.rows(view)).toEqual(attached)
+    expect(await b.stop(view)).toHaveLength(1)
+  })
+
+  test.each([undefined, 'tc-B'])('deleting the finished run of a lost note hides no later note with the ID %s', async (id) => {
+    const b = await board()
+    const view = await b.start()
+    await b.stop(view)
+    b.remove()
+    await b.reload(view)
+    await deleteDone(view)
+    await b.reload(view)
+    expect(b.rows(view)).toEqual([])
+    b.app.vault.put(PATH, noteText(id))
+    await usable(b, view, id)
+  })
+})
+
+/**
+ * Obsidian was closed when another note took the name, and that note has no ID yet. A note
+ * whose ID is still to be synced looks the same, so the list keeps one row for both.
+ */
+describe('while nothing tells whose note without an ID it is', () => {
+  const OTHER = [undefined, 'idle', 'note']
+  const reopened = async (state: string, more?: string) => {
+    const b = await board({ before: (app) => app.vault.put(PATH, noteText(undefined, more)) })
+    if (state === 'running') b.saveTimer('tc-A')
+    else {
+      b.app.vault.put(`TaskChute/Log/${b.app.today.slice(0, 7)}-tasks.json`, JSON.stringify({ taskExecutions: { [b.app.today]: [{
+        taskPath: PATH, taskTitle: 'Work', taskId: 'tc-A', instanceId: b.id, startTime: '07:00:00', stopTime: '07:10:00', durationSec: 600,
+      }] } }))
+    }
+    const view = await b.app.openView()
+    expect(b.rows(view)).toEqual([['tc-A', state, 'no note']])
+    return { ...b, view, row: view.taskInstances[0], note: b.app.vault.files.get(PATH)!.file }
+  }
+  const settled = async (view: TaskChuteView) => {
+    await flush()
+    await view.executionLogService.ensureReconciled()
+  }
+  const states = ['running', 'done']
+
+  test.each(states)('a comment, a project and a reminder of the %s row are not written into the note', async (state) => {
+    const { view, row, text } = await reopened(state)
+    const before = text()
+    await view['taskCompletionController']['saveTaskComment'](row, { comment: 'mine', energy: 3, focus: 3 })
+    await view.projectController.setProjectForTask(row.task, OTHER_PROJECT)
+    await view['updateTaskReminderTime'](row, '08:00')
+    await settled(view)
+    expect(text()).toBe(before)
+  })
+
+  test.each(states.flatMap((state) => [[state, 'the project board'], [state, 'a request from outside']]))(
+    'beside the %s row the note can be started from the project board, and stopped by %s', async (state, by) => {
+      const { app, id, view, note, reload, rows, runs, timers } = await reopened(state)
+      const mine = timers()
+      expect(await view.changeTaskTimerForRequest(note, { kind: 'start' })).toBe('changed')
+      await reload(view)
+      expect(rows(view)).toContainEqual(['tc-A', state, 'no note'])
+      expect(rows(view)).toContainEqual([undefined, 'running', 'note'])
+      app.wait(10)
+      if (by === 'the project board') expect(await view.changeTaskTimerForRequest(note, { kind: 'stop' })).toBe('changed')
+      else await view.stopTaskTimersForRequest(PATH)
+      await settled(view)
+      expect(timers()).toEqual(mine)
+      const [own] = runs().filter((run) => run.instanceId !== id)
+      expect(own).toMatchObject({ durationSec: 600 })
+      expect(own.taskId).toBeUndefined()
+      expect(runs()).toHaveLength(state === 'done' ? 2 : 1)
+      await reload(view)
+      expect(rows(view)).toEqual(expect.arrayContaining([[undefined, 'done', 'note'], ['tc-A', state, 'no note']]))
+    },
+  )
+
+  test('the note is on the list once it gets an ID, or the finished row is deleted', async () => {
+    for (const change of ['an ID', 'deletion']) {
+      const { app, view, row, reload, rows, text } = await reopened('done')
+      if (change === 'an ID') app.vault.put(PATH, noteText('tc-B'))
+      else await view['deleteTask'](row)
+      await settled(view)
+      await reload(view)
+      expect(rows(view)).toEqual(change === 'an ID' ? [['tc-A', 'done', 'no note'], ['tc-B', 'idle', 'note']] : [OTHER])
+      expect(text()).toBeDefined()
+    }
+  })
+
+  test.each(states)('the note is on the list of the next day beside the %s row of the day before', async (state) => {
+    const daily = 'isRoutine: true\nroutine_type: daily\nroutine_interval: 1\nroutine_enabled: true\nroutine_start: "2026-12-01"'
+    const { app, view, reload, rows } = await reopened(state, daily)
+    app.wait(24 * 60)
+    view.currentDate = new Date()
+    await reload(view)
+    expect(rows(view)).toEqual([OTHER])
+  })
+})
+
+describe('with two log folders and a note without an ID', () => {
+  const rowsApart = [[undefined, 'done', 'no note'], [undefined, 'idle', 'note']]
+  const run = (id: string) => ({ taskPath: PATH, taskTitle: 'Work', instanceId: id, startTime: '07:00:00', stopTime: '07:10:00', durationSec: 600 })
+
+  test.each(['the folder was chosen', 'Obsidian was restarted'])('its old run and the note stay apart after %s', async (when) => {
+    const lose = (app: Obsidian) => void app.vault.files.delete(PATH)
+    let b = await board({ twoLogs: true, before: lose })
+    await b.pm.requireGroupFolderPath('log')
+    if (when === 'Obsidian was restarted') {
+      const { files } = b.app.vault
+      b = await board({
+        twoLogs: true,
+        settings: { folderNames: { ...b.app.plugin.settings.folderNames } },
+        before: (app) => {
+          lose(app)
+          for (const [path, { text }] of files) app.vault.put(path, text)
+        },
+      })
+    }
+    b.app.vault.put(PATH, noteText(undefined))
+    b.app.vault.put(`TaskChute/Logs/${b.app.today.slice(0, 7)}-tasks.json`, JSON.stringify({ taskExecutions: { [b.app.today]: [run(b.id)] } }))
+    const view = await b.app.openView()
+    expect(b.rows(view)).toEqual(rowsApart)
+    const done = view.taskInstances.find((row) => row.state === 'done')
+    if (!done) throw new Error('No finished row')
+    await view['deleteTask'](done)
+    await flush()
+    await b.reload(view)
+    expect(b.rows(view)).toEqual(rowsApart)
+    expect(b.text()).toBeDefined()
+    expect(b.runs()).toEqual([run(b.id)])
+  })
+})
+
+describe('a timer whose note got its ID after the start', () => {
+  const startIdless = async () => {
+    const b = await board({ before: (app) => app.vault.put(PATH, noteText(undefined)) })
+    return { ...b, view: await b.start() }
+  }
+  const nextDay = async (b: Awaited<ReturnType<typeof startIdless>>) => {
+    const day = b.app.today
+    b.app.wait(24 * 60)
+    b.view.currentDate = new Date()
+    await b.reload(b.view)
+    return day
+  }
+  const ask = async (b: Awaited<ReturnType<typeof startIdless>>, by: string) => {
+    const { file } = b.app.vault.files.get(PATH) ?? {}
+    if (!file) throw new Error('No note')
+    if (by === 'a request from outside') await b.view.stopTaskTimersForRequest(PATH)
+    else await b.view.changeTaskTimerForRequest(file, { kind: 'stop' })
+    await flush()
+    await b.view.executionLogService.ensureReconciled()
+  }
+  const from = ['a request from outside', 'the project board']
+
+  test('stops at the first try before the list is read again', async () => {
+    const { app, id, view, stop, timers, reload, rows } = await startIdless()
+    app.vault.put(PATH, noteText('tc-A'))
+    expect(await stop(view)).toEqual([expect.objectContaining({ instanceId: id, durationSec: 600 })])
+    expect(timers()).toEqual([])
+    await reload(view)
+    expect(rows(view)).toEqual([['tc-A', 'done', 'note']])
+  })
+
+  test.each(from)('stops at the first try the day after by %s', async (by) => {
+    const b = await startIdless()
+    b.app.vault.put(PATH, noteText('tc-A'))
+    const day = await nextDay(b)
+    await ask(b, by)
+    expect(b.runs(day)).toEqual([expect.objectContaining({ instanceId: b.id })])
+    expect(b.timers()).toEqual([])
+  })
+
+  test.each(from)('stops the day after by %s together with a second timer of the note only', async (by) => {
+    const b = await startIdless()
+    const second = await b.app.duplicate(PATH)
+    await b.view.startInstance(second)
+    await flush()
+    const other = { ...b.timers()[0], taskPath: `${TASKS}/Else.md`, instanceId: 'else', taskId: 'tc-E' }
+    b.app.vault.put('TaskChute/Log/running-task.json', JSON.stringify([...b.timers(), other]))
+    b.app.vault.put(PATH, noteText('tc-A'))
+    const day = await nextDay(b)
+    await ask(b, by)
+    expect(b.runs(day).map((run) => run.instanceId).sort()).toEqual([b.id, second.instanceId].sort())
+    expect(b.timers()).toEqual([other])
+  })
+
+  test.each(from.flatMap((by) => [[by, undefined], [by, 'tc-B']] as const))(
+    'is not stopped the day after by %s for another note with the ID %s', async (by, id) => {
+      const b = await startIdless()
+      const before = b.timers()
+      b.replace(id)
+      const day = await nextDay(b)
+      await ask(b, by)
+      expect(b.runs(day)).toEqual([])
+      expect(b.timers()).toEqual(before)
     },
   )
 })

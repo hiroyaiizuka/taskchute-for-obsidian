@@ -114,18 +114,25 @@ const timerKey = (base: string, row: RunningTaskRecord) =>
 type LiveTimer = { file: TFile; record: RunningTaskRecord; current: () => boolean }
 const liveTimers = new WeakMap<object, Map<string, LiveTimer>>()
 
-function liveTimer(plugin: TaskChutePluginLike, row: RunningTaskRecord, destination = row.taskPath) {
+function startedHere(plugin: TaskChutePluginLike, row: RunningTaskRecord) {
   if (row.taskId || !row.instanceId) return
   const paths = plugin.pathManager
   const base = paths?.peekGroupFolderPath?.('log')
   if (!base) return
   const live = liveTimers.get(paths)?.get(timerKey(base, row))
-  if (live?.current() && live.record.taskPath === row.taskPath && live.record.startTime === row.startTime &&
-      live.file.path === destination && plugin.app.vault.getAbstractFileByPath(destination) === live.file) return live
+  if (live?.current() && live.record.taskPath === row.taskPath && live.record.startTime === row.startTime) return live
+}
+
+/** The timer, while its note is the same file it was started on here. */
+export function liveTimer(plugin: TaskChutePluginLike, row: RunningTaskRecord, destination = row.taskPath) {
+  const live = startedHere(plugin, row)
+  if (live?.file.path === destination && plugin.app.vault.getAbstractFileByPath(destination) === live.file) return live
 }
 
 export async function timerOwner(plugin: TaskChutePluginLike, row: RunningTaskRecord, metadataOnly = false): Promise<Owner> {
-  return liveTimer(plugin, row) ? 'own' : settleOwner(plugin.app, row.taskPath, row.taskId, metadataOnly)
+  if (liveTimer(plugin, row)) return 'own'
+  if (startedHere(plugin, row) && plugin.app.vault.getAbstractFileByPath(row.taskPath) instanceof TFile) return 'other'
+  return settleOwner(plugin.app, row.taskPath, row.taskId, metadataOnly)
 }
 
 /** The timers that are certainly of the note at their path now. */
@@ -667,7 +674,7 @@ export class RunningTasksService {
         if (options.stop) {
           const { instance, prepare, current } = options.stop
           const source = timerSources.get(instance)
-          const live = source && liveTimer(this.plugin, target)
+          const live = liveTimer(this.plugin, target)
           // The note of a live timer may have got its ID after the start.
           if ((target.taskId !== taskId && !live) || (source && !source.matches(logDataPath, target))) return 0
           // An explicitly selected row may have siblings at that path. selectTimer
@@ -676,7 +683,7 @@ export class RunningTasksService {
             if (records.some(r => r !== target && r.date === target.date && r.instanceId === instanceId)) return 0
           } else if (!target.taskId && records.some(r => r !== target && r.date === target.date &&
             (r.instanceId === instanceId || r.taskPath === taskPath))) return 0
-          startedFile = liveTimer(this.plugin, target)?.file
+          startedFile = live?.file
           if (!await prepare(logDataPath, target) || await adapter.read(dataPath) !== raw || !current()) return 0
         }
         if (attempted && attempted.instanceId !== target.instanceId) return 0
@@ -1093,8 +1100,9 @@ export class RunningTasksService {
   }
 
   private async refreshRunningTask(task: TaskData, record: RunningTaskRecord, isDuplicate = false): Promise<TaskData> {
-    if (record.taskId && (record.taskId !== task.taskId || !task.file)) {
-      // A stale cache and a replacement note look alike until the note is read.
+    if (record.taskId ? record.taskId !== task.taskId || !task.file : task.file === null) {
+      // A stale cache and a replacement note look alike until the note is read, and
+      // the task found by the path may be the past run of another note.
       const verified = await this.resolveTaskDataFromPath(task.path, record.taskId)
       if (!verified) return taskFromRunningRecord(record)
       return isDuplicate ? applyDuplicatedRecordOverrides(verified, {

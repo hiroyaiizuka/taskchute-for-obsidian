@@ -12,7 +12,7 @@ import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { readTaskFrontmatter } from '@/utils/taskFrontmatter'
 import type { PathService } from '@/services/PathService'
 import type { StopDestination } from '@/features/log/services/ExecutionLogDeltaWriter'
-import { isDetachedTimer, taskFromRunningRecord, timerSaveErrorMessage, timerSelector, TimerWriteUnconfirmedError, type RunningTaskDeletion } from './RunningTasksService'
+import { isDetachedTimer, liveTimer, taskFromRunningRecord, timerSaveErrorMessage, timerSelector, TimerWriteUnconfirmedError, type RunningTaskDeletion } from './RunningTasksService'
 
 export interface CrossDayStartPayload {
   instance: TaskInstance
@@ -239,7 +239,8 @@ export class TaskExecutionService {
       current,
       prepare: async (path, row) => {
         if (path !== base || !current()) return false
-        if (!detached && !row.taskId && file instanceof TFile) {
+        // The note of a live timer may have got its ID after the start.
+        if (!detached && !row.taskId && file instanceof TFile && !liveTimer(plugin, row)) {
           const fields = await readTaskFrontmatter(app, file)
           if (!fields || extractTaskIdFromFrontmatter(fields) !== taskId) return false
         }
