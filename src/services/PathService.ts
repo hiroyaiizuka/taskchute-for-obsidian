@@ -30,6 +30,7 @@ function sameFolderNames(a: FolderNameChoices | undefined, b: FolderNameChoices 
 interface StartupCheck {
   names: FolderNameChoices | undefined;
   failedTimer?: FolderNameChoices;
+  deferred?: FolderNameChoices;
 }
 
 export class PathService {
@@ -293,6 +294,8 @@ export class PathService {
       typeof window !== 'undefined' &&
       sameFolderNames(this.plugin.settings.folderNames, snapshot)
     ) {
+      // This save takes over the timer's work, but it can still fail.
+      if (this.startupCheck) this.startupCheck.deferred = this.startupCheck.names;
       window.clearTimeout(this.flushTimer);
       this.flushTimer = null;
     }
@@ -479,7 +482,10 @@ export class PathService {
     this.flushTimer = window.setTimeout(() => {
       this.flushTimer = null;
       // Startup will flush any later discoveries after the earlier write settles.
-      if (this.startupCheck && this.inFlightSaves.size) return;
+      if (this.startupCheck && this.inFlightSaves.size) {
+        this.startupCheck.deferred = this.startupCheck.names;
+        return;
+      }
       void this.flushRememberedFolderNames(true);
     }, 1000);
   }
@@ -511,25 +517,17 @@ export class PathService {
     this.startupCheck = check;
     const previousFailure = this.lastFailedSave;
     const active = () => this.startupCheck === check && this.plugin.settings === settings &&
-      check.names === settings.folderNames && this.groupPath() === group && this.getChosenProjectFolderPath() === project &&
+      this.groupPath() === group && this.getChosenProjectFolderPath() === project &&
       this.canVerify() && this.canSaveSettingsNow();
     return async () => {
       try {
-        if (!active()) return false;
-        if (this.lastFailedSave !== previousFailure) {
-          // Preserve the final startup attempt for an early timer failure, but
-          // don't start another automatic feature in the same failed check.
-          if (!this.inFlightSaves.size && check.failedTimer === this.lastFailedSave &&
-              sameFolderNames(check.names, check.failedTimer)) {
-            await this.flushRememberedFolderNames();
-          }
-          return false;
-        }
+        const earlyFailure = check.failedTimer && check.failedTimer === this.lastFailedSave &&
+          sameFolderNames(check.names, check.failedTimer);
         // Join the current saves and one overlapping batch. Never chase a
         // continuous stream of settings changes or start a second flush.
         let joins = 0;
         let flushed = false;
-        while (active() && this.lastFailedSave === previousFailure) {
+        while (active() && check.names === settings.folderNames && this.lastFailedSave === previousFailure) {
           if (this.inFlightSaves.size) {
             if (joins++ >= 2) return false;
             for (const snapshot of this.inFlightSaves.keys()) {
@@ -544,6 +542,13 @@ export class PathService {
             flushed = true;
             await this.flushRememberedFolderNames();
           }
+        }
+        // A failed choice rolls back to an equivalent object. Only recover
+        // the automatic names, using live settings, and still hold discovery.
+        const deferred = check.deferred && check.deferred === check.names;
+        if (!flushed && active() && this.lastFailedSave !== previousFailure && !this.inFlightSaves.size &&
+            (earlyFailure || deferred) && sameFolderNames(check.names, settings.folderNames)) {
+          await this.flushRememberedFolderNames();
         }
         return false;
       } finally {

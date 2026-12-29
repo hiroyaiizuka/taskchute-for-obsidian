@@ -36,6 +36,7 @@ export async function initializeServices(plugin: TaskChutePlugin): Promise<Initi
 
 export async function ensureRequiredFolders(pathManager: PathService): Promise<boolean> {
   const finish = pathManager.beginStartupFolderCheck();
+  let projectFolderFailed = false;
   const targets: Array<{
     labelKey: TranslationKey;
     fallback: string;
@@ -79,6 +80,7 @@ export async function ensureRequiredFolders(pathManager: PathService): Promise<b
       // A new vault has no name to remember until the folder exists.
       if (pathManager.peekGroupFolderPath(kind) === null) await pathManager.verifyGroupFolderPath(kind);
     } catch {
+      if (target.kind === "project") projectFolderFailed = true;
       try {
         new Notice(
           t("notices.folderCreationFailed", "Failed to create {label}", { label }),
@@ -88,5 +90,6 @@ export async function ensureRequiredFolders(pathManager: PathService): Promise<b
       }
     }
   }
-  return finish();
+  const saved = await finish();
+  return saved && !projectFolderFailed;
 }

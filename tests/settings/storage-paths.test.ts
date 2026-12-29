@@ -1,4 +1,4 @@
-import { TFile, TFolder, mockApp } from 'obsidian'
+import { Notice, TFile, TFolder, mockApp } from 'obsidian'
 import TaskChutePlusPlugin from '@/main'
 import { ensureRequiredFolders } from '@/app/serviceFactory'
 import { findTarget, TopGoals } from '@/features/bot/botScope'
@@ -1063,6 +1063,38 @@ describe('PathService: where TaskChute keeps its folders', () => {
       },
     )
 
+    test.each(['project', 'log'])('startup waits for saved names after a %s folder creation error', async kind => {
+      const project = 'Work'
+      const log = 'TaskChute/Logs'
+      const failed = kind === 'project' ? project : log
+      const { pm, createFolder, saveData } = makePathService(
+        { projectsFolder: project, folderNames: { log: 'Logs', review: 'Reviews' } },
+        { 'TaskChute/Task': 1, [kind === 'project' ? log : project]: 1 },
+      )
+      const notice = jest.mocked(Notice).mockClear()
+      createFolder.mockRejectedValueOnce(new Error('EACCES'))
+      const finish = jest.fn(pm.beginStartupFolderCheck())
+      jest.spyOn(pm, 'beginStartupFolderCheck').mockReturnValueOnce(finish)
+      let saved!: () => void
+      saveData.mockImplementationOnce(() => new Promise<void>(resolve => { saved = resolve }))
+      const done = jest.fn()
+      const startup = ensureRequiredFolders(pm).then(done)
+      await jest.advanceTimersByTimeAsync(1)
+      expect(createFolder.mock.calls).toEqual([[failed], ['TaskChute/Reviews']])
+      expect(notice).toHaveBeenCalledTimes(1)
+      expect(finish).toHaveBeenCalledTimes(1)
+      expect(notice.mock.invocationCallOrder[0]).toBeLessThan(finish.mock.invocationCallOrder[0])
+      expect(saveData).toHaveBeenCalledTimes(1)
+      expect(done).not.toHaveBeenCalled()
+      saved()
+      await startup
+      expect(done).toHaveBeenCalledWith(kind !== 'project')
+      await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
+      expect(createFolder).toHaveBeenLastCalledWith(failed)
+      expect(notice).toHaveBeenCalledTimes(1)
+      expect(saveData).toHaveBeenCalledTimes(1)
+    })
+
     test.each(['conflict', 'EIO'])('startup leaves an unresolved project folder on hold (%s)', async reason => {
       const { pm, plugin, saveData, settings, createFolder } = makePathService(
         { folderNames: { task: 'Tasks', log: 'Logs', review: 'Reviews' } },
@@ -1198,6 +1230,81 @@ describe('PathService: where TaskChute keeps its folders', () => {
       expect(returnedEarly).toBe(0)
       expect(writes).toEqual([first, { ...first, review: 'Reviews' }])
       expect(done).toHaveBeenCalledWith(true)
+    })
+
+    test.each(['saved', 'failed', 'exit', 'dispose', 'reload'])(
+      'startup recovers a skipped Review timer after the earlier save fails (%s)', async outcome => {
+        const { pm, saveData, settings, created, writes } = slowLogs(false)
+        let release!: () => void
+        saveData.mockImplementation(async () => {
+          writes.push({ ...settings.folderNames })
+          if (writes.length === 1) {
+            await new Promise<void>(resolve => { release = resolve })
+            throw new Error('EIO')
+          }
+          if (outcome === 'failed' && writes.length === 2) throw new Error('EIO')
+        })
+        const startup = ensureRequiredFolders(pm)
+        await jest.advanceTimersByTimeAsync(1100)
+        created()
+        await jest.advanceTimersByTimeAsync(1100)
+        const first = { task: 'Tasks', log: 'Logs', project: 'Project' }
+        const latest = { ...first, review: 'Reviews' }
+        expect(settings.folderNames).toEqual(latest)
+        const beforeRelease = writes.length
+        if (outcome === 'exit') window.dispatchEvent(new Event('beforeunload'))
+        if (outcome === 'dispose') pm.dispose()
+        if (outcome === 'reload') pm.canSaveSettingsNow = () => false
+        release()
+        const result = await startup
+        await jest.advanceTimersByTimeAsync(5000)
+        expect(beforeRelease).toBe(1)
+        expect(result).toBe(false)
+        const active = outcome === 'saved' || outcome === 'failed'
+        expect(writes).toEqual(active ? [first, latest] : [first])
+        if (outcome === 'exit' || outcome === 'dispose') {
+          window.dispatchEvent(new Event('pageshow'))
+          await jest.advanceTimersByTimeAsync(1100)
+          expect(writes).toEqual(outcome === 'exit' ? [first, latest] : [first])
+        }
+        if (active) {
+          await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
+          expect(writes).toHaveLength(outcome === 'failed' ? 3 : 2)
+        }
+      },
+    )
+
+    describe.each(['settings', 'choice'])('startup recovers the timer cancelled by a failed %s save', source => {
+      test.each(['saved', 'failed', 'already saved', 'replacement'])('%s', async outcome => {
+        const { pm, plugin, saveData, settings, created, writes } = slowLogs()
+        const names = { task: 'Tasks', log: 'Logs', review: 'Reviews', project: 'Project' }
+        const minutes: Array<number | undefined> = []
+        settings.defaultReminderMinutes = 37
+        saveData.mockImplementation(async () => {
+          writes.push({ ...plugin.settings.folderNames })
+          minutes.push(plugin.settings.defaultReminderMinutes)
+          if (writes.length === 1 || (outcome === 'failed' && writes.length === 2)) throw new Error('EIO')
+        })
+        const startup = ensureRequiredFolders(pm)
+        await jest.advanceTimersByTimeAsync(500)
+        const choice = source === 'choice'
+        await expect(choice ? pm.chooseFolderName('goal', 'Goal') : plugin.saveSettings()).rejects.toThrow('EIO')
+        expect(settings.folderNames).toEqual(names)
+        settings.defaultReminderMinutes = 49
+        if (outcome === 'already saved') await plugin.saveSettings()
+        if (outcome === 'replacement') plugin.settings = { ...settings }
+        await jest.advanceTimersByTimeAsync(600)
+        created()
+        await expect(startup).resolves.toBe(false)
+        await jest.advanceTimersByTimeAsync(5000)
+        const first = choice ? { ...names, goal: 'Goal' } : names
+        expect(writes).toEqual(outcome === 'replacement' ? [first] : [first, names])
+        expect(minutes).toEqual(outcome === 'replacement' ? [37] : [37, 49])
+        if (outcome !== 'replacement') {
+          await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
+          expect(saveData).toHaveBeenCalledTimes(outcome === 'failed' ? 3 : 2)
+        }
+      })
     })
 
     test('startup waits for a second matching save started during the first', async () => {
