@@ -1,4 +1,5 @@
 import { GoogleCalendarService } from "@/features/calendar/services/GoogleCalendarService"
+import { RoutineService } from "@/features/routine/services/RoutineService"
 import type { TaskData, TaskInstance } from "@/types"
 
 type InstanceOverrides = Omit<Partial<TaskInstance>, "task"> & {
@@ -183,6 +184,32 @@ describe("GoogleCalendarService", () => {
 
     expect(event.recurrenceRule).toBe(`FREQ=WEEKLY;INTERVAL=1;BYDAY=${byDay}`)
     expect(event.dateKey).toBe(dateKey)
+  })
+
+  test.each([
+    ["weekdays", 1, "2025-12-20", "2025-12-22", "BYDAY=MO,TU,WE,TH,FR"],
+    ["weekends", 1, "2025-12-19", "2025-12-20", "BYDAY=SU,SA"],
+    ["weekends", 2, "2025-12-21", "2025-12-28", "WKST=SU;BYDAY=SU,SA"],
+  ] as const)("exports legacy %s every %i week(s) from the first listed day", async (type, interval, date, first, days) => {
+    const { service } = createService()
+    const frontmatter = {
+      isRoutine: true, routine_type: type, routine_interval: interval, routine_start: "2025-12-14",
+      weekdays: [3], routine_weekday: 3,
+    }
+    const rule = RoutineService.parseFrontmatter(frontmatter)
+    expect(RoutineService.isDue(date, rule)).toBe(false)
+    expect(RoutineService.isDue(first, rule)).toBe(true)
+    const inst = createInstance({
+      date, task: { isRoutine: true, routine_type: "weekly", weekdays: [3], frontmatter },
+    })
+    const event = await service.buildEventFromTask(inst, settings, {
+      viewDate: new Date(`${date}T00:00:00`), defaultDurationMinutes: 30,
+    })
+
+    expect(new URL(service.buildEventUrl(event)).searchParams.get("recur")).toBe(
+      `RRULE:FREQ=WEEKLY;INTERVAL=${interval};${days}`,
+    )
+    expect(event.dateKey).toBe(first)
   })
 
   // Weeks start on Sunday, as in the task list: those of the 14th and the 28th have it.

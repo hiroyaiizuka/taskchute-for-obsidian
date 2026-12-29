@@ -293,13 +293,34 @@ export class CalendarExportModal extends Modal {
     }
 
     const rule = preview.recurrenceRule
+    const interval = Number(rule.match(/;INTERVAL=(\d+)/)?.[1] ?? 1)
+    const label = this.getFrequencyLabel(rule, interval)
+    const until = rule.match(/;UNTIL=(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z/)
+    if (!until) return label
+
+    const [, year, month, day, hour, minute, second] = until
+    const end = new Date(`${year}-${month}-${day}T${hour}:${minute}:${second}Z`)
+    return this.opts.tv("calendar.export.recurrenceUntil", "{label} through {date}", {
+      label, date: this.formatDateKey(end),
+    })
+  }
+
+  private getFrequencyLabel(rule: string, interval: number): string {
     if (rule.startsWith("FREQ=DAILY")) {
+      if (interval > 1) {
+        return this.opts.tv("calendar.export.recurrenceDays", "Every {interval} days", { interval })
+      }
       return this.opts.tv("calendar.export.recurrenceDaily", "Repeats daily")
     }
     if (rule.startsWith("FREQ=WEEKLY")) {
       const match = rule.match(/BYDAY=([^;]+)/)
       const days = match?.[1]?.split(",") ?? []
       const labels = days.map((d) => this.dayCodeToLabel(d)).join(", ")
+      if (interval > 1) {
+        return this.opts.tv("calendar.export.recurrenceWeeks", "Every {interval} weeks: {days}", {
+          interval, days: labels,
+        })
+      }
       return this.opts.tv(
         "calendar.export.recurrenceWeekly",
         "Repeats weekly: {days}",
@@ -307,6 +328,9 @@ export class CalendarExportModal extends Modal {
       )
     }
     if (rule.startsWith("FREQ=MONTHLY")) {
+      if (interval > 1) {
+        return this.opts.tv("calendar.export.recurrenceMonths", "Every {interval} months", { interval })
+      }
       return this.opts.tv("calendar.export.recurrenceMonthly", "Registers as a monthly routine")
     }
     return this.opts.tv("calendar.export.recurrenceOther", "Registers as a recurring event")

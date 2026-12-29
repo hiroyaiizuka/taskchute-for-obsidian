@@ -334,17 +334,22 @@ export class GoogleCalendarService {
 
     const intervalRaw =
       fm.routine_interval ?? inst.task.routine_interval ?? 1
-    const interval =
+    const legacy = type === "weekdays" || type === "weekends"
+      ? RoutineService.parseFrontmatter({ isRoutine: true, routine_type: type, routine_interval: intervalRaw })
+      : null
+    const interval = legacy?.interval ?? (
       typeof intervalRaw === "number" && intervalRaw > 0
         ? Math.round(intervalRaw)
         : 1
+    )
 
     if (type === "daily") {
       return { rule: `FREQ=DAILY;INTERVAL=${interval}` }
     }
 
-    if (type === "weekly") {
+    if (type === "weekly" || legacy) {
       const days = [
+        legacy?.weekdaySet,
         inst.task.weekdays, fm.weekdays,
         inst.task.routine_weekday, fm.routine_weekday,
         inst.task.routine_weekdays, fm.routine_weekdays,
