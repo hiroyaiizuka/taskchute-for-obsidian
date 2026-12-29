@@ -12,7 +12,7 @@ import type DayStateStoreService from '@/services/DayStateStoreService'
 import { isAmbiguousFolderError } from '@/services/folderNames'
 import { isHidden as isHiddenEntry } from '@/services/dayState/conflictResolver'
 import type { SectionConfigService } from '@/services/SectionConfigService'
-import { timerSelector, type RunningTaskDeletion, type RunningTasksService } from './RunningTasksService'
+import { detachCopy, timerSelector, type RunningTaskDeletion, type RunningTasksService } from './RunningTasksService'
 import type { ScopedTranslator } from '@/i18n'
 import { getToday } from '@/utils/date'
 
@@ -132,6 +132,7 @@ export default class TaskMutationService {
         isDuplicate: true,
       }
 
+      detachCopy(inst, newInstance)
       this.assignDuplicateOrder(newInstance, inst)
       this.host.taskInstances.push(newInstance)
       materialized = { instance: newInstance, dateKey, dayState }

@@ -755,6 +755,44 @@ test.each(['added ID', 'reused path', 'ambiguous', 'replaced', 'stale'])(
   },
 )
 
+test.each(['copy while running', 'time again'])(
+  'a copy of a restored timer stops independently (%s)', async mode => {
+    const { plugin, adapter, open, records, logs, seedNote, monthly } = vault()
+    Object.assign(plugin.pathManager, {
+      peekGroupFolderPath: () => 'LOGS',
+      requireGroupFolderPath: async () => 'LOGS',
+    })
+    seedNote(renamed, 'tc-new')
+    const taskId = mode === 'time again' ? 'tc-old' : undefined
+    const original = { ...legacy, taskPath: renamed, instanceId: 'A', taskId }
+    await adapter.write(path, JSON.stringify([original, yesterday]))
+    const { host, row, execution, start } = await open(renamed)
+    const view = new TaskChuteView({ containerEl: document.createElement('div') } as unknown as WorkspaceLeaf, plugin)
+    Object.assign(view, host, {
+      taskExecutionService: execution, currentDate: at(0), generateInstanceId: () => 'copy',
+      getCurrentDayState: () => ({ duplicatedInstances: [] }),
+      ensureDayStateForCurrentDate: jest.fn(), persistDayState: jest.fn(),
+    })
+    const button = view['createTaskListRendererHost']()
+    jest.setSystemTime(at(3))
+    if (mode === 'time again') await button.stopInstance(row('A'))
+    const remaining = mode === 'time again' ? [yesterday] : [original, yesterday]
+    expect(records()).toEqual(remaining)
+    await view['duplicateInstance'](row('A'), true)
+    expect(await start('copy', 4)).toBe(true)
+    expect(records()).toContainEqual(expect.objectContaining({ instanceId: 'copy', startTime: at(4).toISOString() }))
+    jest.setSystemTime(at(6))
+    await button.stopInstance(row('copy'))
+    expect(records()).toEqual(remaining)
+    const saved = logs().filter(entry => entry.instanceId === 'copy')
+    expect(saved).toHaveLength(1)
+    expect(saved[0].taskTitle).toBe('A')
+    expect(saved[0].taskId).toBe(taskId)
+    await new ExecutionLogService(plugin).ensureReconciled()
+    expect((await monthly()).map(entry => entry.instanceId).sort()).toEqual(mode === 'time again' ? ['A', 'copy'] : ['copy'])
+  },
+)
+
 test.each(['added ID', 'reused path', 'reset', 'resumed', 'other edit', 'same time restart'])(
   'only a confirmed edit on the restored timer changes the start it can stop (%s)', async mode => {
     const { plugin, adapter, open, records, monthly, seedNote } = vault()

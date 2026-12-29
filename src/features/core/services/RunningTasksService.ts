@@ -120,6 +120,21 @@ export function isDetachedTimer(inst: TaskInstance): boolean {
   return timerSources.get(inst)?.detached === true
 }
 
+// A copy of a restored row can start its own timer at the same location.
+// It never inherits permission to edit or stop the original timer.
+export function detachCopy(original: TaskInstance, copy: TaskInstance) {
+  const source = timerSources.get(original)
+  if (!source?.detached) return
+  const { path, taskId } = original.task
+  timerSources.set(copy, {
+    detached: true,
+    sameLocation: base => source.sameLocation(base) && !copy.task.file &&
+      copy.task.path === path && copy.task.taskId === taskId,
+    savedStart: () => {},
+    matches: () => false,
+  })
+}
+
 export function timerSelector(inst: TaskInstance, board: string): RunningTaskDeletion {
   return {
     instanceId: inst.instanceId,
