@@ -33,7 +33,7 @@ jobs:
           done
           release=0c3c7e1eaae1f8889e9c8a921f41a58b2cc50222
           parent=5d9b18bbb8cedfe8d9796360ab1d53d5897b7b40
-          old=382bf5705cb5458fb5486537a0eab829659a1ade
+          old=82d38709dabcf2bba4509b46230edacd5417d054
           test "$(git rev-parse HEAD^)" = "$old"
           test "$(git rev-parse refs/remotes/origin/release/3.2.0)" = "$release"
           test "$(git rev-parse refs/remotes/origin/hiroyaiizuka/lev-822-project-comments)" = "$parent"

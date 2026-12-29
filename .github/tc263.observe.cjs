@@ -1,12 +1,14 @@
 const fs = require("node:fs")
 const path = require("node:path")
+const classify = require("./tc263.classify.cjs")
 
 // Installed only in the isolated fixture, before it hands the main page to the spec.
 module.exports = async function observe(session) {
   const {page, vaultDir, errors} = session
   const ctx = page.context()
   const record = {pre: errors.length, events: []}
-  const mark = (event, fields = {}) => record.events.push({at: Date.now(), event, ...fields})
+  let phase = "body"
+  const mark = (event, fields = {}) => record.events.push({at: Date.now(), phase, event, ...fields})
   let windows = 0
   function watch(target, win) {
     let doc = 1
@@ -19,11 +21,11 @@ module.exports = async function observe(session) {
     target.on("pageerror", e => {
       const frames = (e.stack || "").split("\n").filter(line => /^\s*at /.test(line))
       const i = frames.findIndex(line => /plugin:taskchute-plus(?::|$)/.test(line))
-      log("pageerror", {illegal: /illegal access/i.test(e.message),
+      log("pageerror", {kind: classify(e).kind, illegal: /illegal access/i.test(e.message),
         origin: i === 0 ? "plugin_top" : i > 0 ? "plugin_below" : frames.length ? "unmarked" : "unknown"})
     })
     target.on("console", m => {
-      if (m.type() === "error") log("console_error", {illegal: /illegal access/i.test(m.text())})
+      if (m.type() === "error") log("console_error", {kind: classify({message:m.text()}).kind, illegal: /illegal access/i.test(m.text())})
       const tag = /^tc263:(document|titlebar|beforeunload|pagehide):([0-9.]+):([0-9.]+)$/.exec(m.text())
       if (tag) log(tag[1], {originMs: Number(tag[2]), rendererMs: Number(tag[3])})
     })
@@ -68,8 +70,16 @@ module.exports = async function observe(session) {
     return {originMs: performance.timeOrigin, values: sample(plugin.settings)}
   })
   mark("body")
-  return async function finish() {
-    mark("body_end", {errors: errors.length})
+  return async function finish(failed) {
+    mark("body_end", {errors: errors.length, failed})
+    if (failed) {
+      phase = "after_failure"
+      mark("observe_start")
+      await new Promise(resolve => setTimeout(resolve, 500))
+      mark("observe_end", {errors:errors.length, mainClosed:page.isClosed()})
+    }
+    phase = "readback"
+    mark("readback_start")
     try {
       record.final = await page.evaluate(async () => {
         const p = window.app.plugins.plugins["taskchute-plus"]
@@ -82,11 +92,28 @@ module.exports = async function observe(session) {
       const s = JSON.parse(fs.readFileSync(path.join(vaultDir, ".obsidian/plugins/taskchute-plus/data.json"), "utf8"))
       record.disk = {project: s.projectCommentsEnabled, day: s.dayCommentsEnabled, minutes: s.defaultReminderMinutes}
       record.noteIntact = fs.readFileSync(path.join(vaultDir, "TaskChute/Projects/Course site.md"), "utf8") === "---\nstatus: todo\n---\n"
-    } catch {
+    } catch (error) {
       record.readFailed = true
+      record.readError = classify(error)
     } finally {
       record.errors = errors.length
+      mark("readback_end")
       fs.writeFileSync(path.join(process.env.TC_EVIDENCE, "observed.json"), JSON.stringify(record, null, 2), {flag:"wx"})
+    }
+    if (!failed) return
+    const start = record.events.length
+    phase = "attachments"
+    mark("teardown_start")
+    return {
+      closing() {
+        phase = "session_close"
+        mark("close_start")
+      },
+      flush() {
+        mark("close_end", {errors:errors.length, mainClosed:page.isClosed()})
+        fs.writeFileSync(path.join(process.env.TC_EVIDENCE, "teardown.json"),
+          JSON.stringify(record.events.slice(start), null, 2), {flag:"wx"})
+      },
     }
   }
 }

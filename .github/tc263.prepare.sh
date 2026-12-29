@@ -53,8 +53,14 @@ replace(fixture, "    try {\n      await use(session)", `    let finish
     try {
       finish = await require(process.env.TC_OBSERVER)(session)
       await use(session)`)
-replace(fixture, "      if (testInfo.status !== testInfo.expectedStatus) {", `      await finish?.()
+replace(fixture, "      if (testInfo.status !== testInfo.expectedStatus) {", `      const teardown = await finish?.(testInfo.status !== testInfo.expectedStatus || session.errors.length > 0)
       if (testInfo.status !== testInfo.expectedStatus) {`)
+replace(fixture, "      await session.close()", `      teardown?.closing()
+      try {
+        await session.close()
+      } finally {
+        teardown?.flush()
+      }`)
 NODE
     test "$(git hash-object "$spec")" = "$blob"
     grep -Fq 'expect(session.errors, "console errors / uncaught exceptions in Obsidian").toEqual([])' tests/e2e/fixtures.ts
