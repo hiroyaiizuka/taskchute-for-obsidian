@@ -79,7 +79,8 @@ jobs:
           const gone = 'await expect(page.locator(".ai-chat__open-tab")).toHaveCount(0)'
           const empty = 'await expect(page.locator(".ai-chat__open-tab")).toHaveText(["New chat"])'
           change("tests/e2e/specs/ai-pane/keep-timer-when-obsidian-closes.spec.ts", gone, empty)
-          change("tests/e2e/specs/ai-pane/terminal-tabs.spec.ts", gone, empty)
+          const next = "\n  await expect.poll(() => rowState(taskRow(page, TASK))).toBe(\"done\")"
+          change("tests/e2e/specs/ai-pane/terminal-tabs.spec.ts", gone + next, empty + next)
           EOF
           node "$RUNNER_TEMP/expect-now.mjs"
           git diff --stat
