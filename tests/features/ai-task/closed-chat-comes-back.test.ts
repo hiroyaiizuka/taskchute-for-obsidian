@@ -22,6 +22,9 @@ let note = noteAt(TASK)
 /** Every note with the id of the task; those in the folder of the tasks are looked through. */
 let notes = [note]
 const inTaskFolder = () => notes.filter(({ path }) => path.startsWith('Tasks/'))
+/** What the index says of a note with the id. */
+let meta: Record<string, unknown> | null
+let project = COURSE
 let w: World
 
 /** As in Obsidian: one app, and a task note that is there. */
@@ -31,11 +34,11 @@ function share(): void {
   const find = (path: string) => notes.find((each) => each.path === path) ?? null
   Object.assign(app.vault, deps.app.vault, { getAbstractFileByPath: find, getFileByPath: find })
   Object.assign(app.metadataCache, {
-    getFileCache: (file: unknown) => (notes.includes(file as TFile) ? { frontmatter: { taskId: TASK_ID, ai_task: true, ai_task_host: 'claude' } } : null),
+    getFileCache: (file: unknown) => (notes.includes(file as TFile) && meta ? { frontmatter: meta } : null),
   })
   Object.assign(deps, { app })
   deps.listTaskNotes = inTaskFolder
-  deps.chatOriginProvider!.getOrigin = () => ({ project: COURSE })
+  deps.chatOriginProvider!.getOrigin = () => ({ project })
 }
 async function openRight(): Promise<void> {
   w.openPane()
@@ -52,9 +55,9 @@ async function openRight(): Promise<void> {
 /** Obsidian starts anew: of what was in memory nothing is left. */
 async function restart(): Promise<void> {
   while (w.panes.length) w.closePane()
+  Object.assign(AiTaskManager, { cardOwners: new WeakMap(), copiedNow: new Set() })
   w.reload()
   while (w.panes.length) w.closePane()
-  Object.assign(AiTaskManager, { cardOwners: new WeakMap() })
   share()
   await openRight()
 }
@@ -70,6 +73,8 @@ beforeEach(() => {
   Object.defineProperty(AgentProcess.prototype, 'currentSessionId', { configurable: true, get(this: AgentProcess) { return this.session?.id ?? null } })
   note = noteAt(TASK)
   notes = [note]
+  meta = { taskId: TASK_ID, ai_task: true, ai_task_host: 'claude' }
+  project = COURSE
   w = new World()
   w.canRead = true
 })
@@ -209,7 +214,6 @@ describe.each(Object.keys(chats).filter((chat) => !chats[chat].ofBot))('%s', (ch
     expect(seen()).toEqual({ rows: [], written: '' })
     expect(sent()).toEqual(before)
 
-    if (chats[chat].ofTask) return
     await restart()
     expect(copies()).toHaveLength(1)
     await press(copies()[0].querySelector<HTMLElement>('.ai-chat__row-self'), 'the row')
@@ -247,7 +251,7 @@ describe.each(Object.keys(chats))('%s that was stopped and is gone on with', (ch
 })
 
 describe.each(Object.keys(chats))('%s: a message that may have arrived', (chat) => {
-  const { ofTask, ofBot } = chats[chat]
+  const { ofBot } = chats[chat]
   const remove = (text: string) => press(
     all('.ai-chat__queued').find((each) => each.querySelector('.ai-chat__queued-text')?.textContent === text)?.querySelector<HTMLElement>('[aria-label="Remove"]'), `Remove of ${text}`)
   const stored = () => w.manager!.chatRecoveries().flatMap(({ rows }) => rows.map(({ text }) => text))
@@ -267,7 +271,6 @@ describe.each(Object.keys(chats))('%s: a message that may have arrived', (chat) 
     await pastRow('past-bot')
     await press(copies()[0].querySelector<HTMLElement>('.ai-chat__row-self'), 'the row')
     expect(seen()).toEqual({ rows: ['Not sent: waits'], written: 'half' })
-    if (ofTask) return
     await restart()
     await press(copies()[0].querySelector<HTMLElement>('.ai-chat__row-self'), 'the row')
     expect(seen()).toEqual({ rows: ['Not sent: waits'], written: 'half' })
@@ -301,10 +304,8 @@ describe.each(Object.keys(chats))('%s: a message that may have arrived', (chat) 
     await say('last')
     await close()
     expect(stored()).toEqual(ofBot ? [] : ['last'])
-    if (!ofTask) {
-      await restart()
-      expect(stored()).toEqual(ofBot ? [] : ['last'])
-    }
+    await restart()
+    expect(stored()).toEqual(ofBot ? [] : ['last'])
     expect(sent()).toEqual([...before, 'last'])
   })
 })
@@ -397,9 +398,19 @@ describe('the note of the task', () => {
     expect(sent()).not.toContain('waits')
   })
 
-  test.each(['Elsewhere/T.md', 'Tasks/Copy.md'])('is one of two after Obsidian was started again: neither gets the words (%s)', async (path) => {
+  test('has a copy outside the task folder after Obsidian was started again: the note at the place it had gets the words', async () => {
     await closedWithOneWaiting()
-    notes.push(noteAt(path))
+    notes.push(noteAt('Elsewhere/T.md'))
+    await restart()
+    expect(w.manager!.chatRecoveries().map(({ owner }) => owner.taskPath)).toEqual([TASK])
+    await openCopy()
+    expect(waiting()).toEqual(['Delivery unconfirmed: sent', 'Not sent: waits'])
+    expect(sent()).not.toContain('waits')
+  })
+
+  test('is one of two in the task folder after Obsidian was started again: neither gets the words', async () => {
+    await closedWithOneWaiting()
+    notes.push(noteAt('Tasks/Copy.md'))
     await restart()
     expect(w.manager!.chatRecoveries()).toEqual([])
     expect(copies()).toEqual([])
@@ -712,4 +723,284 @@ test('Obsidian is closed while a new chat of no task has a message that waits: a
   expect(waiting()).toEqual(['Delivery unconfirmed: sent', 'Not sent: waits'])
   await w.pass(60_000)
   expect(sent()).toEqual(before)
+})
+
+describe.each(['a new chat of a task', 'a past chat of a task'])('Obsidian is started again after %s was closed', (chat) => {
+  const rows = ['Delivery unconfirmed: sent', 'Not sent: waits', 'Not sent: next']
+  const count = (text: string) => sent().filter((each) => each === text).length
+  const row = (text: string) => all('.ai-chat__queued').find((each) => each.querySelector('.ai-chat__queued-text')?.textContent === text)
+  const open = () => press(copies()[0]?.querySelector<HTMLElement>('.ai-chat__row-self'), 'the row')
+  const got = (text: string) => w.processes.filter(({ messages }) => messages.some((each) => each.includes(text))).map(({ session }) => session?.id)
+  let own: string | undefined
+  async function closed(written = ''): Promise<void> {
+    await start(chat)
+    await say('sent')
+    await say('waits')
+    await say('next')
+    if (written) await type(written)
+    own = w.processes.find(({ messages }) => messages.includes('sent'))!.session!.id
+    await close()
+  }
+  async function resume(): Promise<void> {
+    await open()
+    await press(button('Resume conversation'), 'Resume conversation')
+    await open()
+  }
+  async function answered(): Promise<void> {
+    ACTIONS.reply(w)
+    await w.pass(60_000)
+  }
+
+  test('its words are in one row, and opening it sends nothing', async () => {
+    await closed('half')
+    const before = sent()
+    await restart()
+    expect(copies()).toHaveLength(1)
+    await open()
+    expect(seen()).toEqual({ rows, written: 'half' })
+    await w.pass(60_000)
+    expect(sent()).toEqual(before)
+    await press(button('Resume conversation'), 'Resume conversation')
+    await w.pass(60_000)
+    expect(sent()).toEqual(before)
+  })
+
+  test('Send now sends the one that was chosen, to that chat, and it does not come back', async () => {
+    await closed()
+    const before = sent()
+    await restart()
+    await resume()
+    const send = button('Send now', row('waits'))
+    await press(send, 'Send now')
+    send?.click()
+    await answered()
+    expect(sent()).toEqual([...before, 'waits'])
+    expect(got('waits')).toEqual([own])
+    expect(waiting()).toEqual([rows[0], rows[2]])
+
+    await close()
+    await restart()
+    await open()
+    expect(waiting()).toEqual([rows[0], rows[2]])
+    await w.pass(60_000)
+    expect(sent()).toEqual([...before, 'waits'])
+  })
+
+  test('what may have arrived goes out again only when the person agrees, and does not come back', async () => {
+    await closed()
+    const before = sent()
+    await restart()
+    await resume()
+    await press(button('Resend', row('sent')), 'Resend')
+    expect(w.confirm?.textContent).toContain('duplicate')
+    expect(sent()).toEqual(before)
+    await press(button('Cancel', w.confirm), 'Cancel')
+    expect(sent()).toEqual(before)
+    await press(button('Resend', row('sent')), 'Resend')
+    await press(button('Resend', w.confirm), 'Resend in the question')
+    await answered()
+    expect(sent()).toEqual([...before, 'sent'])
+    expect(got('sent').at(-1)).toBe(own)
+    expect(waiting()).toEqual(rows.slice(1))
+
+    await close()
+    await restart()
+    await open()
+    expect(waiting()).toEqual(rows.slice(1))
+  })
+
+  test('one that was sent and not answered is unsure after the next close, not unsent', async () => {
+    await closed()
+    await restart()
+    await resume()
+    await press(button('Send now', row('waits')), 'Send now')
+    expect(count('waits')).toBe(1)
+    await close()
+    await restart()
+    await open()
+    expect(waiting()).not.toContain('Not sent: waits')
+    expect(waiting().filter((each) => each.endsWith(': waits'))).toHaveLength(1)
+    expect(count('waits')).toBe(1)
+  })
+
+  test('Send draft sends what was being written, and nothing else', async () => {
+    await closed('half')
+    const before = sent()
+    await restart()
+    await resume()
+    await press(button('Send draft'), 'Send draft')
+    if (w.confirm) await press(button('Send text only', w.confirm), 'Send text only')
+    await answered()
+    expect(sent()).toEqual([...before, 'half'])
+    expect(got('half')).toEqual([own])
+    await close()
+    await restart()
+    await open()
+    expect(seen()).toEqual({ rows, written: '' })
+  })
+
+  test('from the row of its history the words are in the box: nothing is sent until the person sends what is in it, once', async () => {
+    await closed('half')
+    const before = sent()
+    await restart()
+    await press(all('[data-session]').find(({ dataset }) => dataset.session === own)?.querySelector<HTMLElement>('.ai-chat__row-self'), 'the row of the history')
+    expect(w.pane!.input?.value).toBe('waits\nnext\nhalf')
+    await w.pass(60_000)
+    expect(sent()).toEqual(before)
+    ACTIONS.send(w, w.pane!)
+    await w.pass(500)
+    await answered()
+    expect(sent()).toEqual([...before, 'waits\nnext\nhalf'])
+    expect(got('waits\nnext\nhalf')).toEqual([own])
+
+    await close()
+    await restart()
+    await open()
+    expect(seen()).toEqual({ rows: rows.slice(0, 1), written: '' })
+  })
+
+  test('× and Remove take it off this device', async () => {
+    await closed()
+    const before = sent()
+    await restart()
+    await open()
+    await press(all('button').find((each) => each.getAttribute('aria-label') === 'Remove'), 'Remove')
+    expect(waiting()).toEqual(rows.slice(1))
+    await press(copies()[0].querySelector<HTMLElement>('.ai-chat__row-self'), 'the row')
+    await press(button('Discard local copy'), 'Discard local copy')
+    await press(button('Discard', w.confirm), 'Discard')
+    expect(copies()).toEqual([])
+    await restart()
+    expect(copies()).toEqual([])
+    expect(sent()).toEqual(before)
+  })
+
+  type Stored = { threads: { id: string; sessionId: string; host?: string; project?: string; task?: string; bot?: string }[] }
+  const thread = () => (w['storage'].get('taskchute-plus.ai-chat-threads') as Stored).threads.find(({ sessionId }) => sessionId === own)!
+  const others: Record<string, () => () => void> = {
+    'the note is at another place': () => {
+      notes = [noteAt('Tasks/Renamed.md')]
+      return () => { notes = [note] }
+    },
+    'the note has another id': () => {
+      const was = meta
+      meta = { ...meta, taskId: '00000000-0000-4000-8000-000000000002' }
+      return () => { meta = was }
+    },
+    'the note is for another AI': () => {
+      const was = meta
+      meta = { ...meta, ai_task_host: 'codex' }
+      return () => { meta = was }
+    },
+    'the note is for another working folder': () => {
+      const was = meta
+      meta = { ...meta, ai_task_cwd: '/elsewhere' }
+      return () => { meta = was }
+    },
+    'the note is of another project': () => {
+      project = 'Projects/Other.md'
+      return () => { project = COURSE }
+    },
+    'the chat was put down as another': () => {
+      const { id } = thread()
+      thread().id = 'someone-else'
+      return () => { thread().id = id }
+    },
+    'the chat is of another task': () => {
+      const { task } = thread()
+      thread().task = 'Tasks/Other.md'
+      return () => { thread().task = task }
+    },
+    'a second note in the folder has the id': () => {
+      notes.push(noteAt('Tasks/Copy.md'))
+      return () => { notes.pop() }
+    },
+  }
+  test.each(Object.keys(others))('%s: the words are not shown and not sent, and come back once that is over', async (other) => {
+    await closed('half')
+    const before = sent()
+    const undo = others[other]()
+    await restart()
+    expect(w.manager!.chatRecoveries()).toEqual([])
+    expect(copies()).toEqual([])
+    for (const { dataset } of all('[data-session]')) {
+      await pastRow(dataset.session!)
+      expect(JSON.stringify([w.pane!.el.textContent, w.pane!.input?.value])).not.toMatch(/waits|half/)
+    }
+    await w.pass(60_000)
+    expect(sent()).toEqual(before)
+
+    undo()
+    await restart()
+    await open()
+    expect(seen()).toEqual({ rows, written: 'half' })
+    expect(sent()).toEqual(before)
+  })
+
+  test.each([false, true])('the index is ready only later; then two notes have the id: %s', async (isTwo) => {
+    await closed()
+    const before = sent()
+    const ready = meta
+    meta = null
+    await restart()
+    expect(copies()).toEqual([])
+    if (isTwo) notes.push(noteAt('Tasks/Copy.md'))
+    meta = ready
+    w.closePane()
+    await openRight()
+    if (isTwo) expect([w.manager!.chatRecoveries(), copies()]).toEqual([[], []])
+    else {
+      await open()
+      expect(waiting()).toEqual(rows)
+    }
+    expect(sent()).toEqual(before)
+  })
+
+  test('Obsidian was not started again: the note itself is still compared', async () => {
+    await closed()
+    note = noteAt(TASK)
+    notes = [note]
+    // AI is turned off and on.
+    while (w.panes.length) w.closePane()
+    w.reload()
+    while (w.panes.length) w.closePane()
+    share()
+    await openRight()
+    expect(w.manager!.chatRecoveries()).toEqual([])
+    expect(copies()).toEqual([])
+    expect(sent()).not.toContain('waits')
+  })
+
+  test('closed once more with something new: the note itself is compared from there on', async () => {
+    await closed()
+    await restart()
+    await resume()
+    await press(button('Send now', row('waits')), 'Send now')
+    w.pane!.view.openRun(w.manager!.getRuns().find(({ status }) => status === 'running')!.id)
+    await w.pass(500)
+    await close()
+    expect(w.manager!.getRuns().filter(({ status }) => status === 'running')).toEqual([])
+    expect(copies()).toHaveLength(1)
+    notes = [noteAt(TASK)]
+    expect(w.manager!.chatRecoveries()).toEqual([])
+    notes = [note]
+    expect(w.manager!.chatRecoveries()).toHaveLength(1)
+  })
+
+  test('another note with the same name and id came in its place: only the row of the closed chat has the words, and nothing is sent', async () => {
+    await closed()
+    const before = sent()
+    note = noteAt(TASK)
+    notes = [note]
+    await restart()
+    const run = await w.manager!.startRun(note, { mode: 'chat' })
+    await w.pass(500)
+    w.pane!.view.openRun(run.id)
+    await answered()
+    expect(seen()).toEqual({ rows: [], written: '' })
+    await open()
+    expect(waiting()).toEqual(rows)
+    await w.pass(60_000)
+    expect(sent().filter((text) => /^(sent|waits|next)$/.test(text))).toEqual(before.filter((text) => /^(sent|waits|next)$/.test(text)))
+  })
 })

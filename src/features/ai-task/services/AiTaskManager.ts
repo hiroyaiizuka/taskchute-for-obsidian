@@ -1492,6 +1492,8 @@ export class AiTaskManager {
   // A renderer can be replaced while the same file survives. A path and
   // copied frontmatter alone cannot authenticate a new file after restart.
   private static readonly cardOwners = new WeakMap<TFile, Map<string, string>>()
+  /** The chats whose copy was made since Obsidian was started: for these the note itself is compared. */
+  private static readonly copiedNow = new Set<string>()
 
   /** Whether no other note of the task folder has this id. A copy elsewhere is told apart by the file itself (cardOwners). */
   private isOnlyTaskNote(file: TFile, taskId: string): boolean {
@@ -2562,7 +2564,8 @@ export class AiTaskManager {
             config?.host !== owner.host || this.resolveCwd(config.cwd) !== place.cwd ||
             this.deps.isWorkingFolderAllowed?.({cwd:place.cwd,cwdIsVault:place.cwd === place.folder,trust:false}) === false ||
             this.isHeldByAnotherNote({taskPath:owner.taskPath,taskId:owner.taskId}) ||
-            AiTaskManager.cardOwners.get(file)?.get(owner.runId) !== this.issuedCardKey(owner, card, place)) return false
+            // The note of a copy from before Obsidian was started cannot be compared. All the rest here has to agree.
+            (!place.isEarlier && AiTaskManager.cardOwners.get(file)?.get(owner.runId) !== this.issuedCardKey(owner, card, place))) return false
         if (!this.isOnlyTaskNote(file, owner.taskId)) return false
       }
       const origin = this.chatOriginOf(file, meta)
@@ -2708,7 +2711,7 @@ export class AiTaskManager {
   // A stopped run leaves the run list. Keep its creation facts on the original
   // thread, never on a continuation that merely has the same session id.
   private readonly recoveryFolders = new WeakMap<ChatThread, {
-    id: string; host: AiTaskHost; session: string; folder: string; cwd: string; taskId?: string; path?: string
+    id: string; host: AiTaskHost; session: string; folder: string; cwd: string; taskId?: string; path?: string; isEarlier?: boolean
   }>()
 
   private rememberRecoveryFolder(thread: ChatThread, record: AiRunRecord): void {
@@ -2745,6 +2748,8 @@ export class AiTaskManager {
       cards.set(owner.runId, this.issuedCardKey(owner, thread, origin))
       AiTaskManager.cardOwners.set(file, cards)
     }
+    AiTaskManager.copiedNow.add(owner.runId)
+    origin.isEarlier = undefined
     return { folder: origin.folder, cwd: origin.cwd }
   }
 
@@ -2782,7 +2787,7 @@ export class AiTaskManager {
         this.deferredCards.set(owner.runId, thread)
       }
       this.recoveryFolders.set(thread, { id: thread.id, host: thread.host, session: thread.sessionId,
-        folder: place.folder, cwd: place.cwd, taskId: owner.taskId })
+        folder: place.folder, cwd: place.cwd, taskId: owner.taskId, isEarlier: !AiTaskManager.copiedNow.has(owner.runId) })
     }
   }
 
