@@ -29,7 +29,7 @@ Preconditions: seed a task for today and open the list on today. The bullets mar
 - **Not covered yet: the other ways out of the dialog.** `Open file` closes it and opens the task note. A click on the system notification `TaskChute Plus` opens the dialog again. A phone gets the dialog alone.
 - **Not covered yet: a time already past.** Save a time more than a minute ago. The bell and the note change as usual, and no dialog comes that day.
 - **Not covered yet: a task already started, without typing.** A running task still gets its dialog at the time. Only a reminder held back by typing looks whether the task was started.
-- **Not covered yet: a copy with its own reminder.** Change the reminder of a duplicated row. The time goes to that copy in `TaskChute/Logs/<month>-state.json`, and the task note and the first row keep theirs.
+- **Not covered yet: a copy with its own reminder.** Change the reminder of a duplicated row. The time goes to that copy in `TaskChute/Logs/<month>-state.json`, and the task note and the first row keep theirs. What stays after a change on two devices is in [Add and edit tasks](./tasks.md).
 
 ## Gotchas
 

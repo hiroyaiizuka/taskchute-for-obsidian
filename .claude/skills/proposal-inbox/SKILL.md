@@ -1,6 +1,6 @@
 ---
 name: proposal-inbox
-description: Check that a proposal from the AI is neither lost nor written twice, whatever interrupts its save. Use when changing how a proposal is taken, reviewed, saved, recorded or removed (src/features/goal/proposal/, goalSession.ts, resumeSessionTask.ts, ProjectInstructionsStore.ts).
+description: Check that a proposal from the AI is neither lost nor written twice, whatever interrupts its save. Use when changing how a proposal is taken, reviewed, saved, recorded or removed (src/features/goal/proposal/, goalSession.ts, resumeSessionTask.ts, ProjectInstructionsStore.ts), or how a task note is created and matched to its project, goal or link (TaskCreationService.ts, taskProject.ts, roomFolder.ts, ProjectInstructionsConfig.ts, vaultFiles.ts, wikilink.ts).
 ---
 
 # Saving what the AI proposes

@@ -14,7 +14,7 @@ A person finds every chat with an AI in one list, those going on and the past on
 
 - Everywhere: on a computer, with Pro active and `Enable AI tasks` on in the settings.
 - Run the command `Open AI chats`. The list opens in the right sidebar on `All`. Without AI there is only the notice `Turn on AI tasks to chat with an AI.`
-- Once opened, the list stays in the right sidebar as the tab `AI chats`. In a narrow pane, press `Back to the list` in an open chat.
+- The tab `AI chats` then stays in the right sidebar. After a restart it opens on [the chat that was open last](./ai-chat.md). In a narrow pane, press `Back to the list` in an open chat. In a wide one the list is on the right of the chat, or behind `Open the list` if you closed it.
 - Press `Talk` at the top of the [project screen](./project-screen.md). It opens a new chat of that project.
 - Over the list: `New chat`, `Search`, `Archive` and two tabs. The first has the name of the screen beside the list, such as `Today's tasks` or `📁 <project>`, and the second is `All`. There are no tabs without a TaskChute screen, or beside a Bot in the `Command center`.
 - Under the first tab, `New chat` starts one in the project of that screen, if it shows one.
@@ -45,7 +45,7 @@ Preconditions: each spec has a home folder of its own, puts the synthetic Claude
 ## Gotchas
 
 - The command's id is `open-session-history`, but the palette says `Open AI chats`.
-- Below 640 pixels of the pane's own width an open chat hides the list. Go back first, or no row is visible.
+- Below 640 pixels of the pane's own width an open chat hides the list. Go back first, or no row is visible. In a wider pane a closed list has no visible row either.
 - A chat going on has `data-run` on its row, a past one `data-session`. After `Stop and close` the past row comes once the session files were read again: give it 20 seconds.
 - Under `All` the buttons of a row are seen only on hover, and its words only while searching. The screen's tab always shows the last words.
 - There is no button to reload. The list reads the agents' files again when it is shown and when Obsidian's window gets the focus.
