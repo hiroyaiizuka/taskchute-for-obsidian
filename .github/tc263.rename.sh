@@ -8,7 +8,10 @@ check_home() {
 }
 check_home
 base=e980e0952905e92e485b3e99198cbc5a3fe26d7f
-test "$(git rev-parse HEAD^)" = "$base"
+previous=4f4f1247ef1fe60ed33649c6d88a21ec087c2fab
+test "$(git show -s --format=%P HEAD)" = "$previous"
+test "$(git show -s --format=%P "$previous")" = "$base"
+git diff --quiet "$previous" HEAD -- . ':(exclude).github/tc263.rename.sh' ':(exclude).github/workflows/tc263-rename.yml'
 git rev-parse HEAD > "$out/versions.txt"
 export GIT_INDEX_FILE="$scratch/index"
 git read-tree "$base"
@@ -39,6 +42,7 @@ run_case() (
   export TC_EVIDENCE="$out/$side" TASKCHUTE_E2E_PLUGIN_DIR="$dir"
   export HOME="$scratch/home-$side" USERPROFILE="$scratch/home-$side"
   mkdir "$dir" "$HOME" "$TC_EVIDENCE"
+  echo before-test > "$TC_EVIDENCE/phase.txt"
   check_home
   git archive "$2" | tar -x -C "$dir"
   cd "$dir"
@@ -63,10 +67,15 @@ replace(launch, '    fs.copyFileSync(source, path.join(pluginDir, file))', [
   '    fs.copyFileSync(source, path.join(pluginDir, file))',
   '    if (!fs.readFileSync(source).equals(fs.readFileSync(path.join(pluginDir, file)))) throw Error("bundle_mismatch")',
 ].join('\n'))
-replace('tests/e2e/fixtures.ts', '      await use(session)', [
+const fixture = 'tests/e2e/fixtures.ts'
+replace(fixture, 'import fs from "node:fs"', 'import fs from "node:fs"\nimport path from "node:path"')
+replace(fixture, '      await use(session)', [
   '      const out = process.env.TC_EVIDENCE!',
   '      fs.writeFileSync(path.join(out, "installed.txt"), "bundle matched\\n")',
+  '      const phase = path.join(out, "phase.txt")',
+  '      fs.writeFileSync(phase, "in-test")',
   '      try { await use(session) } finally {',
+  '        fs.writeFileSync(phase, testInfo.status === "passed" ? "after-test" : "in-test")',
   '        const panel = session.page.locator(".project-screen-frame > .taskchute-day-comments-window")',
   '        await panel.screenshot({ path: path.join(out, "panel.png"), timeout: 2000 }).catch(() => {})',
   '        fs.writeFileSync(path.join(out, "errors.txt"), String(session.errors.length))',
@@ -84,12 +93,23 @@ NODE
   node - "$side" "$status" <<'NODE'
 const fs = require('node:fs')
 const dir = process.env.TC_EVIDENCE
-const json = JSON.parse(fs.readFileSync('result.json', 'utf8'))
+const phase = fs.readFileSync(dir+'/phase.txt', 'utf8').trim()
+const json = fs.existsSync('result.json') ? JSON.parse(fs.readFileSync('result.json', 'utf8')) : {suites:[], errors:[]}
 const results = json.suites.flatMap(s => s.specs.flatMap(t => t.tests.flatMap(test => test.results)))
 const result = results[0]
 const errors = result?.errors ?? []
 const lines = errors.map(e => e.location?.line ?? (Number(e.stack?.match(/tc263-rename\.spec\.ts:(\d+):/)?.[1]) || 0))
-fs.writeFileSync(dir+'/result.json', JSON.stringify({count:results.length, status:result?.status, lines, globalErrors:json.errors.length}))
+const files = errors.map(e => {
+  const file = e.location?.file ?? ''
+  return file.endsWith('/fixtures.ts') ? 'fixture' : file.endsWith('/tc263-rename.spec.ts') ? 'spec' : 'other'
+})
+const missing = ['installed.txt','rename.jsonl','errors.txt'].filter(name => !fs.existsSync(dir+'/'+name))
+if (!fs.existsSync('result.json')) missing.push('report')
+fs.writeFileSync(dir+'/result.json', JSON.stringify({count:results.length, status:result?.status, phase, missing, files, lines, globalErrors:json.errors.length}))
+if (missing.length) {
+  console.log(process.argv[2], phase, 'incomplete', missing.join(','))
+  process.exit(1)
+}
 const rows = fs.readFileSync(dir+'/rename.jsonl', 'utf8').trim().split('\n').map(line => JSON.parse(line))
 const clean = results.length === 1 && !json.errors.length && fs.readFileSync(dir+'/errors.txt','utf8') === '0'
 const expected = process.argv[2] === 'before' && process.argv[3] === '1' &&
