@@ -102,7 +102,14 @@ function selectTimer(records: RunningTaskRecord[], options: RunningTaskDeletion)
 
 // A restored timer may predate task IDs. Its source identifies the timer only,
 // never a note to edit or delete.
-const timerSources = new WeakMap<TaskInstance, (base: string, row: RunningTaskRecord) => boolean>()
+const timerSources = new WeakMap<TaskInstance, {
+  detached: boolean
+  matches: (base: string, row: RunningTaskRecord) => boolean
+}>()
+
+export function isDetachedTimer(inst: TaskInstance): boolean {
+  return timerSources.get(inst)?.detached === true
+}
 
 export function timerSelector(inst: TaskInstance, board: string): RunningTaskDeletion {
   return {
@@ -213,13 +220,23 @@ export class RunningTasksService {
     const folder = base && vault?.getAbstractFileByPath?.(base)
     if (!base || !folder) return
     const adapter = vault.adapter
-    // The owner stays fixed. The editable start and day are checked by selectTimer.
-    return (inst: TaskInstance, record: RunningTaskRecord) => {
+    return (inst: TaskInstance, record: RunningTaskRecord, restored = false) => {
+      const occupant = restored && vault.getAbstractFileByPath(record.taskPath)
+      // Show the saved timer itself when its path now leads to an unverified note.
+      const detached = occupant instanceof TFile &&
+        (record.taskId !== inst.task.taskId || (!!record.taskId && !inst.task.file))
+      if (detached) inst.task = taskFromRunningRecord(record)
       const file = inst.task.file
-      timerSources.set(inst, (path, row) => path === base && paths === this.plugin.pathManager &&
-        vault === this.plugin.app.vault && vault.adapter === adapter && vault.getAbstractFileByPath(base) === folder &&
-        file === inst.task.file && row.instanceId === record.instanceId && row.taskId === record.taskId &&
-        (row.taskId !== undefined || row.taskPath === record.taskPath))
+      timerSources.set(inst, {
+        detached,
+        matches: (path, row) => path === base && paths === this.plugin.pathManager &&
+          vault === this.plugin.app.vault && vault.adapter === adapter && vault.getAbstractFileByPath(base) === folder &&
+          file === inst.task.file && row.instanceId === record.instanceId && row.taskId === record.taskId &&
+          (row.taskId !== undefined || row.taskPath === record.taskPath) &&
+          (!detached || (vault.getAbstractFileByPath(record.taskPath) === occupant &&
+            row.taskPath === record.taskPath && row.taskTitle === record.taskTitle &&
+            row.date === record.date && row.startTime === record.startTime)),
+      })
     }
   }
 
@@ -522,9 +539,13 @@ export class RunningTasksService {
         }
         if (options.stop) {
           const { instance, prepare, current } = options.stop
-          const owns = timerSources.get(instance)
-          if (target.taskId !== taskId || (owns && !owns(logDataPath, target))) return 0
-          if (!target.taskId && records.some(r => r !== target && r.date === target.date &&
+          const source = timerSources.get(instance)
+          if (target.taskId !== taskId || (source && !source.matches(logDataPath, target))) return 0
+          // An explicitly selected row may have siblings at that path. selectTimer
+          // already required a unique start on that day for a legacy row.
+          if (source?.detached) {
+            if (records.some(r => r !== target && r.date === target.date && r.instanceId === instanceId)) return 0
+          } else if (!target.taskId && records.some(r => r !== target && r.date === target.date &&
             (r.instanceId === instanceId || r.taskPath === taskPath))) return 0
           if (!await prepare(logDataPath, target) || await adapter.read(dataPath) !== raw || !current()) return 0
         }
@@ -815,7 +836,7 @@ export class RunningTasksService {
           runningInstance.originalSlotKey = record.originalSlotKey
         }
         if (!restoredInstances.includes(runningInstance)) {
-          remember?.(runningInstance, record)
+          remember?.(runningInstance, record, true)
           restoredInstances.push(runningInstance)
         }
         continue
@@ -844,7 +865,7 @@ export class RunningTasksService {
         createdMillis: resolvedTask.createdMillis,
       }
       instances.push(recreated)
-      remember?.(recreated, record)
+      remember?.(recreated, record, true)
       restoredInstances.push(recreated)
     }
 

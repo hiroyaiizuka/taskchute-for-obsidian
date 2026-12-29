@@ -12,7 +12,7 @@ import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { readTaskFrontmatter } from '@/utils/taskFrontmatter'
 import type { PathService } from '@/services/PathService'
 import type { StopDestination } from '@/features/log/services/ExecutionLogDeltaWriter'
-import { taskFromRunningRecord, timerSaveErrorMessage, timerSelector, TimerWriteUnconfirmedError, type RunningTaskDeletion } from './RunningTasksService'
+import { isDetachedTimer, taskFromRunningRecord, timerSaveErrorMessage, timerSelector, TimerWriteUnconfirmedError, type RunningTaskDeletion } from './RunningTasksService'
 
 export interface CrossDayStartPayload {
   instance: TaskInstance
@@ -203,7 +203,12 @@ export class TaskExecutionService {
     }
   }
 
-  private prepareStop(inst: TaskInstance, selector: RunningTaskDeletion, finish: (row: TaskInstance, stop: StopDestination) => Promise<void>) {
+  private prepareStop(
+    inst: TaskInstance,
+    selector: RunningTaskDeletion,
+    finish: (row: TaskInstance, stop: StopDestination) => Promise<void>,
+    selectedRow?: () => boolean,
+  ) {
     const { app, plugin } = this.host
     const paths = plugin.pathManager as Partial<PathService>
     const base = paths.peekGroupFolderPath?.('log')
@@ -217,7 +222,8 @@ export class TaskExecutionService {
     const active = paths.captureEstablishedRead?.(['log']) ?? (() => paths.canVerify?.() !== false)
     const isCurrent = () => !!folder && app.vault === vault && vault.adapter === adapter &&
       vault.getAbstractFileByPath(base) === folder
-    const current = () => active() && isCurrent() && plugin.pathManager === paths &&
+    const detached = isDetachedTimer(inst)
+    const current = () => (!detached || selectedRow?.() === true) && active() && isCurrent() && plugin.pathManager === paths &&
       paths.peekGroupFolderPath?.('log') === base && vault.getAbstractFileByPath(taskPath) === file &&
       (!inst.task.file || inst.task.file === file) && inst.task.taskId === taskId && inst.task.path === taskPath &&
       inst.instanceId === instanceId && inst.startTime?.getTime() === stoppedTimer.startMs &&
@@ -233,7 +239,7 @@ export class TaskExecutionService {
       current,
       prepare: async (path, row) => {
         if (path !== base || !current()) return false
-        if (!row.taskId && file instanceof TFile) {
+        if (!detached && !row.taskId && file instanceof TFile) {
           const fields = await readTaskFrontmatter(app, file)
           if (!fields || extractTaskIdFromFrontmatter(fields) !== taskId) return false
         }
@@ -243,7 +249,7 @@ export class TaskExecutionService {
           const rows = parseTaskLogSnapshot(raw, { throwOnError: true }).taskExecutions[date] ?? []
           if (!Array.isArray(rows) || rows.some(r => r.instanceId === instanceId)) return false
         }
-        if (!row.taskId || !file) {
+        if (detached || !row.taskId || !file) {
           accepted.task = taskFromRunningRecord(row)
           accepted.executedTitle = row.taskTitle
           accepted.slotKey = row.slotKey ?? 'none'
@@ -261,7 +267,7 @@ export class TaskExecutionService {
    * failed). A stale or unconfirmed deletion cannot complete a timer.
    * Callers coupling side effects to a human stop must gate on this.
    */
-  async stopInstance(inst: TaskInstance, stopTime?: Date): Promise<boolean> {
+  async stopInstance(inst: TaskInstance, stopTime?: Date, selectedRow?: () => boolean): Promise<boolean> {
     if (inst.state !== 'running' || this.stopping.has(inst)) {
       return false
     }
@@ -308,7 +314,9 @@ export class TaskExecutionService {
           await this.host.executionLogService.saveTaskLog(accepted, durationSec, { stop })
         } else await this.host.executionLogService.saveTaskLog(inst, durationSec)
       }
-      if (this.host.plugin.pathManager?.requireGroupFolderPath && !this.prepareStop(inst, selector, finish)) {
+      const detached = isDetachedTimer(inst)
+      if ((detached || this.host.plugin.pathManager?.requireGroupFolderPath) &&
+          !this.prepareStop(inst, selector, finish, selectedRow)) {
         new Notice(this.host.tv('notices.taskStopFailed', 'Failed to stop task'))
         return false
       }
@@ -319,15 +327,16 @@ export class TaskExecutionService {
       }
       if (!completed) await finish()
 
-      this.endReminder(inst)
-
-      await this.countAfterPutBack(inst)
+      if (!detached) {
+        this.endReminder(inst)
+        await this.countAfterPutBack(inst)
+      }
 
       await this.updateHeatmap(inst)
 
       this.host.sortTaskInstancesByTimeOrder()
       try {
-        await this.host.saveTaskOrders()
+        if (!detached) await this.host.saveTaskOrders()
       } catch (error) {
         // The task is stopped and logged; the skipped day state save is reported where it was skipped.
         if (!(error instanceof DayStateUnreadableError)) throw error

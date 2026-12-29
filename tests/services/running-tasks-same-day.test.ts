@@ -80,7 +80,7 @@ function vault() {
     const change = (previous: TaskInstance, next?: TaskInstance) =>
       TaskChuteView.prototype.saveRunningTasksState.call(host, next, previous)
     return {
-      change, runningTasksService, active, stages, row, save: () => host.saveRunningTasksState(),
+      change, runningTasksService, active, stages, row, host, execution, save: () => host.saveRunningTasksState(),
       start(id: string, minute: number) {
         jest.setSystemTime(at(minute))
         return execution.startInstance(row(id))
@@ -705,5 +705,52 @@ test.each(['dispose', 'read after removal', 'unreadable before removal', 'edited
     expect(logs()).toHaveLength(1)
     await new ExecutionLogService(plugin).ensureReconciled()
     expect(await monthly()).toEqual([expect.objectContaining({ instanceId: 'A', stopTime: '09:05:00' })])
+  },
+)
+
+test.each(['added ID', 'reused path', 'ambiguous', 'replaced', 'stale'])(
+  'only the restored row can finish a timer without a matching note (%s)', async mode => {
+    const { plugin, adapter, open, records, logs, seedNote, monthly } = vault()
+    Object.assign(plugin.pathManager, {
+      peekGroupFolderPath: () => 'LOGS',
+      requireGroupFolderPath: async () => 'LOGS',
+    })
+    const file = 'Tasks/A.md'
+    seedNote(file, 'tc-task-A')
+    const saved: RunningTaskRecord = { ...legacy, taskPath: file, taskTitle: 'Original' }
+    if (mode === 'reused path') Object.assign(saved, { taskId: 'tc-old', instanceId: 'A' })
+    const others: RunningTaskRecord[] = [yesterday, { ...saved, instanceId: 'sibling', startTime: at(2).toISOString() }]
+    if (mode === 'ambiguous') others.push(saved)
+    await adapter.write(path, JSON.stringify([saved, ...others]))
+    const { host, execution, row } = await open(file)
+    const selected = row('A')
+    const view = Object.assign(Object.create(TaskChuteView.prototype) as object, host, {
+      taskExecutionService: execution,
+      invalidateAiStartAttempt: jest.fn(),
+      captureAiStop: () => jest.fn(),
+      aiTaskLinkSync: { afterStopped: jest.fn() },
+      aiTaskObsidianLinkCoordinator: { handleSourceStopped: jest.fn() },
+    }) as unknown as TaskChuteView
+    jest.setSystemTime(at(5))
+    // A request for the note is not a click on this timer.
+    await view.stopTaskTimersForRequest(file, undefined, undefined)
+    expect(records()).toEqual([saved, ...others])
+    if (mode === 'stale') host.taskInstances.splice(host.taskInstances.indexOf(selected), 1)
+    if (mode === 'replaced') await adapter.write(path, JSON.stringify([{ ...saved, taskId: 'tc-task-A' }, ...others]))
+    const before = records()
+    await view['createTaskListRendererHost']().stopInstance(selected)
+    if (mode !== 'added ID' && mode !== 'reused path') {
+      expect(records()).toEqual(before)
+      expect(logs()).toEqual([])
+      return
+    }
+    expect(selected.task.file).toBeNull()
+    expect(records()).toEqual(others)
+    expect(logs()).toHaveLength(1)
+    expect(logs()[0].taskId).toBe(saved.taskId)
+    expect(logs()[0].taskTitle).toBe('Original')
+    expect(host.saveTaskOrders).not.toHaveBeenCalled()
+    await new ExecutionLogService(plugin).ensureReconciled()
+    expect(await monthly()).toEqual([expect.objectContaining({ instanceId: 'A', startTime: '09:01:00', stopTime: '09:05:00' })])
   },
 )

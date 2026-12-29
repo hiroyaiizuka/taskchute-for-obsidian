@@ -15,6 +15,7 @@ import { TimerService } from "@/services/TimerService"
 import { loadTasksRefactored } from "../helpers"
 import {
   InvalidRunningTasksDataError,
+  isDetachedTimer,
   RunningTasksService,
   taskFromRunningRecord,
   timerSelector,
@@ -462,7 +463,7 @@ export class TaskChuteView
       tv: (key, fallback, vars) => this.tv(key, fallback, vars),
       app: this.app,
       startInstance: (instance) => this.startInstance(instance),
-      stopInstance: (instance) => this.stopInstance(instance),
+      stopInstance: (instance) => this.stopDisplayedRow(instance),
       resetTaskToIdle: (instance) => this.resetTaskToIdle(instance),
       duplicateInstance: (instance) => this.duplicateInstance(instance),
       deleteRoutineTask: (instance, choice) => this.deleteRoutineTask(instance, choice),
@@ -506,7 +507,7 @@ export class TaskChuteView
       calculateCrossDayDuration: (start, stop) =>
         this.calculateCrossDayDuration(start, stop),
       saveRunningTasksState: (next, previous) => this.saveRunningTasksState(next, previous),
-      stopInstance: (instance, stopTime) => this.stopInstance(instance, stopTime),
+      stopInstance: (instance, stopTime) => this.stopDisplayedRow(instance, stopTime),
       confirmStopNextDay: () => this.confirmStopNextDay(),
       disambiguateStopTimeDate: (sameDayDate, nextDayDate) =>
         this.disambiguateStopTimeDate(sameDayDate, nextDayDate),
@@ -852,7 +853,7 @@ export class TaskChuteView
         view.taskDragController.handleDrop(event, taskItem, inst, payload),
       handleSlotDrop: (event, slot, payload) => view.handleSlotDrop(event, slot, payload),
       startInstance: (inst) => view.startInstance(inst),
-      stopInstance: (inst) => view.stopInstance(inst),
+      stopInstance: (inst) => view.stopDisplayedRow(inst),
       duplicateAndStartInstance: (inst) => {
         void view.duplicateAndStartInstance(inst)
       },
@@ -4094,6 +4095,13 @@ export class TaskChuteView
         this.releasePreparedAiRunReservation(manager, reservation)
       }
     }
+  }
+
+  private async stopDisplayedRow(inst: TaskInstance, stopTime?: Date): Promise<void> {
+    if (!isDetachedTimer(inst)) return this.stopInstance(inst, stopTime)
+    // This stop belongs to the displayed timer only, including a manually entered end.
+    await this.taskExecutionService.stopInstance(inst, stopTime, () =>
+      !this.isClosingOrClosed && this.taskInstances.includes(inst) && inst.date === this.getCurrentDateString())
   }
 
   async stopInstance(inst: TaskInstance, stopTime?: Date): Promise<void> {
