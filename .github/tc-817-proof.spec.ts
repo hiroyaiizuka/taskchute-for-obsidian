@@ -147,13 +147,13 @@ const ids = ["77777777-7777-4777-8777-777777777777", "88888888-8888-4888-8888-88
 const titles = ["Packing", "Garden"]
 const answers = ["Pack the books first.", "Water the plants on Monday."]
 
-async function history(page: Page, home: string, readable: boolean) {
+async function history(page: Page, home: string, readable: boolean, first = "Help with Packing") {
   const cwd = await page.evaluate(() => (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath())
   const dir = home + "/.claude/projects/p"
   mkdirSync(dir, { recursive: true })
   for (const [i, id] of ids.entries()) {
     const lines = [
-      { type: "user", cwd, ...(readable && { uuid: i + "-a", parentUuid: null }), message: { role: "user", content: "Help with " + titles[i] } },
+      { type: "user", cwd, ...(readable && { uuid: i + "-a", parentUuid: null }), message: { role: "user", content: i ? "Help with " + titles[i] : first } },
       { type: "assistant", cwd, ...(readable && { uuid: i + "-b", parentUuid: i + "-a" }),
         message: { role: "assistant", id: "m" + i, content: [{ type: "text", text: answers[i] }] } },
       { type: "ai-title", aiTitle: titles[i] },
@@ -161,7 +161,7 @@ async function history(page: Page, home: string, readable: boolean) {
     writeFileSync(dir + "/" + id + ".jsonl", lines.map(line => JSON.stringify(line)).join("\n") + "\n")
   }
   const agent = writeFakeAgent(home, { past: { [ids[0]]: [
-    { sessionUpdate: "user_message_chunk", content: { type: "text", text: "Help with Packing" } },
+    { sessionUpdate: "user_message_chunk", content: { type: "text", text: first } },
     { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Fetched by ACP." } },
   ] } })
   await enableAiTasks(page, agent.cli)
@@ -262,14 +262,7 @@ async function renameProject(page: Page, name: string) {
   await page.screenshot({ path: out + name + "-board.png" })
 }
 
-const projectRoutes = ["restart", "close-plus", "switch", "rename-before", "rename-before-restart", "rename-after-restart"]
-for (const route of projectRoutes) test("unsent project " + route, async ({ obsidian, home }) => {
-  test.setTimeout(120000)
-  let page = obsidian.page
-  await page.setViewportSize({ width: 1600, height: 900 })
-  const agent = writeFakeAgent(home!, { turns: [[reply("Review the course outline.")]] })
-  const cursor = writeFakeAgent(home!, { host: "cursor" })
-  await enableAiTasks(page, agent.cli)
+async function openProject(page: Page) {
   await page.evaluate(async id => {
     const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown>; saveSettings(): Promise<void> }
     Object.assign(plugin.settings, { projectsFolder: "Projects", projectBoardView: "board" })
@@ -288,6 +281,18 @@ for (const route of projectRoutes) test("unsent project " + route, async ({ obsi
     await expect(input(page)).toBeVisible()
   }
   await chooseProject()
+  return { instruction, chooseProject }
+}
+
+const projectRoutes = ["restart", "close-plus", "switch", "rename-before", "rename-before-restart", "rename-after-restart"]
+for (const route of projectRoutes) test("unsent project " + route, async ({ obsidian, home }) => {
+  test.setTimeout(120000)
+  let page = obsidian.page
+  await page.setViewportSize({ width: 1600, height: 900 })
+  const agent = writeFakeAgent(home!, { turns: [[reply("Review the course outline.")]] })
+  const cursor = writeFakeAgent(home!, { host: "cursor" })
+  await enableAiTasks(page, agent.cli)
+  const { instruction, chooseProject } = await openProject(page)
   expect(agent.starts()).toHaveLength(0)
   const name = "project-" + route
   const renamed = route.startsWith("rename")
@@ -536,16 +541,7 @@ test("boundary attachment and selection start only at explicit send", async ({ o
   expect(blocks.filter(b => b.type === "image")).toHaveLength(1)
 })
 
-test("boundary AI off and on keeps one draft and image", async ({ obsidian: { page }, home }) => {
-  const agent = await history(page, home!, true)
-  await reveal(page)
-  const text = "Check the draft"
-  await input(page).fill(text)
-  await expect(modeButton(page)).toHaveText("Mode: Auto", { timeout: 20000 })
-  await attach(page)
-  await snapshot(page, "toggle-before", agent)
-  await selectRow(page, 0)
-  await expect(replies(page)).toHaveText([answers[0]])
+async function toggle(page: Page, on: boolean) {
   const popup = page.context().waitForEvent("page", { timeout: 5000 }).catch(() => null)
   await page.evaluate(id => {
     const plugin = window.app.plugins.plugins[id] as { licenseManager: { syncFromServer(): Promise<unknown> } }
@@ -560,13 +556,30 @@ test("boundary AI off and on keeps one draft and image", async ({ obsidian: { pa
   const pro = settings.locator(".setting-item", { hasText: "Pro settings" }).first()
   await expect(enabled.or(pro).first()).toBeVisible()
   if (!(await enabled.isVisible())) await pro.click()
-  await expect(enabled).toHaveClass(/is-enabled/)
+  if (on) await expect(enabled).not.toHaveClass(/is-enabled/)
+  else await expect(enabled).toHaveClass(/is-enabled/)
   await enabled.click()
-  await expect(tabs(page)).toHaveCount(0)
-  await expect(enabled).not.toHaveClass(/is-enabled/)
-  await enabled.click()
-  await expect(enabled).toHaveClass(/is-enabled/)
+  if (on) await expect(enabled).toHaveClass(/is-enabled/)
+  else {
+    await expect(tabs(page)).toHaveCount(0)
+    await expect(enabled).not.toHaveClass(/is-enabled/)
+  }
   await page.evaluate(() => window.app.setting.close())
+  await wait(page)
+}
+
+test("boundary AI off and on keeps one draft and image", async ({ obsidian: { page }, home }) => {
+  const agent = await history(page, home!, true)
+  await reveal(page)
+  const text = "Check the draft"
+  await input(page).fill(text)
+  await expect(modeButton(page)).toHaveText("Mode: Auto", { timeout: 20000 })
+  await attach(page)
+  await snapshot(page, "toggle-before", agent)
+  await selectRow(page, 0)
+  await expect(replies(page)).toHaveText([answers[0]])
+  await toggle(page, false)
+  await toggle(page, true)
   await expect(tabs(page)).toHaveCount(2)
   await expect(replies(page)).toHaveText([answers[0]])
   await expect(input(page)).toHaveValue("")
@@ -605,4 +618,252 @@ test("boundary AI round trip leaves both drafts separate", async ({ obsidian: { 
   await expect(pane(page).locator(".ai-chat__attachment img")).toHaveCount(0)
   expect(await snapshot(page, "draft-cursor", cursor)).toMatchObject({ starts: 1, prompts: 0 })
   expect(claude.messages()).toEqual([])
+})
+
+const prompts = (agent: FakeAgent) => agent.received().filter(r => r.method === "session/prompt").map(r => r.params)
+const tabById = (page: Page, id: string) => pane(page).locator('.ai-chat__open-tab[data-tab="' + id + '"]')
+const say = async (page: Page, text: string) => {
+  await input(page).fill(text)
+  await input(page).press("Enter")
+}
+const moved = "Projects/Lessons.md"
+for (const route of ["closed", "closed-image", "off", "off-draft"]) {
+  test("repair rename " + route, async ({ obsidian: { page }, home }) => {
+    test.setTimeout(120000)
+    await page.setViewportSize({ width: 1600, height: 900 })
+    const agent = writeFakeAgent(home!)
+    await enableAiTasks(page, agent.cli)
+    const { instruction } = await openProject(page)
+    const closed = route.startsWith("closed")
+    const typed = route === "off-draft"
+    const reused = typed || route === "closed-image"
+    const name = "rename-" + route
+    const message = "Check this lesson."
+    if (typed) {
+      await input(page).fill(message)
+      await expect(modeButton(page)).toHaveText("Mode: Auto", { timeout: 20000 })
+    }
+    if (reused) await attach(page)
+    const before = await snapshot(page, name + "-before", agent)
+    expect(before).toMatchObject({ starts: Number(typed), prompts: 0 })
+    if (closed) {
+      await page.evaluate(() => (window.app.workspace as unknown as {
+        getLeavesOfType(type: string): { detach(): void }[]
+      }).getLeavesOfType("taskchute-ai-chat")[0].detach())
+      await expect(pane(page)).toHaveCount(0)
+    } else await toggle(page, false)
+    await renameProject(page, name)
+    if (reused) await createNotes(page, {
+      [PROJECT]: '---\nstatus: in-progress\nai_instructions: "[[Rooms/Other]]"\n---\n',
+      "Rooms/Other.md": "---\ntitle: Other\n---\nOTHER ONLY",
+    })
+    const saved = await page.evaluate(k => window.app.loadLocalStorage(k), key)
+    save(name + "-saved", saved)
+    expect(JSON.stringify(saved)).toContain(moved)
+    expect(JSON.stringify(saved)).not.toContain(PROJECT)
+    if (!closed) await toggle(page, true)
+    await reveal(page)
+    await expect(input(page)).toHaveValue(typed ? message : "")
+    await expect(pane(page).locator(".ai-chat__attachment img")).toHaveCount(Number(reused))
+    if (!reused) await attach(page)
+    expect(await snapshot(page, name + "-back", agent)).toMatchObject({ starts: before.starts, prompts: 0 })
+    if (!typed) await input(page).fill(message)
+    expect(agent.messages()).toEqual([])
+    await input(page).press("Enter")
+    await expect(replies(page)).toHaveText(["Done."], { timeout: 20000 })
+    await expect(pane(page).locator(".ai-chat__user-text")).toHaveText([message])
+    const sent = await snapshot(page, name + "-sent", agent)
+    expect(sent).toMatchObject({ starts: before.starts + 1, prompts: 1 })
+    const current = await active(page).getAttribute("data-tab")
+    const [{ sessionId, prompt }] = prompts(agent)
+    const thread = await page.evaluate(({id, current, session}) => {
+      const { aiTaskManager: manager } = window.app.plugins.plugins[id] as { aiTaskManager: {
+        getRun(run: string): { origin?: { project?: string } }
+        getChatThreads(): { find(host: string, session: string): { id: string; project?: string; passed?: object[] } }
+      } }
+      const record = manager.getChatThreads().find("claude", session)
+      return { origin: manager.getRun(current!)?.origin?.project, id: record?.id, project: record?.project, passed: record?.passed }
+    }, {id: PLUGIN_ID, current, session: String(sessionId)})
+    const blocks = prompt as { type: string; text?: string }[]
+    const images = blocks.filter(b => b.type === "image").length
+    const [actual] = agent.messages()
+    save(name, { current, thread, images, actual, sessionId, order: sent.order })
+    expect(thread).toMatchObject({ id: current, origin: moved, project: moved, passed: [{kind: "instructions", path: "Rooms/AGENTS.md"}] })
+    expect(images).toBe(1)
+    expect(actual.split(message)).toHaveLength(2)
+    expect(actual.split(instruction)).toHaveLength(2)
+    expect(actual).toContain('project "Lessons"')
+    expect(actual).not.toMatch(/OTHER ONLY|Course site/)
+  })
+}
+
+test("repair independent AI tab keeps an empty Claude chat", async ({ obsidian: { page }, home }) => {
+  const claude = writeFakeAgent(home!, { models: ["sonnet", "opus"] })
+  instrumentPeer(home!, 'if (method === "session/prompt") return',
+    'if (method === "session/prompt") record({method:"proof/effective",params:{sessionId:params.sessionId,values:config.map(o => o.currentValue)}})')
+  const cursor = writeFakeAgent(home!, { host: "cursor" })
+  await enableAiTasks(page, claude.cli)
+  await page.evaluate(id => {
+    const {aiTaskManager: manager} = window.app.plugins.plugins[id] as {aiTaskManager: {stopRun(run: string): void}}
+    const stop = manager.stopRun.bind(manager)
+    const calls: string[] = []
+    manager.stopRun = run => { calls.push(run); return stop(run) }
+    Object.assign(window, {proofStops: calls})
+  }, PLUGIN_ID)
+  await reveal(page)
+  await say(page, "C-original")
+  await expect(replies(page)).toHaveText(["Done."], {timeout: 20000})
+  const c = (await active(page).getAttribute("data-tab"))!
+  await pane(page).locator(".ai-chat__new").click()
+  await page.locator(".menu .menu-item", {hasText: "Claude"}).first().click()
+  await expect(input(page)).toHaveValue("")
+  await input(page).fill("work")
+  await expect(modeButton(page)).toHaveText("Mode: Auto", {timeout: 20000})
+  const picker = pane(page).locator(".ai-chat-model-picker__trigger")
+  await picker.click()
+  const dialog = page.getByRole("dialog", { name: "Choose AI model" })
+  await dialog.locator('[data-effort="high"]').click()
+  await dialog.locator('[data-model-id="opus"]').click()
+  await expect.poll(() => claude.chosen("model")).toEqual(["opus"])
+  await expect(picker).toContainText("Opus · High")
+  await input(page).fill("")
+  const a = (await active(page).getAttribute("data-tab"))!
+  await tabById(page, c).getByRole("tab").click()
+  await changeAI(page, "cursor")
+  await expect(tabs(page)).toHaveCount(3)
+  expect(cursor.starts()).toHaveLength(0)
+  await input(page).fill("B")
+  await expect.poll(() => events(cursor)).toContain("session/new")
+  expect(cursor.messages()).toEqual([])
+  const stopped = () => page.evaluate(() => (window as unknown as {proofStops: string[]}).proofStops)
+  expect(await stopped()).toEqual([])
+  await input(page).press("Enter")
+  await expect(replies(page)).toHaveText(["Done."])
+  await tabById(page, a).getByRole("tab").click()
+  await expect(active(page)).toHaveAttribute("data-tab", a)
+  await expect(picker).toContainText("Opus · High")
+  await expect(input(page)).toHaveValue("")
+  await snapshot(page, "independent-back", claude)
+  await say(page, "A-return")
+  await expect(replies(page)).toHaveText(["Done."])
+  const sent = await snapshot(page, "independent-sent", claude)
+  const ids = prompts(claude).map(p => p.sessionId)
+  const effective = claude.received().filter(r => r.method === "proof/effective").map(r => r.params)
+  const proof = { a, c, effective, stopped: await stopped(), ids, claude: claude.messages(), cursor: cursor.messages(), order: sent.order }
+  save("independent", proof)
+  expect(proof).toMatchObject({ stopped: [], claude: ["C-original", "A-return"], cursor: ["B"] })
+  expect(new Set(ids).size).toBe(2)
+  expect(effective[1]).toEqual({sessionId: ids[1], values: ["opus", "high", "auto"]})
+  expect(sent.starts).toBe(2)
+  expect(cursor.starts()).toHaveLength(1)
+  expect(claude.chosen("model")).toEqual(["opus"])
+})
+
+function instrumentPeer(home: string, anchor: string, before: string) {
+  const peer = home + "/.local/bin/claude-agent-acp.js"
+  const script = readFileSync(peer, "utf8")
+  expect(script.split(anchor)).toHaveLength(2)
+  writeFileSync(peer, script.replace(anchor, before + "\n" + anchor))
+}
+
+test("repair stop during load and explicitly resend to the same chat", async ({ obsidian: { page }, home }) => {
+  test.setTimeout(90000)
+  const agent = await history(page, home!, true, "one")
+  instrumentPeer(home!, 'if (method === "session/new" || method === "session/load") {',
+    'if (method === "session/load") while (!fs.existsSync(path.join(process.env.HOME,"release"))) await new Promise(resolve => setTimeout(resolve,20))')
+  await reveal(page)
+  await selectRow(page, 0)
+  const said = pane(page).locator(".ai-chat__user-text")
+  const held = pane(page).locator(".ai-chat__queued-text")
+  await expect(replies(page)).toHaveText([answers[0]])
+  await expect(said).toHaveText(["one"])
+  const original = (await active(page).getAttribute("data-tab"))!
+  // The cached transcript remains visible but its file can no longer supply the body.
+  writeFileSync(home + "/.claude/projects/p/" + ids[0] + ".jsonl", '{"type":"brand-new"}\n', {flag: "a"})
+  await say(page, "one")
+  await expect.poll(() => events(agent), {timeout: 20000}).toContain("session/load")
+  await say(page, "two")
+  await expect(held).toHaveText(["two"])
+  await snapshot(page, "stop-loading", agent)
+  await selectRow(page, 1)
+  await expect(replies(page)).toHaveText([answers[1]])
+  await page.evaluate(({id, session}) => {
+    const {aiTaskManager: manager} = window.app.plugins.plugins[id] as {aiTaskManager: {
+      getRuns(): {id: string; sessionId?: string}[]
+      getConversation(run: string): {sessionId?: string} | undefined
+      stopRun(run: string): void
+    }}
+    const runs = manager.getRuns().filter(r => manager.getConversation(r.id)?.sessionId === session)
+    if (runs.length !== 1) throw Error("expected a single running chat")
+    manager.stopRun(runs[0].id)
+  }, {id: PLUGIN_ID, session: ids[0]})
+  await expect(page.locator(".notice", {hasText: "was not sent"})).toBeVisible()
+  await tabById(page, original).getByRole("tab").click()
+  await expect(input(page)).toHaveValue("one")
+  await expect(said).toHaveText(["one"])
+  await expect(replies(page)).toHaveText([answers[0]])
+  await expect(held).toHaveText(["two"])
+  await expect(pane(page).locator(".ai-chat__queued-label")).toHaveText(["Not sent"])
+  expect(await snapshot(page, "stop-return", agent)).toMatchObject({ starts: 1, prompts: 0 })
+  await input(page).press("Enter")
+  const loads = () => agent.received().filter(r => r.method === "session/load").map(r => r.params.sessionId)
+  await expect.poll(loads, {timeout: 20000}).toEqual([ids[0], ids[0]])
+  expect(agent.messages()).toEqual([])
+  writeFileSync(home + "/release", "ready")
+  await expect(replies(page).filter({hasText: "Done."})).toHaveCount(1)
+  await expect(held).toHaveText(["two"])
+  expect(agent.messages()).toEqual(["one"])
+  await pane(page).locator(".ai-chat__queue-send").getByRole("button", { name: "Send now" }).click()
+  await expect(replies(page).filter({hasText: "Done."})).toHaveCount(2)
+  await expect(held).toHaveCount(0)
+  await expect(said).toHaveText(["one", "one", "two"])
+  const sent = await snapshot(page, "stop-resent", agent)
+  const delivery = { original, loads: loads(), destinations: prompts(agent).map(p => p.sessionId), messages: agent.messages() }
+  save("stop", delivery)
+  expect(delivery).toMatchObject({ destinations: [ids[0], ids[0]], messages: ["one", "two"] })
+  expect(sent).toMatchObject({ starts: 2, prompts: 2 })
+})
+
+test("repair pending Task close and return by run ID", async ({ obsidian: { page }, home }) => {
+  const agent = writeFakeAgent(home!, {startsWith: home + "/release"})
+  await enableAiTasks(page, agent.cli)
+  await reveal(page)
+  const run = await page.evaluate(async id => {
+    const {aiTaskManager: manager} = window.app.plugins.plugins[id] as {aiTaskManager: {
+      startAgentSession(options: object): Promise<{id: string}>
+    }}
+    const cwd = (window.app.vault.adapter as unknown as {getBasePath(): string}).getBasePath()
+    const {id: run} = await manager.startAgentSession({host: "claude", cwd, name: "Task", prompt: "automatic"})
+    const ws = window.app.workspace as unknown as {getLeavesOfType(type: string): {view: {openRun(run: string): void}}[]}
+    ws.getLeavesOfType("taskchute-ai-chat")[0].view.openRun(run)
+    return run
+  }, PLUGIN_ID)
+  await expect.poll(() => events(agent)).toContain("initialize")
+  await expect(active(page)).toHaveAttribute("data-tab", run)
+  await say(page, "two")
+  await expect(pane(page).locator(".ai-chat__queued-text")).toHaveText(["two"])
+  const tab = tabById(page, run)
+  await tab.locator(".ai-chat__open-tab-close").click()
+  await page.locator(".taskchute-confirm-modal").getByRole("button", {name: "Stop and close"}).click()
+  const notice = page.locator(".notice", {hasText: "was not sent"})
+  await expect(notice).toHaveCount(1)
+  const notification = await notice.textContent()
+  await tab.getByRole("tab").click()
+  await expect(input(page)).toHaveValue("two")
+  await expect(pane(page)).not.toContainText("automatic")
+  expect(await snapshot(page, "task-back", agent)).toMatchObject({starts: 1, prompts: 0})
+  await input(page).press("Enter")
+  await expect.poll(() => agent.starts().length, {timeout: 20000}).toBe(2)
+  expect(agent.messages()).toEqual([])
+  writeFileSync(home + "/release", "ready")
+  await expect(replies(page)).toHaveText(["Done."], {timeout: 20000})
+  await expect(pane(page).locator(".ai-chat__user-text")).toHaveText(["two"])
+  const sent = await snapshot(page, "task-sent", agent)
+  const next = await active(page).getAttribute("data-tab")
+  save("task", { run, next, notification, messages: agent.messages(), order: sent.order })
+  expect(next).not.toBe(run)
+  expect(sent).toMatchObject({starts: 2, prompts: 1})
+  expect(events(agent).filter(x => x === "session/new")).toHaveLength(1)
+  expect(events(agent)).not.toContain("session/load")
+  expect(agent.messages()).toEqual(["two"])
 })
