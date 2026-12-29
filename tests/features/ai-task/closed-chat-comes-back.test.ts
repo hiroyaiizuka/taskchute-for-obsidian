@@ -510,6 +510,41 @@ describe('what could not be kept when the chat was closed', () => {
     expect(seen()).toEqual({ rows: ways[way].rows, written: ways[way].written })
   })
 
+  test.each([
+    ['another note with its name and id', true],
+    ['a note with its name and an id of its own', false],
+  ])('%s came in the place of the note of the task: its words are not kept as those of that note', async (_what, isSameId) => {
+    isFailing = false
+    await start('a new chat of a task')
+    await say('sent')
+    await say('waits')
+    const original = note
+    const other = noteAt(TASK)
+    notes = [other]
+    if (!isSameId) {
+      const { metadataCache } = w['app'] as unknown as { metadataCache: { getFileCache(file: unknown): unknown } }
+      const read = metadataCache.getFileCache
+      metadataCache.getFileCache = (file) => (file === other ? { frontmatter: { taskId: '00000000-0000-4000-8000-000000000002', ai_task: true, ai_task_host: 'claude' } } : read(file))
+    }
+    const stays = () => {
+      expect(isUnsaved()).toBe(true)
+      expect(seen()).toEqual({ rows, written: '' })
+      expect(copiesKept()).toBe(0)
+    }
+    await close()
+    stays()
+    for (let i = 0; i < 3; i++) {
+      await press(button('Retry saving'), 'Retry saving')
+      stays()
+    }
+    notes = [original]
+    await press(button('Retry saving'), 'Retry saving')
+    expect(copiesKept()).toBe(1)
+    await open()
+    expect(isUnsaved()).toBe(false)
+    expect(seen()).toEqual({ rows, written: '' })
+  })
+
   test('a message that was to go on with the chat is kept as well', async () => {
     await start('a past chat of a project')
     await say('sent')

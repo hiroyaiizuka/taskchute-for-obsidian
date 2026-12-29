@@ -173,7 +173,7 @@ interface DraftPort {
   draftGrant?(tab: object, grant: object): object | undefined
 }
 interface ClosePort {
-  prepareChatClose(owner: Owner, draft?: string, draftHadAttachments?: boolean): 'saved' | 'unsaved' | 'unavailable'
+  prepareChatClose(owner: Owner, draft?: string, draftHadAttachments?: boolean, ended?: ChatConversation): 'saved' | 'unsaved' | 'unavailable'
   checkRecoveryTarget?(item: Recovery): Promise<AgentSessionListItem | undefined>
   chatRecoveries(): readonly Recovery[]
   chatRecovery(runId: string): Recovery | undefined
@@ -200,7 +200,7 @@ type Copy = {
   /** The message that was to go on with the chat. It has no attempt of its own yet: it is kept as if still being written. */
   unissued?: ChatDraft
   images: boolean
-  retry?: { port: ClosePort; owner: Owner; initial?: () => string }
+  retry?: { port: ClosePort; owner: Owner; chat: ChatConversation; initial?: () => string }
 }
 
 type Shown = { kind: 'new'; tab: PaneChat } | { kind: 'run'; runId: string; record?: AiRunRecord } | { kind: 'past'; chat: PastChat }
@@ -2255,7 +2255,7 @@ export class ChatView extends ItemView {
               !this.contentEl.hasClass('is-chat') || this.host.manager() !== this.manager ||
               this.closePort() !== retry.port || tab.unsaved?.retry !== retry) return
           save.disabled = true
-          if ((retry.initial ? retry.initial() : this.saveCopy(retry.port, retry.owner, tab.unsaved)) === 'saved') {
+          if ((retry.initial ? retry.initial() : this.saveCopy(retry.port, retry.owner, tab.unsaved, retry.chat)) === 'saved') {
             // A failed write may have advanced the in-memory list only. Rebase a sole stale
             // entry after the body is safe; never reconstruct another window's selection.
             if (this.rightTabs && !retry.owner.sessionId && tab.runId === retry.owner.runId) {
@@ -2615,7 +2615,7 @@ export class ChatView extends ItemView {
     this.list?.render()
   }
 
-  private saveCopy(port: ClosePort, owner: Owner, copy: Copy): 'saved' | 'unsaved' | 'unavailable' {
+  private saveCopy(port: ClosePort, owner: Owner, copy: Copy, ended?: ChatConversation): 'saved' | 'unsaved' | 'unavailable' {
     const written = joinDrafts([copy.unissued, copy.draft])
     const draft = written?.text || undefined
     try {
@@ -2624,7 +2624,7 @@ export class ChatView extends ItemView {
       const thread = this.manager?.getChatThreads()?.find(host, sessionId)
       const wasStored = copy.isStored
       const attached = draft && written ? written.attachments.length > 0 : undefined
-      const outcome = wasStored ? 'saved' : port.prepareChatClose(owner, draft, attached)
+      const outcome = wasStored ? 'saved' : port.prepareChatClose(owner, draft, attached, ended)
       if (outcome !== 'saved') return outcome
       copy.isStored = true
       if (this.manager?.getChatThreads()?.find(host, sessionId) !== thread) return 'unavailable'
@@ -2687,7 +2687,7 @@ export class ChatView extends ItemView {
       const port = this.closePort()
       if (port && tab.runId) {
         tab.unsaved.unissued = pendingStart?.draft
-        tab.unsaved.retry = { port, owner: { runId: tab.runId, tabId: tab.id, surface: 'right', host: tab.host, project,
+        tab.unsaved.retry = { port, chat: held, owner: { runId: tab.runId, tabId: tab.id, surface: 'right', host: tab.host, project,
           taskPath: (record ?? tab.record)?.taskPath || undefined, taskId: (record ?? tab.record)?.taskId, sessionId: held.sessionId } }
       }
       if (tab === this.chatTab) this.showCopy(tab)
@@ -2725,7 +2725,7 @@ export class ChatView extends ItemView {
         const outcome = initial ? initial() : original.isBlank ? 'unavailable' : this.saveCopy(port, owner, copy)
         saved = outcome === 'saved'
         isRefused = outcome === 'unsaved' || (!!initial && !saved)
-        if (!saved) copy.retry = { port, owner, initial }
+        if (!saved) copy.retry = { port, owner, chat: original, initial }
         // The first prompt can move to a saved conversation only during stop.
         // Keep the tab until the manager exposes the exact attempt in durable storage.
         const [first] = original.deliveries
