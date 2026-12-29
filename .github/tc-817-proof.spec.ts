@@ -239,12 +239,12 @@ test("history without locally readable messages loads only on explicit row selec
 })
 
 const modeButton = (page: Page) => pane(page).locator(".ai-chat__picker", { hasText: /^Mode: / })
-async function changeAI(page: Page, host: "claude" | "cursor") {
+async function changeAI(page: Page, host: "claude" | "cursor" | "codex") {
   await pane(page).locator(".ai-chat-model-picker__trigger").click()
   const dialog = page.getByRole("dialog", { name: "Choose AI model" })
   await dialog.locator('[data-host="' + host + '"]').click()
   await dialog.getByRole("button", { name: "Apply" }).click()
-  await expect(input(page)).toHaveAttribute("placeholder", host === "claude" ? /Claude/ : /Cursor/)
+  await expect(input(page)).toHaveAttribute("placeholder", host === "claude" ? /Claude/ : host === "codex" ? /Codex/ : /Cursor/)
 }
 
 async function renameProject(page: Page, name: string) {
@@ -378,7 +378,7 @@ test("middle Bot keeps its draft and attachment while a new right chat sends", a
   await middle.locator("textarea").fill(draft)
   await middle.locator('input[type="file"]').setInputFiles({
     name: "plan.png", mimeType: "image/png",
-    buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"),
+    buffer: Buffer.from(draftImage, "base64"),
   })
   const image = middle.getByRole("img", { name: "plan.png" })
   await expect(image).toBeVisible()
@@ -415,10 +415,7 @@ const modes = {
   codex: { label: "Codex", automatic: "Auto review", manual: "Workspace access", autoId: "agent", manualId: "workspace-write" },
 }
 
-function gatedAgent(home: string, host: keyof typeof modes, scenario: string) {
-  const agent = writeFakeAgent(home, { turns: [[reply("Ready.")]] })
-  const bin = home + "/.local/bin"
-  const path = bin + "/claude-agent-acp.js"
+function peerScript(path: string, host: keyof typeof modes) {
   let script = readFileSync(path, "utf8")
   const { autoId, manualId, automatic, manual } = modes[host]
   const line = /^ +\{ id: "mode", category: "mode", .*$/gm
@@ -427,6 +424,15 @@ function gatedAgent(home: string, host: keyof typeof modes, scenario: string) {
     id: "mode", category: "mode", name: "Mode", type: "select", currentValue: manualId,
     options: [{ value: manualId, name: manual }, { value: autoId, name: automatic }],
   }) + ",")
+  return script
+}
+
+function gatedAgent(home: string, host: keyof typeof modes, scenario: string) {
+  const agent = writeFakeAgent(home, { turns: [[reply("Ready.")]] })
+  const bin = home + "/.local/bin"
+  const path = bin + "/claude-agent-acp.js"
+  const script = peerScript(path, host)
+  const { autoId, manualId } = modes[host]
   const dispatch = "void answer(message).then((result) => send({ id: message.id, result }))"
   expect(script.split(dispatch)).toHaveLength(2)
   const target = scenario === "auto" ? autoId : manualId
@@ -508,10 +514,11 @@ for (const host of ["claude", "codex"] as const) for (const scenario of ["auto",
   })
 }
 
+const draftImage = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 async function attach(page: Page) {
   await pane(page).locator('input[type="file"]').setInputFiles({
     name: "draft.png", mimeType: "image/png",
-    buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"),
+    buffer: Buffer.from(draftImage, "base64"),
   })
   await expect(pane(page).getByRole("img", { name: "draft.png" })).toBeVisible()
 }
@@ -637,6 +644,7 @@ async function observeC2(page: Page, vault: string, agent: FakeAgent, name: stri
         const value = JSON.stringify(state)
         if (event || value !== previous) changes.push({ at: Date.now(), event: event ?? "state", ...state })
         previous = value
+        return state
       } catch { changes.push({ at: Date.now(), event: "read failed" }) }
     }
     sample("initial")
@@ -653,6 +661,7 @@ async function observeC2(page: Page, vault: string, agent: FakeAgent, name: stri
     const state = { disk, starts: agent.starts().length, prompts: agent.messages().length }
     if (JSON.stringify(state) !== previous) mark("disk and ACP", state)
     previous = JSON.stringify(state)
+    return state
   }
   io()
   const timer = setInterval(io, 75)
@@ -664,12 +673,12 @@ async function observeC2(page: Page, vault: string, agent: FakeAgent, name: stri
   return { mark(event: string, data?: object) {
     mark(event, data)
     if (event.startsWith("checked")) io()
-  }, capture, async finish() {
+  }, capture, io, current: () => monitor.evaluate(m => m.sample("automatic state")), async finish() {
     clearInterval(timer)
     io()
     const changes = await monitor.evaluate(m => m.finish()).catch(() => [])
     save(name + "-timeline", [...timeline, ...changes].sort((a, b) => (a as {at:number}).at - (b as {at:number}).at))
-    save(name + "-acp", { starts: agent.starts().length, prompts: agent.messages().length, order: events(agent) })
+    save(name + "-acp", { ...io(), order: events(agent), received: prompts(agent) })
     await cdp.detach().catch(() => {})
   } }
 }
@@ -677,7 +686,7 @@ async function observeC2(page: Page, vault: string, agent: FakeAgent, name: stri
 for (const route of ["continuous", "reopen"]) test("C2 " + route, async ({ obsidian: { page, vaultDir }, home }) => {
   const agent = await history(page, home!, true)
   const name = "c2-" + route
-  const { mark, capture, finish } = await observeC2(page, vaultDir, agent, name)
+  const { mark, capture, io, current, finish } = await observeC2(page, vaultDir, agent, name)
   try {
     await reveal(page)
     const text = "Check the draft"
@@ -710,39 +719,50 @@ for (const route of ["continuous", "reopen"]) test("C2 " + route, async ({ obsid
       await toggle(page, true, mark)
     }
     mark("automatic check")
+    let automaticFailure: unknown
     try {
       await expect(tabs(page)).toHaveCount(2)
+      await expect(replies(page)).toHaveText([answers[0]])
+      await expect(input(page)).toHaveValue("")
+      await expect(pane(page).locator(".ai-chat__attachment img")).toHaveCount(0)
+      await expect(active(page)).toHaveText(titles[0])
+      await expect(active(page)).toHaveAttribute("data-tab", "claude:" + ids[0])
+      expect(await input(page).isVisible()).toBe(true)
+      expect(io()).toEqual({ disk: true, starts: 1, prompts: 0 })
+      const packing = "claude:" + ids[0]
+      const draft = await tabs(page).first().getAttribute("data-tab")
+      expect(draft).toMatch(/^new:claude:/)
+      expect(await current()).toMatchObject({
+        enabled: true, manager: "new", bound: true, selected: packing,
+        open: [{ id: draft, draft: text, images: 1 }, { id: packing, session: ids[0] }],
+        saved: { ids: [draft, packing], active: packing },
+      })
+      await capture("automatic")
     } catch (failure) {
-      mark("automatic tab count failed")
+      automaticFailure = failure
+      mark("automatic failed")
       await capture("automatic-failed")
-      // Preserve the first result. A separate diagnostic may only reveal the chat after that.
-      try {
+      if (!(await tabs(page).first().isVisible())) {
         const existing = await page.evaluate(() => window.app.workspace.getLeavesOfType("taskchute-ai-chat").length)
         mark("manual reveal", { existing })
         const ws = await reveal(page)
         mark(ws ? "revealed existing" : "created view")
         await capture("manual")
-        if (await tabs(page).count() === 2) {
-          await tabs(page).first().getByRole("tab").click()
-          await capture("manual-first")
-        }
-      } catch { mark("manual reveal failed") }
-      throw failure
+      } else mark("manual use of visible tabs")
+      if (!(await pane(page).locator('.ai-chat__open-tab[data-tab^="new:claude:"]').isVisible())) throw failure
     }
-    await expect(replies(page)).toHaveText([answers[0]])
-    await expect(input(page)).toHaveValue("")
-    await expect(pane(page).locator(".ai-chat__attachment img")).toHaveCount(0)
-    await expect(active(page)).toHaveText(titles[0])
-    await expect(active(page)).toHaveAttribute("data-tab", "claude:" + ids[0])
-    await capture("automatic")
     mark("select original draft")
-    await tabs(page).first().getByRole("tab").click()
+    await pane(page).locator('.ai-chat__open-tab[data-tab^="new:claude:"]').getByRole("tab").click()
     const after = await snapshot(page, name + "-after", agent)
     await expect(input(page)).toHaveValue(text)
     await expect(pane(page).locator(".ai-chat__attachment img")).toHaveCount(1)
     await expect(active(page)).toHaveAttribute("data-tab", /^new:claude:/)
     expect(after).toMatchObject({ starts: 1, prompts: 0 })
     mark("draft restored")
+    mark("explicit send", io())
+    await sendImage(page, agent, "claude", text, name, 2)
+    mark("delivered", io())
+    if (automaticFailure) throw automaticFailure
   } catch (error) {
     await capture("failure").catch(() => mark("capture failed"))
     throw error
@@ -777,6 +797,121 @@ test("boundary AI round trip leaves both drafts separate", async ({ obsidian: { 
 })
 
 const prompts = (agent: FakeAgent) => agent.received().filter(r => r.method === "session/prompt").map(r => r.params)
+const composerImages = (page: Page) => pane(page).locator(".ai-chat__composer .ai-chat__attachment img")
+async function recipient(page: Page) {
+  const run = await active(page).getAttribute("data-tab")
+  return page.evaluate(({id, run}) => {
+    const { aiTaskManager: manager } = window.app.plugins.plugins[id] as { aiTaskManager: {
+      getRun(run: string): { host: string } | undefined
+      getConversation(run: string): { sessionId?: string } | undefined
+    } }
+    return { run, host: manager.getRun(run!)?.host, session: manager.getConversation(run!)?.sessionId }
+  }, { id: PLUGIN_ID, run })
+}
+
+async function sendImage(page: Page, agent: FakeAgent, host: "claude" | "codex", text: string, name: string, starts: number) {
+  await input(page).press("Enter")
+  await expect(replies(page)).toHaveText(["Done."], { timeout: 20000 })
+  const after = await snapshot(page, name + "-sent", agent)
+  const target = await recipient(page)
+  save(name + "-delivery", { target, received: prompts(agent), order: events(agent) })
+  expect(after).toMatchObject({ starts, prompts: 1 })
+  expect(target.host).toBe(host)
+  expect(target.session).toBeTruthy()
+  expect(ids).not.toContain(target.session)
+  expect(events(agent)).not.toContain("session/load")
+  expect(prompts(agent)).toEqual([expect.objectContaining({
+    sessionId: target.session, prompt: [
+      expect.objectContaining({ type: "text", text }),
+      expect.objectContaining({ type: "image", mimeType: "image/png", data: draftImage }),
+    ],
+  })])
+  await expect(input(page)).toHaveValue("")
+  await expect(composerImages(page)).toHaveCount(0)
+  await expect(pane(page).locator(".ai-chat__user-text")).toHaveText([text])
+  await expect(pane(page).locator(".ai-chat__messages .ai-chat__attachment img")).toHaveCount(1)
+}
+
+// Use the stock fake ACP implementation with a second, disjoint config, log and sessions.
+function installCodex(home: string) {
+  const root = home + "/codex-peer"
+  const codex = writeFakeAgent(root, { models: ["gpt-5"] })
+  const bin = home + "/.local/bin"
+  writeNodeCli(bin, "codex-acp", peerScript(root + "/.local/bin/claude-agent-acp.js", "codex"))
+  writeNodeCli(bin, "codex", readFileSync(root + "/.local/bin/claude.js", "utf8"))
+  return codex
+}
+
+for (const started of [false, true]) test("redirect " + (started ? "after global restart" : "before first input"), async ({ obsidian: { page, vaultDir }, home }) => {
+  const name = started ? "redirect-restart" : "redirect-first"
+  const text = "Check the draft"
+  const claude = writeFakeAgent(home!)
+  const codex = installCodex(home!)
+  await page.evaluate(id => {
+    const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+    Object.assign(plugin.settings, { aiTaskEnabledHosts: ["claude", "codex"], aiTaskDefaultHost: "claude" })
+  }, PLUGIN_ID)
+  await enableAiTasks(page, claude.cli)
+  const { mark, capture, finish } = await observeC2(page, vaultDir, claude, name)
+  const check = async (stage: string, host: "claude" | "codex") => {
+    await capture(stage)
+    const counts = { claude: claude.starts().length, codex: codex.starts().length, received: [prompts(claude), prompts(codex)] }
+    mark(stage, counts)
+    expect(counts).toEqual({ claude: Number(started), codex: 0, received: [[], []] })
+    await expect(active(page)).toHaveAttribute("data-tab", new RegExp("^new:" + host + ":"))
+    await expect(input(page)).toHaveValue(text)
+    await expect(composerImages(page)).toHaveCount(1)
+    await expect(tabs(page)).toHaveCount(1)
+  }
+  try {
+    await reveal(page)
+    await expect(input(page)).toHaveAttribute("placeholder", /Claude/)
+    if (started) {
+      await input(page).fill(text)
+      await expect(modeButton(page)).toHaveText("Mode: Auto", { timeout: 20000 })
+      await attach(page)
+    }
+    await capture("before")
+    const enabled = await openToggle(page)
+    const useClaude = enabled.page().locator('[data-ai-host-toggle="claude"]')
+    await expect(useClaude).toHaveClass(/is-enabled/)
+    await useClaude.click()
+    await expect(useClaude).not.toHaveClass(/is-enabled/)
+    await expect(enabled.page().locator('.taskchute-ai-agent-row[data-ai-host="claude"]')).toHaveAttribute("data-ai-enabled", "false")
+    await page.evaluate(() => window.app.setting.close())
+    if (started) {
+      await toggle(page, false, mark)
+      await toggle(page, true, mark)
+    } else {
+      await attach(page)
+      await input(page).fill(text)
+    }
+    const data = JSON.parse(readFileSync(vaultDir + "/.obsidian/plugins/" + PLUGIN_ID + "/data.json", "utf8"))
+    mark("saved", { enabled: data.aiTaskEnabledHosts, defaultHost: data.aiTaskDefaultHost })
+    expect(data.aiTaskEnabledHosts).toEqual(["codex"])
+    expect(data.aiTaskDefaultHost).toBe("codex")
+    await check("retained", "claude")
+    const original = await active(page).getAttribute("data-tab")
+    await input(page).press("Enter")
+    await wait(page)
+    await check("blocked", "claude")
+    await expect(active(page)).toHaveAttribute("data-tab", original!)
+    await expect(page.locator(".notice", { hasText: "This AI is turned off. Choose an enabled AI." }).last()).toBeVisible()
+    await changeAI(page, "codex")
+    await wait(page)
+    await check("selected", "codex")
+    await sendImage(page, codex, "codex", text, name, 1)
+    expect(claude.starts()).toHaveLength(Number(started))
+    expect(prompts(claude)).toEqual([])
+  } catch (error) {
+    await capture("failure").catch(() => mark("capture failed"))
+    throw error
+  } finally {
+    save(name + "-codex", { starts: codex.starts().length, order: events(codex), received: prompts(codex) })
+    await finish()
+  }
+})
+
 const tabById = (page: Page, id: string) => pane(page).locator('.ai-chat__open-tab[data-tab="' + id + '"]')
 const say = async (page: Page, text: string) => {
   await input(page).fill(text)
@@ -853,11 +988,11 @@ for (const route of ["closed", "closed-image", "off", "off-draft"]) {
   })
 }
 
-test("repair independent AI tab keeps an empty Claude chat", async ({ obsidian: { page }, home }) => {
+test("repair independent reopened AI tab keeps an empty Claude chat", async ({ obsidian: { page }, home }) => {
   const claude = writeFakeAgent(home!, { models: ["sonnet", "opus"] })
   instrumentPeer(home!, 'if (method === "session/prompt") return',
     'if (method === "session/prompt") record({method:"proof/effective",params:{sessionId:params.sessionId,values:config.map(o => o.currentValue)}})')
-  const cursor = writeFakeAgent(home!, { host: "cursor" })
+  const codex = installCodex(home!)
   await enableAiTasks(page, claude.cli)
   await page.evaluate(id => {
     const {aiTaskManager: manager} = window.app.plugins.plugins[id] as {aiTaskManager: {stopRun(run: string): void}}
@@ -884,34 +1019,55 @@ test("repair independent AI tab keeps an empty Claude chat", async ({ obsidian: 
   await expect(picker).toContainText("Opus · High")
   await input(page).fill("")
   const a = (await active(page).getAttribute("data-tab"))!
+  const before = await recipient(page)
+  expect(before.session).toBeTruthy()
   await tabById(page, c).getByRole("tab").click()
-  await changeAI(page, "cursor")
+  await changeAI(page, "codex")
   await expect(tabs(page)).toHaveCount(3)
-  expect(cursor.starts()).toHaveLength(0)
+  const blank = (await active(page).getAttribute("data-tab"))!
+  expect(blank).toMatch(/^new:codex:/)
+  const saved = await snapshot(page, "independent-before", claude)
+  expect(saved.saved).toMatchObject({ active: blank, blanks: { [blank]: { independent: true } } })
+  await page.evaluate(() => window.app.workspace.detachLeavesOfType("taskchute-ai-chat"))
+  await expect(pane(page)).toHaveCount(0)
+  await reveal(page)
+  await expect(active(page)).toHaveAttribute("data-tab", blank)
+  await expect(input(page)).toHaveAttribute("placeholder", /Codex/)
+  await expect(tabs(page)).toHaveCount(3)
+  expect(await snapshot(page, "independent-reopened", claude)).toMatchObject({ starts: 2, prompts: 1 })
+  expect(codex.starts()).toHaveLength(0)
   await input(page).fill("B")
-  await expect.poll(() => events(cursor)).toContain("session/new")
-  expect(cursor.messages()).toEqual([])
+  await expect.poll(() => events(codex)).toContain("session/new")
+  expect(codex.messages()).toEqual([])
   const stopped = () => page.evaluate(() => (window as unknown as {proofStops: string[]}).proofStops)
+  save("independent-typing", { before, stopped: await stopped(), claude: events(claude), codex: events(codex) })
   expect(await stopped()).toEqual([])
   await input(page).press("Enter")
   await expect(replies(page)).toHaveText(["Done."])
+  const b = await recipient(page)
+  await snapshot(page, "independent-b", codex)
+  expect(b.host).toBe("codex")
+  expect(b.session).toBeTruthy()
+  expect(prompts(codex).map(p => p.sessionId)).toEqual([b.session])
   await tabById(page, a).getByRole("tab").click()
   await expect(active(page)).toHaveAttribute("data-tab", a)
   await expect(picker).toContainText("Opus · High")
   await expect(input(page)).toHaveValue("")
+  expect(await recipient(page)).toEqual(before)
   await snapshot(page, "independent-back", claude)
   await say(page, "A-return")
   await expect(replies(page)).toHaveText(["Done."])
   const sent = await snapshot(page, "independent-sent", claude)
   const ids = prompts(claude).map(p => p.sessionId)
   const effective = claude.received().filter(r => r.method === "proof/effective").map(r => r.params)
-  const proof = { a, c, effective, stopped: await stopped(), ids, claude: claude.messages(), cursor: cursor.messages(), order: sent.order }
+  const proof = { a, b, c, before, effective, stopped: await stopped(), ids, claude: claude.messages(), codex: codex.messages(), order: sent.order }
   save("independent", proof)
-  expect(proof).toMatchObject({ stopped: [], claude: ["C-original", "A-return"], cursor: ["B"] })
+  expect(proof).toMatchObject({ stopped: [], claude: ["C-original", "A-return"], codex: ["B"] })
+  expect(ids[1]).toBe(before.session)
   expect(new Set(ids).size).toBe(2)
   expect(effective[1]).toEqual({sessionId: ids[1], values: ["opus", "high", "auto"]})
   expect(sent.starts).toBe(2)
-  expect(cursor.starts()).toHaveLength(1)
+  expect(codex.starts()).toHaveLength(1)
   expect(claude.chosen("model")).toEqual(["opus"])
 })
 

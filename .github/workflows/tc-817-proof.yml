@@ -1,4 +1,4 @@
-name: TC 817 C2 isolation
+name: TC 817 lazy proof
 on:
   push:
     branches: [verify/lev-817-lazy-proof-v3]
@@ -18,129 +18,185 @@ jobs:
           node-version: "22"
       - name: Pin both source trees
         env:
-          # Static full-index delta from 4a69b988 to the local product commit 6703ae94.
+          # Static full-index delta from 4a69b988 to the local product commit 9ae36d26.
           PRODUCT_DIFF: |
-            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
+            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
         run: |
           set -euo pipefail
           test "$(uname -sm)" = "Linux x86_64"
-          candidate=6703ae94f979d6590766bfd29ab4f6cee44bf585
-          control=4a69b988eee5b0e203a2c4f8b9aad4dca0c484a1
-          test "$(git rev-parse HEAD^)" = 2c8fcc7bdc2e0392d92ac99944814f9bf7c79e9d
-          test "$(git rev-parse HEAD^^)" = f7fd74423baa2b2382877f98d9f791c17b31bf19
-          test "$(git rev-parse HEAD~3)" = "$control"
-          test "$(git rev-parse "$control^{tree}")" = c8498561d54a59384a394282caf9c2aa2178d213
-          git diff --exit-code "$control" HEAD -- . ':!.github/workflows/tc-817-proof.yml' ':!.github/tc-817-proof.spec.ts'
+          candidate=9ae36d267aaea5987d7b186a8b2ee898188d0e4f
+          base=4a69b988eee5b0e203a2c4f8b9aad4dca0c484a1
+          control=35632b1b6cbe2f1b675653187bdeb4185912fcf3
+          test "$(git rev-parse HEAD^)" = c9482e12fccb62f4f0e3046040f8d884bbbaaaf8
+          test "$(git rev-parse HEAD~4)" = "$base"
+          test "$(git rev-parse "$base^")" = "$control"
+          test "$(git rev-parse "$base^{tree}")" = c8498561d54a59384a394282caf9c2aa2178d213
+          test "$(git rev-parse "$control^{tree}")" = 8fda0c46a1021aafb9275321a4d94cba505e9088
+          git diff --exit-code "$base" HEAD -- . ':!.github/workflows/tc-817-proof.yml' ':!.github/tc-817-proof.spec.ts'
           mkdir -p tmp/{candidate,control} evidence
           printf '%s' "$PRODUCT_DIFF" | base64 -d | gzip -d > tmp/product.diff
-          echo '958b6e33a855b966e3c5cc2349f18ae041e23900812f8cb047ab0dd3d9c82f6e  tmp/product.diff' | sha256sum -c -
+          echo '56a8eb1872f900c5202535217d4e26d93c7d465b0d63de5bd397010403351580  tmp/product.diff' | sha256sum -c -
           tree=$(
             export GIT_INDEX_FILE="$RUNNER_TEMP/product.index"
-            git read-tree "$control" && git apply --cached --check tmp/product.diff &&
+            git read-tree "$base" && git apply --cached --check tmp/product.diff &&
               git apply --cached tmp/product.diff && git write-tree
           )
-          test "$tree" = f3dde50f7e70595f442f5afb14ea3504424e0676
+          test "$tree" = 698834c9a80869acc04c5122986717739e22aaf3
+          git diff --numstat "$control" "$tree" > evidence/changes.txt
+          awk '{a+=$1; d+=$2} END {exit !(NR==17 && a==1984 && d==91)}' evidence/changes.txt
           git archive "$tree" | tar -xC tmp/candidate
           git archive "$control" | tar -xC tmp/control
-          printf '%s\n' "$(git rev-parse HEAD)" "$candidate" "$control" "$(git rev-parse HEAD^)" "$(git rev-parse HEAD^^)" > evidence/revisions.txt
-          git rev-parse "$tree" "$control^{tree}" > evidence/trees.txt
+          printf '%s\n' "$(git rev-parse HEAD)" "$candidate" "$control" "$(git rev-parse HEAD^)" "$base" > evidence/revisions.txt
+          git rev-parse "$tree" "$control^{tree}" "$base^{tree}" > evidence/trees.txt
           cmp tmp/{control,candidate}/package-lock.json
           cmp package-lock.json tmp/candidate/package-lock.json
           sha256sum tmp/product.diff tmp/{control,candidate}/package{,-lock}.json .github/tc-817-proof.spec.ts > evidence/sources.txt
@@ -148,8 +204,8 @@ jobs:
           npm --version >> evidence/sources.txt
           npm ci
           sudo apt-get -o Acquire::Retries=3 update -qq
-          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
-      - name: Build the two pinned versions and compare C2
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth xdotool ffmpeg fonts-noto-cjk libnss3 libasound2t64
+      - name: Build, check and exercise the selected chats
         env:
           TZ: Asia/Tokyo
         run: |
@@ -169,26 +225,67 @@ jobs:
           done
           echo "control and candidate builds passed" > "$PROOF/checks.txt"
           sha256sum tmp/{control,candidate}/{main.js,styles.css} > "$PROOF/builds.txt"
-          # Match the candidate build from each prior run (52429788026, 52439421834).
-          printf '%s\n' \
-            '3ec8fa597bbf74c770d8260a8cc72e04bb25b9c5a1cb6524af827bbc680b59f9  tmp/control/main.js' \
-            '2a0c58e3a68e2b62b15b90086858b3ffd72ca174bfe7a859193f734716743ed5  tmp/control/styles.css' \
-            'f989e6e41790f38f292dad208f91b2cdac77e5aa747e056b2fd81c3b6db1b639  tmp/candidate/main.js' \
-            '2a0c58e3a68e2b62b15b90086858b3ffd72ca174bfe7a859193f734716743ed5  tmp/candidate/styles.css' |
-            sha256sum -c - | tee -a "$PROOF/checks.txt"
-          sha256sum -c <(head -5 "$PROOF/sources.txt")
-          args=(specs/ai-pane/tc-817-proof.spec.ts -g 'C2 (continuous|reopen)$' --workers=1 --retries=0)
-          for EDITION in control candidate; do
-            export EDITION
-            cp .github/tc-817-proof.spec.ts "tmp/$EDITION/tests/e2e/specs/ai-pane/"
-            pushd "tmp/$EDITION"
-            nice -n 15 npm run --silent test:e2e -- "${args[@]}" --list --reporter=list > "$PROOF/$EDITION-list.txt"
-            cat "$PROOF/$EDITION-list.txt"
-            grep -Fx 'Total: 2 tests in 1 file' "$PROOF/$EDITION-list.txt"
-            sed -n 's/^  ai-pane\/tc-817-proof.spec.ts:[0-9]*:[0-9]* › //p' "$PROOF/$EDITION-list.txt" |
-              diff -u <(printf '%s\n' 'C2 continuous' 'C2 reopen') -
-            popd
+          head -2 "$PROOF/builds.txt" | diff -u - <(printf '%s\n' \
+            '946224301332efba98c69bbee113465f53134c04d3517e13dfb2d735f615606b  tmp/control/main.js' \
+            '2a0c58e3a68e2b62b15b90086858b3ffd72ca174bfe7a859193f734716743ed5  tmp/control/styles.css') || result=1
+          sha256sum -c <(head -6 "$PROOF/sources.txt")
+          for check in typecheck lint review:obsidian; do
+            if (cd tmp/candidate && nice -n 15 npm run "$check"); then
+              echo "$check passed" >> "$PROOF/checks.txt"
+            else
+              echo "$check failed" >> "$PROOF/checks.txt"
+              result=1
+            fi
           done
+
+          pushd tmp/candidate
+          units=(tests/features/ai-task/chat-tab-identity.test.ts tests/features/ai-task/chat/{openChatTabs,right-chat-start,chat-model-picker,new-chat-auto-mode,chat-view-drafts,past-chat-pane}.test.ts)
+          nice -n 15 npm run --silent test:unit -- --runInBand --listTests --runTestsByPath "${units[@]}" > ../units.txt
+          test "$(wc -l < ../units.txt)" -eq "${#units[@]}"
+          for file in "${units[@]}"; do
+            grep -Fx "$PWD/$file" ../units.txt
+            echo "$file" >> "$PROOF/unit-cases.txt"
+          done
+          collect() {
+            local name="$1" count="$2"
+            shift 2
+            nice -n 15 npm run test:unit -- "$@" --collectTests --json --outputFile="../$name-list.json"
+            node -e '
+              const list = require("../"+process.argv[1]+"-list.json").testResults.flatMap(s => s.assertionResults.map(t => t.fullName))
+              const digest = require("node:crypto").createHash("sha256").update(JSON.stringify(list.sort())).digest("hex")
+              require("node:fs").writeFileSync(process.env.PROOF+"/"+process.argv[1]+"-plan.json",JSON.stringify({digest,list}))
+              // The 52439421834 selections plus six identity cases and the five storage cases.
+              const expected = process.argv[1] === "unit" ? "96f1c11f6638a5dcbb70b829dd16c90999332bd21c075d285f020e5a076c8c5b"
+                : "cf5e7d55d1724396be67a35c2cb99f38643c2393e59c1af8d6d2988e1305936c"
+              if (digest !== expected || list.length !== Number(process.argv[2]) || new Set(list).size !== list.length) throw Error("wrong unit selection")
+            ' "$name" "$count"
+          }
+          collect unit 1427 --runInBand --runTestsByPath "${units[@]}"
+          nice -n 15 npm run test:unit -- --runInBand --json --outputFile=../unit.json --runTestsByPath "${units[@]}" || result=1
+          unset CHAT_TABS_TRY
+          file=tests/features/ai-task/chat-tabs-order.test.ts
+          args=(--runInBand --runTestsByPath "$file" -t 'applying Codex again after sending|two panes keep their chats')
+          test "$(nice -n 15 npm run --silent test:unit -- "${args[@]}" --listTests)" = "$PWD/$file"
+          collect orders 5 "${args[@]}"
+          nice -n 15 npm run test:unit -- "${args[@]}" --json --outputFile=../orders.json || result=1
+          node -e 'for (const name of ["unit","orders"]) {
+            const r = require("../"+name+".json")
+            const cases = r.testResults.flatMap(s => s.assertionResults.map(t => [t.status, t.fullName]))
+            console.log(name, r.numPassedTests, r.numFailedTests, r.numPendingTests, JSON.stringify(cases))
+            const list = require("../"+name+"-list.json").testResults.flatMap(s => s.assertionResults.map(t => t.fullName))
+            const ran = cases.filter(([s]) => s !== "pending").map(([,n]) => n).sort()
+            if (JSON.stringify(ran) !== JSON.stringify(list.sort()) || r.numPassedTests !== list.length) process.exitCode = 1
+            if (name === "unit") {
+              const prior = cases.filter(([,n]) => (/its AI loads it.*that (goes badly|does not end|ends too late); it was stopped/.test(n) &&
+                (n.includes("under another tab, and it is gone on") || n.endsWith("and another tab was opened, and it is gone on with (sent: one two)"))) ||
+                (n.startsWith("what the user did not write") && n.includes("its tab is closed, and its AI is stopped") && n.includes("two")))
+              const digest = require("node:crypto").createHash("sha256").update(JSON.stringify(prior.map(([,n]) => n).sort())).digest("hex")
+              require("node:fs").writeFileSync(process.env.PROOF+"/previous-19.json",JSON.stringify({digest,prior},null,2))
+              if (digest !== "506547c786fe56c0cc0bf6733bc32a293e49a3dba6d435c71b066e8ea41b3441" || prior.some(([s]) => s !== "passed")) process.exitCode = 1
+            }
+          }' >> "$PROOF/unit-cases.txt" || result=1
+          popd
+
           # Keep the stock launcher and its isolated user-data-dir. Linux needs the extra flag.
           node_modules/.bin/esbuild tests/e2e/obsidian/install.ts --bundle --platform=node --outfile=tmp/install.cjs
           node -e 'require("./tmp/install.cjs").ensureObsidian().then(p=>require("fs").writeFileSync("tmp/bin-path",p))'
@@ -199,23 +296,64 @@ jobs:
           chmod +x "$TASKCHUTE_E2E_OBSIDIAN_PATH"
           for EDITION in control candidate; do
             export EDITION
+            cp .github/tc-817-proof.spec.ts "tmp/$EDITION/tests/e2e/specs/ai-pane/"
             pushd "tmp/$EDITION"
             export TASKCHUTE_E2E_PLUGIN_DIR="$PWD"
             export PLAYWRIGHT_JSON_OUTPUT_FILE="$RUNNER_TEMP/$EDITION.json"
+            plan="$PROOF/$EDITION-plan.txt"
+            printf '%s\n' \
+              'sidebar opening, plus, typing and first send with saved defaults' \
+              'history tabs switch, restore the last conversation on restart and close' \
+              'history without locally readable messages loads only on explicit row selection' \
+              'permission gate '{claude,codex}' '{auto,manual,refuse} > "$plan"
+            files=(specs/ai-pane/tc-817-proof.spec.ts)
+            count=9
+            if [[ "$EDITION" = candidate ]]; then
+              files+=(specs/bots/talk-with-a-bot.spec.ts)
+              printf '%s\n' \
+                'boundary attachment and selection start only at explicit send' \
+                'boundary AI round trip leaves both drafts separate' \
+                'C2 continuous' 'C2 reopen' \
+                'redirect before first input' 'redirect after global restart' \
+                'repair independent reopened AI tab keeps an empty Claude chat' \
+                'no agent starts before the user wants to talk, and the chats on the right are left alone' \
+                'what is half written to a Bot is still there after a new chat on the right' >> "$plan"
+              count=18
+            fi
+            test "$(sort -u "$plan" | wc -l)" -eq "$count"
+            pattern="$(paste -sd '|' "$plan")"
+            test -n "$pattern"
+            args=("${files[@]}" -g "($pattern)$" --workers=1 --retries=0)
+            nice -n 15 npm run --silent test:e2e -- "${args[@]}" --list --reporter=list > "$PROOF/$EDITION-list.txt"
+            grep -E "^Total: $count tests in ${#files[@]} files?$" "$PROOF/$EDITION-list.txt"
+            sed -n 's/^  .* › //p' "$PROOF/$EDITION-list.txt" | sort | diff -u <(sort "$plan") -
             xvfb-run -a -s "-screen 0 1920x1080x24" nice -n 15 npm run test:e2e -- "${args[@]}" --reporter=list,json || result=1
             node -e '
               const r = require(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE)
               const cases = r.suites.flatMap(s => s.specs.map(t => [t.title, t.tests.flatMap(x => x.results.map(y => y.status))]))
+              const expected = require("node:fs").readFileSync(process.argv[1],"utf8").trim().split("\n").sort()
               console.log(JSON.stringify(cases))
-              if (JSON.stringify(cases) !== JSON.stringify([["C2 continuous",["passed"]],["C2 reopen",["passed"]]])) process.exitCode = 1
-            ' | tee "$PROOF/$EDITION-cases.json" || result=1
+              if (JSON.stringify(cases.map(c => c[0]).sort()) !== JSON.stringify(expected) ||
+                  cases.some(([,states]) => states.length !== 1 || states[0] !== "passed")) process.exitCode = 1
+            ' "$plan" | tee "$PROOF/$EDITION-cases.json" || result=1
             popd
           done
+          sha256sum -c "$PROOF/builds.txt"
           exit "$result"
+      - name: Render the recorded interaction and sample the GIF
+        if: success() || hashFiles('tmp/lazy.mkv') != ''
+        run: |
+          set -euo pipefail
+          ffmpeg -loglevel error -i tmp/lazy.mkv -filter_complex 'fps=12,split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=bayer' -loop 0 evidence/lazy.gif
+          frames=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 evidence/lazy.gif)
+          echo "$frames" > evidence/frame-count.txt
+          test "$frames" -gt 36
+          ffmpeg -loglevel error -i evidence/lazy.gif -vf "select='eq(n,0)+eq(n,$((frames/2)))+eq(n,$((frames-1)))'" -fps_mode vfr evidence/sample-%d.png
+          test -s evidence/sample-3.png
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: c2-proof
+          name: lazy-proof
           path: evidence/
           if-no-files-found: error
           retention-days: 14
