@@ -8,6 +8,8 @@ blob=1709d2b77f2a3ddb5d9f5b79fe6142e6afb2c65e
 root="$PWD"
 mkdir "$TCROOT/evidence"
 out="$TCROOT/evidence"
+nice -n 15 node .github/tc263.controls.cjs > "$out/controls.txt"
+cat "$out/controls.txt"
 patch=.github/tc263.candidate.patch
 echo "9bb72418e90f77b7564bbc1fefab97bb48a79274fbcb3e6d39b35f9334256c3b  $patch" | shasum -a 256 -c -
 restore() (
@@ -37,7 +39,7 @@ for version in left right; do
     cd "$dir"
     nice -n 15 npm run build
     shasum -a 256 main.js manifest.json styles.css > "$out/$version/build.txt"
-    # The original spec and its operations stay byte-identical. Only instrument fixture lifetime.
+    test "$(git hash-object "$spec")" = "$blob"
     node - <<'NODE'
 const fs = require("node:fs")
 function replace(file, before, after) {
@@ -45,6 +47,10 @@ function replace(file, before, after) {
   if (text.split(before).length !== 2) throw Error(file)
   fs.writeFileSync(file, text.replace(before, after))
 }
+const spec = "tests/e2e/specs/projects/project-comments.spec.ts"
+const original = "    await close.click()"
+if (fs.readFileSync(spec, "utf8").split("\n")[46] !== original) throw Error("unexpected call site")
+replace(spec, original, "    await page.tc263Close(preferences, close, () => close.click())")
 const launch = "tests/e2e/obsidian/launch.ts"
 replace(launch, "return launch(options)", "return launchOnce(options)")
 replace(launch, 'return process.platform === "darwin" ? ["--use-mock-keychain"] : []', 'return ["--use-mock-keychain"]')
@@ -62,7 +68,7 @@ replace(fixture, "      await session.close()", `      teardown?.closing()
         teardown?.flush()
       }`)
 NODE
-    test "$(git hash-object "$spec")" = "$blob"
+    git hash-object "$spec" > "$out/$version/runtime.txt"
     grep -Fq 'expect(session.errors, "console errors / uncaught exceptions in Obsidian").toEqual([])' tests/e2e/fixtures.ts
     grep -Fq 'await session.close()' tests/e2e/fixtures.ts
     list="$out/$version/list.txt"

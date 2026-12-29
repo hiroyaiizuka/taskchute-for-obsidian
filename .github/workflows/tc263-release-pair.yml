@@ -33,9 +33,10 @@ jobs:
           done
           release=0c3c7e1eaae1f8889e9c8a921f41a58b2cc50222
           parent=5d9b18bbb8cedfe8d9796360ab1d53d5897b7b40
-          old=82d38709dabcf2bba4509b46230edacd5417d054
+          old=0456d6fe935d238e4d411a2675f4f9326f3ad7ec
           test "$(git rev-parse HEAD^)" = "$old"
-          test "$(git rev-parse refs/remotes/origin/release/3.2.0)" = "$release"
+          test "$(git rev-parse refs/remotes/origin/release/3.2.0)" = f3b365c07a130fd19ab37838dc692a41363eba6b
+          git merge-base --is-ancestor "$release" refs/remotes/origin/release/3.2.0
           test "$(git rev-parse refs/remotes/origin/hiroyaiizuka/lev-822-project-comments)" = "$parent"
           git diff --quiet "$old" HEAD -- . ':(exclude).github/workflows/tc263-release-pair.yml' ':(exclude).github/tc263.*'
           unset TASKCHUTE_E2E_REAL_CLAUDE TASKCHUTE_E2E_OBSIDIAN_PATH

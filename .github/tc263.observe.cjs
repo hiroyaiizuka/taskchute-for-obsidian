@@ -1,6 +1,7 @@
 const fs = require("node:fs")
 const path = require("node:path")
 const classify = require("./tc263.classify.cjs")
+const closeOnce = require("./tc263.close.cjs")
 
 // Installed only in the isolated fixture, before it hands the main page to the spec.
 module.exports = async function observe(session) {
@@ -10,7 +11,9 @@ module.exports = async function observe(session) {
   let phase = "body"
   const mark = (event, fields = {}) => record.events.push({at: Date.now(), phase, event, ...fields})
   let windows = 0
+  const ids = new Map()
   function watch(target, win) {
+    ids.set(target, win)
     let doc = 1
     const log = (event, fields) => mark(event, {win, doc, ...fields})
     log("open")
@@ -48,7 +51,7 @@ module.exports = async function observe(session) {
       minutes: s?.defaultReminderMinutes ?? null})
     const events = []
     const mark = (event, extra = {}) => events.push({rendererMs: performance.now(), event, ...extra})
-    window.tc263 = {sample, events}
+    window.tc263 = {sample, events, doc:document}
     let id = 0
     for (const method of ["saveSettings", "saveData"]) {
       const original = plugin[method]
@@ -69,15 +72,14 @@ module.exports = async function observe(session) {
       window.addEventListener(type, () => mark(type), true)
     return {originMs: performance.timeOrigin, values: sample(plugin.settings)}
   })
+  page.tc263Close = (popup, close, click) => closeOnce({page, popup, close, click, ids, record, mark})
   mark("body")
   return async function finish(failed) {
     mark("body_end", {errors: errors.length, failed})
-    if (failed) {
-      phase = "after_failure"
-      mark("observe_start")
-      await new Promise(resolve => setTimeout(resolve, 500))
-      mark("observe_end", {errors:errors.length, mainClosed:page.isClosed()})
-    }
+    phase = failed ? "after_failure" : "after_body"
+    mark("observe_start")
+    await new Promise(resolve => setTimeout(resolve, 500))
+    mark("observe_end", {errors:errors.length, mainClosed:page.isClosed()})
     phase = "readback"
     mark("readback_start")
     try {
@@ -100,7 +102,6 @@ module.exports = async function observe(session) {
       mark("readback_end")
       fs.writeFileSync(path.join(process.env.TC_EVIDENCE, "observed.json"), JSON.stringify(record, null, 2), {flag:"wx"})
     }
-    if (!failed) return
     const start = record.events.length
     phase = "attachments"
     mark("teardown_start")
