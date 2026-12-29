@@ -2892,8 +2892,8 @@ export class AiTaskManager {
     return stored ?? (pending && this.original(pending.owner, true) ? JSON.parse(JSON.stringify(pending)) as Recovery : undefined)
   }
 
-  /** What the AI of a closed chat never got, for the box of that chat. It stays here until it is removed. */
-  unsentOf(host: AiTaskHost, sessionId: string): { text: string; remove(): void } | undefined {
+  /** What the AI of a closed chat never got, for the box of that chat. `remove` says whether it is no longer here. */
+  unsentOf(host: AiTaskHost, sessionId: string): { text: string; remove(): boolean } | undefined {
     const thread = this.deps.chatThreads?.find(host, sessionId)
     const store = this.deps.sessionState
     if (!thread || this.disposed || this.isLeaving || this.pendingClose.has(thread.id) || this.receiptCleanup.has(thread.id) ||
@@ -2911,7 +2911,8 @@ export class AiTaskManager {
       const rows = copy.rows.filter(row => !goes.has(row))
       const { draft: left, draftHadAttachments, ...rest } = copy
       const kept = left && draft === undefined ? { draft: left, draftHadAttachments } : {}
-      store.writeClosed?.(rows.length || kept.draft ? { ...rest, ...kept, rows, revision } : { runId: thread.id, revision })
+      return store.writeClosed?.(rows.length || kept.draft ? { ...rest, ...kept, rows, revision } : { runId: thread.id, revision }) === 'saved' ||
+        this.currentRows()?.find(({ owner }) => owner.runId === thread.id)?.revision !== copy.revision
     } }
   }
 

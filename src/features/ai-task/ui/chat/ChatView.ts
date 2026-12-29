@@ -180,7 +180,7 @@ interface ClosePort {
   prepareChatRecoveryResend?(runId: string, revision: number, id: string, attempt: number): ResendChoice | undefined
   discardChatRecovery(runId: string, revision: number): boolean
   removeUnconfirmed?(runId: string, id: string): boolean
-  unsentOf?(host: AiTaskHost, sessionId: string): { text: string; remove(): void } | undefined
+  unsentOf?(host: AiTaskHost, sessionId: string): { text: string; remove(): boolean } | undefined
 }
 function sameOwner(a: Owner, b: Owner): boolean {
   return a.runId === b.runId && a.tabId === b.tabId && a.surface === b.surface && a.host === b.host &&
@@ -2902,12 +2902,19 @@ export class ChatView extends ItemView {
       if (this.openTabs) this.bringDraftBack(conversation)
       else {
         const saved = this.savedDraftOf(tab)
-        const draft = joinDrafts([unsent && { text: unsent.text, attachments: [] }, tab.draft ?? saved])
-        if (draft) this.screen?.composer.restore(draft)
+        const own = tab.draft ?? saved
+        let draft = own
         if (unsent) {
-          this.saveDraft(tab)
-          if (!this.draftSaveFailed) unsent.remove()
+          const id = this.rememberedId(tab)
+          draft = joinDrafts([{ text: unsent.text, attachments: [] }, own])
+          this.keepDraftOf(tab, { id, text: draft?.text ?? '' })
+          // What cannot be moved stays in the copy alone, or it could be sent from both.
+          if (this.draftSaveFailed || !unsent.remove()) {
+            draft = own
+            this.keepDraftOf(tab, { id, text: own?.text ?? '' })
+          }
         }
+        if (draft) this.screen?.composer.restore(draft)
       }
       tab.draft = undefined
       this.rereadPassed()

@@ -1004,3 +1004,79 @@ describe.each(['a new chat of a task', 'a past chat of a task'])('Obsidian is st
     expect(sent().filter((text) => /^(sent|waits|next)$/.test(text))).toEqual(before.filter((text) => /^(sent|waits|next)$/.test(text)))
   })
 })
+
+describe.each(['a new chat', 'a new chat of a task'])('what waits in the copy of %s is moved to the box when its history is opened', (chat) => {
+  const COPY = 'Delivery unconfirmed: sent'
+  const lines = ['waits', 'next', 'half']
+  const times = () => lines.map((line) => sent().filter((text) => text.split('\n').includes(line)).length)
+  const row = () => all('.ai-chat__queued').find((each) => each.querySelector('.ai-chat__queued-text')?.textContent === 'waits')
+  const openCopy = async () => { await press(copies()[0]?.querySelector<HTMLElement>('.ai-chat__row-self'), 'the row of the copy') }
+  let own: string | undefined
+  const openHistory = () => press(all('[data-session]').find(({ dataset }) => dataset.session === own)?.querySelector<HTMLElement>('.ai-chat__row-self'), 'the row of the history')
+  async function answered(): Promise<void> {
+    await w.pass(500)
+    ACTIONS.reply(w)
+    await w.pass(60_000)
+  }
+  const sendBox = async () => {
+    if (!w.pane!.input?.value || w.pane!.input.readOnly) return
+    ACTIONS.send(w, w.pane!)
+    await answered()
+  }
+  const sendRow = async () => {
+    if (button('Resume conversation')) {
+      await press(button('Resume conversation'), 'Resume conversation')
+      if (copies().length > 0) await openCopy()
+    }
+    button('Send now', row())?.click()
+    await answered()
+  }
+  beforeEach(async () => {
+    await start(chat)
+    for (const text of ['sent', 'waits', 'next']) await say(text)
+    await type('half')
+    own = w.processes.find(({ messages }) => messages.includes('sent'))!.session!.id
+    await close()
+    await restart()
+  })
+
+  test.each([
+    ['the box', 'taskchute-plus.ai-chat-drafts.v1'],
+    ['the copy', 'taskchute-plus.258-local47'],
+  ])('%s cannot be written: the words stay in the copy alone, and each goes out once', async (_what, key) => {
+    const storage = w['storage']
+    const set = storage.set.bind(storage)
+    let isFull = true
+    storage.set = (...args) => {
+      if (isFull && args[0] === key) throw new Error('full')
+      return set(...args)
+    }
+    await openHistory()
+    expect(w.pane!.input?.value).toBe('')
+    isFull = false
+    await openCopy()
+    expect(seen()).toEqual({ rows: [COPY, 'Not sent: waits', 'Not sent: next'], written: 'half' })
+    await sendRow()
+    expect(times()).toEqual([1, 0, 0])
+    await openHistory()
+    await sendBox()
+    expect(times().every((count) => count <= 1)).toBe(true)
+  })
+
+  test.each([
+    ['history', 'box'], ['history', 'row'], ['copy', 'box'], ['copy', 'row'],
+  ])('the %s is opened first, the other beside it, and the %s is sent first: nothing goes out twice', async (first, pressed) => {
+    await (first === 'history' ? openHistory() : openCopy())
+    await openRight()
+    if (first === 'copy') await openHistory()
+    else if (copies().length > 0) await openCopy()
+    const shown = first === 'copy' ? 'box' : 'row'
+    for (const which of pressed === 'box' ? ['box', 'row'] : ['row', 'box']) {
+      if ((which === shown) !== (w.panes[1] === w.pane)) w.panes.reverse()
+      await (which === 'box' ? sendBox() : sendRow())
+      if ((which === shown) !== (w.panes[1] === w.pane)) w.panes.reverse()
+    }
+    expect(times().every((count) => count <= 1)).toBe(true)
+    expect(sent().filter((text) => text === 'sent')).toHaveLength(1)
+  })
+})
