@@ -68,9 +68,9 @@ function vault() {
       saveRunningTasksState: TaskChuteView.prototype.saveRunningTasksState,
       removeRunningTaskRecord: TaskChuteView.prototype.removeRunningTaskRecord,
       executionLogService: {
-        async saveTaskLog(inst, duration) {
+        async saveTaskLog(...args) {
           stages.push(disk())
-          await log.saveTaskLog(inst, duration)
+          await log.saveTaskLog(...args)
           stages.push(disk())
         },
       },
@@ -97,7 +97,7 @@ function vault() {
     seedVaultFile(store, abstractStore, file, '---\ntaskId: ' + taskId + '\n---\n')
     Object.assign(plugin.app, { metadataCache: { getFileCache: () => null } })
   }
-  return { open, records, disk, logs, writes, adapter, monthly, seedNote, deltaStore }
+  return { plugin, open, records, disk, logs, writes, adapter, monthly, seedNote, deltaStore }
 }
 
 test.each(['refresh before start', 'stale start', 'refresh before stop', 'stale stop'])('keeps B through every write and both reopens (%s)', async order => {
@@ -647,3 +647,63 @@ test('an idle delete refuses a live timer on its own board and ignores another d
   await expect(view.runningTasksService.deleteByInstanceOrPathStrict(selector)).rejects.toThrow()
   expect(records()).toEqual([changed, other])
 })
+
+test.each(['dispose', 'read after removal', 'unreadable before removal', 'edited start'])(
+  'stopping a restored timer in the chosen log folder (%s)', async mode => {
+    const { plugin, adapter, open, disk, logs, monthly, seedNote } = vault()
+    let disposed = false
+    Object.assign(plugin.pathManager, {
+      peekGroupFolderPath: () => 'LOGS',
+      canVerify: () => !disposed,
+      requireGroupFolderPath: async () => {
+        if (disposed) throw new Error('Disposed')
+        return 'LOGS'
+      },
+    })
+    seedNote('Tasks/A.md', 'tc-task-A')
+    const first = await open('Tasks/A.md')
+    await first.start('A', 1)
+    await first.start('B', 2)
+    const view = await open('Tasks/A.md')
+    const month = 'LOGS/2026-12-tasks.json'
+    await adapter.write(month, JSON.stringify({ taskExecutions: {}, dailySummary: {} }))
+    if (mode === 'edited start') {
+      const row = view.row('A')
+      await view.runningTasksService.updateTimer(row, day, { startTime: at(3).toISOString(), slotKey: row.slotKey })
+      row.startTime = at(3)
+    }
+    const { read, write } = adapter
+    let removed = false
+    let faults = 0
+    adapter.write = async (file, body) => {
+      await write(file, body)
+      if (file === path) {
+        removed = true
+        disposed = mode === 'dispose'
+      }
+    }
+    adapter.read = async file => {
+      if (file === month && (mode === 'unreadable before removal' || (removed && mode === 'read after removal'))) {
+        faults++
+        throw new Error('Cannot read monthly log')
+      }
+      return read(file)
+    }
+    const stopped = await view.stop('A')
+    disposed = false
+    adapter.read = read
+    if (mode === 'unreadable before removal') {
+      expect(faults).toBeGreaterThan(0)
+      expect(stopped).toBe(false)
+      expect(disk()).toEqual([timer('A', 1), timer('B', 2)])
+      expect(logs()).toEqual([])
+      return
+    }
+    expect(faults).toBe(0)
+    expect(stopped).toBe(true)
+    expect(disk()).toEqual([timer('B', 2)])
+    expect(logs()).toHaveLength(1)
+    await new ExecutionLogService(plugin).ensureReconciled()
+    expect(await monthly()).toEqual([expect.objectContaining({ instanceId: 'A', stopTime: '09:05:00' })])
+  },
+)

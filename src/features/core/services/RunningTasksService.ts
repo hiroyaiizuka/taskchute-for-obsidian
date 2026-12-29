@@ -38,6 +38,12 @@ export interface RunningTaskDeletion {
   stoppedTimer?: { date: string; startMs: number }
   /** Refuse to hide a row that still owns a different live timer. */
   rejectChanged?: boolean
+  stop?: {
+    prepare: (base: string, row: RunningTaskRecord) => Promise<boolean>
+    current: () => boolean
+    instance: TaskInstance
+    finish: () => Promise<void>
+  }
 }
 
 /** The timer may be on disk after all: the file could not be read back. */
@@ -93,6 +99,10 @@ function selectTimer(records: RunningTaskRecord[], options: RunningTaskDeletion)
   )
   return matches.length === 1 ? matches[0] : undefined
 }
+
+// A restored timer may predate task IDs. Its source identifies the timer only,
+// never a note to edit or delete.
+const timerSources = new WeakMap<TaskInstance, (base: string, row: RunningTaskRecord) => boolean>()
 
 export function timerSelector(inst: TaskInstance, board: string): RunningTaskDeletion {
   return {
@@ -197,6 +207,22 @@ export class RunningTasksService {
     );
   }
 
+  private captureTimerSource(base = this.plugin.pathManager?.peekGroupFolderPath?.('log')) {
+    const paths = this.plugin.pathManager
+    const vault = this.plugin.app?.vault
+    const folder = base && vault?.getAbstractFileByPath?.(base)
+    if (!base || !folder) return
+    const adapter = vault.adapter
+    // The owner stays fixed. The editable start and day are checked by selectTimer.
+    return (inst: TaskInstance, record: RunningTaskRecord) => {
+      const file = inst.task.file
+      timerSources.set(inst, (path, row) => path === base && paths === this.plugin.pathManager &&
+        vault === this.plugin.app.vault && vault.adapter === adapter && vault.getAbstractFileByPath(base) === folder &&
+        file === inst.task.file && row.instanceId === record.instanceId && row.taskId === record.taskId &&
+        (row.taskId !== undefined || row.taskPath === record.taskPath))
+    }
+  }
+
   async save(
     runningInstances: TaskInstance[],
     viewDateString?: string,
@@ -238,6 +264,7 @@ export class RunningTasksService {
     const dataPath = `${logDataPath}/running-task.json`;
 
     const adapter = this.plugin.app.vault.adapter;
+    const remember = mode === 'start' ? this.captureTimerSource(logDataPath) : undefined
     await this.trackSave(() => serializeRunningTaskMutation(adapter, dataPath, async () => {
       let existing: unknown[] = [];
       if (await adapter.exists(dataPath)) {
@@ -261,6 +288,7 @@ export class RunningTasksService {
       if (mode === 'replace-day') await adapter.write(dataPath, JSON.stringify(merged, null, 2))
       else await this.writeAndConfirm(dataPath, merged, records.length === 1 ? records[0] : undefined)
     }))
+    if (remember) runningInstances.forEach((inst, i) => remember(inst, records[i]))
   }
 
   private async writeAndConfirm(path: string, entries: unknown[], started?: RunningTaskRecord): Promise<void> {
@@ -492,6 +520,14 @@ export class RunningTasksService {
           )) throw new Error('Timer changed before row deletion')
           return 0
         }
+        if (options.stop) {
+          const { instance, prepare, current } = options.stop
+          const owns = timerSources.get(instance)
+          if (target.taskId !== taskId || (owns && !owns(logDataPath, target))) return 0
+          if (!target.taskId && records.some(r => r !== target && r.date === target.date &&
+            (r.instanceId === instanceId || r.taskPath === taskPath))) return 0
+          if (!await prepare(logDataPath, target) || await adapter.read(dataPath) !== raw || !current()) return 0
+        }
         if (attempted && attempted.instanceId !== target.instanceId) return 0
         attempted = target
         filtered = records.filter(record => record !== target)
@@ -517,13 +553,20 @@ export class RunningTasksService {
       return records.length - filtered.length
     }
     return await serializeRunningTaskMutation(adapter, dataPath, async () => {
+      let count: number
       try {
-        return await remove(false)
+        count = await remove(false)
       } catch (error) {
         // Only a normal stop gets a second attempt.
         if (!stoppedTimer || !instanceId) throw error
-        return await remove(true)
+        count = await remove(true)
       }
+      // Keep a later start behind this append. An append failure must never retry deletion.
+      if (count === 1 && options.stop) {
+        timerSources.delete(options.stop.instance)
+        await options.stop.finish()
+      }
+      return count
     })
   }
 
@@ -633,6 +676,7 @@ export class RunningTasksService {
       findTaskByPath,
       generateInstanceId,
     } = options
+    const remember = this.captureTimerSource()
     const [records, all] = await Promise.all([this.loadForDate(dateString), this.loadAll()])
     // Today's are the ones read first: a timer only the second read saw would cost its own row the id.
     const timers = [...records, ...all.filter((record) => record.date !== dateString)]
@@ -771,6 +815,7 @@ export class RunningTasksService {
           runningInstance.originalSlotKey = record.originalSlotKey
         }
         if (!restoredInstances.includes(runningInstance)) {
+          remember?.(runningInstance, record)
           restoredInstances.push(runningInstance)
         }
         continue
@@ -799,6 +844,7 @@ export class RunningTasksService {
         createdMillis: resolvedTask.createdMillis,
       }
       instances.push(recreated)
+      remember?.(recreated, record)
       restoredInstances.push(recreated)
     }
 

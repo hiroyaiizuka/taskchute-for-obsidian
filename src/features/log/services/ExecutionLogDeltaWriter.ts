@@ -5,6 +5,12 @@ import { DeviceIdentityService } from '@/services/DeviceIdentityService'
 import { LOG_INBOX_FOLDER } from '../constants'
 import { MonthSyncCoordinator } from './MonthSyncCoordinator'
 
+/** A single accepted stop keeps its destination across plugin disposal. */
+export interface StopDestination {
+  base: string
+  isCurrent: () => boolean
+}
+
 export type ExecutionLogDeltaOperation = 'upsert' | 'delete' | 'summary'
 
 export interface ExecutionLogDeltaSummaryPayload {
@@ -55,7 +61,7 @@ export class ExecutionLogDeltaWriter {
     private readonly deviceIdentity: DeviceIdentityService,
   ) {}
 
-  async appendEntry(payload: ExecutionLogDeltaPayload, source: 'edit' | 'rename' = 'edit'): Promise<void> {
+  async appendEntry(payload: ExecutionLogDeltaPayload, source: 'edit' | 'rename' = 'edit', stop?: StopDestination): Promise<void> {
     const recordedAt = new Date().toISOString()
     const adapter = this.plugin.app.vault.adapter as
       | ({ append?: (path: string, data: string) => Promise<void> } & {
@@ -71,10 +77,12 @@ export class ExecutionLogDeltaWriter {
     }
 
     const deviceId = await this.deviceIdentity.getOrCreateDeviceId()
-    const directory = await this.ensureDeviceInbox(deviceId)
+    if (stop && !stop.isCurrent()) throw new Error('Stop destination changed')
+    const directory = await this.ensureDeviceInbox(deviceId, stop?.base)
     const deltaPath = normalizePath(`${directory}/${payload.monthKey}.jsonl`)
 
     const currentWrite = MonthSyncCoordinator.withInboxLock(payload.monthKey, async () => {
+      if (stop && !stop.isCurrent()) throw new Error('Stop destination changed')
       await this.ensureFileExists(deltaPath, adapter)
 
       const record: ExecutionLogDeltaRecord = {
@@ -88,6 +96,7 @@ export class ExecutionLogDeltaWriter {
         payload: { ...payload.entry },
       }
 
+      if (stop && !stop.isCurrent()) throw new Error('Stop destination changed')
       const line = JSON.stringify(record)
       if (typeof adapter.append === 'function') {
         await adapter.append(deltaPath, line + '\n')
@@ -109,10 +118,10 @@ export class ExecutionLogDeltaWriter {
     }
   }
 
-  private async ensureDeviceInbox(deviceId: string): Promise<string> {
-    const base = this.plugin.pathManager.requireGroupFolderPath
+  private async ensureDeviceInbox(deviceId: string, acceptedBase?: string): Promise<string> {
+    const base = acceptedBase ?? (this.plugin.pathManager.requireGroupFolderPath
       ? await this.plugin.pathManager.requireGroupFolderPath('log')
-      : this.plugin.pathManager.getLogDataPath()
+      : this.plugin.pathManager.getLogDataPath())
     await this.plugin.pathManager.ensureFolderExists(base)
 
     const inboxPath = normalizePath(`${base}/${LOG_INBOX_FOLDER}`)
