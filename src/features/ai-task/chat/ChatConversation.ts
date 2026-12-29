@@ -32,7 +32,7 @@ import type { AiRunExitOutcome, AiRunProcessHandle } from '../services/dispatche
 import { ChatTranscript, addEvents, type ChatAttachment, type ChatItem } from './ChatTranscript'
 import { choicesOf, missingSettings, nextSetting, type ChatLaunchSettings, type ChatSettingCategory } from './chatLaunchSettings'
 import { unseen } from './unseen'
-import { getCurrentLocale } from '@/i18n'
+import { getCurrentLocale, t } from '@/i18n'
 
 /** A refused setting has no effect (undefined). A success without a mode leaves it unknown (null). */
 type ModeReport = Promise<string | null | undefined>
@@ -542,7 +542,16 @@ export class ChatConversation {
   /** Shows what a run whose process is gone left behind. */
   showEvents(events: readonly AiStreamEvent[], left?: ChatDraft): void {
     this.left = left
-    addEvents(this.transcript, events)
+    // What the AI did not get comes last, one event for each message of `left`.
+    const said = events.filter(({ kind }) => kind !== 'init')
+    let waits = left?.text ?? ''
+    let sent = said.length
+    for (let last = said[sent - 1]; waits && last?.kind === 'user-text' && waits.endsWith(last.text); last = said[--sent - 1]) waits = waits.slice(0, -last.text.length).trimEnd()
+    addEvents(this.transcript, said.slice(0, sent))
+    // A turn that ended left a result behind its message.
+    if (said[sent - 1]?.kind === 'user-text') this.transcript.add({ kind: 'notice', tone: 'error', text: deliveryWarning() })
+    addEvents(this.transcript, said.slice(sent))
+    if (sent < said.length) this.transcript.add({ kind: 'notice', tone: 'info', text: t('aiChat.held', 'Not sent') })
     this.phase_ = { kind: 'ended' }
     this.changed()
   }
@@ -662,6 +671,8 @@ export class ChatConversation {
   /** AI goes away: what still waits is said in the chat, which is what is kept of it. Returns what the agent never got. */
   keepQueued(): ChatDraft | undefined {
     const waiting = this.queue_
+    // What may have arrived is not put in the box to be sent again.
+    this.queue_ = waiting.filter(draft => !draft.deliveryWarning)
     this.left = this.takeUndelivered()
     for (const draft of waiting) if (!draft.shown) this.show(draft)
     return this.left

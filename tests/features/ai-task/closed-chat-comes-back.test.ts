@@ -532,3 +532,149 @@ describe('what could not be kept when the chat was closed', () => {
     expect(sent()).not.toContain('more')
   })
 })
+
+describe.each(['a new chat of a task', 'a past chat of a task', 'a past chat of a project'])('Obsidian ends while %s has a message that waits', (chat) => {
+  const CONFIRM = 'Delivery unconfirmed. Resending may create a duplicate.'
+  const ends: Record<string, () => void> = {
+    'it is reloaded': () => undefined,
+    'it is closed': () => w.manager!.dispose(),
+  }
+  const saved = () => JSON.stringify([w['storage'].get('taskchute-plus.ai-run-session-state.v1'), w['storage'].get('taskchute-plus.258-local47')])
+  /** The chat of the run that was cut off, as it is read again: what each message says, and what is said of it. */
+  const said = () => all('.ai-chat__user-text, .ai-chat__items [class*="notice"]').map(({ textContent }) => textContent)
+  const openCutOff = () => press(all('[data-run] .ai-chat__row-self')[0], 'the row of the run')
+  const count = (text: string) => sent().filter((each) => each === text).length
+
+  test.each(Object.keys(ends))('%s: it is there once, and goes out only when the person sends it', async (end) => {
+    await start(chat)
+    await say('sent')
+    await say('waits')
+    const before = sent()
+    ends[end]()
+    await restart()
+    await openCutOff()
+    expect(said()).toEqual(['sent', CONFIRM, 'waits', 'Not sent'])
+    expect(copies()).toEqual([])
+    await w.pass(60_000)
+    expect(sent()).toEqual(before)
+
+    await press(button('Continue'), 'Continue')
+    expect(sent()).toEqual([...before, 'Continue'])
+    expect(w.pane!.input?.value).toBe('waits')
+    ACTIONS.reply(w)
+    await w.pass(500)
+    ACTIONS.send(w, w.pane!)
+    await w.pass(500)
+    ACTIONS.reply(w)
+    await w.pass(60_000)
+    expect(sent()).toEqual([...before, 'Continue', 'waits'])
+    expect(all('.ai-chat__user-text').filter(({ textContent }) => textContent === 'waits')).toHaveLength(1)
+  })
+
+  test.each(Object.keys(ends))('%s: what may have arrived is said to be so, and is not sent again', async (end) => {
+    await start(chat)
+    await say('sent')
+    ends[end]()
+    await restart()
+    await openCutOff()
+    expect(said()).toEqual(['sent', CONFIRM])
+    await press(button('Continue'), 'Continue')
+    ACTIONS.reply(w)
+    await w.pass(60_000)
+    expect(count('sent')).toBe(1)
+    expect(w.pane!.input?.value).toBe('')
+  })
+
+  test('what was answered is not said to be unsure', async () => {
+    await start(chat)
+    await say('sent')
+    ACTIONS.reply(w)
+    await w.pass(500)
+    await restart()
+    await openCutOff()
+    expect(said()).toEqual(['sent'])
+  })
+
+  test('what the AI took and had nothing to say to is not said to be unsure', async () => {
+    await start(chat)
+    await say('sent')
+    w.processes[w.processes.length - 1].finish()
+    await w.pass(500)
+    await restart()
+    await openCutOff()
+    expect(said()).toEqual(['sent'])
+  })
+
+  test('a stopped reply: what may have arrived is not put in the box to be sent again', async () => {
+    await start(chat)
+    await ways['the reply was stopped, and one was sent after it'].go()
+    const before = sent()
+    await restart()
+    await openCutOff()
+    await press(button('Continue'), 'Continue')
+    ACTIONS.reply(w)
+    await w.pass(60_000)
+    expect(sent()).toEqual([...before, 'Continue'])
+    expect(w.pane!.input?.value).toBe('')
+  })
+
+  test('another note with the same name and id came in its place: only the row of the earlier chat has the words, and nothing is sent', async () => {
+    await start(chat)
+    await say('sent')
+    await say('waits')
+    const before = sent()
+    note = noteAt(TASK)
+    notes = [note]
+    await restart()
+    const cutOff = all('[data-run]')[0]
+    await openCutOff()
+    expect(said()).toContain('waits')
+
+    const run = await w.manager!.startRun(note, { mode: 'chat' })
+    await w.pass(500)
+    w.pane!.view.openRun(run.id)
+    await w.pass(500)
+    ACTIONS.reply(w)
+    await w.pass(60_000)
+    expect(run.id).not.toBe(cutOff.dataset.run)
+    expect(said().filter((text) => text === 'sent' || text === 'waits')).toEqual([])
+    expect(seen()).toEqual({ rows: [], written: '' })
+    await pastRow('past-bot')
+    expect(said()).not.toContain('waits')
+    expect(sent().filter((text) => text === 'waits')).toEqual([])
+    expect(count('sent')).toBe(before.filter((text) => text === 'sent').length)
+  })
+
+  test.each(Object.keys(ends))('%s, and that stops between two writes: once the words are kept, they are never kept nowhere', async (end) => {
+    await start(chat)
+    await say('sent')
+    await say('waits')
+    const states: string[] = []
+    const storage = w['storage']
+    const set = storage.set.bind(storage)
+    storage.set = (key, value) => {
+      const done = set(key, value)
+      states.push(saved())
+      return done
+    }
+    ends[end]()
+    await restart()
+    const first = states.findIndex((state) => state.includes('waits'))
+    expect(first).toBeGreaterThanOrEqual(0)
+    expect(states.slice(first).filter((state) => !state.includes('waits'))).toEqual([])
+  })
+})
+
+test('Obsidian is closed while a new chat of no task has a message that waits: a row leads back to it', async () => {
+  await start('a new chat')
+  await say('sent')
+  await say('waits')
+  const before = sent()
+  w.manager!.dispose()
+  await restart()
+  expect(copies()).toHaveLength(1)
+  await press(copies()[0].querySelector<HTMLElement>('.ai-chat__row-self'), 'the row')
+  expect(waiting()).toEqual(['Delivery unconfirmed: sent', 'Not sent: waits'])
+  await w.pass(60_000)
+  expect(sent()).toEqual(before)
+})

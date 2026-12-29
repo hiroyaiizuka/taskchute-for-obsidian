@@ -2579,6 +2579,8 @@ export class AiTaskManager {
     // The tab of a chat gone on with keeps what waits. What only may have arrived is not a reason to keep that tab.
     const onlyUncertain = !!run.chat?.queue.length && run.chat.queue.every(draft => draft.deliveryWarning)
     if (!run.chat || (run.resumedChat && !onlyUncertain) || run.exited || this.closedRuns.has(run.record.id) || this.pendingClose.has(run.record.id)) return
+    // The record of a task's run leads back to its chat once Obsidian was started again: its words stay there.
+    if (intent === 'closed' && this.ownerAtClose(run).taskPath) return
     this.prepareChatClose(this.ownerOf(run), undefined, intent)
   }
 
