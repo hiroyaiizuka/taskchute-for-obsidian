@@ -65,6 +65,19 @@ function expectChatOnly(): void {
   expect(toggle().matches(':disabled')).toBe(false)
 }
 
+function expectIdleNewChat(): void {
+  expectChatOnly()
+  expect(pane.tabs).toEqual(['New chat'])
+  expect(pane.screen).toBe('chat New chat')
+  expect(pane.input.closest('.ai-chat__composer.is-hidden')).toBeNull()
+  expect(pane.input.matches(':disabled, :read-only')).toBe(false)
+  expect(pane.input.value).toBe('')
+  expect(pane.view.app.loadLocalStorage(LIST_CLOSED_KEY)).toBe(true)
+  expect(pane.runs.size).toBe(0)
+  expect(pane.looked).toHaveLength(0)
+  expect(pane.talks.size).toBe(0)
+}
+
 function dragHandle(handle: HTMLElement, fromX: number, toX: number): void {
   handle.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: fromX, pointerId: 1, bubbles: true }))
   handle.dispatchEvent(new PointerEvent('pointermove', { clientX: toX, pointerId: 1, bubbles: true }))
@@ -181,13 +194,17 @@ test('remembers width and closed state across ChatView reopen and allows startin
   await pane.close()
   await open()
   expect(listWidth()).toBe('312px')
+  expectIdleNewChat()
+  pane.view.showList('all')
   expectListOnly()
   await startChat()
-  expectChatOnly()
+  expectIdleNewChat()
   await pane.send('First chat')
   await startChat()
   expect(pane.tabs).toHaveLength(2)
   expectChatOnly()
+  expect(pane.runs.size).toBe(1)
+  expect(pane.talks.get('new 1')?.sent).toEqual(['First chat'])
   toggle().click()
   expect(listWidth()).toBe('312px')
   expect(toggle().getAttribute('aria-expanded')).toBe('true')
@@ -196,20 +213,32 @@ test('remembers width and closed state across ChatView reopen and allows startin
 })
 
 test('the only visible list cannot be closed', () => {
+  pane.view.showList('all')
+  expect(styleOf('.ai-chat__chat').display).toBe('none')
+  expect(toggle().matches(':disabled')).toBe(true)
   toggle().click()
   expect(styleOf('.ai-chat__list').display).toBe('flex')
   expect(pane.view.app.loadLocalStorage(LIST_CLOSED_KEY)).toBeNull()
 })
 
-test('closing the last tab temporarily reveals the list', async () => {
+test('closing the last tab leaves a fresh input in chat and keeps the list visible in list view', async () => {
   await startChat()
   toggle().click()
+  const closed = element('.ai-chat__open-tab').dataset['tab']
+  element('.ai-chat__open-tab-close').click()
+  await settle()
+  expectIdleNewChat()
+  expect(element('.ai-chat__open-tab').dataset['tab']).not.toBe(closed)
+
+  pane.view.showList('all')
+  expectListOnly()
+  element('.ai-chat__open-tab-button').focus()
   element('.ai-chat__open-tab-close').click()
   await settle()
   expect(pane.tabs).toEqual([])
   expectListOnly()
   await startChat()
-  expectChatOnly()
+  expectIdleNewChat()
 })
 
 test('the interrupted chat card reveals the list without changing the preference', async () => {

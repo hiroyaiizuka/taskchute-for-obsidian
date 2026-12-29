@@ -4,7 +4,7 @@ import { AgentSessionHistory } from '@/features/ai-task/sessions/AgentSessionHis
 import { claudeSessions } from '@/features/ai-task/sessions/claudeSessions'
 import { SessionArchiveStore } from '@/features/ai-task/sessions/SessionArchiveStore'
 import type { ChatComposer } from '@/features/ai-task/ui/chat/ChatComposer'
-import type { ChatViewHost } from '@/features/ai-task/ui/chat/ChatView'
+import { ChatView, type ChatViewHost } from '@/features/ai-task/ui/chat/ChatView'
 import { RunningTasksService } from '@/features/core/services/RunningTasksService'
 import { resumeChatTask } from '@/features/goal/resumeSessionTask'
 import { VIEW_TYPE_AI_CHAT } from '@/types'
@@ -54,6 +54,11 @@ beforeEach(async () => {
   pane = new ChatPane()
   // The task list and chat share one Obsidian app, even after the chat pane closes.
   Object.assign(app.vault.app, { loadLocalStorage: () => null, saveLocalStorage: () => undefined })
+  // ChatPane's ItemView expects cleanup functions. Only the vault returns an event reference.
+  const registerEvent = ChatView.prototype.registerEvent
+  jest.spyOn(ChatView.prototype, 'registerEvent').mockImplementation(function (this: ChatView, ref) {
+    registerEvent.call(this, typeof ref === 'function' ? ref : () => app.vault.app.vault.offref(ref))
+  })
   Object.assign(app.vault.app.metadataCache, { on: () => () => undefined })
   Object.assign(app.vault.app.workspace, { offref: () => undefined, iterateAllLeaves: () => undefined })
   Object.assign(pane, { app: app.vault.app })
