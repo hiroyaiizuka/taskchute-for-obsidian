@@ -1114,21 +1114,131 @@ describe('PathService: where TaskChute keeps its folders', () => {
       expect(saveData).toHaveBeenCalledTimes(2)
     })
 
-    test('startup holds a timer failure that arrived before folder creation finished', async () => {
-      const { pm, saveData, createFolder } = makePathService(
-        { folderNames: { task: 'Tasks', log: 'Logs', review: 'Reviews' } },
+    function slowLogs(rememberReview = true) {
+      const service = makePathService(
+        { folderNames: { task: 'Tasks', log: 'Logs', ...(rememberReview && { review: 'Reviews' }) } },
         { 'TaskChute/Tasks': 1, 'TaskChute/Project': 1, 'TaskChute/Reviews': 1 },
       )
       let created!: () => void
-      createFolder.mockImplementationOnce(() => new Promise<void>(resolve => { created = resolve }))
+      service.createFolder.mockImplementationOnce(() => new Promise<void>(resolve => { created = resolve }))
+      const writes: TaskChuteSettings['folderNames'][] = []
+      service.saveData.mockImplementation(async () => { writes.push({ ...service.settings.folderNames }) })
+      return { ...service, writes, created: () => created() }
+    }
+
+    test.each([false, true])('startup makes one final attempt after an early timer failure (fails again: %s)', async twice => {
+      const { pm, saveData, settings, created, writes } = slowLogs()
+      const names = { task: 'Tasks', log: 'Logs', review: 'Reviews', project: 'Project' }
+      const fail = async () => {
+        writes.push({ ...settings.folderNames })
+        throw new Error('disk full')
+      }
+      saveData.mockImplementationOnce(fail)
+      if (twice) saveData.mockImplementationOnce(fail)
+      const startup = ensureRequiredFolders(pm)
+      await jest.advanceTimersByTimeAsync(1100)
+      expect(writes).toEqual([names])
+      created()
+      const result = await startup
+      await jest.advanceTimersByTimeAsync(5000)
+      expect(writes).toEqual([names, names])
+      expect(result).toBe(false)
+      await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
+      expect(saveData).toHaveBeenCalledTimes(twice ? 3 : 2)
+    })
+
+    test.each(['exit', 'dispose', 'reload', 'manual'])('an early failure cannot trigger a stale save after %s', async reason => {
+      const { pm, saveData, created, settings } = slowLogs()
       saveData.mockRejectedValueOnce(new Error('disk full'))
       const startup = ensureRequiredFolders(pm)
       await jest.advanceTimersByTimeAsync(1100)
+      if (reason === 'exit') window.dispatchEvent(new Event('beforeunload'))
+      if (reason === 'dispose') pm.dispose()
+      if (reason === 'reload') pm.canSaveSettingsNow = () => false
+      if (reason === 'manual') await pm.chooseFolderName('project', 'Projects')
       created()
       await expect(startup).resolves.toBe(false)
-      expect(saveData).toHaveBeenCalledTimes(1)
-      await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
+      await jest.advanceTimersByTimeAsync(5000)
+      expect(saveData).toHaveBeenCalledTimes(reason === 'manual' ? 2 : 1)
+      expect(settings.folderNames?.project).toBe(reason === 'manual' ? 'Projects' : 'Project')
+    })
+
+    test.each(['manual', 'replacement', 'restart'])('startup ignores a superseded folder check (%s)', async reason => {
+      const { pm, plugin, saveData, created, settings } = slowLogs()
+      const startup = ensureRequiredFolders(pm)
+      await jest.advanceTimersByTimeAsync(1100)
+      if (reason === 'manual') await pm.chooseFolderName('project', 'Projects')
+      if (reason === 'replacement') plugin.settings = { ...settings }
+      if (reason === 'restart') await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
+      created()
+      await expect(startup).resolves.toBe(false)
+      expect(saveData).toHaveBeenCalledTimes(reason === 'manual' ? 2 : 1)
+    })
+
+    test('startup saves a later automatic Review choice only after the earlier write', async () => {
+      const { pm, saveData, settings, created, writes } = slowLogs(false)
+      let finish!: () => void
+      saveData.mockImplementationOnce(() => {
+        writes.push({ ...settings.folderNames })
+        return new Promise<void>(resolve => { finish = resolve })
+      })
+      const done = jest.fn()
+      const startup = ensureRequiredFolders(pm).then(done)
+      await jest.advanceTimersByTimeAsync(1100)
+      created()
+      await jest.advanceTimersByTimeAsync(1100)
+      const first = { task: 'Tasks', log: 'Logs', project: 'Project' }
+      expect(settings.folderNames?.review).toBe('Reviews')
+      const startsBeforeFinish = writes.length
+      const returnedEarly = done.mock.calls.length
+      finish()
+      await startup
+      await jest.advanceTimersByTimeAsync(5000)
+      expect(startsBeforeFinish).toBe(1)
+      expect(returnedEarly).toBe(0)
+      expect(writes).toEqual([first, { ...first, review: 'Reviews' }])
+      expect(done).toHaveBeenCalledWith(true)
+    })
+
+    test('startup waits for a second matching save started during the first', async () => {
+      const { pm, plugin, saveData, created } = slowLogs()
+      let first!: () => void
+      let second!: () => void
+      saveData.mockImplementationOnce(() => new Promise<void>(resolve => { first = resolve }))
+      saveData.mockImplementationOnce(() => new Promise<void>(resolve => { second = resolve }))
+      const done = jest.fn()
+      const startup = ensureRequiredFolders(pm).then(done)
+      await jest.advanceTimersByTimeAsync(1100)
+      created()
+      await jest.advanceTimersByTimeAsync(1)
+      const later = plugin.saveSettings()
+      first()
+      await jest.advanceTimersByTimeAsync(1100)
+      const returnedEarly = done.mock.calls.length
+      second()
+      await Promise.all([startup, later])
+      expect(returnedEarly).toBe(0)
+      expect(done).toHaveBeenCalledWith(true)
       expect(saveData).toHaveBeenCalledTimes(2)
+    })
+
+    test('startup stops joining saves when another one starts during the second wait', async () => {
+      const { pm, settings, saveData } = makePathService(
+        { folderNames: { task: 'Tasks', log: 'Logs', review: 'Reviews' } },
+        { 'TaskChute/Tasks': 1, 'TaskChute/Logs': 1, 'TaskChute/Reviews': 1 },
+      )
+      const first = pm.noteFolderNamesSaving(settings.folderNames)
+      const startup = ensureRequiredFolders(pm)
+      await jest.advanceTimersByTimeAsync(1)
+      const second = pm.noteFolderNamesSaving(settings.folderNames)
+      first(true)
+      await jest.advanceTimersByTimeAsync(1)
+      const third = pm.noteFolderNamesSaving(settings.folderNames)
+      second(true)
+      await expect(startup).resolves.toBe(false)
+      third(true)
+      await expect(ensureRequiredFolders(pm)).resolves.toBe(true)
+      expect(saveData).not.toHaveBeenCalled()
     })
 
     test('a matching save cannot mask the failure of another pending save', async () => {

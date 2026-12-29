@@ -27,11 +27,17 @@ function sameFolderNames(a: FolderNameChoices | undefined, b: FolderNameChoices 
   return FOLDER_KINDS.every((kind) => a?.[kind] === b?.[kind]);
 }
 
+interface StartupCheck {
+  names: FolderNameChoices | undefined;
+  failedTimer?: FolderNameChoices;
+}
+
 export class PathService {
   private plugin: PluginWithTaskChuteSettings;
   private savedFolderNames: FolderNameChoices;
   private readonly inFlightSaves = new Map<FolderNameChoices, Promise<void>>();
   private lastFailedSave?: FolderNameChoices;
+  private startupCheck?: StartupCheck;
   private readonly pendingChoices = new Map<FolderKind, Promise<string | null>>();
   private readonly pendingChecks = new Map<FolderKind, {
     result: Promise<string | null>;
@@ -453,7 +459,10 @@ export class PathService {
   private rememberFolderName(kind: FolderKind, name: string): void {
     const settings = this.plugin.settings;
     if (settings.folderNames?.[kind] === name) return;
-    settings.folderNames = { ...settings.folderNames, [kind]: name };
+    const next = { ...settings.folderNames, [kind]: name };
+    // Follow automatic discoveries only. A manual choice replaces the object.
+    if (this.startupCheck && this.startupCheck.names === settings.folderNames) this.startupCheck.names = next;
+    settings.folderNames = next;
     this.scheduleFlush();
   }
 
@@ -469,7 +478,9 @@ export class PathService {
     }
     this.flushTimer = window.setTimeout(() => {
       this.flushTimer = null;
-      void this.flushRememberedFolderNames();
+      // Startup will flush any later discoveries after the earlier write settles.
+      if (this.startupCheck && this.inFlightSaves.size) return;
+      void this.flushRememberedFolderNames(true);
     }, 1000);
   }
 
@@ -493,35 +504,66 @@ export class PathService {
 
   /** Only startup joins a timer save. A flush inside saveSettings must never wait on itself. */
   beginStartupFolderCheck(): () => Promise<boolean> {
-    // A timer write can fail before the last folder finishes loading.
+    const settings = this.plugin.settings;
+    const group = this.groupPath();
+    const project = this.getChosenProjectFolderPath();
+    const check: StartupCheck = { names: settings.folderNames };
+    this.startupCheck = check;
     const previousFailure = this.lastFailedSave;
-    const active = () => this.canVerify() && this.canSaveSettingsNow() && this.lastFailedSave === previousFailure;
+    const active = () => this.startupCheck === check && this.plugin.settings === settings &&
+      check.names === settings.folderNames && this.groupPath() === group && this.getChosenProjectFolderPath() === project &&
+      this.canVerify() && this.canSaveSettingsNow();
     return async () => {
-      if (!active()) return false;
-      const names = { ...this.plugin.settings.folderNames };
-      if (this.inFlightSaves.size) {
-        for (const snapshot of this.inFlightSaves.keys()) {
-          if (!sameFolderNames(names, snapshot)) return false;
+      try {
+        if (!active()) return false;
+        if (this.lastFailedSave !== previousFailure) {
+          // Preserve the final startup attempt for an early timer failure, but
+          // don't start another automatic feature in the same failed check.
+          if (!this.inFlightSaves.size && check.failedTimer === this.lastFailedSave &&
+              sameFolderNames(check.names, check.failedTimer)) {
+            await this.flushRememberedFolderNames();
+          }
+          return false;
         }
-        await Promise.all(this.inFlightSaves.values());
-      } else {
-        await this.flushRememberedFolderNames();
+        // Join the current saves and one overlapping batch. Never chase a
+        // continuous stream of settings changes or start a second flush.
+        let joins = 0;
+        let flushed = false;
+        while (active() && this.lastFailedSave === previousFailure) {
+          if (this.inFlightSaves.size) {
+            if (joins++ >= 2) return false;
+            for (const snapshot of this.inFlightSaves.keys()) {
+              if (FOLDER_KINDS.some(kind => snapshot[kind] !== undefined && snapshot[kind] !== check.names?.[kind])) {
+                return false;
+              }
+            }
+            await Promise.all(this.inFlightSaves.values());
+          } else {
+            if (!this.hasUnsavedFolderNames()) return true;
+            if (flushed) return false;
+            flushed = true;
+            await this.flushRememberedFolderNames();
+          }
+        }
+        return false;
+      } finally {
+        if (this.startupCheck === check) this.startupCheck = undefined;
       }
-      return active() && sameFolderNames(names, this.plugin.settings.folderNames) &&
-        !this.hasUnsavedFolderNames() && !this.inFlightSaves.size;
     };
   }
 
   /** Saves the names decided since the last call, if any and if it is safe to write now. */
-  async flushRememberedFolderNames(): Promise<void> {
+  async flushRememberedFolderNames(fromTimer = false): Promise<void> {
     if (this.disposed || this.leaving || !this.hasUnsavedFolderNames() || !this.plugin.saveSettings) return;
     if (this.isCurrentSnapshotInFlight() || !this.canSaveSettingsNow()) return;
+    const startup = fromTimer ? this.startupCheck : undefined;
     const finish = this.noteFolderNamesSaving(this.plugin.settings.folderNames);
     try {
       await this.plugin.saveSettings();
       finish(true);
     } catch (error) {
       finish(false);
+      if (startup) startup.failedTimer = this.lastFailedSave;
       console.warn('[PathService] Failed to remember the folder names', error);
     }
   }
