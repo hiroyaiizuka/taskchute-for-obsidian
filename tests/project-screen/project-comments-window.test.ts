@@ -337,6 +337,23 @@ test.each(['held Enter', 'double click', 'another click'])('%s cannot post to a 
   }
 })
 
+test('a stale list cannot delete the same post from a recreated note', async () => {
+  const { original, other, host, write, recreate, destroy } = openRenamableProject()
+  try {
+    await tick()
+    await recreate({ update: false })
+    other.body = original.body
+    jest.mocked(Notice).mockClear()
+    host.root.querySelector<HTMLButtonElement>('.taskchute-comment-delete')!.click()
+    await tick()
+    expect(postsOf(other.body)).toEqual(['Earlier'])
+    expect(write).not.toHaveBeenCalled()
+    expect(Notice).toHaveBeenCalledWith(expect.stringMatching(/could not save/i))
+  } finally {
+    destroy()
+  }
+})
+
 test.each(['unchanged', 'renamed', 'recreated'])('undo targets only the note the post was deleted from (%s)', async change => {
   const { original, other, host, write, rename, recreate, destroy } = openRenamableProject()
   const messageEl = document.createElement('div')
