@@ -444,7 +444,7 @@ CROSS_OS_SPECS=(
 if [ -n "${TC_GROUP:-}" ]; then
   mkdir -p "$root/checked"
   export TC_REPORT="$(to_native_path "$root/checked")"
-  development=544e72b6048daca4358503d63ee728696bb3a4cc
+  development=95d4866af010f9167103c345e87a83b8cee4bef2
   target="$PRODUCT_SHA"
   if [ "$TC_GROUP" = control ]; then
     target="0f080324a9488ae0783b79dc82ebf66e782fcb7b"
@@ -454,7 +454,7 @@ if [ -n "${TC_GROUP:-}" ]; then
     target="$development"
   elif [[ "$TC_GROUP" = merged-linux || "$TC_GROUP" = full-merged ]]; then
     set_stage "verify-merge-tree"
-    expected=32270866a20086c8ff86b14507e76621ae9e4ae9
+    expected=eed2269fd805d58734d24e80d97fb9488bc7dee7
     merged="$work_home/merge"
     git worktree add --detach "$merged" "$development"
     git -C "$merged" -c user.name=TC554 -c user.email=tc554@localhost merge --no-ff --no-edit "$PRODUCT_SHA"
