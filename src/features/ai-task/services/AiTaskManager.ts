@@ -1759,8 +1759,6 @@ export class AiTaskManager {
     // Whoever lists the runs hears when one starts or stops waiting for the user.
     let shown = ''
     let wasWorking = false
-    let pendingName: ChatThread | undefined
-    let first: ChatDraft | null | undefined
     const resumed = this.deps.chatThreads?.find(host, sessionId)
     this.rememberPast(internal, resumed)
     learningClaims.set(conversation, (thread, receipts) => {
@@ -1781,7 +1779,6 @@ export class AiTaskManager {
     conversation.onChange(() => {
       const now = `${conversation.phase.kind} ${conversation.needsUser} ${conversation.sessionId ?? ''}`
       const created = this.keepThread(internal.record, conversation, sessionId === undefined)
-      if (created && !created.name && sessionId === undefined) pendingName = created
       this.rememberPast(internal, created)
       const { kind } = conversation.phase
       if (busy && (kind === 'ended' || kind === 'idle')) {
@@ -1794,18 +1791,6 @@ export class AiTaskManager {
         busy = this.deps.chatThreads?.find(host, conversation.sessionId)?.id ?? internal.record.id
         const active = AiTaskManager.busyThreads.get(busy) ?? new Set<ChatConversation>()
         AiTaskManager.busyThreads.set(busy, active.add(conversation))
-      }
-      if (pendingName && first === undefined && kind === 'working') first = conversation['unsent']
-      if (first && (kind === 'idle' || kind === 'interrupted' || kind === 'ended')) {
-        const turn = conversation['turn']
-        if (kind === 'idle' && wasWorking && pendingName && pendingName.sessionId === conversation.sessionId &&
-            internal.chat === conversation && !internal.exited && this.runs.get(internal.record.id) === internal &&
-            conversation['given'] === first && bound(conversation, first)?.evidence === 'received' && bound(conversation, first)?.handed && !turn.stopped && !turn.injected.length &&
-            internal.cliResult?.subtype === 'end_turn' && !internal.cliResult.isError &&
-            conversation.items.filter(item => item.kind === 'user').length === 1) {
-          this.deps.chatThreads?.finishNaming(pendingName, chatName('', conversation.items))
-        }
-        first = null
       }
       if (internal.record.taskPath) logTurns.look(conversation, draft => {
         const shown = pendingLog
@@ -1865,7 +1850,7 @@ export class AiTaskManager {
       id: record.id,
       host,
       sessionId,
-      name: record.taskName,
+      name: chatName(record.taskName, items),
       ...(isNew ? { startedAt: record.startedAt, learned: 0 } : {}),
     }
     chatThreads.keep(thread)

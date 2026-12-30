@@ -92,7 +92,7 @@ test('a chat that is closed after its reply, once', async () => {
   const x = await setUp()
   await x.send('Draft it')
   x.clients[0].say('Done.')
-  expect(x.saved()?.name).toBe('')
+  expect(x.saved()?.name).toBe('Draft it')
   x.clients[0].finish()
   await tick()
   expect(x.learn).not.toHaveBeenCalled()
@@ -115,7 +115,7 @@ async function unfinished(kind: 'closed' | 'cancelled' | 'died' | 'refusal') {
   expect(x.chat.deliveries[0].evidence).not.toBe('received')
   await x.close()
   expect(x.learn).not.toHaveBeenCalled()
-  expect(x.saved()).toMatchObject({ name: '', learned: 0 })
+  expect(x.saved()).toMatchObject({ name: 'Draft it', learned: 0 })
 }
 
 test('not a chat closed while it answers with only a notification', () => unfinished('closed'))

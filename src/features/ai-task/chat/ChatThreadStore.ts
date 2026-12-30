@@ -85,12 +85,6 @@ export class ChatThreadStore {
     this.save()
   }
 
-  finishNaming(thread: ChatThread, name: string): void {
-    if (!name || thread.name || this.find(thread.host, thread.sessionId) !== thread) return
-    thread.name = name
-    this.save()
-  }
-
   /** What was handed over in the end. */
   passed(host: string, sessionId: string | undefined, passed: readonly PassedNote[] | undefined): void {
     const thread = this.find(host, sessionId)
