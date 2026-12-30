@@ -33,8 +33,10 @@ export function registerAiRequestProtocol(
     if (unloaded) return
     const unchosen = plugin.pathManager.peekGroupFolderPath?.('log') === null && plugin.pathManager.getCandidateFolderPaths?.('log')
     if (unchosen && readRequestId(params)) {
+      // Stopping an AI or closing its tab needs no log folder. The timers do: which of the two holds them is not known.
+      if (params['op'] === 'stop-ai' || params['op'] === 'close-ai-tabs') await handler.handle(params)
       new Notice(t('chooseFolder.message', 'Both {first} and {second} contain files. Choose which folder to use.', { first: unchosen.singularPath, second: unchosen.pluralPath }))
-      return // Never carried out after the choice: an AI must not start long after it was asked for.
+      return // Nothing is carried out after the choice: an AI must not start long after it was asked for.
     }
     const response = await handler.handle(params)
     if (!response) {
