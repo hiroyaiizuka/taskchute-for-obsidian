@@ -15,10 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         version: [merged, development]
-        part: [proposal, notes]
-        exclude:
-          - version: development
-            part: notes
+        part: [reopen-1, reopen-2, reopen-3, reopen-4]
     steps:
       - uses: actions/checkout@v7
         with:

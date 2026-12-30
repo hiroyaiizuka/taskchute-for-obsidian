@@ -16,6 +16,7 @@ case "$PART" in
   screens) specs=(app/load-plugin projects/keep-instructions-changed-elsewhere settings/keep-restorable-backup
     settings/switch-language settings/turn-on-goals tree/browse-goal-tree) ;;
   proposal) specs=(goals/review-ai-proposal); repeat=10 ;;
+  reopen-[1-4]) specs=(goals/review-ai-proposal); repeat=30; shard=(-g 'A review closed without a choice is offered when Obsidian opens again') ;;
   notes) specs=(projects/project-comments); repeat=8 ;;
   align) specs=(today/align-task-rows); repeat=2 ;;
   full-[1-4]) specs=(); repeat=1; shard=(--shard="${PART#full-}/4") ;;
