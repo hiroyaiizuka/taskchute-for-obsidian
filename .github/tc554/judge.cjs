@@ -29,12 +29,7 @@ function judge(report, events, count, code, control) {
 if (require.main === module) {
   const [report, count, code, mode] = process.argv.slice(2)
   const events = fs.readFileSync(path.join(process.env.TC_REPORT,"events.jsonl"),"utf8").trim().split("\n").map(JSON.parse)
-  const comparison = mode === "comparison"
-  const product = comparison ? events.filter(e => e.sha === process.env.PRODUCT_SHA) : events
-  const baseline = events.filter(e => e.sha !== process.env.PRODUCT_SHA)
-  const pass = judge(JSON.parse(fs.readFileSync(report,"utf8")),product,Number(count),Number(code),mode === "control") &&
-    (!comparison || (!baseline.some(e => e.event === "error") &&
-      baseline.filter(e => e.event === "finished" && e.errors === 0).length === Number(count)))
+  const pass = judge(JSON.parse(fs.readFileSync(report,"utf8")),events,Number(count),Number(code),mode === "control")
   console.log({mode, count, code, pass})
   if (!pass) process.exitCode = 1
 }

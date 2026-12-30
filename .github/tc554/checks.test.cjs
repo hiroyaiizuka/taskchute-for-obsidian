@@ -42,3 +42,12 @@ test("reject identifying text", () => {
   for (const value of ["/Users/example", "C:\\Users\\example", "a@example.test", "ghp_012345678901234", "Bearer value"]) assert.equal(safe(value), false)
   assert.ok(safe("Finish the outline before lunch"))
 })
+test("a URL remains blocked by rule 2", () => {
+  assert.equal(require("./guard.cjs").rule("https://www.chromestatus.com/feature/5082396709879808"), 2)
+})
+test("distinguish misplaced typing from missing task IDs", () => {
+  const {position} = require("./typing.cjs")
+  assert.equal(position("and typed right after.First line."), "at-start")
+  assert.equal(position("First line.\n\nDraft intro unsaved and typed right after.\n\nLast line.\n"), "correct")
+  assert.equal(position(undefined), "missing")
+})

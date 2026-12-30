@@ -20,16 +20,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { group: existing-linux, os: ubuntu-24.04 }
-          - { group: existing-comparison, os: ubuntu-24.04 }
-          - { group: existing-macos, os: macos-15-intel }
-          - { group: existing-windows, os: windows-latest }
-          - { group: comments-linux, os: ubuntu-24.04 }
-          - { group: comments-macos, os: macos-15-intel }
-          - { group: comments-windows, os: windows-latest }
-          - { group: control, os: ubuntu-24.04 }
-          - { group: merged-linux, os: ubuntu-24.04 }
+        include: >-
+          ${{ fromJSON(
+            contains(github.event.head_commit.message, '[comments]') &&
+            '[{"group":"comments-linux","os":"ubuntu-24.04"},{"group":"control","os":"ubuntu-24.04"},{"group":"merged-linux","os":"ubuntu-24.04"}]' ||
+            contains(github.event.head_commit.message, '[diagnose]') &&
+            '[{"group":"existing-comparison","os":"ubuntu-24.04"},{"group":"historical-comparison","os":"ubuntu-24.04"},{"group":"typing-candidate","os":"macos-15-intel"},{"group":"typing-development","os":"macos-15-intel"},{"group":"comments-linux","os":"ubuntu-24.04"},{"group":"control","os":"ubuntu-24.04"},{"group":"merged-linux","os":"ubuntu-24.04"}]' ||
+            '[{"group":"existing-linux","os":"ubuntu-24.04"},{"group":"existing-comparison","os":"ubuntu-24.04"},{"group":"historical-comparison","os":"ubuntu-24.04"},{"group":"existing-macos","os":"macos-15-intel"},{"group":"existing-windows","os":"windows-latest"},{"group":"comments-linux","os":"ubuntu-24.04"},{"group":"comments-macos","os":"macos-15-intel"},{"group":"comments-windows","os":"windows-latest"},{"group":"control","os":"ubuntu-24.04"},{"group":"merged-linux","os":"ubuntu-24.04"}]'
+            ) }}
     env:
       TC_GROUP: ${{ matrix.group }}
     steps:

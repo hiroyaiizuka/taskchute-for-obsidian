@@ -2,7 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, rowState, taskRow } from "../../helpers/aiTask"
-import { readRunningTimers } from "../../helpers/tc554"
+import { readRunningTimers, waitForTaskListSettled } from "../../helpers/tc554"
 import { add, choice, chooser, comments, data, day, disk, draft, input, posts,
   retained, seed, settings, start } from "./common"
 import { install } from "./gates"
@@ -59,7 +59,22 @@ test.describe("Running task", () => {
     await choice(p, "Logs").click()
     await expect(p.locator(".notice").filter({ hasText: "not been added yet" })).toBeVisible()
     await settings(s, "Logs")
+    await waitForTaskListSettled(p)
     await expect.poll(() => rowState(row)).toBe("running")
+    await timer()
+    await expect(row).toHaveAttribute("data-instance-id", instanceId!)
+    const stayedOpen = await input(panel).isVisible()
+    record("after choice", { stayedOpen, sameTimer: true })
+    await disk(s, date, "Logs", [])
+    if (!stayedOpen) {
+      step("reopen same running row")
+      await row.hover()
+      await row.locator(".comment-button").click()
+      await expect(input(panel)).toBeVisible()
+    }
+    await expect(row).toHaveAttribute("data-instance-id", instanceId!)
+    const text = await input(panel).inputValue()
+    record("running draft", { stayedOpen, sameTimer: true, retained: text === draft, empty: !text, posts: await posts(panel).count() })
     await retained(panel, "C2")
     await disk(s, date, "Logs", [])
     step("post")
@@ -81,6 +96,8 @@ test.describe("Running task", () => {
     await restored.locator(".comment-button").click()
     await expect(posts(s.page.locator(".taskchute-task-comments-popover"))).toHaveText([draft])
     expect(await disk(s, date, "Logs", [draft])).toEqual([posted])
+    // Keep the original gate even when reopening recovered the draft.
+    expect(stayedOpen, "running comment window closed after choosing Logs").toBe(true)
   })
 })
 

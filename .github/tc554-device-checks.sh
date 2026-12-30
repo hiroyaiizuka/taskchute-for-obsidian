@@ -392,10 +392,9 @@ run_suite() {
 
   echo "suite=$label expected=$expected_tests mode=$check_mode pwExit=$pw_exit" | tee -a "$evidence/result.txt"
 
-  if [ "${TC_GROUP:-}" = existing-comparison ]; then
-    # Both sides run before the existing comparison gate. Runtime errors
-    # are checked independently below, including on the historical baseline.
-    return 0
+  if [ "$check_mode" = typing ]; then
+    node "$root/.github/tc554/typing.cjs" "$json_report" "$obs_file" "$pw_exit"
+    return
   fi
   if [ -n "${TC_GROUP:-}" ]; then
     node "$root/.github/tc554/judge.cjs" "$(to_native_path "$json_report")" "$expected_tests" "$pw_exit" "$check_mode"
@@ -443,16 +442,16 @@ CROSS_OS_SPECS=(
 if [ -n "${TC_GROUP:-}" ]; then
   mkdir -p "$root/checked"
   export TC_REPORT="$(to_native_path "$root/checked")"
-fi
-if [ "${TC_GROUP:-}" = existing-comparison ]; then
-  JOB_KIND=linux-baseline
-elif [ -n "${TC_GROUP:-}" ]; then
+  development=544e72b6048daca4358503d63ee728696bb3a4cc
   target="$PRODUCT_SHA"
   if [ "$TC_GROUP" = control ]; then
     target="0f080324a9488ae0783b79dc82ebf66e782fcb7b"
+  elif [ "$TC_GROUP" = historical-comparison ]; then
+    target="$BASELINE_SHA"
+  elif [ "$TC_GROUP" = typing-development ]; then
+    target="$development"
   elif [ "$TC_GROUP" = merged-linux ]; then
     set_stage "verify-merge-tree"
-    development=544e72b6048daca4358503d63ee728696bb3a4cc
     expected=32270866a20086c8ff86b14507e76621ae9e4ae9
     merged="$work_home/merge"
     git worktree add --detach "$merged" "$development"
@@ -470,6 +469,10 @@ elif [ -n "${TC_GROUP:-}" ]; then
     run_suite "$1" "$work_home/target" "$target" "$2" "$3" "$4" "0" "${@:5}"
   }
   case "$TC_GROUP" in
+    existing-comparison|historical-comparison)
+      run_suite compare "$work_home/target" "$target" 13 2 strict 1 "${COMPARE_OPS_2_7_SPECS[@]}" ;;
+    typing-candidate|typing-development)
+      verify typing 8 1 typing specs/today/type-in-note-as-timer-starts.spec.ts:258 --repeat-each=8 ;;
     existing-linux) verify existing 49 12 strict "${LINUX_FULL_SPECS[@]}" ;;
     existing-macos) verify existing 12 4 strict "${CROSS_OS_SPECS[@]}" ;;
     existing-windows)
@@ -520,9 +523,6 @@ case "$JOB_KIND" in
     prepare_and_build "product" "$PRODUCT_SHA" "$work_home/product"
     prepare_and_build "baseline" "$BASELINE_SHA" "$work_home/baseline" "$work_home/product"
 
-    if [ "${TC_GROUP:-}" = existing-comparison ]; then
-      cp "$evidence/versions.txt" "$root/checked/versions.txt"
-    fi
     # Run both versions with `defer` gate check so even a launch or assertion failure on
     # `product` still runs `caf84845`, writes `comparison.md`, and fails at the end.
     run_suite "product-ops-2-7" "$work_home/product" "$PRODUCT_SHA" 13 2 "defer" "1" "${COMPARE_OPS_2_7_SPECS[@]}"
@@ -545,9 +545,6 @@ case "$JOB_KIND" in
     set_stage "verify-comparison"
     prod_pw_exit="$(cat "$work_home/pw-exit-product-ops-2-7.txt")"
     base_pw_exit="$(cat "$work_home/pw-exit-caf84845-ops-2-7.txt")"
-    if [ "${TC_GROUP:-}" = existing-comparison ]; then
-      node "$root/.github/tc554/judge.cjs" "$evidence/playwright-product-ops-2-7.json" 13 "$prod_pw_exit" comparison
-    fi
     node "$root/.github/tc554-compare.mjs" check-comparison \
       "$evidence/playwright-product-ops-2-7.json" \
       "$evidence/playwright-caf84845-ops-2-7.json" \

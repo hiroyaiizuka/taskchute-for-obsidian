@@ -1,9 +1,9 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
-const names = new Set(['dom-check.txt','versions.txt','events.jsonl'])
+const names = new Set(['dom-check.txt','versions.txt','events.jsonl','results.json'])
 const pictures = ['draft.png','posted.png']
-function safe(text) {
+function rule(text) {
   const value = text.normalize('NFKC').replace(/\\+/g,'/').replace(/%2f/ig,'/')
   const sensitive = [
     /\/(?:Users|home|root|tmp|private|var|Volumes|opt|mnt|Applications|runner|workspaces)\//i,
@@ -12,7 +12,12 @@ function safe(text) {
     /-----BEGIN [^-]*PRIVATE KEY|ssh-(?:rsa|ed25519)\s|Bearer\s+\S+|eyJ[\w-]+\.[\w-]+\.[\w-]+/i,
     /(?:token|secret|password|api[_-]?key|authorization)["' ]*[:=]\s*["']?[^\s,}]+/i,
   ]
-  return !sensitive.some(pattern => pattern.test(value))
+  return sensitive.findIndex(pattern => pattern.test(value)) + 1
+}
+function safe(text) { return rule(text) === 0 }
+function inspect(text) {
+  const id = rule(text)
+  if (id) throw Object.assign(Error(), { rule: id })
 }
 function scan(dir, images) {
   if (!fs.lstatSync(dir).isDirectory()) throw Error()
@@ -28,8 +33,13 @@ function scan(dir, images) {
       if (bytes.subarray(0,8).toString('hex') !== '89504e470d0a1a0a' ||
           bytes.subarray(-8).toString('hex') !== '49454e44ae426082') throw Error()
       const text = execFileSync('tesseract',[name,'stdout','-l','eng','--psm','11'],{encoding:'utf8',stdio:['ignore','pipe','pipe']})
-      if (!text.trim() || !safe(text) || !safe((bytes.toString('latin1').match(/[ -~]{8,}/g) || []).join(' '))) throw Error()
-    } else if (!names.has(file) || !safe(fs.readFileSync(name,'utf8'))) throw Error()
+      if (!text.trim()) throw Error()
+      inspect(text)
+      inspect((bytes.toString('latin1').match(/[ -~]{8,}/g) || []).join(' '))
+    } else {
+      if (!names.has(file)) throw Error()
+      inspect(fs.readFileSync(name,'utf8'))
+    }
   }
   if (images && (!files.includes('dom-check.txt') || pictures.some(p => !files.includes(p)))) throw Error()
 }
@@ -43,6 +53,6 @@ if (require.main === module) {
       if (!dom.includes('Finish the outline before lunch') || !dom.includes('not been added yet')) throw Error()
     }
   }
-  catch { console.error('Evidence rejected. No upload.'); process.exitCode = 1 }
+  catch (error) { console.error('Evidence rejected. Rule ' + (error.rule ?? 0) + '. No upload.'); process.exitCode = 1 }
 }
-module.exports = { safe,scan }
+module.exports = { safe,scan,rule }

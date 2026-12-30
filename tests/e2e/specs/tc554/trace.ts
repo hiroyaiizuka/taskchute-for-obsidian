@@ -1,5 +1,6 @@
 import fs from "node:fs"
 import path from "node:path"
+import { CHROMIUM_BLOCKED_BEFOREUNLOAD_ERROR } from "../../helpers/tc554"
 import type { Page } from "@playwright/test"
 
 let id = "", title = "", phase = "", errors = 0
@@ -35,7 +36,11 @@ export function watch(page: Page) {
         msg.location().url.includes("plugin:taskchute-plus") && title.startsWith("C3 ") &&
         phase === "reject-save" && expected.length === 0
       if (injected) expected.push("[error] " + text)
-      record("error", { role, kind: "console.error", injected, message: exact ? rejection : text.split("\n")[0] })
+      // The known Chromium message includes a URL. Preserve its identity and
+      // count without exporting a URL or suppressing the runtime failure.
+      const chromium = "[error] " + text === CHROMIUM_BLOCKED_BEFOREUNLOAD_ERROR
+      record("error", { role, kind: "console.error", injected,
+        message: exact ? rejection : chromium ? "Chromium blocked beforeunload 5082396709879808" : text.split("\n")[0] })
     })
   }
   attach(page, "main")

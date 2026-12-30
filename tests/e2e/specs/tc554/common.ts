@@ -86,7 +86,7 @@ export async function preferences(page: Page) {
   const prefs = await opening
   expect(prefs).not.toBe(page)
   await prefs.waitForLoadState()
-  const select = prefs.locator(".setting-item").filter({ has: prefs.getByText("Log data folder", { exact: true }) }).locator("select")
+  const select = prefs.locator(".setting-item").filter({ has: prefs.getByText("Log data folder", { exact: true }) }).locator('select:not(.is-measuring):not([aria-hidden="true"]):visible')
   await expect(select).toBeVisible()
   return { prefs, select }
 }
