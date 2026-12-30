@@ -375,17 +375,29 @@ export class ChatPane {
         Promise.resolve({ items: Array.from(only, (key) => past(key.slice(key.indexOf(':') + 1))).filter(({ id }) => !this.gone.has(id)) }),
     }
     const copies = new Map<string, Recovery>()
+    // As the store of the chats: the same object for the same chat.
+    const threads = new Map<string, { id: string; host: string; sessionId: string; name: string; bot?: string }>()
+    const threadOf = (id: string, sessionId: string, bot?: string) => {
+      if (!threads.has(id)) threads.set(id, { id, host: 'claude', sessionId, name: id, bot })
+      return threads.get(id)!
+    }
+    const threadList = () => [
+      ...this.withBot.map((id) => threadOf(id, id, BOT)),
+      ...[...this.runs.values()].flatMap(({ id, origin, sessionId }) => (origin && sessionId ? [threadOf(id, sessionId)] : [])),
+    ]
     const manager = {
-      prepareChatClose: (owner: Owner, draft?: string) => {
+      prepareChatClose: (owner: Owner, draft?: string, draftHadAttachments?: boolean) => {
         const chat = this.talks.get(owner.runId)
         const run = this.runs.get(owner.runId)
         if (!chat || !run?.origin || run.status !== 'running' || chat.sessionId !== owner.sessionId || run.sessionId !== owner.sessionId) return 'unavailable'
         const rows = chat.deliveries.flatMap(({ id, attempt, text, evidence, images }) =>
           evidence === 'received' ? [] : [{ id, attempt, text, evidence, hasImage: !!images, intent: 'closed' as const }])
         if (!rows.length && !draft) return 'unavailable'
-        copies.set(owner.runId, { owner, revision: 1, rows, draft })
+        copies.set(owner.runId, { owner, revision: 1, rows, draft, draftHadAttachments })
         return 'saved'
       },
+      checkRecoveryTarget: ({ owner }: Recovery) =>
+        Promise.resolve({ host: owner.host, id: owner.sessionId, path: `/history/${owner.runId}`, cwd: '/vault' }),
       chatRecovery: (id: string) => copies.get(id),
       chatRecoveries: () => [...copies.values()],
       getRuns: () => Array.from(this.runs.values()),
@@ -424,13 +436,10 @@ export class ChatPane {
         await this.waits.of('instructions')
         if (origin) origin.passed = this.passedOf(origin.project)
       },
-      getChatThreads: () =>
-        this.withBot.length === 0
-          ? undefined
-          : {
-              list: () => this.withBot.map((id) => ({ id, host: 'claude', sessionId: id, name: id, bot: BOT })),
-              find: (_host: string, id: string) => (this.withBot.includes(id) ? { id, host: 'claude', sessionId: id, name: id, bot: BOT } : undefined),
-            },
+      getChatThreads: () => ({
+        list: threadList,
+        find: (_host: string, id: string) => threadList().find(({ sessionId }) => sessionId === id),
+      }),
       liveRunOf: (id: string) =>
         [...this.runs.values()].find((run) => ['starting', 'running', 'stopping'].includes(run.status) && this.talks.get(run.id)?.sessionId === id),
       supportsShellSessions: () => this.shells === 'supported',

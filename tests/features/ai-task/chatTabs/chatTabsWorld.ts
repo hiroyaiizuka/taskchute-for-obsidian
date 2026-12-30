@@ -100,10 +100,15 @@ export class AgentProcess extends FakeAcpClient {
     this.session?.said.push({ by: 'user', text })
   }
 
-  prompt(blocks: ContentBlock[]): Promise<StopReason> {
+  /** The conversation it has open, as AcpClient tells. */
+  get currentSessionId(): string | null {
+    return this.session?.id ?? null
+  }
+
+  prompt(blocks: ContentBlock[], onEndTurn?: () => void): Promise<StopReason> {
     this.hear(blocks)
     this.isWorking = true
-    return super.prompt(blocks)
+    return super.prompt(blocks, onEndTurn)
   }
 
   reply(): void {

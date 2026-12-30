@@ -247,7 +247,8 @@ test.each(['stop','reserved','handed','immediate'])('first delivery boundary: %s
   trace('lateReply')
   await again()
   trace('reread')
-  const count=await open(id)
+  // Handed over already: the chat it went to keeps it. Not yet: closing takes the choice back.
+  const count=await open(target??id)
   trace('reselect')
   const originalButton=button(original)
   const otherButton=button(queued)
@@ -266,10 +267,22 @@ test.each(['stop','reserved','handed','immediate'])('first delivery boundary: %s
   expect(peer.received.length).toBe(reserved?0:1)
   expect(peer.answered.length).toBe(peer.received.length)
   expect(peer.shared.list().length+peer.outputs.length).toBe(0)
-  expect(JSON.stringify(initial())===JSON.stringify([snapshot])).toBe(true)
   expect(canClose).toBe(true)
   expect(count).toBe(1)
   expect(pane().input?.value===draft).toBe(true)
-  expect(originalButton===undefined).toBe(true)
-  expect(!!otherButton && offered).toBe(true)
+  if(reserved){
+    const [chosen,other]=snapshot.rows
+    expect(initial()).toEqual([{...snapshot,revision:3,rows:[{...chosen,evidence:'notDelivered',intent:'cancelled'},other]}])
+    expect(!!originalButton && !!otherButton && offered).toBe(true)
+  }else{
+    expect(initial()).toEqual([])
+    const kept=single(stored())
+    if(!('owner' in kept))throw Error('No copy of the chat it went to')
+    expect(kept.owner.runId).toBe(target)
+    expect(kept.rows.map(r=>[r.text,r.evidence])).toEqual([[original,'unknown'],[queued,'notDelivered']])
+    expect(read(el())).toEqual([{label:'Delivery unconfirmed',text:original},{label:'Not sent',text:queued}])
+    // Before the person has the chat go on, it can be removed, and nothing can be sent.
+    expect(originalButton?.getAttribute('aria-label')).toBe('Remove')
+    expect(!otherButton && !offered).toBe(true)
+  }
 })

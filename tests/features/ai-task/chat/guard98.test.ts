@@ -2,6 +2,7 @@ import {Device,TASK_ID,taskFile} from '../aiRunTurnsHarness'
 import {BotVault} from '@tests/features/bot/botVault'
 import {ChatThreadStore} from '@/features/ai-task/chat/ChatThreadStore'
 import {ChatLearner} from '@/features/ai-task/chat/ChatLearner'
+import {AiTaskManager} from '@/features/ai-task/services/AiTaskManager'
 import {ChatRecorder} from '@/features/ai-task/chat/chatRecorder'
 import {SharedChatStore} from '@/features/ai-task/chat/SharedChatStore'
 import type {Owner,AiRunRecord} from '@/features/ai-task/types'
@@ -49,6 +50,7 @@ function endpoint() {
 
 async function setup(task = false) {
   const device = new Device()
+  const note = taskFile(path)
   device.mode = 'chat'
   device.frontmatter.set(path, { ai_task: true, taskId: TASK_ID })
   const storage = device.storage()
@@ -65,6 +67,12 @@ async function setup(task = false) {
   const open = () => {
     const w = device.openWindow()
     const threads = w.deps.chatThreads = new ChatThreadStore(storage)
+    // As in Obsidian: a note is one file, the notes of tasks can be listed, and the AI has a history of its own.
+    const find = (at: string) => at === path ? note : null
+    Object.assign(w.deps.app.vault, { getAbstractFileByPath: find, getFileByPath: find })
+    w.deps.listTaskNotes = () => [note]
+    Object.assign(w.deps, { sessionHistory: { refresh: async () => undefined, canResume: async () => true,
+      page: async () => ({ items: [{ host: 'claude', id: 's', cwd: '/vault', path: '/history/s.jsonl' }] }) } })
     w.deps.chatOriginProvider = { getOrigin: () => ({ project: 'P.md' }), getInstructions: async () => null }
     w.deps.recordChat = (chat, thread) => {
       const recorder=new ChatRecorder(shared,chat,thread,p=>p)
@@ -73,12 +81,12 @@ async function setup(task = false) {
       return {look:()=>{recorder.look();learner.look()}}
     }
     const peer = endpoint()
-    w.deps.chat!.createConversation = options => fakeConversation({ ...options, cwd: process.env.TMPDIR + '/../vault',
+    w.deps.chat!.createConversation = options => fakeConversation({ ...options,
       createClient: undefined, gateway: { spawnProcess: () => peer.handle } }).chat
-    return { manager: w.manager, threads, peer }
+    return { manager: new AiTaskManager(w.deps), threads, peer }
   }
   const first = open()
-  const run = task ? await first.manager.startRun(taskFile(path), {mode:'chat'}) :
+  const run = task ? await first.manager.startRun(note, {mode:'chat'}) :
     await first.manager.startAgentSession({ host:'claude', project:'P.md', cwd:'/vault', name:'', prompt:'' })
   const chat = first.manager.getConversation(run.id)!
   await tick()
@@ -348,7 +356,8 @@ test('a task prompt and identical queued text keep separate rights through cance
   expect(z.peer.inbox).toHaveLength(1)
   z.manager.stopRun(z.tab.record.id)
   await tick()
-  expect(x.talks).toEqual([])
+  // As in guard168: what the person sent again is learned, the prompt of the task is not.
+  expect(x.talks).toEqual([`User: ${person.text}\n\nAI: PERSONAL REPLY`])
   expect(x.device.notes.all().map(n=>n.body).join('')).not.toContain(auto.text)
   z.manager.prepareForRendererReload()
 })

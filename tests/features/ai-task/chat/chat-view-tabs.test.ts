@@ -885,6 +885,7 @@ describe('the × of a chat', () => {
     })
 
     test('keeps what waits for the AI, and what is being written, for when the chat is opened again', async () => {
+      Object.assign(pane.runs.get('report')!, { origin: {}, sessionId: 'session of report' })
       pane.talks.get('report')!.queue.push({ text: 'first', attachments: [] }, { text: 'second', attachments: [] })
       pane.write('half a message')
       await presses[where]()
@@ -909,6 +910,7 @@ describe('the × of a chat', () => {
   test.each(['opening', 'working', 'signIn'])('list close does not open B while returning to the list: %s', async (kind) => {
     await draftInB()
     await pane.press('Report')
+    Object.assign(pane.runs.get('report')!, { origin: {}, sessionId: 'session of report' })
     pane.talks.get('report')!.phase = { kind }
     pane.write('only Report')
     const look = jest.spyOn(pane.manager!, 'viewConversation')

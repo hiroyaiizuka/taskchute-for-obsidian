@@ -195,8 +195,9 @@ test.each(['close','continue'])('first reservation across redraw: %s', async act
     expect(pane().tabs.some(tab=>tab.id===id)).toBe(false)
     await again()
     expect(await open(id)).toBe(1)
-    expect(JSON.stringify(single(initial()))===JSON.stringify(prior)).toBe(true)
-    expect(!!button(original) || !!button(queued)).toBe(false)
+    const [chosen,later]=prior.rows
+    expect(single(initial())).toEqual({...prior,revision:3,rows:[{...chosen,evidence:'notDelivered',intent:'cancelled'},later]})
+    expect(!!button(original) && !!button(queued)).toBe(true)
     expect(pane().input?.value===draft && read(el()).length===2).toBe(true)
     expect(peer.wire.length+peer.received.length).toBe(0)
   } else {

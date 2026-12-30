@@ -63,11 +63,18 @@ export class FakeAcpClient {
     return { replayed: this.replayed }
   }
 
-  prompt(blocks: ContentBlock[]): Promise<StopReason> {
+  /** Calls `onEndTurn` as AcpClient does: before what waits for the reply goes on. */
+  prompt(blocks: ContentBlock[], onEndTurn?: () => void): Promise<StopReason> {
     if (!this.isRunning) return Promise.reject(new AcpExitError('It has ended', null))
     this.prompts.push(blocks)
     return new Promise((resolve, reject) => {
-      this.turn = { resolve, reject }
+      this.turn = {
+        resolve: (reason) => {
+          if (reason === 'end_turn') onEndTurn?.()
+          resolve(reason)
+        },
+        reject,
+      }
     })
   }
 

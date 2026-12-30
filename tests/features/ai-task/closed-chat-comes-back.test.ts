@@ -9,7 +9,7 @@ import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { setObsidianLanguage } from '@tests/utils/locale'
 import { ACTIONS } from './chatTabs/chatTabsActions'
-import { AgentProcess, COURSE, World } from './chatTabs/chatTabsWorld'
+import { COURSE, World } from './chatTabs/chatTabsWorld'
 
 jest.mock('obsidian', () =>
   jest.requireActual<typeof import('./chatTabs/fakeObsidian')>('./chatTabs/fakeObsidian').fakeObsidian(jest.requireActual('obsidian')),
@@ -66,13 +66,6 @@ async function restart(): Promise<void> {
 
 beforeEach(() => {
   jest.useFakeTimers()
-  const prompt = AgentProcess.prototype.prompt
-  jest.spyOn(AgentProcess.prototype, 'prompt').mockImplementation(async function (this: AgentProcess, blocks: Parameters<typeof prompt>[0], received?: () => void) {
-    const reason = await prompt.call(this, blocks)
-    if (reason === 'end_turn') received?.()
-    return reason
-  })
-  Object.defineProperty(AgentProcess.prototype, 'currentSessionId', { configurable: true, get(this: AgentProcess) { return this.session?.id ?? null } })
   note = noteAt(TASK)
   notes = [note]
   meta = { taskId: TASK_ID, ai_task: true, ai_task_host: 'claude' }
@@ -84,7 +77,6 @@ afterEach(() => {
   while (w.panes.length) w.closePane()
   w.manager?.dispose()
   jest.restoreAllMocks()
-  Reflect.deleteProperty(AgentProcess.prototype, 'currentSessionId')
   jest.useRealTimers()
 })
 

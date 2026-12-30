@@ -1,3 +1,4 @@
+import type { TFile } from 'obsidian'
 import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { AI_RUN_SESSION_STATE_STORAGE_KEY, AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { ChatThreadStore } from '@/features/ai-task/chat/ChatThreadStore'
@@ -19,6 +20,11 @@ function restored(change = '') {
   device.mode = 'chat'
   device.frontmatter.set(task, {ai_task:true, taskId:change === 'task' ? 'other' : taskId})
   const {deps} = device.openWindow()
+  // As in Obsidian: a note is one file, and the notes of tasks can be listed.
+  const note = deps.app.vault.getAbstractFileByPath(task) as TFile
+  const find = deps.app.vault.getAbstractFileByPath.bind(deps.app.vault)
+  Object.assign(deps.app.vault, {getAbstractFileByPath:(path:string)=>path === task ? note : find(path)})
+  deps.listTaskNotes = () => [note]
   const storage = device.storage()
   const threads = new ChatThreadStore(storage)
   threads.keep({id, sessionId, task, project, host, name:'', startedAt:123})

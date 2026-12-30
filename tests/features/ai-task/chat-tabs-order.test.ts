@@ -49,7 +49,9 @@ const KEPT: readonly (readonly Step[])[] = [
   ['row:b', 'row:a', 'write', '~send', 'x:1', 'yes', 'disk', 'row:a', 'send', 'reply'],
   ['new', 'write', 'send', 'agent ends', 'write', 'row:a', 'tab:0', 'card:go on', 'reply', 'send'],
   ['new', 'write', 'send', 'agent ends', 'card:list'],
-  ['new', 'write', 'send', 'reload', 'row:live', 'write', 'send', 'reply'],
+  // The tab goes on with the chat; the row leads to what may not have arrived.
+  ['new', 'write', 'send', 'reload', 'write', 'send', 'reply'],
+  ['new', 'write', 'send', 'reload', 'row:live', 'resume'],
   ['term', 'sleep', 'wait', 'x:0', 'no', 'x:0', 'yes'],
   ['term', 'sleep', 'close', 'open', 'tab:0', 'wait', 'x:0', 'yes'],
   ['term', 'term', 'key', 'reload', 'tab:1', 'key', 'close', 'open', 'tab:1', 'key', 'x:0'],
@@ -59,7 +61,8 @@ const KEPT: readonly (readonly Step[])[] = [
   ['row:a', 'row:b', 'close'],
   ['row:a', 'write', 'new', '~tab:0', 'disk:no'],
   ['row:a', 'write', 'row:b', '~tab:0', '~disk:no', 'tab:1', 'disk', 'disk'],
-  ['new', 'write', 'send', 'write', 'send', 'off', 'on', 'row:close'],
+  // The row leads to what was not sent, and has no button to close it: the tab has.
+  ['new', 'write', 'send', 'write', 'send', 'off', 'on', 'x:0'],
   // A new chat in one pane leaves the one that is being written in the other.
   ['new', 'write', 'row:a', 'pane:2', 'new:codex', 'pane:other', 'tab:0', 'send'],
   ['new', 'write', 'row:a', 'middle', 'new', 'write', 'pane:other', 'tab:0', 'send', 'reply', 'pane:other', 'send'],

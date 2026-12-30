@@ -271,7 +271,9 @@ async function exercise(stage:Stage){
   expect(read(q.el)).toEqual(draftOnly?[]:[{label:'Not sent',text:person}])
   expect(texts(q.el,'button')).not.toContain('Discard local copy')
   if(draftOnly){
-    expect(texts(q.el,'button')).not.toContain('Resume conversation')
+    // The draft of a chat its AI knows can be sent once the person has it go on.
+    if(issued)expect(texts(q.el,'button')).toContain('Resume conversation')
+    else expect(texts(q.el,'button')).not.toContain('Resume conversation')
     expect(JSON.stringify(disk.get(storageKey))).toBe(baseline)
     expect(inbox).toEqual([])
     return
