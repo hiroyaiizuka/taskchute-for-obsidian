@@ -100,7 +100,10 @@ describe('settings-window diagnostic redaction and 5-case verdict rules', () => 
       flowAssertionsOk: true,
       preCancelStatus: edition === 'baseline' ? '無い' : 'ok',
       postChoiceStatus: edition === 'baseline' ? '無い' : 'ok',
-      cycleDeltas: [{ cycle: 1, delta: errors.length }],
+      cycleDeltas: Array.from({ length: 5 }, (_, i) => ({
+        cycle: i + 1,
+        delta: errors.filter((err) => err.cycle === i + 1).length,
+      })),
       errors,
     })
 
@@ -111,16 +114,16 @@ describe('settings-window diagnostic redaction and 5-case verdict rules', () => 
           expectedTree: '58fe09e08ead45cc93e00812e0dd8c866ac160ac',
           actualTree: '58fe09e08ead45cc93e00812e0dd8c866ac160ac',
           treeMatched: true,
-          expectedTests: 5,
-          executedTests: 5,
+          expectedTests: 11,
+          executedTests: 11,
           playwrightOk: true,
         },
         merged: {
           expectedTree: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
           actualTree: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
           treeMatched: true,
-          expectedTests: 6,
-          executedTests: 6,
+          expectedTests: 12,
+          executedTests: 12,
           playwrightOk: true,
         },
         legacy: {
@@ -132,11 +135,15 @@ describe('settings-window diagnostic redaction and 5-case verdict rules', () => 
           playwrightOk: true,
         },
       },
-      scenarioA: [
-        mkRun('baseline', errorsByEdition.baseline),
-        mkRun('merged', errorsByEdition.merged),
-        mkRun('legacy', errorsByEdition.legacy),
-      ],
+      scenarioA: (['baseline', 'merged', 'legacy'] as const).flatMap((edition) =>
+        ['with-observer', 'without-observer'].flatMap((observerMode) =>
+          Array.from({ length: edition === 'legacy' ? 2 : 5 }, (_, index) => ({
+            ...mkRun(edition, index === 0 && observerMode === 'with-observer' ? errorsByEdition[edition] : []),
+            observerMode,
+            runIndex: index + 1,
+          })),
+        ),
+      ),
       scenarioB: [
         {
           scenario: 'B',
@@ -151,7 +158,11 @@ describe('settings-window diagnostic redaction and 5-case verdict rules', () => 
           saveDataAfterClose: 0,
           closedLoadDataMinutes: 45,
           closedDiskMinutes: 45,
-          errors: [],
+          delayedLoadDataMinutes: 45,
+          delayedDiskMinutes: 45,
+          reopenedLoadDataMinutes: 45,
+          reopenedDiskMinutes: 45,
+          errors: [] as ErrorRecord[],
         },
         {
           scenario: 'B',
@@ -166,7 +177,11 @@ describe('settings-window diagnostic redaction and 5-case verdict rules', () => 
           saveDataAfterClose: 0,
           closedLoadDataMinutes: 45,
           closedDiskMinutes: 45,
-          errors: [],
+          delayedLoadDataMinutes: 45,
+          delayedDiskMinutes: 45,
+          reopenedLoadDataMinutes: 45,
+          reopenedDiskMinutes: 45,
+          errors: [] as ErrorRecord[],
         },
       ],
       scenarioC: [
@@ -256,8 +271,116 @@ describe('settings-window diagnostic redaction and 5-case verdict rules', () => 
     expect(ev.ok).toBe(true)
     expect(ev.overallACode).toBe('none')
     const md = judge.renderSettingsWindowMarkdown(input, ev)
-    expect(md).toContain('再現せず')
+    expect(md).toContain('全3版・全開閉でエラー 0 件')
+    expect(ev.overallAErrorVerdict).toContain('見つける力を確かめられず')
+    expect(md).toContain('#554 の証拠にしない')
     expect(md).not.toContain('解消')
+  })
+
+  test('incomplete coverage', () => {
+    for (const problem of ['no runs', 'missing legacy', 'duplicate launch', 'duplicate cycle', 'failed close']) {
+      const input = makeSyntheticInput({})
+      const runs = input.scenarioA
+      if (problem === 'no runs') runs.length = 0
+      if (problem === 'missing legacy') runs.pop()
+      if (problem === 'duplicate launch') runs[5].observerMode = runs[0].observerMode
+      if (problem === 'duplicate cycle') runs[10].cycleDeltas[4].cycle = 1
+      if (problem === 'failed close') runs[0].popoutOpenedAndClosedOk = false
+      const ev = judge.evaluateSettingsWindowRuns(input)
+      expect(ev).toMatchObject({ ok: false, overallACode: 'inconclusive', overallAErrorVerdict: '判定できない' })
+      expect(judge.renderSettingsWindowMarkdown(input, ev)).not.toMatch(/全開閉でエラー|再現せず/)
+    }
+  })
+
+  test('five launches per condition except legacy', () => {
+    const input = makeSyntheticInput({ baseline: [sampleErr()], merged: [sampleErr()] })
+    input.scenarioA = input.scenarioA.filter((r) => r.runIndex <= 2)
+    const ev = judge.evaluateSettingsWindowRuns(input)
+    expect(ev.overallACode).toBe('inconclusive')
+    expect(ev.ok).toBe(false)
+    expect(judge.renderSettingsWindowMarkdown(input, ev)).not.toContain('前からある物')
+  })
+
+  test('phase and window', () => {
+    for (const change of [{ phase: 'after_return' }, { windowRole: 'popout' as const }]) {
+      const input = makeSyntheticInput({ baseline: [sampleErr()], merged: [{ ...sampleErr(), ...change }] })
+      expect(judge.evaluateSettingsWindowRuns(input)).toMatchObject({ ok: false, overallACode: 'merged_only_candidate' })
+    }
+  })
+
+  test('peak per cycle', () => {
+    const input = makeSyntheticInput({
+      baseline: [sampleErr(), { ...sampleErr(), cycle: 2 }],
+      merged: [sampleErr(), sampleErr()],
+    })
+    const ev = judge.evaluateSettingsWindowRuns(input)
+    expect(ev.ok).toBe(false)
+    expect(ev.failureReasons.join(' ')).toContain('最大')
+    expect(ev.fingerprints[0].failsJob).toBe(true)
+  })
+
+  test('combined peak across symptoms', () => {
+    const other = { ...sampleErr(), message: 'another error' }
+    const input = makeSyntheticInput({
+      baseline: [sampleErr(), { ...other, cycle: 2 }],
+      merged: [sampleErr(), other],
+    })
+    expect(judge.evaluateSettingsWindowRuns(input).ok).toBe(false)
+  })
+
+  test('frequency and unknown origin', () => {
+    const err = sampleErr('unknown')
+    const input = makeSyntheticInput({ baseline: [err], merged: [err] })
+    input.scenarioA[11].errors.push(err)
+    input.scenarioA[11].cycleDeltas[0].delta = 1
+    const ev = judge.evaluateSettingsWindowRuns(input)
+    expect(ev.ok).toBe(true)
+    expect(ev.overallAErrorVerdict).toContain('同じ症状。原因が同じかは不明')
+    expect(ev.overallAErrorVerdict).toContain('見つける力を確かめられず')
+    const md = judge.renderSettingsWindowMarkdown(input, ev)
+    expect(md).toContain('2/10')
+    expect(md).toContain('1/10')
+    expect(md).toContain('見ていない範囲')
+    expect(md).not.toContain('前からある物')
+  })
+
+  test('late save checks', () => {
+    for (const field of ['delayedLoadDataMinutes', 'delayedDiskMinutes', 'reopenedLoadDataMinutes', 'reopenedDiskMinutes'] as const) {
+      const input = makeSyntheticInput({})
+      input.scenarioB[1][field] = 37
+      expect(judge.evaluateSettingsWindowRuns(input).ok).toBe(false)
+    }
+  })
+
+  test('B error counts', () => {
+    const input = makeSyntheticInput({})
+    for (const rec of input.scenarioB) rec.errors.push(sampleErr(), sampleErr())
+    const ev = judge.evaluateSettingsWindowRuns(input)
+    expect(ev.ok).toBe(true)
+    const table = judge.renderSettingsWindowMarkdown(input, ev).split('## 3.')[1].split('## 4.')[0]
+    expect(table).toMatch(/500.*再起動.*エラー件数/)
+    expect(table.match(/\| 2件 \|/g)).toHaveLength(2)
+  })
+
+  test('key leaks by filename and count only', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tc554-keys-'))
+    try {
+      const raw = ['ghp_', 'github_pat_', 'sk-', 'sk-proj-', 'sk-ant-api03-', 'AIza', 'AKIA', 'xoxb-']
+        .map((prefix) => prefix + 'A'.repeat(30)).join('\n')
+      const file = path.join(dir, 'records.jsonl')
+      fs.writeFileSync(file, raw)
+      expect(judge.verifyNoUnredactedLeaks(dir, [])).toEqual(['records.jsonl: 8'])
+      fs.writeFileSync(file, judge.redactDiagnosticText(raw))
+      expect(judge.verifyNoUnredactedLeaks(dir, [])).toEqual([])
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('verified upload only', () => {
+    const workflow = fs.readFileSync(path.resolve(__dirname, '../../.github/workflows/tc554-settings-window.yml'), 'utf8')
+    expect(workflow).toMatch(/verify-redacted .*\n\s+echo "verified=true" >> "\$GITHUB_OUTPUT"/)
+    expect(workflow).toMatch(/actions\/upload-artifact@\w+\s+if: .*steps\.comparison\.outputs\.verified == 'true'/)
   })
 
   test('hard gates fail when Scenario B, Scenario C, popout open/close, tree or count mismatches', () => {
@@ -267,7 +390,7 @@ describe('settings-window diagnostic redaction and 5-case verdict rules', () => 
     expect(judge.evaluateSettingsWindowRuns(treeBad).ok).toBe(false)
 
     const popoutBad = makeSyntheticInput({})
-    popoutBad.scenarioA[2].popoutOpenedAndClosedOk = false // even on legacy, broken popout fails
+    popoutBad.scenarioA[20].popoutOpenedAndClosedOk = false // even on legacy, broken popout fails
     expect(judge.evaluateSettingsWindowRuns(popoutBad).ok).toBe(false)
 
     const bBad = makeSyntheticInput({})

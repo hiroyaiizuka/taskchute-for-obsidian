@@ -1,9 +1,14 @@
+const console = require("node:console")
 const fs = require("node:fs")
 const os = require("node:os")
 const path = require("node:path")
+const process = require("node:process")
+const { stripVTControlCharacters } = require("node:util")
+
+const KEY_PATTERN = /\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|AIza[0-9A-Za-z_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{12,}|TCP-[A-Z0-9-]{10,}|xox[baprs]-[A-Za-z0-9-]{12,})\b/g
 
 function stripAnsi(text) {
-  return String(text ?? "").replace(/\u001b\[[0-9;]*m/g, "")
+  return stripVTControlCharacters(String(text ?? ""))
 }
 
 function expandPathVariants(rawPath) {
@@ -77,10 +82,7 @@ function redactDiagnosticText(raw, options = {}) {
 
   // 3. Bearer tokens, well-known API key prefixes, JWTs, and key=value credential pairs.
   out = out.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, "$1<REDACTED_KEY>")
-  out = out.replace(
-    /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{12,}|TCP-[A-Z0-9-]{10,}|xox[baprs]-[A-Za-z0-9-]{12,})\b/g,
-    "<REDACTED_KEY>",
-  )
+  out = out.replace(KEY_PATTERN, "<REDACTED_KEY>")
   out = out.replace(
     /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
     "<REDACTED_KEY>",
@@ -154,7 +156,7 @@ function errorFingerprintKey(record) {
     .split(/\r?\n/)[0]
     .trim()
   const origin = normalizeOriginForFingerprint(record.topOrigin)
-  return `${kind} || ${firstLine} || ${origin}`
+  return JSON.stringify([kind, firstLine, origin, record.phase, record.windowRole])
 }
 
 function classifyFingerprint(inBaseline, inMerged, inLegacy) {
@@ -193,10 +195,47 @@ function classifyFingerprint(inBaseline, inMerged, inLegacy) {
   }
 }
 
-/**
- * Evaluates all 3 editions (baseline, merged, legacy) across Scenarios A, B, and C
- * using the pre-declared 5-case judgement rule.
- */
+const OPEN_CLOSE_CYCLES = 5
+const launchesPerCondition = { baseline: 5, merged: 5, legacy: 2 }
+const observerModes = ["with-observer", "without-observer"]
+
+function completeLaunches(runs, expected) {
+  if (runs.length !== observerModes.length * expected) return false
+  for (const mode of observerModes) {
+    const indices = new Set(runs.filter((r) => r.observerMode === mode).map((r) => r.runIndex))
+    for (let index = 1; index <= expected; index++) {
+      if (!indices.has(index)) return false
+    }
+  }
+  return runs.every((run) =>
+    run.popoutOpenedAndClosedOk === true &&
+    Array.isArray(run.errors) &&
+    Array.isArray(run.cycleDeltas) &&
+    run.cycleDeltas.length === OPEN_CLOSE_CYCLES &&
+    run.cycleDeltas.every((d, i) => d?.cycle === i + 1 && Number.isInteger(d.delta) && d.delta >= 0),
+  )
+}
+
+// A cycle number is local to a single launch. Cycle zero precedes the first open.
+function peakPerCycle(events) {
+  const counts = new Map()
+  let peak = 0
+  for (const event of events) {
+    if (event.cycle === 0) continue
+    const key = JSON.stringify([event.observerMode, event.runIndex, event.cycle])
+    const count = (counts.get(key) ?? 0) + 1
+    counts.set(key, count)
+    peak = Math.max(peak, count)
+  }
+  return peak
+}
+
+function scenarioBPassed(rec) {
+  return rec.ok && rec.popoutOpenedAndClosedOk && rec.untouchedPreserved &&
+    rec.delayedLoadDataMinutes === 45 && rec.delayedDiskMinutes === 45 &&
+    rec.reopenedLoadDataMinutes === 45 && rec.reopenedDiskMinutes === 45
+}
+
 function evaluateSettingsWindowRuns(input) {
   const failureReasons = []
   const editions = ["baseline", "merged", "legacy"]
@@ -226,10 +265,20 @@ function evaluateSettingsWindowRuns(input) {
   }
 
   const scenarioARecords = input.scenarioA ?? []
+  const stats = {}
+  let complete = true
   for (const ed of editions) {
     const edRuns = scenarioARecords.filter((r) => r.edition === ed)
-    if (edRuns.length === 0) {
-      failureReasons.push(`${ed}: Scenario A produced 0 run records`)
+    const expected = launchesPerCondition[ed]
+    if (!completeLaunches(edRuns, expected)) {
+      complete = false
+      failureReasons.push(`${ed}: 場面A 判定できない（観測あり・なし各${expected}起動 × 各${OPEN_CLOSE_CYCLES}開閉が揃っていない）`)
+    }
+    stats[ed] = {
+      launches: edRuns.length,
+      cycles: edRuns.reduce((total, r) => total + (r.cycleDeltas?.length ?? 0), 0),
+      affected: edRuns.filter((r) => r.errors?.length > 0).length,
+      peak: Math.max(0, ...edRuns.map((r) => peakPerCycle(r.errors ?? []))),
     }
     for (const run of edRuns) {
       if (!run.popoutOpenedAndClosedOk) {
@@ -255,6 +304,8 @@ function evaluateSettingsWindowRuns(input) {
         entry = {
           key,
           kind: err.kind,
+          phase: err.phase,
+          windowRole: err.windowRole,
           message: String(err.message ?? "").split(/\r?\n/)[0].trim(),
           normalizedOrigin: normalizeOriginForFingerprint(err.topOrigin),
           byEdition: { baseline: [], merged: [], legacy: [] },
@@ -280,14 +331,26 @@ function evaluateSettingsWindowRuns(input) {
     const inBaseline = entry.byEdition.baseline.length > 0
     const inMerged = entry.byEdition.merged.length > 0
     const inLegacy = entry.byEdition.legacy.length > 0
-    const cls = classifyFingerprint(inBaseline, inMerged, inLegacy)
+    const peaks = Object.fromEntries(editions.map((ed) => [ed, peakPerCycle(entry.byEdition[ed])]))
+    let cls = classifyFingerprint(inBaseline, inMerged, inLegacy)
+    if (!complete) {
+      cls = { verdict: "判定できない", code: "inconclusive", failsJob: false }
+    } else if (inBaseline && inMerged) {
+      if (entry.normalizedOrigin === "unknown") cls.verdict = "同じ症状。原因が同じかは不明"
+      if (peaks.merged > peaks.baseline) {
+        cls.verdict += `（1開閉あたりの最大が増加 ${peaks.baseline} → ${peaks.merged}）`
+        cls.code = "increased_peak"
+        cls.failsJob = true
+      }
+    }
     if (cls.failsJob) {
       failureReasons.push(
-        `Scenario A error candidate in merged (#554): [${entry.kind}] ${entry.message} @ ${entry.byEdition.merged[0].topOrigin}`,
+        `Scenario A (#554): ${cls.verdict} [${entry.phase} / ${entry.windowRole} / ${entry.kind}] ${entry.message} @ ${entry.normalizedOrigin}`,
       )
     }
     fingerprints.push({
       ...entry,
+      peaks,
       counts: {
         baseline: entry.byEdition.baseline.length,
         merged: entry.byEdition.merged.length,
@@ -299,20 +362,31 @@ function evaluateSettingsWindowRuns(input) {
     })
   }
 
-  let overallAErrorVerdict = "再現せず"
-  let overallACode = "none"
-  if (fingerprints.some((f) => f.verdictCode === "merged_only_candidate")) {
-    overallAErrorVerdict = "#554 が原因の候補（合わせた版のみに出現）"
-    overallACode = "merged_only_candidate"
-  } else if (fingerprints.some((f) => f.verdictCode === "both_baseline_and_merged")) {
-    overallAErrorVerdict = "前からある物（比較元と合わせた版の両方に出現）"
-    overallACode = "both_baseline_and_merged"
-  } else if (fingerprints.some((f) => f.verdictCode === "baseline_only")) {
-    overallAErrorVerdict = "比較元だけに出現"
-    overallACode = "baseline_only"
-  } else if (fingerprints.some((f) => f.verdictCode === "legacy_only")) {
-    overallAErrorVerdict = "旧製品では再現、今の版では出なかった"
-    overallACode = "legacy_only"
+  const increased = stats.merged.peak > stats.baseline.peak
+  if (complete && increased) {
+    failureReasons.push(`場面A (#554): 1開閉あたりのエラー合計の最大が増加 ${stats.baseline.peak} → ${stats.merged.peak}`)
+  }
+  let overallAErrorVerdict = "判定できない"
+  let overallACode = "inconclusive"
+  if (complete) {
+    const sharedUnknown = fingerprints.find((f) =>
+      f.normalizedOrigin === "unknown" && f.counts.baseline && f.counts.merged,
+    )
+    const primary = fingerprints.find((f) => f.verdictCode === "merged_only_candidate") ??
+      fingerprints.find((f) => f.verdictCode === "increased_peak") ??
+      sharedUnknown ??
+      fingerprints.find((f) => f.verdictCode === "both_baseline_and_merged") ??
+      fingerprints.find((f) => f.verdictCode === "baseline_only") ??
+      fingerprints[0]
+    overallACode = primary?.verdictCode ?? "none"
+    overallAErrorVerdict = primary?.verdict ?? "再現せず"
+    if (increased && !primary?.failsJob) {
+      overallACode = "increased_peak"
+      overallAErrorVerdict = "1開閉あたりのエラー合計の最大が増加"
+    }
+    if (stats.legacy.affected === 0) {
+      overallAErrorVerdict += "（旧製品でも0件。見つける力を確かめられず、#554 の証拠にしない）"
+    }
   }
 
   // Scenario B check (baseline and merged)
@@ -322,7 +396,7 @@ function evaluateSettingsWindowRuns(input) {
       failureReasons.push(`${ed}: Scenario B record missing`)
       continue
     }
-    if (!recB.ok || !recB.popoutOpenedAndClosedOk || !recB.untouchedPreserved) {
+    if (!scenarioBPassed(recB)) {
       failureReasons.push(`${ed}: Scenario B manual UI settings save check failed (${recB.failureDetail ?? "failed"})`)
     }
   }
@@ -347,6 +421,7 @@ function evaluateSettingsWindowRuns(input) {
     ok: failureReasons.length === 0,
     overallAErrorVerdict,
     overallACode,
+    stats,
     fingerprints,
     failureReasons,
   }
@@ -367,7 +442,7 @@ function renderSettingsWindowMarkdown(input, evaluation) {
   const labels = {
     baseline: "1. 比較元 (`544e72b6` / release/3.2.0)",
     merged: `2. 合わせた版 (\`544e72b6\` + \`${String(input.candidateSha ?? "").slice(0, 8)}\`)`,
-    legacy: "3. 旧実行の製品 (参考・合否対象外)",
+    legacy: "3. 旧実行の製品 (開閉の完走は必須)",
   }
   for (const ed of ["baseline", "merged", "legacy"]) {
     const m = input.editions?.[ed] ?? {}
@@ -380,11 +455,25 @@ function renderSettingsWindowMarkdown(input, evaluation) {
     "",
     "## 2. 場面A：設定の別窓の開閉とエラー指紋の比較",
     "",
-    "| 種類 | 伏せた後の文 | 最上位の発生元 | 比較元 件数 | 合わせた版 件数 | 旧製品 件数 | 判定 |",
-    "|---|---|---|---|---|---|---|",
+    "| 版 | エラーが出た起動数 / 記録した起動数（参考） | 開閉数 | 1開閉あたりの最大件数 |",
+    "|---|---|---|---|",
+  )
+  for (const [ed, stats] of Object.entries(evaluation.stats)) {
+    const affected = stats.cycles ? `${stats.affected}/${stats.launches}` : "-"
+    lines.push(`| ${ed} | ${affected} | ${stats.cycles} | ${stats.cycles ? stats.peak : "-"} |`)
+  }
+  lines.push(
+    "| 見ていない範囲 | Obsidian の起動中と終了時のエラー | - | - |",
+    "",
+    "| 種類 | 区間 | 窓 | 伏せた後の文 | 最上位の発生元 | 比較元 合計（最大） | 合わせた版 合計（最大） | 旧製品 合計（最大） | 判定 |",
+    "|---|---|---|---|---|---|---|---|---|",
   )
   if (evaluation.fingerprints.length === 0) {
-    lines.push("| - | （全3版・全開閉でエラー 0 件） | - | 0 | 0 | 0 | **再現せず** |")
+    if (evaluation.overallACode === "inconclusive") {
+      lines.push("| - | - | - | 開閉の記録が不完全 | - | - | - | - | **判定できない** |")
+    } else {
+      lines.push(`| - | - | - | （全3版・全開閉でエラー 0 件） | - | 0 | 0 | 0 | ${evaluation.overallAErrorVerdict} |`)
+    }
   } else {
     for (const fp of evaluation.fingerprints) {
       const sampleOrigin =
@@ -393,7 +482,7 @@ function renderSettingsWindowMarkdown(input, evaluation) {
         fp.byEdition.legacy[0]?.topOrigin ??
         fp.normalizedOrigin
       lines.push(
-        `| \`${fp.kind}\` | ${fp.message.replace(/\|/g, "\\|")} | \`${sampleOrigin.replace(/\|/g, "\\|")}\` | ${fp.counts.baseline} | ${fp.counts.merged} | ${fp.counts.legacy} | ${fp.verdict} |`,
+        `| \`${fp.kind}\` | ${fp.phase} | ${fp.windowRole} | ${fp.message.replace(/\|/g, "\\|")} | \`${sampleOrigin.replace(/\|/g, "\\|")}\` | ${fp.counts.baseline}（${fp.peaks.baseline}） | ${fp.counts.merged}（${fp.peaks.merged}） | ${fp.counts.legacy}（${fp.peaks.legacy}） | ${fp.verdict} |`,
       )
     }
   }
@@ -429,14 +518,19 @@ function renderSettingsWindowMarkdown(input, evaluation) {
     "",
     "## 3. 場面B：設定 UI からの手動保存（`defaultReminderMinutes`: 37 → 45）",
     "",
-    "| 版 | UI編集中の `saveData` 回数（値推移） | 開いたまま `loadData` / `data.json` | 閉じた後の `saveData` 追加回数 | 閉じた後 `loadData` / `data.json` | 他設定（`folderNames`・`projectBoardView` 等）不変 | 合否 |",
-    "|---|---|---|---|---|---|---|",
+    "| 版 | UI編集中の `saveData` 回数（値推移） | 開いたまま `loadData` / `data.json` | 閉じた後の `saveData` 追加回数 | 閉じた直後 `loadData` / `data.json` | 500ms後 `loadData` / `data.json` | 再起動後 `loadData` / `data.json` | エラー件数 | 他設定（`folderNames`・`projectBoardView` 等）不変 | 合否 |",
+    "|---|---|---|---|---|---|---|---|---|---|",
   )
   for (const recB of input.scenarioB ?? []) {
     const seq = (recB.saveDataMinutesSequence ?? []).join("→") || "-"
-    lines.push(
-      `| ${recB.edition} | ${recB.saveDataDuringEdit}回 (${seq}) | ${recB.openLoadDataMinutes} / ${recB.openDiskMinutes} | ${recB.saveDataAfterClose}回 | ${recB.closedLoadDataMinutes} / ${recB.closedDiskMinutes} | ${recB.untouchedPreserved ? "不変 (OK)" : "変化あり (NG)"} | ${recB.ok ? "PASS" : "FAIL"} |`,
-    )
+    const minutes = (stage) => `${recB[stage + "LoadDataMinutes"] ?? "-"} / ${recB[stage + "DiskMinutes"] ?? "-"}`
+    const cells = [
+      recB.edition, `${recB.saveDataDuringEdit}回 (${seq})`, minutes("open"),
+      `${recB.saveDataAfterClose}回`, minutes("closed"), minutes("delayed"), minutes("reopened"),
+      `${(recB.errors ?? []).length}件`, recB.untouchedPreserved ? "不変 (OK)" : "変化あり (NG)",
+      scenarioBPassed(recB) ? "PASS" : "FAIL",
+    ]
+    lines.push(`| ${cells.join(" | ")} |`)
   }
 
   lines.push(
@@ -603,27 +697,23 @@ function verifyNoUnredactedLeaks(dirPath, forbiddenRawPaths) {
     .filter((p) => p.length > 3)
   const violations = []
   const walk = (dir) => {
-    if (!fs.existsSync(dir)) return
     for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, ent.name)
       if (ent.isDirectory()) {
         walk(full)
         continue
       }
-      if (!/\.(?:txt|md|json|jsonl|html|log)$/i.test(ent.name)) continue
+      if (!ent.isFile()) {
+        violations.push(`${ent.name}: 1`)
+        continue
+      }
       const content = fs.readFileSync(full, "utf8")
-      for (const f of forbidden) {
-        if (content.includes(f)) {
-          violations.push(`${path.basename(full)} contains unredacted path`)
-          break
-        }
-      }
-      if (/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/.test(content)) {
-        violations.push(`${path.basename(full)} contains unredacted email`)
-      }
-      if (/\b(?:https?|wss?|app|obsidian):\/\/[^\s?)'"<>]+\?(?!<REDACTED>)[^\s)'"<>]+/i.test(content)) {
-        violations.push(`${path.basename(full)} contains unredacted URL query`)
-      }
+      const emails = content.match(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g)
+      const queries = content.match(/\b(?:https?|wss?|app|obsidian):\/\/[^\s?)'"<>]+\?(?!<REDACTED>)[^\s)'"<>]+/gi)
+      const keys = content.match(KEY_PATTERN)
+      const paths = content.split(/\r?\n/).filter((line) => forbidden.some((f) => line.includes(f)))
+      const count = paths.length + (emails?.length ?? 0) + (queries?.length ?? 0) + (keys?.length ?? 0)
+      if (count > 0) violations.push(`${ent.name}: ${count}`)
     }
   }
   walk(dirPath)
@@ -639,9 +729,15 @@ if (require.main === module) {
   } else if (cmd === "stream-redact") {
     streamRedactCli(rest[0], rest.slice(1))
   } else if (cmd === "verify-redacted") {
-    const violations = verifyNoUnredactedLeaks(rest[0], rest.slice(1))
+    let violations
+    try {
+      violations = verifyNoUnredactedLeaks(rest[0], rest.slice(1))
+    } catch (err) {
+      console.error(`${path.basename(err.path ?? "evidence")}: 1`)
+      process.exit(1)
+    }
     if (violations.length > 0) {
-      for (const v of violations) console.error(`[redaction-leak] ${v}`)
+      for (const v of violations) console.error(v)
       process.exit(1)
     }
   } else if (cmd === "judge") {
@@ -691,6 +787,8 @@ if (require.main === module) {
 }
 
 module.exports = {
+  launchesPerCondition,
+  OPEN_CLOSE_CYCLES,
   redactDiagnosticText,
   extractTopOrigin,
   normalizeOriginForFingerprint,

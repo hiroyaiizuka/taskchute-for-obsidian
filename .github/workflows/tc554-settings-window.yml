@@ -18,7 +18,7 @@ jobs:
   settings-window:
     name: Linux (ubuntu-24.04) — settings popout window comparison (3 editions)
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
@@ -31,6 +31,7 @@ jobs:
           package-manager-cache: false
 
       - name: Compare settings popout open/close, manual UI save and reload across 3 editions
+        id: comparison
         shell: bash
         run: |
           set -euo pipefail
@@ -38,6 +39,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 install -y -qq \
             xvfb xauth fonts-noto-cjk libnss3 libnspr4 libasound2t64 >/dev/null
           home="$(mktemp -d)"
+          status=0
           env -i \
             PATH="$PATH" \
             HOME="$home" \
@@ -48,10 +50,18 @@ jobs:
             CANDIDATE_554_SHA="$CANDIDATE_554_SHA" \
             MERGED_554_TREE="$MERGED_554_TREE" \
             JOB_KIND=settings-window \
-            nice -n 15 bash .github/tc554-device-checks.sh
+            nice -n 15 bash .github/tc554-device-checks.sh >"$home/comparison.log" 2>&1 || status=$?
+
+          # Never stream evidence before verification, including on a failed comparison.
+          env -i PATH="$PATH" HOME="$home" node .github/tc554-settings-window-judge.cjs verify-redacted evidence "$home" "$PWD"
+          echo "verified=true" >> "$GITHUB_OUTPUT"
+          if [ -f evidence/settings-window-summary.md ]; then
+            cat evidence/settings-window-summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
 
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: "!cancelled() && steps.comparison.outputs.verified == 'true'"
         with:
           name: tc554-settings-window-evidence
           path: evidence/

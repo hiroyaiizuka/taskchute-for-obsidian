@@ -691,8 +691,8 @@ NODE
     prepare_settings_tree "merged" "$MERGED_554_TREE" "$work_home/sw-merged" "$work_home/sw-baseline"
     prepare_settings_tree "legacy" "$LEGACY_PRODUCT_TREE" "$work_home/sw-legacy" "$work_home/sw-baseline"
 
-    run_settings_edition "baseline" "$work_home/sw-baseline" 5
-    run_settings_edition "merged" "$work_home/sw-merged" 6
+    run_settings_edition "baseline" "$work_home/sw-baseline" 11
+    run_settings_edition "merged" "$work_home/sw-merged" 12
     run_settings_edition "legacy" "$work_home/sw-legacy" 4
 
     set_stage "judge-settings-window"
@@ -718,13 +718,13 @@ const cfg = {
     baseline: {
       expectedTree: baseTree,
       actualTree: readTrim(path.join(workHome, "actual-tree-baseline.txt")),
-      expectedTests: 5,
+      expectedTests: 11,
       pwExit: Number(readTrim(path.join(workHome, "pw-exit-baseline.txt")) || "1"),
     },
     merged: {
       expectedTree: mergedTree,
       actualTree: readTrim(path.join(workHome, "actual-tree-merged.txt")),
-      expectedTests: 6,
+      expectedTests: 12,
       pwExit: Number(readTrim(path.join(workHome, "pw-exit-merged.txt")) || "1"),
     },
     legacy: {
@@ -747,8 +747,7 @@ NODE
     test -s "$evidence/settings-window-summary.md"
     test -s "$evidence/settings-window-summary.json"
 
-    set_stage "verify-redacted"
-    node "$judge_script" verify-redacted "$evidence" "$work_home" "$root"
+    # The workflow scans after the EXIT trap has finished writing diagnostics and result.txt.
     if [ "$judge_exit" -ne 0 ]; then
       exit "$judge_exit"
     fi

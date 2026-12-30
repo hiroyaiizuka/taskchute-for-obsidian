@@ -24,6 +24,8 @@ interface RedactedErrorEvent {
 }
 
 interface JudgeHelper {
+  OPEN_CLOSE_CYCLES: number
+  launchesPerCondition: Record<Edition, number>
   redactDiagnosticText: (
     raw: string,
     options?: {
@@ -46,8 +48,8 @@ const judge = require(
 ) as JudgeHelper
 
 const EDITION = ((process.env.TC554_SETTINGS_EDITION || "merged").trim() as Edition)
-const OPEN_CLOSE_CYCLES = 5
-const LAUNCHES_PER_CONDITION = 2
+const { OPEN_CLOSE_CYCLES } = judge
+const LAUNCHES_PER_CONDITION = judge.launchesPerCondition[EDITION]
 const DATA_FILE = `.obsidian/plugins/${PLUGIN_ID}/data.json`
 const SAMPLE_PROJECT_NOTE = "---\nstatus: todo\n---\n"
 
@@ -313,7 +315,7 @@ async function openAndCloseSettingsPopoutOnce(
 }
 
 test.describe(`Settings popout window error isolation (${EDITION})`, () => {
-  // Scenario A: Settings popout open/close x5 across 2 launches, both with and without observer, on all 3 editions.
+  // Scenario A: Settings popout open/close x5 per launch, both with and without observer, on all 3 editions.
   for (const observerMode of ["with-observer", "without-observer"] as const satisfies readonly ObserverMode[]) {
     for (let runIndex = 1; runIndex <= LAUNCHES_PER_CONDITION; runIndex += 1) {
       test(`Scenario A [${EDITION}] (${observerMode}, launch ${runIndex} of ${LAUNCHES_PER_CONDITION}): ${OPEN_CLOSE_CYCLES} settings popout open/close cycles`, async ({
@@ -641,6 +643,11 @@ test.describe(`Settings popout window error isolation (${EDITION})`, () => {
       let openDiskMinutes: number | null = null
       let closedLoadDataMinutes: number | null = null
       let closedDiskMinutes: number | null = null
+      let delayedLoadDataMinutes: number | null = null
+      let delayedDiskMinutes: number | null = null
+      let reopenedLoadDataMinutes: number | null = null
+      let reopenedDiskMinutes: number | null = null
+      const capturedErrors: RedactedErrorEvent[] = []
       let failureDetail: string | null = null
 
       const readDisk = () =>
@@ -778,7 +785,38 @@ test.describe(`Settings popout window error isolation (${EDITION})`, () => {
           matchesUntouched(closedSnap.live)
         expect(untouchedPreserved).toBe(true)
 
+        const readPersisted = async () => {
+          const loaded = await session.page.evaluate(async (id) => {
+            const plugin = window.app.plugins.plugins[id] as { loadData(): Promise<Record<string, unknown>> }
+            return plugin.loadData()
+          }, PLUGIN_ID)
+          const disk = readDisk()
+          untouchedPreserved = untouchedPreserved && matchesUntouched(loaded) && matchesUntouched(disk)
+          return { loaded: Number(loaded.defaultReminderMinutes), disk: Number(disk.defaultReminderMinutes) }
+        }
+
         await page.waitForTimeout(500)
+        const delayed = await readPersisted()
+        delayedLoadDataMinutes = delayed.loaded
+        delayedDiskMinutes = delayed.disk
+        expect(delayed).toEqual({ loaded: 45, disk: 45 })
+        expect(untouchedPreserved).toBe(true)
+
+        capturedErrors.push(...monitor.snapshotErrors())
+        monitor.detach()
+        monitor = undefined
+        // The launcher invokes beforeRestore on every reopen. Never reseed the saved settings.
+        delete options.beforeRestore
+        await session.reopen()
+        monitor = attachContextErrorMonitor(session.page, { vaultDir: session.vaultDir, homeDir: home, workDir })
+        await session.page.waitForFunction(() =>
+          Boolean((window as unknown as ProofWindow).proof?.events.some((e) => e.event === "finish")),
+        )
+        const reopened = await readPersisted()
+        reopenedLoadDataMinutes = reopened.loaded
+        reopenedDiskMinutes = reopened.disk
+        expect(reopened).toEqual({ loaded: 45, disk: 45 })
+        expect(untouchedPreserved).toBe(true)
         ok = true
       } catch (err) {
         failureDetail = judge.redactDiagnosticText(err instanceof Error ? err.message : String(err), {
@@ -802,7 +840,11 @@ test.describe(`Settings popout window error isolation (${EDITION})`, () => {
           saveDataAfterClose,
           closedLoadDataMinutes,
           closedDiskMinutes,
-          errors: monitor?.snapshotErrors() ?? [],
+          delayedLoadDataMinutes,
+          delayedDiskMinutes,
+          reopenedLoadDataMinutes,
+          reopenedDiskMinutes,
+          errors: [...capturedErrors, ...(monitor?.snapshotErrors() ?? [])],
           failureDetail,
         })
         monitor?.detach()
