@@ -1,9 +1,12 @@
+import { Notice } from 'obsidian'
+import { t } from '@/i18n'
 import type { TaskChutePlugin } from '@/types'
 import type { TaskChuteViewController } from '@/app/taskchute/TaskChuteViewController'
 import { AI_REQUEST_PROTOCOL_ACTION, type AiRequestParams } from './aiRequestProtocol'
 import { AiRequestHandler } from './AiRequestHandler'
 import { AiRequestResponseWriter } from './AiRequestResponseWriter'
 import { createAiRequestHost } from './aiRequestHost'
+import { readRequestId } from './parseAiRequest'
 
 /**
  * Registers obsidian://taskchute (LEV-459). Requests are carried out one at a
@@ -26,7 +29,13 @@ export function registerAiRequestProtocol(
 
   const answer = async (params: AiRequestParams): Promise<void> => {
     await layoutReady
+    for (const kind of ['task', 'log'] as const) if (!unloaded) await plugin.pathManager.verifyGroupFolderPath?.(kind)
     if (unloaded) return
+    const unchosen = plugin.pathManager.peekGroupFolderPath?.('log') === null && plugin.pathManager.getCandidateFolderPaths?.('log')
+    if (unchosen && readRequestId(params)) {
+      new Notice(t('chooseFolder.message', 'Both {first} and {second} contain files. Choose which folder to use.', { first: unchosen.singularPath, second: unchosen.pluralPath }))
+      return // Never carried out after the choice: an AI must not start long after it was asked for.
+    }
     const response = await handler.handle(params)
     if (!response) {
       console.warn('[AiRequest] Ignored a request without a valid requestId', params['op'])
