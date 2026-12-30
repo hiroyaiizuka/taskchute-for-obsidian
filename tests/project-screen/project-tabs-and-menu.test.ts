@@ -238,7 +238,7 @@ function buildTestVault(initialNotes: Record<string, SeedNote>, options: { licen
       },
       getFirstLinkpathDest: (linkpath: string) => resolveLink(linkpath),
       resolvedLinks: {},
-      on: jest.fn(() => ({})),
+      on: jest.fn((event: string, cb: (file: TFile) => void) => ({ event, cb })),
       offref: jest.fn(),
     },
     fileManager: {
@@ -998,6 +998,87 @@ describe('project menus beside the chats and in the command center', () => {
     expect(outside).not.toHaveBeenCalled()
     expect(reopened.notes()).toEqual([goal, zeta, alpha])
     expect(unrelated.notes()).toEqual([goal, alpha, zeta])
+    await view.onClose()
+  })
+
+  test('a moved heading opens in its new window and rejects the old menu', async () => {
+    const { right, app, view, revealLeaf, saveSettings } = await projectLists()
+    const other = document.implementation.createHTMLDocument()
+    const showProject = jest.fn()
+    const destination = { getContainer: () => ({ doc: other }), view: { app, containerEl: other.body, showProject } }
+    const source = { getContainer: () => ({ doc: document }), view }
+    Object.assign(app.workspace, { getLeavesOfType: () => [source, destination] })
+    const heading = right.row(zeta)
+    right.menu()
+    other.body.appendChild(right.list.el)
+    menuItem('brain').click()
+    expect(revealLeaf).not.toHaveBeenCalled()
+    expect(right.row(zeta)).toBe(heading)
+    right.menu()
+    expect(menuItem('brain')).not.toBeNull()
+    menuItem('brain').click()
+    await flushAsync()
+    expect(revealLeaf).toHaveBeenCalledWith(destination)
+    expect(showProject).toHaveBeenCalledWith(zeta, { tab: 'rules-memory', section: 'memory' })
+    expect(view.getState().project).toBeUndefined()
+    expect(saveSettings).not.toHaveBeenCalled()
+    await view.onClose()
+  })
+
+  test.each(['render', 'metadata'])('only a fresh heading opens a same-path replacement after %s', async (update) => {
+    const { right, app, files, view, revealLeaf, saveSettings } = await projectLists()
+    const previous = right.row(zeta)
+    const oldButton = previous.querySelector('button')!
+    const other = right.row(alpha)
+    const rows = previous.nextElementSibling
+    right.menu()
+    const old = files.get(zeta)!
+    await app.fileManager.trashFile(old)
+    const replacement = await app.vault.create(zeta, '')
+    expect(replacement).not.toBe(old)
+    if (update === 'render') right.list.render()
+    else {
+      for (const [event, changed] of app.metadataCache.on.mock.calls) {
+        if (event === 'changed') changed(replacement)
+      }
+    }
+    menuItem('brain').click()
+    oldButton.click()
+    expect(document.querySelector('.menu')).toBeNull()
+    expect(revealLeaf).not.toHaveBeenCalled()
+    expect(previous.isConnected).toBe(false)
+    expect(right.row(zeta).isConnected).toBe(true)
+    expect(right.row(zeta).nextElementSibling).toBe(rows)
+    expect(right.row(alpha)).toBe(other)
+    expect(right.row(zeta).querySelectorAll('button')).toHaveLength(2)
+    right.menu()
+    menuItem('brain').click()
+    await flushAsync()
+    expect(view.getState().project).toBe(zeta)
+    expect(revealLeaf).toHaveBeenCalledTimes(1)
+    right.row(zeta).querySelector<HTMLButtonElement>('button:last-child')!.click()
+    expect(right.createIn.mock.calls).toEqual([[zeta]])
+    expect(saveSettings).not.toHaveBeenCalled()
+    await view.onClose()
+  })
+
+  test('a replacement needs the same file in the vault lookup and the open project list', async () => {
+    const { right, files, app, view, revealLeaf } = await projectLists()
+    const stale = right.row(zeta).querySelector('button')!
+    await app.fileManager.trashFile(files.get(zeta)!)
+    const replacement = await app.vault.create(zeta, '')
+    files.set(zeta, Object.assign(new TFile(), { path: zeta, extension: 'md' }))
+    right.list.render()
+    expect(right.row(zeta).querySelectorAll('button')).toHaveLength(1)
+    files.set(zeta, replacement)
+    right.list.render()
+    expect(right.row(zeta).querySelectorAll('button')).toHaveLength(2)
+    stale.click()
+    expect(document.querySelector('.menu')).toBeNull()
+    right.menu()
+    menuItem('brain').click()
+    await flushAsync()
+    expect(revealLeaf).toHaveBeenCalledTimes(1)
     await view.onClose()
   })
 

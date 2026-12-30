@@ -107,18 +107,22 @@ export function projectMenuActions(plugin: TaskChutePluginLike) {
     },
     forHeading(path: string, list: HTMLElement, lifetime: AbortSignal) {
       const file = app.vault.getFileByPath(path)
-      const doc = list.ownerDocument
-      const active = () => !lifetime.aborted && plugin.aiTaskLifecycleActive !== false && list.isConnected && list.ownerDocument === doc
-      const available = () => {
-        if (!file || file.path !== path || app.vault.getFileByPath(path) !== file ||
-            !isFileInFolder(file, plugin.pathManager.getProjectFolderPath(), { markdownOnly: true })) return false
-        const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter
+      const state = (): 'available' | 'unavailable' | 'replaced' => {
+        const current = app.vault.getFileByPath(path)
+        if (!current || current.path !== path ||
+            !isFileInFolder(current, plugin.pathManager.getProjectFolderPath(), { markdownOnly: true })) return 'unavailable'
+        const cache = app.metadataCache.getFileCache(current)
+        const frontmatter = cache?.frontmatter
         const status: unknown = frontmatter?.status
-        return !isProjectInstructionsFrontmatter(frontmatter) &&
-          (typeof status !== 'string' || !['done', 'completed'].includes(status.trim().toLowerCase()))
+        if (isProjectInstructionsFrontmatter(frontmatter) ||
+            (typeof status === 'string' && ['done', 'completed'].includes(status.trim().toLowerCase()))) return 'unavailable'
+        if (current === file) return 'available'
+        return cache && listOpenProjects(app, plugin.pathManager).includes(current) ? 'replaced' : 'unavailable'
       }
       const open = () => {
-        if (!file || !active() || !available() || !listOpenProjects(app, plugin.pathManager).includes(file)) return
+        const doc = list.ownerDocument
+        const active = () => !lifetime.aborted && plugin.aiTaskLifecycleActive !== false && list.isConnected && list.ownerDocument === doc
+        if (!file || !active() || state() !== 'available' || !listOpenProjects(app, plugin.pathManager).includes(file)) return
         return projectNavigationMenu(plugin, file, (options, allowed) => {
           void showInCenter(app, doc, path, options, allowed).catch((error: unknown) => {
             console.error('[Project] Could not open command center', error)
@@ -126,7 +130,7 @@ export function projectMenuActions(plugin: TaskChutePluginLike) {
           })
         }, active).menu
       }
-      return { available, open }
+      return { state, open }
     },
   }
 }

@@ -400,9 +400,10 @@ export class ChatList {
   }
 
   /** The name of a goal or project that folds its chats, and the actions beside it. */
-  private groupHead(el: HTMLElement, id: string, path: string): Pick<Group, 'waitingEl' | 'updateProjectMenu'> {
+  private groupHead(el: HTMLElement, id: string, path: string, previous?: HTMLElement): Pick<Group, 'waitingEl' | 'updateProjectMenu'> {
     const isGoal = parseKey(id).section === 'goals'
     const head = el.createDiv({ cls: 'ai-chat__group-head tree-item-self is-clickable', attr: { role: 'button', tabindex: '0' } })
+    previous?.replaceWith(head)
     const mark = (): void => {
       const folded = this.isFolded(path)
       el.toggleClass('is-folded', folded)
@@ -415,13 +416,24 @@ export class ChatList {
     if (!isGoal && this.host.projectMenu) {
       const menu = this.host.projectMenu.forHeading(path, this.el, this.menuLifetime.signal)
       const more = iconButton(head, 'more-horizontal', t('bot.more', 'More'), (button) => {
+        if (!this.el.contains(button)) return
         const actions = menu.open()
         if (actions) openMenuAt(actions, button)
       })
       more.setAttr('aria-haspopup', 'menu')
       updateProjectMenu = () => {
-        if (!menu.available()) more.remove()
-        else if (!more.parentElement) waitingEl.after(more)
+        const state = menu.state()
+        if (state === 'available') {
+          if (!more.parentElement) waitingEl.after(more)
+          return
+        }
+        more.remove()
+        if (state !== 'replaced') return
+        const group = this.groups.get(id)
+        if (group?.el !== el) return
+        const next = this.groupHead(el, id, path, head)
+        next.waitingEl?.toggleClass('is-waiting', waitingEl.classList.contains('is-waiting'))
+        Object.assign(group, next)
       }
     }
     iconButton(head, 'plus', t('aiChat.newChat', 'New chat'), (plus) => {
