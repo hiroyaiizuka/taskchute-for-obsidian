@@ -6,8 +6,10 @@
  */
 import { TFile } from 'obsidian'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
-import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
+import { ChatThreadStore } from '@/features/ai-task/chat/ChatThreadStore'
+import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { setObsidianLanguage } from '@tests/utils/locale'
+import { FakeAcpClient } from './chat/fakeAcpClient'
 import { ACTIONS } from './chatTabs/chatTabsActions'
 import { COURSE, World } from './chatTabs/chatTabsWorld'
 
@@ -27,6 +29,10 @@ const inTaskFolder = () => notes.filter(({ path }) => path.startsWith('Tasks/'))
 /** What the index says of a note with the id. */
 let meta: Record<string, unknown> | null
 let project = COURSE
+/** A task of no project, only of a goal. */
+let goal: string | undefined
+/** What is asked for in the note of the task. */
+let request = ''
 let w: World
 
 /** As in Obsidian: one app, and a task note that is there. */
@@ -40,10 +46,12 @@ function share(): void {
   })
   Object.assign(deps, { app })
   deps.listTaskNotes = inTaskFolder
-  deps.chatOriginProvider!.getOrigin = () => ({ project })
+  deps.chatOriginProvider!.getOrigin = () => (goal ? { goal } : { project })
+  Object.assign(app.vault, { cachedRead: () => Promise.resolve(request) })
 }
 async function openRight(): Promise<void> {
   w.openPane()
+  Object.assign(w.pane!.view['host'], { projects: () => [{ path: project, name: 'Course' }], projectName: (path: string) => (path === project ? 'Course' : undefined) })
   // What the plugin does for a chat of a task whose note is there.
   w.pane!.view['host'].resumeTask = (async (chat: { host: 'claude'; sessionId?: string; cwd?: string; taskPath?: string }) => {
     if (chat.taskPath !== note.path) return undefined
@@ -57,7 +65,6 @@ async function openRight(): Promise<void> {
 /** Obsidian starts anew: of what was in memory nothing is left. */
 async function restart(): Promise<void> {
   while (w.panes.length) w.closePane()
-  Object.assign(AiTaskManager, { cardOwners: new WeakMap(), copiedNow: new Set() })
   w.reload()
   while (w.panes.length) w.closePane()
   share()
@@ -70,6 +77,8 @@ beforeEach(() => {
   notes = [note]
   meta = { taskId: TASK_ID, ai_task: true, ai_task_host: 'claude' }
   project = COURSE
+  goal = undefined
+  request = ''
   w = new World()
   w.canRead = true
 })
@@ -137,6 +146,10 @@ const chats: Record<string, { ofTask?: true; ofBot?: true; open(): Promise<void>
     },
   },
 }
+/** The same task, of a goal and no project. */
+for (const chat of ['a past chat of a task', 'a new chat of a task']) {
+  chats[`${chat} that has only a goal`] = { ofTask: true, open: () => chats[chat].open() }
+}
 const ways: Record<string, { rows: string[]; written: string; go(): Promise<void> }> = {
   'one is being answered, one waits': {
     rows: ['Delivery unconfirmed: sent', 'Not sent: waits'],
@@ -177,9 +190,11 @@ const ways: Record<string, { rows: string[]; written: string; go(): Promise<void
 }
 
 async function start(chat: string): Promise<void> {
-  if (chat === 'a past chat of a task') {
-    const stored = w['storage'].get('taskchute-plus.ai-chat-threads') as { threads: { task?: string }[] }
+  if (chat.endsWith('only a goal')) goal = 'Goals/G.md'
+  if (chat.startsWith('a past chat of a task')) {
+    const stored = w['storage'].get('taskchute-plus.ai-chat-threads') as { threads: { task?: string; project?: string; goal?: string }[] }
     stored.threads[0].task = note.path
+    if (goal) Object.assign(stored.threads[0], { project: undefined, goal })
     w.manager!.dispose()
     w.manager = w['newManager']()
   }
@@ -1003,10 +1018,6 @@ describe.each(['a new chat of a task', 'a past chat of a task'])('Obsidian is st
       meta = { ...meta, ai_task_cwd: '/elsewhere' }
       return () => { meta = was }
     },
-    'the note is of another project': () => {
-      project = 'Projects/Other.md'
-      return () => { project = COURSE }
-    },
     'the chat was put down as another': () => {
       const { id } = thread()
       thread().id = 'someone-else'
@@ -1068,7 +1079,7 @@ describe.each(['a new chat of a task', 'a past chat of a task'])('Obsidian is st
     notes = [note]
     // AI is turned off and on.
     while (w.panes.length) w.closePane()
-    w.reload()
+    w.reload(true)
     while (w.panes.length) w.closePane()
     share()
     await openRight()
@@ -1212,5 +1223,419 @@ describe.each(['a new chat', 'a new chat of a task'])('what waits in the copy of
     expect(await sendBox()).toEqual([whole])
     expect(times()).toEqual([1, 1, 1])
     await expectOnePlaceEach()
+  })
+})
+
+/** Obsidian tells of a rename; the plugin tells the chats. */
+function rename(from: string, to: string): void {
+  const moved = (path: string) => (path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path)
+  for (const each of notes) each.path = moved(each.path)
+  project = moved(project)
+  if (goal) goal = moved(goal)
+  w.manager!['followRename'](from, to)
+  w.manager!.getChatThreads()!.rename(from, to)
+}
+/** The plugin is turned off and on, or updated: the AIs go on, with new dependencies and new panes (index.ts). */
+async function offAndOn(): Promise<void> {
+  while (w.panes.length) w.closePane()
+  const deps = { ...w.manager!['deps'] }
+  const storage = (deps.sessionState as AiRunSessionStateStore)['storage']
+  deps.sessionState = new AiRunSessionStateStore(storage)
+  deps.chatThreads = new ChatThreadStore(storage)
+  w.manager!.rebindRuntimeDependencies(deps)
+  await openRight()
+}
+const live = () => w.manager!.getRuns().find(({ status }) => status === 'running')
+const openRow = () => press(copies()[0]?.querySelector<HTMLElement>('.ai-chat__row-self'), 'the row')
+const answer = async () => { ACTIONS.reply(w); await w.pass(500) }
+
+describe('what a chat was started from changes while Obsidian is open', () => {
+  const rows = ['Delivery unconfirmed: sent', 'Not sent: waits']
+  const changes: Record<string, { of(chat: string): boolean; make(): void | Promise<void> }> = {
+    'the note of its task is renamed': { of: (chat) => !!chats[chat].ofTask, make: () => rename(TASK, 'Tasks/Renamed.md') },
+    'the note of its task is renamed, and back': { of: (chat) => !!chats[chat].ofTask, make: () => { rename(TASK, 'Tasks/Renamed.md'); rename('Tasks/Renamed.md', TASK) } },
+    'the folder of its task is moved': { of: (chat) => !!chats[chat].ofTask, make: () => rename('Tasks', 'TaskChute/Tasks') },
+    'its goal is renamed': { of: (chat) => chat.endsWith('only a goal'), make: () => rename('Goals/G.md', 'Goals/Renamed.md') },
+    'its project is renamed': { of: (chat) => /project$|of a task$/.test(chat), make: () => rename(COURSE, 'Projects/Renamed.md') },
+    'its task goes to another project': { of: (chat) => /of a task$/.test(chat), make: () => { project = 'Projects/Other.md' } },
+    'the plugin is turned off and on': { of: () => true, make: offAndOn },
+    'the note of its task is renamed, and the plugin is turned off and on': { of: (chat) => !!chats[chat].ofTask, make: async () => { rename(TASK, 'Tasks/Renamed.md'); await offAndOn() } },
+  }
+  const cases = Object.keys(changes).flatMap((change) => Object.keys(chats)
+    .filter((chat) => !chats[chat].ofBot && changes[change].of(chat)).map((chat) => [change, chat]))
+  /** All of it is on the screen, once, and not in another chat. */
+  async function isThere(): Promise<void> {
+    expect(w.pane!.el.textContent).not.toContain('Not saved')
+    expect(copies()).toHaveLength(1)
+    await openRow()
+    expect(seen()).toEqual({ rows, written: 'half' })
+    await pastRow('past-bot')
+    expect(seen()).toEqual({ rows: [], written: '' })
+  }
+
+  test.each(cases)('%s, before %s is closed', async (change, chat) => {
+    await start(chat)
+    await say('sent')
+    await say('waits')
+    await type('half')
+    await changes[change].make()
+    if (!w.pane!.tabs.some(({ id }) => id === w.pane!.shown)) {
+      w.pane!.view.openRun(live()!.id)
+      await w.pass(500)
+    }
+    if (w.pane!.input!.value !== 'half') await type('half')
+    const before = sent()
+    await close()
+    await isThere()
+    await restart()
+    await isThere()
+    expect(sent()).toEqual(before)
+  })
+
+  test.each(cases)('%s, after %s was closed', async (change, chat) => {
+    await start(chat)
+    await say('sent')
+    await say('waits')
+    await type('half')
+    const before = sent()
+    await close()
+    await changes[change].make()
+    w.pane!.view['list']?.render()
+    await w.pass(500)
+    await isThere()
+    await restart()
+    await isThere()
+    expect(sent()).toEqual(before)
+  })
+
+  test.each(['the note of its task is renamed', 'its task goes to another project'])('%s: another note that comes to its place, or a copy of it, gets nothing', async (change) => {
+    await start('a new chat of a task')
+    await say('sent')
+    await say('waits')
+    await close()
+    await changes[change].make()
+    const { path } = note
+    const other = noteAt(change.includes('renamed') ? TASK : path)
+    // One at the place the note had, or had just now, with the same id.
+    if (other.path === path) notes = [other]
+    else notes.push(Object.assign(other, { path: 'Elsewhere/T.md' }))
+    const before = sent()
+    if (other.path === path) expect(w.manager!.chatRecoveries()).toEqual([])
+    else {
+      expect(w.manager!.chatRecoveries().map(({ owner }) => owner.taskPath)).toEqual([path])
+      notes = [other]
+      expect(w.manager!.chatRecoveries()).toEqual([])
+    }
+    expect(sent()).toEqual(before)
+  })
+
+  test('what comes back after its task went to another project belongs to the project the chat was started in', async () => {
+    await start('a new chat of a task')
+    await say('sent')
+    await say('waits')
+    project = 'Projects/Other.md'
+    await close()
+    expect(w.manager!.chatRecoveries().map(({ owner }) => owner.project)).toEqual([COURSE])
+    expect(w.manager!.getChatThreads()!.list().find(({ task }) => task === TASK)?.project).toBe(COURSE)
+  })
+})
+
+test('the note of a closed chat is made anew at its place once Obsidian was started again: the words are kept, and are there after the next start', async () => {
+  await start('a new chat of a task')
+  await say('sent')
+  await say('waits')
+  await close()
+  await restart()
+  expect(copies()).toHaveLength(1)
+  const kept = JSON.stringify(w['storage'].get('taskchute-plus.ai-chat-recovery.v1'))
+  notes = [noteAt(TASK)]
+  w.pane!.view['list']?.render()
+  await w.pass(500)
+  expect(copies()).toEqual([])
+  expect(JSON.stringify(w['storage'].get('taskchute-plus.ai-chat-recovery.v1'))).toBe(kept)
+  await restart()
+  expect(copies()).toHaveLength(1)
+  await openRow()
+  expect(seen()).toEqual({ rows: ['Delivery unconfirmed: sent', 'Not sent: waits'], written: '' })
+})
+
+describe('what is attached to a message that waits', () => {
+  const picture = { kind: 'image' as const, name: 'p.png', mimeType: 'image/png', data: 'AAAA' }
+  const plan = { kind: 'note' as const, path: 'Notes/Plan.md', name: 'Plan' }
+  async function put(text: string, ...attachments: (typeof picture | typeof plan)[]): Promise<void> {
+    const before = waiting().length
+    w.pane!.view['screen']!.composer.restore({ text, attachments })
+    await w.pass(500)
+    await press(w.pane!.find('.ai-chat__send'), 'Send')
+    expect(waiting()).toHaveLength(before + 1)
+  }
+  const session = () => w.manager!.getChatThreads()!.list().find(({ id }) => id !== 'old-run' && id !== 'bot-run')?.sessionId ?? 'past-b'
+  const some = ['a new chat', 'a new chat of a task', 'a past chat of a project', 'a past chat of a task']
+
+  test.each(some)('%s: a picture without words does not keep it from being closed, and the words are there again', async (chat) => {
+    await start(chat)
+    await say('sent')
+    await say('waits')
+    await put('', picture)
+    const id = session()
+    await close()
+    expect(w.pane!.el.textContent).not.toContain('Not saved')
+    expect(copies()).toHaveLength(1)
+    await restart()
+    await pastRow(id)
+    expect(w.pane!.input!.value).toBe('waits')
+    expect(sent()).not.toContain('waits')
+  })
+
+  test.each(some)('%s: a note comes back with its message, and both go out once', async (chat) => {
+    await start(chat)
+    await say('sent')
+    await put('Read this', plan)
+    await put('', { ...plan, path: 'Notes/Other.md', name: 'Other' })
+    const id = session()
+    await close()
+    expect(w.pane!.el.textContent).not.toContain('Not saved')
+    await openRow()
+    expect(w.pane!.el.querySelector('.ai-chat__bottom')?.textContent).toMatch(/Read this\nPlan[^]*Other/)
+    rename('Notes/Plan.md', 'Notes/Renamed.md')
+    await restart()
+    await pastRow(id)
+    expect(w.pane!.input!.value).toBe('Read this')
+    const before = sent().length
+    ACTIONS.send(w, w.pane!)
+    await w.pass(1000)
+    expect(sent().slice(before)).toEqual(['Read this'])
+    const blocks = JSON.stringify(w.processes[w.processes.length - 1].prompts.at(-1))
+    expect(blocks).toContain('Notes/Renamed.md')
+    expect(blocks).toContain('Notes/Other.md')
+    await answer()
+    await openRow()
+    expect(waiting()).toEqual(['Delivery unconfirmed: sent'])
+  })
+
+  test('Send now in the copy sends the note too', async () => {
+    await start('a new chat of a task')
+    await say('sent')
+    await put('Read this', plan)
+    await close()
+    await restart()
+    await openRow()
+    await press(button('Resume conversation'), 'Resume conversation')
+    await openRow()
+    const before = sent().length
+    await press(button('Send now', all('.ai-chat__queued').find((row) => row.textContent?.includes('Read this'))), 'Send now')
+    expect(sent().slice(before)).toEqual(['Read this'])
+    expect(JSON.stringify(w.processes[w.processes.length - 1].prompts.at(-1))).toContain('Notes/Plan.md')
+  })
+
+  test('the note is gone when the message is sent: the AI is told where it was, as for any other message', async () => {
+    await start('a new chat')
+    await say('sent')
+    await put('Read this', plan)
+    await close()
+    notes = notes.filter(({ path }) => path !== plan.path)
+    await restart()
+    await pastRow('new-1')
+    expect(w.pane!.input!.value).toBe('Read this')
+    expect(w.pane!.el.querySelector('.ai-chat__composer, .ai-chat__bottom')?.textContent).toContain('Plan')
+    ACTIONS.send(w, w.pane!)
+    await w.pass(1000)
+    expect(sent().at(-1)).toBe('Read this')
+    expect(JSON.stringify(w.processes[w.processes.length - 1].prompts.at(-1))).toContain('Notes/Plan.md')
+  })
+
+  test('a copy of a version that kept no notes is read as before, also when a note is renamed', async () => {
+    await start('a new chat')
+    await say('sent')
+    await say('waits')
+    await close()
+    const key = 'taskchute-plus.ai-chat-recovery.v1'
+    const before = JSON.stringify(w['storage'].get(key))
+    expect(before).not.toContain('notes')
+    const writes = jest.spyOn(w['storage'], 'set')
+    rename('Notes/Plan.md', 'Notes/Renamed.md')
+    expect(writes.mock.calls.filter(([name]) => name.startsWith(key))).toEqual([])
+    await restart()
+    await pastRow('new-1')
+    expect(w.pane!.input!.value).toBe('waits')
+  })
+})
+
+describe('a chat that was closed before its AI had started', () => {
+  const REQUEST = 'Do the thing'
+  let heal: () => void
+  const redraw = async () => { w.pane!.view['list']?.render(); await w.pass(500) }
+  const rowOf = (text: string) => copies().find((row) => row.textContent?.includes(text))
+  /** Its tab goes, and a row leads back to the words. */
+  async function plain(): Promise<void> {
+    ACTIONS.new(w, w.pane!)
+    await w.pass(500)
+    await say('Plain')
+    await close()
+  }
+  async function task(...written: string[]): Promise<void> {
+    const run = await w.manager!.startRun(note, { mode: 'chat' })
+    await w.pass(500)
+    w.pane!.view.openRun(run.id)
+    await w.pass(500)
+    for (const text of written) await say(text)
+    await close()
+  }
+  /** What each row leads to. */
+  async function words(): Promise<string[]> {
+    const found: string[] = []
+    const count = copies().length
+    for (let i = 0; i < count; i += 1) {
+      await press(copies()[i].querySelector<HTMLElement>('.ai-chat__row-self'), 'the row')
+      found.push(...waiting())
+      await redraw()
+    }
+    return found.sort()
+  }
+  beforeEach(async () => {
+    request = `## Prompt\n${REQUEST}`
+    share()
+    await openRight()
+    const starting = jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementation(() => new Promise(() => undefined))
+    heal = () => starting.mockRestore()
+  })
+
+  const whens: Record<string, () => void | Promise<void>> = {
+    'at once': () => undefined,
+    'once Obsidian was started again': restart,
+    'once the task was renamed': () => rename(TASK, 'Tasks/Renamed.md'),
+    'once the task was renamed and Obsidian was started again': async () => { rename(TASK, 'Tasks/Renamed.md'); await restart() },
+    'once the task went to another project and Obsidian was started again': async () => { project = 'Projects/Other.md'; await restart() },
+  }
+  test.each(Object.keys(whens))('a task and a chat of none: the words of both are there, %s', async (when) => {
+    await task('Keep')
+    await plain()
+    await whens[when]()
+    Object.assign(w.pane!.view['host'], { projects: () => [COURSE, 'Projects/Other.md'].map((path) => ({ path, name: path })), projectName: (path: string) => path })
+    await redraw()
+    expect(await words()).toEqual(['Not sent: Keep', 'Not sent: Plain'])
+    expect(sent()).toEqual([])
+  })
+
+  const others: Record<string, () => () => void> = {
+    'the note at its place has another id': () => { const was = meta; meta = { ...meta, taskId: '00000000-0000-4000-8000-000000000002' }; return () => { meta = was } },
+    'the note with its id is at another place': () => { note.path = 'Tasks/Other.md'; return () => { note.path = TASK } },
+    'the note is gone': () => { notes = []; return () => { notes = [note] } },
+    'two notes have its id': () => { notes.push(noteAt('Tasks/Copy.md')); return () => { notes = [note] } },
+  }
+  test.each(Object.keys(others))('%s when Obsidian is started again: its words are not shown and not lost, and those of other chats are there', async (other) => {
+    await task('Keep')
+    await plain()
+    const undo = others[other]()
+    await restart()
+    expect(await words()).toEqual(['Not sent: Plain'])
+    undo()
+    await restart()
+    expect(await words()).toEqual(['Not sent: Keep', 'Not sent: Plain'])
+    expect(sent()).toEqual([])
+  })
+
+  test('its note is made anew at its place once Obsidian was started again: the words are kept, and are there after the next start', async () => {
+    await task('Keep')
+    await plain()
+    await restart()
+    expect(await words()).toEqual(['Not sent: Keep', 'Not sent: Plain'])
+    notes = [noteAt(TASK)]
+    await redraw()
+    expect(await words()).toEqual(['Not sent: Plain'])
+    await restart()
+    expect(await words()).toEqual(['Not sent: Keep', 'Not sent: Plain'])
+    expect(sent()).toEqual([])
+  })
+
+  test('nothing was written in the task: the other chat is there all the same, also after its note was deleted', async () => {
+    await task()
+    await plain()
+    notes = []
+    await redraw()
+    expect(await words()).toEqual(['Not sent: Plain'])
+    await restart()
+    expect(await words()).toEqual(['Not sent: Plain'])
+  })
+
+  test('its message goes out once when it is sent after Obsidian was started again, without the request of the task', async () => {
+    await task('Keep')
+    await restart()
+    heal()
+    await press(rowOf('Not sent')?.querySelector<HTMLElement>('.ai-chat__row-self'), 'the row')
+    await press(button('Send now'), 'Send now')
+    await press(button('Send', w.confirm), 'the confirmation')
+    await w.pass(1000)
+    expect(sent()).toEqual(['Keep'])
+    await answer()
+    expect(copies()).toEqual([])
+    await restart()
+    expect(copies()).toEqual([])
+    expect(sent()).toEqual(['Keep'])
+  })
+})
+
+describe.each(Object.keys(chats).filter((chat) => !chats[chat].ofBot && !chat.endsWith('only a goal')))('%s is stopped with ■ of the task while something waits', (chat) => {
+  async function stopped(): Promise<string[]> {
+    await start(chat)
+    await say('sent')
+    await say('waits')
+    w.manager!.stopRun(live()!.id)
+    await w.pass(500)
+    return sent()
+  }
+
+  test('Obsidian is started again: the words are there, and nothing was sent', async () => {
+    const before = await stopped()
+    await restart()
+    // Its tab is there again.
+    expect(seen()).toEqual({ rows: [], written: 'waits' })
+    expect(copies()).toHaveLength(1)
+    await openRow()
+    expect(waiting()).toEqual(['Delivery unconfirmed: sent'])
+    expect(sent()).toEqual(before)
+  })
+
+  test('it is gone on with in its tab: what waited goes out once, and nothing of it comes back', async () => {
+    const before = await stopped()
+    await say('more')
+    await answer()
+    await press(button('Send now', all('.ai-chat__queued').find((row) => row.textContent?.includes('waits'))), 'Send now')
+    await answer()
+    expect(sent()).toEqual([...before, 'more', 'waits'])
+    await restart()
+    expect(seen()).toEqual({ rows: [], written: '' })
+    await close()
+    await restart()
+    expect(seen()).toEqual({ rows: [], written: '' })
+    expect(sent()).toEqual([...before, 'more', 'waits'])
+  })
+
+  test('Obsidian is started again while another message is being answered: what waited is there once', async () => {
+    const before = await stopped()
+    await say('more')
+    await restart()
+    // In the chat itself, or in its copy.
+    const there = w.pane!.el.querySelector('.ai-chat__chat')!.textContent + JSON.stringify(w['storage'].get('taskchute-plus.ai-chat-recovery.v1'))
+    expect(there.split('waits')).toHaveLength(2)
+    expect(sent()).toEqual([...before, 'more'])
+  })
+
+  test('its tab is closed, and Obsidian is started again: the words are in its box, and go out once', async () => {
+    const before = await stopped()
+    const id = w.manager!.getChatThreads()!.list().find(({ sessionId }) => sessionId.startsWith('new'))?.sessionId
+    await close()
+    await pastRow(id ?? (chat.endsWith('in a terminal') ? 'past-a' : 'past-b'))
+    expect(seen()).toEqual({ rows: ['Not sent: waits'], written: '' })
+    await close()
+    await restart()
+    await pastRow(id ?? (chat.endsWith('in a terminal') ? 'past-a' : 'past-b'))
+    expect(seen()).toEqual({ rows: [], written: 'waits' })
+    ACTIONS.send(w, w.pane!)
+    await w.pass(1000)
+    await answer()
+    expect(sent()).toEqual([...before, 'waits'])
+    await restart()
+    expect(seen()).toEqual({ rows: [], written: '' })
   })
 })

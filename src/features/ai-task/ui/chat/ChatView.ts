@@ -118,6 +118,10 @@ function personalRows(item: Recovery): readonly Row[] {
     ? item.rows.filter(row => row.taskPrompt === false)
     : item.rows
 }
+function withNotes({ text, notes = [] }: Row): string {
+  return [text, ...notes.map(({ name }) => name)].filter(Boolean).join('\n')
+}
+
 type ResendChoice = { cancel(): void; warning?: string; send?: () => Promise<void>; confirmDuplicate?: () => Promise<void> }
 function plainFirst(item: Recovery): boolean {
   const { owner } = item
@@ -170,7 +174,7 @@ interface ClosePort {
   prepareChatRecoveryResend?(runId: string, revision: number, id: string, attempt: number): ResendChoice | undefined
   discardChatRecovery(runId: string, revision: number): boolean
   removeUnconfirmed?(runId: string, id: string): boolean
-  unsentOf?(host: AiTaskHost, sessionId: string): { text: string; remove(): boolean } | undefined
+  unsentOf?(host: AiTaskHost, sessionId: string): (ChatDraft & { remove(): boolean }) | undefined
 }
 function sameOwner(a: Owner, b: Owner): boolean {
   return a.runId === b.runId && a.tabId === b.tabId && a.surface === b.surface && a.host === b.host &&
@@ -563,7 +567,7 @@ export class ChatView extends ItemView {
     const manager = this.manager
     // A chat that began in this tab is put down once its AI has named it.
     const thread = manager?.getChatThreads()?.find(tab.host, tab.sessionId)
-    if (thread && tab.origin && !('id' in tab.origin) && !thread.goal && thread.project === tab.origin.project &&
+    if (thread && tab.origin && !('id' in tab.origin) && thread.goal === tab.origin.goal && thread.project === tab.origin.project &&
         thread.task === tab.origin.task && thread.bot === tab.origin.bot) tab.origin = thread
     if (!manager?.draftGrant || !this.surface || !record.sessionId || this.currentDraftTab() !== tab ||
         manager.getRun(record.id) !== record || tab.record !== record || tab.runId !== record.id ||
@@ -1804,7 +1808,7 @@ export class ChatView extends ItemView {
             for (const row of personalRows(value)) {
               const line = body.createDiv({ cls: 'ai-chat__queued' })
               line.createSpan({ cls: 'ai-chat__queued-label', text: row.evidence === 'unknown' ? t('aiChat.unsent.unconfirmed', 'Delivery unconfirmed') : t('aiChat.held', 'Not sent') })
-              line.createSpan({ cls: 'ai-chat__queued-text', text: row.text })
+              line.createSpan({ cls: 'ai-chat__queued-text', text: withNotes(row) })
               const send = textButton(line, t('aiChat.sendNow', 'Send now'), () => void this.sendFirst(tab, value, row, send))
               const task = owner.taskPath !== undefined || owner.taskId !== undefined
               send.disabled = reserved || !surface.prepareFirst || !!owner.sessionId ||
@@ -2319,7 +2323,7 @@ export class ChatView extends ItemView {
         const unknown = message.evidence === 'unknown'
         const row = body.createDiv({ cls: 'ai-chat__queued' })
         row.createSpan({ cls: 'ai-chat__queued-label', text: unknown ? t('aiChat.unsent.unconfirmed', 'Delivery unconfirmed') : t('aiChat.held', 'Not sent') })
-        row.createSpan({ cls: 'ai-chat__queued-text', text: message.text })
+        row.createSpan({ cls: 'ai-chat__queued-text', text: withNotes(message) })
         const send = textButton(row, unknown ? t('aiChat.unsent.resend', 'Resend') : t('aiChat.sendNow', 'Send now'), () => {
           if (send.disabled || !this.chatEl.contains(send) || !this.contentEl.hasClass('is-chat')) return
           send.disabled = true
@@ -2898,7 +2902,7 @@ export class ChatView extends ItemView {
         let draft = own
         if (unsent) {
           const id = this.rememberedId(tab)
-          draft = joinDrafts([{ text: unsent.text, attachments: [] }, own])
+          draft = joinDrafts([unsent, own])
           this.keepDraftOf(tab, { id, text: draft?.text ?? '' })
           // What cannot be moved stays in the copy alone, or it could be sent from both.
           if (this.draftSaveFailed || !unsent.remove()) {

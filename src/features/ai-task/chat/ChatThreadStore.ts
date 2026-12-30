@@ -114,12 +114,8 @@ export class ChatThreadStore {
   /** A note, or a folder of notes, was renamed or moved. */
   rename(oldPath: string, path: string): void {
     let changed = false
-    for (const [key, thread] of this.threads) {
-      const next = { ...thread }
-      if (!moveOrigin(next, oldPath, path)) continue
-      this.threads.set(key, next)
-      changed = true
-    }
+    // In place: what is kept of a chat elsewhere is found by this very object.
+    for (const thread of this.threads.values()) if (moveOrigin(thread, oldPath, path)) changed = true
     if (changed) this.save()
   }
 

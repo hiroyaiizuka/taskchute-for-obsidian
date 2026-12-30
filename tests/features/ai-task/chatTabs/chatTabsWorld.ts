@@ -291,8 +291,8 @@ export class World {
     this.panes.pop()?.close()
   }
 
-  /** Obsidian loads its window again: nothing of the old one goes on, the broker does. */
-  reload(): void {
+  /** Obsidian loads its window again: nothing of the old one goes on, the broker does. `isOpen`: it stays open, and only the plugin is loaded again. */
+  reload(isOpen = false): void {
     this.manager?.prepareForRendererReload()
     const were = this.panes.map(({ isMiddle }) => isMiddle)
     while (this.panes.length > 0) this.closePane()
@@ -301,6 +301,8 @@ export class World {
     this.waits.length = 0
     this.leaving.length = 0
     document.body.empty()
+    // What the plugin holds in memory for as long as Obsidian is open.
+    if (!isOpen) Object.assign(AiTaskManager, { cardOwners: new WeakMap(), copiedNow: new Set() })
     this.app = this.newApp()
     // AI that is off stays off.
     if (this.manager) this.manager = this.newManager()

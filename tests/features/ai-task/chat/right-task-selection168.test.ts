@@ -254,7 +254,7 @@ async function exercise(stage:Stage) {
   available=stage!=='late file'
   indexed=stage!=='late metadata'
   if(stage==='recreated'||stage==='before reload')file=makeFile()
-  w.reload()
+  w.reload(stage === 'before reload')
   await wait()
   const manager=w.manager!
   const unchanged=()=>{

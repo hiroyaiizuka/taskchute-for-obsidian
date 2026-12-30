@@ -161,7 +161,8 @@ test('card loses permission on task replacement cancellation or screen departure
     expect(x.sent).toEqual([])
     expect(x.launches).toBe(1)
     expect(x.store.readBeforeFirst()![0].revision).toBe(1)
-    if(cause==='replaced')expect(list()).toBeUndefined()
+    // It alone is left out: the copies of other chats are still offered.
+    if(cause==='replaced')expect(list()).toEqual([])
   }
 })
 

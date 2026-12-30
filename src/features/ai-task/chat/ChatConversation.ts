@@ -110,6 +110,7 @@ type RestoredRow = {
   text: string
   evidence: Exclude<Delivery['evidence'], 'received'>
   hasImage?: boolean
+  notes?: readonly ChatAttachment[]
 }
 type Prepared = { prompt: ContentBlock[]; instructions?: string; check(): boolean; uncertain: boolean; restored?: Entry }
 type Resend = { cancel: () => void; warning?: string; confirmDuplicate?: () => Promise<void>; send?: () => Promise<void> }
@@ -392,8 +393,8 @@ export class ChatConversation {
   }
 
   private prepareSavedRow(row: RestoredRow, owns: () => boolean): Resend | undefined {
-    const { id, attempt, text, evidence } = row
-    if (typeof id !== 'string' || !id.trim() || typeof text !== 'string' || !text.trim() ||
+    const { id, attempt, text, evidence, notes = [] } = row
+    if (typeof id !== 'string' || !id.trim() || typeof text !== 'string' || !(text.trim() || notes.length) ||
         !Number.isSafeInteger(attempt) || attempt < 1 || attempt >= Number.MAX_SAFE_INTEGER ||
         !['queued', 'notDelivered', 'authRefused', 'unknown'].includes(evidence)) return
     const valid = () => owns() === true && row.id === id && row.attempt === attempt && row.text === text &&
@@ -401,7 +402,7 @@ export class ChatConversation {
       !(evidence === 'queued' && 'handed' in row && row.handed) &&
       !this.deliveries.some(item => item.id === id)
     const message = Symbol()
-    const draft = { text, attachments: [], [messageKey]: message }
+    const draft = { text, attachments: notes, [messageKey]: message }
     const view: Delivery = Object.freeze({
       message, id, attempt, text, images: 0, handed: evidence === 'unknown',
       evidence: evidence === 'queued' ? 'notDelivered' : evidence, intent: 'closed',

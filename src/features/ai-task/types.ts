@@ -6,6 +6,7 @@
  */
 
 import type { ChatDraft } from './chat/ChatConversation'
+import type { ChatAttachment } from './chat/ChatTranscript'
 import type { ChatOrigin } from './chat/ChatThreadStore'
 
 /**
@@ -332,6 +333,8 @@ export interface Row {
   /** Only set on a device-local task row when its source is known. */
   taskPrompt?: boolean
   hasImage?: boolean
+  /** What else was attached: where it is, not what is in it. */
+  notes?: readonly Extract<ChatAttachment, { kind: 'note' }>[]
   id: string
   attempt: number
   text: string

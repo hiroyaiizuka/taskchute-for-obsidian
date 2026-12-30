@@ -263,3 +263,35 @@ test('a reply that is under the line of another message is not taken for the ans
   await close(w)
   expect(x.learned).toEqual(['User: zero\n\nAI: to zero'])
 })
+
+/** As index.ts when the plugin was updated, or turned off and on: the manager stays, with the parts of the new one. */
+function update(x: ReturnType<typeof world>, w: W): void {
+  const deps: W['manager']['deps'] = { ...w.manager['deps'], chatThreads: new ChatThreadStore(x.device.storage()) }
+  deps.recordChat = (chat, thread) => new ChatLearner(chat, thread, async (_t, talk) => { x.learned.push(talk); return true },
+    (t, count) => deps.chatThreads?.learned(t.host, t.sessionId, count))
+  w.manager.rebindRuntimeDependencies(deps)
+}
+
+test('the plugin was turned off and on with a chat open: its turns are learned once, and this and a new chat are still there afterwards', async () => {
+  const x = world()
+  const w = x.open()
+  await start(w)
+  await turn(w, 'ONE', 'first')
+  update(x, w)
+  await turn(w, 'TWO', 'second')
+  await close(w)
+  w.manager.getChatThreads()!.keep({ id: 'other', host, sessionId: 'other', name: 'Another chat', project })
+  expect(new ChatThreadStore(x.device.storage()).list().map(({ sessionId, learned }) => ({ sessionId, learned })))
+    .toEqual(expect.arrayContaining([expect.objectContaining({ sessionId: 's', learned: 2 }), expect.objectContaining({ sessionId: 'other' })]))
+
+  // Opened again after Obsidian was started again, and closed: nothing of it is new.
+  w.manager.prepareForRendererReload()
+  await tick()
+  const next = x.open()
+  await tick()
+  await resume(next)
+  await close(next)
+  const talks = x.learned.join('\n')
+  expect(talks.split('first')).toHaveLength(2)
+  expect(talks.split('second')).toHaveLength(2)
+})

@@ -633,10 +633,12 @@ function validEntry(entry: unknown): entry is LocalEntry {
       Object.values(entry.place).some(v => typeof v !== 'string'))) return false
   const {owner, rows} = entry
   return validOwner(owner) && Array.isArray(rows) && rows.every((r: unknown) =>
-    exact(r, ['id','text','attempt','evidence','intent','hasImage','taskPrompt']) &&
+    exact(r, ['id','text','attempt','evidence','intent','hasImage','taskPrompt','notes']) &&
     (r.taskPrompt === undefined || (!!owner.taskPath && typeof r.taskPrompt === 'boolean')) &&
     (r.hasImage === undefined || typeof r.hasImage === 'boolean') &&
-    present(r.id) && positive(r.attempt) && present(r.text) &&
+    (r.notes === undefined || (Array.isArray(r.notes) && r.notes.length > 0 && r.notes.every((n: unknown) => exact(n, ['kind','path','name','folder']) &&
+      n.kind === 'note' && present(n.path) && typeof n.name === 'string' && (n.folder === undefined || n.folder === true)))) &&
+    present(r.id) && positive(r.attempt) && (present(r.text) || (r.text === '' && (r.hasImage === true || !!r.notes))) &&
     ['queued','unknown','notDelivered','authRefused'].some(v => v === r.evidence) &&
     ['closed','stopped','cancelled','unverified'].some(v => v === r.intent)) &&
     new Set(rows.map((r: {id:string}) => r.id)).size === rows.length
@@ -711,6 +713,17 @@ export class AiRunSessionStateStore {
     } catch {
       return 'unsaved'
     }
+  }
+
+  /** A note was renamed: what is kept of its chats goes with it. */
+  moveCopies(move: <T extends Recovery | BeforeFirst>(copy: T) => T): void {
+    const closed = this.readClosed() ?? []
+    const first = this.readBeforeFirst() ?? []
+    const next = closed.map(e => 'owner' in e ? move(e) : e)
+    try {
+      if (JSON.stringify(next) !== JSON.stringify(closed)) this.storage.saveLocalStorage(RECOVERY_KEY, next)
+    } catch { /* It is not found until the note is back. */ }
+    if (JSON.stringify(first.map(move)) !== JSON.stringify(first)) this.writeInitial(first, first.map(move))
   }
 
   private validInitial(raw: unknown): raw is BeforeFirst[] {

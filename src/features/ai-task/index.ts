@@ -413,7 +413,7 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
           const room = thread()?.bot
           if (room !== undefined) bots.writeNotes(room, blockId, code)
         })
-      const learner = new ChatLearner(conversation, thread, learn, ({ host, sessionId }, count) => chatThreads.learned(host, sessionId, count))
+      const learner = new ChatLearner(conversation, thread, learn, ({ host, sessionId }, count) => deps.chatThreads?.learned(host, sessionId, count))
       return {
         look: () => {
           recorder?.look()

@@ -407,8 +407,8 @@ test('late task metadata allows only a fresh selection on the original card afte
   }
 })
 
-test('late task identity cannot come from a replacement, copied id, changed project or host',async()=>{
-  for (const change of ['replacement','duplicate','project','host','cwd']) {
+test('late task identity cannot come from a replacement, copied id or changed host',async()=>{
+  for (const change of ['replacement','duplicate','host','cwd']) {
     const {x,person}=await taskPair()
     const store=x.manager['deps'].sessionState!
     const [item]=store.readClosed!()!
@@ -417,7 +417,6 @@ test('late task identity cannot come from a replacement, copied id, changed proj
     const z=x.open(true)
     if (change==='replacement') x.copy()
     if (change==='duplicate') x.duplicate()
-    if (change==='project') x.project('Other.md')
     if (change==='host') x.device.frontmatter.set(path,{ai_task:true,taskId:TASK_ID,ai_task_host:'codex'})
     if (change==='cwd') x.device.frontmatter.set(path,{ai_task:true,taskId:TASK_ID,ai_task_cwd:'/other'})
     x.ready(true)
@@ -429,6 +428,18 @@ test('late task identity cannot come from a replacement, copied id, changed proj
     expect(z.peer.prompts).toHaveLength(0)
     z.manager.prepareForRendererReload()
   }
+})
+
+test('what was kept of a chat is still there when its task went to another project, as of the project it was started in',async()=>{
+  const {x}=await taskPair()
+  const [item]=x.manager['deps'].sessionState!.readClosed!()!
+  x.ready(false)
+  const z=x.open(true)
+  x.project('Other.md')
+  x.ready(true)
+  expect(z.manager.chatRecovery(x.run.id)).toEqual(item)
+  expect(z.peer.prompts).toHaveLength(0)
+  z.manager.prepareForRendererReload()
 })
 
 test('late task rechecks the original file after selection and before reservation',async()=>{
