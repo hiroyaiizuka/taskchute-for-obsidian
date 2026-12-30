@@ -337,6 +337,37 @@ test.each(['held Enter', 'double click', 'another click'])('%s cannot post to a 
   }
 })
 
+test('holding Enter on Add cannot confirm a recreated note', async () => {
+  const { original, other, host, input, type, write, recreate, destroy } = openRenamableProject()
+  try {
+    type('Draft')
+    await tick()
+    await recreate({ update: false })
+    const add = host.root.querySelector<HTMLButtonElement>('.taskchute-comment-composer__add')!
+    add.focus()
+    const press = async (repeat: boolean) => {
+      expect(document.activeElement).toBe(add)
+      const key = new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true })
+      // jsdom does not perform the button's default action for Enter.
+      if (add.dispatchEvent(key)) add.click()
+      await tick()
+    }
+    await press(false)
+    expect(host.root.textContent).toContain('Current')
+    expect(write).not.toHaveBeenCalled()
+    await press(true)
+    expect(postsOf(other.body)).toEqual(['Current'])
+    expect(input().value).toBe('Draft')
+    expect(write).not.toHaveBeenCalled()
+    await press(false)
+    expect(postsOf(other.body)).toEqual(['Current', 'Draft'])
+    expect(postsOf(original.body)).toEqual(['Earlier'])
+    expect(write).toHaveBeenCalledTimes(1)
+  } finally {
+    destroy()
+  }
+})
+
 test('a stale list cannot delete the same post from a recreated note', async () => {
   const { original, other, host, write, recreate, destroy } = openRenamableProject()
   try {

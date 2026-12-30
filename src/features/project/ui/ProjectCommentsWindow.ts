@@ -233,7 +233,7 @@ export class ProjectCommentsWindow {
       onSubmit: (text) => void submit(text),
     })
     // A held key or the second click of a double click is not a new confirmation.
-    input.addEventListener('keydown', event => {
+    row.addEventListener('keydown', event => {
       if (draft.confirmRecipient && event.key === 'Enter' && event.repeat) {
         event.preventDefault()
         event.stopImmediatePropagation()
