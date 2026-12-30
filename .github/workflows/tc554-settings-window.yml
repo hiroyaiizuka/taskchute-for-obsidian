@@ -1,0 +1,59 @@
+name: TC554 settings popout window comparison
+
+on:
+  push:
+    branches:
+      - verify/tc554-settings-window
+
+permissions:
+  contents: read
+
+# Single source of truth for the #554 candidate commit and expected merged tree
+# (git merge-tree --write-tree 1b114c9e1b634e21824b07e332ebf7ee8a02f8b7 $CANDIDATE_554_SHA).
+env:
+  CANDIDATE_554_SHA: 0f080324a9488ae0783b79dc82ebf66e782fcb7b
+  MERGED_554_TREE: ca87496b433e82f33047dc62f797eb9a724b3c4d
+
+jobs:
+  settings-window:
+    name: Linux (ubuntu-24.04) — settings popout window comparison (3 editions)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Compare settings popout open/close, manual UI save and reload across 3 editions
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 update -qq >/dev/null
+          sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 install -y -qq \
+            xvfb xauth fonts-noto-cjk libnss3 libnspr4 libasound2t64 >/dev/null
+          home="$(mktemp -d)"
+          env -i \
+            PATH="$PATH" \
+            HOME="$home" \
+            USERPROFILE="$home" \
+            LANG=C.UTF-8 \
+            SHELL=/bin/bash \
+            CI=true \
+            CANDIDATE_554_SHA="$CANDIDATE_554_SHA" \
+            MERGED_554_TREE="$MERGED_554_TREE" \
+            JOB_KIND=settings-window \
+            nice -n 15 bash .github/tc554-device-checks.sh
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tc554-settings-window-evidence
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 7

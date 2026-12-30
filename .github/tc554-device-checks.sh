@@ -70,7 +70,14 @@ stream_scrub_to() {
 set_stage() {
   stage="$1"
   if [ -s "$diag_log" ]; then
-    scrub_home_paths "$diag_log" "$evidence/diagnostics.txt" >/dev/null 2>&1 || true
+    if [ "${JOB_KIND:-}" = "settings-window" ]; then
+      node "$(to_native_path "$root/.github/tc554-settings-window-judge.cjs")" redact-file \
+        "$(to_native_path "$diag_log")" \
+        "$(to_native_path "$evidence/diagnostics.txt")" \
+        "$work_home" "$root" >/dev/null 2>&1 || true
+    else
+      scrub_home_paths "$diag_log" "$evidence/diagnostics.txt" >/dev/null 2>&1 || true
+    fi
   fi
 }
 
@@ -83,7 +90,14 @@ finalize() {
   if [ -f "$diag_log" ]; then
     # Never fall back to raw `cp`: raw HOME paths must not enter execution logs
     # (Playwright JSON and HTML reports retain the runner's temporary folder path).
-    scrub_home_paths "$diag_log" "$evidence/diagnostics.txt" || true
+    if [ "${JOB_KIND:-}" = "settings-window" ]; then
+      node "$(to_native_path "$root/.github/tc554-settings-window-judge.cjs")" redact-file \
+        "$(to_native_path "$diag_log")" \
+        "$(to_native_path "$evidence/diagnostics.txt")" \
+        "$work_home" "$root" || true
+    else
+      scrub_home_paths "$diag_log" "$evidence/diagnostics.txt" || true
+    fi
   fi
   if [ "$code" -ne 0 ]; then
     echo "Stopped at stage=$stage (exit=$code)" | tee -a "$evidence/result.txt"
@@ -128,8 +142,13 @@ if (leaked.length > 0) {
 }
 '
 
-test -n "${PRODUCT_SHA:-}"
 test -n "${JOB_KIND:-}"
+if [ "$JOB_KIND" = "settings-window" ]; then
+  test -n "${CANDIDATE_554_SHA:-}"
+  test -n "${MERGED_554_TREE:-}"
+else
+  test -n "${PRODUCT_SHA:-}"
+fi
 BASELINE_SHA="caf848451766a9d91842177575084542eb160657"
 
 verify_sha256() {
@@ -155,7 +174,7 @@ mkdir -p "$e2e_cache"
 export TASKCHUTE_E2E_CACHE="$(to_native_path "$e2e_cache")"
 
 case "$JOB_KIND" in
-  linux|linux-baseline)
+  linux|linux-baseline|settings-window)
     appimage="$work_home/Obsidian-${OBSIDIAN_VERSION}.AppImage"
     curl -fsSL --retry 3 \
       "https://github.com/obsidianmd/obsidian-releases/releases/download/v${OBSIDIAN_VERSION}/Obsidian-${OBSIDIAN_VERSION}.AppImage" \
@@ -505,6 +524,234 @@ case "$JOB_KIND" in
     run_suite "windows-startup" "$work_home/product" "$PRODUCT_SHA" 6 1 "strict" "0" "specs/app/load-plugin.spec.ts"
     # Gate 2 on Windows: operations 1, 2, 3 and 8.
     run_suite "windows-ops-1-2-3-8" "$work_home/product" "$PRODUCT_SHA" 12 4 "strict" "0" "${CROSS_OS_SPECS[@]}"
+    ;;
+
+  settings-window)
+    BASELINE_320_SHA="1b114c9e1b634e21824b07e332ebf7ee8a02f8b7"
+    BASELINE_320_TREE="58fe09e08ead45cc93e00812e0dd8c866ac160ac"
+    LEGACY_PATCH_COMMIT="039256cb38e8ae80a0cfc3be87886be7906040a5"
+    LEGACY_BASE_SHA="f3b365c07a130fd19ab37838dc692a41363eba6b"
+    LEGACY_PR_SHA="1dbdcb79398418a4c61d3e792f7b4d68d9c79394"
+    LEGACY_INTER_TREE="abd4f0351fa7b0d805c20ec8b5b7522158dacff0"
+    LEGACY_PRODUCT_TREE="e56384ad1df6d8ffceab7fdd2e9a70c26c1979ee"
+
+    git_dir_mixed="$(to_mixed_path "$root/.git")"
+    judge_script="$root/.github/tc554-settings-window-judge.cjs"
+    observer_script="$root/.github/tc554-settings-observer.cjs"
+
+    stream_redact_to() {
+      node "$judge_script" stream-redact "$1" "$work_home" "$root"
+    }
+
+    prepare_settings_tree() {
+      local edition="$1"
+      local expected_tree="$2"
+      local dest_dir="$3"
+      local reuse_from="${4:-}"
+      local idx_file="$work_home/sw-index-$edition"
+      local actual_tree=""
+
+      set_stage "assemble-$edition"
+      rm -rf "$idx_file" "$dest_dir"
+      mkdir -p "$dest_dir"
+
+      if [ "$edition" = "baseline" ]; then
+        test "$(git --git-dir="$git_dir_mixed" rev-parse --verify "${BASELINE_320_SHA}^{commit}")" = "$BASELINE_320_SHA"
+        GIT_INDEX_FILE="$idx_file" git -c core.autocrlf=false -c core.filemode=false --git-dir="$git_dir_mixed" read-tree "$BASELINE_320_SHA"
+      elif [ "$edition" = "merged" ]; then
+        test "$(git --git-dir="$git_dir_mixed" rev-parse --verify "${CANDIDATE_554_SHA}^{commit}")" = "$CANDIDATE_554_SHA"
+        local merged_tree
+        merged_tree="$(git --git-dir="$git_dir_mixed" merge-tree --write-tree "$BASELINE_320_SHA" "$CANDIDATE_554_SHA")"
+        GIT_INDEX_FILE="$idx_file" git -c core.autocrlf=false -c core.filemode=false --git-dir="$git_dir_mixed" read-tree "$merged_tree"
+      elif [ "$edition" = "legacy" ]; then
+        test "$(git --git-dir="$git_dir_mixed" rev-parse --verify "${LEGACY_PATCH_COMMIT}^{commit}")" = "$LEGACY_PATCH_COMMIT"
+        local inter_tree
+        inter_tree="$(git --git-dir="$git_dir_mixed" merge-tree --write-tree "$LEGACY_BASE_SHA" "$LEGACY_PR_SHA")"
+        test "$inter_tree" = "$LEGACY_INTER_TREE"
+        GIT_INDEX_FILE="$idx_file" git -c core.autocrlf=false -c core.filemode=false --git-dir="$git_dir_mixed" read-tree "$inter_tree"
+        git --git-dir="$git_dir_mixed" show "${LEGACY_PATCH_COMMIT}:.github/tc266-e5055-product.patch" | \
+          GIT_INDEX_FILE="$idx_file" git -c core.autocrlf=false -c core.filemode=false --git-dir="$git_dir_mixed" apply --cached --unidiff-zero
+      else
+        echo "Unknown edition: $edition"
+        exit 1
+      fi
+
+      actual_tree="$(GIT_INDEX_FILE="$idx_file" git -c core.autocrlf=false -c core.filemode=false --git-dir="$git_dir_mixed" write-tree)"
+      printf '%sExpectedTree=%s\n%sActualTree=%s\n' "$edition" "$expected_tree" "$edition" "$actual_tree" | tee -a "$evidence/versions.txt"
+      test "$actual_tree" = "$expected_tree"
+
+      GIT_INDEX_FILE="$idx_file" git -c core.autocrlf=false -c core.filemode=false --git-dir="$git_dir_mixed" checkout-index --all --prefix="${dest_dir}/"
+      GIT_INDEX_FILE="$idx_file" git -c core.autocrlf=false -c core.filemode=false --git-dir="$git_dir_mixed" --work-tree="$dest_dir" diff --quiet --exit-code "$actual_tree"
+
+      mkdir -p "$dest_dir/.github" "$dest_dir/tests/e2e/specs/settings"
+      cp "$judge_script" "$dest_dir/.github/tc554-settings-window-judge.cjs"
+      cp "$observer_script" "$dest_dir/.github/tc554-settings-observer.cjs"
+      cp "$root/tests/e2e/specs/settings/settings-window-isolation.spec.ts" "$dest_dir/tests/e2e/specs/settings/settings-window-isolation.spec.ts"
+
+      # Apply the exact 5 launcher adaptations from stage1 (`launchOnce`, `--use-mock-keychain`, `beforeRestore`, single initial reload).
+      node - "$dest_dir/tests/e2e/obsidian/launch.ts" <<'NODE'
+const fs = require("node:fs");
+const target = process.argv[2];
+let src = fs.readFileSync(target, "utf8");
+const replacements = [
+  [/return launch\(options\)$/m, "return launchOnce(options)"],
+  [/await launch\(options, directories\)/, "await launchOnce(options, directories)"],
+  [/return process\.platform === "darwin" \? \["--use-mock-keychain"\] : \[\]/, 'return ["--use-mock-keychain"]'],
+  [
+    /if \(!opened\) seedVaultFiles\(vaultDir, options\.seedVault \?\? \{\}\)/,
+    "$&\n  if (opened) (options as { beforeRestore?: (vaultDir: string) => void }).beforeRestore?.(vaultDir)",
+  ],
+  [/    await page\.reload\(\)/, "    if (!opened) await page.reload()"],
+];
+for (const [pattern, replacement] of replacements) {
+  const next = src.replace(pattern, replacement);
+  if (next === src) {
+    console.error("Launcher patch pattern did not match:", String(pattern));
+    process.exit(1);
+  }
+  src = next;
+}
+fs.writeFileSync(target, src);
+NODE
+
+      GIT_INDEX_FILE="$idx_file" git -c core.autocrlf=false -c core.filemode=false --git-dir="$git_dir_mixed" --work-tree="$dest_dir" diff --quiet --exit-code "$actual_tree" -- \
+        src main.ts styles.css manifest.json package.json package-lock.json esbuild.config.mjs tsconfig.json
+      rm -f "$idx_file"
+
+      set_stage "build-$edition"
+      (
+        cd "$dest_dir"
+        if [ -n "$reuse_from" ] && cmp -s "$reuse_from/package-lock.json" "$dest_dir/package-lock.json"; then
+          cp -al "$reuse_from/node_modules" "$dest_dir/node_modules" 2>/dev/null || cp -R "$reuse_from/node_modules" "$dest_dir/node_modules"
+        else
+          npm ci --ignore-scripts --no-audit --no-fund >"$work_home/npm-ci-$edition.log"
+        fi
+        npm run build >"$work_home/build-$edition.log"
+        node -e '
+          const crypto = require("node:crypto"), fs = require("node:fs");
+          for (const f of ["main.js", "manifest.json", "styles.css"]) {
+            const h = crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex");
+            console.log(h + "  " + f);
+          }
+        ' >"$evidence/build-$edition.txt"
+        ./node_modules/.bin/tsc -p tests/e2e/tsconfig.json --noEmit 2>&1 | stream_redact_to "$evidence/typecheck-$edition.txt"
+      )
+      printf '%s\n' "$actual_tree" >"$work_home/actual-tree-$edition.txt"
+    }
+
+    run_settings_edition() {
+      local edition="$1"
+      local checkout_dir="$2"
+      local expected_tests="$3"
+      local raw_list="$work_home/raw-list-$edition.txt"
+      local raw_json="$work_home/raw-pw-$edition.json"
+      local records_file="$evidence/records-$edition.jsonl"
+
+      set_stage "list-$edition"
+      (
+        cd "$checkout_dir"
+        TC554_SETTINGS_EDITION="$edition" TASKCHUTE_E2E_SKIP_BUILD=1 \
+          npm run test:e2e -- specs/settings/settings-window-isolation.spec.ts --workers=1 --retries=0 --list >"$raw_list"
+      )
+      node "$judge_script" redact-file "$raw_list" "$evidence/list-$edition.txt" "$work_home" "$root"
+      if ! grep -Fq "Total: ${expected_tests} tests in 1 file" "$evidence/list-$edition.txt"; then
+        echo "Unexpected test count for $edition (expected ${expected_tests} tests in 1 file)" | tee -a "$evidence/result.txt"
+        cat "$evidence/list-$edition.txt" | tee -a "$evidence/result.txt"
+        exit 1
+      fi
+
+      set_stage "exercise-$edition"
+      local pw_exit=0
+      set +e
+      (
+        cd "$checkout_dir"
+        export TASKCHUTE_E2E_SKIP_BUILD=1
+        export TC554_SETTINGS_EDITION="$edition"
+        export TC554_SETTINGS_RECORDS="$records_file"
+        export TC554_JUDGE_PATH="$judge_script"
+        export TC554_OBSERVER_SOURCE="$observer_script"
+        export PLAYWRIGHT_JSON_OUTPUT_NAME="$raw_json"
+        xvfb-run -a -s "-screen 0 1600x1000x24" \
+          npm run test:e2e -- specs/settings/settings-window-isolation.spec.ts --workers=1 --retries=0 --reporter=list,json 2>&1
+      ) | stream_redact_to "$evidence/run-$edition.txt"
+      pw_exit="${PIPESTATUS[0]}"
+      set -e
+      node "$judge_script" redact-file "$raw_json" "$evidence/playwright-$edition.json" "$work_home" "$root"
+      printf '%s\n' "$pw_exit" >"$work_home/pw-exit-$edition.txt"
+      echo "edition=$edition expected=$expected_tests pwExit=$pw_exit" | tee -a "$evidence/result.txt"
+    }
+
+    printf 'verificationCommit=%s\nbaselineCommit=%s\ncandidate554Commit=%s\nlegacyPatchCommit=%s\n' \
+      "$(git --git-dir="$git_dir_mixed" rev-parse HEAD)" \
+      "$BASELINE_320_SHA" \
+      "$CANDIDATE_554_SHA" \
+      "$LEGACY_PATCH_COMMIT" | tee -a "$evidence/versions.txt"
+
+    prepare_settings_tree "baseline" "$BASELINE_320_TREE" "$work_home/sw-baseline"
+    prepare_settings_tree "merged" "$MERGED_554_TREE" "$work_home/sw-merged" "$work_home/sw-baseline"
+    prepare_settings_tree "legacy" "$LEGACY_PRODUCT_TREE" "$work_home/sw-legacy" "$work_home/sw-baseline"
+
+    run_settings_edition "baseline" "$work_home/sw-baseline" 5
+    run_settings_edition "merged" "$work_home/sw-merged" 6
+    run_settings_edition "legacy" "$work_home/sw-legacy" 4
+
+    set_stage "judge-settings-window"
+    node - "$work_home" "$evidence" "$CANDIDATE_554_SHA" "$BASELINE_320_TREE" "$MERGED_554_TREE" "$LEGACY_PRODUCT_TREE" <<'NODE'
+const fs = require("node:fs");
+const path = require("node:path");
+const [workHome, evidence, candidateSha, baseTree, mergedTree, legacyTree] = process.argv.slice(2);
+const readTrim = (p) => (fs.existsSync(p) ? fs.readFileSync(p, "utf8").trim() : "");
+const cfg = {
+  candidateSha,
+  redactPaths: [workHome, process.cwd()],
+  records: {
+    baseline: path.join(evidence, "records-baseline.jsonl"),
+    merged: path.join(evidence, "records-merged.jsonl"),
+    legacy: path.join(evidence, "records-legacy.jsonl"),
+  },
+  playwrightJson: {
+    baseline: path.join(evidence, "playwright-baseline.json"),
+    merged: path.join(evidence, "playwright-merged.json"),
+    legacy: path.join(evidence, "playwright-legacy.json"),
+  },
+  editions: {
+    baseline: {
+      expectedTree: baseTree,
+      actualTree: readTrim(path.join(workHome, "actual-tree-baseline.txt")),
+      expectedTests: 5,
+      pwExit: Number(readTrim(path.join(workHome, "pw-exit-baseline.txt")) || "1"),
+    },
+    merged: {
+      expectedTree: mergedTree,
+      actualTree: readTrim(path.join(workHome, "actual-tree-merged.txt")),
+      expectedTests: 6,
+      pwExit: Number(readTrim(path.join(workHome, "pw-exit-merged.txt")) || "1"),
+    },
+    legacy: {
+      expectedTree: legacyTree,
+      actualTree: readTrim(path.join(workHome, "actual-tree-legacy.txt")),
+      expectedTests: 4,
+      pwExit: Number(readTrim(path.join(workHome, "pw-exit-legacy.txt")) || "1"),
+    },
+  },
+  outMd: path.join(evidence, "settings-window-summary.md"),
+  outJson: path.join(evidence, "settings-window-summary.json"),
+};
+fs.writeFileSync(path.join(workHome, "judge-config.json"), JSON.stringify(cfg, null, 2));
+NODE
+
+    set +e
+    node "$judge_script" judge "$work_home/judge-config.json"
+    judge_exit=$?
+    set -e
+    test -s "$evidence/settings-window-summary.md"
+    test -s "$evidence/settings-window-summary.json"
+
+    set_stage "verify-redacted"
+    node "$judge_script" verify-redacted "$evidence" "$work_home" "$root"
+    if [ "$judge_exit" -ne 0 ]; then
+      exit "$judge_exit"
+    fi
     ;;
 esac
 
