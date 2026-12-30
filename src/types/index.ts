@@ -30,6 +30,8 @@ export interface TaskChuteSettings {
   projectTitlePrefix?: string
   /** How "Projects" opens: TaskChute's own board (default) or a Bases kanban (Obsidian 1.14+). */
   projectBoardView?: 'board' | 'bases'
+  /** LEV-816: project note paths pinned to the top of Command center's project list. */
+  pinnedProjects?: string[]
   /** LEV-420: goals (one note per goal, nested by `parent_goal`). Off by default. */
   goalFeatureEnabled?: boolean
   /** Folder holding the goal notes; can be unset. */
@@ -317,6 +319,8 @@ export interface DuplicatedInstance {
   scheduledTime?: string | null
   /** Per-duplicate reminder override. null explicitly clears inherited reminder_time. */
   reminderTime?: string | null
+  /** When each of these was last changed here (epoch ms). The newer one wins on merge, as for an original's slot. */
+  changedAt?: { slotKey?: number; scheduledTime?: number; reminderTime?: number }
   /** Timestamp when the duplicate was removed. If restoredAt > createdMillis, duplicate is removed. */
   restoredAt?: number
 }
@@ -403,7 +407,18 @@ export type PathManagerLike = Pick<
   | "validatePath"
 > & {
   getRecipeFolderPath?: () => string
+  getChosenProjectFolderPath?: () => string | null
   getGroupFolderPath?: PathService["getGroupFolderPath"]
+  peekGroupFolderPath?: PathService["peekGroupFolderPath"]
+  verifyGroupFolderPath?: PathService["verifyGroupFolderPath"]
+  resolveGroupFolderPath?: PathService["resolveGroupFolderPath"]
+  requireGroupFolderPath?: PathService["requireGroupFolderPath"]
+  chooseFolderName?: PathService["chooseFolderName"]
+  noteFolderNamesSaved?: PathService["noteFolderNamesSaved"]
+  noteFolderNamesSaving?: PathService["noteFolderNamesSaving"]
+  onFolderChosen?: PathService["onFolderChosen"]
+  hasConflictingFolders?: PathService["hasConflictingFolders"]
+  getCandidateFolderPaths?: PathService["getCandidateFolderPaths"]
   // Optional so lightweight test stubs keep compiling; the real PathService
   // implements both and createAiTaskManager checks for them at runtime.
   getAiLogsPath?: () => string
@@ -415,6 +430,8 @@ export type PathManagerLike = Pick<
 export interface DayStateServiceAPI {
   loadDay(date: Date): Promise<DayState>
   saveDay(date: Date, state: DayState): Promise<void>
+  isFolderHeld?: () => boolean
+  requireFolder?: () => Promise<void>
   updateDay?(
     date: Date,
     mutator: (state: DayState) => DayState | void,
@@ -422,6 +439,7 @@ export interface DayStateServiceAPI {
   mergeDayState(date: Date, partial: Partial<DayState>): Promise<void>
   clearCache(): void | Promise<void>
   clearCacheForDate?(dateKey: string): void | Promise<void>
+  isCurrent?(monthKey: string): Promise<boolean>
   getDateFromKey(dateKey: string): Date
   renameTaskPath(oldPath: string, newPath: string): Promise<void>
   consumeLocalStateWrite?(path: string, content?: string, maxRecordedAt?: number): boolean

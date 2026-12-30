@@ -28,7 +28,8 @@
  */
 
 import { advanceCodexModes, codexReplayPrefix, requestCodexRedraw } from './CodexTerminalReplay'
-import { TFile, type EventRef, type Vault } from 'obsidian'
+import { TFile, type App, type EventRef, type Vault } from 'obsidian'
+import { allowPlayWithPastChats } from '../ui/chat/showAiChat'
 import { stableTimeoutSource } from '@/utils/stableTimer'
 import { joinVaultPath } from '@/utils/vaultPath'
 import type {
@@ -60,7 +61,7 @@ import type { AcpSetupItem } from '../acp/acpSetup'
 import { getAcpAgent } from '../acp/acpAgents'
 import { AiAskError, answerOf, type AiAskOptions } from '../chat/askOnce'
 import { runHandle, type ChatConversation, type ChatConversationDeps } from '../chat/ChatConversation'
-import type { ChatItem } from '../chat/ChatTranscript'
+import { PastChats, type PastRecord, type PastSession } from '../chat/PastChats'
 import { moveOrigin, type ChatOrigin, type ChatThread, type PassedNote, type ChatThreadStore } from '../chat/ChatThreadStore'
 import type { ChatRecorder } from '../chat/chatRecorder'
 import { chatName } from '../chat/chatName'
@@ -465,7 +466,7 @@ export type ChatSetupCheck = (
 /** What a conversation is made from; the rest of its deps are the same for all. */
 export type ChatConversationOptions = Pick<
   ChatConversationDeps,
-  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'isOnce' | 'instructions' | 'sessionId' | 'shown' | 'onEvent' | 'onUsed'
+  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'isOnce' | 'instructions' | 'sessionId' | 'shown' | 'recheckShown' | 'onEvent' | 'onUsed'
 >
 
 /**
@@ -524,7 +525,10 @@ interface InitialPick {
 export type AiPreparedRunStartOptions = Omit<
   AiRunStartOptions,
   'mode' | 'allowSkipPermissions'
->
+> & {
+  /** The original timer kept running while Obsidian was closed. */
+  recoveringTimer?: boolean
+}
 
 /**
  * Fully validated, immutable input produced before TaskChute changes a task
@@ -643,6 +647,7 @@ interface InternalRun {
   handle: AiRunProcessHandle | null
   /** The conversation of a chat run; also of one that is over, for reading it. */
   chat?: ChatConversation
+  resumedChat?: boolean
   /** Set alongside handle for terminal runs; carries the write() capability */
   terminalHandle: TerminalRunHandle | null
   /**
@@ -916,6 +921,7 @@ export class AiTaskManager {
   private disposeError: Error | null = null
   /** The past conversation a pane shows. */
   private viewed: ChatConversation | null = null
+  private readonly pastChats = new PastChats(() => this.deps.sessionHistory)
   /** See ask. */
   private readonly asking = new Set<ChatConversation>()
   /** True only after the first broker shutdown attempt was unconfirmed. */
@@ -1072,9 +1078,11 @@ export class AiTaskManager {
   async prepareRun(
     file: TFile,
     options?: Pick<AiRunStartOptions, 'mode' | 'allowSkipPermissions'>,
+    replacing?: AiRunRecord,
   ): Promise<PreparedAiRun> {
     this.throwIfDisposed()
-    this.assertCanStart({ taskPath: file.path, taskId: this.readTaskId(file) })
+    // Only read-only preparation may overlap the exact run ▶ is about to end.
+    this.assertCanStart({ taskPath: file.path, taskId: this.readTaskId(file) }, undefined, replacing)
     return this.prepareRunCore(
       file,
       options?.mode,
@@ -1293,8 +1301,10 @@ export class AiTaskManager {
   private assertCanStart(
     owner: TaskRunOwner,
     reservation?: AiTaskStartReservation,
+    replacing?: AiRunRecord,
   ): void {
     const { taskPath } = owner
+    const active = this.getActiveRunForTask(taskPath)
     const currentReservation = this.preparedStartReservations.get(taskPath)
     if (
       this.pendingStarts.has(taskPath) ||
@@ -1309,7 +1319,7 @@ export class AiTaskManager {
           currentReservation !== reservation
         )
       ) ||
-      this.getActiveRunForTask(taskPath)
+      (active && active !== replacing)
     ) {
       throw new AiRunAlreadyActiveError(taskPath)
     }
@@ -1562,6 +1572,7 @@ export class AiTaskManager {
           args: extraArgs,
           prompt,
           sessionId: prepared.resumeSessionId,
+          recoveringTimer: options?.recoveringTimer,
         })
       } else if (terminal) {
         const cliExitFile = record.endsWithProcess ? this.createCliExitFile(record.id) : undefined
@@ -1651,12 +1662,12 @@ export class AiTaskManager {
   /** Opens the conversation of a run. It goes on until the run is stopped. */
   private startChat(
     internal: InternalRun,
-    options: { host: AiTaskHost; args: readonly string[]; prompt: string; sessionId?: string; withInstructions?: boolean },
+    options: { host: AiTaskHost; args: readonly string[]; prompt: string; sessionId?: string; withInstructions?: boolean; recoveringTimer?: boolean },
   ): void {
     const { chat } = this.deps
     if (!chat) throw new Error('Chats are not available')
     const { host, args, prompt, sessionId, withInstructions } = options
-    const viewed = sessionId === undefined ? undefined : this.takeViewed(host, sessionId)
+    const viewed = sessionId === undefined ? {} : this.takeViewed(host, sessionId)
     const conversation: ChatConversation = chat.createConversation({
       host,
       cwd: internal.cwd ?? this.getVaultBasePath() ?? '',
@@ -1672,12 +1683,13 @@ export class AiTaskManager {
           }
         : undefined,
       sessionId,
-      shown: viewed,
+      ...viewed,
       onEvent: (event) => this.handleEvent(internal, event),
       onUsed: () => (internal.record.usedAt = Date.now()),
     })
     if (sessionId !== undefined) internal.record.sessionId = sessionId
     internal.chat = conversation
+    internal.resumedChat = sessionId !== undefined && !options.recoveringTimer
     internal.handle = runHandle(conversation, (outcome) => this.handleExit(internal, outcome))
     // Whoever lists the runs hears when one starts or stops waiting for the user.
     let shown = ''
@@ -1695,7 +1707,8 @@ export class AiTaskManager {
       shown = now
       this.notifyChange(internal.record)
     })
-    conversation.start(prompt.trim().length > 0 ? { text: prompt, attachments: [] } : undefined)
+    const queueFirst = !!internal.record.taskPath && viewed.shown === undefined
+    conversation.start(prompt.trim().length > 0 ? { text: prompt, attachments: [] } : undefined, queueFirst)
   }
 
   /** What a chat hands over of its project now; its origin says from which notes. */
@@ -1735,6 +1748,18 @@ export class AiTaskManager {
     return this.deps.chatThreads
   }
 
+  /** A history send can start a timed run, or continue on its own after ■ released the run. */
+  isResumedChat(runId: string): boolean {
+    return this.runs.get(runId)?.resumedChat === true
+  }
+
+  canPlayWithPastChats(app: App, path: string, name: string, options: { close?: boolean; earlier?: string } = {}): boolean {
+    return allowPlayWithPastChats(app, this, name, options, (host, sessionId, record) => {
+      const taskPath = this.deps.chatThreads?.find(host, sessionId)?.task ?? record?.taskPath
+      return !!taskPath && (taskPath === path || this.deps.isOwnedByTaskNote?.({ taskPath, taskId: record?.taskId }, path) === true)
+    })
+  }
+
   /** The run that goes on with a chat now, by the chat's id. */
   liveRunOf(threadId: string): AiRunRecord | undefined {
     for (const { record, chat, exited } of this.runs.values()) {
@@ -1764,37 +1789,47 @@ export class AiTaskManager {
         cwd: internal.cwd ?? '',
         sessionId: internal.record.sessionId,
       })
-      internal.chat.showEvents(internal.record.events)
+      internal.chat.showEvents(internal.record.events, internal.record.undelivered)
     }
     return internal.chat
   }
 
   /**
    * A past conversation to read. It belongs to no run: a run is started when
-   * something is sent. One is open at a time.
+   * something is sent. One is open at a time. Its agent is started only when
+   * `found` does not hold what was said.
    */
-  viewConversation(options: { host: AiTaskHost; sessionId: string; cwd: string }): ChatConversation {
+  viewConversation(options: { host: AiTaskHost; sessionId: string; cwd: string }, found: PastRecord | null = null): ChatConversation {
     this.throwIfDisposed()
     const { chat } = this.deps
     if (!chat) throw new Error('Chats are not available')
-    if (this.viewed?.host === options.host && this.viewed.sessionId === options.sessionId) return this.viewed
+    const isViewed = this.viewed?.host === options.host && this.viewed.sessionId === options.sessionId
+    if (this.viewed && isViewed && this.pastChats.isShown(this.viewed, found)) return this.viewed
+    // What it showed stays until its agent has said it again.
+    const before = this.takeViewed(options.host, options.sessionId)
     this.viewed?.end()
-    this.viewed = chat.createConversation(options)
-    this.viewed.start()
+    this.viewed = chat.createConversation({ ...options, ...before })
+    this.pastChats.open(this.viewed, found)
     return this.viewed
   }
 
-  closeViewedConversation(): void {
+  /** What viewConversation can show without starting the agent. */
+  readPastChat(session: PastSession): Promise<PastRecord | null> {
+    return this.pastChats.read(session)
+  }
+
+  closeViewedConversation(viewed = this.viewed): void {
+    if (viewed !== this.viewed) return
     this.viewed?.end()
     this.viewed = null
   }
 
-  /** What the viewed conversation shows, when the run that starts goes on with it. */
-  private takeViewed(host: AiTaskHost, sessionId: string): readonly ChatItem[] | undefined {
+  /** What the viewed conversation shows, for the one that goes on with it. */
+  private takeViewed(host: AiTaskHost, sessionId: string): Pick<ChatConversationDeps, 'shown' | 'recheckShown'> {
     const { viewed } = this
-    if (viewed?.host !== host || viewed.sessionId !== sessionId) return undefined
+    if (viewed?.host !== host || viewed.sessionId !== sessionId) return {}
     this.closeViewedConversation()
-    return viewed.items
+    return { shown: viewed.items, recheckShown: this.pastChats.recheckOf(viewed) }
   }
 
   /**
@@ -3124,13 +3159,17 @@ export class AiTaskManager {
   private leaveChats(): void {
     this.isLeaving = true
     this.closeViewedConversation()
-    for (const internal of this.runs.values()) internal.chat?.end()
+    for (const { chat, record } of this.runs.values()) {
+      chat?.end()
+      if (chat) record.undelivered = chat.keepQueued()
+    }
   }
 
   /** Stop every active run. Idempotent; see disposeAndWait for app quit. */
   dispose(): void {
     for (const conversation of [...this.asking]) conversation.end()
     if (this.disposed) return
+    for (const { chat, record } of this.runs.values()) if (chat) record.undelivered = chat.keepQueued()
     this.disposed = true
     this.ledger?.switchOff()
     const unstarted = [...this.runs.values()].filter((internal) => internal.relaunching && !internal.exited)

@@ -64,6 +64,7 @@ export class FakeAcpClient {
   }
 
   prompt(blocks: ContentBlock[]): Promise<StopReason> {
+    if (!this.isRunning) return Promise.reject(new AcpExitError('It has ended', null))
     this.prompts.push(blocks)
     return new Promise((resolve, reject) => {
       this.turn = { resolve, reject }
@@ -74,9 +75,12 @@ export class FakeAcpClient {
     return this.steering !== undefined
   }
 
-  async steer(blocks: ContentBlock[]): Promise<boolean> {
+  async steer(blocks: ContentBlock[], onTaken: () => void): Promise<boolean> {
     this.steered.push(blocks)
-    return (await this.steering?.()) ?? false
+    const isTaken = (await this.steering?.()) ?? false
+    if (this.stopped) throw new AcpExitError('It has ended', null)
+    if (isTaken) onTaken()
+    return isTaken
   }
 
   cancelTurn(): void {

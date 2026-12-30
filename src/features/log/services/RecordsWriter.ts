@@ -132,7 +132,9 @@ export class RecordsWriter {
       console.warn('[RecordsWriter] Skipped a record with an invalid date key', payload.dateKey)
       return
     }
-    const logBase = this.plugin.pathManager.getLogDataPath()
+    const logBase = this.plugin.pathManager.requireGroupFolderPath
+      ? await this.plugin.pathManager.requireGroupFolderPath('log')
+      : this.plugin.pathManager.getLogDataPath()
     const [year] = payload.dateKey.split('-')
     await this.plugin.pathManager.ensureFolderExists(logBase)
     const recordsRoot = normalizePath(`${logBase}/records`)

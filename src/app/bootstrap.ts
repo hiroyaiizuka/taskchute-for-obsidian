@@ -1,4 +1,6 @@
 import { registerViewIcons } from "@/ui/viewIcons"
+import { watchNoteIds } from "@/services/observedRename"
+import { peekLogFolder } from "@/services/folderNames"
 import { goalName } from "@/features/goal/GoalConfig"
 import { startGoalSession } from "@/features/goal/goalSession"
 import { registerGoalCommands } from "@/features/goal/registerGoalCommands"
@@ -17,7 +19,7 @@ import { closeChatRun } from "@/features/goal/closeChatRun"
 import { resumeChatTask } from "@/features/goal/resumeSessionTask"
 import { openCreateProject } from "@/features/project/createProjectFromDialog"
 import { openProjectInstructionsEditor, projectDisplayName } from "@/features/project/instructions/openProjectInstructionsEditor"
-import { listOpenProjects } from "@/features/project/openProjects"
+import { listOpenProjects, watchPinnedProjects } from "@/features/project/openProjects"
 import { chatScreenChanged } from "@/features/ai-task/chat/chatScreen"
 import { chatThreadStoreOf } from "@/features/ai-task/chat/ChatThreadStore"
 import { SharedChatStore } from "@/features/ai-task/chat/SharedChatStore"
@@ -180,6 +182,8 @@ export async function bootstrapPlugin(
   pathManager.canSaveSettingsNow = () => !isRendererReloadRequested(plugin.app)
   plugin.register(() => pathManager.dispose())
 
+  watchNoteIds(plugin)
+
   // Not during load: Obsidian lists the vault's folders only later, and
   // deciding Task or Tasks before that would make an empty Tasks (LEV-458).
   // The task IDs wait too: before then the task folder may resolve to the
@@ -255,6 +259,7 @@ export async function bootstrapPlugin(
     (leaf) => new ProjectBoardView(leaf, plugin),
   )
 
+  watchPinnedProjects(plugin)
   plugin.registerView(
     VIEW_TYPE_PROJECT,
     (leaf) => new ProjectView(leaf, plugin),
@@ -272,7 +277,7 @@ export async function bootstrapPlugin(
 
   const chatHost: ChatViewHost = {
     app: plugin.app,
-    recordsFolder: () => plugin.pathManager.getLogDataPath(),
+    recordsFolder: () => peekLogFolder(plugin.pathManager) ?? '',
     manager: () => plugin.aiTaskManager,
     settings: () => plugin.settings,
     resumeTask: (chat) => resumeChatTask(plugin, chat),
@@ -324,6 +329,7 @@ export async function bootstrapPlugin(
       // Also while AI is off: the chats are there again once it is on.
       const threads = plugin.aiTaskManager?.getChatThreads() ?? chatThreadStoreOf(plugin.app)
       threads.rename(oldPath, file.path)
+      ChatView.renameRightTabs(plugin.app, oldPath, file.path)
       sharedChats.rename(oldPath, file.path).catch((error: unknown) => console.error("[AiTask] Could not follow a rename in the chats", error))
       chatScreenChanged(plugin.app)
     }),

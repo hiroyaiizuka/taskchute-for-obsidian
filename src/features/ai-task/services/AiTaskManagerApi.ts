@@ -16,8 +16,9 @@
  * 6: ask.
  * 7: Chats with a Bot (startAgentSession's bot).
  * 8: probeShell.
+ * 9: readPastChat.
  */
-export const AI_TASK_MANAGER_API_VERSION = 8
+export const AI_TASK_MANAGER_API_VERSION = 9
 
 /** Whether a retained manager satisfies this bundle's execution contract. */
 export function speaksCurrentManagerApi(manager: object): boolean {

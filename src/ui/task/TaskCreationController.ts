@@ -4,7 +4,8 @@ import { describeTaskGoalPath } from "@/features/goal/GoalPath"
 import { goalFolderForUi, setNoteGoal } from "@/features/goal/GoalLinks"
 import { ProjectInstructionsProvider } from "@/features/project/instructions/ProjectInstructionsProvider"
 import { App, Notice, TFile } from 'obsidian'
-import { t, type ScopedKey, type ScopedTranslator } from "@/i18n"
+import { isAmbiguousFolderError, peekLogFolder } from "@/services/folderNames"
+import { getCurrentLocale, t, type ScopedKey, type ScopedTranslator } from "@/i18n"
 import {
   TaskNameAutocomplete,
   TaskNameSelectionDetail,
@@ -50,6 +51,7 @@ import {
 } from "@/features/ai-task/config/AiTaskArgsCodec"
 import { agentLabel } from "@/features/ai-task/chat/chatWording"
 import type {
+  MonthlyDayStateFile,
   TaskChutePluginLike,
   TaskNameValidator,
   DeletedInstance,
@@ -92,7 +94,15 @@ export interface CreatedTaskTarget {
   instanceId?: string
 }
 
+interface ReuseWrite {
+  folder: string
+  day: string
+  path: string
+  instanceId: string
+}
+
 interface TaskCreationAdvancedOptions {
+  onReuseWrite?: (instanceId: string) => void
   scheduledTime?: string
   reminderTime?: string | null
   openCalendarAfterCreate?: boolean
@@ -108,6 +118,7 @@ export interface TaskCreationControllerHost {
   duplicateInstanceForPath: (
     path: string,
     options?: TaskCreationAdvancedOptions,
+    selected?: () => TFile | undefined,
   ) => Promise<CreatedTaskTarget | null>
   invalidateDayStateCache: (dateKey: string) => void
   registerAutocompleteCleanup: (cleanup: () => void) => void
@@ -479,6 +490,9 @@ export default class TaskCreationController {
       form.insertBefore(lockedTypeGroup, nameGroup.nextSibling)
     }
 
+    let reusePending = false
+    let pendingWrite: ReuseWrite | undefined
+    let selectedNote: (() => TFile | undefined) | undefined
     let selectedSuggestion: TaskNameSuggestion | null = null
     let selectedValue = ""
     let restoreCandidate: DeletedTaskRestoreCandidate | null = null
@@ -574,6 +588,7 @@ export default class TaskCreationController {
     )
 
     onClose(() => {
+      selectedNote = undefined
       cleanupAutocomplete?.()
       validationControls.dispose()
       aiControls?.destroy()
@@ -581,6 +596,7 @@ export default class TaskCreationController {
 
     nameInput.addEventListener("input", () => {
       if (selectedSuggestion && nameInput.value.trim() !== selectedValue) {
+        selectedNote = undefined
         selectedSuggestion = null
         selectedValue = ""
         updateModeGroupVisibility()
@@ -593,6 +609,18 @@ export default class TaskCreationController {
       (event: Event & { detail?: TaskNameSelectionDetail }) => {
         const detail = (event as CustomEvent<TaskNameSelectionDetail>).detail
         selectedSuggestion = detail?.suggestion ?? null
+        selectedNote = undefined
+        const path = selectedSuggestion?.type === "task" && selectedSuggestion.path
+        const file = path && this.host.app.vault?.getAbstractFileByPath?.(path)
+        if (path && file instanceof TFile) {
+          const id = () => extractTaskIdFromFrontmatter(this.host.app.metadataCache.getFileCache(file)?.frontmatter)
+          const selectedId = id()
+          const day = this.host.getCurrentDateString()
+          const current = (): TFile | undefined => selectedNote === current && selectedId &&
+            this.host.getCurrentDateString() === day && this.host.app.vault.getAbstractFileByPath(path) === file &&
+            id() === selectedId ? file : undefined
+          selectedNote = current
+        }
         selectedValue = detail?.value ?? detail?.suggestion?.name ?? ""
         validationControls.runValidation()
         updateModeGroupVisibility()
@@ -724,13 +752,69 @@ export default class TaskCreationController {
           advancedOptions = advancedControls?.getOptions(creationMode)
         }
 
+        if (reusePending) return
+        if (pendingWrite) {
+          // Check the previous submission before using the new selection.
+          const write = pendingWrite
+          const selection = selectedNote
+          reusePending = true
+          try {
+            const saved = await this.readReuseWrite(write)
+            if (!form.isConnected || selection !== selectedNote || taskName !== nameInput.value.trim() ||
+                creationMode !== resolveCreationMode()) return
+            const current = selection?.()
+            if (creationMode === "reuse" && advancedControls?.getOptions(creationMode)?.scheduledTime !== advancedOptions?.scheduledTime) return
+            if (!saved) {
+              pendingWrite = undefined
+            } else if (creationMode !== "reuse" || selectedSuggestion?.path !== write.path ||
+                (saved.originalTaskId && (!current || saved.originalTaskId !==
+                  extractTaskIdFromFrontmatter(this.host.app.metadataCache.getFileCache(current)?.frontmatter))) ||
+                (saved.scheduledTime ?? undefined) !== advancedOptions?.scheduledTime ||
+                (saved.reminderTime ?? null) !== (advancedOptions?.reminderTime ?? null)) {
+              const when = saved.scheduledTime ? ` ${saved.scheduledTime}` : ""
+              new Notice(getCurrentLocale() === "ja"
+                ? `${write.path}（${write.day}${when}）は保存済みです。変更は反映していません。閉じて一覧を再読し、保存済みの行を編集してください。`
+                : `${write.path} (${write.day}${when}) was saved. Changes were not applied. Close and refresh the list to edit the saved row.`)
+              return
+            }
+          } catch {
+            new Notice(getCurrentLocale() === "ja"
+              ? "前回の保存を確認できません。一覧と保存先を確認してから再試行してください。"
+              : "Could not verify the previous save. Check the list and log folder before retrying.")
+            return
+          } finally {
+            reusePending = false
+          }
+        }
+
         let created = false
         if (
           creationMode === "reuse" &&
           selectedSuggestion?.type === "task" &&
           selectedSuggestion.path
         ) {
-          created = await this.reuseExistingTask(selectedSuggestion.path, advancedOptions)
+          reusePending = true
+          const path = selectedSuggestion.path
+          const day = this.host.getCurrentDateString()
+          const selection = selectedNote
+          const onReuseWrite = (instanceId: string) => {
+            const folder = peekLogFolder(this.host.plugin.pathManager)
+            if (!folder || (pendingWrite && pendingWrite.folder !== folder) ||
+                selectedNote !== selection || day !== this.host.getCurrentDateString()) {
+              throw new Error("Reuse selection changed")
+            }
+            pendingWrite = { folder, day, path, instanceId }
+          }
+          created = await this.reuseExistingTask(
+            path,
+            selection ? { ...advancedOptions, onReuseWrite } : advancedOptions,
+            selection,
+            pendingWrite,
+          )
+          if (!created) {
+            if (pendingWrite) this.host.invalidateDayStateCache(pendingWrite.day)
+            reusePending = false
+          }
         } else {
           created = await this.createNewTask(
             taskName,
@@ -1901,6 +1985,7 @@ export default class TaskCreationController {
       }
       return true
     } catch (error) {
+      if (isAmbiguousFolderError(error)) return false
       console.error("[TaskCreationController] Failed to create task", error)
       let errorMessage = this.host.tv(
         "notices.taskCreationFailed",
@@ -1922,16 +2007,44 @@ export default class TaskCreationController {
     }
   }
 
+  // A rejected write may already be on disk. Never use the optimistic day cache
+  // or another row at this path as confirmation of this modal's submission.
+  private async readReuseWrite(write: ReuseWrite) {
+    const current = () => write.day === this.host.getCurrentDateString() &&
+      peekLogFolder(this.host.plugin.pathManager) === write.folder
+    if (!current()) throw new Error("Reuse destination changed")
+    const file = `${write.folder}/${write.day.slice(0, 7)}-state.json`
+    const adapter = this.host.app.vault.adapter
+    const exists = await adapter.exists(file)
+    const month = exists ? JSON.parse(await adapter.read(file)) as MonthlyDayStateFile : undefined
+    if (!current()) throw new Error("Reuse destination changed")
+    if (!exists) return
+    if (!month?.days || typeof month.days !== "object" || Array.isArray(month.days)) throw new Error("Invalid month")
+    const day = month.days[write.day]
+    if (day === undefined) return
+    if (day.duplicatedInstances.some(row => !row.instanceId)) throw new Error("Invalid duplicate")
+    const rows = day.duplicatedInstances.filter(row => row.instanceId === write.instanceId)
+    if (rows.length > 1 || (rows.length && rows[0].originalPath !== write.path)) throw new Error("Reuse row changed")
+    return rows[0]
+  }
+
   private async reuseExistingTask(
     filePath: string,
     options?: TaskCreationAdvancedOptions,
+    selected?: () => TFile | undefined,
+    confirmedWrite?: ReuseWrite,
   ): Promise<boolean> {
     try {
       const dateStr = this.host.getCurrentDateString()
       const alreadyVisible = this.host.hasInstanceForPathToday(filePath)
       let target: CreatedTaskTarget | null = null
-      if (alreadyVisible) {
-        target = await this.host.duplicateInstanceForPath(filePath, options)
+      if (confirmedWrite) {
+        target = { path: filePath, instanceId: confirmedWrite.instanceId }
+      } else if (alreadyVisible) {
+        target = selected
+          ? await this.host.duplicateInstanceForPath(filePath, options, selected)
+          : await this.host.duplicateInstanceForPath(filePath, options)
+        if (!target) return false
       } else {
         const result = await this.host.taskReuseService.reuseTaskAtDate(
           filePath,
@@ -1940,6 +2053,7 @@ export default class TaskCreationController {
             ? {
               scheduledTime: options.scheduledTime,
               reminderTime: options.reminderTime,
+              ...(options.onReuseWrite && { onReuseWrite: options.onReuseWrite }),
             }
             : undefined,
         )
@@ -1949,7 +2063,14 @@ export default class TaskCreationController {
         }
         this.host.invalidateDayStateCache(dateStr)
       }
-      await this.host.reloadTasksAndRestore({ runBoundaryCheck: true })
+      try {
+        await this.host.reloadTasksAndRestore({ runBoundaryCheck: true })
+      } catch {
+        new Notice(getCurrentLocale() === "ja"
+          ? "保存済みです。一覧を更新できませんでした。一覧を開き直してください。"
+          : "Task saved. Could not refresh the list. Reopen the list to see the saved row.")
+        return true
+      }
       this.host.showBoardOf?.(filePath)
       if (options?.openCalendarAfterCreate) {
         await this.host.openGoogleCalendarExportForCreatedTask?.(
@@ -1958,6 +2079,7 @@ export default class TaskCreationController {
       }
       return true
     } catch (error) {
+      if (isAmbiguousFolderError(error)) return false
       console.error("[TaskCreationController] Failed to reuse task", error)
       new Notice(
         this.host.tv("addTask.reuseFailure", "Failed to reuse task"),

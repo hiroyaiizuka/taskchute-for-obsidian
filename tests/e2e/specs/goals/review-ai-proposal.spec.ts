@@ -61,15 +61,15 @@ const bodyOf = (file: string) => fs.readFileSync(file, "utf8").replace(/^---\n[\
 const madeTasks = (vaultDir: string) =>
   fs.readdirSync(path.join(vaultDir, TASK_FOLDER)).filter((name) => name.startsWith("Task ")).sort()
 
-/** The person rewrites the project note's text in Obsidian. */
-async function editProject(page: Page, from: string, to: string): Promise<void> {
+/** The person rewrites a note in Obsidian. */
+async function editNote(page: Page, note: string, from: string, to: string): Promise<void> {
   await page.evaluate(async ([file, before, after]) => {
     const vault = window.app.vault as unknown as {
       getAbstractFileByPath(path: string): unknown
       process(note: unknown, change: (text: string) => string): Promise<string>
     }
     await vault.process(vault.getAbstractFileByPath(file), (text) => text.replace(before, after))
-  }, [PROJECT_PATH, from, to] as const)
+  }, [note, from, to] as const)
 }
 
 /** Fills the instructions note the session gave the project, and returns where it is. */
@@ -146,7 +146,7 @@ test.describe("Review what the AI proposes for a goal or a project", () => {
     await review.locator("button.mod-cta").click()
     await expect.poll(() => fs.existsSync(proposalPath)).toBe(false)
     expect(body()).toBe("Body from the AI")
-    await editProject(page, "Body from the AI", "My own words")
+    await editNote(page, PROJECT_PATH, "Body from the AI", "My own words")
 
     propose(proposalPath, proposal)
     await expect.poll(() => fs.existsSync(proposalPath)).toBe(false)
@@ -190,7 +190,7 @@ test.describe("Review what the AI proposes for a goal or a project", () => {
     await expect.poll(body).toBe("Body from the AI")
     expect(bodyOf(rules)).toBe("My rules")
     expect(fs.readFileSync(proposalPath, "utf8")).toBe(sent)
-    await editProject(page, "Body from the AI", "My own words")
+    await editNote(page, PROJECT_PATH, "Body from the AI", "My own words")
 
     await offer.click()
     await expect(left.locator('[data-field="content"]')).toBeDisabled()
@@ -200,5 +200,52 @@ test.describe("Review what the AI proposes for a goal or a project", () => {
     await expect.poll(() => fs.existsSync(proposalPath)).toBe(false)
     expect(body()).toBe("My own words")
     expect(madeTasks(vaultDir)).toEqual(["Task A.md"])
+  })
+})
+
+test.describe("起動時に残っている AI の案を確認する", () => {
+  const complete = ".taskchute/inbox/proposal-101-abcde.json"
+  const partial = ".taskchute/inbox/proposal-102-abcde.json"
+  const goal = "講座を公開する"
+  const note = `Goals/${goal}.md`
+  const purpose = "初めての人が自分で学習計画を立てられるようにする"
+  const successLine = "受講者が50人に達する"
+  const proposal = { version: 1, target: { kind: "goal", name: goal }, tasks: [] }
+
+  test.use({
+    language: "ja",
+    seedVault: {
+      ".obsidian/plugins/taskchute-plus/data.json": JSON.stringify({ goalFeatureEnabled: true, goalsFolder: "Goals" }),
+      [note]: `---\nstatus: in-progress\n---\n\n## 目的\n\n${purpose}\n\n## 達成ライン\n\n${successLine}\n`,
+      [complete]: JSON.stringify({ ...proposal, update: { purpose } }),
+      [partial]: JSON.stringify({ ...proposal, update: { purpose, successLine } }),
+    },
+  })
+
+  test("反映済みの案は知らせず、手編集後に開き直すと今のノートと違う1項目だけ選んで取り込める", async ({ obsidian }) => {
+    const { page, vaultDir } = obsidian
+    await expect(page.locator(".taskchute-proposal-notice")).toHaveCount(0)
+    const edited = "受講者が10人に達する"
+    await editNote(page, note, successLine, edited)
+    await page.reload()
+    await page.waitForFunction(
+      (id) => window.app?.workspace?.layoutReady === true && !!window.app.plugins.plugins[id], PLUGIN_ID, { timeout: 60_000 },
+    )
+    const notice = page.locator(".taskchute-proposal-notice")
+    await expect(notice).toHaveText(`「${goal}」で今のノートと一致しない AI の案が 1 件あります。`)
+    expect(bodyOf(path.join(vaultDir, note))).toContain(edited)
+    await page.locator(".taskchute-proposal-review").click()
+    const modal = page.locator(".taskchute-proposal-import")
+    await expect(modal.getByText("✓ 反映済み")).toBeVisible()
+    await expect(modal.locator('[data-field="purpose"]')).toBeDisabled()
+    const save = modal.locator("button.mod-cta")
+    await expect(save).toBeDisabled()
+    await modal.locator('[data-field="successLine"]').check()
+    await save.click()
+    await expect(modal).toHaveCount(0)
+    await expect.poll(() => fs.existsSync(path.join(vaultDir, partial))).toBe(false)
+    expect(fs.existsSync(path.join(vaultDir, complete))).toBe(true)
+    expect(bodyOf(path.join(vaultDir, note))).toBe(`## 目的\n\n${purpose}\n\n## 達成ライン\n\n${successLine}`)
+    await expect(notice).toHaveCount(0)
   })
 })

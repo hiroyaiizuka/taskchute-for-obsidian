@@ -8,13 +8,14 @@ import { safeNoteName } from '@/utils/safeNoteName'
 import { listFilesInFolder, listFoldersInFolder } from '@/utils/vaultFiles'
 import type { BotNotes } from './botPrompt'
 import { AGENTS_NOTE, MEMORY_NOTE, SKILLS_FOLDER, SOUL_NOTE } from './botNoteNames'
-import { countField, readNoteParts, textField, writeNoteParts, type NoteParts } from './botNote'
+import { countField, readItemExchanges, readNoteParts, textField, viaField, writeNoteParts, type NoteParts } from './botNote'
 import type { JobChange } from './botJobChange'
 import { changeJobNote, giveJobId, inJobOrder, newBotJobs, newJobNote, originalJobs, readJobNote, type JobInput } from './botJobs'
 import {
   targetOf,
   type Bot,
   type BotItem,
+  type BotItemExchange,
   type BotItemStatus,
   type BotJob,
   type BotProjects,
@@ -372,30 +373,73 @@ export class BotStore {
     )
   }
 
-  /** The Bot takes it from here. One that was answered elsewhere meanwhile keeps that answer. */
+  /** Records a user answer (initial or follow-up) so the Bot takes it on its next run. */
   async answer(itemId: string, answer: string): Promise<void> {
-    await this.changeNote(this.itemPath(itemId), ({ fields, body }) =>
-      fields['status'] === 'needs_you'
-        ? { fields: { ...fields, status: 'in_progress', answer, answeredAt: new Date().toISOString(), answeredVia: 'ui' }, body }
-        : null,
-    )
+    if (answer.trim() === '') return
+    await this.changeNote(this.itemPath(itemId), ({ fields, body }) => {
+      const status = ITEM_STATUSES.find((known) => known === fields['status'])
+      if (!status || status === 'canceled') return null
+      const answeredAt = new Date().toISOString()
+      const exchange: BotItemExchange = {
+        id: newId('a'),
+        answer,
+        answeredAt,
+        answeredVia: 'ui',
+        pending: true,
+        reply: null,
+        repliedAt: null,
+        movedTo: null,
+      }
+      const exchanges = [...readItemExchanges(fields), exchange]
+      return {
+        fields: {
+          ...fields,
+          status: 'in_progress',
+          answer,
+          answeredAt,
+          answeredVia: 'ui',
+          exchanges,
+        },
+        body,
+      }
+    })
     await this.reload()
   }
 
   async cancel(itemId: string): Promise<void> {
-    await this.changeNote(this.itemPath(itemId), ({ fields, body }) =>
-      fields['status'] === 'needs_you' || fields['status'] === 'in_progress'
-        ? { fields: { ...fields, status: 'canceled', answer: null, answeredAt: null, answeredVia: null }, body }
-        : null,
-    )
+    await this.changeNote(this.itemPath(itemId), ({ fields, body }) => {
+      if (fields['status'] !== 'needs_you' && fields['status'] !== 'in_progress') return null
+      const exchanges = readItemExchanges(fields).filter((turn) => !turn.pending)
+      const last = exchanges.at(-1)
+      return {
+        fields: {
+          ...fields,
+          status: last ? 'done' : 'canceled',
+          answer: last?.answer ?? null,
+          answeredAt: last?.answeredAt ?? null,
+          answeredVia: last?.answeredVia ?? null,
+          exchanges,
+        },
+        body,
+      }
+    })
     await this.reload()
   }
 
-  /** The Bot has the answer. */
-  async received(itemId: string): Promise<void> {
-    await this.changeNote(this.itemPath(itemId), ({ fields, body }) =>
-      fields['status'] === 'in_progress' ? { fields: { ...fields, status: 'done' }, body } : null,
-    )
+  /** Match against the note inside vault.process: another answer can arrive while the Bot works. */
+  async received(itemId: string, taken: { exchangeId: string; reply: string; movedTo?: string | null }): Promise<void> {
+    await this.changeNote(this.itemPath(itemId), ({ fields, body }) => {
+      if (fields['status'] !== 'in_progress' || !taken.reply.trim()) return null
+      const exchanges = readItemExchanges(fields)
+      const turn = exchanges.find((entry) => entry.id === taken.exchangeId)
+      if (!turn?.pending) return null
+      turn.pending = false
+      turn.movedTo = taken.movedTo ?? null
+      turn.reply = taken.reply
+      turn.repliedAt = new Date().toISOString()
+      const status = exchanges.some((entry) => entry.pending) ? 'in_progress' : 'done'
+      return { fields: { ...fields, status, exchanges }, body }
+    })
     await this.reload()
   }
 
@@ -753,7 +797,6 @@ function readItem({ fields, body }: NoteParts, file: TFile): BotItem | null {
   const question = textField(fields, 'question')
   if (!status || !bot || !question || fields['kind'] !== 'card') return null
   const { options } = fields
-  const via = fields['answeredVia']
   return {
     itemId: file.basename,
     status,
@@ -764,7 +807,8 @@ function readItem({ fields, body }: NoteParts, file: TFile): BotItem | null {
     options: Array.isArray(options) ? options.map(String) : [],
     answer: textField(fields, 'answer'),
     answeredAt: textField(fields, 'answeredAt'),
-    answeredVia: via === 'ui' || via === 'cli' ? via : null,
+    answeredVia: viaField(fields),
+    exchanges: readItemExchanges(fields),
     reason: body,
     changedAt: file.stat.mtime,
   }

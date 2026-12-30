@@ -1,6 +1,7 @@
-import { ItemView, Menu, Notice, type TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
+import { ItemView, Menu, Notice, setIcon, type TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_BOT } from '@/types'
+import { isAiTaskLicensed } from '@/features/ai-task/availability'
 import type { ChatView, OnlyBot } from '@/features/ai-task/ui/chat/ChatView'
 import { chatScreenChanged, type ChatScope } from '@/features/ai-task/chat/chatScreen'
 import { iconButton, textButton } from '@/features/ai-task/ui/chat/chatDom'
@@ -8,9 +9,16 @@ import { openMenuAt } from '@/features/ai-task/ui/chat/chatPicker'
 import { trashIsRecoverable } from '@/features/goal/ui/trashWording'
 import { createTodayTask } from '@/features/project/addProjectTask'
 import { openCreateProject } from '@/features/project/createProjectFromDialog'
+import { confirmAndDeleteProject } from '@/features/project/deleteProject'
 import { projectDisplayName } from '@/features/project/instructions/openProjectInstructionsEditor'
-import { listOpenProjects } from '@/features/project/openProjects'
-import { ProjectView } from '@/features/project/ui/ProjectView'
+import {
+  isProjectPinned,
+  listOpenProjects,
+  pruneMissingPinnedProjects,
+  syncPinnedProjectsOnDelete,
+  togglePinnedProject,
+} from '@/features/project/openProjects'
+import { ProjectView, type ProjectShowOptions } from '@/features/project/ui/ProjectView'
 import { createNameModal } from '@/ui/components/NameModal'
 import { createResizeHandle } from '@/ui/components/resizeHandle'
 import { showUndoNotice } from '@/ui/components/undoNotice'
@@ -72,6 +80,8 @@ export class BotView extends ItemView {
   private memo: BotMemo | null = null
   private outputs: BotOutputs | null = null
   private project: ProjectView | null = null
+  private projectOpenReady: Promise<void> = Promise.resolve()
+  private pendingProjectOptions: ProjectShowOptions | undefined = undefined
   private chat: ChatView | null = null
   /** What is beside the chat, or in a drawer over it. */
   private sideEl: HTMLElement | null = null
@@ -211,12 +221,20 @@ export class BotView extends ItemView {
   private showBot(id: string): void {
     this.botId = id
     this.projectPath = null
+    this.pendingProjectOptions = undefined
     this.chosen()
   }
 
-  private showProject(path: string): void {
+  private showProject(path: string, options?: ProjectShowOptions): void {
+    const current = this.projectPath === path ? this.project : null
     this.projectPath = path
+    if (!current) this.pendingProjectOptions = options
     this.chosen()
+    if (current && options) {
+      void this.projectOpenReady.then(async () => {
+        if (this.project === current) await current.show(path, options)
+      })
+    }
   }
 
   private chosen(): void {
@@ -267,11 +285,21 @@ export class BotView extends ItemView {
     this.heading(el, t('taskChuteView.navigation.projects', 'Projects'), t('bot.create.createProject', 'Create a project'), () =>
       openCreateProject(this.plugin, (file) => this.showProject(file.path)),
     )
-    for (const file of listOpenProjects(this.app, this.plugin.pathManager)) {
+    for (const file of listOpenProjects(this.app, this.plugin.pathManager, this.plugin.settings.pinnedProjects)) {
       const name = projectDisplayName(this.plugin, file)
       if (!name.toLowerCase().includes(this.query)) continue
+      const pinned = isProjectPinned(this.plugin.settings.pinnedProjects, file.path)
       const row = this.row(el, `📁 ${name}`, file.path === this.projectPath, () => this.showProject(file.path))
       row.dataset.project = file.path
+      if (pinned) {
+        row.dataset.pinned = 'true'
+        const pinMark = row.createSpan({
+          cls: 'tc-project-pin-mark',
+          attr: { 'aria-label': t('projectScreen.materials.pinned', 'Pinned'), title: t('projectScreen.materials.pinned', 'Pinned') },
+        })
+        setIcon(pinMark, 'pin')
+      }
+      this.menuButton(row, () => this.projectMenu(file, name, pinned))
     }
     const archived = store.bots.filter((bot) => bot.archived)
     if (archived.length === 0) return
@@ -310,6 +338,63 @@ export class BotView extends ItemView {
 
   private menuButton(row: HTMLElement, menu: () => Menu): void {
     iconButton(row, 'more-horizontal', t('bot.more', 'More'), (button) => openMenuAt(menu(), button)).addClass('bot-view__more')
+  }
+
+  private projectMenu(file: TFile, name: string, pinned: boolean): Menu {
+    const menu = new Menu()
+    menu.addItem((item) =>
+      item
+        .setTitle(t('projectScreen.menu.viewDetails', 'View details'))
+        .setIcon(viewIconId('projects'))
+        .onClick(() => this.showProject(file.path, { tab: 'tasks' })),
+    )
+    if (isAiTaskLicensed(this.plugin)) {
+      menu.addItem((item) =>
+        item
+          .setTitle(t('projectScreen.menu.openRules', 'Open rules'))
+          .setIcon('scroll-text')
+          .onClick(() => this.showProject(file.path, { tab: 'rules-memory', section: 'rules' })),
+      )
+      menu.addItem((item) =>
+        item
+          .setTitle(t('projectScreen.menu.openMemory', 'Open memory'))
+          .setIcon('brain')
+          .onClick(() => this.showProject(file.path, { tab: 'rules-memory', section: 'memory' })),
+      )
+    }
+    menu.addSeparator()
+    menu.addItem((item) =>
+      item
+        .setTitle(pinned ? t('projectScreen.menu.unpin', 'Unpin') : t('projectScreen.menu.pin', 'Pin'))
+        .setIcon(pinned ? 'pin-off' : 'pin')
+        .onClick(() => this.toggleProjectPin(file.path)),
+    )
+    menu.addItem((item) =>
+      item
+        .setTitle(t('bot.delete', 'Delete'))
+        .setIcon('trash-2')
+        .setWarning(true)
+        .onClick(() => {
+          void confirmAndDeleteProject(this.app, this.plugin.pathManager, file, name).then((deleted) => {
+            if (!deleted) return
+            syncPinnedProjectsOnDelete(this.plugin, file.path)
+            if (this.projectPath === file.path) {
+              this.projectPath = null
+              this.chosen()
+            } else {
+              this.drawList()
+            }
+          })
+        }),
+    )
+    return menu
+  }
+
+  private toggleProjectPin(projectPath: string): void {
+    const current = pruneMissingPinnedProjects(this.app, this.plugin.settings.pinnedProjects)
+    this.plugin.settings.pinnedProjects = togglePinnedProject(current, projectPath)
+    this.drawList()
+    this.save(this.plugin.saveSettings())
   }
 
   private botMenu(bot: Bot): Menu {
@@ -533,6 +618,8 @@ export class BotView extends ItemView {
   }
 
   private buildProject(path: string): void {
+    const options = this.pendingProjectOptions
+    this.pendingProjectOptions = undefined
     this.openListButton(this.mainEl.createDiv({ cls: 'bot-view__bar' }))
     // The screen of the project, as in a tab of its own.
     const project = new ProjectView(this.leaf, this.plugin, {
@@ -545,7 +632,10 @@ export class BotView extends ItemView {
     this.mainEl.addClass('is-project')
     this.mainEl.appendChild(project.containerEl)
     project.load()
-    void project.onOpen().then(() => project.show(path))
+    this.projectOpenReady = project.onOpen()
+    void this.projectOpenReady.then(async () => {
+      if (this.project === project) await project.show(path, options)
+    })
   }
 
   private buildBot(bot: Bot): void {

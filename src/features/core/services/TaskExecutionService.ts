@@ -5,8 +5,14 @@ import type { TaskInstance, TaskChutePluginLike } from '@/types'
 import type { SectionConfigService } from '@/services/SectionConfigService'
 import { DayStateUnreadableError } from '@/services/dayState/DayStateUnreadableError'
 import type { ScopedTranslator } from '@/i18n'
-import { getToday } from '@/utils/date'
-import { timerSaveErrorMessage, timerSelector, TimerWriteUnconfirmedError, type RunningTaskDeletion } from './RunningTasksService'
+import { formatDate, getToday } from '@/utils/date'
+import { parseTaskLogSnapshot } from '@/utils/executionLogUtils'
+import { refreshTaskProject } from '@/features/project/taskProject'
+import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
+import { readTaskFrontmatter } from '@/utils/taskFrontmatter'
+import type { PathService } from '@/services/PathService'
+import type { StopDestination } from '@/features/log/services/ExecutionLogDeltaWriter'
+import { isDetachedTimer, liveTimer, taskFromRunningRecord, timerSaveErrorMessage, timerSelector, TimerWriteUnconfirmedError, type RunningTaskDeletion } from './RunningTasksService'
 
 export interface CrossDayStartPayload {
   instance: TaskInstance
@@ -30,7 +36,7 @@ export interface TaskExecutionHost {
   sortTaskInstancesByTimeOrder(): void
   saveTaskOrders(): Promise<void>
   executionLogService: {
-    saveTaskLog: (inst: TaskInstance, durationSec: number) => Promise<void>
+    saveTaskLog: (inst: TaskInstance, durationSec: number, options?: { stop: StopDestination }) => Promise<void>
   }
   setCurrentInstance(inst: TaskInstance | null): void
   getCurrentInstance(): TaskInstance | null
@@ -197,13 +203,76 @@ export class TaskExecutionService {
     }
   }
 
+  isStopping(inst: TaskInstance): boolean {
+    return this.stopping.has(inst)
+  }
+
+  private prepareStop(
+    inst: TaskInstance,
+    selector: RunningTaskDeletion,
+    finish: (row: TaskInstance, stop: StopDestination) => Promise<void>,
+    selectedRow?: () => boolean,
+  ) {
+    const { app, plugin } = this.host
+    const paths = plugin.pathManager as Partial<PathService>
+    const base = paths.peekGroupFolderPath?.('log')
+    const { instanceId, taskPath, taskId, stoppedTimer } = selector
+    if (!base || !instanceId || !taskPath || !stoppedTimer) return false
+
+    const { vault } = app
+    const { adapter } = vault
+    const folder = vault.getAbstractFileByPath(base)
+    const file = vault.getAbstractFileByPath(taskPath)
+    const active = paths.captureEstablishedRead?.(['log']) ?? (() => paths.canVerify?.() !== false)
+    const isCurrent = () => !!folder && app.vault === vault && vault.adapter === adapter &&
+      vault.getAbstractFileByPath(base) === folder
+    const detached = isDetachedTimer(inst)
+    const current = () => (!detached || selectedRow?.() === true) && active() && isCurrent() && plugin.pathManager === paths &&
+      paths.peekGroupFolderPath?.('log') === base && vault.getAbstractFileByPath(taskPath) === file &&
+      (!inst.task.file || inst.task.file === file) && inst.task.taskId === taskId && inst.task.path === taskPath &&
+      inst.instanceId === instanceId && inst.startTime?.getTime() === stoppedTimer.startMs &&
+      (inst.date ?? this.host.getCurrentDateString()) === stoppedTimer.date
+    if (!current()) return false
+
+    const startTime = new Date(stoppedTimer.startMs)
+    const date = formatDate(startTime)
+    const month = base + '/' + date.slice(0, 7) + '-tasks.json'
+    const accepted = { ...inst, startTime, task: { ...inst.task } }
+    selector.stop = {
+      instance: inst,
+      current,
+      prepare: async (path, row) => {
+        if (path !== base || !current()) return false
+        // The note of a live timer may have got its ID after the start.
+        if (!detached && !row.taskId && file instanceof TFile && !liveTimer(plugin, row)) {
+          const fields = await readTaskFrontmatter(app, file)
+          if (!fields || extractTaskIdFromFrontmatter(fields) !== taskId) return false
+        }
+        if (await adapter.exists(month)) {
+          const raw = await adapter.read(month)
+          if (!raw.trim()) return false
+          const rows = parseTaskLogSnapshot(raw, { throwOnError: true }).taskExecutions[date] ?? []
+          if (!Array.isArray(rows) || rows.some(r => r.instanceId === instanceId)) return false
+        }
+        if (detached || !row.taskId || !file) {
+          accepted.task = taskFromRunningRecord(row)
+          accepted.executedTitle = row.taskTitle
+          accepted.slotKey = row.slotKey ?? 'none'
+        } else if (!await refreshTaskProject({ app, plugin }, accepted.task)) return false
+        return current()
+      },
+      finish: startedFile => finish(accepted, { base, isCurrent, startedFile }),
+    }
+    return true
+  }
+
   /**
    * Stop the instance timer. Never rejects. Resolves true when the instance
    * actually transitioned running -> done (even if a later persistence step
    * failed). A stale or unconfirmed deletion cannot complete a timer.
    * Callers coupling side effects to a human stop must gate on this.
    */
-  async stopInstance(inst: TaskInstance, stopTime?: Date): Promise<boolean> {
+  async stopInstance(inst: TaskInstance, stopTime?: Date, selectedRow?: () => boolean): Promise<boolean> {
     if (inst.state !== 'running' || this.stopping.has(inst)) {
       return false
     }
@@ -211,53 +280,68 @@ export class TaskExecutionService {
     const ended = stopTime ?? new Date()
     let completed = false
     try {
-      const removed = await this.host.removeRunningTaskRecord(timerSelector(inst, this.host.getCurrentDateString()))
+      const selector = timerSelector(inst, this.host.getCurrentDateString())
+      const finish = async (accepted = inst, stop?: StopDestination) => {
+        inst.state = 'done'
+        completed = true
+        inst.stopTime = ended
+
+        if (inst.startTime) {
+          const duration = this.host.calculateCrossDayDuration(inst.startTime, inst.stopTime)
+          inst.actualMinutes = Math.floor(duration / (1000 * 60))
+        }
+
+        if (!inst.executedTitle || inst.executedTitle.trim().length === 0) {
+          try {
+            const resolved = this.host.getInstanceDisplayTitle(inst)
+            if (typeof resolved === 'string' && resolved.trim().length > 0) {
+              inst.executedTitle = resolved.trim()
+            } else if (inst.task?.name) {
+              inst.executedTitle = inst.task.name
+            }
+          } catch {
+            if (inst.task?.name) {
+              inst.executedTitle = inst.task.name
+            }
+          }
+        }
+
+        if (this.host.getCurrentInstance() === inst) {
+          this.host.setCurrentInstance(null)
+        }
+
+        const durationSec = Math.floor(
+          this.host.calculateCrossDayDuration(inst.startTime, inst.stopTime) / 1000,
+        )
+        if (stop) {
+          accepted.executedTitle ??= inst.executedTitle
+          accepted.stopTime = ended
+          await this.host.executionLogService.saveTaskLog(accepted, durationSec, { stop })
+        } else await this.host.executionLogService.saveTaskLog(inst, durationSec)
+      }
+      const detached = isDetachedTimer(inst)
+      if ((detached || this.host.plugin.pathManager?.requireGroupFolderPath) &&
+          !this.prepareStop(inst, selector, finish, selectedRow)) {
+        new Notice(this.host.tv('notices.taskStopFailed', 'Failed to stop task'))
+        return false
+      }
+      const removed = await this.host.removeRunningTaskRecord(selector)
       if (removed === 0) {
         new Notice(this.host.tv('notices.taskStopFailed', 'Failed to stop task'))
         return false
       }
-      inst.state = 'done'
-      completed = true
-      inst.stopTime = ended
+      if (!completed) await finish()
 
-      if (inst.startTime) {
-        const duration = this.host.calculateCrossDayDuration(inst.startTime, inst.stopTime)
-        inst.actualMinutes = Math.floor(duration / (1000 * 60))
+      if (!detached) {
+        this.endReminder(inst)
+        await this.countAfterPutBack(inst)
       }
-
-      if (!inst.executedTitle || inst.executedTitle.trim().length === 0) {
-        try {
-          const resolved = this.host.getInstanceDisplayTitle(inst)
-          if (typeof resolved === 'string' && resolved.trim().length > 0) {
-            inst.executedTitle = resolved.trim()
-          } else if (inst.task?.name) {
-            inst.executedTitle = inst.task.name
-          }
-        } catch {
-          if (inst.task?.name) {
-            inst.executedTitle = inst.task.name
-          }
-        }
-      }
-
-      if (this.host.getCurrentInstance() === inst) {
-        this.host.setCurrentInstance(null)
-      }
-
-      const durationSec = Math.floor(
-        this.host.calculateCrossDayDuration(inst.startTime, inst.stopTime) / 1000,
-      )
-      await this.host.executionLogService.saveTaskLog(inst, durationSec)
-
-      this.endReminder(inst)
-
-      await this.countAfterPutBack(inst)
 
       await this.updateHeatmap(inst)
 
       this.host.sortTaskInstancesByTimeOrder()
       try {
-        await this.host.saveTaskOrders()
+        if (!detached) await this.host.saveTaskOrders()
       } catch (error) {
         // The task is stopped and logged; the skipped day state save is reported where it was skipped.
         if (!(error instanceof DayStateUnreadableError)) throw error

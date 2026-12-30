@@ -1,0 +1,34 @@
+import { ChatConversation, type ChatDraft, type ChatPhase } from '@/features/ai-task/chat/ChatConversation'
+import type { AiTaskHost } from '@/features/ai-task/types'
+import type { ChatModelSelection } from './ChatModelPicker'
+
+function unavailable(): never {
+  throw new Error('Only the manager can start a chat')
+}
+
+export interface LocalChat extends ChatConversation {
+  starting: boolean
+  attempted: boolean
+  submitted: ChatDraft[]
+}
+
+/** A composer and cached model choices, with no agent or permission to launch one. */
+export function localChat(host: AiTaskHost, settings?: ChatModelSelection, sessionId?: string): LocalChat {
+  class LocalConversation extends ChatConversation {
+    starting = false
+    attempted = false
+    submitted: ChatDraft[] = []
+
+    override get phase(): ChatPhase {
+      return this.sessionId === undefined ? { kind: 'opening' } : { kind: 'ended' }
+    }
+  }
+
+  const chat = new LocalConversation({
+    host, sessionId, cwd: '', clientVersion: '',
+    gateway: { spawnProcess: unavailable }, resolveLaunch: unavailable, checkSetup: unavailable,
+    noteUri: unavailable, readNote: unavailable, noticeText: unavailable,
+  })
+  if (settings) chat.setWantedSettings(settings)
+  return chat
+}

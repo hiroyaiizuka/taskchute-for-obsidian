@@ -1,3 +1,4 @@
+import { belongs, keepPathSlot, ambiguousSlot, protectedPath, recordAssignment, rememberSlot, slotPathForDay } from '@/services/observedRename'
 import { Notice, TFile } from 'obsidian'
 import type { App } from 'obsidian'
 import {
@@ -6,12 +7,14 @@ import {
   HiddenRoutine,
   DeletedInstance,
   ReminderManagerLike,
+  DuplicatedInstance,
   SlotOverrideEntry,
 } from '@/types'
 import type DayStateStoreService from '@/services/DayStateStoreService'
+import { isAmbiguousFolderError } from '@/services/folderNames'
 import { isHidden as isHiddenEntry } from '@/services/dayState/conflictResolver'
 import type { SectionConfigService } from '@/services/SectionConfigService'
-import { timerSelector, type RunningTaskDeletion, type RunningTasksService } from './RunningTasksService'
+import { detachCopy, isDetachedTimer, timerSelector, type RunningTaskDeletion, type RunningTasksService } from './RunningTasksService'
 import type { ScopedTranslator } from '@/i18n'
 import { getToday } from '@/utils/date'
 
@@ -27,9 +30,12 @@ type DuplicatedEntry = {
   originalTaskId?: string
   scheduledTime?: string | null
   reminderTime?: string | null
+  changedAt?: DuplicatedInstance['changedAt']
 }
 
 export interface DuplicateInstanceOptions {
+  current?: () => boolean
+  onReuseWrite?: (instanceId: string) => void
   returnInstance?: boolean
   slotKey?: string
   scheduledTime?: string | null
@@ -50,12 +56,14 @@ interface MutationDayState {
 
 export interface TaskMutationHost {
   tv: ScopedTranslator<'taskChuteView'>
-  app: Pick<App, 'vault' | 'fileManager'>
+  app: Pick<App, 'vault' | 'fileManager' | 'metadataCache'>
   plugin: {
     settings: { slotKeys?: Record<string, string> }
     saveSettings: () => Promise<void>
     pathManager: {
       getLogDataPath: () => string
+      peekGroupFolderPath?: (kind: 'log') => string | null
+      requireGroupFolderPath?: (kind: 'log') => Promise<string>
       ensureFolderExists: (path: string) => Promise<void>
     }
     reminderManager?: Omit<ReminderManagerLike, 'buildTodaySchedules'>
@@ -106,9 +114,13 @@ export default class TaskMutationService {
         }
       | undefined
     try {
+      if (this.host.plugin.pathManager.requireGroupFolderPath) {
+        await this.host.plugin.pathManager.requireGroupFolderPath('log')
+      }
       await this.host.ensureDayStateForCurrentDate()
       const dateKey = this.host.getCurrentDateString()
       const dayState = this.host.getCurrentDayState()
+      if (options.current && !options.current()) return
       const sourceDuplicateEntry = this.findDuplicateEntry(dayState, inst)
       const resolvedOptions = this.resolveDuplicateScheduleOptions(options, sourceDuplicateEntry)
       const createdMillis = Date.now()
@@ -126,6 +138,7 @@ export default class TaskMutationService {
         isDuplicate: true,
       }
 
+      detachCopy(inst, newInstance)
       this.assignDuplicateOrder(newInstance, inst)
       this.host.taskInstances.push(newInstance)
       materialized = { instance: newInstance, dateKey, dayState }
@@ -146,6 +159,7 @@ export default class TaskMutationService {
           ...(resolvedOptions.scheduledTime !== undefined ? { scheduledTime: resolvedOptions.scheduledTime } : {}),
           ...(resolvedOptions.reminderTime !== undefined ? { reminderTime: resolvedOptions.reminderTime } : {}),
         })
+        options.onReuseWrite?.(newInstance.instanceId)
         await this.host.persistDayState(dateKey)
       }
 
@@ -162,13 +176,20 @@ export default class TaskMutationService {
         return newInstance
       }
     } catch (error) {
-      if (materialized) {
+      if (isAmbiguousFolderError(error) && !options.onReuseWrite) return undefined
+      if (materialized && options.onReuseWrite) {
+        // The add dialog verifies this exact ID on retry. A compensating
+        // write could erase a committed row whose acknowledgement was lost.
+        this.removeDuplicateFromMemory(materialized.instance, materialized.dayState)
+        this.duplicateRollbackContext.delete(materialized.instance)
+      } else if (materialized) {
         await this.rollbackDuplicateMaterialization(
           materialized.instance,
           materialized.dateKey,
           materialized.dayState,
         )
       }
+      if (isAmbiguousFolderError(error)) return undefined
       console.error('[TaskMutationService] duplicateInstance failed', error)
       new Notice(this.host.tv('notices.taskDuplicateFailed', 'Failed to duplicate task'))
     }
@@ -396,17 +417,32 @@ export default class TaskMutationService {
   async deleteTask(inst: TaskInstance): Promise<boolean> {
     if (!inst) return false
     try {
+      if (this.host.plugin.pathManager.requireGroupFolderPath) {
+        await this.host.plugin.pathManager.requireGroupFolderPath('log')
+      }
+      if (isDetachedTimer(inst) || (inst.task.path && protectedPath(this.host.app, inst.task.path) &&
+          (!inst.task.file || inst.task.file !== this.host.app.vault.getAbstractFileByPath(inst.task.path)))) {
+        new Notice('記録とノートの対応が確認できないため、元の記録を保持しています。')
+        return false
+      }
       return inst.task.isRoutine
         ? await this.deleteRoutineTask(inst)
         : await this.deleteNonRoutineTask(inst)
     } catch (error) {
+      if (isAmbiguousFolderError(error)) return false
       console.error('[TaskMutationService] deleteTask failed', error)
       new Notice(this.host.tv('notices.taskDeleteFailed', 'Failed to delete task'))
       return false
     }
   }
 
-  async deleteInstance(inst: TaskInstance): Promise<boolean> {
+  hasDetachedSibling(path: string): boolean {
+    return protectedPath(this.host.app, path) && this.host.taskInstances.some(row =>
+      row.task.path === path && !row.task.file && (row.state === 'done' || isDetachedTimer(row)))
+  }
+
+  async deleteInstance(inst: TaskInstance, listOnly = false): Promise<boolean> {
+    if (isDetachedTimer(inst)) return false
     const wasRunning = inst.state === 'running'
     const selector = timerSelector(wasRunning ? inst : { ...inst, startTime: undefined }, this.host.getCurrentDateString())
     let removedIndex = -1
@@ -415,7 +451,17 @@ export default class TaskMutationService {
     let previousDeletedEntries: DeletedInstance[] | undefined
     let previousDuplicatedInstances: DuplicatedEntry[] | undefined
     try {
+      if (this.host.plugin.pathManager.requireGroupFolderPath) {
+        await this.host.plugin.pathManager.requireGroupFolderPath('log')
+      }
       await this.host.ensureDayStateForCurrentDate()
+      if (listOnly && (inst.state !== 'idle' || !this.host.taskInstances.includes(inst) ||
+          !this.hasDetachedSibling(inst.task.path) || !inst.task.taskId || !inst.task.file ||
+          inst.task.file !== this.host.app.vault.getAbstractFileByPath(inst.task.path) ||
+          !belongs(this.host.app, inst.task.path, inst.task.taskId))) {
+        new Notice('記録とノートの対応が確認できないため、元の記録を保持しています。')
+        return false
+      }
       const displayTitle = this.host.getInstanceDisplayTitle(inst)
       const taskId = inst.task.taskId
       const hadSiblingWithSamePath = this.host.taskInstances.some(
@@ -466,7 +512,11 @@ export default class TaskMutationService {
         )
       } else if (!inst.task.isRoutine) {
         const hasValidPath = typeof inst.task.path === 'string' && inst.task.path.length > 0
-        if (hasValidPath) {
+        const lost = hasValidPath && inst.task.file === null
+        // Without its note, only this row goes: the path may be another note's, now or later.
+        // Without an ID too, a deletion kept for the day would hide that note, so the row goes
+        // with its log entry alone.
+        if (hasValidPath && !lost) {
           deletedEntries.push({
             path: inst.task.path,
             deletionType: 'permanent',
@@ -474,7 +524,7 @@ export default class TaskMutationService {
             deletedAt: timestamp,
             taskId,
           })
-        } else {
+        } else if (!lost || taskId) {
           deletedEntries.push({
             instanceId: inst.instanceId,
             path: inst.task.path,
@@ -498,7 +548,7 @@ export default class TaskMutationService {
       this.host.dayStateManager.setDeleted(deletedEntries, dateKey)
       await this.host.persistDayState(dateKey)
 
-      if (typeof this.host.removeRunningTaskRecord === 'function') {
+      if (!listOnly && typeof this.host.removeRunningTaskRecord === 'function') {
         const removed = await this.host.removeRunningTaskRecord({ ...selector, rejectChanged: true })
         if (wasRunning && removed === 0) throw new Error('Timer missing before row deletion')
       }
@@ -558,13 +608,14 @@ export default class TaskMutationService {
         }
       }
       this.safeRenderTaskList()
+      if (isAmbiguousFolderError(error)) return false
       console.error('[TaskMutationService] deleteInstance failed', error)
       new Notice(this.host.tv('notices.taskDeleteFailed', 'Failed to delete task'))
       return false
     }
   }
 
-  async deleteTaskLogsByInstanceId(taskPath: string, instanceId: string): Promise<number> {
+  async deleteTaskLogsByInstanceId(taskPath: string, instanceId: string, inst?: TaskInstance): Promise<number> {
     try {
       if (!instanceId) {
         return 0
@@ -574,7 +625,11 @@ export default class TaskMutationService {
         return 0
       }
 
-      const dateKey = this.extractDateKeyFromInstanceId(instanceId) ?? this.host.getCurrentDateString()
+      // A finished run is logged on the day it started, not on the day of its row.
+      const start = inst?.state === 'done' ? inst.startTime : undefined
+      const dateKey = start
+        ? [start.getFullYear(), start.getMonth() + 1, start.getDate()].map((n) => String(n).padStart(2, '0')).join('-')
+        : this.extractDateKeyFromInstanceId(instanceId) ?? this.host.getCurrentDateString()
       await this.host.removeTaskLogForInstanceOnDate(instanceId, dateKey, undefined, taskPath)
       return 1
     } catch (error) {
@@ -583,22 +638,31 @@ export default class TaskMutationService {
     }
   }
 
+  // Copies keep their own slots, but an original saved among the copies still uses its override.
+  private hasSeparateSlot(inst: TaskInstance): boolean {
+    return Boolean(inst.isDuplicate || this.isDuplicatedTask(inst)) && !inst.instanceId.endsWith('_base')
+  }
+
   persistSlotAssignment(inst: TaskInstance): void {
     const dayState = this.host.getCurrentDayState()
     const taskPath = inst.task.path
     const taskId = typeof inst.task.taskId === 'string' ? inst.task.taskId : undefined
     const slotKeyValue = inst.slotKey || 'none'
     const scheduledTime = this.getScheduledTime(inst.task)
-    let shouldPersistDayState = false
+    const isCopy = this.hasSeparateSlot(inst)
 
-    const overrideKey = taskId ?? taskPath
+    const dateKey = this.host.getCurrentDateString()
+    const held = !slotPathForDay(this.host.app, this.host.plugin.pathManager, dateKey, taskPath)
+    const occupied = held && dayState.slotOverrides[taskPath] !== undefined
+    const overrideKey = isCopy ? undefined : taskId ?? (occupied ? undefined : taskPath)
+    const removeLegacy = taskId && taskPath && overrideKey !== taskPath && !held && !keepPathSlot(this.host.app, taskId)
 
     if (overrideKey) {
       if (inst.task.isRoutine) {
         const defaultSlot = scheduledTime ? this.host.getSectionConfig().getSlotFromTime(scheduledTime) : 'none'
         if (slotKeyValue === defaultSlot) {
           delete dayState.slotOverrides[overrideKey]
-          if (taskId && taskPath && overrideKey !== taskPath) {
+          if (removeLegacy) {
             delete dayState.slotOverrides[taskPath]
           }
           if (!dayState.slotOverridesMeta) {
@@ -606,12 +670,12 @@ export default class TaskMutationService {
           }
           const updatedAt = Date.now()
           dayState.slotOverridesMeta[overrideKey] = { slotKey: defaultSlot, updatedAt }
-          if (taskId && taskPath && overrideKey !== taskPath) {
+          if (removeLegacy) {
             dayState.slotOverridesMeta[taskPath] = { slotKey: defaultSlot, updatedAt }
           }
         } else {
           dayState.slotOverrides[overrideKey] = slotKeyValue
-          if (taskId && taskPath && overrideKey !== taskPath) {
+          if (removeLegacy) {
             delete dayState.slotOverrides[taskPath]
           }
           if (!dayState.slotOverridesMeta) {
@@ -621,13 +685,13 @@ export default class TaskMutationService {
             slotKey: slotKeyValue,
             updatedAt: Date.now(),
           }
-          if (taskId && taskPath && overrideKey !== taskPath) {
+          if (removeLegacy) {
             delete dayState.slotOverridesMeta[taskPath]
           }
         }
       } else {
         dayState.slotOverrides[overrideKey] = slotKeyValue
-        if (taskId && taskPath && overrideKey !== taskPath) {
+        if (removeLegacy) {
           delete dayState.slotOverrides[taskPath]
         }
         if (!dayState.slotOverridesMeta) {
@@ -637,16 +701,29 @@ export default class TaskMutationService {
           slotKey: slotKeyValue,
           updatedAt: Date.now(),
         }
-        if (taskId && taskPath && overrideKey !== taskPath) {
+        if (removeLegacy) {
           delete dayState.slotOverridesMeta[taskPath]
         }
-        shouldPersistDayState = true
       }
     }
 
-    if (shouldPersistDayState) {
-      const dateKey = this.host.getCurrentDateString()
-      void this.host.persistDayState(dateKey).catch((error) => {
+    const duplicateEntry = dayState.duplicatedInstances.find((entry) => entry.instanceId === inst.instanceId)
+    if (duplicateEntry) {
+      duplicateEntry.slotKey = inst.slotKey
+      duplicateEntry.changedAt = { ...duplicateEntry.changedAt, slotKey: Date.now() }
+    }
+
+    if (isCopy || overrideKey) {
+      const file = inst.task.file
+      const paths = this.host.plugin.pathManager
+      const base = overrideKey && !taskId && file && paths.peekGroupFolderPath?.('log')
+      const slot = dayState.slotOverrides[taskPath]
+      void this.host.persistDayState(dateKey).then(() => {
+        if (!file || !base || paths !== this.host.plugin.pathManager || paths.peekGroupFolderPath?.('log') !== base ||
+          this.host.app?.vault?.getAbstractFileByPath?.(taskPath) !== file) return
+        if (!ambiguousSlot(this.host.app, taskPath)) rememberSlot(this.host.app, taskPath, file)
+        recordAssignment(file, paths, base, dateKey, slot)
+      }).catch((error) => {
         console.warn('[TaskMutationService] persistSlotAssignment persistDayState failed', error)
       })
     }
@@ -655,10 +732,6 @@ export default class TaskMutationService {
       const key = this.host.getOrderKey(inst)
       if (key && dayState.orders && dayState.orders[key] != null) {
         // Keep existing order entry when present
-      }
-      const duplicateEntry = dayState.duplicatedInstances.find((entry) => entry.instanceId === inst.instanceId)
-      if (duplicateEntry) {
-        duplicateEntry.slotKey = inst.slotKey
       }
     }
   }
@@ -718,7 +791,17 @@ export default class TaskMutationService {
     const previousOrder = inst.order
     let ordersSaved = false
     try {
+      const { pathManager } = this.host.plugin
+      const held = pathManager.peekGroupFolderPath?.('log') === null
+      await pathManager.requireGroupFolderPath?.('log')
+      if (held) return
       await this.host.ensureDayStateForCurrentDate()
+      const path = inst.task.path
+      if (!inst.task.taskId && this.host.getCurrentDayState().slotOverrides[path] !== undefined &&
+        !this.hasSeparateSlot(inst) && !slotPathForDay(this.host.app, pathManager, this.host.getCurrentDateString(), path)) {
+        new Notice('記録とノートの対応が確認できないため、元の記録を保持しています。')
+        return
+      }
       const targetSlot = newSlot || 'none'
       const normalizedState = this.host.normalizeState(inst.state)
       const peerTasks = this.host.taskInstances.filter(
@@ -741,6 +824,7 @@ export default class TaskMutationService {
       this.host.sortTaskInstancesByTimeOrder()
       this.safeRenderTaskList()
     } catch (error) {
+      if (isAmbiguousFolderError(error)) return
       console.error('[TaskMutationService] moveInstanceToSlot failed', error)
       inst.slotKey = previousSlot
       inst.order = previousOrder
@@ -754,9 +838,10 @@ export default class TaskMutationService {
   }
 
   private async deleteNonRoutineTask(inst: TaskInstance): Promise<boolean> {
-    const deleted = await this.deleteInstance(inst)
-    if (deleted && inst.instanceId) {
-      await this.deleteTaskLogsByInstanceId(inst.task.path, inst.instanceId)
+    const listOnly = inst.state === 'idle' && this.hasDetachedSibling(inst.task.path)
+    const deleted = await this.deleteInstance(inst, listOnly)
+    if (deleted && !listOnly && inst.instanceId) {
+      await this.deleteTaskLogsByInstanceId(inst.task.path, inst.instanceId, inst)
     }
     return deleted
   }
@@ -839,7 +924,7 @@ export default class TaskMutationService {
       }
 
       if (inst.instanceId) {
-        await this.deleteTaskLogsByInstanceId(inst.task.path, inst.instanceId)
+        await this.deleteTaskLogsByInstanceId(inst.task.path, inst.instanceId, inst)
       }
       return true
     } catch (error) {
