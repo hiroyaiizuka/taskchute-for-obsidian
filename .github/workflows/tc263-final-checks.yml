@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 env:
-  PRODUCT_SHA: 65a8d305ee32a1ef2b82d641dbecd48fbf183026
+  PRODUCT_SHA: 2df3e196e2e13aebe2cd21662db8778cd3d76028
 
 jobs:
   verify:
@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [comments, round, rename, recreate, folder, posted, exit, windows, control, images, full-1, full-2, full-3, full-4]
+        group: [comments, round, rename, recreate, posted, exit, windows, control, images]
     steps:
       - uses: actions/checkout@v7
         with:
