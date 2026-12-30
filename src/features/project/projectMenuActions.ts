@@ -29,12 +29,14 @@ function toggleProjectPin(plugin: TaskChutePluginLike, path: string): void {
   pinListeners.get(plugin.app)?.forEach((redraw) => redraw())
 }
 
-export function projectMenu(
+type ShowProject = (options: ProjectShowOptions, allowed: () => boolean) => void
+
+function projectNavigationMenu(
   plugin: TaskChutePluginLike,
   file: TFile,
-  show: (options: ProjectShowOptions, allowed: () => boolean) => void,
+  show: ShowProject,
   active: () => boolean,
-): Menu {
+) {
   const { path } = file
   const current = () => active() && file.path === path && plugin.app.vault.getFileByPath(path) === file &&
     listOpenProjects(plugin.app, plugin.pathManager).includes(file)
@@ -50,6 +52,16 @@ export function projectMenu(
     add(t('projectScreen.menu.openRules', 'Open rules'), 'scroll-text', { tab: 'rules-memory', section: 'rules' })
     add(t('projectScreen.menu.openMemory', 'Open memory'), 'brain', { tab: 'rules-memory', section: 'memory' })
   }
+  return { menu, current, path }
+}
+
+export function projectMenu(
+  plugin: TaskChutePluginLike,
+  file: TFile,
+  show: ShowProject,
+  active: () => boolean,
+): Menu {
+  const { menu, current, path } = projectNavigationMenu(plugin, file, show, active)
   menu.addSeparator()
   const pinned = isProjectPinned(plugin.settings.pinnedProjects, path)
   menu.addItem((item) =>
@@ -107,12 +119,12 @@ export function projectMenuActions(plugin: TaskChutePluginLike) {
       }
       const open = () => {
         if (!file || !active() || !available() || !listOpenProjects(app, plugin.pathManager).includes(file)) return
-        return projectMenu(plugin, file, (options, allowed) => {
+        return projectNavigationMenu(plugin, file, (options, allowed) => {
           void showInCenter(app, doc, path, options, allowed).catch((error: unknown) => {
             console.error('[Project] Could not open command center', error)
             new Notice(t('taskChuteView.notices.projectOpenFailed', 'Failed to open project file'))
           })
-        }, active)
+        }, active).menu
       }
       return { available, open }
     },

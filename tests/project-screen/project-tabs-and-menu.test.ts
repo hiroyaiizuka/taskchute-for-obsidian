@@ -722,27 +722,42 @@ async function projectLists() {
 }
 
 describe('project menus beside the chats and in the command center', () => {
-  test.each(['left', 'right'])('a menu survives a redraw of the same %s list', async (side) => {
+  test.each([false, true])('the right menu offers only navigation (pinned: %s)', (pinned) => {
+    const { plugin, saveSettings } = buildTestVault({ [alpha]: {}, [zeta]: {} })
+    plugin.settings.pinnedProjects = pinned ? [zeta] : []
+    const right = rightList(plugin)
+    right.menu()
+    expect(Array.from(document.querySelectorAll('.menu-item-title'), el => el.textContent))
+      .toEqual(['View details', 'Open rules', 'Open memory'])
+    expect(document.querySelector('.menu-separator')).toBeNull()
+    expect(right.notes()).toEqual(pinned ? [goal, zeta, alpha] : [goal, alpha, zeta])
+    expect(saveSettings).not.toHaveBeenCalled()
+  })
+
+  test.each([['left', 'pin'], ['left', 'brain'], ['right', 'brain']])('a %s menu survives a redraw for %s', async (side, icon) => {
     const { menu, right, root, view, left, saveSettings } = await projectLists()
     const row = () => side === 'left' ? root.querySelector(`[data-project="${zeta}"]`)! : right.row(zeta)
     const open = side === 'left' ? menu : right.menu
-    for (const icon of ['pin', 'brain']) {
-      const previous = row()
-      open()
-      if (side === 'left') view.onAiTaskSettingsChanged()
-      else {
-        await right.list.refresh()
-        right.list.render()
-      }
-      expect(previous.isConnected).toBe(false)
-      expect(row().isConnected).toBe(true)
-      menuItem(icon).click()
-      await flushAsync()
+    const previous = row()
+    open()
+    if (side === 'left') view.onAiTaskSettingsChanged()
+    else {
+      await right.list.refresh()
+      right.list.render()
+    }
+    expect(previous.isConnected).toBe(false)
+    expect(row().isConnected).toBe(true)
+    menuItem(icon).click()
+    await flushAsync()
+    if (icon === 'pin') {
       expect(left()[0]).toBe(zeta)
       expect(right.notes()).toEqual([goal, zeta, alpha])
       expect(saveSettings).toHaveBeenCalledTimes(1)
+    } else {
+      expect(view.getState().project).toBe(zeta)
+      expect(root.querySelector('[data-section="memory"].is-targeted')).not.toBeNull()
+      expect(saveSettings).not.toHaveBeenCalled()
     }
-    expect(root.querySelector('[data-section="memory"].is-targeted')).not.toBeNull()
     await view.onClose()
   })
 
@@ -762,7 +777,7 @@ describe('project menus beside the chats and in the command center', () => {
   })
 
   test.each(['left', 'right'])('the previous %s menu expires when the list is closed and reopened', async (side) => {
-    const { menu, view, right, plugin, saveSettings } = await projectLists()
+    const { menu, view, right, plugin, saveSettings, revealLeaf } = await projectLists()
     if (side === 'left') {
       menu()
       await view.onClose()
@@ -772,7 +787,8 @@ describe('project menus beside the chats and in the command center', () => {
       right.list.destroy()
       rightList(plugin)
     }
-    menuItem('pin').click()
+    menuItem(side === 'left' ? 'pin' : 'brain').click()
+    expect(revealLeaf).not.toHaveBeenCalled()
     expect(saveSettings).not.toHaveBeenCalled()
     expect(plugin.settings.pinnedProjects).toEqual([])
     await view.onClose()
@@ -794,18 +810,20 @@ describe('project menus beside the chats and in the command center', () => {
   })
 
   test('the existing heading loses and regains its menu as project status changes', async () => {
-    const { right, app, files, view, saveSettings } = await projectLists()
+    const { right, app, files, view, saveSettings, revealLeaf } = await projectLists()
     right.menu()
     await app.fileManager.processFrontMatter(files.get(zeta)!, fm => { fm.status = 'done' })
     right.list.render()
-    menuItem('pin').click()
-    expect(saveSettings).not.toHaveBeenCalled()
+    menuItem('brain').click()
+    expect(revealLeaf).not.toHaveBeenCalled()
     expect(right.row(zeta).querySelectorAll('button')).toHaveLength(1)
     await app.fileManager.processFrontMatter(files.get(zeta)!, fm => { fm.status = 'todo' })
     right.list.render()
     right.menu()
-    menuItem('pin').click()
-    expect(saveSettings).toHaveBeenCalledTimes(1)
+    menuItem('brain').click()
+    await flushAsync()
+    expect(view.getState().project).toBe(zeta)
+    expect(saveSettings).not.toHaveBeenCalled()
     await view.onClose()
   })
 
@@ -832,10 +850,10 @@ describe('project menus beside the chats and in the command center', () => {
   })
 
   test('a failed pin save reports the save failure while the pin remains visible', async () => {
-    const { right, left, view, saveSettings } = await projectLists()
+    const { menu, right, left, view, saveSettings } = await projectLists()
     jest.mocked(Notice).mockClear()
     saveSettings.mockRejectedValueOnce(new Error('save failed'))
-    right.menu()
+    menu()
     menuItem('pin').click()
     await flushAsync()
     expect(saveSettings).toHaveBeenCalledTimes(1)
@@ -856,23 +874,25 @@ describe('project menus beside the chats and in the command center', () => {
     expect(row(zeta).getAttribute('aria-expanded')).toBe('true')
     expect(createIn).not.toHaveBeenCalled()
     expect(Array.from(document.querySelectorAll('.menu-item-title'), el => el.textContent))
-      .toEqual(['View details', 'Open rules', 'Open memory', 'Pin'])
+      .toEqual(['View details', 'Open rules', 'Open memory'])
     row(zeta).querySelector<HTMLButtonElement>('button:last-child')!.click()
     expect(createIn.mock.calls).toEqual([[zeta]])
   })
 
-  test('opens details, rules and memory in the same window without creating notes or a chat', async () => {
-    const { view, root, right, app, createSpy, createFolderSpy, saveSettings } = await projectLists()
+  test.each(['left', 'right'])('opens details, rules and memory from the %s without creating notes or a chat', async (side) => {
+    const { view, root, right, menu, app, createSpy, createFolderSpy, saveSettings } = await projectLists()
+    const open = side === 'left' ? menu : right.menu
     for (const section of ['rules', 'memory']) {
-      right.menu()
+      open()
       menuItem(section === 'rules' ? 'scroll-text' : 'brain').click()
       await flushAsync()
       expect(view.getState().project).toBe(zeta)
       expect(root.querySelector('[data-section].is-targeted')?.getAttribute('data-section')).toBe(section)
     }
-    right.menu()
+    open()
     menuItem('taskchute-view-projects').click()
     await flushAsync()
+    expect(view.getState().project).toBe(zeta)
     expect(root.querySelector('[data-tab="tasks"].is-active')).not.toBeNull()
     expect(createSpy).not.toHaveBeenCalled()
     expect(createFolderSpy).not.toHaveBeenCalled()
@@ -904,18 +924,25 @@ describe('project menus beside the chats and in the command center', () => {
     await view.onClose()
   })
 
-  test('rechecks Pro when a menu is already open', async () => {
-    const { right, setLicensed, revealLeaf, view } = await projectLists()
-    right.menu()
+  test.each(['left', 'right'])('rechecks Pro when a %s menu is already open', async (side) => {
+    const { right, menu, setLicensed, revealLeaf, view } = await projectLists()
+    const open = side === 'left' ? menu : right.menu
+    open()
     setLicensed(false)
     menuItem('brain').click()
+    await flushAsync()
+    expect(view.getState().project).toBeUndefined()
     expect(revealLeaf).not.toHaveBeenCalled()
-    right.menu()
-    expect(Array.from(document.querySelectorAll('.menu-item-title'), el => el.textContent)).toEqual(['View details', 'Pin'])
+    open()
+    expect(Array.from(document.querySelectorAll('.menu-item-title'), el => el.textContent))
+      .toEqual(side === 'left' ? ['View details', 'Pin', 'Delete'] : ['View details'])
+    menuItem('taskchute-view-projects').click()
+    await flushAsync()
+    expect(view.getState().project).toBe(zeta)
     await view.onClose()
   })
 
-  test('pins from either side, preserves the latest settings and keeps projects without chats off the right', async () => {
+  test('pinning on the left updates both lists and keeps projects without chats off the right', async () => {
     const { right, view, plugin, left, menu, saveSettings } = await projectLists()
     const other = rightList(plugin)
     const second = mountBotView(plugin)
@@ -925,7 +952,7 @@ describe('project menus beside the chats and in the command center', () => {
     saveSettings.mockImplementation(async () => { saved = JSON.stringify(plugin.settings) })
     expect(right.notes()).toEqual([goal, alpha, zeta])
     expect(left()).toEqual([alpha, quiet, zeta])
-    right.menu()
+    menu()
     const oldPin = menuItem('pin')
     plugin.settings = { ...plugin.settings, defaultReminderMinutes: 26 }
     oldPin.click()
@@ -974,7 +1001,7 @@ describe('project menus beside the chats and in the command center', () => {
     await view.onClose()
   })
 
-  test.each(['pin', 'brain'])('an old right menu and heading cannot target a replacement via %s', async (icon) => {
+  test.each(['taskchute-view-projects', 'scroll-text', 'brain'])('an old right menu and heading cannot target a replacement via %s', async (icon) => {
     const { right, files, app, saveSettings, view, revealLeaf } = await projectLists()
     right.menu()
     const old = files.get(zeta)!
