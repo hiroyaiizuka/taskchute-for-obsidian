@@ -155,6 +155,7 @@ function setup({ earlier = [] as string[] } = {}) {
     days,
     rows,
     reload,
+    controller,
     input,
     dayWindow,
     /** Presses the button that opens the place, or closes it when it is open. */
@@ -481,6 +482,21 @@ describe('a choice of the log folder that is still being saved', () => {
     button(dayWindow()!, 'Save').click()
     await settle()
     await reload()
+    expect(saved()).toEqual([`Log/${TODAY} rewritten`])
+  })
+
+  test('undone after its comments were shown, a rewrite in the completion dialog is not taken until the folder is chosen', async () => {
+    const { controller, store, saved } = await undecidedWithComments()
+    const rewrite = async () => {
+      const taken = controller.updateRunningComment(store.getComments({ dateKey: TODAY })[0], 'rewritten', () => undefined)
+      await settle()
+      return taken
+    }
+    expect(await rewrite()).toBe(false)
+    choice('Log')!.click()
+    await settle()
+    expect(saved()).toEqual([`Log/${TODAY} earlier`])
+    expect(await rewrite()).toBe(true)
     expect(saved()).toEqual([`Log/${TODAY} rewritten`])
   })
 

@@ -716,13 +716,13 @@ export class CommentsController {
 
   /**
    * The completion modal's rewrite of one of them: blank text asks to delete
-   * it, as anywhere else.
+   * it, as anywhere else. False when it was not taken: no log folder is chosen.
    */
-  updateRunningComment(comment: DayComment, text: string, redraw: () => void): void {
-    if (this.needsFolder('change')) return
+  updateRunningComment(comment: DayComment, text: string, redraw: () => void): boolean {
+    if (this.needsFolder('change')) return false
     if (!text.trim()) {
       void this.confirmDelete(comment, redraw)
-      return
+      return true
     }
     const dateKey = this.host.getDateKey()
     const updated = this.host.store.updateComment(comment.id, text, dateKey)
@@ -731,6 +731,7 @@ export class CommentsController {
     if (updated && comment.instanceId) {
       this.notifyRunningCommentChanged({ type: 'update', dateKey, previous: comment, comment: updated })
     }
+    return true
   }
 
   /**
