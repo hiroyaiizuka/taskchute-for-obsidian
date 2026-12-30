@@ -12,6 +12,7 @@ import { CommentsController, type CommentsControllerHost } from '@/features/comm
 import DayStatePersistenceService from '@/services/DayStatePersistenceService'
 import DayStateStoreService from '@/services/DayStateStoreService'
 import { PathService } from '@/services/PathService'
+import { TaskChuteSettingTab } from '@/settings/SettingsTab'
 import { DEFAULT_SETTINGS } from '@/settings/defaults'
 import type { DayState, TaskChutePluginLike, TaskInstance } from '@/types'
 
@@ -43,7 +44,7 @@ function setup({ earlier = [] as string[] } = {}) {
   const file = (path: string) => Object.assign(Object.create(TFile.prototype) as TFile, { path })
   const inside = (path: string) => Object.keys(files).filter((name) => name.startsWith(`${path}/`))
   /** How many of the next day state writes fail, what happens during the next read, and how saving the settings ends. */
-  const io = { failing: 0, reading: null as (() => Promise<void>) | null, settings: async () => undefined as void }
+  const io = { failing: 0, reading: null as (() => Promise<void>) | null, settings: async () => undefined as void, savedLog: undefined as string | undefined }
   const save = async (path: string, text: string) => {
     if (path.endsWith(STATE) && io.failing > 0) {
       io.failing -= 1
@@ -54,8 +55,13 @@ function setup({ earlier = [] as string[] } = {}) {
   }
   const plugin = {
     settings: { ...DEFAULT_SETTINGS, folderNames: { task: 'Tasks', review: 'Reviews' } },
-    saveSettings: () => io.settings(),
+    saveSettings: async () => {
+      const log = plugin.settings.folderNames?.log
+      await io.settings()
+      io.savedLog = log
+    },
     registerDomEvent: () => undefined,
+    manifest: { version: '1.0.0' },
     app: {
       ...mockApp,
       vault: {
@@ -499,5 +505,64 @@ describe('a choice of the log folder that is still being saved', () => {
     expect(saved()).toEqual([`Log/${TODAY} earlier`])
     await remove()
     expect(saved()).toEqual([])
+  })
+})
+
+describe('a log folder already chosen, and the other one pressed on a screen left open from before', () => {
+  const FOLDER = 'folderChoice.log'
+
+  /** Something else asks for the folder while the settings are open, and Log is chosen on one of the two. */
+  async function chooseLog(left: 'dialog' | 'settings') {
+    const world = setup({ earlier: ['earlier'] })
+    const { paths, plugin, toggle, write } = world
+    const tab = new TaskChuteSettingTab(plugin.app, plugin as never)
+    const redrawn = jest.spyOn(tab, 'update')
+    void paths.requireGroupFolderPath('log')
+    await settle()
+    if (left === 'dialog') await tab.setControlValue(FOLDER, 'Log')
+    else choice('Log')!.click()
+    await settle()
+    redrawn.mockClear()
+    await toggle('day')
+    write('day', 'mine')
+    const pressLogs = async () => {
+      if (left === 'dialog') choice('Logs')!.click()
+      else await tab.setControlValue(FOLDER, 'Logs')
+      await settle()
+    }
+    return { ...world, tab, redrawn, pressLogs }
+  }
+
+  test.each(['dialog', 'settings'] as const)('it stays as it was, says which one is in use, and the comment is there (%s)', async (left) => {
+    const { io, plugin, paths, store, tab, redrawn, pressLogs, add, reload, listed, saved } = await chooseLog(left)
+    // The comment is still to be written, after another save, when Logs is pressed.
+    store.setHidden([{ path: 'a.md', instanceId: null }], TODAY)
+    const adding = add('day')
+    await pressLogs()
+    await adding
+    await reload()
+
+    expect(notices).toEqual([expect.stringMatching(/^TaskChute\/Log is already chosen and in use\. Nothing was changed\.$/)])
+    expect(choice('Logs')).toBeNull()
+    expect(plugin.settings.folderNames?.log).toBe('Log')
+    expect(io.savedLog).toBe('Log')
+    expect(paths.getLogDataPath()).toBe('TaskChute/Log')
+    expect(tab.getControlValue(FOLDER)).toBe('Log')
+    // The settings show it again as it is; the dialog closes by itself.
+    expect(redrawn).toHaveBeenCalledTimes(left === 'settings' ? 1 : 0)
+    expect(listed()).toEqual(['mine', 'earlier'])
+    expect(saved()).toEqual([`Log/${TODAY} earlier`, `Log/${TODAY} mine`])
+  })
+
+  test('a choice that could not be saved can still be made again, also with the other name', async () => {
+    const { io, paths, plugin } = setup()
+    io.settings = async () => {
+      throw new Error('settings not saved')
+    }
+    await expect(paths.chooseFolderName('log', 'Log')).rejects.toThrow('settings not saved')
+    io.settings = async () => undefined
+    await expect(paths.chooseFolderName('log', 'Logs')).resolves.toBe('TaskChute/Logs')
+    expect(plugin.settings.folderNames?.log).toBe('Logs')
+    expect(notices).toEqual([])
   })
 })

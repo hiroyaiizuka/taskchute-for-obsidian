@@ -2218,5 +2218,6 @@ export const en = {
   chooseFolder: {
     message: "Both {first} and {second} contain files. Choose which folder to use.",
     unselected: "Choose a folder…",
+    alreadyChosen: "{path} is already chosen and in use. Nothing was changed.",
   },
 };

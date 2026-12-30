@@ -2211,5 +2211,6 @@ export const ja = {
   chooseFolder: {
     message: "{first} と {second} の両方にファイルがあります。使うフォルダを選んでください。",
     unselected: "フォルダを選択…",
+    alreadyChosen: "すでに {path} に決まっていて、今もこのフォルダを使っています。変更はしていません。",
   },
 };

@@ -1,5 +1,5 @@
 import { discardMoves, noteLogConflict, selectedLog } from '@/services/observedRename'
-import { Plugin, TFolder, normalizePath } from 'obsidian';
+import { Notice, Plugin, TFolder, normalizePath } from 'obsidian';
 import { showChooseFolderModal } from '@/ui/modals/ChooseFolderModal';
 import { isMissingPathError } from '@/utils/missingPath';
 import { TaskChuteSettings } from '../types';
@@ -372,6 +372,12 @@ export class PathService {
     const conflict = (bothFilled && remembered !== singular && remembered !== plural) || this.listedConflicts.has(singularPath);
     if (name !== singular && name !== plural) {
       throw new Error(`Invalid folder choice for ${kind}: ${name}`);
+    }
+    // A dialog or settings tab left open from before the choice still offers both names.
+    const inUse = bothFilled ? this.peekGroupFolderPath(kind) : null;
+    if (inUse && remembered && remembered !== name && remembered === this.savedFolderNames[kind]) {
+      new Notice(t('chooseFolder.alreadyChosen', '{path} is already chosen and in use. Nothing was changed.', { path: inUse }), 10_000);
+      return inUse;
     }
     const chosenPath = this.join(group, name);
     if (this.pendingChecks.has(kind) || this.listedConflicts.has(singularPath)) {
