@@ -436,7 +436,7 @@ test.describe(`Settings popout window error isolation (${EDITION})`, () => {
             return typeof plugin?.pathManager?.resolveGroupFolderPath === "function"
           }, PLUGIN_ID)
 
-          // 1. Pre-settings folder choice cancel (skipped and recorded as "無い" on baseline 1b114c9e).
+          // 1. Pre-settings folder choice cancel (skipped and recorded as "無い" on baseline 544e72b6).
           if (!hasResolveChoiceApi) {
             preCancelStatus = "無い"
           } else {

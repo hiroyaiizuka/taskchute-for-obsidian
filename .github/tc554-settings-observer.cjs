@@ -1,7 +1,7 @@
 const { Plugin } = require("obsidian")
 
 // Disposable observer loaded before TaskChute in an isolated test vault.
-// Guards methods absent on baseline 1b114c9e (such as beginStartupFolderCheck and
+// Guards methods absent on baseline 544e72b6 (such as beginStartupFolderCheck and
 // chooseFolderName) with typeof checks so the observer itself never throws.
 module.exports = class TcSettingsWindowObserver extends Plugin {
   onload() {

@@ -365,8 +365,8 @@ function renderSettingsWindowMarkdown(input, evaluation) {
     "|---|---|---|---|---|---|---|",
   ]
   const labels = {
-    baseline: "1. 比較元 (`1b114c9e` / release/3.2.0)",
-    merged: `2. 合わせた版 (\`1b114c9e\` + \`${String(input.candidateSha ?? "").slice(0, 8)}\`)`,
+    baseline: "1. 比較元 (`544e72b6` / release/3.2.0)",
+    merged: `2. 合わせた版 (\`544e72b6\` + \`${String(input.candidateSha ?? "").slice(0, 8)}\`)`,
     legacy: "3. 旧実行の製品 (参考・合否対象外)",
   }
   for (const ed of ["baseline", "merged", "legacy"]) {
