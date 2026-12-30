@@ -1849,6 +1849,367 @@ describe('what is attached to a message that waits', () => {
     expect(JSON.stringify(w.processes[w.processes.length - 1].prompts.at(-1))).toContain('Notes/Plan.md')
   })
 
+  describe('what is attached to what is still being written', () => {
+    const drafts: Record<string, [words: string, ...attached: (typeof picture | typeof plan)[]]> = {
+      'a note alone': ['', plan],
+      'words and a note': ['half', plan],
+      'words and a picture': ['half', picture],
+      'words, a picture and a note': ['half', picture, plan],
+    }
+    const closings = ['while it answers', 'after ■ of the chat', 'after ■ of the chat and of its row', 'while it is started again']
+    const KEY = 'taskchute-plus.ai-chat-recovery.v1'
+    const THERE = 'It is still there when you open the chat again.'
+    const notices = () => jest.mocked(Notice).mock.calls.map(([text]) => (typeof text === 'string' ? text : ''))
+    const inBox = (text: string, ...attachments: (typeof picture | typeof plan)[]) => w.pane!.view['screen']!.composer.restore({ text, attachments })
+    const lastPrompt = () => JSON.stringify(w.processes[w.processes.length - 1].prompts.at(-1))
+    /** × in one of the ways. Returns what lets a start that was still going on come through. */
+    async function closeBy(way: string, write: () => void): Promise<() => Promise<void>> {
+      let go = () => undefined as void
+      if (way.includes('■')) {
+        w.manager!.getConversation(live()!.id)!.stopReply()
+        await w.pass(500)
+      }
+      if (way.includes('row') || way.includes('again')) {
+        w.manager!.stopRun(live()!.id)
+        await w.pass(500)
+      }
+      const later = new Promise<void>((resolve) => { go = resolve })
+      const host = w.pane!.view['host'] as unknown as { resumeTask(chat: unknown): Promise<unknown> }
+      const manager = w.manager! as unknown as { resumeAgentSession(...args: unknown[]): Promise<unknown> }
+      const [task, resume] = [host.resumeTask, manager.resumeAgentSession.bind(manager)]
+      if (way.includes('again')) {
+        host.resumeTask = async (...args) => { await later; return task(...args) }
+        manager.resumeAgentSession = async (...args) => { await later; return resume(...args) }
+      }
+      write()
+      await w.pass(200)
+      if (way.includes('again')) {
+        w.pane!.find('.ai-chat__send')!.click()
+        await Promise.resolve()
+      }
+      jest.mocked(Notice).mockClear()
+      await close()
+      return async () => {
+        go()
+        await w.pass(60_000)
+        Object.assign(host, { resumeTask: task })
+        Object.assign(manager, { resumeAgentSession: resume })
+      }
+    }
+
+    describe.each(some)('%s', (chat) => {
+      test.each(closings.flatMap((way) => Object.keys(drafts).flatMap((what) => [[way, what, false], [way, what, true]] as const)))(
+        'closed %s, with %s: it is in the box again, and goes out once when the person sends it (Obsidian again: %s)', async (way, what, isAgain) => {
+          await start(chat)
+          await say('sent')
+          await say('waits')
+          const id = session()
+          const [words, ...attached] = drafts[what]
+          const hasPicture = attached.includes(picture)
+          const before = sent()
+          const goOn = await closeBy(way, () => inBox(words, ...attached))
+          expect(w.pane!.el.textContent).not.toContain('Not saved')
+          expect(copies()).toHaveLength(1)
+          expect(told()).toBe(hasPicture ? 1 : 0)
+          expect(notices().filter((text) => text.endsWith(THERE))).toHaveLength(1)
+          await goOn()
+          expect(live()).toBeUndefined()
+          if (isAgain) await restart()
+          jest.mocked(Notice).mockClear()
+          await pastRow('past-bot')
+          await pastRow(id)
+          const text = ['waits', words].filter(Boolean).join('\n')
+          expect(boxOf().text).toBe(text)
+          expect(boxOf().attachments).toEqual(attached.filter(({ kind }) => kind === 'note'))
+          expect(told()).toBe(hasPicture ? 1 : 0)
+          expect(sent()).toEqual(before)
+          ACTIONS.send(w, w.pane!)
+          await w.pass(1000)
+          await answer()
+          expect(sent()).toEqual([...before, text])
+          expect(lastPrompt().includes('Notes/Plan.md')).toBe(attached.includes(plan))
+          await restart()
+          expect(JSON.stringify(w['storage'].get(KEY))).not.toMatch(/waits|half|Plan/u)
+          expect(sent()).toEqual([...before, text])
+        })
+
+      test.each([false, true])('the copy shows it as one that waits, with its note, and Send now sends just that (Obsidian again: %s)', async (isAgain) => {
+        await start(chat)
+        await say('sent')
+        await say('waits')
+        inBox('half', plan)
+        await close()
+        rename('Notes/Plan.md', 'Notes/Renamed.md')
+        if (isAgain) await restart()
+        await openRow()
+        expect(waiting()).toEqual(['Delivery unconfirmed: sent', 'Not sent: waits', 'Not sent: half\nPlan'])
+        await press(button('Resume conversation'), 'Resume conversation')
+        await openRow()
+        const before = sent()
+        await press(button('Send now', all('.ai-chat__queued').find((row) => row.textContent?.includes('half'))), 'Send now')
+        await answer()
+        expect(sent()).toEqual([...before, 'half'])
+        expect(lastPrompt()).toContain('Notes/Renamed.md')
+        await openRow()
+        expect(waiting()).toEqual(['Delivery unconfirmed: sent', 'Not sent: waits'])
+      })
+
+      test.each(closings.flatMap((way) => ['throws', 'keeps nothing'].map((how) => [way, how])))(
+        'closed %s, and the device %s: it stays open as not saved until all of it is kept', async (way, how) => {
+          await start(chat)
+          await say('sent')
+          await say('waits')
+          const id = session()
+          const storage = w['storage']
+          const set = storage.set.bind(storage)
+          let isFull = false
+          storage.set = (...args) => {
+            if (!isFull || args[0] !== KEY) return set(...args)
+            if (how === 'throws') throw new Error('full')
+            return storage
+          }
+          const goOn = await closeBy(way, () => { inBox('half', plan); isFull = true })
+          await goOn()
+          expect(w.pane!.el.textContent).toContain('Not saved')
+          expect(notices().filter((text) => text.endsWith(THERE))).toEqual([])
+          isFull = false
+          await press(button('Retry saving'), 'Retry saving')
+          expect(w.pane!.el.textContent).not.toContain('Not saved')
+          await restart()
+          await pastRow(id)
+          expect(boxOf()).toMatchObject({ text: 'waits\nhalf', attachments: [plan] })
+          expect(sent().filter((text) => text !== 'sent')).toEqual([])
+        })
+
+      test.each(closings)('closed %s with nothing but notes attached: no word of pictures', async (way) => {
+        await start(chat)
+        await say('sent')
+        await put('Read this', plan)
+        await closeBy(way, () => inBox('more'))
+        expect(w.pane!.el.textContent).not.toContain('Not saved')
+        expect(told()).toBe(0)
+      })
+
+      test.each([false, true])('nothing of the copy goes out by itself when the chat goes on, its AI is lost and it goes on again (Obsidian again: %s)', async (isAgain) => {
+        await start(chat)
+        await say('sent')
+        await say('waits')
+        inBox('half', plan)
+        const before = sent()
+        await close()
+        if (isAgain) await restart()
+        await openRow()
+        await press(button('Resume conversation'), 'Resume conversation')
+        await w.pass(60_000)
+        expect(sent()).toEqual(before)
+        const { id } = live()!
+        w.processes[w.processes.length - 1].die()
+        await w.pass(60_000)
+        w.pane!.view.openRun(id)
+        await w.pass(500)
+        await press(button('Continue'), 'Continue')
+        await w.pass(60_000)
+        expect(sent()).toEqual(before)
+        await restart()
+        await w.pass(60_000)
+        expect(sent()).toEqual(before)
+        const kept = JSON.stringify(w['storage'].get(KEY))
+        expect(kept.split('half')).toHaveLength(2)
+        expect(kept.split('waits')).toHaveLength(2)
+      })
+
+      test('a note alone is being written, and nothing that waits may have arrived: it is kept with them', async () => {
+        await start(chat)
+        await say('sent')
+        await say('waits')
+        const id = session()
+        w.manager!.getConversation(live()!.id)!.stopReply()
+        await w.pass(500)
+        w.manager!.stopRun(live()!.id)
+        await w.pass(500)
+        await pressOn('sent', 'Remove')
+        inBox('', plan)
+        await close()
+        await restart()
+        await pastRow(id)
+        expect(boxOf()).toMatchObject({ text: 'waits', attachments: [plan] })
+      })
+
+      test('a picture alone was on its way when it was closed: it does not say that it is still there', async () => {
+        await start(chat)
+        await say('sent')
+        await closeBy('after ■ of the chat, while it is started again', () => inBox('', picture))
+        expect(w.pane!.el.textContent).not.toContain('Not saved')
+        expect(told()).toBe(1)
+        expect(notices().filter((text) => text.endsWith(THERE))).toEqual([])
+      })
+
+      test('one that was handed over is unconfirmed whichever way it ends, and one that was not is not sent', async () => {
+        const said = () => all('.ai-chat__user-text, .ai-chat__items [class*="notice"]').map(({ textContent }) => textContent)
+        const looks: unknown[] = []
+        for (const isTurnedOff of [false, true]) {
+          while (w.panes.length) w.closePane()
+          w.manager?.dispose()
+          w = new World()
+          w.canRead = true
+          await start(chat)
+          await say('sent')
+          await say('waits')
+          await say('next')
+          Object.assign(w.processes[w.processes.length - 1], { steering: () => new Promise(() => undefined) })
+          w.manager!.getConversation(live()!.id)!['changed']()
+          await w.pass(500)
+          await press(button('Send now', all('.ai-chat__queued').find((row) => row.textContent?.includes('waits'))), 'Send now')
+          const before = sent()
+          if (isTurnedOff) w.manager!.dispose()
+          await restart()
+          if (!button('Continue')) await press(all('[data-run] .ai-chat__row-self')[0], 'the row of the run')
+          const ended = said()
+          await press(button('Continue'), 'Continue')
+          await w.pass(60_000)
+          looks.push({ ended, box: w.pane!.input!.value, sent: sent().slice(before.length) })
+        }
+        const CONFIRM = 'Delivery unconfirmed. Resending may create a duplicate.'
+        expect(looks[0]).toEqual({ ended: expect.arrayContaining(['sent', 'waits', CONFIRM, 'next', 'Not sent']) as unknown, box: 'next', sent: ['Continue'] })
+        expect(looks[1]).toEqual(looks[0])
+      })
+    })
+
+    describe.each(['a new chat', 'a new chat of a task'])('%s has no number from its AI yet', (chat) => {
+      const FIRST = 'taskchute-plus.ai-chat-recovery.v1.before'
+      let give: () => void
+      /** Two wait for the number, and the third is being written. */
+      async function open(text: string, ...attachments: (typeof picture | typeof plan)[]): Promise<void> {
+        request = '## Prompt\nDo the thing'
+        share()
+        await openRight()
+        const later = new Promise<void>((resolve) => { give = resolve })
+        const { newSession } = FakeAcpClient.prototype
+        jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementation(async function (this: FakeAcpClient) {
+          await later
+          return newSession.call(this)
+        })
+        if (chat === 'a new chat') await chats[chat].open()
+        else {
+          const run = await w.manager!.startRun(note, { mode: 'chat' })
+          await w.pass(500)
+          w.pane!.view.openRun(run.id)
+          await w.pass(500)
+        }
+        await say('first')
+        await say('next')
+        inBox(text, ...attachments)
+        await w.pass(500)
+        jest.mocked(Notice).mockClear()
+      }
+
+      test.each(Object.keys(drafts).flatMap((what) => [[what, false], [what, true]] as const))(
+        'closed with %s: it is there once, in the order it was written, and nothing goes out by itself (the number comes later: %s)', async (what, isLate) => {
+          const [words, ...attached] = drafts[what]
+          const hasNote = attached.includes(plan)
+          await open(words, ...attached)
+          await close()
+          expect(w.pane!.el.textContent).not.toContain('Not saved')
+          expect(told()).toBe(attached.includes(picture) ? 1 : 0)
+          expect(notices().filter((text) => text.endsWith(THERE))).toHaveLength(1)
+          if (isLate) give()
+          await w.pass(60_000)
+          expect(live()).toBeUndefined()
+          expect(copies()).toHaveLength(1)
+          expect(w.pane!.input?.value ?? '').toBe('')
+          const look = async () => {
+            await openRow()
+            await w.pass(60_000)
+            expect(waiting()).toEqual(['Not sent: first', 'Not sent: next', ...(hasNote ? [`Not sent: ${[words, 'Plan'].filter(Boolean).join('\n')}`] : [])])
+            expect(w.pane!.input?.value ?? '').toBe(hasNote ? '' : words)
+          }
+          await look()
+          rename('Notes/Plan.md', 'Notes/Renamed.md')
+          await restart()
+          await look()
+          expect(sent()).toEqual([])
+          expect(JSON.stringify(w['storage'].get(FIRST)).includes('Notes/Renamed.md')).toBe(hasNote)
+        })
+
+      test.each([[0, 1, 2], [2, 0, 1]])('each goes out once, when the person sends it: %s, %s, %s', async (...order) => {
+        await open('half', plan)
+        await close()
+        give()
+        await restart()
+        const words = ['first', 'next', 'half']
+        const gone: string[] = []
+        for (const which of order) {
+          await openRow()
+          if (button('Resume conversation')) {
+            await press(button('Resume conversation'), 'Resume conversation')
+            await openRow()
+          }
+          await press(button('Send now', all('.ai-chat__queued').find((row) => row.textContent?.includes(words[which]))), `Send now of ${words[which]}`)
+          if (w.confirm) await press(button('Send', w.confirm), 'the confirmation')
+          await w.pass(1000)
+          gone.push(words[which])
+          expect(sent()).toEqual(gone)
+          if (words[which] === 'half') expect(lastPrompt()).toContain('Notes/Plan.md')
+          await answer()
+          await w.pass(60_000)
+          expect(sent()).toEqual(gone)
+          await restart()
+        }
+        expect(copies()).toEqual([])
+        expect(JSON.stringify([w['storage'].get(FIRST), w['storage'].get(KEY)])).not.toMatch(/half|Plan/u)
+      })
+
+      test.each(['long before', 'just before', 'just after'])('the number comes %s × is confirmed: each is in one place, and only the first can have gone to its AI', async (when) => {
+        await open('half', plan)
+        const { tabs, shown } = w.pane!
+        await press(tabs.find(({ id }) => id === shown)?.close, '×')
+        const stop = button('Stop and close', w.confirm)!
+        if (when !== 'just after') give()
+        if (when === 'long before') await w.pass(500)
+        stop.click()
+        if (when === 'just after') give()
+        await w.pass(60_000)
+        // To an AI that had its number before × was confirmed, what came first was handed over.
+        const before = when !== 'long before' ? [] : [chat === 'a new chat' ? 'first' : 'Do the thing']
+        expect(sent()).toEqual(before)
+        expect(w.pane!.el.textContent).not.toContain('Not saved')
+        await restart()
+        await w.pass(60_000)
+        expect(copies()).toHaveLength(1)
+        expect(w['storage'].get('taskchute-plus.ai-chat-drafts.v1') ?? {}).toEqual({})
+        await openRow()
+        const isFirstThere = before.includes('first')
+        expect(waiting()).toEqual([isFirstThere ? 'Delivery unconfirmed: first' : 'Not sent: first', 'Not sent: next', 'Not sent: half\nPlan'])
+        expect(w.pane!.input?.value ?? '').toBe('')
+        if (before.length > 0) {
+          await close()
+          await pastRow('new-1')
+          expect(boxOf()).toMatchObject({ text: isFirstThere ? 'next\nhalf' : 'first\nnext\nhalf', attachments: [plan] })
+        }
+        expect(sent()).toEqual(before)
+      })
+
+      test('the device keeps nothing: it says so, and all of it is kept once it can be', async () => {
+        await open('half', plan)
+        const storage = w['storage']
+        const set = storage.set.bind(storage)
+        let isFull = true
+        storage.set = (...args) => (isFull && args[0] === FIRST ? storage : set(...args))
+        await close()
+        expect(w.pane!.el.textContent).toContain('Not saved')
+        expect(told()).toBe(0)
+        expect(notices().filter((text) => text.endsWith(THERE))).toEqual([])
+        isFull = false
+        await press(button('Retry saving'), 'Retry saving')
+        expect(w.pane!.el.textContent).not.toContain('Not saved')
+        await restart()
+        await openRow()
+        expect(waiting()).toEqual(['Not sent: first', 'Not sent: next', 'Not sent: half\nPlan'])
+        expect(sent()).toEqual([])
+      })
+    })
+  })
+
   test('the note is gone when the message is sent: the AI is told where it was, as for any other message', async () => {
     await start('a new chat')
     await say('sent')

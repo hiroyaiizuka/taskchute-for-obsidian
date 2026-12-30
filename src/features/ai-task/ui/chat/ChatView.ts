@@ -139,7 +139,7 @@ function waitingFirst(item: Recovery): boolean {
 type InitialItem = { tabId: string; runId: string; revision: number; count: number }
 type InitialTicket = {
   stage(draft: ChatDraft, id?: string): Row | undefined
-  hold(queue: readonly ChatDraft[], draft?: string): 'saved' | 'unsaved' | 'unavailable'
+  hold(queue: readonly ChatDraft[], draft?: string, written?: ChatDraft & { id: string }): 'saved' | 'unsaved' | 'unavailable'
   cancel(): void
 }
 interface DraftSurface {
@@ -167,7 +167,7 @@ interface DraftPort {
   draftGrant?(tab: object, grant: object): object | undefined
 }
 interface ClosePort {
-  prepareChatClose(owner: Owner, draft?: string, draftHadAttachments?: boolean, ended?: ChatConversation): 'saved' | 'unsaved' | 'unavailable'
+  prepareChatClose(owner: Owner, draft?: string, draftHadAttachments?: boolean, ended?: ChatConversation, written?: ChatDraft & { id: string }): 'saved' | 'unsaved' | 'unavailable'
   checkRecoveryTarget?(item: Recovery): Promise<AgentSessionListItem | undefined>
   chatRecoveries(): readonly Recovery[]
   chatRecovery(runId: string): Recovery | undefined
@@ -176,6 +176,8 @@ interface ClosePort {
   removeUnconfirmed?(runId: string, id: string): boolean
   unsentOf?(host: AiTaskHost, sessionId: string): (ChatDraft & { remove(): boolean }) | undefined
 }
+const attachedTo = (draft: ChatDraft | undefined, what: 'image' | 'note') => draft?.attachments.filter(({ kind }) => kind === what).length ?? 0
+const hasMoreThanPictures = (draft?: ChatDraft): boolean => !!draft?.text || attachedTo(draft, 'note') > 0
 function sameOwner(a: Owner, b: Owner): boolean {
   return a.runId === b.runId && a.tabId === b.tabId && a.surface === b.surface && a.host === b.host &&
     a.project === b.project && a.bot === b.bot && a.taskPath === b.taskPath && a.taskId === b.taskId && a.sessionId === b.sessionId
@@ -193,6 +195,7 @@ type Copy = {
   isStored?: boolean
   /** The message that was to go on with the chat. It has no attempt of its own yet: it is kept as if still being written. */
   unissued?: ChatDraft
+  written?: ChatDraft & { id: string }
   images: boolean
   retry?: { port: ClosePort; owner: Owner; chat: ChatConversation; initial?: () => string }
 }
@@ -1729,9 +1732,11 @@ export class ChatView extends ItemView {
       }
     }
     tab.initialQueue = undefined
-    const text = copy.draft?.text || undefined
+    const notes = copy.draft?.attachments.filter(({ kind }) => kind === 'note')
+    const written = notes?.length ? { text: copy.draft?.text ?? '', attachments: notes, id: window.crypto.randomUUID() } : undefined
+    const text = (!written && copy.draft?.text) || undefined
     return () => {
-      try { return ticket.hold(waiting, text) } catch { return 'unsaved' }
+      try { return ticket.hold(waiting, text, written) } catch { return 'unsaved' }
     }
   }
 
@@ -2607,21 +2612,22 @@ export class ChatView extends ItemView {
 
   private saveCopy(port: ClosePort, owner: Owner, copy: Copy, ended?: ChatConversation): 'saved' | 'unsaved' | 'unavailable' {
     const written = joinDrafts([copy.unissued, copy.draft])
-    const draft = written?.text || undefined
+    const row = copy.written ??= written?.attachments.length && hasMoreThanPictures(written) ? { ...written, id: window.crypto.randomUUID() } : undefined
+    const draft = (!row && written?.text) || undefined
     try {
       const { sessionId, host, project } = owner
       if (!sessionId) return 'unavailable'
       const thread = this.manager?.getChatThreads()?.find(host, sessionId)
       const wasStored = copy.isStored
       const attached = draft && written ? written.attachments.length > 0 : undefined
-      const outcome = wasStored ? 'saved' : port.prepareChatClose(owner, draft, attached, ended)
+      const outcome = wasStored ? 'saved' : port.prepareChatClose(owner, draft, attached, ended, row)
       if (outcome !== 'saved') return outcome
       copy.isStored = true
       if (this.manager?.getChatThreads()?.find(host, sessionId) !== thread) return 'unavailable'
       // A past chat keeps its own number, whichever run went on with it.
       const id = thread?.id ?? owner.runId
       const item = port.chatRecovery(id)
-      if (item && (wasStored || (item.rows.length >= copy.waiting.length && (item.rows.length > 0 || draft) &&
+      if (item && (!row || item.rows.some(({ id, text, notes = [] }) => id === row.id && text === row.text && notes.length === attachedTo(row, 'note'))) && (wasStored || (item.rows.length >= copy.waiting.length && (item.rows.length > 0 || draft) &&
           (!draft || item.draft?.endsWith(draft)))) &&
           item.owner.host === host && item.owner.sessionId === sessionId && item.owner.project === project &&
           port.chatRecoveries().filter(r => r.revision === item.revision && sameOwner(r.owner, item.owner)).length === 1) return 'saved'
@@ -2650,11 +2656,11 @@ export class ChatView extends ItemView {
     const project = tab?.origin?.project
     const taskPath = record?.taskPath
     const taskId = record?.taskId
-    const sessionId = original?.sessionId
     const pendingStart = tab?.resuming
     const isAtWork = pendingStart !== undefined || (record !== undefined && LIVE.has(record.status))
     const screen = this.screen
     if (isAtWork && !(await this.confirmStop(record, title))) return
+    const sessionId = original?.sessionId
     if (!isAtWork && tab === this.chatTab) this.releaseDraft()
     // It may have started again meanwhile.
     const last = tab?.resuming ? undefined : run()
@@ -2673,7 +2679,7 @@ export class ChatView extends ItemView {
     // saved copy nor a new agent yet. Stop the start and retain the original tab.
     const held = tab?.conversation
     if (tab && !this.onlyBot && !tab.origin?.bot && !tab.recovery && held?.phase.kind === 'ended' &&
-        held.queue.length && (!record || !LIVE.has(record.status)) && (pendingStart || writing?.text || held.queue.some(d => d.deliveryWarning))) {
+        held.queue.length && (!record || !LIVE.has(record.status)) && (pendingStart || hasMoreThanPictures(writing) || held.queue.some(d => d.deliveryWarning))) {
       if (pendingStart !== tab.resuming || manager !== this.host.manager() || !this.paneTabs.includes(tab)) return
       const rows = held.queue.map(d => ({ text: d.text, unknown: !!d.deliveryWarning }))
       if (pendingStart) {
@@ -2682,14 +2688,14 @@ export class ChatView extends ItemView {
         tab.resuming = undefined
       }
       tab.unsaved = { rows, waiting: held.queue, draft: writing,
-        images: !!pendingStart?.draft.attachments.length || !!writing?.attachments.length || held.queue.some(d => d.attachments.length) }
+        images: [pendingStart?.draft, writing, ...held.queue].some(d => attachedTo(d, 'image')) }
       const port = this.closePort()
       if (port && tab.runId) {
         tab.unsaved.unissued = pendingStart?.draft
         tab.unsaved.retry = { port, chat: held, owner: { runId: tab.runId, tabId: tab.id, surface: 'right', host: tab.host, project,
           taskPath: (record ?? tab.record)?.taskPath || undefined, taskId: (record ?? tab.record)?.taskId, sessionId: held.sessionId } }
         if (this.saveCopy(port, tab.unsaved.retry.owner, tab.unsaved, held) === 'saved') {
-          if (rows.some(({ unknown }) => !unknown)) notifyNotSent(tab)
+          if (hasMoreThanPictures(pendingStart?.draft) || held.queue.some(d => !d.deliveryWarning && hasMoreThanPictures(d))) notifyNotSent(tab)
           if (tab.unsaved.images) new Notice(t('aiChat.unsent.imagesLost', 'Images were not saved. Attach them again before sending.'))
           if (!pressed) this.showList()
           this.dropSaved(tab)
@@ -2712,7 +2718,7 @@ export class ChatView extends ItemView {
         project, taskPath: record.taskPath || undefined, taskId, sessionId }
       const port = this.closePort()
       const waiting = theirs
-      const images = !!draft?.attachments.length || waiting.some(row => row.attachments.length) ||
+      const images = [draft, ...waiting].some(d => attachedTo(d, 'image')) ||
         original.deliveries.some(row => row.images > 0 && row.evidence !== 'received')
       const automatic = original['automatic'] && bound(original, original['automatic'])
       const rows = original.deliveries.filter(d => d.evidence !== 'received' &&
@@ -2770,7 +2776,7 @@ export class ChatView extends ItemView {
           return
         }
         if (saved) {
-          if (rows.some(({ unknown }) => !unknown)) notifyNotSent(tab)
+          if (rows.some(({ text, unknown }) => text && !unknown) || waiting.some(d => !d.deliveryWarning && hasMoreThanPictures(d))) notifyNotSent(tab)
           this.noImages.set(record.id, new Map(original.deliveries.filter(r => !r.images).map(r => [r.id, r.attempt])))
           if (images) new Notice(t('aiChat.unsent.imagesLost', 'Images were not saved. Attach them again before sending.'))
         }

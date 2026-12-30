@@ -904,6 +904,8 @@ function notesOf(draft?: ChatDraft): Pick<Row, 'notes'> {
   const notes = draft?.attachments.flatMap(each => each.kind === 'note' ? [each] : [])
   return notes?.length ? { notes } : {}
 }
+const rowOfWritten = (draft: ChatDraft & { id: string }, taskPath?: string): Row & { hasImage: boolean } => ({ id: draft.id, attempt: 1, evidence: 'notDelivered', intent: 'closed',
+  text: draft.text, hasImage: draft.attachments.some(({ kind }) => kind === 'image'), ...notesOf(draft), ...(taskPath ? { taskPrompt: false } : {}) })
 
 export class AiTaskManager {
   /**
@@ -2138,7 +2140,7 @@ export class AiTaskManager {
           retry = undefined
           if (generation === epoch) { forgetInitial(); epoch++ }
         }
-        const hold = (waiting: readonly ChatDraft[], draft?:string): 'saved' | 'unavailable' | 'unsaved' => {
+        const hold = (waiting: readonly ChatDraft[], draft?:string, written?: ChatDraft & { id: string }): 'saved' | 'unavailable' | 'unsaved' => {
           const store = this.deps.sessionState
           const rows = [...queue.values()]
           const stopped = () => !!retry && unissued && valid() && sameCard() && this.unissuedRuns.has(record) &&
@@ -2167,6 +2169,7 @@ export class AiTaskManager {
           if (!(stopped() || (same() && store.matchesRun?.(record))) || !store.absentThread?.(owner) ||
               store.readClosed?.()?.some(r => ('owner' in r ? r.owner.runId : r.runId) === record.id) !== false) return 'unavailable'
           if (first) rows.unshift({id:first.id, attempt:1, evidence:'notDelivered', intent:'closed', text:first.text, hasImage:false, taskPrompt:true})
+          if (written) rows.push(rowOfWritten(written, owner.taskPath))
           const status = store.saveBeforeFirst({ owner,
             unissued: unissued ? true : undefined, revision:1, rows, draft })
           if (status === 'saved') {
@@ -2519,7 +2522,7 @@ export class AiTaskManager {
   // The runs that ended, for a tab that still has the chat of one and asks again to keep its words.
   private readonly endedRuns = new WeakMap<ChatConversation, InternalRun>()
   private readonly stoppedPast = new Set<InternalRun>()
-  private readonly sources = new Map<string, { chat: ChatConversation; thread?: ChatThread; earlier?: ReadonlySet<string> }>()
+  private readonly sources = new Map<string, { chat: ChatConversation; thread?: ChatThread; earlier?: Set<string> }>()
   private readonly proofs = new WeakMap<AiStreamEvent, Receipt>()
   private readonly owners = new WeakMap<InternalRun, Owner>()
   private cancelChoice?: () => void
@@ -2600,19 +2603,22 @@ export class AiTaskManager {
   }
 
   /** ■ kept what waited. What was written after it goes to the same copy. */
-  private addToCopy(input: Owner, text = '', hadAttachments?: boolean): 'saved' | 'unsaved' | 'unavailable' {
+  private addToCopy(input: Owner, text = '', hadAttachments?: boolean, written?: ChatDraft & { id: string }): 'saved' | 'unsaved' | 'unavailable' {
     const copy = this.disposed || this.isLeaving ? undefined : this.currentRows()?.find(({ owner }) => owner.runId === input.runId)
     if (!copy || (Object.keys({ ...copy.owner, ...input }) as (keyof Owner)[]).some(key => copy.owner[key] !== input[key])) return 'unavailable'
+    if (written) this.sources.get(input.runId)?.earlier?.add(written.id)
+    if (written && !copy.rows.some(({ id }) => id === written.id)) return this.deps.sessionState?.writeClosed?.({ ...copy,
+      revision: copy.revision + 1, rows: [...copy.rows, rowOfWritten(written, copy.owner.taskPath)] }) ?? 'unavailable'
     if (!text || copy.draft === text) return 'saved'
     return this.deps.sessionState?.writeClosed?.({ ...copy, revision: copy.revision + 1, draft: [copy.draft, text].filter(Boolean).join('\n'),
       draftHadAttachments: copy.draftHadAttachments || hadAttachments ? true : hadAttachments }) ?? 'unavailable'
   }
 
-  prepareChatClose(input: Owner, draft?: string, detail?: boolean | 'stopped' | 'closed', ended?: ChatConversation): 'saved' | 'unsaved' | 'unavailable' {
+  prepareChatClose(input: Owner, draft?: string, detail?: boolean | 'stopped' | 'closed', ended?: ChatConversation, written?: ChatDraft & { id: string }): 'saved' | 'unsaved' | 'unavailable' {
     const intent = detail === 'stopped' ? 'stopped' : 'closed'
     let draftHadAttachments = draft && typeof detail === 'boolean' ? detail : undefined
     const { runId } = input
-    if (this.closedRuns.has(runId)) return this.addToCopy(input, draft, draftHadAttachments)
+    if (this.closedRuns.has(runId)) return this.addToCopy(input, draft, draftHadAttachments, written)
     const run = this.runs.get(runId) ?? (ended && this.endedRuns.get(ended))
     const chat = run?.chat
     const store = this.deps.sessionState
@@ -2679,6 +2685,7 @@ export class AiTaskManager {
       const mark = owner.taskPath && source ? {taskPrompt: source.isTaskPrompt(r.message)} : {}
       return [{ id: r.id, attempt: r.attempt, text: r.text, hasImage: r.images > 0, ...notesOf(chat['messages'].get(r.message)?.draft), ...mark, evidence, intent: r.intent === 'active' ? intent : r.intent }]
     })
+    if (written) { earlier.add(written.id); rows.push(rowOfWritten(written, owner.taskPath)) }
     if (!rows.length && !draft) return 'unavailable'
     const place = this.creationPlace(owner, run)
     // Without its place a copy could never be opened again.

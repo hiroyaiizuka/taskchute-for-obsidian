@@ -217,6 +217,14 @@ async function attach() {
   expect(pane().find('.ai-chat__attachments img')?.getAttribute('src')).toContain(pixel)
 }
 
+/** The copy as a version wrote it that kept only the words of a draft, and that something had been attached. */
+function writtenBefore(id: string): void {
+  const { rows: [written, ...others], ...rest } = w.manager!.chatRecovery(id)!
+  expect(others).toEqual([])
+  expect(written).toMatchObject({ text: 'half', hasImage: true })
+  w['storage'].set(key, [{ ...rest, rows: [], draft: written.text, draftHadAttachments: true }])
+}
+
 test.each(['plain', 'image', 'unmarked', 'other rows', 'changed', 'stale'])('draft after close and reload: %s', async mode => {
   const x = await setup()
   const queued = mode === 'other rows'
@@ -230,6 +238,7 @@ test.each(['plain', 'image', 'unmarked', 'other rows', 'changed', 'stale'])('dra
   if (attached) await attach()
   await box('half')
   await close(id)
+  if (attached) writtenBefore(id)
   const saved = w.manager!.chatRecovery(id)!
   expect(saved.draft).toBe('half')
   expect(saved.rows.map(r => r.text)).toEqual(queued ? ['first', 'before'] : [])
@@ -300,6 +309,7 @@ test.each(['reread', 'conflict', 'failed reservation', 'other draft', 'other inp
   await attach()
   await box('half')
   await close(id)
+  writtenBefore(id)
   const other = 'taskchute-plus.ai-chat-drafts.v1'
   const before = { 'claude:right1': 'separate' }
   if (mode === 'other draft') w['storage'].set(other, before)

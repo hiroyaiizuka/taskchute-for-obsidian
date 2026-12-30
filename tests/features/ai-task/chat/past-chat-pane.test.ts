@@ -1912,7 +1912,7 @@ describe('a waiting message that is handed over in the middle of a reply is in o
     expect(pane.agents[0].steered).toHaveLength(1)
   })
 
-  test('when AI is turned off and on: it is in the chat, and in the input once that is gone on with', async () => {
+  test('when AI is turned off and on: it is in the chat, and not in the input once that is gone on with, as it may have arrived', async () => {
     const steer = await begin()
     await pane.turnOff()
     await steer()
@@ -1922,6 +1922,6 @@ describe('a waiting message that is handed over in the middle of a reply is in o
     expect(places()).toEqual(['two'])
     await pane.send('three')
     await settle(400)
-    expect([pane.given, pane.input.value]).toEqual([['one', 'three'], 'two'])
+    expect([pane.given, pane.input.value]).toEqual([['one', 'three'], ''])
   })
 })

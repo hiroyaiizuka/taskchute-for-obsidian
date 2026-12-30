@@ -693,7 +693,7 @@ export class ChatConversation {
   keepQueued(): ChatDraft | undefined {
     // What the AI has said so far comes before what waits.
     this.finishReply()
-    const waiting = this.queue_
+    const waiting = this.queue_.map(draft => this.handing.get(draft.id) === 'pending' ? { ...draft, deliveryWarning: deliveryWarning() } : draft)
     // What may have arrived is not put in the box to be sent again.
     this.queue_ = waiting.filter(draft => !draft.deliveryWarning)
     this.left = this.takeUndelivered()

@@ -237,6 +237,12 @@ async function exercise(stage:Stage) {
   await wait()
   expect(run.status).toBe('stopped')
 
+  if(stage==='cancelled consent'){
+    // As a version wrote it that kept only the words of a draft, and that something had been attached.
+    const {rows:[first,second,written],...rest}=m.chatRecovery(id)!
+    expect(written).toMatchObject({text:'draft72',hasImage:true,taskPrompt:false})
+    disk.set(key,[{...rest,rows:[first,second],draft:written.text,draftHadAttachments:true}])
+  }
   const saved=m.chatRecovery(id)!
   expect(saved.rows.map(r=>r.taskPrompt)).toEqual([true,false])
 
