@@ -2242,6 +2242,7 @@ export class AiTaskManager {
         if (o.host !== scope.host || o.project !== scope.project || o.surface !== 'right' || o.bot || e.botId || e.botCreatedAt) continue
         // One that its task cannot be found for hides no other.
         if (o.taskPath && !(right() && this.cardFile(o))) continue
+        if (e.targetRun && this.deps.sessionState?.readClosed?.()?.some(r => ('owner' in r ? r.owner.runId : r.runId) === e.targetRun)) continue
         if (!currentEntry(e)) return unavailable()
         const draftOnly = o.taskPath && !e.rows.some(row => row.taskPrompt === false)
         if (draftOnly && !e.draft) continue

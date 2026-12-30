@@ -2487,6 +2487,31 @@ describe('what is attached to a message that waits', () => {
           expect(sent()).toEqual(what.startsWith('only') ? ['first', 'first'] : ['first'])
         })
 
+      test.each([['the copy', KEY], ['what is left of the old copy', FIRST]])('%s cannot be written, and Obsidian is started again: the copy of another chat is in the list, and nothing is changed or sent', async (what, key) => {
+        await sendFirst(chat, 'next', 'later')
+        const first = w['storage'].get(FIRST) as { owner: Record<string, unknown> }[]
+        const [{ owner }] = first
+        const row = { id: 'other', attempt: 1, evidence: 'notDelivered', intent: 'closed', text: 'of another chat', hasImage: false, ...(owner.taskPath ? { taskPrompt: false } : {}) }
+        w['storage'].set(FIRST, [...first, { owner: { ...owner, runId: 'other', tabId: '11111111-1111-4111-8111-111111111111' }, revision: 1, rows: [row], unissued: true }])
+        let isFull = true
+        fail((at) => isFull && at === key)
+        await isOver()
+        isFull = false
+        const before = [stored(FIRST), stored(KEY)]
+        expect([times('first', before[0]), times('first', before[1])]).toEqual([1, what === 'the copy' ? 0 : 1])
+        await restart()
+        const shown: string[][] = []
+        for (const { dataset } of copies()) {
+          await press(w.pane!.find(`[data-run="${dataset.run}"] .ai-chat__row-self`), 'the row')
+          shown.push(waiting())
+        }
+        // One that has no other copy is itself in the list.
+        expect(shown.sort()).toEqual([...(what === 'the copy' ? [['Delivery unconfirmed: first', 'Not sent: next']] : []), ['Not sent: of another chat']])
+        await w.pass(600_000)
+        expect([stored(FIRST), stored(KEY)]).toEqual(before)
+        expect(sent()).toEqual(['first'])
+      })
+
       test.each([['the copy', KEY], ['what is left of the old copy', FIRST]])('%s cannot be written: what waited is on the screen as a whole, and is never in two copies', async (what, key) => {
         await sendFirst(chat, 'next', 'later')
         inBox(FULL)
