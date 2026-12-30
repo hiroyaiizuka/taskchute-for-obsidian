@@ -1,0 +1,52 @@
+name: TC263 compare with development
+# Runs the same specs, with each version's own unmodified harness, on the
+# product and on the development version, to tell old failures from new ones.
+on:
+  push:
+    branches: [verify/tc263-compare]
+permissions:
+  contents: read
+jobs:
+  compare:
+    name: ${{ matrix.version }} ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [product, development]
+        part: [pane, screens, align]
+        include:
+          - version: before-571
+            part: pane
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Run
+        env:
+          VERSION: ${{ matrix.version }}
+          PART: ${{ matrix.part }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -qq -o Acquire::Retries=2 update
+          sudo apt-get -qq install -y xvfb xauth libnss3 libnspr4 libasound2t64
+          mkdir evidence
+          home=$(mktemp -d)
+          code=0
+          env -i HOME="$home" PATH="$PATH" SHELL=/bin/bash CI=true LANG=C.UTF-8 TZ=Asia/Tokyo \
+            VERSION="$VERSION" PART="$PART" bash .github/tc263/compare.sh || code=$?
+          cat evidence/list.txt || true
+          exit "$code"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: compare-${{ matrix.version }}-${{ matrix.part }}
+          path: evidence/
+          retention-days: 7
