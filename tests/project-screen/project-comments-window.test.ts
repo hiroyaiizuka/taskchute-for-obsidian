@@ -412,6 +412,49 @@ test.each(['unchanged', 'renamed', 'recreated'])('undo targets only the note the
   }
 })
 
+test.each(['open', 'closed', 'reopened'])('refused undo keeps the deleted text beside a newer draft (%s)', async state => {
+  const { original, other, host, input, type, enter, write, recreate, toggle, destroy } = openRenamableProject()
+  const messageEl = document.createElement('div')
+  jest.mocked(Notice).mockImplementationOnce(() => ({
+    messageEl, noticeEl: messageEl, containerEl: messageEl, hide: jest.fn(), setMessage: jest.fn(),
+  }))
+  const recover = () => host.root.querySelector<HTMLButtonElement>('.has-draft')
+  try {
+    await tick()
+    host.root.querySelector<HTMLButtonElement>('.taskchute-comment-delete')!.click()
+    await tick()
+    expect(postsOf(original.body)).toEqual([])
+    if (state !== 'reopened') type('New draft')
+    await recreate({ gap: state !== 'open' })
+    if (state === 'reopened') {
+      toggle()
+      type('New draft')
+    }
+    const before = other.body
+    messageEl.querySelector('button')!.click()
+    await tick()
+    if (state === 'closed') toggle()
+    expect(input().value).toBe('New draft')
+    expect(recover()?.textContent).toContain('Earlier')
+    expect(recover()?.disabled).toBe(true)
+    type('')
+    recover()!.click()
+    expect(input().value).toBe('Earlier')
+    expect(recover()).toBeNull()
+    await enter()
+    expect(input().value).toBe('Earlier')
+    expect(Notice).toHaveBeenCalledWith(expect.stringMatching(/recreated/i))
+    expect(other.body).toBe(before)
+    expect(write).toHaveBeenCalledTimes(1)
+    await enter()
+    expect(postsOf(other.body)).toEqual(['Earlier'])
+    expect(postsOf(original.body)).toEqual([])
+    expect(write).toHaveBeenCalledTimes(2)
+  } finally {
+    destroy()
+  }
+})
+
 test.each([true, false])('a recreated note needs a second Enter after showing its posts (updated: %s)', async updated => {
   const { original, other, host, input, type, enter, recreate, write, destroy } = openRenamableProject()
   try {

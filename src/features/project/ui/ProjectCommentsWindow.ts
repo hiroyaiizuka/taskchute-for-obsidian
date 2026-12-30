@@ -301,6 +301,7 @@ export class ProjectCommentsWindow {
     }
     const project = this.host.getProject()
     if (!project) return []
+    const draft = this.activeInput?.draft
     const currentPathOfOriginal = () => {
       if (this.host.plugin.app.vault.getAbstractFileByPath(project.path) !== project) {
         throw new Error('The original project note is no longer available')
@@ -310,7 +311,18 @@ export class ProjectCommentsWindow {
     const own = readProjectComments(await this.host.plugin.app.vault.cachedRead(project)).map((written, index): Entry => ({
       comment: asComment(`project-${index}`, written.date, written.time, written.text),
       remove: () => this.notes().changeProjectComment(currentPathOfOriginal(), 'delete', written),
-      restore: async () => void (await this.notes().changeProjectComment(currentPathOfOriginal(), 'add', written)),
+      restore: async () => {
+        try {
+          await this.notes().changeProjectComment(currentPathOfOriginal(), 'add', written)
+        } catch (error) {
+          if (draft && this.host.plugin.app.vault.getAbstractFileByPath(project.path) !== project) {
+            draft.failed.push(written.text)
+            draft.confirmRecipient = 'ask'
+            if (this.activeInput?.draft === draft) this.activeInput.refresh()
+          }
+          throw error
+        }
+      },
     }))
     const done = this.host.getCards().flatMap(({ task, runs }) =>
       runs.flatMap((run, index): Entry[] => {
