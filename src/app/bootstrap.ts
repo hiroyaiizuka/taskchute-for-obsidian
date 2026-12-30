@@ -201,10 +201,10 @@ export async function bootstrapPlugin(
   plugin.app.workspace.onLayoutReady(() => {
     if (unloaded) return
     void (async () => {
-      await ensureRequiredFolders(pathManager)
+      const foldersSaved = await ensureRequiredFolders(pathManager)
       if (unloaded) return
       try {
-        if (await initializeProjectComments(() => !unloaded && pathManager.canSaveSettingsNow())) {
+        if (foldersSaved && await initializeProjectComments(() => !unloaded && pathManager.canSaveSettingsNow())) {
           ProjectCommentsWindow.settingsChanged(plugin.app)
         }
       } catch (error) {

@@ -22,7 +22,7 @@ async function change(page: Page, key: "projectCommentsEnabled" | "dayCommentsEn
   await preferences.waitForLoadState()
   const row = (name: string) => preferences.locator(".setting-item").filter({ has: preferences.getByText(name, { exact: true }) })
   await row("Advanced settings").click()
-  const name = key === "dayCommentsEnabled" ? "Comments for the day" : "Show comments in the project list"
+  const name = key === "dayCommentsEnabled" ? "Comments for the day" : "Show the comment button on projects"
   const toggle = row(name).locator(".checkbox-container")
   await toggle.click()
   await expect.poll(() => page.evaluate(([id, field]) => {

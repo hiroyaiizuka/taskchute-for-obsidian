@@ -199,11 +199,14 @@ export class ProjectNoteSyncService {
 
   /** Writes a comment on the project itself to its log, or takes one out; false when there was nothing to do. */
   changeProjectComment(projectPath: string, type: 'add' | 'delete', comment: ProjectComment): Promise<boolean> {
-    return this.runSerialized(`project:${projectPath}`, () =>
-      this.mutateLog(this.getProjectFileOrThrow(projectPath), type === 'add', (body, options) =>
+    const expected = this.getProjectFile(projectPath)
+    return this.runSerialized(`project:${projectPath}`, () => {
+      const file = this.getProjectFileOrThrow(projectPath)
+      if (file !== expected) throw new Error('The project note changed while the comment was waiting')
+      return this.mutateLog(file, type === 'add', (body, options) =>
         (type === 'add' ? addProjectComment : removeProjectComment)(body, comment, options),
-      ),
-    )
+      )
+    })
   }
 
   /** Order changes before their asynchronous link reads, then serialize

@@ -86,7 +86,7 @@ test('project comments have their own switch in the regular settings', async () 
   const names = items.flatMap((item) => 'name' in item ? [item.name] : [])
   const first = names.indexOf('Comments for the day')
   expect(names.slice(first, first + 3)).toEqual([
-    'Comments for the day', 'Show comments in the task list', 'Show comments in the project list',
+    'Comments for the day', 'Show comments in the task list', 'Show the comment button on projects',
   ])
   expect(tab.getControlValue('projectCommentsEnabled')).toBe(false)
   await tab.setControlValue('projectCommentsEnabled', true)

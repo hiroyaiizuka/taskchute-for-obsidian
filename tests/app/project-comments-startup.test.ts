@@ -1,0 +1,230 @@
+import { TFolder } from 'obsidian'
+import { bootstrapPlugin, prepareSettings } from '@/app/bootstrap'
+import * as services from '@/app/serviceFactory'
+import { ProjectCommentsWindow } from '@/features/project/ui/ProjectCommentsWindow'
+import TaskChutePlusPlugin from '@/main'
+import { PathService } from '@/services/PathService'
+import { TaskIdManager } from '@/services/TaskIdManager'
+import type { TaskChutePlugin, TaskChuteSettings } from '@/types'
+
+const project = 'TaskChute/Project'
+const post = '## Log\n- [[2026-12-18]]\n    - 💬 11:02 Ready'
+const cleanup: (() => void)[] = []
+
+beforeEach(() => {
+  jest.useFakeTimers()
+  jest.spyOn(ProjectCommentsWindow, 'settingsChanged').mockImplementation(() => {})
+  jest.spyOn(TaskIdManager.prototype, 'ensureAllTaskIds').mockResolvedValue(undefined)
+})
+
+afterEach(() => {
+  for (const remove of cleanup.splice(0)) remove()
+  jest.restoreAllMocks()
+  jest.useRealTimers()
+})
+
+async function load(saved?: TaskChuteSettings) {
+  const initial = { defaultReminderMinutes: 37, folderNames: { task: 'Tasks', log: 'Logs', review: 'Reviews' } }
+  return prepareSettings({ loadData: async () => saved ?? initial } as TaskChutePlugin)
+}
+
+type Mode = 'normal' | 'failure' | 'conflict' | 'EIO' | 'earlyFailure' | 'addReview' | 'overlap'
+
+async function start(mode: Mode = 'normal', saved?: TaskChuteSettings) {
+  const settings = await load(saved)
+  if (mode === 'addReview') delete settings.folderNames?.review
+  const reads = jest.fn(async () => post)
+  const writes: TaskChuteSettings[] = []
+  const events: string[] = []
+  const unload: (() => void)[] = []
+  const folder = Object.assign(Object.create(TFolder.prototype) as TFolder, {
+    children: [{ path: project + '/A.md' }],
+  })
+  let ready!: () => void
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  let finishSecond!: () => void
+  const second = new Promise<void>(resolve => { finishSecond = resolve })
+  const captured = new Error('layout callback registered')
+  const plugin = {
+    settings,
+    register: (fn: () => void) => unload.push(fn),
+    registerEvent: jest.fn(),
+    registerDomEvent(target: Window, type: string, listener: EventListener, capture = false) {
+      target.addEventListener(type, listener, capture)
+      cleanup.push(() => target.removeEventListener(type, listener, capture))
+    },
+    app: {
+      metadataCache: { getFileCache: () => null, on: jest.fn() },
+      workspace: {
+        layoutReady: true,
+        onLayoutReady(callback: () => void) {
+          ready = callback
+          throw captured
+        },
+      },
+      vault: {
+        on: jest.fn(),
+        getAbstractFileByPath: (path: string) => {
+          if (mode === 'addReview' && path === 'TaskChute/Reviews') {
+            return Object.assign(Object.create(TFolder.prototype) as TFolder, { children: [{ path: path + '/review.md' }] })
+          }
+          return path === project || (mode === 'conflict' && path === project + 's') ? folder : null
+        },
+        cachedRead: reads,
+        adapter: {
+          async list() {
+            if (mode === 'EIO') throw new Error('EIO')
+            return { files: [], folders: [] }
+          },
+        },
+        createFolder: async (path: string) => {
+          // Let the one-second folder save start before the layout check finishes.
+          if (path === 'TaskChute/Logs') await new Promise<void>(resolve => window.setTimeout(resolve, 1100))
+        },
+      },
+    },
+    saveSettings(this: TaskChutePlusPlugin) { return TaskChutePlusPlugin.prototype.saveSettings.call(this) },
+    async saveData(data: TaskChuteSettings) {
+      const snapshot = JSON.parse(JSON.stringify(data)) as TaskChuteSettings
+      const value = String(snapshot.projectCommentsEnabled ?? 'unset')
+      events.push('start ' + value)
+      if (events.length === 1) {
+        if (mode === 'earlyFailure') throw new Error('disk full')
+        await pending
+        if (mode === 'failure') throw new Error('disk full')
+      } else if (mode === 'overlap' && events.length === 2) {
+        await second
+      }
+      writes.push(snapshot)
+      events.push('end ' + value)
+    },
+  } as unknown as TaskChutePlugin
+  const pathManager = new PathService(plugin)
+  plugin.pathManager = pathManager
+  cleanup.push(() => pathManager.dispose())
+  jest.spyOn(services, 'initializeServices').mockResolvedValueOnce({ pathManager } as services.InitializedServices)
+  // Stop before unrelated managers start, then run the real layout callback.
+  await expect(bootstrapPlugin(plugin)).rejects.toBe(captured)
+  ready()
+  await jest.advanceTimersByTimeAsync(1101)
+  return { plugin, settings, pathManager, reads, writes, events, unload: () => unload.forEach(fn => fn()), finish, finishSecond }
+}
+
+test('a failed folder save defers discovery until a successful startup', async () => {
+  const failed = await start('failure')
+  failed.finish()
+  await jest.advanceTimersByTimeAsync(5000)
+  expect(failed.events).toEqual(['start unset'])
+  expect(failed.reads).not.toHaveBeenCalled()
+  expect(failed.settings.projectCommentsEnabled).toBeUndefined()
+  expect(TaskIdManager.prototype.ensureAllTaskIds).toHaveBeenCalledTimes(1)
+  failed.unload()
+
+  const next = await start()
+  expect(next.events).toEqual(['start unset'])
+  expect(next.reads).not.toHaveBeenCalled()
+  next.finish()
+  await jest.advanceTimersByTimeAsync(5000)
+  expect(next.events).toEqual(['start unset', 'end unset', 'start true', 'end true'])
+  expect(next.reads).toHaveBeenCalledTimes(1)
+  expect(await load(next.writes[1])).toMatchObject({
+    projectCommentsEnabled: true, defaultReminderMinutes: 37, folderNames: { project: 'Project' },
+  })
+})
+
+test('a successful final retry still leaves discovery for the next startup', async () => {
+  const failed = await start('earlyFailure')
+  await jest.advanceTimersByTimeAsync(5000)
+  expect(failed.events).toEqual(['start unset', 'start unset', 'end unset'])
+  expect(failed.reads).not.toHaveBeenCalled()
+  expect(failed.writes[0].folderNames?.project).toBe('Project')
+  expect((await load(failed.writes[0])).projectCommentsEnabled).toBeUndefined()
+  failed.unload()
+
+  const next = await start('normal', failed.writes[0])
+  next.finish()
+  await jest.advanceTimersByTimeAsync(5000)
+  expect(next.events).toEqual(['start true', 'end true'])
+  expect(next.reads).toHaveBeenCalledTimes(1)
+  expect((await load(next.writes[0])).projectCommentsEnabled).toBe(true)
+})
+
+test('discovery follows the save of the review name found during startup', async () => {
+  const s = await start('addReview')
+  await jest.advanceTimersByTimeAsync(1100)
+  expect(s.events).toEqual(['start unset'])
+  expect(s.reads).not.toHaveBeenCalled()
+  s.finish()
+  await jest.advanceTimersByTimeAsync(5000)
+  expect(s.events).toEqual(['start unset', 'end unset', 'start unset', 'end unset', 'start true', 'end true'])
+  expect(s.writes.map(write => write.folderNames?.review)).toEqual([undefined, 'Reviews', 'Reviews'])
+  expect(s.reads).toHaveBeenCalledTimes(1)
+  expect(await load(s.writes[2])).toMatchObject({
+    projectCommentsEnabled: true, folderNames: { project: 'Project', review: 'Reviews' },
+  })
+})
+
+test('discovery waits for a second save of the same names', async () => {
+  const s = await start('overlap')
+  const later = s.plugin.saveSettings()
+  s.finish()
+  await jest.advanceTimersByTimeAsync(1100)
+  expect(s.events).toEqual(['start unset', 'start unset', 'end unset'])
+  expect(s.reads).not.toHaveBeenCalled()
+  s.finishSecond()
+  await later
+  await jest.advanceTimersByTimeAsync(5000)
+  expect(s.events).toEqual(['start unset', 'start unset', 'end unset', 'end unset', 'start true', 'end true'])
+  expect(s.writes[0].folderNames).toEqual(s.writes[1].folderNames)
+  expect(s.reads).toHaveBeenCalledTimes(1)
+  expect((await load(s.writes[2])).projectCommentsEnabled).toBe(true)
+})
+
+test.each(['exit', 'dispose', 'unload', 'reload'])('no discovery when startup stops during the save (%s)', async reason => {
+  const s = await start()
+  if (reason === 'exit') window.dispatchEvent(new Event('beforeunload'))
+  if (reason === 'dispose') s.pathManager.dispose()
+  if (reason === 'unload') s.unload()
+  if (reason === 'reload') s.pathManager.canSaveSettingsNow = () => false
+  s.finish()
+  await jest.advanceTimersByTimeAsync(5000)
+  expect(s.events).toEqual(['start unset', 'end unset'])
+  expect(s.reads).not.toHaveBeenCalled()
+  expect(s.settings.projectCommentsEnabled).toBeUndefined()
+  expect(TaskIdManager.prototype.ensureAllTaskIds).toHaveBeenCalledTimes(reason === 'unload' ? 0 : 1)
+})
+
+test('a cancelled exit keeps discovery in memory until a regular save', async () => {
+  const s = await start()
+  window.dispatchEvent(new Event('beforeunload'))
+  window.dispatchEvent(new Event('pageshow'))
+  s.finish()
+  await jest.advanceTimersByTimeAsync(5000)
+  expect(s.events).toEqual(['start unset', 'end unset'])
+  expect(s.settings.projectCommentsEnabled).toBe(true)
+  await s.plugin.saveSettings()
+  expect((await load(s.writes[1])).projectCommentsEnabled).toBe(true)
+})
+
+test.each([true, false])('a choice of %s made while waiting wins', async enabled => {
+  const s = await start()
+  s.settings.projectCommentsEnabled = enabled
+  s.finish()
+  await jest.advanceTimersByTimeAsync(5000)
+  expect(s.reads).not.toHaveBeenCalled()
+  expect(s.events).toEqual(['start unset', 'end unset'])
+  await s.plugin.saveSettings()
+  expect((await load(s.writes[1])).projectCommentsEnabled).toBe(enabled)
+})
+
+test.each(['conflict', 'EIO'] as const)('a settled check can still leave the project folder unresolved (%s)', async mode => {
+  const check = jest.spyOn(services, 'ensureRequiredFolders')
+  const s = await start(mode)
+  await expect(check.mock.results[0].value).resolves.toBe(true)
+  expect(TaskIdManager.prototype.ensureAllTaskIds).toHaveBeenCalledTimes(1)
+  expect(s.pathManager.getProjectFolderPath()).toBeNull()
+  expect(s.settings.projectCommentsEnabled).toBeUndefined()
+  expect(s.reads).not.toHaveBeenCalled()
+  expect(s.events).toEqual([])
+})
