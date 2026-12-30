@@ -14,6 +14,12 @@ const DAY = 'day'
 /** A task's panel on a narrow view shows this many, then a button for the rest. */
 const TASK_PREVIEW = 3
 
+/** An input whose text waits while the log folder is chosen: a day's, a run's, or a comment's rewrite. */
+interface WaitingInput {
+  draftKey: string
+  comment?: DayComment
+}
+
 export type RunningCommentChange =
   | { type: 'add'; dateKey: string; comment: DayComment }
   | { type: 'update'; dateKey: string; previous: DayComment; comment: DayComment }
@@ -49,6 +55,8 @@ export interface CommentsControllerHost {
   getCommandTargetInstanceId: () => string | null
   /** Every running human task, the one started last first (LEV-415). */
   getRunningInstanceIds: () => string[]
+  /** Resolves once the list is not being read again. */
+  settled?: () => Promise<void>
   /**
    * Whether the view is narrow (a phone, or a narrow pane): a running task's
    * comments then open in a panel under its row, and are added in a modal.
@@ -106,6 +114,8 @@ export class CommentsController {
   /** The log folder is being chosen: nothing is added or changed meanwhile. */
   private choosingFolder = false
   private folderNotice: Notice | null = null
+  /** The task whose comments stay open while the list is read again for a chosen folder. */
+  private keptOpenId: string | null = null
 
   constructor(private readonly host: CommentsControllerHost) {}
 
@@ -267,7 +277,7 @@ export class CommentsController {
 
   private async submitDay(text: string): Promise<void> {
     const draftKey = this.dayDraftKey()
-    if (!text.trim() || this.sending.has(draftKey) || this.needsFolder('add')) return
+    if (!text.trim() || this.sending.has(draftKey) || this.needsFolder('add', { draftKey })) return
     // Clear the draft first: adding re-renders.
     this.drafts.delete(draftKey)
     // Kept on the day it is sent, not the day on screen: written past midnight,
@@ -302,16 +312,17 @@ export class CommentsController {
    * With no log folder chosen, asks for one and returns true: the comment is
    * added or changed only when the person does it again after that.
    */
-  private needsFolder(action: 'add' | 'change'): boolean {
+  private needsFolder(action: 'add' | 'change', waiting?: WaitingInput): boolean {
     if (this.choosingFolder) return true
     this.folderNotice?.hide()
     if (!this.host.store.isFolderHeld?.()) return false
-    void this.chooseFolder(action)
+    void this.chooseFolder(action, waiting)
     return true
   }
 
-  private async chooseFolder(action: 'add' | 'change'): Promise<void> {
+  private async chooseFolder(action: 'add' | 'change', waiting?: WaitingInput): Promise<void> {
     this.choosingFolder = true
+    this.keptOpenId = this.openInstanceId
     let failure: unknown = null
     try {
       await this.host.store.requireFolder?.()
@@ -322,7 +333,39 @@ export class CommentsController {
     } finally {
       this.choosingFolder = false
     }
-    this.folderNotice = new Notice(this.folderMessage(action, failure), 15_000)
+    const notice = new Notice(this.folderMessage(action, failure), 15_000)
+    this.folderNotice = notice
+    await this.host.settled?.()
+    if (this.choosingFolder) return
+    this.keptOpenId = null
+    if (!waiting || !this.drafts.get(waiting.draftKey)?.trim() || this.hasInput(waiting)) return
+    notice.hide()
+    this.offerText(waiting)
+  }
+
+  /** Whether the list just read still has the place the text was written in. */
+  private hasInput({ draftKey, comment }: WaitingInput): boolean {
+    if (!comment) return draftKey.startsWith(`${DAY}:`) || this.host.getRunningInstanceIds().includes(draftKey)
+    const { id, instanceId } = comment
+    return this.host.store.getComments({ instanceId, dateKey: this.host.getDateKey() }).some((shown) => shown.id === id)
+  }
+
+  /** The text of an input that is no longer on screen, to copy. It is not posted anywhere. */
+  private offerText({ draftKey, comment }: WaitingInput): void {
+    new CommentModal(this.host.app, {
+      title: this.host.tv('comments.keptText', 'This text is not saved, and the place it was written in is no longer in the list. Copy it if you need it.'),
+      at: comment?.at ?? Date.now(),
+      value: this.drafts.get(draftKey),
+      submitText: this.host.tv('comments.copy', 'Copy'),
+      cancelText: this.host.tv('comments.close', 'Close'),
+      onSubmit: (text) => {
+        void window.navigator.clipboard.writeText(text).then(
+          () => new Notice(this.host.tv('comments.copied', 'Copied')),
+          (error) => console.warn('[CommentsController] Failed to copy a comment', error),
+        )
+        return false
+      },
+    }).open()
   }
 
   private folderMessage(action: 'add' | 'change', failure: unknown): string {
@@ -344,7 +387,7 @@ export class CommentsController {
     const typed = this.drafts.get(draftKey)
     this.drafts.set(draftKey, !typed ? text : typed.startsWith(text) ? typed : `${text}\n${typed}`)
     this.host.rerender()
-    this.needsFolder('add')
+    this.needsFolder('add', { draftKey })
   }
 
   // --- a running task's panel -------------------------------------------------
@@ -403,8 +446,9 @@ export class CommentsController {
         return this.host.isNarrow() ? this.narrowPanel(key, comments) : this.popover(key, comments)
       }
       // Stopped while open: it stays closed, rather than coming back by
-      // itself if the task is reset and run again.
-      this.openInstanceId = null
+      // itself if the task is reset and run again. While the list is read again
+      // for a chosen folder, the row only looks stopped for a moment.
+      if (this.keptOpenId !== inst.instanceId) this.openInstanceId = null
     }
     return this.rowComments(inst)
   }
@@ -555,7 +599,7 @@ export class CommentsController {
   }
 
   private async submit(key: string, text: string): Promise<void> {
-    if (!text.trim() || this.sending.has(key) || this.needsFolder('add')) return
+    if (!text.trim() || this.sending.has(key) || this.needsFolder('add', { draftKey: key })) return
     const dateKey = this.host.getDateKey()
     // Clear the draft first: adding re-renders.
     this.drafts.delete(key)
@@ -681,7 +725,7 @@ export class CommentsController {
   }
 
   private saveEdit(comment: DayComment, text: string): void {
-    if (this.needsFolder('change')) return
+    if (this.needsFolder('change', { draftKey: this.editKey(comment.id), comment })) return
     this.editingId = null
     this.drafts.delete(this.editKey(comment.id))
     // Emptied: that is a delete, asked first like the × button. Kept, the

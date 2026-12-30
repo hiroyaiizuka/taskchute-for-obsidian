@@ -3050,6 +3050,7 @@ export class TaskChuteView
       },
       getCommandTargetInstanceId: () => this.getCommentTargetInstanceId(),
       getRunningInstanceIds: () => this.getRunningCommentInstanceIds(),
+      settled: () => this.taskReloadCoordinator.settled(),
       isDayCommentsEnabled: () => this.plugin.settings.dayCommentsEnabled === true,
       isRowCommentsEnabled: () => this.plugin.settings.rowCommentsEnabled === true,
       editCompletionComment: (inst) => {

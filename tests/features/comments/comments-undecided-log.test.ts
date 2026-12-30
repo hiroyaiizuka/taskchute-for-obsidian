@@ -28,8 +28,8 @@ const settle = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms))
 const choice = (name: string) => document.querySelector<HTMLButtonElement>(`button[data-folder-choice="${name}"]`)
 const button = (within: ParentNode, text: string) =>
   Array.from(within.querySelectorAll<HTMLButtonElement>('button')).filter((el) => el.textContent === text).pop()!
-const running = (instanceId: string) =>
-  ({ instanceId, state: 'running', task: { path: `${instanceId}.md`, name: instanceId, frontmatter: {} } }) as unknown as TaskInstance
+const running = (instanceId: string, state = 'running') =>
+  ({ instanceId, state, task: { path: `${instanceId}.md`, name: instanceId, frontmatter: {} } }) as unknown as TaskInstance
 
 /** The notices on screen: shown, and not hidden since. */
 const notices: string[] = []
@@ -94,7 +94,7 @@ function setup({ earlier = [] as string[] } = {}) {
   paths.onFolderChosen(() => days.clearCache())
   cleanups.push(() => paths.dispose())
 
-  const shows = { day: TODAY }
+  const shows = { day: TODAY, running: [TASK, OTHER] }
   const store = new DayStateStoreService({
     dayStateService: days,
     getCurrentDateString: () => shows.day,
@@ -106,10 +106,13 @@ function setup({ earlier = [] as string[] } = {}) {
   const root = document.body.createDiv()
   const area = root.createDiv()
   const rows = area.createDiv()
+  /** While the list is read again, its rows are drawn before the timers are back. */
+  let reading: Promise<void> | null = null
+  let restored = true
   const rerender = () => {
     rows.empty()
     for (const id of [TASK, OTHER]) {
-      const panel = controller.renderPanel(running(id))
+      const panel = controller.renderPanel(running(id, restored && shows.running.includes(id) ? 'running' : 'idle'))
       if (panel) rows.appendChild(panel)
     }
     controller.renderDay()
@@ -125,7 +128,10 @@ function setup({ earlier = [] as string[] } = {}) {
     rerender,
     getInstanceTitle: (id) => id,
     getCommandTargetInstanceId: () => TASK,
-    getRunningInstanceIds: () => [TASK],
+    getRunningInstanceIds: () => shows.running.filter((id) => id === TASK),
+    settled: async () => {
+      while (reading) await reading
+    },
     isNarrow: () => false,
     isPhone: () => false,
     isDayCommentsEnabled: () => true,
@@ -134,10 +140,20 @@ function setup({ earlier = [] as string[] } = {}) {
   }
   const controller = new CommentsController(host)
   controller.mountDay(area)
-  const reload = async () => {
-    store.clear()
-    await store.ensure(shows.day)
-    rerender()
+  const reload = () => {
+    const pass = (async () => {
+      store.clear()
+      await store.ensure(shows.day)
+      restored = false
+      rerender()
+      await settle(1)
+      restored = true
+      rerender()
+    })()
+    reading = pass
+    return pass.finally(() => {
+      if (reading === pass) reading = null
+    })
   }
   // The view reads the day again once a folder is chosen.
   paths.onFolderChosen(() => void reload())
@@ -187,6 +203,10 @@ function setup({ earlier = [] as string[] } = {}) {
       }),
   }
 }
+
+/** The dialog that offers a text whose input is gone. */
+const kept = () =>
+  Array.from(document.querySelectorAll<HTMLElement>('.taskchute-comment-entry-modal')).find((el) => button(el, 'Copy'))
 
 const onTask = (surface: Surface) => (surface === 'day' ? '' : `@${TASK}`)
 const CHOSEN = /^The log folder is set\. The comment has not been added yet\./
@@ -291,6 +311,60 @@ describe('a comment written while the log folder is undecided', () => {
       expect(listed()).toEqual(['earlier'])
       expect(saved()).toEqual([`Log/${TODAY} earlier`])
     }
+  })
+
+  test("a task's comments stay open with the text while the list is read again, and Add saves it for that task", async () => {
+    const { toggle, write, add, rows, saved } = setup()
+    await toggle('task')
+    write('task', 'mine')
+    await add('task')
+    choice('Logs')!.click()
+    await settle(20)
+    expect(Array.from(rows.querySelectorAll('textarea'), ({ value }) => value)).toEqual(['mine'])
+    expect(kept()).toBeUndefined()
+    await add('task')
+    expect(saved()).toEqual([`Logs/${TODAY} mine@${TASK}`])
+  })
+
+  test("a task's comments close as before when it stops later on", async () => {
+    const { controller, toggle, write, add, rows, reload, shows } = setup()
+    await toggle('task')
+    write('task', 'mine')
+    await add('task')
+    choice('Log')!.click()
+    await settle(20)
+    shows.running = []
+    await reload()
+    shows.running = [TASK]
+    await reload()
+    expect(rows.querySelector('textarea')).toBeNull()
+    expect(controller.commentButton(running(TASK))?.open).toBe(false)
+  })
+
+  test('the task is not running in the chosen folder: its text is offered to copy, and goes nowhere else', async () => {
+    const { toggle, write, add, rows, shows, listed, saved } = setup({ earlier: ['earlier'] })
+    const copied: string[] = []
+    Object.assign(navigator, { clipboard: { writeText: async (text: string) => void copied.push(text) } })
+    await toggle('task')
+    write('task', 'mine')
+    await add('task')
+    shows.running = [OTHER]
+    choice('Logs')!.click()
+    await settle(20)
+
+    expect(kept()!.querySelector('textarea')!.value).toBe('mine')
+    // No longer "add it again": there is no input to do that in.
+    expect(notices).toEqual([])
+    button(kept()!, 'Copy').click()
+    await settle()
+    expect(copied).toEqual(['mine'])
+    expect(kept()).toBeDefined()
+    button(kept()!, 'Close').click()
+    await toggle('task', OTHER)
+    shows.running = [OTHER, TASK]
+    expect(rows.querySelector('textarea')?.value ?? '').toBe('')
+    expect(listed()).toEqual([])
+    expect(saved()).toEqual([`Log/${TODAY} earlier`])
   })
 
   test('a look at another day in between leaves the text on its own day', async () => {
@@ -498,6 +572,24 @@ describe('a choice of the log folder that is still being saved', () => {
     await settle()
     await reload()
     expect(saved()).toEqual([`Log/${TODAY} rewritten`])
+  })
+
+  test('undone after its comments were shown, a rewrite of a comment the chosen folder does not have is offered to copy', async () => {
+    const { dayWindow, listed, saved } = await undecidedWithComments()
+    dayWindow()!.querySelector<HTMLButtonElement>('.taskchute-comment-edit')!.click()
+    const editor = dayWindow()!.querySelector<HTMLTextAreaElement>('li.is-editing textarea')!
+    editor.value = 'rewritten'
+    editor.dispatchEvent(new Event('input'))
+    button(dayWindow()!, 'Save').click()
+    await settle()
+    choice('Logs')!.click()
+    await settle(20)
+
+    expect(kept()!.querySelector('textarea')!.value).toBe('rewritten')
+    expect(notices).toEqual([])
+    expect(dayWindow()!.querySelector('textarea')!.value).toBe('')
+    expect(listed()).toEqual([])
+    expect(saved()).toEqual([`Log/${TODAY} earlier`])
   })
 
   test('undone after its comments were shown, a rewrite in the completion dialog is not taken until the folder is chosen', async () => {
