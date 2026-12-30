@@ -1,0 +1,60 @@
+name: TC263 project comments
+on:
+  push:
+    branches: [verify/tc263-final-checks]
+permissions:
+  contents: read
+env:
+  PRODUCT_SHA: aa0435f9b21d87b97162de43f1c3e5d95a3d5043
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [comments, round, rename, recreate, folder, posted, exit, windows, control, images]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Verify on Obsidian 1.13.7
+        env:
+          GROUP: ${{ matrix.group }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          packages=(xvfb xauth libnss3 libnspr4 libasound2t64)
+          if [[ "$GROUP" == images ]]; then packages+=(tesseract-ocr tesseract-ocr-eng); fi
+          if ! dpkg-query -W -f='${Status}\n' "${packages[@]}" 2>/dev/null | grep -v '^install ok installed$' >/dev/null && dpkg-query -W "${packages[@]}" >/dev/null 2>&1; then
+            echo 'Linux dependencies installed'
+          else
+            sudo apt-get -qq -o Acquire::Retries=2 update
+            sudo apt-get -qq install -y "${packages[@]}"
+          fi
+          home=$(mktemp -d)
+          env -i HOME="$home" USERPROFILE="$home" PATH="$PATH" SHELL=/bin/bash CI=true \
+            LANG=C.UTF-8 TZ=Asia/Tokyo GROUP="$GROUP" PRODUCT_SHA="$PRODUCT_SHA" \
+            nice -n 15 bash .github/tc263/run.sh
+      - name: Check evidence before upload
+        id: scan
+        if: always()
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          set -euo pipefail
+          node .github/tc263/guard.cjs evidence
+          echo 'safe=yes' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.scan.outputs.safe == 'yes'
+        with:
+          name: tc263-${{ matrix.group }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
