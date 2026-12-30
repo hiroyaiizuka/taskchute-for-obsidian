@@ -1,6 +1,5 @@
 import fs from "node:fs"
 import path from "node:path"
-import { performance } from "node:perf_hooks"
 import type { ConsoleMessage, Page, WebError } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { type LaunchOptions, launchObsidian } from "../../obsidian/launch"
