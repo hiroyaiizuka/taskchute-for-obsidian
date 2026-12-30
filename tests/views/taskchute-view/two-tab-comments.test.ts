@@ -108,7 +108,7 @@ describe('comments in two TaskChute tabs', () => {
     expect((await reread()).hiddenRoutines).toEqual([expect.objectContaining({ path: 'Diary.md' })])
   })
 
-  test('posts held by both tabs survive the end of both write barriers', async () => {
+  test.each([1, 2])('both tabs hold posts, then tab %i releases first', async (first) => {
     const a = await tab('one')
     const b = await tab('two')
     a.store.beginWriteBarrier()
@@ -117,7 +117,8 @@ describe('comments in two TaskChute tabs', () => {
     b.send()
     await jest.advanceTimersByTimeAsync(100)
     expect(texts(saved())).toEqual(['Morning note'])
-    await Promise.all([a.store.endWriteBarrier(), b.store.endWriteBarrier()])
+    const tabs = [a, b]
+    await Promise.all([tabs[first - 1].store.endWriteBarrier(), tabs[2 - first].store.endWriteBarrier()])
     await jest.advanceTimersByTimeAsync(2000)
     const expected = ['Morning note', 'one', 'two']
     expect(texts(saved())).toEqual(expected)
