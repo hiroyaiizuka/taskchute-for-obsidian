@@ -46,8 +46,10 @@ function vault(
 }
 
 test('only a project post counts, even when another project cannot be read', async () => {
-  const { start, saved, list } = vault({ 'Projects/A.md': new Error(), 'Projects/B.md': task, 'Projects/C.md': post })
+  const { plugin, start, saved, list } = vault({ 'Projects/A.md': new Error(), 'Projects/B.md': task, 'Projects/C.md': post })
   await start()
+  expect(saved).toEqual([])
+  await plugin.saveSettings()
   expect(saved).toEqual([{ dayCommentsEnabled: true, projectCommentsEnabled: true }])
   expect(list).not.toHaveBeenCalled()
 })
@@ -82,6 +84,8 @@ test.each(['empty index', 'partial index', 'list error'])('%s defers discovery a
 
   const next = vault({ [missing]: post }, 'Projects', { ...held.saved[0] })
   await next.start()
+  expect(next.saved).toEqual([])
+  await next.plugin.saveSettings()
   expect(next.saved).toStrictEqual([{ dayCommentsEnabled: false, projectCommentsEnabled: true }])
 })
 
@@ -146,6 +150,8 @@ test('an undecided folder leaves comments unset across a day setting save until 
   const next = vault(notes, 'Projects', { ...held.saved[0] })
   await next.start()
   expect(next.cachedRead).toHaveBeenCalledTimes(1)
+  expect(next.saved).toEqual([])
+  await next.plugin.saveSettings()
   expect(next.saved).toEqual([{ dayCommentsEnabled: false, projectCommentsEnabled: true }])
 })
 
@@ -170,6 +176,8 @@ test('an unreadable project leaves the decision for the next start', async () =>
   expect(plugin.settings.projectCommentsEnabled).toBeUndefined()
   cachedRead.mockResolvedValueOnce(post)
   await start()
+  expect(saved).toEqual([])
+  await plugin.saveSettings()
   expect(saved).toEqual([{ dayCommentsEnabled: true, projectCommentsEnabled: true }])
 })
 
@@ -190,6 +198,17 @@ test('a choice made during the read wins and is not overwritten at the next star
     { dayCommentsEnabled: true, projectCommentsEnabled: false },
   ])
   expect(plugin.settings.projectCommentsEnabled).toBe(false)
+})
+
+test('deleting the last post before a regular save hides the button on restart', async () => {
+  const first = vault({ 'Projects/A.md': post })
+  await first.start()
+  expect(first.plugin.settings.projectCommentsEnabled).toBe(true)
+  expect(first.saved).toEqual([])
+  const next = vault({ 'Projects/A.md': '' })
+  await next.start()
+  expect(next.plugin.settings.projectCommentsEnabled).toBe(false)
+  expect(next.saved).toEqual([])
 })
 
 test('starting with no posts does not rewrite the settings file just to store the default', async () => {
@@ -214,6 +233,8 @@ describe('first project comment save during a reload', () => {
 
     const next = vault(notes)
     await next.start()
+    expect(next.saved).toEqual([])
+    await next.plugin.saveSettings()
     expect(next.saved).toEqual([{ dayCommentsEnabled: true, projectCommentsEnabled: true }])
   })
 
@@ -227,6 +248,8 @@ describe('first project comment save during a reload', () => {
   test('leaves a completed migration alone', async () => {
     const old = vault(notes)
     await old.start()
+    expect(old.saved).toEqual([])
+    await old.plugin.saveSettings()
     window.dispatchEvent(new Event('beforeunload'))
     expect(old.saved).toEqual([{ dayCommentsEnabled: true, projectCommentsEnabled: true }])
   })

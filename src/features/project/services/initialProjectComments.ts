@@ -1,4 +1,4 @@
-import type { DataAdapter, Plugin } from 'obsidian'
+import type { DataAdapter } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import { isProjectInstructionsFrontmatter } from '../instructions/ProjectInstructionsConfig'
@@ -53,13 +53,7 @@ async function hasProjectComments(plugin: TaskChutePluginLike): Promise<boolean 
   }
 }
 
-/** Start watching before the folder check, which can itself outlast the window. */
-export function createProjectCommentsInitializer(plugin: TaskChutePluginLike & Pick<Plugin, 'registerDomEvent'>) {
-  let leaving = false
-  if (plugin.settings.projectCommentsEnabled === undefined) {
-    plugin.registerDomEvent(window, 'beforeunload', () => { leaving = true }, true)
-  }
-
+export function createProjectCommentsInitializer(plugin: TaskChutePluginLike) {
   return async (canSave: () => boolean): Promise<boolean> => {
     const { settings } = plugin
     if (settings.projectCommentsEnabled !== undefined) return false
@@ -67,10 +61,8 @@ export function createProjectCommentsInitializer(plugin: TaskChutePluginLike & P
     if (enabled === null) return false
     // The user may have changed the switch while a note was being read.
     if (!canSave() || settings.projectCommentsEnabled !== undefined) return false
+    // The next regular settings save includes either result.
     settings.projectCommentsEnabled = enabled
-    // A canceled close keeps the button usable and the next regular save includes
-    // the choice. A replacement window can rediscover the same posts itself.
-    if (enabled && !leaving) await plugin.saveSettings()
     return true
   }
 }

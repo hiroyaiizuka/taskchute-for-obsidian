@@ -1,4 +1,4 @@
-import { TFolder } from 'obsidian'
+import { TFile, TFolder } from 'obsidian'
 import { bootstrapPlugin, prepareSettings } from '@/app/bootstrap'
 import * as services from '@/app/serviceFactory'
 import { ProjectCommentsWindow } from '@/features/project/ui/ProjectCommentsWindow'
@@ -111,6 +111,36 @@ async function start(mode: Mode = 'normal', saved?: TaskChuteSettings) {
   return { plugin, settings, pathManager, reads, writes, events, unload: () => unload.forEach(fn => fn()), finish, finishSecond }
 }
 
+test('discovery shows the button immediately and repeats until a regular save', async () => {
+  jest.mocked(ProjectCommentsWindow.settingsChanged).mockRestore()
+  const first = await start()
+  const root = document.createElement('div')
+  const comments = new ProjectCommentsWindow({
+    root, plugin: first.plugin, getProject: () => new TFile(),
+    getCards: () => [], openCard: jest.fn(), reloadLists: jest.fn(),
+  })
+  cleanup.push(() => comments.destroy())
+  const button = root.querySelector<HTMLButtonElement>('.taskchute-day-comments-button')!
+  expect(button.hidden).toBe(true)
+  first.finish()
+  await jest.advanceTimersByTimeAsync(5000)
+  expect(button.hidden).toBe(false)
+  expect(first.events).toEqual(['start unset', 'end unset'])
+  first.unload()
+
+  const next = await start('normal', first.writes[0])
+  next.finish()
+  await jest.advanceTimersByTimeAsync(5000)
+  expect(next.reads).toHaveBeenCalledTimes(1)
+  expect(next.settings.projectCommentsEnabled).toBe(true)
+  expect(next.events).toEqual([])
+  next.settings.dayCommentsEnabled = true
+  await next.plugin.saveSettings()
+  expect(await load(next.writes[0])).toMatchObject({
+    projectCommentsEnabled: true, dayCommentsEnabled: true, defaultReminderMinutes: 37,
+  })
+})
+
 test('a failed folder save defers discovery until a successful startup', async () => {
   const failed = await start('failure')
   failed.finish()
@@ -126,8 +156,10 @@ test('a failed folder save defers discovery until a successful startup', async (
   expect(next.reads).not.toHaveBeenCalled()
   next.finish()
   await jest.advanceTimersByTimeAsync(5000)
-  expect(next.events).toEqual(['start unset', 'end unset', 'start true', 'end true'])
+  expect(next.events).toEqual(['start unset', 'end unset'])
   expect(next.reads).toHaveBeenCalledTimes(1)
+  expect(next.settings.projectCommentsEnabled).toBe(true)
+  await next.plugin.saveSettings()
   expect(await load(next.writes[1])).toMatchObject({
     projectCommentsEnabled: true, defaultReminderMinutes: 37, folderNames: { project: 'Project' },
   })
@@ -145,8 +177,10 @@ test('a successful final retry still leaves discovery for the next startup', asy
   const next = await start('normal', failed.writes[0])
   next.finish()
   await jest.advanceTimersByTimeAsync(5000)
-  expect(next.events).toEqual(['start true', 'end true'])
+  expect(next.events).toEqual([])
   expect(next.reads).toHaveBeenCalledTimes(1)
+  expect(next.settings.projectCommentsEnabled).toBe(true)
+  await next.plugin.saveSettings()
   expect((await load(next.writes[0])).projectCommentsEnabled).toBe(true)
 })
 
@@ -157,9 +191,11 @@ test('discovery follows the save of the review name found during startup', async
   expect(s.reads).not.toHaveBeenCalled()
   s.finish()
   await jest.advanceTimersByTimeAsync(5000)
-  expect(s.events).toEqual(['start unset', 'end unset', 'start unset', 'end unset', 'start true', 'end true'])
-  expect(s.writes.map(write => write.folderNames?.review)).toEqual([undefined, 'Reviews', 'Reviews'])
+  expect(s.events).toEqual(['start unset', 'end unset', 'start unset', 'end unset'])
+  expect(s.writes.map(write => write.folderNames?.review)).toEqual([undefined, 'Reviews'])
   expect(s.reads).toHaveBeenCalledTimes(1)
+  expect(s.settings.projectCommentsEnabled).toBe(true)
+  await s.plugin.saveSettings()
   expect(await load(s.writes[2])).toMatchObject({
     projectCommentsEnabled: true, folderNames: { project: 'Project', review: 'Reviews' },
   })
@@ -175,9 +211,11 @@ test('discovery waits for a second save of the same names', async () => {
   s.finishSecond()
   await later
   await jest.advanceTimersByTimeAsync(5000)
-  expect(s.events).toEqual(['start unset', 'start unset', 'end unset', 'end unset', 'start true', 'end true'])
+  expect(s.events).toEqual(['start unset', 'start unset', 'end unset', 'end unset'])
   expect(s.writes[0].folderNames).toEqual(s.writes[1].folderNames)
   expect(s.reads).toHaveBeenCalledTimes(1)
+  expect(s.settings.projectCommentsEnabled).toBe(true)
+  await s.plugin.saveSettings()
   expect((await load(s.writes[2])).projectCommentsEnabled).toBe(true)
 })
 
