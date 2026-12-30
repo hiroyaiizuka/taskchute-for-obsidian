@@ -30,6 +30,8 @@ export interface TaskChuteSettings {
   projectTitlePrefix?: string
   /** How "Projects" opens: TaskChute's own board (default) or a Bases kanban (Obsidian 1.14+). */
   projectBoardView?: 'board' | 'bases'
+  /** LEV-816: project note paths pinned to the top of Command center's project list. */
+  pinnedProjects?: string[]
   /** LEV-420: goals (one note per goal, nested by `parent_goal`). Off by default. */
   goalFeatureEnabled?: boolean
   /** Folder holding the goal notes; can be unset. */
@@ -317,6 +319,8 @@ export interface DuplicatedInstance {
   scheduledTime?: string | null
   /** Per-duplicate reminder override. null explicitly clears inherited reminder_time. */
   reminderTime?: string | null
+  /** When each of these was last changed here (epoch ms). The newer one wins on merge, as for an original's slot. */
+  changedAt?: { slotKey?: number; scheduledTime?: number; reminderTime?: number }
   /** Timestamp when the duplicate was removed. If restoredAt > createdMillis, duplicate is removed. */
   restoredAt?: number
 }

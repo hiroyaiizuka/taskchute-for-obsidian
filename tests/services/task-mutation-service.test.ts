@@ -777,7 +777,7 @@ describe('TaskMutationService', () => {
     expect(host.dayState.slotOverridesMeta?.[nonRoutineTask.taskId!]?.slotKey).toBe('16:00-0:00')
     expect(host.plugin.settings.slotKeys?.[nonRoutineTask.taskId!]).toBeUndefined()
     expect(host.plugin.saveSettings).not.toHaveBeenCalled()
-    expect(host.persistDayState).toHaveBeenCalledTimes(1)
+    expect(host.persistDayState).toHaveBeenCalledTimes(2)
     expect(host.persistDayState).toHaveBeenCalledWith('2025-10-09')
   })
 

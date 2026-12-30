@@ -8,6 +8,7 @@ export const DEFAULT_SETTINGS: TaskChuteSettings = {
   projectTitlePrefix: 'Project - ',
   projectTemplatePath: null,
   projectBoardView: 'board',
+  pinnedProjects: [],
   goalFeatureEnabled: false,
   goalsFolder: null,
   goalTitlePrefix: 'Goal - ',
