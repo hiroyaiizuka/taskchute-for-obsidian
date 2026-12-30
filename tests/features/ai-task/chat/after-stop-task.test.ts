@@ -61,14 +61,41 @@ async function write(text: string): Promise<void> {
 
 /** From its next start on, the AI answers. */
 let heal: () => void
+function hang(): void {
+  const start = jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementation(() => new Promise(() => undefined))
+  heal = () => start.mockRestore()
+}
 
-/** The chat is stopped with ■ while its AI starts. `written` was sent before that. */
-async function stopped(...written: string[]): Promise<string> {
+/** What the pane waits for once the task runs again, before it hears of it. */
+let heardOf: Promise<void> | undefined
+
+async function openPane(): Promise<void> {
+  const { app } = days
+  pane = new ChatPane()
+  Object.assign(pane, { app: app.vault.app })
+  pane.manager = app.manager
+  await pane.open()
+  const { host } = pane.view as unknown as { host: ChatViewHost }
+  host.resumeTask = async (chat) => {
+    const id = await resumeChatTask(app.plugin, chat)
+    await heardOf
+    return id
+  }
+}
+
+/** The AI of the task starts, and `written` was sent meanwhile. */
+async function started(...written: string[]): Promise<string> {
   await days.app.play(REPORT)
   await flush()
   const [{ id }] = days.live()
   await pane.openRun(id)
   for (const text of written) await write(text)
+  return id
+}
+
+/** The chat is stopped with ■ while its AI starts. */
+async function stopped(...written: string[]): Promise<string> {
+  const id = await started(...written)
   days.chat().stopReply()
   await drawn()
   heal()
@@ -76,13 +103,13 @@ async function stopped(...written: string[]): Promise<string> {
 }
 
 beforeEach(async () => {
+  heardOf = undefined
   days = new EarlierChat()
   const { app } = days
   const { deps } = (app as unknown as { window: Window }).window
   deps.chatThreads = new ChatThreadStore((deps.sessionState as AiRunSessionStateStore)['storage'])
   deps.listTaskNotes = () => app.vault.app.vault.getMarkdownFiles()
   app.aiTask('Report', 'tc-report', days.daily())
-  pane = new ChatPane()
   Object.assign(app.vault.app, { loadLocalStorage: () => null, saveLocalStorage: () => undefined })
   // ChatPane's ItemView expects cleanup functions. Only the vault returns an event reference.
   const registerEvent = ChatView.prototype.registerEvent
@@ -91,11 +118,7 @@ beforeEach(async () => {
   })
   Object.assign(app.vault.app.metadataCache, { on: () => () => undefined })
   Object.assign(app.vault.app.workspace, { offref: () => undefined, iterateAllLeaves: () => undefined })
-  Object.assign(pane, { app: app.vault.app })
-  pane.manager = app.manager
-  await pane.open()
-  const { host } = pane.view as unknown as { host: ChatViewHost }
-  host.resumeTask = (chat) => resumeChatTask(app.plugin, chat)
+  await openPane()
   const { workspace } = app.vault.app
   const leaves = workspace.getLeavesOfType.bind(workspace)
   Object.assign(workspace, {
@@ -103,8 +126,7 @@ beforeEach(async () => {
     revealLeaf: () => Promise.resolve(),
   })
   await app.openView()
-  const start = jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementation(() => new Promise(() => undefined))
-  heal = () => start.mockRestore()
+  hang()
 })
 
 afterEach(async () => {
@@ -146,26 +168,376 @@ test('× closes the chat when only the request of the task waits', async () => {
   expect(days.notices().join()).not.toMatch(/not s(aved|ent)/i)
 })
 
-test('when the task was stopped, too, it asks its request once as it starts again', async () => {
-  await stopped('Keep it short.')
+/** Obsidian closes and opens again, with a new pane. */
+async function restart(id: string): Promise<void> {
+  await pane.close()
+  await days.reopen(5)
+  await openPane()
+  if (days.app.manager.getRun(id)) await pane.openRun(id)
+  await drawn()
+}
+
+/** Obsidian ends at once: nothing is saved then. */
+async function crash(id: string): Promise<void> {
+  jest.spyOn(days.app.manager, 'prepareForRendererReload').mockImplementation(() => undefined)
+  jest.spyOn(days.app.manager, 'dispose').mockImplementation(() => undefined)
+  await restart(id)
+}
+
+/** ■ on the row of the task. */
+async function stopTask(): Promise<void> {
   await days.app.stop(REPORT)
   await drawn()
-  await write('Add a table.')
-  await reply()
-  await reply()
-  expect(sent()).toEqual([REQUEST, 'Add a table.'])
-  expect(waiting()).toEqual(['Not sent: Keep it short.'])
+}
+
+/** ▶ on the task that was stopped: it is done, and goes on in a second row. */
+async function playAgain(): Promise<void> {
+  await days.app.views[0].startInstance(await days.app.duplicate(REPORT))
+  await drawn()
+}
+
+describe.each([['the row of the task', false], ['the chat, and then the row', true]])('after ■ on %s', (_where, inChat) => {
+  const stopBoth = async (...written: string[]): Promise<string> => {
+    const id = await started(...written)
+    if (inChat) days.chat().stopReply()
+    await drawn()
+    await stopTask()
+    heal()
+    return id
+  }
+
+  test('a new message in the same chat goes out alone, and the request waits until it is chosen', async () => {
+    await stopBoth('Keep it short.')
+    expect(waiting()).toEqual([`Not sent: ${REQUEST}`, 'Not sent: Keep it short.'])
+    await write('Add a table.')
+    await reply()
+    await reply()
+    expect(sent()).toEqual(['Add a table.'])
+    expect(said()).toEqual([REQUEST, 'Add a table.'])
+    expect(waiting()).toEqual([`Not sent: ${REQUEST}`, 'Not sent: Keep it short.'])
+    await sendNow(REQUEST)
+    await reply()
+    expect(sent()).toEqual(['Add a table.', REQUEST])
+    expect(said().filter((text) => text === REQUEST)).toHaveLength(1)
+    expect(waiting()).toEqual(['Not sent: Keep it short.'])
+  })
+
+  test('the new message is timed and logged as work on the task', async () => {
+    const id = await stopBoth()
+    await write('Add a table.')
+    await reply()
+    const [run] = days.live()
+    expect(run).toMatchObject({ taskPath: REPORT, taskId: 'tc-report' })
+    expect(run.id).not.toBe(id)
+    expect(days.timers()).toEqual(['Report 16 09:00'])
+    days.app.wait(5)
+    const [view] = days.app.views
+    await view.stopInstance(view.taskInstances.find(({ state }) => state === 'running')!)
+    await drawn()
+    expect(days.timers()).toEqual([])
+    expect(days.logged()).toContain('Report 16 09:00-09:05')
+    expect(waiting()).toEqual([`Not sent: ${REQUEST}`])
+  })
+
+  test('the request that was taken away does not go out with the next message', async () => {
+    await stopBoth()
+    rows()[0].querySelector<HTMLButtonElement>('[aria-label="Remove"]')!.click()
+    await drawn()
+    await write('Add a table.')
+    await reply()
+    expect(sent()).toEqual(['Add a table.'])
+    expect(waiting()).toEqual([])
+  })
+
+  test('▶ asks the request once, and the one that waited cannot be sent beside it', async () => {
+    await stopBoth()
+    await playAgain()
+    await reply()
+    expect(sent()).toEqual([REQUEST])
+    // The chat that was stopped has ended: nothing in it can be sent from there.
+    expect(rows().flatMap((row) => Array.from(row.querySelectorAll('button'), ({ textContent }) => textContent))).not.toContain('Send now')
+    const [{ id }] = days.live()
+    await pane.openRun(id)
+    await drawn()
+    expect(waiting()).toEqual([])
+    expect(sent()).toEqual([REQUEST])
+  })
+
+  test('▶ is refused, as before, while what the person wrote still waits', async () => {
+    await stopBoth('Keep it short.')
+    await playAgain()
+    expect(sent()).toEqual([])
+    expect(days.notices().join()).toContain('A message in a past chat was not sent yet')
+    expect(waiting()).toEqual([`Not sent: ${REQUEST}`, 'Not sent: Keep it short.'])
+  })
 })
 
-test('after a restart of Obsidian, only what the person wrote is given back to the box', async () => {
-  const id = await stopped('Keep it short.')
-  await days.reopen(5)
-  pane.manager = days.app.manager
-  pane.view.onAiTaskSettingsChanged()
-  await pane.openRun(id)
-  await drawn()
-  expect(sent()).toEqual([])
-  await press('Continue')
-  expect(sent()).toEqual([REQUEST])
-  expect(pane.input.value).toBe('Keep it short.')
+test('stopped with the row of the task once its chat has an id: the request still waits', async () => {
+  heal()
+  const mode = jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementationOnce(async function (this: FakeAcpClient) {
+    Object.assign(this, { currentSessionId: 'named' })
+    this.sessions.push('named')
+    return new Promise(() => undefined)
+  })
+  await started()
+  mode.mockRestore()
+  await stopTask()
+  expect(waiting()).toEqual([`Not sent: ${REQUEST}`])
+  await write('Add a table.')
+  await reply()
+  expect(sent()).toEqual(['Add a table.'])
+  await sendNow(REQUEST)
+  expect(sent()).toEqual(['Add a table.', REQUEST])
+})
+
+describe('while the task starts again for a new message', () => {
+  let hear: () => void
+  /** The task runs again, and the pane has not heard of it. */
+  async function begun(): Promise<string> {
+    await started('Keep it short.')
+    await stopTask()
+    heal()
+    heardOf = new Promise((resolve) => { hear = resolve })
+    await write('Add a table.')
+    const [{ id }] = days.live()
+    return id
+  }
+  /** Everything that is on screen or in the box. */
+  const kept = (): string => [...waiting(), pane.input.value].join()
+
+  test('another chat is looked at: the new message goes out alone, and the others wait', async () => {
+    const id = await begun()
+    await pane.openPast('other')
+    expect(el().textContent).not.toContain(REQUEST)
+    hear()
+    await drawn()
+    await reply()
+    expect(sent()).toEqual(['Add a table.'])
+    await pane.openRun(id)
+    await drawn()
+    expect(waiting()).toEqual([`Not sent: ${REQUEST}`, 'Not sent: Keep it short.'])
+  })
+
+  test('the pane is closed: the request waits in the chat of the task', async () => {
+    const id = await begun()
+    await pane.close()
+    hear()
+    await drawn()
+    expect(sent()).not.toContain(REQUEST)
+    await openPane()
+    await pane.openRun(id)
+    await reply()
+    expect(waiting()).toContain(`Not sent: ${REQUEST}`)
+    await sendNow(REQUEST)
+    expect(sent().filter((text) => text === REQUEST)).toHaveLength(1)
+  })
+
+  test('it does not start: everything is still there', async () => {
+    const id = await started('Keep it short.')
+    await stopTask()
+    heal()
+    const { host } = pane.view as unknown as { host: ChatViewHost }
+    host.resumeTask = () => Promise.resolve(null)
+    await write('Add a table.')
+    expect(sent()).toEqual([])
+    expect(days.live().map((run) => run.id)).not.toContain(id)
+    expect(waiting()).toEqual([`Not sent: ${REQUEST}`, 'Not sent: Keep it short.'])
+    expect(kept()).toContain('Add a table.')
+  })
+})
+
+describe('after a restart of Obsidian', () => {
+  test('that followed ■ in the chat, Continue sends nothing by itself, and the request goes out once when it is chosen', async () => {
+    const id = await stopped('Keep it short.')
+    await restart(id)
+    expect(waiting()).toEqual([`Not sent: ${REQUEST}`])
+    expect(el().textContent).not.toContain('Delivery unconfirmed')
+    await press('Continue')
+    expect(sent()).toEqual([])
+    expect(pane.input.value).toBe('Keep it short.')
+    expect(waiting()).toEqual([`Not sent: ${REQUEST}`])
+    await sendNow(REQUEST)
+    await reply()
+    expect(sent()).toEqual([REQUEST])
+    expect(waiting()).toEqual([])
+  })
+
+  test('twice, the request is still the one of the task, and waits', async () => {
+    const id = await stopped()
+    await restart(id)
+    hang()
+    await write('Add a table.')
+    const [{ id: next }] = days.live()
+    await restart(next)
+    heal()
+    expect(waiting()).toEqual([`Not sent: ${REQUEST}`])
+    await press('Continue')
+    expect(sent()).toEqual([])
+    await sendNow(REQUEST)
+    expect(sent()).toEqual([REQUEST])
+  })
+
+  test('that followed ■ on the row of the task, nothing goes out, and ▶ asks the request once', async () => {
+    const id = await started()
+    await stopTask()
+    heal()
+    await restart(id)
+    expect(sent()).toEqual([])
+    await days.app.play(REPORT)
+    await drawn()
+    expect(sent()).toEqual([REQUEST])
+  })
+
+  test('that followed ■, a new message goes out alone without Continue', async () => {
+    const id = await stopped()
+    await restart(id)
+    await write('Add a table.')
+    await reply()
+    expect(sent()).toEqual(['Add a table.'])
+    expect(waiting()).toEqual([`Not sent: ${REQUEST}`])
+    await sendNow(REQUEST)
+    expect(sent()).toEqual(['Add a table.', REQUEST])
+  })
+
+  test('that ended with no time to save anything, what ■ stopped still waits', async () => {
+    const id = await stopped()
+    await crash(id)
+    expect(waiting()).toEqual([`Not sent: ${REQUEST}`])
+    await press('Continue')
+    expect(sent()).toEqual([])
+  })
+
+  test('that ended as soon as the request was chosen, it is not offered as unsent again', async () => {
+    const id = await stopped()
+    await press('Continue')
+    await sendNow(REQUEST)
+    expect(sent()).toEqual([REQUEST])
+    await crash(id)
+    expect(waiting()).toEqual([])
+    expect(el().textContent).toContain('Delivery unconfirmed')
+    await press('Continue')
+    expect(sent()).not.toContain(REQUEST)
+  })
+
+  test('that ended while the request was handed over in the middle of a reply, it is not offered as unsent again', async () => {
+    const id = await stopped()
+    await press('Continue')
+    const agent = days.app.agents[days.app.agents.length - 1]
+    agent.steering = () => new Promise(() => undefined)
+    await write('Add a table.')
+    await sendNow(REQUEST)
+    expect(agent.steered.flat()).toMatchObject([{ text: REQUEST }])
+    await crash(id)
+    expect(waiting()).toEqual([])
+    await press('Continue')
+    expect(sent().join()).not.toContain(REQUEST)
+  })
+
+  test('that followed ■ while the AI replied, the request does not wait: the AI has it', async () => {
+    heal()
+    const id = await started()
+    expect(sent()).toEqual([REQUEST])
+    days.app.agents[0].say('On it.')
+    days.chat().stopReply()
+    await drawn()
+    await restart(id)
+    expect(waiting()).toEqual([])
+    await write('Add a table.')
+    expect(sent()).toEqual(['Add a table.'])
+  })
+
+  test('that followed a reply to a new message, the request still waits, and goes out once when it is chosen', async () => {
+    await stopped()
+    await stopTask()
+    await write('Add a table.')
+    days.app.agents[0].say('Added.')
+    await reply()
+    const [{ id }] = days.live()
+    await restart(id)
+    expect(waiting()).toEqual([`Not sent: ${REQUEST}`])
+    await write('And a chart.')
+    await reply()
+    expect(sent()).toEqual(['And a chart.'])
+    await sendNow(REQUEST)
+    expect(sent()).toEqual(['And a chart.', REQUEST])
+  })
+
+  test('in the middle of a reply, what the person wrote is neither shown nor sent twice beside the request, and stays unconfirmed', async () => {
+    const id = await stopped()
+    await press('Continue')
+    await write('Add a table.')
+    await write('Keep it short.')
+    expect(sent()).toEqual(['Add a table.'])
+    await restart(id)
+    expect(waiting()).toEqual([`Not sent: ${REQUEST}`])
+    expect(said()).toEqual([REQUEST, 'Add a table.', 'Keep it short.'])
+    const unconfirmed = (): number => (el().textContent ?? '').split('Delivery unconfirmed').length - 1
+    expect(unconfirmed()).toBe(1)
+
+    await write('And a chart.')
+    await reply()
+    await reply()
+    expect(sent()).toEqual(['And a chart.'])
+    expect(waiting()).toEqual([`Not sent: ${REQUEST}`])
+    expect(pane.input.value).toBe('Keep it short.')
+    expect(said().filter((text) => text === 'Add a table.').length).toBeLessThan(2)
+    expect(said()).not.toContain('Keep it short.')
+    await write('Keep it short.')
+    await reply()
+    await sendNow(REQUEST)
+    expect(sent()).toEqual(['And a chart.', 'Keep it short.', REQUEST])
+  })
+
+  test('that followed the removal of the request, nothing asks it by itself', async () => {
+    const id = await stopped()
+    rows()[0].querySelector<HTMLButtonElement>('[aria-label="Remove"]')!.click()
+    await drawn()
+    await press('Continue')
+    expect([waiting(), sent()]).toEqual([[], []])
+    await restart(id)
+    await press('Continue')
+    await write('Add a table.')
+    expect(sent()).not.toContain(REQUEST)
+  })
+
+  // The owner's answer of 12-30: what ■ did not stop is asked once by itself.
+  describe('without ■', () => {
+    test('Continue asks the request, and only what the person wrote is given back to the box', async () => {
+      const id = await started('Keep it short.')
+      await restart(id)
+      heal()
+      expect(sent()).toEqual([])
+      await press('Continue')
+      expect(sent()).toEqual([REQUEST])
+      expect(pane.input.value).toBe('Keep it short.')
+    })
+
+    test('it is asked once, however often Continue is pressed and Obsidian is opened', async () => {
+      const id = await started()
+      await restart(id)
+      heal()
+      const button = Array.from(el().querySelectorAll('button')).find(({ textContent }) => textContent === 'Continue')!
+      button.click()
+      button.click()
+      await drawn()
+      expect(sent()).toEqual([REQUEST])
+      const [{ id: next }] = days.live()
+      await restart(next)
+      expect(sent()).toEqual([])
+      await press('Continue')
+      expect(sent()).not.toContain(REQUEST)
+    })
+
+    test('once the AI was given it, and Obsidian closed before a word came back: unconfirmed, and not sent again by itself', async () => {
+      heal()
+      const id = await started()
+      expect(sent()).toEqual([REQUEST])
+      await restart(id)
+      expect(waiting()).toEqual([])
+      expect(el().textContent).toContain('Delivery unconfirmed')
+      expect(sent()).toEqual([])
+      await press('Continue')
+      expect(sent()).not.toContain(REQUEST)
+    })
+  })
 })

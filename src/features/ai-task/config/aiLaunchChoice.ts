@@ -29,6 +29,8 @@ export interface AiLaunchChoice extends AiAgentDefaults {
   referencesCurrent?: PickedReferencesCheck
   /** The run Obsidian cut off whose chat starts anew: the timer it left goes on. */
   cutOffRunId?: string
+  /** The chat that starts anew was stopped before its AI got the task's own request: it is not asked by itself. */
+  holdsRequest?: boolean
 }
 
 /**

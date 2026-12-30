@@ -196,6 +196,8 @@ export interface AiRunRecord {
    * row still leads to them, and goes with the last of them.
    */
   viewClosed?: boolean
+  /** Chats of a task only: ■ was pressed before the AI got the task's own request, which waits to be chosen. */
+  requestHeld?: boolean
   host: AiRunHost
   status: AiRunStatus
   /** Execution mode of the child process (see AiRunMode) */

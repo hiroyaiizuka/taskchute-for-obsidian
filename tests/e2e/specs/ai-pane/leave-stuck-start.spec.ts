@@ -10,6 +10,7 @@ import { createNotes } from "../../helpers/vault"
 // LEV-763: an AI that never answers its start leaves the chat at "Starting
 // Claude". The person gets out of it with Stop and Continue, or by stopping the
 // task and writing in the same chat, and no message is lost or sent twice.
+// What was stopped, the task's own request too, waits until it is sent.
 
 const TASK = `${TASK_FOLDER}/Draft the page.md`
 
@@ -97,29 +98,34 @@ test.describe("Leave a chat whose AI does not finish starting", () => {
     expect(agent.messages()).toEqual(["Draft it.", "Keep it short."])
   })
 
-  test("after the task was stopped, a message in the same chat starts it again and comes after the first one", async ({ obsidian, home }) => {
+  test("after the task was stopped, a message in the same chat starts it again and goes out alone, and the others wait until they are sent", async ({ obsidian, home }) => {
     const { page } = obsidian
     const agent = await startStuck(obsidian, home!)
     await say(page, "Keep it short.")
     await expect(waiting(page)).toHaveText("Keep it short.")
     await stopTask(page)
-    await expect(labels(page)).toHaveText("Not sent")
+    await expect(waiting(page)).toHaveText(["Draft it.", "Keep it short."])
+    await expect(labels(page)).toHaveText(["Not sent", "Not sent"])
     await expect.poll(() => working(agent)).toBe(0)
 
     heal(home!)
     await say(page, "Add a table.")
-    await expect(answer(page, "Second answer.")).toBeVisible({ timeout: 20_000 })
-    await expect(sendNow(page)).toBeVisible()
-    await expect(waiting(page)).toHaveText("Keep it short.")
-    await expect(labels(page)).toHaveText("Not sent")
+    await expect(answer(page, "First answer.")).toBeVisible({ timeout: 20_000 })
+    await expect(sendNow(page)).toHaveCount(2)
+    await expect(waiting(page)).toHaveText(["Draft it.", "Keep it short."])
+    await expect(labels(page)).toHaveText(["Not sent", "Not sent"])
     await expect(said(page)).toHaveText(["Draft it.", "Add a table."])
-    expect(agent.messages()).toEqual(["Draft it.", "Add a table."])
+    expect(agent.messages()).toEqual(["Add a table."])
     await expect(page.locator(".ai-chat__open-tab-button")).toHaveCount(1)
     await expectOneRun(obsidian, agent)
 
+    await sendNow(page).first().click()
+    await expect(answer(page, "Second answer.")).toBeVisible()
+    await expect(waiting(page)).toHaveText("Keep it short.")
     await sendNow(page).click()
     await expect(answer(page, "Third answer.")).toBeVisible()
-    expect(agent.messages()).toEqual(["Draft it.", "Add a table.", "Keep it short."])
+    expect(agent.messages()).toEqual(["Add a table.", "Draft it.", "Keep it short."])
+    await expect(said(page)).toHaveText(["Draft it.", "Add a table.", "Keep it short."])
   })
 
   test("after the task was stopped, the chat keeps its messages and the half-written one while another chat is looked at", async ({ obsidian, home }) => {
@@ -135,18 +141,19 @@ test.describe("Leave a chat whose AI does not finish starting", () => {
 
     await page.locator(".ai-chat__open-tab-button", { hasText: "Draft the page" }).click()
     await expect(said(page)).toHaveText(["Draft it."])
-    await expect(waiting(page)).toHaveText("Keep it short.")
+    await expect(waiting(page)).toHaveText(["Draft it.", "Keep it short."])
     await expect(box(page)).toBeVisible()
     await expect(box(page)).toHaveValue("Add a")
     expect(agent.messages()).toEqual([])
 
-    await page.locator(".ai-chat__queued").getByRole("button", { name: "Edit" }).click()
-    await expect(waiting(page)).toHaveCount(0)
+    await page.locator(".ai-chat__queued", { hasText: "Keep it short." }).getByRole("button", { name: "Edit" }).click()
+    await expect(waiting(page)).toHaveText("Draft it.")
     await expect(box(page)).toBeVisible()
     await expect(box(page)).toHaveValue("Keep it short.\nAdd a")
     await box(page).press("Enter")
-    await expect(answer(page, "Second answer.")).toBeVisible({ timeout: 20_000 })
-    expect(agent.messages()).toEqual(["Draft it.", "Keep it short.\nAdd a"])
+    await expect(answer(page, "First answer.")).toBeVisible({ timeout: 20_000 })
+    expect(agent.messages()).toEqual(["Keep it short.\nAdd a"])
+    await expect(waiting(page)).toHaveText("Draft it.")
   })
 
   test("after Obsidian was closed on it and opened again, Continue goes on with the same timer and the first message is answered once", async ({ obsidian, home }) => {

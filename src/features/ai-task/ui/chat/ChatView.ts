@@ -59,7 +59,7 @@ export interface PastChat {
 }
 
 /** A chat to go on with; without an id its AI knows nothing of it, and the task of its run, the `record`, starts anew. */
-export type ChatToResume = Omit<PastChat, 'sessionId'> & Partial<Pick<PastChat, 'sessionId'>> & { record?: Pick<AiRunRecord, 'id' | 'taskId'> }
+export type ChatToResume = Omit<PastChat, 'sessionId'> & Partial<Pick<PastChat, 'sessionId'>> & { record?: Pick<AiRunRecord, 'id' | 'taskId'>; holdsRequest?: boolean }
 
 export interface ChatViewHost {
   app: App
@@ -3353,7 +3353,7 @@ export class ChatView extends ItemView {
     const chat: ChatToResume =
       shown.kind === 'past'
         ? { ...shown.chat, firstMessage }
-        : { firstMessage, record, host: conversation.host, sessionId, cwd: record?.cwd ?? manager.getSessionHistory()?.folder ?? '', title: titleOf(record?.taskName ?? '', conversation), ...(record?.taskPath ? { taskPath: record.taskPath } : {}) }
+        : { firstMessage, record, holdsRequest: conversation.holdsRequest, host: conversation.host, sessionId, cwd: record?.cwd ?? manager.getSessionHistory()?.folder ?? '', title: titleOf(record?.taskName ?? '', conversation), ...(record?.taskPath ? { taskPath: record.taskPath } : {}) }
     const thread = sessionId && manager.getChatThreads()?.find(tab.host, sessionId)
     const resuming = { draft, manager }
     tab.resuming = resuming

@@ -531,7 +531,7 @@ export interface AiRunStartOptions {
 
 // Retained managers can acquire new methods without running the constructor.
 // Key guards by the original frozen request so concurrent picks stay independent.
-const pickedLaunches = new WeakMap<PreparedAiRun, { check: () => void; resumeArgs: string[] }>()
+const pickedLaunches = new WeakMap<PreparedAiRun, { check: () => void; resumeArgs: string[]; holdsRequest?: boolean }>()
 
 interface InitialPick {
   check: () => void
@@ -1131,7 +1131,7 @@ export class AiTaskManager {
     const resumeArgs: string[] = []
     const prepared = await this.prepareRunCore(file, options?.mode, options?.allowSkipPermissions === true, choice, resumeArgs)
     check()
-    pickedLaunches.set(prepared, { check, resumeArgs })
+    pickedLaunches.set(prepared, { check, resumeArgs, holdsRequest: choice.holdsRequest })
     return prepared
   }
 
@@ -1160,7 +1160,7 @@ export class AiTaskManager {
     const prepared = await this.prepareSessionCore(file, choice)
     check()
     // What the run keeps for its session state: no one-off model or effort, as startPickedAgentSession.
-    pickedLaunches.set(prepared, { check, resumeArgs: [...getAiAgent(choice.host).execModes[DEFAULT_AI_EXEC_MODE]] })
+    pickedLaunches.set(prepared, { check, resumeArgs: [...getAiAgent(choice.host).execModes[DEFAULT_AI_EXEC_MODE]], holdsRequest: choice.holdsRequest })
     return prepared
   }
 
@@ -1630,7 +1630,7 @@ export class AiTaskManager {
         this.startChat(internal, {
           host,
           args: extraArgs,
-          prompt,
+          prompt: picked?.holdsRequest ? '' : prompt,
           sessionId: prepared.resumeSessionId,
           recoveringTimer: options?.recoveringTimer,
         })
@@ -1811,6 +1811,11 @@ export class AiTaskManager {
       })
       if (wasWorking && kind !== 'working') this.deps.chatThreads?.finished(host, conversation.sessionId, finishedTurn(conversation))
       recorder?.look()
+      // Kept at once: Obsidian may end before anything else is saved.
+      if (!!internal.record.requestHeld !== conversation.holdsRequest) {
+        internal.record.requestHeld = conversation.holdsRequest || undefined
+        this.persistSessionStateNow()
+      }
       if (kind === 'working') internal.record.replyEndedAt = undefined
       else if (wasWorking && kind === 'idle') internal.record.replyEndedAt = Date.now()
       wasWorking = kind === 'working'
@@ -3104,7 +3109,7 @@ export class AiTaskManager {
         cwd: internal.cwd ?? '',
         sessionId: internal.record.sessionId,
       })
-      internal.chat.showEvents(internal.record.events, internal.record.undelivered)
+      internal.chat.showEvents(internal.record.events, internal.record.undelivered, internal.record.requestHeld)
     }
     return internal.chat
   }
@@ -3855,6 +3860,7 @@ export class AiTaskManager {
     if (!internal || internal.exited || !internal.handle) return
     if (!ACTIVE_STATUSES.has(internal.record.status)) return
     this.capture(internal, 'stopped')
+    internal.chat?.stopRequest()
     internal.record.status = 'stopping'
     this.notifyChange(internal.record)
     internal.handle.stop()

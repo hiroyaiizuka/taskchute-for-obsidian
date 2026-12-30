@@ -2076,7 +2076,7 @@ describe('simultaneous model and permission changes', () => {
   })
 })
 
-test('a blank task transfers the held first instruction to a new session as a separate send', async () => {
+test('a task that is started anew asks its first instruction once, and takes over only what the person wrote', async () => {
   const { device, manager, peers } = setup({ signIn: { ready: true }, expireFirstPrompt: true })
   const file = taskFile('TaskChute/Task/Example.md')
   device.frontmatter.set(file.path, { ai_task: true, ai_task_host: 'claude', ai_task_args: '--permission-mode auto' })
@@ -2087,19 +2087,22 @@ test('a blank task transfers the held first instruction to a new session as a se
   await leaveModeUnconfirmed(chat, peers[0])
   await chat.signIn(chat.phase.methods[0])
   await settle()
+  chat.send({ text: 'Keep it short.', attachments: [] })
   manager.stopRun(source.id)
   await settle()
   expect(chat.sessionId).toBeUndefined()
+  expect(chat.queue).toMatchObject([{ text: 'Do the thing', isHeld: true }, { text: 'Keep it short.', isHeld: true }])
   const run = await manager.startRun(file, { mode: 'chat' })
   const dest = manager.getConversation(run.id)!
   dest.takeQueue(chat)
   await settle()
-  expect(dest.queue).toMatchObject([{ text: 'Do the thing', isHeld: true }])
+  expect(dest.queue).toMatchObject([{ text: 'Keep it short.', isHeld: true }])
+  expect(dest.queue).toHaveLength(1)
   expect(peers.map((p) => p.successfulPrompts)).toEqual([0, 0, 1])
-  await sendOne(dest, 'Do the thing')
+  await sendOne(dest, 'Keep it short.')
   expect(peers[2].successfulPrompts).toBe(2)
-  expect(dest.items.filter((item) => item.kind === 'user' && item.text === 'Do the thing')).toHaveLength(2)
-  expect(run.events.filter((event) => event.kind === 'user-text' && event.text === 'Do the thing')).toHaveLength(2)
+  expect(dest.items.filter((item) => item.kind === 'user' && item.text === 'Do the thing')).toHaveLength(1)
+  expect(run.events.filter((event) => event.kind === 'user-text' && event.text === 'Do the thing')).toHaveLength(1)
 })
 
 test.each(['conversation', 'connection', 'choices', 'stricter selection'])('a stale mode menu cannot grant Bypass after changing %s', async (change) => {

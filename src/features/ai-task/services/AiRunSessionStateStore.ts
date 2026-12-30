@@ -217,7 +217,7 @@ function normalizeEvent(value: unknown): AiStreamEvent | null {
   }
 }
 
-function normalizeEvents(value: unknown, isChat: boolean): AiStreamEvent[] {
+function normalizeEvents(value: unknown, isChat: boolean, requestHeld: boolean): AiStreamEvent[] {
   if (!Array.isArray(value)) return []
   const source: unknown[] = value
   const candidates = source.length <= AI_RUN_SESSION_EVENT_LIMIT
@@ -235,10 +235,12 @@ function normalizeEvents(value: unknown, isChat: boolean): AiStreamEvent[] {
     const event = normalizeEvent(candidate)
     if (event) normalized.push(event)
   }
-  return isChat ? withWholeTexts(normalized, candidates) : normalized
+  return isChat ? withWholeTexts(normalized, candidates, requestHeld) : normalized
 }
 
-function withWholeTexts(events: readonly AiStreamEvent[], sources: readonly unknown[]): AiStreamEvent[] {
+function withWholeTexts(events: readonly AiStreamEvent[], sources: readonly unknown[], requestHeld: boolean): AiStreamEvent[] {
+  // It is still to be sent, as it is.
+  const request = requestHeld ? events.find(({ kind }) => kind === 'user-text') : undefined
   const texts = sources.flatMap((source) => {
     const { kind, text } = (source ?? {}) as { kind?: unknown; text?: unknown }
     return (kind === 'user-text' || kind === 'assistant-text') && typeof text === 'string' ? [text] : []
@@ -248,7 +250,7 @@ function withWholeTexts(events: readonly AiStreamEvent[], sources: readonly unkn
     .reduceRight<AiStreamEvent[]>((kept, event) => {
       if (event.kind !== 'user-text' && event.kind !== 'assistant-text') return [...kept, event]
       const text = texts.pop() ?? event.text
-      const size = Math.min(text.length, Math.max(left, AI_RUN_SESSION_EVENT_TEXT_LIMIT))
+      const size = event === request ? text.length : Math.min(text.length, Math.max(left, AI_RUN_SESSION_EVENT_TEXT_LIMIT))
       left -= size
       return [...kept, { ...(size < text.length ? {} : event), kind: event.kind, text: size < text.length ? `${text.slice(0, size)}…` : text }]
     }, [])
@@ -338,7 +340,7 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
     status,
     mode,
     startedAt,
-    events: normalizeEvents(source.events, mode === 'chat'),
+    events: normalizeEvents(source.events, mode === 'chat', source.requestHeld === true),
   }
 
   const assignString = (key: keyof AiRunRecord, maxLength = 8 * 1024): void => {
@@ -375,6 +377,7 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
   }
   assignString('parentRunId', 512)
   if (source.viewClosed === true) record.viewClosed = true
+  if (source.requestHeld === true) record.requestHeld = true
   assignString('instanceId', 512)
   assignString('linkedInstanceId', 512)
   assignString('sessionId', 2 * 1024)
