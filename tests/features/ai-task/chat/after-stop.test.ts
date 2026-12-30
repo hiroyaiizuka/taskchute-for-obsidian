@@ -4,6 +4,7 @@
  * AiTaskManager and ChatConversation, pressed by the buttons on screen.
  */
 import type { ContentBlock } from '@agentclientprotocol/sdk'
+import { Notice } from 'obsidian'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { AcpAuthRequiredError } from '@/features/ai-task/acp/AcpClient'
 import { ACTIONS } from '../chatTabs/chatTabsActions'
@@ -289,6 +290,48 @@ describe('1: what waited when the reply was stopped', () => {
     await settle()
     expect(waiting()).toEqual(['Not sent: two'])
     expect(sent()).toHaveLength(1)
+  })
+})
+
+describe('a chat with a Bot whose tab is closed after a message was given to it', () => {
+  // What the Bot is told goes with the first one.
+  const given = (): string[] => sent().map((text) => text.split('\n')[0])
+  test.each([
+    ['its first message, and ■', ['one'], stop],
+    ['a later message, and ■', ['one', 'two'], stop],
+    ['a later message, and its AI ended', ['one', 'two'], () => does('agent ends')],
+  ])('%s: it is not said to be unsent, and not put in the box', async (_name, texts, end) => {
+    world.openPane(true)
+    await does('new')
+    for (const text of texts.slice(0, -1)) {
+      await say(text)
+      await settle()
+    }
+    await say(texts[texts.length - 1])
+    await end()
+    expect(waiting()).toEqual([`Delivery unconfirmed: ${texts[texts.length - 1]}`])
+    jest.mocked(Notice).mockClear()
+    await does('x:0')
+    if (world.confirm) await does('yes')
+    expect(jest.mocked(Notice).mock.calls).toEqual([])
+    await does('past')
+    await does('past:first')
+    expect(pane().input?.value).toBe('')
+    expect(given()).toEqual(texts)
+  })
+
+  test('what still waits is given back as before', async () => {
+    world.openPane(true)
+    await does('new')
+    await say('one', 'two')
+    await stop()
+    jest.mocked(Notice).mockClear()
+    await does('x:0')
+    if (world.confirm) await does('yes')
+    await does('past')
+    await does('past:first')
+    expect(pane().input?.value).toBe('two')
+    expect(given()).toEqual(['one'])
   })
 })
 

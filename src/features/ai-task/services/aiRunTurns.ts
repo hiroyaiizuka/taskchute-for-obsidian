@@ -109,7 +109,7 @@ export function messagesOf(events: readonly AiStreamEvent[]): AiStreamEvent[][] 
 
 const answers = (event: AiStreamEvent): boolean =>
   event.kind === 'assistant-text' || event.kind === 'tool-use' || event.kind === 'tool-result' ||
-  (event.kind === 'result' && !event.isError && event.subtype !== 'cancelled')
+  (event.kind === 'result' && event.subtype !== 'cancelled')
 
 /**
  * What the log of a chat holds: each message the AI answered at least in part,

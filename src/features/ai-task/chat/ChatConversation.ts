@@ -717,7 +717,7 @@ export class ChatConversation {
 
   /** It is given once. */
   takeUndelivered(keepQueue = false): ChatDraft | undefined {
-    const undelivered = keepQueue ? this.unreceived : joinDrafts([this.unreceived, ...this.queue_.filter(draft => !this.isOwnRequest(draft))])
+    const undelivered = keepQueue ? this.unreceived : joinDrafts([this.unreceived, ...this.queue_.filter(draft => !draft.deliveryWarning && !this.isOwnRequest(draft))])
     this.left = undefined
     this.unsent = null
     if (!keepQueue) this.queue_ = []
@@ -1795,7 +1795,7 @@ export class ChatConversation {
       }
       this.interruptDelivery()
       this.addError(error)
-      this.deps.onEvent?.({ kind: 'result', isError: true })
+      this.deps.onEvent?.({ kind: 'result', isError: !this.turn.stopped, subtype: this.turn.stopped && 'cancelled' })
       this.setPhase({ kind: 'idle' })
       return
     }

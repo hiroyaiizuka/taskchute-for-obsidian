@@ -588,6 +588,37 @@ describe('chats in the run ledger (LEV-563)', () => {
       expect(log.join()).not.toContain('Delivery unconfirmed')
     })
 
+    test.each(['only what it thinks', 'nothing'])('%s, then an error of the AI: the message is there with the reason, also when the chat goes on', async (part) => {
+      await start()
+      parts[part]()
+      agent().fail(new Error('rate limit'))
+      await flush()
+      await send('Again')
+      parts[part]()
+      agent().fail(new Error('rate limit'))
+      await flush()
+      window.manager.stopRun(id)
+      await settle()
+      expect(logs()).toEqual([[SAID, '- [result] error', '> user: Again', '- [result] error', '## Stderr', '[rate limit', 'rate limit]']])
+      expect(row().log).toBe('saved')
+    })
+
+    test.each<[string, string, string[]]>([
+      ['only what it thinks', 'answers with an error', []],
+      ['only what it thinks', 'says that it was stopped', []],
+      ['a part of the text', 'answers with an error', ['> user: Do the thing', '[Half]', '- [result] cancelled', '## Stderr', '[Aborted]']],
+    ])('%s, then ■, which the AI %s: that is no error of the AI', async (part, how, log) => {
+      await start()
+      parts[part]()
+      if (how === 'answers with an error') agent().cancelTurn = () => agent().fail(new Error('Aborted'))
+      chat().stopReply()
+      await flush()
+      window.manager.stopRun(id)
+      await settle()
+      expect(logs()).toEqual(log.length ? [log] : [])
+      expect(row().log).toBe(log.length ? 'saved' : 'none')
+    })
+
     test('a message put into a running reply: the reply was not cut off by it', () => {
       const user = (text: string) => ({ kind: 'user-text', text }) as const
       const says = (text: string) => ({ kind: 'assistant-text', text }) as const
