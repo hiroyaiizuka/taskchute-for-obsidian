@@ -2923,7 +2923,7 @@ export class AiTaskManager {
     const store = this.deps.sessionState
     if (!thread || this.disposed || this.isLeaving || this.pendingClose.has(thread.id) || this.receiptCleanup.has(thread.id) ||
         this.liveRunOf(thread.id) || store?.readBeforeFirst?.()?.some(e => e.targetRun === thread.id) !== false) return
-    const copy = this.currentRows()?.find(({ owner }) => owner.runId === thread.id)
+    const copy = this.currentRows()?.find(({ owner }) => owner.runId === thread.id && owner.sessionId === sessionId)
     // A copy that cannot be checked is for reading only.
     if (!copy?.place) return
     const goes = new Set(copy.rows.filter(row => row.evidence !== 'unknown' && row.intent !== 'unverified' && row.hasImage !== undefined &&

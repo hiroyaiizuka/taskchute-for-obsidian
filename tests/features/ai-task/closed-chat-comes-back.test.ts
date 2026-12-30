@@ -2721,6 +2721,78 @@ describe('what is attached to a message that waits', () => {
         expect(sent()).toEqual([...before, 'next'])
         expect(times('next', stored(KEY))).toBe(0)
       })
+
+      // Signing in gave the chat a new number. The row of the number that was refused stays in the list.
+      const reached = (text: string) => w.processes.flatMap(({ session, messages }) => messages.filter((each) => each.split('\n').includes(text)).map(() => session?.id))
+      const openPast = async (id: string) => {
+        await pastRow(id)
+        await w.pass(1000)
+      }
+      const signedIn = async () => {
+        await sendFirst(chat, 'next', '')
+        await signIn()
+        await reply()
+        await restart()
+        await w.pass(60_000)
+        expect(copies()).toHaveLength(1)
+      }
+
+      test('the row of the number that was refused is opened first: what waits stays in the copy, and goes once to the chat it was written in', async () => {
+        await signedIn()
+        await openPast('new-2')
+        expect(w.pane!.input?.value).toBe('')
+        expect(copies()).toHaveLength(1)
+        expect(times('next', stored(KEY))).toBe(1)
+
+        await openPast('new-3')
+        expect(w.pane!.input?.value).toBe('next')
+        expect(reached('next')).toEqual([])
+        await say('next')
+        await w.pass(5000)
+        expect(reached('next')).toEqual(['new-3'])
+      })
+
+      test('the copy is opened, then the row of the number that was refused: what waits stays in the copy, and goes once to the chat it was written in', async () => {
+        await signedIn()
+        await openRow()
+        await w.pass(1000)
+        expect(waiting()).toEqual(['Not sent: next'])
+        await openPast('new-2')
+        expect(w.pane!.input?.value).toBe('')
+        expect(times('next', stored(KEY))).toBe(1)
+
+        await openPast('new-3')
+        await openRow()
+        await w.pass(1000)
+        expect(await sendEach()).toEqual(['next'])
+        expect(reached('next')).toEqual(['new-3'])
+        expect(times('next', stored(KEY))).toBe(0)
+      })
+
+      if (chat === 'a new chat') test('the chat with the number that was refused is gone on with and closed: what waits there is not shown in the other, and goes once from its own row', async () => {
+        await signedIn()
+        await openPast('new-3')
+        await say('next')
+        await reply()
+        await restart()
+        await w.pass(60_000)
+        await openPast('new-2')
+        await say('mine')
+        await say('mine2')
+        await close()
+        await w.pass(60_000)
+        await restart()
+        await w.pass(60_000)
+
+        await openPast('new-3')
+        expect(w.pane!.input?.value).toBe('')
+        await openPast('new-2')
+        expect(w.pane!.input?.value).toBe('mine2')
+        expect(reached('mine2')).toEqual([])
+        await say('mine2')
+        await w.pass(5000)
+        expect(reached('mine2')).toEqual(['new-2'])
+      })
     })
 
     test('a chat of a task was closed before the answer to its first message, and ▶ is pressed: the task asks once, and what is in the copy goes out by itself', async () => {
