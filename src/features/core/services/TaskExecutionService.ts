@@ -7,7 +7,8 @@ import { DayStateUnreadableError } from '@/services/dayState/DayStateUnreadableE
 import type { ScopedTranslator } from '@/i18n'
 import { formatDate, getToday } from '@/utils/date'
 import { parseTaskLogSnapshot } from '@/utils/executionLogUtils'
-import { refreshTaskProject } from '@/features/project/taskProject'
+import { readEstimateMinutes } from '@/features/estimate/estimateMinutes'
+import { copyTaskProject, refreshTaskProject } from '@/features/project/taskProject'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { readTaskFrontmatter } from '@/utils/taskFrontmatter'
 import type { PathService } from '@/services/PathService'
@@ -254,11 +255,24 @@ export class TaskExecutionService {
           const rows = parseTaskLogSnapshot(raw, { throwOnError: true }).taskExecutions[date] ?? []
           if (!Array.isArray(rows) || rows.some(r => r.instanceId === instanceId)) return false
         }
-        if (detached || !row.taskId || !file) {
-          accepted.task = taskFromRunningRecord(row)
+        if (detached || !file) accepted.task = taskFromRunningRecord(row)
+        else {
+          const task = { ...inst.task }
+          const read = await refreshTaskProject({ app, plugin }, task)
+          if ((!read && row.taskId) || !current()) return false
+          accepted.task = { ...task, taskId: row.taskId }
+          if (read) {
+            // The row on screen follows the note's project too.
+            const frontmatter = { ...inst.task.frontmatter }
+            copyTaskProject(frontmatter, task.frontmatter)
+            const { project, projectPath, projectTitle } = task
+            Object.assign(inst.task, { frontmatter, project, projectPath, projectTitle })
+          }
+        }
+        if (detached || !file || !row.taskId) {
           accepted.executedTitle = row.taskTitle
           accepted.slotKey = row.slotKey ?? 'none'
-        } else if (!await refreshTaskProject({ app, plugin }, accepted.task)) return false
+        }
         return current()
       },
       finish: startedFile => finish(accepted, { base, isCurrent, startedFile }),
@@ -316,6 +330,8 @@ export class TaskExecutionService {
         if (stop) {
           accepted.executedTitle ??= inst.executedTitle
           accepted.stopTime = ended
+          // For the row on screen, and for its log when its times are edited later.
+          inst.estimatedMinutes = readEstimateMinutes(accepted) ?? undefined
           await this.host.executionLogService.saveTaskLog(accepted, durationSec, { stop })
         } else await this.host.executionLogService.saveTaskLog(inst, durationSec)
       }
