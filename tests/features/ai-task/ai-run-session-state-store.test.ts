@@ -578,18 +578,19 @@ describe('AiRunSessionStateStore', () => {
     ])
   })
 
-  test.each<[string, unknown, boolean]>([
-    ['is kept whole while it waits to be sent', true, true],
-    ['is cut like the rest otherwise', undefined, false],
-    ['is cut like the rest when the mark is not one of ours', 'yes', false],
-  ])('the request of a task in a long chat %s', (_name, requestHeld, isWhole) => {
+  test.each<[string, unknown, true | undefined, boolean]>([
+    ['is kept whole while it waits to be sent', true, true, true],
+    ['is cut like the rest otherwise', undefined, true, false],
+    ['is cut like the rest when the mark is not one of ours', 'yes', true, false],
+    ['is cut like the rest when an earlier version did not say which message it is', true, undefined, false],
+  ])('the request of a task in a long chat %s', (_name, requestHeld, isMarked, isWhole) => {
     const saved: unknown[] = []
     const storage = { loadLocalStorage: () => saved[saved.length - 1] ?? null, saveLocalStorage: (_key: string, value: unknown) => void saved.push(value) }
     const store = new AiRunSessionStateStore(storage, { timer: createTimer() })
     const request = `Do ${'y'.repeat(20_000)}`
     const later = `Add ${'z'.repeat(20_000)}`
     const events = [
-      { kind: 'user-text', text: request }, { kind: 'user-text', text: later }, { kind: 'assistant-text', text: 'x'.repeat(AI_RUN_SESSION_CHAT_TEXT_LIMIT) },
+      { kind: 'user-text', text: request, request: isMarked }, { kind: 'user-text', text: later }, { kind: 'assistant-text', text: 'x'.repeat(AI_RUN_SESSION_CHAT_TEXT_LIMIT) },
     ] as const
     const { record } = createSnapshot()
     store.saveNow([createSnapshot({ record: { ...record, mode: 'chat', events: [...events], ...({ requestHeld } as object) } })])
@@ -598,7 +599,7 @@ describe('AiRunSessionStateStore', () => {
     const texts = loaded.events.map((event) => (event.kind === 'user-text' ? event.text : ''))
     expect(texts[0] === request).toBe(isWhole)
     expect(texts[1]).not.toBe(later)
-    expect(loaded.requestHeld).toBe(isWhole ? true : undefined)
+    expect(loaded.requestHeld).toBe(requestHeld === true ? true : undefined)
   })
 
   test('rejects corrupt entries and clamps untrusted replay/events before UI restore', () => {

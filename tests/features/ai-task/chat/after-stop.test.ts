@@ -5,6 +5,7 @@
  */
 import type { ContentBlock } from '@agentclientprotocol/sdk'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
+import { AcpAuthRequiredError } from '@/features/ai-task/acp/AcpClient'
 import { ACTIONS } from '../chatTabs/chatTabsActions'
 import { AgentProcess, World, type Pane } from '../chatTabs/chatTabsWorld'
 
@@ -219,6 +220,62 @@ describe('1: what waited when the reply was stopped', () => {
     await settle()
     expect(said()).toEqual(['one', 'new', 'two'])
     expect(unsent()).toEqual(['Not sent: three'])
+  })
+
+  /** "two" and "three" wait in a chat that is gone on with from a run whose folder has another name. */
+  async function inAnotherFolder(): Promise<void> {
+    // The same folder, as the history of the AI names it.
+    const { history } = world.manager!.getSessionHistory() as unknown as { history: { page(...args: unknown[]): Promise<{ items: { cwd: string }[] }> } }
+    const page = history.page.bind(history)
+    jest.spyOn(history, 'page').mockImplementation(async (...args) => {
+      const found = await page(...args)
+      return { ...found, items: found.items.map((item) => ({ ...item, cwd: '/private/vault' })) }
+    })
+    await does('new')
+    await say('one', 'two', 'three')
+    world.manager!.stopRun(world.manager!.getRuns().find(({ status }) => status === 'running')!.id)
+    await world.pass(500)
+    await does('row:b')
+    await does('tab:0')
+    await say('new')
+    await settle()
+    expect(sent()).toEqual(['one', 'new'])
+  }
+
+  test('goes out once from a chat that is gone on with in what is called another folder', async () => {
+    await inAnotherFolder()
+    await sendNow('two')
+    await settle()
+    expect(sent()).toEqual(['one', 'new', 'two'])
+    expect(unsent()).toEqual(['Not sent: three'])
+    // Neither the chat nor what is kept of the one before it offers the sent one again.
+    await does('reload')
+    await settle()
+    expect(sent()).toEqual(['one', 'new', 'two'])
+    const kept = JSON.stringify(world['storage'].get('taskchute-plus.ai-chat-recovery.v1'))
+    expect(kept).toContain('"three"')
+    expect(kept).not.toContain('"two"')
+  })
+
+  const failures: Record<string, () => Promise<void>> = {
+    'its AI ends': () => does('agent ends'),
+    'its AI asks for a sign-in': async () => {
+      const process = world.processes[world.processes.length - 1]
+      process.prompt = () => Promise.reject(new AcpAuthRequiredError('', []))
+      await sendNow('two')
+    },
+    'Obsidian is closed': async () => undefined,
+  }
+  test.each(Object.keys(failures))('is still there when it is sent from there and %s before there is an answer', async (failure) => {
+    await inAnotherFolder()
+    if (failure !== 'its AI asks for a sign-in') await sendNow('two')
+    await failures[failure]()
+    if (failure !== 'Obsidian is closed') expect(pane().el.textContent).toContain('two')
+    await does('reload')
+    // Taken out of the copy of the earlier run, and now in the chat itself.
+    expect(pane().el.querySelector('.ai-chat__chat')?.textContent).toContain(failure === 'its AI asks for a sign-in' ? 'twothreeNot sent' : 'twoDelivery unconfirmed')
+    expect(JSON.stringify(world['storage'].get('taskchute-plus.ai-chat-recovery.v1'))).not.toContain('"two"')
+    expect(sent()).toEqual(['one', 'new', ...(failure === 'its AI asks for a sign-in' ? [] : ['two'])])
   })
 
   test('and may have arrived can be taken away in the middle, too', async () => {

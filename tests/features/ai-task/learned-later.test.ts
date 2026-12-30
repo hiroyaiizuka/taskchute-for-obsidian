@@ -179,8 +179,12 @@ test('a message that was put in while the AI answered is learned with the reply'
   await send(w, 'two')
   await chat.sendNow(chat.queue[0].id)
   await reply(w, 'both')
+  expect(chat.deliveries.map(({ text, evidence }) => [text, evidence])).toEqual([['one', 'received'], ['two', 'received']])
   await close(w)
-  expect(x.learned).toEqual(['User: one\n\nAI: first\n\nUser: two\n\nAI: both'])
+  const once = ['User: one\n\nAI: first\n\nUser: two\n\nAI: both']
+  expect(x.learned).toEqual(once)
+  await close(await reopen(x, w))
+  expect(x.learned).toEqual(once)
 })
 
 describe('a history that is another one when the chat is opened again', () => {

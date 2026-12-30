@@ -2938,7 +2938,7 @@ export class AiTaskManager {
     const chats = [this.sources.get(runId)?.chat, ...[...this.runs.values()].map(({ chat }) => chat)]
     if (entries.some(e => 'owner' in e && e.owner.runId === runId && e.rows.some(row => row.id === id))) {
       const copy = this.currentRows()?.find(({ owner }) => owner.runId === runId)
-      if (copy?.rows.find(row => row.id === id)?.evidence !== 'unknown') return false
+      if (!copy) return false
       const rows = copy.rows.filter(row => row.id !== id)
       const revision = copy.revision + 1
       if (store?.writeClosed?.(rows.length || copy.draft ? { ...copy, rows, revision } : { runId, revision }) !== 'saved') return false
@@ -5478,7 +5478,7 @@ export class AiTaskManager {
           if (event.kind !== 'user-text') {
             return { ...event }
           }
-          const restored = { kind: 'user-text' as const, text: event.text }
+          const restored = { kind: 'user-text' as const, text: event.text, request: event.request }
           const receipt = (event as LocalUser).receipt
           if (receipt && snapshot.receiptOwner) {
             this.proofs.set(restored, receipt)

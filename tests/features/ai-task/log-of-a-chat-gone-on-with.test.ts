@@ -89,3 +89,22 @@ test.each(Object.keys(stories).filter((story) => !story.includes('fails') || sto
   if (!story.includes('fails')) expect(logs.filter((log) => log.includes('WHOLE'))).toHaveLength(1)
   expect(logs.filter((log) => log.includes('AGAIN'))).toHaveLength(1)
 })
+
+test('a message that was given in the middle of the reply is in the log once, with the reply, also after Obsidian was opened again', async () => {
+  obsidian = new Obsidian('chat')
+  note = obsidian.aiTask('Report', 'tc-report')
+  await obsidian.openView()
+  await obsidian.play(note)
+  agent().steering = async () => true
+  await half()
+  const chat = obsidian.manager.getConversation(last().id)!
+  chat.send({ text: 'PUT IN', attachments: [] })
+  await flush()
+  await chat.sendNow(chat.queue[0].id)
+  await answer('BOTH')
+  await stop()
+  await reload()
+  const logs = Object.values(obsidian.aiLogs()).map(String)
+  expect(logs.join('\n').match(/HALF|PUT IN|BOTH/gu)).toEqual(['HALF', 'PUT IN', 'BOTH'])
+  expect(logs).toHaveLength(1)
+})

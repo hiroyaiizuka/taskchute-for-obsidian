@@ -10,8 +10,10 @@ import { ChatView, type ChatViewHost } from '@/features/ai-task/ui/chat/ChatView
 import { VIEW_TYPE_AI_CHAT } from '@/types'
 import { flush, type Window } from '../aiRunTurnsHarness'
 import { EarlierChat, REPORT } from '../earlierChatHarness'
+import { RUN_ID_ENV } from '@/features/ai-task/services/AiRunEnv'
+import type { AiStreamEvent } from '@/features/ai-task/types'
 import { ChatPane } from './chatPane'
-import { FakeAcpClient } from './fakeAcpClient'
+import { FakeAcpClient, fakeConversation } from './fakeAcpClient'
 
 jest.mock('obsidian', () =>
   jest.requireActual<typeof import('./chatPane')>('./chatPane').fakeObsidian(jest.requireActual<Record<string, unknown>>('../../../../__mocks__/obsidian.js')),
@@ -500,6 +502,74 @@ describe('after a restart of Obsidian', () => {
     expect(sent()).not.toContain(REQUEST)
   })
 
+  test.each(['before', 'after'])('that followed the removal of the request, and a new message whose AI was still starting, removed %s the first restart: nothing asks it', async (when) => {
+    const id = await stopped()
+    if (when === 'after') await restart(id)
+    rows()[0].querySelector<HTMLButtonElement>('[aria-label="Remove"]')!.click()
+    await drawn()
+    if (when === 'before') await stopTask()
+    hang()
+    await write('Add a table.')
+    const [{ id: next }] = days.live()
+    await restart(next)
+    heal()
+    expect(waiting()).toEqual([])
+    await press('Continue')
+    await reply()
+    expect(sent().join()).not.toContain(REQUEST)
+    expect(pane.input.value).toBe('Add a table.')
+  })
+
+  describe('that followed a sign-in which was cancelled', () => {
+    let auth: jest.SpyInstance
+    async function cancelled(): Promise<string> {
+      heal()
+      auth = jest.spyOn(FakeAcpClient.prototype, 'authState').mockImplementation(async () => 'unauthenticated')
+      const id = await started()
+      days.chat().cancelSignIn()
+      await drawn()
+      expect(waiting()).toEqual([`Not sent: ${REQUEST}`])
+      return id
+    }
+
+    test('the request waits until it is chosen, and is not called unconfirmed', async () => {
+      await restart(await cancelled())
+      auth.mockRestore()
+      expect(waiting()).toEqual([`Not sent: ${REQUEST}`])
+      expect(el().textContent).not.toContain('Delivery unconfirmed')
+      await press('Continue')
+      expect(sent()).toEqual([])
+      await sendNow(REQUEST)
+      expect(sent()).toEqual([REQUEST])
+    })
+
+    test('and a message that was answered since, the request still waits', async () => {
+      const id = await cancelled()
+      await write('Add a table.')
+      auth.mockRestore()
+      await days.chat().recheckSignIn()
+      await drawn()
+      expect(sent()).toEqual(['Add a table.'])
+      days.app.agents[days.app.agents.length - 1].say('Added.')
+      await reply()
+      await restart(id)
+      expect(waiting()).toEqual([`Not sent: ${REQUEST}`])
+      await write('And a chart.')
+      await reply()
+      expect(sent()).toEqual(['And a chart.'])
+    })
+
+    test('▶ asks the request once, and the one that waited cannot be sent beside it', async () => {
+      await cancelled()
+      auth.mockRestore()
+      await stopTask()
+      await playAgain()
+      await reply()
+      expect(sent()).toEqual([REQUEST])
+      expect(waiting()).toEqual([])
+    })
+  })
+
   // The owner's answer of 12-30: what ■ did not stop is asked once by itself.
   describe('without ■', () => {
     test('Continue asks the request, and only what the person wrote is given back to the box', async () => {
@@ -539,5 +609,50 @@ describe('after a restart of Obsidian', () => {
       await press('Continue')
       expect(sent()).not.toContain(REQUEST)
     })
+  })
+})
+
+describe('which message is the request of the task, after a restart', () => {
+  const words = (text: string) => ({ text, attachments: [] })
+  const drawnOnce = () => new Promise((resolve) => setTimeout(resolve, 20))
+
+  test('the one that was given as such, also where it came into a chat that already had messages', async () => {
+    heal()
+    const first = fakeConversation({ env: { [RUN_ID_ENV]: 'first' } })
+    first.chat.start(words(REQUEST), true)
+    first.chat.stopReply()
+    await drawnOnce()
+    first.chat.goOn('Continue')
+    await drawnOnce()
+    first.chat.send(words('Hello'))
+    await drawnOnce()
+    first.clients[first.clients.length - 1].finish()
+    await drawnOnce()
+    first.chat.end()
+    expect(first.chat.sessionId).toBeDefined()
+    // Another pane went on with the same chat meanwhile.
+    const events: AiStreamEvent[] = []
+    const second = fakeConversation({ env: { [RUN_ID_ENV]: 'second' }, sessionId: first.chat.sessionId, onEvent: (event) => events.push(event) })
+    second.chat.start(undefined, true)
+    await drawnOnce()
+    second.chat.send(words('Mine'))
+    await drawnOnce()
+    second.clients[0].say('Yes.')
+    second.clients[0].finish()
+    await drawnOnce()
+    second.chat.takeQueue(first.chat)
+    second.chat.end()
+    expect(events.flatMap((event) => (event.kind === 'user-text' ? [event.text] : []))).toEqual(['Mine', REQUEST])
+
+    const restored = fakeConversation({ sessionId: first.chat.sessionId })
+    restored.chat.showEvents(events, undefined, true)
+    expect(restored.chat.queue.map(({ text }) => text)).toEqual([REQUEST])
+  })
+
+  test('none, where it is not told: what the person wrote is not taken for it, and nothing asks it by itself', () => {
+    const { chat } = fakeConversation()
+    chat.showEvents([{ kind: 'user-text', text: 'Mine' }, { kind: 'assistant-text', text: 'Yes.' }], undefined, true)
+    expect(chat.queue).toEqual([])
+    expect(chat.holdsRequest).toBe(true)
   })
 })

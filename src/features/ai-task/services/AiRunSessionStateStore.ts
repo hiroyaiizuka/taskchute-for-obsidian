@@ -173,7 +173,7 @@ function normalizeEvent(value: unknown): AiStreamEvent | null {
         const user: LocalUser = { kind: 'user-text', text, receipt: event.receipt }
         return user
       }
-      return text === undefined ? null : { kind: event.kind, text }
+      return text === undefined ? null : { kind: event.kind, text, ...(event.kind === 'user-text' && event.request === true ? { request: true } : {}) }
     }
     case 'tool-use': {
       const toolName = boundedString(event.toolName, 512)
@@ -239,8 +239,6 @@ function normalizeEvents(value: unknown, isChat: boolean, requestHeld: boolean):
 }
 
 function withWholeTexts(events: readonly AiStreamEvent[], sources: readonly unknown[], requestHeld: boolean): AiStreamEvent[] {
-  // It is still to be sent, as it is.
-  const request = requestHeld ? events.find(({ kind }) => kind === 'user-text') : undefined
   const texts = sources.flatMap((source) => {
     const { kind, text } = (source ?? {}) as { kind?: unknown; text?: unknown }
     return (kind === 'user-text' || kind === 'assistant-text') && typeof text === 'string' ? [text] : []
@@ -250,7 +248,8 @@ function withWholeTexts(events: readonly AiStreamEvent[], sources: readonly unkn
     .reduceRight<AiStreamEvent[]>((kept, event) => {
       if (event.kind !== 'user-text' && event.kind !== 'assistant-text') return [...kept, event]
       const text = texts.pop() ?? event.text
-      const size = event === request ? text.length : Math.min(text.length, Math.max(left, AI_RUN_SESSION_EVENT_TEXT_LIMIT))
+      // The request that ■ held is still to be sent, as it is.
+      const size = requestHeld && event.kind === 'user-text' && event.request ? text.length : Math.min(text.length, Math.max(left, AI_RUN_SESSION_EVENT_TEXT_LIMIT))
       left -= size
       return [...kept, { ...(size < text.length ? {} : event), kind: event.kind, text: size < text.length ? `${text.slice(0, size)}…` : text }]
     }, [])
@@ -638,7 +637,7 @@ function validEntry(entry: unknown): entry is LocalEntry {
     (r.hasImage === undefined || typeof r.hasImage === 'boolean') &&
     (r.notes === undefined || (Array.isArray(r.notes) && r.notes.length > 0 && r.notes.every((n: unknown) => exact(n, ['kind','path','name','folder']) &&
       n.kind === 'note' && present(n.path) && typeof n.name === 'string' && (n.folder === undefined || n.folder === true)))) &&
-    present(r.id) && positive(r.attempt) && (present(r.text) || (r.text === '' && (r.hasImage === true || !!r.notes))) &&
+    present(r.id) && positive(r.attempt) && (present(r.text) || (r.text === '' && (r.hasImage === true || !!r.notes || r.taskPrompt === true))) &&
     ['queued','unknown','notDelivered','authRefused'].some(v => v === r.evidence) &&
     ['closed','stopped','cancelled','unverified'].some(v => v === r.intent)) &&
     new Set(rows.map((r: {id:string}) => r.id)).size === rows.length

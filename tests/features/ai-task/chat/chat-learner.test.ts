@@ -103,16 +103,19 @@ test('a chat that is closed after its reply, once', async () => {
   expect(x.saved()).toMatchObject({ name: 'Draft it', learned: 1 })
 })
 
-async function unfinished(kind: 'closed' | 'cancelled' | 'died' | 'refusal') {
+const ENDED = ['refusal', 'max_tokens', 'max_turn_requests']
+async function unfinished(kind: string) {
   const x = await setUp()
   await x.send('Draft it')
   const peer = x.clients[0]
   peer.say('Half of')
   if (kind === 'cancelled') { x.chat.stopReply(); peer.finish('cancelled') }
   if (kind === 'died') peer.die()
-  if (kind === 'refusal') peer.finish('refusal')
+  if (ENDED.includes(kind)) peer.finish(kind)
   await tick()
-  expect(x.chat.deliveries[0].evidence).not.toBe('received')
+  // An agent that ended the turn by itself has read the message, also when it refused it or ran out of room.
+  if (ENDED.includes(kind)) expect(x.chat.deliveries[0].evidence).toBe('received')
+  else expect(x.chat.deliveries[0].evidence).not.toBe('received')
   await x.close()
   expect(x.learn).not.toHaveBeenCalled()
   expect(x.saved()).toMatchObject({ name: 'Draft it', learned: 0 })
@@ -121,7 +124,7 @@ async function unfinished(kind: 'closed' | 'cancelled' | 'died' | 'refusal') {
 test('not a chat closed while it answers with only a notification', () => unfinished('closed'))
 test('not a chat whose reply was stopped', () => unfinished('cancelled'))
 test('not a chat whose agent failed', () => unfinished('died'))
-test('not a refused request', () => unfinished('refusal'))
+test.each(ENDED)('not a reply that was ended early: %s', unfinished)
 
 test('not a turn that ended with an error, though it got there', async () => {
   const x = await setUp()

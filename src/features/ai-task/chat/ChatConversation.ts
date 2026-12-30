@@ -85,6 +85,8 @@ export interface QueuedDraft extends ChatDraft {
   deliveryWarning?: string
   /** The previous run logged this draft, not the run that took over its queue. */
   transferred?: true
+  /** What the previous run called it, where its record stayed there. */
+  copyId?: string
 }
 
 /** A settings hold can be lifted as a group. A stopped request needs its own action. */
@@ -319,10 +321,10 @@ export class ChatConversation {
     return this.taskPrompt === message
   }
 
-  /** ■ was pressed before the AI got the task's own request: a new run of this chat must not ask it by itself. */
+  /** ■ was pressed, or the sign-in cancelled, before the AI got the task's own request: a new run of this chat must not ask it by itself. */
   get holdsRequest(): boolean {
     const view = this.taskPrompt && this.messages.get(this.taskPrompt)?.view
-    return view?.intent === 'stopped' && !view.handed
+    return !!view && !view.handed && (view.intent === 'stopped' || view.intent === 'cancelled')
   }
 
   /** ■ on the task itself, which ends the chat. */
@@ -330,8 +332,7 @@ export class ChatConversation {
     if (this.taskPrompt && !this.messages.get(this.taskPrompt)?.view.handed) this.stopRequests()
   }
 
-  private accept(input: ChatDraft): Tracked {
-    const message = Symbol()
+  private accept(input: ChatDraft, message = Symbol()): Tracked {
     const attachments = Object.freeze(input.attachments.map(a => Object.freeze({ ...a })))
     const draft = { text: input.text, attachments, [messageKey]: message }
     const view: Delivery = Object.freeze({
@@ -559,13 +560,13 @@ export class ChatConversation {
     let sent = said.length
     for (let last = said[sent - 1]; waits && last?.kind === 'user-text' && waits.endsWith(last.text); last = said[--sent - 1]) waits = waits.slice(0, -last.text.length).trimEnd()
     addEvents(this.transcript, said.slice(0, sent))
-    // The first thing said in the chat of a task is its own request.
-    const request = holdsRequest ? said.find((event) => event.kind === 'user-text') : undefined
-    if (request?.kind === 'user-text') {
-      const draft = this.accept({ text: request.text, attachments: [] })
+    const request = holdsRequest ? said.find((event) => event.kind === 'user-text' && event.request) : undefined
+    if (holdsRequest) {
+      // Taken away, it has no line, and is still not asked by itself.
+      const draft = this.accept({ text: request?.kind === 'user-text' ? request.text : '', attachments: [] })
       this.taskPrompt = draft[messageKey]
       this.record(draft, { evidence: 'notDelivered', intent: 'stopped' })
-      this.queue_ = [{ ...draft, id: this.nextDraftId++, isHeld: true, stopped: true, shown: true }]
+      if (request) this.queue_ = [{ ...draft, id: this.nextDraftId++, isHeld: true, stopped: true, shown: true }]
     }
     // A turn that ended left a result behind its message.
     if (said[sent - 1]?.kind === 'user-text' && said[sent - 1] !== request) this.transcript.add({ kind: 'notice', tone: 'error', text: deliveryWarning() })
@@ -736,7 +737,10 @@ export class ChatConversation {
     if (from === this) return
     // A task that was started anew asks its request by itself.
     if (this.taskPrompt) from.queue_ = from.queue_.filter(draft => !from.isOwnRequest(draft))
-    else if (from.holdsRequest) this.taskPrompt = from.taskPrompt
+    else if (from.holdsRequest && from.taskPrompt) {
+      this.taskPrompt = from.taskPrompt
+      this.messages.set(from.taskPrompt, from.messages.get(from.taskPrompt)!)
+    }
     if (from.queue_.length === 0) return
     const sameSession = this.sessionId_ !== undefined && from.sessionId === this.sessionId_ && from.host === this.host
     // One that its AI never named has no other owner.
@@ -756,7 +760,7 @@ export class ChatConversation {
     const request = from.queue_.find((draft) => this.isOwnRequest(draft))
     if (request) this.show(request)
     const taken = from.queue_.map((draft) => ({
-      ...draft, id: this.nextDraftId++, isHeld: true,
+      ...draft, id: this.nextDraftId++, isHeld: true, copyId: from.entry(draft)?.view.id ?? draft.copyId,
       shown: draft === request || (sameSession ? draft.shown : undefined), transferred: sameSession && draft !== request ? draft.shown : undefined,
     }))
     this.queue_ = [...taken, ...this.queue_]
@@ -777,6 +781,8 @@ export class ChatConversation {
     const { client } = this
     const draft = this.queue.find((queued) => queued.id === id)
     if (!client || !draft || draft.deliveryWarning || (client.currentSessionId !== undefined && client.currentSessionId !== this.sessionId)) return
+    // One taken over from another conversation came without its record.
+    if (!this.entry(draft)) this.accept(draft, (draft as Tracked)[messageKey])
     const entry = this.entry(draft)
     if (!entry || entry.view.evidence === 'unknown' || entry.view.evidence === 'received') return
     if (entry.view.images && !client.promptCapabilities.image) return
@@ -1759,7 +1765,7 @@ export class ChatConversation {
             this.given !== draft || this.unsent !== draft || this.entry(draft)?.view !== attempt) return
         if (this.mayBeSignInNotice()) return
         turn.noContinuation = true
-        this.record(draft, { evidence: 'received' })
+        this.markRead(draft)
       })
     } catch (error) {
       // The process ended: agentGone has said so.
@@ -1807,7 +1813,12 @@ export class ChatConversation {
     if (reason === 'cancelled' && !this.turn.stopped) this.stopMessages('stopped')
     // A late result cannot confirm a prompt the user already stopped.
     if (reason === 'cancelled' || this.turn.stopped) this.interruptDelivery()
-    else this.unsent = null
+    else {
+      this.unsent = null
+      this.markRead(draft)
+      // Only what was answered to the end is learned from.
+      if (reason !== 'end_turn') this.turn.failed = true
+    }
     this.finishReply()
     this.transcript.failOpenTools()
     this.deps.onEvent?.({ kind: 'result', subtype: reason, isError: false })
@@ -1935,8 +1946,14 @@ export class ChatConversation {
     return outcome
   }
 
+  /** The AI ended its turn: it has read what was said in it. */
+  private markRead(draft: ChatDraft): void {
+    for (const each of [draft, ...this.turn.injected]) this.record(each, { evidence: 'received' })
+  }
+
   private interruptDelivery(): void {
     for (const draft of this.turn.injected.splice(0).reverse()) {
+      if (this.entry(draft)?.view.evidence === 'received') continue
       this.queue_ = [{ ...draft, shown: true, isHeld: true, deliveryWarning: deliveryWarning() }, ...this.queue_]
     }
     if (!this.unsent || this.unsent !== this.given) return
@@ -2017,7 +2034,7 @@ export class ChatConversation {
 
   private show(draft: ChatDraft): void {
     this.place(draft)
-    this.deps.onEvent?.({ kind: 'user-text', text: draft.text })
+    this.deps.onEvent?.({ kind: 'user-text', text: draft.text, ...(this.isOwnRequest(draft) ? { request: true } : {}) })
     this.changed()
   }
 

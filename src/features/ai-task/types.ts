@@ -93,6 +93,8 @@ export interface AiResultEvent {
 export interface AiUserTextEvent {
   kind: 'user-text'
   text: string
+  /** The task's own request, which the person did not write. */
+  request?: boolean
 }
 
 /** A line written to the child process stderr */

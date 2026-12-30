@@ -3228,9 +3228,7 @@ export class ChatView extends ItemView {
           const resend = textButton(row, t('aiChat.unsent.resend', 'Resend'), () => void this.resendLive(tab, run, conversation, delivery, resend))
         }
         iconButton(row, 'x', t('aiChat.remove', 'Remove'), () => {
-          const thread = this.manager?.getChatThreads()?.find(conversation.host, conversation.sessionId)
-          const id = bound(conversation, draft)?.id
-          if (this.cancelResend || (thread && id && !this.closePort()?.removeUnconfirmed?.(thread.id, id))) return this.warnDiscard()
+          if (!this.forget(conversation, draft)) return
           conversation.unqueue(draft.id)
           this.list?.render()
         })
@@ -3245,26 +3243,35 @@ export class ChatView extends ItemView {
             this.manager !== this.host.manager() || this.manager?.getRun(run.id) !== run ||
             this.manager?.getConversation(run.id) !== conversation || conversation.phase.kind !== 'idle' ||
             !conversation.queue.includes(draft))) return
-          if (tracked && !delivery) return
           if (moved && delivery) {
             if (tab && run) void this.resendLive(tab, run, conversation, delivery, send, draft)
             return
           }
+          if (tracked && !delivery && !this.forget(conversation, draft)) return
           void conversation.sendNow(draft.id)
         }, 'ai-chat__queued-send')
       }
       if (!isOver) iconButton(row, 'pencil', t('aiChat.edit', 'Edit'), () => {
-        const taken = conversation.unqueue(draft.id)
-        if (!taken) return
-        this.screen?.composer.restore(taken)
+        if (!conversation.queue.includes(draft) || !this.forget(conversation, draft)) return
+        conversation.unqueue(draft.id)
+        this.screen?.composer.restore(draft)
         this.screen?.composer.focus()
       })
-      iconButton(row, 'x', t('aiChat.remove', 'Remove'), () => conversation.unqueue(draft.id))
+      iconButton(row, 'x', t('aiChat.remove', 'Remove'), () => this.forget(conversation, draft) && conversation.unqueue(draft.id))
     }
     // After a stop they wait until the user says so.
     if (waits && (!individual || queue.some(draft => !draft.deliveryWarning && !('stopped' in draft && draft.stopped)))) {
       textButton(el.createDiv({ cls: 'ai-chat__queue-send' }), t('aiChat.sendNow', 'Send now'), () => conversation.sendQueued())
     }
+  }
+
+  /** Takes what waits out of its copy on this device first: it would come back otherwise. */
+  private forget(chat: ChatConversation, draft: ChatConversation['queue'][number]): boolean {
+    const thread = this.manager?.getChatThreads()?.find(chat.host, chat.sessionId)
+    const id = bound(chat, draft)?.id ?? draft.copyId
+    const gone = !draft.isHeld || (!this.cancelResend && (!thread || !id || this.closePort()?.removeUnconfirmed?.(thread.id, id) === true))
+    if (!gone) this.warnDiscard()
+    return gone
   }
 
   private async resendLive(tab: PaneChat, run: AiRunRecord, chat: ChatConversation,
