@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [development]
+        version: [product]
         part: [full-1, full-2, full-3, full-4]
     steps:
       - uses: actions/checkout@v7

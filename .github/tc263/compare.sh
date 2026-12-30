@@ -2,7 +2,7 @@
 set -euo pipefail
 out="$PWD/evidence"
 case "$VERSION" in
-  product) sha=65a8d305ee32a1ef2b82d641dbecd48fbf183026 ;;
+  product) sha=2df3e196e2e13aebe2cd21662db8778cd3d76028 ;;
   development) sha=544e72b6048daca4358503d63ee728696bb3a4cc ;;
   before-571) sha=1b114c9e1b634e21824b07e332ebf7ee8a02f8b7 ;;
   *) exit 1 ;;
