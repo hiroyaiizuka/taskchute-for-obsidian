@@ -2787,7 +2787,7 @@ export class AiTaskManager {
     return record.mode === 'chat' && (wasActiveBeforeRestore(record.status) || record.status === 'interrupted') &&
       !snapshot.receiptOwner && !record.viewClosed && !record.origin && record.taskPath === '' && !record.taskId &&
       record.host === owner.host && record.sessionId === owner.sessionId && record.startedAt === thread.startedAt &&
-      init.length === 1 && init[0].sessionId === owner.sessionId && !!place && record.cwd === place.cwd &&
+      init[init.length - 1]?.sessionId === owner.sessionId && !!place && record.cwd === place.cwd &&
       place.cwd === place.folder && !!owner.taskPath && !!owner.taskId && owner.tabId === record.id &&
       owner.surface === 'right' && !owner.bot && owner.taskPath === thread.task && owner.project === thread.project &&
       rows.filter(row => row.taskPrompt === true).length === 1 && this.deps.sessionState?.matchesThread?.(owner) === true

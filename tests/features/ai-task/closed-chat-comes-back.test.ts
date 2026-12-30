@@ -2670,6 +2670,59 @@ describe('what is attached to a message that waits', () => {
       })
     })
 
+    describe.each(['a new chat', 'a new chat of a task'])('%s: its first message was sent from its copy and is answered, and Obsidian is closed without ×', (chat) => {
+      const agent = () => w.processes[w.processes.length - 1]
+      const signIn = async () => {
+        agent().auth = 'unauthenticated'
+        agent().fail(new AcpAuthRequiredError('', []))
+        await w.pass(1000)
+        agent().auth = 'authenticated'
+        await press(button('Check again'), 'Check again')
+        await w.pass(5000)
+        // After the second time it goes out by itself: its AI had refused it.
+        const row = all('.ai-chat__queued').find((each) => each.textContent?.includes('first'))
+        if (row) await press(button('Send now', row), 'Send now')
+        await w.pass(1000)
+      }
+      const fall = async () => {
+        agent().die()
+        await w.pass(5000)
+        await press(button('Continue'), 'Continue')
+        await w.pass(5000)
+      }
+      const reply = async () => {
+        await answer()
+        await w.pass(60_000)
+      }
+
+      test.each([
+        ['its AI asked to sign in once', 1, 0],
+        ['its AI asked to sign in twice', 2, 0],
+        ['its AI ended once and was gone on with', 0, 1],
+        ['its AI ended twice and was gone on with', 0, 2],
+      ])('%s: the rest of the copy is in the list, and goes out once for each press', async (_, signIns, falls) => {
+        await sendFirst(chat, 'next', 'later')
+        for (let n = 0; n < signIns; n++) await signIn()
+        await reply()
+        for (let n = 0; n < falls; n++) await fall()
+        const before = Array.from({ length: signIns + 1 }, () => 'first')
+        expect(sent()).toEqual(before)
+
+        for (let n = 0; n < 2; n++) {
+          await restart()
+          await w.pass(60_000)
+          expect(copies()).toHaveLength(1)
+        }
+        await openRow()
+        await w.pass(60_000)
+        expect(seen()).toEqual({ rows: ['Not sent: next'], written: 'later' })
+        expect(sent()).toEqual(before)
+        expect(await sendEach()).toEqual(['next'])
+        expect(sent()).toEqual([...before, 'next'])
+        expect(times('next', stored(KEY))).toBe(0)
+      })
+    })
+
     test('a chat of a task was closed before the answer to its first message, and ▶ is pressed: the task asks once, and what is in the copy goes out by itself', async () => {
       await sendFirst('a new chat of a task', 'next', 'later')
       await say('behind')
