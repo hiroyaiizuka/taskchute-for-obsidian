@@ -18,6 +18,7 @@ import { resumeChatTask } from "@/features/goal/resumeSessionTask"
 import { openCreateProject } from "@/features/project/createProjectFromDialog"
 import { openProjectInstructionsEditor, projectDisplayName } from "@/features/project/instructions/openProjectInstructionsEditor"
 import { listOpenProjects, watchPinnedProjects } from "@/features/project/openProjects"
+import { projectMenuActions } from "@/features/project/projectMenuActions"
 import { chatScreenChanged } from "@/features/ai-task/chat/chatScreen"
 import { chatThreadStoreOf } from "@/features/ai-task/chat/ChatThreadStore"
 import { SharedChatStore } from "@/features/ai-task/chat/SharedChatStore"
@@ -294,6 +295,7 @@ export async function bootstrapPlugin(
       const file = plugin.app.vault.getFileByPath(path)
       if (file) void openProjectInstructionsEditor(plugin, file)
     },
+    projectMenu: projectMenuActions(plugin),
     bots: () => plugin.bots?.chats,
     sharedChats: () => plugin.sharedChats,
   }
