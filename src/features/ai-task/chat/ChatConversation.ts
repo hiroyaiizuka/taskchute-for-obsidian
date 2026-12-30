@@ -580,7 +580,8 @@ export class ChatConversation {
     if (this.ended || (draft.text.trim().length === 0 && draft.attachments.length === 0)) return
     draft = this.accept(draft)
     this.deps.onUsed?.()
-    const stopped = this.turn.stopped === true && this.phase_.kind !== 'idle'
+    // What is sent while a reply is being stopped is the next message, as it is once the reply has stopped.
+    const stopped = this.turn.stopped === true && this.phase_.kind !== 'idle' && this.phase_.kind !== 'working'
     if (stopped || this.recoveryModel === null || (this.modeUnconfirmed && !this.awaitingRestriction())) {
       if (stopped) this.record(draft, { evidence: 'notDelivered', intent: 'stopped' })
       this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++, isHeld: true, stopped }]
@@ -1763,7 +1764,7 @@ export class ChatConversation {
       return
     }
     if (this.client !== client) return
-    if (reason === 'cancelled') this.stopMessages('stopped')
+    if (reason === 'cancelled' && !this.turn.stopped) this.stopMessages('stopped')
     // A late result cannot confirm a prompt the user already stopped.
     if (reason === 'cancelled' || this.turn.stopped) this.interruptDelivery()
     else this.unsent = null
@@ -1913,6 +1914,8 @@ export class ChatConversation {
     if (kind === 'opening' || kind === 'signIn') return
     // A message that reached the agent is not sent again: going on asks it to continue instead.
     this.wasCutOff = kind === 'working' && !!this.unsent && this.unsent === this.given && !this.turn.noContinuation && !this.turn.stopped
+    // It ended before it had stopped: what was sent meanwhile waits like the rest.
+    if (kind === 'working' && this.turn.stopped) this.stopRequests()
     if (kind === 'working') this.interruptDelivery()
     this.finishReply()
     this.leaveClient()

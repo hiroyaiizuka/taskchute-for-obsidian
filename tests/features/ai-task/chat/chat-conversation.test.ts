@@ -276,7 +276,7 @@ describe('ChatConversation', () => {
     expect(chat.queue.map((draft) => draft.text)).toEqual(['second'])
   })
 
-  test('a new message while stopping waits for its own send and does not release earlier ones', async () => {
+  test('what is written while the agent still stops is sent, and what waited before is not', async () => {
     const { chat, clients } = await started()
     chat.send(text('second'))
     clients[0].cancelTurn = () => undefined
@@ -284,13 +284,34 @@ describe('ChatConversation', () => {
     chat.send(text('third'))
     clients[0].finish('cancelled')
     await flush()
-    expect(clients[0].prompts).toHaveLength(1)
-    expect(chat.queue.map(draft => draft.text)).toEqual(['first', 'second', 'third'])
-    const third = chat.queue.find(draft => draft.text === 'third')!
-    await chat.sendNow(third.id)
+    expect(clients[0].lastPrompt).toBe('third')
+    expect(chat.queue.map((draft) => draft.text)).toEqual(['first', 'second'])
+  })
+
+  test.each([['still stops', false], ['has stopped', true]])('two messages that are written when the agent %s are sent once, in their order', async (_when, hasStopped) => {
+    const { chat, clients } = await started()
+    chat.send(text('second'))
+    clients[0].cancelTurn = () => undefined
+    chat.stopReply()
+    const stop = async () => { clients[0].finish('cancelled'); await flush() }
+    if (hasStopped) await stop()
+    chat.send(text('third'))
+    chat.send(text('fourth'))
+    if (hasStopped) await flush()
+    else await stop()
+    const got = () => clients[0].prompts.map(([block]) => block.type === 'text' && block.text)
+    expect(got()).toEqual(['first', 'third'])
+    clients[0].finish()
     await flush()
-    expect(clients[0].prompts).toEqual([[{ type: 'text', text: 'first' }], [{ type: 'text', text: 'third' }]])
-    expect(chat.queue.map(draft => draft.text)).toEqual(['first', 'second'])
+    clients[0].finish()
+    await flush()
+    expect(got()).toEqual(['first', 'third', 'fourth'])
+    expect(chat.queue).toMatchObject([
+      { text: 'first', isHeld: true, deliveryWarning: expect.stringMatching(/duplicate/i) }, { text: 'second', isHeld: true },
+    ])
+    expect(chat.deliveries.filter(({ text: words }) => words !== 'first').map(({ text: words, intent, attempt }) => [words, intent, attempt])).toEqual(
+      [['second', 'stopped', 1], ['third', 'active', 1], ['fourth', 'active', 1]],
+    )
   })
 
   test('messages wait for the user when the agent stops its reply by itself', async () => {
