@@ -204,7 +204,9 @@ export async function moveAssignedSlots(plugin: TaskChutePluginLike, store: DayS
     const saved = await store.mutateSnapshot(date, state => {
       const slots = state.slotOverrides
       const meta = state.slotOverridesMeta
-      if (slots[from] && Number(meta?.[from]?.updatedAt) > entry.at) entry.slot = slots[from] // An older one is not of this note.
+      const newer = Number(meta?.[from]?.updatedAt) > entry.at // An older one is not of this note.
+      if (newer && plugin.app.vault.getAbstractFileByPath(from)) return // It is of the note that has the name now.
+      if (newer && slots[from]) entry.slot = slots[from]
       if (!current() || slots[from] !== entry.slot || slots[to] !== undefined || meta?.[to]) return
       slots[to] = entry.slot
       delete slots[from]
@@ -212,8 +214,8 @@ export async function moveAssignedSlots(plugin: TaskChutePluginLike, store: DayS
         meta[to] = meta[from]
         delete meta[from]
       }
-    })
-    if (current() && saved.slotOverrides[to] === entry.slot && !saved.slotOverrides[from]) entry.path = to
+    }).catch((error) => void console.warn('Could not move the time slot of a renamed note', error))
+    if (saved && current() && saved.slotOverrides[to] === entry.slot && !saved.slotOverrides[from]) entry.path = to
   }
 }
 

@@ -1862,7 +1862,54 @@ describe('what another device saved', () => {
       expect(places(view).map(([path]) => path)).toEqual([RENAMED])
     })
 
-    test('the timer and the log go with it, and the list is read again, when the month cannot be read', async () => {
+    test.each([NOON, MORNING])('the place %s of a note that has the old name by now stays with that name', async (slot) => {
+      const { b, view } = await taken()
+      b.app.wait(1)
+      const arrive = () => {
+        b.app.vault.put(PATH, noteText(undefined, 'note: the next'))
+        saveElsewhere(b, { [PATH]: slot }, Date.now())
+      }
+      const store = b.app.plugin.dayStateService as DayStatePersistenceService
+      const check = store.isCurrent.bind(store)
+      // The name is free only after the rename, so at once it comes while the month is checked.
+      if (follows === 'at once') {
+        jest.spyOn(store, 'isCurrent').mockImplementationOnce((key) => {
+          arrive()
+          return check(key)
+        })
+      }
+      await rename(b, view, RENAMED, follows === 'at once' ? () => undefined : arrive)
+      await b.reload(view)
+      expect(slots(b)).toEqual({ [PATH]: slot })
+      expect(view.taskInstances.map((row) => row.task.path).sort()).toEqual([RENAMED, PATH])
+    })
+
+    /** The day cannot be written until the returned function is called. */
+    const refuseDay = (b: Board) => {
+      const { vault } = b.app.plugin.app
+      const modify = vault.modify.bind(vault)
+      vault.modify = (file, text) => file.path === DAY_FILE ? Promise.reject(new Error('EPERM')) : modify(file, text)
+      return () => { vault.modify = modify }
+    }
+
+    test('a place that could not be written is as it was, and can be given again', async () => {
+      const { b, view } = await taken()
+      const before = b.text(DAY_FILE)
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+      let allow = () => undefined as void
+      await rename(b, view, RENAMED, () => { allow = refuseDay(b) })
+      expect(b.text(DAY_FILE)).toBe(before)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('renamed note'), expect.objectContaining({ message: 'EPERM' }))
+      allow()
+      await b.reload(view)
+      await view.taskMutationService.moveInstanceToSlot(view.taskInstances[0], NOON, 0)
+      await settled(view)
+      await b.reload(view)
+      expect(places(view)).toEqual([[RENAMED, NOON]])
+      expect(slots(b)).toEqual({ [PATH]: MORNING, [RENAMED]: NOON })
+    })
+
+    const goesOnWithout = async (stop: (b: Board) => void) => {
       const { b, view } = await taken()
       await view.startInstance(view.taskInstances.find((row) => row.task.path === PATH)!)
       await settled(view)
@@ -1883,13 +1930,19 @@ describe('what another device saved', () => {
 
       await rename(b, view, RENAMED, () => {
         b.app.vault.put(ELSE, noteText('tc-E'))
-        b.failing.add(DAY_FILE)
+        stop(b)
       })
       if (follows === 'at once') expect(view.taskInstances.map((row) => row.task.path)).toContain(ELSE)
       expect(b.timers()).toEqual([expect.objectContaining({ instanceId: timed, taskPath: RENAMED })])
       expect(b.runs()).toContainEqual(expect.objectContaining({ instanceId: logged, taskId: noteId, taskPath: RENAMED }))
       expect(b.text(DAY_FILE)).toBe(before)
-    })
+    }
+
+    test('the timer and the log go with it, and the list is read again, when the month cannot be read', () =>
+      goesOnWithout((b) => { b.failing.add(DAY_FILE) }))
+
+    test('the timer and the log go with it, and the list is read again, when the month cannot be written', () =>
+      goesOnWithout(refuseDay))
   })
 
   describe('while the order and the checks of a note follow it to its new ID', () => {
