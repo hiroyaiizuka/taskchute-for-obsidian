@@ -29,7 +29,9 @@ interface Answer {
 }
 
 type PathManagerWindow = {
-  plugins: { plugins: Record<string, { pathManager: { getLogDataPath(): string } }> }
+  plugins: {
+    plugins: Record<string, { pathManager: { getLogDataPath(): string; peekGroupFolderPath?(kind: "log"): string | null } }>
+  }
 }
 
 test.beforeEach(async ({ obsidian, home }) => {
@@ -86,9 +88,15 @@ async function createTasks(page: Page): Promise<void> {
   )
 }
 
+/** Waits for the startup check to settle the folder's name: until then, getLogDataPath() throws. */
 async function logFolder(page: Page): Promise<string> {
   await page.waitForFunction(() => window.app.workspace.layoutReady)
-  return page.evaluate((id) => (window.app as unknown as PathManagerWindow).plugins.plugins[id].pathManager.getLogDataPath(), PLUGIN_ID)
+  const settled = await page.waitForFunction((id) => {
+    const { pathManager } = (window.app as unknown as PathManagerWindow).plugins.plugins[id]
+    if (pathManager.peekGroupFolderPath?.("log") === null) return null
+    return pathManager.getLogDataPath()
+  }, PLUGIN_ID)
+  return (await settled.jsonValue()) as string
 }
 
 function taskchuteUri(vault: string, params: Record<string, string>): string {
@@ -288,9 +296,9 @@ test.describe("a vault an older version made, without a Pro license", () => {
 
   test("answers in its Log folder that AI tasks need Pro, and starts nothing", async ({ obsidian }) => {
     const { page, vaultDir } = obsidian
-    expect(await logFolder(page)).toBe("TaskChute/Log")
-
+    // Sent before anything waits for the folder names, so it can come while the startup check goes on.
     const answer = await request(page, vaultDir, { op: "start-ai", taskId: AI_TASK_ID })
+    expect(await logFolder(page)).toBe("TaskChute/Log")
     expect(answer).toMatchObject({ op: "start-ai", ok: false, reason: "unlicensed", runs: [] })
     expect(fs.existsSync(answerFile(vaultDir, "TaskChute/Log", answer.requestId))).toBe(true)
     expect(fs.existsSync(path.join(vaultDir, "TaskChute", "Logs"))).toBe(false)

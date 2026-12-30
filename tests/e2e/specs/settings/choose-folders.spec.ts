@@ -21,7 +21,6 @@ type PluginWindow = {
           getLogDataPath(): string
           getReviewDataPath(): string
           getProjectFolderPath(): string | null
-          hasConflictingFolders?(kind: "task" | "log" | "review" | "project" | "goal"): boolean
           peekGroupFolderPath?(kind: "task" | "log" | "review" | "project" | "goal"): string | null
           flushRememberedFolderNames?(): Promise<void>
         }

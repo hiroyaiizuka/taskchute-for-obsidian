@@ -409,6 +409,7 @@ export type PathManagerLike = Pick<
   getChosenProjectFolderPath?: () => string | null
   getGroupFolderPath?: PathService["getGroupFolderPath"]
   peekGroupFolderPath?: PathService["peekGroupFolderPath"]
+  verifyGroupFolderPath?: PathService["verifyGroupFolderPath"]
   resolveGroupFolderPath?: PathService["resolveGroupFolderPath"]
   requireGroupFolderPath?: PathService["requireGroupFolderPath"]
   chooseFolderName?: PathService["chooseFolderName"]
