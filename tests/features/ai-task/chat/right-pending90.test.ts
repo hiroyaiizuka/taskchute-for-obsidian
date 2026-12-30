@@ -6,7 +6,7 @@ jest.mock('obsidian', () => jest.requireActual('../chatTabs/fakeObsidian').fakeO
 jest.mock('@xterm/xterm', () => ({ Terminal: jest.requireActual('../chatTabs/fakeShells').FakeXterm }))
 jest.mock('@xterm/addon-fit', () => ({ FitAddon: jest.requireActual('../chatTabs/fakeShells').FakeFitAddon }))
 
-const key = 'taskchute-plus.258-local47.before'
+const key = 'taskchute-plus.ai-chat-recovery.v1.before'
 const entry: BeforeFirst = {
   owner: { host: 'claude', surface: 'right', runId: 'pre74', tabId: '00000000-0000-4000-8000-000000000001' },
   revision: 1, unissued: true, draft: 'draft74',
@@ -81,7 +81,7 @@ test('unreadable saved conversations warn once and never overwrite existing text
   const read = storage.get.bind(storage)
   const write = jest.spyOn(storage, 'set')
   const fault = jest.spyOn(storage, 'get').mockImplementation(k => {
-    if (k === 'taskchute-plus.258-local47') throw Error('test disk error')
+    if (k === 'taskchute-plus.ai-chat-recovery.v1') throw Error('test disk error')
     return read(k)
   })
   jest.mocked(Notice).mockClear()

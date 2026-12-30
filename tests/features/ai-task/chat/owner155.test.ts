@@ -103,7 +103,7 @@ async function stopped(close = false, draftOnly = false, attachments?: boolean) 
   return {id, app, deps, item, write, memory, history, storage, device, resume, reopen}
 }
 
-const local = 'taskchute-plus.258-local47'
+const local = 'taskchute-plus.ai-chat-recovery.v1'
 
 test('stop or close then regenerate permits one selected row, preserving the rest and draft', async () => {
   for (const close of [false, true]) {

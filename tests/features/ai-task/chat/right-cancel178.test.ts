@@ -171,8 +171,7 @@ async function reserve(blockIssue: boolean) {
   return {peer,id,second,consent,first}
 }
 
-const key = 'taskchute-plus.258-local47.before177'
-const legacy = 'taskchute-plus.258-local47.before'
+const key = 'taskchute-plus.ai-chat-recovery.v1.before'
 const same = (left:unknown,right:unknown) => JSON.stringify(left)===JSON.stringify(right)
 const cross = (id:string) => single(pane().tabs.filter(tab=>tab.id===id)).close!
 const held = (id:string) => pane().tabs.some(tab=>tab.id===id)
@@ -188,7 +187,6 @@ test.each(['immediate','at500','redraw','write','read','again'])('explicit first
     prior.rows[0].intent==='unverified' && prior.rows[0].id===a.id && same(prior.rows[1],b)).toBe(true)
   expect(!peer.wire.length && peer.methods.includes('2:session/new') && second.disabled).toBe(true)
   const disk=w['storage']
-  const before=disk.get(legacy)
   let writes=0, failures=0
   const get=disk.get.bind(disk), set=disk.set.bind(disk)
   const put=jest.spyOn(disk,'set').mockImplementation((k,value)=>{
@@ -229,7 +227,7 @@ test.each(['immediate','at500','redraw','write','read','again'])('explicit first
   const closed = !held(id)
   const saved = same(initial(),[expected])
   status(stage,{closed,saved,writes,failures,wire:peer.wire.length})
-  expect(closed && saved && same(before,disk.get(legacy)) && !stored().length).toBe(true)
+  expect(closed && saved && !stored().length).toBe(true)
   expect(writes).toBe(stage==='write'?2:1)
   peer.release()
   await wait()
@@ -387,7 +385,7 @@ test('trial store: failed local write after stop leaves all rows and draft on th
   const write = disk.set.bind(disk)
   let rejected = 0
   const fault = jest.spyOn(disk, 'set').mockImplementation((key, value) => {
-    if (key === 'taskchute-plus.258-local47.before177') {
+    if (key === 'taskchute-plus.ai-chat-recovery.v1.before') {
       rejected++
       throw Error('No space')
     }
@@ -440,7 +438,7 @@ test('trial store: cleanup failure after handoff retains the linked reservation'
   expect(peer.wire.length).toBe(1)
 })
 
-test.each([2,3])('legacy reservation stays on its own key at revision %i', async revision => {
+test.each([2,3])('a reservation that was there when Obsidian started stays as it is at revision %i', async revision => {
   const id='pre74'
   const entry={
     owner:{host:'claude',surface:'right',runId:id,tabId:'00000000-0000-4000-8000-000000000001'},
@@ -451,7 +449,7 @@ test.each([2,3])('legacy reservation stays on its own key at revision %i', async
     ],
   }
   const disk=w['storage']
-  disk.set(legacy,[entry])
+  disk.set(key,[entry])
   const expected=JSON.stringify([entry])
   const peer=await setup(true)
   expect(await open(id)).toBe(1)
@@ -459,5 +457,5 @@ test.each([2,3])('legacy reservation stays on its own key at revision %i', async
   await close(id)
   await again()
   expect(peer.wire.length+peer.received.length).toBe(0)
-  expect(JSON.stringify(initial())===expected && JSON.stringify(disk.get(legacy))===expected && !disk.has(key)).toBe(true)
+  expect(JSON.stringify(initial())===expected && JSON.stringify(disk.get(key))===expected).toBe(true)
 })

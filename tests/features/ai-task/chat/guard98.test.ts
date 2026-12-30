@@ -14,7 +14,7 @@ jest.mock('obsidian', () => ({
 beforeEach(()=>{jest.useFakeTimers()})
 afterEach(()=>{jest.clearAllTimers();jest.restoreAllMocks();jest.useRealTimers()})
 const tick=()=>jest.advanceTimersByTimeAsync(500)
-const local = 'taskchute-plus.258-local47'
+const local = 'taskchute-plus.ai-chat-recovery.v1'
 const path = 'TaskChute/Task/Test.md'
 // The endpoint is local and synthetic. Prompt, inbox and correlated response are distinct.
 function endpoint() {

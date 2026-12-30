@@ -10,10 +10,9 @@ afterEach(() => { jest.clearAllTimers(); jest.restoreAllMocks(); jest.useRealTim
 const tick = (ms = 500) => jest.advanceTimersByTimeAsync(ms)
 const host = 'claude'
 const folder = '/vault'
-const oldKey = 'taskchute-plus.258-local47.before'
-const trialKey = oldKey + '177'
+const storageKey = 'taskchute-plus.ai-chat-recovery.v1.before'
 
-function fixture(legacy = false) {
+function fixture() {
   const device = new Device()
   device.mode = 'chat'
   const disk = device.storage()
@@ -21,12 +20,12 @@ function fixture(legacy = false) {
   let fault = ''
   let unreadable = false
   disk.saveLocalStorage = (key, value) => {
-    if (key === trialKey && fault === 'write') throw Error('quota')
-    if (key === trialKey && fault === 'read') unreadable = true
+    if (key === storageKey && fault === 'write') throw Error('quota')
+    if (key === storageKey && fault === 'read') unreadable = true
     return saveLocalStorage(key, value)
   }
   disk.loadLocalStorage = key => {
-    if (key === trialKey && unreadable) { unreadable = false; throw Error('readback') }
+    if (key === storageKey && unreadable) { unreadable = false; throw Error('readback') }
     return loadLocalStorage(key)
   }
   const store = new AiRunSessionStateStore(disk)
@@ -34,8 +33,7 @@ function fixture(legacy = false) {
   const rows = ['A', 'B', 'C'].map(text => ({ text, id: window.crypto.randomUUID(), attempt: 1,
     evidence: 'notDelivered' as const, intent: 'closed' as const, hasImage: false }))
   const initial = { owner, rows, draft: 'writing', revision: 1, unissued: true as const }
-  if (legacy) saveLocalStorage(oldKey, [initial])
-  else expect(store.saveBeforeFirst(initial)).toBe('saved')
+  expect(store.saveBeforeFirst(initial)).toBe('saved')
   const base = device.openWindow().deps
   Object.assign(base.app.vault, { adapter: { getBasePath: () => folder } })
   const prompts: { id: number; session: string; text: string }[] = []
@@ -126,7 +124,6 @@ test('explicit close before issue at 50 and 500 ms leaves only the new choice ab
     expect(f.store.readBeforeFirst()).toEqual([])
     expect(f.store.readClosed()).toMatchObject([{ owner: { host, sessionId: y.session }, draft: f.initial.draft,
       rows: [cancelled.rows[0], cancelled.rows[2]] }])
-    expect(f.disk.loadLocalStorage(oldKey)).toBeUndefined()
   }
 })
 
@@ -179,13 +176,13 @@ test('repeated closes increment only the selected attempt and correlate its rece
 })
 
 test('implicit release, competing write, ownership loss and old input never unlock the old reservation', async () => {
-  for (const mode of ['release', 'dispose', 'forced', 'changed', 'screen', 'old', 'cancel']) {
-    const f = fixture(mode === 'old')
+  for (const mode of ['release', 'dispose', 'forced', 'changed', 'screen', 'cancel']) {
+    const f = fixture()
     const x = f.open()
     const a = x.pick(0)!
     const sending = a.send()
     await tick()
-    if (mode === 'changed') f.disk.saveLocalStorage(trialKey, [{ ...f.store.readBeforeFirst()![0], draft: 'other' }])
+    if (mode === 'changed') f.disk.saveLocalStorage(storageKey, [{ ...f.store.readBeforeFirst()![0], draft: 'other' }])
     if (mode === 'release') x.surface.release()
     if (mode === 'dispose') x.surface.dispose()
     if (mode === 'forced') x.manager.prepareForRendererReload()
@@ -201,29 +198,26 @@ test('implicit release, competing write, ownership loss and old input never unlo
     expect(f.prompts).toHaveLength(0)
     expect(f.store.readBeforeFirst()).toEqual(snapshot)
     expect(f.store.readClosed()).toEqual([])
-    if (mode === 'old') expect(f.disk.loadLocalStorage(trialKey)).toBeUndefined()
   }
 })
 
-test('forced reload cannot settle an unlinked reservation or choose B on either key', async () => {
-  for (const legacy of [true, false]) {
-    const f = fixture(legacy)
-    const x = f.open()
-    const a = x.pick(0)!
-    const waiting = a.send()
-    await tick()
-    const before = f.store.readBeforeFirst()!
-    x.surface.release()
-    x.manager.prepareForRendererReload()
-    await waiting
-    const y = f.open()
-    expect(y.value.revision).toBe(2)
-    expect(y.pick(0)).toBeUndefined()
-    expect(y.pick(1)).toBeUndefined()
-    expect(a.cancelBeforeHandoff()).toBe('unavailable')
-    expect(f.store.readBeforeFirst()).toEqual(before)
-    expect(f.prompts).toHaveLength(0)
-  }
+test('forced reload cannot settle an unlinked reservation or choose B', async () => {
+  const f = fixture()
+  const x = f.open()
+  const a = x.pick(0)!
+  const waiting = a.send()
+  await tick()
+  const before = f.store.readBeforeFirst()!
+  x.surface.release()
+  x.manager.prepareForRendererReload()
+  await waiting
+  const y = f.open()
+  expect(y.value.revision).toBe(2)
+  expect(y.pick(0)).toBeUndefined()
+  expect(y.pick(1)).toBeUndefined()
+  expect(a.cancelBeforeHandoff()).toBe('unavailable')
+  expect(f.store.readBeforeFirst()).toEqual(before)
+  expect(f.prompts).toHaveLength(0)
 })
 
 test('a lost tab or competing draft after a failed close cannot reuse the retry', async () => {
@@ -237,7 +231,7 @@ test('a lost tab or competing draft after a failed close cannot reuse the retry'
     expect(a.cancelBeforeHandoff()).toBe('unsaved')
     f.fail('')
     if (swap) x.show({ ...x.tab })
-    else f.disk.saveLocalStorage(trialKey, [{ ...f.store.readBeforeFirst()![0], draft: 'new' }])
+    else f.disk.saveLocalStorage(storageKey, [{ ...f.store.readBeforeFirst()![0], draft: 'new' }])
     const snapshot = f.store.readBeforeFirst()
     expect(a.cancelBeforeHandoff()).toBe('unavailable')
     x.show(x.tab)
@@ -249,31 +243,29 @@ test('a lost tab or competing draft after a failed close cannot reuse the retry'
   }
 })
 
-test('cleanup failure on the actual key after handoff preserves the linked reservation', async () => {
-  for (const legacy of [false, true]) {
-    const f = fixture(legacy)
-    const x = f.open()
-    const a = x.pick(0)!
-    const sending = a.send()
-    await tick()
-    await x.issue()
-    await sending
-    const [linked] = f.store.readBeforeFirst()!
-    expect(linked.targetRun).toBeDefined()
-    expect(a.cancelBeforeHandoff()).toBe('unavailable')
-    const save = f.disk.saveLocalStorage
-    let failures = 0
-    f.disk.saveLocalStorage = (key, value) => {
-      if (key === (legacy ? oldKey : trialKey)) { failures++; throw Error('quota') }
-      return save(key, value)
-    }
-    x.surface.release()
-    x.manager.stopRun(linked.targetRun!)
-    await tick()
-    expect(failures).toBeGreaterThan(0)
-    expect(f.store.readBeforeFirst()).toEqual([linked])
-    await a.send()
-    expect(f.prompts).toHaveLength(1)
-    expect(x.manager.chatRecovery(linked.targetRun!)).toBeUndefined()
+test('cleanup failure after handoff preserves the linked reservation', async () => {
+  const f = fixture()
+  const x = f.open()
+  const a = x.pick(0)!
+  const sending = a.send()
+  await tick()
+  await x.issue()
+  await sending
+  const [linked] = f.store.readBeforeFirst()!
+  expect(linked.targetRun).toBeDefined()
+  expect(a.cancelBeforeHandoff()).toBe('unavailable')
+  const save = f.disk.saveLocalStorage
+  let failures = 0
+  f.disk.saveLocalStorage = (key, value) => {
+    if (key === storageKey) { failures++; throw Error('quota') }
+    return save(key, value)
   }
+  x.surface.release()
+  x.manager.stopRun(linked.targetRun!)
+  await tick()
+  expect(failures).toBeGreaterThan(0)
+  expect(f.store.readBeforeFirst()).toEqual([linked])
+  await a.send()
+  expect(f.prompts).toHaveLength(1)
+  expect(x.manager.chatRecovery(linked.targetRun!)).toBeUndefined()
 })

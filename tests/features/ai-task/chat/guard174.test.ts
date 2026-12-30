@@ -128,7 +128,7 @@ test('manager retirement saves only the current stopped queue before the surface
 
 test('stopped ticket retries only frozen inputs after quota failure and never writes twice',async()=>{
   const x=await stopped()
-  x.quota('taskchute-plus.258-local47.before')
+  x.quota('taskchute-plus.ai-chat-recovery.v1.before')
   const save=x.hold()
   expect(save()).toBe('unsaved')
   expect(x.store.readBeforeFirst()).toEqual([])

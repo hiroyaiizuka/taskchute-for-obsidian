@@ -218,7 +218,7 @@ test.each(['reserve write', 'reserve read', 'cleanup write', 'cleanup read'])('%
   const { id, saved, sent, finish } = await setup()
   const initial = saved()
   const store = w['storage']
-  const key = 'taskchute-plus.258-local47'
+  const key = 'taskchute-plus.ai-chat-recovery.v1'
   const write = store.set.bind(store)
   const read = store.get.bind(store)
   const cleanup = fault.startsWith('cleanup')

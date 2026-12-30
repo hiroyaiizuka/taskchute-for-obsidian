@@ -562,11 +562,9 @@ function fitStateToSerializedLimit(
   return state
 }
 
-// Separate experimental key. Never interpret the earlier positional rows as receipts.
-const RECOVERY_KEY = 'taskchute-plus.258-local47'
-const LEGACY_INITIAL = RECOVERY_KEY + '.before'
-const TRIAL_INITIAL = RECOVERY_KEY + '.before177'
-type InitialCopies = { legacy: BeforeFirst[]; trial: BeforeFirst[] }
+const RECOVERY_KEY = 'taskchute-plus.ai-chat-recovery.v1'
+/** What waited in chats that had no conversation of their AI yet. */
+const INITIAL_KEY = RECOVERY_KEY + '.before'
 
 function plainInitial(e: BeforeFirst): boolean {
   return e.unissued === true && e.owner.surface === 'right' && !e.owner.project && !e.owner.taskPath &&
@@ -712,7 +710,7 @@ export class AiRunSessionStateStore {
     }
   }
 
-  private validInitial(raw: unknown, trial = false): raw is BeforeFirst[] {
+  private validInitial(raw: unknown): raw is BeforeFirst[] {
       return Array.isArray(raw) && raw.every((e: BeforeFirst) =>
         exact(e, ['owner','revision','rows','botId','botCreatedAt','draft','unissued','targetRun']) &&
         (e.draft === undefined || typeof e.draft === 'string') &&
@@ -723,7 +721,7 @@ export class AiRunSessionStateStore {
         (e.unissued === true ? e.owner.sessionId === undefined : e.unissued === undefined && present(e.owner.sessionId)) &&
         (e.owner.bot ? present(e.botId) : e.botId === undefined) &&
         validEntry({ revision:1, owner:{ ...e.owner, tabId:e.owner.runId }, rows:e.rows }) &&
-        e.rows.length && (trial ? validTrial(e) :
+        e.rows.length && (plainInitial(e) ? validTrial(e) :
         (e.targetRun === undefined || (e.revision === 3 && present(e.targetRun))) &&
         (e.revision === 1 || (e.unissued && (e.revision === 2 || (e.revision === 3 && e.targetRun)))) &&
         e.rows.filter(r=>r.intent==='unverified').length === (e.revision === 1 ? 0 : 1) &&
@@ -732,47 +730,37 @@ export class AiRunSessionStateStore {
           (!r.hasImage && r.evidence === 'unknown' && r.intent === 'unverified' && r.attempt === 2)))))
   }
 
-  private initialCopies(): InitialCopies | undefined {
+  readBeforeFirst(): BeforeFirst[] | undefined {
     try {
-      const legacy = this.storage.loadLocalStorage(LEGACY_INITIAL) ?? []
-      const trial = this.storage.loadLocalStorage(TRIAL_INITIAL) ?? []
-      if (!this.validInitial(legacy) || !this.validInitial(trial, true)) return
-      const all = [...legacy, ...trial]
-      if (new Set(all.map(e => e.owner.runId)).size !== all.length ||
+      const all = this.storage.loadLocalStorage(INITIAL_KEY) ?? []
+      if (!this.validInitial(all) ||
+          new Set(all.map(e => e.owner.runId)).size !== all.length ||
           new Set(all.map(e => e.owner.tabId)).size !== all.length) return
-      return JSON.parse(JSON.stringify({ legacy, trial })) as InitialCopies
+      return JSON.parse(JSON.stringify(all)) as BeforeFirst[]
     } catch { return }
   }
 
-  readBeforeFirst(): BeforeFirst[] | undefined {
-    const copies = this.initialCopies()
-    if (copies) return [...copies.legacy, ...copies.trial]
-  }
-
   isTrialBeforeFirst(value: BeforeFirst): boolean {
-    try {
-      return this.initialCopies()?.trial.some(e => JSON.stringify(e) === JSON.stringify(value)) === true
-    } catch { return false }
+    return plainInitial(value) && this.readBeforeFirst()?.some(e => JSON.stringify(e) === JSON.stringify(value)) === true
   }
 
-  private writeInitial(before: InitialCopies, side: keyof InitialCopies, entries: BeforeFirst[]) {
+  private writeInitial(before: BeforeFirst[], entries: BeforeFirst[]) {
     try {
-      const written = JSON.stringify({ ...before, [side]: entries })
-      if (JSON.stringify(this.initialCopies()) !== JSON.stringify(before)) return 'unavailable'
-      this.storage.saveLocalStorage(side === 'trial' ? TRIAL_INITIAL : LEGACY_INITIAL, JSON.parse(JSON.stringify(entries)))
-      return JSON.stringify(this.initialCopies()) === written ? 'saved' : 'unsaved'
+      const written = JSON.stringify(entries)
+      if (JSON.stringify(this.readBeforeFirst()) !== JSON.stringify(before)) return 'unavailable'
+      this.storage.saveLocalStorage(INITIAL_KEY, JSON.parse(written))
+      return JSON.stringify(this.readBeforeFirst()) === written ? 'saved' : 'unsaved'
     } catch { return 'unsaved' }
   }
 
   saveBeforeFirst(entry: BeforeFirst): 'saved' | 'unsaved' | 'unavailable' {
-    const before = this.initialCopies()
+    const before = this.readBeforeFirst()
     if (!before || !this.validInitial([entry])) return 'unavailable'
-    const conflict = [...before.legacy, ...before.trial].find(e =>
+    const conflict = before.find(e =>
       e.owner.runId === entry.owner.runId || e.owner.tabId === entry.owner.tabId)
     if (conflict) return JSON.stringify(conflict) === JSON.stringify(entry) ? 'saved' : 'unavailable'
-    const side = plainInitial(entry) ? 'trial' : 'legacy'
-    if (side === 'trial' && entry.revision !== 1) return 'unavailable'
-    return this.writeInitial(before, side, [...before[side], entry])
+    if (entry.revision !== 1 || entry.rows.some(r => r.intent !== 'closed')) return 'unavailable'
+    return this.writeInitial(before, [...before, entry])
   }
 
   // Only the manager still holding the original reservation can settle an unlinked attempt.
@@ -782,25 +770,24 @@ export class AiRunSessionStateStore {
     const snapshot = JSON.stringify(previous)
     const active = this.reservations.get(previous)
     if (active) {
-      if (active.snapshot !== snapshot || !next || !this.validInitial([next], true) || !trialStep(previous, next)) return false
+      if (active.snapshot !== snapshot || !next || !this.validInitial([next]) || !trialStep(previous, next)) return false
       // Commit the choice before storage access. A failed cancellation cannot revive a late link.
       if (!next.targetRun) active.cancelling = true
       else if (active.cancelling) return false
     }
-    const before = this.initialCopies()
+    const before = this.readBeforeFirst()
     if (!before) return false
-    const side = before.trial.some(e => JSON.stringify(e) === snapshot) ? 'trial' : 'legacy'
-    const index = before[side].findIndex(e => JSON.stringify(e) === snapshot)
+    const index = before.findIndex(e => JSON.stringify(e) === snapshot)
     if (index < 0 || (next && (next.revision !== previous.revision + 1 ||
         JSON.stringify(next.owner) !== JSON.stringify(previous.owner)))) return false
     const pending = !previous.targetRun && previous.rows.some(r => r.intent === 'unverified')
-    if (side === 'legacy' && (active || (!next && pending && plainInitial(previous)))) return false
-    const after = before[side].slice()
+    const plain = plainInitial(previous)
+    const after = before.slice()
     after.splice(index, 1, ...(next ? [next] : []))
-    if (!this.validInitial(after, side === 'trial')) return false
-    if (side === 'trial' && !active && (pending || !trialStep(previous, next))) return false
-    if (this.writeInitial(before, side, after) !== 'saved') return false
-    if (side === 'trial') {
+    if (!this.validInitial(after)) return false
+    if (plain && !active && (pending || !trialStep(previous, next))) return false
+    if (this.writeInitial(before, after) !== 'saved') return false
+    if (plain) {
       this.reservations.delete(previous)
       if (next && !next.targetRun && next.rows.some(r => r.intent === 'unverified')) {
         this.reservations.set(next, { snapshot: JSON.stringify(next), cancelling: false })

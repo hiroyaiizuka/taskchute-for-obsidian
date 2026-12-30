@@ -193,7 +193,7 @@ test.each(['interrupted','absent','new writing','closed','reloaded'])('select th
   expect(x.outputs).toEqual([])
 })
 
-const key = 'taskchute-plus.258-local47'
+const key = 'taskchute-plus.ai-chat-recovery.v1'
 const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZPxAAAAAASUVORK5CYII='
 async function attach() {
   const input = pane().find<HTMLInputElement>('.ai-chat__file-input')!

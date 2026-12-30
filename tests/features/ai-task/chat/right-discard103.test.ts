@@ -46,7 +46,7 @@ afterEach(() => {
   jest.useRealTimers()
 })
 
-const key='taskchute-plus.258-local47'
+const key='taskchute-plus.ai-chat-recovery.v1'
 
 
 const button = (root: Element, label: string) => single(all(root, 'button:enabled').filter(b => b.textContent === label))

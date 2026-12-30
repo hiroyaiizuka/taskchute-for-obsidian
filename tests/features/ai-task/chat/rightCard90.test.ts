@@ -220,7 +220,7 @@ test('an old task hold stays readable without making its unmarked rows selectabl
   const legacy={...value,rows}
   const plain={...legacy,owner:{host,surface:'right' as const,runId:'plain',tabId:window.crypto.randomUUID()},
     rows:[{...rows[0],id:'plain-text',text:'written'}],draft:'other draft'}
-  x.d.stored.set('taskchute-plus.258-local47.before',[legacy,plain])
+  x.d.stored.set('taskchute-plus.ai-chat-recovery.v1.before',[legacy,plain])
   x.v.m.stopRun(x.run.id)
   await tick()
   x.v.m.prepareForRendererReload()

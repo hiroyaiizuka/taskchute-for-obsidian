@@ -256,7 +256,7 @@ describe.each(Object.keys(chats).filter((chat) => !chats[chat].ofBot))('%s: its 
   const overloaded = () => new AcpRequestError(-32603, 'Overloaded')
   const agent = () => w.processes[w.processes.length - 1]
   /** The words that are kept for this chat, wherever it is. */
-  const kept = () => JSON.stringify(['taskchute-plus.258-local47', 'taskchute-plus.ai-chat-drafts.v1'].map((key) => w['storage'].get(key)))
+  const kept = () => JSON.stringify(['taskchute-plus.ai-chat-recovery.v1', 'taskchute-plus.ai-chat-drafts.v1'].map((key) => w['storage'].get(key)))
 
   test('the chat goes on, and nothing of it comes back after the chat is closed', async () => {
     await start(chat)
@@ -486,7 +486,7 @@ describe('the note of the task', () => {
 })
 
 describe('what could not be kept when the chat was closed', () => {
-  const KEPT = 'taskchute-plus.258-local47'
+  const KEPT = 'taskchute-plus.ai-chat-recovery.v1'
   const rows = ['Delivery unconfirmed: sent', 'Not sent: waits']
   let isFailing = false
   /** Each makes keeping it fail, and is over once `isFailing` is false again. */
@@ -652,7 +652,7 @@ describe.each(['a new chat of a task', 'a past chat of a task', 'a past chat of 
     'it is reloaded': () => undefined,
     'it is closed': () => w.manager!.dispose(),
   }
-  const saved = () => JSON.stringify([w['storage'].get('taskchute-plus.ai-run-session-state.v1'), w['storage'].get('taskchute-plus.258-local47')])
+  const saved = () => JSON.stringify([w['storage'].get('taskchute-plus.ai-run-session-state.v1'), w['storage'].get('taskchute-plus.ai-chat-recovery.v1')])
   /** The chat of the run that was cut off, as it is read again: what each message says, and what is said of it. */
   const said = () => all('.ai-chat__user-text, .ai-chat__items [class*="notice"]').map(({ textContent }) => textContent)
   const openCutOff = () => press(all('[data-run] .ai-chat__row-self')[0], 'the row of the run')
@@ -1171,7 +1171,7 @@ describe.each(['a new chat', 'a new chat of a task'])('what waits in the copy of
 
   test.each([
     ['the box', 'taskchute-plus.ai-chat-drafts.v1'],
-    ['the copy', 'taskchute-plus.258-local47'],
+    ['the copy', 'taskchute-plus.ai-chat-recovery.v1'],
   ])('%s cannot be written: the words stay in the copy alone, and each goes out once', async (_what, key) => {
     const storage = w['storage']
     const set = storage.set.bind(storage)

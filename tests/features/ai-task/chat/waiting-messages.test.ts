@@ -800,7 +800,7 @@ test.each([false, true])('closing a resumed project chat reads back the original
   const save = disk.set.bind(disk)
   let block = false
   jest.spyOn(disk, 'set').mockImplementation((key, data) =>
-    block && key === 'taskchute-plus.258-local47' ? disk : save(key, data))
+    block && key === 'taskchute-plus.ai-chat-recovery.v1' ? disk : save(key, data))
   await does('row:b')
   await say('first')
   await say('later')

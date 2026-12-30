@@ -313,7 +313,7 @@ export interface AiTerminalNotice {
   quiet?: boolean
 }
 
-// Item 258 experiment. Local to this device, never part of a run or a shared chat.
+// What is left of a chat when it is closed: on this device only, never part of a run or a shared chat.
 export interface Owner {
   runId: string
   tabId: string
@@ -347,7 +347,7 @@ export interface Recovery {
   draft?: string
 }
 
-// Local preview only. A saved pre-thread body cannot authorize delivery.
+/** What waited in a chat that had no conversation of its AI yet. That it is saved does not allow it to be sent. */
 export interface BeforeFirst {
   owner: Owner
   botId?: string

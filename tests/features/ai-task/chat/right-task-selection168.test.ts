@@ -68,7 +68,7 @@ afterEach(() => {
   jest.useRealTimers()
 })
 
-const key='taskchute-plus.258-local47'
+const key='taskchute-plus.ai-chat-recovery.v1'
 const taskPath='Tasks/T.md'
 const taskId='00000000-0000-4000-8000-000000000001'
 const sid='session-view-56'

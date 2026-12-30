@@ -11,7 +11,7 @@ jest.mock('@xterm/xterm', () => ({ Terminal: jest.requireActual('../chatTabs/fak
 jest.mock('@xterm/addon-fit', () => ({ FitAddon: jest.requireActual('../chatTabs/fakeShells').FakeFitAddon }))
 
 const KEY = 'taskchute-plus.ai-chat-drafts.v1'
-const COPIES = 'taskchute-plus.258-local47'
+const COPIES = 'taskchute-plus.ai-chat-recovery.v1'
 let w: World
 const wait = (): Promise<void> => w.pass(500)
 const pane = (): Pane => w.pane!

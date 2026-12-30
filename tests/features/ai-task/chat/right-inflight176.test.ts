@@ -223,8 +223,8 @@ test.each(['other','duplicate','switch','write','cleanup','read'])('first target
   const write = disk.set.bind(disk)
   let failed = 0
   const fault = jest.spyOn(disk,'set').mockImplementation((key,value)=>{
-    if ((action==='write' && key==='taskchute-plus.258-local47') ||
-        (action==='cleanup' && key==='taskchute-plus.258-local47.before')) {
+    if ((action==='write' && key==='taskchute-plus.ai-chat-recovery.v1') ||
+        (action==='cleanup' && key==='taskchute-plus.ai-chat-recovery.v1.before')) {
       failed++
       throw Error('No space')
     }
@@ -234,7 +234,7 @@ test.each(['other','duplicate','switch','write','cleanup','read'])('first target
   let inserted = false
   const readFault = jest.spyOn(disk,'get').mockImplementation(key=>{
     const result = get(key)
-    if (action==='read' && key==='taskchute-plus.258-local47' && Array.isArray(result) &&
+    if (action==='read' && key==='taskchute-plus.ai-chat-recovery.v1' && Array.isArray(result) &&
         result.some(r=>r.owner?.runId===target)) {
       inserted = true
       failed++

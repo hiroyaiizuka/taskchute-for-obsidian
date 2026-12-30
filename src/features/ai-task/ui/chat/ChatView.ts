@@ -18,7 +18,7 @@ import { defaultChatSessionArgs } from '@/features/ai-task/acp/acpAgents'
 import { chatAgentName, dayAndTime } from '@/features/ai-task/chat/chatWording'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import type { AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
-import { AI_TASK_HOSTS, type AiRunRecord, type AiTaskHost } from '@/features/ai-task/types'
+import { AI_TASK_HOSTS, type AiRunRecord, type AiTaskHost, type Owner, type Recovery, type Row } from '@/features/ai-task/types'
 import { getEnabledAiHosts, resolveDefaultAiHost } from '@/features/ai-task/config/enabledAgents'
 import { getAiQuotas } from '@/features/ai-task/quota/AiQuotas'
 import { createIconSpan } from '@/ui/icons'
@@ -113,16 +113,6 @@ export interface OnlyBot {
   drawEnd?(el: HTMLElement): void
 }
 
-type Owner = {
-  runId: string; tabId: string; surface: 'right' | 'bot'; host: string
-  project?: string; bot?: string; taskPath?: string; taskId?: string; sessionId?: string
-}
-type Row = {
-  id: string; attempt: number; text: string; hasImage?: boolean; taskPrompt?: boolean
-  evidence: 'queued' | 'authRefused' | 'notDelivered' | 'unknown'
-  intent: 'stopped' | 'closed' | 'cancelled' | 'unverified'
-}
-type Recovery = { owner: Owner; revision: number; rows: readonly Row[]; draft?: string; draftHadAttachments?: boolean }
 function personalRows(item: Recovery): readonly Row[] {
   return item.owner.taskPath !== undefined || item.owner.taskId !== undefined
     ? item.rows.filter(row => row.taskPrompt === false)

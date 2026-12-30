@@ -264,7 +264,7 @@ test('failed local write after stop leaves all rows and draft on the same tab', 
   const write = disk.set.bind(disk)
   let rejected = 0
   const fault = jest.spyOn(disk, 'set').mockImplementation((key, value) => {
-    if (key === 'taskchute-plus.258-local47.before') {
+    if (key === 'taskchute-plus.ai-chat-recovery.v1.before') {
       rejected++
       throw Error('No space')
     }
