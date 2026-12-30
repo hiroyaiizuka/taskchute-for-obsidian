@@ -3,6 +3,7 @@ import path from "node:path"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
 import {
+  SKIP_TASK_ID_CHECKS,
   checkTaskId,
   extractNoteTaskIds,
   readDayExecutions,
@@ -53,6 +54,8 @@ test.describe("Keep a timer and its completion across closing and reopening Obsi
         .toBe(idBeforeReopen)
     })
 
+    // 比較の時も、ID へ移し終わるのを待ってから閉じる（合否には使わない）
+    if (SKIP_TASK_ID_CHECKS) await obsidian.page.waitForTimeout(5_000)
     await obsidian.reopen()
     const { page, vaultDir } = obsidian
     await openTaskChute(page)
@@ -128,7 +131,7 @@ test.describe("Keep a timer and its completion across closing and reopening Obsi
       .toBe(1)
   })
 
-  test("records what remains when Obsidian is force-killed right after stopping (記録のみ / observation only)", async ({
+  test("records what remains when Obsidian is force-killed right after stopping (observation only)", async ({
     obsidian,
   }, testInfo) => {
     test.setTimeout(180_000)
@@ -154,10 +157,10 @@ test.describe("Keep a timer and its completion across closing and reopening Obsi
     await openTaskChute(obsidian.page)
     await expect(taskRow(obsidian.page, killedPath)).toBeVisible({ timeout: 20_000 })
     await obsidian.page.evaluate(async () => {
-      const leaf = window.app.workspace.getLeavesOfType("taskchute-view")[0] as
-        | { view?: { reloadCoordinator?: { settled?: () => Promise<void> } } }
-        | undefined
-      await leaf?.view?.reloadCoordinator?.settled?.()
+      const leaf = window.app.workspace.getLeavesOfType("taskchute-view")[0] as {
+        view: { taskReloadCoordinator: { settled(): Promise<void> } }
+      }
+      await leaf.view.taskReloadCoordinator.settled()
     })
     await obsidian.page.evaluate(async (id) => {
       const plugin = window.app.plugins.plugins[id] as {

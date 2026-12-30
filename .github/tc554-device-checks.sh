@@ -55,9 +55,9 @@ scrub_home_paths() {
 }
 
 # Streams stdin line-by-line to both stdout and `dst_file`, scrubbing every
-# HOME variant in memory BEFORE writing any byte to `evidence/`. Even if the
-# runner hard-kills the job mid-test (timeout / SIGKILL), `evidence/` already
-# holds the partial log up to that line and never holds an unscrubbed path.
+# HOME variant in memory BEFORE writing to the execution log (`run-*.txt` /
+# `typecheck-*.txt`). Raw HOME paths do not enter the execution logs; Playwright
+# JSON and HTML reports still contain the runner's temporary folder path.
 stream_scrub_to() {
   local dst_file="$1"
   node "$(to_native_path "$root/.github/tc554-compare.mjs")" stream-scrub \
@@ -81,7 +81,8 @@ finalize() {
     hdiutil detach "$work_home/image" >/dev/null 2>&1 || hdiutil detach -force "$work_home/image" >/dev/null 2>&1 || true
   fi
   if [ -f "$diag_log" ]; then
-    # Never fall back to raw `cp`: unscrubbed paths must never enter `evidence/`.
+    # Never fall back to raw `cp`: raw HOME paths must not enter execution logs
+    # (Playwright JSON and HTML reports retain the runner's temporary folder path).
     scrub_home_paths "$diag_log" "$evidence/diagnostics.txt" || true
   fi
   if [ "$code" -ne 0 ]; then

@@ -2,10 +2,6 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-function awaitOrSyncOs() {
-  return os
-}
-
 const INFRA_ERROR_PATTERNS = [
   /global-setup did not locate Obsidian/i,
   /Failed to download /i,
@@ -28,8 +24,8 @@ const INFRA_ERROR_PATTERNS = [
  * ever bypass pass/fail evaluation.
  */
 const OBSERVATION_ONLY_SPECS = new Set([
-  "keep-timer-when-reopened.spec.ts::records what remains when Obsidian is force-killed right after stopping (記録のみ / observation only)",
-  "keep-timer-with-its-note.spec.ts::records whether a case-only rename on Linux carries the time slot along (記録のみ / observation only)",
+  "keep-timer-when-reopened.spec.ts::records what remains when Obsidian is force-killed right after stopping (observation only)",
+  "keep-timer-with-its-note.spec.ts::records whether a case-only rename on Linux carries the time slot along (observation only)",
 ])
 
 function stripAnsi(text) {
@@ -81,7 +77,7 @@ function collectSpecsFromSuites(suites, parents = [], parentFile = "", acc = [])
           return entries.map(normalizeErrorEntry)
         })
         .filter(Boolean)
-      const status = lastResult?.status ?? (spec.ok ? "passed" : "not-run")
+      const status = lastResult?.status ?? "not-run"
       const durationMs = results.reduce((sum, r) => sum + (Number(r.duration) || 0), 0)
       const specCase = {
         file: specFile,
@@ -163,7 +159,8 @@ function loadReportSummary(jsonPath) {
 
 function evaluateSuiteGate(label, summary, expectedCount, mode, pwExitRaw) {
   const reasons = []
-  const pwExit = pwExitRaw === undefined || pwExitRaw === "" ? 0 : Number(pwExitRaw)
+  const hasPwExit = pwExitRaw !== undefined && String(pwExitRaw).trim() !== ""
+  const pwExit = hasPwExit ? Number(pwExitRaw) : NaN
 
   if (!summary.exists || summary.parseError) {
     reasons.push(`${label}: ${summary.parseError ?? "missing JSON report"}`)
@@ -211,8 +208,11 @@ function evaluateSuiteGate(label, summary, expectedCount, mode, pwExitRaw) {
   }
 
   const totalFailed = summary.cases.filter((c) => !c.ok).length
-  if (Number.isFinite(pwExit) && pwExit !== 0 && totalFailed === 0 && reasons.length === 0) {
-    reasons.push(`${label}: Playwright exited with code ${pwExit} despite 0 failed test cases in JSON`)
+  const expectedPwExit = totalFailed === 0 ? 0 : 1
+  if (reasons.length === 0 && (!Number.isInteger(pwExit) || pwExit !== expectedPwExit)) {
+    reasons.push(
+      `${label}: unexpected Playwright exit code ${String(pwExitRaw)} (expected ${expectedPwExit} for totalFailed=${totalFailed})`,
+    )
   }
 
   const passed = summary.cases.filter((c) => c.ok).length
@@ -450,8 +450,7 @@ function collectVaultsAndReports(e2eResultsDir, destDir) {
 
 function collectHomeVariants(rawVariants) {
   const set = new Set(rawVariants.filter(Boolean))
-  const osMod = awaitOrSyncOs()
-  for (const candidate of [...set, osMod.homedir(), osMod.userInfo().homedir]) {
+  for (const candidate of [...set, os.homedir(), os.userInfo().homedir]) {
     if (!candidate) continue
     set.add(candidate)
     set.add(candidate.replace(/\\/g, "/"))

@@ -139,6 +139,8 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
         await expect.poll(() => extractNoteTaskIds(fs.readFileSync(fullPath, "utf8")).length).toBe(1)
         ;[originalId] = extractNoteTaskIds(fs.readFileSync(fullPath, "utf8"))
       })
+      // 比較の時も、ID へ移し終わるのを待ってから置き換える（合否には使わない）
+      if (SKIP_TASK_ID_CHECKS) await page.waitForTimeout(5_000)
 
       await page.evaluate((target) => {
         interface EventRecord {
@@ -326,6 +328,9 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
         })
         .toEqual({ orderMigrated: true, recipeMigrated: true })
     })
+
+    // 比較の時も、ID へ移し終わるのを待ってから閉じる（合否には使わない）
+    if (SKIP_TASK_ID_CHECKS) await obsidian.page.waitForTimeout(5_000)
 
     // Detach the TaskChute view and flush workspace layout before closing so the
     // reopened window does not restore TaskChuteView under the runner's real wall
@@ -645,7 +650,7 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
     })
   }
 
-  test("records whether a case-only rename on Linux carries the time slot along (記録のみ / observation only)", async ({
+  test("records whether a case-only rename on Linux carries the time slot along (observation only)", async ({
     obsidian,
   }, testInfo) => {
     const { page, vaultDir } = obsidian
@@ -732,6 +737,12 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
       const month = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`
       await plugin.dayStateService?.isCurrent?.(month)
     }, PLUGIN_ID)
+    await page.evaluate(async () => {
+      const leaf = window.app.workspace.getLeavesOfType("taskchute-view")[0] as {
+        view: { taskReloadCoordinator: { settled(): Promise<void> } }
+      }
+      await leaf.view.taskReloadCoordinator.settled()
+    })
 
     const visibleRows = await page
       .locator(".taskchute-view-root .task-item")
