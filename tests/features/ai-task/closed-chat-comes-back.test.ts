@@ -2534,6 +2534,114 @@ describe('what is attached to a message that waits', () => {
       })
     })
 
+    describe.each(['a new chat', 'a new chat of a task'])('%s: its first message was sent from its copy and stopped, and the chat goes on before it is closed', (chat) => {
+      const conversation = () => w.manager!.getConversation(live()!.id)!
+      const stop = async () => {
+        conversation().stopReply()
+        await w.pass(500)
+      }
+      const sendAgain = async () => {
+        await press(button('Resend', all('.ai-chat__queued').find((row) => row.textContent?.includes('first'))), 'Resend')
+        await press(button('Resend', w.confirm), 'the confirmation')
+        await w.pass(1000)
+      }
+      /** It is closed, saved again if it has to be, and Obsidian is started again. What is in its copy then: */
+      async function kept(): Promise<string[]> {
+        const before = sent()
+        await close()
+        await w.pass(60_000)
+        if (button('Retry saving')) await press(button('Retry saving'), 'Retry saving')
+        expect(w.pane!.el.textContent).not.toContain('Not saved')
+        await restart()
+        expect(copies()).toHaveLength(1)
+        await openRow()
+        await w.pass(60_000)
+        expect(sent()).toEqual(before)
+        expect(stored(FIRST)).toBe('[]')
+        return waiting()
+      }
+
+      test('the next message is answered: it is not in the copy, and does not go out again', async () => {
+        await sendFirst(chat, 'next')
+        await stop()
+        await say('more')
+        await answer()
+        await w.pass(60_000)
+        await say('last')
+        await say('behind')
+        expect(await kept()).toEqual(['Delivery unconfirmed: first', 'Not sent: next', 'Delivery unconfirmed: last', 'Not sent: behind'])
+        expect(['first', 'next', 'more', 'last', 'behind'].map((text) => times(text, stored(KEY)))).toEqual([1, 1, 0, 1, 1])
+        expect(await sendEach()).toEqual(['first', 'next', 'last', 'behind'])
+        expect(sent()).toEqual(['first', 'more', 'last', 'first', 'next', 'last', 'behind'])
+      })
+
+      test.each([1, 2])('the first is sent again in the chat %s time(s), and one waits: what waits is in the copy, and each goes out once for each press', async (again) => {
+        const gone = Array.from({ length: again + 1 }, () => 'first')
+        await sendFirst(chat, 'next', 'later')
+        for (let n = 0; n < again; n++) {
+          await stop()
+          await sendAgain()
+        }
+        await say('behind')
+        expect(await kept()).toEqual(['Delivery unconfirmed: first', 'Not sent: next', 'Not sent: behind'])
+        expect(['first', 'next', 'behind'].map((text) => times(text, stored(KEY)))).toEqual([1, 1, 1])
+        expect(w.pane!.input?.value).toBe('later')
+        expect(await sendEach()).toEqual(['first', 'next', 'behind'])
+        expect(sent()).toEqual([...gone, 'first', 'next', 'behind'])
+      })
+
+      test('the first is sent again in the chat and answered: it is in no copy, and what is written then is', async () => {
+        await sendFirst(chat, 'next')
+        await stop()
+        await sendAgain()
+        await answer()
+        await w.pass(60_000)
+        inBox('half', plan)
+        await w.pass(500)
+        expect(await kept()).toEqual(['Not sent: next', 'Not sent: half\nPlan'])
+        expect(['first', 'next', 'half'].map((text) => times(text, stored(KEY)))).toEqual([0, 1, 1])
+        expect(await sendEach()).toEqual(['next', 'half (note)'])
+        expect(sent()).toEqual(['first', 'first', 'next', 'half'])
+      })
+
+      test.each([1, 2])('the first is sent again in the chat %s time(s), and nothing else is there: it closes as one that was sent once', async (again) => {
+        await sendFirst(chat)
+        for (let n = 0; n < again; n++) {
+          await stop()
+          await sendAgain()
+        }
+        await close()
+        await w.pass(60_000)
+        // That of a task asks for Retry saving once, however often it was sent.
+        expect(!!button('Retry saving')).toBe(chat !== 'a new chat')
+        if (chat !== 'a new chat') await press(button('Retry saving'), 'Retry saving')
+        expect(w.pane!.el.textContent).not.toContain('Not saved')
+        await restart()
+        await openRow()
+        await w.pass(60_000)
+        expect(waiting()).toEqual(['Delivery unconfirmed: first'])
+        expect([times('first', stored(KEY)), sent().length]).toEqual([1, again + 1])
+      })
+
+      test('the first is sent again in the chat, and what is left of the old copy cannot be written: it is on the screen, and not in the list too', async () => {
+        await sendFirst(chat, 'next')
+        await stop()
+        await sendAgain()
+        await say('behind')
+        let isFull = true
+        fail((at) => isFull && at === FIRST)
+        await close()
+        await w.pass(60_000)
+        isFull = false
+        expect(w.pane!.el.textContent).toContain('Not saved')
+        expect(waiting()).toEqual(['Delivery unconfirmed: first', 'Not sent: behind'])
+        expect(w.manager!.chatRecoveries()).toEqual([])
+        expect(times('behind', stored(KEY))).toBe(1)
+        await w.pass(600_000)
+        expect(sent()).toEqual(['first', 'first'])
+      })
+    })
+
     test('a chat of a task was closed before the answer to its first message, and ▶ is pressed: the task asks once, and what is in the copy goes out by itself', async () => {
       await sendFirst('a new chat of a task', 'next', 'later')
       await say('behind')

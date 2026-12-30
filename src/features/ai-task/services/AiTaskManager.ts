@@ -2387,7 +2387,7 @@ export class AiTaskManager {
           if (this.disposed || this.isLeaving) { off(); return }
           const ended = target.phase.kind === 'ended'
           const deliveries = identified(target)
-          const attempt = deliveries?.find(r => r.id === row.id && r.attempt === nextAttempt && r.handed)
+          const attempt = deliveries?.find(r => r.id === row.id && r.attempt >= nextAttempt && r.handed)
           if (!ended && attempt?.evidence !== 'received') return
           off()
           // stopRun ends this exact conversation synchronously, before releasing
@@ -2397,10 +2397,10 @@ export class AiTaskManager {
           const next = { ...this.ownerOf(run), taskPath:owner.taskPath, taskId:owner.taskId }
           if (!currentRun(ended) || !currentEntry(linked) || target.sessionId !== session ||
               next.sessionId !== session || !this.original(next) || this.liveRunOf(record.id) !== record) return
-          const later = deliveries.flatMap(r => r === attempt ? [] : [{ id:r.id, attempt:r.attempt, text:r.text,
+          const later = deliveries.flatMap(r => r === attempt || r.evidence === 'received' ? [] : [{ id:r.id, attempt:r.attempt, text:r.text,
             hasImage:r.images > 0, ...notesOf(target['messages'].get(r.message)?.draft), ...(owner.taskPath ? { taskPrompt:false } : {}), intent:r.intent === 'active' ? 'closed' as const : r.intent,
-            evidence:r.evidence === 'received' || (r.handed && r.evidence !== 'authRefused' && !target.queue.some(d => !d.deliveryWarning && bound(target, d) === r)) ? 'unknown' as const : r.evidence }])
-          const rows = ended ? [...linked.rows.map(r => r.id === row.id ? { ...r, intent:'stopped' as const } : r), ...later]
+            evidence:r.handed && r.evidence !== 'authRefused' && !target.queue.some(d => !d.deliveryWarning && bound(target, d) === r) ? 'unknown' as const : r.evidence }])
+          const rows = ended ? [...linked.rows.map(r => r.id === row.id ? { ...r, attempt:attempt.attempt, intent:'stopped' as const } : r), ...later]
             : linked.rows.filter(r=>r.id !== row.id)
           const thread = this.deps.chatThreads?.find(host, session)
           let transferred = false
@@ -2863,7 +2863,7 @@ export class AiTaskManager {
       const { owner } = entry
       // A failed read-back or source cleanup can leave both copies. Neither
       // can grant access to the interrupted transfer until the source is gone.
-      if (entry.rows.some(r => r.attempt === 2 && r.intent === 'stopped' && r.evidence === 'unknown') &&
+      if (entry.rows.some(r => r.attempt >= 2 && r.intent === 'stopped' && r.evidence === 'unknown') &&
           this.deps.sessionState?.readBeforeFirst?.()?.some(e => e.targetRun === owner.runId) !== false) return []
       return this.original(owner, true) ? [entry] : []
     })
