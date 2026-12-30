@@ -244,3 +244,60 @@ test('one that ends after its AI got a message can be gone on with', async () =>
   chat.end()
   expect(chat.sessionId).toBe('new')
 })
+
+test.each([['tells its history', true], ['does not tell it', false]])(
+  'a chat that is opened again, by an AI that %s: what was stopped and then sent is shown once, before its reply', async (_name, tells) => {
+    const part = (sessionUpdate: 'user_message_chunk' | 'agent_message_chunk', words: string) =>
+      ({ sessionUpdate, content: { type: 'text' as const, text: words } })
+    let starts = 0
+    const { chat: past, clients } = fakeConversation({
+      sessionId: 's',
+      history: tells ? [part('user_message_chunk', 'Before'), part('agent_message_chunk', 'Old reply')] : [],
+      setUp: (client) => {
+        starts += 1
+        if (starts === 1) client.start = () => new Promise(() => undefined)
+      },
+    })
+    const shown = () => past.items.flatMap((item) => (item.kind === 'user' || item.kind === 'reply' ? [item.text] : []))
+    past.start()
+    past.send(text('More'))
+    await flush()
+    past.stopReply()
+    past.goOn('Go on')
+    await flush()
+    expect(past.queue.map((waiting) => waiting.text)).toEqual(['More'])
+
+    await past.sendNow(past.queue[0].id)
+    await flush()
+    clients[1].events.onUpdate(part('agent_message_chunk', 'New reply'))
+    clients[1].finish()
+    await flush()
+
+    expect(past.queue).toEqual([])
+    expect(shown()).toEqual([...(tells ? ['Before', 'Old reply'] : []), 'More', 'New reply'])
+  })
+
+test('what may have arrived is in the history that is told: sent again, it is not shown twice', async () => {
+  const part = (sessionUpdate: 'user_message_chunk' | 'agent_message_chunk', words: string) =>
+    ({ sessionUpdate, content: { type: 'text' as const, text: words } })
+  const { chat: past, clients } = fakeConversation({
+    sessionId: 's', history: [part('user_message_chunk', 'More')], setUp: (client) => Object.assign(client, { currentSessionId: 's' }),
+  })
+  past.start()
+  await flush()
+  past.send(text('More'))
+  await flush()
+  clients[0].die()
+  await flush()
+  past.goOn('Go on')
+  await flush()
+  clients[1].finish()
+  await flush()
+  const lines = () => past.items.filter((item) => item.kind === 'user').map((item) => item.text)
+  const before = lines()
+  const unsure = past.deliveries.find((row) => row.text === 'More')!
+  await past.prepareResend(unsure, past, () => true)!.confirmDuplicate!()
+  await flush()
+  expect(lines()).toEqual(before)
+  expect(before).toContain('More')
+})
