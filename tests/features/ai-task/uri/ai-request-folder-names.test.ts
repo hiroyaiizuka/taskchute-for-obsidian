@@ -88,11 +88,13 @@ class Vault {
   }
 }
 
-function setUp(paths: string[]) {
+function setUp(paths: string[], run: AiRunRecord = RUN) {
   const vault = new Vault(paths)
   let handler: ProtocolHandler | undefined
   const unloaders: Array<() => void> = []
   const stopRun = jest.fn()
+  const requestStopForTask = jest.fn(() => true)
+  const releaseRun = jest.fn()
   const startAiTaskForRequest = jest.fn(async () => 'started' as const)
   const plugin = {
     app: {
@@ -104,13 +106,13 @@ function setUp(paths: string[]) {
     saveSettings: async () => undefined,
     licenseManager: { isActive: () => true },
     aiTaskManager: {
-      getRuns: () => [RUN],
-      getRun: () => RUN,
+      getRuns: () => [run],
+      getRun: () => run,
       getActiveRunForTask: () => undefined,
       hasTaskRunLifecycle: () => false,
       stopRun,
-      requestStopForTask: jest.fn(),
-      releaseRun: jest.fn(),
+      requestStopForTask,
+      releaseRun,
     },
     pathManager: undefined as unknown as PathService,
     register: (callback: () => void) => unloaders.push(callback),
@@ -128,6 +130,8 @@ function setUp(paths: string[]) {
     vault,
     pathManager: plugin.pathManager,
     stopRun,
+    requestStopForTask,
+    releaseRun,
     startAiTaskForRequest,
     send: (params: Record<string, string>) => handler?.({ action: 'taskchute', ...params }),
     unload: () => unloaders.forEach((callback) => callback()),
@@ -220,12 +224,62 @@ describe('a request while the folder names are not settled', () => {
   describe('Log and Logs both hold files and neither is chosen', () => {
     const CHOOSE = 'Both TaskChute/Log and TaskChute/Logs contain files. Choose which folder to use.'
 
-    test('the request is not carried out, and a notice says to choose', async () => {
-      const { vault, stopRun, send } = setUp([TASK, LOG, LOGS])
-      send({ op: 'stop-ai', runId: 'run-1', requestId: 'req-1' })
+    test.each<Record<string, string>>([
+      { op: 'start-ai', taskId: 'task-1' },
+      { op: 'stop-timer', taskId: 'task-1' },
+      {
+        op: 'stop-run-timer',
+        taskId: 'task-1',
+        runId: 'run-1',
+        instanceId: 'row-1',
+        timerStartedAt: '2026-12-09T09:00:00.000Z',
+      },
+    ])('$op is not carried out, and a notice says to choose', async (params) => {
+      const { vault, startAiTaskForRequest, stopRun, requestStopForTask, send } = setUp([TASK, LOG, LOGS])
+      send({ ...params, requestId: 'req-1' })
       await settle()
 
+      expect(startAiTaskForRequest).not.toHaveBeenCalled()
       expect(stopRun).not.toHaveBeenCalled()
+      expect(requestStopForTask).not.toHaveBeenCalled()
+      expect(vault.written).toEqual([])
+      expect(notices()).toEqual([CHOOSE])
+    })
+
+    test('stop-ai with a runId stops the AI once, also after the choice, and a notice says to choose', async () => {
+      const { vault, pathManager, stopRun, send } = setUp([TASK, LOG, LOGS])
+      send({ op: 'stop-ai', runId: 'run-1', requestId: 'req-1' })
+      await settle()
+      expect(stopRun.mock.calls).toEqual([['run-1']])
+      expect(vault.written).toEqual([])
+      expect(notices()).toEqual([CHOOSE])
+
+      await pathManager.chooseFolderName('log', 'Logs')
+      await settle()
+      expect(stopRun).toHaveBeenCalledTimes(1)
+      expect(notices()).toHaveLength(1)
+    })
+
+    test('stop-ai with a taskId stops the AI of that task once, also after the choice', async () => {
+      const { vault, pathManager, requestStopForTask, send } = setUp([TASK, LOG, LOGS])
+      send({ op: 'stop-ai', taskId: 'task-1', requestId: 'req-1' })
+      await settle()
+      expect(requestStopForTask.mock.calls).toEqual([[TASK, { evenIfRenamed: true }]])
+      expect(vault.written).toEqual([])
+      expect(notices()).toEqual([CHOOSE])
+
+      await pathManager.chooseFolderName('log', 'Logs')
+      await settle()
+      expect(requestStopForTask).toHaveBeenCalledTimes(1)
+      expect(notices()).toHaveLength(1)
+    })
+
+    test('close-ai-tabs closes the tab of an AI that is over, and a notice says to choose', async () => {
+      const { vault, releaseRun, send } = setUp([TASK, LOG, LOGS], { ...RUN, status: 'succeeded' })
+      send({ op: 'close-ai-tabs', runId: 'run-1', requestId: 'req-1' })
+      await settle()
+
+      expect(releaseRun.mock.calls).toEqual([['run-1']])
       expect(vault.written).toEqual([])
       expect(notices()).toEqual([CHOOSE])
     })

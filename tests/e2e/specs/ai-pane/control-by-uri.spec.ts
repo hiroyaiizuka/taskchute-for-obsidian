@@ -88,7 +88,11 @@ async function createTasks(page: Page): Promise<void> {
   )
 }
 
-/** Waits for the startup check to settle the folder's name: until then, getLogDataPath() throws. */
+/**
+ * Waits while the folder's name is not settled, as getLogDataPath() throws then.
+ * In a new vault this waits for nothing: with no folder yet, the name is the
+ * one the folder will get. To know that it is there, look for it on disk.
+ */
 async function logFolder(page: Page): Promise<string> {
   await page.waitForFunction(() => window.app.workspace.layoutReady)
   const settled = await page.waitForFunction((id) => {
@@ -257,6 +261,8 @@ test("a request is refused when it names no known op, and is not answered withou
   const { page, vaultDir } = obsidian
   await enableAiTasks(page, writeFakeAgent(home!).cli)
   const vault = await page.evaluate(() => window.app.vault.getName())
+  // The answer to a request that comes before the log folder is made can be lost.
+  await expect.poll(() => fs.existsSync(path.join(vaultDir, "TaskChute", "Logs"))).toBe(true)
 
   expect(await request(page, vaultDir, { op: "launch-rocket" })).toMatchObject({ op: "launch-rocket", ok: false, reason: "unknown_op", runs: [] })
   expect(await request(page, vaultDir, { op: "stop-ai" })).toMatchObject({ ok: false, reason: "invalid_params" })
