@@ -205,8 +205,14 @@ export class HeatmapService {
         const file = this.plugin.app.vault.getAbstractFileByPath(logFilePath)
         if (!file || !(file instanceof TFile)) continue
 
-        // '' does not parse, so the month is skipped; without `existing` that would save the year without it.
-        const content = await this.plugin.app.vault.read(file).catch((error: unknown) => { if (existing) return ''; throw error })
+        let content: string
+        try {
+          content = await this.plugin.app.vault.read(file)
+        } catch {
+          // Don't create a partial year. An unreadable year is never written.
+          if (existing === null) return yearlyData
+          continue
+        }
         let raw: RawMonthlyLog
         try {
           raw = JSON.parse(content) as RawMonthlyLog
@@ -427,7 +433,9 @@ export class HeatmapService {
         await this.removeYearlyDateEntry(dateString)
         return null
       }
-      const monthly = await this.loadMonthlyData(dateString)
+      const raw = await this.readMonthlyLog(dateString)
+      if (!raw) return null
+      const monthly = this.normalizeMonthlyLog(raw)
       const dayTasks = monthly.taskExecutions[dateString] ?? []
       const stats = this.calculateDailyStats(dayTasks)
       await this.updateYearlyData(dateString, stats)
@@ -767,16 +775,6 @@ export class HeatmapService {
       return JSON.parse(content) as RawMonthlyLog
     } catch {
       return null
-    }
-  }
-
-  private async loadMonthlyData(dateString: string): Promise<MonthlyLogData> {
-    try {
-      const raw = await this.readMonthlyLog(dateString)
-      if (!raw) return createEmptyMonthlyLog()
-      return this.normalizeMonthlyLog(raw)
-    } catch {
-      return createEmptyMonthlyLog()
     }
   }
 
