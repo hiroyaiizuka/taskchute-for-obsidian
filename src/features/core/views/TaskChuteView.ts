@@ -147,7 +147,7 @@ import { shouldOfferProUpgrade } from "@/features/license/ui/ProUpgradePrompt"
 import { ProUpgradeModal } from "@/features/license/ui/ProUpgradeModal"
 import { readObsidianTaskLinkConfig } from "@/features/ai-task/services/ObsidianTaskLinkConfig"
 import { collectAiTaskWorkingDirectoryCandidates } from "@/features/ai-task/services/AiTaskWorkingDirectoryCandidates"
-import { matchesAiTaskBoardView } from "@/features/ai-task/services/BoardViewFilter"
+import { matchesAiTaskBoardView, showLegacyTimerOnAiBoard } from "@/features/ai-task/services/BoardViewFilter"
 import type {
   AiTaskStartReservation,
   AiTaskManager,
@@ -4462,8 +4462,12 @@ export class TaskChuteView
       }
       for (const timer of restoredInstances) {
         const path = timer.task.path
-        if (!path || timer.task.taskId || !isDetachedTimer(timer) ||
-            timer.instanceId !== baseInstanceId(path, dateKey)) continue
+        if (!path || timer.task.taskId || !isDetachedTimer(timer)) continue
+        const note = this.app.vault.getAbstractFileByPath(path)
+        if (note instanceof TFile && this.app.metadataCache.getFileCache(note)?.frontmatter?.ai_task === true) {
+          showLegacyTimerOnAiBoard(timer)
+        }
+        if (timer.instanceId !== baseInstanceId(path, dateKey)) continue
         const separate = this.taskInstances.find(row => row.state === 'idle' && !row.isDuplicate &&
           !row.task.isRoutine && row.task.path === path && row.instanceId === timer.instanceId + '2')
         if (separate) rememberSeparateRow(this.app, this.plugin.pathManager, separate)

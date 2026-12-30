@@ -5,6 +5,7 @@ import type { DayStatePersistenceService } from '@/services/DayStatePersistenceS
 import type { PathService } from '@/services/PathService'
 import { TaskIdManager } from '@/services/TaskIdManager'
 import { parseFrontmatterFromContent } from '@/utils/taskFrontmatter'
+import { matchesAiTaskBoardView } from '@/features/ai-task/services/BoardViewFilter'
 import { AiRequestHandler } from '@/features/ai-task/uri/AiRequestHandler'
 import { createAiRequestHost } from '@/features/ai-task/uri/aiRequestHost'
 import { changeTaskTimer } from '@/features/core/services/changeTaskTimer'
@@ -187,6 +188,30 @@ async function board({ twoLogs = false, before, settings = {} }: {
     },
   }
 }
+
+test('a legacy timer stays visible on the AI board without taking control of the note or its new timer', async () => {
+  const b = await board({ before: app => { app.aiTask('Work', 'tc-A') } })
+  const yesterday = new Date(2026, 11, 15, 10)
+  const day = '2026-12-15'
+  b.saveTimer(undefined, { date: day, instanceId: 'old', startTime: yesterday.toISOString() })
+  const current = { taskPath: PATH, taskTitle: 'Work', date: b.app.today, instanceId: b.id, taskId: 'tc-A', startTime: new Date().toISOString() }
+  b.app.vault.put('TaskChute/Log/running-task.json', JSON.stringify([...b.timers(), current]))
+  const first = await b.app.openView(yesterday)
+  const second = await b.app.openView(yesterday)
+  await b.reload(second)
+  const old = b.running(second)
+  expect(isDetachedTimer(old)).toBe(true)
+  expect(old.task.file).toBeNull()
+  expect(old.task.frontmatter).toEqual({})
+  expect(matchesAiTaskBoardView(old, 'human')).toBe(true)
+  await second['createTaskListRendererHost']().stopInstance(old)
+  await settled(second)
+  expect(old.state).toBe('done')
+  expect(b.runs(day)).toEqual([expect.objectContaining({ instanceId: 'old' })])
+  expect(b.timers()).toEqual([current])
+  expect(matchesAiTaskBoardView(b.running(first), 'ai')).toBe(true)
+  expect(matchesAiTaskBoardView(old, 'ai')).toBe(true)
+})
 
 type Board = Awaited<ReturnType<typeof board>>
 
