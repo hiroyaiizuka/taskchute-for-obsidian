@@ -32,7 +32,7 @@ const MAX_INPUT_HEIGHT = 240
 export class ChatComposer {
   static recoveredText(parent: HTMLElement, text: string): void {
     const input = parent.createEl('textarea', { cls: 'ai-chat__input' })
-    input.setAttribute('aria-label', 'Draft')
+    input.setAttribute('aria-label', t('aiChat.unsent.draft', 'Draft'))
     input.readOnly = true
     input.value = text
   }

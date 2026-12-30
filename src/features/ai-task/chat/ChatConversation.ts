@@ -194,9 +194,7 @@ const AUTH_REPLY = /please run \/login|not logged in|invalid api key|oauth token
 const AUTH_REPLY_LENGTH = 200
 
 export function deliveryWarning(): string {
-  return getCurrentLocale() === 'ja'
-    ? '送信未確認。再送すると重複する可能性があります。'
-    : 'Delivery unconfirmed. Resending may create a duplicate.'
+  return t('aiChat.unsent.warning', 'Delivery unconfirmed. Resending may create a duplicate.')
 }
 
 /** The commands each agent named last, for a chat whose agent has not started. */

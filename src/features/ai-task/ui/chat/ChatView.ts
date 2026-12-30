@@ -613,7 +613,7 @@ export class ChatView extends ItemView {
       tab.saved = next
       this.draftSaveFailed = false
     } catch {
-      if (!this.draftSaveFailed) new Notice('Draft not saved. Copy your text before leaving this pane.')
+      if (!this.draftSaveFailed) new Notice(t('aiChat.unsent.draftNotSaved', 'Draft not saved. Copy your text before leaving this pane.'))
       this.draftSaveFailed = true
     }
   }
@@ -847,7 +847,7 @@ export class ChatView extends ItemView {
       this.rightTabs.remember(ids.length ? ids : [NEW_CHAT], ids.includes(active) ? active : ids[0] ?? NEW_CHAT, Object.keys(blanks).length ? blanks : undefined)
       this.tabSaveFailed = false
     } catch {
-      if (!this.tabSaveFailed) new Notice('Could not save the open tabs. They may change after restarting.')
+      if (!this.tabSaveFailed) new Notice(t('aiChat.unsent.tabsNotSaved', 'Could not save the open tabs. They may change after restarting.'))
       this.tabSaveFailed = true
     }
   }
@@ -1744,7 +1744,7 @@ export class ChatView extends ItemView {
   private readFailed = false
 
   private warnUnreadable(): void {
-    if (!this.readFailed) new Notice('Could not read saved messages.')
+    if (!this.readFailed) new Notice(t('aiChat.unsent.readFailed', 'Could not read saved messages.'))
     this.readFailed = true
   }
 
@@ -1782,7 +1782,7 @@ export class ChatView extends ItemView {
       for (const item of pending) {
         const { runId, tabId, revision } = item
         if (!tabId || !runId || rows.some(r => r.runId === runId) || this.chatTabOf(runId)?.unsaved) continue
-        const title = (item.count ? 'Not sent' : 'Draft') + ' · ' + chatAgentName(host)
+        const title = (item.count ? t('aiChat.held', 'Not sent') : t('aiChat.unsent.draft', 'Draft')) + ' · ' + chatAgentName(host)
         rows.push({ ...this.placeOf({ project }, scope), runId, host, title, snippet: '', state: 'idle', startedAt: 0,
           recover: () => {
             if (this.surface !== surface || this.manager !== this.host.manager() || !openViews.has(this) ||
@@ -1810,17 +1810,17 @@ export class ChatView extends ItemView {
             this.contentEl.addClass('is-chat')
             const body = this.chatEl.createDiv({ cls: 'ai-chat__bottom' })
             const reserved = !waitingFirst(value)
-            if (reserved) body.createDiv({ text: 'Delivery of one message is unconfirmed. Other messages are on hold.' })
+            if (reserved) body.createDiv({ text: t('aiChat.unsent.onHold', 'Delivery of one message is unconfirmed. Other messages are on hold.') })
             for (const row of personalRows(value)) {
               const line = body.createDiv({ cls: 'ai-chat__queued' })
-              line.createSpan({ cls: 'ai-chat__queued-label', text: row.evidence === 'unknown' ? 'Delivery unconfirmed' : 'Not sent' })
+              line.createSpan({ cls: 'ai-chat__queued-label', text: row.evidence === 'unknown' ? t('aiChat.unsent.unconfirmed', 'Delivery unconfirmed') : t('aiChat.held', 'Not sent') })
               line.createSpan({ cls: 'ai-chat__queued-text', text: row.text })
-              const send = textButton(line, 'Send now', () => void this.sendFirst(tab, value, row, send))
+              const send = textButton(line, t('aiChat.sendNow', 'Send now'), () => void this.sendFirst(tab, value, row, send))
               const task = owner.taskPath !== undefined || owner.taskId !== undefined
               send.disabled = reserved || !surface.prepareFirst || !!owner.sessionId ||
                 (task && (!surface.bindTask || !owner.taskPath || !owner.taskId)) ||
                 row.hasImage !== false
-              if (row.hasImage !== false) line.createSpan({ text: 'Attach the image again before sending.' })
+              if (row.hasImage !== false) line.createSpan({ text: t('aiChat.unsent.attachAgain', 'Attach the image again before sending.') })
             }
             ChatComposer.recoveredText(body, value.draft ?? '')
             this.drawTabs()
@@ -1846,7 +1846,7 @@ export class ChatView extends ItemView {
     let choice: ReturnType<NonNullable<DraftSurface['prepareFirst']>>
     try { choice = surface.prepareFirst(value, tab, row) } catch { choice = undefined }
     if (!choice) {
-      new Notice('Could not verify the destination. No message was sent.')
+      new Notice(t('aiChat.unsent.destinationUnknown', 'Could not verify the destination. No message was sent.'))
       return
     }
     const cancel = () => {
@@ -1858,13 +1858,13 @@ export class ChatView extends ItemView {
     this.cancelResend = cancel
     try {
       if (!valid() || !(await showConfirmModal(this.host.app, {
-        title: 'Send this message?', message: [host, project, value.owner.taskPath, row.text].filter(Boolean).join('\n'),
-        confirmText: 'Send', cancelText: 'Cancel',
+        title: t('aiChat.unsent.sendTitle', 'Send this message?'), message: [host, project, value.owner.taskPath, row.text].filter(Boolean).join('\n'),
+        confirmText: t('aiChat.send', 'Send'), cancelText: t('aiChat.cancel', 'Cancel'),
       })) || this.cancelResend !== cancel || !valid()) return
       this.cancelResend = undefined
       tab.sendingFirst = true
       this.chatEl.querySelectorAll<HTMLButtonElement>('.ai-chat__queued button').forEach(action => { action.disabled = true })
-      button.closest('.ai-chat__queued')?.querySelector('.ai-chat__queued-label')?.setText('Delivery unconfirmed')
+      button.closest('.ai-chat__queued')?.querySelector('.ai-chat__queued-label')?.setText(t('aiChat.unsent.unconfirmed', 'Delivery unconfirmed'))
       let closing = false
       if (plainFirst(value) && choice.cancelBeforeHandoff) {
         const finish = choice.cancelBeforeHandoff.bind(choice)
@@ -1881,10 +1881,10 @@ export class ChatView extends ItemView {
           status ??= (button.closest<HTMLElement>('.ai-chat__bottom') ?? this.chatEl).createDiv()
           if (result === 'unsaved') {
             canCancel = true
-            status.setText('Not saved. Retry saving the cancellation before closing.')
-            textButton(status, 'Retry saving', close)
+            status.setText(t('aiChat.unsent.cancelNotSaved', 'Not saved. Retry saving the cancellation before closing.'))
+            textButton(status, t('aiChat.unsent.retrySaving', 'Retry saving'), close)
           } else {
-            status.setText('Could not confirm cancellation. Return to the list to check the saved messages.')
+            status.setText(t('aiChat.unsent.cancelUnknown', 'Could not confirm cancellation. Return to the list to check the saved messages.'))
           }
         }
         tab.closeFirst = close
@@ -1899,7 +1899,7 @@ export class ChatView extends ItemView {
       }
       if (!closing && valid()) this.showList()
     } catch {
-      new Notice('Could not verify delivery. Check your saved messages.')
+      new Notice(t('aiChat.unsent.deliveryUnknownSaved', 'Could not verify delivery. Check your saved messages.'))
     } finally {
       cancel()
     }
@@ -1914,7 +1914,7 @@ export class ChatView extends ItemView {
       if (tab.kind !== 'chat' || !tab.unsaved || tab.origin?.bot || this.onlyBot) continue
       const copy = tab.unsaved
       recovered.push({ ...this.placeOf(tab.origin ?? {}, scope), runId: 'unsaved:' + tab.id,
-        host: tab.host, title: 'Not saved · ' + tab.title, state: 'idle', startedAt: tab.record?.startedAt ?? 0, snippet: '',
+        host: tab.host, title: t('aiChat.unsent.notSavedTitle', 'Not saved · {title}', { title: tab.title }), state: 'idle', startedAt: tab.record?.startedAt ?? 0, snippet: '',
         recover: () => {
           if (this.manager === manager && this.host.manager() === manager && tab.unsaved === copy &&
               this.paneTabs.includes(tab)) this.showCopy(tab)
@@ -1942,7 +1942,7 @@ export class ChatView extends ItemView {
         if (!copy) continue
         const personal = personalRows(copy)
         if (!personal.length && !copy.draft) continue
-        const title = personal.some(r => r.evidence === 'unknown') ? 'Delivery unconfirmed' : personal.length ? 'Not sent' : 'Draft'
+        const title = personal.some(r => r.evidence === 'unknown') ? t('aiChat.unsent.unconfirmed', 'Delivery unconfirmed') : personal.length ? t('aiChat.held', 'Not sent') : t('aiChat.unsent.draft', 'Draft')
         recovered.push({
           ...this.placeOf({ project, task: taskPath }, scope), runId, sessionId, host, title, state: 'idle', snippet: '',
           startedAt: manager.getRun(runId)?.startedAt ?? 0,
@@ -2182,7 +2182,7 @@ export class ChatView extends ItemView {
         (previous && (previous.thread !== thread || previous.path !== target.path || previous.cwd !== target.cwd))) {
       this.leaveChat()
       this.toList()
-      new Notice('Could not verify this conversation. Your local copy was kept.')
+      new Notice(t('aiChat.unsent.chatUnknown', 'Could not verify this conversation. Your local copy was kept.'))
       return
     }
     this.copyTargets.set(tab, { thread, path: target.path, cwd: target.cwd })
@@ -2217,7 +2217,7 @@ export class ChatView extends ItemView {
       if (this.returning === pending) {
         this.returning = undefined
         button.disabled = false
-        new Notice('Could not resume this conversation. No message was sent.')
+        new Notice(t('aiChat.unsent.resumeFailed', 'Could not resume this conversation. No message was sent.'))
       }
     }
   }
@@ -2245,12 +2245,12 @@ export class ChatView extends ItemView {
     this.contentEl.addClass('is-chat')
     const body = this.chatEl.createDiv({ cls: 'ai-chat__bottom' })
     if (tab.unsaved) {
-      body.createDiv({ text: tab.unsaved.checkingStop ? 'Stopping. Checking the saved messages…'
-        : 'Not saved. Copy your text before leaving this pane.' })
+      body.createDiv({ text: tab.unsaved.checkingStop ? t('aiChat.unsent.stopping', 'Stopping. Checking the saved messages…')
+        : t('aiChat.unsent.notSaved', 'Not saved. Copy your text before leaving this pane.') })
       const { images, retry } = tab.unsaved
-      if (images) body.createDiv({ text: 'Images are not saved. Attach them again before sending.' })
+      if (images) body.createDiv({ text: t('aiChat.unsent.imagesNotKept', 'Images are not saved. Attach them again before sending.') })
       if (retry && !tab.unsaved.checkingStop) {
-        const save = textButton(body, 'Retry saving', () => {
+        const save = textButton(body, t('aiChat.unsent.retrySaving', 'Retry saving'), () => {
           if (save.disabled || !this.chatEl.contains(save) || this.chatTab !== tab ||
               !this.contentEl.hasClass('is-chat') || this.host.manager() !== this.manager ||
               this.closePort() !== retry.port || tab.unsaved?.retry !== retry) return
@@ -2264,7 +2264,7 @@ export class ChatView extends ItemView {
                 if (stored.ids.length === 1 && stored.ids[0] === 'run:' + tab.runId &&
                     stored.active === stored.ids[0]) this.rightTabs = stored
               } catch {
-                new Notice('Could not check the saved tab list. Your text is still here.')
+                new Notice(t('aiChat.unsent.tabsUnknown', 'Could not check the saved tab list. Your text is still here.'))
                 return
               }
             }
@@ -2275,15 +2275,15 @@ export class ChatView extends ItemView {
             this.list?.render()
           } else {
             save.disabled = false
-            new Notice('Not saved. Copy your text before leaving this pane.')
+            new Notice(t('aiChat.unsent.notSaved', 'Not saved. Copy your text before leaving this pane.'))
           }
         })
       }
       for (const line of tab.unsaved.rows) {
         const row = body.createDiv({ cls: 'ai-chat__queued' })
-        row.createSpan({ cls: 'ai-chat__queued-label', text: line.unknown ? 'Delivery unconfirmed' : 'Not sent' })
+        row.createSpan({ cls: 'ai-chat__queued-label', text: line.unknown ? t('aiChat.unsent.unconfirmed', 'Delivery unconfirmed') : t('aiChat.held', 'Not sent') })
         row.createSpan({ cls: 'ai-chat__queued-text', text: line.text })
-        if (line.unknown) row.createDiv({ text: 'Resending may create a duplicate.' })
+        if (line.unknown) row.createDiv({ text: t('aiChat.unsent.mayDuplicate', 'Resending may create a duplicate.') })
       }
     }
     let editRun: AiRunRecord | undefined
@@ -2320,23 +2320,23 @@ export class ChatView extends ItemView {
       }
       const personal = personalRows(item)
       if (session && !live && (personal.length || (item.draft && this.surface?.openRecoveryDraft))) {
-        const resume = textButton(body, 'Resume conversation', () => void this.resumeCopy(tab, item, resume))
+        const resume = textButton(body, t('aiChat.unsent.resume', 'Resume conversation'), () => void this.resumeCopy(tab, item, resume))
       }
       if (personal.length && !this.closePort()?.prepareChatRecoveryResend) {
-        body.createDiv({ text: 'Resend is unavailable. Your saved messages are still here.' })
+        body.createDiv({ text: t('aiChat.unsent.resendUnavailable', 'Resend is unavailable. Your saved messages are still here.') })
       }
       for (const message of personal) {
         const unknown = message.evidence === 'unknown'
         const row = body.createDiv({ cls: 'ai-chat__queued' })
-        row.createSpan({ cls: 'ai-chat__queued-label', text: unknown ? 'Delivery unconfirmed' : 'Not sent' })
+        row.createSpan({ cls: 'ai-chat__queued-label', text: unknown ? t('aiChat.unsent.unconfirmed', 'Delivery unconfirmed') : t('aiChat.held', 'Not sent') })
         row.createSpan({ cls: 'ai-chat__queued-text', text: message.text })
-        const send = textButton(row, unknown ? 'Resend' : 'Send now', () => {
+        const send = textButton(row, unknown ? t('aiChat.unsent.resend', 'Resend') : t('aiChat.sendNow', 'Send now'), () => {
           if (send.disabled || !this.chatEl.contains(send) || !this.contentEl.hasClass('is-chat')) return
           send.disabled = true
           void this.resendCopy(tab, item, message, send)
         })
         const imageFree = message.hasImage === false || (message.hasImage === undefined && this.noImages.get(item.owner.runId)?.get(message.id) === message.attempt)
-        if (!imageFree) row.createSpan({ text: 'Attachments cannot be verified. Review before sending.' })
+        if (!imageFree) row.createSpan({ text: t('aiChat.unsent.attachmentsUnknown', 'Attachments cannot be verified. Review before sending.') })
         if (unknown && session) {
           iconButton(row, 'x', t('aiChat.remove', 'Remove'), () => {
             if (this.cancelResend || this.currentDraftTab() !== tab || tab.recovery !== item) return
@@ -2344,7 +2344,7 @@ export class ChatView extends ItemView {
             else this.showCopiesAgain(item)
           })
         }
-        if (message.intent === 'unverified') row.createSpan({ text: 'The last attempt could not be verified. Resend is unavailable.' })
+        if (message.intent === 'unverified') row.createSpan({ text: t('aiChat.unsent.lastUnknown', 'The last attempt could not be verified. Resend is unavailable.') })
         send.disabled = message.intent === 'unverified' || !authorized || !live || !imageFree || !this.closePort()?.prepareChatRecoveryResend
       }
     }
@@ -2354,7 +2354,7 @@ export class ChatView extends ItemView {
     if (item && selected && session && personalRows(item).length === item.rows.length &&
         !this.liveRun(tab.host, session) && this.closePort()?.discardChatRecovery) {
       const snapshot = JSON.stringify(item)
-      const discard = textButton(body, 'Discard local copy', () => void this.discardCopy(tab, item, snapshot, discard))
+      const discard = textButton(body, t('aiChat.unsent.discard', 'Discard local copy'), () => void this.discardCopy(tab, item, snapshot, discard))
       this.discardButton = discard
     }
     this.drawTabs()
@@ -2390,7 +2390,7 @@ export class ChatView extends ItemView {
     const edit = await surface.openRecoveryDraft(item, tab, record, owns)
     if (!edit) return
     if (!owns() || edit.read() !== item.draft || input.value !== item.draft) return edit.cancel()
-    const send = textButton(body, 'Send draft', () => void submit().catch(notifyFailure))
+    const send = textButton(body, t('aiChat.unsent.sendDraft', 'Send draft'), () => void submit().catch(notifyFailure))
     let saving = false
     let generation = 0
     const cancel = () => {
@@ -2420,7 +2420,7 @@ export class ChatView extends ItemView {
         saving = false
         if (owns() && input.value.trim() && (!current() || input.value !== item.draft)) {
           cancel()
-          new Notice('Draft not saved. Copy your text before leaving this pane.')
+          new Notice(t('aiChat.unsent.draftNotSaved', 'Draft not saved. Copy your text before leaving this pane.'))
         } else send.disabled = !input.value.trim() || !current() || !!this.cancelResend
       }
     }
@@ -2446,9 +2446,9 @@ export class ChatView extends ItemView {
       try {
         const confirm = item.draftHadAttachments !== false
         if (confirm && !await showConfirmModal(this.host.app, {
-          title: 'Send text only?', message: text,
-          description: 'Saved drafts cannot restore attachments. Only the text above will be sent.',
-          confirmText: 'Send text only', cancelText: 'Cancel',
+          title: t('aiChat.unsent.textOnlyTitle', 'Send text only?'), message: text,
+          description: t('aiChat.unsent.textOnlyBody', 'Saved drafts cannot restore attachments. Only the text above will be sent.'),
+          confirmText: t('aiChat.unsent.textOnly', 'Send text only'), cancelText: t('aiChat.cancel', 'Cancel'),
         })) return
         if (!valid() || !await this.copyTarget(tab, item) || !valid()) return
         input.readOnly = true
@@ -2458,7 +2458,7 @@ export class ChatView extends ItemView {
         else {
           const retained = this.currentCopy(item)
           this.list?.render()
-          new Notice(retained ? 'Draft kept. Select it again to retry.' : 'Check the saved copy before trying again.')
+          new Notice(retained ? t('aiChat.unsent.draftKept', 'Draft kept. Select it again to retry.') : t('aiChat.unsent.checkCopy', 'Check the saved copy before trying again.'))
         }
       } finally { stop() }
     }
@@ -2505,13 +2505,13 @@ export class ChatView extends ItemView {
     this.cancelResend = cancel
     try {
       if (!current() || !await this.copyTarget(tab, item) || this.cancelResend !== cancel || !current()) return this.warnDiscard()
-      const contents = item.rows.map((row, i) => 'Message ' + (i + 1) + '\n' + row.text)
-      if (item.draft) contents.push('Draft\n' + item.draft)
+      const contents = item.rows.map((row, i) => t('aiChat.unsent.message', 'Message {number}', { number: i + 1 }) + '\n' + row.text)
+      if (item.draft) contents.push(t('aiChat.unsent.draft', 'Draft') + '\n' + item.draft)
       const confirmed = await showConfirmModal(this.host.app, {
-        title: 'Discard this local copy?',
+        title: t('aiChat.unsent.discardTitle', 'Discard this local copy?'),
         message: [[host, project, taskPath].filter(Boolean).join(' · '), ...contents].join('\n\n'),
-        description: 'Only the messages and draft shown above will be removed from this device. Other local copies and chat history will be kept.',
-        confirmText: 'Discard', cancelText: 'Cancel', destructive: true,
+        description: t('aiChat.unsent.discardBody', 'Only the messages and draft shown above will be removed from this device. Other local copies and chat history will be kept.'),
+        confirmText: t('aiChat.unsent.discardConfirm', 'Discard'), cancelText: t('aiChat.cancel', 'Cancel'), destructive: true,
       })
       if (!confirmed || this.cancelResend !== cancel) return
       if (!await this.copyTarget(tab, item) || this.cancelResend !== cancel || !current() ||
@@ -2525,7 +2525,7 @@ export class ChatView extends ItemView {
   }
 
   private warnDiscard(): void {
-    new Notice('Could not verify the discard. Check the saved copy in the list.')
+    new Notice(t('aiChat.unsent.discardUnknown', 'Could not verify the discard. Check the saved copy in the list.'))
   }
 
   private async resendCopy(tab: PaneChat, item: Recovery, row: Row, button: HTMLButtonElement): Promise<void> {
@@ -2565,12 +2565,12 @@ export class ChatView extends ItemView {
       const unknown = row.evidence === 'unknown'
       if (!choice || (unknown ? !choice.confirmDuplicate || !choice.warning?.trim() || choice.send
         : !choice.send || choice.confirmDuplicate || choice.warning)) {
-        new Notice('Could not prepare this message. Check the conversation and try again.')
+        new Notice(t('aiChat.unsent.prepareFailed', 'Could not prepare this message. Check the conversation and try again.'))
         await Promise.resolve()
         return
       }
       if (unknown && !(await showConfirmModal(this.host.app, {
-        title: 'Delivery unconfirmed', message: choice.warning!, confirmText: 'Resend', cancelText: 'Cancel',
+        title: t('aiChat.unsent.unconfirmed', 'Delivery unconfirmed'), message: choice.warning!, confirmText: t('aiChat.unsent.resend', 'Resend'), cancelText: t('aiChat.cancel', 'Cancel'),
       }))) return
       // The target check must not revoke the reservation held by this choice.
       if (unknown && !await this.copyTarget(tab, item)) return
@@ -2588,11 +2588,11 @@ export class ChatView extends ItemView {
         this.refreshCopy(tab)
         if (this.currentDraftTab() === tab && tab.recovery === item && this.chatEl.contains(button)) {
           button.disabled = false
-          new Notice('Cannot verify this send. Check the saved message before trying again.')
+          new Notice(t('aiChat.unsent.sendUnknown', 'Cannot verify this send. Check the saved message before trying again.'))
         }
       }
     } catch {
-      new Notice('Could not verify delivery.')
+      new Notice(t('aiChat.unsent.deliveryUnknown', 'Could not verify delivery.'))
     } finally {
       cancel()
     }
@@ -2604,7 +2604,7 @@ export class ChatView extends ItemView {
     if (this.chatTab === tab) this.cancelResend?.()
     let next: Recovery | undefined
     try { next = this.closePort()?.chatRecovery(item.owner.runId) } catch {
-      new Notice('Could not read saved messages.')
+      new Notice(t('aiChat.unsent.readFailed', 'Could not read saved messages.'))
       return
     }
     if (!next || !sameOwner(next.owner, item.owner)) this.dropTab(tab)
@@ -2691,7 +2691,7 @@ export class ChatView extends ItemView {
           taskPath: (record ?? tab.record)?.taskPath || undefined, taskId: (record ?? tab.record)?.taskId, sessionId: held.sessionId } }
       }
       if (tab === this.chatTab) this.showCopy(tab)
-      else new Notice('Not saved. Return to the original tab.')
+      else new Notice(t('aiChat.unsent.notSavedHere', 'Not saved. Return to the original tab.'))
       return
     }
     if (tab && !this.onlyBot && record && original && !tab.origin?.bot && isAtWork &&
@@ -2764,7 +2764,7 @@ export class ChatView extends ItemView {
         if (saved) {
           if (rows.some(({ unknown }) => !unknown)) notifyNotSent(tab)
           this.noImages.set(record.id, new Map(original.deliveries.filter(r => !r.images).map(r => [r.id, r.attempt])))
-          if (images) new Notice('Images were not saved. Attach them again before sending.')
+          if (images) new Notice(t('aiChat.unsent.imagesLost', 'Images were not saved. Attach them again before sending.'))
         }
       }
       // Nothing of it is with the AI, and it could not be kept apart: it goes back to the box of its chat.
@@ -2779,7 +2779,7 @@ export class ChatView extends ItemView {
         } else {
           tab.unsaved = copy
           if (tab === this.chatTab) this.showCopy(tab)
-          new Notice('Not saved. Return to the original tab.')
+          new Notice(t('aiChat.unsent.notSavedHere', 'Not saved. Return to the original tab.'))
         }
         await this.host.stop(record)
         this.list?.render()
@@ -3225,11 +3225,11 @@ export class ChatView extends ItemView {
       const moved = delivery && conversation.transferredFrom(delivery)
       const reserved = moved && delivery && unverifiedTransfers.get(moved)?.has(delivery.message)
       if (!this.onlyBot && (draft.deliveryWarning || reserved)) {
-        row.createSpan({ cls: 'ai-chat__queued-label', text: 'Delivery unconfirmed' })
+        row.createSpan({ cls: 'ai-chat__queued-label', text: t('aiChat.unsent.unconfirmed', 'Delivery unconfirmed') })
         row.createSpan({ cls: 'ai-chat__queued-text', text: draft.text })
-        row.createDiv({ text: reserved ? 'The last attempt could not be verified. Resend is unavailable.' : draft.deliveryWarning })
+        row.createDiv({ text: reserved ? t('aiChat.unsent.lastUnknown', 'The last attempt could not be verified. Resend is unavailable.') : draft.deliveryWarning })
         if (!reserved && individual && tab && run && conversation.sessionId && delivery?.evidence === 'unknown') {
-          const resend = textButton(row, 'Resend', () => void this.resendLive(tab, run, conversation, delivery, resend))
+          const resend = textButton(row, t('aiChat.unsent.resend', 'Resend'), () => void this.resendLive(tab, run, conversation, delivery, resend))
         }
         iconButton(row, 'x', t('aiChat.remove', 'Remove'), () => {
           const thread = this.manager?.getChatThreads()?.find(conversation.host, conversation.sessionId)
@@ -3311,8 +3311,8 @@ export class ChatView extends ItemView {
     this.cancelResend = cancel
     try {
       if (!held && !(await showConfirmModal(this.host.app, {
-        title: 'Delivery unconfirmed', message: choice.warning!, description: delivery.text,
-        confirmText: 'Resend', cancelText: 'Cancel',
+        title: t('aiChat.unsent.unconfirmed', 'Delivery unconfirmed'), message: choice.warning!, description: delivery.text,
+        confirmText: t('aiChat.unsent.resend', 'Resend'), cancelText: t('aiChat.cancel', 'Cancel'),
       }))) return
       if (this.cancelResend !== cancel || !owns() || !this.chatEl.contains(button)) return
       await (choice.confirmDuplicate ?? choice.send)!()
@@ -3662,7 +3662,7 @@ function notifyNotSent({ title }: PaneChat): void {
 }
 
 function notifyNoGrant(): void {
-  new Notice('This tab cannot edit the saved text. Check the original conversation.')
+  new Notice(t('aiChat.unsent.readOnly', 'This tab cannot edit the saved text. Check the original conversation.'))
 }
 
 function notifyGone(): void {

@@ -7,6 +7,7 @@
 import { TFile } from 'obsidian'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
+import { setObsidianLanguage } from '@tests/utils/locale'
 import { ACTIONS } from './chatTabs/chatTabsActions'
 import { AgentProcess, COURSE, World } from './chatTabs/chatTabsWorld'
 
@@ -965,6 +966,27 @@ describe.each(['a new chat of a task', 'a past chat of a task'])('Obsidian is st
     await restart()
     expect(copies()).toEqual([])
     expect(sent()).toEqual(before)
+  })
+
+  test('in Japanese, what leads back to them, says what they are and asks before they go is in Japanese', async () => {
+    await closed('half')
+    setObsidianLanguage('ja')
+    try {
+      await restart()
+      const row = all('[data-run]').find((each) => /送信未確認/.test(each.textContent ?? ''))
+      await press(row?.querySelector<HTMLElement>('.ai-chat__row-self'), 'the row')
+      expect(waiting()).toEqual(['送信未確認: sent', '未送信: waits', '未送信: next'])
+      expect(all('.ai-chat__bottom button').map((each) => each.textContent || each.getAttribute('aria-label'))).toEqual([
+        '会話を再開する', '再送する', '外す', '今すぐ送る', '今すぐ送る', 'この端末に残した文を破棄する',
+      ])
+      await press(button('この端末に残した文を破棄する'), 'to discard')
+      // Without what the person wrote, the AI and the places of the notes.
+      const words = (w.confirm?.textContent ?? '').replace(/sent|waits|next|half|claude · \S+\.md · \S+?\.md/g, '')
+      expect(words).toContain('この端末に残した文を破棄しますか？')
+      expect(words).not.toMatch(/[a-z]{3}/i)
+    } finally {
+      setObsidianLanguage('en')
+    }
   })
 
   type Stored = { threads: { id: string; sessionId: string; host?: string; project?: string; task?: string; bot?: string }[] }
