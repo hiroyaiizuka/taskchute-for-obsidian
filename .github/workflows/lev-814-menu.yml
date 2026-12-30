@@ -1,0 +1,49 @@
+name: LEV-814 sample project menus
+on:
+  push:
+    branches: [verify/lev-814-menu-e2f4fb6d]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: github.repository == 'hiroyaiizuka/taskchute-for-obsidian' && github.run_attempt == 1 && github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and dependencies
+        run: |
+          mkdir -p "$RUNNER_TEMP/sample-home"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP/sample-home" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_SHA="$GITHUB_SHA" \
+            node tests/e2e/lev-814/run.mjs --metadata
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb xauth openbox xdotool ffmpeg fonts-noto-cjk libnss3 libasound2t64
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP/sample-home" npm ci --ignore-scripts --no-audit --no-fund
+      - name: Compare fixed trees on one virtual desktop
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP/sample-home" LANG=C.UTF-8 CI=true \
+            GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_SHA="$GITHUB_SHA" \
+            xvfb-run -a -s "-screen 0 2880x1080x24" bash -ec '
+              openbox &
+              node tests/e2e/lev-814/run.mjs --device
+            '
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev-814-sample-fake-ai
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            evidence/*.json
+            evidence/*/*.json
+            evidence/*/*.png
+            evidence/final/sample-fake-ai.mp4

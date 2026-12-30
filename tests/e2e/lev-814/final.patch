@@ -1,0 +1,189 @@
+diff --git a/src/features/ai-task/ui/chat/ChatList.ts b/src/features/ai-task/ui/chat/ChatList.ts
+index c2c4c6b5a2a1090dc07976135524edb5da6294c8..7ea3ceefff272c2aaff1d16e2267c83b1f618c89 100644
+--- a/src/features/ai-task/ui/chat/ChatList.ts
++++ b/src/features/ai-task/ui/chat/ChatList.ts
+@@ -400,9 +400,10 @@ export class ChatList {
+   }
+
+   /** The name of a goal or project that folds its chats, and the actions beside it. */
+-  private groupHead(el: HTMLElement, id: string, path: string): Pick<Group, 'waitingEl' | 'updateProjectMenu'> {
++  private groupHead(el: HTMLElement, id: string, path: string, previous?: HTMLElement): Pick<Group, 'waitingEl' | 'updateProjectMenu'> {
+     const isGoal = parseKey(id).section === 'goals'
+     const head = el.createDiv({ cls: 'ai-chat__group-head tree-item-self is-clickable', attr: { role: 'button', tabindex: '0' } })
++    previous?.replaceWith(head)
+     const mark = (): void => {
+       const folded = this.isFolded(path)
+       el.toggleClass('is-folded', folded)
+@@ -415,13 +416,24 @@ export class ChatList {
+     if (!isGoal && this.host.projectMenu) {
+       const menu = this.host.projectMenu.forHeading(path, this.el, this.menuLifetime.signal)
+       const more = iconButton(head, 'more-horizontal', t('bot.more', 'More'), (button) => {
++        if (!this.el.contains(button)) return
+         const actions = menu.open()
+         if (actions) openMenuAt(actions, button)
+       })
+       more.setAttr('aria-haspopup', 'menu')
+       updateProjectMenu = () => {
+-        if (!menu.available()) more.remove()
+-        else if (!more.parentElement) waitingEl.after(more)
++        const state = menu.state()
++        if (state === 'available') {
++          if (!more.parentElement) waitingEl.after(more)
++          return
++        }
++        more.remove()
++        if (state !== 'replaced') return
++        const group = this.groups.get(id)
++        if (group?.el !== el) return
++        const next = this.groupHead(el, id, path, head)
++        next.waitingEl?.toggleClass('is-waiting', waitingEl.classList.contains('is-waiting'))
++        Object.assign(group, next)
+       }
+     }
+     iconButton(head, 'plus', t('aiChat.newChat', 'New chat'), (plus) => {
+diff --git a/src/features/project/projectMenuActions.ts b/src/features/project/projectMenuActions.ts
+index 3cd7a975d4dedba9caba62c25689fbb0ff3efc09..a589e5198555dd0463d1b585233fd27620a635f6 100644
+--- a/src/features/project/projectMenuActions.ts
++++ b/src/features/project/projectMenuActions.ts
+@@ -107,18 +107,22 @@ export function projectMenuActions(plugin: TaskChutePluginLike) {
+     },
+     forHeading(path: string, list: HTMLElement, lifetime: AbortSignal) {
+       const file = app.vault.getFileByPath(path)
+-      const doc = list.ownerDocument
+-      const active = () => !lifetime.aborted && plugin.aiTaskLifecycleActive !== false && list.isConnected && list.ownerDocument === doc
+-      const available = () => {
+-        if (!file || file.path !== path || app.vault.getFileByPath(path) !== file ||
+-            !isFileInFolder(file, plugin.pathManager.getProjectFolderPath(), { markdownOnly: true })) return false
+-        const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter
++      const state = (): 'available' | 'unavailable' | 'replaced' => {
++        const current = app.vault.getFileByPath(path)
++        if (!current || current.path !== path ||
++            !isFileInFolder(current, plugin.pathManager.getProjectFolderPath(), { markdownOnly: true })) return 'unavailable'
++        const cache = app.metadataCache.getFileCache(current)
++        const frontmatter = cache?.frontmatter
+         const status: unknown = frontmatter?.status
+-        return !isProjectInstructionsFrontmatter(frontmatter) &&
+-          (typeof status !== 'string' || !['done', 'completed'].includes(status.trim().toLowerCase()))
++        if (isProjectInstructionsFrontmatter(frontmatter) ||
++            (typeof status === 'string' && ['done', 'completed'].includes(status.trim().toLowerCase()))) return 'unavailable'
++        if (current === file) return 'available'
++        return cache && listOpenProjects(app, plugin.pathManager).includes(current) ? 'replaced' : 'unavailable'
+       }
+       const open = () => {
+-        if (!file || !active() || !available() || !listOpenProjects(app, plugin.pathManager).includes(file)) return
++        const doc = list.ownerDocument
++        const active = () => !lifetime.aborted && plugin.aiTaskLifecycleActive !== false && list.isConnected && list.ownerDocument === doc
++        if (!file || !active() || state() !== 'available' || !listOpenProjects(app, plugin.pathManager).includes(file)) return
+         return projectNavigationMenu(plugin, file, (options, allowed) => {
+           void showInCenter(app, doc, path, options, allowed).catch((error: unknown) => {
+             console.error('[Project] Could not open command center', error)
+@@ -126,7 +130,7 @@ export function projectMenuActions(plugin: TaskChutePluginLike) {
+           })
+         }, active).menu
+       }
+-      return { available, open }
++      return { state, open }
+     },
+   }
+ }
+diff --git a/tests/project-screen/project-tabs-and-menu.test.ts b/tests/project-screen/project-tabs-and-menu.test.ts
+index 78c80e7d17fd4c21f73437b80ae237c86df70562..c144226ad48fd568d14997a536a4079005a304e0 100644
+--- a/tests/project-screen/project-tabs-and-menu.test.ts
++++ b/tests/project-screen/project-tabs-and-menu.test.ts
+@@ -238,7 +238,7 @@ function buildTestVault(initialNotes: Record<string, SeedNote>, options: { licen
+       },
+       getFirstLinkpathDest: (linkpath: string) => resolveLink(linkpath),
+       resolvedLinks: {},
+-      on: jest.fn(() => ({})),
++      on: jest.fn((event: string, cb: (file: TFile) => void) => ({ event, cb })),
+       offref: jest.fn(),
+     },
+     fileManager: {
+@@ -1001,6 +1001,87 @@ describe('project menus beside the chats and in the command center', () => {
+     await view.onClose()
+   })
+
++  test('a moved heading opens in its new window and rejects the old menu', async () => {
++    const { right, app, view, revealLeaf, saveSettings } = await projectLists()
++    const other = document.implementation.createHTMLDocument()
++    const showProject = jest.fn()
++    const destination = { getContainer: () => ({ doc: other }), view: { app, containerEl: other.body, showProject } }
++    const source = { getContainer: () => ({ doc: document }), view }
++    Object.assign(app.workspace, { getLeavesOfType: () => [source, destination] })
++    const heading = right.row(zeta)
++    right.menu()
++    other.body.appendChild(right.list.el)
++    menuItem('brain').click()
++    expect(revealLeaf).not.toHaveBeenCalled()
++    expect(right.row(zeta)).toBe(heading)
++    right.menu()
++    expect(menuItem('brain')).not.toBeNull()
++    menuItem('brain').click()
++    await flushAsync()
++    expect(revealLeaf).toHaveBeenCalledWith(destination)
++    expect(showProject).toHaveBeenCalledWith(zeta, { tab: 'rules-memory', section: 'memory' })
++    expect(view.getState().project).toBeUndefined()
++    expect(saveSettings).not.toHaveBeenCalled()
++    await view.onClose()
++  })
++
++  test.each(['render', 'metadata'])('only a fresh heading opens a same-path replacement after %s', async (update) => {
++    const { right, app, files, view, revealLeaf, saveSettings } = await projectLists()
++    const previous = right.row(zeta)
++    const oldButton = previous.querySelector('button')!
++    const other = right.row(alpha)
++    const rows = previous.nextElementSibling
++    right.menu()
++    const old = files.get(zeta)!
++    await app.fileManager.trashFile(old)
++    const replacement = await app.vault.create(zeta, '')
++    expect(replacement).not.toBe(old)
++    if (update === 'render') right.list.render()
++    else {
++      for (const [event, changed] of app.metadataCache.on.mock.calls) {
++        if (event === 'changed') changed(replacement)
++      }
++    }
++    menuItem('brain').click()
++    oldButton.click()
++    expect(document.querySelector('.menu')).toBeNull()
++    expect(revealLeaf).not.toHaveBeenCalled()
++    expect(previous.isConnected).toBe(false)
++    expect(right.row(zeta).isConnected).toBe(true)
++    expect(right.row(zeta).nextElementSibling).toBe(rows)
++    expect(right.row(alpha)).toBe(other)
++    expect(right.row(zeta).querySelectorAll('button')).toHaveLength(2)
++    right.menu()
++    menuItem('brain').click()
++    await flushAsync()
++    expect(view.getState().project).toBe(zeta)
++    expect(revealLeaf).toHaveBeenCalledTimes(1)
++    right.row(zeta).querySelector<HTMLButtonElement>('button:last-child')!.click()
++    expect(right.createIn.mock.calls).toEqual([[zeta]])
++    expect(saveSettings).not.toHaveBeenCalled()
++    await view.onClose()
++  })
++
++  test('a replacement needs the same file in the vault lookup and the open project list', async () => {
++    const { right, files, app, view, revealLeaf } = await projectLists()
++    const stale = right.row(zeta).querySelector('button')!
++    await app.fileManager.trashFile(files.get(zeta)!)
++    const replacement = await app.vault.create(zeta, '')
++    files.set(zeta, Object.assign(new TFile(), { path: zeta, extension: 'md' }))
++    right.list.render()
++    expect(right.row(zeta).querySelectorAll('button')).toHaveLength(1)
++    files.set(zeta, replacement)
++    right.list.render()
++    expect(right.row(zeta).querySelectorAll('button')).toHaveLength(2)
++    stale.click()
++    expect(document.querySelector('.menu')).toBeNull()
++    right.menu()
++    menuItem('brain').click()
++    await flushAsync()
++    expect(revealLeaf).toHaveBeenCalledTimes(1)
++    await view.onClose()
++  })
++
+   test.each(['taskchute-view-projects', 'scroll-text', 'brain'])('an old right menu and heading cannot target a replacement via %s', async (icon) => {
+     const { right, files, app, saveSettings, view, revealLeaf } = await projectLists()
+     right.menu()
