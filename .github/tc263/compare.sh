@@ -3,6 +3,7 @@ set -euo pipefail
 out="$PWD/evidence"
 case "$VERSION" in
   product) sha=2df3e196e2e13aebe2cd21662db8778cd3d76028 ;;
+  merged) sha=95d4866af010f9167103c345e87a83b8cee4bef2 ;;
   development) sha=544e72b6048daca4358503d63ee728696bb3a4cc ;;
   before-571) sha=1b114c9e1b634e21824b07e332ebf7ee8a02f8b7 ;;
   *) exit 1 ;;
@@ -14,6 +15,8 @@ case "$PART" in
     ai-pane/leave-stuck-start ai-pane/stop-one-row-of-note ai-pane/terminal-tabs) ;;
   screens) specs=(app/load-plugin projects/keep-instructions-changed-elsewhere settings/keep-restorable-backup
     settings/switch-language settings/turn-on-goals tree/browse-goal-tree) ;;
+  proposal) specs=(goals/review-ai-proposal); repeat=10 ;;
+  notes) specs=(projects/project-comments); repeat=8 ;;
   align) specs=(today/align-task-rows); repeat=2 ;;
   full-[1-4]) specs=(); repeat=1; shard=(--shard="${PART#full-}/4") ;;
   *) exit 1 ;;

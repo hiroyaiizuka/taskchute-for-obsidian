@@ -14,8 +14,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [product]
-        part: [full-1, full-2, full-3, full-4]
+        version: [merged, development]
+        part: [proposal, notes]
+        exclude:
+          - version: development
+            part: notes
     steps:
       - uses: actions/checkout@v7
         with:
