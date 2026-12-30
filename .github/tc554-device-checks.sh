@@ -450,7 +450,7 @@ if [ -n "${TC_GROUP:-}" ]; then
     target="0f080324a9488ae0783b79dc82ebf66e782fcb7b"
   elif [ "$TC_GROUP" = historical-comparison ]; then
     target="$BASELINE_SHA"
-  elif [[ "$TC_GROUP" = typing-development || "$TC_GROUP" = full-development ]]; then
+  elif [[ "$TC_GROUP" = typing-development || "$TC_GROUP" = full-development || "$TC_GROUP" = two-tabs-development ]]; then
     target="$development"
   elif [[ "$TC_GROUP" = merged-linux || "$TC_GROUP" = full-merged ]]; then
     set_stage "verify-merge-tree"
@@ -471,6 +471,10 @@ if [ -n "${TC_GROUP:-}" ]; then
     run_suite "$1" "$work_home/target" "$target" "$2" "$3" "$4" "0" "${@:5}"
   }
   case "$TC_GROUP" in
+    two-tabs-candidate|two-tabs-development)
+      [[ "$PART" = A || "$PART" = B ]]
+      export TZ=UTC
+      verify tabs 24 1 strict specs/two-tabs --grep "Two tabs $PART" ;;
     full-merged|full-development)
       set_stage "native-suite"
       bash "$root/.github/tc554/full.sh" "$work_home/target" ;;

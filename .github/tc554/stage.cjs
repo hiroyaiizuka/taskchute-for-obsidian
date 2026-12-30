@@ -4,6 +4,9 @@ const path = require("node:path")
 const dir = path.resolve(process.argv[2], "tests/e2e")
 if (dir === path.resolve(__dirname, "../../tests/e2e")) throw Error("Need disposable checkout")
 fs.cpSync(path.resolve(__dirname, "../../tests/e2e/specs/tc554"), path.join(dir,"specs/tc554"), {recursive:true})
+if (process.env.TC_GROUP.startsWith("two-tabs-")) {
+  fs.cpSync(path.resolve(__dirname, "../../tests/e2e/specs/two-tabs"), path.join(dir,"specs/two-tabs"), {recursive:true})
+}
 function patch(name, edits) {
   const file = path.join(dir, name)
   let data = fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n")

@@ -14,7 +14,7 @@ env:
 
 jobs:
   checks:
-    if: "!contains(github.event.head_commit.message, '[full]')"
+    if: "!contains(github.event.head_commit.message, '[full]') && !contains(github.event.head_commit.message, '[two-tabs]')"
     name: ${{ matrix.group }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -150,6 +150,32 @@ jobs:
         if: always() && steps.guard.outcome == 'success'
         with:
           name: tc554-full-${{ matrix.version }}-${{ matrix.part }}
+          path: checked/
+          if-no-files-found: error
+          retention-days: 7
+
+  two-tabs:
+    if: contains(github.event.head_commit.message, '[two-tabs]')
+    name: two-tabs-${{ matrix.version }}-${{ matrix.scene }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [candidate, development]
+        scene: [A, B]
+    env:
+      TC_GROUP: two-tabs-${{ matrix.version }}
+      PART: ${{ matrix.scene }}
+    steps:
+      - *checkout
+      - *node
+      - *linux
+      - *guard
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.guard.outcome == 'success'
+        with:
+          name: tc554-two-tabs-${{ matrix.version }}-${{ matrix.scene }}
           path: checked/
           if-no-files-found: error
           retention-days: 7
