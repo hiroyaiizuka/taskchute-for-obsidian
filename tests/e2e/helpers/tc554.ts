@@ -8,7 +8,7 @@ import { readJsonFile } from "./readJsonFile"
  * Sentinel task note seeded on a past date (`2000-01-01`, so it never appears on
  * today's list) before Obsidian launches. `bootstrap.ts` runs `ensureRequiredFolders`
  * followed by `new TaskIdManager(plugin).ensureAllTaskIds()`, which in both
- * `ac4c1e1b` and `caf84845` builds its file list once at entry and assigns a
+ * `0f080324` and `caf84845` builds its file list once at entry and assigns a
  * `taskId` to every note present at startup. Once this sole seeded note has its
  * `taskId` on disk and in `metadataCache`, startup ID assignment is finished and
  * any note created afterwards stays without a `taskId` until ▶ is pressed.

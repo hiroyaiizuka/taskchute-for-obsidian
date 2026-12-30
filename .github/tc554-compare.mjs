@@ -246,7 +246,7 @@ function checkComparison(productJsonPath, baselineJsonPath, expectedCountRaw, pr
   const prodSummary = loadReportSummary(productJsonPath)
   const baseSummary = loadReportSummary(baselineJsonPath)
 
-  // Product (`ac4c1e1b`) must pass every required test (excluding the 2 allowlisted
+  // Product (`0f080324`) must pass every required test (excluding the 2 allowlisted
   // observation-only tests) and have zero launch/count/unexecuted errors.
   const prodEval = evaluateSuiteGate("product", prodSummary, expectedCount, "strict", prodPwExitRaw)
   // Baseline (`caf84845`) is allowed to fail assertions, but must still launch Obsidian

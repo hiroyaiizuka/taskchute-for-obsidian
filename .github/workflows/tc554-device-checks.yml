@@ -10,7 +10,7 @@ permissions:
 
 # Single source of truth for the product commit under verification.
 env:
-  PRODUCT_SHA: ac4c1e1b14e3e3e90e0413e240187455468b89f6
+  PRODUCT_SHA: 0f080324a9488ae0783b79dc82ebf66e782fcb7b
 
 jobs:
   linux:
