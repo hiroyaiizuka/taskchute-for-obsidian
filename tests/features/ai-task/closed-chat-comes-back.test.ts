@@ -5,6 +5,7 @@
  * Nothing is sent by itself. Looked at on the screen and at what the AI got.
  */
 import { Notice, TFile } from 'obsidian'
+import { AcpAuthRequiredError } from '@/features/ai-task/acp/AcpClient'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import type { ChatDraft } from '@/features/ai-task/chat/ChatConversation'
 import { ChatThreadStore } from '@/features/ai-task/chat/ChatThreadStore'
@@ -2639,6 +2640,33 @@ describe('what is attached to a message that waits', () => {
         expect(times('behind', stored(KEY))).toBe(1)
         await w.pass(600_000)
         expect(sent()).toEqual(['first', 'first'])
+      })
+
+      test.each([false, true])('the AI asked to sign in for the first, and it is sent after that (answered: %s): what is there is in the copy, and each goes out once for each press', async (isAnswered) => {
+        await sendFirst(chat, 'next')
+        const agent = w.processes[w.processes.length - 1]
+        agent.auth = 'unauthenticated'
+        agent.fail(new AcpAuthRequiredError('', []))
+        await w.pass(1000)
+        agent.auth = 'authenticated'
+        await press(button('Check again'), 'Check again')
+        await w.pass(5000)
+        expect(sent()).toEqual(['first'])
+        await press(button('Send now', all('.ai-chat__queued').find((row) => row.textContent?.includes('first'))), 'Send now')
+        await w.pass(1000)
+        expect(sent()).toEqual(['first', 'first'])
+        if (isAnswered) {
+          await answer()
+          await w.pass(60_000)
+          await say('more')
+        }
+        await say('behind')
+        const rows = isAnswered ? ['next', 'more', 'behind'] : ['first', 'next', 'behind']
+        const before = sent()
+        expect((await kept()).map((row) => row.replace(/^.*?: /, ''))).toEqual(rows)
+        expect(rows.map((text) => times(text, stored(KEY)))).toEqual([1, 1, 1])
+        expect(await sendEach()).toEqual(rows)
+        expect(sent()).toEqual([...before, ...rows])
       })
     })
 

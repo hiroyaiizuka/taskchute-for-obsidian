@@ -2395,18 +2395,18 @@ export class AiTaskManager {
           if (!deliveries || !attempt || (ended && (owner.bot || record.taskId || attempt.evidence !== 'unknown' ||
               attempt.text !== row.text || attempt.images || !this.holdingInitial.has(record)))) return
           const next = { ...this.ownerOf(run), taskPath:owner.taskPath, taskId:owner.taskId }
-          if (!currentRun(ended) || !currentEntry(linked) || target.sessionId !== session ||
-              next.sessionId !== session || !this.original(next) || this.liveRunOf(record.id) !== record) return
+          if (!currentRun(ended) || !currentEntry(linked) || target.sessionId !== next.sessionId ||
+              !this.original(next) || this.liveRunOf(record.id) !== record) return
           const later = deliveries.flatMap(r => r === attempt || r.evidence === 'received' ? [] : [{ id:r.id, attempt:r.attempt, text:r.text,
             hasImage:r.images > 0, ...notesOf(target['messages'].get(r.message)?.draft), ...(owner.taskPath ? { taskPrompt:false } : {}), intent:r.intent === 'active' ? 'closed' as const : r.intent,
             evidence:r.handed && r.evidence !== 'authRefused' && !target.queue.some(d => !d.deliveryWarning && bound(target, d) === r) ? 'unknown' as const : r.evidence }])
           const rows = ended ? [...linked.rows.map(r => r.id === row.id ? { ...r, attempt:attempt.attempt, intent:'stopped' as const } : r), ...later]
             : linked.rows.filter(r=>r.id !== row.id)
-          const thread = this.deps.chatThreads?.find(host, session)
+          const thread = this.deps.chatThreads?.find(host, next.sessionId)
           let transferred = false
           this.cleanReceipt(record.id, () => {
-            if (!currentRun(ended) || target.sessionId !== session || !this.original(next) ||
-                this.liveRunOf(record.id) !== record || this.deps.chatThreads?.find(host, session) !== thread ||
+            if (!currentRun(ended) || target.sessionId !== next.sessionId || !this.original(next) ||
+                this.liveRunOf(record.id) !== record || this.deps.chatThreads?.find(host, next.sessionId) !== thread ||
                 !identified(target)?.includes(attempt)) return
             const entries = store.readBeforeFirst?.()
             if (!entries || !store.absentThread?.(owner)) return false
