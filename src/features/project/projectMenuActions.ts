@@ -5,6 +5,8 @@ import { t } from '@/i18n'
 import { VIEW_TYPE_BOT, type TaskChutePluginLike } from '@/types'
 import { viewIconId } from '@/ui/viewIcons'
 import { showLeaf } from '@/utils/showLeaf'
+import { isFileInFolder } from '@/utils/vaultFiles'
+import { isProjectInstructionsFrontmatter } from './instructions/ProjectInstructionsConfig'
 import { isProjectPinned, listOpenProjects, normalizePinnedProjects, pruneMissingPinnedProjects, togglePinnedProject } from './openProjects'
 import type { ProjectShowOptions } from './ui/ProjectView'
 
@@ -22,7 +24,7 @@ function toggleProjectPin(plugin: TaskChutePluginLike, path: string): void {
   plugin.settings.pinnedProjects = togglePinnedProject(current, path)
   void plugin.saveSettings().catch((error: unknown) => {
     console.error('[Project] Could not save pin', error)
-    new Notice(t('projectScreen.materials.pinFailed', 'Could not change the pin.'))
+    new Notice(t('bot.saveFailed', 'Could not save it.'))
   })
   pinListeners.get(plugin.app)?.forEach((redraw) => redraw())
 }
@@ -83,14 +85,28 @@ export function projectMenuActions(plugin: TaskChutePluginLike) {
   const { app } = plugin
   return {
     pinned: () => new Set(normalizePinnedProjects(plugin.settings.pinnedProjects)),
-    watch: (redraw: () => void) => onProjectPinsChanged(app, redraw),
-    forHeading(path: string, heading: HTMLElement) {
-      const file = app.vault.getFileByPath(path)
-      const doc = heading.ownerDocument
-      const active = () => plugin.aiTaskLifecycleActive !== false && heading.isConnected && heading.ownerDocument === doc
+    watch(redraw: () => void, updateHeading: (path: string) => void) {
+      const unwatch = onProjectPinsChanged(app, redraw)
+      const ref = app.metadataCache.on('changed', file => updateHeading(file.path))
       return () => {
-        if (!file || !active() || file.path !== path || app.vault.getFileByPath(path) !== file ||
-            !listOpenProjects(app, plugin.pathManager).includes(file)) return
+        unwatch()
+        app.metadataCache.offref(ref)
+      }
+    },
+    forHeading(path: string, list: HTMLElement, lifetime: AbortSignal) {
+      const file = app.vault.getFileByPath(path)
+      const doc = list.ownerDocument
+      const active = () => !lifetime.aborted && plugin.aiTaskLifecycleActive !== false && list.isConnected && list.ownerDocument === doc
+      const available = () => {
+        if (!file || file.path !== path || app.vault.getFileByPath(path) !== file ||
+            !isFileInFolder(file, plugin.pathManager.getProjectFolderPath(), { markdownOnly: true })) return false
+        const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter
+        const status: unknown = frontmatter?.status
+        return !isProjectInstructionsFrontmatter(frontmatter) &&
+          (typeof status !== 'string' || !['done', 'completed'].includes(status.trim().toLowerCase()))
+      }
+      const open = () => {
+        if (!file || !active() || !available() || !listOpenProjects(app, plugin.pathManager).includes(file)) return
         return projectMenu(plugin, file, (options, allowed) => {
           void showInCenter(app, doc, path, options, allowed).catch((error: unknown) => {
             console.error('[Project] Could not open command center', error)
@@ -98,6 +114,7 @@ export function projectMenuActions(plugin: TaskChutePluginLike) {
           })
         }, active)
       }
+      return { available, open }
     },
   }
 }

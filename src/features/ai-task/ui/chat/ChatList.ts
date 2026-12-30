@@ -84,6 +84,7 @@ interface Group {
   id: string
   el: HTMLElement
   waitingEl?: HTMLElement
+  updateProjectMenu?: () => void
   activeEl: HTMLElement
   /** The past chats, by how long ago something was said, the latest first. */
   past: readonly { el: HTMLElement; headingEl?: HTMLElement; maxAge: number }[]
@@ -126,6 +127,7 @@ export class ChatList {
   private generation = 0
   private searchTimer: number | undefined
   private readonly unwatchPins?: () => void
+  private readonly menuLifetime = new AbortController()
 
   constructor(
     parent: HTMLElement,
@@ -199,11 +201,15 @@ export class ChatList {
       const { scrollTop, clientHeight, scrollHeight } = this.scrollEl
       if (scrollTop + clientHeight >= scrollHeight - LOAD_MORE_DISTANCE) void this.loadMore()
     })
-    this.unwatchPins = host.projectMenu?.watch(() => this.render())
+    this.unwatchPins = host.projectMenu?.watch(
+      () => this.render(),
+      path => this.groups.get(groupKey('projects', path))?.updateProjectMenu?.(),
+    )
     this.markTab()
   }
 
   destroy(): void {
+    this.menuLifetime.abort()
     this.unwatchPins?.()
     window.clearTimeout(this.searchTimer)
     this.generation += 1
@@ -269,6 +275,7 @@ export class ChatList {
       rows += own.length + past
       group.el.toggleClass('is-hidden', own.length + past === 0)
       group.waitingEl?.toggleClass('is-waiting', own.some(({ state }) => state === 'waiting'))
+      group.updateProjectMenu?.()
     }
     this.arrange(shown)
     this.renderMessage(rows)
@@ -367,7 +374,7 @@ export class ChatList {
     const { section, path } = parseKey(id)
     const parent = section === undefined ? this.screenEl : this.sections[section].rowsEl
     const el = parent.createDiv({ cls: 'ai-chat__group', attr: path === undefined ? {} : { 'data-note': path } })
-    const waitingEl = path === undefined ? undefined : this.groupHead(el, id, path)
+    const head = path === undefined ? undefined : this.groupHead(el, id, path)
     const rowsEl = el.createDiv({ cls: 'ai-chat__group-rows' })
     const heading = (text: string): HTMLElement => rowsEl.createDiv({ cls: 'ai-chat__age', text })
     let group: Group
@@ -381,7 +388,7 @@ export class ChatList {
       ]
       group = { id, el, activeEl, past, latest: 0 }
     } else {
-      group = { id, el, waitingEl, activeEl: rowsEl.createDiv(), past: [{ el: rowsEl.createDiv(), maxAge: Infinity }], latest: 0 }
+      group = { id, el, ...head, activeEl: rowsEl.createDiv(), past: [{ el: rowsEl.createDiv(), maxAge: Infinity }], latest: 0 }
     }
     this.groups.set(id, group)
     return group
@@ -392,8 +399,8 @@ export class ChatList {
     return !this.query && this.host.folded.has(path)
   }
 
-  /** The name of a goal or project, that folds its chats; returns the mark of one that waits, for while they are folded. */
-  private groupHead(el: HTMLElement, id: string, path: string): HTMLElement {
+  /** The name of a goal or project that folds its chats, and the actions beside it. */
+  private groupHead(el: HTMLElement, id: string, path: string): Pick<Group, 'waitingEl' | 'updateProjectMenu'> {
     const isGoal = parseKey(id).section === 'goals'
     const head = el.createDiv({ cls: 'ai-chat__group-head tree-item-self is-clickable', attr: { role: 'button', tabindex: '0' } })
     const mark = (): void => {
@@ -404,12 +411,18 @@ export class ChatList {
     createIconSpan(head, 'chevron-down').addClass('ai-chat__group-chevron')
     head.createSpan({ cls: 'ai-chat__group-name', text: `${isGoal ? '🎯' : '📁'} ${this.nameOf(id)}` })
     const waitingEl = head.createSpan({ cls: 'ai-chat__group-waiting' })
+    let updateProjectMenu: (() => void) | undefined
     if (!isGoal && this.host.projectMenu) {
-      const menu = this.host.projectMenu.forHeading(path, head)
-      iconButton(head, 'more-horizontal', t('bot.more', 'More'), (button) => {
-        const actions = menu()
+      const menu = this.host.projectMenu.forHeading(path, this.el, this.menuLifetime.signal)
+      const more = iconButton(head, 'more-horizontal', t('bot.more', 'More'), (button) => {
+        const actions = menu.open()
         if (actions) openMenuAt(actions, button)
-      }).setAttr('aria-haspopup', 'menu')
+      })
+      more.setAttr('aria-haspopup', 'menu')
+      updateProjectMenu = () => {
+        if (!menu.available()) more.remove()
+        else if (!more.parentElement) waitingEl.after(more)
+      }
     }
     iconButton(head, 'plus', t('aiChat.newChat', 'New chat'), (plus) => {
       if (isGoal) this.host.createForGoal(path, plus)
@@ -421,7 +434,7 @@ export class ChatList {
       mark()
     })
     mark()
-    return waitingEl
+    return { waitingEl, updateProjectMenu }
   }
 
   /** Pinned projects first, otherwise the latest conversation first. */

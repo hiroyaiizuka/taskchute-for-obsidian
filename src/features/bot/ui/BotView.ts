@@ -362,8 +362,11 @@ export class BotView extends ItemView {
   }
 
   private projectMenu(file: TFile, name: string, row: HTMLElement): Menu {
-    const path = file.path
-    const active = () => this.rowsEl.contains(row) && row.dataset.project === file.path
+    const path = row.dataset.project ?? file.path
+    const rows = this.rowsEl
+    const doc = rows.ownerDocument
+    const active = () => this.plugin.aiTaskLifecycleActive !== false && this.rowsEl === rows &&
+      rows.isConnected && rows.ownerDocument === doc && file.path === path
     const menu = projectMenu(this.plugin, file, (options) => this.showProject(path, options), active)
     menu.addItem((item) =>
       item
@@ -371,7 +374,8 @@ export class BotView extends ItemView {
         .setIcon('trash-2')
         .setWarning(true)
         .onClick(() => {
-          if (!active() || this.app.vault.getFileByPath(path) !== file) return
+          if (!active() || this.app.vault.getFileByPath(path) !== file ||
+              !listOpenProjects(this.app, this.plugin.pathManager).includes(file)) return
           void confirmAndDeleteProject(this.app, this.plugin.pathManager, file, name).then((deleted) => {
             if (!deleted) return
             syncPinnedProjectsOnDelete(this.plugin, file.path)
