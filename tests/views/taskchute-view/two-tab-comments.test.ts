@@ -127,6 +127,28 @@ describe('comments in two TaskChute tabs', () => {
     expect(b.shown()).toEqual(expected)
   })
 
+  test('a failed redraw cannot undo the merged file or block another tab', async () => {
+    const a = await tab('one')
+    await tab('')
+    const b = await tab('')
+    a.store.beginWriteBarrier()
+    a.send()
+    await jest.advanceTimersByTimeAsync(100)
+    const extra = { ...morning, id: 'extra', text: 'from disk' }
+    vault.write(file, JSON.stringify({ days: { [day]: { comments: [morning, extra] } } }))
+    const broken = views[1] as unknown as { commentsController: { renderDay(): void } }
+    const redraw = jest.spyOn(broken.commentsController, 'renderDay').mockImplementationOnce(() => {
+      throw new Error('redraw failed')
+    })
+    const save = jest.spyOn(plugin.dayStateService, 'saveDay')
+    await a.store.endWriteBarrier()
+    expect(redraw).toHaveBeenCalled()
+    const expected = ['Morning note', 'from disk', 'one']
+    expect(texts(saved())).toEqual(expected)
+    expect(b.shown()).toEqual(expected)
+    expect(save).not.toHaveBeenCalled()
+  })
+
   test('a single tab defers a post until the write barrier ends', async () => {
     const a = await tab('one')
     a.store.beginWriteBarrier()
