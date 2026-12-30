@@ -28,13 +28,12 @@ async function attach(page) {
   launch++
   const generation=launch
   const mark=(name,fields)=>log(name,{...fields,launch:generation})
-  const scripts = new Map()
   const session = await page.context().newCDPSession(page)
   const frame = f => {
     const {scriptId,lineNumber,columnNumber} = f.location || f
     return {
       fn:/^[\w.$:<> #\[\]-]{1,100}$/.test(f.functionName || '') ? f.functionName : '',
-      scriptId, url:origin(f.url) || scripts.get(scriptId) || '', line:lineNumber, column:columnNumber,
+      scriptId, url:origin(f.url), line:lineNumber, column:columnNumber,
     }
   }
   const stack = s => {
@@ -50,22 +49,33 @@ async function attach(page) {
     popup.on('close',()=>mark('closed'))
   })
   page.on('pageerror',e=>mark('pageerror',{target:e.message==='illegal access'}))
-  session.on('Debugger.scriptParsed',e=>scripts.set(e.scriptId,origin(e.url)))
   session.on('Runtime.exceptionThrown',({exceptionDetails:e})=>{
     mark('thrown',{target:isTarget(e.exception), site:frame(e), chain:stack(e.stackTrace)})
   })
-  session.on('Debugger.paused',e=>{
-    const paused=performance.now()
-    void session.send('Debugger.resume').then(
-      ()=>mark('resumed',{elapsedUs:Math.round((performance.now()-paused)*1000)}),
-      ()=>mark('resumeFailed'))
-    mark('paused',{target:isTarget(e.data), uncaught:e.data?.uncaught===true,
-      frames:e.callFrames.slice(0,24).map(frame), chain:stack(e.asyncStackTrace)})
-  })
+  // Passively collect the browser's ErrorEvent position and the dispatching
+  // stack. No Debugger domain, async stack tracking, pausing or cancellation.
   await session.send('Runtime.enable')
-  await session.send('Debugger.enable')
-  await session.send('Debugger.setAsyncCallStackDepth',{maxDepth:8})
-  await session.send('Debugger.setPauseOnExceptions',{state:'uncaught'})
+  session.on('Runtime.bindingCalled',({name,payload})=>{
+    if (name!=='tc306Site') return
+    const e=JSON.parse(payload)
+    mark('browserError',{target:e.target===true,site:frame(e.site),
+      thrown:e.thrown.map(frame), dispatch:e.dispatch.map(frame)})
+  })
+  await session.send('Runtime.addBinding',{name:'tc306Site'})
+  await page.evaluate(()=>{
+    const frames = value => typeof value!=='string' ? [] : value.split('\n').slice(1,17).flatMap(line=>{
+      const m=/^\s*at (?:(.*?) \()?((?:app:\/\/|plugin:|node:|electron\/|[^\s()]*\.js)[^\s()]*):(\d+):(\d+)\)?$/.exec(line)
+      return m ? [{functionName:m[1] || '',url:m[2],lineNumber:Number(m[3]),columnNumber:Number(m[4])}] : []
+    })
+    window.addEventListener('error',function tc306Error(e) {
+      if (!(e instanceof ErrorEvent)) return
+      window.tc306Site(JSON.stringify({
+        target:e.error==='illegal access' || /^(?:Uncaught )?(?:\w*Error: )?illegal access$/.test(e.message),
+        site:{url:e.filename,lineNumber:e.lineno,columnNumber:e.colno},
+        thrown:frames(e.error?.stack), dispatch:frames(new Error().stack),
+      }))
+    },true)
+  })
   mark('attached')
 }
 function outcome(session, assertions) {
