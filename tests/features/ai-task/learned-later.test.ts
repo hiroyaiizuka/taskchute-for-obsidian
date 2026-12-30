@@ -167,6 +167,25 @@ test.each([['at once', false], ['after Obsidian was closed', true]])('only the r
   expect(x.learned).toEqual(['User: one\n\nAI: first\n\nUser: three\n\nAI: third'])
 })
 
+test.each([['a chat', start], ['a task', startTask]] as const)('%s, closed by Obsidian in the middle of a reply with one that waits: each finished turn is learned once', async (_what, begin) => {
+  const x = world()
+  const w = x.open()
+  await begin(w)
+  if (begin === startTask) await reply(w, 'WHOLE')
+  else await turn(w, 'ONE', 'WHOLE')
+  await send(w, 'cut')
+  await send(w, 'waits')
+  await reply(w, 'half', false)
+  const next = await reopen(x, w)
+  expect(next.clients.at(-1)!.prompts).toEqual([])
+  await turn(next, 'waits', 'ANSWER')
+  await close(next)
+  await close(await reopen(x, next))
+  const all = x.learned.join('\n')
+  expect(all.match(/WHOLE|waits|ANSWER/gu)).toEqual(['WHOLE', 'waits', 'ANSWER'])
+  expect(all).not.toMatch(/cut|half/u)
+})
+
 test('a message that was put in while the AI answered is learned with the reply', async () => {
   const x = world()
   const w = x.open()

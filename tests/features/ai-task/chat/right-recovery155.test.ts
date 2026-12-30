@@ -144,45 +144,56 @@ async function setup(){
   return {start,finish,part,wire,methods,inbox,outputs,shared,ready(){stage=''}}
 }
 
-test.each(['interrupted','absent','new writing','closed','reloaded'])('select the original row after %s',async mode=>{
+test.each(['interrupted','absent','new writing'])('a chat that was stopped before its AI had anything, after Obsidian was opened again: %s',async mode=>{
   const x=await setup()
-  const closed=mode==='closed'||mode==='reloaded'
-  const id=await x.start(closed?'C':'B')
-  if(closed)await x.part()
-  else expect(x.methods.at(-1)).toBe('1:session/set_config_option')
+  await x.start('B')
+  expect(x.methods.at(-1)).toBe('1:session/set_config_option')
   await say('before')
-  if(closed){
-    await box('half')
-    await close(id)
-    if(mode==='reloaded')await again()
-  }else{
-    await stop()
-    await say('after')
-    if(mode!=='absent')w.sessions.get('right1')!.said.push({by:'agent',text:'Existing history'})
-    await again()
-    if(mode==='new writing')await box('keep this')
-  }
+  await stop()
+  await say('after')
+  if(mode!=='absent')w.sessions.get('right1')!.said.push({by:'agent',text:'Existing history'})
+  await again()
+  if(mode==='new writing')await box('keep this')
+  x.ready()
+  expect(w.manager!.chatRecoveries()).toEqual([])
+  expect(texts(el(),'.ai-chat__user-text')).toEqual(['first','before','after'])
+  expect(x.wire).toEqual([])
+  await click('Continue')
+  await x.finish()
+  const kept=['first','before','after',...(mode==='new writing'?['keep this']:[])].join('\n')
+  expect(pane().input?.value).toBe(kept)
+  expect(x.wire.map(r=>[r.session,r.text])).toEqual([['right1','Continue']])
+  expect(ACTIONS.send(w,pane())).toEqual({sent:true})
+  await wait()
+  await x.finish()
+  await again()
+  expect(x.wire.map(r=>[r.session,r.text])).toEqual([['right1','Continue'],['right1',kept]])
+  expect(pane().input?.value).toBe('')
+  expect(w.manager!.chatRecoveries()).toEqual([])
+})
+
+test.each(['closed','reloaded'])('select the original row after %s',async mode=>{
+  const x=await setup()
+  const id=await x.start('C')
+  await x.part()
+  await say('before')
+  await box('half')
+  await close(id)
+  if(mode==='reloaded')await again()
   x.ready()
   const m=w.manager!
   const copy=m.chatRecovery(id)!
-  expect(copy.rows.map(r=>r.text)).toEqual(closed?['first','before']:['first','before','after'])
+  expect(copy.rows.map(r=>r.text)).toEqual(['first','before'])
   expect(held()).toEqual([])
   expect(await open(id)).toBe(1)
   const sent=()=>x.wire.map(r=>[r.session,r.text,r.image])
-  const previous=closed?[['right1','first',false]]:[]
+  const previous=[['right1','first',false]]
   expect(sent()).toEqual(previous)
-  if(mode==='absent'||mode==='new writing'){
-    expect(held()).toEqual([])
-    if(mode==='new writing')expect(pane().input?.value).toBe('keep this')
-    expect(m.chatRecovery(id)).toEqual(copy)
-    return
-  }
-  expect(held()).toEqual(closed?[['first','Delivery unconfirmed'],['before','Not sent']]:
-    [['first','Not sent'],['before','Not sent'],['after','Not sent']])
+  expect(held()).toEqual([['first','Delivery unconfirmed'],['before','Not sent']])
   await click('Resume conversation')
   expect(sent()).toEqual(previous)
   expect(await open(id)).toBe(1)
-  const chosen=closed?'before':'after'
+  const chosen='before'
   await choose(chosen)
   expect(sent()).toEqual([...previous,['right1',chosen,false]])
   await x.finish()

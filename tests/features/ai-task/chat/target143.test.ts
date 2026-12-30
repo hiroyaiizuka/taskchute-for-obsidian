@@ -48,7 +48,7 @@ function endpoint() {
   return { prompts, inbox, handle, receive, input }
 }
 
-async function stopped(leave = false, project?: string) {
+async function stopped(leave: boolean | 'copied' = false, project?: string) {
   const device = new Device()
   device.mode = 'chat'
   const { manager, deps } = device.openWindow()
@@ -74,12 +74,14 @@ async function stopped(leave = false, project?: string) {
     chat.send({text, attachments: []})
     await tick()
   }
+  // An earlier version made a copy of a chat of no task when Obsidian was closed.
+  if (leave === 'copied') expect(manager.prepareChatClose(manager['ownerOf'](manager['runs'].get(id)!), undefined, 'closed')).toBe('saved')
   if (leave) manager.prepareForRendererReload()
   else manager.stopRun(id)
   await tick()
   const item = manager.chatRecovery(id)!
-  const row = item.rows.find(r => r.text === 'Original')!
-  expect(row).toBeDefined()
+  const row = item?.rows.find(r => r.text === 'Original') as (typeof item)['rows'][number]
+  if (leave !== true) expect(row).toBeDefined()
   const resume = async (cwd = '/vault') => {
     peer = endpoint()
     const record = await manager.resumeAgentSession({host, name: '', sessionId: sid, cwd})
@@ -155,7 +157,14 @@ test('history or selection changing after display cannot authorize a reservation
 
 test('renderer reload keeps the actual interrupted run and its project bound to the original folder', async () => {
   for (const project of [undefined, 'P.md']) {
-    const x = await stopped(true, project)
+    const plain = await stopped(true, project)
+    const own = new AiTaskManager({...plain.deps, chatThreads: new ChatThreadStore(plain.storage),
+      sessionState: new AiRunSessionStateStore(plain.storage)})
+    expect(own.getRun(plain.id)).toMatchObject({id: plain.id, status: 'interrupted', cwd: '/vault', sessionId: sid})
+    expect(own.chatRecoveries()).toEqual([])
+    expect(own.getConversation(plain.id)!.items.flatMap(i => i.kind === 'user' ? [i.text] : [])).toEqual(['History', 'Original', 'Other'])
+    own.dispose()
+    const x = await stopped('copied', project)
     const next = new AiTaskManager({...x.deps, chatThreads: new ChatThreadStore(x.storage),
       sessionState: new AiRunSessionStateStore(x.storage)})
     expect(next.getRun(x.id)).toMatchObject({id: x.id, status: 'interrupted', cwd: '/vault', sessionId: sid})

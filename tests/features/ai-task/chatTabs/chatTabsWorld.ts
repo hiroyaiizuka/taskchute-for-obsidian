@@ -420,7 +420,7 @@ export class World {
           checkSetup: () => Promise.resolve(READY),
           noteUri: (path) => `file://${VAULT}/${path}`,
           readNote: () => Promise.resolve(''),
-          noticeText: () => '',
+          noticeText: (notice) => (typeof notice === 'string' ? notice : ''),
           ...options,
           createClient: (client) => {
             const process = new AgentProcess(this, options.host, client)

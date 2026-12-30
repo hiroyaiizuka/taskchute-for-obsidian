@@ -2262,11 +2262,7 @@ export class ChatView extends ItemView {
                 return
               }
             }
-            tab.unsaved = undefined
-            this.dropTab(tab)
-            this.closed.delete(tab)
-            this.forgetDraft(tab)
-            this.list?.render()
+            this.dropSaved(tab)
           } else {
             save.disabled = false
             new Notice(t('aiChat.unsent.notSaved', 'Not saved. Copy your text before leaving this pane.'))
@@ -2633,6 +2629,15 @@ export class ChatView extends ItemView {
     return 'unavailable'
   }
 
+  /** The list leads back to what was in it. */
+  private dropSaved(tab: PaneChat): void {
+    tab.unsaved = undefined
+    this.dropTab(tab)
+    this.closed.delete(tab)
+    this.forgetDraft(tab)
+    this.list?.render()
+  }
+
   /** × of a chat, in the list or on `pressed`, its tab: its AI ends, and its timer with it. */
   private async closeChat(title: string, runId = '', pressed?: PaneChat): Promise<void> {
     const tab = pressed ?? this.chatTabOf(runId)
@@ -2683,6 +2688,13 @@ export class ChatView extends ItemView {
         tab.unsaved.unissued = pendingStart?.draft
         tab.unsaved.retry = { port, chat: held, owner: { runId: tab.runId, tabId: tab.id, surface: 'right', host: tab.host, project,
           taskPath: (record ?? tab.record)?.taskPath || undefined, taskId: (record ?? tab.record)?.taskId, sessionId: held.sessionId } }
+        if (this.saveCopy(port, tab.unsaved.retry.owner, tab.unsaved, held) === 'saved') {
+          if (rows.some(({ unknown }) => !unknown)) notifyNotSent(tab)
+          if (tab.unsaved.images) new Notice(t('aiChat.unsent.imagesLost', 'Images were not saved. Attach them again before sending.'))
+          if (!pressed) this.showList()
+          this.dropSaved(tab)
+          return
+        }
       }
       if (tab === this.chatTab) this.showCopy(tab)
       else new Notice(t('aiChat.unsent.notSavedHere', 'Not saved. Return to the original tab.'))

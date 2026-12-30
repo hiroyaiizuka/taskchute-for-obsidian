@@ -124,7 +124,7 @@ test('the text goes along with the chat, whichever run it goes on with, and is i
   expect(sent()).toEqual(['one', 'two'])
 })
 
-test('the text does not hang on the copy of what was not sent', async () => {
+test('the text is kept beside what was not sent, which no copy is made of', async () => {
   await act('new')
   await write('first')
   await act('send')
@@ -132,13 +132,24 @@ test('the text does not hang on the copy of what was not sent', async () => {
   await act('send')
   await write('half')
   w.manager!.prepareForRendererReload()
-  expect(disk().get(COPIES)).toBeDefined()
+  expect(disk().get(COPIES)).toBeUndefined()
   expect(drafts()).toEqual(['half'])
-  disk().delete(COPIES)
   await again()
   expect(drafts()).toEqual(['half'])
   await press(pane().tabs[0].button)
   expect(pane().input?.value).toBe('half')
+  const said = () => Array.from(pane().el.querySelectorAll('.ai-chat__user-text'), ({ textContent }) => textContent)
+  expect(said()).toEqual(['first', 'waits'])
+  expect(sent()).toEqual(['first'])
+  await press(Array.from(pane().el.querySelectorAll('button')).find(({ textContent }) => textContent === 'Continue'))
+  await act('reply')
+  expect(sent()).toEqual(['first', 'Continue'])
+  expect(pane().input?.value).toBe('waits\nhalf')
+  await act('send')
+  await act('reply')
+  await again()
+  expect(sent()).toEqual(['first', 'Continue', 'waits\nhalf'])
+  expect(drafts()).toEqual([])
 })
 
 test('a box that was left can neither write nor clear', async () => {

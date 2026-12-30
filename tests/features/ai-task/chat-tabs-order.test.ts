@@ -49,9 +49,9 @@ const KEPT: readonly (readonly Step[])[] = [
   ['row:b', 'row:a', 'write', '~send', 'x:1', 'yes', 'disk', 'row:a', 'send', 'reply'],
   ['new', 'write', 'send', 'agent ends', 'write', 'row:a', 'tab:0', 'card:go on', 'reply', 'send'],
   ['new', 'write', 'send', 'agent ends', 'card:list'],
-  // The tab goes on with the chat; the row leads to what may not have arrived.
-  ['new', 'write', 'send', 'reload', 'write', 'send', 'reply'],
-  ['new', 'write', 'send', 'reload', 'row:live', 'resume'],
+  ['new', 'write', 'send', 'reload', 'row:live', 'write', 'send', 'reply'],
+  // The row leads to what may not have arrived.
+  ['new', 'write', 'send', 'x:0', 'yes', 'row:live', 'resume'],
   ['term', 'sleep', 'wait', 'x:0', 'no', 'x:0', 'yes'],
   ['term', 'sleep', 'close', 'open', 'tab:0', 'wait', 'x:0', 'yes'],
   ['term', 'term', 'key', 'reload', 'tab:1', 'key', 'close', 'open', 'tab:1', 'key', 'x:0'],

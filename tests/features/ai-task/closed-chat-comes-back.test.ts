@@ -560,7 +560,7 @@ describe('what could not be kept when the chat was closed', () => {
     expect(sent()).toEqual(before)
   })
 
-  test.each(Object.keys(chats).filter((chat) => !chats[chat].ofBot))('%s that was stopped before, with more written after it: the same copy gets that too', async (chat) => {
+  test.each(Object.keys(chats).filter((chat) => !chats[chat].ofBot))('%s that was stopped before, with more written after it: × keeps that in the same copy too', async (chat) => {
     await start(chat)
     await say('sent')
     await say('waits')
@@ -569,9 +569,7 @@ describe('what could not be kept when the chat was closed', () => {
     await type('half')
     const before = sent()
     await close()
-    expect(isUnsaved()).toBe(true)
-    expect(copies()).toHaveLength(1)
-    await press(button('Retry saving'), 'Retry saving')
+    expect(isUnsaved()).toBe(false)
     expect(copies()).toHaveLength(1)
     expect(copiesKept()).toBe(1)
     await open()
@@ -645,16 +643,39 @@ describe('what could not be kept when the chat was closed', () => {
     await Promise.resolve()
     await close()
     Object.assign(w.pane!.view['host'], { resumeTask })
-    expect(isUnsaved()).toBe(true)
-    expect(waiting()).toEqual(['Not sent: waits', 'Not sent: more'])
-    await press(button('Retry saving'), 'Retry saving')
+    expect(isUnsaved()).toBe(false)
     await open()
     expect(seen()).toEqual({ rows, written: 'more' })
     expect(sent()).not.toContain('more')
   })
+
+  test('a message that was to go on with the chat, and the start comes through after the tab was closed: it is in the copy alone, and is not sent', async () => {
+    await start('a past chat of a task')
+    await say('sent')
+    await say('waits')
+    w.manager!.stopRun(live()!.id)
+    await w.pass(500)
+    await type('more')
+    const before = sent()
+    const { resumeTask } = w.pane!.view['host'] as unknown as { resumeTask(chat: unknown): Promise<string> }
+    let go = () => undefined as void
+    const later = new Promise<void>((resolve) => { go = resolve })
+    Object.assign(w.pane!.view['host'], { resumeTask: async (chat: unknown) => { await later; return resumeTask(chat) } })
+    ACTIONS.send(w, w.pane!)
+    await Promise.resolve()
+    await close()
+    expect(isUnsaved()).toBe(false)
+    go()
+    await w.pass(60_000)
+    expect(live()).toBeUndefined()
+    expect(copies()).toHaveLength(1)
+    await open()
+    expect(seen()).toEqual({ rows, written: 'more' })
+    expect(sent()).toEqual(before)
+  })
 })
 
-describe.each(['a new chat of a task', 'a past chat of a task', 'a past chat of a project'])('Obsidian ends while %s has a message that waits', (chat) => {
+describe.each(['a new chat', 'a new chat of a task', 'a past chat of a task', 'a past chat of a project'])('Obsidian ends while %s has a message that waits', (chat) => {
   const CONFIRM = 'Delivery unconfirmed. Resending may create a duplicate.'
   const ends: Record<string, () => void> = {
     'it is reloaded': () => undefined,
@@ -786,21 +807,261 @@ describe.each(['a new chat of a task', 'a past chat of a task', 'a past chat of 
   })
 })
 
-test('Obsidian is closed while a new chat of no task has a message that waits: a row leads back to it', async () => {
+describe.each(['a new chat', 'a new chat of a task', 'a past chat of a project', 'a past chat of a task'])('Obsidian is closed in the middle of a reply of %s', (chat) => {
+  const CONFIRM = 'Delivery unconfirmed. Resending may create a duplicate.'
+  const chatText = () => w.pane!.find('.ai-chat__chat')?.textContent ?? ''
+  const count = (text: string) => sent().flatMap((each) => each.split('\n')).filter((each) => each === text).length
+  const cutOff = () => all('[data-run]')[0]?.querySelector<HTMLElement>('.ai-chat__row-self')
+  /** `zero` is answered, `one` half; what else is said waits. */
+  async function half(...more: string[]): Promise<string[]> {
+    await start(chat)
+    await say('zero')
+    await answer()
+    for (const text of ['one', ...more]) await say(text)
+    w.processes[w.processes.length - 1].say('Half')
+    await w.pass(500)
+    return sent()
+  }
+  const ends: Record<string, () => Promise<void>> = {
+    'closed': async () => { w.manager!.dispose(); await restart() },
+    'reloaded': restart,
+    'closed and opened with the pane away': async () => {
+      while (w.panes.length) w.closePane()
+      w.reload(false)
+      share()
+      await w.pass(500)
+      await openRight()
+      if (!chatText().includes('one')) await press(cutOff(), 'the row of the run')
+    },
+  }
+
+  test.each(Object.keys(ends))('%s: its tab has all that was said, and it goes on with Continue', async (end) => {
+    const before = await half('waits')
+    await ends[end]()
+    for (const text of ['zero', 'Reply 1', 'one', 'Half', 'waits', 'Not sent']) expect(chatText()).toContain(text)
+    expect(copies()).toEqual([])
+    await w.pass(60_000)
+    expect(sent()).toEqual(before)
+    await press(button('Continue'), 'Continue')
+    expect(seen()).toEqual({ rows: [], written: 'waits' })
+    await answer()
+    ACTIONS.send(w, w.pane!)
+    await w.pass(500)
+    await answer()
+    await w.pass(60_000)
+    expect(sent()).toEqual([...before, 'Continue', 'waits'])
+    expect(seen()).toEqual({ rows: [], written: '' })
+    await restart()
+    expect(JSON.stringify(w['storage'].get('taskchute-plus.ai-chat-recovery.v1') ?? '')).not.toContain('waits')
+    expect(count('waits')).toBe(1)
+  })
+
+  test('more was being written: Continue puts what waited before it', async () => {
+    const before = await half('waits', 'later')
+    await type('half')
+    await restart()
+    expect(w.pane!.input!.value).toBe('half')
+    await press(button('Continue'), 'Continue')
+    expect(w.pane!.input!.value).toBe('waits\nlater\nhalf')
+    await answer()
+    ACTIONS.send(w, w.pane!)
+    await w.pass(500)
+    await answer()
+    await restart()
+    expect(sent()).toEqual([...before, 'Continue', 'waits\nlater\nhalf'])
+    expect(seen()).toEqual({ rows: [], written: '' })
+  })
+
+  test('its AI ends and Obsidian is not started again: what waited goes out by itself after Continue, one after the other', async () => {
+    const before = await half('waits', 'later')
+    w.processes[w.processes.length - 1].die()
+    await w.pass(60_000)
+    expect(sent()).toEqual(before)
+    await press(button('Continue'), 'Continue')
+    for (let i = 0; i < 4; i += 1) await answer()
+    expect(sent()).toEqual([...before, 'Continue', 'waits', 'later'])
+    expect(seen()).toEqual({ rows: ['Delivery unconfirmed: one'], written: '' })
+  })
+
+  test('nothing waits: what was said and Continue are there', async () => {
+    const before = await half()
+    await restart()
+    for (const text of ['zero', 'Reply 1', 'one', 'Half']) expect(chatText()).toContain(text)
+    await press(button('Continue'), 'Continue')
+    await answer()
+    expect(sent()).toEqual([...before, 'Continue'])
+    expect(seen()).toEqual({ rows: [], written: '' })
+  })
+
+  test('■ of the chat was pressed before: nothing goes out until it is chosen', async () => {
+    await half('waits')
+    w.manager!.getConversation(live()!.id)!.stopReply()
+    await w.pass(500)
+    const before = sent()
+    await restart()
+    for (const text of ['zero', 'Reply 1', 'one', 'waits', 'Not sent', CONFIRM]) expect(chatText()).toContain(text)
+    await w.pass(60_000)
+    expect(sent()).toEqual(before)
+    await press(button('Continue'), 'Continue')
+    await answer()
+    await w.pass(60_000)
+    expect(sent()).toEqual([...before, 'Continue'])
+    expect(w.pane!.input!.value).toBe('waits')
+  })
+
+  test('two panes: the words can be sent from one of them only', async () => {
+    const before = await half('waits')
+    await restart()
+    w.openPane()
+    Object.assign(w.pane!.view['host'], w.panes[0].view['host'])
+    await w.pass(500)
+    const swap = () => void w.panes.push(w.panes.shift()!)
+    if (!button('Continue')) await press(cutOff(), 'the row of the run')
+    const second = button('Continue')
+    swap()
+    button('Continue')?.click()
+    second?.click()
+    await w.pass(500)
+    await answer()
+    for (let i = 0; i < 4; i += 1) {
+      if (w.pane!.input && !w.pane!.input.readOnly && w.pane!.input.value) {
+        ACTIONS.send(w, w.pane!)
+        await w.pass(500)
+        await answer()
+      }
+      swap()
+    }
+    expect(sent().filter((text) => text !== 'Continue')).toEqual([...before, 'waits'])
+  })
+})
+
+test('a copy that an earlier version made of a new chat when Obsidian was closed is there once, and goes out once', async () => {
   await start('a new chat')
   await say('sent')
   await say('waits')
+  const manager = w.manager!
+  const run = manager['runs'].get(live()!.id)!
+  expect(manager.prepareChatClose(manager['ownerOf'](run), undefined, 'closed')).toBe('saved')
   const before = sent()
-  w.manager!.dispose()
   await restart()
   expect(copies()).toHaveLength(1)
-  await press(copies()[0].querySelector<HTMLElement>('.ai-chat__row-self'), 'the row')
+  expect(all('.ai-chat__user-text').map(({ textContent }) => textContent)).not.toContain('waits')
+  await openRow()
   expect(waiting()).toEqual(['Delivery unconfirmed: sent', 'Not sent: waits'])
-  await w.pass(60_000)
-  expect(sent()).toEqual(before)
-  // They are in that copy alone, not also in the record of the run that was cut off.
-  const stored = w['storage'].get('taskchute-plus.ai-run-session-state.v1')
-  expect(JSON.stringify(stored)).not.toMatch(/"text":"(sent|waits)"/)
+  await press(button('Resume conversation'), 'Resume conversation')
+  await openRow()
+  await press(button('Send now'), 'Send now')
+  await answer()
+  await restart()
+  expect(sent()).toEqual([...before, 'waits'])
+  expect(JSON.stringify(w['storage'].get('taskchute-plus.ai-chat-recovery.v1') ?? '')).not.toContain('waits')
+})
+
+describe.each(['a new chat', 'a new chat of a task', 'a past chat of a project', 'a past chat of a task'])('■ of %s and then ■ of its task', (chat) => {
+  const KEPT = 'taskchute-plus.ai-chat-recovery.v1'
+  async function stopped(...texts: string[]): Promise<string[]> {
+    await start(chat)
+    for (const text of texts) await say(text)
+    w.manager!.getConversation(live()!.id)!.stopReply()
+    await w.pass(500)
+    w.manager!.stopRun(live()!.id)
+    await w.pass(500)
+    return sent()
+  }
+  const cases: [string[], string[], string][] = [
+    [['sent'], ['Delivery unconfirmed: sent'], ''],
+    [['sent', 'waits'], ['Delivery unconfirmed: sent', 'Not sent: waits'], ''],
+    [['sent', 'waits'], ['Delivery unconfirmed: sent', 'Not sent: waits'], 'half'],
+  ]
+
+  test.each(cases)('× closes it (%j): a row leads back to the words', async (texts, rows, written) => {
+    const before = await stopped(...texts)
+    if (written) await type(written)
+    const { shown } = w.pane!
+    await close()
+    expect(w.pane!.tabs.map(({ id }) => id)).not.toContain(shown)
+    expect(w.pane!.el.textContent).not.toContain('Not saved')
+    for (const open of [() => Promise.resolve(), restart]) {
+      await open()
+      expect(copies()).toHaveLength(1)
+      await openRow()
+      expect(seen()).toEqual({ rows, written })
+    }
+    expect(sent()).toEqual(before)
+  })
+
+  test('this device cannot be written to: × says so, and Retry saving closes it later', async () => {
+    const before = await stopped('sent', 'waits')
+    await type('half')
+    const storage = w['storage']
+    const set = storage.set.bind(storage)
+    let isFull = true
+    storage.set = (key, value) => {
+      if (isFull && key === KEPT) throw new Error('Not now')
+      return set(key, value)
+    }
+    await close()
+    expect(w.pane!.find('.ai-chat__bottom')?.textContent).toContain('Not saved')
+    expect(waiting()).toEqual(['Delivery unconfirmed: sent', 'Not sent: waits'])
+    isFull = false
+    await press(button('Retry saving'), 'Retry saving')
+    expect(copies()).toHaveLength(1)
+    await openRow()
+    expect(seen()).toEqual({ rows: ['Delivery unconfirmed: sent', 'Not sent: waits'], written: 'half' })
+    expect(sent()).toEqual(before)
+  })
+
+  test.each(['Edit', 'Remove'])('%s and then ×: the message is not in the copy, and goes out only when it is sent', async (name) => {
+    const before = await stopped('sent', 'waits')
+    await pressOn('waits', name)
+    await close()
+    expect(w.pane!.el.textContent).not.toContain('Not saved')
+    expect(copies()).toHaveLength(1)
+    await openRow()
+    expect(seen()).toEqual({ rows: ['Delivery unconfirmed: sent'], written: name === 'Edit' ? 'waits' : '' })
+    await restart()
+    expect(sent()).toEqual(before)
+    const kept = JSON.stringify(w['storage'].get(KEPT))
+    expect(kept.split('waits')).toHaveLength(name === 'Edit' ? 2 : 1)
+  })
+
+  test.each([['before', true], ['after', false]])('two panes, the other opened %s it was stopped, × in one: what waits goes out once', async (_when, isBefore) => {
+    const other = async () => {
+      w.openPane()
+      Object.assign(w.pane!.view['host'], w.panes[0].view['host'])
+      if (isBefore) w.pane!.view.openRun(live()!.id)
+      await w.pass(500)
+      swap()
+    }
+    const swap = () => void w.panes.push(w.panes.shift()!)
+    const send = () => button('Send now', all('.ai-chat__queued').find((each) => each.textContent?.includes('waits')))
+    await start(chat)
+    await say('sent')
+    await say('waits')
+    if (isBefore) await other()
+    w.manager!.getConversation(live()!.id)!.stopReply()
+    await w.pass(500)
+    w.manager!.stopRun(live()!.id)
+    await w.pass(500)
+    if (!isBefore) await other()
+    const before = sent()
+    await close()
+    expect(copies()).toHaveLength(1)
+    await openRow()
+    await press(button('Resume conversation'), 'Resume conversation')
+    await openRow()
+    await press(send(), 'Send now')
+    await answer()
+    expect(sent()).toEqual([...before, 'waits'])
+    for (let i = 0; i < 2; i += 1) {
+      swap()
+      expect(waiting()).not.toContain('Not sent: waits')
+      send()?.click()
+      await w.pass(500)
+      await answer()
+    }
+    expect(sent()).toEqual([...before, 'waits'])
+  })
 })
 
 describe.each(['a new chat of a task', 'a past chat of a task'])('Obsidian is started again after %s was closed', (chat) => {
@@ -1452,6 +1713,103 @@ describe('what is attached to a message that waits', () => {
     await answer()
     await openRow()
     expect(waiting()).toEqual(['Delivery unconfirmed: sent'])
+  })
+
+  const LOST = 'Images were not saved. Attach them again before sending.'
+  const told = () => jest.mocked(Notice).mock.calls.filter(([text]) => text === LOST).length
+  const boxOf = () => w.pane!.view['screen']!.composer.draft
+  test.each(some.flatMap((chat) => [[chat, false], [chat, true]] as const))('%s: of a message with a picture the words and the note are in the box again, and it says that the picture is not (Obsidian again: %s)', async (chat, isAgain) => {
+    await start(chat)
+    await say('sent')
+    await put('Look', picture, plan)
+    await put('', picture)
+    await say('plain')
+    const id = session()
+    await close()
+    expect(w.pane!.el.textContent).not.toContain('Not saved')
+    if (isAgain) await restart()
+    jest.mocked(Notice).mockClear()
+    await pastRow('past-bot')
+    expect(told()).toBe(0)
+    await pastRow(id)
+    expect(w.pane!.input!.value).toBe('Look\nplain')
+    expect(boxOf().attachments.map(({ kind }) => kind)).toEqual(['note'])
+    expect(told()).toBe(1)
+    const before = sent()
+    ACTIONS.send(w, w.pane!)
+    await w.pass(1000)
+    await answer()
+    expect(sent()).toEqual([...before, 'Look\nplain'])
+    // The picture alone stays where it was: there are no words to go to the box.
+    await openRow()
+    expect(waiting()).toEqual(['Delivery unconfirmed: sent', 'Not sent: '])
+    await restart()
+    expect(JSON.stringify(w['storage'].get('taskchute-plus.ai-chat-recovery.v1'))).not.toContain('Look')
+    expect(sent()).toEqual([...before, 'Look\nplain'])
+  })
+
+  test.each(some)('%s: Obsidian is closed while a message with a picture waits: the words are there once', async (chat) => {
+    await start(chat)
+    await say('sent')
+    await put('Look', picture)
+    const before = sent()
+    // Twice: what is known of the picture is written again too.
+    await restart()
+    await restart()
+    jest.mocked(Notice).mockClear()
+    expect(w.pane!.find('.ai-chat__chat')?.textContent?.split('Look')).toHaveLength(2)
+    await press(button('Continue'), 'Continue')
+    expect(w.pane!.input!.value).toBe('Look')
+    expect(told()).toBe(1)
+    await answer()
+    ACTIONS.send(w, w.pane!)
+    await w.pass(1000)
+    await answer()
+    await restart()
+    expect(sent()).toEqual([...before, 'Continue', 'Look'])
+    expect(JSON.stringify(w['storage'].get('taskchute-plus.ai-chat-recovery.v1') ?? '')).not.toContain('Look')
+  })
+
+  describe.each(some)('the AI of %s takes no pictures', (chat) => {
+    const agent = () => w.processes[w.processes.length - 1]
+    const rowOf = (text: string) => all('.ai-chat__queued').find((each) => each.textContent?.includes(text))
+    const notices = () => all('.ai-chat__notice').map(({ textContent }) => textContent)
+    async function wait(): Promise<void> {
+      await start(chat)
+      await say('sent')
+      agent().promptCapabilities = { image: false, embeddedContext: true }
+      await put('Look', picture)
+    }
+    const expectWentWithout = (blocks: unknown) => {
+      expect(blocks).toEqual([{ type: 'text', text: 'Look' }])
+      expect(notices().filter((text) => text === 'noImages')).toHaveLength(1)
+      expect(rowOf('Look')).toBeUndefined()
+    }
+
+    test('Send now after ■: it goes without the picture, once, and the chat says so', async () => {
+      await wait()
+      w.manager!.getConversation(live()!.id)!.stopReply()
+      await w.pass(500)
+      await press(button('Send now', rowOf('Look')), 'Send now')
+      await answer()
+      expectWentWithout(agent().prompts.at(-1))
+      expect(sent().filter((text) => text === 'Look')).toHaveLength(1)
+    })
+
+    test('Send now while it answers: the same', async () => {
+      await wait()
+      Object.assign(agent(), { steering: () => Promise.resolve(true) })
+      w.manager!.getConversation(live()!.id)!['changed']()
+      await w.pass(500)
+      await press(button('Send now', rowOf('Look')), 'Send now')
+      expectWentWithout(agent().steered.at(-1))
+    })
+
+    test('it goes by itself: the same', async () => {
+      await wait()
+      await answer()
+      expectWentWithout(agent().prompts.at(-1))
+    })
   })
 
   test.each(some)('%s is stopped with ■ of the task: Edit takes the note with its message, Remove the picture, and neither is kept', async (chat) => {

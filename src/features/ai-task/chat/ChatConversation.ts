@@ -73,6 +73,8 @@ export type ChatModelSelection = Pick<ChatLaunchSettings, 'model' | 'thought_lev
 export interface ChatDraft {
   text: string
   attachments: readonly ChatAttachment[]
+  /** They were not saved. */
+  hadImages?: boolean
 }
 
 export interface QueuedDraft extends ChatDraft {
@@ -121,7 +123,7 @@ type Resend = { cancel: () => void; warning?: string; confirmDuplicate?: () => P
 export function joinDrafts(drafts: readonly (ChatDraft | null | undefined)[]): ChatDraft | undefined {
   const text = drafts.map((draft) => draft?.text).filter(Boolean).join('\n')
   const attachments = drafts.flatMap((draft) => draft?.attachments ?? [])
-  return text || attachments.length > 0 ? { text, attachments } : undefined
+  return text || attachments.length > 0 ? { text, attachments, hadImages: drafts.some((draft) => draft?.hadImages) || undefined } : undefined
 }
 
 /** What the conversation is doing. */
@@ -785,7 +787,6 @@ export class ChatConversation {
     if (!this.entry(draft)) this.accept(draft, (draft as Tracked)[messageKey])
     const entry = this.entry(draft)
     if (!entry || entry.view.evidence === 'unknown' || entry.view.evidence === 'received') return
-    if (entry.view.images && !client.promptCapabilities.image) return
     if (this.phase_.kind === 'idle' && draft.isHeld) {
       if (this.modeUnconfirmed || this.changingMode || this.changingModel || this.recoveryModel !== undefined) return
       this.record(draft, { attempt: entry.view.attempt + 1, handed: false, evidence: 'queued', intent: 'active' })

@@ -303,10 +303,10 @@ function normalizeTurns(value: unknown): AiRunTurns | undefined {
 
 /** Its images are too big to be kept here. */
 function normalizeUndelivered(value: unknown): ChatDraft | undefined {
-  const { text, attachments } = (value ?? {}) as Partial<ChatDraft>
+  const { text, attachments, hadImages } = (value ?? {}) as Partial<ChatDraft>
   const listed: ChatDraft['attachments'] = Array.isArray(attachments) ? attachments : []
   const notes = listed.filter((each) => each?.kind === 'note' && typeof each.path === 'string' && typeof each.name === 'string')
-  return typeof text === 'string' && (text || notes.length > 0) ? { text, attachments: notes } : undefined
+  return typeof text === 'string' && (text || notes.length > 0) ? { text, attachments: notes, hadImages: hadImages === true || listed.some((each) => each?.kind === 'image') || undefined } : undefined
 }
 
 function normalizeRecord(value: unknown): AiRunRecord | null {

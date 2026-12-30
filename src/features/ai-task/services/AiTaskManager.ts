@@ -2585,13 +2585,11 @@ export class AiTaskManager {
     return this.deps.sessionState?.matchesThread?.(owner) === true
   }
 
-  private capture(run: InternalRun, intent: 'stopped' | 'closed'): void {
+  private capture(run: InternalRun): void {
     // The tab of a chat gone on with keeps what waits. What only may have arrived is not a reason to keep that tab.
     const onlyUncertain = !!run.chat?.queue.length && run.chat.queue.every(draft => draft.deliveryWarning)
     if (!run.chat || (run.resumedChat && !onlyUncertain) || run.exited || this.closedRuns.has(run.record.id) || this.pendingClose.has(run.record.id)) return
-    // The record of a task's run leads back to its chat once Obsidian was started again: its words stay there.
-    if (intent === 'closed' && this.ownerAtClose(run).taskPath) return
-    this.prepareChatClose(this.ownerOf(run), undefined, intent)
+    this.prepareChatClose(this.ownerOf(run), undefined, 'stopped')
   }
 
   /** Only the tab of a past chat that was stopped keeps what waits, and it goes with Obsidian. */
@@ -2912,13 +2910,14 @@ export class AiTaskManager {
     const copy = this.currentRows()?.find(({ owner }) => owner.runId === thread.id)
     // A copy that cannot be checked is for reading only.
     if (!copy?.place) return
-    const goes = new Set(copy.rows.filter(row => row.evidence !== 'unknown' && row.intent !== 'unverified' && row.hasImage === false &&
+    const goes = new Set(copy.rows.filter(row => row.evidence !== 'unknown' && row.intent !== 'unverified' && row.hasImage !== undefined &&
+      (!row.hasImage || row.text || row.notes?.length) &&
       (!copy.owner.taskPath || row.taskPrompt === false) && store.canOfferRetry?.(copy.owner, row) === true))
     const draft = copy.draftHadAttachments === false ? copy.draft : undefined
     const text = [...[...goes].map(row => row.text), draft ?? ''].filter(Boolean).join('\n')
     const attachments = [...goes].flatMap(row => row.notes ?? [])
     if (!text && !attachments.length) return
-    return { text, attachments, remove: () => {
+    return { text, attachments, hadImages: [...goes].some(row => row.hasImage), remove: () => {
       const revision = copy.revision + 1
       const rows = copy.rows.filter(row => !goes.has(row))
       const { draft: left, draftHadAttachments, ...rest } = copy
@@ -3885,7 +3884,7 @@ export class AiTaskManager {
     const internal = this.runs.get(runId)
     if (!internal || internal.exited || !internal.handle) return
     if (!ACTIVE_STATUSES.has(internal.record.status)) return
-    this.capture(internal, 'stopped')
+    this.capture(internal)
     if (internal.resumedChat) this.stoppedPast.add(internal)
     internal.chat?.stopRequest()
     internal.record.status = 'stopping'
@@ -4522,8 +4521,8 @@ export class AiTaskManager {
     this.cancelChoice?.()
     for (const run of this.runs.values()) {
       const { chat, record } = run
-      this.capture(run, 'closed')
       chat?.end()
+      // The record of the run leads back to its chat once Obsidian was started again: its words stay there.
       if (chat && !this.closedRuns.has(record.id)) this.keepQueued(chat, record)
     }
   }
@@ -4544,7 +4543,6 @@ export class AiTaskManager {
   /** Stop every active run. Idempotent; see disposeAndWait for app quit. */
   dispose(): void {
     this.captureStopped()
-    for (const run of this.runs.values()) this.capture(run, 'closed')
     for (const conversation of [...this.asking]) conversation.end()
     if (this.disposed) return
     for (const { chat, record } of this.runs.values()) if (chat && !this.closedRuns.has(record.id)) this.keepQueued(chat, record)

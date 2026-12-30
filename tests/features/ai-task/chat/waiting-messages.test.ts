@@ -289,7 +289,7 @@ describe('after ■, the messages that waited', () => {
     const both = ['waits 1', 'waits 2']
     test.each<[keyof typeof MOMENTS, keyof typeof ACTS, ReturnType<typeof now> & { box: string }]>([
       ['before it has started', 'goes to another chat and comes back', { sent: ['one', 'two'], waiting: both, box: '' }],
-      ['before it has started', 'closes its tab and opens it from the list', { sent: ['one'], waiting: [...both, 'two'], box: '' }],
+      ['before it has started', 'closes its tab and opens it from the list', { sent: ['one'], waiting: ['one', ...both], box: 'two' }],
       ['before it has started', 'takes the first one into the box', { sent: ['one', 'two'], waiting: ['waits 2'], box: 'waits 1' }],
       ['before it has started', 'removes the first one', { sent: ['one', 'two'], waiting: ['waits 2'], box: '' }],
       ['before it has started', 'sends one more', { sent: ['one', 'two'], waiting: both, box: 'three' }],
@@ -298,7 +298,7 @@ describe('after ■, the messages that waited', () => {
       ['once it has started, before its AI has opened it', 'removes the first one', { sent: ['one', 'two'], waiting: ['waits 2'], box: '' }],
       ['once it has started, before its AI has opened it', 'sends one more', { sent: ['one', 'two', 'three'], waiting: both, box: '' }],
       ['once it could not be started', 'goes to another chat and comes back', { sent: ['one'], waiting: both, box: 'two' }],
-      ['once it could not be started', 'closes its tab and opens it from the list', { sent: ['one'], waiting: both, box: 'two' }],
+      ['once it could not be started', 'closes its tab and opens it from the list', { sent: ['one'], waiting: ['one', ...both], box: 'two' }],
       ['once it could not be started', 'takes the first one into the box', { sent: ['one'], waiting: ['waits 2'], box: 'waits 1\ntwo' }],
       ['once it could not be started', 'removes the first one', { sent: ['one'], waiting: ['waits 2'], box: 'two' }],
       ['once it could not be started', 'sends one more', { sent: ['one', 'two'], waiting: both, box: '' }],
@@ -310,8 +310,8 @@ describe('after ■, the messages that waited', () => {
       await finish()
       expect({ ...now(), box: box() }).toEqual(expected)
       if (act === 'closes its tab and opens it from the list') {
-        expect(labels()).toEqual(expected.waiting.map(() => 'Not sent'))
-        expect(pane().el.textContent).toContain('Not saved')
+        expect(labels()).toEqual(['Delivery unconfirmed', 'Not sent', 'Not sent'])
+        expect(pane().el.textContent).not.toContain('Not saved')
       }
     })
 

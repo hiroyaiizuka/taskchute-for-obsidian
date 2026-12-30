@@ -157,6 +157,7 @@ export class ChatComposer {
   restore(draft: ChatDraft): void {
     this.input.value = [draft.text, this.input.value].filter((text) => text !== '').join('\n')
     this.attachments = [...draft.attachments, ...this.attachments]
+    if (draft.hadImages) new Notice(t('aiChat.unsent.imagesLost', 'Images were not saved. Attach them again before sending.'))
     this.renderAttachments()
     this.changed()
   }
