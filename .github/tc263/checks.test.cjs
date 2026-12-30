@@ -7,11 +7,21 @@ const {safe,scan} = require('./guard.cjs')
 const {expected,list,results} = require('./judge.cjs')
 
 function sample(group = 'posted') {
-  const specs = expected[group].map(title => ({title,tests:[{expectedStatus:'passed',results:[{status:'passed',retry:0}]}]}))
+  const specs = expected[group].map(title => ({title,id:title,file:"example.spec.ts",tests:[{expectedStatus:'passed',results:[{status:'passed',retry:0}]}]}))
   const events = expected[group].flatMap(title => [
-    {title,event:'operations',assertions:true,mainErrors:0},
-    {title,event:'finished',count:0},
+    {title,id:title,event:'operations',assertions:true,mainErrors:0},
+    {title,id:title,event:'finished',count:0},
   ])
+  if (group==='recreate') {
+    const id=specs[0].id
+    events[0].mainErrors=2
+    events[1].count=2
+    events.unshift(...['reject-delete','reject-undo'].flatMap(phase=>[
+      {id,title:id,event:'step',phase},
+      {id,title:id,event:'error',role:'main',kind:'console.error',message:rejection,origin:'plugin frame',phase},
+      {id,title:id,event:'step',phase:'done-'+phase},
+    ]))
+  }
   return {report:{suites:[{specs}], errors:[]},events,specs}
 }
 test('all jobs have exact lists and complete records', () => {
@@ -35,7 +45,7 @@ test('missing, extra, renamed, duplicate and out-of-order tests stop the run', (
 test('even three or four illegal access exceptions fail while retaining all operation results', () => {
   for (const count of [3,4]) {
     const {report,events,specs} = sample('comments')
-    for (let n=0;n<count;n++) events.push({title:specs[1].title,event:'error',phase:'closing',role:'main',message:'illegal access'})
+    for (let n=0;n<count;n++) events.push({title:specs[1].title,id:specs[1].id,event:'error',phase:'closing',role:'main',message:'illegal access'})
     const result = results('comments',report,events,0)
     assert.equal(result.passed,false)
     assert.equal(result.rows[1].errorCount,count)
@@ -50,7 +60,7 @@ test('a popup error, console error, missing record, failed operation or runner e
   check([events[0]])
   check([{...events[0],mainErrors:1},events[1]])
   check([{...events[0],assertions:false},events[1]])
-  check([...events,{title:events[0].title,event:'error',role:'popup',kind:'console.error'}])
+  check([...events,{title:events[0].title,id:events[0].id,event:'error',role:'popup',kind:'console.error'}])
   assert.equal(results('posted',report,events,1).passed,false)
   assert.throws(() => list('posted',{...report,errors:[{}]}))
 })
@@ -82,4 +92,112 @@ test('unknown files, incomplete image sets, paths and links block the upload', (
   assert.throws(() => scan(dir,false))
   write('private.log','sample')
   assert.throws(() => scan(dir,false))
+})
+const { classify, partition, rejection, table } = require('./judge.cjs')
+const closing = n => [
+  {event:'step',phase:'closing:1'},
+  {event:'closed',role:'popup',phase:'closing:1'},
+  ...Array.from({length:n}, () => ({event:'error',phase:'closing:1',role:'main',message:'illegal access'})),
+  {event:'step',phase:'returned:1'},
+]
+test('only exact main-window errors inside individual settings closes qualify', () => {
+  const both = [...closing(3),...closing(3)]
+  assert.equal(classify(both,true),'前からある症状だけ')
+  assert.equal(classify(closing(4),true),'止める')
+  assert.equal(classify(both,false),'止める')
+  for (const [override,result] of [
+    [{message:'illegal access!'},'止める'],[{role:'popup'},'止める'],[{role:null},'判定できない'],
+    [{phase:null},'判定できない'],[{phase:'enter'},'止める'],
+  ]) {
+    const events=closing(1)
+    Object.assign(events[2],override)
+    assert.equal(classify(events,true),result)
+  }
+  assert.equal(classify(closing(2).slice(1),true),'判定できない')
+  assert.equal(classify(closing(2).slice(0,-1),true),'判定できない')
+})
+test('recreate expects one exact console rejection for each specific operation', () => {
+  const pair = ['reject-delete','reject-undo'].flatMap(phase => [
+    {event:'step',phase},
+    {event:'error',role:'main',kind:'console.error',message:rejection,origin:'plugin frame',phase},
+    {event:'step',phase:'done-'+phase},
+  ])
+  assert.equal(classify(pair,true,'recreate'),'合格')
+  assert.equal(classify(pair,true,'posted'),'止める')
+  for (const change of [{phase:'enter'},{message:rejection+'!'},{kind:'pageerror'},{role:'popup'}]) {
+    assert.equal(classify(pair.map((e,i)=>i===1?{...e,...change}:e),true,'recreate'),'止める')
+  }
+  assert.equal(classify(pair.slice(3),true,'recreate'),'止める')
+  assert.equal(classify([pair[0],pair[1],...pair.slice(1)],true,'recreate'),'止める')
+})
+test('four shards cover the pristine product list exactly once', () => {
+  const all = ['a','b','c','d'].map(id=>({id,title:id}))
+  const shards = all.map(e=>[e])
+  partition(all,shards)
+  assert.throws(()=>partition(all,[...shards.slice(1),[]]))
+  assert.throws(()=>partition(all,[...shards.slice(1),shards[2]]))
+})
+test('known close still fails the job and lists the failed test, two lost records are inconclusive', () => {
+  const {report,specs,events} = sample()
+  const {title,id}=specs[0]
+  const record = closing(3).map(e=>({...e,title,id}))
+  events[0].mainErrors=3
+  events[1].count=3
+  const res=specs[0].tests[0].results[0]
+  res.status='failed'
+  res.errors=[{message:'Error: all windows must be error-free'}]
+  const check = () => results('posted',report,[...record,...events],1)
+  assert.equal(check().passed,false)
+  assert.match(table(check()),/tc263 posted project.*前からある症状だけ.*3件/)
+  events[1].count=5
+  assert.match(table(check()),/判定できない/)
+  res.errors.push({message:'Timeout',location:{file:'/home/runner/spec.ts',line:56}})
+  assert.match(table(check()),/止める.*時間切れ spec.ts 56/)
+  assert.ok(safe(table(check())))
+})
+test('only annotated skips in full test runs are distinguished from failures', () => {
+  const {report,events,specs}=sample('windows')
+  const t=specs[0].tests[0]
+  t.expectedStatus='skipped'
+  t.results[0].status='skipped'
+  const check = () => results('full-1',report,events.slice(2),0,specs.map(({id,file,title})=>({id,file,title})))
+  assert.equal(check().passed,false)
+  t.annotations=[{type:'skip'}]
+  assert.equal(check().passed,true)
+  assert.equal(check().rows[0].verdict,'対象外')
+})
+test('a post uses the current project label from the common settings helper', () => {
+  const source = file => fs.readFileSync(path.join(__dirname,'specs',file+'.ts'),'utf8')
+  assert.match(source('posted.spec'),/change\(page,"projectCommentsEnabled",value\)/)
+  assert.match(source('common'),/projectLabel = "Show the comment button on projects"/)
+})
+test('the browser recorder requires the complete rejection and preserves unexpected errors', () => {
+  const {EventEmitter}=require('node:events')
+  const trace=require('./specs/trace.ts')
+  const dir=fs.mkdtempSync(path.join(os.homedir(),'record-'))
+  process.env.TC_EVIDENCE=dir
+  process.env.GROUP='recreate'
+  const page=new EventEmitter()
+  page.context=()=>new EventEmitter()
+  const emit = (text, count=2) => page.emit('console',{
+    type:()=> 'error', text:()=>text, args:()=>Array(count), location:()=>({url:'plugin:taskchute-plus'}),
+  })
+  trace.begin('recreate','id')
+  trace.watch(page)
+  const logged=rejection+'\n    at test (plugin:taskchute-plus:1:2)'
+  for (const phase of ['reject-delete','reject-undo']) {
+    trace.step(phase)
+    emit(logged)
+    trace.step('done-'+phase)
+  }
+  assert.deepEqual(trace.expectedConsole(),['[error] '+logged,'[error] '+logged])
+  assert.equal(trace.finish(),0)
+  trace.begin('invalid','id2')
+  trace.step('reject-delete')
+  emit(rejection+' unexpectedly')
+  emit(rejection,1)
+  emit(rejection+'\nother')
+  assert.equal(trace.finish(),3)
+  const events=fs.readFileSync(path.join(dir,'events.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line))
+  assert.deepEqual(events.filter(e=>e.event==='error').map(e=>e.message),[rejection,rejection,'other','other','other'])
 })

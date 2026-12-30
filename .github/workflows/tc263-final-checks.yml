@@ -5,16 +5,16 @@ on:
 permissions:
   contents: read
 env:
-  PRODUCT_SHA: aa0435f9b21d87b97162de43f1c3e5d95a3d5043
+  PRODUCT_SHA: 65a8d305ee32a1ef2b82d641dbecd48fbf183026
 
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 14
+    timeout-minutes: ${{ startsWith(matrix.group, 'full-') && 25 || 14 }}
     strategy:
       fail-fast: false
       matrix:
-        group: [comments, round, rename, recreate, folder, posted, exit, windows, control, images]
+        group: [comments, round, rename, recreate, folder, posted, exit, windows, control, images, full-1, full-2, full-3, full-4]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -50,6 +50,7 @@ jobs:
         run: |
           set -euo pipefail
           node .github/tc263/guard.cjs evidence
+          if [ -s evidence/summary.md ]; then cat evidence/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
           echo 'safe=yes' >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         if: always() && steps.scan.outputs.safe == 'yes'

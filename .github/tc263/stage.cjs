@@ -3,7 +3,12 @@ const fs = require('node:fs')
 const path = require('node:path')
 const base = path.resolve(process.argv[2], 'tests/e2e')
 if (base === path.resolve(__dirname, '../../tests/e2e')) throw Error('need isolated copy')
-fs.cpSync(path.join(__dirname, 'specs'), path.join(base, 'specs/tc263'), { recursive: true })
+const full = /^full-[1-4]$/.test(process.env.GROUP)
+const destination = path.join(base, 'specs/tc263')
+if (full) {
+  fs.mkdirSync(destination)
+  fs.copyFileSync(path.join(__dirname,'specs/trace.ts'), path.join(destination,'trace.ts'))
+} else fs.cpSync(path.join(__dirname, 'specs'), destination, { recursive: true })
 function patch(file, edits) {
   const target = path.join(base, file)
   let body = fs.readFileSync(target, 'utf8')
@@ -27,9 +32,10 @@ patch('obsidian/launch.ts', [
   ['await page.reload()', 'watch(page)\n    await page.reload()'],
 ])
 patch('fixtures.ts', [
-  ['import fs from', 'import { begin, finish, outcome } from "./specs/tc263/trace"\nimport fs from'],
-  ['const session = await launchObsidian', 'begin(testInfo.title)\n    const session = await launchObsidian'],
+  ['import fs from', 'import { begin, finish, outcome, expectedConsole } from "./specs/tc263/trace"\nimport fs from'],
+  ['const session = await launchObsidian', 'begin(testInfo.title, testInfo.testId)\n    const session = await launchObsidian'],
   ['await use(session)', 'await use(session)\n      await outcome(session, testInfo.errors.length === 0)'],
+  ['"console errors / uncaught exceptions in Obsidian").toEqual([])', '"console errors / uncaught exceptions in Obsidian").toEqual(expectedConsole())'],
   ['await session.close()', 'await session.close()\n      expect(finish(), "all windows must be error-free").toBe(0)'],
 ])
 if (process.env.GROUP !== 'control') {
@@ -40,4 +46,19 @@ if (process.env.GROUP !== 'control') {
     ['await close.click()', 'step("closing:" + key + ":" + value)\n    await close.click()'],
     ['if (preferences !== page) await expect.poll(() => preferences.isClosed()).toBe(true)', 'if (preferences !== page) await expect.poll(() => preferences.isClosed()).toBe(true)\n  step("returned:" + key + ":" + value)'],
   ])
+}
+
+if (full) {
+  patch('helpers/taskRows.ts', [
+    ['      setting.close()', '      console.info("tc263:closing")\n      setting.close()\n      console.info("tc263:returned")'],
+  ])
+  for (const file of ['app/load-plugin','settings/switch-language','settings/upgrade-to-pro',
+    'settings/choose-ai-agents','ai-pane/terminal-tabs']) {
+    const target = path.join(base,'specs', file + '.spec.ts')
+    const body = fs.readFileSync(target,'utf8')
+    const pattern = /^( *)await page\.evaluate\(\(\) => (.+\.setting\.close\(\))\)$/gm
+    if (body.match(pattern)?.length !== 1) throw Error('settings close not found in ' + file)
+    fs.writeFileSync(target, 'import { step as tc263Step } from "../tc263/trace"\n' +
+      body.replace(pattern, '$1tc263Step("closing:settings")\n$&\n$1tc263Step("returned:settings")'))
+  }
 }

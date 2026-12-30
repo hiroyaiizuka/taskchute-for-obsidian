@@ -1,7 +1,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
-const names = new Set(['dom-check.txt','versions.txt','build.txt','selection.json','events.jsonl','result.json','rename.jsonl'])
+const names = new Set(['summary.md','dom-check.txt','versions.txt','build.txt','selection.json','events.jsonl','result.json','rename.jsonl'])
 const pictures = ['settings.png','hidden.png','shown.png']
 function safe(text) {
   const value = text.normalize('NFKC').replace(/\\+/g,'/').replace(/%2f/ig,'/')

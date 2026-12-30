@@ -23,7 +23,7 @@ test("a held project choice survives saving today and two restarts", async ({obs
     expect(file(old)).toBe(note)
     expect(file(project)).toBe(body)
   }
-  type Plugin = {pathManager: {
+  type Plugin = {settings:{projectCommentsEnabled?:boolean}, saveSettings(): Promise<void>, pathManager: {
     getProjectFolderPath(): string | null
     chooseFolderName(kind: string, name: string): Promise<string>
   }}
@@ -39,9 +39,14 @@ test("a held project choice survives saving today and two restarts", async ({obs
   await check(undefined)
   step("restart-after-choice")
   await obsidian.reopen()
-  await check(true)
+  await expect.poll(() => obsidian.page.evaluate(id =>
+    (window.app.plugins.plugins[id] as Plugin).settings.projectCommentsEnabled, PLUGIN_ID)).toBe(true)
+  await check(undefined)
   await openProject(obsidian.page)
   await expect(obsidian.page.locator(button)).toBeVisible()
+  step("next-save")
+  await obsidian.page.evaluate(id => (window.app.plugins.plugins[id] as Plugin).saveSettings(), PLUGIN_ID)
+  await check(true)
   await change(obsidian.page, "projectCommentsEnabled", false)
   await check(false)
   step("restart-after-off")

@@ -21,6 +21,7 @@ cd "$HOME/subject"
 npm ci --ignore-scripts --no-audit --no-fund > "$HOME/install.log" 2>&1
 npm run build > "$HOME/build.log" 2>&1
 sha256sum main.js styles.css manifest.json > "$TC_EVIDENCE/build.txt"
+bash "$tools/launch.sh" pristine
 node "$tools/stage.cjs" "$PWD"
 bash "$tools/launch.sh" list
 dir="$TASKCHUTE_E2E_CACHE/obsidian-1.13.7"

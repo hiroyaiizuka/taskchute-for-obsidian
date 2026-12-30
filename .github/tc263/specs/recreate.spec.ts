@@ -31,7 +31,10 @@ test("a stale delete and held Enter cannot write to a recreated note", async ({o
     new MutationObserver(() => {
       if (document.querySelector(".taskchute-undo-notice")) state.undo = true
     }).observe(document.body, {subtree: true, childList: true})
-    if (state.distinct && state.stale) stale.click()
+    if (state.distinct && state.stale) {
+      console.info("tc263:reject-delete")
+      stale.click()
+    }
     return state
   }, { project, body, panel })
   const info = async () => {
@@ -41,6 +44,7 @@ test("a stale delete and held Enter cannot write to a recreated note", async ({o
   }
   expect(await info(), "inconclusive without stale list and distinct TFile").toMatchObject({stale:true,distinct:true})
   await expect(page.locator(".notice").filter({hasText:"Could not save the comment"})).toBeVisible()
+  step("done-reject-delete")
   await expect(input).toHaveValue("Draft")
   await expect(page.locator(".taskchute-undo-notice")).toHaveCount(0)
   expect(raw()).toBe(body)
@@ -79,4 +83,39 @@ test("a stale delete and held Enter cannot write to a recreated note", async ({o
   expect(raw().split(" Draft\n").length - 1).toBe(1)
   expect(raw()).toContain("Earlier")
   expect((await info()).writes).toBe(1)
+
+  step("delete-original")
+  const entry = box.locator("li").filter({hasText: "Earlier"})
+  await entry.hover()
+  await entry.locator(".taskchute-comment-delete").click()
+  const undo = page.locator(".taskchute-undo-notice button")
+  await expect(undo).toBeVisible()
+  await expect(box.locator(".taskchute-comment-text")).toHaveText("Draft")
+  const afterDelete = raw()
+  expect(afterDelete).not.toContain("Earlier")
+  expect(afterDelete).toContain(" Draft")
+  step("replace-before-undo")
+  const replacement = await page.evaluateHandle(async ({project,afterDelete}) => {
+    const vault = (window.app as unknown as App).vault
+    const original = vault.getFileByPath(project)
+    if (!original) throw Error("missing original")
+    await vault.delete(original)
+    const other = await vault.create(project, afterDelete)
+    const state = { distinct: original !== other, writes: 0 }
+    vault.on("modify", f => { if (f === other) state.writes++ })
+    return state
+  }, {project,afterDelete})
+  expect(await replacement.jsonValue()).toEqual({distinct:true,writes:0})
+  step("reject-undo")
+  await undo.click()
+  const recover = box.locator(".taskchute-comment-tap.has-draft")
+  await expect(recover).toContainText("Earlier")
+  step("done-reject-undo")
+  await recover.click()
+  await expect(input).toHaveValue("Earlier")
+  await expect(box.locator(".taskchute-comment-text")).toHaveText("Draft")
+  const final = await replacement.jsonValue()
+  record("undo", {...final, intact: raw() === afterDelete, recovered: await input.inputValue() === "Earlier"})
+  expect(final).toEqual({distinct:true,writes:0})
+  expect(raw()).toBe(afterDelete)
 })
