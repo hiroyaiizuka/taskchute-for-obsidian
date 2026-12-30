@@ -2646,6 +2646,7 @@ export class AiTaskManager {
     if (prior && (!this.original(prior.owner, true) || (Object.keys({ ...owner, ...prior.owner }) as (keyof Owner)[])
       .some(key => prior.owner[key] !== owner[key]))) return 'unavailable'
     const earlier = new Set(prior?.rows.map(({ id }) => id).filter(id => !identified(chat)?.some(row => row.id === id)))
+    if (written) earlier.add(written.id)
     const source = { chat, thread, earlier }
     if (prior?.draft) {
       draftHadAttachments = prior.draftHadAttachments || draftHadAttachments ? true : prior.draftHadAttachments
@@ -2685,7 +2686,7 @@ export class AiTaskManager {
       const mark = owner.taskPath && source ? {taskPrompt: source.isTaskPrompt(r.message)} : {}
       return [{ id: r.id, attempt: r.attempt, text: r.text, hasImage: r.images > 0, ...notesOf(chat['messages'].get(r.message)?.draft), ...mark, evidence, intent: r.intent === 'active' ? intent : r.intent }]
     })
-    if (written) { earlier.add(written.id); rows.push(rowOfWritten(written, owner.taskPath)) }
+    if (written) rows.push(rowOfWritten(written, owner.taskPath))
     if (!rows.length && !draft) return 'unavailable'
     const place = this.creationPlace(owner, run)
     // Without its place a copy could never be opened again.

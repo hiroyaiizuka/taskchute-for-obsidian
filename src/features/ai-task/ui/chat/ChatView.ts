@@ -2674,12 +2674,14 @@ export class ChatView extends ItemView {
       this.list?.render()
       return
     }
-    const writing = tab && (tab === this.chatTab ? this.screen?.composer.draft : tab.draft)
+    const typed = tab && (tab === this.chatTab ? this.screen?.composer.draft : tab.draft)
+    // Blanks alone are no words, as when a message is sent. A copy with such a row is refused as a whole.
+    const writing = typed && !typed.text.trim() ? { ...typed, text: '' } : typed
     // The previous run already stopped. The pending submission belongs to neither its
     // saved copy nor a new agent yet. Stop the start and retain the original tab.
     const held = tab?.conversation
     if (tab && !this.onlyBot && !tab.origin?.bot && !tab.recovery && held?.phase.kind === 'ended' &&
-        held.queue.length && (!record || !LIVE.has(record.status)) && (pendingStart || hasMoreThanPictures(writing) || held.queue.some(d => d.deliveryWarning))) {
+        held.queue.length && (!record || !LIVE.has(record.status)) && (pendingStart || hasMoreThanPictures(typed) || held.queue.some(d => d.deliveryWarning))) {
       if (pendingStart !== tab.resuming || manager !== this.host.manager() || !this.paneTabs.includes(tab)) return
       const rows = held.queue.map(d => ({ text: d.text, unknown: !!d.deliveryWarning }))
       if (pendingStart) {

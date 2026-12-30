@@ -1856,6 +1856,9 @@ describe('what is attached to a message that waits', () => {
       'words and a picture': ['half', picture],
       'words, a picture and a note': ['half', picture, plan],
     }
+    const blanks = Object.entries({ 'a space': ' ', 'a line break': '\n' }).flatMap(([blank, words]) =>
+      Object.entries({ 'a picture': [picture], 'a note': [plan], 'a picture and a note': [picture, plan], 'nothing attached': [] })
+        .map(([what, attached]) => [`${blank} and ${what}`, words, attached] as const))
     const closings = ['while it answers', 'after ■ of the chat', 'after ■ of the chat and of its row', 'while it is started again']
     const KEY = 'taskchute-plus.ai-chat-recovery.v1'
     const THERE = 'It is still there when you open the chat again.'
@@ -1979,6 +1982,80 @@ describe('what is attached to a message that waits', () => {
           expect(boxOf()).toMatchObject({ text: 'waits\nhalf', attachments: [plan] })
           expect(sent().filter((text) => text !== 'sent')).toEqual([])
         })
+
+      test.each(closings.flatMap((way) => blanks.map(([what, words, attached]) => [way, what, words, attached] as const)))(
+        'closed %s, with %s: what waits and the note are in the box again, and go out once when the person sends them', async (way, _what, words, attached) => {
+          await start(chat)
+          await say('sent')
+          await say('waits')
+          const id = session()
+          const before = sent()
+          const goOn = await closeBy(way, () => inBox(words, ...attached))
+          expect(w.pane!.el.textContent).not.toContain('Not saved')
+          expect(copies()).toHaveLength(1)
+          expect(told()).toBe(attached.some(({ kind }) => kind === 'image') ? 1 : 0)
+          await goOn()
+          expect(live()).toBeUndefined()
+          await restart()
+          await pastRow(id)
+          expect(boxOf()).toMatchObject({ text: 'waits', attachments: attached.filter(({ kind }) => kind === 'note') })
+          expect(sent()).toEqual(before)
+          ACTIONS.send(w, w.pane!)
+          await w.pass(1000)
+          await answer()
+          expect(sent()).toEqual([...before, 'waits'])
+          expect(lastPrompt().includes('Notes/Plan.md')).toBe(attached.some(({ kind }) => kind === 'note'))
+          await restart()
+          expect(JSON.stringify(w['storage'].get(KEY))).not.toMatch(/waits|Plan/u)
+          expect(sent()).toEqual([...before, 'waits'])
+        })
+
+      test.each(blanks.filter(([, , attached]) => attached.some(({ kind }) => kind === 'note')))(
+        'closed once it had answered, with %s: the note is in the box again, and what waits at the next × comes back too', async (_what, words, attached) => {
+          await start(chat)
+          await say('sent')
+          await answer()
+          const id = session()
+          inBox(words, ...attached)
+          await close()
+          expect(w.pane!.el.textContent).not.toContain('Not saved')
+          await pastRow(id)
+          expect(boxOf()).toMatchObject({ text: '', attachments: [plan] })
+          await say('again')
+          await say('waits')
+          await close()
+          await pastRow(id)
+          expect(boxOf().text).toBe('waits')
+          expect(sent().filter((text) => text === 'waits')).toEqual([])
+        })
+
+      test.each(closings)('closed %s, and kept with Retry saving: Send now sends what was being written once, also before Obsidian is started again', async (way) => {
+        await start(chat)
+        await say('sent')
+        await say('waits')
+        const storage = w['storage']
+        const set = storage.set.bind(storage)
+        let isFull = false
+        storage.set = (...args) => (isFull && args[0] === KEY ? storage : set(...args))
+        const goOn = await closeBy(way, () => { inBox('half', plan); isFull = true })
+        await goOn()
+        isFull = false
+        await press(button('Retry saving'), 'Retry saving')
+        expect(w.pane!.el.textContent).not.toContain('Not saved')
+        await openRow()
+        await press(button('Resume conversation'), 'Resume conversation')
+        await openRow()
+        const before = sent()
+        expect(before).not.toContain('half')
+        await press(button('Send now', all('.ai-chat__queued').find((row) => row.textContent?.includes('half'))), 'Send now')
+        await answer()
+        expect(sent()).toEqual([...before, 'half'])
+        expect(lastPrompt()).toContain('Notes/Plan.md')
+        await restart()
+        await openRow()
+        expect(waiting()).toEqual(['Delivery unconfirmed: sent', 'Not sent: waits'])
+        expect(sent()).toEqual([...before, 'half'])
+      })
 
       test.each(closings)('closed %s with nothing but notes attached: no word of pictures', async (way) => {
         await start(chat)
@@ -2156,6 +2233,20 @@ describe('what is attached to a message that waits', () => {
           expect(sent()).toEqual([])
           expect(JSON.stringify(w['storage'].get(FIRST)).includes('Notes/Renamed.md')).toBe(hasNote)
         })
+
+      test.each(blanks)('closed with %s: what waits and the note are there once, and nothing goes out by itself', async (_what, words, attached) => {
+        await open(words, ...attached)
+        await close()
+        expect(w.pane!.el.textContent).not.toContain('Not saved')
+        expect(told()).toBe(attached.some(({ kind }) => kind === 'image') ? 1 : 0)
+        give()
+        await restart()
+        expect(copies()).toHaveLength(1)
+        await openRow()
+        await w.pass(60_000)
+        expect(waiting()).toEqual(['Not sent: first', 'Not sent: next', ...(attached.some(({ kind }) => kind === 'note') ? ['Not sent: Plan'] : [])])
+        expect(sent()).toEqual([])
+      })
 
       test.each([[0, 1, 2], [2, 0, 1]])('each goes out once, when the person sends it: %s, %s, %s', async (...order) => {
         await open('half', plan)
