@@ -128,8 +128,14 @@ for (const tag of ["C4", "C5"]) {
     await expect(posts(panel)).toHaveText(texts)
     expect((await disk(s, date, "Log", texts))[0]).toEqual(original)
     if (modal) {
-      await writer.close()
-      await expect.poll(() => writer.isClosed()).toBe(true)
+      // Let Obsidian unload the popout and remove its workspace leaf before
+      // closing the vault. A forced CDP page close strands a released context.
+      step("close workspace window")
+      const closed = writer.waitForEvent("close", { timeout: 10000 })
+      await writer.evaluate(() => window.close())
+      await closed
+      await expect.poll(() => p.evaluate(() =>
+        window.app.workspace.getLeavesOfType("taskchute-view").length)).toBe(1)
     }
     await reopenDay(s, date, "Log", texts)
   })
