@@ -25,10 +25,17 @@ test("only the marked regression proves a control", () => {
 test("C3 requires exactly one injected error", () => {
   const x = sample("C3 save")
   assert.ok(!x.check())
-  x.events.push({id:"a", event:"error", injected:true})
+  const event = {id:"a", event:"error", injected:true, phase:"reject-save", role:"main", kind:"console.error",
+    message:"[CommentsController] Failed to save the log folder Error: tc554-injected-save-failure"}
+  x.events.push(event)
   x.end.errors = x.end.expected = 1
   assert.ok(x.check())
-  x.events.push({id:"a", event:"error", injected:true})
+  for (const field of ["phase", "role", "kind", "message"]) {
+    x.events[2] = {...event, [field]:"other"}
+    assert.ok(!x.check())
+  }
+  x.events[2] = event
+  x.events.push(event)
   assert.ok(!x.check())
 })
 test("reject identifying text", () => {

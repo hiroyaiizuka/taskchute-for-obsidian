@@ -29,6 +29,7 @@ jobs:
           - { group: comments-macos, os: macos-15-intel }
           - { group: comments-windows, os: windows-latest }
           - { group: control, os: ubuntu-24.04 }
+          - { group: merged-linux, os: ubuntu-24.04 }
     env:
       TC_GROUP: ${{ matrix.group }}
     steps:

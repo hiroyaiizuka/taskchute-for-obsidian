@@ -5,7 +5,12 @@ function judge(report, events, count, code, control) {
   const cases = specs(report.suites)
   if (cases.length !== count || report.errors.length || code !== (control ? 1 : 0)) return false
   const ids = new Set(cases.map(s => s.id))
-  if (ids.size !== count || events.some(e => e.event === "error" && !e.injected)) return false
+  if (ids.size !== count) return false
+  const rejection = "[CommentsController] Failed to save the log folder Error: tc554-injected-save-failure"
+  for (const e of events.filter(e => e.event === "error")) {
+    if (!ids.has(e.id) || !e.injected || e.phase !== "reject-save" || e.role !== "main" ||
+        e.kind !== "console.error" || e.message !== rejection) return false
+  }
   return cases.every(s => {
     const rows = events.filter(e => e.id === s.id)
     const end = rows.filter(e => e.event === "finished")

@@ -450,6 +450,19 @@ elif [ -n "${TC_GROUP:-}" ]; then
   target="$PRODUCT_SHA"
   if [ "$TC_GROUP" = control ]; then
     target="0f080324a9488ae0783b79dc82ebf66e782fcb7b"
+  elif [ "$TC_GROUP" = merged-linux ]; then
+    set_stage "verify-merge-tree"
+    development=544e72b6048daca4358503d63ee728696bb3a4cc
+    expected=32270866a20086c8ff86b14507e76621ae9e4ae9
+    merged="$work_home/merge"
+    git worktree add --detach "$merged" "$development"
+    git -C "$merged" -c user.name=TC554 -c user.email=tc554@localhost merge --no-ff --no-edit "$PRODUCT_SHA"
+    target="$(git -C "$merged" rev-parse HEAD)"
+    tree="$(git -C "$merged" rev-parse 'HEAD^{tree}')"
+    printf 'development=%s\ncandidate=%s\nmergedTree=%s\n' "$development" "$PRODUCT_SHA" "$tree" | tee -a "$evidence/versions.txt"
+    test "$(git -C "$merged" rev-parse HEAD^1)" = "$development"
+    test "$(git -C "$merged" rev-parse HEAD^2)" = "$PRODUCT_SHA"
+    test "$tree" = "$expected"
   fi
   prepare_and_build "target" "$target" "$work_home/target"
   cp "$evidence/versions.txt" "$root/checked/versions.txt"
@@ -462,7 +475,7 @@ elif [ -n "${TC_GROUP:-}" ]; then
     existing-windows)
       verify startup 6 1 strict specs/app/load-plugin.spec.ts
       verify existing 12 4 strict "${CROSS_OS_SPECS[@]}" ;;
-    comments-linux) verify comments 8 3 strict specs/tc554 ;;
+    comments-linux|merged-linux) verify comments 8 3 strict specs/tc554 ;;
     comments-macos|comments-windows) verify comments 2 2 strict specs/tc554 --grep 'C[17] ' ;;
     control) verify control 5 3 control specs/tc554 --grep 'C[1-5] ' ;;
     *) exit 1 ;;
