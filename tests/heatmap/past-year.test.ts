@@ -230,6 +230,37 @@ describe('a past year with a heatmap file', () => {
     expect(vault.writes).toEqual([])
   })
 
+  test('finishing a task keeps the saved day until the month can be read again', async () => {
+    const vault = createVault()
+    await vault.device('elsewhere', true).work(june(2), 2, 1)
+    const previous = { '2026-06-01': day(1, 3), '2026-06-02': day(1, 2) }
+    vault.seed(yearFile(2026), saved(previous))
+    const files = vault.plugin.app.vault
+    let failedPath: string | undefined
+    const update = HeatmapService.prototype.updateDailyStats
+    jest.spyOn(HeatmapService.prototype, 'updateDailyStats').mockImplementationOnce(function (this: HeatmapService, date) {
+      jest.spyOn(files, 'read').mockImplementationOnce(async (file) => {
+        failedPath = file.path
+        throw new Error('month unavailable')
+      })
+      return update.call(this, date)
+    })
+
+    await vault.device('here').work(june(2), 2, 1)
+    expect(failedPath).toBe(MONTH)
+    expect(vault.savedYear(2026)?.days).toEqual(previous)
+
+    const months = vault.months()
+    const recovered = { ...previous, '2026-06-02': day(2, 2) }
+    const service = new HeatmapService(vault.plugin)
+    expect((await service.loadYearlyData(2026)).days).toEqual(recovered)
+    expect(vault.savedYear(2026)?.days).toEqual(recovered)
+    await service.updateDailyStats('2026-06-02')
+    await service.updateDailyStats('2026-06-02')
+    expect(vault.savedYear(2026)?.days).toEqual(recovered)
+    expect(vault.months()).toEqual(months)
+  })
+
   test('a daily update cannot replace an unreadable year with a legacy copy or a single day', async () => {
     const vault = createVault()
     const file = saved({ '2026-03-01': day(1, 2) })
@@ -275,7 +306,9 @@ describe('a past year with a heatmap file', () => {
       return read(target)
     }
 
-    ;(await vault.openLog(2026)).close()
+    const partial = await vault.openLog(2026)
+    expect(partial.level('2026-07-01')).toBe('4')
+    partial.close()
     expect(vault.store.get(yearFile(2026))).toBe(file)
     expect(vault.writes.filter((key) => key !== yearFile(2027))).toEqual([])
 
