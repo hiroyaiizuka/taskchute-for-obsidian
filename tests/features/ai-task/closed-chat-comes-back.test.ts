@@ -1933,12 +1933,11 @@ describe('what is attached to a message that waits', () => {
           expect(sent()).toEqual([...before, text])
         })
 
-      test.each([false, true])('the copy shows it as one that waits, with its note, and Send now sends just that (Obsidian again: %s)', async (isAgain) => {
+      test.each([[closings[0], false], [closings[0], true], [closings[2], false], [closings[2], true]] as const)('closed %s: the copy shows it as one that waits, with its note, and Send now sends just that (Obsidian again: %s)', async (way, isAgain) => {
         await start(chat)
         await say('sent')
         await say('waits')
-        inBox('half', plan)
-        await close()
+        await closeBy(way, () => inBox('half', plan))
         rename('Notes/Plan.md', 'Notes/Renamed.md')
         if (isAgain) await restart()
         await openRow()
@@ -2042,6 +2041,33 @@ describe('what is attached to a message that waits', () => {
         expect(w.pane!.el.textContent).not.toContain('Not saved')
         expect(told()).toBe(1)
         expect(notices().filter((text) => text.endsWith(THERE))).toEqual([])
+      })
+
+      test('only a picture waits: it does not say that it is still there', async () => {
+        await start(chat)
+        await say('sent')
+        await put('', picture)
+        jest.mocked(Notice).mockClear()
+        await close()
+        expect(w.pane!.el.textContent).not.toContain('Not saved')
+        expect(told()).toBe(1)
+        expect(notices().filter((text) => text.endsWith(THERE))).toEqual([])
+      })
+
+      test('what is read back has no note: the chat stays open as not saved', async () => {
+        await start(chat)
+        await say('sent')
+        inBox('half', plan)
+        const manager = w.manager!
+        const read = manager.chatRecovery.bind(manager)
+        jest.spyOn(manager, 'chatRecovery').mockImplementation((id) => {
+          const copy = read(id)
+          return copy && { ...copy, rows: copy.rows.map((row) => ({ ...row, notes: undefined })) }
+        })
+        await close()
+        expect(w.pane!.el.textContent).toContain('Not saved')
+        await press(button('Retry saving'), 'Retry saving')
+        expect(w.pane!.el.textContent).toContain('Not saved')
       })
 
       test('one that was handed over is unconfirmed whichever way it ends, and one that was not is not sent', async () => {
