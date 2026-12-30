@@ -2179,31 +2179,81 @@ describe('what is attached to a message that waits', () => {
       })
     })
 
+    const FIRST = `${KEY}.before`
+    const stored = (key: string) => JSON.stringify(w['storage'].get(key) ?? null)
+    const times = (text: string, all: string) => all.split(JSON.stringify(text)).length - 1
+    const fail = (isNow: (key: string) => boolean) => {
+      const storage = w['storage']
+      const set = storage.set.bind(storage)
+      jest.spyOn(storage, 'set').mockImplementation((...args) => {
+        if (isNow(args[0])) throw new Error('full')
+        return set(...args)
+      })
+    }
+    /** A new chat is closed before it has a number, and then only its first message is sent, from its copy. */
+    async function sendFirst(chat = 'a new chat', row = '', draft = ''): Promise<void> {
+      request = '## Prompt\nDo the thing'
+      share()
+      await openRight()
+      let give = () => undefined as void
+      const later = new Promise<void>((resolve) => { give = resolve })
+      const { newSession } = FakeAcpClient.prototype
+      jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementationOnce(async function (this: FakeAcpClient) {
+        await later
+        return newSession.call(this)
+      })
+      if (chat === 'a new chat') await chats[chat].open()
+      else {
+        const run = await w.manager!.startRun(note, { mode: 'chat' })
+        await w.pass(500)
+        w.pane!.view.openRun(run.id)
+        await w.pass(500)
+      }
+      await say('first')
+      if (row) await say(row)
+      if (draft) inBox(draft)
+      await w.pass(500)
+      await close()
+      give()
+      await w.pass(60_000)
+      await openRow()
+      await press(button('Send now'), 'Send now')
+      await press(button('Send', w.confirm), 'the confirmation')
+      await w.pass(1000)
+      expect(sent()).toEqual(['first'])
+      w.pane!.view.openRun(live()!.id)
+      await w.pass(500)
+    }
+    /** Each that waits is sent by itself, and nothing goes with it. Obsidian is started again after each. */
+    async function sendEach(): Promise<string[]> {
+      const went: string[] = []
+      while (copies().length) {
+        await openRow()
+        if (button('Resume conversation')) {
+          await press(button('Resume conversation'), 'Resume conversation')
+          await w.pass(1000)
+          await openRow()
+        }
+        const row = all('.ai-chat__queued').find((each) => button('Send now', each) ?? button('Resend', each))
+        if (!row) break
+        const name = button('Send now', row) ? 'Send now' : 'Resend'
+        const before = sent().length
+        await press(button(name, row), name)
+        if (name === 'Resend') await press(button(name, w.confirm), 'the confirmation')
+        await w.pass(1000)
+        await answer()
+        await w.pass(60_000)
+        expect(sent()).toHaveLength(before + 1)
+        went.push(sent()[before] + (lastPrompt().includes(plan.path) ? ' (note)' : ''))
+        await restart()
+      }
+      return went
+    }
+
     describe('the first message was sent from the copy of a chat that was closed before it had a number, and is not answered yet', () => {
-      const FIRST = `${KEY}.before`
       /** The first message is with the AI, and something is written after it. */
       async function open(words: string, attached: readonly (typeof picture | typeof plan)[]): Promise<void> {
-        share()
-        await openRight()
-        let give = () => undefined as void
-        const later = new Promise<void>((resolve) => { give = resolve })
-        const { newSession } = FakeAcpClient.prototype
-        jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementationOnce(async function (this: FakeAcpClient) {
-          await later
-          return newSession.call(this)
-        })
-        await chats['a new chat'].open()
-        await say('first')
-        await close()
-        give()
-        await w.pass(60_000)
-        await openRow()
-        await press(button('Send now'), 'Send now')
-        await press(button('Send', w.confirm), 'the confirmation')
-        await w.pass(1000)
-        expect(sent()).toEqual(['first'])
-        w.pane!.view.openRun(live()!.id)
-        await w.pass(500)
+        await sendFirst()
         inBox(words, ...attached)
         await w.pass(500)
       }
@@ -2214,8 +2264,6 @@ describe('what is attached to a message that waits', () => {
         expect(live()).toBeUndefined()
         expect(sent()).toEqual(['first'])
       }
-      const stored = (key: string) => JSON.stringify(w['storage'].get(key) ?? null)
-      const times = (text: string, all: string) => all.split(JSON.stringify(text)).length - 1
       const rowOf = (words: string) => ['Not sent: ', words, words && '\n', 'Plan'].join('')
       const written = [['a note', '', [plan]], ['a picture and a note', '', [picture, plan]], ['words and a note', 'half', [plan]],
         ...blanks.filter(([, , attached]) => attached.some(({ kind }) => kind === 'note'))] as const
@@ -2271,13 +2319,8 @@ describe('what is attached to a message that waits', () => {
       test.each([['the copy', KEY], ['what is left of the old copy', FIRST]])('%s cannot be written when the chat is stopped: the old copy stays, and the note is on the screen', async (_what, key) => {
         await open('', [plan])
         const { id } = live()!
-        const storage = w['storage']
-        const set = storage.set.bind(storage)
         let isFull = true
-        jest.spyOn(storage, 'set').mockImplementation((...args) => {
-          if (isFull && args[0] === key) throw new Error('full')
-          return set(...args)
-        })
+        fail((at) => isFull && at === key)
         await close()
         await w.pass(60_000)
         isFull = false
@@ -2315,10 +2358,263 @@ describe('what is attached to a message that waits', () => {
         expect(waiting()).toEqual(['Delivery unconfirmed: first'])
         expect(sent()).toEqual(['first'])
       })
+
+      const UNSURE = 'Attachments cannot be verified. Review before sending.'
+
+      test.each([false, true])('its copy has a draft, and words are written after it (with a picture: %s): Retry saving keeps both, and what is said of attachments stays', async (hasPicture) => {
+        await sendFirst('a new chat', '', 'later')
+        inBox('half', ...(hasPicture ? [picture] : []))
+        await w.pass(500)
+        await close()
+        await w.pass(60_000)
+        jest.mocked(Notice).mockClear()
+        await press(button('Retry saving'), 'Retry saving')
+        expect(w.pane!.el.textContent).not.toContain('Not saved')
+        const [copy] = w.manager!.chatRecoveries()
+        expect(copy.rows.map(({ text, hasImage }) => [text, hasImage])).toEqual([['first', false], ...(hasPicture ? [['half', true]] : [])])
+        // It is not known of the older draft whether something was attached.
+        expect([copy.draft, copy.draftHadAttachments]).toEqual([hasPicture ? 'later' : 'later\nhalf', undefined])
+        await restart()
+        await openRow()
+        expect(waiting()).toEqual(['Delivery unconfirmed: first', ...(hasPicture ? ['Not sent: half'] : [])])
+        expect(all('.ai-chat__queued').map(({ textContent }) => textContent?.includes(UNSURE))).toEqual(hasPicture ? [false, true] : [false])
+        await press(button('Resume conversation'), 'Resume conversation')
+        await openRow()
+        await press(button('Send draft'), 'Send draft')
+        expect(w.confirm?.textContent).toContain('Saved drafts cannot restore attachments.')
+        expect(sent()).toEqual(['first'])
+      })
+    })
+
+    describe.each(['a new chat', 'a new chat of a task'])('%s: its first message was sent from its copy and is answered, and the rest is still in the copy', (chat) => {
+      const isTask = chat !== 'a new chat'
+      const written = { 'words and a note': ['half', plan], 'a note': ['', plan], 'words': ['half'], 'words and a picture': ['half', picture], 'nothing': [''] } as
+        Record<string, [string, ...(typeof picture | typeof plan)[]]>
+      const closings: Record<string, { rows: string[]; make(): Promise<void> | void }> = {
+        'with nothing on its way': { rows: [], make: () => undefined },
+        'while the next is answered': { rows: ['more'], make: () => say('more') },
+        'while the next is answered and one waits': { rows: ['more', 'behind'], make: async () => { await say('more'); await say('behind') } },
+        'after ■ of the chat': { rows: ['more', 'behind'], make: async () => {
+          await say('more')
+          await say('behind')
+          w.manager!.getConversation(live()!.id)!.stopReply()
+          await w.pass(500)
+        } },
+        'after ■ of its row': { rows: ['more', 'behind'], make: async () => {
+          await say('more')
+          await say('behind')
+          w.manager!.stopRun(live()!.id)
+          await w.pass(500)
+        } },
+      }
+      async function open(row = 'next', draft = 'later'): Promise<string> {
+        await sendFirst(chat, row, draft)
+        await answer()
+        await w.pass(60_000)
+        return live()!.id
+      }
+      const texts = (rows: string[]) => ['next', ...rows].map((text) => `${text === 'more' ? 'Delivery unconfirmed' : 'Not sent'}: ${text}`)
+
+      test.each(Object.keys(closings).flatMap((way) => Object.keys(written).map((what) => [way, what])))('closed %s, with %s: all of it is in one copy, and each goes out once', async (way, what) => {
+        const [words, ...attached] = written[what]
+        const { rows, make } = closings[way]
+        const hasNote = attached.includes(plan)
+        const hasPicture = attached.includes(picture)
+        await open()
+        await make()
+        inBox(words, ...attached)
+        await w.pass(500)
+        jest.mocked(Notice).mockClear()
+        const before = sent()
+        await close()
+        await w.pass(60_000)
+        expect(w.pane!.el.textContent).not.toContain('Not saved')
+        expect(live()).toBeUndefined()
+        expect(told()).toBe(hasPicture ? 1 : 0)
+        await restart()
+        expect(copies()).toHaveLength(1)
+        await openRow()
+        expect(waiting()).toEqual([...texts(rows), ...(attached.length ? [`Not sent: ${[words, hasNote && 'Plan'].filter(Boolean).join('\n')}`] : [])])
+        expect(w.pane!.input?.value).toBe(words && !attached.length ? `later\n${words}` : 'later')
+        const [copy] = w.manager!.chatRecoveries()
+        expect(copy.draftHadAttachments).toBeUndefined()
+        expect(all('.ai-chat__queued').filter(({ textContent }) => textContent?.includes('Attachments cannot be verified'))).toHaveLength(hasPicture ? 1 : 0)
+        expect(sent()).toEqual(before)
+        expect(await sendEach()).toEqual(['next', ...rows, ...(hasNote ? [`${words} (note)`] : [])])
+      })
+
+      test.each([['next', ''], ['', 'later'], ['', '']])('its copy has the row "%s" and the draft "%s": what is written later is beside it', async (row, draft) => {
+        await open(row, draft)
+        await say('more')
+        inBox('half')
+        await w.pass(500)
+        await close()
+        await w.pass(60_000)
+        expect(w.pane!.el.textContent).not.toContain('Not saved')
+        await restart()
+        await openRow()
+        expect(waiting()).toEqual([...(row ? ['Not sent: next'] : []), 'Delivery unconfirmed: more'])
+        expect(w.pane!.input?.value).toBe([draft, 'half'].filter(Boolean).join('\n'))
+        expect(sent()).toEqual(['first', 'more'])
+      })
+
+      type Entry = { owner: Record<string, unknown>; revision: number; rows: object[] }
+      const entries = () => w['storage'].get(KEY) as Entry[]
+      const own = (id: string) => entries().find(({ owner }) => owner.runId === id)!
+      const wrongs: [string, Record<string, unknown>][] = [
+        ['of another task', { taskPath: 'Tasks/Other.md', taskId: '00000000-0000-4000-8000-000000000002' }],
+        ['of another project', { project: 'Projects/Other.md' }],
+        ['of another AI', { host: 'codex' }],
+        ['of a Bot', { surface: 'bot', bot: 'Coach', taskPath: undefined, taskId: undefined }],
+      ]
+
+      /** The rows of a chat without a task do not say whether they are what the task asked for. */
+      const ownedBy = (each: Entry, owner: Record<string, unknown>): Entry => {
+        const all = { ...each.owner, ...owner }
+        return { ...each, owner: all, rows: each.rows.map((row) => ({ ...row, taskPrompt: all.taskPath ? false : undefined })) }
+      }
+
+      test('copies of other chats stay as they are', async () => {
+        const id = await open()
+        const others = wrongs.map(([, owner], i) => ownedBy(own(id), { ...owner, runId: `other-${i}`, tabId: `other-${i}` }))
+        w['storage'].set(KEY, [...others, ...entries()])
+        await say('more')
+        inBox('half', plan)
+        await w.pass(500)
+        await close()
+        await w.pass(60_000)
+        expect(w.pane!.el.textContent).not.toContain('Not saved')
+        expect(entries().filter(({ owner }) => owner.runId !== id)).toEqual(JSON.parse(JSON.stringify(others)))
+        expect(own(id).revision).toBe(2)
+        expect(times('more', stored(KEY))).toBe(1)
+      })
+
+      test.each(wrongs)('a copy with its number that is %s is neither read nor written over', async (_what, owner) => {
+        const id = await open()
+        await say('more')
+        inBox('half', plan)
+        await w.pass(500)
+        w['storage'].set(KEY, entries().map((each) => ownedBy(each, owner)))
+        expect(w.manager!['deps'].sessionState!.readClosed!()).toHaveLength(1)
+        const before = stored(KEY)
+        await close()
+        await w.pass(60_000)
+        expect(w.pane!.el.textContent).toContain('Not saved')
+        if (button('Retry saving')) await press(button('Retry saving'), 'Retry saving')
+        expect(w.pane!.el.textContent).toContain('Not saved')
+        expect(stored(KEY)).toBe(before)
+        expect(own(id).revision).toBe(1)
+        expect(sent()).toEqual(['first', 'more'])
+      })
+
+      if (isTask) {
+        test.each([[false, false], [true, false], [true, true]])('the note of its task is renamed before it is closed, or after (%s, and back: %s): all of it is in its copy', async (isBefore, isBack) => {
+          await open()
+          await say('more')
+          inBox('half', plan)
+          await w.pass(500)
+          const go = () => { rename(TASK, 'Tasks/Renamed.md'); if (isBack) rename('Tasks/Renamed.md', TASK) }
+          if (isBefore) go()
+          await close()
+          await w.pass(60_000)
+          if (!isBefore) go()
+          expect(w.pane!.el.textContent).not.toContain('Not saved')
+          await restart()
+          expect(copies()).toHaveLength(1)
+          await openRow()
+          expect(waiting()).toEqual([...texts(['more']), 'Not sent: half\nPlan'])
+          expect(entries().map(({ owner }) => owner.taskPath)).toEqual([isBack ? TASK : 'Tasks/Renamed.md'])
+        })
+
+        test('the note of its task is gone when it is closed: the copy stays as it was, and what was written is on the screen until the note is back', async () => {
+          await open()
+          await say('more')
+          inBox('half', plan)
+          await w.pass(500)
+          const before = stored(KEY)
+          notes = []
+          await close()
+          await w.pass(60_000)
+          expect(w.pane!.el.textContent).toContain('Not saved')
+          expect(stored(KEY)).toBe(before)
+
+          notes = [note]
+          await press(button('Retry saving'), 'Retry saving')
+          expect(w.pane!.el.textContent).not.toContain('Not saved')
+          await restart()
+          await openRow()
+          expect(waiting()).toEqual([...texts(['more']), 'Not sent: half\nPlan'])
+          expect(w.pane!.input?.value).toBe('later')
+          expect(sent()).toEqual(['first', 'more'])
+        })
+      }
+
+      test.each(['while it asks to stop', 'while it is stopped'])('the reply comes %s: what is answered does not come back, and the rest stays', async (when) => {
+        await open()
+        await say('more')
+        inBox('half', plan)
+        await w.pass(500)
+        if (when === 'while it asks to stop') {
+          await press(w.pane!.tabs.find(({ id }) => id === w.pane!.shown)?.close, '×')
+          ACTIONS.reply(w)
+          await w.pass(500)
+          await press(button('Stop and close', w.confirm), 'the confirmation')
+        } else {
+          const host = w.pane!.view['host']
+          const stop = host.stop.bind(host)
+          let kept = 0
+          host.stop = async (...args) => {
+            kept = times('more', stored(KEY))
+            ACTIONS.reply(w)
+            await Promise.resolve()
+            return stop(...args)
+          }
+          await close()
+          expect(kept).toBe(1)
+        }
+        await w.pass(60_000)
+        expect(w.pane!.el.textContent).not.toContain('Not saved')
+        expect(times('more', stored(KEY))).toBe(0)
+        await restart()
+        await openRow()
+        expect(waiting()).toEqual(['Not sent: next', 'Not sent: half\nPlan'])
+        expect(w.pane!.input?.value).toBe('later')
+        expect(sent()).toEqual(['first', 'more'])
+        expect(await sendEach()).toEqual(['next', 'half (note)'])
+      })
+
+      test.each(['words and a note', 'words'])('it cannot be saved at first, and × and Retry saving are pressed again and again (%s): each is in the copy once', async (what) => {
+        const [words, ...attached] = written[what]
+        await open()
+        await say('more')
+        await say('behind')
+        inBox(words, ...attached)
+        await w.pass(500)
+        let isFull = true
+        fail((key) => isFull && key === KEY)
+        await close()
+        for (let i = 0; i < 3; i++) {
+          button('Retry saving')?.click()
+          button('Retry saving')?.click()
+          await close()
+          expect(w.pane!.el.textContent).toContain('Not saved')
+        }
+        isFull = false
+        const retry = button('Retry saving')!
+        const x = w.pane!.tabs.find(({ id }) => id === w.pane!.shown)?.close
+        for (const each of [retry, retry, x, retry]) each?.click()
+        await w.pass(60_000)
+        expect(w.pane!.el.textContent).not.toContain('Not saved')
+        const rows = attached.length ? ['next', 'more', 'behind', words] : ['next', 'more', 'behind']
+        const copy = w.manager!.chatRecoveries().map(({ rows, draft }) => [rows.map(({ text }) => text).filter((text) => text !== 'Do the thing'), draft])
+        expect(copy).toEqual([[rows, attached.length ? 'later' : `later\n${words}`]])
+        expect(sent()).toEqual(['first', 'more'])
+        await restart()
+        expect(await sendEach()).toEqual(rows.map((text) => (text === words ? `${text} (note)` : text)))
+      })
     })
 
     describe.each(['a new chat', 'a new chat of a task'])('%s has no number from its AI yet', (chat) => {
-      const FIRST = 'taskchute-plus.ai-chat-recovery.v1.before'
       let give: () => void
       /** Two wait for the number, and the third is being written. */
       async function open(text: string, ...attachments: (typeof picture | typeof plan)[]): Promise<void> {

@@ -2606,13 +2606,14 @@ export class AiTaskManager {
   /** ■ kept what waited. What was written after it goes to the same copy. */
   private addToCopy(input: Owner, text = '', hadAttachments?: boolean, written?: ChatDraft & { id: string }): 'saved' | 'unsaved' | 'unavailable' {
     const copy = this.disposed || this.isLeaving ? undefined : this.currentRows()?.find(({ owner }) => owner.runId === input.runId)
-    if (!copy || (Object.keys({ ...copy.owner, ...input }) as (keyof Owner)[]).some(key => copy.owner[key] !== input[key])) return 'unavailable'
+    if (!copy || (Object.keys({ ...copy.owner, ...input }) as (keyof Owner)[]).some(key => copy.owner[key] !== input[key] &&
+      (input.taskPath || !key.startsWith('task')))) return 'unavailable'
     if (written) this.sources.get(input.runId)?.earlier?.add(written.id)
     if (written && !copy.rows.some(({ id }) => id === written.id)) return this.deps.sessionState?.writeClosed?.({ ...copy,
       revision: copy.revision + 1, rows: [...copy.rows, rowOfWritten(written, copy.owner.taskPath)] }) ?? 'unavailable'
     if (!text || copy.draft === text) return 'saved'
     return this.deps.sessionState?.writeClosed?.({ ...copy, revision: copy.revision + 1, draft: [copy.draft, text].filter(Boolean).join('\n'),
-      draftHadAttachments: copy.draftHadAttachments || hadAttachments ? true : hadAttachments }) ?? 'unavailable'
+      draftHadAttachments: copy.draftHadAttachments || hadAttachments ? true : copy.draft ? copy.draftHadAttachments : hadAttachments }) ?? 'unavailable'
   }
 
   prepareChatClose(input: Owner, draft?: string, detail?: boolean | 'stopped' | 'closed', ended?: ChatConversation, written?: ChatDraft & { id: string }): 'saved' | 'unsaved' | 'unavailable' {
@@ -2628,9 +2629,10 @@ export class AiTaskManager {
     if (!run.record.sessionId || chat.sessionId !== run.record.sessionId) return 'unavailable'
     const pending = this.pendingClose.get(runId)
     const past = this.resumedOrigins.get(chat)
-    const owner = this.ownerAtClose(run)
+    let owner = this.ownerAtClose(run)
+    const asRun = JSON.stringify(owner)
     const thread = this.deps.chatThreads?.find(owner.host, owner.sessionId)
-    const sameRun = () => JSON.stringify(this.ownerAtClose(run)) === JSON.stringify(owner) &&
+    const sameRun = () => JSON.stringify(this.ownerAtClose(run)) === asRun &&
       (!past || this.deps.chatThreads?.find(owner.host, owner.sessionId) === past.thread)
     // The view knows a past chat by the run that goes on with it, which need not be the task's own.
     const mismatch = past ? input.surface !== 'right' || !input.tabId || input.host !== owner.host || input.bot !== undefined ||
@@ -2642,8 +2644,10 @@ export class AiTaskManager {
     if (!entries || mismatch || !sameRun() || (run.resumedChat && (!past || this.isLeaving ||
         store.readBeforeFirst?.()?.some(e => e.owner.runId === owner.runId || e.targetRun === owner.runId) !== false))) return 'unavailable'
     // What an earlier close left of the same chat stays beside what this one leaves.
-    const entry = past && entries.find(e => ('owner' in e ? e.owner.runId : e.runId) === owner.runId)
+    const entry = entries.find(e => ('owner' in e ? e.owner.runId : e.runId) === owner.runId)
     const prior = entry && 'owner' in entry ? entry : undefined
+    // A chat sent from the copy of a task's chat has no task of its own: the copy has.
+    if (prior && !past) owner = { ...owner, taskPath: prior.owner.taskPath, taskId: prior.owner.taskId }
     if (prior && (!this.original(prior.owner, true) || (Object.keys({ ...owner, ...prior.owner }) as (keyof Owner)[])
       .some(key => prior.owner[key] !== owner[key]))) return 'unavailable'
     const earlier = new Set(prior?.rows.map(({ id }) => id).filter(id => !identified(chat)?.some(row => row.id === id)))
