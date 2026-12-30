@@ -93,7 +93,7 @@ describe('the manager and past chats', () => {
       manager.getConversation(runId)?.send({ text: 'second', attachments: [note, image] })
       manager.getConversation(runId)?.send({ text: '', attachments: [image] })
       const next = leave[how]()
-      expect(JSON.stringify(next.getConversation(runId)?.takeUndelivered())).toBe(JSON.stringify({ text: 'second', attachments: [note] }))
+      expect(JSON.stringify(next.getConversation(runId)?.takeUndelivered())).toBe(JSON.stringify({ text: 'second', attachments: [note], hadImages: true }))
     })
 
     test('keeps what waited behind a reply', async () => {
