@@ -287,10 +287,12 @@ prepare_and_build() {
   printf 'verificationCommit=%s\n%sCommit=%s\n%sTree=%s\n' \
     "$(git --git-dir="$git_dir_mixed" rev-parse HEAD)" "$label" "$resolved_commit" "$label" "$actual_tree" | tee -a "$evidence/versions.txt"
 
-  for rel in "${OVERLAY_FILES[@]}"; do
-    mkdir -p "$(dirname "$dest_dir/$rel")"
-    cp "$root/$rel" "$dest_dir/$rel"
-  done
+  if [[ "${TC_GROUP:-}" != full-* ]]; then
+    for rel in "${OVERLAY_FILES[@]}"; do
+      mkdir -p "$(dirname "$dest_dir/$rel")"
+      cp "$root/$rel" "$dest_dir/$rel"
+    done
+  fi
 
   # Enable `--use-mock-keychain` on every OS (Linux, macOS, Windows), not only darwin.
   # Line-ending agnostic so it succeeds whether `launch.ts` has LF or CRLF.
@@ -307,7 +309,7 @@ if (next === src || !next.includes('return ["--use-mock-keychain"]')) {
 fs.writeFileSync(target, next);
 NODE
 
-  if [ -n "${TC_GROUP:-}" ]; then
+  if [[ -n "${TC_GROUP:-}" && "$TC_GROUP" != full-* ]]; then
     node "$root/.github/tc554/stage.cjs" "$(to_native_path "$dest_dir")"
   fi
 
@@ -448,9 +450,9 @@ if [ -n "${TC_GROUP:-}" ]; then
     target="0f080324a9488ae0783b79dc82ebf66e782fcb7b"
   elif [ "$TC_GROUP" = historical-comparison ]; then
     target="$BASELINE_SHA"
-  elif [ "$TC_GROUP" = typing-development ]; then
+  elif [[ "$TC_GROUP" = typing-development || "$TC_GROUP" = full-development ]]; then
     target="$development"
-  elif [ "$TC_GROUP" = merged-linux ]; then
+  elif [[ "$TC_GROUP" = merged-linux || "$TC_GROUP" = full-merged ]]; then
     set_stage "verify-merge-tree"
     expected=32270866a20086c8ff86b14507e76621ae9e4ae9
     merged="$work_home/merge"
@@ -469,6 +471,9 @@ if [ -n "${TC_GROUP:-}" ]; then
     run_suite "$1" "$work_home/target" "$target" "$2" "$3" "$4" "0" "${@:5}"
   }
   case "$TC_GROUP" in
+    full-merged|full-development)
+      set_stage "native-suite"
+      bash "$root/.github/tc554/full.sh" "$work_home/target" ;;
     existing-comparison|historical-comparison)
       run_suite compare "$work_home/target" "$target" 13 2 strict 1 "${COMPARE_OPS_2_7_SPECS[@]}" ;;
     typing-candidate|typing-development)

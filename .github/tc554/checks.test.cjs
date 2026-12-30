@@ -51,3 +51,17 @@ test("distinguish misplaced typing from missing task IDs", () => {
   assert.equal(position("First line.\n\nDraft intro unsaved and typed right after.\n\nLast line.\n"), "correct")
   assert.equal(position(undefined), "missing")
 })
+test("native reports must cover exactly one of four disjoint shards", () => {
+  const {coverage,inspect} = require("./full.cjs")
+  const list = (...ids) => ({errors:[], specs:ids.map(id => ({id, tests:[{}]}))})
+  const all = list("a","b","c","d")
+  const parts = ["d","b","a","c"].map(id => list(id))
+  assert.equal(coverage(all,parts,3,list("a")), 4)
+  assert.throws(() => coverage(all,parts,3,list("b")))
+  assert.throws(() => coverage(all,[parts[0],...parts.slice(0,3)],3,list("b")))
+  const result = {errors:[], retry:0, status:"skipped"}
+  const s = {ok:true, file:"example.spec.ts", tests:[{expectedStatus:"skipped",results:[result]}]}
+  assert.ok(inspect(s).ok)
+  result.errors.push({})
+  assert.ok(!inspect(s).ok)
+})
