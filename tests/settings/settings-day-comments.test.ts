@@ -1,7 +1,7 @@
 import { mockApp } from 'obsidian'
 import { DEFAULT_SETTINGS } from '@/settings'
 import { TaskChuteSettingTab } from '@/settings/SettingsTab'
-import { findByKey } from './definitionHelpers'
+import { findByKey, flatten } from './definitionHelpers'
 
 function createTab() {
   const plugin = {
@@ -78,4 +78,22 @@ describe('the setting for showing comments in the task list (LEV-412, LEV-463)',
     expect(plugin.saveSettings).toHaveBeenCalledTimes(1)
     expect(view.renderTaskList).toHaveBeenCalled()
   })
+})
+
+test('project comments have their own switch in the regular settings', async () => {
+  const { tab, plugin } = createTab()
+  const items = flatten(tab.getSettingDefinitions())
+  const names = items.flatMap((item) => 'name' in item ? [item.name] : [])
+  const first = names.indexOf('Comments for the day')
+  expect(names.slice(first, first + 3)).toEqual([
+    'Comments for the day', 'Show comments in the task list', 'Show the comment button on projects',
+  ])
+  expect(tab.getControlValue('projectCommentsEnabled')).toBe(false)
+  await tab.setControlValue('projectCommentsEnabled', true)
+  expect(tab.getControlValue('dayCommentsEnabled')).toBe(false)
+  await tab.setControlValue('dayCommentsEnabled', true)
+  await tab.setControlValue('projectCommentsEnabled', false)
+  expect(plugin.settings.projectCommentsEnabled).toBe(false)
+  expect(plugin.settings.dayCommentsEnabled).toBe(true)
+  expect(plugin.saveSettings).toHaveBeenCalledTimes(3)
 })
