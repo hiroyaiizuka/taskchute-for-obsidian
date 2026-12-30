@@ -246,7 +246,7 @@ function checkComparison(productJsonPath, baselineJsonPath, expectedCountRaw, pr
   const prodSummary = loadReportSummary(productJsonPath)
   const baseSummary = loadReportSummary(baselineJsonPath)
 
-  // Product (`bdd791b4`) must pass every required test (excluding the 2 allowlisted
+  // Product (`ac4c1e1b`) must pass every required test (excluding the 2 allowlisted
   // observation-only tests) and have zero launch/count/unexecuted errors.
   const prodEval = evaluateSuiteGate("product", prodSummary, expectedCount, "strict", prodPwExitRaw)
   // Baseline (`caf84845`) is allowed to fail assertions, but must still launch Obsidian
@@ -396,6 +396,15 @@ function renderTable(productJsonPath, baselineJsonPath, observationsPath, produc
     for (const obs of renameObs) {
       const edition = obs.commit ? `\`${String(obs.commit).slice(0, 8)}\` ` : ""
       lines.push(`- ${edition}\`${obs.name ?? obs.variant ?? "op7"}\`: \`${JSON.stringify(obs)}\``)
+    }
+  }
+
+  const beforeUnloadObs = observations.filter((o) => o.kind === "stripped-chromium-beforeunload")
+  if (beforeUnloadObs.length > 0) {
+    lines.push("", "## 除外した Chromium `beforeunload` 通知の回数", "")
+    for (const obs of beforeUnloadObs) {
+      const edition = obs.commit ? `\`${String(obs.commit).slice(0, 8)}\` ` : ""
+      lines.push(`- ${edition}${obs.test ?? "(unknown test)"}: ${obs.strippedCount}回`)
     }
   }
 

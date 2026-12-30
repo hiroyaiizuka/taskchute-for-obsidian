@@ -8,7 +8,7 @@ import { readJsonFile } from "./readJsonFile"
  * Sentinel task note seeded on a past date (`2000-01-01`, so it never appears on
  * today's list) before Obsidian launches. `bootstrap.ts` runs `ensureRequiredFolders`
  * followed by `new TaskIdManager(plugin).ensureAllTaskIds()`, which in both
- * `bdd791b4` and `caf84845` builds its file list once at entry and assigns a
+ * `ac4c1e1b` and `caf84845` builds its file list once at entry and assigns a
  * `taskId` to every note present at startup. Once this sole seeded note has its
  * `taskId` on disk and in `metadataCache`, startup ID assignment is finished and
  * any note created afterwards stays without a `taskId` until ▶ is pressed.
@@ -27,12 +27,23 @@ export const STARTUP_ID_SENTINEL_SEED: Record<string, string> = {
 export const CHROMIUM_BLOCKED_BEFOREUNLOAD_ERROR =
   "[error] Blocked attempt to show a 'beforeunload' confirmation panel for a frame that never had a user gesture since its load. https://www.chromestatus.com/feature/5082396709879808"
 
-export function stripChromiumBlockedBeforeUnloadError(errors: string[]): void {
+export function stripChromiumBlockedBeforeUnloadError(
+  errors: string[],
+  testInfo?: TestInfo,
+): number {
+  let strippedCount = 0
   for (let i = errors.length - 1; i >= 0; i -= 1) {
     if (errors[i] === CHROMIUM_BLOCKED_BEFOREUNLOAD_ERROR) {
       errors.splice(i, 1)
+      strippedCount += 1
     }
   }
+  emitObservation({
+    kind: "stripped-chromium-beforeunload",
+    ...(testInfo ? { test: testInfo.title } : {}),
+    strippedCount,
+  })
+  return strippedCount
 }
 
 /**
@@ -102,9 +113,9 @@ export function extractNoteTaskIds(noteContent: string): string[] {
 }
 
 /**
- * Waits deterministically (with no fixed timeout) for startup `ensureRequiredFolders`
- * and `TaskIdManager.ensureAllTaskIds()` to complete by observing the seeded
- * sentinel note receive its `taskId` both on disk and in `metadataCache`.
+ * Polls (up to a 20-second timeout, rather than sleeping a fixed duration) until
+ * startup `ensureRequiredFolders` and `TaskIdManager.ensureAllTaskIds()` complete,
+ * observed via the seeded sentinel note receiving its `taskId` on disk and in `metadataCache`.
  */
 export async function waitForStartupTaskIdsToFinish(page: Page, vaultDir: string): Promise<void> {
   const sentinelDisk = path.join(vaultDir, STARTUP_ID_SENTINEL_PATH)
@@ -152,7 +163,11 @@ export async function waitForStartupTaskIdsToFinish(page: Page, vaultDir: string
   )
 }
 
-/** Waits until every open TaskChute view has no reload cycle in flight. */
+/**
+ * Waits until every open TaskChute view finishes any reload cycle currently running.
+ * Does NOT wait for debounced 500ms reload timers (`TaskNoteWatcher` / external state
+ * watcher) that are scheduled on a timer and have not started running yet.
+ */
 export async function waitForTaskListSettled(page: Page): Promise<void> {
   await page.evaluate(async () => {
     const leaves = window.app.workspace.getLeavesOfType("taskchute-view") as Array<{

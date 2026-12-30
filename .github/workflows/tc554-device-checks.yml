@@ -10,7 +10,7 @@ permissions:
 
 # Single source of truth for the product commit under verification.
 env:
-  PRODUCT_SHA: bdd791b4c5cafb2ef93bbce930ad53bb8ddd01f7
+  PRODUCT_SHA: ac4c1e1b14e3e3e90e0413e240187455468b89f6
 
 jobs:
   linux:
@@ -22,13 +22,13 @@ jobs:
       matrix:
         include:
           - job_kind: linux
-            label: operations 1-13 & PR assets
+            label: operations 1-13, URI & PR assets
             artifact: tc554-linux-ops-1-13
-            timeout: 15
+            timeout: 16
           - job_kind: linux-baseline
             label: operations 2-7 comparison with caf84845
             artifact: tc554-linux-caf84845-comparison
-            timeout: 18
+            timeout: 22
     steps:
       - uses: actions/checkout@v7
         with:

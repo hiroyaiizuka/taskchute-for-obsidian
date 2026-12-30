@@ -63,7 +63,7 @@ test.describe("Keep a timer and its completion across closing and reopening Obsi
     // 比較の時も、ID へ移し終わるのを待ってから閉じる（合否には使わない）
     if (SKIP_TASK_ID_CHECKS) await obsidian.page.waitForTimeout(5_000)
     await obsidian.reopen()
-    stripChromiumBlockedBeforeUnloadError(obsidian.errors)
+    stripChromiumBlockedBeforeUnloadError(obsidian.errors, testInfo)
     const { page, vaultDir } = obsidian
     await openTaskChute(page)
 
@@ -98,7 +98,7 @@ test.describe("Keep a timer and its completion across closing and reopening Obsi
 
   test("closing Obsidian right after stopping logs one completed run and leaves no running row", async ({
     obsidian,
-  }) => {
+  }, testInfo) => {
     test.setTimeout(180_000)
     await waitForStartupTaskIdsToFinish(obsidian.page, obsidian.vaultDir)
     const today = await todayKey(obsidian.page)
@@ -119,7 +119,7 @@ test.describe("Keep a timer and its completion across closing and reopening Obsi
     // Press stop and close Obsidian immediately without waiting for the UI or disk to settle.
     await row.locator(".play-stop-button").click()
     await obsidian.reopen()
-    stripChromiumBlockedBeforeUnloadError(obsidian.errors)
+    stripChromiumBlockedBeforeUnloadError(obsidian.errors, testInfo)
 
     await openTaskChute(obsidian.page)
     await expect
@@ -163,7 +163,7 @@ test.describe("Keep a timer and its completion across closing and reopening Obsi
 
     await killedRow.locator(".play-stop-button").click()
     await obsidian.reopen({ killed: true })
-    stripChromiumBlockedBeforeUnloadError(obsidian.errors)
+    stripChromiumBlockedBeforeUnloadError(obsidian.errors, testInfo)
 
     await openTaskChute(obsidian.page)
     await expect(taskRow(obsidian.page, killedPath)).toBeVisible({ timeout: 20_000 })

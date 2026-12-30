@@ -190,7 +190,7 @@ test.describe("Choose between two candidate folders in the UI", () => {
     // 3. Reopen Obsidian: close any restored markdown tabs and confirm 0 open notes first,
     //    then click Review, wait for the review note to open, and verify the choice modal stayed at 0.
     await obsidian.reopen()
-    stripChromiumBlockedBeforeUnloadError(obsidian.errors)
+    stripChromiumBlockedBeforeUnloadError(obsidian.errors, testInfo)
     await obsidian.page.setViewportSize({ width: 1100, height: 740 })
     await openTaskChute(obsidian.page)
     await obsidian.page.evaluate(() => window.app.workspace.detachLeavesOfType("markdown"))

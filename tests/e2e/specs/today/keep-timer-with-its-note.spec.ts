@@ -375,7 +375,7 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
     await expect(obsidian.page.locator(".taskchute-view-root")).toHaveCount(0)
 
     await obsidian.reopen()
-    stripChromiumBlockedBeforeUnloadError(obsidian.errors)
+    stripChromiumBlockedBeforeUnloadError(obsidian.errors, testInfo)
     await clock.set(obsidian.page)
     await openTaskChute(obsidian.page)
     await obsidian.page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:show-today-tasks`)
@@ -389,6 +389,9 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
     ])
 
     // Put Beta back to idle so all three rows share the same state in 12:00-16:00 and reveal their manual order.
+    // Wait out any scheduled 500ms TaskNoteWatcher timer (for example after startup ID assignment on caf84845)
+    // before opening the task settings menu, because waitForTaskListSettled only awaits reloads already running.
+    await obsidian.page.waitForTimeout(700)
     await waitForTaskListSettled(obsidian.page)
     await resetTaskViaMenu(obsidian.page, beta)
     await expect.poll(() => rowState(taskRow(obsidian.page, beta))).toBe("idle")
@@ -526,6 +529,9 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
         { text: "Check links", checked: false },
         { text: "Send note", checked: false },
       ])
+      // Wait out any scheduled 500ms reload timers (TaskNoteWatcher after ID assignment and
+      // external state watcher after <month>-state.json write) before opening the task settings menu.
+      await page.waitForTimeout(700)
       await waitForTaskListSettled(page)
       await resetTaskViaMenu(page, work)
       await expect.poll(() => rowState(taskRow(page, work))).toBe("idle")

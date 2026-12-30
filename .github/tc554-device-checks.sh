@@ -291,10 +291,6 @@ prepare_and_build() {
     mkdir -p "$(dirname "$dest_dir/$rel")"
     cp "$root/$rel" "$dest_dir/$rel"
   done
-  if [ "$label" = "product" ]; then
-    mkdir -p "$dest_dir/tests/e2e/specs/settings"
-    cp "$root/tests/e2e/specs/settings/choose-folders.spec.ts" "$dest_dir/tests/e2e/specs/settings/choose-folders.spec.ts"
-  fi
 
   # Enable `--use-mock-keychain` on every OS (Linux, macOS, Windows), not only darwin.
   # Line-ending agnostic so it succeeds whether `launch.ts` has LF or CRLF.
@@ -416,6 +412,7 @@ LINUX_FULL_SPECS=(
   "specs/today/move-reset-and-rerun-task.spec.ts"
   "specs/today/see-notes-changed-outside.spec.ts"
   "specs/ai-pane/keep-typing-while-ai-task-starts.spec.ts"
+  "specs/ai-pane/control-by-uri.spec.ts"
 )
 
 COMPARE_OPS_2_7_SPECS=(
@@ -434,7 +431,7 @@ case "$JOB_KIND" in
   linux)
     prepare_and_build "product" "$PRODUCT_SHA" "$work_home/product"
     export TC554_ASSETS_DIR="$(to_native_path "$evidence/pr-assets")"
-    run_suite "linux-ops-1-13" "$work_home/product" "$PRODUCT_SHA" 43 11 "strict" "0" "${LINUX_FULL_SPECS[@]}"
+    run_suite "linux-ops-1-13" "$work_home/product" "$PRODUCT_SHA" 49 12 "strict" "0" "${LINUX_FULL_SPECS[@]}"
 
     set_stage "encode-gif"
     frames_dir="$evidence/pr-assets/tc266-choice/frames"
