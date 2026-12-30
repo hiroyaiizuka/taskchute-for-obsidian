@@ -203,7 +203,9 @@ test('a legacy timer stays visible on the AI board without taking control of the
   expect(isDetachedTimer(old)).toBe(true)
   expect(old.task.file).toBeNull()
   expect(old.task.frontmatter).toEqual({})
-  expect(matchesAiTaskBoardView(old, 'human')).toBe(true)
+  // On one board only, so it is not counted among the tasks of the other.
+  const boards = (['human', 'ai', 'mixed'] as const).map(shown => second.taskInstances.filter(row => matchesAiTaskBoardView(row, shown) && row === old).length)
+  expect(boards).toEqual([0, 1, 1])
   await second['createTaskListRendererHost']().stopInstance(old)
   await settled(second)
   expect(old.state).toBe('done')

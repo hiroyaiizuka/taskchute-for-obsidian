@@ -17,8 +17,8 @@ export interface BoardViewFilterableInstance {
   }
 }
 
-// A path hints where to look for a legacy timer. Keep it accessible on the
-// human board too, without giving it the current note's AI configuration.
+// A legacy timer does not take the current note's AI configuration, but its
+// path tells which board to look for it on.
 const legacyAiRows = new WeakSet<BoardViewFilterableInstance>()
 
 export function showLegacyTimerOnAiBoard(inst: BoardViewFilterableInstance): void {
@@ -30,7 +30,7 @@ export function matchesAiTaskBoardView(
   inst: BoardViewFilterableInstance,
   view: AiTaskBoardView,
 ): boolean {
-  if (view === 'mixed' || (view === 'ai' && legacyAiRows.has(inst))) return true
-  const isAiTask = inst.task?.frontmatter?.['ai_task'] === true
+  if (view === 'mixed') return true
+  const isAiTask = legacyAiRows.has(inst) || inst.task?.frontmatter?.['ai_task'] === true
   return isAiTask === (view === 'ai')
 }
