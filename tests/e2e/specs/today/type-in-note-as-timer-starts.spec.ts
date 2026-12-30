@@ -1,0 +1,414 @@
+import fs from "node:fs"
+import path from "node:path"
+import type { Page, TestInfo } from "@playwright/test"
+import { expect, test } from "../../fixtures"
+import { TASK_FOLDER, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { assetsDir, extractNoteTaskIds, readRunningTimers, recordObservation } from "../../helpers/tc554"
+import { createNotes } from "../../helpers/vault"
+
+// PR #554 operation 1: starting a timer on a task note that has no taskId yet
+// while the note is open in the editor with unsaved typing (within Obsidian's
+// ~2s autosave window). Every typed character must survive in the editor and on
+// disk, exactly one taskId must be added, and subsequent keys must land at the caret.
+
+const TYPING_LINE = 6
+const bodyWith = (typed: string): string => `First line.\n\n${typed}\n\nLast line.\n`
+
+function stripFrontmatter(markdown: string): string {
+  return markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "")
+}
+
+function caretMatchesTypedLine(text: string, caret: [number, number], expectedTyped: string): boolean {
+  const lines = text.split(/\r?\n/)
+  const lineIndex = lines.indexOf(expectedTyped)
+  if (lineIndex < 2 || lineIndex + 2 >= lines.length) return false
+  return (
+    lines[lineIndex - 2] === "First line." &&
+    lines[lineIndex - 1] === "" &&
+    lines[lineIndex + 1] === "" &&
+    lines[lineIndex + 2] === "Last line." &&
+    caret[0] === lineIndex &&
+    caret[1] === expectedTyped.length
+  )
+}
+
+async function openEditorBesideTaskChute(page: Page, taskPath: string): Promise<void> {
+  await openTaskChute(page)
+  await page.evaluate(
+    async ([file, line]) => {
+      interface Editor {
+        getValue(): string
+        setCursor(at: { line: number; ch: number }): void
+        focus(): void
+      }
+      const app = window.app as unknown as {
+        vault: { getAbstractFileByPath(p: string): unknown }
+        workspace: {
+          leftSplit?: { collapse?: () => void }
+          getLeaf(kind: "split"): {
+            openFile(target: unknown): Promise<void>
+            view: { editor: Editor }
+          }
+          setActiveLeaf(leaf: unknown, options?: { focus?: boolean }): void
+        }
+      }
+      app.workspace.leftSplit?.collapse?.()
+      const leaf = app.workspace.getLeaf("split")
+      await leaf.openFile(app.vault.getAbstractFileByPath(file))
+      app.workspace.setActiveLeaf(leaf, { focus: true })
+      leaf.view.editor.setCursor({ line, ch: 0 })
+      leaf.view.editor.focus()
+    },
+    [taskPath, TYPING_LINE] as const,
+  )
+  await expect(page.locator(".taskchute-view-root")).toBeVisible()
+  await expect(page.locator(".markdown-source-view.mod-cm6")).toBeVisible()
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const app = window.app as unknown as {
+          workspace: { activeEditor?: { editor?: { hasFocus(): boolean } } | null }
+        }
+        return app.workspace.activeEditor?.editor?.hasFocus() ?? false
+      }),
+    )
+    .toBe(true)
+}
+
+interface EditorSnapshot {
+  text: string
+  body: string
+  caret: [number, number]
+  focused: boolean
+  dirty: boolean
+}
+
+async function readEditor(page: Page, taskPath: string): Promise<EditorSnapshot> {
+  const raw = await page.evaluate((target) => {
+    interface MarkdownLeaf {
+      view?: {
+        file?: { path?: string }
+        data?: string
+        requestSave?: unknown
+        clear?: () => void
+        editor?: {
+          getValue(): string
+          getCursor(): { line: number; ch: number }
+          hasFocus(): boolean
+        }
+      }
+    }
+    const leaves = window.app.workspace.getLeavesOfType("markdown") as MarkdownLeaf[]
+    const match = leaves.find((leaf) => leaf.view?.file?.path === target)
+    const editor = match?.view?.editor
+    const text = editor?.getValue() ?? ""
+    const cursor = editor?.getCursor() ?? { line: -1, ch: -1 }
+    // MarkdownView keeps `view.data` at what it last read/saved on disk.
+    const dirty = typeof match?.view?.data === "string" ? match.view.data !== text : false
+    return {
+      text,
+      caret: [cursor.line, cursor.ch] as [number, number],
+      focused: editor?.hasFocus() ?? false,
+      dirty,
+    }
+  }, taskPath)
+  return { ...raw, body: stripFrontmatter(raw.text) }
+}
+
+/** Restores keyboard focus to the open markdown editor without calling setCursor. */
+async function focusEditorPreservingCaret(page: Page, taskPath: string): Promise<void> {
+  await page.evaluate((target) => {
+    interface MarkdownLeaf {
+      view?: {
+        file?: { path?: string }
+        editor?: { focus(): void }
+      }
+    }
+    const app = window.app as unknown as {
+      workspace: {
+        getLeavesOfType(type: string): MarkdownLeaf[]
+        setActiveLeaf(leaf: unknown, options?: { focus?: boolean }): void
+      }
+    }
+    const leaf = app.workspace.getLeavesOfType("markdown").find((l) => l.view?.file?.path === target)
+    if (!leaf) throw new Error(`No markdown leaf for ${target}`)
+    app.workspace.setActiveLeaf(leaf, { focus: true })
+    leaf.view?.editor?.focus()
+  }, taskPath)
+}
+
+async function flushEditorIfDirty(page: Page, taskPath: string): Promise<void> {
+  await page.evaluate(async (target) => {
+    interface MarkdownLeaf {
+      view?: {
+        file?: { path?: string }
+        save?: () => Promise<void>
+      }
+    }
+    const leaves = window.app.workspace.getLeavesOfType("markdown") as MarkdownLeaf[]
+    const leaf = leaves.find((l) => l.view?.file?.path === target)
+    await leaf?.view?.save?.()
+  }, taskPath)
+}
+
+async function saveShot(page: Page, testInfo: TestInfo, relPath: string, label: string): Promise<void> {
+  const png = await page.screenshot()
+  await testInfo.attach(label, { body: png, contentType: "image/png" })
+  const outRoot = assetsDir()
+  if (outRoot) {
+    const dest = path.join(outRoot, relPath)
+    fs.mkdirSync(path.dirname(dest), { recursive: true })
+    fs.writeFileSync(dest, png)
+  }
+}
+
+async function observeUndo(
+  page: Page,
+  vaultDir: string,
+  taskPath: string,
+  testInfo: TestInfo,
+  variant: string,
+): Promise<void> {
+  await focusEditorPreservingCaret(page, taskPath)
+  const shortcut = process.platform === "darwin" ? "Meta+z" : "Control+z"
+  await page.keyboard.press(shortcut)
+  const afterPressEditor = await readEditor(page, taskPath)
+  await flushEditorIfDirty(page, taskPath)
+  const diskAfterSave = fs.readFileSync(path.join(vaultDir, taskPath), "utf8")
+  const afterSaveEditor = await readEditor(page, taskPath)
+  await recordObservation(testInfo, `op1-undo-${variant}`, {
+    op: 1,
+    variant,
+    shortcut,
+    editorImmediatelyAfterUndo: {
+      body: afterPressEditor.body,
+      taskIds: extractNoteTaskIds(afterPressEditor.text),
+      caret: afterPressEditor.caret,
+    },
+    afterSave: {
+      editorBody: afterSaveEditor.body,
+      editorTaskIds: extractNoteTaskIds(afterSaveEditor.text),
+      diskBody: stripFrontmatter(diskAfterSave),
+      diskTaskIds: extractNoteTaskIds(diskAfterSave),
+    },
+  })
+}
+
+test.describe("Type in a task note without an ID while starting its timer", () => {
+  test("keeps unsaved text in the editor and on disk, adds one taskId and keeps the caret after clicking start", async ({
+    obsidian,
+  }, testInfo) => {
+    const { page, vaultDir } = obsidian
+    await page.setViewportSize({ width: 1280, height: 800 })
+    const today = await todayKey(page)
+    const taskPath = `${TASK_FOLDER}/Draft outline.md`
+    const fullPath = path.join(vaultDir, taskPath)
+    const initial = `---\ntags:\n  - task\ntarget_date: "${today}"\n---\n${bodyWith("")}`
+
+    await createNotes(page, { [taskPath]: initial })
+    expect(extractNoteTaskIds(fs.readFileSync(fullPath, "utf8"))).toEqual([])
+
+    await openEditorBesideTaskChute(page, taskPath)
+    const row = taskRow(page, taskPath)
+    await expect(row).toBeVisible()
+
+    const settledPrefix = "Draft intro "
+    const unsavedChunk = "unsaved "
+    const afterClick = "and typed right after."
+    const expectedTyped = `${settledPrefix}${unsavedChunk}${afterClick}`
+
+    // Type the opening words and capture the before-start screenshot first so PNG
+    // encoding latency on slower CI runners never eats into the 2s autosave window.
+    await page.keyboard.type(settledPrefix, { delay: 8 })
+    expect((await readEditor(page, taskPath)).body).toBe(bodyWith(settledPrefix))
+    await saveShot(page, testInfo, "op1/before-play.png", "op1-before-play")
+
+    // Now type a short unsaved phrase and immediately verify on disk + press start
+    // with zero heavy operations in between.
+    await page.keyboard.type(unsavedChunk, { delay: 5 })
+    const editorBeforePlay = await readEditor(page, taskPath)
+    expect(editorBeforePlay.body).toBe(bodyWith(`${settledPrefix}${unsavedChunk}`))
+
+    const diskRightBeforePlay = fs.readFileSync(fullPath, "utf8")
+    expect(extractNoteTaskIds(diskRightBeforePlay), "note must still lack taskId before start").toEqual([])
+    expect(
+      diskRightBeforePlay,
+      "latest typed text must still be unsaved on disk when pressing start",
+    ).not.toContain(unsavedChunk)
+
+    try {
+      await row.locator(".play-stop-button").click()
+      await focusEditorPreservingCaret(page, taskPath)
+      await page.keyboard.type(afterClick, { delay: 12 })
+
+      await expect.poll(() => rowState(row)).toBe("running")
+      // Wait for both the taskId assignment and Obsidian's own autosave to settle on disk.
+      await expect
+        .poll(
+          () => {
+            const disk = fs.readFileSync(fullPath, "utf8")
+            return {
+              ids: extractNoteTaskIds(disk).length,
+              body: stripFrontmatter(disk),
+            }
+          },
+          { timeout: 15_000 },
+        )
+        .toEqual({
+          ids: 1,
+          body: bodyWith(expectedTyped),
+        })
+
+      await expect
+        .poll(async () => {
+          const snap = await readEditor(page, taskPath)
+          return {
+            body: snap.body,
+            caretAtEndOfTypedLine: caretMatchesTypedLine(snap.text, snap.caret, expectedTyped),
+            ids: extractNoteTaskIds(snap.text).length,
+          }
+        })
+        .toEqual({
+          body: bodyWith(expectedTyped),
+          caretAtEndOfTypedLine: true,
+          ids: 1,
+        })
+
+      const finalDisk = fs.readFileSync(fullPath, "utf8")
+      const [assignedId] = extractNoteTaskIds(finalDisk)
+      expect(assignedId).toMatch(/^tc-task-/)
+
+      await expect
+        .poll(async () => {
+          const timers = await readRunningTimers(vaultDir)
+          return timers.map((t) => t.noteId ?? t.taskId)
+        })
+        .toEqual([assignedId])
+
+      await saveShot(page, testInfo, "op1/after-play.png", "op1-after-play")
+      await observeUndo(page, vaultDir, taskPath, testInfo, "click-then-type")
+    } finally {
+      const editorEnd = await readEditor(page, taskPath).catch(() => null)
+      const diskEnd = fs.existsSync(fullPath) ? fs.readFileSync(fullPath, "utf8") : ""
+      await recordObservation(testInfo, "op1-final-state-click-then-type", {
+        op: 1,
+        variant: "click-then-type",
+        editor: editorEnd,
+        disk: diskEnd,
+      })
+    }
+  })
+
+  test("keeps every keystroke when start triggers while typing continues without pause", async ({
+    obsidian,
+  }, testInfo) => {
+    const { page, vaultDir } = obsidian
+    await page.setViewportSize({ width: 1280, height: 800 })
+    const today = await todayKey(page)
+    const taskPath = `${TASK_FOLDER}/Continuous note.md`
+    const fullPath = path.join(vaultDir, taskPath)
+    const initial = `---\ntags:\n  - task\ntarget_date: "${today}"\n---\n${bodyWith("")}`
+
+    await createNotes(page, { [taskPath]: initial })
+    expect(extractNoteTaskIds(fs.readFileSync(fullPath, "utf8"))).toEqual([])
+
+    await openEditorBesideTaskChute(page, taskPath)
+    const row = taskRow(page, taskPath)
+    await expect(row).toBeVisible()
+
+    const prefix = "p0 "
+    await page.keyboard.type(prefix, { delay: 8 })
+
+    const diskBefore = fs.readFileSync(fullPath, "utf8")
+    expect(extractNoteTaskIds(diskBefore)).toEqual([])
+    expect(diskBefore, "prefix must still be unsaved before continuous typing").not.toContain(prefix)
+
+    const duringWords = ["m0 ", "m1 ", "m2 ", "m3 ", "m4 "]
+    const postWords = ["end0 ", "end1 "]
+    const expectedTyped = `${prefix}${duringWords.join("")}${postWords.join("")}`
+
+    let unsavedAtTrigger = false
+    let idlessAtTrigger = false
+
+    const triggerWhileTyping = async (): Promise<void> => {
+      await page.waitForFunction(
+        ([target, marker]) => {
+          interface MarkdownLeaf {
+            view?: { file?: { path?: string }; editor?: { getValue(): string } }
+          }
+          const leaves = window.app.workspace.getLeavesOfType("markdown") as MarkdownLeaf[]
+          const leaf = leaves.find((l) => l.view?.file?.path === target)
+          return (leaf?.view?.editor?.getValue() ?? "").includes(marker)
+        },
+        [taskPath, "m0 "] as const,
+      )
+      const diskAtTrigger = fs.readFileSync(fullPath, "utf8")
+      unsavedAtTrigger = !diskAtTrigger.includes("m0 ")
+      idlessAtTrigger = extractNoteTaskIds(diskAtTrigger).length === 0
+      // Dispatch click without moving keyboard focus away from CodeMirror.
+      await row.locator(".play-stop-button").dispatchEvent("click")
+    }
+
+    try {
+      await Promise.all([
+        (async () => {
+          for (const word of duringWords) {
+            await page.keyboard.type(word, { delay: 15 })
+          }
+          await expect.poll(() => rowState(row)).toBe("running")
+          for (const word of postWords) {
+            await page.keyboard.type(word, { delay: 15 })
+          }
+        })(),
+        triggerWhileTyping(),
+      ])
+
+      expect(idlessAtTrigger, "note must still lack taskId at the moment start triggered").toBe(true)
+      expect(unsavedAtTrigger, "mid-typing text must still be unsaved on disk when start triggered").toBe(true)
+
+      await expect
+        .poll(
+          () => {
+            const disk = fs.readFileSync(fullPath, "utf8")
+            return {
+              ids: extractNoteTaskIds(disk).length,
+              body: stripFrontmatter(disk),
+            }
+          },
+          { timeout: 15_000 },
+        )
+        .toEqual({
+          ids: 1,
+          body: bodyWith(expectedTyped),
+        })
+
+      await expect
+        .poll(async () => {
+          const snap = await readEditor(page, taskPath)
+          return {
+            body: snap.body,
+            caretAtEndOfTypedLine: caretMatchesTypedLine(snap.text, snap.caret, expectedTyped),
+            focused: snap.focused,
+            ids: extractNoteTaskIds(snap.text).length,
+          }
+        })
+        .toEqual({
+          body: bodyWith(expectedTyped),
+          caretAtEndOfTypedLine: true,
+          focused: true,
+          ids: 1,
+        })
+
+      await observeUndo(page, vaultDir, taskPath, testInfo, "continuous-typing")
+    } finally {
+      const editorEnd = await readEditor(page, taskPath).catch(() => null)
+      const diskEnd = fs.existsSync(fullPath) ? fs.readFileSync(fullPath, "utf8") : ""
+      await recordObservation(testInfo, "op1-final-state-continuous-typing", {
+        op: 1,
+        variant: "continuous-typing",
+        editor: editorEnd,
+        disk: diskEnd,
+      })
+    }
+  })
+})
