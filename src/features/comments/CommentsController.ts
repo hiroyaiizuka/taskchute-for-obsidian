@@ -1,5 +1,6 @@
 import { Notice, type App } from 'obsidian'
 import type { ScopedTranslator } from '@/i18n'
+import { isAmbiguousFolderError } from '@/services/folderNames'
 import type { DayComment, TaskInstance } from '@/types'
 import { confirmDeleteComment } from './ui/confirmDeleteComment'
 import { formatDate } from '@/utils/date'
@@ -20,7 +21,10 @@ export type RunningCommentChange =
 
 export interface CommentStore {
   getComments(options: { instanceId?: string; dateKey?: string }): DayComment[]
+  /** Null when nothing was added: no log folder is chosen. */
   addCommentTo(dateKey: string, input: { text: string; instanceId?: string }): Promise<DayComment | null>
+  isFolderHeld?(): boolean
+  requireFolder?(): Promise<void>
   /** Rewrites a comment's text; blank text deletes it. */
   updateComment(id: string, text: string, dateKey?: string): DayComment | null
   deleteComment(id: string, dateKey?: string): DayComment | null
@@ -99,6 +103,9 @@ export class CommentsController {
   private dayToEnd = false
   /** The comment being rewritten in place, wherever its list is drawn (LEV-413). */
   private editingId: string | null = null
+  /** The log folder is being chosen: nothing is added or changed meanwhile. */
+  private choosingFolder = false
+  private folderNotice: Notice | null = null
 
   constructor(private readonly host: CommentsControllerHost) {}
 
@@ -260,9 +267,8 @@ export class CommentsController {
 
   private async submitDay(text: string): Promise<void> {
     const draftKey = this.dayDraftKey()
-    if (!text.trim() || this.sending.has(draftKey)) return
+    if (!text.trim() || this.sending.has(draftKey) || this.needsFolder('add')) return
     // Clear the draft first: adding re-renders.
-    const previous = this.drafts.get(draftKey)
     this.drafts.delete(draftKey)
     // Kept on the day it is sent, not the day on screen: written past midnight,
     // that is the new day (LEV-346).
@@ -276,7 +282,7 @@ export class CommentsController {
       this.sending.delete(draftKey)
     }
     if (!added) {
-      if (previous !== undefined) this.drafts.set(draftKey, previous)
+      this.putBack(draftKey, text)
       return
     }
     if (dateKey !== this.host.getDateKey()) {
@@ -288,6 +294,57 @@ export class CommentsController {
     }
     this.dayToEnd = true
     this.focusAfterRender(this.composeKey(DAY))
+  }
+
+  // --- the log folder -------------------------------------------------------------
+
+  /**
+   * With no log folder chosen, asks for one and returns true: the comment is
+   * added or changed only when the person does it again after that.
+   */
+  private needsFolder(action: 'add' | 'change'): boolean {
+    if (this.choosingFolder) return true
+    this.folderNotice?.hide()
+    if (!this.host.store.isFolderHeld?.()) return false
+    void this.chooseFolder(action)
+    return true
+  }
+
+  private async chooseFolder(action: 'add' | 'change'): Promise<void> {
+    this.choosingFolder = true
+    let failure: unknown = null
+    try {
+      await this.host.store.requireFolder?.()
+    } catch (error) {
+      // Closed without choosing, but it may have been chosen elsewhere meanwhile.
+      if (this.host.store.isFolderHeld?.()) failure = error
+      if (!isAmbiguousFolderError(error)) console.error('[CommentsController] Failed to save the log folder', error)
+    } finally {
+      this.choosingFolder = false
+    }
+    this.folderNotice = new Notice(this.folderMessage(action, failure), 15_000)
+  }
+
+  private folderMessage(action: 'add' | 'change', failure: unknown): string {
+    if (action === 'change') {
+      return failure
+        ? this.host.tv('comments.changeUndecidedFolder', 'The comment was not changed because the log folder is not decided. Choose the log data folder in the settings of this plugin, then save or delete the comment again.')
+        : this.host.tv('comments.changeFolderChosen', 'The log folder is set. The comment has not been changed yet. Save or delete it again.')
+    }
+    if (!failure) {
+      return this.host.tv('comments.folderChosen', 'The log folder is set. The comment has not been added yet. Check your text in the input and add it again.')
+    }
+    return isAmbiguousFolderError(failure)
+      ? this.host.tv('comments.undecidedFolder', 'The comment was not saved because the log folder is not decided. Your text is still in the input. Choose the log data folder in the settings of this plugin, then add the comment again. If the settings do not list it, copy your text and restart Obsidian.')
+      : this.host.tv('comments.notSaved', 'The comment was not saved. Your text is still in the input. Please add the comment again.')
+  }
+
+  /** The folder's choice was undone while a comment was being added: back to its input, before what was typed since. */
+  private putBack(draftKey: string, text: string): void {
+    const typed = this.drafts.get(draftKey)
+    this.drafts.set(draftKey, typed ? `${text}\n${typed}` : text)
+    this.host.rerender()
+    this.needsFolder('add')
   }
 
   // --- a running task's panel -------------------------------------------------
@@ -498,10 +555,9 @@ export class CommentsController {
   }
 
   private async submit(key: string, text: string): Promise<void> {
-    if (!text.trim() || this.sending.has(key)) return
+    if (!text.trim() || this.sending.has(key) || this.needsFolder('add')) return
     const dateKey = this.host.getDateKey()
     // Clear the draft first: adding re-renders.
-    const previous = this.drafts.get(key)
     this.drafts.delete(key)
     this.sending.add(key)
     let added: DayComment | null
@@ -511,7 +567,7 @@ export class CommentsController {
       this.sending.delete(key)
     }
     if (!added) {
-      if (previous !== undefined) this.drafts.set(key, previous)
+      this.putBack(key, text)
       return
     }
     this.panelToEnd = true
@@ -545,7 +601,7 @@ export class CommentsController {
       onDraft: (text) => this.drafts.set(key, text),
       submitOnEnter: !this.host.isPhone(),
       onSubmit: (text) => {
-        if (!text.trim()) return false
+        if (!text.trim() || this.needsFolder('add')) return false
         void this.submit(key, text).then(() => this.host.rerender())
         return true
       },
@@ -625,6 +681,7 @@ export class CommentsController {
   }
 
   private saveEdit(comment: DayComment, text: string): void {
+    if (this.needsFolder('change')) return
     this.editingId = null
     this.drafts.delete(this.editKey(comment.id))
     // Emptied: that is a delete, asked first like the × button. Kept, the
@@ -662,6 +719,7 @@ export class CommentsController {
    * it, as anywhere else.
    */
   updateRunningComment(comment: DayComment, text: string, redraw: () => void): void {
+    if (this.needsFolder('change')) return
     if (!text.trim()) {
       void this.confirmDelete(comment, redraw)
       return
@@ -682,7 +740,7 @@ export class CommentsController {
   private async confirmDelete(comment: DayComment, redraw?: () => void): Promise<boolean> {
     const dateKey = this.host.getDateKey()
     const confirmed = await confirmDeleteComment(this.host.app, comment)
-    if (!confirmed) return false
+    if (!confirmed || this.needsFolder('change')) return false
     const removed = this.host.store.deleteComment(comment.id, dateKey)
     this.host.rerender()
     redraw?.()

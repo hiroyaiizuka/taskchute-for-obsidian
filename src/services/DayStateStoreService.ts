@@ -10,6 +10,8 @@ export interface DayStateStoreServiceOptions {
   getCurrentDateString: () => string;
   parseDateString: (dateKey: string) => Date;
   cache?: Map<string, DayState>;
+  /** The save of a log folder just chosen, while it runs. */
+  logFolderSaving?: () => Promise<unknown> | null;
 }
 
 export class DayStateStoreService {
@@ -359,11 +361,23 @@ export class DayStateStoreService {
 
   /**
    * Adds a comment to a day, loading the day first so the write never
-   * replaces a stored day with an empty one.
+   * replaces a stored day with an empty one. Adds nothing and returns null
+   * while no log folder is chosen, also when a choice is undone during the read.
    */
   async addCommentTo(dateKey: string, input: { text: string; instanceId?: string; at?: number }): Promise<DayComment | null> {
     await this.ensure(dateKey);
-    return this.addComment(input, dateKey);
+    return this.isFolderHeld() ? null : this.addComment(input, dateKey);
+  }
+
+  /** Whether the log folder is still to be chosen, or its choice to be saved. */
+  isFolderHeld(): boolean {
+    return Boolean(this.options.dayStateService.isFolderHeld?.() || this.options.logFolderSaving?.());
+  }
+
+  /** Waits for a choice being saved, then asks for the log folder if none is chosen. Throws when it is left unchosen or cannot be saved. */
+  async requireFolder(): Promise<void> {
+    for (let saving = this.options.logFolderSaving?.(); saving; saving = this.options.logFolderSaving?.()) await saving;
+    await this.options.dayStateService.requireFolder?.();
   }
 
   /** Adds a comment; returns it, or null when the text is blank. */

@@ -413,6 +413,7 @@ export type PathManagerLike = Pick<
   resolveGroupFolderPath?: PathService["resolveGroupFolderPath"]
   requireGroupFolderPath?: PathService["requireGroupFolderPath"]
   chooseFolderName?: PathService["chooseFolderName"]
+  folderChoiceSaving?: PathService["folderChoiceSaving"]
   noteFolderNamesSaved?: PathService["noteFolderNamesSaved"]
   noteFolderNamesSaving?: PathService["noteFolderNamesSaving"]
   onFolderChosen?: PathService["onFolderChosen"]

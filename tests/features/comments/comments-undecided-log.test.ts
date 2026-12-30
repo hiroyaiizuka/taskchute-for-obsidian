@@ -1,0 +1,503 @@
+/**
+ * Comments while the log folder is undecided (Log and Logs both hold files,
+ * none chosen) or its choice is still being saved. Add and Save then only ask or
+ * wait for the folder: the comment is added or changed when the person does it
+ * again, never on its own.
+ *
+ * Real: the path, day state and store services and the comments controller.
+ * Fake: the vault, a map of files, and the view around the controller.
+ */
+import { Notice, TFile, TFolder, mockApp } from 'obsidian'
+import { CommentsController, type CommentsControllerHost } from '@/features/comments/CommentsController'
+import DayStatePersistenceService from '@/services/DayStatePersistenceService'
+import DayStateStoreService from '@/services/DayStateStoreService'
+import { PathService } from '@/services/PathService'
+import { DEFAULT_SETTINGS } from '@/settings/defaults'
+import type { DayState, TaskChutePluginLike, TaskInstance } from '@/types'
+
+type Surface = 'day' | 'task' | 'modal'
+const SURFACES: Surface[] = ['day', 'task', 'modal']
+const TODAY = '2026-12-16'
+const TOMORROW = '2026-12-17'
+const STATE = '2026-12-state.json'
+const TASK = 'inst-plan'
+const OTHER = 'inst-other'
+
+const settle = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms))
+const choice = (name: string) => document.querySelector<HTMLButtonElement>(`button[data-folder-choice="${name}"]`)
+const button = (within: ParentNode, text: string) =>
+  Array.from(within.querySelectorAll<HTMLButtonElement>('button')).filter((el) => el.textContent === text).pop()!
+const running = (instanceId: string) =>
+  ({ instanceId, state: 'running', task: { path: `${instanceId}.md`, name: instanceId, frontmatter: {} } }) as unknown as TaskInstance
+
+/** The notices on screen: shown, and not hidden since. */
+const notices: string[] = []
+const cleanups: Array<() => void> = []
+
+function setup({ earlier = [] as string[] } = {}) {
+  const files: Record<string, string> = { 'TaskChute/Log/old.md': '', 'TaskChute/Logs/old.md': '' }
+  if (earlier.length) {
+    const comments = earlier.map((text) => ({ id: text, at: 1, text, updatedAt: 1 }))
+    files[`TaskChute/Log/${STATE}`] = JSON.stringify({ days: { [TODAY]: { comments } }, metadata: { version: '1.0', lastUpdated: '' } })
+  }
+  const file = (path: string) => Object.assign(Object.create(TFile.prototype) as TFile, { path })
+  const inside = (path: string) => Object.keys(files).filter((name) => name.startsWith(`${path}/`))
+  /** How many of the next day state writes fail, what happens during the next read, and how saving the settings ends. */
+  const io = { failing: 0, reading: null as (() => Promise<void>) | null, settings: async () => undefined as void }
+  const save = async (path: string, text: string) => {
+    if (path.endsWith(STATE) && io.failing > 0) {
+      io.failing -= 1
+      throw new Error('disk full')
+    }
+    files[path] = text
+    return file(path)
+  }
+  const plugin = {
+    settings: { ...DEFAULT_SETTINGS, folderNames: { task: 'Tasks', review: 'Reviews' } },
+    saveSettings: () => io.settings(),
+    registerDomEvent: () => undefined,
+    app: {
+      ...mockApp,
+      vault: {
+        getAbstractFileByPath: (path: string) => {
+          if (path in files) return file(path)
+          const children = inside(path)
+          return children.length ? Object.assign(Object.create(TFolder.prototype) as TFolder, { children }) : null
+        },
+        getFiles: () => [],
+        getMarkdownFiles: () => [],
+        createFolder: async () => undefined,
+        create: save,
+        modify: (found: TFile, text: string) => save(found.path, text),
+        read: async (found: TFile) => {
+          const text = files[found.path]
+          const during = found.path.endsWith(STATE) ? io.reading : null
+          if (during) io.reading = null
+          await during?.()
+          return text
+        },
+        adapter: { exists: async (path: string) => path in files, list: async (path: string) => ({ files: inside(path), folders: [] }) },
+      },
+      workspace: { layoutReady: true },
+    },
+  } as unknown as TaskChutePluginLike
+  const paths = new PathService(plugin as never)
+  plugin.pathManager = paths
+  const days = new DayStatePersistenceService(plugin)
+  plugin.dayStateService = days
+  paths.onFolderChosen(() => days.clearCache())
+  cleanups.push(() => paths.dispose())
+
+  const shows = { day: TODAY }
+  const store = new DayStateStoreService({
+    dayStateService: days,
+    getCurrentDateString: () => shows.day,
+    parseDateString: (key) => new Date(`${key}T00:00:00`),
+    logFolderSaving: () => paths.folderChoiceSaving('log'),
+  })
+  // The view does not wait for these saves, so a failed one would end the test.
+  Object.assign(store, { persistAsync: (key?: string) => void store.persist(key).catch(() => undefined) })
+  const root = document.body.createDiv()
+  const area = root.createDiv()
+  const rows = area.createDiv()
+  const rerender = () => {
+    rows.empty()
+    for (const id of [TASK, OTHER]) {
+      const panel = controller.renderPanel(running(id))
+      if (panel) rows.appendChild(panel)
+    }
+    controller.renderDay()
+  }
+  const host: CommentsControllerHost = {
+    app: plugin.app,
+    tv: (_key, fallback, vars) => fallback.replace(/\{(\w+)\}/g, (_, name: string) => String(vars?.[name])),
+    store,
+    getDateKey: () => shows.day,
+    isViewingToday: () => shows.day === TODAY,
+    getRoot: () => root,
+    getDayLabel: () => '',
+    rerender,
+    getInstanceTitle: (id) => id,
+    getCommandTargetInstanceId: () => TASK,
+    getRunningInstanceIds: () => [TASK],
+    isNarrow: () => false,
+    isPhone: () => false,
+    isDayCommentsEnabled: () => true,
+    isRowCommentsEnabled: () => false,
+    registerCleanup: () => undefined,
+  }
+  const controller = new CommentsController(host)
+  controller.mountDay(area)
+  const reload = async () => {
+    store.clear()
+    await store.ensure(shows.day)
+    rerender()
+  }
+  // The view reads the day again once a folder is chosen.
+  paths.onFolderChosen(() => void reload())
+
+  const dayWindow = () => area.querySelector<HTMLElement>(':scope > .taskchute-day-comments-window')
+  const modal = () => Array.from(document.querySelectorAll<HTMLElement>('.taskchute-comment-entry-modal')).pop()
+  const place = (surface: Surface) => (surface === 'day' ? dayWindow() : surface === 'task' ? rows : modal())!
+  const input = (surface: Surface) => place(surface).querySelector('textarea')!
+  return {
+    plugin,
+    paths,
+    io,
+    store,
+    shows,
+    days,
+    rows,
+    reload,
+    input,
+    dayWindow,
+    /** Presses the button that opens the place, or closes it when it is open. */
+    async toggle(surface: Surface, instanceId = TASK) {
+      await store.ensure(shows.day)
+      if (surface === 'day') area.querySelector<HTMLButtonElement>('.taskchute-day-comments-button')!.click()
+      else if (surface === 'task') controller.togglePanel(running(instanceId))
+      else controller.leaveRunningComment()
+    },
+    write(surface: Surface, text: string) {
+      input(surface).value = text
+      input(surface).dispatchEvent(new Event('input'))
+    },
+    async add(surface: Surface) {
+      button(place(surface), 'Add').click()
+      await settle()
+    },
+    listed: () =>
+      [...store.getComments({ dateKey: TODAY }), ...store.getComments({ dateKey: TODAY, instanceId: TASK })].map(({ text }) => text),
+    /** Every comment in both folders' files, as "folder/day text@task". */
+    saved: () =>
+      ['Log', 'Logs'].flatMap((name) => {
+        const stored = JSON.parse(files[`TaskChute/${name}/${STATE}`] ?? '{"days":{}}') as { days: Record<string, DayState> }
+        return Object.entries(stored.days).flatMap(([date, day]) =>
+          (day.comments ?? [])
+            .filter(({ deletedAt }) => !deletedAt)
+            .map(({ text, instanceId }) => `${name}/${date} ${text}${instanceId ? `@${instanceId}` : ''}`),
+        )
+      }),
+  }
+}
+
+const onTask = (surface: Surface) => (surface === 'day' ? '' : `@${TASK}`)
+const CHOSEN = /^The log folder is set\. The comment has not been added yet\./
+const UNDECIDED = /^The comment was not saved because the log folder is not decided\./
+
+beforeEach(() => {
+  jest.spyOn(console, 'error').mockImplementation(() => undefined)
+  // Only the clock: the vault's reads and writes run on real timers.
+  jest.useFakeTimers({
+    now: new Date(2026, 11, 16, 13, 0, 0),
+    doNotFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate', 'nextTick', 'queueMicrotask', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance', 'hrtime'],
+  })
+  notices.length = 0
+  ;(Notice as unknown as jest.Mock).mockImplementation((text: string) => {
+    notices.push(text)
+    return { hide: () => void notices.splice(notices.indexOf(text) >>> 0, 1) }
+  })
+})
+
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup()
+  document.body.empty()
+  jest.restoreAllMocks()
+  jest.useRealTimers()
+})
+
+describe('a comment written while the log folder is undecided', () => {
+  test.each(SURFACES)('choosing a folder does not add it (%s): the text waits in its input for Add', async (surface) => {
+    const { toggle, write, add, input, listed, saved } = setup()
+    await toggle(surface)
+    write(surface, 'mine')
+    await add(surface)
+    choice('Log')!.click()
+    await settle()
+
+    expect(input(surface).value).toBe('mine')
+    expect(listed()).toEqual([])
+    expect(saved()).toEqual([])
+    expect(notices).toEqual([expect.stringMatching(CHOSEN)])
+  })
+
+  test.each(SURFACES)('Add again after choosing saves it once, in the chosen folder, on its day and target (%s)', async (surface) => {
+    const { toggle, write, add, saved, reload } = setup({ earlier: ['earlier'] })
+    await toggle(surface)
+    write(surface, 'mine')
+    await add(surface)
+    choice('Log')!.click()
+    await settle()
+    write(surface, 'mine, and more')
+    await add(surface)
+    await reload()
+
+    expect(saved()).toEqual([`Log/${TODAY} earlier`, `Log/${TODAY} mine, and more${onTask(surface)}`])
+    expect(notices).toEqual([])
+  })
+
+  test.each(SURFACES)('leaving the choice keeps the text and says it is not saved (%s)', async (surface) => {
+    const { toggle, write, add, input, listed, saved } = setup()
+    await toggle(surface)
+    write(surface, 'mine')
+    for (let i = 0; i < 2; i += 1) {
+      await add(surface)
+      button(document.body, 'Cancel').click()
+      await settle()
+      // One notice, however often it is tried.
+      expect(notices).toEqual([expect.stringMatching(UNDECIDED)])
+      expect(input(surface).value).toBe('mine')
+    }
+    expect(listed()).toEqual([])
+    expect(saved()).toEqual([])
+  })
+
+  test('a choice that cannot be saved keeps the text and says so', async () => {
+    const { io, toggle, write, add, input, listed, saved } = setup()
+    io.settings = async () => {
+      throw new Error('settings not saved')
+    }
+    await toggle('day')
+    write('day', 'mine')
+    await add('day')
+    choice('Log')!.click()
+    await settle()
+
+    expect(input('day').value).toBe('mine')
+    expect(listed()).toEqual([])
+    expect(saved()).toEqual([])
+    expect(notices).toEqual([expect.stringMatching(/^The comment was not saved\. Your text is still in the input\./)])
+  })
+
+  test('text nobody added stays out when a write fails, something else is saved and the day is read again', async () => {
+    const { io, toggle, write, add, store, reload, listed, saved } = setup({ earlier: ['earlier'] })
+    await toggle('day')
+    write('day', 'mine')
+    await add('day')
+    io.failing = 1
+    choice('Log')!.click()
+    await settle()
+    for (let i = 0; i < 2; i += 1) {
+      store.setHidden([{ path: `b${i}.md`, instanceId: null }], TODAY)
+      await settle()
+      await reload()
+      expect(listed()).toEqual(['earlier'])
+      expect(saved()).toEqual([`Log/${TODAY} earlier`])
+    }
+  })
+
+  test('a look at another day in between leaves the text on its own day', async () => {
+    const { toggle, write, add, input, shows, reload, dayWindow, saved } = setup()
+    await toggle('day')
+    write('day', 'mine')
+    await add('day')
+    choice('Log')!.click()
+    await settle()
+    shows.day = TOMORROW
+    await reload()
+    expect(dayWindow()!.querySelector('textarea')).toBeNull()
+    shows.day = TODAY
+    await reload()
+    expect(input('day').value).toBe('mine')
+    await add('day')
+    expect(saved()).toEqual([`Log/${TODAY} mine`])
+  })
+
+  test('added after midnight it goes to the new day once, as any comment does', async () => {
+    const { toggle, write, add, saved } = setup()
+    await toggle('day')
+    write('day', 'mine')
+    await add('day')
+    choice('Log')!.click()
+    await settle()
+    jest.setSystemTime(new Date(2026, 11, 17, 0, 1, 0))
+    await add('day')
+    expect(saved()).toEqual([`Log/${TOMORROW} mine`])
+  })
+
+  test('another task opened in between does not get the text', async () => {
+    const { toggle, write, add, input, saved } = setup()
+    await toggle('task')
+    write('task', 'mine')
+    await add('task')
+    choice('Log')!.click()
+    await settle()
+    await toggle('task', OTHER)
+    expect(input('task').value).toBe('')
+    write('task', 'for the other')
+    await add('task')
+    await toggle('task')
+    expect(input('task').value).toBe('mine')
+    await add('task')
+    expect(saved()).toEqual([`Log/${TODAY} for the other@${OTHER}`, `Log/${TODAY} mine@${TASK}`])
+  })
+})
+
+describe('a choice of the log folder that is still being saved', () => {
+  type World = ReturnType<typeof setup>
+
+  /** A choice made in the settings. The result ends the saving of it. */
+  function chooseInSettings({ paths, io }: World, name = 'Log'): (saved: boolean) => Promise<void> {
+    let end!: (saved: boolean) => void
+    io.settings = () =>
+      new Promise<void>((resolve, reject) => {
+        end = (saved) => (saved ? resolve() : reject(new Error('settings not saved')))
+      })
+    void paths.chooseFolderName('log', name).catch(() => undefined)
+    io.settings = async () => undefined
+    return async (saved) => {
+      end(saved)
+      await settle()
+    }
+  }
+
+  test.each(SURFACES)('Add waits for it, and adds only when pressed again (%s)', async (surface) => {
+    const world = setup({ earlier: ['earlier'] })
+    const { toggle, write, add, input, listed, saved, reload } = world
+    await toggle(surface)
+    write(surface, 'mine')
+    const end = chooseInSettings(world)
+    await add(surface)
+    await add(surface)
+    expect(input(surface).value).toBe('mine')
+    expect(listed()).not.toContain('mine')
+    expect(saved()).toEqual([`Log/${TODAY} earlier`])
+    expect(notices).toEqual([])
+
+    await end(true)
+    expect(input(surface).value).toBe('mine')
+    expect(saved()).toEqual([`Log/${TODAY} earlier`])
+    expect(notices).toEqual([expect.stringMatching(CHOSEN)])
+    await add(surface)
+    await reload()
+    expect(saved()).toEqual([`Log/${TODAY} earlier`, `Log/${TODAY} mine${onTask(surface)}`])
+  })
+
+  test.each(SURFACES)('when it cannot be saved, the folder is asked for and the comment goes to that one (%s)', async (surface) => {
+    const world = setup({ earlier: ['earlier'] })
+    const { toggle, write, add, input, saved, reload } = world
+    await toggle(surface)
+    write(surface, 'mine')
+    const end = chooseInSettings(world)
+    await add(surface)
+    await end(false)
+    choice('Logs')!.click()
+    await settle()
+    expect(input(surface).value).toBe('mine')
+    expect(saved()).toEqual([`Log/${TODAY} earlier`])
+    expect(notices).toEqual([expect.stringMatching(CHOSEN)])
+    await add(surface)
+    await reload()
+    expect(saved()).toEqual([`Log/${TODAY} earlier`, `Logs/${TODAY} mine${onTask(surface)}`])
+  })
+
+  test('changed to the other folder meanwhile: the comment goes there once, and the first folder is left as it was', async () => {
+    const world = setup({ earlier: ['earlier'] })
+    const { toggle, write, add, saved, reload } = world
+    await toggle('day')
+    write('day', 'mine')
+    const endFirst = chooseInSettings(world)
+    await add('day')
+    const endSecond = chooseInSettings(world, 'Logs')
+    await endFirst(true)
+    await add('day')
+    expect(notices).toEqual([])
+    await endSecond(true)
+    expect(notices).toEqual([expect.stringMatching(CHOSEN)])
+    expect(saved()).toEqual([`Log/${TODAY} earlier`])
+    await add('day')
+    await reload()
+    expect(saved()).toEqual([`Log/${TODAY} earlier`, `Logs/${TODAY} mine`])
+  })
+
+  test('with the folder already chosen, a save of other settings does not hold Add up', async () => {
+    const { paths, plugin, toggle, write, add, saved } = setup()
+    await paths.chooseFolderName('log', 'Log')
+    await settle()
+    await toggle('day')
+    write('day', 'mine')
+    const finish = paths.noteFolderNamesSaving(plugin.settings.folderNames)
+    await add('day')
+    expect(saved()).toEqual([`Log/${TODAY} mine`])
+    finish(true)
+  })
+
+  test.each<Surface>(['day', 'task'])('no longer chosen once the day is read: the text is back in its input, with what to do next (%s)', async (surface) => {
+    const { io, paths, plugin, store, reload, toggle, write, add, input, listed, saved } = setup({ earlier: ['earlier'] })
+    await paths.chooseFolderName('log', 'Log')
+    await settle()
+    await toggle(surface)
+    write(surface, 'mine')
+    io.reading = async () => {
+      write(surface, 'typed since')
+      delete plugin.settings.folderNames!.log
+    }
+    store.clear()
+    await add(surface)
+    expect(input(surface).value).toBe('mine\ntyped since')
+    expect(listed()).not.toContain('mine')
+
+    choice('Log')!.click()
+    await settle()
+    expect(notices).toEqual([expect.stringMatching(CHOSEN)])
+    expect(saved()).toEqual([`Log/${TODAY} earlier`])
+    await add(surface)
+    await reload()
+    expect(saved()).toEqual([`Log/${TODAY} earlier`, `Log/${TODAY} mine\ntyped since${onTask(surface)}`])
+  })
+
+  /** The day was read from a folder whose choice was then undone, so its comments are on screen. */
+  async function undecidedWithComments(): Promise<World> {
+    const world = setup({ earlier: ['earlier'] })
+    const end = chooseInSettings(world)
+    await world.reload()
+    await end(false)
+    expect(world.days.isFolderHeld()).toBe(true)
+    expect(world.listed()).toEqual(['earlier'])
+    await world.toggle('day')
+    return world
+  }
+
+  test('undone after its comments were shown, rewriting one waits for the folder: the new text stays open, and Save again saves it', async () => {
+    const { dayWindow, saved, reload } = await undecidedWithComments()
+    const editor = () => dayWindow()!.querySelector<HTMLTextAreaElement>('li.is-editing textarea')
+    dayWindow()!.querySelector<HTMLButtonElement>('.taskchute-comment-edit')!.click()
+    editor()!.value = 'rewritten'
+    editor()!.dispatchEvent(new Event('input'))
+    button(dayWindow()!, 'Save').click()
+    await settle()
+    choice('Log')!.click()
+    await settle()
+    expect(editor()?.value).toBe('rewritten')
+    expect(notices).toEqual([expect.stringMatching(/^The log folder is set\. The comment has not been changed yet\./)])
+    expect(saved()).toEqual([`Log/${TODAY} earlier`])
+
+    button(dayWindow()!, 'Save').click()
+    await settle()
+    await reload()
+    expect(saved()).toEqual([`Log/${TODAY} rewritten`])
+  })
+
+  test('undone after its comments were shown, deleting one waits for the folder: it stays, and says so', async () => {
+    const { dayWindow, listed, saved } = await undecidedWithComments()
+    const remove = async () => {
+      dayWindow()!.querySelector<HTMLButtonElement>('.taskchute-comment-delete')!.click()
+      await settle()
+      button(document.body, 'Delete').click()
+      await settle()
+    }
+    await remove()
+    expect(listed()).toEqual(['earlier'])
+    button(document.body, 'Cancel').click()
+    await settle()
+    expect(listed()).toEqual(['earlier'])
+    expect(notices).toEqual([expect.stringMatching(/^The comment was not changed because the log folder is not decided\./)])
+
+    await remove()
+    choice('Log')!.click()
+    await settle()
+    expect(saved()).toEqual([`Log/${TODAY} earlier`])
+    await remove()
+    expect(saved()).toEqual([])
+  })
+})

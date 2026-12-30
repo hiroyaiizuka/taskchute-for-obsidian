@@ -816,6 +816,7 @@ export class TaskChuteView
       cache: this.dayStateCache,
       getCurrentDateString: () => this.getCurrentDateString(),
       parseDateString: (key: string) => this.parseDateString(key),
+      logFolderSaving: () => this.plugin.pathManager.folderChoiceSaving?.("log") ?? null,
     })
     this.taskOrderManager = new TaskOrderManager({
       dayStateManager: this.dayStateManager,

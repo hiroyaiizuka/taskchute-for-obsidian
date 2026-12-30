@@ -719,6 +719,11 @@ export const en = {
       onlyToday: "Comments can be added only for today.",
       savedOnNewDay: "The date has changed, so the comment was saved for {date}.",
       afterCompletion: "After completion",
+      folderChosen: "The log folder is set. The comment has not been added yet. Check your text in the input and add it again.",
+      undecidedFolder: "The comment was not saved because the log folder is not decided. Your text is still in the input. Choose the log data folder in the settings of this plugin, then add the comment again. If the settings do not list it, copy your text and restart Obsidian.",
+      notSaved: "The comment was not saved. Your text is still in the input. Please add the comment again.",
+      changeFolderChosen: "The log folder is set. The comment has not been changed yet. Save or delete it again.",
+      changeUndecidedFolder: "The comment was not changed because the log folder is not decided. Choose the log data folder in the settings of this plugin, then save or delete the comment again.",
     },
     comment: {
       editTitle: 'Edit comment for "{title}"',

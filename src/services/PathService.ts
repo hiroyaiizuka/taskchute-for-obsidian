@@ -309,6 +309,13 @@ export class PathService {
     return false;
   }
 
+  /** The save of a folder the user has just chosen, while it runs: a failed one gives the choice back. */
+  folderChoiceSaving(kind: FolderKind): Promise<unknown> | null {
+    if (!this.inFlightSaves.size || !this.hasConflictingFolders(kind)) return null;
+    if (this.plugin.settings.folderNames?.[kind] === this.savedFolderNames[kind]) return null;
+    return Promise.all(this.inFlightSaves.values());
+  }
+
   /** Marks a settings save in flight and returns its completion callback. */
   noteFolderNamesSaving(current: FolderNameChoices | undefined): (succeeded: boolean) => void {
     const snapshot: FolderNameChoices = { ...current };
