@@ -740,9 +740,84 @@ describe('ChatConversation', () => {
     const { chat, clients } = await started()
     clients[0].fail(new AcpRequestError(-32603, 'Overloaded'))
     await flush()
-    expect(shown(chat)).toEqual(['user: first', unconfirmed, 'notice: Overloaded'])
-    expect(chat.queue).toMatchObject([{ text: 'first', isHeld: true, deliveryWarning: expect.stringMatching(/duplicate/i) }])
+    expect(shown(chat)).toEqual(['user: first', 'notice: Overloaded'])
     expect(chat.phase.kind).toBe('idle')
+  })
+
+  test('an error that no answer of the agent brought leaves it unsure whether the message arrived', async () => {
+    const { chat, clients } = await started()
+    clients[0].fail(new Error('Invalid response to session/prompt'))
+    await flush()
+    expect(chat.queue).toMatchObject([{ text: 'first', isHeld: true, deliveryWarning: expect.stringMatching(/duplicate/i) }])
+  })
+
+  test('an error of a turn says nothing of a message that was put into it', async () => {
+    const { chat, clients: [client] } = await started()
+    client.steering = async () => true
+    chat.send(text('second'))
+    await chat.sendNow(chat.queue[0].id)
+    expect(chat.queue).toEqual([])
+    client.fail(new AcpRequestError(-32603, 'Overloaded'))
+    await flush()
+    expect(chat.queue).toMatchObject([{ text: 'second', isHeld: true, deliveryWarning: expect.stringMatching(/duplicate/i) }])
+    chat.sendQueued()
+    await flush()
+    expect(client.prompts).toHaveLength(1)
+  })
+
+  test('an error that comes after the reply was stopped leaves the message unsure', async () => {
+    const { chat, clients: [client] } = await started()
+    client.cancelTurn = () => undefined
+    chat.stopReply()
+    client.fail(new AcpRequestError(-32603, 'Overloaded'))
+    await flush()
+    expect(chat.queue).toMatchObject([{ text: 'first', isHeld: true, deliveryWarning: expect.stringMatching(/duplicate/i) }])
+  })
+
+  test('an error of the second time says nothing of the first', async () => {
+    const { chat, clients: [client] } = await started({ setUp: (each) => Object.assign(each, { currentSessionId: 'session-1' }) })
+    client.fail(new Error('Invalid response to session/prompt'))
+    await flush()
+    await chat.prepareResend(chat.deliveries[0], chat, () => true)!.confirmDuplicate!()
+    await flush()
+    expect(client.prompts).toHaveLength(2)
+    client.fail(new AcpRequestError(-32603, 'Overloaded'))
+    await flush()
+    expect(chat.deliveries).toMatchObject([{ text: 'first', evidence: 'unknown', attempt: 2 }])
+    expect(chat.queue).toMatchObject([{ text: 'first', isHeld: true, deliveryWarning: expect.stringMatching(/duplicate/i) }])
+  })
+
+  test('a message that was put into a reply is unsure after an error that no answer of the agent brought', async () => {
+    const { chat, clients: [client] } = await started()
+    client.steering = async () => Promise.reject(new Error('Broken'))
+    chat.send(text('second'))
+    await chat.sendNow(chat.queue[0].id)
+    expect(chat.queue).toMatchObject([{ text: 'second', isHeld: true, deliveryWarning: expect.stringMatching(/duplicate/i) }])
+  })
+
+  test.each([['', false], [', but after a stop: it is unsure', true]])('an error for a message that is put into a reply: it waits for the user%s', async (_what, stops) => {
+    const { chat, clients: [client] } = await started()
+    let answer!: (error: Error) => void
+    client.steering = () => new Promise((_resolve, reject) => (answer = reject))
+    chat.send(text('second'))
+    const asked = chat.sendNow(chat.queue[0].id)
+    await flush()
+    if (stops) client.cancelTurn = () => undefined
+    if (stops) chat.stopReply()
+    answer(new AcpRequestError(-32603, 'Internal error'))
+    await asked
+    client.finish(stops ? 'cancelled' : 'end_turn')
+    await flush()
+    expect(client.prompts).toHaveLength(1)
+    const second = chat.queue.filter((draft) => draft.text === 'second')
+    expect(second).toHaveLength(1)
+    expect([second[0].isHeld, !!second[0].deliveryWarning]).toEqual([true, stops])
+    if (stops) return
+    await chat.sendNow(second[0].id)
+    await chat.sendNow(second[0].id)
+    await flush()
+    expect(client.lastPrompt).toBe('second')
+    expect([client.prompts.length, chat.queue]).toEqual([2, []])
   })
 
   test('sets the model, the effort and the mode, and says which it could not', async () => {

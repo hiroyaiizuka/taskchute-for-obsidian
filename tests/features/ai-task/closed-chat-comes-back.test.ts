@@ -5,6 +5,7 @@
  * Nothing is sent by itself. Looked at on the screen and at what the AI got.
  */
 import { TFile } from 'obsidian'
+import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { ACTIONS } from './chatTabs/chatTabsActions'
 import { AgentProcess, COURSE, World } from './chatTabs/chatTabsWorld'
@@ -247,6 +248,71 @@ describe.each(Object.keys(chats))('%s that was stopped and is gone on with', (ch
     expect(waiting()).not.toContain('Not sent: waits')
     expect(sent()).toEqual([...before, 'waits'])
     expect(all('.ai-chat__user-text').filter(({ textContent }) => textContent === 'waits')).toHaveLength(1)
+  })
+})
+
+describe.each(Object.keys(chats).filter((chat) => !chats[chat].ofBot))('%s: its AI answers with an error', (chat) => {
+  const overloaded = () => new AcpRequestError(-32603, 'Overloaded')
+  const agent = () => w.processes[w.processes.length - 1]
+  /** The words that are kept for this chat, wherever it is. */
+  const kept = () => JSON.stringify(['taskchute-plus.258-local47', 'taskchute-plus.ai-chat-drafts.v1'].map((key) => w['storage'].get(key)))
+
+  test('the chat goes on, and nothing of it comes back after the chat is closed', async () => {
+    await start(chat)
+    await say('sent')
+    agent().isWorking = false
+    agent().fail(overloaded())
+    await w.pass(60_000)
+    expect(seen()).toEqual({ rows: [], written: '' })
+    expect(w.pane!.el.textContent).toContain('Overloaded')
+    const before = sent()
+    expect(before.filter((text) => text === 'sent')).toHaveLength(1)
+
+    await close()
+    expect(copies()).toEqual([])
+    await restart()
+    expect(copies()).toEqual([])
+    expect(kept()).not.toContain('sent')
+    await w.pass(60_000)
+    expect(sent()).toEqual(before)
+  })
+
+  test('what waited stays, and goes out after the next message, once', async () => {
+    await start(chat)
+    await say('sent')
+    await say('waits')
+    agent().isWorking = false
+    agent().fail(overloaded())
+    await w.pass(60_000)
+    const before = sent()
+    expect(waiting()).toEqual(['Send later: waits'])
+    await say('next')
+    expect(sent()).toEqual([...before, 'next'])
+    ACTIONS.reply(w)
+    await w.pass(500)
+    expect(sent()).toEqual([...before, 'next', 'waits'])
+    expect(waiting()).toEqual([])
+  })
+
+  test('a message that it did not take in the middle of a reply waits in one place until the person sends it, also once it was closed', async () => {
+    await start(chat)
+    await say('sent')
+    await say('waits')
+    Object.assign(agent(), { steering: () => Promise.reject(overloaded()) })
+    await press(button('Send now'), 'Send now')
+    ACTIONS.reply(w)
+    await w.pass(60_000)
+    const before = sent()
+    expect(before).not.toContain('waits')
+    expect(waiting()).toEqual(['Not sent: waits'])
+
+    await close()
+    await restart()
+    expect(copies()).toHaveLength(1)
+    await press(copies()[0].querySelector<HTMLElement>('.ai-chat__row-self'), 'the row')
+    expect(seen()).toEqual({ rows: ['Not sent: waits'], written: '' })
+    await w.pass(60_000)
+    expect(sent()).toEqual(before)
   })
 })
 
@@ -810,6 +876,29 @@ describe.each(['a new chat of a task', 'a past chat of a task'])('Obsidian is st
     await restart()
     await open()
     expect(waiting()).toEqual(rows.slice(1))
+  })
+
+  test.each([['Send now', 'waits', false], ['Resend', 'sent', true]])('its AI answers with an error to what "%s" sent: %s is unsure only if it may have arrived before', async (press_, text, stays) => {
+    await closed()
+    await restart()
+    await resume()
+    await press(button(press_, row(text)), press_)
+    if (w.confirm) await press(button(press_, w.confirm), 'the question')
+    const agent = w.processes[w.processes.length - 1]
+    const before = sent()
+    expect(before.at(-1)).toBe(text)
+    agent.isWorking = false
+    agent.fail(new AcpRequestError(-32603, 'Overloaded'))
+    await w.pass(60_000)
+    const left = rows.filter((each) => stays || !each.endsWith(`: ${text}`))
+    expect(waiting()).toEqual(left)
+
+    await close()
+    await restart()
+    await open()
+    expect(waiting()).toEqual(left)
+    await w.pass(60_000)
+    expect(sent()).toEqual(before)
   })
 
   test('one that was sent and not answered is unsure after the next close, not unsent', async () => {

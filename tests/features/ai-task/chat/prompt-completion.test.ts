@@ -1,4 +1,5 @@
 import { AcpClient } from '@/features/ai-task/acp/AcpClient'
+import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import type { SpawnedProcessHandle } from '@/features/ai-task/services/NodeProcessGateway'
 import { fakeConversation } from './fakeAcpClient'
 
@@ -79,6 +80,19 @@ test.each([2, undefined])('unconfirmed protocol version %s preserves the result 
   expect(completed).not.toHaveBeenCalled()
   peer.exit()
 })
+
+test.each([['this session', 1, false, true], ['a session that was left', 1, true, false], ['an unconfirmed protocol version', 2, false, false]])(
+  'an error that answers the prompt of %s', async (_what, protocolVersion, leaves, isAnswer) => {
+    const peer = agent({ protocolVersion })
+    const client = await open(peer)
+    const turn = client.prompt([{ type: 'text', text: 'wait' }]).catch((error: unknown) => error)
+    if (leaves) await client.newSession()
+    peer.send({ id: peer.prompts[0].id, error: { code: -32603, message: 'Overloaded' } })
+    const error = await turn
+    expect(error).toMatchObject({ message: 'Overloaded' })
+    expect(error instanceof AcpRequestError).toBe(isAnswer)
+    peer.exit()
+  })
 
 async function start() {
   const agents: ReturnType<typeof agent>[] = []

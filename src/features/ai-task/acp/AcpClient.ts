@@ -352,6 +352,8 @@ export class AcpClient {
         if (!current()) throw new Error('Unmatched session/prompt error')
         if (!this.protocolConfirmed) throw new AcpAuthRequiredError(error.message, error.methods, false)
       }
+      // Only an answer for this session says that the message got there.
+      if (error instanceof AcpRequestError && (!current() || !this.protocolConfirmed)) throw new Error(error.message)
       throw error
     } finally {
       this.turns -= 1

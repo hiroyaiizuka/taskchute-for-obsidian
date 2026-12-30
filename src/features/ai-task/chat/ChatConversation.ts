@@ -235,7 +235,7 @@ export class ChatConversation {
   /** What happened beside the chat since the last message. */
   private mentions: string[] = []
   /** What was handed over in the middle of this turn: after a stop nobody knows whether the agent read it. */
-  private turn: { injected: QueuedDraft[]; stopped?: true; isHeld?: true; noContinuation?: true } = { injected: [] }
+  private turn: { injected: QueuedDraft[]; stopped?: true; failed?: true; isHeld?: true; noContinuation?: true } = { injected: [] }
   private commands_: readonly AvailableCommand[] | null = null
   private options_: readonly SessionConfigOption[] = []
   private restoringMode?: Promise<void>
@@ -765,6 +765,7 @@ export class ChatConversation {
     this.handing.set(id, 'preparing')
     this.changed()
     let taken: boolean | undefined
+    let refused = false
     try {
       const prompt = await this.toPrompt(draft, client)
       if (this.client !== client || turn !== this.turn || turn.stopped || this.changingMode || this.modeUnconfirmed ||
@@ -785,10 +786,12 @@ export class ChatConversation {
       })
     } catch (error) {
       if (this.client === client) this.addError(error)
+      // The answer to this very request. It waits again, for the user to send.
+      refused = error instanceof AcpRequestError && !turn.stopped && !this.turn.stopped
     }
     const pending = this.handing.get(id) === 'pending'
     if (!this.handing.delete(id)) return
-    if (pending && (taken === undefined || (taken && (turn !== this.turn || turn.stopped)))) {
+    if (pending && !refused && (taken === undefined || (taken && (turn !== this.turn || turn.stopped)))) {
       this.queue_ = this.queue_.map(item => item.id === id ? { ...item, isHeld: true, deliveryWarning: deliveryWarning() } : item)
       this.changed()
       return
@@ -800,7 +803,7 @@ export class ChatConversation {
       return
     }
     // promptRequired proves non-delivery even if the next turn already started or stopped.
-    const isHeld = this.ended || turn.isHeld === true || this.turn.isHeld === true || entry.view.intent === 'stopped'
+    const isHeld = refused || this.ended || turn.isHeld === true || this.turn.isHeld === true || entry.view.intent === 'stopped'
     this.record(draft, { evidence: isHeld ? 'notDelivered' : 'queued' })
     this.queue_ = this.queue_.map(item => item.id === id ? { ...item, isHeld } : item)
     this.changed()
@@ -1747,6 +1750,11 @@ export class ChatConversation {
         return
       }
       if (this.unsent === draft && this.given !== draft) this.stopRequests()
+      // An error that answers this very request says that it got there.
+      else if (error instanceof AcpRequestError && !this.turn.stopped && !retry?.uncertain) {
+        this.turn.failed = true
+        this.record(draft, { evidence: 'received' })
+      }
       this.interruptDelivery()
       this.addError(error)
       this.deps.onEvent?.({ kind: 'result', isError: true })

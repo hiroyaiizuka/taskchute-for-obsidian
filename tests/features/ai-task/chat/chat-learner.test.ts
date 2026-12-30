@@ -44,6 +44,7 @@ function agent(history: string[], delay: boolean) {
   }
   return {
     handle, prompts, die: () => die(), say: (text: string) => chunk('agent', text),
+    fail: () => input({ id: prompts[prompts.length - 1].id, error: { code: -32603, message: 'Overloaded' } }),
     finish: (stopReason = 'end_turn', index = prompts.length - 1) =>
       input({ id: prompts[index].id, result: { stopReason } }),
   }
@@ -121,6 +122,21 @@ test('not a chat closed while it answers with only a notification', () => unfini
 test('not a chat whose reply was stopped', () => unfinished('cancelled'))
 test('not a chat whose agent failed', () => unfinished('died'))
 test('not a refused request', () => unfinished('refusal'))
+
+test('not a turn that ended with an error, though it got there', async () => {
+  const x = await setUp()
+  await x.send('Draft it')
+  x.clients[0].say('Half of')
+  x.clients[0].fail()
+  await tick()
+  expect(x.chat.deliveries[0].evidence).toBe('received')
+  await x.send('More')
+  x.clients[0].say('Done.')
+  x.clients[0].finish()
+  await tick()
+  await x.close()
+  expect(x.learn.mock.calls.map(([, talk]) => talk)).toEqual(['User: More\n\nAI: Done.'])
+})
 
 async function excluded(options: { bot?: string; independent?: boolean }) {
   const x = await setUp(options)

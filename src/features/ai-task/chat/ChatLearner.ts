@@ -74,7 +74,7 @@ function hashOf([user, ...replies]: Turn['said']): string {
 /** The turn that is just over, when its AI answered it to the end. */
 export function finishedTurn(chat: ChatConversation): FinishedTurn[] {
   const given = chat['given']
-  if (!given || bound(chat, given)?.evidence !== 'received') return []
+  if (!given || chat['turn'].failed || bound(chat, given)?.evidence !== 'received') return []
   // Messages that were put in while it answered are part of it.
   const turns = turnsOf(chat.items).slice(-1 - chat['turn'].injected.length)
   // The line of one that was sent later than it was shown is not the last: its reply is under another one.
