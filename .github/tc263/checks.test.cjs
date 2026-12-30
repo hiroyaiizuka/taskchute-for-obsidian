@@ -201,3 +201,43 @@ test('the browser recorder requires the complete rejection and preserves unexpec
   const events=fs.readFileSync(path.join(dir,'events.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line))
   assert.deepEqual(events.filter(e=>e.event==='error').map(e=>e.message),[rejection,rejection,'other','other','other'])
 })
+
+test('exit requires matching order, cause and every saved field on both versions', () => {
+  const {compare}=require('./compare-exit.cjs')
+  const simulated = () => {
+    const rows=[], events=[]
+    for (const scenario of ['off','on','reading']) {
+      const id=scenario, title='tc263 renderer change '+scenario
+      const settings={project:scenario==='reading'?'unset':scenario==='on',digest:'a'.repeat(64)}
+      const trace=[
+        {doc:'old',event:'beforeunload'},
+        {doc:'old',event:'saveSettings',id:1,reason:'flushRememberedFolderNames',...settings},
+        {doc:'old',event:'saveData',id:2,reason:'flushRememberedFolderNames',...settings},
+        {doc:'old',event:'saveData.end',id:2},
+        {doc:'old',event:'saveSettings.end',id:1},
+        {doc:'old',event:'pagehide'},
+      ]
+      rows.push({id,title,passed:true})
+      events.push({id,event:'exitTrace',scenario,trace},{id,event:'restart',scenario,notes:true,final:{...settings},loaded:{...settings}})
+    }
+    return {result:{rows,passed:true},events}
+  }
+  const trial = simulated()
+  assert.equal(compare(trial,simulated()).passed,true)
+  for (const change of [
+    a=>a.events[0].trace.reverse(),
+    a=>a.events[0].trace[1].reason='other',
+    a=>a.events[2].trace.push(...a.events[2].trace),
+    a=>a.events[0].trace[1].digest='b'.repeat(64),
+    a=>a.events[3].final.digest='b'.repeat(64),
+    a=>a.events[1].loaded.digest='b'.repeat(64),
+    a=>a.events[4].trace[2].project=false,
+    a=>a.events[5].notes=false,
+    a=>a.events.pop(),
+    a=>a.result.rows[1].passed=false,
+  ]) {
+    const other=simulated()
+    change(other)
+    assert.equal(compare(trial,other).passed,false)
+  }
+})

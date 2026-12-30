@@ -2,6 +2,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const assert = require('node:assert/strict')
 const windows = [1,2,3,4].map(i => 'settings window launch ' + i)
+const exit = ['off','on','reading'].map(mode=>'tc263 renderer change '+mode)
 const expected = {
   comments: [
     'the switch hides the button and keeps a post and draft, independently of today',
@@ -12,9 +13,9 @@ const expected = {
   round: ["the round button opens the comments on the project, and today's"],
   rename: ['a renamed project retains its draft and receives the only post'],
   recreate: ['a stale delete and held Enter cannot write to a recreated note'],
-  folder: ['a held project choice survives saving today and two restarts'],
+  folder: ['two populated folders keep their notes and the explicit off across restarts'],
   posted: ['tc263 posted project'],
-  exit: ['tc263 renderer change'],
+  exit, 'exit-control':exit,
   images: ['three screenshots of project comments'],
   windows, control: windows,
 }
