@@ -8,12 +8,14 @@ case "$VERSION" in
   *) exit 1 ;;
 esac
 repeat=3
+shard=()
 case "$PART" in
   pane) specs=(ai-pane/keep-timer-when-obsidian-closes ai-pane/leave-nothing-after-background-start
     ai-pane/leave-stuck-start ai-pane/stop-one-row-of-note ai-pane/terminal-tabs) ;;
   screens) specs=(app/load-plugin projects/keep-instructions-changed-elsewhere settings/keep-restorable-backup
     settings/switch-language settings/turn-on-goals tree/browse-goal-tree) ;;
   align) specs=(today/align-task-rows); repeat=2 ;;
+  full-[1-4]) specs=(); repeat=1; shard=(--shard="${PART#full-}/4") ;;
   *) exit 1 ;;
 esac
 mkdir "$HOME/subject"
@@ -21,7 +23,7 @@ git archive "$sha" | tar -x -C "$HOME/subject"
 echo "$VERSION $sha $PART" > "$out/version.txt"
 cd "$HOME/subject"
 files=()
-for spec in "${specs[@]}"; do
+for spec in ${specs[@]+"${specs[@]}"}; do
   test -f "tests/e2e/specs/$spec.spec.ts"
   files+=("specs/$spec.spec.ts")
 done
@@ -35,5 +37,5 @@ chmod 700 "$HOME/app"
 (cd "$dir" && "$HOME/app" --appimage-extract >/dev/null)
 code=0
 PLAYWRIGHT_JSON_OUTPUT_FILE="$out/report.json" xvfb-run -a -s "-screen 0 1600x1000x24" \
-  npm run test:e2e -- --retries=0 --repeat-each="$repeat" --reporter=list,json "${files[@]}" > "$out/list.txt" 2>&1 || code=$?
+  npm run test:e2e -- --retries=0 --repeat-each="$repeat" --reporter=list,json ${shard[@]+"${shard[@]}"} ${files[@]+"${files[@]}"} > "$out/list.txt" 2>&1 || code=$?
 exit "$code"

@@ -14,11 +14,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [product, development]
-        part: [pane, screens, align]
-        include:
-          - version: before-571
-            part: pane
+        version: [development]
+        part: [full-1, full-2, full-3, full-4]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -36,7 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get -qq -o Acquire::Retries=2 update
-          sudo apt-get -qq install -y xvfb xauth libnss3 libnspr4 libasound2t64
+          sudo apt-get -qq install -y xvfb xauth libnss3 libnspr4 libasound2t64 fonts-noto-cjk
           mkdir evidence
           home=$(mktemp -d)
           code=0
