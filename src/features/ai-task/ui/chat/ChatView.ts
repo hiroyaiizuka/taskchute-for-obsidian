@@ -83,6 +83,7 @@ export interface ChatViewHost {
   openNote(path: string): void
   /** The dialog that a project's instructions are written in; undefined where they cannot be. */
   editProject(path: string): void
+  projectMenu?: ConstructorParameters<typeof ChatList>[1]['projectMenu']
   bots?(): ChatBots | undefined
   /** The chats of the vault's projects, of every device. */
   sharedChats?(): SharedChatStore | undefined
@@ -352,6 +353,7 @@ export class ChatView extends ItemView {
       createIn: (project) => this.openNew({ project }),
       createForGoal: (goal, button) => this.chooseForGoal(goal, button),
       chooseProject: (button) => this.chooseProject(button),
+      projectMenu: this.host.projectMenu,
       folded: new FoldedProjects(this.host.app),
     })
     this.contentEl.querySelector<HTMLElement>('.ai-chat__list')?.addEventListener('keydown', (event) => {

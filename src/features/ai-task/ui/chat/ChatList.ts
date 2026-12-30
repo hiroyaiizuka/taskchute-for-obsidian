@@ -4,9 +4,11 @@ import { SESSION_PAGE_SIZE, type AgentSessionHistory, type AgentSessionListItem 
 import type { AiTaskHost } from '@/features/ai-task/types'
 import { threadKey } from '@/features/ai-task/chat/ChatThreadStore'
 import { agentLabel } from '@/features/ai-task/chat/chatWording'
+import type { projectMenuActions } from '@/features/project/projectMenuActions'
 import { createIconSpan } from '@/ui/icons'
 import { renderAiAgentIcon } from '../agentIcons'
 import { iconButton } from './chatDom'
+import { openMenuAt } from './chatPicker'
 
 /** A chat that has an agent now, or had one when Obsidian closed. */
 export interface ActiveChat extends ChatPlace {
@@ -48,6 +50,7 @@ export interface ChatListHost {
   /** The chats of the vault that this device does not have. */
   elsewhere(): readonly ElsewhereChat[]
   projectName(path: string): string
+  projectMenu?: ReturnType<typeof projectMenuActions>
   goalName(path: string): string
   /** What the screen beside is called; undefined when all chats are its own, or there is none. */
   screenName(): string | undefined
@@ -122,6 +125,7 @@ export class ChatList {
   /** Bumped by each new listing, so that a page of the one before is dropped. */
   private generation = 0
   private searchTimer: number | undefined
+  private readonly unwatchPins?: () => void
 
   constructor(
     parent: HTMLElement,
@@ -195,10 +199,12 @@ export class ChatList {
       const { scrollTop, clientHeight, scrollHeight } = this.scrollEl
       if (scrollTop + clientHeight >= scrollHeight - LOAD_MORE_DISTANCE) void this.loadMore()
     })
+    this.unwatchPins = host.projectMenu?.watch(() => this.render())
     this.markTab()
   }
 
   destroy(): void {
+    this.unwatchPins?.()
     window.clearTimeout(this.searchTimer)
     this.generation += 1
   }
@@ -398,6 +404,13 @@ export class ChatList {
     createIconSpan(head, 'chevron-down').addClass('ai-chat__group-chevron')
     head.createSpan({ cls: 'ai-chat__group-name', text: `${isGoal ? '🎯' : '📁'} ${this.nameOf(id)}` })
     const waitingEl = head.createSpan({ cls: 'ai-chat__group-waiting' })
+    if (!isGoal && this.host.projectMenu) {
+      const menu = this.host.projectMenu.forHeading(path, head)
+      iconButton(head, 'more-horizontal', t('bot.more', 'More'), (button) => {
+        const actions = menu()
+        if (actions) openMenuAt(actions, button)
+      }).setAttr('aria-haspopup', 'menu')
+    }
     iconButton(head, 'plus', t('aiChat.newChat', 'New chat'), (plus) => {
       if (isGoal) this.host.createForGoal(path, plus)
       else this.host.createIn(path)
@@ -411,7 +424,7 @@ export class ChatList {
     return waitingEl
   }
 
-  /** The goal or project something was last said in comes first. */
+  /** Pinned projects first, otherwise the latest conversation first. */
   private arrange(shown: readonly ActiveChat[]): void {
     const latest = ({ id, latest }: Group): number =>
       Math.max(latest, ...shown.filter((chat) => this.groupOf(chat) === id).map(({ startedAt }) => startedAt))
@@ -420,6 +433,11 @@ export class ChatList {
     for (const id of SECTIONS) {
       const { el, rowsEl } = this.sections[id]
       const own = order.filter((group) => parseKey(group.id).section === id)
+      if (id === 'projects' && this.host.projectMenu) {
+        const pinned = this.host.projectMenu.pinned()
+        const rank = (group: Group) => Number(pinned.has(group.el.dataset.note ?? ''))
+        own.sort((left, right) => rank(right) - rank(left))
+      }
       // Left in place while the order stays, so that the focus does too.
       if (own.some((group, index) => rowsEl.children[index] !== group.el)) rowsEl.append(...own.map((group) => group.el))
       const hasRows = own.some((group) => !group.el.classList.contains('is-hidden'))
