@@ -6,7 +6,7 @@ let id = "", title = "", phase = "", errors = 0
 let expected: string[] = []
 export function record(event: string, fields: object = {}) {
   fs.appendFileSync(path.join(process.env.TC_REPORT!, "events.jsonl"),
-    JSON.stringify({ id, title, phase, event, ...fields }) + "\n")
+    JSON.stringify({ id, title, phase, event, sha: process.env.TC554_TARGET_SHA, ...fields }) + "\n")
 }
 export function step(name: string) {
   phase = name

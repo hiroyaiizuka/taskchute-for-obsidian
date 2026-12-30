@@ -10,7 +10,7 @@ permissions:
 
 # Single source of truth for the product commit under verification.
 env:
-  PRODUCT_SHA: 0f080324a9488ae0783b79dc82ebf66e782fcb7b
+  PRODUCT_SHA: c86c8ce90b5c65abb8fea86fc4a96f6f8123cac9
 
 jobs:
   checks:
@@ -22,6 +22,7 @@ jobs:
       matrix:
         include:
           - { group: existing-linux, os: ubuntu-24.04 }
+          - { group: existing-comparison, os: ubuntu-24.04 }
           - { group: existing-macos, os: macos-15-intel }
           - { group: existing-windows, os: windows-latest }
           - { group: comments-linux, os: ubuntu-24.04 }
@@ -111,6 +112,8 @@ jobs:
       - name: Reject sensitive evidence before upload
         id: guard
         if: always()
+        env:
+          RUN_OUTCOME: ${{ job.status }}
         run: node .github/tc554/guard.cjs checked
       - uses: actions/upload-artifact@v7
         if: always() && steps.guard.outcome == 'success'

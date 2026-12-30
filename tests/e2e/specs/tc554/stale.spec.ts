@@ -1,9 +1,9 @@
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { add, choice, closeSettings, day, disk, input, posts, preferences,
+import { add, choice, chooser, closeSettings, day, disk, input, posts, preferences,
   regression, reopenDay, saved, seed, settings, start } from "./common"
 import { held, install, release } from "./gates"
-import { step } from "./trace"
+import { record, step } from "./trace"
 
 test.use({ seedVault: seed })
 test.describe.configure({ timeout: 120000 })
@@ -65,6 +65,24 @@ for (const tag of ["C4", "C5"]) {
     await add(panel).click()
     await held(p)
     await disk(s, date, "Log", [first])
+    const windows = [...new Set([p, prefs, writer])]
+    const expected = "TaskChute/Log is already chosen and in use. Nothing was changed."
+    for (const page of windows) {
+      await page.evaluate(text => {
+        const seen = new Set<Element>()
+        const observe = () => {
+          for (const el of Array.from(document.querySelectorAll(".notice"))) {
+            if (el.textContent?.trim() === text) seen.add(el)
+          }
+          document.body.dataset.tc554Notices = String(seen.size)
+        }
+        new MutationObserver(observe).observe(document.body, { childList: true, subtree: true, characterData: true })
+        observe()
+      }, expected)
+    }
+    const occurrences = async () => (await Promise.all(windows.map(page =>
+      page.evaluate(() => Number(document.body.dataset.tc554Notices))))).reduce((a, b) => a + b, 0)
+    expect(await occurrences()).toBe(0)
     step("try Logs")
     if (modal) {
       await p.bringToFront()
@@ -73,23 +91,24 @@ for (const tag of ["C4", "C5"]) {
       await prefs.bringToFront()
       await select.selectOption("Logs")
     }
-    // Match the case-sensitive name as a whole word, not "Logs" or "log".
-    const notified = async () => {
-      for (const page of new Set([p, prefs, writer])) {
-        if (await page.locator(".notice:visible").filter({ hasText: /\bLog\b/ }).count()) return true
-      }
-      return false
-    }
-    await expect.poll(async () => await saved(s) === "Logs" || await notified()).toBe(true)
+    await expect.poll(async () => await saved(s) === "Logs" || await occurrences() > 0).toBe(true)
     if (await saved(s) === "Logs") regression(tag, "stale choice persisted")
-    expect(await notified()).toBe(true)
+    const visible = async () => (await Promise.all(windows.map(page =>
+      page.locator(".notice:visible").allInnerTexts()))).flat().map(text => text.trim())
+    await expect.poll(async () => (await visible()).filter(text => text === expected)).toEqual([expected])
+    await expect(chooser(p)).toHaveCount(0)
+    // Once decided, the settings tab removes the conflict row. If it remains
+    // visible, only the selected Log option is consistent with the notice.
     await expect.poll(async () => await select.isVisible() ? await select.inputValue() : "hidden").toMatch(/^(Log|hidden)$/)
+    record("display", { selection: await select.isVisible() ? await select.inputValue() : "hidden", notice: expected })
     await settings(s, "Log")
     await held(p)
     await release(p)
     const [kept] = await disk(s, date, "Log", [first, second])
     expect(kept).toEqual(original)
     if (modal) await dismissLog(p)
+    expect(await occurrences()).toBe(1)
+    record("notice count", { count: 1 })
     await closeSettings(p, prefs)
     await settings(s, "Log")
     await input(panel).fill(third)

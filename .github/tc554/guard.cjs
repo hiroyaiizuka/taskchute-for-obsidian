@@ -35,7 +35,8 @@ function scan(dir, images) {
 }
 if (require.main === module) {
   try {
-    const images = process.env.TC_GROUP === 'comments-linux'
+    const images = process.env.TC_GROUP === 'comments-linux' &&
+      (process.env.RUN_OUTCOME !== 'failure' || fs.existsSync(path.join(process.argv[2], 'dom-check.txt')))
     scan(process.argv[2], images)
     if (images) {
       const dom = fs.readFileSync(path.join(process.argv[2], 'dom-check.txt'), 'utf8')

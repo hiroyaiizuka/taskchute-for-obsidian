@@ -213,7 +213,7 @@ case "$JOB_KIND" in
       fi
       rm -rf "$pkg_dir"
     fi
-    if [ -z "$obs_exe" ]; then
+    if [ -z "$obs_exe" ] && [ -z "${TC_GROUP:-}" ]; then
       powershell.exe -NoProfile -Command "Start-Process -FilePath '$installer_native' -ArgumentList '/S' -Wait"
       real_user_home="$(node -p 'require("node:os").userInfo().homedir')"
       real_user_posix="$(to_posix_path "$real_user_home")"
@@ -392,6 +392,11 @@ run_suite() {
 
   echo "suite=$label expected=$expected_tests mode=$check_mode pwExit=$pw_exit" | tee -a "$evidence/result.txt"
 
+  if [ "${TC_GROUP:-}" = existing-comparison ]; then
+    # Both sides run before the existing comparison gate. Runtime errors
+    # are checked independently below, including on the historical baseline.
+    return 0
+  fi
   if [ -n "${TC_GROUP:-}" ]; then
     node "$root/.github/tc554/judge.cjs" "$(to_native_path "$json_report")" "$expected_tests" "$pw_exit" "$check_mode"
     return
@@ -438,6 +443,10 @@ CROSS_OS_SPECS=(
 if [ -n "${TC_GROUP:-}" ]; then
   mkdir -p "$root/checked"
   export TC_REPORT="$(to_native_path "$root/checked")"
+fi
+if [ "${TC_GROUP:-}" = existing-comparison ]; then
+  JOB_KIND=linux-baseline
+elif [ -n "${TC_GROUP:-}" ]; then
   target="$PRODUCT_SHA"
   if [ "$TC_GROUP" = control ]; then
     target="0f080324a9488ae0783b79dc82ebf66e782fcb7b"
@@ -453,9 +462,9 @@ if [ -n "${TC_GROUP:-}" ]; then
     existing-windows)
       verify startup 6 1 strict specs/app/load-plugin.spec.ts
       verify existing 12 4 strict "${CROSS_OS_SPECS[@]}" ;;
-    comments-linux) verify comments 5 2 strict specs/tc554 ;;
-    comments-macos|comments-windows) verify comments 1 1 strict specs/tc554 --grep 'C1 ' ;;
-    control) verify control 4 2 control specs/tc554 --grep 'C[1345] ' ;;
+    comments-linux) verify comments 8 3 strict specs/tc554 ;;
+    comments-macos|comments-windows) verify comments 2 2 strict specs/tc554 --grep 'C[17] ' ;;
+    control) verify control 5 3 control specs/tc554 --grep 'C[1-5] ' ;;
     *) exit 1 ;;
   esac
   exit 0
@@ -498,6 +507,9 @@ case "$JOB_KIND" in
     prepare_and_build "product" "$PRODUCT_SHA" "$work_home/product"
     prepare_and_build "baseline" "$BASELINE_SHA" "$work_home/baseline" "$work_home/product"
 
+    if [ "${TC_GROUP:-}" = existing-comparison ]; then
+      cp "$evidence/versions.txt" "$root/checked/versions.txt"
+    fi
     # Run both versions with `defer` gate check so even a launch or assertion failure on
     # `product` still runs `caf84845`, writes `comparison.md`, and fails at the end.
     run_suite "product-ops-2-7" "$work_home/product" "$PRODUCT_SHA" 13 2 "defer" "1" "${COMPARE_OPS_2_7_SPECS[@]}"
@@ -520,6 +532,9 @@ case "$JOB_KIND" in
     set_stage "verify-comparison"
     prod_pw_exit="$(cat "$work_home/pw-exit-product-ops-2-7.txt")"
     base_pw_exit="$(cat "$work_home/pw-exit-caf84845-ops-2-7.txt")"
+    if [ "${TC_GROUP:-}" = existing-comparison ]; then
+      node "$root/.github/tc554/judge.cjs" "$evidence/playwright-product-ops-2-7.json" 13 "$prod_pw_exit" comparison
+    fi
     node "$root/.github/tc554-compare.mjs" check-comparison \
       "$evidence/playwright-product-ops-2-7.json" \
       "$evidence/playwright-caf84845-ops-2-7.json" \
