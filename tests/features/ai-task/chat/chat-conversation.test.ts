@@ -795,6 +795,20 @@ describe('ChatConversation', () => {
     expect(chat.queue).toMatchObject([{ text: 'second', isHeld: true, deliveryWarning: expect.stringMatching(/duplicate/i) }])
   })
 
+  test.each([
+    ['it needs a sign-in, and says so by its code', new AcpAuthRequiredError('expired', []), false],
+    ['it only seems to need a sign-in', new AcpAuthRequiredError('Please log in', [], false), true],
+  ])('a message that was put into a reply is unsure unless its AI refused it: %s', async (_what, error, isUnsure) => {
+    const { chat, clients: [client] } = await started()
+    client.steering = async () => Promise.reject(error)
+    chat.send(text('second'))
+    await chat.sendNow(chat.queue[0].id)
+    client.finish()
+    await flush()
+    expect(client.prompts).toHaveLength(1)
+    expect(chat.queue.map((draft) => [draft.text, draft.isHeld, !!draft.deliveryWarning])).toEqual([['second', true, isUnsure]])
+  })
+
   test.each([['', false], [', but after a stop: it is unsure', true]])('an error for a message that is put into a reply: it waits for the user%s', async (_what, stops) => {
     const { chat, clients: [client] } = await started()
     let answer!: (error: Error) => void

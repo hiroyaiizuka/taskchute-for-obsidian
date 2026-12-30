@@ -787,7 +787,8 @@ export class ChatConversation {
     } catch (error) {
       if (this.client === client) this.addError(error)
       // The answer to this very request. It waits again, for the user to send.
-      refused = error instanceof AcpRequestError && !turn.stopped && !this.turn.stopped
+      refused = (error instanceof AcpRequestError || (error instanceof AcpAuthRequiredError && error.refused)) &&
+        !turn.stopped && !this.turn.stopped
     }
     const pending = this.handing.get(id) === 'pending'
     if (!this.handing.delete(id)) return
