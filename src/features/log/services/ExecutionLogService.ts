@@ -125,8 +125,8 @@ export class ExecutionLogService {
     const start = new Date(inst.startTime);
     const monthKey = this.getMonthKey(start);
     const dateKey = this.getDateKey(start);
-    const wasLinked = !!inst.task.projectPath;
-    const verified = options?.stop ? !!inst.task.projectPath : !options?.preserveProject &&
+    const wasLinked = !!inst.task.projectPath || !!options?.stop?.unlinked;
+    const verified = options?.stop ? wasLinked : !options?.preserveProject &&
       await refreshTaskProject({ app: this.plugin.app, plugin: this.plugin }, inst.task);
 
     // Editing a finished run keeps the estimate it was finished with.

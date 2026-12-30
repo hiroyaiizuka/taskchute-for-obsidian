@@ -14,7 +14,7 @@ const NOTE = 'TaskChute/Task/Plan.md'
 const FIELDS = { tags: ['task'], target_date: '2026-12-16', project: '[[Atlas]]', estimatedMinutes: 90 }
 const WITH_ID = { ...FIELDS, taskId: 'id-plan' }
 
-type Entry = { taskPath?: string; estimatedMinutes?: number; project?: string; project_path?: string; durationSec?: number }
+type Entry = { taskPath?: string; estimatedMinutes?: number; project?: string | null; project_path?: string | null; durationSec?: number }
 
 let vault: NoteVault
 let view: TaskChuteView
@@ -114,6 +114,15 @@ test('a project changed in the note is on the row and in the log', async () => {
   expect(row().task).toMatchObject({ projectPath: 'TaskChute/Project/Beta.md', projectTitle: 'Beta' })
   expect(drawn().textContent).toContain('Beta')
   expect(logged()).toEqual([expect.objectContaining({ project_path: 'TaskChute/Project/Beta.md' })])
+})
+
+test('a project taken off the note is off the row, and the log says there is none', async () => {
+  await openRunning(WITH_ID)
+  vault.note(NOTE, { ...WITH_ID, project: undefined }, undefined, { indexed: false })
+  press()
+  await pass(300)
+  expect(row().task.projectPath).toBeUndefined()
+  expect(logged()).toEqual([expect.objectContaining({ project: null, project_path: null })])
 })
 
 test.each([

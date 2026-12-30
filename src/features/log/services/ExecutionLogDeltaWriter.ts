@@ -10,6 +10,8 @@ export interface StopDestination {
   base: string
   isCurrent: () => boolean
   startedFile?: TFile
+  /** The row had a project, and its note no longer does. */
+  unlinked?: boolean
 }
 
 export type ExecutionLogDeltaOperation = 'upsert' | 'delete' | 'summary'

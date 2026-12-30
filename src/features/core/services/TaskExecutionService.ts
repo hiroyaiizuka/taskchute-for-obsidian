@@ -239,6 +239,7 @@ export class TaskExecutionService {
     const date = formatDate(startTime)
     const month = base + '/' + date.slice(0, 7) + '-tasks.json'
     const accepted = { ...inst, startTime, task: { ...inst.task } }
+    let unlinked = false
     selector.stop = {
       instance: inst,
       current,
@@ -266,6 +267,7 @@ export class TaskExecutionService {
             const frontmatter = { ...inst.task.frontmatter }
             copyTaskProject(frontmatter, task.frontmatter)
             const { project, projectPath, projectTitle } = task
+            unlinked = !!inst.task.projectPath && !projectPath
             Object.assign(inst.task, { frontmatter, project, projectPath, projectTitle })
           }
         }
@@ -275,7 +277,7 @@ export class TaskExecutionService {
         }
         return current()
       },
-      finish: startedFile => finish(accepted, { base, isCurrent, startedFile }),
+      finish: startedFile => finish(accepted, { base, isCurrent, startedFile, unlinked }),
     }
     return true
   }
