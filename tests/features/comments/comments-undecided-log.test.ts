@@ -453,6 +453,21 @@ describe('a choice of the log folder that is still being saved', () => {
     expect(saved()).toEqual([`Log/${TODAY} earlier`, `Log/${TODAY} mine\ntyped since${onTask(surface)}`])
   })
 
+  test('no longer chosen once the day is read, and the same text typed on meanwhile: it is in the input once', async () => {
+    const { io, paths, plugin, store, toggle, write, add, input } = setup({ earlier: ['earlier'] })
+    await paths.chooseFolderName('log', 'Log')
+    await settle()
+    await toggle('day')
+    write('day', 'mine')
+    io.reading = async () => {
+      write('day', 'mine, and more')
+      delete plugin.settings.folderNames!.log
+    }
+    store.clear()
+    await add('day')
+    expect(input('day').value).toBe('mine, and more')
+  })
+
   /** The day was read from a folder whose choice was then undone, so its comments are on screen. */
   async function undecidedWithComments(): Promise<World> {
     const world = setup({ earlier: ['earlier'] })

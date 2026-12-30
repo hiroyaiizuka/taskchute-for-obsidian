@@ -342,7 +342,7 @@ export class CommentsController {
   /** The folder's choice was undone while a comment was being added: back to its input, before what was typed since. */
   private putBack(draftKey: string, text: string): void {
     const typed = this.drafts.get(draftKey)
-    this.drafts.set(draftKey, typed ? `${text}\n${typed}` : text)
+    this.drafts.set(draftKey, !typed ? text : typed.startsWith(text) ? typed : `${text}\n${typed}`)
     this.host.rerender()
     this.needsFolder('add')
   }
