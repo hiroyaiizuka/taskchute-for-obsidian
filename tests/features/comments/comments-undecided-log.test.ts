@@ -94,7 +94,7 @@ function setup({ earlier = [] as string[] } = {}) {
   paths.onFolderChosen(() => days.clearCache())
   cleanups.push(() => paths.dispose())
 
-  const shows = { day: TODAY, running: [TASK, OTHER] }
+  const shows = { day: TODAY, running: [TASK, OTHER], today: TODAY }
   const store = new DayStateStoreService({
     dayStateService: days,
     getCurrentDateString: () => shows.day,
@@ -122,9 +122,9 @@ function setup({ earlier = [] as string[] } = {}) {
     tv: (_key, fallback, vars) => fallback.replace(/\{(\w+)\}/g, (_, name: string) => String(vars?.[name])),
     store,
     getDateKey: () => shows.day,
-    isViewingToday: () => shows.day === TODAY,
+    isViewingToday: () => shows.day === shows.today,
     getRoot: () => root,
-    getDayLabel: () => '',
+    getDayLabel: () => shows.day,
     rerender,
     getInstanceTitle: (id) => id,
     getCommandTargetInstanceId: () => TASK,
@@ -365,6 +365,25 @@ describe('a comment written while the log folder is undecided', () => {
     expect(rows.querySelector('textarea')?.value ?? '').toBe('')
     expect(listed()).toEqual([])
     expect(saved()).toEqual([`Log/${TODAY} earlier`])
+  })
+
+  test('the date changes while the folder is chosen: the text stays on its day to copy, and the notice says where', async () => {
+    const { toggle, write, add, input, shows, reload, dayWindow, saved } = setup()
+    await toggle('day')
+    write('day', 'mine')
+    await add('day')
+    shows.day = TOMORROW
+    shows.today = TOMORROW
+    choice('Log')!.click()
+    await settle(20)
+
+    expect(notices).toEqual([expect.stringMatching(new RegExp(`^The date has changed, and the comment has not been added yet\\..*${TODAY}`))])
+    expect(input('day')).toMatchObject({ value: '', readOnly: false })
+    shows.day = TODAY
+    await reload()
+    expect(input('day')).toMatchObject({ value: 'mine', readOnly: true })
+    expect(Array.from(dayWindow()!.querySelectorAll('button'), (el) => el.textContent)).not.toContain('Add')
+    expect(saved()).toEqual([])
   })
 
   test('a look at another day in between leaves the text on its own day', async () => {

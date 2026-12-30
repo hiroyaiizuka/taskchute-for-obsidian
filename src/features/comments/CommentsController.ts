@@ -198,6 +198,11 @@ export class CommentsController {
         cls: 'taskchute-day-comments-window__only-today',
         text: this.host.tv('comments.onlyToday', 'Comments can be added only for today.'),
       })
+      // Written here before the date changed and not added: to read and copy.
+      const kept = this.drafts.get(this.dayDraftKey())
+      if (kept?.trim()) {
+        parts.composer.createEl('textarea', { cls: 'taskchute-comment-input', attr: { rows: '3', readonly: 'true', 'aria-label': this.dayTitle() } }).value = kept
+      }
     }
     parts.body.scrollTop = this.dayToEnd ? parts.body.scrollHeight : previousScroll
     this.dayToEnd = false
@@ -322,6 +327,7 @@ export class CommentsController {
 
   private async chooseFolder(action: 'add' | 'change', waiting?: WaitingInput): Promise<void> {
     this.choosingFolder = true
+    const day = this.host.getDayLabel()
     this.keptOpenId = this.openInstanceId
     let failure: unknown = null
     try {
@@ -340,12 +346,20 @@ export class CommentsController {
     this.keptOpenId = null
     if (!waiting || !this.drafts.get(waiting.draftKey)?.trim() || this.hasInput(waiting)) return
     notice.hide()
-    this.offerText(waiting)
+    if (waiting.comment || !waiting.draftKey.startsWith(`${DAY}:`)) {
+      this.offerText(waiting)
+      return
+    }
+    this.folderNotice = new Notice(
+      this.host.tv('comments.keptOnDay', 'The date has changed, and the comment has not been added yet. Your text is still in the comments for {date}. To add it today, copy it from there.', { date: day }),
+      15_000,
+    )
   }
 
   /** Whether the list just read still has the place the text was written in. */
   private hasInput({ draftKey, comment }: WaitingInput): boolean {
-    if (!comment) return draftKey.startsWith(`${DAY}:`) || this.host.getRunningInstanceIds().includes(draftKey)
+    if (draftKey.startsWith(`${DAY}:`)) return draftKey === this.dayDraftKey() && this.host.isViewingToday()
+    if (!comment) return this.host.getRunningInstanceIds().includes(draftKey)
     const { id, instanceId } = comment
     return this.host.store.getComments({ instanceId, dateKey: this.host.getDateKey() }).some((shown) => shown.id === id)
   }

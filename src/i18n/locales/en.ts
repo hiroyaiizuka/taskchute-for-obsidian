@@ -724,6 +724,7 @@ export const en = {
       notSaved: "The comment was not saved. Your text is still in the input. Please add the comment again.",
       changeFolderChosen: "The log folder is set. The comment has not been changed yet. Save or delete it again.",
       changeUndecidedFolder: "The comment was not changed because the log folder is not decided. Choose the log data folder in the settings of this plugin, then save or delete the comment again.",
+      keptOnDay: "The date has changed, and the comment has not been added yet. Your text is still in the comments for {date}. To add it today, copy it from there.",
       keptText: "This text is not saved, and the place it was written in is no longer in the list. Copy it if you need it.",
       copy: "Copy",
       copied: "Copied",
