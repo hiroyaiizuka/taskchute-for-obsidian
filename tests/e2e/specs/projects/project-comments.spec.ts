@@ -22,7 +22,7 @@ async function change(page: Page, key: "projectCommentsEnabled" | "dayCommentsEn
   await preferences.waitForLoadState()
   const row = (name: string) => preferences.locator(".setting-item").filter({ has: preferences.getByText(name, { exact: true }) })
   await row("Advanced settings").click()
-  const name = key === "dayCommentsEnabled" ? "Comments for the day" : "Show comments in the project list"
+  const name = key === "dayCommentsEnabled" ? "Comments for the day" : "Show the comment button on projects"
   const toggle = row(name).locator(".checkbox-container")
   await toggle.click()
   await expect.poll(() => page.evaluate(([id, field]) => {
@@ -157,10 +157,19 @@ test.describe("an upgrade with comments in the old project folder", () => {
   test("keeps the button only until explicitly switched off, even across a restart", async ({ obsidian }) => {
     const { page, vaultDir } = obsidian
     const saved = async () => (await readJsonFile<{ projectCommentsEnabled?: boolean }>(path.join(vaultDir, settings))).projectCommentsEnabled
-    await expect.poll(saved).toBe(true)
+    await expect.poll(() => page.evaluate((id) => {
+      const plugin = window.app.plugins.plugins[id] as { settings: { projectCommentsEnabled?: boolean } }
+      return plugin.settings.projectCommentsEnabled
+    }, PLUGIN_ID)).toBe(true)
+    expect(await saved()).toBeUndefined()
     await openProject(page)
     await page.locator(button).click()
     await expect(page.locator(panel)).toContainText("Opens on 1/31")
+    await page.evaluate(async (id) => {
+      const plugin = window.app.plugins.plugins[id] as { saveSettings(): Promise<void> }
+      await plugin.saveSettings()
+    }, PLUGIN_ID)
+    await expect.poll(saved).toBe(true)
     await change(page, "projectCommentsEnabled", false)
     await expect.poll(saved).toBe(false)
     await obsidian.reopen()

@@ -190,7 +190,7 @@ export const en = {
       collapsibleTimeSlotsDesc: "Click time slot headers to collapse/expand sections",
       dayComments: "Comments for the day",
       dayCommentsDesc: "Show a button at the bottom right of the task list that opens the comments for the day. Comments on a running task (💬 on its row) work either way.",
-      projectComments: "Show comments in the project list",
+      projectComments: "Show the comment button on projects",
       projectCommentsDesc: "Show a button at the bottom right of each project to read and write comments.",
       rowComments: "Show comments in the task list",
       rowCommentsDesc: "Show comments left on a task while running and after completion under its name.",

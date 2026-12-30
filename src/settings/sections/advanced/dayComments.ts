@@ -31,7 +31,7 @@ export const dayCommentsSection: SectionModule = {
       },
     },
     {
-      name: t("settings.advanced.projectComments", "Show comments in the project list"),
+      name: t("settings.advanced.projectComments", "Show the comment button on projects"),
       desc: t(
         "settings.advanced.projectCommentsDesc",
         "Show a button at the bottom right of each project to read and write comments.",

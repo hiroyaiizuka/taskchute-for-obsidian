@@ -172,9 +172,9 @@ export async function prepareSettings(
 export async function bootstrapPlugin(
   plugin: TaskChutePlugin,
 ): Promise<PluginContext> {
-  const initializeProjectComments = createProjectCommentsInitializer(plugin)
   const { pathManager, dayStateService, routineAliasService } =
     await initializeServices(plugin)
+  const initializeProjectComments = createProjectCommentsInitializer(plugin, () => pathManager.getProjectFolderForCommentCheck())
 
   // A window that is about to reload (an update from before LEV-391) gets no
   // settings writes: one cut short leaves data.json half-written.

@@ -1,5 +1,5 @@
 import { type App, Notice, Platform, TFile } from 'obsidian'
-import { t } from '@/i18n'
+import { getCurrentLocale, t } from '@/i18n'
 import type { DayComment, TaskChutePluginLike } from '@/types'
 import { formatDate, formatTime } from '@/utils/date'
 import { DayCommentsButton, createCommentsWindow } from '@/features/comments/ui/DayCommentsWindow'
@@ -12,6 +12,13 @@ import { readProjectComments } from '../services/projectNoteComments'
 import { dayName, dayWithWeekday } from './taskCardText'
 
 type Tab = 'project' | 'today'
+
+interface Draft {
+  text: string
+  revision: number
+  failed: string[]
+  confirmRecipient?: 'ask' | 'reading' | 'ready'
+}
 
 export interface ProjectCommentsHost {
   /** The view's own frame, which does not scroll. */
@@ -54,7 +61,9 @@ export class ProjectCommentsWindow {
   private listEl: HTMLElement | null = null
   private isOpen = false
   private tab: Tab = 'project'
-  private readonly drafts = new Map<string, string>()
+  private readonly drafts = new WeakMap<TFile, Partial<Record<Tab, Draft>>>()
+  private draftProject?: TFile
+  private activeInput?: { draft: Draft; refresh: () => void }
   private updates = 0
 
   constructor(private readonly host: ProjectCommentsHost) {
@@ -64,6 +73,7 @@ export class ProjectCommentsWindow {
   }
 
   destroy(): void {
+    this.activeInput = undefined
     ProjectCommentsWindow.windows.delete(this)
     this.updates += 1
     this.el?.remove()
@@ -76,7 +86,7 @@ export class ProjectCommentsWindow {
     else this.updateButton()
     if (settingsChanged || (this.tab === 'today' && !this.hasDay())) {
       if (!this.hasDay()) this.tab = 'project'
-      if (this.isOpen) this.draw()
+      if (this.isOpen) this.draw(!settingsChanged)
       return
     }
     await this.renderList(false)
@@ -111,6 +121,7 @@ export class ProjectCommentsWindow {
   }
 
   private close(): void {
+    this.activeInput = undefined
     this.isOpen = false
     this.updates += 1
     this.el?.remove()
@@ -119,7 +130,7 @@ export class ProjectCommentsWindow {
     if (!this.button.el.hidden) this.button.el.focus()
   }
 
-  private draw(): void {
+  private draw(focusInput = true): void {
     this.el?.remove()
     const label = t('taskChuteView.comments.buttonTitle', 'Comments')
     const select = (id: string) => {
@@ -140,29 +151,66 @@ export class ProjectCommentsWindow {
     })
     this.el = parts.el
     this.listEl = parts.body
-    this.drawInput(parts.composer)
+    this.drawInput(parts.composer, focusInput)
     void this.renderList(true)
   }
 
-  private drawInput(composer: HTMLElement): void {
+  private carryDraftsIfRecreated(project: TFile): void {
+    const previous = this.draftProject
+    // A rename changes the original file's path. Its drafts must follow it.
+    if (!previous || previous === project || previous.path !== project.path) return
+    if (this.host.plugin.app.vault.getAbstractFileByPath(previous.path) !== project) return
+    const tabs = this.drafts.get(previous)
+    if (!tabs) return
+    if (tabs.project && (tabs.project.text || tabs.project.failed.length)) tabs.project.confirmRecipient = 'ask'
+    this.drafts.set(project, tabs)
+    this.drafts.delete(previous)
+    this.draftProject = project
+  }
+
+  private drawInput(composer: HTMLElement, focusInput: boolean): void {
     const tab = this.tab
     const project = this.host.getProject()
     if (!project) return
-    const key = `${tab}:${project.path}`
-    const row = composer.createDiv({ cls: 'taskchute-day-comments-window__input' }).createDiv({ cls: 'taskchute-comment-composer' })
+    this.carryDraftsIfRecreated(project)
+    this.draftProject = project
+    const tabs: Partial<Record<Tab, Draft>> = this.drafts.get(project) ?? {}
+    this.drafts.set(project, tabs)
+    const draft: Draft = tabs[tab] ??= { text: '', revision: 0, failed: [] }
+    let recipient = project
+    const group = composer.createDiv({ cls: 'taskchute-day-comments-window__input' })
+    const row = group.createDiv({ cls: 'taskchute-comment-composer' })
     const submit = async (text: string) => {
       if (!text.trim()) return
-      input.value = ''
-      this.drafts.delete(key)
+      if (tab === 'project') {
+        const current = this.host.getProject()
+        if (current) this.carryDraftsIfRecreated(current)
+        if (draft.confirmRecipient === 'reading') return
+        if (current && draft.confirmRecipient === 'ask') {
+          recipient = current
+          draft.confirmRecipient = 'reading'
+          void this.renderList(true)
+          new Notice(getCurrentLocale() === 'ja'
+            ? 'プロジェクトノートが作り直されました。内容を確認して、もう一度送信してください。'
+            : 'The project note was recreated. Check its contents and send again.')
+          return
+        }
+        if (draft.confirmRecipient === 'ready') draft.confirmRecipient = undefined
+      }
+      const sendingTo = recipient
+      const revision = ++draft.revision
+      draft.text = ''
+      refresh()
       try {
-        await this.add(tab, project, text.trim())
+        await this.add(tab, sendingTo, text.trim())
       } catch (error) {
         this.reportFailed(error)
-        // Unless something else was typed meanwhile.
-        if (!input.value) {
-          input.value = text
-          this.drafts.set(key, text)
-        }
+        // The draft may have moved to a recreated note while the write was pending.
+        if (tab === 'project' && this.drafts.get(sendingTo) !== tabs) draft.confirmRecipient = 'ask'
+        // Settings can replace the textarea while the save is pending.
+        if (draft.revision === revision) draft.text = text
+        else draft.failed.push(text)
+        if (this.activeInput?.draft === draft) this.activeInput.refresh()
         return
       }
       await this.renderList(true)
@@ -170,30 +218,68 @@ export class ProjectCommentsWindow {
     const input = createCommentTextarea(row, {
       cls: 'taskchute-comment-input',
       focusKey: 'project-comments',
-      value: this.drafts.get(key) ?? '',
+      value: draft.text,
       // A phone has no Shift: Enter is a new line there.
       submitOnEnter: !Platform.isPhone,
       placeholder:
         tab === 'project'
           ? t('projectScreen.comments.placeholder', 'Add a comment on the project…')
           : t('taskChuteView.comments.dayPlaceholder', 'Add a comment for today…'),
-      onInput: (value) => this.drafts.set(key, value),
+      onInput: (value) => {
+        draft.text = value
+        draft.revision++
+        if (recover) recover.disabled = !!value
+      },
       onSubmit: (text) => void submit(text),
     })
+    // A held key or the second click of a double click is not a new confirmation.
+    row.addEventListener('keydown', event => {
+      if (draft.confirmRecipient && event.key === 'Enter' && event.repeat) {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+      }
+    }, true)
+    let recover: HTMLButtonElement | undefined
+    const refresh = () => {
+      if (input.value !== draft.text) input.value = draft.text
+      recover?.remove()
+      if (!draft.failed.length) return
+      recover = group.createEl('button', {
+        cls: 'taskchute-comment-tap has-draft',
+        text: `${t('projectScreen.edit', 'Edit')} · ${draft.failed[0]}`,
+        attr: { type: 'button', title: t('projectScreen.dialog.commentFailed', 'Could not save the comment.') },
+      })
+      recover.disabled = !!draft.text
+      recover.addEventListener('click', () => {
+        if (draft.text) return
+        draft.text = draft.failed.shift() ?? ''
+        draft.revision++
+        refresh()
+        input.focus()
+      })
+    }
+    this.activeInput = { draft, refresh }
+    refresh()
     const add = row.createEl('button', {
       cls: 'mod-cta taskchute-comment-composer__add',
       text: t('taskChuteView.comments.add', 'Add'),
       attr: { type: 'button' },
     })
-    add.addEventListener('click', () => void submit(input.value))
+    add.addEventListener('click', event => {
+      if (draft.confirmRecipient && event.detail > 1) return
+      void submit(input.value)
+    })
     // A phone's keyboard would cover half the drawer; it comes up on a tap in the input.
-    if (!Platform.isPhone) input.focus()
+    if (focusInput && !Platform.isPhone) input.focus()
   }
 
   private async add(tab: Tab, project: TFile, text: string): Promise<void> {
     const now = new Date()
     if (tab === 'today') await this.dayComments(formatDate(now)).add(text)
-    else await this.notes().changeProjectComment(project.path, 'add', { date: formatDate(now), time: formatTime(now), text })
+    else {
+      if (this.host.getProject() !== project) throw new Error('The project note changed before submission')
+      await this.notes().changeProjectComment(project.path, 'add', { date: formatDate(now), time: formatTime(now), text })
+    }
   }
 
   private notes(): ProjectNoteSyncService {
@@ -215,11 +301,28 @@ export class ProjectCommentsWindow {
     }
     const project = this.host.getProject()
     if (!project) return []
-    const { path } = project
+    const draft = this.activeInput?.draft
+    const currentPathOfOriginal = () => {
+      if (this.host.plugin.app.vault.getAbstractFileByPath(project.path) !== project) {
+        throw new Error('The original project note is no longer available')
+      }
+      return project.path
+    }
     const own = readProjectComments(await this.host.plugin.app.vault.cachedRead(project)).map((written, index): Entry => ({
       comment: asComment(`project-${index}`, written.date, written.time, written.text),
-      remove: () => this.notes().changeProjectComment(path, 'delete', written),
-      restore: async () => void (await this.notes().changeProjectComment(path, 'add', written)),
+      remove: () => this.notes().changeProjectComment(currentPathOfOriginal(), 'delete', written),
+      restore: async () => {
+        try {
+          await this.notes().changeProjectComment(currentPathOfOriginal(), 'add', written)
+        } catch (error) {
+          if (draft && this.host.plugin.app.vault.getAbstractFileByPath(project.path) !== project) {
+            draft.failed.push(written.text)
+            draft.confirmRecipient = 'ask'
+            if (this.activeInput?.draft === draft) this.activeInput.refresh()
+          }
+          throw error
+        }
+      },
     }))
     const done = this.host.getCards().flatMap(({ task, runs }) =>
       runs.flatMap((run, index): Entry[] => {
@@ -237,14 +340,17 @@ export class ProjectCommentsWindow {
     const list = this.listEl
     if (!list) return
     const update = ++this.updates
+    const draft = this.activeInput?.draft
     let entries: Entry[]
     try {
       entries = await this.read()
     } catch (error) {
+      if (update === this.updates && draft?.confirmRecipient === 'reading') draft.confirmRecipient = 'ask'
       console.error('[ProjectScreen] Could not read the comments', error)
       return
     }
     if (update !== this.updates) return
+    if (draft?.confirmRecipient === 'reading') draft.confirmRecipient = 'ready'
     const scrolled = list.scrollTop
     list.empty()
     if (entries.length === 0) {

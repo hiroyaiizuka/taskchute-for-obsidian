@@ -11,6 +11,10 @@ function vault(
   folder: string | null = 'Projects',
   settings: { dayCommentsEnabled: boolean; projectCommentsEnabled?: boolean } = { dayCommentsEnabled: true },
 ) {
+  const list = jest.fn(async (path: string) => ({
+    files: Object.keys(notes).filter(file => file.startsWith(path + '/')),
+    folders: [] as string[],
+  }))
   const cachedRead = jest.fn(async ({ path }: { path: string }) => {
     const note = notes[path]
     if (note instanceof Error) throw note
@@ -24,9 +28,9 @@ function vault(
       cleanup.push(() => target.removeEventListener(type, listener, capture))
     },
     saveSettings: async () => { saved.push({ ...settings }) },
-    pathManager: { getProjectFolderPath: () => folder },
     app: {
       vault: {
+        adapter: { list },
         cachedRead,
         getAbstractFileByPath: () => ({ children: Object.keys(notes).map((path) => ({ path })) }),
       },
@@ -36,14 +40,17 @@ function vault(
       },
     },
   } as unknown as Parameters<typeof createProjectCommentsInitializer>[0]
-  const initialize = createProjectCommentsInitializer(plugin)
-  return { plugin, cachedRead, saved, start: () => initialize(() => true) }
+  const initialize = createProjectCommentsInitializer(plugin, () => folder)
+  return { plugin, cachedRead, list, saved, start: () => initialize(() => true) }
 }
 
 test('only a project post counts, even when another project cannot be read', async () => {
-  const { start, saved } = vault({ 'Projects/A.md': new Error(), 'Projects/B.md': task, 'Projects/C.md': post })
+  const { plugin, start, saved, list } = vault({ 'Projects/A.md': new Error(), 'Projects/B.md': task, 'Projects/C.md': post })
   await start()
+  expect(saved).toEqual([])
+  await plugin.saveSettings()
   expect(saved).toEqual([{ dayCommentsEnabled: true, projectCommentsEnabled: true }])
+  expect(list).not.toHaveBeenCalled()
 })
 
 test('task comments, instructions and notes outside the folder do not count', async () => {
@@ -59,6 +66,71 @@ test.each(['', '/'])('never searches the entire vault for folder "%s"', async (f
   expect(plugin.settings.projectCommentsEnabled).toBe(false)
   expect(saved).toEqual([])
   expect(cachedRead).not.toHaveBeenCalled()
+})
+
+test.each(['empty index', 'partial index', 'list error'])('%s defers discovery across a day setting save', async mode => {
+  const partial = mode !== 'empty index'
+  const missing = partial ? 'Projects/Sub/B.md' : 'Projects/B.md'
+  const held = vault(partial ? { 'Projects/A.md': task } : {})
+  if (partial) held.list.mockResolvedValueOnce({ files: ['Projects/A.md'], folders: ['Projects/Sub'] })
+  if (mode === 'list error') held.list.mockRejectedValueOnce(new Error('EIO'))
+  else held.list.mockResolvedValueOnce({ files: [missing], folders: [] })
+
+  await held.start()
+  held.plugin.settings.dayCommentsEnabled = false
+  await held.plugin.saveSettings()
+  expect(held.saved).toStrictEqual([{ dayCommentsEnabled: false }])
+
+  const next = vault({ [missing]: post }, 'Projects', { ...held.saved[0] })
+  await next.start()
+  expect(next.saved).toEqual([])
+  await next.plugin.saveSettings()
+  expect(next.saved).toStrictEqual([{ dayCommentsEnabled: false, projectCommentsEnabled: true }])
+})
+
+test('a hidden Markdown file does not keep the default pending', async () => {
+  const { plugin, start, list, saved } = vault({ 'Projects/A.md': task })
+  list.mockResolvedValueOnce({ files: ['Projects/A.md', 'Projects/._A.md'], folders: [] })
+  await start()
+  expect(plugin.settings.projectCommentsEnabled).toBe(false)
+  expect(saved).toEqual([])
+})
+
+test('hidden folders are never listed when checking for posts', async () => {
+  const { plugin, start, list } = vault({})
+  list.mockResolvedValueOnce({ files: [], folders: ['Projects/.claude'] })
+  list.mockResolvedValueOnce({ files: ['Projects/.claude/notes.md'], folders: [] })
+  await start()
+  expect(list.mock.calls).toEqual([['Projects']])
+  expect(plugin.settings.projectCommentsEnabled).toBe(false)
+})
+
+test('dots inside a folder or note name do not hide an unindexed project', async () => {
+  const { plugin, start, list } = vault({})
+  list.mockResolvedValueOnce({ files: [], folders: ['Projects/Client.v2'] })
+  list.mockResolvedValueOnce({ files: ['Projects/Client.v2/A.v2.md'], folders: [] })
+  await start()
+  expect(list.mock.calls).toEqual([['Projects'], ['Projects/Client.v2']])
+  expect(plugin.settings.projectCommentsEnabled).toBeUndefined()
+})
+
+test('an incomplete disk listing cannot confirm that there are no posts', async () => {
+  const { plugin, start, list } = vault({ 'Projects/A.md': task })
+  list.mockResolvedValueOnce({ files: [], folders: [] })
+  await start()
+  expect(plugin.settings.projectCommentsEnabled).toBeUndefined()
+})
+
+test('a manual switch while checking the folder beats the default', async () => {
+  const { plugin, start, list, saved } = vault({})
+  list.mockImplementationOnce(async () => {
+    plugin.settings.projectCommentsEnabled = true
+    await plugin.saveSettings()
+    return { files: [], folders: [] }
+  })
+  await start()
+  expect(plugin.settings.projectCommentsEnabled).toBe(true)
+  expect(saved).toStrictEqual([{ dayCommentsEnabled: true, projectCommentsEnabled: true }])
 })
 
 test('an undecided folder leaves comments unset across a day setting save until the next start', async () => {
@@ -77,6 +149,8 @@ test('an undecided folder leaves comments unset across a day setting save until 
   const next = vault(notes, 'Projects', { ...held.saved[0] })
   await next.start()
   expect(next.cachedRead).toHaveBeenCalledTimes(1)
+  expect(next.saved).toEqual([])
+  await next.plugin.saveSettings()
   expect(next.saved).toEqual([{ dayCommentsEnabled: false, projectCommentsEnabled: true }])
 })
 
@@ -101,6 +175,8 @@ test('an unreadable project leaves the decision for the next start', async () =>
   expect(plugin.settings.projectCommentsEnabled).toBeUndefined()
   cachedRead.mockResolvedValueOnce(post)
   await start()
+  expect(saved).toEqual([])
+  await plugin.saveSettings()
   expect(saved).toEqual([{ dayCommentsEnabled: true, projectCommentsEnabled: true }])
 })
 
@@ -121,6 +197,17 @@ test('a choice made during the read wins and is not overwritten at the next star
     { dayCommentsEnabled: true, projectCommentsEnabled: false },
   ])
   expect(plugin.settings.projectCommentsEnabled).toBe(false)
+})
+
+test('deleting the last post before a regular save hides the button on restart', async () => {
+  const first = vault({ 'Projects/A.md': post })
+  await first.start()
+  expect(first.plugin.settings.projectCommentsEnabled).toBe(true)
+  expect(first.saved).toEqual([])
+  const next = vault({ 'Projects/A.md': '' })
+  await next.start()
+  expect(next.plugin.settings.projectCommentsEnabled).toBe(false)
+  expect(next.saved).toEqual([])
 })
 
 test('starting with no posts does not rewrite the settings file just to store the default', async () => {
@@ -145,6 +232,8 @@ describe('first project comment save during a reload', () => {
 
     const next = vault(notes)
     await next.start()
+    expect(next.saved).toEqual([])
+    await next.plugin.saveSettings()
     expect(next.saved).toEqual([{ dayCommentsEnabled: true, projectCommentsEnabled: true }])
   })
 
@@ -158,6 +247,8 @@ describe('first project comment save during a reload', () => {
   test('leaves a completed migration alone', async () => {
     const old = vault(notes)
     await old.start()
+    expect(old.saved).toEqual([])
+    await old.plugin.saveSettings()
     window.dispatchEvent(new Event('beforeunload'))
     expect(old.saved).toEqual([{ dayCommentsEnabled: true, projectCommentsEnabled: true }])
   })
