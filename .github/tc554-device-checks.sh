@@ -46,16 +46,32 @@ stage="init"
 scrub_home_paths() {
   local src_file="$1"
   local dst_file="$2"
-  node - "$(to_native_path "$src_file")" "$(to_native_path "$dst_file")" "$work_home" "$(to_native_path "$work_home")" "$(to_mixed_path "$work_home")" <<'NODE'
-const fs = require("node:fs");
-const [src, dst, ...variants] = process.argv.slice(2);
-if (!fs.existsSync(src)) process.exit(0);
-let text = fs.readFileSync(src, "utf8");
-for (const v of variants) {
-  if (v) text = text.split(v).join("<HOME>");
+  node "$(to_native_path "$root/.github/tc554-compare.mjs")" scrub-file \
+    "$(to_native_path "$src_file")" \
+    "$(to_native_path "$dst_file")" \
+    "$work_home" \
+    "$(to_native_path "$work_home")" \
+    "$(to_mixed_path "$work_home")"
 }
-fs.writeFileSync(dst, text);
-NODE
+
+# Streams stdin line-by-line to both stdout and `dst_file`, scrubbing every
+# HOME variant in memory BEFORE writing any byte to `evidence/`. Even if the
+# runner hard-kills the job mid-test (timeout / SIGKILL), `evidence/` already
+# holds the partial log up to that line and never holds an unscrubbed path.
+stream_scrub_to() {
+  local dst_file="$1"
+  node "$(to_native_path "$root/.github/tc554-compare.mjs")" stream-scrub \
+    "$(to_native_path "$dst_file")" \
+    "$work_home" \
+    "$(to_native_path "$work_home")" \
+    "$(to_mixed_path "$work_home")"
+}
+
+set_stage() {
+  stage="$1"
+  if [ -s "$diag_log" ]; then
+    scrub_home_paths "$diag_log" "$evidence/diagnostics.txt" >/dev/null 2>&1 || true
+  fi
 }
 
 finalize() {
@@ -65,7 +81,8 @@ finalize() {
     hdiutil detach "$work_home/image" >/dev/null 2>&1 || hdiutil detach -force "$work_home/image" >/dev/null 2>&1 || true
   fi
   if [ -f "$diag_log" ]; then
-    scrub_home_paths "$diag_log" "$evidence/diagnostics.txt" || cp "$diag_log" "$evidence/diagnostics.txt" || true
+    # Never fall back to raw `cp`: unscrubbed paths must never enter `evidence/`.
+    scrub_home_paths "$diag_log" "$evidence/diagnostics.txt" || true
   fi
   if [ "$code" -ne 0 ]; then
     echo "Stopped at stage=$stage (exit=$code)" | tee -a "$evidence/result.txt"
@@ -77,10 +94,12 @@ finalize() {
   exit "$code"
 }
 trap finalize EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 exec 2>>"$diag_log"
 
 # 1. Verify isolation: non-root, dedicated temporary HOME, and zero secret-like env vars.
-stage="isolation"
+set_stage "isolation"
 test "$(id -u)" -ne 0
 node -e '
 const fs = require("node:fs");
@@ -128,7 +147,7 @@ NODE
 }
 
 # 2. Fetch and verify Obsidian 1.13.7 before running anything.
-stage="obsidian-1.13.7"
+set_stage "obsidian-1.13.7"
 OBSIDIAN_VERSION="1.13.7"
 e2e_cache="$work_home/e2e-cache"
 mkdir -p "$e2e_cache"
@@ -242,7 +261,7 @@ prepare_and_build() {
   local dest_dir="$3"
   local reuse_modules_from="${4:-}"
 
-  stage="extract-$label"
+  set_stage "extract-$label"
   local resolved_commit expected_tree index_file index_native actual_tree git_dir_mixed dest_mixed
   git_dir_mixed="$(to_mixed_path "$root/.git")"
   dest_mixed="$(to_mixed_path "$dest_dir")"
@@ -292,7 +311,7 @@ NODE
     src main.ts styles.css manifest.json package.json package-lock.json esbuild.config.mjs tsconfig.json
   rm -f "$index_file"
 
-  stage="build-$label"
+  set_stage "build-$label"
   (
     cd "$dest_dir"
     if [ -n "$reuse_modules_from" ] && cmp -s "$reuse_modules_from/package-lock.json" "$dest_dir/package-lock.json"; then
@@ -301,32 +320,34 @@ NODE
       npm ci --ignore-scripts --no-audit --no-fund >"$work_home/npm-ci-$label.log"
     fi
     npm run build >"$work_home/build-$label.log"
-    ./node_modules/.bin/tsc -p tests/e2e/tsconfig.json --noEmit 2>&1 | tee "$evidence/typecheck-$label.txt"
+    ./node_modules/.bin/tsc -p tests/e2e/tsconfig.json --noEmit 2>&1 | stream_scrub_to "$evidence/typecheck-$label.txt"
   )
 }
 
 run_suite() {
   local label="$1"
   local checkout_dir="$2"
-  local expected_tests="$3"
-  local expected_files="$4"
-  local check_mode="$5"
-  local skip_task_id="$6"
-  shift 6
+  local target_sha="$3"
+  local expected_tests="$4"
+  local expected_files="$5"
+  local check_mode="$6"
+  local skip_task_id="$7"
+  shift 7
   test "$#" -gt 0
   local specs=("$@")
 
   local list_file="$evidence/list-$label.txt"
-  local run_log="$work_home/run-$label.log"
+  local stream_log="$evidence/run-$label.txt"
   local json_report="$evidence/playwright-$label.json"
   local obs_file="$evidence/observations-$label.jsonl"
+  local exit_file="$work_home/pw-exit-$label.txt"
   local html_dir="$checkout_dir/e2e-results/report"
   local test_word="tests"
   local file_word="files"
   [ "$expected_tests" -eq 1 ] && test_word="test"
   [ "$expected_files" -eq 1 ] && file_word="file"
 
-  stage="list-$label"
+  set_stage "list-$label"
   (
     cd "$checkout_dir"
     TASKCHUTE_E2E_SKIP_BUILD=1 npm run test:e2e -- "${specs[@]}" --workers=1 --retries=0 --list >"$list_file"
@@ -337,40 +358,45 @@ run_suite() {
     exit 1
   fi
 
-  stage="exercise-$label"
+  set_stage "exercise-$label"
   local pw_exit=0
+  set +e
   (
     cd "$checkout_dir"
     export TASKCHUTE_E2E_SKIP_BUILD=1
     export TC554_SKIP_TASK_ID_CHECKS="$skip_task_id"
+    export TC554_TARGET_SHA="$target_sha"
     export TC554_OBSERVATIONS="$(to_native_path "$obs_file")"
     export PLAYWRIGHT_JSON_OUTPUT_NAME="$(to_native_path "$json_report")"
     export PLAYWRIGHT_HTML_OUTPUT_DIR="$(to_native_path "$html_dir")"
     export PLAYWRIGHT_HTML_OPEN="never"
     if [ "$JOB_KIND" = "linux" ] || [ "$JOB_KIND" = "linux-baseline" ]; then
       xvfb-run -a -s "-screen 0 1600x1000x24" \
-        npm run test:e2e -- "${specs[@]}" --workers=1 --retries=0 --reporter=list,html,json >"$run_log" 2>&1
+        npm run test:e2e -- "${specs[@]}" --workers=1 --retries=0 --reporter=list,html,json 2>&1
     else
-      npm run test:e2e -- "${specs[@]}" --workers=1 --retries=0 --reporter=list,html,json >"$run_log" 2>&1
+      npm run test:e2e -- "${specs[@]}" --workers=1 --retries=0 --reporter=list,html,json 2>&1
     fi
-  ) || pw_exit=$?
+  ) | stream_scrub_to "$stream_log"
+  pw_exit="${PIPESTATUS[0]}"
+  set -e
+  printf '%s\n' "$pw_exit" >"$exit_file"
 
-  scrub_home_paths "$run_log" "$evidence/run-$label.txt" || true
   node "$(to_native_path "$root/.github/tc554-compare.mjs")" collect-vaults \
     "$(to_native_path "$checkout_dir/e2e-results")" \
-    "$(to_native_path "$evidence/artifacts-$label")"
+    "$(to_native_path "$evidence/artifacts-$label")" || true
 
-  stage="verify-$label"
+  echo "suite=$label expected=$expected_tests mode=$check_mode pwExit=$pw_exit" | tee -a "$evidence/result.txt"
+
+  if [ "$check_mode" = "defer" ]; then
+    return 0
+  fi
+
+  set_stage "verify-$label"
   node "$(to_native_path "$root/.github/tc554-compare.mjs")" check-run \
     "$(to_native_path "$json_report")" \
     "$expected_tests" \
-    "$check_mode"
-
-  if [ "$check_mode" = "strict" ] && [ "$pw_exit" -ne 0 ]; then
-    echo "Playwright exited with code $pw_exit on strict suite $label" | tee -a "$evidence/result.txt"
-    exit "$pw_exit"
-  fi
-  echo "suite=$label expected=$expected_tests mode=$check_mode pwExit=$pw_exit" | tee -a "$evidence/result.txt"
+    "$check_mode" \
+    "$pw_exit"
 }
 
 LINUX_FULL_SPECS=(
@@ -403,9 +429,9 @@ case "$JOB_KIND" in
   linux)
     prepare_and_build "product" "$PRODUCT_SHA" "$work_home/product"
     export TC554_ASSETS_DIR="$(to_native_path "$evidence/pr-assets")"
-    run_suite "linux-ops-1-13" "$work_home/product" 42 11 "strict" "0" "${LINUX_FULL_SPECS[@]}"
+    run_suite "linux-ops-1-13" "$work_home/product" "$PRODUCT_SHA" 43 11 "strict" "0" "${LINUX_FULL_SPECS[@]}"
 
-    stage="encode-gif"
+    set_stage "encode-gif"
     frames_dir="$evidence/pr-assets/tc266-choice/frames"
     gif_out="$evidence/pr-assets/tc266-choice/choice.gif"
     palette="$work_home/palette.png"
@@ -436,15 +462,15 @@ case "$JOB_KIND" in
     prepare_and_build "product" "$PRODUCT_SHA" "$work_home/product"
     prepare_and_build "baseline" "$BASELINE_SHA" "$work_home/baseline" "$work_home/product"
 
-    # Run both versions under identical `TC554_SKIP_TASK_ID_CHECKS=1` so the side-by-side
-    # comparison table is always produced before judging any unexpected product regression.
-    run_suite "product-ops-2-7" "$work_home/product" 12 2 "baseline" "1" "${COMPARE_OPS_2_7_SPECS[@]}"
-    run_suite "caf84845-ops-2-7" "$work_home/baseline" 12 2 "baseline" "1" "${COMPARE_OPS_2_7_SPECS[@]}"
+    # Run both versions with `defer` gate check so even a launch or assertion failure on
+    # `product` still runs `caf84845`, writes `comparison.md`, and fails at the end.
+    run_suite "product-ops-2-7" "$work_home/product" "$PRODUCT_SHA" 13 2 "defer" "1" "${COMPARE_OPS_2_7_SPECS[@]}"
+    run_suite "caf84845-ops-2-7" "$work_home/baseline" "$BASELINE_SHA" 13 2 "defer" "1" "${COMPARE_OPS_2_7_SPECS[@]}"
 
     cat "$evidence/observations-product-ops-2-7.jsonl" "$evidence/observations-caf84845-ops-2-7.jsonl" \
       >"$evidence/observations-combined.jsonl" 2>/dev/null || true
 
-    stage="comparison-table"
+    set_stage "comparison-table"
     node "$root/.github/tc554-compare.mjs" render-table \
       "$evidence/playwright-product-ops-2-7.json" \
       "$evidence/playwright-caf84845-ops-2-7.json" \
@@ -454,21 +480,31 @@ case "$JOB_KIND" in
       "$evidence/comparison.md" \
       "$evidence/comparison.json"
     test -s "$evidence/comparison.md"
+
+    set_stage "verify-comparison"
+    prod_pw_exit="$(cat "$work_home/pw-exit-product-ops-2-7.txt")"
+    base_pw_exit="$(cat "$work_home/pw-exit-caf84845-ops-2-7.txt")"
+    node "$root/.github/tc554-compare.mjs" check-comparison \
+      "$evidence/playwright-product-ops-2-7.json" \
+      "$evidence/playwright-caf84845-ops-2-7.json" \
+      13 \
+      "$prod_pw_exit" \
+      "$base_pw_exit"
     ;;
 
   macos)
     prepare_and_build "product" "$PRODUCT_SHA" "$work_home/product"
-    run_suite "macos-ops-1-2-3-8" "$work_home/product" 11 4 "strict" "0" "${CROSS_OS_SPECS[@]}"
+    run_suite "macos-ops-1-2-3-8" "$work_home/product" "$PRODUCT_SHA" 12 4 "strict" "0" "${CROSS_OS_SPECS[@]}"
     ;;
 
   windows)
     prepare_and_build "product" "$PRODUCT_SHA" "$work_home/product"
     # Gate 1 on Windows: verify real Obsidian starts, loads TaskChute Plus, and renders views.
-    run_suite "windows-startup" "$work_home/product" 6 1 "strict" "0" "specs/app/load-plugin.spec.ts"
+    run_suite "windows-startup" "$work_home/product" "$PRODUCT_SHA" 6 1 "strict" "0" "specs/app/load-plugin.spec.ts"
     # Gate 2 on Windows: operations 1, 2, 3 and 8.
-    run_suite "windows-ops-1-2-3-8" "$work_home/product" 11 4 "strict" "0" "${CROSS_OS_SPECS[@]}"
+    run_suite "windows-ops-1-2-3-8" "$work_home/product" "$PRODUCT_SHA" 12 4 "strict" "0" "${CROSS_OS_SPECS[@]}"
     ;;
 esac
 
-stage="done"
+set_stage "done"
 echo "completed=$JOB_KIND" | tee -a "$evidence/result.txt"

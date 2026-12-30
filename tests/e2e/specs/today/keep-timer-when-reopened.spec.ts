@@ -1,7 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { expect, test } from "../../fixtures"
-import { TASK_FOLDER, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
 import {
   checkTaskId,
   extractNoteTaskIds,
@@ -22,6 +22,7 @@ test.describe("Keep a timer and its completion across closing and reopening Obsi
   test("reopening Obsidian on a running note without an ID keeps one running row and logs one run", async ({
     obsidian,
   }, testInfo) => {
+    test.setTimeout(180_000)
     const today = await todayKey(obsidian.page)
     const taskPath = `${TASK_FOLDER}/Morning summary.md`
     const fullPath = path.join(obsidian.vaultDir, taskPath)
@@ -87,7 +88,8 @@ test.describe("Keep a timer and its completion across closing and reopening Obsi
 
   test("closing Obsidian right after stopping logs one completed run and leaves no running row", async ({
     obsidian,
-  }, testInfo) => {
+  }) => {
+    test.setTimeout(180_000)
     const today = await todayKey(obsidian.page)
     const normalPath = `${TASK_FOLDER}/Quick finish.md`
     const normalDisk = path.join(obsidian.vaultDir, normalPath)
@@ -117,19 +119,29 @@ test.describe("Keep a timer and its completion across closing and reopening Obsi
     await expect(
       obsidian.page.locator(".taskchute-view-root .task-item .play-stop-button.stop"),
     ).toHaveCount(0)
-    expect(await readRunningTimers(obsidian.vaultDir)).toEqual([])
-    const normalRuns = (await readDayExecutions(obsidian.vaultDir, today)).filter(
-      (entry) => entry.taskPath === normalPath,
-    )
-    expect(normalRuns).toHaveLength(1)
+    await expect.poll(() => readRunningTimers(obsidian.vaultDir)).toEqual([])
+    await expect
+      .poll(async () => {
+        const runs = await readDayExecutions(obsidian.vaultDir, today)
+        return runs.filter((entry) => entry.taskPath === normalPath).length
+      })
+      .toBe(1)
+  })
 
-    // Observation-only: forced termination (`killed: true`) immediately after clicking stop.
+  test("records what remains when Obsidian is force-killed right after stopping (記録のみ / observation only)", async ({
+    obsidian,
+  }, testInfo) => {
+    test.setTimeout(180_000)
+    const today = await todayKey(obsidian.page)
     const killedPath = `${TASK_FOLDER}/Killed finish.md`
     const killedDisk = path.join(obsidian.vaultDir, killedPath)
+
     await createNotes(obsidian.page, {
       [killedPath]: `---\ntags:\n  - task\ntarget_date: "${today}"\n---\n`,
     })
+    await openTaskChute(obsidian.page)
     expect(extractNoteTaskIds(fs.readFileSync(killedDisk, "utf8"))).toEqual([])
+
     const killedRow = taskRow(obsidian.page, killedPath)
     await expect(killedRow).toBeVisible()
     await killedRow.locator(".play-stop-button").click()
@@ -140,6 +152,22 @@ test.describe("Keep a timer and its completion across closing and reopening Obsi
     await obsidian.reopen({ killed: true })
 
     await openTaskChute(obsidian.page)
+    await expect(taskRow(obsidian.page, killedPath)).toBeVisible({ timeout: 20_000 })
+    await obsidian.page.evaluate(async () => {
+      const leaf = window.app.workspace.getLeavesOfType("taskchute-view")[0] as
+        | { view?: { reloadCoordinator?: { settled?: () => Promise<void> } } }
+        | undefined
+      await leaf?.view?.reloadCoordinator?.settled?.()
+    })
+    await obsidian.page.evaluate(async (id) => {
+      const plugin = window.app.plugins.plugins[id] as {
+        dayStateService?: { isCurrent?: (monthKey: string) => Promise<boolean> }
+      }
+      const d = new Date()
+      const month = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`
+      await plugin.dayStateService?.isCurrent?.(month)
+    }, PLUGIN_ID)
+
     const killedState = await rowState(taskRow(obsidian.page, killedPath))
     const leftoverTimers = await readRunningTimers(obsidian.vaultDir)
     const killedRuns = (await readDayExecutions(obsidian.vaultDir, today)).filter(

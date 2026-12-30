@@ -11,8 +11,16 @@ import { createNotes } from "../../helpers/vault"
 // ~2s autosave window). Every typed character must survive in the editor and on
 // disk, exactly one taskId must be added, and subsequent keys must land at the caret.
 
-const TYPING_LINE = 6
+const TYPING_LINE_MARKER = "__TC554_TYPING_LINE__"
 const bodyWith = (typed: string): string => `First line.\n\n${typed}\n\nLast line.\n`
+const noteTemplate = (today: string, typed = ""): string =>
+  `---\ntags:\n  - task\ntarget_date: "${today}"\n---\n${bodyWith(typed)}`
+
+export function deriveTypingLine(today: string): number {
+  const line = noteTemplate(today, TYPING_LINE_MARKER).split("\n").indexOf(TYPING_LINE_MARKER)
+  if (line < 0) throw new Error("Could not derive typing line from note template")
+  return line
+}
 
 function stripFrontmatter(markdown: string): string {
   return markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "")
@@ -32,7 +40,7 @@ function caretMatchesTypedLine(text: string, caret: [number, number], expectedTy
   )
 }
 
-async function openEditorBesideTaskChute(page: Page, taskPath: string): Promise<void> {
+async function openEditorBesideTaskChute(page: Page, taskPath: string, typingLine: number): Promise<void> {
   await openTaskChute(page)
   await page.evaluate(
     async ([file, line]) => {
@@ -59,7 +67,7 @@ async function openEditorBesideTaskChute(page: Page, taskPath: string): Promise<
       leaf.view.editor.setCursor({ line, ch: 0 })
       leaf.view.editor.focus()
     },
-    [taskPath, TYPING_LINE] as const,
+    [taskPath, typingLine] as const,
   )
   await expect(page.locator(".taskchute-view-root")).toBeVisible()
   await expect(page.locator(".markdown-source-view.mod-cm6")).toBeVisible()
@@ -203,12 +211,14 @@ test.describe("Type in a task note without an ID while starting its timer", () =
     const today = await todayKey(page)
     const taskPath = `${TASK_FOLDER}/Draft outline.md`
     const fullPath = path.join(vaultDir, taskPath)
-    const initial = `---\ntags:\n  - task\ntarget_date: "${today}"\n---\n${bodyWith("")}`
+    const initial = noteTemplate(today)
+    const typingLine = deriveTypingLine(today)
+    expect(typingLine).toBe(7)
 
     await createNotes(page, { [taskPath]: initial })
     expect(extractNoteTaskIds(fs.readFileSync(fullPath, "utf8"))).toEqual([])
 
-    await openEditorBesideTaskChute(page, taskPath)
+    await openEditorBesideTaskChute(page, taskPath, typingLine)
     const row = taskRow(page, taskPath)
     await expect(row).toBeVisible()
 
@@ -217,11 +227,15 @@ test.describe("Type in a task note without an ID while starting its timer", () =
     const afterClick = "and typed right after."
     const expectedTyped = `${settledPrefix}${unsavedChunk}${afterClick}`
 
-    // Type the opening words and capture the before-start screenshot first so PNG
-    // encoding latency on slower CI runners never eats into the 2s autosave window.
+    // Type the opening words, capture the before-start screenshot, and wait for
+    // Obsidian's 2s autosave of `settledPrefix` to finish so `unsavedChunk` gets
+    // a fresh, full 2s autosave window with no pending timer behind it.
     await page.keyboard.type(settledPrefix, { delay: 8 })
     expect((await readEditor(page, taskPath)).body).toBe(bodyWith(settledPrefix))
     await saveShot(page, testInfo, "op1/before-play.png", "op1-before-play")
+    await expect
+      .poll(() => stripFrontmatter(fs.readFileSync(fullPath, "utf8")), { timeout: 10_000 })
+      .toBe(bodyWith(settledPrefix))
 
     // Now type a short unsaved phrase and immediately verify on disk + press start
     // with zero heavy operations in between.
@@ -285,6 +299,23 @@ test.describe("Type in a task note without an ID while starting its timer", () =
         })
         .toEqual([assignedId])
 
+      // Outwait another full 2s autosave cycle and re-verify both editor and disk
+      // so any delayed overwrite or editor reload after passing is caught.
+      await page.waitForTimeout(2_500)
+      const settledDisk = fs.readFileSync(fullPath, "utf8")
+      expect(extractNoteTaskIds(settledDisk)).toEqual([assignedId])
+      expect(stripFrontmatter(settledDisk)).toBe(bodyWith(expectedTyped))
+      const settledEditor = await readEditor(page, taskPath)
+      expect({
+        body: settledEditor.body,
+        caretAtEndOfTypedLine: caretMatchesTypedLine(settledEditor.text, settledEditor.caret, expectedTyped),
+        ids: extractNoteTaskIds(settledEditor.text),
+      }).toEqual({
+        body: bodyWith(expectedTyped),
+        caretAtEndOfTypedLine: true,
+        ids: [assignedId],
+      })
+
       await saveShot(page, testInfo, "op1/after-play.png", "op1-after-play")
       await observeUndo(page, vaultDir, taskPath, testInfo, "click-then-type")
     } finally {
@@ -307,12 +338,14 @@ test.describe("Type in a task note without an ID while starting its timer", () =
     const today = await todayKey(page)
     const taskPath = `${TASK_FOLDER}/Continuous note.md`
     const fullPath = path.join(vaultDir, taskPath)
-    const initial = `---\ntags:\n  - task\ntarget_date: "${today}"\n---\n${bodyWith("")}`
+    const initial = noteTemplate(today)
+    const typingLine = deriveTypingLine(today)
+    expect(typingLine).toBe(7)
 
     await createNotes(page, { [taskPath]: initial })
     expect(extractNoteTaskIds(fs.readFileSync(fullPath, "utf8"))).toEqual([])
 
-    await openEditorBesideTaskChute(page, taskPath)
+    await openEditorBesideTaskChute(page, taskPath, typingLine)
     const row = taskRow(page, taskPath)
     await expect(row).toBeVisible()
 
@@ -398,6 +431,26 @@ test.describe("Type in a task note without an ID while starting its timer", () =
           focused: true,
           ids: 1,
         })
+
+      // Outwait another full 2s autosave cycle and re-verify both editor and disk.
+      await page.waitForTimeout(2_500)
+      const settledDisk = fs.readFileSync(fullPath, "utf8")
+      const [assignedId] = extractNoteTaskIds(settledDisk)
+      expect(assignedId).toMatch(/^tc-task-/)
+      expect(extractNoteTaskIds(settledDisk)).toEqual([assignedId])
+      expect(stripFrontmatter(settledDisk)).toBe(bodyWith(expectedTyped))
+      const settledEditor = await readEditor(page, taskPath)
+      expect({
+        body: settledEditor.body,
+        caretAtEndOfTypedLine: caretMatchesTypedLine(settledEditor.text, settledEditor.caret, expectedTyped),
+        focused: settledEditor.focused,
+        ids: extractNoteTaskIds(settledEditor.text),
+      }).toEqual({
+        body: bodyWith(expectedTyped),
+        caretAtEndOfTypedLine: true,
+        focused: true,
+        ids: [assignedId],
+      })
 
       await observeUndo(page, vaultDir, taskPath, testInfo, "continuous-typing")
     } finally {

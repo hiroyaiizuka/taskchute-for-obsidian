@@ -214,6 +214,7 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
 
       await expect.poll(() => rowStatesForPath(page, taskPath)).toEqual(["done", "idle"])
       await expect.poll(async () => (await readRunningTimers(vaultDir)).length).toBe(0)
+      await expect.poll(async () => (await readDayExecutions(vaultDir, today)).length).toBe(1)
       const executions = await readDayExecutions(vaultDir, today)
       expect(executions).toHaveLength(1)
       await checkTaskId(testInfo, `op4 (${where}): completed log entry carries original taskId`, () => {
@@ -235,6 +236,7 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
   test("recipe checks and manual row order on a note without an ID stay after starting its timer and reopening Obsidian", async ({
     obsidian,
   }, testInfo) => {
+    test.setTimeout(180_000)
     const clock = new NoonClock()
     await clock.set(obsidian.page)
     await configurePlugin(obsidian.page, { recipes: true })
@@ -244,13 +246,14 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
     const beta = `${TASK_FOLDER}/Beta.md`
     const gamma = `${TASK_FOLDER}/Gamma.md`
     const betaDisk = path.join(obsidian.vaultDir, beta)
-    const plain = () => `---\ntags:\n  - task\ntarget_date: "${today}"\nscheduled_time: "12:00"\n---\n`
+    const keyedPeer = (taskId: string) =>
+      `---\ntags:\n  - task\ntaskId: "${taskId}"\ntarget_date: "${today}"\nscheduled_time: "12:00"\n---\n`
 
     await createNotes(obsidian.page, {
       [RECIPE_PATH]: recipeMarkdown(),
-      [alpha]: plain(),
+      [alpha]: keyedPeer("tc-alpha"),
       [beta]: `---\ntags:\n  - task\ntarget_date: "${today}"\nscheduled_time: "12:00"\nrecipe: "[[${RECIPE_PATH}]]"\n---\n`,
-      [gamma]: plain(),
+      [gamma]: keyedPeer("tc-gamma"),
     })
     await openTaskChute(obsidian.page)
     expect(extractNoteTaskIds(fs.readFileSync(betaDisk, "utf8"))).toEqual([])
@@ -285,14 +288,26 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
       .poll(async () => {
         const state = await readMonthlyState(obsidian.vaultDir, today)
         const day = state?.days[today]
+        const orders = day?.orders ?? {}
+        const gOrder = orders[`tc-gamma::${slot}`]
+        const bOrder = orders[`${beta}::${slot}`]
+        const aOrder = orders[`tc-alpha::${slot}`]
         return {
-          hasOrders: Object.keys(day?.orders ?? {}).length >= 3,
-          hasChecks: Object.values(day?.recipeProgress ?? {}).some(
-            (p) => p.checkedStepIds.includes("step-1") && p.checkedStepIds.includes("step-3"),
+          orderedOnDisk:
+            typeof gOrder === "number" &&
+            typeof bOrder === "number" &&
+            typeof aOrder === "number" &&
+            gOrder < bOrder &&
+            bOrder < aOrder,
+          hasChecksAndStepOrder: Object.values(day?.recipeProgress ?? {}).some(
+            (p) =>
+              p.checkedStepIds.includes("step-1") &&
+              p.checkedStepIds.includes("step-3") &&
+              p.stepOrder?.[0] === "step-2",
           ),
         }
       })
-      .toEqual({ hasOrders: true, hasChecks: true })
+      .toEqual({ orderedOnDisk: true, hasChecksAndStepOrder: true })
 
     await taskRow(obsidian.page, beta).locator(".play-stop-button").click()
     await expect.poll(() => rowState(taskRow(obsidian.page, beta))).toBe("running")
@@ -311,6 +326,19 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
         })
         .toEqual({ orderMigrated: true, recipeMigrated: true })
     })
+
+    // Detach the TaskChute view and flush workspace layout before closing so the
+    // reopened window does not restore TaskChuteView under the runner's real wall
+    // clock (which would carry 12:00-16:00 idle rows during UTC 16:00-24:00) before NoonClock is set.
+    await obsidian.page.evaluate(async () => {
+      const ws = window.app.workspace as unknown as {
+        detachLeavesOfType(type: string): void
+        saveLayout?: () => Promise<void>
+      }
+      ws.detachLeavesOfType("taskchute-view")
+      await ws.saveLayout?.()
+    })
+    await expect(obsidian.page.locator(".taskchute-view-root")).toHaveCount(0)
 
     await obsidian.reopen()
     await clock.set(obsidian.page)
@@ -332,9 +360,20 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
     const savedDay = (await readMonthlyState(obsidian.vaultDir, today))?.days[today]
     expect(
       Object.values(savedDay?.recipeProgress ?? {}).some(
-        (p) => p.checkedStepIds.includes("step-1") && p.checkedStepIds.includes("step-3"),
+        (p) =>
+          p.checkedStepIds.includes("step-1") &&
+          p.checkedStepIds.includes("step-3") &&
+          p.stepOrder?.[0] === "step-2",
       ),
     ).toBe(true)
+    const savedOrders = savedDay?.orders ?? {}
+    const betaIdsAfterReopen = extractNoteTaskIds(fs.readFileSync(betaDisk, "utf8"))
+    const betaOrderKey =
+      betaIdsAfterReopen[0] && `${betaIdsAfterReopen[0]}::${slot}` in savedOrders
+        ? `${betaIdsAfterReopen[0]}::${slot}`
+        : `${beta}::${slot}`
+    expect(savedOrders[`tc-gamma::${slot}`]).toBeLessThan(savedOrders[betaOrderKey])
+    expect(savedOrders[betaOrderKey]).toBeLessThan(savedOrders[`tc-alpha::${slot}`])
   })
 
   for (const round of [1, 2, 3] as const) {
@@ -374,16 +413,32 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
 
       await dragRowOntoRow(page, taskRow(page, third), taskRow(page, work), "top")
       await expect.poll(() => orderedTaskPathsInSlot(page, slot)).toEqual([third, work])
+      // Wait for both local recipe checks AND local manual row order to flush to
+      // <month>-state.json before starting the race against the external write.
       await expect
-        .poll(async () => Boolean((await readMonthlyState(vaultDir, today))?.days[today]?.recipeProgress))
-        .toBe(true)
+        .poll(async () => {
+          const day = (await readMonthlyState(vaultDir, today))?.days[today]
+          const orders = day?.orders ?? {}
+          const thirdOrder = orders[`tc-third::${slot}`]
+          const workOrder = orders[`${work}::${slot}`]
+          return {
+            hasRecipeCheck: Object.values(day?.recipeProgress ?? {}).some((p) =>
+              p.checkedStepIds.includes("step-1"),
+            ),
+            hasSavedOrder:
+              typeof thirdOrder === "number" &&
+              typeof workOrder === "number" &&
+              thirdOrder < workOrder,
+          }
+        })
+        .toEqual({ hasRecipeCheck: true, hasSavedOrder: true })
 
       // Press start, immediately write external changes to <month>-state.json WITHOUT waiting
       // for Obsidian to notice, and immediately perform the next UI operation.
       // Read the timestamp from Obsidian's own clock (NoonClock) so it is always newer than local writes.
       const stamp = (await page.evaluate(() => Date.now())) + 1_000
       await taskRow(page, work).locator(".play-stop-button").click()
-      mutateMonthStateOutsideNow(vaultDir, today, (_monthly, day) => {
+      await mutateMonthStateOutsideNow(vaultDir, today, (_monthly, day) => {
         day.slotOverrides!["tc-other"] = "16:00-0:00"
         day.slotOverridesMeta ??= {}
         day.slotOverridesMeta["tc-other"] = { slotKey: "16:00-0:00", updatedAt: stamp }
@@ -431,7 +486,11 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
       expect(
         Object.values(finalDay?.recipeProgress ?? {}).some((p) => p.checkedStepIds.includes("step-1")),
       ).toBe(true)
-      expect(Object.keys(finalDay?.orders ?? {}).length).toBeGreaterThanOrEqual(2)
+      const finalOrders = finalDay?.orders ?? {}
+      const workIds = extractNoteTaskIds(fs.readFileSync(workDisk, "utf8"))
+      const workOrderKey =
+        workIds[0] && `${workIds[0]}::${slot}` in finalOrders ? `${workIds[0]}::${slot}` : `${work}::${slot}`
+      expect(finalOrders[`tc-third::${slot}`]).toBeLessThan(finalOrders[workOrderKey])
     })
   }
 
@@ -442,8 +501,9 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
       const { page, vaultDir } = obsidian
       const clock = new NoonClock()
       const baseOffset = await daysToMidMonth(page)
-      // Previous day = 15th at noon; current day = 16th at noon (always in the same month).
-      await clock.set(page, { days: baseOffset })
+      // Set clock to 01:00 AM (0:00-8:00, currentIndex === 0) on both days so none of
+      // 8:00-12:00, 12:00-16:00 or 16:00-0:00 is a past slot and boundary carryover cannot run.
+      await clock.set(page, { days: baseOffset, minutes: -11 * 60 })
       await configurePlugin(page, { dayComments: true })
       const previousDay = await todayKey(page)
 
@@ -464,8 +524,8 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
         .poll(async () => (await readMonthlyState(vaultDir, previousDay))?.days[previousDay]?.slotOverrides?.[sharedPath])
         .toBe("16:00-0:00")
 
-      // Move to the next day (16th at noon) and replace the note with another ID-less note of the same name.
-      await clock.set(page, { days: baseOffset + 1 })
+      // Move to the next day (16th at 01:00 AM) and replace the note with another ID-less note of the same name.
+      await clock.set(page, { days: baseOffset + 1, minutes: -11 * 60 })
       const currentDay = await todayKey(page)
       await page.evaluate(
         async ([target, nextDay, other]) => {
@@ -530,7 +590,7 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
       // Use Obsidian's NoonClock timestamp so the external edit is always newer than `entry.at`.
       const stamp = (await page.evaluate(() => Date.now())) + 1_000
       const externalComment = `External rename comment ${round}`
-      mutateMonthStateOutsideNow(vaultDir, currentDay, (_monthly, day) => {
+      await mutateMonthStateOutsideNow(vaultDir, currentDay, (_monthly, day) => {
         day.slotOverrides![sharedPath] = "12:00-16:00"
         day.slotOverridesMeta ??= {}
         day.slotOverridesMeta[sharedPath] = { slotKey: "12:00-16:00", updatedAt: stamp }
@@ -585,13 +645,13 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
     })
   }
 
-  test("records whether a case-only rename on Linux carries the time slot along", async ({
+  test("records whether a case-only rename on Linux carries the time slot along (記録のみ / observation only)", async ({
     obsidian,
   }, testInfo) => {
     const { page, vaultDir } = obsidian
     const clock = new NoonClock()
     const baseOffset = await daysToMidMonth(page)
-    await clock.set(page, { days: baseOffset })
+    await clock.set(page, { days: baseOffset, minutes: -11 * 60 })
     const previousDay = await todayKey(page)
 
     const upperPath = `${TASK_FOLDER}/CaseTarget.md`
@@ -606,7 +666,7 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
       .poll(async () => (await readMonthlyState(vaultDir, previousDay))?.days[previousDay]?.slotOverrides?.[upperPath])
       .toBe("16:00-0:00")
 
-    await clock.set(page, { days: baseOffset + 1 })
+    await clock.set(page, { days: baseOffset + 1, minutes: -11 * 60 })
     const currentDay = await todayKey(page)
     await page.evaluate(
       async ([target, nextDay]) => {

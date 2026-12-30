@@ -29,6 +29,25 @@ async function rememberedReview(vaultDir: string): Promise<string | undefined> {
   return parsed.folderNames?.review
 }
 
+async function flushRememberedFolders(page: Page): Promise<void> {
+  await page.evaluate(async (id) => {
+    const plugin = window.app.plugins.plugins[id] as
+      | { pathManager?: { flushRememberedFolderNames?: () => Promise<void> } }
+      | undefined
+    await plugin?.pathManager?.flushRememberedFolderNames?.()
+  }, PLUGIN_ID)
+}
+
+async function markdownLeafPaths(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    interface MarkdownLeaf {
+      view?: { file?: { path?: string } }
+    }
+    const leaves = window.app.workspace.getLeavesOfType("markdown") as MarkdownLeaf[]
+    return leaves.map((l) => l.view?.file?.path ?? "").filter(Boolean)
+  })
+}
+
 async function openReviewFromDrawer(page: Page): Promise<void> {
   const panel = page.locator(".taskchute-view-root .navigation-panel")
   const isHidden = await panel
@@ -97,6 +116,7 @@ test.describe("Choose between two candidate folders in the UI", () => {
   test("cancelling writes to neither folder, choosing writes only to the chosen one and reopening remembers it", async ({
     obsidian,
   }, testInfo) => {
+    test.setTimeout(180_000)
     await obsidian.page.setViewportSize({ width: 1100, height: 740 })
     const today = await todayKey(obsidian.page)
     const reviewFileName = `Review - ${today}.md`
@@ -119,6 +139,13 @@ test.describe("Choose between two candidate folders in the UI", () => {
     expect(listNormalized(pluralDir)).toEqual(["記録B.md"])
     expect(await rememberedReview(obsidian.vaultDir)).toBeUndefined()
 
+    // Flush any queued settings write and wait briefly to catch delayed saves after cancel.
+    await flushRememberedFolders(obsidian.page)
+    await obsidian.page.waitForTimeout(300)
+    expect(listNormalized(singularDir)).toEqual(["記録A.md"])
+    expect(listNormalized(pluralDir)).toEqual(["記録B.md"])
+    expect(await rememberedReview(obsidian.vaultDir)).toBeUndefined()
+
     await expect(
       obsidian.page.locator(".taskchute-view-root .navigation-panel"),
     ).toHaveClass(/navigation-panel-hidden/)
@@ -133,6 +160,9 @@ test.describe("Choose between two candidate folders in the UI", () => {
 
     await reviewItem.click()
     await expect(modal).toBeVisible()
+    expect(listNormalized(singularDir)).toEqual(["記録A.md"])
+    expect(listNormalized(pluralDir)).toEqual(["記録B.md"])
+    expect(await rememberedReview(obsidian.vaultDir)).toBeUndefined()
     const beforePng = await recorder.capture(obsidian.page, 8)
     await saveNamedAsset(testInfo, "tc266-choice/before.png", "op8-before-choice", beforePng)
 
@@ -157,24 +187,31 @@ test.describe("Choose between two candidate folders in the UI", () => {
     expect(listNormalized(pluralDir)).toEqual(["記録B.md"])
     await expect.poll(() => rememberedReview(obsidian.vaultDir)).toBe("Review")
 
-    // 3. Reopen Obsidian: the choice is remembered and Review opens without prompting again.
+    // 3. Reopen Obsidian: close any restored markdown tabs and confirm 0 open notes first,
+    //    then click Review, wait for the review note to open, and verify the choice modal stayed at 0.
     await obsidian.reopen()
     await obsidian.page.setViewportSize({ width: 1100, height: 740 })
     await openTaskChute(obsidian.page)
+    await obsidian.page.evaluate(() => window.app.workspace.detachLeavesOfType("markdown"))
+    await expect.poll(() => markdownLeafPaths(obsidian.page)).toEqual([])
+    await expect(obsidian.page.locator(".markdown-source-view, .markdown-reading-view")).toHaveCount(0)
+
+    const reopenedModal = obsidian.page.locator(".modal.taskchute-confirm-modal")
     await openReviewFromDrawer(obsidian.page)
 
-    await expect(obsidian.page.locator(".modal.taskchute-confirm-modal")).toHaveCount(0)
     await expect
-      .poll(() =>
-        obsidian.page.evaluate(() => {
-          interface MarkdownLeaf {
-            view?: { file?: { path?: string } }
-          }
-          const leaves = window.app.workspace.getLeavesOfType("markdown") as MarkdownLeaf[]
-          return leaves.map((l) => l.view?.file?.path ?? "")
-        }),
-      )
-      .toContain(`TaskChute/Review/${reviewFileName}`)
+      .poll(async () => ({
+        paths: await markdownLeafPaths(obsidian.page),
+        modalCount: await reopenedModal.count(),
+      }))
+      .toEqual({
+        paths: [`TaskChute/Review/${reviewFileName}`],
+        modalCount: 0,
+      })
+    await expect(
+      obsidian.page.locator(".markdown-source-view, .markdown-reading-view").first(),
+    ).toBeVisible()
+    await expect(reopenedModal).toHaveCount(0)
 
     expect(listNormalized(singularDir)).toEqual([reviewFileName, "記録A.md"].sort())
     expect(listNormalized(pluralDir)).toEqual(["記録B.md"])

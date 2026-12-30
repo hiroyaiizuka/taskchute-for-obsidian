@@ -13,8 +13,12 @@ export const SKIP_TASK_ID_CHECKS = process.env.TC554_SKIP_TASK_ID_CHECKS === "1"
 export function emitObservation(entry: Record<string, unknown>): void {
   const out = process.env.TC554_OBSERVATIONS
   if (!out) return
+  const commit = process.env.TC554_TARGET_SHA?.trim()
   fs.mkdirSync(path.dirname(out), { recursive: true })
-  fs.appendFileSync(out, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`)
+  fs.appendFileSync(
+    out,
+    `${JSON.stringify({ at: new Date().toISOString(), ...(commit ? { commit } : {}), ...entry })}\n`,
+  )
 }
 
 export async function recordObservation(
@@ -152,19 +156,22 @@ export async function readMonthlyState(
 }
 
 /**
- * Reads `<month>-state.json` directly from disk, folds `mutate` into it, and
- * writes it back synchronously WITHOUT waiting for Obsidian's file watcher to
+ * Reads `<month>-state.json` directly from disk (with short parse retries via
+ * `readJsonFile` in case Obsidian is mid-write), folds `mutate` into it, and
+ * writes it back immediately WITHOUT waiting for Obsidian's file watcher to
  * notice. Used to test concurrent local and external writes (operations 6 & 7).
  */
-export function mutateMonthStateOutsideNow(
+export async function mutateMonthStateOutsideNow(
   vaultDir: string,
   dateKey: string,
   mutate: (monthly: SavedMonthlyState, day: SavedDayState) => void,
   logFolder = "TaskChute/Logs",
-): void {
+): Promise<void> {
   const file = monthStateFilePath(vaultDir, dateKey, logFolder)
-  const raw = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : '{"days":{}}'
-  const monthly = JSON.parse(raw) as SavedMonthlyState
+  let monthly: SavedMonthlyState = { days: {} }
+  if (fs.existsSync(file)) {
+    monthly = await readJsonFile<SavedMonthlyState>(file)
+  }
   monthly.days ??= {}
   const day = (monthly.days[dateKey] ??= {
     slotOverrides: {},
