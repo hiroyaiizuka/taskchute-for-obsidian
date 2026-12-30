@@ -20,7 +20,10 @@ test('from the start of the plugin, a note that is gone keeps its ID from the ne
     vault: { on, getAbstractFileByPath: () => next, read: async () => '---\ntags: [task]\n---\n' },
     metadataCache: { on, getFileCache: () => ({ frontmatter: {} }) },
   }
-  const plugin = { app, register: () => undefined, registerEvent: () => undefined } as unknown as TaskChutePlugin
+  const plugin = {
+    app, settings: { projectCommentsEnabled: false },
+    register: () => undefined, registerEvent: () => undefined,
+  } as unknown as TaskChutePlugin
   // Only the first steps of the start matter here; the rest needs a whole Obsidian.
   await bootstrapPlugin(plugin).catch(() => undefined)
   const context = app as unknown as Parameters<typeof settleOwner>[0]
