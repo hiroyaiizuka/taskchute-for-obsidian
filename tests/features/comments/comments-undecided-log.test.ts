@@ -35,8 +35,8 @@ const running = (instanceId: string, state = 'running') =>
 const notices: string[] = []
 const cleanups: Array<() => void> = []
 
-function setup({ earlier = [] as string[] } = {}) {
-  const files: Record<string, string> = { 'TaskChute/Log/old.md': '', 'TaskChute/Logs/old.md': '' }
+function setup({ earlier = [] as string[], other = 'old.md' } = {}) {
+  const files: Record<string, string> = { 'TaskChute/Log/old.md': '', [`TaskChute/Logs/${other}`]: '' }
   if (earlier.length) {
     const comments = earlier.map((text) => ({ id: text, at: 1, text, updatedAt: 1 }))
     files[`TaskChute/Log/${STATE}`] = JSON.stringify({ days: { [TODAY]: { comments } }, metadata: { version: '1.0', lastUpdated: '' } })
@@ -44,12 +44,13 @@ function setup({ earlier = [] as string[] } = {}) {
   const file = (path: string) => Object.assign(Object.create(TFile.prototype) as TFile, { path })
   const inside = (path: string) => Object.keys(files).filter((name) => name.startsWith(`${path}/`))
   /** How many of the next day state writes fail, what happens during the next read, and how saving the settings ends. */
-  const io = { failing: 0, reading: null as (() => Promise<void>) | null, settings: async () => undefined as void, savedLog: undefined as string | undefined }
+  const io = { failing: 0, writing: async () => undefined as void, reading: null as (() => Promise<void>) | null, settings: async () => undefined as void, savedLog: undefined as string | undefined }
   const save = async (path: string, text: string) => {
     if (path.endsWith(STATE) && io.failing > 0) {
       io.failing -= 1
       throw new Error('disk full')
     }
+    if (path.endsWith(STATE)) await io.writing()
     files[path] = text
     return file(path)
   }
@@ -67,8 +68,9 @@ function setup({ earlier = [] as string[] } = {}) {
       vault: {
         getAbstractFileByPath: (path: string) => {
           if (path in files) return file(path)
-          const children = inside(path)
-          return children.length ? Object.assign(Object.create(TFolder.prototype) as TFolder, { children }) : null
+          // Obsidian does not list what starts with a dot.
+          const children = inside(path).filter((name) => !name.includes('/.'))
+          return inside(path).length ? Object.assign(Object.create(TFolder.prototype) as TFolder, { children }) : null
         },
         getFiles: () => [],
         getMarkdownFiles: () => [],
@@ -433,24 +435,24 @@ describe('a comment written while the log folder is undecided', () => {
   })
 })
 
-describe('a choice of the log folder that is still being saved', () => {
-  type World = ReturnType<typeof setup>
+type World = ReturnType<typeof setup>
 
-  /** A choice made in the settings. The result ends the saving of it. */
-  function chooseInSettings({ paths, io }: World, name = 'Log'): (saved: boolean) => Promise<void> {
-    let end!: (saved: boolean) => void
-    io.settings = () =>
-      new Promise<void>((resolve, reject) => {
-        end = (saved) => (saved ? resolve() : reject(new Error('settings not saved')))
-      })
-    void paths.chooseFolderName('log', name).catch(() => undefined)
-    io.settings = async () => undefined
-    return async (saved) => {
-      end(saved)
-      await settle()
-    }
+/** A choice made in the settings. The result ends the saving of it. */
+function chooseInSettings({ paths, io }: World, name = 'Log'): (saved: boolean) => Promise<void> {
+  let end!: (saved: boolean) => void
+  io.settings = () =>
+    new Promise<void>((resolve, reject) => {
+      end = (saved) => (saved ? resolve() : reject(new Error('settings not saved')))
+    })
+  void paths.chooseFolderName('log', name).catch(() => undefined)
+  io.settings = async () => undefined
+  return async (saved) => {
+    end(saved)
+    await settle()
   }
+}
 
+describe('a choice of the log folder that is still being saved', () => {
   test.each(SURFACES)('Add waits for it, and adds only when pressed again (%s)', async (surface) => {
     const world = setup({ earlier: ['earlier'] })
     const { toggle, write, add, input, listed, saved, reload } = world
@@ -705,6 +707,59 @@ describe('a log folder already chosen, and the other one pressed on a screen lef
     io.settings = async () => undefined
     await expect(paths.chooseFolderName('log', 'Logs')).resolves.toBe('TaskChute/Logs')
     expect(plugin.settings.folderNames?.log).toBe('Logs')
+    expect(notices).toEqual([])
+  })
+
+  /** Log and then Logs are chosen before either is saved. Only Log can be saved. */
+  async function secondChoiceFails(): Promise<World> {
+    const world = setup({ earlier: ['earlier'] })
+    const endLog = chooseInSettings(world, 'Log')
+    const endLogs = chooseInSettings(world, 'Logs')
+    await endLog(true)
+    await endLogs(false)
+    expect(world.plugin.settings.folderNames?.log).toBe('Log')
+    return world
+  }
+
+  test('back in the first folder after the second could not be saved: its comments are shown, and stay when one is added', async () => {
+    const { toggle, write, add, reload, listed, saved } = await secondChoiceFails()
+    expect(listed()).toEqual(['earlier'])
+    await toggle('day')
+    write('day', 'mine')
+    await add('day')
+    await reload()
+    expect(saved()).toEqual([`Log/${TODAY} earlier`, `Log/${TODAY} mine`])
+  })
+
+  test('back in the first folder after the second could not be saved: the second is not taken any more', async () => {
+    const { paths, plugin } = await secondChoiceFails()
+    await paths.chooseFolderName('log', 'Logs')
+    expect(plugin.settings.folderNames?.log).toBe('Log')
+    expect(notices).toEqual([expect.stringMatching(/^TaskChute\/Log is already chosen and in use\./)])
+  })
+
+  test('the other folder holds only what Obsidian does not list: it is not taken either', async () => {
+    const { paths, plugin } = setup({ other: '.heatmap/2026.json' })
+    await paths.chooseFolderName('log', 'Log')
+    await paths.chooseFolderName('log', 'Logs')
+    expect(plugin.settings.folderNames?.log).toBe('Log')
+    expect(notices).toEqual([expect.stringMatching(/^TaskChute\/Log is already chosen and in use\./)])
+  })
+
+  test('the same folder chosen again while a comment is being saved: the comment stays when something else is saved', async () => {
+    const { io, paths, store, toggle, write, add, reload, saved } = setup({ earlier: ['earlier'] })
+    await paths.chooseFolderName('log', 'Log')
+    await settle()
+    await toggle('day')
+    write('day', 'mine')
+    io.writing = () => settle(20) as Promise<void>
+    await add('day')
+    await paths.chooseFolderName('log', 'Log')
+    await settle()
+    store.setHidden([{ path: 'a.md', instanceId: null }], TODAY)
+    await settle(60)
+    await reload()
+    expect(saved()).toEqual([`Log/${TODAY} earlier`, `Log/${TODAY} mine`])
     expect(notices).toEqual([])
   })
 })

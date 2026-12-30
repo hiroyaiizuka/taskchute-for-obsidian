@@ -46,6 +46,8 @@ export class PathService {
     callers: Set<() => boolean>;
   }>();
   private readonly listedConflicts = new Set<string>();
+  /** Folders the user chose here, and whether that was ever saved. */
+  private readonly choices = new Map<string, boolean>();
   private readonly choicesAwaitingIndex = new Set<string>();
   private readonly chosenListeners = new Set<(kind: FolderKind, path: string) => void>();
   private readonly verifiedListeners = new Set<(kind: FolderKind) => void>();
@@ -374,9 +376,9 @@ export class PathService {
       throw new Error(`Invalid folder choice for ${kind}: ${name}`);
     }
     // A dialog or settings tab left open from before the choice still offers both names.
-    const inUse = bothFilled ? this.peekGroupFolderPath(kind) : null;
-    if (inUse && remembered && remembered !== name && remembered === this.savedFolderNames[kind]) {
-      new Notice(t('chooseFolder.alreadyChosen', '{path} is already chosen and in use. Nothing was changed.', { path: inUse }), 10_000);
+    const inUse = remembered && this.choices.get(this.join(group, remembered)) ? this.peekGroupFolderPath(kind) : null;
+    if (inUse) {
+      if (remembered !== name) new Notice(t('chooseFolder.alreadyChosen', '{path} is already chosen and in use. Nothing was changed.', { path: inUse }), 10_000);
       return inUse;
     }
     const chosenPath = this.join(group, name);
@@ -396,18 +398,22 @@ export class PathService {
         await this.plugin.saveSettings();
       }
       finish(true);
+      this.choices.set(chosenPath, true);
     } catch (error) {
       finish(false);
+      if (!this.choices.get(chosenPath)) this.choices.set(chosenPath, false);
       this.choicesAwaitingIndex.delete(chosenPath);
       rollbackExtra?.();
       if (this.plugin.settings.folderNames?.[kind] === name) {
         const next = { ...this.plugin.settings.folderNames };
-        if (hadEntry && previousValue !== undefined) {
+        if (hadEntry && previousValue !== undefined && this.choices.get(this.join(group, previousValue)) !== false) {
           next[kind] = previousValue;
         } else {
           delete next[kind];
         }
         this.plugin.settings.folderNames = Object.keys(next).length > 0 ? next : undefined;
+        // What was read from the folder that could not be saved must not be written to this one.
+        if (next[kind]) this.announce(kind, this.join(group, next[kind]));
       }
       throw error;
     }
@@ -420,6 +426,11 @@ export class PathService {
         console.warn('[PathService] Could not verify observed renames', error);
       }
     }
+    this.announce(kind, chosenPath);
+    return chosenPath;
+  }
+
+  private announce(kind: FolderKind, chosenPath: string): void {
     for (const listener of this.chosenListeners) {
       try {
         listener(kind, chosenPath);
@@ -427,7 +438,6 @@ export class PathService {
         console.warn('[PathService] Folder choice listener failed', error);
       }
     }
-    return chosenPath;
   }
 
   /**
