@@ -19,7 +19,7 @@ const waiting = (page: Page) => page.locator(".ai-chat__queued-text")
 const labels = (page: Page) => page.locator(".ai-chat__queued-label")
 const said = (page: Page) => page.locator(".ai-chat__user-text")
 const answer = (page: Page, text: string) => page.locator(".ai-chat__reply", { hasText: text })
-const sendNow = (page: Page) => page.locator(".ai-chat__queue-send").getByRole("button", { name: "Send now" })
+const sendNow = (page: Page) => page.locator(".ai-chat__queued").getByRole("button", { name: "Send now" })
 /** How many of the AI's processes are still there. */
 const working = (agent: FakeAgent) => agent.received().filter(({ method, params }) => method === "started" && processAlive(Number(params.pid))).length
 

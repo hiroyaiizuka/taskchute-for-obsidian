@@ -21,9 +21,10 @@ function restored(change = '') {
   device.frontmatter.set(task, {ai_task:true, taskId:change === 'task' ? 'other' : taskId})
   const {deps} = device.openWindow()
   // As in Obsidian: a note is one file, and the notes of tasks can be listed.
-  const note = deps.app.vault.getAbstractFileByPath(task) as TFile
-  const find = deps.app.vault.getAbstractFileByPath.bind(deps.app.vault)
-  Object.assign(deps.app.vault, {getAbstractFileByPath:(path:string)=>path === task ? note : find(path)})
+  const {vault} = deps.app
+  const find = vault.getAbstractFileByPath?.bind(vault)
+  const note = find?.(task) as TFile
+  Object.assign(vault, {getAbstractFileByPath:(path:string)=>path === task ? note : find?.(path) ?? null})
   deps.listTaskNotes = () => [note]
   const storage = device.storage()
   const threads = new ChatThreadStore(storage)

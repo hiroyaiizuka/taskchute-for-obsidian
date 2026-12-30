@@ -154,6 +154,15 @@ class RealPane extends ChatPane {
     return [...this.talk, ...this.input.value.split('\n'), ...queued]
   }
 
+  /** "Send now" beside a message that waits. */
+  async sendNow(text: string): Promise<void> {
+    const row = Array.from(this.view.contentEl.querySelectorAll('.ai-chat__queued')).find((el) => el.querySelector('.ai-chat__queued-text')?.textContent === text)
+    const button = row?.querySelector<HTMLButtonElement>('.ai-chat__queued-send')
+    if (!button) throw new Error(`No "Send now" beside "${text}"`)
+    button.click()
+    await settle(500)
+  }
+
   /** What the agents were given, in this order. */
   get given(): string[] {
     return this.agents.flatMap(({ prompts }) => prompts.map(([block]) => (block.type === 'text' ? block.text : block.type)))
@@ -404,8 +413,7 @@ describe('messages to a past chat are each in one place, in their order, whateve
     for (const agent of pane.agents) agent.finish()
     await settle(400)
     expect(pane.given).toEqual(['asked'])
-    pane.view.contentEl.querySelector<HTMLButtonElement>('.ai-chat__queue-send button')?.click()
-    await settle(400)
+    await pane.sendNow('two')
     expect(pane.given).toEqual(['asked', 'two'])
     expect(pane.agents.filter((agent) => agent.prompts.length).map((agent) => agent.sessions)).toEqual([[chats.A.id]])
   })
@@ -543,10 +551,11 @@ test('two stops from different right panes keep both queues in order in the rema
   await settle(500)
   expect(messages()).toEqual(['earlier', 'later'])
   expect(pane.given).toEqual(['first', 'next', 'resume'])
-  first.contentEl.querySelector<HTMLButtonElement>('.ai-chat__queue-send button')?.click()
-  await settle(500)
-  agent.finish()
-  await settle(500)
+  for (const text of ['earlier', 'later']) {
+    await pane.sendNow(text)
+    agent.finish()
+    await settle(500)
+  }
   expect(pane.given).toEqual(['first', 'next', 'resume', 'earlier', 'later'])
   expect(first.contentEl.querySelector('.ai-chat__queued-text')).toBeNull()
 })

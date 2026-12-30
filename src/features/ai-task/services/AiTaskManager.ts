@@ -2059,8 +2059,9 @@ export class AiTaskManager {
           if (!rows.every(r => r.attempt === 1 && !r.handed)) return false
           if (!interrupted()) return rows.every(r => r.evidence === 'queued')
           return right() && rows.length > 0 && rows.length === chat.queue.length &&
-            rows.every(r => r.intent === 'stopped' && r.evidence === 'notDelivered') &&
-            chat.queue.every(q => q.isHeld && !q.transferred && !q.deliveryWarning)
+            // What was written after the stop waits for Continue.
+            rows.every(r => r.evidence === 'queued' || (r.intent === 'stopped' && r.evidence === 'notDelivered')) &&
+            chat.queue.every(q => !q.transferred && !q.deliveryWarning)
         }
         let stillBound = true
         const same = () => stillBound &&= valid() && sameCard() && !tab.local && tab.id === record.id && tab.runId === record.id &&

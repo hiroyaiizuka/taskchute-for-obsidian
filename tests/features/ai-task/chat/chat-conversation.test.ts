@@ -273,7 +273,9 @@ describe('ChatConversation', () => {
     chat.stopReply()
     await flush()
     expect(clients[0].prompts).toHaveLength(1)
-    expect(chat.queue.map((draft) => draft.text)).toEqual(['second'])
+    expect(chat.queue).toMatchObject([
+      { text: 'first', isHeld: true, deliveryWarning: expect.stringMatching(/duplicate/i) }, { text: 'second', isHeld: true },
+    ])
   })
 
   test('what is written while the agent still stops is sent, and what waited before is not', async () => {
@@ -969,16 +971,18 @@ describe('individual holds', () => {
     chat.end()
   })
 
-  test('only text entered after Continue starts with the next client', async () => {
+  test('what is written after a stop starts with the next client, in its order, and what was stopped does not', async () => {
     const { chat, clients } = fakeConversation()
     chat.start(text('old'))
     chat.stopReply()
-    chat.send(text('during stop'))
+    chat.send(text('after the stop'))
     chat.goOn('Continue')
     chat.send(text('after Continue'))
     await flush()
-    expect(clients.flatMap(client => client.prompts)).toEqual([[{ type: 'text', text: 'after Continue' }]])
-    expect(chat.queue.map(row => row.text)).toEqual(['old', 'during stop'])
+    clients[clients.length - 1].finish()
+    await flush()
+    expect(clients.flatMap(client => client.prompts)).toEqual([[{ type: 'text', text: 'after the stop' }], [{ type: 'text', text: 'after Continue' }]])
+    expect(chat.queue.map(row => row.text)).toEqual(['old'])
     chat.end()
   })
 

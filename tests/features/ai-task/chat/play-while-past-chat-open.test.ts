@@ -279,7 +279,7 @@ test('▶ preserves the queue when a reply was stopped', async () => {
   days.chat().stopReply()
   await flush()
   await refused('not sent')
-  expect(days.chat().queue.map((draft) => draft.text)).toEqual(['Next'])
+  expect(days.chat().queue.map((draft) => [draft.text, !!draft.deliveryWarning])).toEqual([['Go on', true], ['Next', false]])
 })
 
 test('▶ brings back the draft in a background history tab', async () => {
@@ -303,7 +303,7 @@ test('▶ protects a message the restarting agent never received', async () => {
   chat.send({ text: 'Not delivered', attachments: [] })
   chat.stopReply()
   await flush()
-  expect(chat.queue).toHaveLength(0)
+  expect(chat.queue).toMatchObject([{ text: 'Not delivered', isHeld: true }])
   await refused('not sent')
   expect(chat.undelivered?.text).toBe('Not delivered')
 })

@@ -3207,14 +3207,14 @@ export class ChatView extends ItemView {
     el.empty()
     const tab = this.chatTab
     const run = tab?.record
-    const individual = !this.onlyBot && waits && tab?.runId && run && tab.conversation === conversation
+    const individual = waits && tab?.runId && run && tab.conversation === conversation
     for (const draft of queue) {
       const row = el.createDiv({ cls: 'ai-chat__queued' })
-      const tracked = !this.onlyBot && draft.isHeld && typeof conversation.transferredFrom === 'function'
+      const tracked = draft.isHeld && typeof conversation.transferredFrom === 'function'
       const delivery = tracked ? bound(conversation, draft) : undefined
       const moved = delivery && conversation.transferredFrom(delivery)
       const reserved = moved && delivery && unverifiedTransfers.get(moved)?.has(delivery.message)
-      if (!this.onlyBot && (draft.deliveryWarning || reserved)) {
+      if (draft.deliveryWarning || reserved) {
         row.createSpan({ cls: 'ai-chat__queued-label', text: t('aiChat.unsent.unconfirmed', 'Delivery unconfirmed') })
         row.createSpan({ cls: 'ai-chat__queued-text', text: draft.text })
         row.createDiv({ text: reserved ? t('aiChat.unsent.lastUnknown', 'The last attempt could not be verified. Resend is unavailable.') : draft.deliveryWarning })

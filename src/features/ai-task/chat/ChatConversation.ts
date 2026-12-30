@@ -578,11 +578,8 @@ export class ChatConversation {
     if (this.ended || (draft.text.trim().length === 0 && draft.attachments.length === 0)) return
     draft = this.accept(draft)
     this.deps.onUsed?.()
-    // What is sent while a reply is being stopped is the next message, as it is once the reply has stopped.
-    const stopped = this.turn.stopped === true && this.phase_.kind !== 'idle' && this.phase_.kind !== 'working'
-    if (stopped || this.recoveryModel === null || (this.modeUnconfirmed && !this.awaitingRestriction())) {
-      if (stopped) this.record(draft, { evidence: 'notDelivered', intent: 'stopped' })
-      this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++, isHeld: true, stopped }]
+    if (this.recoveryModel === null || (this.modeUnconfirmed && !this.awaitingRestriction())) {
+      this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++, isHeld: true }]
       this.changed()
       return
     }
@@ -724,7 +721,7 @@ export class ChatConversation {
       }
     }
     const taken = from.queue_.map((draft) => ({
-      ...draft, id: this.nextDraftId++, isHeld: true, stopped: isUnnamed ? undefined : draft.stopped,
+      ...draft, id: this.nextDraftId++, isHeld: true,
       shown: sameSession ? draft.shown : undefined, transferred: sameSession ? draft.shown : undefined,
     }))
     this.queue_ = [...taken, ...this.queue_]

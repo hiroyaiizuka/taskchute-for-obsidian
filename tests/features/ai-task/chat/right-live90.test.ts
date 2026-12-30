@@ -55,7 +55,7 @@ afterEach(() => {
   jest.useRealTimers()
 })
 
-test('real Stop Continue and late old opening never submit, double select sends just next', async () => {
+test('after a real Stop and Continue only what was written since goes out, a late old opening submits nothing, and a double select sends the first once', async () => {
   w.openPane()
   await wait()
   const p = w.pane!
@@ -76,27 +76,30 @@ test('real Stop Continue and late old opening never submit, double select sends 
   await wait()
   const active = w.processes[1]
   const session = active.session!.id
+  expect(w.processes.flatMap(x => x.messages)).toEqual(['next'])
+  active.reply()
+  await wait()
   expect(chat.phase.kind).toBe('idle')
   late('stale')
   await wait()
   bound(p, id)
   expect(chat.sessionId).toBe(session)
-  expect(w.processes.flatMap(x => x.prompts)).toHaveLength(0)
-  expect(read(p.el)).toEqual([{ label: 'Not sent', text: 'first' }, { label: 'Not sent', text: 'next' }])
-  const row = single(all(p.el, '.ai-chat__queued').filter(el => el.querySelector('.ai-chat__queued-text')?.textContent === 'next'))
+  expect(w.processes.flatMap(x => x.messages)).toEqual(['next'])
+  expect(read(p.el)).toEqual([{ label: 'Not sent', text: 'first' }])
+  const row = single(all(p.el, '.ai-chat__queued').filter(el => el.querySelector('.ai-chat__queued-text')?.textContent === 'first'))
   const button = single(all(row, 'button:enabled').filter(n => n.textContent === 'Send now'))
   button.click()
   button.click()
   await wait()
-  expect(active.messages).toEqual(['next'])
+  expect(active.messages).toEqual(['next', 'first'])
   active.reply()
   await wait()
   button.click()
   await wait()
-  expect(w.processes.flatMap(x => x.messages)).toEqual(['next'])
-  expect(w.processes.flatMap(x => x.prompts)).toHaveLength(1)
+  expect(w.processes.flatMap(x => x.messages)).toEqual(['next', 'first'])
+  expect(w.processes.flatMap(x => x.prompts)).toHaveLength(2)
   expect(w.processes.flatMap(x => x.steered)).toHaveLength(0)
-  expect(read(p.el)).toEqual([{ label: 'Not sent', text: 'first' }])
+  expect(read(p.el)).toEqual([])
   expect(p.input?.value).toBe('draft')
 })
 
