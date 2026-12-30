@@ -2747,7 +2747,7 @@ export class ChatView extends ItemView {
         const [first] = original.deliveries
         if (outcome === 'unavailable' && pressed === tab && screen && screen === this.screen &&
             this.currentDraftTab() === tab && !resumed && sessionId && !taskPath && !taskId && !project &&
-            !images && !draft?.text && !waiting.length && original.deliveries.length === 1 &&
+            !images && !hasMoreThanPictures(draft) && !waiting.length && original.deliveries.length === 1 &&
             first?.handed && first.attempt === 2 && rows.length === 1 && rows[0].unknown) {
           closedHere.add(record)
           tab.unsaved = copy

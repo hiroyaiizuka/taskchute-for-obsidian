@@ -2423,6 +2423,7 @@ export class AiTaskManager {
             }
             if (!store.changeBeforeFirst?.(linked)) return false
             this.holdingInitial.delete(record)
+            if (ended) this.closedRuns.add(record.id)
           })
         })
         stop = () => choice.cancel()
