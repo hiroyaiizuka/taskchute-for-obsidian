@@ -1352,7 +1352,7 @@ export class ChatConversation {
         // A load-capable agent can return an empty history. Never match drafts by text.
         const hasUserHistory = replay.items.some((item) => item.kind === 'user')
         // The line of what never reached the agent went with the old ones: it comes back when it is sent.
-        this.queue_ = this.queue_.map((draft) => draft.deliveryWarning ? draft : { ...draft, shown: undefined })
+        this.queue_ = this.queue_.map((draft) => draft.deliveryWarning || draft.transferred ? draft : { ...draft, shown: undefined })
         for (const draft of this.queue_) {
           if (!draft.deliveryWarning) continue
           if (!hasUserHistory && draft.shown) this.place(draft)
