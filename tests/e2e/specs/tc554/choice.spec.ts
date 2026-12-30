@@ -4,7 +4,7 @@ import { expect, test } from "../../fixtures"
 import { add, choice, chooser, closeSettings, day, disk, draft, input, posts, preferences,
   reopenDay, retained, seed, settings, start } from "./common"
 import { held, install, release } from "./gates"
-import { expectedConsole, step } from "./trace"
+import { expectedConsole, record, step } from "./trace"
 
 test.use({ seedVault: seed })
 test.describe.configure({ timeout: 120000 })
@@ -97,7 +97,10 @@ test("C3b switch to Logs before the first save completes", async ({ obsidian: s 
   await select.selectOption("Logs")
   await settings(s, "Logs")
   await release(p)
-  await expect(p.locator(".notice").filter({ hasText: "not been added yet" })).toBeVisible()
+  const notices = () => Promise.all([p, prefs].map(page =>
+    page.locator(".notice:visible").filter({ hasText: "not been added yet" }).count()))
+  await expect.poll(async () => (await notices()).reduce((a, b) => a + b, 0)).toBe(1)
+  record("notice location", { counts: await notices() })
   await closeSettings(p, prefs)
   await settings(s, "Logs")
   await retained(panel, "C3b")

@@ -23,13 +23,23 @@ async function anotherView(p: Page) {
   await p.bringToFront()
   return popup
 }
-async function logChoice(p: Page) {
+async function logChoice(p: Page, windows: Page[]) {
   await p.locator(".taskchute-view-root .drawer-toggle").click()
   await p.locator('.navigation-nav-item[data-section="log"]').click()
-  await expect(choice(p, "Log")).toBeVisible()
+  const page = await modalWindow(windows, ".taskchute-confirm-modal [data-folder-choice=Log]")
+  await expect(choice(page, "Log")).toBeVisible()
+  return page
 }
-async function dismissLog(p: Page) {
-  await expect(p.locator(".taskchute-log-modal")).toBeVisible()
+async function modalWindow(windows: Page[], selector: string) {
+  const visible = () => Promise.all(windows.map(page => page.locator(selector).isVisible()))
+  await expect.poll(async () => (await visible()).filter(Boolean)).toHaveLength(1)
+  const index = (await visible()).indexOf(true)
+  record("modal window", { index, selector })
+  return windows[index]
+}
+async function dismissLog(windows: Page[]) {
+  const p = await modalWindow(windows, ".taskchute-log-modal")
+  await p.bringToFront()
   await p.keyboard.press("Escape")
   await expect(p.locator(".taskchute-log-modal")).toHaveCount(0)
 }
@@ -42,14 +52,16 @@ for (const tag of ["C4", "C5"]) {
     const date = await start(s)
     const p = s.page
     const writer = modal ? await anotherView(p) : p
-    if (modal) await logChoice(p)
+    const originalDialog = modal ? await logChoice(p, [p, writer]) : null
     const { prefs, select } = await preferences(p)
+    const windows = [...new Set([p, prefs, writer])]
     if (modal) {
       await select.selectOption("Log")
     } else {
-      await logChoice(p)
-      await choice(p, "Log").click()
-      await dismissLog(p)
+      await p.bringToFront()
+      const dialog = await logChoice(p, windows)
+      await choice(dialog, "Log").click()
+      await dismissLog(windows)
     }
     await settings(s, "Log")
     await writer.bringToFront()
@@ -65,7 +77,6 @@ for (const tag of ["C4", "C5"]) {
     await add(panel).click()
     await held(p)
     await disk(s, date, "Log", [first])
-    const windows = [...new Set([p, prefs, writer])]
     const expected = "TaskChute/Log is already chosen and in use. Nothing was changed."
     for (const page of windows) {
       await page.evaluate(text => {
@@ -84,9 +95,9 @@ for (const tag of ["C4", "C5"]) {
       page.evaluate(() => Number(document.body.dataset.tc554Notices))))).reduce((a, b) => a + b, 0)
     expect(await occurrences()).toBe(0)
     step("try Logs")
-    if (modal) {
-      await p.bringToFront()
-      await choice(p, "Logs").click()
+    if (originalDialog) {
+      await originalDialog.bringToFront()
+      await choice(originalDialog, "Logs").click()
     } else {
       await prefs.bringToFront()
       await select.selectOption("Logs")
@@ -96,7 +107,7 @@ for (const tag of ["C4", "C5"]) {
     const visible = async () => (await Promise.all(windows.map(page =>
       page.locator(".notice:visible").allInnerTexts()))).flat().map(text => text.trim())
     await expect.poll(async () => (await visible()).filter(text => text === expected)).toEqual([expected])
-    await expect(chooser(p)).toHaveCount(0)
+    for (const win of windows) await expect(chooser(win)).toHaveCount(0)
     // Once decided, the settings tab removes the conflict row. If it remains
     // visible, only the selected Log option is consistent with the notice.
     await expect.poll(async () => await select.isVisible() ? await select.inputValue() : "hidden").toMatch(/^(Log|hidden)$/)
@@ -106,7 +117,7 @@ for (const tag of ["C4", "C5"]) {
     await release(p)
     const [kept] = await disk(s, date, "Log", [first, second])
     expect(kept).toEqual(original)
-    if (modal) await dismissLog(p)
+    if (modal) await dismissLog(windows)
     expect(await occurrences()).toBe(1)
     record("notice count", { count: 1 })
     await closeSettings(p, prefs)
