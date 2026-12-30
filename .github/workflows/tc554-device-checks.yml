@@ -1,0 +1,166 @@
+name: TC554 real-Obsidian device checks
+
+on:
+  push:
+    branches:
+      - verify/tc554-device-checks
+
+permissions:
+  contents: read
+
+# Single source of truth for the product commit under verification.
+env:
+  PRODUCT_SHA: bdd791b4c5cafb2ef93bbce930ad53bb8ddd01f7
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.label }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - job_kind: linux
+            label: operations 1-13 & PR assets
+            artifact: tc554-linux-ops-1-13
+            timeout: 25
+          - job_kind: linux-baseline
+            label: operations 2-7 comparison with caf84845
+            artifact: tc554-linux-caf84845-comparison
+            timeout: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Run isolated Linux verification (${{ matrix.job_kind }})
+        env:
+          JOB_KIND: ${{ matrix.job_kind }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 update -qq >/dev/null
+          sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 install -y -qq \
+            xvfb xauth fonts-noto-cjk ffmpeg libnss3 libnspr4 libasound2t64 >/dev/null
+          home="$(mktemp -d)"
+          env -i \
+            PATH="$PATH" \
+            HOME="$home" \
+            USERPROFILE="$home" \
+            LANG=C.UTF-8 \
+            SHELL=/bin/bash \
+            CI=true \
+            PRODUCT_SHA="$PRODUCT_SHA" \
+            JOB_KIND="$JOB_KIND" \
+            nice -n 15 bash .github/tc554-device-checks.sh
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ${{ matrix.artifact }}
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 7
+
+  macos:
+    name: macOS (macos-15-intel) — operations 1, 2, 3, 8
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Run operations 1, 2, 3 and 8 on macOS 15 Intel
+        shell: bash
+        run: |
+          set -euo pipefail
+          home="$(mktemp -d)"
+          env -i \
+            PATH="$PATH" \
+            HOME="$home" \
+            USERPROFILE="$home" \
+            LANG=en_US.UTF-8 \
+            SHELL=/bin/bash \
+            CI=true \
+            PRODUCT_SHA="$PRODUCT_SHA" \
+            JOB_KIND=macos \
+            nice -n 15 bash .github/tc554-device-checks.sh
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tc554-macos-ops-1-2-3-8
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 7
+
+  windows:
+    name: Windows (windows-latest) — startup & operations 1, 2, 3, 8
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Run startup check and operations 1, 2, 3 and 8 on Windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /c/t
+          home_posix="$(mktemp -d /c/t/tc554.XXXXXX 2>/dev/null || mktemp -d)"
+          mkdir -p "$home_posix/AppData/Roaming" "$home_posix/AppData/Local" "$home_posix/Temp"
+          home_win="$(cygpath -w "$home_posix")"
+          pf86="$(printenv 'ProgramFiles(x86)' 2>/dev/null || printf 'C:\\Program Files (x86)')"
+          env -i \
+            PATH="$PATH" \
+            HOME="$home_win" \
+            USERPROFILE="$home_win" \
+            APPDATA="${home_win}\\AppData\\Roaming" \
+            LOCALAPPDATA="${home_win}\\AppData\\Local" \
+            TEMP="${home_win}\\Temp" \
+            TMP="${home_win}\\Temp" \
+            SystemRoot="${SystemRoot:-C:\\Windows}" \
+            WINDIR="${WINDIR:-C:\\Windows}" \
+            SystemDrive="${SystemDrive:-C:}" \
+            COMSPEC="${COMSPEC:-C:\\Windows\\System32\\cmd.exe}" \
+            PATHEXT="${PATHEXT:-.COM;.EXE;.BAT;.CMD;.VBS;.JS;.WS;.MSC}" \
+            OS="${OS:-Windows_NT}" \
+            PROCESSOR_ARCHITECTURE="${PROCESSOR_ARCHITECTURE:-AMD64}" \
+            NUMBER_OF_PROCESSORS="${NUMBER_OF_PROCESSORS:-4}" \
+            ProgramFiles="${ProgramFiles:-C:\\Program Files}" \
+            "ProgramFiles(x86)=$pf86" \
+            CommonProgramFiles="${CommonProgramFiles:-C:\\Program Files\\Common Files}" \
+            ProgramData="${ProgramData:-C:\\ProgramData}" \
+            CI=true \
+            PRODUCT_SHA="$PRODUCT_SHA" \
+            JOB_KIND=windows \
+            bash .github/tc554-device-checks.sh
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tc554-windows-ops-1-2-3-8
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 7
