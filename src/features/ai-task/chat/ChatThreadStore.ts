@@ -9,6 +9,7 @@ import type { AiTaskHost } from '../types'
 
 export const CHAT_THREADS_STORAGE_KEY = 'taskchute-plus.ai-chat-threads'
 const KEPT = 2000
+const KEPT_TURNS = 100
 
 /** A note whose text an AI was given before the first message. */
 export interface PassedNote {
@@ -39,7 +40,12 @@ export interface ChatThread extends ChatOrigin {
   startedAt?: number
   /** How many of the user's messages, and the replies to them, the project's memory was made from. */
   learned?: number
+  /** Answered to the end, and not in the project's memory yet. */
+  finished?: FinishedTurn[]
 }
+
+/** The number of the user's message, and a hash of it and the reply; never the words. */
+export type FinishedTurn = [number, string]
 
 export interface ChatThreadStorage {
   loadLocalStorage?: (key: string) => unknown
@@ -94,10 +100,18 @@ export class ChatThreadStore {
     this.save()
   }
 
-  /** The project's memory has what was said up to the user's message number `count`. */
+  /** Its AI answered these to the end. Only a project has a memory. */
+  finished(host: string, sessionId: string | undefined, turns: readonly FinishedTurn[]): void {
+    const thread = this.find(host, sessionId)
+    if (!thread?.project || thread.bot || !turns.length) return
+    thread.finished = [...(thread.finished ?? []), ...turns].slice(-KEPT_TURNS)
+    this.save()
+  }
+
+  /** The project's memory was made from `count` messages by now; what is left to learn is kept with it. */
   learned(host: string, sessionId: string, count: number): void {
     const thread = this.find(host, sessionId)
-    if (!thread || thread.learned === count) return
+    if (!thread) return
     const before = thread.learned
     thread.learned = count
     if (!this.save()) thread.learned = before
@@ -191,6 +205,7 @@ function isThread(value: unknown): value is ChatThread {
   return (
     ['id', 'host', 'sessionId', 'name'].every((key) => typeof thread[key] === 'string') &&
     ['startedAt', 'learned'].every((key) => ['number', 'undefined'].includes(typeof thread[key])) &&
-    ORIGIN_KEYS.every((key) => thread[key] === undefined || typeof thread[key] === 'string')
+    ORIGIN_KEYS.every((key) => thread[key] === undefined || typeof thread[key] === 'string') &&
+    (thread.finished === undefined || (Array.isArray(thread.finished) && thread.finished.every(Array.isArray)))
   )
 }

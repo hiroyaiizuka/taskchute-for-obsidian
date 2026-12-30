@@ -1,5 +1,6 @@
 import type { ChatConversation, ChatDraft } from './ChatConversation'
-import type { ChatThread } from './ChatThreadStore'
+import type { ChatThread, FinishedTurn } from './ChatThreadStore'
+import type { ChatItem } from './ChatTranscript'
 import type { Receipt } from '../services/AiRunSessionStateStore'
 
 type Delivery = ChatConversation['deliveries'][number] & { id?: string }
@@ -46,45 +47,83 @@ export class ChatOutputTurns {
 type Claim = (thread: ChatThread, receipts: Receipt[]) => (() => boolean) | undefined
 export const learningClaims = new WeakMap<ChatConversation, Claim>()
 
+/** The end of each is kept: a task's request comes after what it is given. */
+const MAX_MESSAGE = 3000
+const MAX_TALK = 16_000
+
+interface Turn { said: { kind: 'user' | 'reply'; text: string }[]; mark: FinishedTurn }
+
+/** Each message of the user, with the replies up to the next one. */
+function turnsOf(items: readonly ChatItem[]): Turn[] {
+  const turns: Turn['said'][] = []
+  for (const item of items) {
+    if (item.kind === 'user') turns.push([{ kind: 'user', text: item.text.trim() }])
+    else if (item.kind === 'reply') turns[turns.length - 1]?.push({ kind: 'reply', text: item.text.trim() })
+  }
+  return turns.map((said, index) => ({ said, mark: [index + 1, hashOf(said)] }))
+}
+
+/** An agent may cut the same reply into other pieces when it tells the history. */
+function hashOf([user, ...replies]: Turn['said']): string {
+  const text = `${user.text}\0${replies.map((reply) => reply.text).join('')}`.replace(/\s+/gu, '')
+  let hash = 5381
+  for (let i = 0; i < text.length; i += 1) hash = (hash * 33 + text.charCodeAt(i)) | 0
+  return (hash >>> 0).toString(36)
+}
+
+/** The turn that is just over, when its AI answered it to the end. */
+export function finishedTurn(chat: ChatConversation): FinishedTurn[] {
+  const given = chat['given']
+  if (!given || bound(chat, given)?.evidence !== 'received') return []
+  // Messages that were put in while it answered are part of it.
+  const turns = turnsOf(chat.items).slice(-1 - chat['turn'].injected.length)
+  // The line of one that was sent later than it was shown is not the last: its reply is under another one.
+  return turns[0]?.said[0].text === given.text.trim() ? turns.map(({ mark }) => mark) : []
+}
+
+/** Hands on what was said in a project's chat once it is over: its task was completed, or it was closed. */
 export class ChatLearner {
+  /** What is being learned from now, by any chat. */
+  private static readonly taken = new WeakSet<FinishedTurn>()
+  private isOver = false
+
   constructor(
     private readonly conversation: ChatConversation,
     private readonly thread: () => ChatThread | undefined,
+    /** False when it could not be done now. */
     private readonly learn: (thread: ChatThread, talk: string) => Promise<boolean>,
     private readonly onLearned: (thread: ChatThread, count: number) => void,
   ) {}
 
-  private readonly turns = new ChatOutputTurns()
-  private readonly receipts: Receipt[] = []
-  private readonly said: string[] = []
-  private idle = false
-
+  /** The conversation changed. */
   look(): void {
-    const { items, phase } = this.conversation
-    const idle = this.idle
-    this.idle = phase.kind === 'idle'
-    this.turns.look(this.conversation, ({ text }) => {
-      const start = items.length
-      return receipt => {
-        this.receipts.push(receipt)
-        this.said.push('User: ' + text.trim().slice(-3000))
-        for (const item of this.conversation.items.slice(start)) {
-          if (item.kind === 'reply') this.said.push('AI: ' + item.text.trim().slice(-3000))
-        }
-      }
-    })
-    if (phase.kind !== 'ended' || !idle || items[items.length - 1]?.kind === 'notice' ||
-        !this.said.some(s => s.startsWith('AI: '))) return
+    if (this.conversation.phase.kind !== 'ended' || this.isOver) return
+    this.isOver = true
     const thread = this.thread()
-    // Only live, individually confirmed turns count. Replayed history never enters said.
     if (!thread?.project || thread.bot) return
-    const before = thread.learned ?? 0
-    const finish = learningClaims.get(this.conversation)?.(thread, this.receipts)
-    if (!finish) return
-    void this.learn(thread, this.said.join('\n\n').slice(-16000)).then(done => {
-      if (done && this.thread() === thread && (thread.learned ?? 0) === before && finish()) {
-        this.onLearned(thread, before + this.receipts.length)
-      }
-    }).catch(() => { /* the pending claim blocks retries */ })
+    const turns = turnsOf(this.conversation.items)
+    // An agent may tell less of the history than there was. What cannot be told apart is left out.
+    const found = (thread.finished ?? []).filter((mark) => !ChatLearner.taken.has(mark)).flatMap((mark) => {
+      const same = turns.filter((turn) => turn.mark[1] === mark[1])
+      const turn = same.find((one) => one.mark[0] === mark[0]) ?? (same.length === 1 ? same[0] : undefined)
+      return turn ? [{ mark, turn }] : []
+    })
+    const said = turns.filter((turn) => found.some((one) => one.turn === turn))
+    if (!said.some((turn) => turn.said.length > 1)) return
+    const talk = said.flatMap((turn) => turn.said)
+      .map(({ kind, text }) => `${kind === 'user' ? 'User' : 'AI'}: ${text.slice(-MAX_MESSAGE)}`).join('\n\n').slice(-MAX_TALK)
+    // Only to keep what was received from being sent again: it does not decide what is learned.
+    const receipts = (identified(this.conversation) ?? []).filter((row) => row.handed && row.evidence === 'received')
+    const finish = learningClaims.get(this.conversation)?.(thread, receipts.map(({ id, attempt }) => ({ id, attempt })))
+    const marks = found.map(({ mark }) => mark)
+    marks.forEach((mark) => ChatLearner.taken.add(mark))
+    void this.learn(thread, talk).catch(() => false).then((isDone) => {
+      const kept = this.thread()
+      if (isDone && kept) {
+        kept.finished = kept.finished?.filter((mark) => !marks.includes(mark))
+        this.onLearned(kept, (kept.learned ?? 0) + said.length)
+        finish?.()
+      } else marks.forEach((mark) => ChatLearner.taken.delete(mark))
+    })
   }
 }

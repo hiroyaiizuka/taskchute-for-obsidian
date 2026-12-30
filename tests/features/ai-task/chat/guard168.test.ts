@@ -297,7 +297,8 @@ test('a task prompt and identical queued text keep separate rights through cance
   expect(z.peer.inbox).toHaveLength(1)
   z.manager.stopRun(z.tab.record.id)
   await tick()
-  expect(x.talks).toEqual([])
+  // Only what the person sent again, in a task's chat that was gone on with.
+  expect(x.talks).toEqual([`User: ${person.text}\n\nAI: PERSONAL REPLY`])
   expect(x.device.notes.all().map(n=>n.body).join('')).not.toContain(auto.text)
   z.manager.prepareForRendererReload()
 })

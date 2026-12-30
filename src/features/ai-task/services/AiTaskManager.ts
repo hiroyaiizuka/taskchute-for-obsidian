@@ -73,7 +73,7 @@ import { PastChats, type PastRecord, type PastSession } from '../chat/PastChats'
 import { readDraft, writeDraft } from '../chat/ChatDraftStore'
 import { moveOrigin, threadKey, type ChatOrigin, type ChatThread, type PassedNote, type ChatThreadStore } from '../chat/ChatThreadStore'
 import type { ChatRecorder } from '../chat/chatRecorder'
-import { ChatOutputTurns, bound, identified, learningClaims } from '../chat/ChatLearner'
+import { ChatOutputTurns, bound, finishedTurn, identified, learningClaims } from '../chat/ChatLearner'
 import { chatName } from '../chat/chatName'
 import { allowsEverything, chatLaunchSettings } from '../chat/chatLaunchSettings'
 import type { FollowUpLogInfo } from './AiTaskLogWriter'
@@ -1824,6 +1824,7 @@ export class AiTaskManager {
           this.owners.set(internal, owner)
         }
       })
+      if (wasWorking && kind !== 'working') this.deps.chatThreads?.finished(host, conversation.sessionId, finishedTurn(conversation))
       recorder?.look()
       if (kind === 'working') internal.record.replyEndedAt = undefined
       else if (wasWorking && kind === 'idle') internal.record.replyEndedAt = Date.now()

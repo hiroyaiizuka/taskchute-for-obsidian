@@ -131,6 +131,7 @@ async function excluded(options: { bot?: string; independent?: boolean }) {
   expect(x.chat.deliveries[0].evidence).toBe('received')
   await x.close()
   expect(x.learn).not.toHaveBeenCalled()
+  expect(x.saved()?.finished).toBeUndefined()
 }
 
 test('not a chat of no project', () => excluded({ independent: true }))
