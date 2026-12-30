@@ -3,6 +3,7 @@ const path = require('node:path')
 const assert = require('node:assert/strict')
 const windows = [1,2,3,4].map(i => 'settings window launch ' + i)
 const exit = ['off','on','reading'].map(mode=>'tc263 renderer change '+mode)
+const close = Array.from({length:12},(_,i)=>'close and restart '+(i+1))
 const expected = {
   comments: [
     'the switch hides the button and keeps a post and draft, independently of today',
@@ -16,6 +17,7 @@ const expected = {
   folder: ['two populated folders keep their notes and the explicit off across restarts'],
   posted: ['tc263 posted project'],
   exit, 'exit-control':exit,
+  close, 'close-control':close,
   images: ['three screenshots of project comments'],
   windows, control: windows,
 }

@@ -8,7 +8,7 @@ test "$(uname -s)" = Linux
 test "$(id -u)" -ne 0
 node -e 'const os=require("os"); if(os.homedir()!==process.env.HOME || os.homedir()===os.userInfo().homedir || Object.keys(process.env).some(k=>/KEY|TOKEN|SECRET|PASSWORD/i.test(k))) process.exit(1)'
 sha=$PRODUCT_SHA
-if [ "$GROUP" = control ] || [ "$GROUP" = exit-control ]; then sha=544e72b6048daca4358503d63ee728696bb3a4cc; fi
+if [ "$GROUP" = control ] || [ "$GROUP" = exit-control ] || [ "$GROUP" = close-control ]; then sha=544e72b6048daca4358503d63ee728696bb3a4cc; fi
 test "$(git rev-parse --verify "$sha^{commit}")" = "$sha"
 git rev-parse HEAD "$sha" "$sha^{tree}" > "$TC_EVIDENCE/versions.txt"
 echo "group=$GROUP obsidian=1.13.7" >> "$TC_EVIDENCE/versions.txt"

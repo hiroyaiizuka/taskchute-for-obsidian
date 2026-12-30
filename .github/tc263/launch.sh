@@ -11,6 +11,7 @@ case "$GROUP" in
   comments) args+=(specs/projects/project-comments.spec.ts) ;;
   round) args+=(specs/projects/project-screen.spec.ts -g 'the round button opens the comments') ;;
   windows|control) args+=(specs/tc263/windows.spec.ts) ;;
+  close|close-control) args+=(specs/tc263/close.spec.ts) ;;
   exit|exit-control) args+=(specs/tc263/exit.spec.ts) ;;
   rename|recreate|folder|posted|images) args+=("specs/tc263/$GROUP.spec.ts") ;;
   full-[1-4])

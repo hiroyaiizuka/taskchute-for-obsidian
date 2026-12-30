@@ -38,7 +38,7 @@ patch('fixtures.ts', [
   ['"console errors / uncaught exceptions in Obsidian").toEqual([])', '"console errors / uncaught exceptions in Obsidian").toEqual(expectedConsole())'],
   ['await session.close()', 'await session.close()\n      expect(finish(), "all windows must be error-free").toBe(0)'],
 ])
-if (!['control','exit-control'].includes(process.env.GROUP)) {
+if (!['control','exit-control','close-control'].includes(process.env.GROUP)) {
   patch('specs/projects/project-comments.spec.ts', [
     ['import fs from', 'import { step } from "../tc263/trace"\nimport fs from'],
     ['const popout =', 'step("opening:" + key + ":" + value)\n  const popout ='],

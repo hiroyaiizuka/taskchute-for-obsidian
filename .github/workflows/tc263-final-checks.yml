@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [folder, exit, exit-control]
+        group: [folder, close, close-control]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -59,24 +59,3 @@ jobs:
           path: evidence/
           if-no-files-found: error
           retention-days: 7
-
-  compare:
-    needs: verify
-    if: always() && !cancelled()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v5
-        with:
-          pattern: tc263-exit*
-          path: paired
-      - name: Compare each write and the settings on disk
-        run: |
-          set -euo pipefail
-          home=$(mktemp -d)
-          env -i HOME="$home" USERPROFILE="$home" PATH="$PATH" PRODUCT_SHA="$PRODUCT_SHA" \
-            GITHUB_SHA="$GITHUB_SHA" GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" \
-            nice -n 15 node .github/tc263/compare-exit.cjs
