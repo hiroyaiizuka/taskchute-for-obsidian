@@ -2391,13 +2391,15 @@ export class AiTaskManager {
           off()
           // stopRun ends this exact conversation synchronously, before releasing
           // the run. Preserve the uncertain attempt for an explicit duplicate check.
-          if (!attempt || (ended && (owner.taskPath || owner.project || owner.bot || record.taskId ||
-              deliveries?.length !== 1 || attempt.evidence !== 'unknown' || attempt.text !== row.text ||
-              attempt.images || target.queue.length || !this.holdingInitial.has(record)))) return
+          if (!deliveries || !attempt || (ended && (owner.bot || record.taskId || attempt.evidence !== 'unknown' ||
+              attempt.text !== row.text || attempt.images || !this.holdingInitial.has(record)))) return
           const next = { ...this.ownerOf(run), taskPath:owner.taskPath, taskId:owner.taskId }
           if (!currentRun(ended) || !currentEntry(linked) || target.sessionId !== session ||
               next.sessionId !== session || !this.original(next) || this.liveRunOf(record.id) !== record) return
-          const rows = ended ? linked.rows.map(r => r.id === row.id ? { ...r, intent:'stopped' as const } : r)
+          const later = deliveries.flatMap(r => r === attempt ? [] : [{ id:r.id, attempt:r.attempt, text:r.text,
+            hasImage:r.images > 0, ...notesOf(target['messages'].get(r.message)?.draft), ...(owner.taskPath ? { taskPrompt:false } : {}), intent:r.intent === 'active' ? 'closed' as const : r.intent,
+            evidence:r.evidence === 'received' || (r.handed && r.evidence !== 'authRefused' && !target.queue.some(d => !d.deliveryWarning && bound(target, d) === r)) ? 'unknown' as const : r.evidence }])
+          const rows = ended ? [...linked.rows.map(r => r.id === row.id ? { ...r, intent:'stopped' as const } : r), ...later]
             : linked.rows.filter(r=>r.id !== row.id)
           const thread = this.deps.chatThreads?.find(host, session)
           let transferred = false

@@ -2386,6 +2386,145 @@ describe('what is attached to a message that waits', () => {
       })
     })
 
+    describe.each(['a new chat', 'a new chat of a task'])('%s: its first message was sent from its copy and is not answered yet, and it is closed', (chat) => {
+      const FULL = `behind ${'and more '.repeat(60)}\nthe last line`
+      const sendWith = async (...attached: (typeof picture | typeof plan)[]) => {
+        inBox('behind', ...attached)
+        await w.pass(500)
+        ACTIONS.send(w, w.pane!)
+        await w.pass(500)
+      }
+      /** One more waits behind it, and the one before is told to go now. */
+      const steer = async (answered: () => Promise<unknown>) => {
+        await say('behind')
+        await say('more')
+        Object.assign(w.processes[w.processes.length - 1], { steering: answered })
+        w.manager!.getConversation(live()!.id)!['changed']()
+        await w.pass(500)
+        await press(button('Send now', all('.ai-chat__queued').find((row) => row.textContent?.includes('behind'))), 'Send now')
+        await w.pass(500)
+      }
+      const waits: Record<string, { rows: string[]; goes?: string[]; make: () => Promise<void> }> = {
+        'one message': { rows: ['Not sent: behind'], make: () => say('behind') },
+        'three messages': { rows: ['Not sent: behind', 'Not sent: more', 'Not sent: last'], make: async () => { for (const text of ['behind', 'more', 'last']) await say(text) } },
+        'the same words as the first': { rows: ['Not sent: first'], make: () => say('first') },
+        'a message with a note': { rows: ['Not sent: behind\nPlan'], goes: ['behind (note)'], make: () => sendWith(plan) },
+        'a message with a picture': { rows: ['Not sent: behind'], goes: [], make: () => sendWith(picture) },
+        'one that may have arrived, and one more': { rows: ['Delivery unconfirmed: behind', 'Not sent: more'], make: () => steer(() => new Promise(() => undefined)) },
+        'one that the AI refused, and one more': { rows: ['Not sent: behind', 'Not sent: more'], make: () => steer(() => Promise.reject(new AcpRequestError(-32603, 'Overloaded'))) },
+      }
+      const isOver = async () => {
+        await close()
+        await w.pass(60_000)
+        expect(live()).toBeUndefined()
+        expect(sent()).toEqual(['first'])
+      }
+
+      test.each(Object.keys(waits).flatMap((what) => [false, true].map((isStopped) => [what, isStopped] as const)))(
+        '%s waits (■ of the chat was pressed: %s): it is in the copy in its order, and goes out once for each press', async (what, isStopped) => {
+          const { rows, goes, make } = waits[what]
+          await sendFirst(chat, 'next', 'later')
+          await make()
+          if (isStopped) {
+            w.manager!.getConversation(live()!.id)!.stopReply()
+            await w.pass(500)
+          }
+          await isOver()
+          await press(button('Retry saving'), 'Retry saving')
+          expect(w.pane!.el.textContent).not.toContain('Not saved')
+          await restart()
+          await openRow()
+          await w.pass(60_000)
+          expect(waiting()).toEqual(['Delivery unconfirmed: first', 'Not sent: next', ...rows])
+          expect(w.pane!.input?.value).toBe('later')
+          expect(sent()).toEqual(['first'])
+          expect(await sendEach()).toEqual(['first', 'next', ...(goes ?? rows.map((row) => row.replace(/^.*?: /, '')))])
+          expect(sent()).not.toContain('Do the thing')
+        })
+
+      test.each([['a note', '', [plan]], ['words and a note', 'half', [plan]], ['words', 'half', []], ['a picture and words', 'half', [picture]]] as const)(
+        '%s was written: Retry saving puts it after the rest, and nothing goes out by itself', async (_what, words, attached) => {
+          await sendFirst(chat, 'next', 'later')
+          await say('behind')
+          inBox(words, ...attached)
+          await w.pass(500)
+          await isOver()
+          await press(button('Retry saving'), 'Retry saving')
+          expect(w.pane!.el.textContent).not.toContain('Not saved')
+          await restart()
+          await openRow()
+          await w.pass(60_000)
+          expect(waiting()).toEqual(['Delivery unconfirmed: first', 'Not sent: next', 'Not sent: behind',
+            ...(attached.length ? [`Not sent: ${[words, attached[0] === plan ? 'Plan' : ''].filter(Boolean).join('\n')}`] : [])])
+          expect(w.pane!.input?.value).toBe(attached.length ? 'later' : 'later\nhalf')
+          expect(sent()).toEqual(['first'])
+        })
+
+      test.each(['the plugin is turned off and on', 'only the first is sent again', 'the chat is gone on with from its own row'])(
+        'what waited is in one place, and %s: the rest is not sent', async (what) => {
+          await sendFirst(chat, 'next', 'later')
+          await say('behind')
+          const { id } = live()!
+          await isOver()
+          await press(button('Retry saving'), 'Retry saving')
+          expect(w.manager!.getConversation(id)?.queue ?? []).toEqual([])
+          expect(times('behind', stored(KEY))).toBe(1)
+          if (what.startsWith('the plugin')) await offAndOn()
+          else if (what.startsWith('only')) {
+            await openRow()
+            await press(button('Resume conversation'), 'Resume conversation')
+            await w.pass(1000)
+            await openRow()
+            await press(button('Resend'), 'Resend')
+            await press(button('Resend', w.confirm), 'the confirmation')
+            await w.pass(1000)
+            await answer()
+          } else {
+            await pastRow(w.manager!.getChatThreads()!.list().find(({ sessionId }) => sessionId.startsWith('new-'))!.sessionId)
+            expect(w.pane!.input?.value).toBe('next\nbehind')
+          }
+          await w.pass(600_000)
+          expect(sent()).toEqual(what.startsWith('only') ? ['first', 'first'] : ['first'])
+        })
+
+      test.each([['the copy', KEY], ['what is left of the old copy', FIRST]])('%s cannot be written: what waited is on the screen as a whole, and is never in two copies', async (what, key) => {
+        await sendFirst(chat, 'next', 'later')
+        inBox(FULL)
+        ACTIONS.send(w, w.pane!)
+        await w.pass(500)
+        let isFull = true
+        fail((at) => isFull && at === key)
+        await isOver()
+        isFull = false
+        for (const go of [() => Promise.resolve(), () => press(button('Retry saving'), 'Retry saving')]) {
+          await go()
+          expect(w.pane!.el.textContent).toContain('Not saved')
+          expect(all('.ai-chat__queued-text').map(({ textContent }) => textContent)).toEqual(['first', FULL])
+          expect([times(FULL, stored(KEY)), times(FULL, stored(FIRST))]).toEqual([what === 'the copy' ? 0 : 1, 0])
+        }
+        await restart()
+        await w.pass(600_000)
+        expect(times(FULL, stored(KEY))).toBe(what === 'the copy' ? 0 : 1)
+        expect(sent()).toEqual(['first'])
+      })
+    })
+
+    test('a chat of a task was closed before the answer to its first message, and ▶ is pressed: the task asks once, and what is in the copy goes out by itself', async () => {
+      await sendFirst('a new chat of a task', 'next', 'later')
+      await say('behind')
+      await close()
+      await w.pass(60_000)
+      await press(button('Retry saving'), 'Retry saving')
+      await w.manager!.startRun(note, { mode: 'chat' })
+      await w.pass(1000)
+      await answer()
+      await w.pass(600_000)
+      expect(sent()).toEqual(['first', 'Do the thing'])
+      await restart()
+      expect(await sendEach()).toEqual(['first', 'next', 'behind'])
+      expect(sent()).toEqual(['first', 'Do the thing', 'first', 'next', 'behind'])
+    })
+
     describe.each(['a new chat', 'a new chat of a task'])('%s: its first message was sent from its copy and is answered, and the rest is still in the copy', (chat) => {
       const isTask = chat !== 'a new chat'
       const written = { 'words and a note': ['half', plan], 'a note': ['', plan], 'words': ['half'], 'words and a picture': ['half', picture], 'nothing': [''] } as
