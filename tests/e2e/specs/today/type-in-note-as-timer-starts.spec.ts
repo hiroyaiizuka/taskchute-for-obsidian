@@ -3,7 +3,15 @@ import path from "node:path"
 import type { Page, TestInfo } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { TASK_FOLDER, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
-import { assetsDir, extractNoteTaskIds, readRunningTimers, recordObservation } from "../../helpers/tc554"
+import {
+  STARTUP_ID_SENTINEL_SEED,
+  assetsDir,
+  extractNoteTaskIds,
+  readRunningTimers,
+  recordObservation,
+  waitForStartupTaskIdsToFinish,
+  waitForTaskListSettled,
+} from "../../helpers/tc554"
 import { createNotes } from "../../helpers/vault"
 
 // PR #554 operation 1: starting a timer on a task note that has no taskId yet
@@ -41,7 +49,13 @@ function caretMatchesTypedLine(text: string, caret: [number, number], expectedTy
 }
 
 async function openEditorBesideTaskChute(page: Page, taskPath: string, typingLine: number): Promise<void> {
+  // Background-spawned Electron windows on macOS do not always gain OS key-window
+  // focus (`document.hasFocus()`), which CodeMirror 6's `hasFocus()` requires.
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true })
+
   await openTaskChute(page)
+  await waitForTaskListSettled(page)
   await page.evaluate(
     async ([file, line]) => {
       interface Editor {
@@ -70,15 +84,44 @@ async function openEditorBesideTaskChute(page: Page, taskPath: string, typingLin
     [taskPath, typingLine] as const,
   )
   await expect(page.locator(".taskchute-view-root")).toBeVisible()
-  await expect(page.locator(".markdown-source-view.mod-cm6")).toBeVisible()
+  await expect(page.locator(".markdown-source-view.mod-cm6 .cm-content")).toBeVisible()
   await expect
     .poll(() =>
-      page.evaluate(() => {
-        const app = window.app as unknown as {
-          workspace: { activeEditor?: { editor?: { hasFocus(): boolean } } | null }
-        }
-        return app.workspace.activeEditor?.editor?.hasFocus() ?? false
-      }),
+      page.evaluate(
+        ([target, line]) => {
+          interface MarkdownLeaf {
+            view?: {
+              file?: { path?: string }
+              editor?: {
+                setCursor(at: { line: number; ch: number }): void
+                getCursor(): { line: number; ch: number }
+                focus(): void
+                hasFocus(): boolean
+              }
+            }
+          }
+          const app = window.app as unknown as {
+            workspace: {
+              getLeavesOfType(type: string): MarkdownLeaf[]
+              setActiveLeaf(leaf: unknown, options?: { focus?: boolean }): void
+            }
+          }
+          const leaf = app.workspace.getLeavesOfType("markdown").find((l) => l.view?.file?.path === target)
+          const editor = leaf?.view?.editor
+          if (!leaf || !editor) return false
+          if (!editor.hasFocus()) {
+            app.workspace.setActiveLeaf(leaf, { focus: true })
+            editor.focus()
+          }
+          const cur = editor.getCursor()
+          if (cur.line !== line || cur.ch !== 0) {
+            editor.setCursor({ line, ch: 0 })
+          }
+          const settled = editor.getCursor()
+          return editor.hasFocus() && settled.line === line && settled.ch === 0
+        },
+        [taskPath, typingLine] as const,
+      ),
     )
     .toBe(true)
 }
@@ -125,24 +168,31 @@ async function readEditor(page: Page, taskPath: string): Promise<EditorSnapshot>
 
 /** Restores keyboard focus to the open markdown editor without calling setCursor. */
 async function focusEditorPreservingCaret(page: Page, taskPath: string): Promise<void> {
-  await page.evaluate((target) => {
-    interface MarkdownLeaf {
-      view?: {
-        file?: { path?: string }
-        editor?: { focus(): void }
-      }
-    }
-    const app = window.app as unknown as {
-      workspace: {
-        getLeavesOfType(type: string): MarkdownLeaf[]
-        setActiveLeaf(leaf: unknown, options?: { focus?: boolean }): void
-      }
-    }
-    const leaf = app.workspace.getLeavesOfType("markdown").find((l) => l.view?.file?.path === target)
-    if (!leaf) throw new Error(`No markdown leaf for ${target}`)
-    app.workspace.setActiveLeaf(leaf, { focus: true })
-    leaf.view?.editor?.focus()
-  }, taskPath)
+  await expect
+    .poll(() =>
+      page.evaluate((target) => {
+        interface MarkdownLeaf {
+          view?: {
+            file?: { path?: string }
+            editor?: { focus(): void; hasFocus(): boolean }
+          }
+        }
+        const app = window.app as unknown as {
+          workspace: {
+            getLeavesOfType(type: string): MarkdownLeaf[]
+            setActiveLeaf(leaf: unknown, options?: { focus?: boolean }): void
+          }
+        }
+        const leaf = app.workspace.getLeavesOfType("markdown").find((l) => l.view?.file?.path === target)
+        if (!leaf) throw new Error(`No markdown leaf for ${target}`)
+        if (!leaf.view?.editor?.hasFocus()) {
+          app.workspace.setActiveLeaf(leaf, { focus: true })
+          leaf.view?.editor?.focus()
+        }
+        return leaf.view?.editor?.hasFocus() ?? false
+      }, taskPath),
+    )
+    .toBe(true)
 }
 
 async function flushEditorIfDirty(page: Page, taskPath: string): Promise<void> {
@@ -203,11 +253,14 @@ async function observeUndo(
 }
 
 test.describe("Type in a task note without an ID while starting its timer", () => {
+  test.use({ seedVault: STARTUP_ID_SENTINEL_SEED })
+
   test("keeps unsaved text in the editor and on disk, adds one taskId and keeps the caret after clicking start", async ({
     obsidian,
   }, testInfo) => {
     const { page, vaultDir } = obsidian
     await page.setViewportSize({ width: 1280, height: 800 })
+    await waitForStartupTaskIdsToFinish(page, vaultDir)
     const today = await todayKey(page)
     const taskPath = `${TASK_FOLDER}/Draft outline.md`
     const fullPath = path.join(vaultDir, taskPath)
@@ -335,6 +388,7 @@ test.describe("Type in a task note without an ID while starting its timer", () =
   }, testInfo) => {
     const { page, vaultDir } = obsidian
     await page.setViewportSize({ width: 1280, height: 800 })
+    await waitForStartupTaskIdsToFinish(page, vaultDir)
     const today = await todayKey(page)
     const taskPath = `${TASK_FOLDER}/Continuous note.md`
     const fullPath = path.join(vaultDir, taskPath)
@@ -349,12 +403,16 @@ test.describe("Type in a task note without an ID while starting its timer", () =
     const row = taskRow(page, taskPath)
     await expect(row).toBeVisible()
 
+    // Settle `prefix` onto disk first so the continuous typing burst (`m0 ` ..)
+    // starts with a fresh 2s autosave window and no earlier save timer behind it.
     const prefix = "p0 "
     await page.keyboard.type(prefix, { delay: 8 })
+    await expect
+      .poll(() => stripFrontmatter(fs.readFileSync(fullPath, "utf8")), { timeout: 10_000 })
+      .toBe(bodyWith(prefix))
 
     const diskBefore = fs.readFileSync(fullPath, "utf8")
     expect(extractNoteTaskIds(diskBefore)).toEqual([])
-    expect(diskBefore, "prefix must still be unsaved before continuous typing").not.toContain(prefix)
 
     const duringWords = ["m0 ", "m1 ", "m2 ", "m3 ", "m4 "]
     const postWords = ["end0 ", "end1 "]

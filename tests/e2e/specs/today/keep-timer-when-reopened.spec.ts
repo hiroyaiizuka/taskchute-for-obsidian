@@ -4,11 +4,14 @@ import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
 import {
   SKIP_TASK_ID_CHECKS,
+  STARTUP_ID_SENTINEL_SEED,
   checkTaskId,
   extractNoteTaskIds,
   readDayExecutions,
   readRunningTimers,
   recordObservation,
+  stripChromiumBlockedBeforeUnloadError,
+  waitForStartupTaskIdsToFinish,
 } from "../../helpers/tc554"
 import { createNotes } from "../../helpers/vault"
 
@@ -20,10 +23,13 @@ import { createNotes } from "../../helpers/vault"
 //   A forced kill right after stop is also recorded (observation only).
 
 test.describe("Keep a timer and its completion across closing and reopening Obsidian", () => {
+  test.use({ seedVault: STARTUP_ID_SENTINEL_SEED })
+
   test("reopening Obsidian on a running note without an ID keeps one running row and logs one run", async ({
     obsidian,
   }, testInfo) => {
     test.setTimeout(180_000)
+    await waitForStartupTaskIdsToFinish(obsidian.page, obsidian.vaultDir)
     const today = await todayKey(obsidian.page)
     const taskPath = `${TASK_FOLDER}/Morning summary.md`
     const fullPath = path.join(obsidian.vaultDir, taskPath)
@@ -57,6 +63,7 @@ test.describe("Keep a timer and its completion across closing and reopening Obsi
     // 比較の時も、ID へ移し終わるのを待ってから閉じる（合否には使わない）
     if (SKIP_TASK_ID_CHECKS) await obsidian.page.waitForTimeout(5_000)
     await obsidian.reopen()
+    stripChromiumBlockedBeforeUnloadError(obsidian.errors)
     const { page, vaultDir } = obsidian
     await openTaskChute(page)
 
@@ -93,6 +100,7 @@ test.describe("Keep a timer and its completion across closing and reopening Obsi
     obsidian,
   }) => {
     test.setTimeout(180_000)
+    await waitForStartupTaskIdsToFinish(obsidian.page, obsidian.vaultDir)
     const today = await todayKey(obsidian.page)
     const normalPath = `${TASK_FOLDER}/Quick finish.md`
     const normalDisk = path.join(obsidian.vaultDir, normalPath)
@@ -111,6 +119,7 @@ test.describe("Keep a timer and its completion across closing and reopening Obsi
     // Press stop and close Obsidian immediately without waiting for the UI or disk to settle.
     await row.locator(".play-stop-button").click()
     await obsidian.reopen()
+    stripChromiumBlockedBeforeUnloadError(obsidian.errors)
 
     await openTaskChute(obsidian.page)
     await expect
@@ -135,6 +144,7 @@ test.describe("Keep a timer and its completion across closing and reopening Obsi
     obsidian,
   }, testInfo) => {
     test.setTimeout(180_000)
+    await waitForStartupTaskIdsToFinish(obsidian.page, obsidian.vaultDir)
     const today = await todayKey(obsidian.page)
     const killedPath = `${TASK_FOLDER}/Killed finish.md`
     const killedDisk = path.join(obsidian.vaultDir, killedPath)
@@ -153,6 +163,7 @@ test.describe("Keep a timer and its completion across closing and reopening Obsi
 
     await killedRow.locator(".play-stop-button").click()
     await obsidian.reopen({ killed: true })
+    stripChromiumBlockedBeforeUnloadError(obsidian.errors)
 
     await openTaskChute(obsidian.page)
     await expect(taskRow(obsidian.page, killedPath)).toBeVisible({ timeout: 20_000 })

@@ -291,6 +291,10 @@ prepare_and_build() {
     mkdir -p "$(dirname "$dest_dir/$rel")"
     cp "$root/$rel" "$dest_dir/$rel"
   done
+  if [ "$label" = "product" ]; then
+    mkdir -p "$dest_dir/tests/e2e/specs/settings"
+    cp "$root/tests/e2e/specs/settings/choose-folders.spec.ts" "$dest_dir/tests/e2e/specs/settings/choose-folders.spec.ts"
+  fi
 
   # Enable `--use-mock-keychain` on every OS (Linux, macOS, Windows), not only darwin.
   # Line-ending agnostic so it succeeds whether `launch.ts` has LF or CRLF.

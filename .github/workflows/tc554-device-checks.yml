@@ -24,11 +24,11 @@ jobs:
           - job_kind: linux
             label: operations 1-13 & PR assets
             artifact: tc554-linux-ops-1-13
-            timeout: 25
+            timeout: 15
           - job_kind: linux-baseline
             label: operations 2-7 comparison with caf84845
             artifact: tc554-linux-caf84845-comparison
-            timeout: 20
+            timeout: 18
     steps:
       - uses: actions/checkout@v7
         with:
@@ -72,7 +72,7 @@ jobs:
   macos:
     name: macOS (macos-15-intel) — operations 1, 2, 3, 8
     runs-on: macos-15-intel
-    timeout-minutes: 20
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
         with:
@@ -111,7 +111,7 @@ jobs:
   windows:
     name: Windows (windows-latest) — startup & operations 1, 2, 3, 8
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:

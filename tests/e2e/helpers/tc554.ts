@@ -1,7 +1,39 @@
 import fs from "node:fs"
 import path from "node:path"
 import { expect, type Locator, type Page, type TestInfo } from "@playwright/test"
+import { PLUGIN_ID, TASK_FOLDER } from "./aiTask"
 import { readJsonFile } from "./readJsonFile"
+
+/**
+ * Sentinel task note seeded on a past date (`2000-01-01`, so it never appears on
+ * today's list) before Obsidian launches. `bootstrap.ts` runs `ensureRequiredFolders`
+ * followed by `new TaskIdManager(plugin).ensureAllTaskIds()`, which in both
+ * `bdd791b4` and `caf84845` builds its file list once at entry and assigns a
+ * `taskId` to every note present at startup. Once this sole seeded note has its
+ * `taskId` on disk and in `metadataCache`, startup ID assignment is finished and
+ * any note created afterwards stays without a `taskId` until ▶ is pressed.
+ */
+export const STARTUP_ID_SENTINEL_PATH = `${TASK_FOLDER}/_startup-id-sentinel.md`
+
+export const STARTUP_ID_SENTINEL_SEED: Record<string, string> = {
+  [STARTUP_ID_SENTINEL_PATH]: '---\ntags:\n  - task\ntarget_date: "2000-01-01"\n---\n',
+}
+
+/**
+ * Chromium notice logged when Obsidian's own save-on-close `beforeunload` guard
+ * runs in a frame where Chromium recorded no sticky user gesture (for example
+ * `caf84845` operation 3 or `reopen()`'s initial reload). Not a plugin error.
+ */
+export const CHROMIUM_BLOCKED_BEFOREUNLOAD_ERROR =
+  "[error] Blocked attempt to show a 'beforeunload' confirmation panel for a frame that never had a user gesture since its load. https://www.chromestatus.com/feature/5082396709879808"
+
+export function stripChromiumBlockedBeforeUnloadError(errors: string[]): void {
+  for (let i = errors.length - 1; i >= 0; i -= 1) {
+    if (errors[i] === CHROMIUM_BLOCKED_BEFOREUNLOAD_ERROR) {
+      errors.splice(i, 1)
+    }
+  }
+}
 
 /**
  * When comparing against caf84845 (before notes without an ID received one on
@@ -67,6 +99,69 @@ export function extractNoteTaskIds(noteContent: string): string[] {
     }
   }
   return ids
+}
+
+/**
+ * Waits deterministically (with no fixed timeout) for startup `ensureRequiredFolders`
+ * and `TaskIdManager.ensureAllTaskIds()` to complete by observing the seeded
+ * sentinel note receive its `taskId` both on disk and in `metadataCache`.
+ */
+export async function waitForStartupTaskIdsToFinish(page: Page, vaultDir: string): Promise<void> {
+  const sentinelDisk = path.join(vaultDir, STARTUP_ID_SENTINEL_PATH)
+  let assignedId = ""
+  await expect
+    .poll(
+      () => {
+        if (!fs.existsSync(sentinelDisk)) return ""
+        const ids = extractNoteTaskIds(fs.readFileSync(sentinelDisk, "utf8"))
+        assignedId = ids[0] ?? ""
+        return ids.length === 1 ? assignedId : ""
+      },
+      { timeout: 20_000 },
+    )
+    .toMatch(/^tc-task-/)
+
+  await page.waitForFunction(
+    ([pluginId, sentinelPath, expectedId]) => {
+      const app = window.app as unknown as {
+        workspace?: { layoutReady?: boolean }
+        metadataCache?: { getCache(p: string): { frontmatter?: { taskId?: unknown } } | null }
+        plugins?: {
+          plugins?: Record<
+            string,
+            {
+              pathManager?: {
+                peekGroupFolderPath?: (kind: "task" | "log") => string | null
+                getTaskFolderPath?: () => string
+              }
+            }
+          >
+        }
+      }
+      if (!app.workspace?.layoutReady) return false
+      const cachedId = app.metadataCache?.getCache(sentinelPath)?.frontmatter?.taskId
+      if (cachedId !== expectedId) return false
+      const pm = app.plugins?.plugins?.[pluginId]?.pathManager
+      if (!pm) return false
+      if (typeof pm.peekGroupFolderPath === "function") {
+        return pm.peekGroupFolderPath("task") !== null && pm.peekGroupFolderPath("log") !== null
+      }
+      return Boolean(pm.getTaskFolderPath?.())
+    },
+    [PLUGIN_ID, STARTUP_ID_SENTINEL_PATH, assignedId] as const,
+  )
+}
+
+/** Waits until every open TaskChute view has no reload cycle in flight. */
+export async function waitForTaskListSettled(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const leaves = window.app.workspace.getLeavesOfType("taskchute-view") as Array<{
+      view?: { taskReloadCoordinator?: { settled(): Promise<void> } }
+    }>
+    for (const leaf of leaves) {
+      await leaf.view?.taskReloadCoordinator?.settled()
+    }
+  })
 }
 
 export interface SavedRunningTimer {
@@ -191,6 +286,9 @@ export async function dragRowOntoRow(
   targetRow: Locator,
   half: "top" | "bottom",
 ): Promise<void> {
+  await waitForTaskListSettled(page)
+  await expect(sourceRow).toBeVisible()
+  await expect(targetRow).toBeVisible()
   await sourceRow.scrollIntoViewIfNeeded()
   await targetRow.scrollIntoViewIfNeeded()
   const from = await sourceRow.locator(".drag-handle").boundingBox()
@@ -212,6 +310,9 @@ export async function dragRowToSlotHeader(
   slotLabel: string,
 ): Promise<void> {
   const header = page.locator(".taskchute-view-root .time-slot-header", { hasText: slotLabel }).first()
+  await waitForTaskListSettled(page)
+  await expect(sourceRow).toBeVisible()
+  await expect(header).toBeVisible()
   await sourceRow.scrollIntoViewIfNeeded()
   await header.scrollIntoViewIfNeeded()
   const from = await sourceRow.locator(".drag-handle").boundingBox()

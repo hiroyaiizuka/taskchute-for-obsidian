@@ -6,6 +6,7 @@ import { PLUGIN_ID, TASK_FOLDER, openTaskChute, rowState, taskRow, todayKey } fr
 import { NoonClock } from "../../helpers/noonClock"
 import {
   SKIP_TASK_ID_CHECKS,
+  STARTUP_ID_SENTINEL_SEED,
   checkTaskId,
   dragRowOntoRow,
   dragRowToSlotHeader,
@@ -15,6 +16,9 @@ import {
   readMonthlyState,
   readRunningTimers,
   recordObservation,
+  stripChromiumBlockedBeforeUnloadError,
+  waitForStartupTaskIdsToFinish,
+  waitForTaskListSettled,
 } from "../../helpers/tc554"
 import { createNotes } from "../../helpers/vault"
 
@@ -28,7 +32,12 @@ import { createNotes } from "../../helpers/vault"
 
 const RECIPE_PATH = "TaskChute/Recipes/Release checklist.md"
 
-function recipeMarkdown(): string {
+/**
+ * Exact output of `new RecipeDocumentCodec().stringify(undefined, ...)` in
+ * `src/features/recipe/services/RecipeDocumentCodec.ts` (all 4 `SECTION_NAMES`
+ * marker pairs: `goal`, `checklist`, `quality-checklist`, `constraints`).
+ */
+export function recipeMarkdown(): string {
   return [
     "---",
     "taskchute_recipe: true",
@@ -36,13 +45,29 @@ function recipeMarkdown(): string {
     'title: "Release checklist"',
     "---",
     "",
+    "<!-- taskchute-recipe:goal:start -->",
+    "## 完了基準",
+    "",
+    "Ship the release note",
+    "<!-- taskchute-recipe:goal:end -->",
+    "",
     "<!-- taskchute-recipe:checklist:start -->",
-    "## Steps",
+    "## 手順チェックリスト",
     "",
     "- [ ] Open draft <!-- taskchute-step-id: step-1 -->",
     "- [ ] Check links <!-- taskchute-step-id: step-2 -->",
     "- [ ] Send note <!-- taskchute-step-id: step-3 -->",
     "<!-- taskchute-recipe:checklist:end -->",
+    "",
+    "<!-- taskchute-recipe:quality-checklist:start -->",
+    "## 品質基準チェックリスト",
+    "",
+    "<!-- taskchute-recipe:quality-checklist:end -->",
+    "",
+    "<!-- taskchute-recipe:constraints:start -->",
+    "## 制約・ルール",
+    "",
+    "<!-- taskchute-recipe:constraints:end -->",
     "",
   ].join("\n")
 }
@@ -115,11 +140,14 @@ async function daysToMidMonth(page: Page): Promise<number> {
 }
 
 test.describe("Keep a timer, checks, order and time slot with the note they belong to", () => {
+  test.use({ seedVault: STARTUP_ID_SENTINEL_SEED })
+
   for (const where of ["inside Obsidian", "outside Obsidian"] as const) {
     test(`replacing a timed note ${where} shows the timer and the new note as separate rows and logs only the timed task`, async ({
       obsidian,
     }, testInfo) => {
       const { page, vaultDir } = obsidian
+      await waitForStartupTaskIdsToFinish(page, vaultDir)
       const today = await todayKey(page)
       const taskPath = `${TASK_FOLDER}/Shared call.md`
       const fullPath = path.join(vaultDir, taskPath)
@@ -239,6 +267,7 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
     obsidian,
   }, testInfo) => {
     test.setTimeout(180_000)
+    await waitForStartupTaskIdsToFinish(obsidian.page, obsidian.vaultDir)
     const clock = new NoonClock()
     await clock.set(obsidian.page)
     await configurePlugin(obsidian.page, { recipes: true })
@@ -346,9 +375,11 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
     await expect(obsidian.page.locator(".taskchute-view-root")).toHaveCount(0)
 
     await obsidian.reopen()
+    stripChromiumBlockedBeforeUnloadError(obsidian.errors)
     await clock.set(obsidian.page)
     await openTaskChute(obsidian.page)
     await obsidian.page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:show-today-tasks`)
+    await waitForTaskListSettled(obsidian.page)
 
     await expect.poll(() => rowState(taskRow(obsidian.page, beta)), { timeout: 20_000 }).toBe("running")
     expect(await readRecipeStepsInPopover(obsidian.page, beta)).toEqual([
@@ -358,27 +389,40 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
     ])
 
     // Put Beta back to idle so all three rows share the same state in 12:00-16:00 and reveal their manual order.
+    await waitForTaskListSettled(obsidian.page)
     await resetTaskViaMenu(obsidian.page, beta)
     await expect.poll(() => rowState(taskRow(obsidian.page, beta))).toBe("idle")
     await expect.poll(() => orderedTaskPathsInSlot(obsidian.page, slot)).toEqual([gamma, beta, alpha])
 
-    const savedDay = (await readMonthlyState(obsidian.vaultDir, today))?.days[today]
-    expect(
-      Object.values(savedDay?.recipeProgress ?? {}).some(
-        (p) =>
-          p.checkedStepIds.includes("step-1") &&
-          p.checkedStepIds.includes("step-3") &&
-          p.stepOrder?.[0] === "step-2",
-      ),
-    ).toBe(true)
-    const savedOrders = savedDay?.orders ?? {}
-    const betaIdsAfterReopen = extractNoteTaskIds(fs.readFileSync(betaDisk, "utf8"))
-    const betaOrderKey =
-      betaIdsAfterReopen[0] && `${betaIdsAfterReopen[0]}::${slot}` in savedOrders
-        ? `${betaIdsAfterReopen[0]}::${slot}`
-        : `${beta}::${slot}`
-    expect(savedOrders[`tc-gamma::${slot}`]).toBeLessThan(savedOrders[betaOrderKey])
-    expect(savedOrders[betaOrderKey]).toBeLessThan(savedOrders[`tc-alpha::${slot}`])
+    await expect
+      .poll(async () => {
+        const savedDay = (await readMonthlyState(obsidian.vaultDir, today))?.days[today]
+        const hasChecksAndStepOrder = Object.values(savedDay?.recipeProgress ?? {}).some(
+          (p) =>
+            p.checkedStepIds.includes("step-1") &&
+            p.checkedStepIds.includes("step-3") &&
+            p.stepOrder?.[0] === "step-2",
+        )
+        const savedOrders = savedDay?.orders ?? {}
+        const betaIdsAfterReopen = extractNoteTaskIds(fs.readFileSync(betaDisk, "utf8"))
+        const betaOrderKey =
+          betaIdsAfterReopen[0] && `${betaIdsAfterReopen[0]}::${slot}` in savedOrders
+            ? `${betaIdsAfterReopen[0]}::${slot}`
+            : `${beta}::${slot}`
+        const gOrder = savedOrders[`tc-gamma::${slot}`]
+        const bOrder = savedOrders[betaOrderKey]
+        const aOrder = savedOrders[`tc-alpha::${slot}`]
+        return {
+          hasChecksAndStepOrder,
+          orderedOnDisk:
+            typeof gOrder === "number" &&
+            typeof bOrder === "number" &&
+            typeof aOrder === "number" &&
+            gOrder < bOrder &&
+            bOrder < aOrder,
+        }
+      })
+      .toEqual({ hasChecksAndStepOrder: true, orderedOnDisk: true })
   })
 
   for (const round of [1, 2, 3] as const) {
@@ -386,6 +430,7 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
       obsidian,
     }, testInfo) => {
       const { page, vaultDir } = obsidian
+      await waitForStartupTaskIdsToFinish(page, vaultDir)
       const clock = new NoonClock()
       await clock.set(page)
       await configurePlugin(page, { recipes: true, dayComments: true })
@@ -455,7 +500,7 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
       await page.keyboard.press("Escape")
 
       await expect.poll(() => rowState(taskRow(page, work))).toBe("running")
-      await expect.poll(() => taskRow(page, other).getAttribute("data-slot"), { timeout: 15_000 }).toBe("16:00-0:00")
+      await expect(taskRow(page, other)).toHaveAttribute("data-slot", "16:00-0:00", { timeout: 15_000 })
 
       await checkTaskId(testInfo, `op6 (run ${round}): note gets taskId and keeps migrated day state`, async () => {
         await expect.poll(() => extractNoteTaskIds(fs.readFileSync(workDisk, "utf8")).length).toBe(1)
@@ -469,6 +514,7 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
       })
 
       // Screen checks: external comment, local recipe check, and local manual order.
+      await waitForTaskListSettled(page)
       await page.locator(".taskchute-day-comments-button").click()
       await expect(
         page.locator(".taskchute-day-comments-window .taskchute-comment-text"),
@@ -480,22 +526,36 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
         { text: "Check links", checked: false },
         { text: "Send note", checked: false },
       ])
+      await waitForTaskListSettled(page)
       await resetTaskViaMenu(page, work)
       await expect.poll(() => rowState(taskRow(page, work))).toBe("idle")
       await expect.poll(() => orderedTaskPathsInSlot(page, slot)).toEqual([third, work])
 
       // Disk checks: external slot, external comment, local checks and local orders all remain.
-      const finalDay = (await readMonthlyState(vaultDir, today))?.days[today]
-      expect(finalDay?.slotOverrides?.["tc-other"]).toBe("16:00-0:00")
-      expect(finalDay?.comments?.map((c) => c.text)).toEqual([externalComment])
-      expect(
-        Object.values(finalDay?.recipeProgress ?? {}).some((p) => p.checkedStepIds.includes("step-1")),
-      ).toBe(true)
-      const finalOrders = finalDay?.orders ?? {}
-      const workIds = extractNoteTaskIds(fs.readFileSync(workDisk, "utf8"))
-      const workOrderKey =
-        workIds[0] && `${workIds[0]}::${slot}` in finalOrders ? `${workIds[0]}::${slot}` : `${work}::${slot}`
-      expect(finalOrders[`tc-third::${slot}`]).toBeLessThan(finalOrders[workOrderKey])
+      await expect
+        .poll(async () => {
+          const finalDay = (await readMonthlyState(vaultDir, today))?.days[today]
+          const finalOrders = finalDay?.orders ?? {}
+          const workIds = extractNoteTaskIds(fs.readFileSync(workDisk, "utf8"))
+          const workOrderKey =
+            workIds[0] && `${workIds[0]}::${slot}` in finalOrders ? `${workIds[0]}::${slot}` : `${work}::${slot}`
+          const tOrder = finalOrders[`tc-third::${slot}`]
+          const wOrder = finalOrders[workOrderKey]
+          return {
+            otherSlot: finalDay?.slotOverrides?.["tc-other"],
+            comments: finalDay?.comments?.map((c) => c.text),
+            hasRecipeCheck: Object.values(finalDay?.recipeProgress ?? {}).some((p) =>
+              p.checkedStepIds.includes("step-1"),
+            ),
+            orderedOnDisk: typeof tOrder === "number" && typeof wOrder === "number" && tOrder < wOrder,
+          }
+        })
+        .toEqual({
+          otherSlot: "16:00-0:00",
+          comments: [externalComment],
+          hasRecipeCheck: true,
+          orderedOnDisk: true,
+        })
     })
   }
 
@@ -504,6 +564,7 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
       obsidian,
     }, testInfo) => {
       const { page, vaultDir } = obsidian
+      await waitForStartupTaskIdsToFinish(page, vaultDir)
       const clock = new NoonClock()
       const baseOffset = await daysToMidMonth(page)
       // Set clock to 01:00 AM (0:00-8:00, currentIndex === 0) on both days so none of
@@ -529,30 +590,30 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
         .poll(async () => (await readMonthlyState(vaultDir, previousDay))?.days[previousDay]?.slotOverrides?.[sharedPath])
         .toBe("16:00-0:00")
 
-      // Move to the next day (16th at 01:00 AM) and replace the note with another ID-less note of the same name.
+      // Move to the next day (16th at 01:00 AM) and switch the open TaskChute list to
+      // `currentDay` FIRST (so `currentDay` renders empty and settled), then delete and
+      // recreate the notes so `TaskNoteWatcher`'s own 500ms settle reload is the ONLY
+      // redraw that brings the new rows onto the screen (no overlapping second reload mid-drag).
       await clock.set(page, { days: baseOffset + 1, minutes: -11 * 60 })
       const currentDay = await todayKey(page)
-      await page.evaluate(
-        async ([target, nextDay, other]) => {
-          const vault = window.app.vault as unknown as {
-            getAbstractFileByPath(p: string): unknown
-            delete(file: unknown): Promise<void>
-            create(p: string, data: string): Promise<void>
-          }
-          await vault.delete(vault.getAbstractFileByPath(target))
-          await vault.create(
-            target,
-            `---\ntags:\n  - task\ntarget_date: "${nextDay}"\n---\n\n# Second occupant\n`,
-          )
-          await vault.create(
-            other,
-            `---\ntags:\n  - task\ntaskId: "tc-other"\ntarget_date: "${nextDay}"\n---\n`,
-          )
-        },
-        [sharedPath, currentDay, otherPath] as const,
-      )
       await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:show-today-tasks`)
+      await expect(page.locator(`.taskchute-view-root .task-item[data-task-path="${sharedPath}"]`)).toHaveCount(0)
+      await waitForTaskListSettled(page)
+
+      await page.evaluate((target) => {
+        const vault = window.app.vault as unknown as {
+          getAbstractFileByPath(p: string): unknown
+          delete(file: unknown): Promise<void>
+        }
+        return vault.delete(vault.getAbstractFileByPath(target))
+      }, sharedPath)
+      await createNotes(page, {
+        [sharedPath]: `---\ntags:\n  - task\ntarget_date: "${currentDay}"\n---\n\n# Second occupant\n`,
+        [otherPath]: `---\ntags:\n  - task\ntaskId: "tc-other"\ntarget_date: "${currentDay}"\n---\n`,
+      })
       await expect(taskRow(page, sharedPath)).toBeVisible()
+      await expect(taskRow(page, otherPath)).toBeVisible()
+      await waitForTaskListSettled(page)
       expect(extractNoteTaskIds(fs.readFileSync(path.join(vaultDir, sharedPath), "utf8"))).toEqual([])
 
       // Move the replacement ID-less note to 8:00-12:00.
@@ -625,10 +686,8 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
 
       // Screen & file assertions: renamed row appears in the external 12:00-16:00 slot,
       // and the other row's change + comment + previous day's slot remain intact.
-      await expect
-        .poll(() => taskRow(page, renamedPath).getAttribute("data-slot"), { timeout: 15_000 })
-        .toBe("12:00-16:00")
-      await expect.poll(() => taskRow(page, otherPath).getAttribute("data-slot")).toBe("16:00-0:00")
+      await expect(taskRow(page, renamedPath)).toHaveAttribute("data-slot", "12:00-16:00", { timeout: 15_000 })
+      await expect(taskRow(page, otherPath)).toHaveAttribute("data-slot", "16:00-0:00", { timeout: 15_000 })
 
       await expect
         .poll(async () => {
@@ -654,6 +713,7 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
     obsidian,
   }, testInfo) => {
     const { page, vaultDir } = obsidian
+    await waitForStartupTaskIdsToFinish(page, vaultDir)
     const clock = new NoonClock()
     const baseOffset = await daysToMidMonth(page)
     await clock.set(page, { days: baseOffset, minutes: -11 * 60 })
@@ -673,23 +733,23 @@ test.describe("Keep a timer, checks, order and time slot with the note they belo
 
     await clock.set(page, { days: baseOffset + 1, minutes: -11 * 60 })
     const currentDay = await todayKey(page)
-    await page.evaluate(
-      async ([target, nextDay]) => {
-        const vault = window.app.vault as unknown as {
-          getAbstractFileByPath(p: string): unknown
-          delete(file: unknown): Promise<void>
-          create(p: string, data: string): Promise<void>
-        }
-        await vault.delete(vault.getAbstractFileByPath(target))
-        await vault.create(
-          target,
-          `---\ntags:\n  - task\ntarget_date: "${nextDay}"\n---\n\n# Second occupant\n`,
-        )
-      },
-      [upperPath, currentDay] as const,
-    )
     await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:show-today-tasks`)
+    await expect(page.locator(`.taskchute-view-root .task-item[data-task-path="${upperPath}"]`)).toHaveCount(0)
+    await waitForTaskListSettled(page)
+
+    await page.evaluate((target) => {
+      const vault = window.app.vault as unknown as {
+        getAbstractFileByPath(p: string): unknown
+        delete(file: unknown): Promise<void>
+      }
+      return vault.delete(vault.getAbstractFileByPath(target))
+    }, upperPath)
+    await createNotes(page, {
+      [upperPath]: `---\ntags:\n  - task\ntarget_date: "${currentDay}"\n---\n\n# Second occupant\n`,
+    })
     await expect(taskRow(page, upperPath)).toBeVisible()
+    await waitForTaskListSettled(page)
+    expect(extractNoteTaskIds(fs.readFileSync(path.join(vaultDir, upperPath), "utf8"))).toEqual([])
 
     await dragRowToSlotHeader(page, taskRow(page, upperPath), "8:00-12:00")
     await expect

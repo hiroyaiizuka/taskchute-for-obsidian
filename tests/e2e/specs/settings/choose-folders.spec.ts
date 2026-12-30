@@ -9,6 +9,9 @@ import { readJsonFile } from "../../helpers/readJsonFile"
 // older version made keeps its singular ones, and nothing is moved.
 
 type PluginWindow = {
+  vault: {
+    getAbstractFileByPath(p: string): unknown
+  }
   plugins: {
     plugins: Record<
       string,
@@ -18,6 +21,7 @@ type PluginWindow = {
           getLogDataPath(): string
           getReviewDataPath(): string
           getProjectFolderPath(): string | null
+          hasConflictingFolders?(kind: "task" | "log" | "review" | "project" | "goal"): boolean
           peekGroupFolderPath?(kind: "task" | "log" | "review" | "project" | "goal"): string | null
           flushRememberedFolderNames?(): Promise<void>
         }
@@ -29,6 +33,18 @@ type PluginWindow = {
 async function folders(page: Page): Promise<{ task: string; log: string; review: string; project: string | null }> {
   await page.waitForFunction((id) => !!(window.app as unknown as PluginWindow).plugins.plugins[id]?.pathManager, PLUGIN_ID)
   await page.waitForFunction(() => window.app.workspace.layoutReady)
+  // #554 throws AmbiguousFolderError until startup folder verification settles; wait for it before querying.
+  await page.waitForFunction((id) => {
+    const app = window.app as unknown as PluginWindow
+    const pm = app.plugins.plugins[id]?.pathManager
+    if (!pm) return false
+    if (!pm.peekGroupFolderPath) return true
+    for (const kind of ["task", "log", "review"] as const) {
+      const settled = pm.peekGroupFolderPath(kind)
+      if (!settled || !app.vault.getAbstractFileByPath(settled)) return false
+    }
+    return pm.peekGroupFolderPath("project") !== null
+  }, PLUGIN_ID)
   return page.evaluate((id) => {
     const pm = (window.app as unknown as PluginWindow).plugins.plugins[id].pathManager!
     return {
