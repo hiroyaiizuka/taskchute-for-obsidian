@@ -67,7 +67,7 @@ async function expectOneRun({ page, vaultDir }: ObsidianSession, agent: FakeAgen
 }
 
 test.describe("Leave a chat whose AI does not finish starting", () => {
-  test("after Stop and Continue, the first message is answered once and the other one waits until it is sent", async ({ obsidian, home }) => {
+  test("after Stop and Continue, both messages wait, and each is answered once when it is sent", async ({ obsidian, home }) => {
     const { page } = obsidian
     const agent = await startStuck(obsidian, home!)
     await say(page, "Keep it short.")
@@ -75,11 +75,15 @@ test.describe("Leave a chat whose AI does not finish starting", () => {
     await stop(page).click()
     await expect(page.locator(".ai-chat__card")).toContainText("It stopped on the way")
     await expect(page.locator(".ai-chat__card")).not.toContainText("The connection was lost")
-    await expect(labels(page)).toHaveText("Not sent")
+    await expect(waiting(page)).toHaveText(["Draft it.", "Keep it short."])
+    await expect(labels(page)).toHaveText(["Not sent", "Not sent"])
     await expect.poll(() => working(agent)).toBe(0)
 
     heal(home!)
     await page.locator(".ai-chat__card").getByRole("button", { name: "Continue" }).click()
+    await expect(sendNow(page)).toHaveCount(2, { timeout: 20_000 })
+    expect(agent.messages()).toEqual([])
+    await sendNow(page).first().click()
     await expect(answer(page, "First answer.")).toBeVisible({ timeout: 20_000 })
     await expect(sendNow(page)).toBeVisible()
     await expect(waiting(page)).toHaveText("Keep it short.")

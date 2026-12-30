@@ -647,9 +647,9 @@ export class ChatConversation {
     this.signInHold = undefined
     if (isHeld && draft === this.continuation) return
     const entry = this.entry(draft)
-    // Keep the task's own request in history and deliveries, outside the user's waiting messages.
-    if (this.turn.stopped && entry && this.isTaskPrompt(entry.view.message)) {
-      if (hold?.draft === draft && hold.delivery) this.addError(deliveryWarning())
+    // What may have reached the AI of the task's own request is told in the chat, outside the user's waiting messages.
+    if (this.turn.stopped && entry && this.isTaskPrompt(entry.view.message) && hold?.draft === draft && hold.delivery) {
+      this.addError(deliveryWarning())
       return
     }
     const id = this.nextDraftId++
@@ -678,7 +678,13 @@ export class ChatConversation {
 
   /** What the user wrote and the agent never got, and so does not know of when the chat is gone on with. */
   get undelivered(): ChatDraft | undefined {
-    return joinDrafts([this.unreceived, ...this.queue_.filter(draft => !draft.deliveryWarning)])
+    return joinDrafts([this.unreceived, ...this.queue_.filter(draft => !draft.deliveryWarning && !this.isOwnRequest(draft))])
+  }
+
+  /** The task's own request waits only to be chosen here: a task that starts again asks it by itself. */
+  isOwnRequest(draft: ChatDraft): boolean {
+    const entry = this.entry(draft)
+    return !!entry && this.isTaskPrompt(entry.view.message)
   }
 
   private get unreceived(): ChatDraft | undefined {
@@ -688,7 +694,7 @@ export class ChatConversation {
 
   /** It is given once. */
   takeUndelivered(keepQueue = false): ChatDraft | undefined {
-    const undelivered = keepQueue ? this.unreceived : joinDrafts([this.unreceived, ...this.queue_])
+    const undelivered = keepQueue ? this.unreceived : joinDrafts([this.unreceived, ...this.queue_.filter(draft => !this.isOwnRequest(draft))])
     this.left = undefined
     this.unsent = null
     if (!keepQueue) this.queue_ = []
@@ -706,6 +712,8 @@ export class ChatConversation {
   /** Takes over what waits in the conversation that this one goes on from. */
   takeQueue(from: ChatConversation): void {
     if (from === this || from.queue_.length === 0) return
+    // A task that starts again asks by itself what was stopped before its AI got it.
+    if (this.taskPrompt && from.turn.stopped) from.queue_ = from.queue_.filter(draft => !from.isOwnRequest(draft))
     const sameSession = this.sessionId_ !== undefined && from.sessionId === this.sessionId_ && from.host === this.host
     // One that its AI never named has no other owner.
     const isUnnamed = from.sessionId === undefined && from.host === this.host

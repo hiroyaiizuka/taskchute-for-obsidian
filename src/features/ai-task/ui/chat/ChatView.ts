@@ -2684,8 +2684,10 @@ export class ChatView extends ItemView {
       else new Notice(t('aiChat.unsent.notSavedHere', 'Not saved. Return to the original tab.'))
       return
     }
+    // The task's own request is in its note: what is kept of the chat is what the person wrote.
+    const theirs = original?.queue.filter(row => !original.isOwnRequest?.(row)) ?? []
     if (tab && !this.onlyBot && record && original && !tab.origin?.bot && isAtWork &&
-        ((tab.initialQueue?.task === record && !record.sessionId && !original.sessionId) || writing?.text || writing?.attachments.length || original.queue.length || original.undelivered ||
+        ((tab.initialQueue?.task === record && !record.sessionId && !original.sessionId) || writing?.text || writing?.attachments.length || theirs.length || original.undelivered ||
           original.phase.kind === 'working' || original.phase.kind === 'signIn')) {
       if (last !== record || manager !== this.manager || this.host.manager() !== manager || conversation !== original ||
         closedHere.has(record) || !this.paneTabs.includes(tab) || tab.runId !== record.id || tab.record !== record) return
@@ -2693,7 +2695,7 @@ export class ChatView extends ItemView {
       const owner: Owner = { runId: record.id, tabId: tab.id, surface: 'right', host: tab.host,
         project, taskPath: record.taskPath || undefined, taskId, sessionId }
       const port = this.closePort()
-      const waiting = original.queue
+      const waiting = theirs
       const images = !!draft?.attachments.length || waiting.some(row => row.attachments.length) ||
         original.deliveries.some(row => row.images > 0 && row.evidence !== 'received')
       const automatic = original['automatic'] && bound(original, original['automatic'])
