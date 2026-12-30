@@ -307,6 +307,10 @@ if (next === src || !next.includes('return ["--use-mock-keychain"]')) {
 fs.writeFileSync(target, next);
 NODE
 
+  if [ -n "${TC_GROUP:-}" ]; then
+    node "$root/.github/tc554/stage.cjs" "$(to_native_path "$dest_dir")"
+  fi
+
   # Guarantee product files are 100% untouched from `target_sha`, then remove temp index.
   GIT_INDEX_FILE="$index_native" git -c core.autocrlf=false -c core.filemode=false --git-dir="$git_dir_mixed" --work-tree="$dest_mixed" diff --quiet --exit-code "$target_sha" -- \
     src main.ts styles.css manifest.json package.json package-lock.json esbuild.config.mjs tsconfig.json
@@ -388,6 +392,10 @@ run_suite() {
 
   echo "suite=$label expected=$expected_tests mode=$check_mode pwExit=$pw_exit" | tee -a "$evidence/result.txt"
 
+  if [ -n "${TC_GROUP:-}" ]; then
+    node "$root/.github/tc554/judge.cjs" "$(to_native_path "$json_report")" "$expected_tests" "$pw_exit" "$check_mode"
+    return
+  fi
   if [ "$check_mode" = "defer" ]; then
     return 0
   fi
@@ -426,6 +434,32 @@ CROSS_OS_SPECS=(
   "specs/settings/choose-folders.spec.ts"
   "specs/settings/choose-between-two-folders.spec.ts"
 )
+
+if [ -n "${TC_GROUP:-}" ]; then
+  mkdir -p "$root/checked"
+  export TC_REPORT="$(to_native_path "$root/checked")"
+  target="$PRODUCT_SHA"
+  if [ "$TC_GROUP" = control ]; then
+    target="0f080324a9488ae0783b79dc82ebf66e782fcb7b"
+  fi
+  prepare_and_build "target" "$target" "$work_home/target"
+  cp "$evidence/versions.txt" "$root/checked/versions.txt"
+  verify() {
+    run_suite "$1" "$work_home/target" "$target" "$2" "$3" "$4" "0" "${@:5}"
+  }
+  case "$TC_GROUP" in
+    existing-linux) verify existing 49 12 strict "${LINUX_FULL_SPECS[@]}" ;;
+    existing-macos) verify existing 12 4 strict "${CROSS_OS_SPECS[@]}" ;;
+    existing-windows)
+      verify startup 6 1 strict specs/app/load-plugin.spec.ts
+      verify existing 12 4 strict "${CROSS_OS_SPECS[@]}" ;;
+    comments-linux) verify comments 5 2 strict specs/tc554 ;;
+    comments-macos|comments-windows) verify comments 1 1 strict specs/tc554 --grep 'C1 ' ;;
+    control) verify control 4 2 control specs/tc554 --grep 'C[1345] ' ;;
+    *) exit 1 ;;
+  esac
+  exit 0
+fi
 
 case "$JOB_KIND" in
   linux)

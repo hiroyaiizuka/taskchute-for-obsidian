@@ -1,0 +1,121 @@
+name: TC554 real-Obsidian final checks
+
+on:
+  push:
+    branches:
+      - verify/tc554-final-checks
+
+permissions:
+  contents: read
+
+# Single source of truth for the product commit under verification.
+env:
+  PRODUCT_SHA: 0f080324a9488ae0783b79dc82ebf66e782fcb7b
+
+jobs:
+  checks:
+    name: ${{ matrix.group }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { group: existing-linux, os: ubuntu-24.04 }
+          - { group: existing-macos, os: macos-15-intel }
+          - { group: existing-windows, os: windows-latest }
+          - { group: comments-linux, os: ubuntu-24.04 }
+          - { group: comments-macos, os: macos-15-intel }
+          - { group: comments-windows, os: windows-latest }
+          - { group: control, os: ubuntu-24.04 }
+    env:
+      TC_GROUP: ${{ matrix.group }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Isolated Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 update -qq >/dev/null
+          sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 install -y -qq \
+            xvfb xauth fonts-noto-cjk tesseract-ocr libnss3 libnspr4 libasound2t64 >/dev/null
+          home="$(mktemp -d)"
+          env -i \
+            PATH="$PATH" \
+            HOME="$home" \
+            USERPROFILE="$home" \
+            LANG=C.UTF-8 \
+            SHELL=/bin/bash \
+            CI=true \
+            PRODUCT_SHA="$PRODUCT_SHA" \
+            JOB_KIND=linux TC_GROUP="$TC_GROUP" \
+            nice -n 15 bash .github/tc554-device-checks.sh
+      - name: Isolated macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          home="$(mktemp -d)"
+          env -i \
+            PATH="$PATH" \
+            HOME="$home" \
+            USERPROFILE="$home" \
+            LANG=en_US.UTF-8 \
+            SHELL=/bin/bash \
+            CI=true \
+            PRODUCT_SHA="$PRODUCT_SHA" \
+            JOB_KIND=macos TC_GROUP="$TC_GROUP" \
+            nice -n 15 bash .github/tc554-device-checks.sh
+      - name: Isolated Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /c/t
+          home_posix="$(mktemp -d /c/t/tc554.XXXXXX 2>/dev/null || mktemp -d)"
+          mkdir -p "$home_posix/AppData/Roaming" "$home_posix/AppData/Local" "$home_posix/Temp"
+          home_win="$(cygpath -w "$home_posix")"
+          pf86="$(printenv 'ProgramFiles(x86)' 2>/dev/null || printf 'C:\\Program Files (x86)')"
+          env -i \
+            PATH="$PATH" \
+            HOME="$home_win" \
+            USERPROFILE="$home_win" \
+            APPDATA="${home_win}\\AppData\\Roaming" \
+            LOCALAPPDATA="${home_win}\\AppData\\Local" \
+            TEMP="${home_win}\\Temp" \
+            TMP="${home_win}\\Temp" \
+            SystemRoot="${SystemRoot:-C:\\Windows}" \
+            WINDIR="${WINDIR:-C:\\Windows}" \
+            SystemDrive="${SystemDrive:-C:}" \
+            COMSPEC="${COMSPEC:-C:\\Windows\\System32\\cmd.exe}" \
+            PATHEXT="${PATHEXT:-.COM;.EXE;.BAT;.CMD;.VBS;.JS;.WS;.MSC}" \
+            OS="${OS:-Windows_NT}" \
+            PROCESSOR_ARCHITECTURE="${PROCESSOR_ARCHITECTURE:-AMD64}" \
+            NUMBER_OF_PROCESSORS="${NUMBER_OF_PROCESSORS:-4}" \
+            ProgramFiles="${ProgramFiles:-C:\\Program Files}" \
+            "ProgramFiles(x86)=$pf86" \
+            CommonProgramFiles="${CommonProgramFiles:-C:\\Program Files\\Common Files}" \
+            ProgramData="${ProgramData:-C:\\ProgramData}" \
+            CI=true \
+            PRODUCT_SHA="$PRODUCT_SHA" \
+            JOB_KIND=windows TC_GROUP="$TC_GROUP" \
+            bash .github/tc554-device-checks.sh
+      - name: Reject sensitive evidence before upload
+        id: guard
+        if: always()
+        run: node .github/tc554/guard.cjs checked
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.guard.outcome == 'success'
+        with:
+          name: tc554-${{ matrix.group }}
+          path: checked/
+          if-no-files-found: error
+          retention-days: 7

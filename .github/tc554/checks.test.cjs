@@ -1,0 +1,37 @@
+const test = require("node:test")
+const assert = require("node:assert/strict")
+const {judge} = require("./judge.cjs")
+const {safe} = require("./guard.cjs")
+function sample(title, control = false) {
+  const r = {status: control ? "failed" : "passed", errors: control ? [{message:"Error: TC554_REGRESSION_C4 stale"}] : []}
+  const s = {id:"a", title, ok: !control, tests:[{expectedStatus:"passed",results:[r]}]}
+  const report = {suites:[{specs:[s]}], errors:[]}
+  const end = {id:"a", event:"finished", errors:0, expected:0}
+  const events = [{id:"a",event:control ? "regression" : "operations", tag:"C4", ok:!control},end]
+  return {r, end, events, check: () => judge(report,events,1,+control,control)}
+}
+test("a popup error fails an otherwise passing operation", () => {
+  const x = sample("C1 day")
+  assert.ok(x.check())
+  x.events.push({id:"a", event:"error", role:"popup"})
+  assert.ok(!x.check())
+})
+test("only the marked regression proves a control", () => {
+  const x = sample("C4 modal", true)
+  assert.ok(x.check())
+  x.r.errors[0].message = "Timeout"
+  assert.ok(!x.check())
+})
+test("C3 requires exactly one injected error", () => {
+  const x = sample("C3 save")
+  assert.ok(!x.check())
+  x.events.push({id:"a", event:"error", injected:true})
+  x.end.errors = x.end.expected = 1
+  assert.ok(x.check())
+  x.events.push({id:"a", event:"error", injected:true})
+  assert.ok(!x.check())
+})
+test("reject identifying text", () => {
+  for (const value of ["/Users/example", "C:\\Users\\example", "a@example.test", "ghp_012345678901234", "Bearer value"]) assert.equal(safe(value), false)
+  assert.ok(safe("Finish the outline before lunch"))
+})
