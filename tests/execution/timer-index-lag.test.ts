@@ -10,7 +10,7 @@ import { AiRequestHandler } from '@/features/ai-task/uri/AiRequestHandler'
 import { createAiRequestHost } from '@/features/ai-task/uri/aiRequestHost'
 import { changeTaskTimer } from '@/features/core/services/changeTaskTimer'
 import { isDetachedTimer, type RunningTaskRecord } from '@/features/core/services/RunningTasksService'
-import type { TaskChuteView } from '@/features/core/views/TaskChuteView'
+import { TaskChuteView } from '@/features/core/views/TaskChuteView'
 import { stopTaskOfRun, type SessionTaskEndPlugin } from '@/features/goal/sessionTaskEnd'
 import { readTaskCards } from '@/features/project/board/readTaskCards'
 import { createRecipeProgressKeyForInstance } from '@/features/recipe/services/RecipeService'
@@ -211,6 +211,45 @@ test('a legacy timer stays visible on the AI board without taking control of the
   expect(b.timers()).toEqual([current])
   expect(matchesAiTaskBoardView(b.running(first), 'ai')).toBe(true)
   expect(matchesAiTaskBoardView(old, 'ai')).toBe(true)
+})
+
+test.each(['disable', 'close'])('a boundary move interrupted by %s is saved on the next open', async action => {
+  const b = await board({ before: app => app.vault.put(PATH, noteText('tc-A', 'scheduled_time: "07:00"')) })
+  const file = 'TaskChute/Log/2026-12-state.json'
+  const view = await b.app.openView()
+  const errors = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+  const save = jest.spyOn(view, 'saveTaskOrders')
+  const before = b.text(file)
+  const restore = view.restoreRunningTaskState.bind(view)
+  jest.spyOn(view, 'restoreRunningTaskState').mockImplementationOnce(async () => {
+    await restore()
+    if (action === 'disable') b.pm.dispose()
+    else await TaskChuteView.prototype.onClose.call(view)
+  })
+  await view.reloadTasksAndRestore({ runBoundaryCheck: true })
+  const after = b.text(file)
+  const interrupted = b.app.row(PATH, view).slotKey
+  const scheduled = view.boundaryCheckTimeout
+
+  if (action === 'disable') {
+    await TaskChuteView.prototype.onClose.call(view)
+    const services = await initializeServices(b.app.plugin as Parameters<typeof initializeServices>[0])
+    Object.assign(b.app.plugin, services)
+    opened.push({ app: b.app, dispose: () => services.pathManager.dispose() })
+    await ensureRequiredFolders(services.pathManager)
+  }
+  const next = await b.app.openView()
+  await next.reloadTasksAndRestore({ runBoundaryCheck: true })
+  const stored = JSON.parse(b.text(file) ?? '{}').days[b.app.today]
+  expect(stored.slotOverrides['tc-A']).toBe('8:00-12:00')
+  expect(stored.orders).toEqual({ 'tc-A::8:00-12:00': 100 })
+  await b.reload(next)
+  expect(b.app.row(PATH, next).slotKey).toBe('8:00-12:00')
+  expect(errors).not.toHaveBeenCalled()
+  expect(save).not.toHaveBeenCalled()
+  expect(after).toBe(before)
+  expect(interrupted).toBe('0:00-8:00')
+  expect(scheduled).toBeNull()
 })
 
 type Board = Awaited<ReturnType<typeof board>>

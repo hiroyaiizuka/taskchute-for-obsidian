@@ -425,7 +425,10 @@ export class TaskChuteView
     this.taskCreationService = new TaskCreationService(this.plugin)
     this.taskReuseService = new TaskReuseService(this.plugin)
     this.taskLoader = new TaskLoaderService()
-    this.taskReloadCoordinator = new TaskReloadCoordinator(this)
+    this.taskReloadCoordinator = new TaskReloadCoordinator(this, () => {
+      const paths: Partial<PathService> = this.plugin.pathManager
+      return !this.isClosingOrClosed && (paths?.canVerify?.() !== false || !!paths.captureEstablishedRead?.(['log']))
+    })
     this.recipeService = new RecipeService(this.plugin)
     this.recipeRunPopover = new RecipeRunPopover({
       service: this.recipeService,
