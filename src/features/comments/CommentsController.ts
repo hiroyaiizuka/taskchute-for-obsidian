@@ -69,6 +69,8 @@ export interface CommentsControllerHost {
   getRunningInstanceIds: () => string[]
   /** Resolves once the list is not being read again. */
   settled?: () => Promise<void>
+  /** Whether the list is drawn from the notes alone: a running task looks idle until its timer is read. */
+  isBeforeTimers?: () => boolean
   /**
    * Whether the view is narrow (a phone, or a narrow pane): a running task's
    * comments then open in a panel under its row, and are added in a modal.
@@ -483,7 +485,7 @@ export class CommentsController {
    */
   renderPanel(inst: TaskInstance): HTMLElement | null {
     if (this.openInstanceId !== null && this.openInstanceId === inst.instanceId) {
-      if (canCommentWhileRunning(inst)) {
+      if (canCommentWhileRunning(inst) || (inst.state === 'idle' && this.host.isBeforeTimers?.())) {
         const key = inst.instanceId
         const comments = this.host.store.getComments({ instanceId: key, dateKey: this.host.getDateKey() })
         return this.host.isNarrow() ? this.narrowPanel(key, comments) : this.popover(key, comments)

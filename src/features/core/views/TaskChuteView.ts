@@ -333,6 +333,8 @@ export class TaskChuteView
   private pendingReloadAfterBarrier = false
   private pendingFullReloadAfterBarrier = false
   private isClosingOrClosed = false
+  /** The rows were read again, their timers not yet. */
+  private beforeTimers = false
   private retryInitialFolders?: () => Promise<boolean>
   private initialWatch?: { active: () => boolean; needsRender: boolean }
 
@@ -2598,6 +2600,7 @@ export class TaskChuteView
     this.dayStateManager.beginWriteBarrier()
     try {
       await this.ensureDayStateForCurrentDate()
+      this.beforeTimers = true
       await loadTasksRefactored.call(this)
     } finally {
       try {
@@ -3063,6 +3066,7 @@ export class TaskChuteView
       getCommandTargetInstanceId: () => this.getCommentTargetInstanceId(),
       getRunningInstanceIds: () => this.getRunningCommentInstanceIds(),
       settled: () => this.taskReloadCoordinator.settled(),
+      isBeforeTimers: () => this.beforeTimers,
       isDayCommentsEnabled: () => this.plugin.settings.dayCommentsEnabled === true,
       isRowCommentsEnabled: () => this.plugin.settings.rowCommentsEnabled === true,
       editCompletionComment: (inst) => {
@@ -4463,6 +4467,8 @@ export class TaskChuteView
         deletedInstances,
         findTaskByPath: (path) => this.tasks.find((task) => task.path === path),
         generateInstanceId: (task) => this.generateInstanceId(task, dateKey),
+      }).finally(() => {
+        this.beforeTimers = false
       })
 
       // The detached timer or execution can take the base ID during restore.
