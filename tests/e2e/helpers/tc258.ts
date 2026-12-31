@@ -125,6 +125,19 @@ export async function openCopy(page: Page, chat = pane(page), at = 0): Promise<v
   await expect(queued(chat).first()).toBeVisible({ timeout: 20_000 })
 }
 
+/**
+ * Sends `text` from where `show` left it: from the box, or as one of what waits.
+ * Nothing but this is pressed, so it goes out once at most.
+ */
+export async function sendShown(page: Page, text: string, how: string): Promise<void> {
+  const chat = pane(page)
+  if (how === "in the box") return box(chat).press("Enter")
+  const now = inRow(chat, text, "Send now")
+  if (!(await now.isEnabled())) await chat.getByRole("button", { name: "Resume conversation", exact: true }).click()
+  await expect(now).toBeEnabled({ timeout: 30_000 })
+  await now.click()
+}
+
 /** Opens the chat or the copy where `text` waits: in a chat that Obsidian was closed on it is behind the row of that chat. */
 export async function openWaiting(page: Page, text: string): Promise<void> {
   expect(await show(page, text), "where it can be sent").toMatch(/^waits: /)
@@ -203,6 +216,31 @@ export async function timers(vaultDir: string): Promise<[string, string][]> {
 export const running = async (page: Page): Promise<number> =>
   (await aiRuns(page)).filter(({ status }) => status === "running" || status === "starting").length
 
+/** × on a chat of a task that runs, and its timer has ended in the vault. */
+export async function closeForGood(page: Page, vaultDir: string, chat = pane(page)): Promise<void> {
+  await closeChat(page, chat)
+  await expect.poll(() => timers(vaultDir), { timeout: 20_000 }).toEqual([])
+}
+
+/**
+ * Obsidian writes its own settings in place for a moment after it was started. Closed in
+ * the middle of that, it leaves them cut short. Gives what each file was at the first look.
+ */
+export async function settingsAtRest(vaultDir: string): Promise<string[]> {
+  const dir = path.join(vaultDir, ".obsidian")
+  const look = () => fs.readdirSync(dir).filter((name) => name.endsWith(".json")).map((name) => {
+    const file = path.join(dir, name)
+    const text = fs.readFileSync(file, "utf8")
+    let isWhole = true
+    try { JSON.parse(text) } catch { isWhole = false }
+    const age = Date.now() - fs.statSync(file).mtimeMs
+    return { isAtRest: isWhole && age > 1_000, line: `${name}: ${text.length} characters, ${isWhole ? "whole" : "cut short"}, written ${Math.round(age)} ms ago` }
+  })
+  const first = look().map(({ line }) => line)
+  await expect.poll(() => look().filter(({ isAtRest }) => !isAtRest).map(({ line }) => line), { timeout: 20_000 }).toEqual([])
+  return first
+}
+
 /** Obsidian is closed and started again on the same vault and home. */
 export async function reopen(obsidian: ObsidianSession, agent: FakeAgent, how?: { killed?: boolean }): Promise<Page> {
   await obsidian.reopen(how)
@@ -227,6 +265,9 @@ export interface Found {
   how: string
 }
 
+/** What says that a text is still to be sent, and is there in full: in the chat that was cut off, in its box, or among what waits. */
+export const isUnsent = ({ how }: Found): boolean => ["waits: Not sent", "in the box", "in the conversation: Not sent"].includes(how)
+
 /** Where `text` is on the screen, in full, one entry for each time. */
 const look = (chat: Locator, text: string): Promise<string[]> =>
   chat.evaluate((el, wanted) => {
@@ -241,7 +282,12 @@ const look = (chat: Locator, text: string): Promise<string[]> =>
           .map((input) => (input.readOnly ? "kept draft" : "in the box")),
         ...Array.from(area.querySelectorAll(".ai-chat__user-text"))
           .filter((said) => has(said.textContent))
-          .map(() => "in the conversation"),
+          .map((said) => {
+            // One line stands below all that was not sent.
+            let next = said.closest(".ai-chat__item")?.nextElementSibling
+            while (next?.getAttribute("data-kind") === "user") next = next.nextElementSibling
+            return next?.querySelector(".ai-chat__notice.is-info")?.textContent === "Not sent" ? "in the conversation: Not sent" : "in the conversation"
+          }),
       ]
   }, text)
 
@@ -307,8 +353,10 @@ export async function survey(page: Page): Promise<object[]> {
   const rows = chat.locator(".ai-chat__list .ai-chat__row:visible")
   await openList(page, chat)
   seen.push({ rows: await rows.evaluateAll((all) => all.map((row) => [row.textContent, { ...(row as HTMLElement).dataset }])) })
-  for (let at = 0; at < (await rows.count()); at += 1) {
+  const count = await rows.count()
+  for (let at = 0; at < count; at += 1) {
     await openList(page, chat)
+    if (at >= (await rows.count())) break
     await rows.nth(at).locator(".ai-chat__row-self").click()
     await both(`row ${at}`)
   }
@@ -330,8 +378,10 @@ export async function show(page: Page, text: string): Promise<string> {
   }
   const rows = chat.locator(".ai-chat__list .ai-chat__row:visible")
   await openList(page, chat)
-  for (let at = 0; at < (await rows.count()); at += 1) {
+  const count = await rows.count()
+  for (let at = 0; at < count; at += 1) {
     await openList(page, chat)
+    if (at >= (await rows.count())) break
     await rows.nth(at).locator(".ai-chat__row-self").click()
     await page.waitForTimeout(1_500)
     const how = await sendable()

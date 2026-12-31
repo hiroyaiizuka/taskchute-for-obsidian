@@ -7,7 +7,8 @@ import { PLUGIN_ID, enableAiTasks, openTaskChute, rowState, taskRow } from "../.
 import { reply, type FakeAgent } from "../../helpers/fakeAgent"
 import {
   Notes, TASK, TEXTS, answerDialog, box, closeChat, copies, deliveries, dialog, everywhere, inRow, isBefore, makeTask, measured, newChat, nothingGoesOut,
-  onDevice, openCopy, openList, openWaiting, pane, play, queued, reached, readable, reopen, running, say, show, stopTask, strictAgent, survey, timers, waits,
+  isUnsent, onDevice, openCopy, openList, openWaiting, pane, play, queued, reached, readable, reopen, running, say, sendShown, settingsAtRest, show, stopTask, strictAgent,
+  survey, timers, waits,
 } from "../../helpers/tc258"
 
 // Operations 1 to 7, 10, 12, 14 and 15 of the device check, and Continue from
@@ -293,9 +294,22 @@ test("Obsidian is closed while the AI starts, and Continue sends the request onc
   const found = await everywhere(page, second)
   await notes.at(page, "Continue was pressed", { timers: await timers(obsidian.vaultDir), found, ...(found.length ? {} : { seen: await survey(page) }) })
   expect(found, "where it is read in full").not.toEqual([])
-  expect(found.filter(({ how }) => how !== "waits: Not sent"), "said otherwise").toEqual([])
+  await expect(pane(page).locator(".ai-chat__open-tab", { hasText: "Write the page" }), "tabs of the one chat").toHaveCount(1)
+  expect(found.filter((each) => !isUnsent(each)), "said otherwise").toEqual([])
   expect(reached(agent, second)).toEqual([])
-  notes.end({ [REQUEST]: 1, [second]: 0 })
+  const [own] = reached(agent, REQUEST)
+  // It goes out once, to the chat it was written in, from the one place that offers it.
+  const how = await show(page, second)
+  await notes.at(page, "where it can be sent", { how })
+  await sendShown(page, second, how)
+  if (await dialog(page).waitFor({ timeout: 3_000 }).then(() => true, () => false)) await answerDialog(page, "Send")
+  await expect.poll(() => reached(agent, second), { timeout: 30_000 }).toEqual([own])
+  await page.waitForTimeout(3_000)
+  expect(reached(agent, second)).toEqual([own])
+  expect((await everywhere(page, second)).filter(isUnsent), "offered once more").toEqual([])
+  await notes.at(page, "it was sent")
+  expect(reached(agent, REQUEST)).toHaveLength(1)
+  notes.end({ [REQUEST]: 1, [second]: 1 })
 })
 
 test("Obsidian is closed in the middle of a reply, the task is started anew, and its request goes out once while the message waits", async ({ obsidian, home }, testInfo) => {
@@ -337,10 +351,22 @@ test("Obsidian is closed in the middle of a reply, the task is started anew, and
   expect(all, "once for each start").toHaveLength(2)
   expect(all[1]).not.toBe(own)
   expect(reached(agent, second)).toEqual([])
-  await openWaiting(page, second)
-  await expect.poll(async () => (await waits(pane(page))).filter((row) => row.includes(second))).toEqual([`Not sent: ${second}`])
-  await notes.at(page, "the task was started anew, and the copy opened")
-  notes.end({ [REQUEST]: 2, [second]: 0 })
+  const kept = await everywhere(page, second)
+  await notes.at(page, "the task was started anew, and every tab and row was opened", { kept })
+  expect(kept, "where it is read in full").not.toEqual([])
+  expect(kept.filter((each) => !isUnsent(each)), "said otherwise").toEqual([])
+  // It goes out once, to the chat it was written in, from the one place that offers it.
+  const how = await show(page, second)
+  await notes.at(page, "where it can be sent", { how })
+  await sendShown(page, second, how)
+  if (await dialog(page).waitFor({ timeout: 3_000 }).then(() => true, () => false)) await answerDialog(page, "Send")
+  await expect.poll(() => reached(agent, second), { timeout: 30_000 }).toEqual([own])
+  await page.waitForTimeout(3_000)
+  expect(reached(agent, second)).toEqual([own])
+  expect((await everywhere(page, second)).filter(isUnsent), "offered once more").toEqual([])
+  await notes.at(page, "it was sent")
+  expect(reached(agent, REQUEST)).toHaveLength(2)
+  notes.end({ [REQUEST]: 2, [second]: 1 })
 })
 
 test("Continue on the screen of a copy goes on with the chat, and what waits stays", async ({ obsidian, home }, testInfo) => {
@@ -385,9 +411,14 @@ test("Continue in the chat that was cut off goes on with the reply, and what wai
 
   const page = await reopen(obsidian, agent)
   await nothingGoesOut(page, agent, 1)
-  await openWaiting(page, second)
-  await expect.poll(() => waits(pane(page))).toEqual([`Not sent: ${second}`])
-  await notes.at(page, "the chat was opened", { timers: await timers(obsidian.vaultDir) })
+  // How far Obsidian got as it closed decides whether it waits below the chat or stands in it as not sent.
+  const read = await everywhere(page, second)
+  expect(read, "where it is read in full").not.toEqual([])
+  expect(read.filter((each) => !isUnsent(each)), "said otherwise").toEqual([])
+  await openList(page)
+  await pane(page).locator(".ai-chat__list .ai-chat__row[data-run]:visible", { hasText: "Write the page" }).first().locator(".ai-chat__row-self").click()
+  await expect(pane(page).getByRole("button", { name: "Continue", exact: true })).toBeVisible({ timeout: 20_000 })
+  await notes.at(page, "the chat was opened", { read, timers: await timers(obsidian.vaultDir) })
   await pane(page).getByRole("button", { name: "Continue", exact: true }).click()
   await expect.poll(() => deliveries(agent).length, { timeout: 30_000 }).toBe(2)
   await page.waitForTimeout(4_000)
@@ -396,10 +427,21 @@ test("Continue in the chat that was cut off goes on with the reply, and what wai
   await isKept(page, second)
   expect(await timers(obsidian.vaultDir), "the timer").toEqual(before)
   expect(await rowState(taskRow(page, TASK))).toBe("running")
-  await openWaiting(page, second)
-  await expect.poll(async () => (await waits(pane(page))).filter((row) => row.includes(second))).toEqual([`Not sent: ${second}`])
-  await notes.at(page, "Continue was pressed", { timers: await timers(obsidian.vaultDir) })
-  notes.end({ [REQUEST]: 1, [second]: 0 })
+  const found = await everywhere(page, second)
+  await notes.at(page, "Continue was pressed", { found, timers: await timers(obsidian.vaultDir) })
+  expect(found, "where it is read in full").not.toEqual([])
+  expect(found.filter((each) => !isUnsent(each)), "said otherwise").toEqual([])
+  // It goes out once, to the chat it was written in, from the one place that offers it.
+  const how = await show(page, second)
+  await notes.at(page, "where it can be sent", { how })
+  await sendShown(page, second, how)
+  if (await dialog(page).waitFor({ timeout: 3_000 }).then(() => true, () => false)) await answerDialog(page, "Send")
+  await expect.poll(() => reached(agent, second), { timeout: 30_000 }).toEqual([own])
+  await page.waitForTimeout(3_000)
+  expect(reached(agent, second)).toEqual([own])
+  expect((await everywhere(page, second)).filter(isUnsent), "offered once more").toEqual([])
+  await notes.at(page, "it was sent")
+  notes.end({ [REQUEST]: 1, [second]: 1 })
 })
 
 // ---- 12: what an earlier version left ----
@@ -480,11 +522,12 @@ for (const [from, dir] of [["the released 2.2.16", process.env.TC258_RELEASED_DI
       ].map((line) => `${JSON.stringify(line)}\n`).join(""))
 
       update(obsidian.vaultDir)
+      const settings = await settingsAtRest(obsidian.vaultDir)
       const page = await reopen(obsidian, agent)
       await openList(page)
       await expect(pane(page).locator(`.ai-chat__row[data-session="${PAST}"]`)).toContainText("Move house", { timeout: 20_000 })
       await expect(copies(pane(page))).toHaveCount(0)
-      await notes.at(page, "the list after the update", { from: old })
+      await notes.at(page, "the list after the update", { from: old, settings })
       expect(deliveries(agent)).toEqual([])
       // Obsidian's own question as it closes, blocked because nobody clicked in it yet. It comes without the plugin as well.
       const asked = obsidian.errors.findIndex((line) => line.startsWith("[error] Blocked attempt to show a 'beforeunload' confirmation panel for a frame that never had a user gesture since its load."))

@@ -8,8 +8,8 @@ import { startFromAiMenu } from "../../helpers/aiLaunchMenu"
 import { botView, makeBot } from "../../helpers/bots"
 import { reply, writeFakeAgent, type FakeAgent } from "../../helpers/fakeAgent"
 import {
-  Notes, TASK, TEXTS, answerDialog, box, closeChat, copies, deliveries, dialog, inRow, isBefore, makeTask, measured, newChat, nothingGoesOut, onDevice, openCopy,
-  openList, openWaiting, pane, play, queued, reached, readable, reopen, say, show, stopTask, strictAgent, taskIdLines, timers, waits,
+  Notes, TASK, TEXTS, answerDialog, box, closeChat, closeForGood, copies, deliveries, dialog, everywhere, inRow, isBefore, isUnsent, makeTask, measured, newChat, nothingGoesOut, onDevice, openCopy,
+  openList, openWaiting, pane, play, queued, reached, readable, reopen, say, sendShown, show, stopTask, strictAgent, taskIdLines, timers, waits,
 } from "../../helpers/tc258"
 import { createNotes } from "../../helpers/vault"
 
@@ -191,6 +191,7 @@ test("this device cannot be written to when the chat is closed, and what waited 
   await say(pane(old), second)
   await expect(queued(pane(old))).toHaveCount(1)
   await old.evaluate(() => {
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- it is called with its own `this` below
     const real = Storage.prototype.setItem
     Object.assign(window, { tc258Room: () => (Storage.prototype.setItem = real) })
     Storage.prototype.setItem = function (key: string, value: string) {
@@ -264,7 +265,7 @@ test("a message of a copy is sent while the AI of another chat goes on writing",
   const own = await openBusyTask(obsidian, agent)
   await say(pane(obsidian.page), second)
   await expect(queued(pane(obsidian.page))).toHaveCount(1)
-  await closeChat(obsidian.page)
+  await closeForGood(obsidian.page, obsidian.vaultDir)
 
   // It says something five times a second for a minute, so the list is drawn all the while.
   const talks = Array.from({ length: 300 }, (_, at) => [reply(`Line ${at}. `), { waitMs: 200 }]).flat()
@@ -344,17 +345,16 @@ test("something is half-written in the chat when the row of its copy is pressed:
   const agent = strictAgent(home!, { turns: BUSY })
   const half = "A half-written line."
   const notes = new Notes("19-half-written", agent, testInfo, [second, half])
-  await openBusyTask(obsidian, agent)
+  const own = await openBusyTask(obsidian, agent)
   await say(pane(obsidian.page), second)
   await expect(queued(pane(obsidian.page))).toHaveCount(1)
-  await closeChat(obsidian.page)
+  await closeForGood(obsidian.page, obsidian.vaultDir)
 
   const page = await reopen(obsidian, agent)
-  await openCopy(page)
-  await resume(page, second)
-  // The screen of the copy is only read: it is written in the chat itself.
+  // The screen of the copy is only read: it is written in the chat itself, which has a row until it runs again.
   await openList(page)
-  await pane(page).locator(".ai-chat__list .ai-chat__row:visible", { hasText: "Write the page" }).first().locator(".ai-chat__row-self").click()
+  await pane(page).locator(`.ai-chat__list .ai-chat__row[data-session="${own}"]`).locator(".ai-chat__row-self").click()
+  await expect(box(pane(page))).toBeVisible({ timeout: 20_000 })
   await box(pane(page)).fill(half)
   await page.waitForTimeout(1_500)
   await openList(page)
@@ -400,8 +400,13 @@ test("messages wait in the chat with a Bot and in one on the right, and neither 
   await nothingGoesOut(page, agent, 2)
   await openWaiting(page, second)
   await expect.poll(() => unsent(page)).toEqual([`Not sent: ${second}`])
-  expect(await readable(page, other), "the message of the Bot on the right").toEqual([])
-  await notes.at(page, "every row on the right was opened")
+  // The row of the chat with the Bot opens that chat, so what waits in it is there too. It is in no other one, and in no copy.
+  const ofBot = await readable(page, other)
+  expect(ofBot.filter(({ row }) => !row.includes("How are things?")), "the message of the Bot in another chat on the right").toEqual([])
+  expect(ofBot.length, "times it is offered on the right").toBeLessThanOrEqual(1)
+  await openList(page)
+  for (const text of await copies(pane(page)).allTextContents()) expect(text).not.toContain("(other)")
+  await notes.at(page, "every row on the right was opened", { ofBot })
   await page.locator('.taskchute-view-root [data-screen="bots"]').click()
   await expect(botView(page)).toBeVisible()
   await page.waitForTimeout(1_500)
@@ -489,16 +494,17 @@ for (const leave of ["×", "■ of the task", "Obsidian is closed"] as const) {
 
     const page = await reopen(obsidian, agent)
     await nothingGoesOut(page, agent, 1)
-    await openWaiting(page, second)
-    await expect.poll(() => unsent(page)).toEqual([`Not sent: ${second}`])
-    await notes.at(page, "where it waits was opened")
-    if (leave !== "Obsidian is closed") await resume(page, second)
-    await inRow(pane(page), second, "Send now").click()
+    const how = await show(page, second)
+    await notes.at(page, "where it waits was opened", { how })
+    if (how === "in the box") expect(await box(pane(page)).inputValue()).toBe(second)
+    else expect(await unsent(page)).toEqual([`Not sent: ${second}`])
+    await sendShown(page, second, how)
     await expect.poll(() => reached(agent, second), { timeout: 30_000 }).toEqual([own])
     await page.waitForTimeout(3_000)
     expect(reached(agent, second)).toEqual([own])
     expect(cursor.messages(), "what the AI of the note got").toEqual([])
     await expect(measured(page)).toHaveCount(1)
+    expect((await everywhere(page, second)).filter(isUnsent), "offered once more").toEqual([])
     await notes.at(page, "it was sent to the chat it is of")
     notes.end({ [second]: 1 })
   })

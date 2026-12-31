@@ -10,7 +10,7 @@ permissions:
 
 env:
   # The pane on the right with the fixes of both reviews and what is saved before Obsidian ends, with release/3.2.0 (cb923dde).
-  PRODUCT_SHA: 515e2243d9a38ad1b7953dee2a42274ce39b5c0b
+  PRODUCT_SHA: e5c68e2743b1d5ea094f31b6e032b756eda77df6
   # The development version, before the change.
   DEV_SHA: c07cf2f67eb6898f85c85b2d27870525ed412532
   # release/3.2.0 as it is now, without the change.
@@ -26,11 +26,24 @@ jobs:
   device:
     name: ${{ matrix.kind }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        kind: [lost-with-id, lost-without-id]
+        kind:
+          - first-with-id
+          - first-without-id
+          - second-with-id
+          - second-without-id
+          - before-with-id
+          - before-without-id
+          - quit-with-id
+          - quit-without-id
+          - thrice-with-id
+          - thrice-without-id
+          - quick-with-id
+          - quick-without-id
+          - existing
     steps:
       - uses: actions/checkout@v7
         with:

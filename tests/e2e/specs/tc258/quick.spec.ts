@@ -1,0 +1,198 @@
+import fs from "node:fs"
+import path from "node:path"
+import type { Page } from "@playwright/test"
+import { expect, test } from "../../fixtures"
+import type { ObsidianSession } from "../../obsidian/launch"
+import { enableAiTasks, openTaskChute, rowState, taskRow } from "../../helpers/aiTask"
+import { reply, type FakeAgent } from "../../helpers/fakeAgent"
+import {
+  Notes, TASK, TEXTS, box, closeChat, deliveries, dialog, everywhere, inRow, isBefore, isUnsent, makeTask, nothingGoesOut, onDevice, openCopy,
+  openList, pane, play, queued, reached, reopen, say, sendShown, stopTask, strictAgent, timers, waits,
+} from "../../helpers/tc258"
+
+// × on the chat of a task that runs, and Obsidian is closed right behind it. The
+// timer that ended may not be in the vault yet, and then the task still runs
+// after the restart. How long that takes is measured, in both versions, and a
+// person gets the message back by the screen alone.
+
+const { first, second, third } = TEXTS
+const BUSY = [[reply("Working on it."), "until-stopped"], [reply("Noted.")]] as const
+/** From the answer to "Stop and close" to the moment Obsidian is told to close. */
+const DELAYS = [0, 50, 100, 250, 500, 1_000, 2_000]
+
+async function openBusyTask({ page }: ObsidianSession, agent: FakeAgent): Promise<string> {
+  await enableAiTasks(page, agent.cli)
+  await makeTask(page)
+  await openTaskChute(page)
+  await play(page)
+  await expect(box(pane(page))).toBeVisible({ timeout: 20_000 })
+  await say(pane(page), first)
+  await expect(pane(page).locator(".ai-chat__reply", { hasText: "Working on it." })).toBeVisible({ timeout: 30_000 })
+  await say(pane(page), second)
+  await expect(queued(pane(page))).toHaveCount(1)
+  return reached(agent, first)[0]
+}
+
+const timerFile = (vaultDir: string) => path.join(vaultDir, "TaskChute", "Logs", "running-task.json")
+const runsAgain = async (page: Page) => (await rowState(taskRow(page, TASK))) === "running"
+
+for (const delay of DELAYS) {
+  test(`Obsidian is closed ${delay} ms after ×: whether the task still runs after the restart`, async ({ obsidian, home }, testInfo) => {
+    test.setTimeout(180_000)
+    const agent = strictAgent(home!, { turns: BUSY })
+    const notes = new Notes(`40-quick-${delay}-${testInfo.repeatEachIndex}`, agent, testInfo, [second])
+    await openBusyTask(obsidian, agent)
+    const { page: old } = obsidian
+    await closeChat(old, pane(old), false)
+    const yes = dialog(old).getByRole("button", { name: "Stop and close", exact: true })
+    await yes.waitFor()
+    await yes.click()
+    const since = Date.now()
+    await old.waitForTimeout(delay)
+    const atClose = { ms: Date.now() - since, timers: (await timers(obsidian.vaultDir)).length }
+    const page = await reopen(obsidian, agent)
+    await page.waitForTimeout(3_000)
+    const stays = await runsAgain(page)
+    await notes.at(page, "Obsidian was opened again", { quick: { delay, ...atClose, stays, kept: await onDevice(page, second) } })
+    await nothingGoesOut(page, agent, 1)
+    if (!isBefore) await expect.poll(() => onDevice(page, second), "the message on this device").not.toEqual([])
+    if (delay >= 1_000) expect(stays, "a task that was stopped a second before still runs").toBe(false)
+    notes.end({ [first]: 1, [second]: 0 })
+  })
+}
+
+test("how long the timer that ended takes to be in the vault", async ({ obsidian, home }, testInfo) => {
+  test.setTimeout(180_000)
+  const agent = strictAgent(home!, { turns: BUSY })
+  const notes = new Notes(`41-timer-${testInfo.repeatEachIndex}`, agent, testInfo, [second])
+  await openBusyTask(obsidian, agent)
+  const { page } = obsidian
+  await expect.poll(() => timers(obsidian.vaultDir)).toHaveLength(1)
+  await closeChat(page, pane(page), false)
+  const yes = dialog(page).getByRole("button", { name: "Stop and close", exact: true })
+  await yes.waitFor()
+  await yes.click()
+  const since = Date.now()
+  let ms = -1
+  while (Date.now() - since < 20_000) {
+    if (/^\s*\[\s*\]\s*$/.test(fs.readFileSync(timerFile(obsidian.vaultDir), "utf8"))) { ms = Date.now() - since; break }
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  await notes.at(page, "the timer ended", { timerEndedAfterMs: ms })
+  expect(ms, "it ended").toBeGreaterThanOrEqual(0)
+  notes.end({ [first]: 1, [second]: 0 })
+})
+
+test("Obsidian is closed at once after ×, and by the screen alone the message is read and sent once", async ({ obsidian, home }, testInfo) => {
+  test.skip(isBefore, "The version before has no copies.")
+  test.setTimeout(240_000)
+  const agent = strictAgent(home!, { turns: BUSY })
+  const notes = new Notes(`42-quick-back-${testInfo.repeatEachIndex}`, agent, testInfo, [second])
+  const own = await openBusyTask(obsidian, agent)
+  await closeChat(obsidian.page)
+  const page = await reopen(obsidian, agent)
+  await nothingGoesOut(page, agent, 1)
+  const stays = await runsAgain(page)
+  await openCopy(page)
+  await expect.poll(async () => (await waits(pane(page))).filter((row) => row.startsWith("Not sent"))).toEqual([`Not sent: ${second}`])
+  await notes.at(page, "the row of the copy was opened", { stays })
+  const resume = pane(page).getByRole("button", { name: "Resume conversation", exact: true })
+  if (stays) {
+    // The task still runs, so the chat is not started beside it, and that is said.
+    await resume.click()
+    await page.waitForTimeout(3_000)
+    await notes.at(page, "Resume conversation was pressed while the task runs", { isEnabled: await inRow(pane(page), second, "Send now").isEnabled() })
+    expect(reached(agent, second)).toEqual([])
+    await expect.poll(() => onDevice(page, second)).not.toEqual([])
+    await openTaskChute(page)
+    await stopTask(page)
+    await notes.at(page, "the task was stopped with ■")
+    await openCopy(page)
+  }
+  await resume.click()
+  const now = inRow(pane(page), second, "Send now")
+  await expect(now).toBeEnabled({ timeout: 30_000 })
+  await notes.at(page, "it was resumed")
+  await now.click()
+  await expect.poll(() => reached(agent, second), { timeout: 30_000 }).toEqual([own])
+  await page.waitForTimeout(3_000)
+  expect(reached(agent, second)).toEqual([own])
+  expect((await everywhere(page, second)).filter(isUnsent), "offered once more").toEqual([])
+  await notes.at(page, "it was sent", { stays })
+  notes.end({ [first]: 1, [second]: 1 })
+})
+
+for (const leave of ["×", "■ of the task"] as const) {
+  test(`two wait when the chat is left with ${leave}: each has a row of its own, and goes out alone`, async ({ obsidian, home }, testInfo) => {
+    test.skip(isBefore, "The version before has no copies.")
+    test.setTimeout(240_000)
+    const agent = strictAgent(home!, { turns: BUSY })
+    const notes = new Notes(`43-two-${leave === "×" ? "close" : "stop"}-${testInfo.repeatEachIndex}`, agent, testInfo, [second, third])
+    const own = await openBusyTask(obsidian, agent)
+    const { page: old } = obsidian
+    await say(pane(old), third)
+    await expect(queued(pane(old))).toHaveCount(2)
+    if (leave === "×") await closeChat(old)
+    else { await openTaskChute(old); await stopTask(old) }
+    await expect.poll(() => timers(obsidian.vaultDir), { timeout: 20_000 }).toEqual([])
+    await old.waitForTimeout(1_000)
+
+    const page = await reopen(obsidian, agent)
+    await nothingGoesOut(page, agent, 1)
+    // What the person has before them, and what leads from there to the row of the copy.
+    await notes.at(page, "as Obsidian opened", { screen: await pane(page).innerText() })
+    await openList(page)
+    await notes.at(page, "the list", { screen: await pane(page).innerText() })
+    const row = pane(page).locator(`.ai-chat__list .ai-chat__row[data-session="${own}"]:visible`)
+    if (await row.count()) {
+      await row.locator(".ai-chat__row-self").click()
+      await expect(box(pane(page))).toBeVisible({ timeout: 20_000 })
+      await page.waitForTimeout(1_500)
+      expect(await box(pane(page)).inputValue(), "the box of the chat").toBe("")
+      await notes.at(page, "the chat itself was opened", { screen: await pane(page).innerText() })
+    }
+    const back = pane(page).locator(".ai-chat__back")
+    await notes.at(page, "the way back to the list", { hasBack: await back.isVisible() })
+    for (const [text, stays] of [[second, [third]], [third, []]] as const) {
+      await openCopy(page)
+      await expect.poll(async () => (await waits(pane(page))).filter((each) => each.startsWith("Not sent"))).toEqual([text, ...stays].map((each) => `Not sent: ${each}`))
+      await notes.at(page, "the row of the copy was opened")
+      await sendShown(page, text, "waits: Not sent")
+      await expect.poll(() => reached(agent, text), { timeout: 30_000 }).toEqual([own])
+      await page.waitForTimeout(3_000)
+      for (const left of stays) expect(reached(agent, left)).toEqual([])
+    }
+    expect(deliveries(agent).map((each) => each.text).filter((text) => text.includes("(second)") && text.includes("(third)")), "joined in one").toEqual([])
+    expect([reached(agent, second), reached(agent, third)]).toEqual([[own], [own]])
+    await notes.at(page, "both were sent")
+    notes.end({ [first]: 1, [second]: 1, [third]: 1 })
+  })
+}
+
+test("two wait after ■ of the task, and what is written anew in the chat goes out alone", async ({ obsidian, home }, testInfo) => {
+  test.skip(isBefore, "The version before has no copies.")
+  test.setTimeout(240_000)
+  const agent = strictAgent(home!, { turns: BUSY })
+  const fresh = "Read it once more (new)."
+  const notes = new Notes(`44-new-beside-two-${testInfo.repeatEachIndex}`, agent, testInfo, [second, third, fresh])
+  const own = await openBusyTask(obsidian, agent)
+  await say(pane(obsidian.page), third)
+  await expect(queued(pane(obsidian.page))).toHaveCount(2)
+  await openTaskChute(obsidian.page)
+  await stopTask(obsidian.page)
+  await expect.poll(() => timers(obsidian.vaultDir), { timeout: 20_000 }).toEqual([])
+  await obsidian.page.waitForTimeout(1_000)
+  const page = await reopen(obsidian, agent)
+  await nothingGoesOut(page, agent, 1)
+  await openList(page)
+  await pane(page).locator(`.ai-chat__list .ai-chat__row[data-session="${own}"]`).locator(".ai-chat__row-self").click()
+  await expect(box(pane(page))).toBeVisible({ timeout: 20_000 })
+  await say(pane(page), fresh)
+  await expect.poll(() => reached(agent, fresh), { timeout: 30_000 }).toEqual([own])
+  await page.waitForTimeout(5_000)
+  expect(deliveries(agent).slice(1)).toEqual([{ session: own, text: fresh }])
+  await openCopy(page)
+  await expect.poll(async () => (await waits(pane(page))).filter((each) => each.startsWith("Not sent"))).toEqual([`Not sent: ${second}`, `Not sent: ${third}`])
+  await notes.at(page, "the two still wait")
+  notes.end({ [first]: 1, [second]: 0, [third]: 0, [fresh]: 1 })
+})

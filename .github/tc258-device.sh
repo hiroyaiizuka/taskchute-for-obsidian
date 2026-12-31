@@ -137,8 +137,15 @@ case "$JOB_KIND" in
     export TC258_TRACE="$evidence/trace.txt"
     run after product after specs/tc258/use.spec.ts:60 specs/tc258/use.spec.ts:152 specs/tc258/use.spec.ts:259 specs/tc258/use.spec.ts:341 --repeat-each=3 || failed=1
     ;;
-  lost-*)
-    run after product after specs/tc258/lost.spec.ts:256 specs/tc258/lost.spec.ts:301 specs/tc258/lost.spec.ts:374 --repeat-each=3 || failed=1
+  # What did not come out the same every time, three times over.
+  thrice*)
+    run after product after specs/tc258/use.spec.ts specs/tc258/lost.spec.ts --repeat-each=3 \
+      -g "two chats have a copy each|note of a task is renamed after|while the AI of another chat goes on writing|half-written in the chat|AI of the note is changed after|another AI than its note says|while the AI starts, and Continue|the task is started anew|Continue in the chat that was cut off" || failed=1
+    ;;
+  # Obsidian is closed right behind ×, in the version before and in this one.
+  quick*)
+    run before dev before specs/tc258/quick.spec.ts --repeat-each=3 || failed=1
+    run after product after specs/tc258/quick.spec.ts --repeat-each=3 || failed=1
     ;;
   existing)
     run existing product existing specs/ai-pane/keep-waiting-messages.spec.ts specs/ai-pane/leave-stuck-start.spec.ts specs/ai-pane/chat-with-ai.spec.ts specs/bots/talk-with-a-bot.spec.ts || failed=1

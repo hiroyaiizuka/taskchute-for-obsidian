@@ -3,7 +3,7 @@ import { expect, test } from "../../fixtures"
 import { enableAiTasks, openTaskChute } from "../../helpers/aiTask"
 import { reply } from "../../helpers/fakeAgent"
 import {
-  Notes, TEXTS, box, closeChat, deliveries, everywhere, inRow, isBefore, makeTask, nothingGoesOut, openCopy, pane, play, queued, reached, reopen, say,
+  Notes, TEXTS, box, closeChat, deliveries, everywhere, inRow, isBefore, isUnsent, makeTask, nothingGoesOut, openCopy, pane, play, queued, reached, reopen, say,
   stopTask, strictAgent,
 } from "../../helpers/tc258"
 
@@ -65,7 +65,7 @@ for (const { name, op, sent } of CASES) {
       if (!isBefore && by !== "at-once") {
         for (const text of sent) {
           expect(found[text], `where "${text}" is read`).not.toEqual([])
-          expect(found[text].filter(({ how }) => how !== "waits: Not sent" && how !== "in the box"), "said otherwise").toEqual([])
+          expect(found[text].filter((each) => !isUnsent(each)), "said otherwise").toEqual([])
           expect(twice(found[text]), "more than once in one chat").toEqual([])
         }
       }
@@ -101,7 +101,7 @@ for (const { end, by, killed, wait } of ENDS) {
         expect(found[text], `where "${text}" is read`).not.toEqual([])
         expect(twice(found[text]), "more than once in one chat").toEqual([])
       }
-      expect(found[third].filter(({ how }) => how !== "waits: Not sent"), "the one that waited").toEqual([])
+      expect(found[third].filter((each) => !isUnsent(each)), "the one that waited").toEqual([])
       if (by !== "at-once") expect(found[second].filter(({ how }) => how !== "waits: Delivery unconfirmed" && how !== "in the conversation"), "the one the AI has").toEqual([])
     }
     notes.end({ [REQUEST]: 1, [second]: 1, [third]: 0 })
