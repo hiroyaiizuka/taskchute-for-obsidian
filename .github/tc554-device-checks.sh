@@ -450,7 +450,7 @@ if [ -n "${TC_GROUP:-}" ]; then
     target="0f080324a9488ae0783b79dc82ebf66e782fcb7b"
   elif [ "$TC_GROUP" = historical-comparison ]; then
     target="$BASELINE_SHA"
-  elif [[ "$TC_GROUP" = typing-development || "$TC_GROUP" = full-development || "$TC_GROUP" = two-tabs-development ]]; then
+  elif [[ "$TC_GROUP" = typing-development || "$TC_GROUP" = full-development || "$TC_GROUP" = full-popover-development || "$TC_GROUP" = two-tabs-development ]]; then
     target="$development"
   elif [[ "$TC_GROUP" = merged-linux || "$TC_GROUP" = full-merged ]]; then
     set_stage "verify-merge-tree"
@@ -482,6 +482,9 @@ if [ -n "${TC_GROUP:-}" ]; then
     full-candidate|full-development)
       set_stage "native-suite"
       bash "$root/.github/tc554/full.sh" "$work_home/target" ;;
+    full-popover-candidate|full-popover-development)
+      set_stage "popover"
+      bash "$root/.github/tc554/popover.sh" "$work_home/target" ;;
     existing-comparison|historical-comparison)
       run_suite compare "$work_home/target" "$target" 13 2 strict 1 "${COMPARE_OPS_2_7_SPECS[@]}" ;;
     typing-candidate|typing-development)
@@ -494,7 +497,7 @@ if [ -n "${TC_GROUP:-}" ]; then
     comments-linux|merged-linux) verify comments 8 3 strict specs/tc554 ;;
     moves-linux)
       export TZ=UTC
-      verify moves 13 1 strict specs/tc554-moves ;;
+      verify moves 15 1 strict specs/tc554-moves ;;
     comments-macos|comments-windows) verify comments 2 2 strict specs/tc554 --grep 'C[17] ' ;;
     control) verify control 5 3 control specs/tc554 --grep 'C[1-5] ' ;;
     *) exit 1 ;;

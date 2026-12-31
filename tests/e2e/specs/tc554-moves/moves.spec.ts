@@ -125,6 +125,7 @@ async function editInCompletionDialog(p: Page) {
   await item.hover()
   await item.locator(".taskchute-comment-edit").click()
   const editor = p.locator(".taskchute-comment-recap li.is-editing textarea")
+  await expect(editor).toBeFocused()
   await editor.fill(rewritten)
   return editor
 }
@@ -307,6 +308,7 @@ test.describe("a rewrite begun before the folder is asked for", () => {
       await panel.locator(".taskchute-comment-list > li").hover()
       await panel.locator(".taskchute-comment-edit").click()
       const editor = panel.locator("li.is-editing textarea")
+      await expect(editor).toBeFocused()
       await editor.fill(rewritten)
       await forgetFolder(p)
       await expect(editor).toHaveValue(rewritten)
@@ -458,5 +460,68 @@ test.describe("the storage location is changed in the settings window", () => {
     await start(s)
     await expect(posts(await day(s.page))).toHaveText([today("There")])
     await folders(s, expected)
+  })
+
+  test.describe("for a task of a project", () => {
+    const project = "Notes/Launch.md"
+    const first = "Sent the invitations"
+    const before = "# Launch\n"
+    test.use({ seedVault: {
+      [data]: JSON.stringify({ dayCommentsEnabled: true, folderNames: { log: "Log" }, locationMode: "vaultRoot", specifiedFolder: "Other" }),
+      [report]: notes[report].replace("\n---\n", "\nproject_path: \"" + project + "\"\n---\n"),
+      [project]: before,
+      [here + "/" + month]: monthOf("Here"),
+      [there + "/" + month]: monthOf("There"),
+    } })
+    const note = (s: ObsidianSession) => fs.readFileSync(path.join(s.vaultDir, project), "utf8")
+
+    /** A running task with one comment, which is in the note of its project. */
+    async function comment(p: Page, s: ObsidianSession) {
+      const row = taskRow(p, report)
+      await row.locator(".play-stop-button").click()
+      await expect.poll(() => rowState(row)).toBe("running")
+      await waitForTaskListSettled(p)
+      await row.locator(".comment-button").click()
+      const popover = p.locator(".taskchute-task-comments-popover")
+      await expect(input(popover)).toBeFocused()
+      await input(popover).fill(first)
+      await add(popover).click()
+      await expect(posts(popover)).toHaveText([first])
+      await expect.poll(() => note(s)).toContain(first)
+      return popover
+    }
+
+    for (const what of ["add", "delete"] as const) {
+      test((what === "add" ? "M9" : "M10") + " a comment to " + what + " after that is not saved, and the project note stays", async ({ obsidian: s }) => {
+        expect(await start(s)).toBe(date)
+        const p = s.page
+        const popover = await comment(p, s)
+        const project = note(s)
+        const expected = { [here]: kept("Here", [today("Here"), first]), [there]: kept("There") }
+        await folders(s, expected)
+        const prefs = await move(s)
+        await closeSettings(p, prefs)
+        step(what)
+        if (what === "add") {
+          await input(popover).fill(draft)
+          await add(popover).click()
+        } else {
+          await posts(popover).hover()
+          await popover.locator(".taskchute-comment-delete").click()
+          await p.locator(".modal-container .taskchute-confirm-modal .mod-warning").click()
+        }
+        await expect(notice(p, "log folder has changed")).toBeVisible()
+        if (what === "add") await stillOnScreen(p, input(popover), draft)
+        await waitForTaskListSettled(p)
+        await folders(s, expected)
+        expect(note(s)).toBe(project)
+        step("reopen")
+        await s.reopen()
+        await start(s)
+        await folders(s, expected)
+        expect(note(s)).toBe(project)
+        record("project note unchanged", { lines: project.split("\n").length })
+      })
+    }
   })
 })

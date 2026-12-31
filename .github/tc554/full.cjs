@@ -58,6 +58,8 @@ if (require.main === module) {
     skipped:rows.filter(r => r.ok && r.status === "skipped").length, failed:rows.filter(r => !r.ok).length}
   fs.writeFileSync(path.join(dir, "results.json"), JSON.stringify(summary))
   console.log(summary)
+  // Which tests failed, in words: a rejected picture must not hide their names.
+  for (const r of rows) if (!r.ok) console.log(`failed: ${r.file}:${r.line} ${r.status} at line ${r.errorLine ?? "-"}`)
   if (summary.failed || !summary.passed || process.argv[2] !== "0") process.exitCode = 1
 }
 module.exports = {coverage,inspect}

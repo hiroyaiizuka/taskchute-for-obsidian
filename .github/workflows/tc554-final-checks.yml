@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  PRODUCT_SHA: 83dbf887da655bc8aa7f3748bd1c4b70070de7d4
+  PRODUCT_SHA: 0aa8ba7252d649dac37c3305ad751364cff0fc20
   DEVELOPMENT_SHA: c07cf2f67eb6898f85c85b2d27870525ed412532
 
 # Reuse development's native suite from runs 52875497565 and 52877295260
@@ -30,7 +30,7 @@ jobs:
       fail-fast: false
       matrix:
         version: ${{ fromJSON(contains(github.event.head_commit.message, '[development]') && '["development"]' || '["candidate"]') }}
-        part: [1, 2, 3, 4]
+        part: ${{ fromJSON(contains(github.event.head_commit.message, '[part1]') && '[1]' || '[1,2,3,4]') }}
     env:
       TC_GROUP: full-${{ matrix.version }}
       PART: ${{ matrix.part }}
@@ -73,7 +73,7 @@ jobs:
           retention-days: 7
 
   two-tabs:
-    if: "!contains(github.event.head_commit.message, '[full]') && !contains(github.event.head_commit.message, '[moves]')"
+    if: "!contains(github.event.head_commit.message, '[full]') && !contains(github.event.head_commit.message, '[moves]') && !contains(github.event.head_commit.message, '[part1]')"
     name: two-tabs-${{ matrix.version }}-${{ matrix.part }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
@@ -111,5 +111,20 @@ jobs:
         part: [1]
     env:
       TC_GROUP: ${{ matrix.group }}
+      PART: ${{ matrix.part }}
+    steps: *checks
+
+  popover:
+    if: contains(github.event.head_commit.message, '[popover]')
+    name: popover-${{ matrix.version }}-${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [candidate, development]
+        part: [1, 2, 3]
+    env:
+      TC_GROUP: full-popover-${{ matrix.version }}
       PART: ${{ matrix.part }}
     steps: *checks
