@@ -424,6 +424,36 @@ describe('TaskCompletionController', () => {
     ])
   })
 
+  test('a rewrite that is not taken stays open with its text, and closes once it is', async () => {
+    const { host } = createHost()
+    const comments = [{ id: 'c1', at: 1, text: 'Outline done', instanceId: 'inst-3', updatedAt: 1 }] as DayComment[]
+    let taken = false
+    host.getRunningComments = () => comments
+    host.updateRunningComment = (_inst, comment, text, redraw) => {
+      if (taken) comments[0] = { ...comment, text }
+      if (taken) redraw()
+      return taken
+    }
+    await new TaskCompletionController(host).showTaskCompletionModal({
+      instanceId: 'inst-3',
+      state: 'done',
+      task: { path: 'TASKS/sample.md', name: 'sample' },
+    } as unknown as TaskInstance)
+    const recap = document.querySelector<HTMLElement>('.taskchute-comment-recap')!
+    const input = () => recap.querySelector<HTMLTextAreaElement>('li.is-editing textarea')
+    const save = () => input()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))
+
+    recap.querySelector<HTMLButtonElement>('.taskchute-comment-edit')!.click()
+    input()!.value = 'Outline finished'
+    save()
+    expect(input()?.value).toBe('Outline finished')
+
+    taken = true
+    save()
+    expect(input()).toBeNull()
+    expect(recap.querySelector('.taskchute-comment-text')?.textContent).toBe('Outline finished')
+  })
+
   describe('with the real log (LEV-787)', () => {
     const month = '2025-10'
     const day = '2025-10-09'
