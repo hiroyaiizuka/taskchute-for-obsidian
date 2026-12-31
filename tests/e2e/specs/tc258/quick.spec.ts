@@ -6,7 +6,7 @@ import type { ObsidianSession } from "../../obsidian/launch"
 import { enableAiTasks, openTaskChute, rowState, taskRow } from "../../helpers/aiTask"
 import { reply, type FakeAgent } from "../../helpers/fakeAgent"
 import {
-  Notes, TASK, TEXTS, box, closeChat, deliveries, dialog, everywhere, inRow, isBefore, isUnsent, makeTask, measured, nothingGoesOut, onDevice, openCopy,
+  Notes, TASK, TEXTS, answerDialog, box, closeChat, deliveries, dialog, everywhere, inRow, isBefore, isUnsent, makeTask, measured, nothingGoesOut, onDevice, openCopy,
   openList, pane, play, queued, reached, reopen, say, sendShown, stopTask, strictAgent, timers, waits,
 } from "../../helpers/tc258"
 
@@ -258,4 +258,111 @@ test("one waits and another is being written when ■ of the task is pressed: ea
   expect(left.length, "places the written line is read in").toBeGreaterThan(0)
   expect(deliveries(agent).slice(1)).toEqual([{ session: own, text: second }])
   notes.end({ [first]: 1, [second]: 1, [half]: 0 })
+})
+
+const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+/** What a person does to get what waits with a picture: a tab that is still there, the row of its chat, or Search. Says which. */
+async function boxOfPicture(page: Page, own: string, text: string): Promise<string> {
+  const chat = pane(page)
+  const has = async () => (await box(chat).isVisible()) && (await box(chat).inputValue()) !== ""
+  const tabs = chat.locator(".ai-chat__open-tab-button")
+  for (let at = 0; at < (await tabs.count()); at += 1) {
+    await tabs.nth(at).click()
+    await page.waitForTimeout(1_000)
+    if (await has()) return `tab ${at}`
+  }
+  await openList(page)
+  const row = chat.locator(`.ai-chat__list .ai-chat__row[data-session="${own}"]:visible`)
+  const way = (await row.count()) ? "the row of the chat" : "Search"
+  if (way === "Search") {
+    await chat.locator(".ai-chat__list-nav").getByRole("button", { name: "Search", exact: true }).click()
+    await chat.locator(".ai-chat__list-search input").fill("Write the page")
+  }
+  await expect(row, `a way to ${text}`).toHaveCount(1, { timeout: 20_000 })
+  await row.locator(".ai-chat__row-self").click()
+  await expect.poll(has, { timeout: 10_000 }).toBe(true)
+  return way
+}
+
+// The words of a message with a picture go out from the box alone. Two of them are never in it together.
+test("two with pictures wait after ■ of the task: the words of each are in the box by themselves, and go out alone", async ({ obsidian, home }, testInfo) => {
+  test.skip(isBefore, "The version before has no copies.")
+  test.setTimeout(240_000)
+  const agent = strictAgent(home!, { turns: BUSY })
+  const notes = new Notes(`47-pictures-${testInfo.repeatEachIndex}`, agent, testInfo, [second, third])
+  const { page: old } = obsidian
+  await enableAiTasks(old, agent.cli)
+  await makeTask(old)
+  await openTaskChute(old)
+  await play(old)
+  await expect(box(pane(old))).toBeVisible({ timeout: 20_000 })
+  await say(pane(old), first)
+  await expect(pane(old).locator(".ai-chat__reply", { hasText: "Working on it." })).toBeVisible({ timeout: 30_000 })
+  const [own] = reached(agent, first)
+  for (const [at, text] of [second, third].entries()) {
+    await pane(old).locator(".ai-chat__file-input").setInputFiles({ name: "sketch.png", mimeType: "image/png", buffer: Buffer.from(PIXEL, "base64") })
+    await expect(pane(old).locator(".ai-chat__attachments")).toBeVisible()
+    await say(pane(old), text)
+    await expect(queued(pane(old))).toHaveCount(at + 1)
+  }
+  await openTaskChute(old)
+  await stopTask(old)
+  await expect.poll(() => timers(obsidian.vaultDir), { timeout: 20_000 }).toEqual([])
+  await old.waitForTimeout(1_000)
+
+  const page = await reopen(obsidian, agent)
+  await nothingGoesOut(page, agent, 1)
+  await notes.at(page, "as Obsidian opened", { screen: await pane(page).innerText() })
+  await openCopy(page)
+  await expect.poll(async () => (await waits(pane(page))).filter((each) => each.startsWith("Not sent"))).toEqual([`Not sent: ${second}`, `Not sent: ${third}`])
+  await notes.at(page, "the row of the copy was opened")
+  for (const text of [second, third]) {
+    const way = await boxOfPicture(page, own, text)
+    expect(await box(pane(page)).inputValue()).toBe(text)
+    await notes.at(page, "its words are in the box", { way })
+    await box(pane(page)).press("Enter")
+    await expect.poll(() => reached(agent, text), { timeout: 30_000 }).toEqual([own])
+    await page.waitForTimeout(3_000)
+    if (text === third) break
+    expect(reached(agent, third)).toEqual([])
+    // The next one is put in the box once the chat is opened anew.
+    await pane(page).locator(".ai-chat__open-tab.is-active .ai-chat__open-tab-close").click()
+    await dialog(page).waitFor({ timeout: 3_000 }).catch(() => undefined)
+    if (await dialog(page).isVisible()) await answerDialog(page, "Stop and close")
+    await page.waitForTimeout(1_000)
+    await notes.at(page, "the chat was closed")
+  }
+  expect([reached(agent, second), reached(agent, third)]).toEqual([[own], [own]])
+  await notes.at(page, "both were sent")
+  notes.end({ [first]: 1, [second]: 1, [third]: 1 })
+})
+
+test("the chat of a copy is resumed and closed with ×, and the row of the copy leads to Send now again", async ({ obsidian, home }, testInfo) => {
+  test.skip(isBefore, "The version before has no copies.")
+  test.setTimeout(240_000)
+  const agent = strictAgent(home!, { turns: BUSY })
+  const notes = new Notes(`48-resumed-closed-${testInfo.repeatEachIndex}`, agent, testInfo, [second])
+  const own = await openBusyTask(obsidian, agent)
+  await closeChat(obsidian.page)
+  await expect.poll(() => timers(obsidian.vaultDir), { timeout: 20_000 }).toEqual([])
+  await obsidian.page.waitForTimeout(1_000)
+  const page = await reopen(obsidian, agent)
+  await nothingGoesOut(page, agent, 1)
+  await openCopy(page)
+  await pane(page).getByRole("button", { name: "Resume conversation", exact: true }).click()
+  await expect(inRow(pane(page), second, "Send now")).toBeEnabled({ timeout: 30_000 })
+  await pane(page).locator(".ai-chat__open-tab.is-active .ai-chat__open-tab-close").click()
+  await dialog(page).waitFor({ timeout: 3_000 }).catch(() => undefined)
+  if (await dialog(page).isVisible()) await answerDialog(page, "Stop and close")
+  await page.waitForTimeout(1_000)
+  await notes.at(page, "it was resumed, and closed with ×")
+  expect(reached(agent, second)).toEqual([])
+  await openCopy(page)
+  await notes.at(page, "the row of the copy was opened again")
+  await sendShown(page, second, "waits: Not sent")
+  await expect.poll(() => reached(agent, second), { timeout: 30_000 }).toEqual([own])
+  await page.waitForTimeout(3_000)
+  await notes.at(page, "it was sent")
+  notes.end({ [first]: 1, [second]: 1 })
 })

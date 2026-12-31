@@ -152,8 +152,15 @@ case "$JOB_KIND" in
     ;;
   # Obsidian is closed right behind ×, in the version before and in this one.
   quick*)
-    run before dev before specs/tc258/quick.spec.ts --repeat-each=3 || failed=1
-    run after product after specs/tc258/quick.spec.ts --repeat-each=3 || failed=1
+    run before dev before specs/tc258/quick.spec.ts --repeat-each=3 --grep-invert "whether the task still runs" || failed=1
+    run after product after specs/tc258/quick.spec.ts --repeat-each=3 --grep-invert "whether the task still runs" || failed=1
+    ;;
+  # Obsidian is closed so and so long behind ×: ten times each, in the version before and in this one.
+  close-before*)
+    run before dev before specs/tc258/quick.spec.ts --repeat-each=10 -g "whether the task still runs" || failed=1
+    ;;
+  close-after*)
+    run after product after specs/tc258/quick.spec.ts --repeat-each=10 -g "whether the task still runs" || failed=1
     ;;
   existing)
     run existing product existing specs/ai-pane/keep-waiting-messages.spec.ts specs/ai-pane/leave-stuck-start.spec.ts specs/ai-pane/chat-with-ai.spec.ts specs/bots/talk-with-a-bot.spec.ts || failed=1

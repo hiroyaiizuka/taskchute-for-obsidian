@@ -226,7 +226,10 @@ export async function closeForGood(page: Page, vaultDir: string, chat = pane(pag
  * Obsidian writes its own settings in place for a moment after it was started. Closed in
  * the middle of that, it leaves them cut short. Gives what each file was at the first look.
  */
-export async function settingsAtRest(vaultDir: string): Promise<string[]> {
+export async function settingsAtRest(vaultDir: string, page: Page): Promise<string[]> {
+  // As its window closes, Obsidian writes app.json once more and ends without waiting for it: seen in 10 of 20
+  // starts (run 52975552642). What it would write then is written now, while there is time.
+  await page.evaluate(() => (window.app.vault as unknown as { saveConfig?(): Promise<void> }).saveConfig?.())
   const dir = path.join(vaultDir, ".obsidian")
   const look = () => fs.readdirSync(dir).filter((name) => name.endsWith(".json")).map((name) => {
     const file = path.join(dir, name)

@@ -63,16 +63,21 @@ if (mode === "check") {
     const ends = lines(path.join(evidence, "observations.jsonl")).filter(({ step }) => step === "end")
     if (ends.length !== count("expected")) fail(`${count("expected")} tests passed, and ${ends.length} wrote down how they ended`)
     for (const { op, expected, deliveries } of ends) {
-      // The same list has to be among the logs.
-      if (!raw.some((log) => JSON.stringify(log) === JSON.stringify(deliveries))) fail(`${op}: the list of the test is not that of the AI`)
+      // The same list has to be among the logs, each log for one test. An AI that was never started wrote none.
+      const at = raw.findIndex((log) => JSON.stringify(log) === JSON.stringify(deliveries))
+      if (at >= 0) raw.splice(at, 1)
+      else if (deliveries.length) fail(`${op}: the list of the test is not that of the AI`)
       for (const [text, times] of Object.entries(expected)) {
         const got = deliveries.filter((each) => each.text.includes(text))
         table.push(`${op} | ${text.split("\n")[0]} | expected ${times} | got ${got.length} | ${got.map(({ session }) => session.slice(0, 8)).join(" ")}`)
         if (got.length !== times) fail(`${op}: "${text.split("\n")[0]}" reached the AI ${got.length} times, not ${times}`)
       }
     }
+    if (!count("unexpected") && raw.some((log) => log.length)) fail("The AI got messages no test wrote down")
     for (const { op, left } of lines(path.join(evidence, "observations.jsonl"))) {
-      for (const [text, { device, readable, sent }] of Object.entries(left ?? {})) {
+      // A list is where one text can be read, and nothing more.
+      if (Array.isArray(left)) table.push(`${op} | READ | ${left.map(({ row, how }) => `${row} (${how})`).join("; ") || "no"}`)
+      else for (const [text, { device, readable, sent }] of Object.entries(left ?? {})) {
         table.push(`${op} | LEFT | ${text} | on the device: ${device.join() || "no"} | can be read: ${readable.map(({ row, how }) => `${row} (${how})`).join("; ") || "no"} | sent ${sent}`)
       }
     }

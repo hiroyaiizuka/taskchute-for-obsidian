@@ -481,6 +481,7 @@ test.describe("An update from the version whose copies have the earlier form", (
     await isKept(obsidian.page, second)
 
     update(obsidian.vaultDir)
+    await settingsAtRest(obsidian.vaultDir, obsidian.page)
     const page = await reopen(obsidian, agent)
     await nothingGoesOut(page, agent, 1)
     await isKept(page, second)
@@ -522,7 +523,7 @@ for (const [from, dir] of [["the released 2.2.16", process.env.TC258_RELEASED_DI
       ].map((line) => `${JSON.stringify(line)}\n`).join(""))
 
       update(obsidian.vaultDir)
-      const settings = await settingsAtRest(obsidian.vaultDir)
+      const settings = await settingsAtRest(obsidian.vaultDir, obsidian.page)
       const watched = watchSettings(obsidian.vaultDir)
       const [errorsBefore, saidBefore] = [obsidian.errors.length, obsidian.consoleLines.length]
       const page = await reopen(obsidian, agent)

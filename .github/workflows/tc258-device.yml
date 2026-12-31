@@ -43,6 +43,10 @@ jobs:
           - thrice-without-id
           - quick-with-id
           - quick-without-id
+          - close-before-with-id
+          - close-before-without-id
+          - close-after-with-id
+          - close-after-without-id
           - existing
           - settings-without-id
     steps:
