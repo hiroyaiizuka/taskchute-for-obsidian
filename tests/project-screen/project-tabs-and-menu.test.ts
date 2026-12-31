@@ -2054,3 +2054,176 @@ test.each(['before', 'during'] as const)('two empty windows keep editing rights 
   await second.view.onClose()
   first.manager.dispose()
 })
+
+test('a failed first session index write does not swallow the verified receipt', async () => {
+  const { app, submit, receipts, phase, mount, view, chat, root } = await center('claude')
+  submit('first')
+  submit('waiting')
+  app.saveLocalStorage.mockImplementationOnce(() => { throw new Error('index full') })
+  const before = app.saveLocalStorage.mock.calls.length
+  receipts[0]()
+  expect(app.saveLocalStorage.mock.calls[before][0]).toBe('taskchute-plus.project-chat-ids')
+  expect(root.querySelectorAll('.ai-chat__end .ai-chat__item')).toHaveLength(1)
+  phase({ kind: 'idle' })
+  await view.onClose()
+  const again = await mount()
+  expect(again.root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('waiting')
+  expect(again.root.textContent).not.toContain('Delivery unconfirmed')
+  expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+  await again.view.onClose()
+})
+
+test.each(['Allow', 'Do not allow'])('only the project owner can answer a pending permission with %s', async label => {
+  const { launch, mount } = await throughManager('claude')
+  const first = await launch()
+  first.submit('edit the brief')
+  await flush()
+  const agent = first.agents[0]
+  const id = first.manager.getChatThreads()!.list()[0].id
+  const answer = jest.spyOn(first.manager.getConversation(id)!, 'answer')
+  const result = agent.events.onPermission({
+    sessionId: 'session-1', toolCall: { toolCallId: 'edit', title: 'Edit Brief.md',
+      content: [{ type: 'diff', path: 'Brief.md', oldText: 'alpha', newText: 'beta' }] },
+    options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }],
+  }, new AbortController().signal)
+  await flush()
+  const card = first.root.querySelector('.ai-chat__permission')
+  expect(card?.textContent).toContain('Edit Brief.md')
+  expect(card?.textContent).toContain('beta')
+  const other = await mount()
+  other.click('Take over here')
+  first.click('Allow')
+  expect(answer).not.toHaveBeenCalled()
+  other.write('next')
+  other.click(label)
+  expect(answer).toHaveBeenCalledTimes(1)
+  await expect(result).resolves.toEqual({ outcome: 'selected', optionId: label === 'Allow' ? 'yes' : 'no' })
+  expect(agent.prompts).toHaveLength(1)
+  agent.finish()
+  await flush()
+  expect(other.input().value).toBe('next')
+  expect(other.root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
+  await other.view.onClose()
+  await first.view.onClose()
+  first.manager.dispose()
+})
+
+test('a stale permission cannot approve a changed request, run or unknown operation', async () => {
+  const { launch } = await throughManager('codex')
+  const first = await launch()
+  first.submit('read a file')
+  await flush()
+  const agent = first.agents[0]
+  const id = first.manager.getChatThreads()!.list()[0].id
+  const chat = first.manager.getConversation(id)!
+  const answer = jest.spyOn(chat, 'answer')
+  const request = { sessionId: 'session-1', toolCall: { toolCallId: 'one', title: 'Read Brief.md' },
+    options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' as const }, { optionId: 'no', name: 'Reject', kind: 'reject_once' as const }] }
+  const controller = new AbortController()
+  const result = agent.events.onPermission(request, controller.signal)
+  await flush()
+  const allow = first.root.querySelector<HTMLButtonElement>('.ai-chat__permission button')!
+  expect(allow?.textContent).toBe('Allow')
+  const run = first.manager.getRun(id)!
+  const runLookup = jest.spyOn(first.manager, 'getRun').mockReturnValue({ ...run })
+  allow.click()
+  runLookup.mockRestore()
+  const item = chat.items.find(each => each.kind === 'permission')!
+  Object.assign(item, { title: 'Delete Brief.md' })
+  allow.click()
+  controller.abort()
+  await result
+  const next = agent.events.onPermission({ ...request, toolCall: { toolCallId: 'two', title: '' } }, new AbortController().signal)
+  await flush()
+  allow.click()
+  expect(answer).not.toHaveBeenCalled()
+  expect(Array.from(first.root.querySelectorAll('.ai-chat__permission button'), button => button.textContent)).toEqual(['Do not allow'])
+  first.click('Do not allow')
+  await expect(next).resolves.toEqual({ outcome: 'selected', optionId: 'no' })
+  agent.finish()
+  await flush()
+  await first.view.onClose()
+  first.manager.dispose()
+})
+
+test('reconfirming a restored note binds the chosen file to that row only', async () => {
+  const { app, root, write, view, mount, open, chat } = await center('codex')
+  const file = await app.vault.create('Brief.md', 'example')
+  Object.assign(app.workspace, { getActiveFile: () => file, getLastOpenFiles: () => [] })
+  Object.assign(app.vault, { getRoot: () => file.parent })
+  const scroll = HTMLElement.prototype.scrollIntoView
+  HTMLElement.prototype.scrollIntoView = jest.fn()
+  try {
+    write('read @Brief')
+    root.querySelector<HTMLElement>('.ai-chat__slash-row')!.dispatchEvent(new MouseEvent('mousedown'))
+  } finally { HTMLElement.prototype.scrollIntoView = scroll }
+  await view.onClose()
+  const again = await mount()
+  const text = again.input().value
+  again.click('Send')
+  again.submit('second')
+  expect(open).not.toHaveBeenCalled()
+  const attach = () => again.root.querySelector<HTMLButtonElement>('.ai-chat__end .ai-chat__item button')!
+  expect(attach().textContent).toContain('Brief.md')
+  const confirm = jest.spyOn(confirmations, 'showConfirmModal').mockResolvedValue(true)
+  attach().click()
+  await app.vault.create('Brief.md', 'replacement')
+  await flushAsync()
+  again.click('Send now')
+  expect(open).not.toHaveBeenCalled()
+  confirm.mockResolvedValueOnce(false)
+  attach().click()
+  await flushAsync()
+  again.click('Send now')
+  expect(open).not.toHaveBeenCalled()
+  attach().click()
+  await flushAsync()
+  expect(confirm.mock.calls.at(-1)?.[1].message).toContain('Brief.md')
+  expect(confirm.mock.calls.at(-1)?.[1].message).toContain(text)
+  expect(open).not.toHaveBeenCalled()
+  again.click('Send now')
+  expect(chat.sendCoordinator.mock.calls.map(([draft]) => draft)).toEqual([{
+    text, attachments: [{ kind: 'note', path: 'Brief.md', name: 'Brief' }],
+  }])
+  await again.view.onClose()
+})
+
+test('the stop button survives reply chunks between press and release', async () => {
+  const { root, submit, items, phase, chat, view } = await center('claude')
+  submit('long answer')
+  const stop = Array.from(root.querySelectorAll('button')).find(button => button.textContent === 'Stop')!
+  stop.dispatchEvent(new MouseEvent('mousedown'))
+  items.push({ id: 2, kind: 'reply', text: 'word' })
+  phase({ kind: 'working' })
+  expect(root.contains(stop)).toBe(true)
+  stop.click()
+  expect(chat.stopReply).toHaveBeenCalledTimes(1)
+  expect(root.contains(stop)).toBe(false)
+  await view.onClose()
+})
+
+test('a changed creation time follows the same file across receipt and reopening only', async () => {
+  const { app, submit, write, receipts, phase, view, mount, chat } = await center('claude')
+  const file = app.vault.getFileByPath(alpha)!
+  submit('first')
+  write('second')
+  file.stat.ctime++
+  receipts[0]()
+  phase({ kind: 'idle' })
+  await view.onClose()
+  file.stat.ctime++
+  const again = await mount()
+  expect(again.input().value).toBe('second')
+  expect(again.input().readOnly).toBe(false)
+  expect(again.root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
+  again.write('revised')
+  await again.view.onClose()
+  const replacement = await app.vault.create(alpha, 'new project')
+  replacement.stat.ctime = file.stat.ctime
+  const other = await mount()
+  expect(other.input().value).toBe('revised')
+  expect(other.input().readOnly).toBe(true)
+  other.click('Send')
+  expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+  await other.view.onClose()
+})
