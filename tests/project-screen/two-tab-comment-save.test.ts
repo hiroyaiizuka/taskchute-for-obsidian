@@ -94,7 +94,7 @@ test('the list and the project can post the same text independently', async () =
   expect(texts(await reread())).toEqual(texts(saved()))
 })
 
-test.each(['modify rejected', 'write barrier'])('Today restores the input after %s and retries once', async failure => {
+test.each(['modify rejected', 'write barrier', 'lost reply and unreadable'])('Today restores the input after %s and retries once', async failure => {
   const { vault, plugin, redraw, saved, reread } = await setup()
   plugin.settings.projectCommentsEnabled = true
   plugin.settings.dayCommentsEnabled = true
@@ -124,6 +124,15 @@ test.each(['modify rejected', 'write barrier'])('Today restores the input after 
       expect(reloadLists).not.toHaveBeenCalled()
       expect(redraw).not.toHaveBeenCalled()
       fail(new Error('disk full'))
+    } else if (failure === 'lost reply and unreadable') {
+      const files = vault.app.vault
+      const modify = files.modify.bind(files)
+      jest.spyOn(files, 'modify').mockImplementationOnce(async (target, data) => {
+        await modify(target, data)
+        jest.spyOn(files, 'read').mockRejectedValueOnce(new Error('readback failed'))
+        throw new Error('reply lost')
+      })
+      send()
     } else {
       const add = DayStateStoreService.prototype.addCommentAndPersist
       jest.spyOn(DayStateStoreService.prototype, 'addCommentAndPersist').mockImplementationOnce(
@@ -142,7 +151,7 @@ test.each(['modify rejected', 'write barrier'])('Today restores the input after 
     expect(input.value).toBe('retry me')
     expect(reloadLists).not.toHaveBeenCalled()
     expect(redraw).not.toHaveBeenCalled()
-    expect(texts(saved())).toEqual(['morning'])
+    expect(texts(saved())).toEqual(failure === 'lost reply and unreadable' ? ['morning', 'retry me'] : ['morning'])
 
     send()
     await jest.advanceTimersByTimeAsync(100)
@@ -168,4 +177,26 @@ test.each(['update', 'remove'])('a refused project %s never reaches the note or 
   expect(onChanged).not.toHaveBeenCalled()
   await project.add('later')
   expect(saved().comments).toEqual([morning, expect.objectContaining({ text: 'later' })])
+})
+
+test('a project post with lost reply and failed readback is not duplicated on retry', async () => {
+  const { vault, project, saved, onChanged } = await setup()
+  const files = vault.app.vault
+  const modify = files.modify.bind(files)
+  const read = files.read.bind(files)
+  let fail = false
+  jest.spyOn(files, 'read').mockImplementation(async note => {
+    if (fail && note.path === file) throw new Error('cannot read')
+    return read(note)
+  })
+  jest.spyOn(files, 'modify').mockImplementationOnce(async (note, data) => {
+    await modify(note, data)
+    fail = true
+    throw new Error('reply lost')
+  })
+  await expect(project.add('project')).rejects.toThrow()
+  fail = false
+  await project.add('project')
+  expect(texts(saved())).toEqual(['morning', 'project'])
+  expect(onChanged).toHaveBeenCalledTimes(1)
 })
