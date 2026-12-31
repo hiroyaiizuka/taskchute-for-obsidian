@@ -1,18 +1,19 @@
-name: TC305 two-tab comments in Obsidian
+name: TC554 checks of the release candidate in Obsidian
 
 on:
   push:
     branches:
-      - hiroyaiizuka/tc305-device-checks
+      - verify/tc554-83dbf887
 
 permissions:
   contents: read
 
 env:
-  PRODUCT_SHA: e41893bc1f54c882eb60f5c53f39478ee9dd0fe3
-  DEVELOPMENT_SHA: 95d4866af010f9167103c345e87a83b8cee4bef2
+  PRODUCT_SHA: 83dbf887da655bc8aa7f3748bd1c4b70070de7d4
+  DEVELOPMENT_SHA: c07cf2f67eb6898f85c85b2d27870525ed412532
 
-# Reuse development's native suite from run 52763170084. [full] selects native
+# Reuse development's native suite from runs 52875497565 and 52877295260
+# (e41893bc, the same tree). [full] selects native
 # only. [targets], [day], [navigation] or [project] skip the native suite.
 jobs:
   full:
@@ -65,7 +66,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always() && steps.guard.outcome == 'success'
         with:
-          name: tc305-${{ env.TC_GROUP }}-${{ matrix.part }}
+          name: tc554-${{ env.TC_GROUP }}-${{ matrix.part }}
           path: checked/
           if-no-files-found: error
           retention-days: 7
