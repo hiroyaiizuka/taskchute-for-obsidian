@@ -14,7 +14,8 @@ function hold(chat?: ChatConversation): Hold | undefined {
   const phase = chat.phase.kind
   if (phase !== 'interrupted' && chat.needsUser) return 'asking'
   if (phase === 'working' || phase === 'opening') return 'working'
-  if (chat.queue.length || chat.undelivered) return 'unsent'
+  // What may have arrived is not waiting to be sent.
+  if (chat.undelivered) return 'unsent'
 }
 
 /** Check all panes and runs before closing any. A resumed chat can outlive its pane. */

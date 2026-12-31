@@ -20,6 +20,8 @@ export interface ChatComposerOptions extends ChatModelPickerOptions {
   /** Instead of "Message Claude". */
   placeholder?: string
   onInput?(): void
+  /** The text may be another one, also when nothing was typed. */
+  onDraft?(): void
   onSend(draft: ChatDraft): void
 }
 
@@ -28,6 +30,13 @@ const MAX_INPUT_HEIGHT = 240
 
 /** The box a message is written in, and the row under it with the agent and its settings. */
 export class ChatComposer {
+  static recoveredText(parent: HTMLElement, text: string): void {
+    const input = parent.createEl('textarea', { cls: 'ai-chat__input' })
+    input.setAttribute('aria-label', t('aiChat.unsent.draft', 'Draft'))
+    input.readOnly = true
+    input.value = text
+  }
+
   private readonly boxEl: HTMLElement
   private readonly attachmentsEl: HTMLElement
   private readonly input: HTMLTextAreaElement
@@ -148,6 +157,7 @@ export class ChatComposer {
   restore(draft: ChatDraft): void {
     this.input.value = [draft.text, this.input.value].filter((text) => text !== '').join('\n')
     this.attachments = [...draft.attachments, ...this.attachments]
+    if (draft.hadImages) new Notice(t('aiChat.unsent.imagesLost', 'Images were not saved. Attach them again before sending.'))
     this.renderAttachments()
     this.changed()
   }
@@ -173,11 +183,13 @@ export class ChatComposer {
     this.input.value = ''
     this.attachments = []
     this.renderAttachments()
-    this.changed()
     this.options.onSend(draft)
+    // Only now: until the chat has the message, it is still a draft.
+    this.changed()
   }
 
   private changed(): void {
+    this.options.onDraft?.()
     this.fitHeight()
     const { host, phase } = this.options.conversation
     const working = phase.kind === 'working'

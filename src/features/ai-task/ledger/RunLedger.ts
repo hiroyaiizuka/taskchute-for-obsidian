@@ -149,9 +149,9 @@ export class RunLedger {
     this.change(runs.map((run) => this.withUnseenEnd(run)))
   }
 
-  /** Whether the log note of a run that ended could be written. */
-  logged(runId: string, saved: boolean): void {
-    const log = saved ? 'saved' : 'failed'
+  /** Whether the log note of a run that ended could be written, or that there was nothing to write. */
+  logged(runId: string, saved: boolean | 'none'): void {
+    const log = saved === 'none' ? saved : saved ? 'saved' : 'failed'
     if (this.lateLogs.has(runId)) this.lateLogs.set(runId, log)
     this.arrived(this.saving, [runId])
     this.change(withLog(this.runs, runId, log))

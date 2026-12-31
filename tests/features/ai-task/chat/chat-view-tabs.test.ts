@@ -1,7 +1,7 @@
 import { Notice } from 'obsidian'
 import type { SharedChat } from '@/features/ai-task/chat/SharedChatStore'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
-import { ChatPane, screens, settle } from './chatPane'
+import { ChatPane, list, screens, settle } from './chatPane'
 
 jest.mock('obsidian', () =>
   jest.requireActual<typeof import('./chatPane')>('./chatPane').fakeObsidian(jest.requireActual<Record<string, unknown>>('../../../../__mocks__/obsidian.js')),
@@ -802,10 +802,21 @@ describe('the × of a chat', () => {
   const both = Object.keys(presses) as (keyof typeof presses)[]
 
   beforeEach(async () => {
-    pane.addRun('report', 'Report')
+    const report = pane.addRun('report', 'Report')
+    Object.assign(pane.runs.get('report')!, { origin: {}, sessionId: report.sessionId })
     await pane.openPast('B')
     await pane.openRun('report')
   })
+
+  const images = () => Array.from(pane.view.contentEl.querySelectorAll('.ai-chat__attachment.is-image img'), image => image.getAttribute('alt'))
+  async function draftInB() {
+    await pane.press('B')
+    pane.write('only B')
+    const file = { name: 'only-B.png', type: 'image/png', size: 3, arrayBuffer: () => Promise.resolve(new Uint8Array([1, 2, 3]).buffer) }
+    pane.input.dispatchEvent(Object.assign(new Event('paste'), { clipboardData: { files: [file] } }))
+    await settle()
+    expect(images()).toEqual(['only-B.png'])
+  }
 
   describe.each(both)('on %s', (where) => {
     test.each(['working', 'idle', 'signIn'])('asks first while its AI is there, and ends it: %s', async (kind) => {
@@ -819,6 +830,35 @@ describe('the × of a chat', () => {
       expect(pane.screen).toBe(where === 'its tab' ? 'chat B' : 'list')
       await settle(1000)
       expect(statusOf('report')).toBe('stopped')
+    })
+
+    test.each(['opening', 'signIn'])('keeps B separate through cancellation, a failed save, and explicit selection: %s', async (kind) => {
+      await draftInB()
+      await pane.press('Report')
+      const report = pane.talks.get('report')!
+      report.phase = { kind }
+      pane.write('only Report')
+      const save = jest.spyOn(pane.manager!, 'prepareChatClose').mockReturnValueOnce('unsaved')
+      const look = jest.spyOn(pane.manager!, 'viewConversation')
+      asked.mockResolvedValueOnce(false)
+      await presses[where]()
+      expect(pane.screen).toBe('chat Report')
+      expect(pane.input.value).toBe('only Report')
+      expect(pane.stopAsked).toEqual([])
+      expect(save).not.toHaveBeenCalled()
+      await presses[where]()
+      await settle(1000)
+      expect(pane.stopAsked).toEqual(['report'])
+      expect(pane.tabs).toEqual(['B', 'Report'])
+      expect(pane.input.value).toBe('only Report')
+      expect(pane.view.contentEl.textContent).toContain('Not saved')
+      expect(images()).toEqual([])
+      expect(look).not.toHaveBeenCalled()
+      expect(report.sent).toEqual([])
+      await pane.press('B')
+      expect(pane.input.value).toBe('only B')
+      expect(images()).toEqual(['only-B.png'])
+      expect(pane.looked.flatMap(chat => chat.sent)).toEqual([])
     })
 
     test('says that the timer ends too, and leaves all as it was when that is not wanted', async () => {
@@ -845,16 +885,51 @@ describe('the × of a chat', () => {
     })
 
     test('keeps what waits for the AI, and what is being written, for when the chat is opened again', async () => {
+      Object.assign(pane.runs.get('report')!, { origin: {}, sessionId: 'session of report' })
       pane.talks.get('report')!.queue.push({ text: 'first', attachments: [] }, { text: 'second', attachments: [] })
       pane.write('half a message')
       await presses[where]()
       await settle(1000)
-      expect(said()).toEqual(['Your message to “Report” was not sent. It is still there when you open the chat again.'])
+      expect(pane.stopAsked).toEqual(['report'])
+      expect(statusOf('report')).toBe('stopped')
       await pane.openPast('B')
       expect(pane.input.value).toBe('')
-      await pane.openPast('session of report')
-      expect(pane.input.value).toBe('first\nsecond\nhalf a message')
+      // The list now opens a local copy. Waiting messages must not become a single sendable draft.
+      const copies = list().active().filter(row => row.sessionId === 'session of report')
+      expect(copies.map(row => row.title)).toEqual(['Not sent'])
+      copies[0].recover!()
+      await settle()
+      const body = pane.view.contentEl
+      expect(Array.from(body.querySelectorAll('.ai-chat__queued-text'), el => el.textContent)).toEqual(['first', 'second'])
+      expect(pane.input.readOnly).toBe(true)
+      expect(pane.input.value).toBe('half a message')
+      expect(pane.talks.get('report')!.sent).toEqual([])
     })
+  })
+
+  test.each(['opening', 'working', 'signIn'])('list close does not open B while returning to the list: %s', async (kind) => {
+    await draftInB()
+    await pane.press('Report')
+    Object.assign(pane.runs.get('report')!, { origin: {}, sessionId: 'session of report' })
+    pane.talks.get('report')!.phase = { kind }
+    pane.write('only Report')
+    const look = jest.spyOn(pane.manager!, 'viewConversation')
+    const read = jest.spyOn(pane.manager!, 'readPastChat')
+    await pane.closeInList('report')
+    await settle(1000)
+    expect(pane.screen).toBe('list')
+    expect(pane.tabs).toEqual(['B'])
+    expect(look).not.toHaveBeenCalled()
+    expect(read).not.toHaveBeenCalled()
+    expect(pane.stopAsked).toEqual(['report'])
+    const recovery = list().active().find(row => row.runId === 'report')!
+    recovery.recover!()
+    await settle()
+    expect(pane.input.value).toBe('only Report')
+    await pane.press('B')
+    expect(pane.input.value).toBe('only B')
+    expect(images()).toEqual(['only-B.png'])
+    expect(pane.looked.flatMap(chat => chat.sent)).toEqual([])
   })
 
   test.each<[string, () => Promise<void>]>([

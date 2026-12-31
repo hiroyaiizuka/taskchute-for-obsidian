@@ -80,7 +80,7 @@ describe('the manager and past chats', () => {
       await view(IDS[0])
       const runId = await sendOnly(IDS[0], 'go on')
       more(runId, 'and on')
-      expect(said(leave[how]().getConversation(runId))).toEqual(['go on', 'and on'])
+      expect(said(leave[how]().getConversation(runId))).toEqual(['go on', 'and on', 'Not sent'])
     })
 
     test('knows which of them the agent never got, with their notes', async () => {
@@ -93,7 +93,7 @@ describe('the manager and past chats', () => {
       manager.getConversation(runId)?.send({ text: 'second', attachments: [note, image] })
       manager.getConversation(runId)?.send({ text: '', attachments: [image] })
       const next = leave[how]()
-      expect(JSON.stringify(next.getConversation(runId)?.takeUndelivered())).toBe(JSON.stringify({ text: 'second', attachments: [note] }))
+      expect(JSON.stringify(next.getConversation(runId)?.takeUndelivered())).toBe(JSON.stringify({ text: 'second', attachments: [note], hadImages: true }))
     })
 
     test('keeps what waited behind a reply', async () => {
@@ -106,8 +106,10 @@ describe('the manager and past chats', () => {
       expect(agents[0].prompts).toHaveLength(1)
       agents[0].say('Half')
       const kept = said(leave[how]().getConversation(runId))
-      expect(kept?.filter((text) => text !== 'Half')).toEqual(['go on', 'second', 'third'])
-      expect([-1, 1]).toContain(kept?.indexOf('Half'))
+      const unsure = 'Delivery unconfirmed. Resending may create a duplicate.'
+      expect(kept?.filter((text) => text !== 'Half' && text !== unsure)).toEqual(['go on', 'second', 'third', 'Not sent'])
+      // Behind the first one is what the AI began to say, or that nobody knows whether the AI has it.
+      expect(['Half', unsure]).toContain(kept?.[1])
     })
   })
 })

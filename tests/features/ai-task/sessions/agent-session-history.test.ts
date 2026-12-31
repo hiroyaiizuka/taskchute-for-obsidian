@@ -492,3 +492,86 @@ describe('AgentSessionHistory order: the session talked in last comes first', ()
     })
   })
 })
+
+describe('whether an agent keeps a session of a number', () => {
+  const id = sessionId('a')
+  const at: Record<'claude' | 'codex' | 'cursor' | 'antigravity', { folders: string[]; file: string }> = {
+    claude: { folders: ['.claude/projects', '.claude/projects/p'], file: `${id}.jsonl` },
+    codex: { folders: ['.codex/sessions', '.codex/sessions/2026', '.codex/sessions/2026/12', '.codex/sessions/2026/12/01'], file: `rollout-2026-12-01T00-00-00-${id}.jsonl` },
+    cursor: { folders: ['.cursor/chats', '.cursor/chats/w'], file: `${id}/meta.json` },
+    antigravity: { folders: ['.gemini/antigravity-cli/brain'], file: `${id}/.system_generated/logs/transcript.jsonl` },
+  }
+  const HOSTS = Object.keys(at) as (keyof typeof at)[]
+  const fileOf = (host: keyof typeof at, name = at[host].file) => `${HOME}/${at[host].folders[at[host].folders.length - 1]}/${name}`
+
+  test.each(HOSTS)('%s: none when nothing has it, also before the agent was ever used', async (host) => {
+    expect(await setup({}).history.isMissing(host, id)).toBe(true)
+    expect(await setup({ [fileOf(host, at[host].file.replace(id, sessionId('b')))]: { content: '{}' } }).history.isMissing(host, id)).toBe(true)
+  })
+
+  test.each(HOSTS)('%s: it is there, though nothing in it can be read and its folder is gone', async (host) => {
+    const { history, fs } = setup({ [fileOf(host)]: { content: 'cut off' } })
+    await history.refresh()
+    expect((await history.page({ folder: VAULT })).items).toEqual([])
+    expect(await history.isMissing(host, id)).toBe(false)
+    fs.stat = () => Promise.resolve(null)
+    expect(await history.isMissing(host, id)).toBe(false)
+  })
+
+  test.each(HOSTS.flatMap((host) => at[host].folders.map((folder) => [host, folder] as const)))('%s: nobody can tell while ~/%s cannot be read', async (host, folder) => {
+    const { history, fs } = setup({ [fileOf(host, at[host].file.replace(id, sessionId('b')))]: { content: '{}' } })
+    const { listEntries } = fs
+    fs.listEntries = (path) => (path === `${HOME}/${folder}` ? Promise.reject(new Error('EACCES')) : listEntries(path))
+    expect(await history.isMissing(host, id)).toBe(false)
+  })
+
+  test('nobody can tell without a home folder, or of an agent whose sessions are not known', async () => {
+    const { history, fs } = setup({})
+    fs.homeDirectory = () => undefined
+    expect(await history.isMissing('claude', id)).toBe(false)
+    expect(await new AgentSessionHistory(memorySessionFs(HOME, {}).fs, new Map(), new SessionArchiveStore({})).isMissing('claude', id)).toBe(false)
+  })
+
+  test('a folder that cannot be read leaves the other sessions in the list', async () => {
+    const { history, fs } = setup({ ...claudeFile('a', VAULT, 'Here', 1), [`${HOME}/.claude/projects/locked/${sessionId('b')}.jsonl`]: { content: '{}' } })
+    const { listEntries } = fs
+    fs.listEntries = (path) => (path.endsWith('/locked') ? Promise.reject(new Error('EACCES')) : listEntries(path))
+    await history.refresh()
+    expect(titles(await history.page({ folder: VAULT }))).toEqual(['Here'])
+  })
+
+  describe('its folder may be another one', () => {
+    const NAMES = [
+      ['claude', 'CLAUDE_CONFIG_DIR'], ['codex', 'CODEX_HOME'], ['cursor', 'CURSOR_CONFIG_DIR'], ['cursor', 'XDG_CONFIG_HOME'],
+      ['antigravity', 'ANTIGRAVITY_GEMINI_DIR'], ['antigravity', 'ANTIGRAVITY_APP_DATA_DIR'], ['antigravity', 'GEMINI_HOME'],
+    ] as const
+    const before = { ...process.env }
+    beforeEach(() => NAMES.forEach(([, name]) => delete process.env[name]))
+    afterEach(() => NAMES.forEach(([, name]) => { if (before[name] === undefined) delete process.env[name]; else process.env[name] = before[name] }))
+
+    test.each(NAMES)('%s: nobody can tell while %s is set, and the others are not touched by it', async (host, name) => {
+      const { history } = setup({})
+      process.env[name] = '/elsewhere'
+      for (const each of HOSTS) expect(await history.isMissing(each, id)).toBe(each !== host)
+      delete process.env[name]
+      expect(await history.isMissing(host, id)).toBe(true)
+    })
+  })
+
+  test.each([['cursor', `.cursor/acp-sessions/${id}/meta.json`], ['antigravity', `.gemini/antigravity-cli/conversations/${id}.db`]] as const)('%s: a chat that the list does not show is there', async (host, path) => {
+    expect(await setup({ [`${HOME}/${path}`]: { content: '{}' } }).history.isMissing(host, id)).toBe(false)
+  })
+
+  test('Cursor: a chat of the pane is found by its number, and stays out of the list', async () => {
+    const path = `${HOME}/.cursor/acp-sessions/${id}/meta.json`
+    const { history } = setup({ [path]: { content: JSON.stringify({ schemaVersion: 1, cwd: VAULT, title: 'Prices' }), mtimeMs: 5 } })
+    await history.refresh()
+    expect((await history.page({ folder: VAULT })).items).toEqual([])
+    const found = await history.unlisted('cursor', id)
+    expect(found).toMatchObject({ host: 'cursor', id, path, cwd: VAULT, archived: false })
+    expect(await history.canResume(found!)).toBe(true)
+    expect(await history.unlisted('cursor', sessionId('b'))).toBeUndefined()
+    expect(await history.unlisted('cursor', '../chats')).toBeUndefined()
+    expect(await history.unlisted('claude', id)).toBeUndefined()
+  })
+})

@@ -438,6 +438,21 @@ function createRealAcpHarness(peerConfig: AcpPeerOptions = {}) {
 const pickerLabels = (view: ChatView): string[] =>
   Array.from(view.contentEl.querySelectorAll('.ai-chat__pickers .ai-chat__picker'), (button) => button.textContent ?? '')
 
+const WARNING = 'Delivery unconfirmed. Resending may create a duplicate.'
+const unconfirmed = (text: string) => ({ text, isHeld: true, deliveryWarning: WARNING })
+/** "Send now" beside the message, or "Resend" and agreeing that it may arrive twice. */
+async function sendOne(chat: ChatConversation, text: string): Promise<void> {
+  const draft = chat.queue.find((queued) => queued.text === text)
+  if (!draft) throw new Error(`"${text}" does not wait`)
+  if (!draft.deliveryWarning) await chat.sendNow(draft.id)
+  else {
+    const delivery = chat.deliveries.find((each) => each.text === text && each.evidence === 'unknown')
+    const choice = delivery && chat.prepareResend(delivery, chat, () => true)
+    if (!choice?.confirmDuplicate) throw new Error(`"${text}" cannot be sent again`)
+    void choice.confirmDuplicate()
+  }
+  await settle()
+}
 const noticeTexts = (chat: ChatConversation | undefined): string[] =>
   (chat?.items ?? []).flatMap((item) => (item.kind === 'notice' ? [item.text] : []))
 
@@ -1169,7 +1184,7 @@ describe('permission recovery after a connection change', () => {
       const confirmed = order.endsWith('first')
       expect(next.setConfigCalls.map((call) => call.value)).toEqual(confirmed ? ['auto'] : [])
       expect(next.prompts).toEqual(confirmed ? [{ ...manual('Continue'), mode: 'auto' }] : [])
-      expect(chat.queue).toMatchObject([{ text: 'Waiting', isHeld: true }])
+      expect(chat.queue).toMatchObject([unconfirmed('Work'), { text: 'Waiting', isHeld: true }])
     },
   )
 
@@ -1384,7 +1399,7 @@ describe('permission recovery after a connection change', () => {
         peer['config'].replyText = undefined
         await chat.signIn(chat.phase.methods[0])
         await settle()
-        expect(noticeTexts(chat)).toContain('Delivery unconfirmed. Check the history before resending.')
+        expect(noticeTexts(chat)).toContain(WARNING)
       }
       const held = preparing || repeated || login
       expect(chat.queue).toMatchObject(held ? [{ text: 'Work', isHeld: true }] : [])
@@ -1394,7 +1409,8 @@ describe('permission recovery after a connection change', () => {
       await chat.setOption('mode', 'default')
       const original = preparing || login ? [] : [first]
       expect(next.prompts).toEqual(original)
-      chat.sendQueued()
+      if (login) await sendOne(chat, 'Work')
+      else chat.sendQueued()
       await settle()
       expect(next.prompts).toEqual(held ? [...original, manual('Work')] : original)
       const recorded = manager.getRuns()[0].events.flatMap((event) => event.kind === 'user-text' ? [event.text] : [])
@@ -1436,10 +1452,9 @@ describe('permission recovery after a connection change', () => {
     expect(peers[2].prompts).toEqual([])
     if (reason === 'login reply') {
       expect(peers[3].prompts).toEqual([])
-      expect(noticeTexts(chat)).toContain('Delivery unconfirmed. Check the history before resending.')
-      expect(chat.queue).toMatchObject([{ text: 'A', isHeld: true }])
-      chat.sendQueued()
-      await settle()
+      expect(noticeTexts(chat)).toContain(WARNING)
+      expect(chat.queue).toMatchObject([unconfirmed('A'), unconfirmed('Work')])
+      await sendOne(chat, 'A')
     }
     expect(peers[3].prompts).toEqual([manual('A')])
     expect(chat.items.filter((item) => item.kind === 'user' && item.text === 'A')).toHaveLength(1)
@@ -1758,7 +1773,7 @@ describe('permission recovery after a connection change', () => {
         await settle()
         const texts = signedOut ? ['Original', 'Waiting', 'New'] : ['Waiting', 'New']
         expect(next.prompts).toEqual(texts.map(manual))
-        expect(chat.queue).toEqual([])
+        expect(chat.queue).toMatchObject(signedOut ? [] : [unconfirmed('Original')])
       },
     )
   })
@@ -1785,8 +1800,7 @@ describe('permission recovery after a connection change', () => {
     next['config'].replyText = undefined
     chat.goOn('Continue')
     await settle()
-    const warning = 'Delivery unconfirmed. Check the history before resending.'
-    expect(noticeTexts(chat)).toContain(warning)
+    expect(noticeTexts(chat)).toContain(WARNING)
     expect(peers.slice(1).flatMap((p) => p.prompts)).toEqual([])
     await chat.setOption('mode', 'default')
     peers[2]['config'].askPermissionOnPrompt = true
@@ -1798,10 +1812,9 @@ describe('permission recovery after a connection change', () => {
     chat.goOn('Continue')
     await settle()
     expect(peers[3].prompts).toEqual([manual('Continue')])
-    expect(noticeTexts(chat).filter((text) => text === warning)).toHaveLength(1)
-    expect(chat.queue).toMatchObject([{ text: 'Original', isHeld: true }])
-    chat.sendQueued()
-    await settle()
+    expect(noticeTexts(chat).filter((text) => text === WARNING)).toHaveLength(2)
+    expect(chat.queue).toMatchObject([unconfirmed('Work'), unconfirmed('Original')])
+    await sendOne(chat, 'Original')
     expect(peers[3].prompts).toEqual([manual('Continue'), manual('Original')])
     expect(chat.items.filter((item) => item.kind === 'user' && item.text === 'Original')).toHaveLength(1)
   })
@@ -1852,10 +1865,12 @@ test('asks before retrying a sign-in reply with unknown delivery', async () => {
   await chat.signIn(chat.phase.methods[0])
   await settle()
   expect(peers.map((peer) => peer.prompts.length)).toEqual([1, 0])
-  expect(noticeTexts(chat)).toContain('Delivery unconfirmed. Check the history before resending.')
-  expect(chat.queue).toMatchObject([{ text: 'Uncertain', isHeld: true }])
+  expect(noticeTexts(chat)).toContain(WARNING)
+  expect(chat.queue).toMatchObject([unconfirmed('Uncertain')])
   chat.sendQueued()
   await settle()
+  expect(peers[1].prompts).toEqual([])
+  await sendOne(chat, 'Uncertain')
   expect(peers[1].prompts).toEqual([{ mode: 'auto', prompt: [{ type: 'text', text: 'Uncertain' }] }])
   expect(chat.items.filter((item) => item.kind === 'user')).toHaveLength(1)
 })
@@ -1921,7 +1936,7 @@ test.each(['replay', 'replay with original', 'viewed', 'viewed with original', '
   await settle()
   if (route.endsWith('with original')) config.history.push(draft.text)
   if (route.startsWith('viewed')) {
-    const session = { host: 'claude' as const, sessionId: 'session', cwd: '/tmp/quiet' }
+    const session = { host: 'claude' as const, sessionId: 'session', cwd: '/vault' }
     manager.viewConversation(session, {
       session: { ...session, id: session.sessionId, path: '/tmp/history' }, version: '1',
       items: config.history.flatMap((text, i) => [
@@ -1931,7 +1946,7 @@ test.each(['replay', 'replay with original', 'viewed', 'viewed with original', '
     })
     jest.spyOn(manager.getSessionHistory()!.history, 'recordVersion').mockResolvedValue('1')
   }
-  const run = await manager.resumeAgentSession({ host: 'claude', sessionId: 'session', cwd: '/tmp/quiet', name: 'Resume' })
+  const run = await manager.resumeAgentSession({ host: 'claude', sessionId: 'session', cwd: '/vault', name: 'Resume' })
   const dest = manager.getConversation(run.id)!
   if (route === 'late transfer') await settle()
   dest.takeQueue(chat)
@@ -1943,8 +1958,7 @@ test.each(['replay', 'replay with original', 'viewed', 'viewed with original', '
     run.events.filter((event) => event.kind === 'user-text' && event.text === draft.text).length,
   ]
   const prompt = (text: string) => ({ mode: 'default', prompt: [{ type: 'text', text }] })
-  dest.sendQueued()
-  await settle()
+  await sendOne(dest, 'Original')
   expect(count()).toEqual([1, 1])
   expect(peers[2].prompts).toEqual(['New', 'Original'].map(prompt))
   dest.send(draft)
@@ -2062,7 +2076,7 @@ describe('simultaneous model and permission changes', () => {
   })
 })
 
-test('a blank task transfers the held first instruction to a new session as a separate send', async () => {
+test('a task that is started anew asks its first instruction once, and takes over only what the person wrote', async () => {
   const { device, manager, peers } = setup({ signIn: { ready: true }, expireFirstPrompt: true })
   const file = taskFile('TaskChute/Task/Example.md')
   device.frontmatter.set(file.path, { ai_task: true, ai_task_host: 'claude', ai_task_args: '--permission-mode auto' })
@@ -2073,20 +2087,22 @@ test('a blank task transfers the held first instruction to a new session as a se
   await leaveModeUnconfirmed(chat, peers[0])
   await chat.signIn(chat.phase.methods[0])
   await settle()
+  chat.send({ text: 'Keep it short.', attachments: [] })
   manager.stopRun(source.id)
   await settle()
   expect(chat.sessionId).toBeUndefined()
+  expect(chat.queue).toMatchObject([{ text: 'Do the thing', isHeld: true }, { text: 'Keep it short.', isHeld: true }])
   const run = await manager.startRun(file, { mode: 'chat' })
   const dest = manager.getConversation(run.id)!
   dest.takeQueue(chat)
   await settle()
-  expect(dest.queue).toMatchObject([{ text: 'Do the thing', isHeld: true }])
+  expect(dest.queue).toMatchObject([{ text: 'Keep it short.', isHeld: true }])
+  expect(dest.queue).toHaveLength(1)
   expect(peers.map((p) => p.successfulPrompts)).toEqual([0, 0, 1])
-  dest.sendQueued()
-  await settle()
+  await sendOne(dest, 'Keep it short.')
   expect(peers[2].successfulPrompts).toBe(2)
-  expect(dest.items.filter((item) => item.kind === 'user' && item.text === 'Do the thing')).toHaveLength(2)
-  expect(run.events.filter((event) => event.kind === 'user-text' && event.text === 'Do the thing')).toHaveLength(2)
+  expect(dest.items.filter((item) => item.kind === 'user' && item.text === 'Do the thing')).toHaveLength(1)
+  expect(run.events.filter((event) => event.kind === 'user-text' && event.text === 'Do the thing')).toHaveLength(1)
 })
 
 test.each(['conversation', 'connection', 'choices', 'stricter selection'])('a stale mode menu cannot grant Bypass after changing %s', async (change) => {
@@ -2596,7 +2612,7 @@ describe('live permission change', () => {
     expect(next.prompts).toEqual([])
     expect(chat.phase.kind).toBe('interrupted')
     expect(noticeTexts(chat)).not.toContain(chatNoticeText('claude', { missing: 'mode' }))
-    expect(chat.queue).toMatchObject([{ ...draft, isHeld: true }])
+    expect(chat.queue).toMatchObject([unconfirmed('Work'), { ...draft, isHeld: true }])
   })
 
   test.each(['refused', 'disconnected'])('does not replay an unconfirmed Bypass choice when %s', async (when) => {
@@ -2664,6 +2680,8 @@ describe('live permission change', () => {
     pickMode(view, 'Manual')
     chat.goOn('Continue')
     await settle()
+    expect(peers.flatMap((each) => each.prompts)).toEqual([])
+    await sendOne(chat, draft.text)
     expect(peer.prompts).toEqual([])
     expect(peers[1].prompts).toEqual([prompt])
   })
@@ -2813,7 +2831,7 @@ describe('permission choices during recovery', () => {
     const manual = label === 'Manual' || order === 'removed choice' || order === 'changed mode'
     expect(peers[1].setConfigCalls).toEqual([{ configId: 'mode', value: manual ? 'default' : 'plan' }])
     expect(peers[1].prompts).toEqual(manual ? manualContinue : planContinue)
-    expect(chat.queue).toMatchObject([{ text: 'Waiting', isHeld: true }])
+    expect(chat.queue).toMatchObject([unconfirmed('Work'), { text: 'Waiting', isHeld: true }])
   })
 
   test.each(['confirmed', 'refused', 'disconnected', 'conflict'])(
@@ -2839,7 +2857,7 @@ describe('permission choices during recovery', () => {
       const mode = result === 'confirmed' ? 'plan' : 'default'
       expect(peers[1].setConfigCalls).toEqual([{ configId: 'mode', value: mode }])
       expect(peers[1].prompts).toEqual(mode === 'plan' ? planContinue : manualContinue)
-      expect(chat.queue).toMatchObject([{ text: 'Waiting', isHeld: true }])
+      expect(chat.queue).toMatchObject([unconfirmed('Work'), { text: 'Waiting', isHeld: true }])
     },
   )
 
@@ -3026,7 +3044,7 @@ describe.each(['new + chat', 'existing task'])('%s', (source) => {
     expect(peers[1].prompts).toEqual(manualContinue)
     expect(peers[1].setConfigCalls).toEqual([])
     expect(pending).toContain('Mode: Bypass permissions')
-    expect(noticeTexts(chat)).toEqual([])
+    expect(noticeTexts(chat)).toEqual([WARNING])
   })
 
   test.each([
@@ -3090,7 +3108,7 @@ describe.each(['initialize', 'session/load'] as const)('waiting for %s on reconn
     }
     expect(chat['client']?.currentSessionId).toBe('session')
     expect({ notices, calls: next.setConfigCalls, sent: next.prompts }).toEqual({
-      notices: [],
+      notices: [WARNING],
       calls: loadInAuto ? [{ configId: 'mode', value: 'default' }] : [],
       sent: [{ mode: 'default', prompt: [{ type: 'text', text: 'Continue' }] }],
     })

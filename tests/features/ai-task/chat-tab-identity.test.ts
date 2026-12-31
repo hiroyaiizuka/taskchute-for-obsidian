@@ -65,7 +65,7 @@ describe('reopening sidebar inputs', () => {
     const first = world.pane!
     first.view.openNew(origin)
     await world.pass(400)
-    expect(write(world, first)).not.toBeNull()
+    const { wrote } = write(world, first)!
     await world.pass(400)
     expect(world.processes).toHaveLength(1)
     expect(world.manager!.getRuns()[0].sessionId === undefined).toBe(beforeId)
@@ -74,7 +74,8 @@ describe('reopening sidebar inputs', () => {
     await world.pass(400)
     const again = world.pane!
     expect(world.processes).toHaveLength(1)
-    expect(again.input?.value).toBe('')
+    // What was being written is still there. Nothing was sent, so its AI starts anew.
+    expect(again.input?.value).toBe(wrote)
     if (type) {
       expect(write(world, again)).not.toBeNull()
       await world.pass(400)
@@ -321,7 +322,7 @@ describe('reopening sidebar inputs', () => {
     const pane = world.pane!
     const origin = route === 'switch back' ? { bot: BOT } : { project: COURSE }
     pane.view.openNew(origin)
-    expect(write(world, pane)).not.toBeNull()
+    const { wrote } = write(world, pane)!
     await world.pass(400)
     await choose()
     const run = pane.shown
@@ -344,7 +345,7 @@ describe('reopening sidebar inputs', () => {
     expect(world.processes[0].sent).toEqual([])
     if (route === 'refused model') jest.spyOn(AgentProcess.prototype, 'setConfigOption').mockRejectedValue(new Error('Not available'))
     const again = world.pane!
-    expect(again.input?.value).toBe('')
+    expect(again.input?.value).toBe(route === 'switch back' ? wrote : '')
     again.input!.value = 'first'
     expect(ACTIONS.send(world, again)).not.toBeNull()
     await world.pass(400)

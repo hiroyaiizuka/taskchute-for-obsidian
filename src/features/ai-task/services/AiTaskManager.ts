@@ -27,12 +27,22 @@
  * file is consumed before the closing 'persisted' notification.
  */
 
+import { defaultChatSessionArgs } from '../acp/acpAgents'
+import { getEnabledAiHosts } from '../config/enabledAgents'
 import { advanceCodexModes, codexReplayPrefix, requestCodexRedraw } from './CodexTerminalReplay'
-import { TFile, type App, type EventRef, type Vault } from 'obsidian'
+import { Notice, TFile, type App, type EventRef, type Vault } from 'obsidian'
+import { t } from '@/i18n'
 import { allowPlayWithPastChats } from '../ui/chat/showAiChat'
+import { VIEW_TYPE_AI_CHAT } from '@/types'
 import { stableTimeoutSource } from '@/utils/stableTimer'
 import { joinVaultPath } from '@/utils/vaultPath'
 import type {
+  Owner,
+  BeforeFirst,
+  KeptCopy,
+  Recovery,
+  Waiting,
+  Row,
   AiResultEvent,
   AiRunMode,
   AiRunRecord,
@@ -40,7 +50,9 @@ import type {
   AiTaskHost,
   AiTurnCliReport,
 } from '../types'
-import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
+import { waitForIndexed } from '@/features/goal/GoalLinks'
+import { TaskIdManager, extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
+import { lateIds } from '@/services/observedRename'
 import type { RunLedger } from '../ledger/RunLedger'
 import type { RunState } from '../ledger/runLedgerFormat'
 import { chatActivity } from '../chat/chatActivity'
@@ -55,21 +67,26 @@ import {
   firstTurn,
   nextTurn,
   turnLogRecord,
+  answeredEvents,
+  messagesOf,
   unloggedEventsOfEarlierRelease,
 } from './aiRunTurns'
 import type { AcpSetupItem } from '../acp/acpSetup'
 import { getAcpAgent } from '../acp/acpAgents'
 import { AiAskError, answerOf, type AiAskOptions } from '../chat/askOnce'
-import { runHandle, type ChatConversation, type ChatConversationDeps } from '../chat/ChatConversation'
+import { deliveryWarning, joinDrafts, runHandle, type ChatConversation, type ChatConversationDeps, type ChatDraft } from '../chat/ChatConversation'
 import { PastChats, type PastRecord, type PastSession } from '../chat/PastChats'
-import { moveOrigin, type ChatOrigin, type ChatThread, type PassedNote, type ChatThreadStore } from '../chat/ChatThreadStore'
+import { readDraft, writeDraft } from '../chat/ChatDraftStore'
+import { moveOrigin, threadKey, type ChatOrigin, type ChatThread, type PassedNote, type ChatThreadStore } from '../chat/ChatThreadStore'
 import type { ChatRecorder } from '../chat/chatRecorder'
+import { ChatOutputTurns, bound, finishedTurn, identified, learningClaims } from '../chat/ChatLearner'
 import { chatName } from '../chat/chatName'
 import { allowsEverything, chatLaunchSettings } from '../chat/chatLaunchSettings'
 import type { FollowUpLogInfo } from './AiTaskLogWriter'
 import { readAiTaskConfig } from './AiTaskFrontmatterReader'
 import { getAiAgent } from '../agents'
-import type { AgentSessionHistory } from '../sessions/AgentSessionHistory'
+import type { AgentSessionHistory, AgentSessionListItem } from '../sessions/AgentSessionHistory'
+import { sessionArchiveKey } from '../sessions/SessionArchiveStore'
 import type { AiModelCatalog } from '../models/AiModelCatalog'
 import { extractPromptSection, type PromptHeadingInfo } from './PromptExtractor'
 import { stripAnsiSequences } from './streams/AnsiStripper'
@@ -109,7 +126,10 @@ import {
 import {
   AI_RUN_SESSION_SAVE_IDLE_DELAY_MS,
   type AiRunSessionSnapshot,
-  type AiRunSessionStateStore,
+  type Receipt,
+  type LocalUser,
+  AiRunSessionStateStore,
+  copyKey,
   wasActiveBeforeRestore,
 } from './AiRunSessionStateStore'
 import type { ShellForegroundProbe } from './terminal-title/ShellForegroundProbe'
@@ -303,12 +323,15 @@ export interface AiTaskManagerDeps {
       adapter?: unknown
       getAbstractFileByPath?(path: string): unknown
     } & Partial<Pick<Vault, 'on' | 'offref'>>
+    workspace?: Pick<App['workspace'], 'getLeavesOfType'>
     metadataCache: {
       getFileCache(file: TFile): AiTaskFileCacheLike | null | undefined
     }
   }
   /** See isOwnedByTaskNote. Without it a renamed note no longer reaches its AI. */
   isOwnedByTaskNote?(owner: TaskRunOwner, taskPath: string): boolean
+  /** The notes of the task folder. Without it no message can be tied to the note of a task. */
+  listTaskNotes?(): readonly TFile[]
   dispatchers: Record<AiTaskHost, AiDispatcher>
   binaryLocator: {
     resolve(
@@ -397,7 +420,7 @@ export interface AiTaskManagerDeps {
   sessionState?: Pick<
     AiRunSessionStateStore,
     'load' | 'scheduleSave' | 'saveNow' | 'flush'
-  >
+  > & Partial<Pick<AiRunSessionStateStore, 'copies' | 'renames' | 'readClosed' | 'writeClosed' | 'moveCopies' | 'matchesThread' | 'absentThread' | 'readBeforeFirst' | 'saveBeforeFirst' | 'changeBeforeFirst' | 'isTrialBeforeFirst' | 'matchesRun' | 'claimOutput' | 'canOfferRetry'>>
   /**
    * The AI instructions of the task's project (LEV-419), or null when the
    * task has no project or the project has none. `notePath` is vault-relative.
@@ -466,7 +489,7 @@ export type ChatSetupCheck = (
 /** What a conversation is made from; the rest of its deps are the same for all. */
 export type ChatConversationOptions = Pick<
   ChatConversationDeps,
-  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'isOnce' | 'instructions' | 'sessionId' | 'shown' | 'recheckShown' | 'onEvent' | 'onUsed'
+  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'isOnce' | 'instructions' | 'sessionId' | 'shown' | 'recheckShown' | 'onEvent' | 'onUsed' | 'onWaiting'
 >
 
 /**
@@ -515,7 +538,7 @@ export interface AiRunStartOptions {
 
 // Retained managers can acquire new methods without running the constructor.
 // Key guards by the original frozen request so concurrent picks stay independent.
-const pickedLaunches = new WeakMap<PreparedAiRun, { check: () => void; resumeArgs: string[] }>()
+const pickedLaunches = new WeakMap<PreparedAiRun, { check: () => void; resumeArgs: string[]; holdsRequest?: boolean }>()
 
 interface InitialPick {
   check: () => void
@@ -648,6 +671,8 @@ interface InternalRun {
   /** The conversation of a chat run; also of one that is over, for reading it. */
   chat?: ChatConversation
   resumedChat?: boolean
+  /** It goes on with the timer of its task, which kept running while Obsidian was closed. */
+  hasOwnTimer?: boolean
   /** Set alongside handle for terminal runs; carries the write() capability */
   terminalHandle: TerminalRunHandle | null
   /**
@@ -883,6 +908,24 @@ function passedNotes(goals: readonly { notePath: string }[], instructions: NoteO
   return notes.length > 0 ? notes : undefined
 }
 
+function notesOf(draft?: ChatDraft): Pick<Row, 'notes'> {
+  const notes = draft?.attachments.flatMap(each => each.kind === 'note' ? [each] : [])
+  return notes?.length ? { notes } : {}
+}
+/** In a copy without a number a message that may have arrived is told by `unconfirmed`: nothing there was handed over yet. `stopped` tells what was left by ■. */
+const withNumber = ({ unconfirmed, stopped, ...row }: Recovery['rows'][number]): Recovery['rows'][number] => ({ ...row, ...(stopped ? { intent: 'stopped' } : {}), ...(unconfirmed ? { evidence: 'unknown' } : {}) })
+/** A copy as it is once what it is of was renamed. */
+const movedCopy = <T extends Pick<Recovery, 'owner' | 'rows'>>(copy: T, from: string, to: string): T => {
+  const moved = (path: string) => (path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path)
+  return { ...copy,
+    owner: { ...copy.owner, taskPath: copy.owner.taskPath && moved(copy.owner.taskPath), project: copy.owner.project && moved(copy.owner.project) },
+    rows: copy.rows.map(row => row.notes ? { ...row, notes: row.notes.map(note => ({ ...note, path: moved(note.path) })) } : row) }
+}
+/** What stands for a copy that is gone, so that an older one does not come back in its place. */
+const goneOf = ({ runId, sessionId }: { runId: string; sessionId?: string }, revision: number) => ({ runId, sessionId, revision })
+const rowOfWritten = (draft: ChatDraft & { id: string }, taskPath?: string): Row & { hasImage: boolean } => ({ id: draft.id, attempt: 1, evidence: 'notDelivered', intent: 'closed',
+  text: draft.text, hasImage: draft.attachments.some(({ kind }) => kind === 'image'), ...notesOf(draft), ...(taskPath ? { taskPrompt: false } : {}) })
+
 export class AiTaskManager {
   /**
    * Read by the runtime lease on plugin hot reload. A retained manager from a
@@ -964,6 +1007,7 @@ export class AiTaskManager {
    * listener has run.
    */
   private followRename(from: string, to: string): void {
+    for (const active of this.selected.values()) active.revoke()
     const moved = (path: string) =>
       path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path
     for (const owners of [this.pendingStarts, this.preparedStartReservations] as Map<string, TaskRunOwner>[]) {
@@ -977,16 +1021,31 @@ export class AiTaskManager {
       this.stopRequestedDuringStart.delete(path)
       this.stopRequestedDuringStart.add(moved(path))
     }
-    for (const internal of this.runs.values()) {
+    // The owner of a copy that is saved with the runs may have come from the list of chats.
+    let isMoved = !!this.deps.sessionState?.copies?.length
+    for (const internal of new Set([...this.runs.values(), ...this.stopped])) {
       const { record } = internal
-      if (record.origin) moveOrigin(record.origin, from, to)
+      if (record.origin && moveOrigin(record.origin, from, to)) isMoved = true
       const path = moved(internal.movedTo ?? record.taskPath)
+      if (path !== (internal.movedTo ?? record.taskPath)) isMoved = true
       if (!ACTIVE_STATUSES.has(record.status) && record.status !== 'interrupted') internal.movedTo = path
-      else if (path !== record.taskPath) {
-        record.taskPath = path
-        this.persistSessionStateNow()
-      }
+      else record.taskPath = path
     }
+    // What is written now is compared with the chat, which may hear of it only after this.
+    if (isMoved) this.deps.chatThreads?.rename(from, to)
+    for (const [id, copy] of this.pendingClose) this.pendingClose.set(id, movedCopy(copy, from, to))
+    this.unplaced = this.unplaced.map(({ runId, copy }) => ({ runId, copy: movedCopy(copy, from, to) }))
+    const store = this.deps.sessionState
+    if (!store) return
+    const move = <T extends Recovery | BeforeFirst>(copy: T): T => movedCopy(copy, from, to)
+    if (!store.renames?.length && store.moveCopies?.(move) !== false) {
+      if (isMoved) this.persistSessionStateNow()
+      return
+    }
+    const copies = [...store.readClosed?.() ?? [], ...store.readBeforeFirst?.() ?? []]
+    store.renames = [...store.renames ?? [], { from, to, runIds: copies.flatMap(copy => ('owner' in copy ? [copy.owner.runId] : [])) }]
+    this.finishRenames()
+    this.persistSessionStateNow()
   }
 
   /** Whether this id is the one of an AI whose note, wherever it is now, is not at this path. */
@@ -1022,6 +1081,8 @@ export class AiTaskManager {
         error,
       )
     }
+    // Whoever holds a chat already writes to this one: a second one would not know of it, and would save no more.
+    deps.chatThreads = this.deps.chatThreads ?? deps.chatThreads
     this.deps = deps
     this.persistSessionStateNow()
   }
@@ -1072,8 +1133,8 @@ export class AiTaskManager {
 
   /**
    * Resolve prompt, recipe snapshot, binary, cwd, and arguments before the
-   * caller mutates TaskChute timer state. This method has no process or vault
-   * write side effects.
+   * caller mutates TaskChute timer state. This method has no process side
+   * effects, and writes nothing but the id of a note that has none.
    */
   async prepareRun(
     file: TFile,
@@ -1114,7 +1175,7 @@ export class AiTaskManager {
     const resumeArgs: string[] = []
     const prepared = await this.prepareRunCore(file, options?.mode, options?.allowSkipPermissions === true, choice, resumeArgs)
     check()
-    pickedLaunches.set(prepared, { check, resumeArgs })
+    pickedLaunches.set(prepared, { check, resumeArgs, holdsRequest: choice.holdsRequest })
     return prepared
   }
 
@@ -1143,7 +1204,7 @@ export class AiTaskManager {
     const prepared = await this.prepareSessionCore(file, choice)
     check()
     // What the run keeps for its session state: no one-off model or effort, as startPickedAgentSession.
-    pickedLaunches.set(prepared, { check, resumeArgs: [...getAiAgent(choice.host).execModes[DEFAULT_AI_EXEC_MODE]] })
+    pickedLaunches.set(prepared, { check, resumeArgs: [...getAiAgent(choice.host).execModes[DEFAULT_AI_EXEC_MODE]], holdsRequest: choice.holdsRequest })
     return prepared
   }
 
@@ -1275,6 +1336,29 @@ export class AiTaskManager {
   }
 
   /**
+   * What a person writes in the chat of a task is kept for the id of its note,
+   * so one written by hand gets it before its chat starts. A chat starts
+   * without one when the note cannot be written to.
+   */
+  private async giveTaskId(file: TFile): Promise<string | undefined> {
+    const app = this.deps.app as App
+    const isThere = () => app.vault.getAbstractFileByPath?.(file.path) === file
+    const known = this.readTaskId(file)
+    if (known || !isThere()) return known
+    try {
+      const id = await new TaskIdManager({ app } as ConstructorParameters<typeof TaskIdManager>[0]).ensureTaskIdForFile(file)
+      // The rows read before this do not have it, and are still of this note.
+      if (id && isThere()) lateIds.set(file, id)
+      if (id && isThere() && this.readTaskId(file) !== id) await waitForIndexed(app, file.path, 3000, () => this.readTaskId(file) === id)
+      // Another note may be at its path by now.
+      return isThere() ? id ?? undefined : undefined
+    } catch (error) {
+      this.deps.log?.('warn', '[AiTaskManager] Failed to give the note of a task an id', error)
+      return undefined
+    }
+  }
+
+  /**
    * The taskId an owner was made with, or, when its note had none then, the
    * one that note has now: TaskIdManager may add it after the start.
    */
@@ -1360,6 +1444,9 @@ export class AiTaskManager {
     await this.ensureTerminalSupportSettled(requestedMode)
     this.throwIfDisposed()
     const mode = this.resolveRunMode(requestedMode)
+    // Another AI can only be picked for a note that has its id, and that note must stay as it is.
+    const taskId = mode === 'chat' && !choice ? await this.giveTaskId(file) : extractTaskIdFromFrontmatter(cache?.frontmatter)
+    this.throwIfDisposed()
     const extractedPrompt = extractPromptSection(content, cache?.headings)
     const recipeSnapshot = this.deps.recipeContextProvider
       ? await this.deps.recipeContextProvider.getSnapshot(cache?.frontmatter)
@@ -1434,10 +1521,10 @@ export class AiTaskManager {
       assertAiRunLaunchSize({ binaryPath, binaryArgsPrefix, extraArgs: runArgs.args, prompt })
     }
 
-    return Object.freeze({
+    const prepared: PreparedAiRun = Object.freeze({
       // The note may be renamed before the run starts.
       get taskPath() { return file.path },
-      taskId: extractTaskIdFromFrontmatter(cache?.frontmatter),
+      taskId,
       taskName: file.basename,
       host: config.host,
       mode,
@@ -1468,6 +1555,55 @@ export class AiTaskManager {
         passed: passedNotes(goalPath?.entries ?? [], projectInstructions, projectMemory),
       },
     })
+    if (mode === 'chat' && prepared.taskId) this.preparedFiles.set(prepared, file)
+    return prepared
+  }
+
+  private readonly preparedFiles = new WeakMap<PreparedAiRun, TFile>()
+  private readonly cardFiles = new WeakMap<AiRunRecord, TFile>()
+  // A renderer can be replaced while the same file survives. A path and
+  // copied frontmatter alone cannot authenticate a new file after restart.
+  private static readonly cardOwners = new WeakMap<TFile, Map<string, string>>()
+  /** The chats whose copy was made since Obsidian was started: for these the note itself is compared. */
+  private static readonly copiedNow = new Set<string>()
+
+  /** Whether no other note of the task folder has this id. A copy elsewhere is told apart by the file itself (cardOwners). */
+  private isOnlyTaskNote(file: TFile, taskId: string): boolean {
+    return this.deps.listTaskNotes?.().every(note => note === file || this.readTaskId(note) !== taskId) === true
+  }
+
+  /** The folder of a chat for its copy without a number, unless it is the vault. */
+  private elsewhere(cwd?: string): Pick<BeforeFirst, 'cwd'> {
+    return cwd === undefined || cwd === this.getVaultBasePath() ? {} : { cwd }
+  }
+
+  private isFolderAllowed(cwd: string): boolean {
+    return this.deps.isWorkingFolderAllowed?.({ cwd, cwdIsVault: cwd === this.getVaultBasePath(), trust: false }) !== false
+  }
+
+  private cardFile(owner: Owner, original?: TFile): TFile | undefined {
+    const {taskPath, taskId, host, tabId} = owner
+    const base = this.getVaultBasePath()
+    if (!base || !taskPath || !taskId || owner.bot || owner.sessionId || owner.surface !== 'right') return
+    const file = this.deps.app.vault.getAbstractFileByPath?.(taskPath)
+    if (!(file instanceof TFile) || (original && original !== file) || file.path !== taskPath) return
+    // Its AI and folder are those of the chat, whatever the note says now.
+    if (this.readTaskId(file) !== taskId ||
+        this.isHeldByAnotherNote({taskPath, taskId})) return
+    if (!this.isOnlyTaskNote(file, taskId)) return
+    // Without its path and project, which a rename changes: the file itself is the key.
+    const key = JSON.stringify([base, owner.runId, taskId, host])
+    return this.isCardOf(file, tabId, key, !!original) ? file : undefined
+  }
+
+  /** The note a chat is of is told by the note itself, from the first look at it since Obsidian was started. */
+  private isCardOf(file: TFile, id: string, key: string, isNew = false): boolean {
+    const cards = AiTaskManager.cardOwners.get(file) ?? new Map<string, string>()
+    if (isNew || !AiTaskManager.copiedNow.has(id)) {
+      AiTaskManager.cardOwners.set(file, cards.set(id, key))
+      AiTaskManager.copiedNow.add(id)
+    }
+    return cards.get(id) === key
   }
 
   private chatOriginOf(file: TFile, frontmatter: Record<string, unknown> | undefined): ChatOrigin {
@@ -1567,10 +1703,15 @@ export class AiTaskManager {
 
     try {
       if (mode === 'chat') {
+        const file = this.preparedFiles.get(prepared)
+        if (file && !prepared.resumeSessionId && !options?.recoveringTimer && !prepared.session) {
+          this.cardFiles.set(record, file)
+          this.unissuedRuns.add(record)
+        }
         this.startChat(internal, {
           host,
           args: extraArgs,
-          prompt,
+          prompt: picked?.holdsRequest ? '' : prompt,
           sessionId: prepared.resumeSessionId,
           recoveringTimer: options?.recoveringTimer,
         })
@@ -1668,6 +1809,8 @@ export class AiTaskManager {
     if (!chat) throw new Error('Chats are not available')
     const { host, args, prompt, sessionId, withInstructions } = options
     const viewed = sessionId === undefined ? {} : this.takeViewed(host, sessionId)
+    const logTurns = new ChatOutputTurns()
+    let pendingLog: { draft: ChatDraft | null; event: AiStreamEvent } | undefined
     const conversation: ChatConversation = chat.createConversation({
       host,
       cwd: internal.cwd ?? this.getVaultBasePath() ?? '',
@@ -1684,22 +1827,79 @@ export class AiTaskManager {
         : undefined,
       sessionId,
       ...viewed,
-      onEvent: (event) => this.handleEvent(internal, event),
+      onEvent: (event) => {
+        if (event.kind === 'user-text' && !conversation['given']) pendingLog = { draft: conversation['unsent'], event }
+        this.handleEvent(internal, event)
+      },
       onUsed: () => (internal.record.usedAt = Date.now()),
+      onWaiting: () => this.keepWaiting(internal),
     })
     if (sessionId !== undefined) internal.record.sessionId = sessionId
     internal.chat = conversation
-    internal.resumedChat = sessionId !== undefined && !options.recoveringTimer
+    internal.resumedChat = sessionId !== undefined
+    internal.hasOwnTimer = options.recoveringTimer
     internal.handle = runHandle(conversation, (outcome) => this.handleExit(internal, outcome))
     // Whoever lists the runs hears when one starts or stops waiting for the user.
     let shown = ''
     let wasWorking = false
+    const resumed = this.deps.chatThreads?.find(host, sessionId)
+    this.rememberPast(internal, resumed)
+    learningClaims.set(conversation, (thread, receipts) => {
+      const owner = this.ownerOf(internal)
+      if (internal.resumedChat) {
+        if (!sessionId || thread !== resumed || thread.sessionId !== sessionId || thread.host !== host ||
+            thread.bot || thread.task || owner.sessionId !== sessionId) return
+        owner.runId = owner.tabId = thread.id
+        owner.project = thread.project
+      }
+      if (this.disposed || this.isLeaving || !this.original(owner) || thread.id !== owner.runId ||
+          this.runs.get(internal.record.id) !== internal || internal.chat !== conversation ||
+          conversation.sessionId !== owner.sessionId) return
+      return this.deps.sessionState?.claimOutput?.(owner, 'learn', receipts)
+    })
     const recorder = this.deps.recordChat?.(conversation, () => this.deps.chatThreads?.find(host, conversation.sessionId))
+    let busy: string | undefined
     conversation.onChange(() => {
       const now = `${conversation.phase.kind} ${conversation.needsUser} ${conversation.sessionId ?? ''}`
-      this.keepThread(internal.record, conversation, sessionId === undefined)
-      recorder?.look()
+      const created = this.keepThread(internal.record, conversation, sessionId === undefined)
+      this.rememberPast(internal, created)
       const { kind } = conversation.phase
+      if (busy && (kind === 'ended' || kind === 'idle')) {
+        const active = AiTaskManager.busyThreads.get(busy)
+        active?.delete(conversation)
+        if (!active?.size) AiTaskManager.busyThreads.delete(busy)
+        busy = undefined
+      }
+      if (!busy && kind === 'working') {
+        busy = this.deps.chatThreads?.find(host, conversation.sessionId)?.id ?? internal.record.id
+        const active = AiTaskManager.busyThreads.get(busy) ?? new Set<ChatConversation>()
+        AiTaskManager.busyThreads.set(busy, active.add(conversation))
+      }
+      if (internal.record.taskPath) logTurns.look(conversation, draft => {
+        const shown = pendingLog
+        pendingLog = undefined
+        const event = shown && (shown.draft === draft || (!shown.draft && conversation['automatic'] === draft))
+          ? shown.event : undefined
+        // sendNow can hand over an already displayed line with no new user-text event.
+        const entry: AiStreamEvent = event ?? { kind: 'user-text', text: draft.text }
+        if (!event) appendBoundedEvent(internal.unlogged, entry)
+        return receipt => {
+          const owner = this.ownerOf(internal)
+          const previous = this.owners.get(internal)
+          if (internal.chat !== conversation || owner.sessionId !== conversation.sessionId || !this.original(owner) ||
+              (previous && JSON.stringify(previous) !== JSON.stringify(owner))) return
+          this.proofs.set(entry, receipt)
+          this.owners.set(internal, owner)
+        }
+      })
+      if (wasWorking && kind !== 'working') this.deps.chatThreads?.finished(host, conversation.sessionId, finishedTurn(conversation))
+      recorder?.look()
+      this.keepWaiting(internal)
+      // Kept at once: Obsidian may end before anything else is saved.
+      if (!!internal.record.requestHeld !== conversation.holdsRequest) {
+        internal.record.requestHeld = conversation.holdsRequest || undefined
+        this.persistSessionStateNow()
+      }
       if (kind === 'working') internal.record.replyEndedAt = undefined
       else if (wasWorking && kind === 'idle') internal.record.replyEndedAt = Date.now()
       wasWorking = kind === 'working'
@@ -1729,19 +1929,25 @@ export class AiTaskManager {
   }
 
   /** Remembers what a chat was started from, once something was said in it. */
-  private keepThread(record: AiRunRecord, conversation: ChatConversation, isNew: boolean): void {
+  private keepThread(record: AiRunRecord, conversation: ChatConversation, isNew: boolean): ChatThread | undefined {
     const { chatThreads } = this.deps
     const { host, sessionId, items } = conversation
     if (!chatThreads || sessionId === undefined || chatThreads.find(host, sessionId)) return
     if (!items.some(({ kind }) => kind === 'user')) return
-    chatThreads.keep({
+    const thread: ChatThread = {
       ...record.origin,
       id: record.id,
       host,
       sessionId,
       name: chatName(record.taskName, items),
       ...(isNew ? { startedAt: record.startedAt, learned: 0 } : {}),
-    })
+    }
+    chatThreads.keep(thread)
+    const run = this.runs.get(record.id)
+    if (run?.record === record && run.chat === conversation && run.cwd === conversation['deps'].cwd) {
+      this.rememberRecoveryFolder(thread, record)
+    }
+    return thread
   }
 
   getChatThreads(): ChatThreadStore | undefined {
@@ -1750,7 +1956,8 @@ export class AiTaskManager {
 
   /** A history send can start a timed run, or continue on its own after ■ released the run. */
   isResumedChat(runId: string): boolean {
-    return this.runs.get(runId)?.resumedChat === true
+    const run = this.runs.get(runId)
+    return run?.resumedChat === true && !run.hasOwnTimer
   }
 
   canPlayWithPastChats(app: App, path: string, name: string, options: { close?: boolean; earlier?: string } = {}): boolean {
@@ -1760,10 +1967,14 @@ export class AiTaskManager {
     })
   }
 
-  /** The run that goes on with a chat now, by the chat's id. */
-  liveRunOf(threadId: string): AiRunRecord | undefined {
+  /**
+   * The run that goes on with a chat now, by the chat's id. With `sessionId`, only
+   * the one of that number: after a sign-in two of them can be of one thread.
+   */
+  liveRunOf(threadId: string, sessionId?: string): AiRunRecord | undefined {
     for (const { record, chat, exited } of this.runs.values()) {
-      if (!exited && chat && this.deps.chatThreads?.find(chat.host, chat.sessionId)?.id === threadId) return record
+      if (!exited && chat && (sessionId === undefined || chat.sessionId === sessionId) &&
+          this.deps.chatThreads?.find(chat.host, chat.sessionId)?.id === threadId) return record
     }
     return undefined
   }
@@ -1778,6 +1989,1584 @@ export class AiTaskManager {
     await this.deps.chat?.signIn(host, signal)
   }
 
+  private readonly unissuedRuns = new WeakSet<AiRunRecord>()
+  private readonly retryInitial = new Set<string>()
+  private readonly holdingInitial = new WeakSet<AiRunRecord>()
+  private static readonly firstChoices = new WeakMap<object, Map<string,object>>()
+  private readonly initialTabs = new WeakSet<object>()
+  private readonly initialRuns = new WeakSet<AiRunRecord>()
+  private readonly beforeLeave = new WeakMap<AiRunRecord, () => void>()
+  private readonly registeredScreens = new WeakSet<object>()
+  private readonly shownBy = new WeakMap<object, object>()
+  private readonly selected = new Map<string, {
+    tab: object; grant: object; generation: object; record: AiRunRecord
+    valid(): boolean; revoke(): void; showing(): boolean
+  }>()
+  private screenNumber = 0
+  private readonly lastScreen = new Map<string, { number: number; retired: boolean }>()
+
+  // Only the registered view may attest to a real selection. A thread/key
+  // match on its own never issues a capability to a tab or its copy.
+  registerDraftSurface(screen: object, current: () => object | undefined) {
+    if (this.disposed || this.isLeaving || this.registeredScreens.has(screen)) return
+    this.registeredScreens.add(screen)
+    const lifetime = { number: ++this.screenNumber, retired: false }
+    const originals = new WeakMap<AiRunRecord, object>()
+    // Only once its tab was closed can another tab stand for the same run.
+    const isClosed = (tab?: object) => (screen as { paneTabs?: (object | undefined)[] }).paneTabs?.includes(tab) === false
+    let releaseCurrent: (() => void) | undefined
+    const release = () => releaseCurrent?.()
+    const select = (obj: object, record: AiRunRecord): object | undefined => {
+      if (lifetime.retired || this.disposed || this.isLeaving || !record || current() !== obj ||
+          (originals.has(record) && originals.get(record) !== obj && !isClosed(originals.get(record))) ||
+          (this.shownBy.has(obj) && this.shownBy.get(obj) !== screen)) return
+      const tab = obj as { kind?: string; id?: string; runId?: string; host?: string; sessionId?: string
+        origin?: object; conversation?: object; record?: object; local?: object }
+      const { host, sessionId } = record
+      const thread = this.deps.chatThreads?.find(host, sessionId)
+      const run = this.runs.get(record.id)
+      const chat = run?.chat
+      if (!thread || !sessionId || !run || !chat || !this.deps.sessionState?.matchesRun) return
+      const key = thread.id
+      const taken = this.selected.get(key)
+      if (taken && this.draftGrant(taken.tab, taken.grant) && taken.tab !== obj) return
+      const last = this.lastScreen.get(key)
+      const reclaim = last && last.number > lifetime.number
+      if (reclaim && (!last.retired || !right())) return
+      const { id: tabId } = tab
+      const records = this.deps.sessionState.readClosed?.()
+      if (!records) return
+      const entry = records.find(r => 'owner' in r && copyKey(r.owner) === copyKey({ runId: key, sessionId }))
+      const old = entry && 'owner' in entry ? entry.owner : undefined
+      const owner: Owner = { runId: key, tabId: key, host, sessionId, project: thread.project,
+        bot: thread.bot, surface: thread.bot ? 'bot' : 'right', taskPath: thread.task,
+        taskId: record.taskId ?? old?.taskId }
+      const valid = () => {
+        const live = this.liveRunOf(key, sessionId)
+        const latest = this.deps.sessionState?.readClosed?.()
+        if (!latest || (old && !latest.some(r => 'owner' in r &&
+            JSON.stringify(r.owner) === JSON.stringify(old)))) return false
+        return ((!reclaim && !this.deferredCards.has(copyKey(owner))) || right()) && !owner.bot && owner.surface === 'right' && view.onlyBot === undefined &&
+          !lifetime.retired && !this.disposed && !this.isLeaving && current() === obj && tab.kind === 'chat' &&
+          !tab.local && tab.id === tabId && (tabId === record.id || tabId === key || tabId === host + ':' + sessionId) &&
+          tab.runId === record.id && tab.record === record && tab.conversation === chat && tab.host === host &&
+          tab.sessionId === sessionId && tab.origin === thread && this.deps.chatThreads?.find(host, sessionId) === thread &&
+          thread.id === key && thread.host === host && thread.sessionId === sessionId && this.original(owner, !!old) &&
+          this.runs.get(record.id) === run && run.record === record && run.chat === chat &&
+          chat.host === host && chat.sessionId === sessionId && record.sessionId === sessionId &&
+          record.mode === 'chat' && record.host === host && !record.viewClosed &&
+          (record.taskPath ? record.taskPath === owner.taskPath && record.taskId === owner.taskId :
+            !owner.taskPath || run.resumedChat === true || (!!old && key === record.id)) &&
+          (!record.origin || (record.origin.bot === owner.bot && (run.resumedChat ||
+            (record.origin.task === owner.taskPath && record.origin.project === owner.project)))) &&
+          (!owner.taskPath || !!owner.taskId) &&
+          (key === record.id || run.resumedChat === true) &&
+          (run.exited ? record.status === 'interrupted' && !live && chat.phase.kind === 'ended' :
+            record.status === 'running' && live === record && chat.phase.kind !== 'ended') &&
+          this.deps.sessionState?.matchesRun?.(record) === true
+      }
+      // A run that has only just started may not be saved yet.
+      if (this.deps.sessionState.matchesRun(record) !== true) this.persistSessionStateNow()
+      if (!valid()) return
+      const generation = {}
+      release()
+      const grant = Object.freeze({})
+      const revoke = () => {
+        if (this.selected.get(key)?.grant !== grant) return
+        this.selected.delete(key)
+        releaseCurrent = undefined
+        this.cancelChoice?.()
+      }
+      originals.set(record, obj)
+      this.shownBy.set(obj, screen)
+      this.lastScreen.set(key, lifetime)
+      releaseCurrent = revoke
+      const showing = () => {
+        const pane = screen as {chatTab?: object; paneTabs?: object[]}
+        return !lifetime.retired && this.lastScreen.get(key) === lifetime && tab.id === tabId && tab.record === record &&
+          tab.origin === thread && tab.runId === record.id && tab.host === host && tab.sessionId === sessionId &&
+          (current() === obj || (right() && pane.chatTab === obj && pane.paneTabs?.includes(obj) === true))
+      }
+      this.selected.set(key, { tab: obj, record, grant, generation, valid, revoke, showing })
+      return grant
+    }
+    // The view attests to creation and membership. A later tab with the
+    // same local number cannot claim an existing registration.
+    const view = screen as { host?: { app: App; manager(): unknown; settings?(): Parameters<typeof getEnabledAiHosts>[0] }
+      onlyBot?: unknown }
+    const app = this.deps.app
+    if (view.onlyBot !== undefined) return
+    const attached = () => !lifetime.retired && !this.disposed && !this.isLeaving && this.deps.app === app &&
+      view.host?.app === app && view.host.manager() === this && view.onlyBot === undefined
+    let epoch = 0
+    const right = () => {
+      if (!attached()) return false
+      const leaves = app.workspace?.getLeavesOfType(VIEW_TYPE_AI_CHAT)
+      const pane = screen as {chatTab?: object; paneTabs?: object[]}
+      const tab = current()
+      return leaves?.length === 1 && leaves[0].view === screen &&
+        (!tab || (pane.chatTab === tab && pane.paneTabs?.includes(tab) === true))
+    }
+    let boundInitial: AiRunRecord | undefined
+    const forgetInitial = () => {
+      if (boundInitial) this.beforeLeave.delete(boundInitial)
+      boundInitial = undefined
+    }
+    const beginFor = (obj: object, task?: AiRunRecord) => {
+      const tab = obj as {kind?:string; local?:object; host?:string; origin?: {project?:string; bot?:string}
+        id?:string; runId?:string; record?: AiRunRecord; conversation?: ChatConversation; sessionId?:string}
+      const { local, host, origin, record: initial } = tab
+      if (!attached() || current() !== obj || tab.kind !== 'chat' || !host || !origin || origin.bot !== undefined ||
+          !initial || initial.origin !== origin || initial.host !== host || initial.mode !== 'chat' ||
+          initial.id !== tab.id || this.initialTabs.has(obj)) return
+      if (task ? !right() || local || task !== initial || task.id !== tab.runId ||
+          !task.taskPath || !task.taskId || task.sessionId || !this.cardFiles.has(task) :
+          !local || initial.status !== 'starting' || tab.runId) return
+      forgetInitial()
+      this.initialTabs.add(obj)
+      items = new WeakMap()
+      const generation = ++epoch
+      const tabId = window.crypto.randomUUID()
+      const project = origin.project
+      let mounted = true
+      const valid = () => mounted &&= attached() && generation === epoch && current() === obj &&
+        tab.kind === 'chat' && tab.host === host && tab.origin === origin &&
+        origin.project === project && origin.bot === undefined && initial.origin === origin
+      const bind = (promoted: object, record: AiRunRecord) => {
+        const run = this.runs.get(record.id)
+        const chat = run?.chat
+        if (obj !== promoted || !valid() || !chat || !run || run.record !== record || (task ? record !== task : record === initial) ||
+            this.initialRuns.has(record) || tab.local || run.resumedChat || (!task && (record.taskPath || record.taskId)) ||
+            !record.origin || record.origin.project !== project || record.origin.bot !== undefined) return
+        const owner: Owner = { runId:record.id, tabId, host, surface:'right',
+          project, taskPath:task?.taskPath, taskId:task?.taskId, sessionId:chat.sessionId }
+        const file = task && this.cardFiles.get(task)
+        const automatic = task && chat['automatic']
+        const first = automatic && bound(chat, automatic)
+        if (task && (!file || !automatic || !first || !chat.isTaskPrompt(first.message) || task.origin?.task !== task.taskPath ||
+            !this.cardFile(owner, file) || chat.deliveries.length !== 1 || first.images)) return
+        const sameCard = () => !task || (right() && this.cardFile(owner) === file && task.origin?.task === owner.taskPath &&
+          task.taskId === owner.taskId && task.taskPath === owner.taskPath && !!automatic && bound(chat, automatic)?.id === first?.id)
+        const boundDelivery = bound
+        const unissued = !owner.sessionId && this.unissuedRuns.has(record)
+        const interrupted = () => unissued && !task && project === undefined && chat.phase.kind === 'interrupted' &&
+          chat['turn'].stopped === true
+        const pendingRows = () => {
+          const rows = chat.deliveries
+          if (!unissued) return !rows.length
+          if (!rows.every(r => r.attempt === 1 && !r.handed)) return false
+          if (!interrupted()) return rows.every(r => r.evidence === 'queued')
+          return right() && rows.length > 0 && rows.length === chat.queue.length &&
+            // What was written after the stop waits for Continue.
+            rows.every(r => r.evidence === 'queued' || (r.intent === 'stopped' && r.evidence === 'notDelivered')) &&
+            chat.queue.every(q => !q.transferred && !q.deliveryWarning)
+        }
+        let stillBound = true
+        const same = () => stillBound &&= valid() && sameCard() && !tab.local && tab.id === record.id && tab.runId === record.id &&
+          tab.record === record && tab.conversation === chat && record.mode === 'chat' &&
+          this.runs.get(record.id) === run && run.chat === chat && !run.exited && record.status === 'running' &&
+          !!record.origin && record.host === host && chat.host === host && (!!owner.sessionId ||
+            (unissued && this.unissuedRuns.has(record) && !chat['client']?.currentSessionId)) &&
+          record.sessionId === owner.sessionId && tab.sessionId === owner.sessionId && chat.sessionId === owner.sessionId &&
+          chat.phase.kind !== 'ended' && JSON.stringify({ ...this.ownerOf(run), tabId }) === JSON.stringify(owner) &&
+          !this.closedRuns.has(record.id) && !this.pendingClose.has(record.id) &&
+          !!this.deps.chatThreads && !this.deps.chatThreads.find(host, owner.sessionId) &&
+          pendingRows() && (task ? chat['unsent'] === automatic && chat['automatic'] === automatic &&
+            chat.items.filter(i=>i.kind==='user').length === 1 && record.events.filter(e=>e.kind==='user-text').length === 1 :
+            !chat.items.some(i => i.kind === 'user') && !record.events.some(e=>e.kind==='user-text'))
+        if (!same()) return
+        this.initialRuns.add(record)
+        // The caller must freeze its unsent queue before hold, and cancel
+        // this ticket before handing any of these drafts to the conversation.
+        const queued = (draft:ChatDraft,id:string) => {
+          if (!unissued || !chat.deliveries.length) return !chat.deliveries.length
+          const row = boundDelivery(chat,draft)
+          return row?.id === id && row.text === draft.text && row.images === draft.attachments.filter(a=>a.kind==='image').length &&
+            chat.queue.some(item => item === draft)
+        }
+        // Stop replaces queued objects. The original and its replacement must
+        // still identify the same live message, even for identical texts.
+        const originalQueue = () => (tab as {initialQueue?: {ticket:object; drafts:Map<ChatDraft,string>}}).initialQueue
+        const registered = (draft: ChatDraft, id: string) => {
+          const initial = originalQueue()
+          if (initial?.ticket !== ticket || initial.drafts.size !== chat.queue.length) return false
+          const row = boundDelivery(chat, draft)
+          for (const [original, key] of initial.drafts) {
+            if (key === id) return row?.id === id && boundDelivery(chat, original) === row
+          }
+          return false
+        }
+        const queue = new Map<ChatDraft, BeforeFirst['rows'][number]>()
+        let sealed = false
+        const stage = (draft: ChatDraft, id: string = window.crypto.randomUUID()) => {
+          if (sealed || !same() || !queued(draft,id) || (interrupted() && !registered(draft,id)) ||
+              !(draft.text.trim() || draft.attachments.length) || !id.trim() || queue.has(draft) ||
+              [...queue.values()].some(r => r.id === id)) return
+          const row = Object.freeze({ id, attempt:1, evidence:'notDelivered' as const, intent:'closed' as const,
+            text:draft.text, hasImage:draft.attachments.some(a=>a.kind==='image'), ...notesOf(draft), ...(task ? {taskPrompt:false} : {}) })
+          queue.set(draft,row)
+          return row
+        }
+        let retry: {draft?:string; waiting:readonly ChatDraft[]} | undefined
+        const cancel = () => {
+          retry = undefined
+          if (generation === epoch) { forgetInitial(); epoch++ }
+        }
+        const hold = (waiting: readonly ChatDraft[], draft?:string, written?: ChatDraft & { id: string }): 'saved' | 'unavailable' | 'unsaved' => {
+          const store = this.deps.sessionState
+          const rows = [...queue.values()]
+          const stopped = () => !!retry && unissued && valid() && sameCard() && this.unissuedRuns.has(record) &&
+            attached() && current() === obj && this.runs.get(record.id) === run && run.chat === chat &&
+            run.record === record && tab.id === record.id && tab.runId === record.id && tab.record === record &&
+            tab.conversation === chat && tab.host === host && tab.origin === origin && origin.project === project &&
+            !origin.bot && !record.origin?.bot && record.origin?.project === project && record.host === host &&
+            !record.sessionId && !chat.sessionId && !tab.sessionId && run.exited && record.status === 'stopped' &&
+            !this.closedRuns.has(record.id) && !chat.deliveries.some(r=>r.handed) &&
+            retry.draft === draft && retry.waiting.length === waiting.length && retry.waiting.every((d,i)=>d === waiting[i])
+          if (!store?.saveBeforeFirst || !(stopped() || same()) || (!rows.length && !first) || waiting.length !== rows.length ||
+              (draft !== undefined && typeof draft !== 'string') ||
+              (!stopped() && chat.deliveries.length && (chat.deliveries.length !== rows.length + (first ? 1 : 0) || waiting.some((d,i)=>!queued(d,rows[i].id)))) ||
+              waiting.some((d,i) => queue.get(d) !== rows[i] || d.text !== rows[i].text ||
+                d.attachments.some(a=>a.kind==='image') !== rows[i].hasImage)) return 'unavailable'
+          if (unissued) {
+            this.holdingInitial.add(record)
+            this.retryInitial.add(record.id)
+            if (retry && retry.draft !== draft) return 'unavailable'
+            retry ??= {draft,waiting:waiting.slice()}
+          }
+          sealed = true
+          if (!store.matchesRun?.(record)) store.flush()
+          // Stopped runs are intentionally absent from snapshots. Only the retained,
+          // still mounted original and the exact frozen input can retry that local write.
+          if (!(stopped() || (same() && store.matchesRun?.(record))) || !store.absentThread?.(owner) ||
+              store.readClosed?.()?.some(r => ('owner' in r ? r.owner.runId : r.runId) === record.id) !== false) return 'unavailable'
+          if (first) rows.unshift({id:first.id, attempt:1, evidence:'notDelivered', intent:'closed', text:first.text, hasImage:false, taskPrompt:true})
+          if (written) rows.push(rowOfWritten(written, owner.taskPath))
+          const status = store.saveBeforeFirst({ owner,
+            unissued: unissued ? true : undefined, revision:1, rows, draft, ...this.elsewhere(record.cwd) })
+          if (status === 'saved') {
+            this.closedRuns.add(record.id)
+            this.retryInitial.delete(record.id)
+            cancel()
+            if (run.exited) this.releaseRun(record.id)
+          }
+          return status
+        }
+        const ticket = { stage, hold, cancel }
+        if (unissued && !task && project === undefined) {
+          boundInitial = record
+          this.beforeLeave.set(record, () => {
+            if (sealed || queue.size || !interrupted() || !same() || originalQueue()?.ticket !== ticket) return
+            const pane = screen as Partial<Pick<import('../ui/chat/ChatView').ChatView, 'openChatTabs'>>
+            const tabs = pane.openChatTabs?.().filter(t => t.record?.id === record.id || t.conversation === chat)
+            if (tabs?.length !== 1) return
+            const t = tabs[0]
+            if (t.record !== record || t.conversation !== chat || t.host !== host || t.sessionId || t.resuming ||
+                !t.draft || t.draft.attachments.length) return
+            const waiting = chat.queue
+            for (const draft of waiting) {
+              const id = boundDelivery(chat, draft)?.id
+              if (!id || !stage(draft, id)) return
+            }
+            if (hold(waiting, t.draft.text || undefined) !== 'saved' || !view.host) return
+            // The copy has the text now. In its box too, it would keep the copy from being opened.
+            const saved = readDraft(view.host.app, 'run:' + record.id)
+            if (saved.text) writeDraft(view.host.app, { ...saved, text: '' }, saved)
+          })
+        }
+        return ticket
+      }
+      return { bind }
+    }
+    const begin = (obj:object) => beginFor(obj)
+    const bindTask = (obj:object, task:AiRunRecord) => beginFor(obj,task)?.bind(obj,task)
+    let items = new WeakMap<object, BeforeFirst>()
+    const enumerated = new Set<string>()
+    let picked: {value:BeforeFirst; snapshot:string; generation:object; tab?:object; rows:readonly object[]} | undefined
+    const choices = AiTaskManager.firstChoices.get(app) ?? new Map<string,object>()
+    AiTaskManager.firstChoices.set(app,choices)
+    let invalidate: (()=>void) | undefined
+    const forget = () => {
+      invalidate?.()
+      if (picked && choices.get(picked.value.owner.tabId) === picked.generation) choices.delete(picked.value.owner.tabId)
+      picked = undefined
+    }
+    const currentEntry = (value:BeforeFirst) => {
+      const store = this.deps.sessionState
+      const closed = store?.readClosed?.()
+      return (!value.owner.taskPath || !!this.cardFile(value.owner)) && !!closed && (!value.targetRun || !closed.some(r=>('owner' in r?r.owner.runId:r.runId) === value.targetRun)) &&
+        store?.absentThread?.(value.owner) === true &&
+        store.readBeforeFirst?.()?.some(e=>JSON.stringify(e)===JSON.stringify(value)) === true
+    }
+    const pending = (scope: {host:string;project?:string}) => {
+      const page = JSON.stringify([scope.host,scope.project])
+      if (enumerated.has(page)) { items = new WeakMap(); enumerated.clear() }
+      enumerated.add(page)
+      const unavailable = () => { forget(); items = new WeakMap(); return undefined }
+      if (!attached()) return unavailable()
+      this.retryReceiptCleanup()
+      const entries = this.deps.sessionState?.readBeforeFirst?.()
+      if (!entries) return unavailable()
+      const result = []
+      for (const e of entries) {
+        const o = e.owner
+        if (o.host !== scope.host || o.project !== scope.project || o.surface !== 'right' || o.bot || e.botId || e.botCreatedAt) continue
+        // One that its task cannot be found for hides no other.
+        if (o.taskPath && !this.cardFile(o)) continue
+        // The copy with the number is let go of first: it is never offered from both.
+        if (!e.targetRun && this.numberedCopyOf(e)) continue
+        if (e.targetRun && this.deps.sessionState?.readClosed?.()?.some(r => ('owner' in r ? r.owner.runId : r.runId) === e.targetRun)) continue
+        if (!currentEntry(e)) return unavailable()
+        const draftOnly = o.taskPath && !e.rows.some(row => row.taskPrompt === false)
+        if (draftOnly && !e.draft) continue
+        const item = Object.freeze({ tabId:o.tabId, runId:o.runId, revision:e.revision, count:draftOnly ? 0 : e.rows.length })
+        items.set(item,e)
+        result.push(item)
+      }
+      return result
+    }
+    const recover = (item: object): BeforeFirst | undefined => {
+      const chosen = items.get(item)
+      items.delete(item)
+      if (!chosen || !attached() || current() !== undefined || !this.deps.sessionState?.absentThread?.(chosen.owner)) return
+      if (!currentEntry(chosen)) return
+      forget()
+      const generation = {}
+      choices.set(chosen.owner.tabId,generation)
+      picked = {value:chosen,snapshot:JSON.stringify(chosen),generation,rows:chosen.rows.slice()}
+      return chosen
+    }
+    const prepareFirst = (value: BeforeFirst, obj: object, row: BeforeFirst['rows'][number]) => {
+      invalidate?.()
+      const selection = picked
+      const store = this.deps.sessionState
+      const tab = obj as { kind?:string; id?:string; runId?:string; host?:string; recovery?:object }
+      if (!selection || value !== selection.value || selection.snapshot !== JSON.stringify(value) ||
+          !selection.rows.includes(row) || !value.rows.includes(row) || !value.unissued || value.targetRun ||
+          value.owner.sessionId || row.hasImage !== false ||
+          (value.owner.taskPath && row.taskPrompt !== false) ||
+          value.rows.some(r => r.evidence !== 'notDelivered') ||
+          !store?.changeBeforeFirst || !store.writeClosed || (selection.tab && selection.tab !== obj)) return
+      const trial = store.isTrialBeforeFirst?.(value) === true
+      const nextAttempt = row.attempt + 1
+      if ((!trial && (value.revision !== 1 || row.attempt !== 1 || row.intent !== 'closed')) ||
+          !Number.isSafeInteger(value.revision + 2) || !Number.isSafeInteger(nextAttempt)) return
+      const {owner} = value
+      const enabled = () => view.host?.settings && getEnabledAiHosts(view.host.settings()).find(h=>h===owner.host)
+      const host = enabled()
+      const folderNow = () => value.cwd ?? this.getSessionHistory()?.folder ?? this.getVaultBasePath()
+      const folder = folderNow()
+      if (!host || !folder || (owner.taskPath && ((!value.cwd && folder !== this.getVaultBasePath()) || !this.isFolderAllowed(folder)))) return
+      let expected = value
+      let active = true
+      let used = false
+      let stop = () => {}
+      type CloseResult = 'saved' | 'unsaved' | 'unavailable'
+      let closeOpening: (() => CloseResult) | undefined
+      const cancel = () => { active = false; closeOpening = undefined; stop() }
+      const cancelBeforeHandoff = (): CloseResult => closeOpening?.() ?? 'unavailable'
+      const selectedHere = () => picked === selection && choices.get(owner.tabId) === selection.generation &&
+        this.deps.sessionState === store && attached() && enabled() === host &&
+        folderNow() === folder &&
+        current() === obj && tab.recovery === value && tab.host === host && tab.id === owner.runId &&
+        tab.kind === 'chat' && tab.runId === owner.runId && selection.snapshot === JSON.stringify(value) &&
+        value.rows.includes(row) && !this.isLeaving
+      // It can be read in each of two panes, and sent only from the one there is.
+      const owns = () => active &&= selectedHere() && right() && currentEntry(expected) &&
+        (!trial || store.isTrialBeforeFirst?.(expected) === true)
+      if (!owns()) return
+      selection.tab = obj
+      invalidate = cancel
+      // Nothing is handed over before the copy says to which run: what ends before that is not sent.
+      let giveBack = () => {}
+      const send = async () => {
+        if (used || !owns()) return
+        used = true
+        try { await start() } finally { giveBack() }
+      }
+      const start = async () => {
+        const reserved:BeforeFirst = {...value,revision:value.revision + 1,rows:value.rows.map(r=>r === row ?
+          {...r,attempt:nextAttempt,evidence:'unknown',intent:'unverified'} : r)}
+        if (!store.changeBeforeFirst?.(value,reserved)) { cancel(); return }
+        expected = reserved
+        const notSent: BeforeFirst = { ...reserved, revision: reserved.revision + 1, rows: reserved.rows.map(r =>
+          r.id === row.id ? { ...r, evidence: 'notDelivered', intent: 'cancelled' } : r) }
+        giveBack = () => {
+          active = false
+          if (trial) store.changeBeforeFirst?.(reserved, notSent)
+        }
+        if (!owns()) return
+        // Start a blank conversation for this note, without replaying the
+        // card action, timer or automatic prompt.
+        const record = owner.taskPath ? this.launchChatSession({host,cwd:folder,name:''}, {
+          args:defaultChatSessionArgs(host),prompt:'',origin:{task:owner.taskPath,project:owner.project},
+        }) : await this.startAgentSession({host,cwd:folder,name:'',prompt:'',extraArgs:defaultChatSessionArgs(host),project:owner.project})
+        const run = this.runs.get(record.id)
+        const target = run?.chat
+        if (!run || !target || run.record !== record || run.resumedChat) return
+        const currentRun = (stopping = false) => this.runs.get(record.id) === run && run.chat === target && run.record === record &&
+          !run.exited && record.status === (stopping ? 'stopping' : 'running') && target.host === host && record.host === host &&
+          record.origin?.bot === undefined && !record.taskPath && record.origin?.project === owner.project && record.origin?.task === owner.taskPath &&
+          (!owner.taskPath || (right() && !!this.cardFile(owner)))
+        if (!owns() || !currentRun()) return
+        if (target.phase.kind === 'opening') await new Promise<void>(resolve => {
+          const off = target.onChange(()=>{ if (target.phase.kind !== 'opening' || !owns()) stop() })
+          stop = () => { off(); resolve() }
+          if (!trial) return
+          const generation = target['generation']
+          const sameOpening = () => invalidate === cancel && selectedHere() && right() && currentRun() &&
+            expected === reserved && target['generation'] === generation && !record.taskId &&
+            run.cwd === folder && record.cwd === folder && target['deps'].cwd === folder &&
+            !target.deliveries.length && !target.queue.length
+          let cancelled: BeforeFirst | undefined
+          let attempted = false
+          let writing = false
+          closeOpening = () => {
+            if (writing) return 'unavailable'
+            if (!sameOpening()) { cancel(); return 'unavailable' }
+            if (!cancelled) {
+              if (!active || target.phase.kind !== 'opening' || target.sessionId || record.sessionId) return 'unavailable'
+              // Revoke before any storage access. A late session can no longer pass owns().
+              active = false
+              stop()
+              cancelled = notSent
+            }
+            writing = true
+            try {
+              // A failed readback can leave the exact cancellation already on disk.
+              if (!attempted || !store.isTrialBeforeFirst?.(cancelled)) {
+                const entries = store.readBeforeFirst?.()
+                if (!entries) return 'unsaved'
+                if (!entries.some(e => JSON.stringify(e) === JSON.stringify(reserved))) {
+                  cancel()
+                  return 'unavailable'
+                }
+                if (!currentEntry(reserved) || !store.isTrialBeforeFirst?.(reserved)) return 'unsaved'
+                if (!sameOpening()) { cancel(); return 'unavailable' }
+                attempted = true
+                if (!store.changeBeforeFirst?.(reserved, cancelled)) return 'unsaved'
+              }
+              if (!currentEntry(cancelled) || !store.isTrialBeforeFirst?.(cancelled)) return 'unsaved'
+              if (!sameOpening()) { cancel(); return 'unavailable' }
+              closeOpening = undefined
+              return 'saved'
+            } finally {
+              writing = false
+            }
+          }
+        })
+        if (active) closeOpening = undefined
+        const session = target.sessionId
+        if (!session || target.phase.kind !== 'idle' || !currentRun() || !owns() ||
+            this.deps.chatThreads?.find(host,session) || !store.absentThread?.({...owner,sessionId:session})) return
+        const linked:BeforeFirst = {...reserved,revision:reserved.revision + 1,targetRun:record.id}
+        if (!store.changeBeforeFirst?.(reserved,linked)) return
+        giveBack = () => {}
+        expected = linked
+        const check = () => owns() && currentRun() && target.sessionId === session && record.sessionId === session &&
+          !this.deps.chatThreads?.find(host,session)
+        const choice = target.prepareFirstDelivery({id:row.id,text:row.text,attempt:row.attempt,evidence:'notDelivered',hasImage:false,notes:row.notes},check)
+        if (!choice || !check()) return
+        // The reservation survives a failed cleanup. Never re-offer it from the live run.
+        this.holdingInitial.add(record)
+        const off = target.onChange(() => {
+          if (this.disposed || this.isLeaving) { off(); return }
+          const handed = identified(target)?.find(r => r.id === row.id && r.attempt >= nextAttempt && r.handed)
+          if (handed?.evidence !== 'received') {
+            if (target.phase.kind === 'ended') off()
+            return
+          }
+          off()
+          this.cleanReceipt(record.id, () => this.settleFirst(run, row.id))
+        })
+        stop = () => choice.cancel()
+        await choice.send()
+        if (!target.deliveries.some(r=>r.id===row.id && r.attempt===nextAttempt)) off()
+      }
+      return {cancel,send,cancelBeforeHandoff}
+    }
+
+    // A draft is edited in the original copy, never in the separate draft store.
+    const opened = new WeakSet<object>()
+    const openRecoveryDraft = async (item: Recovery, tab: object, record: AiRunRecord, owns: () => boolean) => {
+      const { runId } = item.owner
+      const active = this.selected.get(runId)
+      const run = this.runs.get(record.id)
+      const target = run?.chat
+      const saved = this.copyOf(item.owner)
+      if (!active || active.tab !== tab || active.record !== record || opened.has(active) ||
+          !target || !run.resumedChat || !saved?.draft || !saved.place ||
+          JSON.stringify(item) !== JSON.stringify(saved)) return
+      const storage = view.host?.app
+      const thread = this.deps.chatThreads?.find(saved.owner.host, saved.owner.sessionId)
+      if (!storage || !thread || thread.id !== runId) return
+      const { folder, cwd } = saved.place
+      let expected = saved
+      let valid = true
+      let busy = false
+      const cancel = () => { valid = false }
+      const selected = () => {
+        try {
+          valid = valid && attached() && current() === tab && this.shownBy.get(tab) === screen &&
+            this.selected.get(runId) === active && active.valid() && owns() && run.chat === target &&
+            this.getVaultBasePath() === folder && run.cwd === cwd && record.cwd === cwd && target['deps'].cwd === cwd &&
+            target['client']?.currentSessionId === saved.owner.sessionId && !this.pendingClose.has(runId) &&
+            !this.receiptCleanup.has(copyKey(saved.owner)) && !readDraft(storage, threadKey(thread.host, thread.sessionId)).text
+        } catch { cancel() }
+        return valid
+      }
+      const currentVersion = () => {
+        valid = selected() && this.currentRows()?.some(r => JSON.stringify(r) === JSON.stringify(expected)) === true
+        return valid
+      }
+      if (!currentVersion() || !await this.checkRecoveryTarget(expected) || !currentVersion() || opened.has(active)) return
+      opened.add(active)
+      const read = () => currentVersion() ? expected.draft : undefined
+      const save = async (text: string) => {
+        if (busy || !text.trim() || !currentVersion()) return false
+        busy = true
+        try {
+          if (!await this.checkRecoveryTarget(expected) || !currentVersion()) return false
+          if (text === expected.draft) return true
+          const next = { ...expected, revision: expected.revision + 1, draft: text }
+          if (this.deps.sessionState?.writeClosed?.(next) !== 'saved') return false
+          expected = next
+          return currentVersion()
+        } finally { busy = false }
+      }
+      const send = async (text: string, confirmedTextOnly = false) => {
+        if (busy || !text.trim() || !currentVersion() ||
+            (expected.draftHadAttachments !== false && confirmedTextOnly !== true)) return false
+        busy = true
+        try {
+          const id = window.crypto.randomUUID()
+          const row: Recovery['rows'][number] = { id, text, attempt: 1, hasImage: false, intent: 'closed',
+            evidence: 'notDelivered', ...(expected.owner.taskPath ? {taskPrompt: false} : {}) }
+          const choice = this.prepareRecovery(runId, expected.revision, id, 1, undefined, { row, saved: expected, selected })
+          if (!choice?.send) return false
+          await choice.send()
+          return target.deliveries.some(d => d.id === id && d.attempt === 2 && d.handed)
+        } finally { cancel() }
+      }
+      return { read, save, send, cancel }
+    }
+
+    // Also those that are finished or gone, which the pane does not know.
+    const projects = () => this.deps.sessionState?.readBeforeFirst?.()?.flatMap(({ owner: { project } }) => project ?? []) ?? []
+    return { select, begin, bindTask, projects, pending, recover, prepareFirst, openRecoveryDraft, release: () => { forgetInitial(); forget(); epoch++; items = new WeakMap(); release() },
+      dispose: () => { forgetInitial(); forget(); lifetime.retired = true; release() } }
+
+  }
+
+  draftGrant(tab: object, grant: object): object | undefined {
+    for (const active of this.selected.values()) {
+      if (active.grant !== grant || active.tab !== tab) continue
+      try {
+        if (active.valid()) return active.generation
+      } catch { /* An unreadable owner is not a grant. */ }
+      active.revoke()
+      return
+    }
+    return
+  }
+
+  private static readonly busyThreads = new Map<string, Set<ChatConversation>>()
+  // The past chat that a conversation goes on with, and the note it was of at that time.
+  private readonly resumedOrigins = new WeakMap<ChatConversation, { thread: ChatThread; file?: TFile }>()
+  private readonly pendingClose = new Map<string, Recovery>()
+  private readonly closedRuns = new Set<string>()
+  // The runs that ended, for a tab that still has the chat of one and asks again to keep its words.
+  private readonly endedRuns = new WeakMap<ChatConversation, InternalRun>()
+  private readonly stoppedPast = new Set<InternalRun>()
+  /** Every chat that ■ of its run ended: what waits in one is on screen, and Obsidian may end before it is in a copy. */
+  private readonly stopped = new Set<InternalRun>()
+  private goesBack?: string
+  private readonly sources = new Map<string, { chat: ChatConversation; thread?: ChatThread; earlier?: Set<string> }>()
+  private readonly proofs = new WeakMap<AiStreamEvent, Receipt>()
+  private readonly owners = new WeakMap<InternalRun, Owner>()
+  private cancelChoice?: () => void
+
+  private ownerOf(run: InternalRun): Owner {
+    const { id, host, origin, sessionId, taskPath, taskId } = run.record
+    return { runId: id, tabId: id, host, surface: origin?.bot ? 'bot' : 'right',
+      project: origin?.project, bot: origin?.bot, taskPath: taskPath || undefined, taskId, sessionId }
+  }
+
+  private rememberPast(run: InternalRun, thread?: ChatThread): void {
+    const { chat, record } = run
+    if (!chat || !run.resumedChat || !thread || thread.bot || this.resumedOrigins.has(chat)) return
+    const file = this.cardFiles.get(record) ??
+      (thread.task === undefined ? undefined : this.deps.app.vault.getAbstractFileByPath?.(thread.task))
+    this.resumedOrigins.set(chat, { thread, file: file instanceof TFile ? file : undefined })
+    const folder = this.getVaultBasePath()
+    if (!folder || !record.cwd || this.recoveryFolders.has(thread)) return
+    this.recoveryFolders.set(thread, { id: thread.id, host: thread.host, session: thread.sessionId, folder, cwd: record.cwd })
+  }
+
+  /** Whose words are kept when a chat is closed: its own, or those of the past chat it goes on with. */
+  private ownerAtClose(run: InternalRun): Owner {
+    const past = run.chat && this.resumedOrigins.get(run.chat)
+    if (!past) return this.ownerOf(run)
+    const { thread, file } = past
+    return { ...this.ownerOf(run), runId: thread.id, tabId: thread.id, project: thread.project, taskPath: thread.task,
+      taskId: thread.task !== undefined && file ? this.readTaskId(file) : undefined }
+  }
+
+  // The task index may finish after the manager starts. A deferred lookup
+  // must still prove the original file, even if a copy has the same task id.
+  private readonly deferredCards = new Map<string, ChatThread>()
+
+  private original(owner: Owner, closed = false): boolean {
+    if (owner.surface !== 'right' || owner.bot !== undefined) return false
+    const deferred = this.deferredCards.get(copyKey(owner))
+    if (deferred && (!owner.taskPath || this.deps.chatThreads?.find(owner.host, owner.sessionId) !== deferred)) return false
+    if (owner.taskPath) {
+      const file = this.deps.app.vault.getAbstractFileByPath?.(owner.taskPath)
+      if (!(file instanceof TFile) || !owner.taskId || this.readTaskId(file) !== owner.taskId) return false
+      const meta = this.deps.app.metadataCache.getFileCache(file)?.frontmatter
+      // A ready index can also point to a replacement with identical metadata.
+      if (deferred || closed) {
+        const card = deferred ?? this.deps.chatThreads?.find(owner.host, owner.sessionId)
+        if (!card) return false
+        // The AI and the folder are those of the chat, whatever the note says now.
+        const place = this.recoveryFolders.get(card)
+        if (!place || place.folder !== this.getVaultBasePath() || file.path !== owner.taskPath ||
+            this.isHeldByAnotherNote({taskPath:owner.taskPath,taskId:owner.taskId})) return false
+        if (!this.isOnlyTaskNote(file, owner.taskId) ||
+            !this.isCardOf(file, copyKey(owner), this.issuedCardKey(owner, card, place))) return false
+      }
+      // The chat stays in the project it was started in, wherever its task goes.
+      if (this.chatOriginOf(file, meta).bot !== owner.bot) return false
+    }
+    if (!owner.sessionId) return !owner.taskPath
+    const thread = this.deps.chatThreads?.find(owner.host, owner.sessionId)
+    if (this.deps.chatThreads && (!thread || thread.id !== owner.runId || thread.project !== owner.project ||
+        thread.task !== owner.taskPath || thread.bot !== owner.bot)) return false
+    return this.deps.sessionState?.matchesThread?.(owner) === true
+  }
+
+  private capture(run: InternalRun): void {
+    // The tab of a chat gone on with keeps what waits. What only may have arrived is not a reason to keep that tab.
+    const onlyUncertain = !!run.chat?.queue.length && run.chat.queue.every(draft => draft.deliveryWarning)
+    if (!run.chat || (run.resumedChat && !onlyUncertain) || run.exited || this.closedRuns.has(run.record.id) || this.pendingClose.has(run.record.id)) return
+    this.prepareChatClose(this.ownerOf(run), undefined, 'stopped')
+  }
+
+  /** Only the tab of a past chat that was stopped keeps what waits, and it goes with Obsidian. */
+  private captureStopped(isWindowGone = false): void {
+    this.retryReceiptCleanup()
+    for (const { view } of (this.deps.app as App).workspace?.getLeavesOfType?.(VIEW_TYPE_AI_CHAT) ?? []) {
+      try { (view as Partial<Pick<import('../ui/chat/ChatView').ChatView, 'keepUnnumbered'>>).keepUnnumbered?.(true) } catch { /* Each stays where it was. */ }
+    }
+    for (const run of this.runs.values()) {
+      try { this.keepWithCopy(run) } catch { /* Each stays where it was. */ }
+    }
+    for (const run of this.stoppedPast) {
+      const { chat, record } = run
+      // While the pane stays, what is on screen of it goes back to its box, and to that alone.
+      this.goesBack = isWindowGone ? undefined : chat?.unsentId
+      try {
+        if (chat?.queue.length || this.pendingClose.has(record.id) || (isWindowGone && chat?.undelivered)) this.prepareChatClose({ ...this.ownerAtClose(run), runId: record.id }, undefined, 'stopped', chat)
+      } catch { /* Each stays where it was. */ }
+      this.goesBack = undefined
+    }
+  }
+
+  /** Its pane closes: nothing looks at the tab after this. `onlyUnsaved`: what ■ could not keep, and nothing else. */
+  keepStopped(chat: ChatConversation, onlyUnsaved = false): 'saved' | 'unsaved' | 'unavailable' | undefined {
+    const run = [...this.stoppedPast].find((each) => each.chat === chat)
+    if (!run || !(this.pendingClose.has(run.record.id) || (!onlyUnsaved && chat.queue.length))) return
+    return this.prepareChatClose({ ...this.ownerAtClose(run), runId: run.record.id }, undefined, 'stopped', chat)
+  }
+
+  /** ■ kept what waited. What was written after it goes to the same copy. */
+  private addToCopy(asked: Owner, text = '', hadAttachments?: boolean, written?: ChatDraft & { id: string }): 'saved' | 'unsaved' | 'unavailable' {
+    // The copy of a past chat has the number of that, not of the run or the tab that went on with it.
+    const { id = asked.runId } = this.deps.chatThreads?.find(asked.host, asked.sessionId) ?? {}
+    const input = { ...asked, runId: id, tabId: id }
+    const copy = this.disposed || this.isLeaving ? undefined : this.copyOf(input)
+    if (!copy || (Object.keys({ ...copy.owner, ...input }) as (keyof Owner)[]).some(key => copy.owner[key] !== input[key] &&
+      (input.taskPath || !key.startsWith('task')))) return 'unavailable'
+    if (written) this.sources.get(copyKey(input))?.earlier?.add(written.id)
+    if (written && !copy.rows.some(({ id }) => id === written.id)) return this.deps.sessionState?.writeClosed?.({ ...copy,
+      revision: copy.revision + 1, rows: [...copy.rows, rowOfWritten(written, copy.owner.taskPath)] }) ?? 'unavailable'
+    if (!text || copy.draft === text) return 'saved'
+    return this.deps.sessionState?.writeClosed?.({ ...copy, revision: copy.revision + 1, draft: [copy.draft, text].filter(Boolean).join('\n'),
+      draftHadAttachments: copy.draftHadAttachments || hadAttachments ? true : copy.draft ? copy.draftHadAttachments : hadAttachments }) ?? 'unavailable'
+  }
+
+  /**
+   * Its AI has no conversation of that number, and took no message of the chat:
+   * the copy becomes one without a number, which a new chat is sent from.
+   */
+  async copyWithoutNumber(item: Recovery, box?: string): Promise<string | undefined> {
+    const { host, sessionId, project, taskPath, taskId } = item.owner
+    const history = this.deps.sessionHistory
+    const store = this.deps.sessionState
+    if (!item.blank || !sessionId || !history) return
+    // A conversation that cannot be read now is still there: what waits stays with it.
+    if (!await history.isMissing(host, sessionId)) return
+    if (this.disposed || this.isLeaving || history !== this.deps.sessionHistory || this.liveRunOf(item.owner.runId, sessionId) ||
+        !this.currentRows()?.some(each => JSON.stringify(each) === JSON.stringify(item))) return
+    const owner: Owner = { runId: window.crypto.randomUUID(), tabId: window.crypto.randomUUID(), host, surface: 'right', project, taskPath, taskId }
+    const file = taskPath && this.deps.app.vault.getAbstractFileByPath?.(taskPath)
+    if (taskPath && !(file instanceof TFile && this.cardFile(owner, file))) return
+    const app = this.deps.app as App
+    const written = box === undefined ? undefined : readDraft(app, box)
+    const next: BeforeFirst = { owner, unissued: true, revision: 1, draft: [item.draft, written?.text].filter(Boolean).join('\n') || undefined, rows: item.rows.map(row =>
+      ({ ...row, hasImage: !!row.hasImage, attempt: 1, evidence: 'notDelivered', intent: 'closed', unconfirmed: row.evidence === 'unknown' || undefined, stopped: row.intent === 'stopped' || undefined })), ...this.elsewhere(item.place?.cwd) }
+    // One is there already when the copy with the number could not be let go of before.
+    const earlier = store?.readBeforeFirst?.()?.find(e => !e.targetRun && e.rows.some(({ id }) => item.rows.some(row => row.id === id)))
+    if (earlier && JSON.stringify([earlier.rows, earlier.draft]) !== JSON.stringify([next.rows, next.draft])) {
+      // Another pane had the chat too, and left what waited in it once more: that stays in the first one, and the rest is in this one.
+      const isThere = (row: Recovery['rows'][number]) => earlier.rows.some(each => each.id === row.id && (each.unconfirmed || row.evidence !== 'unknown'))
+      const rest = { ...item, revision: item.revision + 1, rows: item.rows.filter(row => !isThere(row)), draft: item.draft === earlier.draft ? undefined : item.draft }
+      if (rest.rows.length === item.rows.length || store?.writeClosed?.(rest.rows.length || rest.draft ? rest : goneOf(item.owner, rest.revision)) !== 'saved') return
+      return rest.rows.length || rest.draft ? this.copyWithoutNumber(rest, box) : earlier.owner.runId
+    }
+    if (!earlier && store?.saveBeforeFirst?.(next) !== 'saved') return
+    if (store?.writeClosed?.(goneOf(item.owner, item.revision + 1)) !== 'saved') return
+    if (written?.text) writeDraft(app, { ...written, text: '' }, written)
+    return (earlier ?? next).owner.runId
+  }
+
+  /** Whether the chats that its AI shows are without this one: it is gone, or cannot be read now. */
+  async isUnlisted({ owner: { host, sessionId }, place }: Recovery): Promise<boolean> {
+    const history = this.deps.sessionHistory
+    if (!sessionId || !history) return false
+    const only = new Set([sessionArchiveKey(host, sessionId)])
+    await history.refresh()
+    for (const archived of [false, true]) if ((await history.page({ folder: place?.folder ?? '', only, archived, limit: 1 })).items.length) return false
+    return !await history.unlisted(host, sessionId)
+  }
+
+  /** The messages of a chat that went to a copy, and may have been sent from there. The chat can outlive its manager. */
+  private static readonly copied = new WeakMap<ChatConversation, Set<string>>()
+
+  wasCopied(chat: ChatConversation, id: string): boolean {
+    return AiTaskManager.copied.get(chat)?.has(id) === true
+  }
+
+  /** The AI of the chat was stopped before it had a number: what was written in it is kept without one, or in the copy that its run left. */
+  keepWithoutNumber({ runId, host, project, taskPath, taskId, cwd, isStopped }: Pick<Owner, 'runId' | 'host' | 'project' | 'taskPath' | 'taskId'> & { cwd?: string; isStopped?: boolean }, ...drafts: ChatDraft[]): 'saved' | 'unsaved' | 'unavailable' {
+    const copy = this.closedRuns.has(runId) && this.deps.sessionState?.readClosed?.()?.find((e): e is Recovery => 'owner' in e && e.owner.runId === runId)
+    if (copy) return this.addToCopy(copy.owner, '', undefined, { ...joinDrafts(drafts)!, id: window.crypto.randomUUID() })
+    const owner: Owner = { runId: window.crypto.randomUUID(), tabId: window.crypto.randomUUID(), host, surface: 'right', project, taskPath, taskId }
+    const outcome = this.deps.sessionState?.saveBeforeFirst?.({ owner, unissued: true, revision: 1,
+      rows: drafts.map(draft => ({ ...rowOfWritten({ ...draft, id: window.crypto.randomUUID() }, taskPath), ...(isStopped ? { stopped: true } : {}) })), ...this.elsewhere(cwd) }) ?? 'unavailable'
+    if (outcome === 'saved') this.closedRuns.add(runId)
+    return outcome
+  }
+
+  /** The copy with a number that this one was made from, while it is still there. */
+  private numberedCopyOf({ rows }: BeforeFirst): Recovery | undefined {
+    return this.deps.sessionState?.readClosed?.()?.find((e): e is Recovery => 'owner' in e && e.blank === true &&
+      e.rows.some(({ id }) => rows.some(row => row.id === id)))
+  }
+
+  prepareChatClose(input: Owner, draft?: string, detail?: boolean | 'stopped' | 'closed', ended?: ChatConversation, written?: ChatDraft & { id: string }): 'saved' | 'unsaved' | 'unavailable' {
+    let draftHadAttachments = draft && typeof detail === 'boolean' ? detail : undefined
+    const { runId } = input
+    if (this.closedRuns.has(runId)) return this.addToCopy(input, draft, draftHadAttachments, written)
+    const run = this.runs.get(runId) ?? (ended && this.endedRuns.get(ended))
+    const chat = run?.chat
+    const store = this.deps.sessionState
+    if (this.disposed || !store?.writeClosed || !run || !chat) return 'unavailable'
+    // The tab of a past chat keeps what ■ left until × is pressed on it.
+    const intent = detail === 'stopped' || run.record.status === 'stopped' ? 'stopped' : 'closed'
+    // Before issuance only the original ticket may hold the queue and draft.
+    const pending = this.pendingClose.get(runId)
+    // One that nobody knows to have arrived gives up its number when it ends. What ■ could not keep was of that number.
+    if (!run.record.sessionId || (chat.sessionId !== run.record.sessionId && !(pending && run.exited && !chat.sessionId))) return 'unavailable'
+    const past = this.resumedOrigins.get(chat)
+    let owner = this.ownerAtClose(run)
+    const asRun = JSON.stringify(owner)
+    const thread = this.deps.chatThreads?.find(owner.host, owner.sessionId)
+    const sameRun = () => JSON.stringify(this.ownerAtClose(run)) === asRun &&
+      (!past || this.deps.chatThreads?.find(owner.host, owner.sessionId) === past.thread)
+    // The view knows a past chat by the run that goes on with it, which need not be the task's own.
+    const mismatch = past ? input.surface !== 'right' || !input.tabId || input.host !== owner.host || input.bot !== undefined ||
+      input.project !== owner.project || input.sessionId !== owner.sessionId ||
+      (input.taskPath !== undefined && input.taskPath !== owner.taskPath) ||
+      (input.taskId !== undefined && input.taskId !== owner.taskId) :
+      Object.entries(owner).some(([key, value]) => input[key as keyof Owner] !== value)
+    const entries = store.readClosed?.()
+    if (!entries || mismatch || !sameRun() || (run.resumedChat && (!past || this.isLeaving ||
+        store.readBeforeFirst?.()?.some(e => e.owner.runId === owner.runId || e.targetRun === owner.runId) !== false))) return 'unavailable'
+    // What an earlier close left of the same chat stays beside what this one leaves.
+    const entry = entries.find(e => copyKey('owner' in e ? e.owner : e) === copyKey(owner))
+    // What the copy that this chat was sent from still has goes with it. That copy is let go of only after that.
+    const left = past ? undefined : this.leftOf(runId)
+    const leftRows = left?.rows.map(withNumber) ?? []
+    const saved = entry && 'owner' in entry ? entry : undefined
+    // A chat sent from the copy of a task's chat has no task of its own: the copy has.
+    const card = saved?.owner ?? left?.owner
+    if (card && !past) owner = { ...owner, taskPath: card.taskPath, taskId: card.taskId }
+    const prior: Recovery | undefined = saved ?? (left && { owner, revision: 0, rows: leftRows, draft: left.draft })
+    if (prior && ((saved && !this.original(saved.owner, true)) || (Object.keys({ ...owner, ...prior.owner }) as (keyof Owner)[])
+      .some(key => prior.owner[key] !== owner[key]))) return 'unavailable'
+    const earlier = new Set(prior?.rows.map(({ id }) => id).filter(id => !identified(chat)?.some(row => row.id === id)))
+    const boxId = written?.id ?? (pending && this.boxRows.get(pending))
+    if (boxId) earlier.add(boxId)
+    const source = { chat, thread, earlier }
+    if (prior?.draft) {
+      draftHadAttachments = prior.draftHadAttachments || draftHadAttachments ? true : prior.draftHadAttachments
+      draft = !draft || draft === prior.draft ? prior.draft : prior.draft + '\n' + draft
+    }
+    if (pending && run.exited && run.record.status === 'stopped') {
+      // The chat may have gone on, and left a copy of its own by now.
+      const isBehind = !!entry && entry.revision >= pending.revision
+      if ((!isBehind && (draft !== pending.draft || draftHadAttachments !== pending.draftHadAttachments)) || !this.original(owner, true) ||
+          chat.host !== owner.host || (past && !this.isLastKeep && this.liveRunOf(owner.runId, owner.sessionId)) ||
+          JSON.stringify(pending.owner) !== JSON.stringify(prior?.owner ?? owner)) return 'unavailable'
+      // The person may have removed some of it meanwhile, or taken it back to the box.
+      const now = identified(chat)
+      if (now) pending.rows = pending.rows.filter(({ id }) => earlier.has(id) || now.some(row => row.id === id))
+      if (!pending.rows.length && !pending.draft) {
+        this.pendingClose.delete(runId)
+        return 'unavailable'
+      }
+      const value: Recovery = !isBehind ? pending : { ...pending, revision: entry.revision + 1,
+        rows: [...pending.rows.filter(({ id }) => !saved?.rows.some(row => row.id === id)), ...saved?.rows ?? []],
+        draft: [...new Set([pending.draft, saved?.draft])].filter(Boolean).join('\n') || undefined,
+        draftHadAttachments: pending.draftHadAttachments || saved?.draftHadAttachments }
+      if (this.drawn) { this.drawn.copy = value; return 'unsaved' }
+      const result = store.writeClosed(value)
+      if (result === 'saved') {
+        this.closedRuns.add(runId)
+        this.pendingClose.delete(runId)
+        this.sources.set(copyKey(owner), source)
+        AiTaskManager.copied.set(chat, new Set(pending.rows.map(({ id }) => id)))
+        this.letGoOfFirst(run.record)
+        this.notifyPersisted(run)
+      }
+      return result
+    }
+    const hasEnded = run.exited && chat === ended
+    if ((run.exited && !hasEnded) ||
+        run.record.mode !== 'chat' || (!past && !run.record.origin) || (run.record.status !== 'running' && !hasEnded) ||
+        (draft !== undefined && typeof draft !== 'string')) return 'unavailable'
+    if (chat.host !== owner.host || chat.sessionId !== owner.sessionId || !this.original(owner) ||
+        (owner.sessionId && !(hasEnded && this.isLastKeep) &&
+          this.liveRunOf(owner.runId, owner.sessionId) !== (hasEnded ? undefined : run.record))) return 'unavailable'
+    const deliveries = identified(chat)
+    if (!deliveries) return 'unavailable'
+    const rows: Recovery['rows'][number][] = deliveries.flatMap(r => {
+      if ((r.evidence === 'received' && r.handed) || r.id === this.goesBack) return []
+      // A rejected steer returns the exact message to the queue. An outstanding
+      // steer, a warning or a different attempt cannot establish non-delivery.
+      const refused = r.handed && (r.evidence === 'notDelivered' || r.evidence === 'queued') &&
+        chat.queue.some(draft => !draft.deliveryWarning && bound(chat, draft) === r)
+      const evidence = r.evidence === 'received' || (r.handed && r.evidence !== 'authRefused' && !refused)
+        ? 'unknown' as const : r.evidence
+      // The first conversation owns the symbol even after a queue transfer.
+      const source = chat['messages'].get(r.message)?.origin ? chat.transferredFrom(r) : chat
+      // The task's own request is never put down as one that waits.
+      const mark = owner.taskPath && (source || chat.queue.some(draft => draft.isLeft && bound(chat, draft) === r)) ? {taskPrompt: source?.isTaskPrompt(r.message) ?? false} : {}
+      return [{ id: r.id, attempt: r.attempt, text: r.text, hasImage: r.images > 0, ...notesOf(chat['messages'].get(r.message)?.draft), ...mark, evidence, intent: r.intent === 'active' || (hasEnded && r.intent === 'closed') ? intent : r.intent }]
+    })
+    if (written) rows.push(rowOfWritten(written, owner.taskPath))
+    if (!rows.length && !draft) return 'unavailable'
+    const place = this.creationPlace(owner, run, left ? this.cardFile(left.owner) : undefined)
+    // Without its place a copy could never be opened again.
+    if (!place) return 'unavailable'
+    const value: Recovery = { owner: prior?.owner ?? owner, revision: (entry?.revision ?? 0) + 1,
+      // One that was handed over from the copy stays where it was in it.
+      rows: [...prior?.rows.flatMap(row => earlier.has(row.id) ? [row] : rows.filter(({ id }) => id === row.id).map(now => ({ ...row, ...now }))) ?? [],
+        ...rows.filter(({ id }) => !prior?.rows.some(row => row.id === id))],
+      draft, draftHadAttachments, place,
+      // Whether it is is looked at when the copy is opened.
+      blank: chat.mayBeUnknown || undefined }
+    if (pending && JSON.stringify(pending) !== JSON.stringify(value)) return 'unavailable'
+    if (this.drawn) { this.drawn.copy = value; return 'unsaved' }
+    this.pendingClose.set(runId, value)
+    if (written) this.boxRows.set(value, written.id)
+    const result = store.writeClosed(value)
+    if (result === 'saved') {
+      this.closedRuns.add(runId)
+      this.pendingClose.delete(runId)
+      this.sources.set(copyKey(owner), source)
+      AiTaskManager.copied.set(chat, new Set(value.rows.map(({ id }) => id)))
+      this.letGoOfFirst(run.record)
+      // A reply can arrive after the snapshot but before the original turn stops.
+      if (rows.some(r => r.evidence === 'unknown')) {
+        const off = chat.onChange(() => {
+          if (chat.phase.kind === 'ended') off()
+          const delivered = identified(chat)?.filter(r => r.handed && r.evidence === 'received')
+          const left = (all: Recovery['rows']) => all.filter(r => !delivered?.some(d => d.id === r.id && d.attempt === r.attempt &&
+            d.text === r.text && r.hasImage === (d.images > 0)))
+          if (left(rows).length === rows.length) return
+          off()
+          this.cleanReceipt(copyKey(owner), () => {
+            if (this.disposed || this.sources.get(copyKey(owner))?.chat !== chat || chat.sessionId !== owner.sessionId ||
+                !this.original(owner, true) || !sameRun()) return
+            const saved = store.readClosed?.()
+            if (!saved) return false
+            const kept = saved.find(e => 'owner' in e && copyKey(e.owner) === copyKey(owner))
+            if (!kept || !('owner' in kept)) return
+            const rest = left(kept.rows)
+            if (rest.length === kept.rows.length) return
+            const revision = kept.revision + 1
+            const next = rest.length || kept.draft ? { ...kept, rows: rest, revision } : goneOf(owner, revision)
+            if (store.writeClosed?.(next) !== 'saved') return false
+          })
+        })
+      }
+    }
+    return result
+  }
+
+  // A stopped run leaves the run list. Keep its creation facts on the original
+  // thread, never on a continuation that merely has the same session id.
+  private readonly recoveryFolders = new WeakMap<ChatThread, {
+    id: string; host: AiTaskHost; session: string; folder: string; cwd: string; taskId?: string; path?: string
+  }>()
+
+  private rememberRecoveryFolder(thread: ChatThread, record: AiRunRecord): void {
+    const folder = this.getVaultBasePath()
+    if (!folder || !record.cwd || record.mode !== 'chat' || thread.id !== record.id ||
+        thread.host !== record.host || thread.sessionId !== record.sessionId ||
+        // Interrupted snapshots retain the task and cwd, but not record.origin.
+        // original() checks the persisted owner and thread project on each read.
+        (record.origin && thread.project !== record.origin.project) ||
+        thread.task !== (record.taskPath || record.origin?.task) ||
+        thread.bot) return
+    this.recoveryFolders.set(thread, { id: record.id, host: record.host, session: record.sessionId,
+      folder, cwd: record.cwd, taskId: record.taskId })
+  }
+
+  private issuedCardKey(owner: Owner, thread: ChatThread, place: {folder: string; cwd: string}): string {
+    return JSON.stringify([owner.runId, owner.tabId, owner.host, owner.sessionId, owner.taskId,
+      thread.startedAt, place.folder, place.cwd])
+  }
+
+  private creationPlace(owner: Owner, run: InternalRun, file = this.cardFiles.get(run.record)): Recovery['place'] {
+    const past = run.chat && this.resumedOrigins.get(run.chat)
+    if (past) file = past.file
+    else if (!file && owner.taskPath) {
+      // One that goes on after Obsidian was closed on it was not started from its note here.
+      const now = this.deps.app.vault.getAbstractFileByPath?.(owner.taskPath)
+      if (now instanceof TFile) file = now
+    }
+    const thread = this.deps.chatThreads?.find(owner.host, owner.sessionId)
+    const origin = thread && this.recoveryFolders.get(thread)
+    if (!origin || origin.id !== owner.runId || origin.host !== owner.host || origin.session !== owner.sessionId ||
+        origin.folder !== this.getVaultBasePath() || origin.cwd !== run.cwd || run.record.cwd !== run.cwd ||
+        run.chat?.['deps'].cwd !== run.cwd || (origin.taskId && origin.taskId !== owner.taskId)) return
+    // Another note came to its place while Obsidian was open: the words are not that one's.
+    if (file && owner.taskPath && this.deps.app.vault.getAbstractFileByPath?.(owner.taskPath) !== file) return
+    if (file && owner.taskPath && owner.taskId && file.path === owner.taskPath &&
+        !this.drawn && (past || thread?.startedAt === run.record.startedAt)) {
+      this.isCardOf(file, copyKey(owner), this.issuedCardKey(owner, thread, origin), true)
+    }
+    if (!this.drawn) AiTaskManager.copiedNow.add(copyKey(owner))
+    return { folder: origin.folder, cwd: origin.cwd }
+  }
+
+  // prepareFirst opens a blank chat. Its snapshot drops origin, but the
+  // transferred card still has its marked original and the exact thread.
+  private interruptedCard(entry: Recovery, thread: ChatThread, snapshot: AiRunSessionSnapshot): boolean {
+    const { owner, place, rows } = entry
+    const { record } = snapshot
+    const init = record.events.filter(e => e.kind === 'init')
+    return record.mode === 'chat' && (wasActiveBeforeRestore(record.status) || record.status === 'interrupted') &&
+      !snapshot.receiptOwner && !record.viewClosed && !record.origin && record.taskPath === '' && !record.taskId &&
+      record.host === owner.host && record.sessionId === owner.sessionId && record.startedAt === thread.startedAt &&
+      init[init.length - 1]?.sessionId === owner.sessionId && !!place && record.cwd === place.cwd &&
+      !!owner.taskPath && !!owner.taskId && owner.tabId === record.id &&
+      owner.surface === 'right' && !owner.bot && owner.taskPath === thread.task && owner.project === thread.project &&
+      rows.filter(row => row.taskPrompt === true).length <= 1 && this.deps.sessionState?.matchesThread?.(owner) === true
+  }
+
+  // Obsidian went away with the first message of a copy with its AI, and nothing
+  // could be written then: what is left of that copy goes on with the chat.
+  private moveSentCopies(): void {
+    const store = this.deps.sessionState
+    const folder = this.getVaultBasePath()
+    for (const left of store?.readBeforeFirst?.() ?? []) {
+      const { host, taskPath, taskId } = left.owner
+      const thread = left.targetRun && this.deps.chatThreads?.list().find(({ id }) => id === left.targetRun)
+      if (!thread || !folder || left.botId || thread.bot || thread.host !== host || thread.task !== taskPath ||
+          store?.readClosed?.()?.some(e => ('owner' in e ? e.owner.runId : e.runId) === thread.id) !== false) continue
+      const { id, project, sessionId } = thread
+      const value: Recovery = { owner: { runId: id, tabId: id, host, surface: 'right', project, taskPath, taskId, sessionId }, revision: 1,
+        rows: left.rows.map(row => row.intent === 'unverified' ? { ...withNumber(row), evidence: 'unknown', intent: 'closed' } : withNumber(row)),
+        draft: left.draft, place: { folder, cwd: left.cwd ?? folder }, blank: true }
+      if (store?.writeClosed?.(value) === 'saved') store.changeBeforeFirst?.(left)
+    }
+  }
+
+  // Only at startup, bind a stopped owner's saved evidence to the actual thread.
+  // A surviving snapshot has its own independent proof and must agree.
+  private restoreClosedPlaces(snapshots: AiRunSessionSnapshot[]): void {
+    for (const entry of this.deps.sessionState?.readClosed?.() ?? []) {
+      if (!('owner' in entry) || !entry.place?.cwd || entry.place.folder !== this.getVaultBasePath()) continue
+      const { owner, place } = entry
+      const thread = this.deps.chatThreads?.find(owner.host, owner.sessionId)
+      if (!owner.sessionId || !thread || thread.bot || thread.id !== owner.runId) continue
+      // The run that was cut off may be of the other number of this thread.
+      const matching = snapshots.filter(s => s.record.id === thread.id && (!s.record.sessionId || s.record.sessionId === owner.sessionId))
+      // currentRows checks the live task and project via original() on every access.
+      if (matching.length) {
+        if (matching.length !== 1 || !this.interruptedCard(entry, thread, matching[0])) continue
+      } else if (!this.original(owner)) {
+        if (!owner.taskPath || !owner.taskId || owner.tabId !== owner.runId || owner.surface !== 'right' ||
+            owner.bot || thread.task !== owner.taskPath || thread.project !== owner.project ||
+            !this.deps.sessionState?.matchesThread?.(owner)) continue
+        this.deferredCards.set(copyKey(owner), thread)
+      }
+      this.recoveryFolders.set(thread, { id: thread.id, host: thread.host, session: thread.sessionId,
+        folder: place.folder, cwd: place.cwd, taskId: owner.taskId })
+    }
+  }
+
+  // Listing all recoveries also cancels a pending choice. A read-back must not.
+  async checkRecoveryTarget(item: Recovery): Promise<AgentSessionListItem | undefined> {
+    try {
+      const { host, sessionId, runId, tabId } = item.owner
+      const thread = this.deps.chatThreads?.find(host, sessionId)
+      const origin = thread && this.recoveryFolders.get(thread)
+      const history = this.deps.sessionHistory
+      if (!origin || !thread || !history || item.place?.folder !== origin.folder || item.place.cwd !== origin.cwd ||
+          origin.id !== runId || tabId !== runId ||
+          origin.host !== host || origin.session !== sessionId ||
+          (origin.taskId && origin.taskId !== item.owner.taskId)) return
+      const snapshot = JSON.stringify(item)
+      const current = () => {
+        const source = this.sources.get(copyKey(item.owner))
+        return !this.disposed && !this.isLeaving && history === this.deps.sessionHistory &&
+          this.getVaultBasePath() === origin.folder && this.deps.chatThreads?.find(host, sessionId) === thread &&
+          thread.host === host && thread.sessionId === sessionId && this.recoveryFolders.get(thread) === origin &&
+          (!source || (source.thread === thread && source.chat['deps'].cwd === origin.cwd)) &&
+          snapshot === JSON.stringify(item) && this.currentRows()?.some(r => JSON.stringify(r) === snapshot)
+      }
+      if (!current()) return
+      await history.refresh()
+      const only = new Set([sessionArchiveKey(host, sessionId)])
+      const { items } = await history.page({ folder: origin.folder, only, limit: 2 })
+      const found = items[0] ?? await history.unlisted(host, sessionId)
+      if (items.length > 1 || !found || found.host !== host || found.id !== sessionId || !found.path ||
+          found.cwd !== origin.cwd || found.archived || !await history.canResume(found) || !current() ||
+          (origin.path !== undefined && origin.path !== found.path)) return
+      origin.path = found.path
+      return found
+    } catch { return }
+  }
+
+  private currentRows(): Recovery[] | undefined {
+    const entries = this.deps.sessionState?.readClosed?.()
+    if (!entries) return
+    for (const entry of entries) {
+      if ('owner' in entry) continue
+      this.sources.delete(copyKey(entry))
+      if (entry.sessionId && (this.runs.get(entry.runId)?.record.sessionId ?? entry.sessionId) !== entry.sessionId) continue
+      // All of its copy was sent, and it goes on: what waits in it later is kept as well.
+      const run = this.runs.get(entry.runId)
+      if (run && !run.exited) continue
+      this.pendingClose.delete(entry.runId)
+      this.closedRuns.add(entry.runId)
+    }
+    return entries.flatMap(entry => {
+      if (!('owner' in entry)) return []
+      const { owner } = entry
+      return this.original(owner, true) ? [entry] : []
+    })
+  }
+
+  // Only failed local writes are retried. No consent or send operation is retained.
+  private readonly receiptCleanup = new Map<string, () => false | void>()
+
+  private cleanReceipt(runId: string, clean: () => false | void): void {
+    let isDone = false
+    try { isDone = clean() !== false } catch { /* It is tried again, and stops no other. */ }
+    if (isDone) this.receiptCleanup.delete(runId)
+    else this.receiptCleanup.set(runId, clean)
+  }
+
+  /** A copy that could not be written to when its note or project was renamed goes there now, and no copy goes anywhere else. */
+  private finishRenames(): boolean {
+    const store = this.deps.sessionState
+    if (!store?.renames?.length) return false
+    let left = store.renames
+    for (; left.length; left = left.slice(1)) {
+      const [{ from, to, runIds }] = left
+      if (store.moveCopies?.(copy => runIds.includes(copy.owner.runId) ? movedCopy(copy, from, to) : copy) === false) break
+    }
+    if (left.length === store.renames.length) return false
+    store.renames = left
+    return true
+  }
+
+  private retryReceiptCleanup(): void {
+    if (this.disposed || this.isLeaving) return
+    if (this.finishRenames()) this.persistSessionStateNow()
+    for (const [id, clean] of this.receiptCleanup) this.cleanReceipt(id, clean)
+    // After restart the receipt is gone: a copy whose words are all in the one of the chat is let go of then.
+    const store = this.deps.sessionState
+    for (const left of store?.readBeforeFirst?.() ?? []) if (this.isMoved(left)) store?.changeBeforeFirst?.(left)
+  }
+
+  /** What is still in the copy that the first message of this run was sent from. */
+  private leftOf(runId: string): BeforeFirst | undefined {
+    const left = this.deps.sessionState?.readBeforeFirst?.()?.filter(e => e.targetRun === runId)
+    return left?.length === 1 ? left[0] : undefined
+  }
+
+  /** The row of a copy that could not be written which came from the box: the chat does not know it. */
+  private readonly boxRows = new WeakMap<Recovery, string>()
+  /** Set while a copy is only drawn, not written. */
+  private drawn?: { copy?: Recovery | BeforeFirst }
+  /** Those of an earlier start that could not be written yet. */
+  private unplaced: readonly KeptCopy[] = []
+  private readonly keptWaiting = new WeakMap<ChatConversation, string>()
+
+  /** Obsidian can end without a word: what waits is on this device as soon as it is another, or its AI is about to get it. */
+  private keepWaiting({ chat, record }: InternalRun): void {
+    if (!chat || this.disposed || this.isLeaving) return
+    const now = JSON.stringify([chat.waiting.map(({ id, isUnknown, shown }) => [id, isUnknown, shown]), chat.queue.some(({ isHeld }) => isHeld), chat.mayBeUnknown, chat.sessionId])
+    if (now === (this.keptWaiting.get(chat) ?? '[[],false,true]')) return
+    this.keptWaiting.set(chat, now)
+    if (this.persistSessionStateNow()) this.leaveOldNumber(chat)
+    else if (!this.closedRuns.has(record.id) && !this.pendingClose.has(record.id) && chat.queue.some(({ isHeld }) => isHeld)) {
+      new Notice(t('aiChat.unsent.notSaved', 'Not saved. Copy your text before leaving this pane.'))
+    }
+  }
+
+  /** A chat that its AI had nothing of goes on under another number. What it took along is saved with that, and is in no copy of the one before. */
+  private leaveOldNumber({ host, sessionId, waiting }: ChatConversation): void {
+    if (!sessionId || !waiting.length) return
+    const ids = new Set(waiting.map(({ id }) => id))
+    for (const copy of this.deps.sessionState?.readClosed?.() ?? []) {
+      if (!('owner' in copy) || copy.owner.host !== host || copy.owner.sessionId === sessionId || !copy.rows.some(({ id }) => ids.has(id))) continue
+      const rows = copy.rows.filter(({ id }) => !ids.has(id))
+      const revision = copy.revision + 1
+      this.deps.sessionState?.writeClosed?.(rows.length || copy.draft ? { ...copy, rows, revision } : goneOf(copy.owner, revision))
+    }
+  }
+
+  /** What waits in it and is in no copy. */
+  private waitingOf({ chat, record }: InternalRun): readonly Waiting[] | undefined {
+    if (!chat || this.disposed || this.isLeaving) return record.waiting
+    const waiting = this.closedRuns.has(record.id) ? [] : chat.waiting.filter(({ id }) => !this.wasCopied(chat, id))
+    const kept = waiting.length ? [...this.deps.sessionState?.readClosed?.() ?? [], ...this.deps.sessionState?.readBeforeFirst?.() ?? []] : []
+    const rows = waiting.filter(({ id }) => !kept.some(each => 'owner' in each && (!each.owner.sessionId || each.owner.sessionId === chat.sessionId) && each.rows.some(row => row.id === id))).map((draft): Waiting => ({
+      id: draft.id, attempt: draft.attempt, text: draft.text, evidence: draft.isUnknown ? 'unknown' : 'notDelivered', intent: 'stopped',
+      ...(draft.hadImages || draft.attachments.some(({ kind }) => kind === 'image') ? { hasImage: true } : {}), ...notesOf(draft), ...(draft.shown ? { shown: true } : {}) }))
+    return rows.length ? rows : undefined
+  }
+
+  /** The copy that leaving would write for this chat now, where its record alone could not lead back to its words. */
+  private drawCopy(run: InternalRun): KeptCopy[] {
+    const { chat, record } = run
+    const rows = this.waitingOf(run)
+    const isStopped = this.stopped.has(run) && record.status === 'stopped'
+    // Its AI may have nothing of a chat that it did not answer in, and a stopped run has no record.
+    if (!chat || this.disposed || this.isLeaving || this.closedRuns.has(record.id) ||
+        (isStopped && !rows && !this.pendingClose.has(record.id) && !chat.mayBeUnknown)) return []
+    const drawn: { copy?: Recovery | BeforeFirst } = this.drawn = {}
+    const isLast = this.isLastKeep
+    try {
+      if (!isStopped) this.keepWithCopy(run)
+      else if (record.sessionId) {
+        this.isLastKeep = true
+        this.prepareChatClose({ ...this.ownerAtClose(run), runId: record.id }, undefined, 'stopped', chat)
+      } else {
+        const { taskPath: was, taskId, ...rest } = this.ownerOf(run)
+        const taskPath = run.movedTo || was
+        drawn.copy = { owner: { ...rest, runId: window.crypto.randomUUID(), tabId: window.crypto.randomUUID(), taskPath, taskId }, unissued: true, revision: 1,
+          rows: (rows ?? []).map(row => ({ ...rowOfWritten({ text: row.text, attachments: row.notes ?? [], id: row.id }, taskPath), hasImage: !!row.hasImage, stopped: true })), ...this.elsewhere(record.cwd) }
+      }
+    } catch { /* It stays as it was. */ } finally {
+      this.drawn = undefined
+      this.isLastKeep = isLast
+    }
+    // No copy can be made of it yet. Its words are kept all the same.
+    const copy = drawn.copy ?? (isStopped && rows ? { owner: this.ownerAtClose(run), revision: 1, rows: rows.map(({ shown: _, ...row }) => row) } : undefined)
+    return copy ? [{ runId: record.id, copy }] : []
+  }
+
+  /** Obsidian ended before these were written. One that is there already is not written again. Returns whether it is there now. */
+  private placeCopy({ copy }: KeptCopy, isCutOff: boolean, isPlacedNow: boolean): boolean {
+    const store = this.deps.sessionState
+    const closed = store?.readClosed?.()
+    const first = store?.readBeforeFirst?.()
+    if (!closed || !first || copy.owner.bot) return false
+    const { runId } = copy.owner
+    const rows = copy.rows.filter(({ id }) => ![...closed, ...first].some(e => 'owner' in e && !('targetRun' in e && e.targetRun === runId) && e.rows.some(row => row.id === id)))
+    if (!rows.length && !copy.draft) return true
+    if ('unissued' in copy) return store?.saveBeforeFirst?.({ ...copy, rows: copy.rows.filter(row => rows.includes(row)) }) === 'saved'
+    const { sessionId, host } = copy.owner
+    if (!('place' in copy) || !copy.place || !sessionId) return false
+    const entry = closed.find(e => copyKey('owner' in e ? e.owner : e) === copyKey(copy.owner))
+    const isOlder = !!entry && entry.revision >= copy.revision
+    if (isOlder && !('owner' in entry)) return true
+    const app = this.deps.app as App
+    // Nobody could go on with that chat: what was being written in it goes along.
+    const box = isCutOff && copy.blank ? readDraft(app, threadKey(host, sessionId)) : undefined
+    const drafts = [entry && 'owner' in entry && isOlder ? entry.draft : undefined, copy.draft, box?.text]
+    // Another run of the same chat may have left one too. Nobody knows what became of these since: they are not said to be unsent.
+    const all = isOlder && 'owner' in entry ? { ...entry, revision: entry.revision + 1, rows: [...entry.rows, ...rows.map(row => ({ ...row, evidence: isPlacedNow ? row.evidence : 'unknown' as const }))] } : copy
+    if (store?.writeClosed?.({ ...all, draft: [...new Set(drafts)].filter(Boolean).join('\n') || undefined }) !== 'saved') return false
+    if (box?.text) writeDraft(app, { ...box, text: '' }, box)
+    return true
+  }
+
+  private placeCopies(snapshots: AiRunSessionSnapshot[]): boolean {
+    const kept = this.deps.sessionState?.copies ?? []
+    const placed = new Set<string>()
+    this.unplaced = kept.filter(each => {
+      const cutOff = snapshots.find(({ record }) => record.id === each.runId)?.record
+      if (!this.placeCopy(each, !!cutOff, placed.has(copyKey(each.copy.owner)))) return !cutOff
+      placed.add(copyKey(each.copy.owner))
+      if (cutOff) {
+        cutOff.waiting = undefined
+        // As when it is closed: the copy has what its AI may not have.
+        cutOff.events = messagesOf(cutOff.events).flatMap(list => (list[0]?.kind === 'user-text' && !(list[0] as LocalUser).receipt ? list.filter(({ kind }) => kind === 'init') : list))
+      }
+      return false
+    })
+    return kept.length > 0
+  }
+
+  /** Obsidian is closed: the row of a copy stands for its chat then, so all that waits there has to be in it. */
+  private keepWithCopy(run: InternalRun): void {
+    const { record, chat } = run
+    // The record of the run would show it as said, with no way to send it again.
+    const isUncertain = !!(this.drawn ? chat?.waiting.some(({ isUnknown }) => isUnknown) : chat?.queue.some(({ deliveryWarning }) => deliveryWarning))
+    if (!chat || run.exited || (run.resumedChat && !chat.isUnknown && !isUncertain) || this.closedRuns.has(record.id)) return
+    if (this.keepUnstarted(run)) return
+    const isWaiting = identified(chat)?.some(({ handed, evidence }) => !handed || evidence !== 'received')
+    // Nobody could go on with the chat of a number that its AI has nothing of.
+    // The task asks its own request again by itself.
+    const isRefused = !!chat.sessionId && chat.mayBeUnknown &&
+      identified(chat)?.some(({ evidence, message }) => evidence !== 'received' && !chat.isTaskPrompt(message)) === true
+    if (!this.leftOf(record.id) && !(isWaiting && (isRefused || isUncertain || this.copyOf(this.ownerOf(run))))) return
+    const app = this.deps.app as App
+    const box = isRefused && chat.sessionId && !this.drawn ? readDraft(app, threadKey(record.host, chat.sessionId)) : undefined
+    if (this.prepareChatClose({ ...this.ownerAtClose(run), runId: record.id }, box?.text) === 'saved' && box?.text) writeDraft(app, { ...box, text: '' }, box)
+  }
+
+  /** Without a number nothing goes on with the chat, and its AI got none of it: the copy starts one. A task asks again by itself. */
+  private keepUnstarted({ record, chat }: InternalRun): boolean {
+    if (!chat?.queue.length || record.sessionId || record.taskPath || record.origin?.bot || this.leftOf(record.id) || chat.deliveries.some(({ handed }) => handed)) return false
+    const owner: Owner = { runId: window.crypto.randomUUID(), tabId: window.crypto.randomUUID(), host: record.host, surface: 'right', project: record.origin?.project }
+    const rows = chat.queue.map(draft => rowOfWritten({ ...draft, id: bound(chat, draft)?.id ?? window.crypto.randomUUID() }))
+    const copy: BeforeFirst = { owner, unissued: true, revision: 1, rows, ...this.elsewhere(record.cwd) }
+    if (this.drawn) { this.drawn.copy = copy; return true }
+    if (this.deps.sessionState?.saveBeforeFirst?.(copy) !== 'saved') return false
+    this.closedRuns.add(record.id)
+    chat.takeUndelivered()
+    return true
+  }
+
+  /** The first message of a copy arrived: the chat keeps what is left of that copy as its own. */
+  private settleFirst(run: InternalRun, received: string): false | void {
+    const { record } = run
+    const left = this.leftOf(record.id)
+    const store = this.deps.sessionState
+    if (!left && !store?.readBeforeFirst?.()) return false
+    // A chat that was closed took it along. That copy is let go of with the rest, and never from here: this is one of them.
+    if (!left || this.closedRuns.has(record.id) || this.pendingClose.has(record.id)) {
+      this.holdingInitial.delete(record)
+      return
+    }
+    const owner = { ...this.ownerOf(run), taskPath: left.owner.taskPath, taskId: left.owner.taskId }
+    const rows = left.rows.filter(({ id }) => id !== received).map(withNumber)
+    if ((rows.length || left.draft) && !this.isMoved(left)) {
+      const place = this.original(owner) && this.creationPlace(owner, run, this.cardFile(left.owner))
+      if (!place) return
+      if (store?.writeClosed?.({ owner, revision: 1, rows, draft: left.draft, place }) !== 'saved') return false
+    }
+    if (!store?.changeBeforeFirst?.(left)) return false
+    this.holdingInitial.delete(record)
+  }
+
+  /** The copy of the chat has all of it. Nothing leaves that one before this one is gone. */
+  private isMoved({ targetRun, rows, draft }: BeforeFirst): boolean {
+    return !!targetRun && this.deps.sessionState?.readClosed?.()?.some(e => 'owner' in e && e.owner.runId === targetRun &&
+      rows.every(row => row.intent === 'unverified' || e.rows.some(({ id }) => id === row.id)) &&
+      (!draft || e.draft === draft || e.draft?.startsWith(draft + '\n'))) === true
+  }
+
+  private letGoOfFirst(record: AiRunRecord): void {
+    this.holdingInitial.delete(record)
+    this.retryReceiptCleanup()
+  }
+
+  private copyOf(owner: { runId: string; sessionId?: string }): Recovery | undefined {
+    return this.currentRows()?.find(r => copyKey(r.owner) === copyKey(owner))
+  }
+
+  private busyWith({ runId, sessionId }: Owner): ChatConversation[] {
+    return [...AiTaskManager.busyThreads.get(runId) ?? []].filter(chat => chat.sessionId === sessionId)
+  }
+
+  /** `isDrawn`: a screen is drawn again, at any moment. What the person is choosing goes on, and checks the copy itself. */
+  chatRecoveries(isDrawn = false): readonly Recovery[] {
+    if (!isDrawn) this.cancelChoice?.()
+    this.retryReceiptCleanup()
+    const rows = this.currentRows()
+    if (!rows) throw new Error('Cannot read saved chat recoveries')
+    return rows
+  }
+
+  chatRecovery(runId: string, sessionId?: string, isDrawn = false): Recovery | undefined {
+    const isIt = ({ owner }: Recovery) => owner.runId === runId && (sessionId === undefined || owner.sessionId === sessionId)
+    const stored = this.chatRecoveries(isDrawn).find(isIt)
+    const pending = this.pendingClose.get(runId)
+    return stored ?? (pending && isIt(pending) && this.original(pending.owner, true) ? JSON.parse(JSON.stringify(pending)) as Recovery : undefined)
+  }
+
+  /** What the AI of a closed chat never got, for the box of that chat. `remove` says whether it is no longer here. */
+  unsentOf(host: AiTaskHost, sessionId: string): (ChatDraft & { alone: boolean; remove(): boolean }) | undefined {
+    const thread = this.deps.chatThreads?.find(host, sessionId)
+    const store = this.deps.sessionState
+    const id = { runId: thread?.id ?? '', sessionId }
+    if (!thread || this.disposed || this.isLeaving || this.pendingClose.has(thread.id) || this.receiptCleanup.has(copyKey(id)) ||
+        this.liveRunOf(thread.id, sessionId) || store?.readBeforeFirst?.()?.some(e => e.targetRun === thread.id) !== false) return
+    const copy = this.copyOf(id)
+    // A copy that cannot be checked is for reading only.
+    if (!copy?.place) return
+    // What was left by ■ is sent one at a time: two are not joined, but stay in the copy, whose row leads to them.
+    const waiting = copy.rows.filter(row => row.evidence !== 'unknown' && !row.taskPrompt && (row.text.trim() || row.notes?.length))
+    const alone = waiting.some(row => row.intent === 'stopped')
+    // One with a picture goes out from the box alone. With nothing else left, the first of them is put there.
+    if (alone && waiting.length + (copy.draft?.trim() ? 1 : 0) > 1 && (copy.draft?.trim() || !waiting.every(row => row.hasImage))) return
+    const goes = new Set(copy.rows.filter(row => row.evidence !== 'unknown' && row.intent !== 'unverified' && row.hasImage !== undefined &&
+      (!row.hasImage || row.text || row.notes?.length) &&
+      (!copy.owner.taskPath || row.taskPrompt === false) && store.canOfferRetry?.(copy.owner, row) === true).slice(0, alone ? 1 : undefined))
+    const draft = copy.draftHadAttachments === false ? copy.draft : undefined
+    const text = [...[...goes].map(row => row.text), draft ?? ''].filter(Boolean).join('\n')
+    const attachments = [...goes].flatMap(row => row.notes ?? [])
+    if (!text && !attachments.length) return
+    return { text, attachments, hadImages: [...goes].some(row => row.hasImage), alone, remove: () => {
+      const revision = copy.revision + 1
+      const rows = copy.rows.filter(row => !goes.has(row))
+      const { draft: left, draftHadAttachments, ...rest } = copy
+      const kept = left && draft === undefined ? { draft: left, draftHadAttachments } : {}
+      return store.writeClosed?.(rows.length || kept.draft ? { ...rest, ...kept, rows, revision } : goneOf(copy.owner, revision)) === 'saved' ||
+        this.copyOf(copy.owner)?.revision !== copy.revision
+    } }
+  }
+
+  /** The person is done with one message that may have arrived. It goes from this device; the chat and its AI keep what they have. */
+  removeUnconfirmed(runId: string, id: string): boolean {
+    this.cancelChoice?.()
+    const store = this.deps.sessionState
+    const entries = store?.readClosed?.()
+    const entry = entries?.find(e => 'owner' in e && e.owner.runId === runId && e.rows.some(row => row.id === id))
+    const owner = entry && 'owner' in entry ? entry.owner : undefined
+    if (!entries || this.disposed || this.isLeaving || this.pendingClose.has(runId) || (owner && this.receiptCleanup.has(copyKey(owner))) ||
+        store?.readBeforeFirst?.()?.some(e => e.targetRun === runId || e.rows.some(row => row.id === id)) !== false) return false
+    const chats = [owner && this.sources.get(copyKey(owner))?.chat, ...[...this.runs.values()].map(({ chat }) => chat)]
+    if (owner) {
+      const copy = this.copyOf(owner)
+      if (!copy) return false
+      const rows = copy.rows.filter(row => row.id !== id)
+      const revision = copy.revision + 1
+      if (store?.writeClosed?.(rows.length || copy.draft ? { ...copy, rows, revision } : goneOf(owner, revision)) !== 'saved') return false
+    }
+    // It is nowhere left to be handed on from.
+    for (const chat of chats) {
+      const draft = chat?.queue.find(each => bound(chat, each)?.id === id)
+      if (draft) chat?.unqueue(draft.id)
+    }
+    return true
+  }
+
+  discardChatRecovery(runId: string, revision: number, sessionId?: string): boolean {
+    this.cancelChoice?.()
+    this.retryReceiptCleanup()
+    const before = this.deps.sessionState?.readBeforeFirst?.()
+    const copy = this.currentRows()?.find(r => r.owner.runId === runId && r.revision === revision && (sessionId === undefined || r.owner.sessionId === sessionId))
+    if (this.disposed || this.isLeaving || this.pendingClose.has(runId) || (copy && this.busyWith(copy.owner).length) ||
+        (this.deps.sessionState?.readBeforeFirst && (!before || before.some(e => e.targetRun === runId))) ||
+        !copy) return false
+    const deleted = this.deps.sessionState?.writeClosed?.(goneOf(copy.owner, revision + 1)) === 'saved'
+    if (deleted) {
+      this.receiptCleanup.delete(copyKey(copy.owner))
+      this.sources.delete(copyKey(copy.owner))
+      this.selected.get(runId)?.revoke()
+    }
+    return deleted
+  }
+
+  // Only a genuinely unsaved live queue can use the ordinary send path.
+  prepareTransferredResend(target: ChatConversation, view: ChatConversation['deliveries'][number], owns: () => boolean):
+    ReturnType<ChatConversation['prepareResend']> | null {
+    const from = target.transferredFrom(view)
+    if (!from || from.isTaskPrompt(view.message) || !owns() || this.disposed || this.isLeaving || view.evidence === 'received' ||
+        !target.queue.some(draft => bound(target, draft) === view)) return
+    const thread = this.deps.chatThreads?.find(target.host, target.sessionId)
+    if (!thread) return
+    const runId = thread.id
+    const key = copyKey({ runId, sessionId: target.sessionId })
+    // Finish an earlier acknowledged row before advancing this copy's revision.
+    const clean = this.receiptCleanup.get(key)
+    if (clean) this.cleanReceipt(key, clean)
+    const entries = this.deps.sessionState?.readClosed?.()
+    const before = this.deps.sessionState?.readBeforeFirst?.()
+    if (!entries || !before || this.receiptCleanup.has(key) || this.pendingClose.has(runId) ||
+        before.some(e => e.targetRun === runId || e.rows.some(r => r.id === view.id))) return
+    const source = this.sources.get(key)
+    const saved = entries.find(e => copyKey('owner' in e ? e.owner : e) === key)
+    if (saved && !('owner' in saved)) return
+    if (source?.chat !== from) {
+      // A later continuation may have added its own unsaved messages.
+      if ((saved || source || this.closedRuns.has(runId)) && this.resumedOrigins.get(from)?.thread !== thread) return
+      if ([...this.sources.values()].some(s => s.chat === from) ||
+          [...this.pendingClose.values()].some(r => r.rows.some(row => row.id === view.id)) ||
+          entries.some(e => 'owner' in e && e.rows.some(row => row.id === view.id))) return
+      return null
+    }
+    if (!saved || source.thread !== thread) return
+    return this.prepareRecovery(runId, saved.revision, view.id, view.attempt, { target, view, owns, saved })
+  }
+
+  prepareChatRecoveryResend(runId: string, revision: number, id: string, attempt: number):
+    ReturnType<ChatConversation['prepareResend']> {
+    return this.prepareRecovery(runId, revision, id, attempt)
+  }
+
+  private prepareRecovery(runId: string, revision: number, id: string, attempt: number,
+    moved?: { target: ChatConversation; view: ChatConversation['deliveries'][number]; owns(): boolean; saved: Recovery },
+    edit?: { row: Recovery['rows'][number]; saved: Recovery; selected(): boolean }):
+    ReturnType<ChatConversation['prepareResend']> {
+    this.cancelChoice?.()
+    const recovery = this.currentRows()?.find(r => r.owner.runId === runId && r.revision === revision &&
+      (edit ? copyKey(r.owner) === copyKey(edit.saved.owner) : r.rows.some(row => row.id === id && row.attempt === attempt)))
+    const key = recovery && copyKey(recovery.owner)
+    const closedLast = key ? this.sources.get(key) : undefined
+    // A row that an earlier close left is not in that one.
+    const source = edit || !closedLast?.earlier?.has(id) ? closedLast : undefined
+    if (edit && (moved || JSON.stringify(edit.saved) !== JSON.stringify(recovery) || recovery?.rows.some(r => r.id === id))) return
+    const stored = edit?.row ?? recovery?.rows.find(r => r.id === id && r.attempt === attempt)
+    if (!recovery || !key || !stored || stored.intent === 'unverified' || this.pendingClose.has(runId) || this.receiptCleanup.has(key) || this.leftOf(runId)) return
+    const { owner } = recovery
+    if (owner.taskPath && stored.taskPrompt !== false) return
+    const thread = this.deps.chatThreads?.find(owner.host, owner.sessionId)
+    if (!owner.sessionId || !thread || (source && source.thread !== thread)) return
+    const holding = edit ? undefined : moved?.target ?? source?.chat
+    const row = holding && identified(holding)?.find(r => r.id === id && r.attempt === attempt)
+    if (moved && (!source || row !== moved.view || JSON.stringify(moved.saved) !== JSON.stringify(recovery) ||
+        moved.target.transferredFrom(row) !== source.chat || stored.text !== row.text ||
+        stored.hasImage !== (row.images > 0))) return
+    if (source && !edit && (!row || row.evidence === 'received' || row.evidence === 'queued' ||
+        (stored.evidence !== row.evidence && !(stored.evidence === 'queued' && row.evidence === 'notDelivered')))) return
+    const destination = () => [...this.runs.values()].filter(r => !r.exited && r.chat &&
+      r.record.status === 'running' && r.record.host === owner.host && r.chat.host === owner.host &&
+      r.record.sessionId === owner.sessionId && r.chat.sessionId === owner.sessionId)
+    const [run, other] = destination()
+    const target = run?.chat
+    if (!target || other || (moved && target !== moved.target) || (target !== source?.chat && ((!run.resumedChat && run.record.id !== runId) || run.record.origin?.bot !== owner.bot ||
+        (run.record.origin?.project !== undefined && run.record.origin.project !== owner.project)))) return
+    let valid = true
+    let used = false
+    const active = this.selected.get(runId)
+    if (target !== source?.chat && (!active || active.record !== run.record)) return
+    if ((!source || edit) && (stored.hasImage !== false ||
+        owner.surface !== 'right' || (!run.resumedChat && run.record.id !== runId) || target.phase.kind !== 'idle' ||
+        target['client']?.currentSessionId !== owner.sessionId || target.deliveries.some(r => r.id === id))) return
+    const origin = this.recoveryFolders.get(thread)
+    const viaHistory = !moved && target !== source?.chat
+    let expected = recovery
+    const owns = () => {
+      const live = destination()
+      const saved = this.copyOf(owner)
+      const busy = this.busyWith(owner)
+      valid = valid && !!origin && recovery.place?.folder === origin.folder && recovery.place.cwd === origin.cwd &&
+        origin.id === runId && origin.host === owner.host &&
+        origin.session === owner.sessionId && origin.folder === this.getVaultBasePath() &&
+        run.cwd === origin.cwd && run.record.cwd === origin.cwd && target['deps'].cwd === origin.cwd &&
+        (!source || source.chat['deps'].cwd === origin.cwd) &&
+        (!edit || edit.selected()) && (!moved || moved.owns()) && !this.disposed && !this.isLeaving && live.length === 1 && live[0] === run &&
+        (!busy.length || (used && busy.length === 1 && busy[0] === target)) &&
+        this.deps.sessionState?.canOfferRetry?.(owner, stored) === true &&
+        run.chat === target && this.sources.get(key) === closedLast && (!source || source.chat.sessionId === owner.sessionId) &&
+        (!active || this.draftGrant(active.tab, active.grant) === active.generation) &&
+        this.deps.chatThreads?.find(owner.host, owner.sessionId) === thread &&
+        JSON.stringify(saved) === JSON.stringify(expected)
+      return valid
+    }
+    if (!owns()) return
+    // Implemented by the separate conversation increment. Missing support is a refusal.
+    const restored = target as ChatConversation & {
+      prepareRestoredResend?(value: Pick<typeof stored & object, 'id' | 'text' | 'attempt' | 'evidence' | 'notes'>,
+        check: () => boolean): ReturnType<ChatConversation['prepareResend']>
+    }
+    const choice = holding && row ? holding.prepareResend(row, target, owns) :
+      restored.prepareRestoredResend?.({ id, attempt, text: stored.text, notes: stored.notes,
+        evidence: stored.evidence === 'queued' ? 'notDelivered' : stored.evidence }, owns)
+    if (!choice || (stored.evidence === 'unknown' ? !choice.confirmDuplicate || !choice.warning || typeof choice.send !== 'undefined' :
+      !choice.send || typeof choice.confirmDuplicate !== 'undefined')) return
+    const observed = holding ?? target
+    const stopWatching = observed.onChange(() => {
+      const latest = identified(observed)?.find(r => r.id === id)
+      if (!valid || used || !latest || latest.attempt !== attempt || latest.evidence !== 'received' || !latest.handed) return
+      if (owns()) {
+        const rows = recovery.rows.filter(r => r.id !== id)
+        this.deps.sessionState?.writeClosed?.(rows.length || recovery.draft
+          ? { ...recovery, rows, revision: revision + 1 } : goneOf(owner, revision + 1))
+      }
+      cancel()
+    })
+    const cancel = () => { valid = false; stopWatching(); choice.cancel() }
+    this.cancelChoice = cancel
+    const once = async () => {
+      if (used || !owns() || (holding && !identified(holding)?.some(r => r === row))) { if (!used) cancel(); return }
+      used = true
+      if (viaHistory && (!await this.checkRecoveryTarget(expected) || !owns() ||
+          (holding && !identified(holding)?.some(r => r === row)))) { cancel(); return }
+      stopWatching()
+      // A durable reservation also blocks automatic replay after an uncertain cleanup.
+      const reservation = { ...stored, attempt: attempt + 1, evidence: 'unknown' as const, intent: 'unverified' as const }
+      const reserved: Recovery = { ...recovery, revision: revision + 1, ...(edit ?
+        { draft: undefined, draftHadAttachments: undefined, rows: [...recovery.rows, reservation] } :
+        { rows: recovery.rows.map(r => r.id === id ? reservation : r) }) }
+      if (this.deps.sessionState?.writeClosed?.(reserved) !== 'saved') { cancel(); return }
+      expected = reserved
+      // Nothing was handed over yet: the message is as it was before it was pressed.
+      const giveBack = () => {
+        cancel()
+        this.cleanReceipt(key, () => {
+          const entries = this.deps.sessionState?.readClosed?.()
+          if (!entries) return false
+          const now = entries.find((e): e is Recovery => 'owner' in e && copyKey(e.owner) === key)
+          if (!now?.rows.some(r => JSON.stringify(r) === JSON.stringify(reservation))) return
+          const back: Recovery = { ...now, revision: now.revision + 1, ...(edit ?
+            { draft: recovery.draft, draftHadAttachments: recovery.draftHadAttachments, rows: now.rows.filter(r => r.id !== id) } :
+            { rows: now.rows.map(r => r.id === id ? stored : r) }) }
+          if (this.deps.sessionState?.writeClosed?.(back) !== 'saved') return false
+        })
+      }
+      if (!owns() || (viaHistory && (!await this.checkRecoveryTarget(expected) || !owns()))) { giveBack(); return }
+      const off = target.onChange(() => {
+        if (this.disposed || target.phase.kind === 'ended') { off(); return }
+        const next = identified(target)?.find(r => r.id === id && r.attempt === attempt + 1)
+        if (!next || next.evidence !== 'received' || !next.handed || target['client']?.currentSessionId !== owner.sessionId) return
+        off()
+        this.cleanReceipt(key, () => {
+          if (!this.original(owner, true) || this.runs.get(run.record.id) !== run || run.chat !== target ||
+              target.sessionId !== owner.sessionId || this.sources.get(key) !== closedLast ||
+              this.deps.chatThreads?.find(owner.host, owner.sessionId) !== thread ||
+              !identified(target)?.includes(next)) return
+          const entries = this.deps.sessionState?.readClosed?.()
+          if (!entries) return false
+          if (!entries.some(e => JSON.stringify(e) === JSON.stringify(reserved))) return
+          const rows = reserved.rows.filter(r => r.id !== id)
+          const updated = rows.length || reserved.draft ? { ...reserved, rows, revision: revision + 2 } :
+            goneOf(owner, revision + 2)
+          if (this.deps.sessionState?.writeClosed?.(updated) !== 'saved') return false
+        })
+      })
+      await (choice.confirmDuplicate ?? choice.send)?.()
+      if (identified(target)?.some(r => r.id === id && r.attempt === attempt + 1)) return
+      off()
+      giveBack()
+    }
+    return choice.confirmDuplicate ? { cancel, warning: choice.warning, confirmDuplicate: once } : { cancel, send: once }
+  }
+
   /** The conversation of a chat run; undefined for one an earlier release ran. */
   getConversation(runId: string): ChatConversation | undefined {
     const internal = this.runs.get(runId)
@@ -1788,8 +3577,10 @@ export class AiTaskManager {
         host: internal.record.host,
         cwd: internal.cwd ?? '',
         sessionId: internal.record.sessionId,
+        onWaiting: () => this.keepWaiting(internal),
       })
-      internal.chat.showEvents(internal.record.events, internal.record.undelivered)
+      internal.chat.showEvents(internal.record.events, internal.record.undelivered, internal.record.requestHeld, internal.record.waiting)
+      internal.chat.onChange(() => this.keepWaiting(internal))
     }
     return internal.chat
   }
@@ -2280,6 +4071,7 @@ export class AiTaskManager {
     internal.exited = false
     internal.exitPersisted = false
     this.runs.set(record.id, internal)
+    if (!chat.sessionId) this.unissuedRuns.add(record)
     this.startChat(internal, { host: options.host, ...chat })
     record.status = 'running'
     this.persistSessionStateNow()
@@ -2538,6 +4330,13 @@ export class AiTaskManager {
     const internal = this.runs.get(runId)
     if (!internal || internal.exited || !internal.handle) return
     if (!ACTIVE_STATUSES.has(internal.record.status)) return
+    this.capture(internal)
+    const isUnsaved = this.pendingClose.has(runId)
+    if (isUnsaved) new Notice(t('aiChat.unsent.notSaved', 'Not saved. Copy your text before leaving this pane.'))
+    // These are kept once more when the pane or Obsidian closes.
+    if (internal.resumedChat || isUnsaved) this.stoppedPast.add(internal)
+    if (internal.chat) this.stopped.add(internal)
+    internal.chat?.stopRequest()
     internal.record.status = 'stopping'
     this.notifyChange(internal.record)
     internal.handle.stop()
@@ -2694,6 +4493,7 @@ export class AiTaskManager {
    * the last of them releases it too.
    */
   releaseRun(runId: string): void {
+    if (this.pendingClose.has(runId) || this.retryInitial.has(runId)) return
     const internal = this.runs.get(runId)
     if (!internal) return
     if (!internal.exited || ACTIVE_STATUSES.has(internal.record.status)) return
@@ -2704,6 +4504,7 @@ export class AiTaskManager {
       return
     }
     internal.terminalListeners.clear()
+    if (internal.chat) this.endedRuns.set(internal.chat, internal)
     this.runs.delete(runId)
     this.shellForeground.untrack(runId)
     this.shellTitles.forget(runId)
@@ -3155,21 +4956,51 @@ export class AiTaskManager {
    */
   /** The window goes away: nothing asked now could be answered. */
   private isLeaving = false
+  /** What a stopped chat left is kept now or never, also where another run goes on with that chat. */
+  private isLastKeep = false
 
   private leaveChats(): void {
-    this.isLeaving = true
-    this.closeViewedConversation()
-    for (const { chat, record } of this.runs.values()) {
-      chat?.end()
-      if (chat) record.undelivered = chat.keepQueued()
+    // Renderer reload retires the manager before the view. Only a successful
+    // ticket write suppresses the ordinary interrupted-run snapshot below.
+    for (const { record } of this.runs.values()) {
+      try { this.beforeLeave.get(record)?.() } catch { /* keep the existing fallback */ }
+      this.beforeLeave.delete(record)
     }
+    this.isLastKeep = true
+    this.captureStopped(true)
+    this.isLeaving = true
+    this.receiptCleanup.clear()
+    this.closeViewedConversation()
+    this.cancelChoice?.()
+    for (const run of this.runs.values()) {
+      const { chat, record } = run
+      chat?.end()
+      // The record of the run leads back to its chat once Obsidian was started again: its words stay there.
+      if (chat && !this.closedRuns.has(record.id)) this.keepQueued(chat, record)
+    }
+  }
+
+  /** What still waits goes back to the box when the chat goes on, unless the copy of an earlier run has it. */
+  private keepQueued(chat: ChatConversation, record: AiRunRecord): void {
+    const thread = this.deps.chatThreads?.find(record.host, record.sessionId)
+    try {
+      const rows = thread && thread.id !== record.id ? this.chatRecovery(thread.id, record.sessionId)?.rows : undefined
+      for (const draft of rows ? chat.queue : []) {
+        const delivery = bound(chat, draft)
+        if (delivery && chat.transferredFrom(delivery) && rows?.some(({ id }) => id === delivery.id)) chat.unqueue(draft.id)
+      }
+    } catch { /* Unreadable: rather twice than not at all. */ }
+    record.undelivered = chat.keepQueued()
+    record.waiting = undefined
   }
 
   /** Stop every active run. Idempotent; see disposeAndWait for app quit. */
   dispose(): void {
+    this.isLastKeep = true
+    this.captureStopped()
     for (const conversation of [...this.asking]) conversation.end()
     if (this.disposed) return
-    for (const { chat, record } of this.runs.values()) if (chat) record.undelivered = chat.keepQueued()
+    for (const { chat, record } of this.runs.values()) if (chat && !this.closedRuns.has(record.id)) this.keepQueued(chat, record)
     this.disposed = true
     this.ledger?.switchOff()
     const unstarted = [...this.runs.values()].filter((internal) => internal.relaunching && !internal.exited)
@@ -3525,6 +5356,7 @@ export class AiTaskManager {
     ) {
       // Keep the LATEST session id: resuming a claude session mints a new
       // one, and the next follow-up must chain from it.
+      this.unissuedRuns.delete(internal.record)
       internal.record.sessionId = event.sessionId
     }
     const { turns } = internal.record
@@ -3731,7 +5563,7 @@ export class AiTaskManager {
    * alive. Skipped after dispose (listeners are cleared there anyway).
    */
   private notifyPersisted(internal: InternalRun): void {
-    if (this.disposed) return
+    if (this.disposed || this.pendingClose.has(internal.record.id)) return
     internal.exitPersisted = true
     this.notifyChange(internal.record, 'persisted')
     // The conversation itself stays in the agent's own history.
@@ -3948,7 +5780,21 @@ export class AiTaskManager {
    */
   private async persistTurnLog(internal: InternalRun): Promise<void> {
     const { record } = internal
-    const entry = turnLogRecord(record, internal.unlogged.events)
+    // The warning is about the message, which is said on the screen. It is no output of the AI.
+    const events = record.mode === 'chat' ? answeredEvents(internal.unlogged.events.filter((event) =>
+      event.kind !== 'stderr' || event.text !== deliveryWarning())) : internal.unlogged.events
+    let finish: (() => boolean) | undefined
+    if (record.mode === 'chat') {
+      const owner = this.owners.get(internal)
+      const receipts = events.flatMap(e => this.proofs.get(e) ?? [])
+      // Not for the log: what the AI is known to have is not offered to be sent again.
+      if (owner && this.original(owner) && owner.sessionId === record.sessionId && owner.taskPath === record.taskPath &&
+          owner.taskId === record.taskId && owner.host === record.host && owner.runId === record.id) {
+        finish = this.deps.sessionState?.claimOutput?.(owner, 'log', receipts)
+      }
+      if (events.every(({ kind }) => kind === 'init')) { this.ledger?.logged(record.id, 'none'); return }
+    }
+    const entry = turnLogRecord(record, events)
     try {
       const path = await this.deps.logWriter.writeRunLog(
         entry,
@@ -3966,6 +5812,7 @@ export class AiTaskManager {
               previousNote: record.turns?.lastNote,
             },
       )
+      if (typeof path === 'string' && path) finish?.()
       this.setTurnLogged(internal, entry.id, path)
       this.ledger?.logged(entry.id, true)
     } catch (error) {
@@ -4066,20 +5913,45 @@ export class AiTaskManager {
   private restoreSessionState(): void {
     const state = this.deps.sessionState
     let snapshots: AiRunSessionSnapshot[] = []
+    let isPlaced = false
     try {
       snapshots = state?.load() ?? []
+      const isMoved = this.finishRenames()
+      isPlaced = this.placeCopies(snapshots) || isMoved
+      this.moveSentCopies()
+      this.restoreClosedPlaces(snapshots)
     } catch (error) {
       this.deps.log?.('warn', '[AiTaskManager] Failed to restore run state', error)
     }
     // Before the loop below says that what was cut off was interrupted, now.
     this.ledger?.begin(snapshots.map(({ record }) => ledgerStateOf(record)))
-    if (snapshots.length === 0) return
+    if (snapshots.length === 0) {
+      if (isPlaced) this.persistSessionStateNow()
+      return
+    }
 
-    let normalizedActiveState = false
+    let normalizedActiveState = isPlaced
     for (const snapshot of snapshots) {
       const record: AiRunRecord = {
         ...snapshot.record,
-        events: snapshot.record.events.map((event) => ({ ...event })),
+        events: snapshot.record.events.map(event => {
+          if (event.kind !== 'user-text') {
+            return { ...event }
+          }
+          const restored = { kind: 'user-text' as const, text: event.text, request: event.request }
+          const receipt = (event as LocalUser).receipt
+          if (receipt && snapshot.receiptOwner) {
+            this.proofs.set(restored, receipt)
+          }
+          return restored
+        }),
+      }
+      // The images are gone: such a message goes back to the box, where they can be attached again.
+      const pictured = record.waiting?.filter(({ hasImage }) => hasImage) ?? []
+      if (pictured.length) {
+        record.undelivered = joinDrafts([record.undelivered, ...pictured.map(({ text, notes = [] }) => ({ text, attachments: notes, hadImages: true }))])
+        record.events.push(...pictured.flatMap(({ shown, text }) => (shown ? [] : [{ kind: 'user-text' as const, text }])))
+        record.waiting = record.waiting?.filter(({ hasImage }) => !hasImage)
       }
       const wasActive = wasActiveBeforeRestore(record.status)
       const dispatcher = this.deps.terminal?.dispatcher
@@ -4155,6 +6027,13 @@ export class AiTaskManager {
       }
       this.runs.set(record.id, internal)
       this.runSequence += 1
+      if (snapshot.receiptOwner) this.owners.set(internal, snapshot.receiptOwner)
+      if (record.mode === 'chat' && record.status === 'interrupted' && record.sessionId) {
+        const thread = this.deps.chatThreads?.find(record.host, record.sessionId)
+        if (thread?.id === record.id && snapshots.filter(s => s.record.id === record.id).length === 1) {
+          this.rememberRecoveryFolder(thread, record)
+        }
+      }
       if (record.mode === 'chat' && wasActive && record.taskPath !== '') this.logCutOffChat(internal)
       if (canAttachLiveTerminal) {
         // Until the broker confirms the reattach, anything wrong is about a
@@ -4242,9 +6121,16 @@ export class AiTaskManager {
     internal.unlogged = bufferOf(internal.record.events)
     const { id } = internal.record
     this.ledger?.savesLogOf(id)
+    // A window that went away right after writing it had no time to save that it had.
+    internal.mayHaveUnknownNote = true
     const write = (): void => {
       if (this.disposed) this.ledger?.logged(id, false)
-      else internal.persistQueue = internal.persistQueue.then(() => this.persistTurnLog(internal))
+      else internal.persistQueue = internal.persistQueue.then(async () => {
+        const { unlogged } = internal
+        await this.adoptUnknownNote(internal)
+        if (internal.unlogged === unlogged) await this.persistTurnLog(internal)
+        else this.ledger?.logged(id, true)
+      })
     }
     if (this.deps.whenVaultReady) this.deps.whenVaultReady(write)
     else write()
@@ -4348,6 +6234,7 @@ export class AiTaskManager {
 
   private createSessionSnapshots(): AiRunSessionSnapshot[] {
     const snapshots: AiRunSessionSnapshot[] = []
+    if (this.deps.sessionState) this.deps.sessionState.copies = [...this.unplaced, ...[...new Set([...this.runs.values(), ...this.stopped])].flatMap(run => this.drawCopy(run))]
     for (const internal of this.runs.values()) {
       // Stopped records auto-close once their log persist finishes and should
       // not reappear if the app reloads inside that short window. One kept
@@ -4362,7 +6249,15 @@ export class AiTaskManager {
         typeof internal.record.terminalSessionId === 'string'
       const record: AiRunRecord = {
         ...internal.record,
-        events: internal.record.events.map((event) => ({ ...event })),
+        waiting: this.waitingOf(internal),
+        events: internal.record.mode !== 'chat' ? internal.record.events.map((event) => ({ ...event }))
+          : messagesOf(internal.record.events).flatMap((list) => {
+            const [first] = list
+            const receipt = this.proofs.get(first)
+            // The copy of a closed chat has what its AI may not have.
+            if (first?.kind === 'user-text' && !receipt && this.closedRuns.has(internal.record.id)) return list.filter(({ kind }) => kind === 'init')
+            return list.map((event): AiStreamEvent => (event === first && event.kind === 'user-text' ? { ...event, receipt } as LocalUser : { ...event }))
+          }),
         // Temp paths are never trusted after crossing localStorage.
         transcriptPath: undefined,
         terminalSessionId: preserveLiveTerminalAttachment
@@ -4376,6 +6271,7 @@ export class AiTaskManager {
         : internal.terminalData?.chunks.join('')
       snapshots.push({
         record,
+        receiptOwner: this.owners.get(internal),
         ...(terminalReplay ? { terminalReplay } : {}),
         extraArgs: [...internal.extraArgs],
         ...(record.mode === 'headless'
@@ -4401,11 +6297,12 @@ export class AiTaskManager {
     }
   }
 
-  private persistSessionStateNow(): void {
+  private persistSessionStateNow(): boolean {
     try {
-      this.deps.sessionState?.saveNow(this.createSessionSnapshots())
+      return this.deps.sessionState?.saveNow(this.createSessionSnapshots()) !== false
     } catch (error) {
       this.deps.log?.('warn', '[AiTaskManager] Failed to save run state', error)
+      return false
     }
   }
 

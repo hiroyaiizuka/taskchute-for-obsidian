@@ -1090,4 +1090,20 @@ describe('style regressions', () => {
     expect(modalContainerRule).toMatch(/align-items:\s*flex-start;/)
     expect(modalContainerRule).toMatch(/safe-area-inset-top/)
   })
+
+  test('the messages of a kept copy are shown whole and can be selected, and the buttons under a long one stay in reach', () => {
+    const css = styles()
+    const text = readRule(css, '.ai-chat__bottom > .ai-chat__queued > .ai-chat__queued-text {')
+    expect(text).toMatch(/white-space:\s*pre-wrap;/)
+    expect(text).toMatch(/overflow-wrap:\s*anywhere;/)
+    expect(text).toMatch(/user-select:\s*text;/)
+    expect(text).toMatch(/max-height:\s*30vh;/)
+    expect(text).toMatch(/overflow:\s*auto;/)
+    expect(readRule(css, '.ai-chat__bottom > .ai-chat__queued {')).toMatch(/height:\s*auto;/)
+    expect(readRule(css, '.ai-chat__bottom:only-child {')).toMatch(/overflow-y:\s*auto;/)
+
+    // Those that wait in a chat stay one line each.
+    expect(readRule(css, '.ai-chat__queued-text {')).toMatch(/white-space:\s*nowrap;/)
+    expect(readRule(css, '.ai-chat__queued {')).toMatch(/height:\s*34px;/)
+  })
 })

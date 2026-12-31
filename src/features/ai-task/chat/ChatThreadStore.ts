@@ -9,6 +9,7 @@ import type { AiTaskHost } from '../types'
 
 export const CHAT_THREADS_STORAGE_KEY = 'taskchute-plus.ai-chat-threads'
 const KEPT = 2000
+const KEPT_TURNS = 100
 
 /** A note whose text an AI was given before the first message. */
 export interface PassedNote {
@@ -39,7 +40,12 @@ export interface ChatThread extends ChatOrigin {
   startedAt?: number
   /** How many of the user's messages, and the replies to them, the project's memory was made from. */
   learned?: number
+  /** Answered to the end, and not in the project's memory yet. */
+  finished?: FinishedTurn[]
 }
+
+/** The number of the user's message, and a hash of it and the reply; never the words. */
+export type FinishedTurn = [number, string]
 
 export interface ChatThreadStorage {
   loadLocalStorage?: (key: string) => unknown
@@ -51,6 +57,9 @@ const PASSED_KINDS: readonly unknown[] = ['goal', 'instructions', 'memory']
 
 export class ChatThreadStore {
   private readonly threads: Map<string, ChatThread>
+
+  private previous?: string
+  private unreadable = false
 
   constructor(private readonly storage: ChatThreadStorage) {
     this.threads = this.load()
@@ -85,43 +94,55 @@ export class ChatThreadStore {
     this.save()
   }
 
-  /** The project's memory has what was said up to the user's message number `count`. */
+  /** Its AI answered these to the end. Only a project has a memory. */
+  finished(host: string, sessionId: string | undefined, turns: readonly FinishedTurn[]): void {
+    const thread = this.find(host, sessionId)
+    if (!thread?.project || thread.bot || !turns.length) return
+    thread.finished = [...(thread.finished ?? []), ...turns].slice(-KEPT_TURNS)
+    this.save()
+  }
+
+  /** The project's memory was made from `count` messages by now; what is left to learn is kept with it. */
   learned(host: string, sessionId: string, count: number): void {
     const thread = this.find(host, sessionId)
-    if (!thread || thread.learned === count) return
+    if (!thread) return
+    const before = thread.learned
     thread.learned = count
-    this.save()
+    if (!this.save()) thread.learned = before
   }
 
   /** A note, or a folder of notes, was renamed or moved. */
   rename(oldPath: string, path: string): void {
     let changed = false
-    for (const [key, thread] of this.threads) {
-      const next = { ...thread }
-      if (!moveOrigin(next, oldPath, path)) continue
-      this.threads.set(key, next)
-      changed = true
-    }
+    // In place: what is kept of a chat elsewhere is found by this very object.
+    for (const thread of this.threads.values()) if (moveOrigin(thread, oldPath, path)) changed = true
     if (changed) this.save()
   }
 
   private load(): Map<string, ChatThread> {
     try {
       const stored = this.storage.loadLocalStorage?.(CHAT_THREADS_STORAGE_KEY)
+      this.previous = JSON.stringify(stored ?? null)
       const items = typeof stored === 'object' && stored !== null && 'threads' in stored ? stored.threads : undefined
+      if (stored != null && (!Array.isArray(items) || !items.every(isThread))) this.unreadable = true
       if (!Array.isArray(items)) return new Map()
       return new Map(items.filter(isThread).map(withPassed).map((thread) => [threadKey(thread.host, thread.sessionId), thread]))
     } catch {
+      this.unreadable = true
       return new Map()
     }
   }
 
-  private save(): void {
+  private save(): boolean {
     try {
-      this.storage.saveLocalStorage?.(CHAT_THREADS_STORAGE_KEY, { version: 1, threads: this.list() })
-    } catch {
-      // Kept in memory until Obsidian closes.
-    }
+      const read = () => JSON.stringify(this.storage.loadLocalStorage?.(CHAT_THREADS_STORAGE_KEY) ?? null)
+      if (this.unreadable || read() !== this.previous) return false
+      const value = JSON.stringify({ version: 1, threads: this.list() })
+      this.storage.saveLocalStorage?.(CHAT_THREADS_STORAGE_KEY, JSON.parse(value))
+      if (read() !== value) return false
+      this.previous = value
+      return true
+    } catch { return false }
   }
 }
 
@@ -174,6 +195,7 @@ function isThread(value: unknown): value is ChatThread {
   return (
     ['id', 'host', 'sessionId', 'name'].every((key) => typeof thread[key] === 'string') &&
     ['startedAt', 'learned'].every((key) => ['number', 'undefined'].includes(typeof thread[key])) &&
-    ORIGIN_KEYS.every((key) => thread[key] === undefined || typeof thread[key] === 'string')
+    ORIGIN_KEYS.every((key) => thread[key] === undefined || typeof thread[key] === 'string') &&
+    (thread.finished === undefined || (Array.isArray(thread.finished) && thread.finished.every(Array.isArray)))
   )
 }
