@@ -337,6 +337,47 @@ test('a known coordinator can only resume its own project, session, host and num
   manager.dispose()
 })
 
+test('a manual follow-up resumes the same session after an unnoticed same-path replacement', async () => {
+  const { manager, agents, replace } = project()
+  const chat = manager.openCoordinator(input)!
+  const received = jest.fn()
+  await flush()
+  expect(chat.sendCoordinator(draft, received)).toBe(true)
+  await flush()
+  agents[0].say('previous reply')
+  agents[0].finish()
+  await flush()
+  replace()
+  const resumed = manager.openCoordinator({ ...input, sessionId })!
+  await flush()
+  expect(agents.flatMap(agent => agent.prompts)).toHaveLength(1)
+  resumed.sendCoordinator({ ...draft, text: 'continue' }, received)
+  await flush()
+  expect(agents.flatMap(agent => agent.prompts)).toHaveLength(2)
+  expect(agents[1].sessions).toEqual([sessionId])
+  expect(agents[1].lastPrompt).toBe('continue')
+  agents[1].finish()
+  await flush()
+  expect(received).toHaveBeenCalledTimes(2)
+  expect(manager.getChatThreads()?.list()).toMatchObject([{ ...input, sessionId }])
+  manager.dispose()
+})
+
+test('a same-path replacement does not interrupt or duplicate a working conversation', async () => {
+  const { manager, agents, replace } = project()
+  const chat = manager.openCoordinator(input)!
+  await flush()
+  expect(chat.sendCoordinator(draft, jest.fn())).toBe(true)
+  await flush()
+  replace()
+  expect(manager.openCoordinator({ ...input, sessionId })).toBe(chat)
+  await flush()
+  expect(agents).toHaveLength(1)
+  expect(agents[0].stopped).toBe(false)
+  expect(agents[0].prompts).toHaveLength(1)
+  manager.dispose()
+})
+
 test('a renamed note stays the same, a replacement at the new path gets no prompt', async () => {
   const { manager, agents, note, replace } = project()
   const chat = manager.openCoordinator(input)!
