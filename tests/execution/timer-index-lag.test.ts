@@ -257,12 +257,12 @@ describe('a timer started before the upgrade', () => {
     expect(b.timers()).toEqual([expect.objectContaining({ taskPath: moved, taskId: id })])
   })
 
-  const changedAfterStart = (b: Board, changed: string) => {
+  const changedAfterStart = (b: Board, ...changed: string[]) => {
     const { adapter } = b.app.plugin.app.vault
     const stat = adapter.stat.bind(adapter)
     jest.spyOn(adapter, 'stat').mockImplementation(async path => {
       const original = await stat(path)
-      return original && path === changed ? { ...original, mtime: Date.now() } : original
+      return original && changed.includes(path) ? { ...original, mtime: Date.now() } : original
     })
   }
 
@@ -270,7 +270,7 @@ describe('a timer started before the upgrade', () => {
     const b = await legacy()
     b.app.wait(1)
     b.app.vault.put(PATH, b.text() + 'Meeting notes\n')
-    changedAfterStart(b, PATH)
+    changedAfterStart(b, PATH, '/')
     await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
     const view = await b.app.openView()
     expect(b.rows(view)).toEqual([[expect.any(String), 'running', 'note']])
@@ -278,7 +278,7 @@ describe('a timer started before the upgrade', () => {
     expect(b.text()).toContain('Meeting notes')
   })
 
-  test.each([['Current', TASKS], ['TaskChute', '/']])(
+  test.each([['Current', TASKS], ['Task', 'TaskChute']])(
     'replacing the %s folder while closed leaves the timer off the backup note', async (_, parent) => {
       const b = await legacy()
       const taskPath = `${TASKS}/Current/Notes/Work.md`
@@ -290,6 +290,21 @@ describe('a timer started before the upgrade', () => {
       expect(parseFrontmatterFromContent(b.text(taskPath)!)?.taskId).toEqual(expect.any(String))
       expect(b.timers()[0].taskId).toBeUndefined()
     })
+
+  test.each(['Other/Task', '/'])('a note in %s shares no top-level folder with the timer', async folder => {
+    const b = await legacy()
+    const taskPath = folder === '/' ? 'Work.md' : `${folder}/Work.md`
+    const file = b.app.vault.put(taskPath, noteText(undefined))
+    if (folder === '/') {
+      Object.assign(b.app.plugin.app.vault, { getRoot: () => Object.assign(new TFolder(), { path: '/', children: [file] }) })
+    }
+    const peek = b.pm.peekGroupFolderPath.bind(b.pm)
+    jest.spyOn(b.pm, 'peekGroupFolderPath').mockImplementation(kind => kind === 'task' ? folder : peek(kind))
+    b.saveTimer(undefined, { taskPath, instanceId: `${taskPath}_${b.app.today}_base`, isRoutine: false })
+    await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+    expect(parseFrontmatterFromContent(b.text(taskPath)!)?.taskId).toEqual(expect.any(String))
+    expect(b.timers()[0].taskId).toBeUndefined()
+  })
 
   test.each(['create after layout', 'later folder change', 'different routine'])(
     'an older replacement is kept separate on evidence of a %s', async when => {
