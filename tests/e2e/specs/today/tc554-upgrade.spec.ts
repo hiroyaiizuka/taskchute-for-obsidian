@@ -19,7 +19,7 @@ test.use({ seedVault: {
   "TaskChute/Logs": null,
 } })
 
-test("tc554-upgrade keeps a running timer across a real application update", async ({ obsidian }) => {
+test("tc554-upgrade keeps a running timer across an update after editing another note", async ({ obsidian }) => {
   test.setTimeout(120000)
   const { vaultDir } = obsidian
   const today = await todayKey(obsidian.page)
@@ -51,6 +51,7 @@ test("tc554-upgrade keeps a running timer across a real application update", asy
   }
   try {
     await expect.poll(() => id(seed)).toBeTruthy()
+    const original = fs.readFileSync(disk(seed), "utf8")
     await create(note)
     await open()
     await expect(row(note).locator(".taskchute-project-name")).toContainText("Atlas")
@@ -67,13 +68,13 @@ test("tc554-upgrade keeps a running timer across a real application update", asy
     await obsidian.page.evaluate(async ([name, text]) => {
       const vault = window.app.vault as unknown as Vault
       const file = vault.getFileByPath(name)
-      if (!file) throw new Error("Running note missing")
+      if (!file) throw new Error("Other note missing")
       await vault.append(file, text)
-    }, [note, memo] as const)
-    const edited = fs.statSync(disk(note)).mtimeMs
-    console.log("Memo saved", edited, "folders before exit", await folderTimes())
+    }, [seed, memo] as const)
+    const edited = fs.statSync(disk(seed)).mtimeMs
+    console.log("Memo saved to", seed, edited, "folders before exit", await folderTimes())
     expect(edited).toBeGreaterThan(start)
-    expect(fs.readFileSync(disk(note), "utf8")).toContain(memo)
+    expect(fs.readFileSync(disk(seed), "utf8")).toBe(original + memo)
     expect(id(note)).toBeUndefined()
     expect(await timers()).toEqual([started])
     await screenshot("old-running")
@@ -86,7 +87,8 @@ test("tc554-upgrade keeps a running timer across a real application update", asy
     await open()
     const after = await folderTimes()
     console.log("Folders after update", after)
-    expect(fs.readFileSync(disk(note), "utf8")).toContain(memo)
+    expect(fs.readFileSync(disk(seed), "utf8")).toBe(original + memo)
+    console.log("Memo retained in", seed, "timer on", note)
     const rows = obsidian.page.locator(`.taskchute-view-root .task-item[data-task-path="${note}"]`)
     await expect(rows.locator(".play-stop-button.stop")).toHaveCount(1)
     const before = process.env.VERSION === "before"
