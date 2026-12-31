@@ -1,0 +1,118 @@
+name: TC295 real Obsidian E2E check
+
+on:
+  push:
+    branches:
+      - verify/tc295-c8bbac0f
+
+permissions:
+  contents: read
+
+env:
+  PRODUCT_SHA: c8bbac0fc66f0346740d100a5dbe5dce3f0995a9
+  BASE_SHA: d3e2af4807b0dc4086aff2af89e74961368df8dd
+
+jobs:
+  e2e:
+    name: real-obsidian-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Run before and after in real Obsidian 1.13.7 on throwaway home and vault
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$PRODUCT_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 update -qq >/dev/null
+          sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libnspr4 libasound2t64 >/dev/null
+
+          root="$PWD"
+          work="$(mktemp -d)"
+          evidence="$root/evidence"
+          mkdir -p "$evidence"
+
+          extract() {
+            local sha="$1" dir="$2" idx="$work/index-$1"
+            test "$(git rev-parse --verify "$sha^{commit}")" = "$sha"
+            mkdir -p "$dir"
+            GIT_INDEX_FILE="$idx" git read-tree "$sha"
+            GIT_INDEX_FILE="$idx" git checkout-index --all --prefix="$dir/"
+            GIT_INDEX_FILE="$idx" git --git-dir="$root/.git" --work-tree="$dir" diff --quiet --exit-code "$sha"
+          }
+
+          build_rev() {
+            local name="$1" sha="$2" dir="$work/$1"
+            extract "$sha" "$dir"
+            if [ "$name" = product ]; then
+              (cd "$dir" && npm ci --ignore-scripts --no-audit --no-fund)
+            else
+              cmp "$work/product/package-lock.json" "$dir/package-lock.json"
+              ln -s "$work/product/node_modules" "$dir/node_modules"
+            fi
+            (cd "$dir" && npm run build)
+            mkdir -p "$work/built/$name"
+            cp "$dir/main.js" "$dir/manifest.json" "$dir/styles.css" "$work/built/$name/"
+            echo "$name commit=$sha tree=$(git rev-parse "$sha^{tree}") main.js=$(sha256sum "$dir/main.js" | cut -d' ' -f1)" | tee -a "$evidence/versions.txt"
+          }
+
+          build_rev product "$PRODUCT_SHA"
+          build_rev base "$BASE_SHA"
+
+          cache_dir="$work/cache"
+          mkdir -p "$cache_dir"
+
+          # 1. Verify pre-fix failure on BASE_SHA (d3e2af48) in real Obsidian 1.13.7
+          mkdir -p "$evidence/before"
+          before_home="$(mktemp -d)"
+          set +e
+          (
+            cd "$work/product"
+            rm -rf e2e-results
+            env -i PATH="$PATH" HOME="$before_home" USERPROFILE="$before_home" LANG=C.UTF-8 SHELL=/bin/bash CI=true TZ=Asia/Tokyo \
+              TASKCHUTE_E2E_CACHE="$cache_dir" \
+              TASKCHUTE_E2E_PLUGIN_DIR="$work/built/base" \
+              PLAYWRIGHT_HTML_OPEN=never \
+              xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- specs/today/duplicate-and-delete-task.spec.ts -g "cannot remove a replacement note \\(trash option default\\)|refuses to overwrite a replacement note" --workers=1 --retries=0
+          ) 2>&1 | tee "$evidence/before/run.txt"
+          before_code="${PIPESTATUS[0]}"
+          set -e
+          echo "before_exit=$before_code" | tee -a "$evidence/versions.txt"
+          test "$before_code" -ne 0
+          cp -R "$work/product/e2e-results" "$evidence/before/e2e-results" || true
+
+          # 2. Verify post-fix PASS on PRODUCT_SHA (c8bbac0f) across doctor + replacement protection + touched task operations
+          mkdir -p "$evidence/after"
+          after_home="$(mktemp -d)"
+          (
+            cd "$work/product"
+            rm -rf e2e-results
+            env -i PATH="$PATH" HOME="$after_home" USERPROFILE="$after_home" LANG=C.UTF-8 SHELL=/bin/bash CI=true TZ=Asia/Tokyo \
+              TASKCHUTE_E2E_CACHE="$cache_dir" \
+              TASKCHUTE_E2E_PLUGIN_DIR="$work/built/product" \
+              PLAYWRIGHT_HTML_OPEN=never \
+              xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- \
+                specs/app/load-plugin.spec.ts \
+                specs/today/duplicate-and-delete-task.spec.ts \
+                specs/running-project.spec.ts \
+                specs/today/create-project-from-task.spec.ts \
+                specs/today/link-task-to-goal.spec.ts \
+                specs/today/move-reset-and-rerun-task.spec.ts \
+                --workers=1 --retries=0
+          ) 2>&1 | tee "$evidence/after/run.txt"
+          cp -R "$work/product/e2e-results" "$evidence/after/e2e-results"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tc295-e2e-evidence
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14
