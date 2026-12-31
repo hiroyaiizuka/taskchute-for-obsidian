@@ -180,6 +180,7 @@ interface ClosePort {
   unsentOf?(host: AiTaskHost, sessionId: string): (ChatDraft & { alone: boolean; remove(): boolean }) | undefined
 }
 const attachedTo = (draft: ChatDraft | undefined, what: 'image' | 'note') => draft?.attachments.filter(({ kind }) => kind === what).length ?? 0
+const isWritten = (draft?: ChatDraft): boolean => !!draft?.text.trim() || !!draft?.attachments.length
 const hasMoreThanPictures = (draft?: ChatDraft): boolean => !!draft?.text || attachedTo(draft, 'note') > 0
 function sameOwner(a: Owner, b: Owner): boolean {
   return a.runId === b.runId && a.tabId === b.tabId && a.surface === b.surface && a.host === b.host &&
@@ -1991,9 +1992,9 @@ export class ChatView extends ItemView {
             const latest = this.currentCopy(item)
             if (!latest || latest.revision !== revision || !sameOwner(owner, latest.owner)) return
             const open = () => {
-              let tab = this.chatTabOf(runId, sessionId)
-              // What a chat at work was sent from is beside it.
-              if (tab && !tab.recovery && this.liveRun(host, sessionId ?? '')?.id === runId) tab = undefined
+              let tab = this.paneTabs.find((each): each is PaneChat => each.kind === 'chat' && !!each.recovery && sameOwner(each.recovery.owner, latest.owner)) ?? this.chatTabOf(runId, sessionId)
+              // What a chat at work was sent from is beside it, and so is what was left by ■ while its box is written in.
+              if (tab && !tab.recovery && (this.liveRun(host, sessionId ?? '')?.id === runId || (latest.rows.some(row => row.intent === 'stopped') && isWritten(this.boxOf(tab))))) tab = undefined
               if (tab && !tab.recovery) {
                 // It is opened through the tab of its run, which another one may be in front of.
                 if (this.currentDraftTab() !== tab) this.openRun(runId)
@@ -2363,6 +2364,9 @@ export class ChatView extends ItemView {
       const live = session && this.liveRun(tab.host, session)
       const target = live && this.manager?.getConversation(live.id)
       const thread = session && this.manager?.getChatThreads()?.find(tab.host, session)
+      // The chat takes nothing until its AI has opened it.
+      const isOpening = () => !!target && target.phase.kind === 'opening'
+      const waitingForChat: HTMLButtonElement[] = []
       let authorized = keep || !this.requiresGrant()
       if (live && target && thread && thread.id === item.owner.runId && thread.task === item.owner.taskPath &&
           thread.project === item.owner.project && !thread.bot && live.sessionId === session && target.sessionId === session) {
@@ -2373,6 +2377,7 @@ export class ChatView extends ItemView {
           if (authorized && selected === 'list' && item.draft) editRun = live
         }
         this.stopWatchingCopy = target.onChange(() => window.queueMicrotask(() => {
+          if (!isOpening()) for (const send of waitingForChat.splice(0)) send.disabled = false
           if (!this.cancelResend && this.currentDraftTab() === tab && tab.recovery === item) this.refreshCopy(tab)
         }))
       }
@@ -2408,6 +2413,7 @@ export class ChatView extends ItemView {
         }
         if (message.intent === 'unverified') row.createSpan({ text: t('aiChat.unsent.lastUnknown', 'The last attempt could not be verified. Resend is unavailable.') })
         send.disabled = message.intent === 'unverified' || !authorized || !live || !imageFree || !this.closePort()?.prepareChatRecoveryResend
+        if (!send.disabled && isOpening()) { send.disabled = true; waitingForChat.push(send) }
       }
     }
     ChatComposer.recoveredText(body, item?.draft ?? tab.unsaved?.draft?.text ?? '')
@@ -2923,14 +2929,21 @@ export class ChatView extends ItemView {
     const draft = this.writtenIn(tab)
     if (!draft || !hasMoreThanPictures(draft)) return undefined
     const record = run ?? tab.record
-    const outcome = this.manager?.keepWithoutNumber?.({ runId: tab.runId, host: tab.host, project: tab.origin?.project, taskPath: record?.taskPath || undefined, taskId: record?.taskId, cwd: record?.cwd }, draft) ?? 'unavailable'
+    // What was left by ■ is sent one at a time.
+const isStopped = record?.status === 'stopped' && !!chat && !tab.resuming && !this.isCopied(chat)
+    const each = isStopped ? [...chat.undeliveredEach, this.boxOf(tab)].filter((one): one is ChatDraft => isWritten(one)) : [draft]
+    const outcome = this.manager?.keepWithoutNumber?.({ runId: tab.runId, host: tab.host, project: tab.origin?.project, taskPath: record?.taskPath || undefined, taskId: record?.taskId, cwd: record?.cwd, isStopped }, ...each) ?? 'unavailable'
     if (outcome === 'saved') this.forgetWritten(tab)
     return outcome
   }
 
   private writtenIn(tab: PaneChat): ChatDraft | undefined {
     const chat = tab.conversation ?? (tab === this.chatTab ? this.conversation : undefined)
-    return joinDrafts([tab.resuming?.draft, chat && this.isCopied(chat) ? undefined : chat?.undelivered, (tab === this.chatTab ? this.screen?.composer.draft : tab.draft) ?? this.savedDraftOf(tab)])
+    return joinDrafts([tab.resuming?.draft, chat && this.isCopied(chat) ? undefined : chat?.undelivered, this.boxOf(tab)])
+  }
+
+  private boxOf(tab: PaneChat): ChatDraft | undefined {
+    return (tab === this.chatTab ? this.screen?.composer.draft : tab.draft) ?? this.savedDraftOf(tab)
   }
 
   private forgetWritten(tab: PaneChat): void {
@@ -3047,7 +3060,7 @@ export class ChatView extends ItemView {
         const own = tab.draft ?? saved
         let draft = own
         // What is in the box is not joined with what was left by ■.
-        if (unsent && !(unsent.alone && (own?.text || own?.attachments.length))) {
+        if (unsent && !(unsent.alone && isWritten(own))) {
           const id = this.rememberedId(tab)
           draft = joinDrafts([unsent, own])
           this.keepDraftOf(tab, { id, text: draft?.text ?? '' })
