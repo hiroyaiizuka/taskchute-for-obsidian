@@ -27,8 +27,11 @@ test("a running recipe keeps both checks under its task ID across a rename and a
   const saved = async () => (await readJsonFile<Month>(month)).days[day]?.recipeProgress ?? {}
   await createNotes(page, {
     [recipe]: ["---", "taskchute_recipe: true", "taskchute_recipe_version: 2", "title: Review", "---",
+      "<!-- taskchute-recipe:goal:start -->", "<!-- taskchute-recipe:goal:end -->",
       "<!-- taskchute-recipe:checklist:start -->", "- [ ] Draft <!-- taskchute-step-id: step-a -->",
-      "- [ ] Review <!-- taskchute-step-id: step-b -->", "<!-- taskchute-recipe:checklist:end -->", ""],
+      "- [ ] Review <!-- taskchute-step-id: step-b -->", "<!-- taskchute-recipe:checklist:end -->",
+      "<!-- taskchute-recipe:quality-checklist:start -->", "<!-- taskchute-recipe:quality-checklist:end -->",
+      "<!-- taskchute-recipe:constraints:start -->", "<!-- taskchute-recipe:constraints:end -->", ""],
     [from]: ["---", "tags: [task]", `target_date: "${day}"`, `taskId: ${id}`, `recipe: ${recipe}`, "---", ""],
   })
   const openChecks = async (file: string) => {
