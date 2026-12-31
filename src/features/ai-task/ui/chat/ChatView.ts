@@ -3644,6 +3644,16 @@ export class ChatView extends ItemView {
         if (saved.hasImage) missing()
         else textButton(row, unknown ? t('aiChat.unsent.resend', 'Resend') : t('aiChat.sendNow', 'Send now'),
           () => void this.resumeBot(conversation, preview, saved), 'ai-chat__queued-send').disabled = openingCopy
+        iconButton(row, 'x', t('aiChat.remove', 'Remove'), () => {
+          const bot = this.currentBot()
+          if (!bot || this.resumingBot || this.conversation !== conversation || !conversation.queue.includes(draft)) return
+          const next = this.manager?.removeBotRow(bot, preview, saved.id)
+          if (!next) return this.warnDiscard()
+          if (next.rows.length || next.draft) this.botPreviews.set(conversation, next)
+          else this.botPreviews.delete(conversation)
+          conversation.unqueue(draft.id)
+          this.draw()
+        }).disabled = openingCopy
         continue
       }
       const moved = delivery && conversation.transferredFrom(delivery)
@@ -3668,6 +3678,7 @@ export class ChatView extends ItemView {
       row.createSpan({ cls: 'ai-chat__queued-text', text: draft.text || draft.attachments.map(({ name }) => name).join(', ') })
       if (draft.hadImages && (this.onlyBot || run?.origin?.bot)) {
         missing()
+        iconButton(row, 'x', t('aiChat.remove', 'Remove'), () => this.forget(conversation, draft) && conversation.unqueue(draft.id))
         if (individual && delivery) iconButton(row, 'pencil', t('aiChat.edit', 'Edit'), () => {
           if (this.conversation !== conversation || !conversation.queue.includes(draft) || isWritten(this.screen?.composer.draft)) return
           this.pictureInBox.set(conversation, { id: delivery.id, text: draft.text, attempt: delivery.attempt,

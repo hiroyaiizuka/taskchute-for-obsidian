@@ -2370,3 +2370,30 @@ test.each(['sent', 'waiting', 'only'])('281 right Bot keeps the reattach warning
     expect(JSON.stringify(w.processes.at(-1)!.prompts.at(-1))).toContain('AAAA')
   }
 })
+
+test.each(['window', 'stop', 'before first'])('281 the owner can remove one held image after %s', async how => {
+  if (how === 'before first') slowStart()
+  await plus()
+  await write('working')
+  await write('keep')
+  await write('remove')
+  for (const text of ['first image', 'picture']) {
+    chat()['screen']!.composer.restore({ text, attachments: [imageAttachment] })
+    await hit('.ai-chat__send')
+  }
+  await write('draft', screen(), false)
+  if (how !== 'window') await stopTaskRow()
+  if (how === 'window') await restart('window')
+  await findRow('remove')
+  for (const name of ['remove', 'picture']) {
+    shown(row(name)!, '[aria-label="Remove"]').click()
+    await wait()
+    expect(lines()).not.toContain(name)
+  }
+  await restart('kill')
+  await findRow('keep')
+  expect(lines()).not.toContain('remove')
+  expect(lines()).not.toContain('picture')
+  expect(inputText()).not.toBe('picture')
+  expect(heard()).toEqual(how === 'before first' ? [] : ['working'])
+})

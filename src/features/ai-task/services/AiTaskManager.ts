@@ -3146,6 +3146,27 @@ export class AiTaskManager {
     if (!this.persistSessionStateNow()) new Notice(t('aiChat.unsent.notSaved', 'Not saved. Copy your text before leaving this pane.'))
   }
 
+  removeBotRow(bot: BotIdentity, copy: BotCopy, id: string): BotCopy | undefined {
+    const store = this.deps.sessionState
+    const archive = this.botArchive()
+    if (!store || !copy.rows.some(r => r.id === id) ||
+        !this.botCopies(bot).some(c => JSON.stringify(c) === JSON.stringify(copy)) ||
+        !archive.list(bot).some(c => JSON.stringify(c) === JSON.stringify(copy)) ||
+        this.unplaced.some(e => copyKey(e.copy.owner) === copyKey(copy.owner)) ||
+        this.getRuns().some(r => r.waiting?.some(row => row.id === id))) return
+    const without = <T extends BotCopy>(entry: T): T => ({ ...entry, revision: entry.revision + 1, rows: entry.rows.filter(r => r.id !== id) })
+    const next = without(copy)
+    const ok = !next.rows.length && !next.draft ? archive.remove(bot, copy) :
+      'unissued' in copy && 'unissued' in next ? store.changeBeforeFirst?.(copy, next) : store.writeClosed?.(next) === 'saved'
+    if (!ok) return
+    for (const { chat } of this.runs.values()) {
+      if (chat?.host !== copy.owner.host || chat.sessionId !== copy.owner.sessionId) continue
+      const held = chat.queue.find(d => bound(chat, d)?.id === id)
+      if (held) chat.unqueue(held.id)
+    }
+    return next
+  }
+
   saveStoppedDraft(bot: BotIdentity, copy: BotCopy, draft: string): boolean {
     const archive = this.botArchive()
     if (!archive.owns(bot, copy)) return false

@@ -620,6 +620,10 @@ function botStep(before: BeforeFirst, after: BeforeFirst): boolean {
   const next = after.rows
   if (before.draft !== after.draft) return JSON.stringify({ ...before, revision: revision + 1, draft: after.draft }) === JSON.stringify(after)
   if (JSON.stringify({ ...before, revision: revision + 1, rows: next }) !== JSON.stringify(after)) return false
+  if (next.length + 1 === rows.length) {
+    const index = rows.findIndex((row, i) => row.id !== next[i]?.id)
+    return JSON.stringify(rows.filter((_, i) => i !== index)) === JSON.stringify(next)
+  }
   // One more submission while a Bot is opening. Earlier rows cannot be rewritten.
   const added = next[rows.length]
   if (added) return next.length === rows.length + 1 && added.intent === 'closed' && added.attempt === 1 &&
