@@ -132,6 +132,21 @@ describe.each(['day', 'running'])('recover a %s comment edit', (kind) => {
     expect(a.project).toHaveBeenCalledTimes(kind === 'running' ? 1 : 0)
   })
 
+  test.each([false, true])('both held posts survive a day reload, with a pending deletion: %s', async (remove) => {
+    const { store } = await tab()
+    store.beginWriteBarrier()
+    const target = remove ? store.deleteComment(original.id, day) : original
+    const first = await store.addCommentTo(day, { text: 'first', instanceId: original.instanceId })
+    store.clear(day)
+    await store.ensure(day)
+    const second = await store.addCommentTo(day, { text: 'second', instanceId: original.instanceId })
+    expect(saved()).toEqual([original, other])
+    await store.endWriteBarrier()
+
+    const expected = [target, other, first, second]
+    expect({ disk: saved(), fresh: await reread() }).toEqual({ disk: expected, fresh: expected })
+  })
+
   test('a barrier leaves the rewrite in the editor for an explicit retry', async () => {
     const a = await tab()
     await a.edit()
