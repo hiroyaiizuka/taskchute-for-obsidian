@@ -10,6 +10,8 @@ export interface SnapshotWriteOptions {
   existingFile?: TFile | null
   previousRaw?: string | null
   forceBackup?: boolean
+  /** The log folder the snapshot was read from; the one in use when left out. */
+  logBase?: string
 }
 
 export class LogSnapshotWriter {
@@ -18,8 +20,7 @@ export class LogSnapshotWriter {
   /**
    * スナップショットのパスを取得
    */
-  getSnapshotPath(monthKey: string): string {
-    const logBase = this.plugin.pathManager.getLogDataPath()
+  getSnapshotPath(monthKey: string, logBase = this.plugin.pathManager.getLogDataPath()): string {
     return normalizePath(`${logBase}/${monthKey}-tasks.json`)
   }
 
@@ -40,10 +41,10 @@ export class LogSnapshotWriter {
     expectedRevision: number,
     options?: SnapshotWriteOptions
   ): Promise<void> {
-    if (this.plugin.pathManager.requireGroupFolderPath) {
+    if (options?.logBase === undefined && this.plugin.pathManager.requireGroupFolderPath) {
       await this.plugin.pathManager.requireGroupFolderPath('log')
     }
-    const logPath = this.getSnapshotPath(monthKey)
+    const logPath = this.getSnapshotPath(monthKey, options?.logBase)
 
     // LEGACY_REVISION(-1)の場合: 現在のファイルを再読込して判定
     if (expectedRevision === LEGACY_REVISION) {
@@ -130,7 +131,7 @@ export class LogSnapshotWriter {
   }
 
   async write(monthKey: string, snapshot: TaskLogSnapshot, options?: SnapshotWriteOptions): Promise<void> {
-    const logBase = this.plugin.pathManager.getLogDataPath()
+    const logBase = options?.logBase ?? this.plugin.pathManager.getLogDataPath()
     const logPath = normalizePath(`${logBase}/${monthKey}-tasks.json`)
 
     const existingFile =

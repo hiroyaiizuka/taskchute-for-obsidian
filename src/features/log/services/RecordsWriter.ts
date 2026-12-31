@@ -116,6 +116,8 @@ interface RecordWritePayload {
   summary?: DailySummaryEntry
   canonicalRevision: number
   snapshotMeta?: TaskLogSnapshotMeta
+  /** The log folder the entries were read from; the one in use when left out. */
+  logBase?: string
 }
 
 /** A record's text with its generatedAt line taken out, for telling a real change from a rewrite. */
@@ -132,9 +134,9 @@ export class RecordsWriter {
       console.warn('[RecordsWriter] Skipped a record with an invalid date key', payload.dateKey)
       return
     }
-    const logBase = this.plugin.pathManager.requireGroupFolderPath
+    const logBase = payload.logBase ?? (this.plugin.pathManager.requireGroupFolderPath
       ? await this.plugin.pathManager.requireGroupFolderPath('log')
-      : this.plugin.pathManager.getLogDataPath()
+      : this.plugin.pathManager.getLogDataPath())
     const [year] = payload.dateKey.split('-')
     await this.plugin.pathManager.ensureFolderExists(logBase)
     const recordsRoot = normalizePath(`${logBase}/records`)
