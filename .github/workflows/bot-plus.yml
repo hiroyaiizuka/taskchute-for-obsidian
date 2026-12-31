@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 env:
-  PRODUCT: b0a5343ad3c2041cd6da78ca8e6afa4e44ac1899
+  PRODUCT: e0a8f9d86f57c5db6044936a2ace33c31f602737
   BASE: 885760ca549622fcdb2ac0d5d93012bada66daca
 jobs:
   desktop:
@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [before, after, regression]
+        kind: [before, after, regression, control]
     steps:
       - uses: actions/checkout@v7
         with:
