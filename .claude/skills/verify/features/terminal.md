@@ -1,6 +1,6 @@
 # Terminals
 
-A person opens a plain shell as a tab beside the [chats](./ai-chat.md) in the right sidebar, or sends a command from an AI's answer to one. The AIs themselves run in chats, never in these terminals.
+A person opens a plain shell as a tab beside the [chats](./ai-chat.md) in the right sidebar or in the `Command center`. The AIs themselves run in chats, never in these terminals.
 
 ## Sub-features
 
@@ -12,6 +12,7 @@ A person opens a plain shell as a tab beside the [chats](./ai-chat.md) in the ri
 ## How to get to it (user POV)
 
 - On a computer, with Pro active and `Enable AI tasks` on: run the command `Open AI chats`, press ＋ (`New chat or terminal`) at the end of the row of tabs, then `New terminal`. It starts in the vault's folder.
+- In the `Command center`, choose `New terminal` from ＋ beside a Bot's chats. The terminal opens in the middle and stays with that Bot.
 - In a chat, press `Put in terminal` on a block of shell code. A chat with a [Bot](./bots.md) has the button too, and the terminal opens on the right.
 - Close a terminal with the × on its tab, or type `exit`. Turning `Enable AI tasks` off in the [settings](./ai-setup.md) closes all of them.
 - The other plugin: turn on Settings → TaskChute Plus → `Advanced settings` → `External tools` → `Show Terminal button`. It is off by default. Open today's list again, then press 🤖 (`Open Terminal`) at the top. It needs the Terminal plugin, which is not part of TaskChute Plus, but neither Pro nor AI tasks.
