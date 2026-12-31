@@ -154,6 +154,8 @@ for (const action of ["calendar", "save", "clear"] as const) {
         const start = new Date(`${tomorrow}T09:00:00`).toISOString().replace(/[-:]/g, "").replace(".000", "")
         expect(url.searchParams.get("dates")?.split("/")[0]).toBe(start)
       }
+      // The notice slides in from the right after it becomes visible.
+      await expect(notice).toBeInViewport({ ratio: 0.99 })
       await picture("06-result")
       const list = await listDate()
       const header = await label.innerText()
