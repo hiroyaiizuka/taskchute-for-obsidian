@@ -1,0 +1,49 @@
+name: TC311 existing Obsidian checks
+on:
+  push:
+    branches: [verify/tc311-existing]
+permissions:
+  contents: read
+jobs:
+  existing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 151ec9d155cc29801abb91a55617c693c2b50cab
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Build the reviewed commit
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "151ec9d155cc29801abb91a55617c693c2b50cab"
+          git rev-parse HEAD
+          npm ci --no-audit --no-fund
+          npm run build
+          sudo apt-get -o Acquire::Retries=2 update -qq
+          sudo apt-get -o Acquire::Retries=2 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Check selected specs and run on Linux Obsidian
+        run: |
+          set -euo pipefail
+          export HOME="$(mktemp -d)" TASKCHUTE_E2E_SKIP_BUILD=1
+          unset HISTFILE ZDOTDIR
+          node -e 'if(require("os").homedir() !== process.env.HOME) process.exit(1)'
+          specs=(specs/settings/choose-folders.spec.ts specs/projects/project-screen.spec.ts specs/today/duplicate-and-delete-task.spec.ts)
+          for spec in "${specs[@]}"; do
+            test -s "tests/e2e/$spec"
+            npm run test:e2e -- "$spec" --reporter=list --list | tee "$HOME/list"
+            grep -E 'Total: [1-9][0-9]* tests? in 1 file' "$HOME/list"
+          done
+          xvfb-run -a -s '-screen 0 1600x1000x24' npm run test:e2e -- "${specs[@]}" --reporter=list
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: existing-failure
+          path: |
+            e2e-results/output/**/*.png
+            e2e-results/output/**/error-context.md
+            e2e-results/output/**/*.log
+          retention-days: 7
