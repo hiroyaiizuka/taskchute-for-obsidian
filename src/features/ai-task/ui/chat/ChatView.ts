@@ -350,8 +350,9 @@ export class ChatView extends ItemView {
   ) {
     super(leaf)
     this.openTabs = onlyBot ? new OpenChatTabs(host.app, onlyBot.id) : null
-    this.drafts = (onlyBot && draftsOf.get(onlyBot.id)) ?? new Map<string, ChatDraft>()
-    if (onlyBot) draftsOf.set(onlyBot.id, this.drafts)
+    const owner = onlyBot && JSON.stringify([onlyBot.id, onlyBot.createdAt])
+    this.drafts = (owner && draftsOf.get(owner)) || new Map<string, ChatDraft>()
+    if (owner) draftsOf.set(owner, this.drafts)
     this.currentScreen = new CurrentChatScreen(host.app)
     const kind = onlyBot ? this.drafts : host.app
     this.closed = closedTabs.get(kind) ?? new Set()
@@ -1378,11 +1379,21 @@ export class ChatView extends ItemView {
     this.openTab(this.openTabs?.active ?? NEW_CHAT)
   }
 
+  private botMatches(room?: string): boolean {
+    const bot = this.onlyBot
+    if (!bot?.currentBot) return true
+    const current = bot.currentBot()
+    return !!current && current.id === bot.id && current.createdAt === bot.createdAt &&
+      current.room === bot.room && room === bot.room
+  }
+
   private showBotInput(id: string, host: AiTaskHost, selection?: ChatModelSelection): void {
     if (!this.onlyBot) return
     const existing = this.paneTabs.find(tab => tab.id === id)
     const tab = existing?.kind === 'chat' ? existing : this.blankTab(id, host, { bot: this.onlyBot.room }, selection)
     if (!tab.local) return
+    // A parked input can predate a rename. Its draft belongs to the Bot, never the old path.
+    if (tab.origin) tab.origin.bot = this.onlyBot.room
     tab.independent = true
     if (!existing) this.paneTabs.push(tab)
     this.show({ kind: 'new', tab }, tab.local)
@@ -1633,7 +1644,8 @@ export class ChatView extends ItemView {
     local.starting = false
     const pane = this.paneOf(tab)
     const chat = record && manager.getConversation(record.id)
-    if (!record || !chat || chat.phase.kind === 'ended' || pane.manager !== manager || !pane.paneTabs.includes(tab)) {
+    if (!record || !chat || chat.phase.kind === 'ended' || pane.manager !== manager || !pane.paneTabs.includes(tab) ||
+      !pane.botMatches(record.origin?.bot) || (pane.onlyBot && (chat.host !== tab.host || record.host !== tab.host))) {
       if (record && !pane.chatTabOf(record.id)) manager.stopRun(record.id)
       pane.giveBack(tab, joinDrafts(local.submitted.splice(0)))
       return false
@@ -1671,7 +1683,7 @@ export class ChatView extends ItemView {
   /** A new chat of no task. One that nothing was sent to yet is opened again. */
   openNew({ host, draft, project, bot, send, from, pick, starting }: NewChat): void {
     const { manager } = this
-    if (!manager) return
+    if (!manager || !this.botMatches(bot)) return
     const settings = this.host.settings()
     const ofBot = bot === undefined ? undefined : this.host.bots?.()?.host(bot)
     const wanted = host ?? ofBot ?? resolveDefaultAiHost(settings)
@@ -3595,6 +3607,11 @@ export class ChatView extends ItemView {
   private async send(draft: ChatDraft): Promise<void> {
     const { conversation, shown, manager, chatTab: tab } = this
     if (!conversation || !shown || !manager || !tab) return
+    if (!this.botMatches(this.shownOrigin().bot)) {
+      this.screen?.composer.restore(draft)
+      notifyGone()
+      return
+    }
     if (shown.kind === 'new') return this.startInput(tab, draft)
     this.screen?.messages.showEnd()
     // The one before is not with the AI yet, though it may run already.
@@ -3637,7 +3654,7 @@ export class ChatView extends ItemView {
       const ofTask = this.shownOrigin().bot === undefined ? await this.host.resumeTask(chat) : undefined
       next = ofTask === undefined && isOn() ? await this.resumeAlone(chat) : ofTask
       const started = next && !tab.isEnded && isOn() ? manager.getConversation(next) : undefined
-      if (next && started && started.phase.kind !== 'ended') {
+      if (next && started && started.phase.kind !== 'ended' && this.botMatches(this.originOf(manager.getRun(next), started).bot)) {
         tab.resuming = undefined
         started.takeQueue(tab.conversation ?? conversation)
         const before = !this.onlyBot && sessionId !== undefined && started.phase.kind === 'opening' ? started.items.length : undefined
@@ -3703,7 +3720,7 @@ export class ChatView extends ItemView {
     if (tab.resuming?.draft === draft) tab.resuming = undefined
     // One that nothing was sent in is only known by its run.
     const run = tab.sessionId === undefined ? undefined : this.manager?.getRun(tab.runId ?? '')
-    const id = this.openTabs ? this.chatIdOf(run, tab) : undefined
+    const id = this.openTabs ? (tab.local ? tab.id : this.chatIdOf(run, tab)) : undefined
     if (tab === this.chatTab) this.screen?.composer.restore(draft)
     else {
       // A tab that was not shown yet may have a text on the device.

@@ -129,7 +129,7 @@ export class Pane {
   readonly view: ChatView & { unload(): void }
 
   constructor(world: World, host: ChatViewHost, readonly isMiddle = false) {
-    this.view = new ChatView({ app: host.app } as unknown as WorkspaceLeaf, host, isMiddle ? { id: world.botId, room: BOT } : undefined)
+    this.view = new ChatView({ app: host.app } as unknown as WorkspaceLeaf, host, isMiddle ? { ...world.bot, currentBot: () => world.bot } : undefined)
     Object.defineProperty(this.el, 'clientWidth', { get: () => (world.isNarrow ? 400 : 800) })
     void this.view.onOpen()
     // "This screen" lists nothing beside a screen that is not of TaskChute.
@@ -237,7 +237,9 @@ export class World {
     outputs: [],
   }
 
-  constructor() {
+  bot = { id: this.botId, room: BOT, createdAt: '2025-12-01' }
+
+  constructor(private readonly hosts = HOSTS, private readonly instructions = 'You are a coach.') {
     jest.clearAllTimers()
     jest.setSystemTime(NOW)
     // The shared mock of `setIcon` remembers every element it was given.
@@ -380,7 +382,7 @@ export class World {
 
   private host(): ChatViewHost {
     const { app } = this
-    const settings = { aiTaskEnabled: true, aiTaskEnabledHosts: HOSTS, aiTaskDefaultHost: 'claude' } as unknown as TaskChuteSettings
+    const settings = { aiTaskEnabled: true, aiTaskEnabledHosts: this.hosts, aiTaskDefaultHost: 'claude' } as unknown as TaskChuteSettings
     return {
       app,
       recordsFolder: () => 'TaskChute/Log',
@@ -464,7 +466,7 @@ export class World {
         getShellPath: () => '/bin/zsh',
         probeShellForeground: this.broker.probe,
       },
-      sessionHistory: new AgentSessionHistory(this.disk(), new Map(HOSTS.map((host) => [host, this.sourceOf(host)])), new SessionArchiveStore(storage)),
+      sessionHistory: new AgentSessionHistory(this.disk(), new Map(this.hosts.map((host) => [host, this.sourceOf(host)])), new SessionArchiveStore(storage)),
       sessionState: new AiRunSessionStateStore(storage),
       chatThreads: new ChatThreadStore(storage),
       chatOriginProvider: {
@@ -475,7 +477,7 @@ export class World {
         },
         getBotInstructions: async () => {
           await this.wait('instructions')
-          return 'You are a coach.'
+          return this.instructions
         },
       },
     }

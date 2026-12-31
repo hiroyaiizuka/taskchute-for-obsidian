@@ -554,7 +554,7 @@ export class BotView extends ItemView {
 
   private drawMain(): void {
     const bot = this.shownBot()
-    const shown = this.projectPath !== null ? `project:${this.projectPath}` : bot ? `bot:${bot.room}:${this.service.chats.canOpen}` : 'none'
+    const shown = this.projectPath !== null ? `project:${this.projectPath}` : bot ? `bot:${bot.id}:${bot.createdAt}:${bot.room}:${this.service.chats.canOpen}` : 'none'
     if (shown !== this.built) {
       const listFocused = this.mainEl.querySelector('.bot-view__open-list:focus')
       this.leaveMain()
@@ -640,6 +640,8 @@ export class BotView extends ItemView {
       const chat = this.createChat(this.leaf, {
         id: bot.id,
         room: bot.room,
+        createdAt: bot.createdAt,
+        currentBot: () => this.service.store.bot(bot.id),
         drawEnd: (end) => {
           end.parentElement?.prepend(bar)
           this.drawSideButton(end)
