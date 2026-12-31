@@ -1,0 +1,94 @@
+name: TC311 calendar and reminder dialogs
+on:
+  push:
+    branches: [verify/tc311-dialogs]
+permissions:
+  contents: read
+
+jobs:
+  dialogs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: base
+            source: e772fbf0ceda9176cd53eb2253f626072a3ebcf7
+          - version: head
+            source: b307cfb3c33d885175312e8b5ebd83d14dba781c
+          - version: existing
+            source: b307cfb3c33d885175312e8b5ebd83d14dba781c
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          path: verification
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.source }}
+          persist-credentials: false
+          path: product
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Build the pinned source and cache Obsidian before network isolation
+        working-directory: product
+        env:
+          SOURCE: ${{ matrix.source }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          mkdir evidence
+          git rev-parse HEAD > evidence/source.txt
+          git -C ../verification rev-parse HEAD > evidence/verification.txt
+          npm ci --no-audit --no-fund
+          npm run build
+          sudo apt-get -o Acquire::Retries=2 update -qq
+          sudo apt-get -o Acquire::Retries=2 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+          node_modules/.bin/esbuild tests/e2e/obsidian/locate.ts --bundle --platform=node --outfile="$RUNNER_TEMP/locate.cjs"
+          TASKCHUTE_E2E_CACHE="$RUNNER_TEMP/cache" node -e 'require(process.argv[1]).locateObsidian().then(console.log)' "$RUNNER_TEMP/locate.cjs"
+      - name: List the selected cases and run with loopback only
+        working-directory: product
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          case "$VERSION" in
+            base|head)
+              spec=specs/today/tc311-dialogs.spec.ts
+              count=6
+              cp "../verification/tests/e2e/$spec" "tests/e2e/$spec" ;;
+            existing)
+              spec=specs/today/reminders.spec.ts
+              count=4 ;;
+            *) exit 1 ;;
+          esac
+          test -s "tests/e2e/$spec"
+          export HOME="$(mktemp -d)"
+          unset HISTFILE ZDOTDIR
+          node -e 'const os = require("os"); if (os.homedir() !== process.env.HOME || os.homedir() === os.userInfo().homedir) process.exit(1)'
+          npm run test:e2e -- "$spec" --reporter=list --list | tee evidence/list.txt
+          grep -F "Total: $count tests in 1 file" evidence/list.txt
+          # Keep the real clock away from midnight and the example reminder times.
+          case "$(date -u +%H)" in
+            0[0-9]) zone=Asia/Tokyo ;;
+            2[0-3]) zone=America/New_York ;;
+            *) zone=UTC ;;
+          esac
+          echo "$zone" > evidence/timezone.txt
+          sudo unshare --net bash -ec 'ip link set lo up; exec runuser -u runner -- "$@"' _ \
+            env -i HOME="$HOME" PATH="$PATH" LANG=C.UTF-8 TZ="$zone" CI=true TC311_VERSION="$VERSION" \
+            TASKCHUTE_E2E_SKIP_BUILD=1 TASKCHUTE_E2E_CACHE="$RUNNER_TEMP/cache" \
+            xvfb-run -a -s '-screen 0 1600x1000x24' nice -n 15 npm run test:e2e -- "$spec" --reporter=list | tee evidence/results.txt
+          grep -F "$count passed" evidence/results.txt
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: tc311-dialogs-${{ matrix.version }}
+          path: |
+            product/evidence/
+            product/e2e-results/output/*/*.png
+            product/e2e-results/output/*/error-context.md
+            product/e2e-results/output/*/attachments/*.txt
+          retention-days: 14
