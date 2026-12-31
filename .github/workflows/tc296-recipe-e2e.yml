@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 env:
-  PRODUCT_SHA: e688506fd56a8a186d5a98f4c41e9c037ab0c325
-  DEVELOPMENT_SHA: 2311b2e2c29244905cabfbddf1c6090aecd2e6d4
+  PRODUCT_SHA: 74565578725540bea514b274819abb1c44955303
+  DEVELOPMENT_SHA: 02ace1de4e2f3b4be0271c3e6bdc6249a4567a65
 
 jobs:
   recipe-obsidian:
