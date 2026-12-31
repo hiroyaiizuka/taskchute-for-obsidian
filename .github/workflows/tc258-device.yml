@@ -10,7 +10,7 @@ permissions:
 
 env:
   # The pane on the right with the fixes of both reviews and what is saved before Obsidian ends, with release/3.2.0 (cb923dde).
-  PRODUCT_SHA: bd26449ae2586140bef27539fa3f62252b979d95
+  PRODUCT_SHA: cd46abcaeb9c2c1cfa6b0e201fb9e4761aee7b98
   # The development version, before the change.
   DEV_SHA: c07cf2f67eb6898f85c85b2d27870525ed412532
   # release/3.2.0 as it is now, without the change.
