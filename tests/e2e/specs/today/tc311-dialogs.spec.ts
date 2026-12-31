@@ -8,6 +8,7 @@ import { createNotes } from "../../helpers/vault"
 test.use({ language: "ja", isolatedHome: true })
 
 const task = `${TASK_FOLDER}/週報を書く.md`
+const nextDayTask = `${TASK_FOLDER}/明日だけの予定.md`
 const warning = "保存結果を確認できませんでした。入力内容を控えてから閉じ、一覧で通知時刻を確認してください。"
 type RecordingWindow = Window & { tc311Opened?: string[] }
 type FileManager = { processFrontMatter(file: { path: string }, ...args: unknown[]): Promise<void> }
@@ -47,13 +48,21 @@ for (const action of ["calendar", "save", "clear"] as const) {
       const tomorrow = new Date(Date.parse(today) + 86_400_000).toISOString().slice(0, 10)
       await createNotes(page, {
         [task]: `---\ntags: [task]\ntarget_date: "${today}"\nscheduled_time: "09:00"\nreminder_time: "08:30"\n---\n`,
+        ...(calendar ? { [nextDayTask]: `---\ntags: [task]\ntarget_date: "${tomorrow}"\n---\n` } : {}),
       })
       await openTaskChute(page)
       const row = taskRow(page, task)
+      const nextDayRow = taskRow(page, nextDayTask)
+      const listDate = () => page.evaluate(() => {
+        const leaf = window.app.workspace.getLeavesOfType("taskchute-view")[0] as { view: { getCurrentDateString(): string } }
+        return leaf.view.getCurrentDateString()
+      })
       const label = page.locator(".taskchute-view-root .date-nav-label")
       const bell = row.locator(".reminder-icon")
       await expect(label).toContainText(dateLabel(today))
       await expect(bell).toHaveAttribute("title", /08:30/)
+      await expect(nextDayRow).toHaveCount(0)
+      expect(await listDate()).toBe(today)
       const before = readNote(vaultDir)
       expect(before).toEqual({ date: today, reminder: "08:30" })
       await picture("01-list")
@@ -120,7 +129,12 @@ for (const action of ["calendar", "save", "clear"] as const) {
       }
       const moved = calendar && !reject
       const jumped = calendar && (base || moved)
-      await expect(label).toContainText(dateLabel(jumped ? tomorrow : today))
+      await expect.poll(listDate).toBe(jumped ? tomorrow : today)
+      if (jumped) await expect(nextDayRow).toBeVisible()
+      else {
+        await expect(nextDayRow).toHaveCount(0)
+        await expect(label).toContainText(dateLabel(today))
+      }
       if (jumped && !moved) await expect(row).toHaveCount(0)
       else await expect(row).toBeVisible()
       const after = readNote(vaultDir)
@@ -141,19 +155,22 @@ for (const action of ["calendar", "save", "clear"] as const) {
         expect(url.searchParams.get("dates")?.split("/")[0]).toBe(start)
       }
       await picture("06-result")
+      const list = await listDate()
+      const header = await label.innerText()
       const result = {
-        name, before, entry, after, list: await label.innerText(), rowVisible: await row.isVisible(),
+        name, before, entry, after, list, header, headerMatchesList: header.includes(dateLabel(list)),
+        rowVisible: await row.isVisible(), nextDayRowVisible: await nextDayRow.isVisible(),
         input: await input.isVisible() ? await input.inputValue() : null,
         alert: await alert.isVisible() ? await alert.innerText() : null,
         notice: noticeText, windowOpenMockCalls: opened.length, dates: url?.searchParams.get("dates"),
         expectedErrors,
       }
-      const meetsRequirement = calendar
-        ? result.list.includes(dateLabel(after.date)) && result.rowVisible
+      const followsSavedDateOrKeepsInput = calendar
+        ? list === after.date && result.rowVisible && result.nextDayRowVisible === moved
         : reject ? result.input === entry && result.alert === warning : result.input === null
-      fs.writeFileSync(`evidence/${name}.json`, JSON.stringify({ ...result, meetsRequirement }, null, 2))
-      expect(meetsRequirement).toBe(!(reject && base))
+      fs.writeFileSync(`evidence/${name}.json`, JSON.stringify({ ...result, followsSavedDateOrKeepsInput }, null, 2))
       console.log(JSON.stringify(result))
+      expect(followsSavedDateOrKeepsInput).toBe(!(reject && base))
     })
   }
 }
