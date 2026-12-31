@@ -7,7 +7,7 @@ import { formatDate } from '@/utils/date'
 import { CommentModal } from './ui/CommentModal'
 import { DayCommentsButton, createCommentsWindow, pointAtCommentButton } from './ui/DayCommentsWindow'
 import { RunningTaskSuggestModal } from './ui/RunningTaskSuggestModal'
-import { createCommentEditor, createCommentItem, createCommentTextarea, createExecutionCommentItem, findFocusTarget } from './ui/commentDom'
+import { createCommentEditor, createCommentItem, createCommentTextarea, createExecutionCommentItem, findFocusTarget, FOCUS_ATTR } from './ui/commentDom'
 
 /** The day's input (its drafts are kept per date); any other key is an instance id. */
 const DAY = 'day'
@@ -308,7 +308,7 @@ export class CommentsController {
       )
     }
     this.dayToEnd = true
-    this.focusAfterRender(this.composeKey(DAY))
+    this.focusAfterRender(this.composeKey(DAY), 'afterSubmit')
   }
 
   // --- the log folder -------------------------------------------------------------
@@ -826,17 +826,19 @@ export class CommentsController {
 
   // --- focus ---------------------------------------------------------------------
 
-  private focusAfterRender(focusKey: string, caret: 'end' | 'keep' = 'end'): void {
+  private focusAfterRender(focusKey: string, reason: 'open' | 'afterSubmit' = 'open'): void {
     this.host.rerender()
     const token = ++this.focusToken
     window.requestAnimationFrame(() => {
       // Closing (Esc) in the meantime cancels the refocus.
       if (token !== this.focusToken) return
       const root = this.host.getRoot()
+      const active = root?.ownerDocument.activeElement
+      if (reason === 'afterSubmit' && active?.hasAttribute(FOCUS_ATTR) && !root?.contains(active)) return
       const target = root ? findFocusTarget(root, focusKey) : null
       if (!target) return
       target.focus()
-      if (caret === 'end') target.setSelectionRange(target.value.length, target.value.length)
+      target.setSelectionRange(target.value.length, target.value.length)
     })
   }
 }

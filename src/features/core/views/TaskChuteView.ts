@@ -817,6 +817,7 @@ export class TaskChuteView
     this.dayStateManager = new DayStateStoreService({
       dayStateService: this.plugin.dayStateService,
       cache: this.dayStateCache,
+      getLogDataPath: () => this.plugin.pathManager.getLogDataPath(),
       getCurrentDateString: () => this.getCurrentDateString(),
       parseDateString: (key: string) => this.parseDateString(key),
       logFolderSaving: () => this.plugin.pathManager.folderChoiceSaving?.("log") ?? null,
@@ -3066,6 +3067,11 @@ export class TaskChuteView
       registerCleanup: (cleanup) => this.registerManagedDisposer(cleanup),
     })
     this.commentsController.mountDay(taskListArea)
+    this.registerManagedDisposer(this.dayStateManager.watchComments((key) => {
+      if (key === this.getCurrentDateString()) {
+        preserveCommentFocus(root, () => this.commentsController?.renderDay())
+      }
+    }))
   }
 
   private async syncRunningCommentToProject(change: RunningCommentChange): Promise<void> {
