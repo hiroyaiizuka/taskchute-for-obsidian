@@ -716,8 +716,10 @@ export class DayStatePersistenceService {
     }, false);
   }
 
-  updateDay(date: Date, mutator: (state: DayState) => DayState | void): Promise<DayState> {
-    return this.changeDay(date, mutator, true);
+  updateDay(
+    date: Date, mutator: (state: DayState) => DayState | void, confirmWrite?: 'comment' | 'recipe',
+  ): Promise<DayState> {
+    return this.changeDay(date, mutator, confirmWrite !== undefined);
   }
 
   private async changeDay(

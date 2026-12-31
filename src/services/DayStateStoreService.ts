@@ -4,13 +4,13 @@ import { DayComment, DayState, DeletedInstance, HiddenRoutine, DayStateServiceAP
 import { generateCommentId, mergeDayComments, visibleComments } from './dayState/comments';
 import { renamePathsInDayState } from './dayState/pathRename';
 import { ChangedElsewhereError } from '../utils/changedElsewhere';
-import { UnconfirmedDayWrite } from './DayStatePersistenceService';
+import { type DayStatePersistenceService, UnconfirmedDayWrite } from './DayStatePersistenceService';
 import { DayStateUnreadableError } from './dayState/DayStateUnreadableError';
 import { AmbiguousFolderError, isAmbiguousFolderError } from './folderNames';
 import { getEffectiveDeletedAt, isDeleted as isDeletedEntry, isHidden as isHiddenEntry, isLegacyDeletionEntry, mergeDeletedInstances } from './dayState/conflictResolver';
 
 export interface DayStateStoreServiceOptions {
-  dayStateService: DayStateServiceAPI;
+  dayStateService: DayStateServiceAPI & { updateDay?: DayStatePersistenceService['updateDay'] };
   getCurrentDateString: () => string;
   parseDateString: (dateKey: string) => Date;
   cache?: Map<string, DayState>;
@@ -181,6 +181,7 @@ export class DayStateStoreService {
   async mutateSnapshot(
     dateKey: string,
     mutator: (state: DayState) => DayState | void,
+    confirmWrite?: 'recipe',
   ): Promise<DayState> {
     const generation = this.cacheGeneration;
     // Day states are persisted in one file per month, so different dates in
@@ -188,7 +189,7 @@ export class DayStateStoreService {
     const monthKey = dateKey.slice(0, 7);
     return await this.enqueueMonthOperation(
       monthKey,
-      () => this.performSnapshotMutation(dateKey, generation, mutator),
+      () => this.performSnapshotMutation(dateKey, generation, mutator, confirmWrite),
       true,
     );
   }
@@ -197,11 +198,12 @@ export class DayStateStoreService {
     dateKey: string,
     generation: number,
     mutator: (state: DayState) => DayState | void,
+    confirmWrite?: 'recipe',
   ): Promise<DayState> {
     const date = this.options.parseDateString(dateKey);
     let persisted: DayState;
     if (typeof this.options.dayStateService.updateDay === 'function') {
-      persisted = await this.options.dayStateService.updateDay(date, mutator);
+      persisted = await this.options.dayStateService.updateDay(date, mutator, confirmWrite);
     } else {
       const loaded = await this.options.dayStateService.loadDay(date);
       const working = this.cloneState(this.normalizeState(loaded));
@@ -630,7 +632,7 @@ export class DayStateStoreService {
         throw new ChangedElsewhereError();
       }
       day.comments = mergeDayComments(day.comments, [comment]).merged;
-    });
+    }, 'comment');
     if (!saved.comments?.some(entry => this.matchesComment(entry, comment))) throw new ChangedElsewhereError();
     this.acceptComments(folder, key, saved);
   }
