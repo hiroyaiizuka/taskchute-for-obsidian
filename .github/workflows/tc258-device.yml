@@ -18,6 +18,10 @@ env:
   # The version whose copies have the earlier form.
   OLD_SHA: dd7dc0e24045ce3e16d03dba80a045877c3e6ac1
 
+  # What is measured: the version before the two last changes, and the one with them.
+  TRACE_BEFORE_SHA: b8e70e9698ad91cf7447dec356ce4c459bc58403
+  TRACE_SHA: 515e2243d9a38ad1b7953dee2a42274ce39b5c0b
+
 jobs:
   device:
     name: ${{ matrix.kind }}
@@ -26,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [first-with-id, first-without-id, second-with-id, second-without-id, before-with-id, before-without-id, quit-with-id, quit-without-id, existing]
+        kind: [trace-a, trace-b, trace-c, trace-d, compare]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -46,7 +50,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libnspr4 libasound2t64 >/dev/null
           home="$(mktemp -d)"
           env -i PATH="$PATH" HOME="$home" USERPROFILE="$home" LANG=C.UTF-8 SHELL=/bin/bash CI=true TZ=Asia/Tokyo \
-            PRODUCT_SHA="$PRODUCT_SHA" DEV_SHA="$DEV_SHA" OLD_SHA="$OLD_SHA" RELEASE_SHA="$RELEASE_SHA" JOB_KIND="$JOB_KIND" \
+            PRODUCT_SHA="$PRODUCT_SHA" DEV_SHA="$DEV_SHA" OLD_SHA="$OLD_SHA" RELEASE_SHA="$RELEASE_SHA" JOB_KIND="$JOB_KIND" TRACE_BEFORE_SHA="$TRACE_BEFORE_SHA" TRACE_SHA="$TRACE_SHA" \
             bash .github/tc258-device.sh
       - uses: actions/upload-artifact@v7
         if: always()

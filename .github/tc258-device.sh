@@ -48,6 +48,8 @@ build() {
   local dir="$work/$1"
   stage="build-$1"
   extract "$2" "$dir"
+  # A version that writes down what it does, with one change taken out.
+  if [[ "$1" = product && "$JOB_KIND" = trace-* ]]; then python3 "$root/.github/tc258-variants/variant.py" "$dir" "${JOB_KIND#trace-}"; fi
   if [ "$1" = product ]; then
     (cd "$dir" && npm ci --ignore-scripts --no-audit --no-fund >"$work/npm.log")
   else
@@ -62,10 +64,11 @@ build() {
 
 # Notes that have a number of their own, and those a person wrote by hand.
 export TC258_NOTE="with-id"
-if [[ "$JOB_KIND" = *-without-id ]]; then export TC258_NOTE="without-id"; fi
+if [[ "$JOB_KIND" = *-without-id || "$JOB_KIND" = trace-* ]]; then export TC258_NOTE="without-id"; fi
 echo "notes $TC258_NOTE" >>"$evidence/versions.txt"
 
 echo "verification commit=$(git rev-parse HEAD)" | tee -a "$evidence/versions.txt"
+if [ "$JOB_KIND" = trace-a ]; then PRODUCT_SHA="$TRACE_BEFORE_SHA"; elif [[ "$JOB_KIND" = trace-* ]]; then PRODUCT_SHA="$TRACE_SHA"; fi
 build product "$PRODUCT_SHA"
 build dev "$DEV_SHA"
 if [[ "$JOB_KIND" = first* ]]; then
@@ -129,6 +132,10 @@ case "$JOB_KIND" in
     export TC258_PROBE="$evidence/probe.jsonl"
     run on-dev dev probe specs/tc258/probe.spec.ts || failed=1
     run on-product product probe specs/tc258/probe.spec.ts || failed=1
+    ;;
+  trace-*)
+    export TC258_TRACE="$evidence/trace.txt"
+    run after product after specs/tc258/use.spec.ts:60 specs/tc258/use.spec.ts:152 specs/tc258/use.spec.ts:259 specs/tc258/use.spec.ts:341 --repeat-each=3 || failed=1
     ;;
   existing)
     run existing product existing specs/ai-pane/keep-waiting-messages.spec.ts specs/ai-pane/leave-stuck-start.spec.ts specs/ai-pane/chat-with-ai.spec.ts specs/bots/talk-with-a-bot.spec.ts || failed=1

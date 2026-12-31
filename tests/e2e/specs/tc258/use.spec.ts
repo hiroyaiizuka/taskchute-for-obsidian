@@ -19,6 +19,12 @@ import { createNotes } from "../../helpers/vault"
 const { first, second, third, other } = TEXTS
 const BUSY = [[reply("Working on it."), "until-stopped"], [reply("Noted.")]] as const
 const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+test.afterEach(({ obsidian }, testInfo) => {
+  if (!process.env.TC258_TRACE) return
+  const lines = obsidian.consoleLines.filter((line) => line.includes("[TC258]"))
+  fs.appendFileSync(process.env.TC258_TRACE, [`## ${testInfo.line} ${testInfo.repeatEachIndex} ${testInfo.status}`, ...lines, ""].join("\n"))
+})
+
 const working = (chat: Locator): Locator => chat.locator(".ai-chat__reply", { hasText: "Working on it." })
 
 /** The chat of a task without a request, whose AI works on `first`. Gives the number of the chat. */
