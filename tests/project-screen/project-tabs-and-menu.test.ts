@@ -1748,6 +1748,34 @@ test('the last reply is read directly from the session file after restarting, wi
   await again.view.onClose()
 })
 
+test.each(['Continue the previous conversation', 'Start a new conversation'])('after restart the previous reply stays readable when choosing %s', async choice => {
+  const { submit, receipts, phase, app, view, manager, mount, open } = await center('claude')
+  submit('before restart')
+  receipts[0]()
+  phase({ kind: 'idle' })
+  await view.onClose()
+  await app.fileManager.trashFile(app.vault.getFileByPath(alpha)!)
+  await app.vault.create(alpha, '')
+  Object.assign(manager, {
+    getConversation: () => undefined,
+    getSessionHistory: () => ({ history: { refresh: jest.fn(), page: () => ({ items: [{ host: 'claude', id: 'session' }] }) } }),
+    readPastChat: () => ({ items: [{ kind: 'reply', id: 1, text: 'from history' }] }),
+  })
+  const next = await mount()
+  next.click(choice)
+  await flushAsync()
+  const old = next.root.querySelector<HTMLDetailsElement>('.project-conversation details')
+  if (choice.startsWith('Start')) {
+    expect(next.root.querySelector('[role=log]')?.textContent).toBe('')
+    old!.open = true
+    old!.dispatchEvent(new Event('toggle'))
+    await flushAsync()
+  } else expect(old).toBeNull()
+  expect((old ?? next.root.querySelector('[role=log]'))?.textContent).toContain('from history')
+  expect(open).toHaveBeenCalledTimes(1)
+  await next.view.onClose()
+})
+
 async function throughManager(host: 'claude' | 'codex') {
   const { view, mount, plugin, app } = await center(host)
   await view.onClose()
