@@ -117,13 +117,17 @@ const answers = (event: AiStreamEvent): boolean =>
  */
 export function answeredEvents(events: readonly AiStreamEvent[]): AiStreamEvent[] {
   const lists = messagesOf(events)
+  const has = (list: AiStreamEvent[], what: AiStreamEvent['kind']) => list.some(({ kind }) => kind === what)
+  // A message put into a running reply is answered without a new start of the AI, along with those before it.
+  const goesOn: boolean[] = []
+  for (let i = lists.length - 2; i >= 0; i -= 1) {
+    const next = lists[i + 1]
+    goesOn[i] = !has(lists[i], 'result') && !has(next, 'init') && (next.some(answers) || goesOn[i + 1])
+  }
   return lists.flatMap((list, i) => {
-    if (list[0]?.kind !== 'user-text') return list
+    if (list[0]?.kind !== 'user-text' || goesOn[i]) return list
     if (!list.some(answers)) return list.filter(({ kind }) => kind === 'init')
-    // A message put into a running reply is answered without a new start of the AI.
-    const next = lists[i + 1] ?? []
-    const goesOn = next.some(answers) && !next.some(({ kind }) => kind === 'init')
-    return goesOn || list.some(({ kind }) => kind === 'result') ? list : [...list, { kind: 'result', subtype: 'cut off', isError: true }]
+    return has(list, 'result') ? list : [...list, { kind: 'result', subtype: 'cut off', isError: true }]
   })
 }
 

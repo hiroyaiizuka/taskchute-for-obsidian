@@ -1994,6 +1994,10 @@ export const en = {
       notSavedTitle: "Not saved · {title}",
       notSaved: "Not saved. Copy your text before leaving this pane.",
       notSavedHere: "Not saved. Return to the original tab.",
+      closeUnsaved: "Close without saving?",
+      closeLoses:
+        "This could not be saved. It is lost when the tab closes, so copy what you need first.",
+      closeAnyway: "Close without saving",
       draftNotSaved: "Draft not saved. Copy your text before leaving this pane.",
       cancelNotSaved: "Not saved. Retry saving the cancellation before closing.",
       tabsNotSaved: "Could not save the open tabs. They may change after restarting.",

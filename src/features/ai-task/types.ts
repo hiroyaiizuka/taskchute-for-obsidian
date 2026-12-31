@@ -366,6 +366,8 @@ export interface BeforeFirst {
   unissued?: true
   draft?: string
   targetRun?: string
+  /** The folder it was to work in, unless that is the vault. */
+  cwd?: string
   revision: number
   rows: readonly (Row & { hasImage: boolean })[]
 }
