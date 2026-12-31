@@ -568,3 +568,55 @@ test('a draft started by typing stays with its Bot across another Bot and anothe
   expect([back.input!.value, images(back)]).toEqual(['Only the original', ['sheet.png']])
   expect(world.processes.flatMap(p => p.sent)).toEqual([])
 })
+
+test('an unconfirmed picture stays out of plus and disappears from both panes only after consent', async () => {
+  World.leave = 'quit'
+  world.canRead = true
+  const source = await open(false)
+  source.find('[data-session="past-bot"] .ai-chat__row-self')!.click()
+  await world.pass(500)
+  await picture(source)
+  await send(source, 'Check this picture')
+  world.reload()
+  await world.pass(1000)
+  const right = world.pane!
+  const bot = await open()
+  const pending = () => Array.from(bot.el.querySelectorAll('.ai-chat__queued-text'), el => el.textContent)
+  const check = () => {
+    expect(pending()).toEqual(['Check this picture'])
+    expect(bot.find('.ai-chat__queued-label')?.textContent).toBe('Delivery unconfirmed')
+    expect([bot.input!.value, images(bot)]).toEqual(['', []])
+    expect(right.el.querySelectorAll('[data-run]')).toHaveLength(1)
+    expect(rows(bot)).toHaveLength(1)
+    expect(rows(bot)[0].getAttribute('aria-current')).toBe('true')
+  }
+  check()
+  const id = bot.shown
+  const close = async (choice: string) => {
+    bot.tabs.find(tab => tab.id === id)!.close!.click()
+    await world.pass(500)
+    expect(world.confirm?.textContent).toContain('Check this picture')
+    Array.from(world.confirm!.querySelectorAll('button')).find(button => button.textContent === choice)!.click()
+    await world.pass(500)
+  }
+  await close('Cancel')
+  expect(bot.shown).toBe(id)
+  check()
+  await add(bot)
+  expect([bot.input!.value, images(bot), pending()]).toEqual(['', [], []])
+  rows(bot)[0].click()
+  await world.pass(500)
+  expect(bot.shown).toBe(id)
+  check()
+  await close('Close without saving')
+  expect(bot.tabs.map(tab => tab.id)).not.toContain(id)
+  expect(right.find('[data-run]')).toBeUndefined()
+  expect(rows(bot)).toHaveLength(1)
+  expect(rows(bot)[0].hasAttribute('aria-current')).toBe(false)
+  rows(bot)[0].click()
+  await world.pass(500)
+  expect([bot.input!.value, images(bot), pending()]).toEqual(['', [], []])
+  await add(bot)
+  expect([bot.input!.value, images(bot), pending()]).toEqual(['', [], []])
+  expect(world.processes.flatMap(agent => agent.messages)).toEqual(['Check this picture'])
+})
