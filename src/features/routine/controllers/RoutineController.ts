@@ -1,3 +1,4 @@
+import { notifyNoteChanged, requireTaskNote } from '@/services/taskNoteIdentity'
 import { ChangedElsewhereError, guardFrontmatter, noticeChangedElsewhere } from '@/utils/changedElsewhere'
 import { Modal, Notice, TFile } from 'obsidian'
 import type { App } from 'obsidian'
@@ -6,7 +7,7 @@ import { peekTaskFolder } from '@/services/folderNames'
 import { DATE_FORMAT_DISPLAY } from '@/constants'
 import { applyRoutineFrontmatterMerge, editedRoutineSettings, resolveTargetDateOnDisable, type RoutineDialogValues } from '../utils/RoutineFrontmatterUtils'
 import { TaskValidator } from '@/features/core/services/TaskValidator'
-import type { RoutineFrontmatter, TaskChutePluginLike, TaskData } from '@/types'
+import type { RoutineFrontmatter, TaskChutePluginLike, TaskData, TaskInstance } from '@/types'
 import type { RoutineMonthday, RoutineWeek } from '@/types/TaskFields'
 import type { RoutineTaskShape } from '@/types/routine'
 import { setScheduledTime } from '@/utils/fieldMigration'
@@ -76,7 +77,7 @@ export interface RoutineControllerHost {
 export default class RoutineController {
   constructor(private readonly host: RoutineControllerHost) {}
 
-  showRoutineEditModal(task: RoutineTaskShape, anchor?: HTMLElement): void {
+  showRoutineEditModal(task: RoutineTaskShape, anchor?: HTMLElement, row?: TaskInstance): void {
     this.ensureDomHelpers()
     const modalDocument = activeDocument
     const modal = new RoutineEditDialog(this.host.app)
@@ -442,7 +443,7 @@ export default class RoutineController {
                 void (async () => {
                   event.preventDefault()
                   event.stopPropagation()
-                  await this.toggleRoutine(task, anchor ?? removeButton ?? undefined)
+                  await this.toggleRoutine(task, anchor ?? removeButton ?? undefined, row)
                   closeModal()
                 })()
               },
@@ -569,7 +570,7 @@ export default class RoutineController {
       }
 
       const isChangedElsewhere = !(await this.setRoutineTaskWithDetails(
-        task, anchor ?? modalContent, scheduledTime, routineType, detailPayload, task.frontmatter ? guard : undefined,
+        task, anchor ?? modalContent, scheduledTime, routineType, detailPayload, task.frontmatter ? guard : undefined, row,
       ))
       if (!isChangedElsewhere) closeModal()
       })()
@@ -579,7 +580,7 @@ export default class RoutineController {
     // Removed timeInput.focus() - prevents native time picker from auto-opening on mobile
   }
 
-  async toggleRoutine(task: RoutineTaskShape, button?: HTMLElement): Promise<void> {
+  async toggleRoutine(task: RoutineTaskShape, button?: HTMLElement, row?: TaskInstance): Promise<void> {
     try {
       if (task.isRoutine) {
         const file = this.resolveTaskFile(task)
@@ -588,6 +589,7 @@ export default class RoutineController {
           return
         }
         await this.host.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+          requireTaskNote(this.host.app, task, frontmatter, row, file)
           const today = this.formatCurrentDate()
           frontmatter.routine_end = today
           frontmatter.isRoutine = false
@@ -603,9 +605,10 @@ export default class RoutineController {
         await this.host.reloadTasksAndRestore({ runBoundaryCheck: true })
         new Notice(this.tv('notices.routineDetached', 'Detached from routine'))
       } else {
-        this.showRoutineEditModal(task, button)
+        this.showRoutineEditModal(task, button, row)
       }
     } catch (error) {
+      if (notifyNoteChanged(error)) return
       console.error('[TaskChute] toggleRoutine failed:', error)
       const message = error instanceof Error ? error.message : String(error)
       new Notice(
@@ -627,6 +630,7 @@ export default class RoutineController {
     routineType: RoutineKind,
     details: RoutineDetailsInput,
     guard?: (now: Record<string, unknown>) => () => void,
+    row?: TaskInstance,
   ): Promise<boolean> {
     try {
       const fallbackTitle = this.getTaskTitle(task)
@@ -636,6 +640,7 @@ export default class RoutineController {
         return true
       }
       await this.host.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+        requireTaskNote(this.host.app, task, frontmatter, row, file)
         const keepOthers = guard?.(frontmatter)
         const changes: Record<string, unknown> = {
           isRoutine: true,
@@ -826,6 +831,7 @@ export default class RoutineController {
         }),
       )
     } catch (error) {
+      if (notifyNoteChanged(error)) return false
       if (error instanceof ChangedElsewhereError) {
         noticeChangedElsewhere()
         return false

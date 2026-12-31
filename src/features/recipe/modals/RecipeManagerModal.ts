@@ -1,6 +1,7 @@
+import { notifyNoteChanged } from '@/services/taskNoteIdentity'
 import { ChangedElsewhereError, noticeChangedElsewhere } from '@/utils/changedElsewhere'
 import { App, Modal, Notice, setIcon } from 'obsidian'
-import type { TaskChutePluginLike } from '@/types'
+import type { TaskChutePluginLike, TaskInstance } from '@/types'
 import { isAmbiguousFolderError, peekTaskFolder } from '@/services/folderNames'
 import { Recipe, RecipeService, normalizeRecipeReference } from '../services/RecipeService'
 import { renderRecipeEmptyState } from '../ui/RecipeEmptyState'
@@ -22,7 +23,7 @@ export interface RecipeManagerModalOptions {
    * off that task. Shown only while editing the recipe the dialog opened on.
    */
   unassignFromTask?: {
-    taskPath: string
+    instance: TaskInstance
     onUnassigned: () => Promise<void> | void
   }
 }
@@ -320,10 +321,11 @@ export default class RecipeManagerModal extends Modal {
     }
     try {
       // The service shows the "removed" notice itself.
-      await this.service.unassignRecipeFromTask(unassign.taskPath)
+      await this.service.unassignRecipeFromTask(unassign.instance)
       this.forceClose()
       await unassign.onUnassigned()
     } catch (error) {
+      if (notifyNoteChanged(error)) return
       console.error('[RecipeManagerModal] Failed to remove recipe from task', error)
       new Notice(t('recipes.select.notices.unassignFailed', 'Failed to remove recipe'))
     }

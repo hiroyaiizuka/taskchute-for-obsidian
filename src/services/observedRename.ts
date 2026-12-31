@@ -374,20 +374,34 @@ export async function selectedLog(pm: PathService, base: string, app: App, confl
 
 // The log identifies a run by date and instance. Only an accepted local stop
 // links that key to the same file object, never to a later occupant of its path.
-const completed = new WeakMap<TFile, Map<string, () => boolean>>()
+const completed = new WeakMap<object, Map<string, () => TFile | null | undefined>>()
 
 export function rememberRun(plugin: TaskChutePluginLike, file: TFile, date: string, instance: string, base: string, active: () => boolean) {
   const paths = plugin.pathManager
-  const runs = completed.get(file) ?? new Map<string, () => boolean>()
-  runs.set(JSON.stringify([date, instance]), () => plugin.pathManager === paths && active() &&
-    paths.peekGroupFolderPath?.('log') === base && (paths as PathService).canVerify?.() !== false)
-  completed.set(file, runs)
+  const { vault } = plugin.app
+  const runs = completed.get(vault) ?? new Map<string, () => TFile | null | undefined>()
+  const original = new WeakRef(file)
+  runs.set(JSON.stringify([date, instance]), () => {
+    if (plugin.pathManager !== paths || !active() || paths.peekGroupFolderPath?.('log') !== base ||
+        (paths as PathService).canVerify?.() === false) return
+    return original.deref() ?? null
+  })
+  completed.set(vault, runs)
+}
+
+export function forgetRun(app: Pick<App, 'vault'>, date: string, instance: string) {
+  completed.get(app.vault)?.delete(JSON.stringify([date, instance]))
+}
+
+/** A collected original (null) still rules out a replacement. Undefined means no local evidence. */
+export function startedNote(app: { vault: object }, date?: string, instance?: string) {
+  return completed.get(app.vault)?.get(JSON.stringify([date, instance]))?.()
 }
 
 export function linkedRun(app: Context, path: string, date?: string, instance?: string) {
   if (!instance || !date) return false
   const file = app?.vault?.getAbstractFileByPath?.(path)
-  return file instanceof TFile && completed.get(file)?.get(JSON.stringify([date, instance]))?.() === true
+  return file instanceof TFile && startedNote(app, date, instance) === file
 }
 
 export type RenameMatch = (id?: string, date?: string, instance?: string) => boolean
