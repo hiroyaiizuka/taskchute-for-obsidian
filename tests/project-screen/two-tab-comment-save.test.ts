@@ -200,3 +200,23 @@ test('a project post with lost reply and failed readback is not duplicated on re
   expect(texts(saved())).toEqual(['morning', 'project'])
   expect(onChanged).toHaveBeenCalledTimes(1)
 })
+
+test.each(['update', 'remove'])('a project %s confirmed on retry reaches the note once', async action => {
+  const { vault, project, saved, onChanged } = await setup()
+  const files = vault.app.vault
+  const modify = files.modify.bind(files)
+  const writes = jest.spyOn(files, 'modify').mockImplementationOnce(async (note, data) => {
+    await modify(note, data)
+    jest.spyOn(files, 'read').mockRejectedValueOnce(new Error('readback failed'))
+    throw new Error('reply lost')
+  })
+  const change = () => action === 'update' ? project.update(morning, 'rewrite') : project.remove(morning)
+  await expect(change()).rejects.toThrow()
+  expect(onChanged).not.toHaveBeenCalled()
+  const after = saved()
+  await change()
+  expect(saved()).toEqual(after)
+  expect(writes).toHaveBeenCalledTimes(1)
+  expect(onChanged).toHaveBeenCalledTimes(1)
+  expect(onChanged.mock.calls[0][0].type).toBe(action === 'remove' ? 'delete' : 'update')
+})
