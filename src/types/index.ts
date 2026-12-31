@@ -408,6 +408,7 @@ export type PathManagerLike = Pick<
 > & {
   getRecipeFolderPath?: () => string
   getChosenProjectFolderPath?: () => string | null
+  notifyProjectFolderSaved?: PathService["notifyProjectFolderSaved"]
   getGroupFolderPath?: PathService["getGroupFolderPath"]
   peekGroupFolderPath?: PathService["peekGroupFolderPath"]
   verifyGroupFolderPath?: PathService["verifyGroupFolderPath"]
