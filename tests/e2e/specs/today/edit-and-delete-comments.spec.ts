@@ -8,6 +8,16 @@ import { createNotes } from "../../helpers/vault"
 
 test.use({ isolatedHome: true })
 
+// A comment missing from the file leaves no trace on screen, so a failed test keeps the file as it was saved.
+test.afterEach(async ({ obsidian }, testInfo) => {
+  if (testInfo.status === testInfo.expectedStatus) return
+  const logs = path.join(obsidian.vaultDir, "TaskChute", "Logs")
+  const names = fs.existsSync(logs) ? fs.readdirSync(logs) : []
+  for (const name of names.filter((file) => file.endsWith("-state.json"))) {
+    await testInfo.attach(name, { body: fs.readFileSync(path.join(logs, name)), contentType: "application/json" })
+  }
+})
+
 // Comments for reading the day back, for the 10X course (2026-11):
 // - LEV-415: a command that goes straight to a running task's comment.
 // - LEV-413: a comment can be rewritten in place.
