@@ -1087,6 +1087,8 @@ export class AiTaskManager {
     }
     // Whoever holds a chat already writes to this one: a second one would not know of it, and would save no more.
     deps.chatThreads = this.deps.chatThreads ?? deps.chatThreads
+    const pending = this.deps.sessionState?.renames
+    if (deps.sessionState && pending?.length) deps.sessionState.renames = pending
     this.deps = deps
     this.persistSessionStateNow()
   }

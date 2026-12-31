@@ -3,6 +3,7 @@ import { AcpAuthRequiredError } from '@/features/ai-task/acp/AcpClient'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import { FakeAcpClient } from './chat/fakeAcpClient'
 import { AgentSessionHistory } from '@/features/ai-task/sessions/AgentSessionHistory'
+import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { ACTIONS } from './chatTabs/chatTabsActions'
 import { COURSE, World } from './chatTabs/chatTabsWorld'
@@ -2085,6 +2086,47 @@ describe('a chat is stopped before it has a number, and no copy can be written u
 })
 
 describe('what a copy is of is renamed, and this device cannot be written to just then', () => {
+  test('281 follow-up: a rename that could not be saved survives a runtime handoff', async () => {
+    request = '## Prompt\nDo the thing'
+    share()
+    await openRight()
+    await open('a new chat of a task')
+    await say('first')
+    await say('waits')
+    const id = number()
+    await close()
+    let full = true
+    fail(key => full && /recovery|session/.test(key))
+    rename(TASK, 'Tasks/Renamed.md')
+    const manager = w.manager!
+    expect(manager['deps'].sessionState!.renames).toHaveLength(1)
+    manager.rebindRuntimeDependencies({ ...manager['deps'], sessionState: new AiRunSessionStateStore(w['app']) })
+    full = false
+    await over()
+    expect(reached('waits')).toEqual([])
+    const visible = copies().filter(row => !row.closest('.is-hidden,[hidden],[inert],[aria-hidden="true"]'))
+    expect(visible).toHaveLength(1)
+    await openCopy(keyOf(visible[0]))
+    await press(button('Resume conversation'), 'Resume conversation')
+    await w.pass(2000)
+    expect(live()?.taskPath).toBe('Tasks/Renamed.md')
+    const row = inQueue('waits')
+    expect(row?.closest('.is-hidden,[hidden],[inert],[aria-hidden="true"]')).toBeNull()
+    await press(button('Send now', row), 'Send now')
+    await w.pass(2000)
+    await answer()
+    expect(reached('first')).toEqual([])
+    const first = inQueue('first')
+    expect(first?.closest('.is-hidden,[hidden],[inert],[aria-hidden="true"]')).toBeNull()
+    await press(button('Send now', first), 'first')
+    await w.pass(2000)
+    await answer()
+    await over()
+    expect(reached('waits')).toEqual([id])
+    expect(reached('first')).toEqual([id])
+    expect(copies()).toHaveLength(0)
+  })
+
   const chats = { 'the task': 'a new chat of a task', 'its project': 'a new chat of a task', 'the project': 'a new chat of a project' } as const
   const later: Record<string, () => Promise<void>> = {
     'it can be, before Obsidian is started again': async () => { ACTIONS.new(w, w.pane!); await w.pass(500); expect(copies().length).toBeGreaterThan(0) },
