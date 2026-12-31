@@ -1860,9 +1860,17 @@ export class ChatView extends ItemView {
     const settings = this.host.settings()
     const ofBot = bot === undefined ? undefined : this.host.bots?.()?.host(bot)
     const wanted = host ?? ofBot ?? resolveDefaultAiHost(settings)
-    // A Bot's other open tabs keep their own inputs, even when picking their AI here.
-    const unsent = pick?.newTab || starting?.independent ? [] : this.unsentRuns().filter(({ id }) =>
-      !this.openTabs || id === this.openTabs.active || (!this.drafts.has(id) && !isShownElsewhere(id, this)))
+    // Keep the shortcut back to an empty sidebar chat, but never take another pane's input.
+    const available = (id: string) => {
+      if (!this.openTabs || id === this.openTabs.active) return true
+      if (this.drafts.has(id)) return false
+      for (const view of openViews) {
+        if (view === this || !view.isShowing(id)) continue
+        if (view.onlyBot || view.chatTab?.runId !== id || isWritten(view.writtenIn(view.chatTab))) return false
+      }
+      return true
+    }
+    const unsent = pick?.newTab || starting?.independent ? [] : this.unsentRuns().filter(({ id }) => available(id))
     const waiting = !starting && !from && !pick?.newTab && this.paneTabs.find((tab): tab is PaneChat =>
       tab.kind === 'chat' && !!tab.local?.starting && tab.host === wanted && tab.origin?.project === project && tab.origin?.bot === bot)
     if (waiting && waiting.local) {
@@ -1906,7 +1914,12 @@ export class ChatView extends ItemView {
     if (same) {
       // They may have been written or changed since it was opened.
       void manager.readInstructions(same).then(() => {
-        if (isLast()) open(same.id)
+        if (isLast()) {
+          // The sidebar can receive input while the instructions are loading.
+          if (this.onlyBot && pick && (!available(same.id) || !this.unsentRuns().some(run => run.id === same.id))) {
+            this.openNew({ host, draft, project, bot, pick })
+          } else open(same.id)
+        }
         if (send !== undefined) manager.getConversation(same.id)?.send({ text: send, attachments: [] })
       })
       return

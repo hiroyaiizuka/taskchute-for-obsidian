@@ -422,6 +422,29 @@ describe('what is being written goes along', () => {
     expect(live()).toEqual(['run-2'])
   })
 
+  test('the sidebar starts writing while the Bot waits for the empty chat', async () => {
+    const room = newBot()
+    const bot = await openBot(room)
+    const right = new Pane()
+    await settle()
+    right.view.openNew({ bot: room })
+    await settle()
+    await right.pick('Codex')
+    right.write('x')
+    right.write('')
+    await settle()
+    bot.write('middle')
+    await slowly('readInstructions', async () => {
+      await bot.pick('Codex')
+      expect(live()).toEqual(['run-1', 'run-2'])
+      right.write('sidebar')
+      await right.paste('right.png')
+    })
+    expect(live()).toEqual(['run-2', 'run-3'])
+    expect([right.input?.value, right.images]).toEqual(['sidebar', ['right.png']])
+    expect([bot.input?.value, bot.images]).toEqual(['middle', []])
+  })
+
   test.each(['was closed meanwhile', 'was on screen all the time'])('back and forth between two empty chats with a Bot that %s, once', async (where) => {
     const room = newBot()
     let bot = await openBot(room)
