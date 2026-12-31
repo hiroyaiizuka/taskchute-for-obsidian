@@ -110,6 +110,9 @@ function setup({ earlier = [] as string[], other = 'old.md' } = {}) {
   const rows = area.createDiv()
   /** While the list is read again, its rows are drawn before the timers are back. */
   let reading: Promise<void> | null = null
+  const settled = async () => {
+    while (reading) await reading
+  }
   let restored = true
   const rerender = () => {
     rows.empty()
@@ -131,9 +134,7 @@ function setup({ earlier = [] as string[], other = 'old.md' } = {}) {
     getInstanceTitle: (id) => id,
     getCommandTargetInstanceId: () => TASK,
     getRunningInstanceIds: () => shows.running.filter((id) => id === TASK),
-    settled: async () => {
-      while (reading) await reading
-    },
+    settled,
     isNarrow: () => false,
     isPhone: () => false,
     isDayCommentsEnabled: () => true,
@@ -173,6 +174,18 @@ function setup({ earlier = [] as string[], other = 'old.md' } = {}) {
     days,
     rows,
     reload,
+    settled,
+    async choose(name: string) {
+      await new Promise<void>((resolve) => {
+        const off = paths.onFolderChosen(() => {
+          off()
+          resolve()
+        })
+        choice(name)!.click()
+      })
+      await settled()
+      await settle(0)
+    },
     controller,
     input,
     dayWindow,
@@ -237,12 +250,11 @@ afterEach(() => {
 
 describe('a comment written while the log folder is undecided', () => {
   test.each(SURFACES)('choosing a folder does not add it (%s): the text waits in its input for Add', async (surface) => {
-    const { toggle, write, add, input, listed, saved } = setup()
+    const { toggle, write, add, input, listed, saved, choose } = setup()
     await toggle(surface)
     write(surface, 'mine')
     await add(surface)
-    choice('Log')!.click()
-    await settle()
+    await choose('Log')
 
     expect(input(surface).value).toBe('mine')
     expect(listed()).toEqual([])
@@ -251,12 +263,11 @@ describe('a comment written while the log folder is undecided', () => {
   })
 
   test.each(SURFACES)('Add again after choosing saves it once, in the chosen folder, on its day and target (%s)', async (surface) => {
-    const { toggle, write, add, saved, reload } = setup({ earlier: ['earlier'] })
+    const { toggle, write, add, saved, reload, choose } = setup({ earlier: ['earlier'] })
     await toggle(surface)
     write(surface, 'mine')
     await add(surface)
-    choice('Log')!.click()
-    await settle()
+    await choose('Log')
     write(surface, 'mine, and more')
     await add(surface)
     await reload()
@@ -299,13 +310,12 @@ describe('a comment written while the log folder is undecided', () => {
   })
 
   test('text nobody added stays out when a write fails, something else is saved and the day is read again', async () => {
-    const { io, toggle, write, add, store, reload, listed, saved } = setup({ earlier: ['earlier'] })
+    const { io, toggle, write, add, store, reload, listed, saved, choose } = setup({ earlier: ['earlier'] })
     await toggle('day')
     write('day', 'mine')
     await add('day')
     io.failing = 1
-    choice('Log')!.click()
-    await settle()
+    await choose('Log')
     for (let i = 0; i < 2; i += 1) {
       store.setHidden([{ path: `b${i}.md`, instanceId: null }], TODAY)
       await settle()
@@ -316,12 +326,11 @@ describe('a comment written while the log folder is undecided', () => {
   })
 
   test("a task's comments stay open with the text while the list is read again, and Add saves it for that task", async () => {
-    const { toggle, write, add, rows, saved } = setup()
+    const { toggle, write, add, rows, saved, choose } = setup()
     await toggle('task')
     write('task', 'mine')
     await add('task')
-    choice('Logs')!.click()
-    await settle(20)
+    await choose('Logs')
     expect(Array.from(rows.querySelectorAll('textarea'), ({ value }) => value)).toEqual(['mine'])
     expect(kept()).toBeUndefined()
     await add('task')
@@ -329,12 +338,11 @@ describe('a comment written while the log folder is undecided', () => {
   })
 
   test("a task's comments close as before when it stops later on", async () => {
-    const { controller, toggle, write, add, rows, reload, shows } = setup()
+    const { controller, toggle, write, add, rows, reload, shows, choose } = setup()
     await toggle('task')
     write('task', 'mine')
     await add('task')
-    choice('Log')!.click()
-    await settle(20)
+    await choose('Log')
     shows.running = []
     await reload()
     shows.running = [TASK]
@@ -344,15 +352,14 @@ describe('a comment written while the log folder is undecided', () => {
   })
 
   test('the task is not running in the chosen folder: its text is offered to copy, and goes nowhere else', async () => {
-    const { toggle, write, add, rows, shows, listed, saved } = setup({ earlier: ['earlier'] })
+    const { toggle, write, add, rows, shows, listed, saved, choose } = setup({ earlier: ['earlier'] })
     const copied: string[] = []
     Object.assign(navigator, { clipboard: { writeText: async (text: string) => void copied.push(text) } })
     await toggle('task')
     write('task', 'mine')
     await add('task')
     shows.running = [OTHER]
-    choice('Logs')!.click()
-    await settle(20)
+    await choose('Logs')
 
     expect(kept()!.querySelector('textarea')!.value).toBe('mine')
     // No longer "add it again": there is no input to do that in.
@@ -370,14 +377,13 @@ describe('a comment written while the log folder is undecided', () => {
   })
 
   test('the date changes while the folder is chosen: the text stays on its day to copy, and the notice says where', async () => {
-    const { toggle, write, add, input, shows, reload, dayWindow, saved } = setup()
+    const { toggle, write, add, input, shows, reload, dayWindow, saved, choose } = setup()
     await toggle('day')
     write('day', 'mine')
     await add('day')
     shows.day = TOMORROW
     shows.today = TOMORROW
-    choice('Log')!.click()
-    await settle(20)
+    await choose('Log')
 
     expect(notices).toEqual([expect.stringMatching(new RegExp(`^The date has changed, and the comment has not been added yet\\..*${TODAY}`))])
     expect(input('day')).toMatchObject({ value: '', readOnly: false })
@@ -389,12 +395,11 @@ describe('a comment written while the log folder is undecided', () => {
   })
 
   test('a look at another day in between leaves the text on its own day', async () => {
-    const { toggle, write, add, input, shows, reload, dayWindow, saved } = setup()
+    const { toggle, write, add, input, shows, reload, dayWindow, saved, choose } = setup()
     await toggle('day')
     write('day', 'mine')
     await add('day')
-    choice('Log')!.click()
-    await settle()
+    await choose('Log')
     shows.day = TOMORROW
     await reload()
     expect(dayWindow()!.querySelector('textarea')).toBeNull()
@@ -406,24 +411,22 @@ describe('a comment written while the log folder is undecided', () => {
   })
 
   test('added after midnight it goes to the new day once, as any comment does', async () => {
-    const { toggle, write, add, saved } = setup()
+    const { toggle, write, add, saved, choose } = setup()
     await toggle('day')
     write('day', 'mine')
     await add('day')
-    choice('Log')!.click()
-    await settle()
+    await choose('Log')
     jest.setSystemTime(new Date(2026, 11, 17, 0, 1, 0))
     await add('day')
     expect(saved()).toEqual([`Log/${TOMORROW} mine`])
   })
 
   test('another task opened in between does not get the text', async () => {
-    const { toggle, write, add, input, saved } = setup()
+    const { toggle, write, add, input, saved, choose } = setup()
     await toggle('task')
     write('task', 'mine')
     await add('task')
-    choice('Log')!.click()
-    await settle()
+    await choose('Log')
     await toggle('task', OTHER)
     expect(input('task').value).toBe('')
     write('task', 'for the other')
@@ -438,17 +441,19 @@ describe('a comment written while the log folder is undecided', () => {
 type World = ReturnType<typeof setup>
 
 /** A choice made in the settings. The result ends the saving of it. */
-function chooseInSettings({ paths, io }: World, name = 'Log'): (saved: boolean) => Promise<void> {
+function chooseInSettings({ paths, io, settled }: World, name = 'Log'): (saved: boolean) => Promise<void> {
   let end!: (saved: boolean) => void
   io.settings = () =>
     new Promise<void>((resolve, reject) => {
       end = (saved) => (saved ? resolve() : reject(new Error('settings not saved')))
     })
-  void paths.chooseFolderName('log', name).catch(() => undefined)
+  const choosing = paths.chooseFolderName('log', name).catch(() => undefined)
   io.settings = async () => undefined
   return async (saved) => {
     end(saved)
-    await settle()
+    await choosing
+    await settled()
+    await settle(0)
   }
 }
 
@@ -477,14 +482,13 @@ describe('a choice of the log folder that is still being saved', () => {
 
   test.each(SURFACES)('when it cannot be saved, the folder is asked for and the comment goes to that one (%s)', async (surface) => {
     const world = setup({ earlier: ['earlier'] })
-    const { toggle, write, add, input, saved, reload } = world
+    const { toggle, write, add, input, saved, reload, choose } = world
     await toggle(surface)
     write(surface, 'mine')
     const end = chooseInSettings(world)
     await add(surface)
     await end(false)
-    choice('Logs')!.click()
-    await settle()
+    await choose('Logs')
     expect(input(surface).value).toBe('mine')
     expect(saved()).toEqual([`Log/${TODAY} earlier`])
     expect(notices).toEqual([expect.stringMatching(CHOSEN)])
@@ -513,9 +517,9 @@ describe('a choice of the log folder that is still being saved', () => {
   })
 
   test('with the folder already chosen, a save of other settings does not hold Add up', async () => {
-    const { paths, plugin, toggle, write, add, saved } = setup()
+    const { paths, settled, plugin, toggle, write, add, saved } = setup()
     await paths.chooseFolderName('log', 'Log')
-    await settle()
+    await settled()
     await toggle('day')
     write('day', 'mine')
     const finish = paths.noteFolderNamesSaving(plugin.settings.folderNames)
@@ -525,9 +529,9 @@ describe('a choice of the log folder that is still being saved', () => {
   })
 
   test.each<Surface>(['day', 'task'])('no longer chosen once the day is read: the text is back in its input, with what to do next (%s)', async (surface) => {
-    const { io, paths, plugin, store, reload, toggle, write, add, input, listed, saved } = setup({ earlier: ['earlier'] })
+    const { io, paths, settled, plugin, store, reload, toggle, write, add, input, listed, saved, choose } = setup({ earlier: ['earlier'] })
     await paths.chooseFolderName('log', 'Log')
-    await settle()
+    await settled()
     await toggle(surface)
     write(surface, 'mine')
     io.reading = async () => {
@@ -539,8 +543,7 @@ describe('a choice of the log folder that is still being saved', () => {
     expect(input(surface).value).toBe('mine\ntyped since')
     expect(listed()).not.toContain('mine')
 
-    choice('Log')!.click()
-    await settle()
+    await choose('Log')
     expect(notices).toEqual([expect.stringMatching(CHOSEN)])
     expect(saved()).toEqual([`Log/${TODAY} earlier`])
     await add(surface)
@@ -549,9 +552,9 @@ describe('a choice of the log folder that is still being saved', () => {
   })
 
   test('no longer chosen once the day is read, and the same text typed on meanwhile: it is in the input once', async () => {
-    const { io, paths, plugin, store, toggle, write, add, input } = setup({ earlier: ['earlier'] })
+    const { io, paths, settled, plugin, store, toggle, write, add, input } = setup({ earlier: ['earlier'] })
     await paths.chooseFolderName('log', 'Log')
-    await settle()
+    await settled()
     await toggle('day')
     write('day', 'mine')
     io.reading = async () => {
@@ -576,15 +579,14 @@ describe('a choice of the log folder that is still being saved', () => {
   }
 
   test('undone after its comments were shown, rewriting one waits for the folder: the new text stays open, and Save again saves it', async () => {
-    const { dayWindow, saved, reload } = await undecidedWithComments()
+    const { dayWindow, saved, reload, choose } = await undecidedWithComments()
     const editor = () => dayWindow()!.querySelector<HTMLTextAreaElement>('li.is-editing textarea')
     dayWindow()!.querySelector<HTMLButtonElement>('.taskchute-comment-edit')!.click()
     editor()!.value = 'rewritten'
     editor()!.dispatchEvent(new Event('input'))
     button(dayWindow()!, 'Save').click()
     await settle()
-    choice('Log')!.click()
-    await settle()
+    await choose('Log')
     expect(editor()?.value).toBe('rewritten')
     expect(notices).toEqual([expect.stringMatching(/^The log folder is set\. The comment has not been changed yet\./)])
     expect(saved()).toEqual([`Log/${TODAY} earlier`])
@@ -596,15 +598,14 @@ describe('a choice of the log folder that is still being saved', () => {
   })
 
   test('undone after its comments were shown, a rewrite of a comment the chosen folder does not have is offered to copy', async () => {
-    const { dayWindow, listed, saved } = await undecidedWithComments()
+    const { dayWindow, listed, saved, choose } = await undecidedWithComments()
     dayWindow()!.querySelector<HTMLButtonElement>('.taskchute-comment-edit')!.click()
     const editor = dayWindow()!.querySelector<HTMLTextAreaElement>('li.is-editing textarea')!
     editor.value = 'rewritten'
     editor.dispatchEvent(new Event('input'))
     button(dayWindow()!, 'Save').click()
     await settle()
-    choice('Logs')!.click()
-    await settle(20)
+    await choose('Logs')
 
     expect(kept()!.querySelector('textarea')!.value).toBe('rewritten')
     expect(notices).toEqual([])
@@ -614,22 +615,21 @@ describe('a choice of the log folder that is still being saved', () => {
   })
 
   test('undone after its comments were shown, a rewrite in the completion dialog is not taken until the folder is chosen', async () => {
-    const { controller, store, saved } = await undecidedWithComments()
+    const { controller, store, saved, choose } = await undecidedWithComments()
     const rewrite = async () => {
       const taken = controller.updateRunningComment(store.getComments({ dateKey: TODAY })[0], 'rewritten', () => undefined)
       await settle()
       return taken
     }
     expect(await rewrite()).toBe(false)
-    choice('Log')!.click()
-    await settle()
+    await choose('Log')
     expect(saved()).toEqual([`Log/${TODAY} earlier`])
     expect(await rewrite()).toBe(true)
     expect(saved()).toEqual([`Log/${TODAY} rewritten`])
   })
 
   test('undone after its comments were shown, deleting one waits for the folder: it stays, and says so', async () => {
-    const { dayWindow, listed, saved } = await undecidedWithComments()
+    const { dayWindow, listed, saved, choose } = await undecidedWithComments()
     const remove = async () => {
       dayWindow()!.querySelector<HTMLButtonElement>('.taskchute-comment-delete')!.click()
       await settle()
@@ -644,8 +644,7 @@ describe('a choice of the log folder that is still being saved', () => {
     expect(notices).toEqual([expect.stringMatching(/^The comment was not changed because the log folder is not decided\./)])
 
     await remove()
-    choice('Log')!.click()
-    await settle()
+    await choose('Log')
     expect(saved()).toEqual([`Log/${TODAY} earlier`])
     await remove()
     expect(saved()).toEqual([])
@@ -663,9 +662,10 @@ describe('a log folder already chosen, and the other one pressed on a screen lef
     const redrawn = jest.spyOn(tab, 'update')
     void paths.requireGroupFolderPath('log')
     await settle()
-    if (left === 'dialog') await tab.setControlValue(FOLDER, 'Log')
-    else choice('Log')!.click()
-    await settle()
+    if (left === 'dialog') {
+      await tab.setControlValue(FOLDER, 'Log')
+      await world.settled()
+    } else await world.choose('Log')
     redrawn.mockClear()
     await toggle('day')
     write('day', 'mine')
@@ -747,9 +747,9 @@ describe('a log folder already chosen, and the other one pressed on a screen lef
   })
 
   test('the same folder chosen again while a comment is being saved: the comment stays when something else is saved', async () => {
-    const { io, paths, store, toggle, write, add, reload, saved } = setup({ earlier: ['earlier'] })
+    const { io, paths, settled, store, toggle, write, add, reload, saved } = setup({ earlier: ['earlier'] })
     await paths.chooseFolderName('log', 'Log')
-    await settle()
+    await settled()
     await toggle('day')
     write('day', 'mine')
     io.writing = () => settle(20) as Promise<void>
