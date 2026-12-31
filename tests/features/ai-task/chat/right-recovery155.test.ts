@@ -155,16 +155,22 @@ test.each(['interrupted','absent','new writing'])('a chat that was stopped befor
   await again()
   if(mode==='new writing')await box('keep this')
   x.ready()
+  /** What is in the boxes, tab by tab. */
+  const written=async()=>{
+    const texts:string[]=[]
+    for(let at=0;at<pane().tabs.length;at++){pane().tabs[at].button?.click();await wait();const text=pane().input?.value;if(text)texts.push(text)}
+    return texts
+  }
   // All of it is in the copy of the chat, from which each goes out once it is chosen.
   const said=['first','before','after']
   expect(w.manager!.chatRecoveries().map(({rows})=>rows.map(({text})=>text))).toEqual([said])
   expect(x.wire).toEqual([])
   const [{owner:{runId}}]=w.manager!.chatRecoveries()
   if(mode==='new writing'){
-    // What is being written keeps its box.
+    // The copy is opened beside what is being written, which keeps its box.
     await open(runId)
-    expect(pane().input?.value).toBe('keep this')
-    await box('')
+    expect(held().map(([word])=>word)).toEqual(said)
+    expect(await written()).toEqual(['keep this'])
   }
   await open(runId)
   const at=()=>w.manager!.chatRecoveries()[0]?.owner.runId ?? (w['storage'].get('taskchute-plus.ai-chat-recovery.v1.before') as {owner:{runId:string}}[]|undefined)?.[0]?.owner.runId
@@ -184,6 +190,7 @@ test.each(['interrupted','absent','new writing'])('a chat that was stopped befor
   // Its AI has nothing of the number of a chat that nothing was ever said in: all of it goes to one new chat.
   expect(x.wire.map(r=>r.session)).toEqual(said.map(()=>mode==='absent'?'right2':'right1'))
   expect(w.manager!.chatRecoveries()).toEqual([])
+  if(mode==='new writing')expect(await written()).toEqual(['keep this'])
 })
 
 test.each(['closed','reloaded'])('select the original row after %s',async mode=>{

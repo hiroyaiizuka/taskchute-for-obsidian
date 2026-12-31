@@ -2788,7 +2788,7 @@ export class ChatView extends ItemView {
     // A chat that gave up its number, and is in a copy already. What is in its box stays by that number, and joins the copy when that is opened.
     const isInCopy = !!held && held.sessionId === undefined && !pendingStart && !isUnsaved && this.isCopied(held)
     if (tab && !this.onlyBot && !tab.origin?.bot && !tab.recovery && held?.phase.kind === 'ended' && !isInCopy &&
-        held.queue.length && (!record || !LIVE.has(record.status)) && (pendingStart || isUnsaved || hasMoreThanPictures(typed) || held.queue.some(d => d.deliveryWarning))) {
+        held.queue.length && (!record || !LIVE.has(record.status)) && (pendingStart || isUnsaved || (held.sessionId !== undefined && hasMoreThanPictures(typed)) || held.queue.some(d => d.deliveryWarning))) {
       if (pendingStart !== tab.resuming || manager !== this.host.manager() || !this.paneTabs.includes(tab)) return
       const rows = held.queue.map(d => ({ text: d.text, unknown: !!d.deliveryWarning }))
       if (isUnsaved) rows.unshift(...held.deliveries.filter(d => d.handed && d.evidence !== 'received' && !held.isTaskPrompt?.(d.message) &&

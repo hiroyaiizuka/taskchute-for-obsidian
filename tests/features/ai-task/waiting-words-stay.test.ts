@@ -2944,6 +2944,77 @@ describe('the task is stopped with ■ of its row, and Obsidian is opened again'
     apart.end()
   })
 
+  const PLAN = { kind: 'note', path: 'Notes/Plan.md', name: 'Plan' }
+  const writings: Record<string, [text: string, ...attached: (typeof PLAN)[]]> = { 'words': ['half'], 'a blank': ['  '], 'a note': ['', PLAN], 'words and a note': ['half', PLAN] }
+  // Its tab is closed after ■, before the chat ever had a number. What is in the box does not decide whether the rest is kept.
+  test.each(each(['a new chat', 'a new chat of a task'] as const, Object.keys(writings)))('%s: ■ before its AI has started, with %s in the box, then ×: each is there again, and goes out alone', async (chat, what) => {
+    jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementationOnce(() => new Promise(() => undefined))
+    share()
+    await openRight()
+    await open(chat)
+    await say('second')
+    await say('third')
+    const [words, ...attachments] = writings[what]
+    w.pane!.view['screen']!.composer.restore({ text: words, attachments } as never)
+    await w.pass(300)
+    await leavings['■ of the task']()
+    const { tabs, shown } = w.pane!
+    await press(tabs.find(({ id }) => id === shown)?.close, '×')
+    expect(w.confirm).toBeFalsy()
+    expect(w.pane!.el.textContent).not.toContain('Not saved')
+    await over()
+    expect(sent()).toEqual([])
+    const third = [words.trim(), attachments.length ? 'Plan' : ''].filter(Boolean).join('\n')
+    const texts = ['second', 'third', ...(third ? [third] : [])]
+    await openThem()
+    expect(mine()).toEqual(texts.map((text) => `Not sent: ${text}`))
+    for (const [at, text] of texts.entries()) {
+      if (at) { await over(); await openThem() }
+      if (button('Resume conversation')) { await press(button('Resume conversation'), 'Resume conversation'); await w.pass(2000) }
+      await press(button('Send now', all('.ai-chat__queued').find((row) => row.querySelector('.ai-chat__queued-text')?.textContent === text)), 'Send now')
+      if (w.confirm) await press(button('Send', w.confirm), 'the confirmation')
+      await w.pass(2000)
+      await answer()
+      expect(sent()).toEqual(['second', 'third', words.trim()].slice(0, at + 1))
+      expect(JSON.stringify(agent().prompts.at(-1)).includes('Notes/Plan.md')).toBe(at === 2 && attachments.length > 0)
+    }
+    await over()
+    expect(sent()).toHaveLength(texts.length)
+    expect(new Set(w.processes.flatMap(({ session, messages }) => messages.map(() => session?.id))).size).toBe(1)
+    expect(copies()).toHaveLength(0)
+  })
+
+  /** Each returns what else is there to be kept. */
+  const others: Record<string, () => Promise<string[]>> = {
+    'its AI ends by itself': async () => { const { text } = w.pane!.view['screen']!.composer.draft; agent().die(); await w.pass(2000); return [text] },
+    'it is stopped and started again': async () => {
+      const { text } = w.pane!.view['screen']!.composer.draft
+      await leavings['■ of the task']()
+      jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementation(() => new Promise(() => undefined))
+      await say('again')
+      // A chat that has no task and no number is not started again: the message is in its box again.
+      if (box() === 'again') return ['again']
+      await type(text)
+      return ['again', text]
+    },
+  }
+  test.each(each(['a new chat', 'a new chat of a task'] as const, Object.keys(others)).flatMap(([chat, how]) => ['half', '  ', ''].map((words) => [chat, how, words] as const)))('%s: %s before it has a number, with %j in the box, then ×: nothing of it is lost', async (chat, how, words) => {
+    jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementationOnce(() => new Promise(() => undefined))
+    share()
+    await openRight()
+    await open(chat)
+    await say('second')
+    await say('third')
+    if (words) await type(words)
+    const more = await others[how]()
+    jest.spyOn(FakeAcpClient.prototype, 'newSession').mockRestore()
+    await close()
+    await w.pass(2000)
+    expect(w.pane!.el.textContent).not.toContain('Not saved')
+    const texts = ['second', 'third', ...more.filter((text) => text.trim())]
+    expect(await whatBecomesOf(texts, () => NONE)).toEqual(allSent(texts))
+  })
+
   // Before its AI has a number for the chat, or has put anything of it down, the copy is one without a number.
   test.each((['a new chat', 'a new chat of a task'] as const).flatMap((chat) => ['its AI has not started', 'its AI has nothing of it'].flatMap((when) => ['×', '■ of the task', 'Obsidian again'].map((then) => [chat, when, then] as const))))('%s, %s: three wait, one goes out from the copy, then %s, and the two left are still apart', async (chat, when, then) => {
     if (when === 'its AI has not started') jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementationOnce(() => new Promise(() => undefined))
