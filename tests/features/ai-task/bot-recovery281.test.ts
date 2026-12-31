@@ -1825,3 +1825,43 @@ test.each([false, true])('a picture stays in the box exactly once after sending 
   expect(inputText()).toBe('')
   expect(lines()).not.toContain(text)
 })
+
+describe.each(['window', 'kill'] as const)('right Bot image after %s', exit => {
+  test.each([['die', false], ['die', true], ['stop', false], ['stop', true]] as const)(
+    '%s, another message waits=%s: an unconfirmed image never returns to the box', async (end, waiting) => {
+      await rightWithBot()
+      const pane = w.pane!
+      pane.view['screen']!.composer.restore({ text: 'm4', attachments: [imageAttachment] })
+      shown(pane.el, '.ai-chat__send').click()
+      await wait()
+      if (waiting) await write('m5', pane.el)
+      expect(heard()).toEqual(['m4'])
+      if (end === 'die') w.processes.at(-1)!.die()
+      else shown(pane.el, '.ai-chat__send[aria-label="Stop"]').click()
+      await wait()
+      const previous = World.leave
+      try {
+        World.leave = exit === 'window' ? 'quit' : 'killed'
+        w.reload()
+      } finally { World.leave = previous }
+      await wait()
+      const right = w.pane!.el
+      shown(right, '[data-run] .ai-chat__row-self').click()
+      await wait()
+      const resume = button(right, 'Continue')
+      if (resume) {
+        resume.click()
+        await wait()
+        await reply()
+      }
+      const box = shown(right, 'textarea.ai-chat__input') as HTMLTextAreaElement
+      expect(box.value).not.toContain('m4')
+      const rows = visible(right, '.ai-chat__queued').map(r => [
+        r.querySelector('.ai-chat__queued-label')?.textContent, r.querySelector('.ai-chat__queued-text')?.textContent,
+      ])
+      expect(rows).toContainEqual(['Delivery unconfirmed', 'm4'])
+      expect(!!resume).toBe(end === 'die')
+      if (waiting) expect(rows).toContainEqual(['Not sent', 'm5'])
+      expect(heard().filter(t => t === 'm4' || t === 'm5')).toEqual(['m4'])
+    })
+})
