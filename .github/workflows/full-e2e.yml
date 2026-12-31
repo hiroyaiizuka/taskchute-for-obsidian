@@ -1,12 +1,12 @@
-name: Full desktop suite on Linux Obsidian
-# Runs every spec of tests/e2e once against the commit named below. Lives on verify/320-full only.
+name: Note after a start, on Linux Obsidian
+# Runs every spec of tests/e2e once against the commit named below. Lives on verify/320-note-empty only.
 on:
   push:
-    branches: [verify/320-full]
+    branches: [verify/320-note-empty]
 permissions:
   contents: read
 concurrency:
-  group: verify-320-full
+  group: verify-320-note-empty
   cancel-in-progress: false
 env:
   # The commit under test. Only this workflow may differ from it.
@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6]
+        part: [1]
     env:
       PART: ${{ matrix.part }}
       TZ: Asia/Tokyo
@@ -41,7 +41,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$PRODUCT_SHA" =~ ^[0-9a-f]{40}$ ]]
-          git diff --exit-code --stat "$PRODUCT_SHA" HEAD -- . ':(exclude).github/workflows/full-e2e.yml'
+          git diff --exit-code --stat "$PRODUCT_SHA" HEAD -- . ':(exclude).github/workflows/full-e2e.yml' ':(exclude)tests/e2e/specs/today/probe-note-empty.spec.ts'
           export REAL_HOME="$HOME"
           HOME=$(mktemp -d)
           export HOME SHELL=/bin/bash LANG=C.UTF-8
@@ -54,13 +54,13 @@ jobs:
           grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
           mkdir -p proof
           npm run test:e2e -- --list > proof/all.txt
-          npm run test:e2e -- --list --shard="$PART/6" > proof/list.txt
+          npm run test:e2e -- --list probe-note-empty > proof/list.txt
           tail -n 1 proof/all.txt
           tail -n 1 proof/list.txt
           grep -Eq '^Total: [1-9][0-9]* tests? in ' proof/list.txt
           export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/results.json"
           code=0
-          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- --shard="$PART/6" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- probe-note-empty --repeat-each=40 --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
           if [ "$code" != 0 ]; then
             mkdir -p proof/failed
             cp -R e2e-results/output proof/failed/ || true
