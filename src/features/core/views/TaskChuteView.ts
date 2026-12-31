@@ -821,6 +821,9 @@ export class TaskChuteView
       getCurrentDateString: () => this.getCurrentDateString(),
       parseDateString: (key: string) => this.parseDateString(key),
       logFolderSaving: () => this.plugin.pathManager.folderChoiceSaving?.("log") ?? null,
+      onFolderMoved: (_dateKey, _unsaved, stale) => {
+        if (stale) void this.reloadTasksAndRestore({ runBoundaryCheck: true, clearDayStateCache: "all" })
+      },
     })
     this.taskOrderManager = new TaskOrderManager({
       dayStateManager: this.dayStateManager,
@@ -3033,7 +3036,7 @@ export class TaskChuteView
       tv: (key, fallback, vars) => this.tv(key, fallback, vars),
       store: this.dayStateManager,
       beginCommentEdit: (dateKey) => {
-        const folder = this.plugin.pathManager.getLogDataPath()
+        const folder = this.dayStateManager.folderOf(dateKey)
         return (original, text) => this.dayStateManager.saveCommentEdit(dateKey, folder, original, text)
       },
       getDateKey: () => this.getCurrentDateString(),
@@ -4979,7 +4982,8 @@ export class TaskChuteView
     if (this.plugin.pathManager.onFolderChosen) {
       const unsubscribe = this.plugin.pathManager.onFolderChosen((kind) => {
         if (this.isClosingOrClosed || (kind !== "task" && kind !== "log")) return
-        this.dayStateManager.clear()
+        if (kind === "log") this.dayStateManager.forgetForChosenFolder()
+        else this.dayStateManager.clear()
         void this.reloadTasksAndRestore({ runBoundaryCheck: true, clearDayStateCache: "all" })
       })
       this.registerManagedDisposer(unsubscribe)
