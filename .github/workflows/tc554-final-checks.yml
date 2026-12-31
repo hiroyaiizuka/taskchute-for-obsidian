@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  PRODUCT_SHA: c25d9861c59898cc71370b0621d22a1c019298d9
+  PRODUCT_SHA: 6724a1d9ffec2cf54178193ad12971ca38896b34
   DEVELOPMENT_SHA: c07cf2f67eb6898f85c85b2d27870525ed412532
 
 # Reuse development's native suite from runs 52875497565 and 52877295260
