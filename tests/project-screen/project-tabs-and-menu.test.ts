@@ -1613,6 +1613,7 @@ describe('coordinator delivery and recovery', () => {
     await app.fileManager.trashFile(file)
     const replacement = await app.vault.create(zeta, '')
     replacement.stat.ctime = file.stat.ctime
+    const observer = await mount()
     const other = await mount()
     expect(other.input().readOnly).toBe(true)
     other.click('Send')
@@ -1622,7 +1623,10 @@ describe('coordinator delivery and recovery', () => {
     await flushAsync()
     expect(other.input().value).toBe('after rename')
     expect(other.input().readOnly).toBe(false)
+    expect(observer.input().readOnly).toBe(true)
+    expect(observer.input().value).toBe('after rename')
     expect(open).not.toHaveBeenCalled()
+    await observer.view.onClose()
     await other.view.onClose()
     const continued = await mount()
     expect(continued.input().value).toBe('after rename')
