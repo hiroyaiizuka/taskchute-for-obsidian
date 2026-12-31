@@ -42,6 +42,8 @@ import {
   type PluginContext,
 } from "./context/PluginContext"
 import { TaskIdManager } from "../services/TaskIdManager"
+import { DATA_KINDS } from "../services/migration/dataKinds"
+import { runMigrations } from "../services/migration/runMigrations"
 import { ReminderSystemManager } from "../features/reminder/services/ReminderSystemManager"
 import { createAiTaskManager } from "../features/ai-task"
 import { registerAiTaskCommands } from "../features/ai-task/registerAiTaskCommands"
@@ -216,6 +218,12 @@ export async function bootstrapPlugin(
         await new TaskIdManager(plugin).ensureAllTaskIds()
       } catch (error) {
         plugin._log?.("warn", "Failed to assign task IDs", error)
+      }
+      // After the task IDs: a step may need them.
+      try {
+        await runMigrations(plugin.app, DATA_KINDS, () => unloaded)
+      } catch (error) {
+        console.error("[TaskChute] Migration failed", error)
       }
     })()
   })

@@ -128,6 +128,7 @@ export class BackupRestoreService {
     return MonthSyncCoordinator.withRestore(monthKey, async lines => {
       const statePath = stateBackupPathFor(backupPath)
       const state = await this.fileExists(statePath) ? await this.readDayStateBackup(statePath) : null
+      if (state !== null) await this.plugin.dayStateService?.assertRestorable?.(monthKey, state)
       const adapter = this.plugin.app.vault.adapter
       const backupContent = await adapter.read(backupPath)
       const snapshot = this.parseBackupSnapshot(backupContent, backupPath)

@@ -1867,6 +1867,8 @@ export const en = {
     },
   },
   dayState: {
+    newerSkipWrite:
+      'The {month} log file was written by a newer version of TaskChute Plus, so this change was not saved. Update the plugin on this device.',
     unreadableSkipWrite:
       'Could not read the {month} log file ({path}), so this change was not saved. It will be read again automatically once it can be read. Please repeat your last action.',
   },
