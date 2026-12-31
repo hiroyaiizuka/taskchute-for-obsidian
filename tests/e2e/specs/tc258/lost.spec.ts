@@ -6,8 +6,8 @@ import type { ObsidianSession } from "../../obsidian/launch"
 import { PLUGIN_ID, enableAiTasks, openTaskChute, rowState, taskRow } from "../../helpers/aiTask"
 import { reply, type FakeAgent } from "../../helpers/fakeAgent"
 import {
-  Notes, TASK, TEXTS, answerDialog, box, closeChat, copies, deliveries, dialog, everywhere, inRow, isBefore, makeTask, newChat, nothingGoesOut,
-  onDevice, openCopy, openList, pane, play, queued, reached, readable, reopen, running, say, show, stopTask, strictAgent, timers, waits,
+  Notes, TASK, TEXTS, answerDialog, box, closeChat, copies, deliveries, dialog, everywhere, inRow, isBefore, makeTask, measured, newChat, nothingGoesOut,
+  onDevice, openCopy, openList, openWaiting, pane, play, queued, reached, readable, reopen, running, say, show, stopTask, strictAgent, timers, waits,
 } from "../../helpers/tc258"
 
 // Operations 1 to 7, 10, 12, 14 and 15 of the device check, and Continue from
@@ -290,8 +290,11 @@ test("Obsidian is closed while the AI starts, and Continue sends the request onc
   expect(reached(agent, second)).toEqual([])
   await isKept(page, second)
   expect(await timers(obsidian.vaultDir), "the timer").toEqual(before)
-  await expect(queued(pane(page)).filter({ hasText: "(second)" })).toBeVisible()
-  await notes.at(page, "Continue was pressed", { timers: await timers(obsidian.vaultDir) })
+  const found = await everywhere(page, second)
+  await notes.at(page, "Continue was pressed", { timers: await timers(obsidian.vaultDir), found })
+  expect(found, "where it is read in full").not.toEqual([])
+  expect(found.filter(({ how }) => how !== "waits: Not sent"), "said otherwise").toEqual([])
+  expect(reached(agent, second)).toEqual([])
   notes.end({ [REQUEST]: 1, [second]: 0 })
 })
 
@@ -311,6 +314,22 @@ test("Obsidian is closed in the middle of a reply, the task is started anew, and
   await expect.poll(() => rowState(taskRow(page, TASK)), { timeout: 20_000 }).toBe("running")
   await nothingGoesOut(page, agent, 1)
   await stopTask(page)
+  // A message still waits in the chat before: the task is not started over it, and that chat is shown.
+  await play(page)
+  await expect(page.locator(".notice", { hasText: "was not sent yet" })).toBeVisible({ timeout: 20_000 })
+  await page.waitForTimeout(3_000)
+  expect(reached(agent, REQUEST)).toHaveLength(1)
+  const found = await everywhere(page, second)
+  await notes.at(page, "it waits, so the task was not started", { found })
+  expect(found, "where it is read in full").not.toEqual([])
+  const tabs = pane(page).locator(".ai-chat__open-tab", { hasText: "Write the page" })
+  await tabs.first().locator(".ai-chat__open-tab-button").click()
+  await page.waitForTimeout(1_000)
+  await closeChat(page, pane(page), false)
+  await dialog(page).waitFor({ timeout: 3_000 }).catch(() => undefined)
+  if (await dialog(page).isVisible()) await answerDialog(page, "Stop and close")
+  await page.waitForTimeout(1_500)
+  await notes.at(page, "that chat was closed")
   await play(page)
   await expect.poll(() => reached(agent, REQUEST).length, { timeout: 30_000 }).toBe(2)
   await page.waitForTimeout(3_000)
@@ -318,13 +337,41 @@ test("Obsidian is closed in the middle of a reply, the task is started anew, and
   expect(all, "once for each start").toHaveLength(2)
   expect(all[1]).not.toBe(own)
   expect(reached(agent, second)).toEqual([])
-  await openCopy(page)
+  await openWaiting(page, second)
   await expect.poll(async () => (await waits(pane(page))).filter((row) => row.includes(second))).toEqual([`Not sent: ${second}`])
   await notes.at(page, "the task was started anew, and the copy opened")
   notes.end({ [REQUEST]: 2, [second]: 0 })
 })
 
-test("Continue on the screen of a copy goes on with the reply, and what waits stays, with one and the same timer", async ({ obsidian, home }, testInfo) => {
+test("Continue on the screen of a copy goes on with the chat, and what waits stays", async ({ obsidian, home }, testInfo) => {
+  test.skip(isBefore, "The version before has no such screen.")
+  test.setTimeout(240_000)
+  const agent = strictAgent(home!, { turns: [[reply("Working on it."), "until-stopped"], [reply("Noted.")]] })
+  const notes = new Notes("24-continue-closed", agent, testInfo, [second])
+  await startWorking(obsidian, agent)
+  const [own] = reached(agent, REQUEST)
+  await say(pane(obsidian.page), second)
+  await expect(queued(pane(obsidian.page))).toHaveCount(1)
+  await closeChat(obsidian.page)
+  await obsidian.page.waitForTimeout(1_500)
+
+  const page = await reopen(obsidian, agent)
+  await nothingGoesOut(page, agent, 1)
+  await openCopy(page)
+  await expect.poll(() => waits(pane(page))).toEqual([`Not sent: ${second}`])
+  await notes.at(page, "the row of the copy was opened")
+  await pane(page).getByRole("button", { name: "Continue", exact: true }).click()
+  await expect.poll(() => deliveries(agent).length, { timeout: 30_000 }).toBe(2)
+  await page.waitForTimeout(4_000)
+  expect(deliveries(agent).slice(1)).toEqual([{ session: own, text: "Continue" }])
+  await expect(measured(page)).toHaveCount(1)
+  await openWaiting(page, second)
+  await expect.poll(async () => (await waits(pane(page))).filter((row) => row.includes(second))).toEqual([`Not sent: ${second}`])
+  await notes.at(page, "Continue was pressed")
+  notes.end({ [REQUEST]: 1, [second]: 0 })
+})
+
+test("Continue in the chat that was cut off goes on with the reply, and what waits stays, with one and the same timer", async ({ obsidian, home }, testInfo) => {
   test.skip(isBefore, "The version before has no such screen.")
   test.setTimeout(240_000)
   const agent = strictAgent(home!, { turns: [[reply("Working on it."), "until-stopped"], [reply("Noted.")]] })
@@ -338,9 +385,9 @@ test("Continue on the screen of a copy goes on with the reply, and what waits st
 
   const page = await reopen(obsidian, agent)
   await nothingGoesOut(page, agent, 1)
-  await openCopy(page)
+  await openWaiting(page, second)
   await expect.poll(() => waits(pane(page))).toEqual([`Not sent: ${second}`])
-  await notes.at(page, "the row of the copy was opened", { timers: await timers(obsidian.vaultDir) })
+  await notes.at(page, "the chat was opened", { timers: await timers(obsidian.vaultDir) })
   await pane(page).getByRole("button", { name: "Continue", exact: true }).click()
   await expect.poll(() => deliveries(agent).length, { timeout: 30_000 }).toBe(2)
   await page.waitForTimeout(4_000)
@@ -349,7 +396,7 @@ test("Continue on the screen of a copy goes on with the reply, and what waits st
   await isKept(page, second)
   expect(await timers(obsidian.vaultDir), "the timer").toEqual(before)
   expect(await rowState(taskRow(page, TASK))).toBe("running")
-  await openCopy(page)
+  await openWaiting(page, second)
   await expect.poll(async () => (await waits(pane(page))).filter((row) => row.includes(second))).toEqual([`Not sent: ${second}`])
   await notes.at(page, "Continue was pressed", { timers: await timers(obsidian.vaultDir) })
   notes.end({ [REQUEST]: 1, [second]: 0 })

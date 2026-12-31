@@ -9,12 +9,12 @@ permissions:
   contents: read
 
 env:
-  # The pane on the right with the fixes of both reviews and what is saved before Obsidian ends, with release/3.2.0 (a3888406).
-  PRODUCT_SHA: b8e70e9698ad91cf7447dec356ce4c459bc58403
+  # The pane on the right with the fixes of both reviews and what is saved before Obsidian ends, with release/3.2.0 (cb923dde).
+  PRODUCT_SHA: 515e2243d9a38ad1b7953dee2a42274ce39b5c0b
   # The development version, before the change.
   DEV_SHA: c07cf2f67eb6898f85c85b2d27870525ed412532
   # release/3.2.0 as it is now, without the change.
-  RELEASE_SHA: a3888406722810122e0ed4a62eff099013b115ae
+  RELEASE_SHA: cb923dde463339ce5b8652c66ebf762e33f54020
   # The version whose copies have the earlier form.
   OLD_SHA: dd7dc0e24045ce3e16d03dba80a045877c3e6ac1
 

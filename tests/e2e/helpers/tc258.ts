@@ -96,7 +96,7 @@ export const reached = (agent: FakeAgent, text: string): string[] =>
 export const pane = (page: Page): Locator => page.locator(".mod-right-split .ai-chat").first()
 export const box = (chat: Locator): Locator => chat.locator("textarea.ai-chat__input:not([readonly])")
 export const queued = (chat: Locator): Locator => chat.locator(".ai-chat__queued")
-const TITLES = /^(Delivery unconfirmed|Not sent|Draft)$/
+const TITLES = /^(Delivery unconfirmed|Not sent|Draft)( · .+)?$/
 /** The rows that lead to what is kept on this device. */
 export const copies = (chat: Locator): Locator =>
   chat.locator(".ai-chat__list .ai-chat__row[data-run]").filter({ has: chat.page().locator(".nav-file-title-content", { hasText: TITLES }) })
@@ -123,6 +123,11 @@ export async function openCopy(page: Page, chat = pane(page), at = 0): Promise<v
   await expect(copies(chat).nth(at)).toBeVisible({ timeout: 20_000 })
   await copies(chat).nth(at).locator(".ai-chat__row-self").click()
   await expect(queued(chat).first()).toBeVisible({ timeout: 20_000 })
+}
+
+/** Opens the chat or the copy where `text` waits: in a chat that Obsidian was closed on it is behind the row of that chat. */
+export async function openWaiting(page: Page, text: string): Promise<void> {
+  expect(await show(page, text), "where it can be sent").toMatch(/^waits: /)
 }
 
 /** What waits, with its label, word for word. */
@@ -184,6 +189,9 @@ export async function stopTask(page: Page, file = TASK): Promise<void> {
   await play(page, file)
   await expect.poll(() => rowState(taskRow(page, file))).toBe("done")
 }
+
+/** The rows of the task that are measured now: a chat that goes on after its row was done has a row of its own. */
+export const measured = (page: Page, file = TASK): Locator => page.locator(`.taskchute-view-root .task-item[data-task-path="${file}"] .play-stop-button.stop`)
 
 /** What the vault says of the timers that run. */
 export async function timers(vaultDir: string): Promise<[string, string][]> {
@@ -316,11 +324,13 @@ export class Notes {
     this.step += 1
     const device: Record<string, string[]> = {}
     for (const text of this.texts) device[text.split("\n")[0]] = await onDevice(page, text)
-    this.put({ step: this.step, what, deliveries: deliveries(this.agent), device, waits: await waits(pane(page)).catch(() => []), ...more })
+    const notices = await page.locator(".notice").allTextContents()
+    this.put({ step: this.step, what, deliveries: deliveries(this.agent), device, waits: await waits(pane(page)).catch(() => []), notices, ...more })
     const dir = process.env.TC258_SHOTS ?? this.testInfo.outputPath("shots")
     fs.mkdirSync(dir, { recursive: true })
     const name = `${this.op}-${isBefore ? "before-" : ""}${String(this.step).padStart(2, "0")}.png`
     await page.screenshot({ path: path.join(dir, name) })
+    expect(notices.join("\n"), "a chat that is there").not.toContain("Could not verify this conversation")
   }
 
   /** `expected`: how many times each text reached the AI. It is counted again, from this list, after the run. */
