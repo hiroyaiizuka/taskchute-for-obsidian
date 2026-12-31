@@ -7,7 +7,7 @@ import { PLUGIN_ID, enableAiTasks, openTaskChute, rowState, taskRow } from "../.
 import { reply, type FakeAgent } from "../../helpers/fakeAgent"
 import {
   Notes, TASK, TEXTS, answerDialog, box, closeChat, copies, deliveries, dialog, everywhere, inRow, isBefore, makeTask, measured, newChat, nothingGoesOut,
-  onDevice, openCopy, openList, openWaiting, pane, play, queued, reached, readable, reopen, running, say, show, stopTask, strictAgent, timers, waits,
+  onDevice, openCopy, openList, openWaiting, pane, play, queued, reached, readable, reopen, running, say, show, stopTask, strictAgent, survey, timers, waits,
 } from "../../helpers/tc258"
 
 // Operations 1 to 7, 10, 12, 14 and 15 of the device check, and Continue from
@@ -291,7 +291,7 @@ test("Obsidian is closed while the AI starts, and Continue sends the request onc
   await isKept(page, second)
   expect(await timers(obsidian.vaultDir), "the timer").toEqual(before)
   const found = await everywhere(page, second)
-  await notes.at(page, "Continue was pressed", { timers: await timers(obsidian.vaultDir), found })
+  await notes.at(page, "Continue was pressed", { timers: await timers(obsidian.vaultDir), found, ...(found.length ? {} : { seen: await survey(page) }) })
   expect(found, "where it is read in full").not.toEqual([])
   expect(found.filter(({ how }) => how !== "waits: Not sent"), "said otherwise").toEqual([])
   expect(reached(agent, second)).toEqual([])

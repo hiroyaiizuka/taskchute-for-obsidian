@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [trace-a, trace-b, trace-c, trace-d, compare]
+        kind: [lost-with-id, lost-without-id]
     steps:
       - uses: actions/checkout@v7
         with:

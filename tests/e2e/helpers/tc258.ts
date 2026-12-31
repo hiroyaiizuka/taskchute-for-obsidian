@@ -279,6 +279,42 @@ export async function everywhere(page: Page, text: string): Promise<Found[]> {
   return [...found, ...(await readable(page, text))]
 }
 
+/** What is on the device and behind every tab and row, 1.5 and 5 seconds after it was opened: for a text that is on no screen. */
+export async function survey(page: Page): Promise<object[]> {
+  const chat = pane(page)
+  const seen: object[] = [await page.evaluate(() => Object.fromEntries(Object.keys(localStorage)
+    .filter((key) => /ai-chat-(drafts|threads|recovery)|right-chat-tabs|ai-run-session/.test(key)).map((key) => [key, localStorage.getItem(key)])))]
+  const screen = () => chat.evaluate((el) => {
+    const texts = (selector: string) => Array.from(el.querySelectorAll(selector)).map((each) => each.textContent)
+    return {
+      tabs: Array.from(el.querySelectorAll(".ai-chat__open-tab")).map((tab) => [tab.textContent, tab.className]),
+      waits: texts(".ai-chat__queued"), said: texts(".ai-chat__user-text"), card: texts(".ai-chat__card"),
+      boxes: Array.from(el.querySelectorAll("textarea")).map((box) => [box.value, box.readOnly, box.offsetParent !== null]),
+    }
+  })
+  const both = async (what: string) => {
+    await page.waitForTimeout(1_500)
+    seen.push({ what, after: 1.5, ...(await screen()) })
+    await page.waitForTimeout(3_500)
+    seen.push({ what, after: 5, ...(await screen()) })
+  }
+  await both("as it was")
+  const tabs = chat.locator(".ai-chat__open-tab-button")
+  for (let at = 0; at < (await tabs.count()); at += 1) {
+    await tabs.nth(at).click()
+    await both(`tab ${at}`)
+  }
+  const rows = chat.locator(".ai-chat__list .ai-chat__row:visible")
+  await openList(page, chat)
+  seen.push({ rows: await rows.evaluateAll((all) => all.map((row) => [row.textContent, { ...(row as HTMLElement).dataset }])) })
+  for (let at = 0; at < (await rows.count()); at += 1) {
+    await openList(page, chat)
+    await rows.nth(at).locator(".ai-chat__row-self").click()
+    await both(`row ${at}`)
+  }
+  return seen
+}
+
 /** Shows `text` where a person can send it, in a box or among what waits, and says which. */
 export async function show(page: Page, text: string): Promise<string> {
   const chat = pane(page)
@@ -301,6 +337,8 @@ export async function show(page: Page, text: string): Promise<string> {
     const how = await sendable()
     if (how) return how
   }
+  const file = process.env.TC258_OBSERVATIONS
+  if (file) fs.appendFileSync(file, `${JSON.stringify({ step: "nothing can send it", text, seen: await survey(page) })}\n`)
   throw new Error(`Nothing can send ${text}`)
 }
 
