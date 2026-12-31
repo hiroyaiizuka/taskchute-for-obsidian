@@ -151,12 +151,12 @@ export default class TaskMutationService {
       if (!dayState.duplicatedInstances.some((dup) => dup.instanceId === newInstance.instanceId)) {
         dayState.duplicatedInstances.push({
           instanceId: newInstance.instanceId,
-          originalPath: sourceDuplicateEntry?.originalPath ?? inst.task.path,
+          originalPath: task.path,
           slotKey: newInstance.slotKey,
           originalSlotKey,
           timestamp: createdMillis,
           createdMillis,
-          originalTaskId: sourceDuplicateEntry?.originalTaskId ?? inst.task.taskId,
+          originalTaskId: task.taskId,
           ...(resolvedOptions.scheduledTime !== undefined ? { scheduledTime: resolvedOptions.scheduledTime } : {}),
           ...(resolvedOptions.reminderTime !== undefined ? { reminderTime: resolvedOptions.reminderTime } : {}),
         })
