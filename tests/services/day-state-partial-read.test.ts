@@ -982,6 +982,14 @@ describe('confirmed month during overlapping saves', () => {
         recipeProgress: { step: { checkedStepIds: ['a'] } },
         orders: { later: 1 },
       })
+      second.duplicatedInstances = second.duplicatedInstances.filter(item => item.instanceId !== 'B')
+      const removing = otherView.persist(key)
+      await letAllGo(calls, 'the earliest call first')
+      await removing
+      expect(savedDays(store)[key]).toMatchObject({
+        duplicatedInstances: [{ instanceId: 'A' }],
+        recipeProgress: { step: { checkedStepIds: ['a'] } },
+      })
     }
   })
 
