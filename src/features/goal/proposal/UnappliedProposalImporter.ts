@@ -120,6 +120,10 @@ export class UnappliedProposalImporter {
     }
     const { recordText, written } = await this.readRecord()
     this.guard()
+    if (items.some(item => item.kind === 'task' && !written.has(item.key))) {
+      await this.plugin.pathManager?.requireGroupFolderPath?.('task')
+      this.guard()
+    }
     const status = await this.inspectNotes(proposal, items, written)
     const writtenRulesForDisplay = proposal.update?.instructions && !status.rules
       ? await this.store.readProposalTarget(status.target).catch(() => undefined)
