@@ -215,6 +215,44 @@ describe("A running task's comment that is refused because the log folder change
     })
   })
 
+  test('an earlier save does not confirm a post held for the next reload', async () => {
+    await startSave()
+    store().beginWriteBarrier()
+    add('mine')
+    await pass(SETTLE_MS)
+    const before = note()
+    const { modify } = vault.app.vault
+    vault.app.vault.modify = async () => { throw new Error('disk full') }
+    await store().endWriteBarrier().catch(() => undefined)
+    vault.app.vault.modify = modify
+    await pass(SETTLE_MS)
+    expect({ before, after: note(), disk: comments(HERE), kept: kept() }).toEqual({
+      before: NOTE, after: NOTE, disk: ['original'], kept: ['mine'],
+    })
+  })
+
+  test('a saved post stays out of the input when a failed hide is discarded on a folder change', async () => {
+    const { modify } = vault.app.vault
+    vault.app.vault.modify = async () => { throw new Error('locked') }
+    store().beginWriteBarrier()
+    store().setHidden([{ path: 'b.md', instanceId: null }], TODAY)
+    await store().endWriteBarrier().catch(() => undefined)
+    vault.app.vault.modify = modify
+    add('mine')
+    await pass(SETTLE_MS)
+    move()
+    store().clear()
+    await store().ensure(TODAY)
+    store().beginWriteBarrier()
+    await store().endWriteBarrier()
+    await pass(SETTLE_MS)
+    if (input()?.value) add(input()!.value)
+    await pass(SETTLE_MS)
+    expect([comments(HERE), comments(THERE), kept(), note()]).toEqual([
+      ['original', 'mine'], [], [], NOTE + '        - 13:00 mine\n',
+    ])
+  })
+
   describe('that is not refused is in the project note once', () => {
     const line = '        - 13:00 mine\n'
 
@@ -243,7 +281,7 @@ describe("A running task's comment that is refused because the log folder change
       expect([comments(HERE), comments(THERE), note()]).toEqual([['original', 'mine'], [], NOTE + line])
     })
 
-    test('when it could not be written after the list was read', async () => {
+    test('a failed write after reading the list puts the text back and leaves the note alone', async () => {
       const quiet = (['error', 'warn'] as const).map((name) => jest.spyOn(console, name).mockImplementation(() => undefined))
       vault.app.vault.modify = async () => { throw new Error('disk full') }
       store().beginWriteBarrier()
@@ -251,7 +289,7 @@ describe("A running task's comment that is refused because the log folder change
       await pass(1)
       await store().endWriteBarrier().catch(() => undefined)
       await pass(SETTLE_MS)
-      expect(note()).toBe(NOTE + line)
+      expect([note(), comments(HERE), kept()]).toEqual([NOTE, ['original'], ['mine']])
       quiet.forEach((spy) => spy.mockRestore())
     })
 
