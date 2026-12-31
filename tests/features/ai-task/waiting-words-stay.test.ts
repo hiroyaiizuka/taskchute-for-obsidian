@@ -2572,6 +2572,27 @@ describe('something happens while it is looked up whether the chat of a copy is 
   }
   const resume = async () => { await press(button('Resume conversation'), 'Resume conversation'); await w.pass(2000) }
 
+  test.each(['Elsewhere.md', 'Elsewhere'])('281 follow-up: renaming unrelated %s keeps the selected chat sendable', async from => {
+    await openIt('a new chat of a task')
+    await resume()
+    const id = number()
+    const row = inQueue('second')
+    expect(row).toBeDefined()
+    const send = button('Send now', row)
+    expect(send?.closest('.is-hidden,[hidden],[inert],[aria-hidden="true"]')).toBeNull()
+    rename(from, 'Other')
+    expect(w.pane!.el.contains(send!)).toBe(true)
+    await press(send, 'Send now')
+    await w.pass(2000)
+    await answer()
+    await over()
+    expect(reached('second')).toEqual([id])
+    expect(reached('third')).toEqual([])
+    await openCopy(keyOf(copies()[0]))
+    expect(inQueue('second')).toBeUndefined()
+    expect(inQueue('third')?.closest('.is-hidden,[hidden],[inert],[aria-hidden="true"]')).toBeNull()
+  })
+
   test.each(each(['a new chat', 'a new chat of a task'] as const, [0, 1, 2]))('%s: the screen is drawn in look-up %s of what is sent now, and it goes out once', async (chat, nth) => {
     await openIt(chat)
     await resume()

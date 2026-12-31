@@ -1008,9 +1008,12 @@ export class AiTaskManager {
    * listener has run.
    */
   private followRename(from: string, to: string): void {
-    for (const active of this.selected.values()) active.revoke()
     const moved = (path: string) =>
       path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path
+    for (const active of this.selected.values()) {
+      const { taskPath, project } = active.owner
+      if ([taskPath, project].some(path => path && moved(path) !== path)) active.revoke()
+    }
     for (const owners of [this.pendingStarts, this.preparedStartReservations] as Map<string, TaskRunOwner>[]) {
       for (const [path, owner] of [...owners]) {
         owners.delete(path)
@@ -2000,7 +2003,7 @@ export class AiTaskManager {
   private readonly registeredScreens = new WeakSet<object>()
   private readonly shownBy = new WeakMap<object, object>()
   private readonly selected = new Map<string, {
-    tab: object; grant: object; generation: object; record: AiRunRecord
+    tab: object; grant: object; generation: object; record: AiRunRecord; owner: Owner
     valid(): boolean; revoke(): void; showing(): boolean
   }>()
   private screenNumber = 0
@@ -2088,7 +2091,7 @@ export class AiTaskManager {
           tab.origin === thread && tab.runId === record.id && tab.host === host && tab.sessionId === sessionId &&
           (current() === obj || (right() && pane.chatTab === obj && pane.paneTabs?.includes(obj) === true))
       }
-      this.selected.set(key, { tab: obj, record, grant, generation, valid, revoke, showing })
+      this.selected.set(key, { tab: obj, record, owner, grant, generation, valid, revoke, showing })
       return grant
     }
     // The view attests to creation and membership. A later tab with the
