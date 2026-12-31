@@ -2,6 +2,7 @@ import { chatScreenChanged, type ChatScope } from '@/features/ai-task/chat/chatS
 import { isAiTaskLicensed } from '@/features/ai-task/availability'
 import { ItemView, Menu, Notice, TFile, setIcon, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
 import { t } from '@/i18n'
+import { peekLogFolder } from '@/services/folderNames'
 import { VIEW_TYPE_PROJECT, type DayComment, type TaskChutePluginLike, type TaskInstance } from '@/types'
 import { viewIconId } from '@/ui/viewIcons'
 import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
@@ -227,9 +228,9 @@ export class ProjectView extends ItemView {
     }))
     this.register(this.plugin.sharedChats?.onChange(schedule) ?? (() => undefined))
     // Timers and runs are in files of their own, which change no note.
-    const records = `${this.plugin.pathManager.getLogDataPath()}/`
     const recorded = (file: { path: string }) => {
-      if (file.path.startsWith(records) && file.path.endsWith('.json')) schedule()
+      const logFolder = peekLogFolder(this.plugin.pathManager)
+      if (logFolder && file.path.startsWith(`${logFolder}/`) && file.path.endsWith('.json')) schedule()
     }
     this.registerEvent(this.app.vault.on('modify', recorded))
     this.registerEvent(this.app.vault.on('create', recorded))

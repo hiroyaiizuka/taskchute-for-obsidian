@@ -28,6 +28,7 @@ function vault(
       cleanup.push(() => target.removeEventListener(type, listener, capture))
     },
     saveSettings: async () => { saved.push({ ...settings }) },
+    pathManager: { getProjectFolderPath: () => folder },
     app: {
       vault: {
         adapter: { list },
@@ -40,7 +41,7 @@ function vault(
       },
     },
   } as unknown as Parameters<typeof createProjectCommentsInitializer>[0]
-  const initialize = createProjectCommentsInitializer(plugin, () => folder)
+  const initialize = createProjectCommentsInitializer(plugin)
   return { plugin, cachedRead, list, saved, start: () => initialize(() => true) }
 }
 

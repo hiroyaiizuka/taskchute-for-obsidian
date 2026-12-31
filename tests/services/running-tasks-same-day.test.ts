@@ -1,4 +1,4 @@
-import { Notice } from 'obsidian'
+import { Notice, type WorkspaceLeaf } from 'obsidian'
 import { InvalidRunningTasksDataError, RunningTasksService, timerSelector, type RunningTaskRecord } from '@/features/core/services/RunningTasksService'
 import { ExecutionService } from '@/features/core/services/ExecutionService'
 import { TaskExecutionService, calculateCrossDayDuration, type TaskExecutionHost } from '@/features/core/services/TaskExecutionService'
@@ -68,9 +68,9 @@ function vault() {
       saveRunningTasksState: TaskChuteView.prototype.saveRunningTasksState,
       removeRunningTaskRecord: TaskChuteView.prototype.removeRunningTaskRecord,
       executionLogService: {
-        async saveTaskLog(inst, duration) {
+        async saveTaskLog(...args) {
           stages.push(disk())
-          await log.saveTaskLog(inst, duration)
+          await log.saveTaskLog(...args)
           stages.push(disk())
         },
       },
@@ -80,7 +80,7 @@ function vault() {
     const change = (previous: TaskInstance, next?: TaskInstance) =>
       TaskChuteView.prototype.saveRunningTasksState.call(host, next, previous)
     return {
-      change, runningTasksService, active, stages, row, save: () => host.saveRunningTasksState(),
+      change, runningTasksService, active, stages, row, host, execution, save: () => host.saveRunningTasksState(),
       start(id: string, minute: number) {
         jest.setSystemTime(at(minute))
         return execution.startInstance(row(id))
@@ -97,7 +97,7 @@ function vault() {
     seedVaultFile(store, abstractStore, file, '---\ntaskId: ' + taskId + '\n---\n')
     Object.assign(plugin.app, { metadataCache: { getFileCache: () => null } })
   }
-  return { open, records, disk, logs, writes, adapter, monthly, seedNote, deltaStore }
+  return { plugin, open, records, disk, logs, writes, adapter, monthly, seedNote, deltaStore }
 }
 
 test.each(['refresh before start', 'stale start', 'refresh before stop', 'stale stop'])('keeps B through every write and both reopens (%s)', async order => {
@@ -647,3 +647,202 @@ test('an idle delete refuses a live timer on its own board and ignores another d
   await expect(view.runningTasksService.deleteByInstanceOrPathStrict(selector)).rejects.toThrow()
   expect(records()).toEqual([changed, other])
 })
+
+test.each(['dispose', 'read after removal', 'unreadable before removal', 'edited start'])(
+  'stopping a restored timer in the chosen log folder (%s)', async mode => {
+    const { plugin, adapter, open, disk, logs, monthly, seedNote } = vault()
+    let disposed = false
+    Object.assign(plugin.pathManager, {
+      peekGroupFolderPath: () => 'LOGS',
+      canVerify: () => !disposed,
+      requireGroupFolderPath: async () => {
+        if (disposed) throw new Error('Disposed')
+        return 'LOGS'
+      },
+    })
+    seedNote('Tasks/A.md', 'tc-task-A')
+    const first = await open('Tasks/A.md')
+    await first.start('A', 1)
+    await first.start('B', 2)
+    const view = await open('Tasks/A.md')
+    const month = 'LOGS/2026-12-tasks.json'
+    await adapter.write(month, JSON.stringify({ taskExecutions: {}, dailySummary: {} }))
+    if (mode === 'edited start') {
+      const row = view.row('A')
+      await view.runningTasksService.updateTimer(row, day, { startTime: at(3).toISOString(), slotKey: row.slotKey })
+      row.startTime = at(3)
+    }
+    const { read, write } = adapter
+    let removed = false
+    let faults = 0
+    adapter.write = async (file, body) => {
+      await write(file, body)
+      if (file === path) {
+        removed = true
+        disposed = mode === 'dispose'
+      }
+    }
+    adapter.read = async file => {
+      if (file === month && (mode === 'unreadable before removal' || (removed && mode === 'read after removal'))) {
+        faults++
+        throw new Error('Cannot read monthly log')
+      }
+      return read(file)
+    }
+    const stopped = await view.stop('A')
+    disposed = false
+    adapter.read = read
+    if (mode === 'unreadable before removal') {
+      expect(faults).toBeGreaterThan(0)
+      expect(stopped).toBe(false)
+      expect(disk()).toEqual([timer('A', 1), timer('B', 2)])
+      expect(logs()).toEqual([])
+      return
+    }
+    expect(faults).toBe(0)
+    expect(stopped).toBe(true)
+    expect(disk()).toEqual([timer('B', 2)])
+    expect(logs()).toHaveLength(1)
+    await new ExecutionLogService(plugin).ensureReconciled()
+    expect(await monthly()).toEqual([expect.objectContaining({ instanceId: 'A', stopTime: '09:05:00' })])
+  },
+)
+
+test.each(['added ID', 'reused path', 'ambiguous', 'replaced', 'stale'])(
+  'only the restored row can finish a timer without a matching note (%s)', async mode => {
+    const { plugin, adapter, open, records, logs, seedNote, monthly } = vault()
+    Object.assign(plugin.pathManager, {
+      peekGroupFolderPath: () => 'LOGS',
+      requireGroupFolderPath: async () => 'LOGS',
+    })
+    const file = 'Tasks/A.md'
+    seedNote(file, 'tc-task-A')
+    const saved: RunningTaskRecord = { ...legacy, taskPath: file, taskTitle: 'Original' }
+    if (mode === 'reused path') Object.assign(saved, { taskId: 'tc-old', instanceId: 'A' })
+    const others: RunningTaskRecord[] = [yesterday, { ...saved, instanceId: 'sibling', startTime: at(2).toISOString() }]
+    if (mode === 'ambiguous') others.push(saved)
+    await adapter.write(path, JSON.stringify([saved, ...others]))
+    const { host, execution, row } = await open(file)
+    const selected = row('A')
+    const view = Object.assign(Object.create(TaskChuteView.prototype) as object, host, {
+      taskExecutionService: execution,
+      invalidateAiStartAttempt: jest.fn(),
+      captureAiStop: () => jest.fn(),
+      aiTaskLinkSync: { afterStopped: jest.fn() },
+      aiTaskObsidianLinkCoordinator: { handleSourceStopped: jest.fn() },
+    }) as unknown as TaskChuteView
+    jest.setSystemTime(at(5))
+    // A request for the note is not a click on this timer.
+    await view.stopTaskTimersForRequest(file, undefined, undefined)
+    expect(records()).toEqual([saved, ...others])
+    if (mode === 'stale') host.taskInstances.splice(host.taskInstances.indexOf(selected), 1)
+    if (mode === 'replaced') await adapter.write(path, JSON.stringify([{ ...saved, taskId: 'tc-task-A' }, ...others]))
+    const before = records()
+    await view['createTaskListRendererHost']().stopInstance(selected)
+    if (mode !== 'added ID' && mode !== 'reused path') {
+      expect(records()).toEqual(before)
+      expect(logs()).toEqual([])
+      return
+    }
+    expect(selected.task.file).toBeNull()
+    expect(records()).toEqual(others)
+    expect(logs()).toHaveLength(1)
+    expect(logs()[0].taskId).toBe(saved.taskId)
+    expect(logs()[0].taskTitle).toBe('Original')
+    expect(host.saveTaskOrders).not.toHaveBeenCalled()
+    await new ExecutionLogService(plugin).ensureReconciled()
+    expect(await monthly()).toEqual([expect.objectContaining({ instanceId: 'A', startTime: '09:01:00', stopTime: '09:05:00' })])
+  },
+)
+
+test.each(['copy while running', 'time again'])(
+  'a copy of a restored timer stops independently (%s)', async mode => {
+    const { plugin, adapter, open, records, logs, seedNote, monthly } = vault()
+    Object.assign(plugin.pathManager, {
+      peekGroupFolderPath: () => 'LOGS',
+      requireGroupFolderPath: async () => 'LOGS',
+    })
+    seedNote(renamed, 'tc-new')
+    const taskId = mode === 'time again' ? 'tc-old' : undefined
+    const original = { ...legacy, taskPath: renamed, instanceId: 'A', taskId }
+    await adapter.write(path, JSON.stringify([original, yesterday]))
+    const { host, row, execution, start } = await open(renamed)
+    const view = new TaskChuteView({ containerEl: document.createElement('div') } as unknown as WorkspaceLeaf, plugin)
+    Object.assign(view, host, {
+      taskExecutionService: execution, currentDate: at(0), generateInstanceId: () => 'copy',
+      getCurrentDayState: () => ({ duplicatedInstances: [] }),
+      ensureDayStateForCurrentDate: jest.fn(), persistDayState: jest.fn(),
+    })
+    const button = view['createTaskListRendererHost']()
+    jest.setSystemTime(at(3))
+    if (mode === 'time again') await button.stopInstance(row('A'))
+    const remaining = mode === 'time again' ? [yesterday] : [original, yesterday]
+    expect(records()).toEqual(remaining)
+    await view['duplicateInstance'](row('A'), true)
+    expect(await start('copy', 4)).toBe(true)
+    expect(records()).toContainEqual(expect.objectContaining({ instanceId: 'copy', startTime: at(4).toISOString() }))
+    jest.setSystemTime(at(6))
+    await button.stopInstance(row('copy'))
+    expect(records()).toEqual(remaining)
+    const saved = logs().filter(entry => entry.instanceId === 'copy')
+    expect(saved).toHaveLength(1)
+    expect(saved[0].taskTitle).toBe('A')
+    expect(saved[0].taskId).toBe(taskId)
+    await new ExecutionLogService(plugin).ensureReconciled()
+    expect((await monthly()).map(entry => entry.instanceId).sort()).toEqual(mode === 'time again' ? ['A', 'copy'] : ['copy'])
+  },
+)
+
+test.each(['added ID', 'reused path', 'reset', 'resumed', 'other edit', 'same time restart'])(
+  'only a confirmed edit on the restored timer changes the start it can stop (%s)', async mode => {
+    const { plugin, adapter, open, records, monthly, seedNote } = vault()
+    Object.assign(plugin.pathManager, {
+      peekGroupFolderPath: () => 'LOGS',
+      requireGroupFolderPath: async () => 'LOGS',
+    })
+    seedNote(renamed, 'tc-new')
+    const saved = { ...legacy, taskPath: renamed, instanceId: 'A', taskId: mode === 'reused path' ? 'tc-old' : undefined }
+    await adapter.write(path, JSON.stringify([saved, yesterday]))
+    const { host, row, execution } = await open(renamed)
+    const view = new TaskChuteView({ containerEl: document.createElement('div') } as unknown as WorkspaceLeaf, plugin)
+    Object.assign(view, host, { taskExecutionService: execution, currentDate: at(0) })
+    const selected = row('A')
+    const stop = () => view['createTaskListRendererHost']().stopInstance(selected)
+    const times = view.taskTimeController
+    jest.setSystemTime(at(5))
+    if (mode === 'reset') {
+      expect(await times.resetTaskToIdle(selected)).toBe(true)
+      await times.restoreTimer(selected, at(2))
+    }
+    if (mode === 'resumed') {
+      await stop()
+      await new ExecutionLogService(plugin).ensureReconciled()
+      jest.setSystemTime(at(6))
+      await times.resumeDone(selected)
+      await new ExecutionLogService(plugin).ensureReconciled()
+    }
+    await times['updateRunningInstanceStartTime'](selected, '09:03')
+    expect(records()).toContainEqual(expect.objectContaining({ instanceId: 'A', startTime: at(3).toISOString() }))
+    if (mode === 'same time restart' || mode === 'other edit') {
+      const peer = await open(renamed)
+      const active = peer.row('A')
+      if (mode === 'same time restart') {
+        expect(await peer.runningTasksService.deleteByInstanceOrPathStrict(timerSelector(active, day))).toBe(1)
+        await peer.runningTasksService.save([active], day, 'start')
+      } else {
+        await peer.runningTasksService.updateTimer(active, day, { startTime: at(4).toISOString(), slotKey: active.slotKey })
+      }
+      const before = records()
+      await stop()
+      expect(records()).toEqual(before)
+      expect(await monthly()).toEqual([])
+      return
+    }
+    jest.setSystemTime(at(7))
+    await stop()
+    expect(records()).toEqual([yesterday])
+    await new ExecutionLogService(plugin).ensureReconciled()
+    expect(await monthly()).toEqual([expect.objectContaining({ instanceId: 'A', startTime: '09:03:00', stopTime: '09:07:00' })])
+    expect(host.saveTaskOrders).not.toHaveBeenCalled()
+  },
+)

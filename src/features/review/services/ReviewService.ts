@@ -1,5 +1,6 @@
 import { TFile, WorkspaceLeaf, Notice } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
+import { isAmbiguousFolderError } from '@/services/folderNames'
 import { t } from '@/i18n'
 import { showLeaf } from '@/utils/showLeaf'
 
@@ -26,10 +27,12 @@ export class ReviewService {
   }
 
   async ensureReviewFile(dateStr: string): Promise<TFile> {
-    const reviewFolder = this.plugin.pathManager.getReviewDataPath();
+    const reviewFolder = this.plugin.pathManager.requireGroupFolderPath
+      ? await this.plugin.pathManager.requireGroupFolderPath('review')
+      : this.plugin.pathManager.getReviewDataPath();
     await this.plugin.pathManager.ensureFolderExists(reviewFolder);
 
-    const reviewPath = this.getReviewFilePath(dateStr);
+    const reviewPath = `${reviewFolder}/${this.getReviewFileName(dateStr)}`;
     const existing = this.plugin.app.vault.getAbstractFileByPath(reviewPath);
     if (existing && existing instanceof TFile) return existing;
 
@@ -68,7 +71,6 @@ export class ReviewService {
   }
 
   private async generateReviewContent(dateStr: string): Promise<string> {
-    const logDataPath = this.plugin.pathManager.getLogDataPath();
     const configured = this.plugin.settings.reviewTemplatePath?.trim();
 
     if (configured) {
@@ -76,10 +78,17 @@ export class ReviewService {
         const abstract = this.plugin.app.vault.getAbstractFileByPath(configured);
         if (isTFileLike(abstract)) {
           const template = await this.plugin.app.vault.read(abstract);
+          if (!template.includes('{{logDataPath}}')) {
+            return replaceDateTokens(template, dateStr);
+          }
+          const logDataPath = this.plugin.pathManager.requireGroupFolderPath
+            ? await this.plugin.pathManager.requireGroupFolderPath('log')
+            : this.plugin.pathManager.getLogDataPath();
           return this.applyTemplateVariables(template, dateStr, logDataPath);
         }
         this.notifyMissingTemplate(configured);
       } catch (error) {
+        if (isAmbiguousFolderError(error)) throw error;
         this.notifyTemplateReadFailed(configured, error);
       }
       return '';

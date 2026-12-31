@@ -25,7 +25,8 @@ async function matchesIndex(adapter: DataAdapter, folder: string, remaining: Set
 }
 
 /** Only a post on a project, not one on its tasks, shows prior use. */
-async function hasProjectComments(plugin: TaskChutePluginLike, folder: string | null): Promise<boolean | null> {
+async function hasProjectComments(plugin: TaskChutePluginLike): Promise<boolean | null> {
+  const folder = plugin.pathManager.getProjectFolderPath()
   // An undecided folder may contain posts. Retry on the next start.
   if (folder === null) return null
   if (/^[./\s]*$/u.test(folder)) return false
@@ -52,11 +53,11 @@ async function hasProjectComments(plugin: TaskChutePluginLike, folder: string | 
   }
 }
 
-export function createProjectCommentsInitializer(plugin: TaskChutePluginLike, getFolder: () => string | null) {
+export function createProjectCommentsInitializer(plugin: TaskChutePluginLike) {
   return async (canSave: () => boolean): Promise<boolean> => {
     const { settings } = plugin
     if (settings.projectCommentsEnabled !== undefined) return false
-    const enabled = await hasProjectComments(plugin, getFolder())
+    const enabled = await hasProjectComments(plugin)
     if (enabled === null) return false
     // The user may have changed the switch while a note was being read.
     if (!canSave() || settings.projectCommentsEnabled !== undefined) return false

@@ -342,8 +342,14 @@ test.each([
   remove(inst.task.file!)
   put(taskPath, `---\ntags: [task]\ntaskId: replacement\ntarget_date: "${day}"\nproject: "[[Atlas#2]]"\n---\n`)
   if (reload) await view.reloadTasksAndRestore()
-  const running = row()
+  // The replacement has a row of its own beside the timer.
+  const running = view.taskInstances.find(item => item.state === 'running')!
   expect(running.instanceId).toBe(inst.instanceId)
+  if (reload) {
+    expect(view.taskInstances.filter(item => item !== running)).toEqual([
+      expect.objectContaining({ state: 'idle', task: expect.objectContaining({ taskId: 'replacement', projectPath: literal }) }),
+    ])
+  }
   const results = await commentAndStop(board, running)
   expect({ id: saved.taskId, results, note: store.get(literal) }).toEqual({
     id: 'original', results: unlinkedRun(inst.instanceId), note: '# Project',

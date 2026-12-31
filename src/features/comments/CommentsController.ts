@@ -1,5 +1,6 @@
 import { Notice, type App } from 'obsidian'
 import { t, type ScopedTranslator } from '@/i18n'
+import { isAmbiguousFolderError } from '@/services/folderNames'
 import { ChangedElsewhereError, noticeChangedElsewhere } from '@/utils/changedElsewhere'
 import type { DayComment, TaskInstance } from '@/types'
 import { confirmDeleteComment } from './ui/confirmDeleteComment'
@@ -14,6 +15,12 @@ const DAY = 'day'
 /** A task's panel on a narrow view shows this many, then a button for the rest. */
 const TASK_PREVIEW = 3
 
+/** An input whose text waits while the log folder is chosen: a day's, a run's, or a comment's rewrite. */
+interface WaitingInput {
+  draftKey: string
+  comment?: DayComment
+}
+
 export type RunningCommentChange =
   | { type: 'add'; dateKey: string; comment: DayComment }
   | { type: 'update'; dateKey: string; previous: DayComment; comment: DayComment }
@@ -21,11 +28,16 @@ export type RunningCommentChange =
 
 export interface CommentStore {
   getComments(options: { instanceId?: string; dateKey?: string }): DayComment[]
+  /** Null when nothing was added: no log folder is chosen. */
   addCommentTo(dateKey: string, input: { text: string; instanceId?: string }): Promise<DayComment | null>
+  isFolderHeld?(): boolean
+  requireFolder?(): Promise<void>
   /** Rewrites a comment's text; blank text deletes it. */
   updateComment(id: string, text: string, dateKey?: string): DayComment | null
   deleteComment(id: string, dateKey?: string): DayComment | null
   restoreComment(id: string, dateKey?: string): DayComment | null
+  /** Resolves once the save of a changed comment has ended: false when it was refused. */
+  wasKept?(comment: DayComment): Promise<boolean>
 }
 
 type SaveEdit = (previous: DayComment, text: string) => Promise<DayComment | null>
@@ -55,6 +67,10 @@ export interface CommentsControllerHost {
   getCommandTargetInstanceId: () => string | null
   /** Every running human task, the one started last first (LEV-415). */
   getRunningInstanceIds: () => string[]
+  /** Resolves once the list is not being read again. */
+  settled?: () => Promise<void>
+  /** Whether the list is drawn from the notes alone: a running task looks idle until its timer is read. */
+  isBeforeTimers?: () => boolean
   /**
    * Whether the view is narrow (a phone, or a narrow pane): a running task's
    * comments then open in a panel under its row, and are added in a modal.
@@ -111,6 +127,11 @@ export class CommentsController {
   private dayToEnd = false
   /** The comment being rewritten in place, wherever its list is drawn (LEV-413). */
   private editing: CommentEdit | null = null
+  /** The log folder is being chosen: nothing is added or changed meanwhile. */
+  private choosingFolder = false
+  private folderNotice: Notice | null = null
+  /** The task whose comments stay open while the list is read again for a chosen folder. */
+  private keptOpenId: string | null = null
 
   constructor(private readonly host: CommentsControllerHost) {}
 
@@ -193,6 +214,11 @@ export class CommentsController {
         cls: 'taskchute-day-comments-window__only-today',
         text: this.host.tv('comments.onlyToday', 'Comments can be added only for today.'),
       })
+      // Written here before the date changed and not added: to read and copy.
+      const kept = this.drafts.get(this.dayDraftKey())
+      if (kept?.trim()) {
+        parts.composer.createEl('textarea', { cls: 'taskchute-comment-input', attr: { rows: '3', readonly: 'true', 'aria-label': this.dayTitle() } }).value = kept
+      }
     }
     parts.body.scrollTop = this.dayToEnd ? parts.body.scrollHeight : previousScroll
     this.dayToEnd = false
@@ -272,9 +298,8 @@ export class CommentsController {
 
   private async submitDay(text: string): Promise<void> {
     const draftKey = this.dayDraftKey()
-    if (!text.trim() || this.sending.has(draftKey)) return
+    if (!text.trim() || this.sending.has(draftKey) || this.needsFolder('add', { draftKey })) return
     // Clear the draft first: adding re-renders.
-    const previous = this.drafts.get(draftKey)
     this.drafts.delete(draftKey)
     // Kept on the day it is sent, not the day on screen: written past midnight,
     // that is the new day (LEV-346).
@@ -288,7 +313,7 @@ export class CommentsController {
       this.sending.delete(draftKey)
     }
     if (!added) {
-      if (previous !== undefined) this.drafts.set(draftKey, previous)
+      this.putBack(draftKey, text)
       return
     }
     if (dateKey !== this.host.getDateKey()) {
@@ -300,6 +325,114 @@ export class CommentsController {
     }
     this.dayToEnd = true
     this.focusAfterRender(this.composeKey(DAY), 'afterSubmit')
+  }
+
+  // --- the log folder -------------------------------------------------------------
+
+  /**
+   * With no log folder chosen, asks for one and returns true: the comment is
+   * added or changed only when the person does it again after that.
+   */
+  private needsFolder(action: 'add' | 'change', waiting?: WaitingInput): boolean {
+    if (this.choosingFolder) return true
+    this.folderNotice?.hide()
+    if (!this.host.store.isFolderHeld?.()) return false
+    void this.chooseFolder(action, waiting)
+    return true
+  }
+
+  private async chooseFolder(action: 'add' | 'change', waiting?: WaitingInput): Promise<void> {
+    this.choosingFolder = true
+    const day = this.host.getDayLabel()
+    this.keptOpenId = this.openInstanceId
+    let failure: unknown = null
+    try {
+      await this.host.store.requireFolder?.()
+    } catch (error) {
+      // Closed without choosing, but it may have been chosen elsewhere meanwhile.
+      if (this.host.store.isFolderHeld?.()) failure = error
+      if (!isAmbiguousFolderError(error)) console.error('[CommentsController] Failed to save the log folder', error)
+    } finally {
+      this.choosingFolder = false
+    }
+    const notice = new Notice(this.folderMessage(action, failure), 15_000)
+    this.folderNotice = notice
+    await this.showKept(waiting, day, notice)
+  }
+
+  /** Once the list is read, says where a text is whose input is not in it. */
+  private async showKept(waiting: WaitingInput | undefined, day: string, notice?: Notice): Promise<void> {
+    await this.host.settled?.()
+    if (this.choosingFolder) return
+    this.keptOpenId = null
+    if (!waiting || !this.drafts.get(waiting.draftKey)?.trim() || this.hasInput(waiting)) return
+    notice?.hide()
+    if (waiting.comment || !waiting.draftKey.startsWith(`${DAY}:`)) {
+      this.offerText(this.drafts.get(waiting.draftKey) ?? '', waiting.comment?.at)
+      if (waiting.comment && waiting.comment.id === this.editing?.comment.id) this.cancelEdit()
+      return
+    }
+    this.folderNotice = new Notice(
+      this.host.tv('comments.keptOnDay', 'The date has changed, and the comment has not been added yet. Your text is still in the comments for {date}. To add it today, copy it from there.', { date: day }),
+      15_000,
+    )
+  }
+
+  /** Whether the list just read still has the place the text was written in. */
+  private hasInput({ draftKey, comment }: WaitingInput): boolean {
+    if (draftKey.startsWith(`${DAY}:`)) return draftKey === this.dayDraftKey() && this.host.isViewingToday()
+    if (!comment) return this.host.getRunningInstanceIds().includes(draftKey)
+    const { id, instanceId } = comment
+    return this.host.store.getComments({ instanceId, dateKey: this.host.getDateKey() }).some((shown) => shown.id === id)
+  }
+
+  /** The text of an input that is no longer on screen, to copy. It is not posted anywhere. */
+  private offerText(text: string, at = Date.now()): void {
+    new CommentModal(this.host.app, {
+      title: this.host.tv('comments.keptText', 'This text is not saved, and the place it was written in is no longer in the list. Copy it if you need it.'),
+      at,
+      value: text,
+      submitText: this.host.tv('comments.copy', 'Copy'),
+      cancelText: this.host.tv('comments.close', 'Close'),
+      onSubmit: (text) => {
+        void window.navigator.clipboard.writeText(text).then(
+          () => new Notice(this.host.tv('comments.copied', 'Copied')),
+          (error) => console.warn('[CommentsController] Failed to copy a comment', error),
+        )
+        return false
+      },
+    }).open()
+  }
+
+  private folderMessage(action: 'add' | 'change', failure: unknown): string {
+    if (action === 'change') {
+      return failure
+        ? this.host.tv('comments.changeUndecidedFolder', 'The comment was not changed because the log folder is not decided. Choose the log data folder in the settings of this plugin, then save or delete the comment again.')
+        : this.host.tv('comments.changeFolderChosen', 'The log folder is set. The comment has not been changed yet. Save or delete it again.')
+    }
+    if (!failure) {
+      return this.host.tv('comments.folderChosen', 'The log folder is set. The comment has not been added yet. Check your text in the input and add it again.')
+    }
+    return isAmbiguousFolderError(failure)
+      ? this.host.tv('comments.undecidedFolder', 'The comment was not saved because the log folder is not decided. Your text is still in the input. Choose the log data folder in the settings of this plugin, then add the comment again. If the settings do not list it, copy your text and restart Obsidian.')
+      : this.host.tv('comments.notSaved', 'The comment was not saved. Your text is still in the input. Please add the comment again.')
+  }
+
+  /** Comments in no file because the log folder changed: back to their inputs, or offered to copy when those are gone. */
+  takeBack(dateKey: string, unsaved: Array<{ comment: DayComment; rewritten: boolean }>): void {
+    for (const { comment, rewritten } of [...unsaved].reverse()) {
+      const draftKey = comment.instanceId ?? `${DAY}:${dateKey}`
+      if (rewritten) this.offerText(comment.text, comment.at)
+      else if (!this.putBack(draftKey, comment.text)) void this.showKept({ draftKey }, dateKey)
+    }
+  }
+
+  /** The folder's choice was undone while a comment was being added: back to its input, before what was typed since. */
+  private putBack(draftKey: string, text: string): boolean {
+    const typed = this.drafts.get(draftKey)
+    this.drafts.set(draftKey, !typed ? text : typed.startsWith(text) ? typed : `${text}\n${typed}`)
+    this.host.rerender()
+    return this.needsFolder('add', { draftKey })
   }
 
   // --- a running task's panel -------------------------------------------------
@@ -352,14 +485,15 @@ export class CommentsController {
    */
   renderPanel(inst: TaskInstance): HTMLElement | null {
     if (this.openInstanceId !== null && this.openInstanceId === inst.instanceId) {
-      if (canCommentWhileRunning(inst)) {
+      if (canCommentWhileRunning(inst) || (inst.state === 'idle' && this.host.isBeforeTimers?.())) {
         const key = inst.instanceId
         const comments = this.host.store.getComments({ instanceId: key, dateKey: this.host.getDateKey() })
         return this.host.isNarrow() ? this.narrowPanel(key, comments) : this.popover(key, comments)
       }
       // Stopped while open: it stays closed, rather than coming back by
-      // itself if the task is reset and run again.
-      this.openInstanceId = null
+      // itself if the task is reset and run again. While the list is read again
+      // for a chosen folder, the row only looks stopped for a moment.
+      if (this.keptOpenId !== inst.instanceId) this.openInstanceId = null
     }
     return this.rowComments(inst)
   }
@@ -513,10 +647,9 @@ export class CommentsController {
   }
 
   private async submit(key: string, text: string): Promise<void> {
-    if (!text.trim() || this.sending.has(key)) return
+    if (!text.trim() || this.sending.has(key) || this.needsFolder('add', { draftKey: key })) return
     const dateKey = this.host.getDateKey()
     // Clear the draft first: adding re-renders.
-    const previous = this.drafts.get(key)
     this.drafts.delete(key)
     this.sending.add(key)
     let added: DayComment | null
@@ -526,12 +659,12 @@ export class CommentsController {
       this.sending.delete(key)
     }
     if (!added) {
-      if (previous !== undefined) this.drafts.set(key, previous)
+      this.putBack(key, text)
       return
     }
     this.panelToEnd = true
     this.focusAfterRender(this.composeKey(key))
-    this.notifyRunningCommentChanged({ type: 'add', dateKey, comment: added })
+    this.notifyOnceKept(added, { type: 'add', dateKey, comment: added })
   }
 
   // --- phones: a tap target and a modal ----------------------------------------
@@ -560,7 +693,7 @@ export class CommentsController {
       onDraft: (text) => this.drafts.set(key, text),
       submitOnEnter: !this.host.isPhone(),
       onSubmit: (text) => {
-        if (!text.trim()) return false
+        if (!text.trim() || this.needsFolder('add')) return false
         void this.submit(key, text).then(() => this.host.rerender())
         return true
       },
@@ -650,6 +783,7 @@ export class CommentsController {
   private saveEdit(comment: DayComment, text: string): void {
     const edit = this.editing
     if (!edit || edit.saving || edit.comment.id !== comment.id || edit.dateKey !== this.host.getDateKey()) return
+    if (this.needsFolder('change', { draftKey: this.editKey(comment.id), comment })) return
     const { dateKey, comment: previous } = edit
     const current = this.host.store.getComments({ dateKey, instanceId: previous.instanceId }).find(c => c.id === previous.id)
     if (!current || current.updatedAt !== previous.updatedAt || current.text !== previous.text) {
@@ -673,7 +807,7 @@ export class CommentsController {
     if (!updated) return
     this.cancelEdit()
     if (previous.instanceId) {
-      this.notifyRunningCommentChanged({ type: 'update', dateKey, previous, comment: updated })
+      this.notifyOnceKept(updated, { type: 'update', dateKey, previous, comment: updated })
     }
   }
 
@@ -690,6 +824,8 @@ export class CommentsController {
         noticeChangedElsewhere()
         return
       }
+      // The store has told that the log folder changed.
+      if (isAmbiguousFolderError(error)) return
       updated = null
     } finally {
       edit.saving = false
@@ -722,9 +858,11 @@ export class CommentsController {
 
   /**
    * The completion modal's rewrite of one of them: blank text asks to delete
-   * it, as anywhere else.
+   * it, as anywhere else. False when it was not taken: no log folder is chosen,
+   * or the comment changed since.
    */
   updateRunningComment(comment: DayComment, text: string, redraw: () => void): boolean {
+    if (this.needsFolder('change')) return false
     const dateKey = this.host.getDateKey()
     const current = this.host.store.getComments({ dateKey, instanceId: comment.instanceId }).find(c => c.id === comment.id)
     if (!current || current.at !== comment.at || current.updatedAt !== comment.updatedAt || current.text !== comment.text) {
@@ -744,7 +882,7 @@ export class CommentsController {
     this.host.rerender()
     redraw()
     if (comment.instanceId) {
-      this.notifyRunningCommentChanged({ type: 'update', dateKey, previous: comment, comment: updated })
+      this.notifyOnceKept(updated, { type: 'update', dateKey, previous: comment, comment: updated })
     }
     return true
   }
@@ -756,14 +894,29 @@ export class CommentsController {
   private async confirmDelete(comment: DayComment, redraw?: () => void): Promise<boolean> {
     const dateKey = this.host.getDateKey()
     const confirmed = await confirmDeleteComment(this.host.app, comment)
-    if (!confirmed) return false
+    if (!confirmed || this.needsFolder('change')) return false
     const removed = this.host.store.deleteComment(comment.id, dateKey)
     this.host.rerender()
     redraw?.()
     if (removed && comment.instanceId) {
-      this.notifyRunningCommentChanged({ type: 'delete', dateKey, comment })
+      this.notifyOnceKept(removed, { type: 'delete', dateKey, comment })
     }
     return removed !== null
+  }
+
+  /**
+   * Tells once the save has ended, and not at all when it was refused. The list
+   * can be read again meanwhile, so the task is taken now; without it, tells at once.
+   */
+  private notifyOnceKept(saved: DayComment, change: RunningCommentChange): void {
+    const instance = saved.instanceId ? this.host.getCommentInstance?.(saved.instanceId) : undefined
+    if (!instance || !this.host.store.wasKept) {
+      this.notifyRunningCommentChanged(change)
+      return
+    }
+    void this.host.store.wasKept(saved).then((kept) => {
+      if (kept) this.notifyRunningCommentChanged(change, instance)
+    })
   }
 
   private notifyRunningCommentChanged(change: RunningCommentChange, instance?: TaskInstance): void {

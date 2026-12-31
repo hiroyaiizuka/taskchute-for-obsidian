@@ -1,8 +1,11 @@
+import { Notice } from 'obsidian';
+import { t } from '../i18n';
 import { DayComment, DayState, DeletedInstance, HiddenRoutine, DayStateServiceAPI, RecipeProgressEntry } from '../types';
 import { generateCommentId, mergeDayComments, visibleComments } from './dayState/comments';
 import { renamePathsInDayState } from './dayState/pathRename';
 import { ChangedElsewhereError } from '../utils/changedElsewhere';
 import { DayStateUnreadableError } from './dayState/DayStateUnreadableError';
+import { AmbiguousFolderError, isAmbiguousFolderError } from './folderNames';
 import { getEffectiveDeletedAt, isDeleted as isDeletedEntry, isHidden as isHiddenEntry, isLegacyDeletionEntry, mergeDeletedInstances } from './dayState/conflictResolver';
 
 export interface DayStateStoreServiceOptions {
@@ -10,11 +13,22 @@ export interface DayStateStoreServiceOptions {
   getCurrentDateString: () => string;
   parseDateString: (dateKey: string) => Date;
   cache?: Map<string, DayState>;
+  /** The save of a log folder just chosen, while it runs. */
+  logFolderSaving?: () => Promise<unknown> | null;
   getLogDataPath?: () => string;
+  /** A day was not saved because the log folder changed: the comments left in no file, and whether the day in use is still of the other folder. */
+  onFolderMoved?: (dateKey: string, unsaved: UnsavedComment[], stale: boolean) => void;
+}
+
+export interface UnsavedComment {
+  comment: DayComment;
+  rewritten: boolean;
 }
 
 type CommentWrite = { folder: string; original?: DayComment };
 type CommentListener = (folder: string, key: string, comments: DayComment[]) => void;
+/** A save that does not end must not keep the list from being read. */
+const CHOSEN_SAVE_WAIT_MS = 3_000;
 const commentListeners = new WeakMap<DayStateServiceAPI, Set<CommentListener>>();
 const monthOperationQueues = new WeakMap<DayStateServiceAPI, Map<string, Promise<void>>>();
 
@@ -34,6 +48,19 @@ export class DayStateStoreService {
   private pendingWriteDateKeys = new Set<string>();
   /** Snapshots captured at persist-time during barrier to survive later cache clear/reload. */
   private pendingWriteSnapshots = new Map<string, DayState>();
+  /** The log folder each cached day was read from, and each day waiting for the barrier. */
+  private readonly readFrom = new Map<string, string | null>();
+  private readonly pendingFrom = new Map<string, string | null>();
+  /** The comments each day waiting for the barrier holds. */
+  private readonly pendingComments = new Map<string, UnsavedComment[]>();
+  /** How the save of each changed comment ended, and those each day still holds for the barrier. */
+  private readonly commentSaves = new WeakMap<DayComment, Promise<boolean>>();
+  private readonly heldSaves = new Map<string, Array<(kept: boolean) => void>>();
+  /** The comments whose own save was put off to the end of the barrier. */
+  private readonly putOff = new WeakSet<DayComment>();
+  private movedToldAt = 0;
+  /** From a choice of the log folder to the end of the read it starts. */
+  private folderJustChosen = false;
 
   constructor(private readonly options: DayStateStoreServiceOptions) {
     this.cache = options.cache ?? new Map<string, DayState>();
@@ -42,8 +69,10 @@ export class DayStateStoreService {
   private async enqueueMonthOperation<T>(
     monthKey: string,
     operation: (folder: string) => Promise<T>,
+    anyFolder = false,
   ): Promise<T> {
     const service = this.options.dayStateService;
+    if (this.logFolder() === null) await service.requireFolder?.();
     const folder = this.options.getLogDataPath?.() ?? '';
     const file = `${folder}/${monthKey}-state.json`;
     const queues = monthOperationQueues.get(service) ?? new Map<string, Promise<void>>();
@@ -51,7 +80,10 @@ export class DayStateStoreService {
     const previous = queues.get(file) ?? Promise.resolve();
     const current = previous
       .catch(() => undefined)
-      .then(() => operation(folder));
+      .then(() => {
+        if (!anyFolder && this.logFolder() !== folder) throw this.folderMoved(folder);
+        return operation(folder);
+      });
     const queueTail = current.then(
       () => undefined,
       () => undefined,
@@ -67,20 +99,59 @@ export class DayStateStoreService {
     }
   }
 
+  private logFolder(): string | null {
+    return this.options.dayStateService.isFolderHeld?.() ? null : this.options.getLogDataPath?.() ?? '';
+  }
+
+  /** The log folder a day was read from: a rewrite of its comments is saved only there. */
+  folderOf(dateKey: string): string {
+    return this.readFrom.get(dateKey) ?? this.logFolder() ?? '';
+  }
+
+  /** Tells that a change was not saved: its day is of another log folder than the one now in use. */
+  private folderMoved(from: string): AmbiguousFolderError {
+    if (Date.now() - this.movedToldAt > 1000) {
+      this.movedToldAt = Date.now();
+      new Notice(t('dayState.folderMovedSkipWrite', 'The log folder has changed, so this change was not saved. Check the list and make it again.'), 10_000);
+    }
+    return new AmbiguousFolderError('log', [from, this.logFolder() ?? '']);
+  }
+
+  /** Forgets the days for the folder just chosen. What waited for the choice is saved now, and the next read must hold it. */
+  forgetForChosenFolder(): void {
+    this.folderJustChosen = true;
+    this.clear();
+  }
+
+  private async savesOf(monthKey: string): Promise<void> {
+    const saves = monthOperationQueues.get(this.options.dayStateService)?.get(`${this.logFolder()}/${monthKey}-state.json`);
+    if (!saves) return;
+    let timer = 0;
+    await Promise.race([saves, new Promise<void>((resolve) => { timer = window.setTimeout(resolve, CHOSEN_SAVE_WAIT_MS); })]);
+    window.clearTimeout(timer);
+  }
+
   async ensure(dateKey?: string, makeCurrent = true): Promise<DayState> {
     const key = dateKey ?? this.options.getCurrentDateString();
+    if (this.options.dayStateService.isFolderHeld?.()) {
+      const provisional = this.getStateFor(key);
+      return makeCurrent ? this.setCurrent(key, provisional) : provisional;
+    }
     const cached = this.cache.get(key);
     if (cached && !this.unread.has(key)) {
       return makeCurrent ? this.setCurrent(key, cached) : cached;
     }
 
     const generation = this.cacheGeneration;
+    if (!cached && this.folderJustChosen) await this.savesOf(key.slice(0, 7));
+    const from = this.logFolder();
     const loaded = cached ?? (await this.options.dayStateService.loadDay(this.options.parseDateString(key)));
     if (generation !== this.cacheGeneration) {
       return this.ensure(key, makeCurrent);
     }
     const normalized = this.normalizeState(loaded);
     const liveState = this.withUnread(key, this.cache.get(key) ?? normalized);
+    if (!cached) this.readFrom.set(key, from);
     this.cache.set(key, liveState);
     return makeCurrent ? this.setCurrent(key, liveState) : liveState;
   }
@@ -120,6 +191,7 @@ export class DayStateStoreService {
     return await this.enqueueMonthOperation(
       monthKey,
       () => this.performSnapshotMutation(dateKey, generation, mutator),
+      true,
     );
   }
 
@@ -163,6 +235,7 @@ export class DayStateStoreService {
     if (generation !== this.cacheGeneration) {
       return normalized;
     }
+    this.readFrom.set(dateKey, this.logFolder());
     this.cache.set(dateKey, normalized);
     if (this.currentKey === dateKey) this.currentState = normalized;
     return normalized;
@@ -211,11 +284,65 @@ export class DayStateStoreService {
   }
 
   persist(dateKey?: string): Promise<void> {
-    return this.persistChange(dateKey);
+    const key = dateKey ?? this.options.getCurrentDateString();
+    const saving = this.persistRead(key);
+    void saving.catch((error: unknown) => {
+      if (isAmbiguousFolderError(error)) this.reportMoved(key, []);
+    });
+    return saving;
+  }
+
+  /** Saves a day into the log folder it was read from, never into another one chosen since. */
+  private persistRead(key: string, comment?: DayComment): Promise<void> {
+    const day = this.cache.get(key);
+    const from = day && this.readFrom.get(key);
+    if (day && typeof from === 'string' && this.logFolder() !== from) return this.persistElsewhere(key, day, from, comment);
+    if (this.barrierDepth > 0) {
+      const held = this.pendingFrom.get(key);
+      if (typeof held === 'string' && held !== this.logFolder()) this.dropPending(key, held);
+      this.pendingFrom.set(key, from ?? null);
+    }
+    return this.persistChange(key, comment);
+  }
+
+  /** Lets go of what a day of another log folder left for the end of the barrier. */
+  private dropPending(key: string, from: string): void {
+    this.folderMoved(from);
+    this.endHeldSaves(key, false);
+    this.clearPendingForDateKey(key);
+    const comments = this.pendingComments.get(key) ?? [];
+    this.pendingComments.delete(key);
+    this.reportMoved(key, comments);
+  }
+
+  private reportMoved(key: string, unsaved: UnsavedComment[]): void {
+    this.options.onFolderMoved?.(key, unsaved, this.isOfOtherFolder(key));
+  }
+
+  private isOfOtherFolder(key: string): boolean {
+    const folder = this.logFolder();
+    return folder !== null && this.cache.has(key) && this.folderOf(key) !== folder;
+  }
+
+  private async persistElsewhere(key: string, day: DayState, from: string, comment?: DayComment): Promise<void> {
+    if (this.logFolder() === null) await this.options.dayStateService.requireFolder?.();
+    if (this.logFolder() !== from) throw this.folderMoved(from);
+    if (this.cache.get(key) === day) return this.persistChange(key, comment);
+    // The choice made the list forget the day, with this change in it.
+    day.comments = mergeDayComments(this.pendingWriteSnapshots.get(key)?.comments, day.comments).merged;
+    this.pendingWriteDateKeys.add(key);
+    this.pendingWriteSnapshots.set(key, this.cloneState(day));
+    this.pendingFrom.set(key, from);
+    if (this.barrierDepth === 0) await this.flushPendingWrites();
+    else if (comment) this.putOff.add(comment);
   }
 
   private async persistChange(dateKey?: string, comment?: DayComment, check?: CommentWrite): Promise<void> {
     const key = dateKey ?? this.options.getCurrentDateString();
+    if (!check && !this.cache.has(key) && !this.unread.has(key)) return;
+    if (this.options.dayStateService.isFolderHeld?.()) {
+      await this.options.dayStateService.requireFolder?.();
+    }
     const requestedState = this.unread.has(key) ? await this.ensure(key, false) : this.cache.get(key);
     if (check && comment) {
       if (this.isBarrierActive()) throw new Error('Comment save deferred');
@@ -230,6 +357,7 @@ export class DayStateStoreService {
       if (pendingComments?.length) requestedState.comments = mergeDayComments(pendingComments, requestedState.comments).merged;
       // ensure may have reloaded the day while this comment waited for its first read.
       if (comment) requestedState.comments = mergeDayComments(requestedState.comments, [comment]).merged;
+      if (comment) this.putOff.add(comment);
       const monthKey = key.substring(0, 7); // "2026-02-19" → "2026-02"
       this.pendingWriteMonthKeys.add(monthKey);
       this.pendingWriteDateKeys.add(key);
@@ -254,7 +382,8 @@ export class DayStateStoreService {
     });
   }
 
-  async renameTaskPath(oldPath: string, newPath: string): Promise<void> {
+  /** For `since` and `until`, see renamePathsInDayState. */
+  async renameTaskPath(oldPath: string, newPath: string, ...when: [since?: number, until?: number]): Promise<void> {
     const normalizedOld = typeof oldPath === 'string' ? oldPath.trim() : '';
     const normalizedNew = typeof newPath === 'string' ? newPath.trim() : '';
     if (!normalizedOld || !normalizedNew || normalizedOld === normalizedNew) {
@@ -263,14 +392,14 @@ export class DayStateStoreService {
 
     for (const state of [...this.cache.values(), ...this.unread.values()]) {
       if (!state) continue;
-      renamePathsInDayState(state, normalizedOld, normalizedNew);
+      renamePathsInDayState(state, normalizedOld, normalizedNew, ...when);
     }
 
     if (this.currentState) {
-      renamePathsInDayState(this.currentState, normalizedOld, normalizedNew);
+      renamePathsInDayState(this.currentState, normalizedOld, normalizedNew, ...when);
     }
 
-    await this.options.dayStateService.renameTaskPath(normalizedOld, normalizedNew);
+    await this.options.dayStateService.renameTaskPath(normalizedOld, normalizedNew, ...when);
   }
 
   getHidden(dateKey?: string): HiddenRoutine[] {
@@ -371,7 +500,7 @@ export class DayStateStoreService {
     const service = this.options.dayStateService;
     const listeners = commentListeners.get(service) ?? new Set<CommentListener>();
     const receive: CommentListener = (folder, key, comments) => {
-      if (folder !== (this.options.getLogDataPath?.() ?? '')) return;
+      if (folder !== this.folderOf(key)) return;
       const day = this.cache.get(key);
       if (!day) return;
       const { merged } = mergeDayComments(day.comments, comments);
@@ -407,11 +536,23 @@ export class DayStateStoreService {
 
   /**
    * Adds a comment to a day, loading the day first so the write never
-   * replaces a stored day with an empty one.
+   * replaces a stored day with an empty one. Adds nothing and returns null
+   * while no log folder is chosen, also when a choice is undone during the read.
    */
   async addCommentTo(dateKey: string, input: { text: string; instanceId?: string; at?: number }): Promise<DayComment | null> {
     await this.ensure(dateKey);
-    return this.addComment(input, dateKey);
+    return this.isFolderHeld() ? null : this.addComment(input, dateKey);
+  }
+
+  /** Whether the log folder is still to be chosen, or its choice to be saved. */
+  isFolderHeld(): boolean {
+    return Boolean(this.options.dayStateService.isFolderHeld?.() || this.options.logFolderSaving?.());
+  }
+
+  /** Waits for a choice being saved, then asks for the log folder if none is chosen. Throws when it is left unchosen or cannot be saved. */
+  async requireFolder(): Promise<void> {
+    for (let saving = this.options.logFolderSaving?.(); saving; saving = this.options.logFolderSaving?.()) await saving;
+    await this.options.dayStateService.requireFolder?.();
   }
 
   /** Adds a comment; returns it, or null when the text is blank. */
@@ -423,12 +564,13 @@ export class DayStateStoreService {
     if (input.instanceId) comment.instanceId = input.instanceId;
     const state = this.getStateFor(dateKey);
     state.comments = [...(state.comments ?? []), comment];
-    this.persistAsync(dateKey, comment);
+    this.persistAsync(dateKey, comment, [{ comment, rewritten: false }]);
     return comment;
   }
 
   async addCommentAndPersist(input: { text: string; instanceId?: string; at?: number }, dateKey: string): Promise<DayComment | null> {
     const text = input.text.trim();
+    if (text && this.isFolderHeld()) await this.requireFolder();
     if (!text || this.isBarrierActive()) return null;
     const now = Date.now();
     const comment: DayComment = { id: generateCommentId(), at: input.at ?? now, text, updatedAt: now };
@@ -498,6 +640,16 @@ export class DayStateStoreService {
     );
   }
 
+  /** Resolves once the save of a changed comment has ended: false when it was refused because the log folder changed. */
+  async wasKept(comment: DayComment): Promise<boolean> {
+    return (await this.commentSaves.get(comment)) ?? true;
+  }
+
+  private endHeldSaves(key: string, kept: boolean): void {
+    for (const end of this.heldSaves.get(key) ?? []) end(kept);
+    this.heldSaves.delete(key);
+  }
+
   /** Deletes a comment, keeping a tombstone so other devices drop it too. Returns it for undo. */
   deleteComment(id: string, dateKey?: string): DayComment | null {
     return this.changeComment(id, dateKey, (comment, now) =>
@@ -520,6 +672,12 @@ export class DayStateStoreService {
     dateKey: string | undefined,
     change: (comment: DayComment, now: number) => DayComment | null,
   ): DayComment | null {
+    const key = dateKey ?? this.options.getCurrentDateString();
+    if (this.isOfOtherFolder(key)) {
+      this.folderMoved(this.folderOf(key));
+      this.reportMoved(key, []);
+      return null;
+    }
     const state = this.getStateFor(dateKey);
     const comments = state.comments ?? [];
     const index = comments.findIndex((comment) => comment.id === id);
@@ -529,7 +687,7 @@ export class DayStateStoreService {
     const next = change(comments[index], now);
     if (!next) return null;
     state.comments = comments.map((comment, i) => (i === index ? next : comment));
-    this.persistAsync(dateKey, next);
+    this.persistAsync(dateKey, next, next.text === comments[index].text ? [] : [{ comment: next, rewritten: true }]);
     return next;
   }
 
@@ -572,16 +730,33 @@ export class DayStateStoreService {
     return state;
   }
 
-  private persistAsync(dateKey?: string, comment?: DayComment): void {
-    void this.persistChange(dateKey, comment).catch((error: unknown) => {
+  private persistAsync(dateKey?: string, comment?: DayComment, unsaved: UnsavedComment[] = []): void {
+    const key = dateKey ?? this.options.getCurrentDateString();
+    const saving = this.persistRead(key, comment);
+    void saving.catch((error: unknown) => {
+      if (isAmbiguousFolderError(error)) this.reportMoved(key, unsaved);
       // The persistence layer has already reported the skipped write.
-      if (!(error instanceof DayStateUnreadableError)) throw error;
+      else if (!(error instanceof DayStateUnreadableError)) throw error;
     });
+    if (comment) {
+      this.commentSaves.set(comment, new Promise((end) => {
+        void saving.then(() => {
+          if (this.putOff.has(comment) && this.pendingWriteDateKeys.has(key)) this.heldSaves.set(key, [...(this.heldSaves.get(key) ?? []), end]);
+          else end(true);
+        }, (error: unknown) => end(!isAmbiguousFolderError(error)));
+      }));
+    }
+    if (!unsaved.length) return;
+    void saving.then(() => {
+      if (this.pendingWriteDateKeys.has(key)) this.pendingComments.set(key, [...(this.pendingComments.get(key) ?? []), ...unsaved]);
+    }, () => undefined);
   }
 
   private clearPendingForDateKey(dateKey: string): void {
+    this.endHeldSaves(dateKey, true);
     this.pendingWriteDateKeys.delete(dateKey);
     this.pendingWriteSnapshots.delete(dateKey);
+    this.pendingFrom.delete(dateKey);
 
     const monthKey = dateKey.substring(0, 7);
     const monthPrefix = `${monthKey}-`;
@@ -635,6 +810,7 @@ export class DayStateStoreService {
           this.options.parseDateString(dateKey),
         );
         const syncedState = this.cloneState(this.normalizeState(loaded));
+        this.readFrom.set(dateKey, this.logFolder());
         this.cache.set(dateKey, syncedState);
         if (this.currentKey === dateKey) {
           this.currentState = syncedState;
@@ -671,6 +847,7 @@ export class DayStateStoreService {
     if (this.barrierDepth > 0) {
       return; // Still nested — don't flush yet
     }
+    this.folderJustChosen = false;
     await this.flushPendingWrites();
   }
 
@@ -718,6 +895,11 @@ export class DayStateStoreService {
       await this.enqueueMonthOperation(monthKey, async (folder) => {
         const localDayStates = new Map<string, DayState>();
         for (const dateKey of monthDateKeys) {
+          const from = this.pendingFrom.get(dateKey) ?? this.readFrom.get(dateKey);
+          if (typeof from === 'string' && from !== folder) {
+            this.dropPending(dateKey, from);
+            continue;
+          }
           const state = this.pendingWriteSnapshots.get(dateKey) ?? this.cache.get(dateKey);
           if (state) {
             localDayStates.set(dateKey, this.cloneState(state));
@@ -733,13 +915,19 @@ export class DayStateStoreService {
             await svc.mergeAndSaveMonth(monthKey, localDayStates);
             await this.syncCacheFromService(Array.from(localDayStates.keys()));
             for (const dateKey of localDayStates.keys()) {
-              this.publishComments(folder, dateKey, this.cache.get(dateKey)?.comments);
+              // Another log folder may have been chosen since the write: what was read back is then not what was written.
+              const written = this.folderOf(dateKey) === folder ? this.cache.get(dateKey) : localDayStates.get(dateKey);
+              this.publishComments(folder, dateKey, written?.comments);
               succeededDateKeys.add(dateKey);
             }
           } catch (error) {
             console.warn('[DayStateStoreService] mergeAndSaveMonth failed, falling back to saveDay:', error);
             // Fallback: write each day individually
             for (const [dk, st] of localDayStates) {
+              if (this.logFolder() !== folder) {
+                this.dropPending(dk, folder);
+                continue;
+              }
               try {
                 await this.options.dayStateService.saveDay(this.options.parseDateString(dk), st);
                 succeededDateKeys.add(dk);
@@ -772,8 +960,11 @@ export class DayStateStoreService {
       if (!failedDateKeys.has(dateKey)) {
         this.pendingWriteDateKeys.delete(dateKey);
         this.pendingWriteSnapshots.delete(dateKey);
+        this.pendingFrom.delete(dateKey);
+        this.pendingComments.delete(dateKey);
       }
     }
+    for (const dateKey of [...succeededDateKeys, ...failedDateKeys]) this.endHeldSaves(dateKey, true);
     this.pendingWriteMonthKeys.clear();
     for (const dateKey of this.pendingWriteDateKeys) {
       this.pendingWriteMonthKeys.add(dateKey.substring(0, 7));

@@ -721,6 +721,16 @@ export const en = {
       onlyToday: "Comments can be added only for today.",
       savedOnNewDay: "The date has changed, so the comment was saved for {date}.",
       afterCompletion: "After completion",
+      folderChosen: "The log folder is set. The comment has not been added yet. Check your text in the input and add it again.",
+      undecidedFolder: "The comment was not saved because the log folder is not decided. Your text is still in the input. Choose the log data folder in the settings of this plugin, then add the comment again. If the settings do not list it, copy your text and restart Obsidian.",
+      notSaved: "The comment was not saved. Your text is still in the input. Please add the comment again.",
+      changeFolderChosen: "The log folder is set. The comment has not been changed yet. Save or delete it again.",
+      changeUndecidedFolder: "The comment was not changed because the log folder is not decided. Choose the log data folder in the settings of this plugin, then save or delete the comment again.",
+      keptOnDay: "The date has changed, and the comment has not been added yet. Your text is still in the comments for {date}. To add it today, copy it from there.",
+      keptText: "This text is not saved, and the place it was written in is no longer in the list. Copy it if you need it.",
+      copy: "Copy",
+      copied: "Copied",
+      close: "Close",
     },
     comment: {
       editTitle: 'Edit comment for "{title}"',
@@ -1867,6 +1877,8 @@ export const en = {
     },
   },
   dayState: {
+    folderMovedSkipWrite:
+      "The log folder has changed, so this change was not saved. Check the list and make it again.",
     unreadableSkipWrite:
       'Could not read the {month} log file ({path}), so this change was not saved. It will be read again automatically once it can be read. Please repeat your last action.',
   },
@@ -2211,5 +2223,10 @@ export const en = {
       you: "You",
     },
     waiting: "Waiting for you",
+  },
+  chooseFolder: {
+    message: "Both {first} and {second} contain files. Choose which folder to use.",
+    unselected: "Choose a folder…",
+    alreadyChosen: "{path} is already chosen and in use. Nothing was changed.",
   },
 };
