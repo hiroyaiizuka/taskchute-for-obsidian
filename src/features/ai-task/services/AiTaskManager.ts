@@ -671,6 +671,7 @@ interface InternalRun {
   handle: AiRunProcessHandle | null
   /** The conversation of a chat run; also of one that is over, for reading it. */
   chat?: ChatConversation
+  coordinatorProject?: TFile
   resumedChat?: boolean
   /** It goes on with the timer of its task, which kept running while Obsidian was closed. */
   hasOwnTimer?: boolean
@@ -1812,6 +1813,7 @@ export class AiTaskManager {
     const { origin, id } = internal.record
     const project = origin?.role === 'coordinator' && origin.project
       ? this.deps.app.vault.getAbstractFileByPath?.(origin.project) : undefined
+    if (project instanceof TFile) internal.coordinatorProject = project
     const viewed = sessionId === undefined ? {} : this.takeViewed(host, sessionId)
     const logTurns = new ChatOutputTurns()
     let firstThread: ChatThread | undefined
@@ -4095,8 +4097,9 @@ export class AiTaskManager {
     const cwd = this.getVaultBasePath()
     const threads = this.deps.chatThreads
     if (this.disposed || this.isLeaving || !this.deps.chat || !threads || !cwd || !id.trim() ||
-        (host !== 'claude' && host !== 'codex') || !project.endsWith('.md') ||
-        !(this.deps.app.vault.getAbstractFileByPath?.(project) instanceof TFile)) return
+        (host !== 'claude' && host !== 'codex') || !project.endsWith('.md')) return
+    const file = this.deps.app.vault.getAbstractFileByPath?.(project)
+    if (!(file instanceof TFile)) return
     const thread = threads.find(host, sessionId)
     if (sessionId !== undefined && (!thread || thread.id !== id || thread.role !== 'coordinator' ||
         thread.project !== project || thread.bot || thread.task || thread.goal)) return
@@ -4106,7 +4109,8 @@ export class AiTaskManager {
       const { record, chat } = run
       if (record.origin?.role !== 'coordinator' || record.origin.project !== project || record.host !== host ||
           record.cwd !== cwd || (sessionId && record.sessionId !== sessionId)) return
-      if (!run.exited && chat && chat.phase.kind !== 'ended' && chat.phase.kind !== 'interrupted') return chat
+      const replaced = chat?.phase.kind === 'idle' && run.coordinatorProject !== file
+      if (!replaced && !run.exited && chat && chat.phase.kind !== 'ended' && chat.phase.kind !== 'interrupted') return chat
       chat?.end()
     }
     this.launchChatSession({ host, cwd, name: project }, {
