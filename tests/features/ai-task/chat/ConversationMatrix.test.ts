@@ -70,6 +70,7 @@ function seed(c: Scenario, check: Check) {
       const restored = device(c, disk.data)
       return { disk: restored, store: restored.screen(), id, rowId }
     }
+    if (sent.status === 'send') return { disk, store, id, rowId, sent, pending }
   }
   return { disk, store, id, rowId }
 }
@@ -355,6 +356,51 @@ function controls(c: Scenario, seed: Seed, check: Check) {
   for (const field of ['chatId', 'subjectId', 'role', 'host'] as const) wrongDestination(c, seed, field, check)
   if (c.row === 'waiting' && (c.saved !== c.current || c.history !== 'h0')) sibling(c, seed, check)
 }
+
+test.each(['closed', 'taken', 'typing'])('late receipt with the sender %s across 36 session, history and draft combinations', mode => {
+  let tested = 0
+  const failures: string[] = []
+  for (const c of combinations()) {
+    if (c.row !== 'sent' || c.owner !== 'self' || c.event !== 'receipt') continue
+    tested++
+    const label = [c.saved ?? '-', c.current ?? '-', c.history || '?', c.draft].join('/')
+    const check: Check = (step, expected, actual) => {
+      if (JSON.stringify(expected) !== JSON.stringify(actual)) {
+        failures.push(`${label} ${step}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`)
+      }
+    }
+    const { disk, store, id, rowId, sent, pending } = seed(c, check)
+    if (!sent || !pending) throw new Error('No dispatch')
+    const other = disk.screen()
+    let draft = c.draft ? 'draft' : undefined
+    if (mode === 'closed') store.close()
+    else {
+      const taken = read(other.takeOver(read(other.open(id))))
+      if (mode === 'typing') {
+        draft = '  writing\n'
+        check('typing', 'editable', other.edit(taken, words(draft)).status)
+      }
+    }
+    const receipt = { chatId: id, rowId, attempt: 1, previousHistory: 'h0', sessionId: 's1', history: 'h1' }
+    Object.assign(disk.live, { sessionId: 's1', history: 'h1' })
+    const result = store.received(pending.view, receipt)
+    check('late receipt', draft ? 'editable' : 'cleared', result.status)
+    disk.now()
+    const restored = other.open(id)
+    checkWords(check, 'persisted after receipt', restored, 'none', draft)
+    if ('view' in restored) {
+      check('no second dispatch', 'stale', other.prepare(restored.view, rowId).status)
+      check('keep typing', 'editable', other.edit(restored.view, words('continued')).status)
+      checkWords(check, 'continued input', other.open(id), 'none', 'continued')
+    }
+    check('ticket consumed', 'stale', pending.take().status)
+  }
+  expect(tested).toBe(36)
+  if (failures.length) {
+    const count = new Set(failures.map(message => message.split(' ')[0])).size
+    throw new Error([`${count}/${tested} failing combinations`, ...failures.slice(0, 3)].join('\n'))
+  }
+})
 
 test('conversation ownership, recovery and delivery across all 1,728 combinations', () => {
   const tested = new Set<string>()
