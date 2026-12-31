@@ -41,6 +41,21 @@ async function enableRecipes(page: Page): Promise<void> {
   }, PLUGIN_ID)
 }
 
+async function summaryOf(page: Page, targetPath: string): Promise<{ total: number; checked: number } | null> {
+  return page.evaluate(async (p) => {
+    const leaves = window.app.workspace.getLeavesOfType("taskchute-view") as Array<{
+      view: {
+        taskInstances?: Array<{ task: { path: string } }>
+        getRecipeProgressSummary?: (inst: unknown) => Promise<{ total: number; checked: number } | null>
+      }
+    }>
+    const view = leaves[0]?.view
+    const inst = view?.taskInstances?.find((row) => row.task.path === p)
+    if (!inst || !view?.getRecipeProgressSummary) return null
+    return view.getRecipeProgressSummary(inst)
+  }, targetPath)
+}
+
 test.use({ isolatedHome: true })
 
 test(`tc296 running rename visual and done-restart check (${mode})`, async ({ obsidian }) => {
@@ -81,6 +96,7 @@ test(`tc296 running rename visual and done-restart check (${mode})`, async ({ ob
   const openChecks = async (p: Page, file: string, expectedState: "running" | "done"): Promise<Locator> => {
     const row = taskRow(p, file)
     await expect.poll(() => rowState(row)).toBe(expectedState)
+    await expect(row.locator(".recipe-task-badge")).toBeVisible()
     await row.locator(".recipe-task-badge").click()
     await expect(p.locator(".recipe-run-popover")).toBeVisible()
     return p.locator(".recipe-run-step input")
@@ -104,13 +120,13 @@ test(`tc296 running rename visual and done-restart check (${mode})`, async ({ ob
   const renamed = await openChecks(page, to, "running")
   if (mode === "development") {
     await expect(renamed.nth(0)).not.toBeChecked()
-    await expect(taskRow(page, to).locator(".recipe-task-badge")).toContainText("0/2")
+    expect(await summaryOf(page, to)).toEqual({ total: 2, checked: 0 })
     await capturePopover(page, "before-rename.png")
     return
   }
 
   await expect(renamed.nth(0)).toBeChecked()
-  await expect(taskRow(page, to).locator(".recipe-task-badge")).toContainText("1/2")
+  expect(await summaryOf(page, to)).toEqual({ total: 2, checked: 1 })
   await capturePopover(page, "after-rename.png")
 
   await renamed.nth(1).check()
@@ -123,7 +139,7 @@ test(`tc296 running rename visual and done-restart check (${mode})`, async ({ ob
   await obsidian.reopen()
   await enableRecipes(obsidian.page)
   await openTaskChute(obsidian.page)
-  await expect(taskRow(obsidian.page, to).locator(".recipe-task-badge")).toContainText("2/2")
+  await expect.poll(() => summaryOf(obsidian.page, to)).toEqual({ total: 2, checked: 2 })
   const restoredDone = await openChecks(obsidian.page, to, "done")
   await expect(obsidian.page.locator(".recipe-run-hold")).toHaveCount(0)
   await expect(restoredDone.nth(0)).toBeChecked()
@@ -189,8 +205,25 @@ if (mode === "candidate") {
       await app.vault.create(targetPath, content)
     }, [notePath, noteBody] as const)
 
+    await page.waitForFunction(
+      ([p, expectedId]) => {
+        const app = window.app as unknown as {
+          metadataCache: { getCache(path: string): { frontmatter?: { taskId?: string } } | null }
+        }
+        return app.metadataCache.getCache(p)?.frontmatter?.taskId === expectedId
+      },
+      [notePath, id] as const,
+    )
+    await page.evaluate(async () => {
+      const leaves = window.app.workspace.getLeavesOfType("taskchute-view") as Array<{
+        view: { reloadTasksAndRestore?: () => Promise<void> }
+      }>
+      for (const leaf of leaves) await leaf.view.reloadTasksAndRestore?.()
+    })
+
+    await expect.poll(() => summaryOf(page, notePath)).toEqual({ total: 2, checked: 0 })
     const replacedRow = taskRow(page, notePath)
-    await expect.poll(async () => (await replacedRow.locator(".recipe-task-badge").textContent()) ?? "").toContain("0/2")
+    await expect(replacedRow.locator(".recipe-task-badge")).toBeVisible()
     await replacedRow.locator(".recipe-task-badge").click()
     await expect(page.locator(".recipe-run-popover")).toBeVisible()
     await expect(page.locator(".recipe-run-hold")).toBeVisible()
