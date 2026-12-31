@@ -17,8 +17,9 @@
  * 7: Chats with a Bot (startAgentSession's bot).
  * 8: probeShell.
  * 9: readPastChat.
+ * 10: What waits in a closed chat is kept (chatRecoveries, registerDraftSurface).
  */
-export const AI_TASK_MANAGER_API_VERSION = 9
+export const AI_TASK_MANAGER_API_VERSION = 10
 
 /** Whether a retained manager satisfies this bundle's execution contract. */
 export function speaksCurrentManagerApi(manager: object): boolean {

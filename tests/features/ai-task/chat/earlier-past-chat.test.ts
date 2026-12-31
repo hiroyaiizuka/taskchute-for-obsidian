@@ -72,7 +72,7 @@ describe.each(['stopped', 'failed'])('a restart that %s before taking a message'
     await flush()
     expect(chat.phase.kind).toBe('interrupted')
     expect(chat.undelivered?.text).toBe('Still here')
-    expect(chat.queue.length).toBe(0)
+    expect(chat.queue).toMatchObject(how === 'stopped' ? [{ text: 'Still here', isHeld: true }] : [])
 
     if (start === '▶') await days.app.play(REPORT)
     else {

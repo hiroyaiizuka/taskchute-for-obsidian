@@ -1,7 +1,8 @@
 import path from "node:path"
+import { readFile } from "node:fs/promises"
 import type { Locator, Page, TestInfo } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, openTaskChute, todayKey } from "../../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, openTaskChute, taskRow, todayKey } from "../../helpers/aiTask"
 import { readJsonFile } from "../../helpers/readJsonFile"
 import { createNotes } from "../../helpers/vault"
 
@@ -10,6 +11,8 @@ import { createNotes } from "../../helpers/vault"
 
 const TITLE = "Write report"
 const TASK_PATH = `${TASK_FOLDER}/${TITLE}.md`
+const OWN_PATH = `${TASK_FOLDER}/Keep own actions.md`
+const REFUSAL_NOTICE = "Could not confirm that this note belongs to the task. The original record was kept."
 
 const rows = (page: Page) => page.locator(`.taskchute-view-root .task-item[data-task-path="${TASK_PATH}"]`)
 const rowOf = (page: Page, id: string) => page.locator(`.taskchute-view-root .task-item[data-instance-id="${id}"]`)
@@ -86,4 +89,92 @@ test.describe("Duplicate a task and delete the original", () => {
     expect(await rowIds(page)).toEqual(copies)
     expect((await savedDay(vaultDir, today)).copies).toEqual(copies)
   })
+})
+
+async function replaceNoteInVault(page: Page, file: string, content: string): Promise<void> {
+  await page.evaluate(async ({ target, data }) => {
+    const vault = window.app.vault as unknown as {
+      getFileByPath(notePath: string): unknown
+      delete(note: unknown): Promise<void>
+      create(notePath: string, body: string): Promise<unknown>
+    }
+    const original = vault.getFileByPath(target)
+    if (!original) throw new Error("Missing original note")
+    await vault.delete(original)
+    if (await vault.create(target, data) === original) throw new Error("File object was reused")
+  }, { target: file, data: content })
+}
+
+for (const mode of ["default", "none"]) {
+  test(`a delete dialog cannot remove a replacement note (trash option ${mode})`, async ({ obsidian }, testInfo) => {
+    const { page, vaultDir } = obsidian
+    const today = await todayKey(page)
+    await createNotes(page, {
+      [TASK_PATH]: `---\ntags: [task]\ntaskId: tc-original\ntarget_date: "${today}"\n---\nOriginal\n`,
+    })
+    await openTaskChute(page)
+    const trash = await page.evaluate((permanent) => {
+      const vault = window.app.vault as unknown as {
+        setConfig(key: string, value: string): void
+        getConfig(key: string): unknown
+      }
+      if (permanent) vault.setConfig("trashOption", "none")
+      return vault.getConfig("trashOption")
+    }, mode === "none")
+    expect(trash === "none").toBe(mode === "none")
+    await menuItem(page, rows(page), "Delete task")
+    const confirm = page.locator(".modal-container .mod-warning")
+    await expect(confirm).toBeVisible()
+    const replacement = '---\ntags: [task]\ntaskId: tc-replacement\ntarget_date: "2099-01-01"\n---\nKeep this note\n'
+    await replaceNoteInVault(page, TASK_PATH, replacement)
+    await expect(rows(page)).toHaveCount(0)
+    await confirm.click()
+    await expect(page.locator(".notice").filter({ hasText: REFUSAL_NOTICE })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath("refused-delete.png") })
+    expect(await readFile(path.join(vaultDir, TASK_PATH), "utf8")).toBe(replacement)
+  })
+}
+
+test("an actions dialog refuses to overwrite a replacement note while saving on the original note", async ({ obsidian }, testInfo) => {
+  const { page, vaultDir } = obsidian
+  const today = await todayKey(page)
+  await createNotes(page, {
+    [TASK_PATH]: `---\ntags: [task]\ntaskId: tc-original\ntarget_date: "${today}"\n---\nOriginal\n`,
+    [OWN_PATH]: `---\ntags: [task]\ntaskId: tc-own\ntarget_date: "${today}"\n---\nOwn note\n`,
+  })
+  await openTaskChute(page)
+  await expect(rows(page)).toHaveCount(1)
+  const ownRow = taskRow(page, OWN_PATH)
+  await expect(ownRow).toBeVisible()
+
+  await menuItem(page, rows(page), "Actions")
+  const modal = page.locator(".modal.task-actions-modal")
+  await expect(modal).toBeVisible()
+  const urlInput = modal.locator(".task-actions-url").first()
+  await urlInput.fill("https://example.com/refused")
+
+  const replacement = '---\ntags: [task]\ntaskId: tc-replacement\ntarget_date: "2099-01-01"\n---\nKeep this note\n'
+  await replaceNoteInVault(page, TASK_PATH, replacement)
+  await expect(rows(page)).toHaveCount(0)
+
+  await modal.getByRole("button", { name: "Save" }).click()
+  await expect(page.locator(".notice").filter({ hasText: REFUSAL_NOTICE })).toBeVisible()
+  await expect(modal).toBeVisible()
+  await expect(urlInput).toHaveValue("https://example.com/refused")
+  await expect(modal.locator('[role="alert"]')).toContainText("Could not verify the task note. No changes were saved.")
+  await page.screenshot({ path: testInfo.outputPath("refused-actions-save.png") })
+  expect(await readFile(path.join(vaultDir, TASK_PATH), "utf8")).toBe(replacement)
+
+  await modal.getByRole("button", { name: "Cancel" }).click()
+  await expect(modal).toHaveCount(0)
+
+  await menuItem(page, ownRow, "Actions")
+  await expect(modal).toBeVisible()
+  await modal.locator(".task-actions-url").first().fill("https://example.com/saved")
+  await modal.getByRole("button", { name: "Save" }).click()
+  await expect(modal).toHaveCount(0)
+  await expect(taskRow(page, OWN_PATH).locator(".task-actions-badge")).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath("saved-actions-original.png") })
+  expect(await readFile(path.join(vaultDir, OWN_PATH), "utf8")).toContain("https://example.com/saved")
+  expect(await readFile(path.join(vaultDir, TASK_PATH), "utf8")).toBe(replacement)
 })

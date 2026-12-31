@@ -1,7 +1,8 @@
 import ProjectController from '@/ui/project/ProjectController'
 import { TaskChutePluginLike, TaskData, TaskInstance } from '@/types'
 import ProjectPickerModal from '@/ui/modals/ProjectPickerModal'
-import { TFile } from 'obsidian'
+import { Notice, TFile } from 'obsidian'
+import { t } from '@/i18n'
 import { ProjectBoardService } from '@/services/projects'
 
 jest.mock('@/ui/modals/ProjectPickerModal', () => {
@@ -158,7 +159,7 @@ describe('ProjectController', () => {
     const fm: Record<string, unknown> = { project_path: 'Old/Atlas.md' }
     inst.task.frontmatter = { ...fm }
     Object.assign(app.metadataCache, { fileToLinktext: () => 'PROJ/Atlas' })
-    ;(app.vault.getAbstractFileByPath as jest.Mock).mockReturnValue(project)
+    ;(app.vault.getAbstractFileByPath as jest.Mock).mockImplementation((path: string) => path === file.path ? file : project)
     app.fileManager.processFrontMatter.mockImplementation(async (_file, edit) => edit(fm))
     await controller.setProjectForTask(inst.task, project.path)
     expect(fm).toEqual({ project: '[[PROJ/Atlas]]' })
@@ -176,11 +177,72 @@ describe('ProjectController', () => {
     inst.task.taskId = 'original'
     inst.task.frontmatter = { taskId: 'original', project: '[[Original]]' }
     const fm = { taskId, project: '[[Replacement]]' }
+    ;(app.vault.getAbstractFileByPath as jest.Mock).mockReturnValue(file)
     app.fileManager.processFrontMatter.mockImplementation(async (_file, edit) => edit(fm))
     await controller.setProjectForTask(inst.task, '')
     expect(fm.project).toBe('[[Replacement]]')
     expect(inst.task.projectPath).toBe('PROJ/Original.md')
     expect(inst.task.frontmatter.project).toBe('[[Original]]')
+  })
+
+  test.each(['original', undefined])('choosing a project cannot edit a different file with the same ID (%s)', async taskId => {
+    const file = Object.assign(new TFile(), { path: 'TASKS/sample.md' })
+    const replacement = Object.assign(new TFile(), { path: file.path })
+    const project = Object.assign(new TFile(), { path: 'PROJ/Other.md', basename: 'Other', extension: 'md' })
+    const { app, controller, inst, projectDisplay } = createController({
+      file, projectPath: 'PROJ/Original.md', projectTitle: 'Original',
+    })
+    inst.task.taskId = taskId
+    const fm = { taskId, project: '[[Keep]]' }
+    let current = file
+    Object.assign(app.metadataCache, { fileToLinktext: () => project.basename })
+    ;(app.vault.getAbstractFileByPath as jest.Mock).mockImplementation((path: string) => {
+      if (path === 'PROJ') return { children: [project] }
+      if (path === project.path) return project
+      return path === file.path ? current : null
+    })
+    app.fileManager.processFrontMatter.mockImplementation(async (_file, edit) => {
+      current = replacement
+      edit(fm)
+    })
+    MockedProjectPickerModal.mockClear()
+    jest.mocked(Notice).mockClear()
+    controller.updateProjectDisplay(inst)
+    projectDisplay.querySelector<HTMLElement>('.taskchute-project-button')!.click()
+    const [, picker] = MockedProjectPickerModal.mock.calls[0]
+    await picker.onSubmit(picker.projectFiles[0].path)
+
+    expect(fm.project).toBe('[[Keep]]')
+    expect(projectDisplay.querySelector('.taskchute-project-name')?.textContent).toBe('Original')
+    expect(Notice).toHaveBeenCalledTimes(1)
+    expect(Notice).toHaveBeenCalledWith(t('taskChuteView.notices.taskNoteChanged'))
+  })
+
+  test('a refused picker leaves the redrawn project button bound to the new task', async () => {
+    const file = Object.assign(new TFile(), { path: 'TASKS/sample.md' })
+    const { app, controller, inst, projectDisplay } = createController({
+      file, projectPath: 'PROJ/Original.md', projectTitle: 'Original',
+    })
+    const replacement = Object.assign(new TFile(), { path: file.path })
+    const task = { ...inst.task, file: replacement, projectPath: 'PROJ/Keep.md', projectTitle: 'Keep' }
+    const fm = { project: '[[Keep]]' }
+    app.fileManager.processFrontMatter.mockImplementation(async (_file, edit) => edit(fm))
+    MockedProjectPickerModal.mockClear()
+    const open = () => projectDisplay.querySelector<HTMLElement>('.taskchute-project-button')!.click()
+    controller.updateProjectDisplay(inst)
+    open()
+    ;(app.vault.getAbstractFileByPath as jest.Mock).mockReturnValue(replacement)
+    controller.updateProjectDisplay({ ...inst, task })
+    await MockedProjectPickerModal.mock.calls[0][1].onSubmit('')
+    expect(projectDisplay.querySelector('.taskchute-project-name')?.textContent).toBe('Keep')
+    expect(fm.project).toBe('[[Keep]]')
+
+    open()
+    const [, picker] = MockedProjectPickerModal.mock.calls[1]
+    expect(picker.currentProjectPath).toBe(task.projectPath)
+    await picker.onSubmit('')
+    expect(fm.project).toBeUndefined()
+    expect(projectDisplay.querySelector('.taskchute-project-placeholder')).toBeTruthy()
   })
 
   test('updateProjectDisplay renders assigned project button and link', () => {
@@ -212,15 +274,19 @@ describe('ProjectController', () => {
   })
 
   test('showProjectModal opens the project picker with project options', async () => {
-    const { controller, controllerOptions, inst, app } = createController({}, {
+    const file = Object.assign(new TFile(), { path: 'TASKS/sample.md' })
+    const { controller, controllerOptions, inst, app, projectDisplay } = createController({ file }, {
       'PROJ/Project - Alpha.md': 'todo',
     })
     const projectFile = new TFile()
     projectFile.path = 'PROJ/Project - Alpha.md'
     projectFile.basename = 'Project - Alpha'
     projectFile.extension = 'md'
+    Object.assign(app.metadataCache, { fileToLinktext: () => projectFile.basename })
+    app.fileManager.processFrontMatter.mockImplementation(async (_file, edit) => edit({}))
     ;(app.vault.getMarkdownFiles as jest.Mock).mockReturnValue([projectFile])
     ;(app.vault.getAbstractFileByPath as jest.Mock).mockImplementation((path: string) => {
+      if (path === file.path) return file
       if (path === 'PROJ') return { path: 'PROJ', children: [projectFile] }
       if (path === projectFile.path) return projectFile
       return null
@@ -243,13 +309,10 @@ describe('ProjectController', () => {
     expect(modalOptions.displayTitle).toBe('Sample task')
     expect(modalOptions.projectFiles).toHaveLength(1)
 
-    const submitSpy = jest.spyOn(controller, 'setProjectForTask' as never)
-    const updateSpy = jest.spyOn(controller, 'updateProjectDisplay' as never)
-
     await modalOptions.onSubmit?.(projectFile.path)
 
-    expect(submitSpy).toHaveBeenCalledWith(inst.task, projectFile.path)
-    expect(updateSpy).toHaveBeenCalledWith(inst)
+    expect(inst.task.projectPath).toBe(projectFile.path)
+    expect(projectDisplay.querySelector('.taskchute-project-name')?.textContent).toBe('Alpha')
 
     expect(controllerOptions.registerDisposer).toHaveBeenCalledTimes(1)
     const disposer = (controllerOptions.registerDisposer).mock.calls[0][0] as () => void

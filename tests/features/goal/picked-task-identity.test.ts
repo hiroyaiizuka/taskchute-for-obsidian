@@ -1,4 +1,4 @@
-import { TFile } from 'obsidian'
+import { TFile, WorkspaceLeaf } from 'obsidian'
 import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { TaskActionAiTaskStarter } from '@/features/task-actions/TaskActionAiTaskStarter'
 import { GoalTreeView } from '@/features/goal/ui/GoalTreeView'
@@ -39,7 +39,7 @@ function setup(sessionState?: AiRunSessionStateStore) {
     invalidateAiStartAttempt(target: TaskInstance): void
   }
   const app = {
-    workspace: { getLeavesOfType: () => [{ view }] },
+    workspace: { getLeavesOfType: () => [Object.assign(new WorkspaceLeaf(), { view })] },
     vault: {
       getAbstractFileByPath: (path: string) => path === b.task.path ? current : a.task.file,
       cachedRead: jest.fn(async (file: TFile) => '## Prompt\n\nBody of ' + file.basename + '\n'),

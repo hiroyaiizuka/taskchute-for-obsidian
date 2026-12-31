@@ -85,8 +85,11 @@ function createHost(overrides: Partial<HostStub> = {}): HostStub {
     tv: (_key: string, fallback: string) => fallback,
     app: {
       vault: {
-        getAbstractFileByPath: jest.fn(),
-        read: jest.fn(async () => JSON.stringify(logSnapshot)),
+        getAbstractFileByPath: jest.fn((path: string) => tasks.find(task => task.path === path)?.file),
+        read: jest.fn(async (file: TFile) => {
+          const task = tasks.find(candidate => candidate.file === file)
+          return task ? `---\ntaskId: ${task.taskId}\n---\n` : JSON.stringify(logSnapshot)
+        }),
         modify: jest.fn(async (_file, data: string) => {
           Object.assign(logSnapshot, JSON.parse(data))
         }),

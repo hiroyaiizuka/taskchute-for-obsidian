@@ -53,7 +53,7 @@ const pickInMenu = (world: World, opener: HTMLElement | undefined, title: string
 const openRow = (selector: string, wanted: (row: HTMLElement) => Wanted): Act => (world, pane) => {
   if (pane.isMiddle) return null
   if (world.isNarrow && pane.shown !== 'list') pane.find('.ai-chat__back')?.click()
-  const row = pane.find(`${selector}:not(.is-hidden)`)
+  const row = Array.from(pane.el.querySelectorAll<HTMLElement>(selector)).find((each) => !each.closest('.ai-chat__list .is-hidden'))
   if (!row) return world.isNarrow ? { wanted: { tab: 'list' } } : null
   return press(row.querySelector<HTMLElement>('.ai-chat__row-self') ?? undefined, { wanted: wanted(row) })
 }
@@ -144,7 +144,7 @@ export const ACTIONS = {
   no: answer('Cancel'),
   // In a chat.
   write: (_world, { input }) => {
-    if (!input) return null
+    if (!input || input.readOnly) return null
     words += 1
     const wrote = `word${words}.`
     input.value += wrote
@@ -156,6 +156,8 @@ export const ACTIONS = {
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     return { sent: true }
   },
+  // What was left of a chat can only be read until its AI is started again.
+  resume: (_world, { el }) => press(Array.from(el.querySelectorAll('button')).find(({ textContent }) => textContent === 'Resume conversation'), nothing),
   // The first of those that wait, in the middle of a reply.
   now: (_world, pane) => press(pane.input && pane.find('.ai-chat__queued-send'), nothing),
   // Another button of it is pressed before the row is drawn again.

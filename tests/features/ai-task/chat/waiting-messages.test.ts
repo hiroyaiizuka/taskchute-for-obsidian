@@ -118,9 +118,9 @@ describe('after Stop, a message that waited', () => {
     await stopReply()
     await say('two')
     await does('reply')
-    expect(now()).toEqual({ sent: ['one', 'two'], waiting: ['waits'] })
+    expect(now()).toEqual({ sent: ['one', 'two'], waiting: ['one', 'waits'] })
     await press('Send now')
-    expect(now()).toEqual({ sent: ['one', 'two', 'waits'], waiting: [] })
+    expect(now()).toEqual({ sent: ['one', 'two', 'waits'], waiting: ['one'] })
   })
 
   test('stays, while one written during the next reply goes out after it', async () => {
@@ -129,18 +129,18 @@ describe('after Stop, a message that waited', () => {
     await say('two')
     await say('three')
     await does('reply')
-    expect(now()).toEqual({ sent: ['one', 'two', 'three'], waiting: ['waits'] })
+    expect(now()).toEqual({ sent: ['one', 'two', 'three'], waiting: ['one', 'waits'] })
     await does('reply')
-    expect(now()).toEqual({ sent: ['one', 'two', 'three'], waiting: ['waits'] })
+    expect(now()).toEqual({ sent: ['one', 'two', 'three'], waiting: ['one', 'waits'] })
   })
 
   test('says that it is not sent, unlike one that goes out later', async () => {
     await working('waits')
     await stopReply()
-    expect(labels()).toEqual(['Not sent'])
+    expect(labels()).toEqual(['Delivery unconfirmed', 'Not sent'])
     await say('two')
     await say('three')
-    expect(labels()).toEqual(['Not sent', 'Send later'])
+    expect(labels()).toEqual(['Delivery unconfirmed', 'Not sent', 'Send later'])
   })
 
   test('still waits after the AI ended by itself and "Continue" was pressed', async () => {
@@ -148,17 +148,19 @@ describe('after Stop, a message that waited', () => {
     await stopReply()
     await does('agent ends')
     await does('card:go on')
-    expect(now()).toEqual({ sent: ['one'], waiting: ['waits'] })
+    expect(now()).toEqual({ sent: ['one'], waiting: ['one', 'waits'] })
   })
 
-  test('goes out with "Send now", and those behind it after the replies', async () => {
+  test('goes out with "Send now", and those behind it wait for their own', async () => {
     await working('waits 1', 'waits 2')
     await stopReply()
     await press('Send now')
-    expect(now()).toEqual({ sent: ['one', 'waits 1'], waiting: ['waits 2'] })
-    expect(labels()).toEqual(['Send later'])
+    expect(now()).toEqual({ sent: ['one', 'waits 1'], waiting: ['one', 'waits 2'] })
+    expect(labels()).toEqual(['Delivery unconfirmed', 'Not sent'])
     await does('reply')
-    expect(now()).toEqual({ sent: ['one', 'waits 1', 'waits 2'], waiting: [] })
+    expect(now()).toEqual({ sent: ['one', 'waits 1'], waiting: ['one', 'waits 2'] })
+    await press('Send now')
+    expect(now()).toEqual({ sent: ['one', 'waits 1', 'waits 2'], waiting: ['one'] })
   })
 })
 
@@ -171,6 +173,9 @@ describe('after ■, the messages that waited', () => {
     expect(labels()).toEqual(['Not sent', 'Not sent'])
     await does('reply')
     expect(now()).toEqual({ sent: ['one', 'two'], waiting: ['waits 1', 'waits 2'] })
+    await press('Send now')
+    await does('reply')
+    expect(now()).toEqual({ sent: ['one', 'two', 'waits 1'], waiting: ['waits 2'] })
     await press('Send now')
     await does('reply')
     expect(now()).toEqual({ sent: ['one', 'two', 'waits 1', 'waits 2'], waiting: [] })
@@ -188,6 +193,11 @@ describe('after ■, the messages that waited', () => {
     expect(agent().prompts[1]).toEqual([{ type: 'text', text: 'waits' }, { type: 'image', data: 'AAAA', mimeType: 'image/png' }])
   })
 
+  /** The row of its copy stands for the chat in the list. */
+  const fromList = () => {
+    const shown = Array.from(pane().el.querySelectorAll<HTMLElement>('.ai-chat__row')).filter((row) => !row.closest('.ai-chat__list .is-hidden'))
+    shown.find(({ textContent }) => /Delivery unconfirmed|Not sent/.test(textContent ?? ''))!.querySelector<HTMLElement>('.ai-chat__row-self')!.click()
+  }
   test.each<[string, () => Promise<void>]>([
     ['another chat was looked at', async () => {
       await stopRun()
@@ -198,12 +208,6 @@ describe('after ■, the messages that waited', () => {
       await does('row:a')
       await stopRun()
       await does('tab:0')
-    }],
-    ['its tab was closed, and it was opened from the list', async () => {
-      await stopRun()
-      await does('x:0')
-      pane().find('[data-session^="new-"] .ai-chat__row-self')?.click()
-      await world.pass(500)
     }],
   ])('are still there when %s', async (_what, act) => {
     await working('waits')
@@ -218,10 +222,20 @@ describe('after ■, the messages that waited', () => {
     expect(waiting()).toEqual([])
   })
 
+  test('are read in its copy when its tab was closed, and it was opened from the list', async () => {
+    await working('waits')
+    await stopRun()
+    await does('x:0')
+    fromList()
+    await world.pass(500)
+    expect(now()).toEqual({ sent: ['one'], waiting: ['one', 'waits'] })
+    expect(labels()).toEqual(['Delivery unconfirmed', 'Not sent'])
+  })
+
   test.each<[string, () => Promise<void>]>([
     ['its tab', () => does('tab:0')],
     ['the list', async () => {
-      pane().find('[data-session^="new-"] .ai-chat__row-self')?.click()
+      fromList()
       await world.pass(500)
     }],
   ])('are still there when it was left before its AI had opened it, and is opened from %s', async (_where, open) => {
@@ -240,6 +254,68 @@ describe('after ■, the messages that waited', () => {
     await say('two')
     await finish()
     expect(now()).toEqual({ sent: ['one', 'two'], waiting: ['waits'] })
+  })
+
+  // The row stands for the chat, and leads to its tab as the row of the chat did.
+  describe.each<[string, () => Promise<void>]>([
+    ['another chat was looked at', async () => {
+      await stopRun()
+      await does('row:a')
+    }],
+    ['it was stopped while another chat was on screen', async () => {
+      await does('row:a')
+      await stopRun()
+    }],
+    ['another chat was begun', async () => {
+      await stopRun()
+      await does('new')
+    }],
+  ])('%s, and its row is pressed while its tab is open', (_what, act) => {
+    const pressRow = async () => {
+      fromList()
+      await world.pass(500)
+    }
+
+    test('they are read in that tab, and each goes out once when it is sent', async () => {
+      await working('waits 1', 'waits 2')
+      await act()
+      await pressRow()
+      expect(now()).toEqual({ sent: ['one'], waiting: ['waits 1', 'waits 2'] })
+      expect(pane().tabs).toHaveLength(2)
+      await say('two')
+      await finish()
+      expect(now()).toEqual({ sent: ['one', 'two'], waiting: ['waits 1', 'waits 2'] })
+      await press('Send now')
+      await finish()
+      expect(now()).toEqual({ sent: ['one', 'two', 'waits 1'], waiting: ['waits 2'] })
+      await press('Send now')
+      await finish()
+      expect(now()).toEqual({ sent: ['one', 'two', 'waits 1', 'waits 2'], waiting: [] })
+    })
+
+    test('what is in the box of that tab stays there, and is not joined with them', async () => {
+      await working('waits')
+      pane().input!.value = 'half'
+      pane().input!.dispatchEvent(new Event('input', { bubbles: true }))
+      await world.pass(500)
+      await act()
+      // The copy is read beside the chat, whose own row is shown as well.
+      await pressRow()
+      expect(now()).toEqual({ sent: ['one'], waiting: ['one', 'waits'] })
+      expect(pane().input?.value ?? '').toBe('')
+      const shown = pane().find('[data-session^="new-"] .ai-chat__row-self')
+      expect(shown?.closest('.ai-chat__list .is-hidden')).toBeNull()
+      shown!.click()
+      await world.pass(500)
+      expect(pane().input?.value).toBe('half')
+      expect(now()).toEqual({ sent: ['one'], waiting: ['waits'] })
+      await does('send')
+      await finish()
+      expect(now()).toEqual({ sent: ['one', 'half'], waiting: ['waits'] })
+      await press('Send now')
+      await finish()
+      expect(now()).toEqual({ sent: ['one', 'half', 'waits'], waiting: [] })
+    })
   })
 
   describe('while the chat is being started again', () => {
@@ -268,7 +344,10 @@ describe('after ■, the messages that waited', () => {
       'closes its tab and opens it from the list': async () => {
         await does('x:0')
         if (world.confirm) await does('yes')
-        pane().find('[data-run] .ai-chat__row-self, [data-session^="new-"] .ai-chat__row-self')?.click()
+        const row = pane().find('[data-run] .ai-chat__row-self, [data-session^="new-"] .ai-chat__row-self')
+        expect(row).toBeDefined()
+        expect(row!.closest('.is-hidden,[hidden]')).toBeNull()
+        row!.click()
         await world.pass(500)
       },
       'takes the first one into the box': () => press('Edit'),
@@ -281,7 +360,7 @@ describe('after ■, the messages that waited', () => {
     const both = ['waits 1', 'waits 2']
     test.each<[keyof typeof MOMENTS, keyof typeof ACTS, ReturnType<typeof now> & { box: string }]>([
       ['before it has started', 'goes to another chat and comes back', { sent: ['one', 'two'], waiting: both, box: '' }],
-      ['before it has started', 'closes its tab and opens it from the list', { sent: ['one', 'two'], waiting: both, box: '' }],
+      ['before it has started', 'closes its tab and opens it from the list', { sent: ['one'], waiting: ['one', ...both], box: 'two' }],
       ['before it has started', 'takes the first one into the box', { sent: ['one', 'two'], waiting: ['waits 2'], box: 'waits 1' }],
       ['before it has started', 'removes the first one', { sent: ['one', 'two'], waiting: ['waits 2'], box: '' }],
       ['before it has started', 'sends one more', { sent: ['one', 'two'], waiting: both, box: 'three' }],
@@ -290,7 +369,7 @@ describe('after ■, the messages that waited', () => {
       ['once it has started, before its AI has opened it', 'removes the first one', { sent: ['one', 'two'], waiting: ['waits 2'], box: '' }],
       ['once it has started, before its AI has opened it', 'sends one more', { sent: ['one', 'two', 'three'], waiting: both, box: '' }],
       ['once it could not be started', 'goes to another chat and comes back', { sent: ['one'], waiting: both, box: 'two' }],
-      ['once it could not be started', 'closes its tab and opens it from the list', { sent: ['one'], waiting: both, box: 'two' }],
+      ['once it could not be started', 'closes its tab and opens it from the list', { sent: ['one'], waiting: ['one', ...both], box: 'two' }],
       ['once it could not be started', 'takes the first one into the box', { sent: ['one'], waiting: ['waits 2'], box: 'waits 1\ntwo' }],
       ['once it could not be started', 'removes the first one', { sent: ['one'], waiting: ['waits 2'], box: 'two' }],
       ['once it could not be started', 'sends one more', { sent: ['one', 'two'], waiting: both, box: '' }],
@@ -301,6 +380,10 @@ describe('after ■, the messages that waited', () => {
       opened()
       await finish()
       expect({ ...now(), box: box() }).toEqual(expected)
+      if (act === 'closes its tab and opens it from the list') {
+        expect(labels()).toEqual(['Delivery unconfirmed', 'Not sent', 'Not sent'])
+        expect(pane().el.textContent).not.toContain('Not saved')
+      }
     })
 
     // × may end the AI that has started: then what it did not get can also be in the box.
@@ -309,9 +392,14 @@ describe('after ■, the messages that waited', () => {
       await ACTS['closes its tab and opens it from the list']()
       opened()
       await finish()
-      const { sent, waiting: left } = now()
+      const { sent } = now()
+      // The one that was stopped before its reply came may have arrived: that is said beside it, and it is not sent again.
+      const rows = waiting().map((text, i) => [labels()[i], text])
+      expect(rows.filter(([label]) => label === 'Delivery unconfirmed')).toEqual([['Delivery unconfirmed', 'one']])
+      const left = rows.filter(([label]) => label === 'Not sent').map(([, text]) => text)
       expect([...sent, ...left, ...box().split('\n').filter(Boolean)].sort()).toEqual(['one', 'two', ...both])
-      expect(sent.filter((text) => both.includes(text))).toEqual([])
+      expect(sent).toEqual(['one'])
+      expect(left).toEqual([...both, 'two'])
     })
 
     test('the new one is sent when the chat was pressed just before it started, and came up after', async () => {
@@ -431,7 +519,7 @@ describe('while the AI does not finish starting (LEV-763)', () => {
     expect(button()).toBe('Stop')
   })
 
-  test('Stop, then Continue: the first message is sent once, and the second waits until it is sent', async () => {
+  test('Stop, then Continue: each message is sent once, when it is chosen', async () => {
     await say('one')
     await say('two')
     await stopReply()
@@ -441,6 +529,9 @@ describe('while the AI does not finish starting (LEV-763)', () => {
 
     opened()
     await does('card:go on')
+    await finish()
+    expect(now()).toEqual({ sent: [], waiting: ['one', 'two'] })
+    await press('Send now')
     await finish()
     expect(now()).toEqual({ sent: ['one'], waiting: ['two'] })
     expect(labels()).toEqual(['Not sent'])
@@ -600,24 +691,26 @@ describe('going on with a past chat that can be read without its AI', () => {
     expect(pane().input?.value).toBe('')
   })
 
-  test('Stop during opening, write again, Continue: only the first and the new message go out', async () => {
+  test('Stop during opening, write again, Continue: only the new message goes out', async () => {
     const open = holdOpening('resumeSession')
     await say('first')
     await say('waits')
     expect(world.processes.length).toBe(1)
     await stopReply()
     await say('later')
-    expect(now()).toEqual({ sent: [], waiting: ['waits', 'later'] })
-    expect(labels()).toEqual(['Not sent', 'Send later'])
+    expect(now()).toEqual({ sent: [], waiting: ['first', 'waits', 'later'] })
+    expect(labels()).toEqual(['Not sent', 'Not sent', 'Send later'])
     open()
     await does('card:go on')
     expect(world.processes.length).toBe(2)
     expect(agent().session?.id).toBe('past-a')
-    expect(now()).toEqual({ sent: ['first'], waiting: ['waits', 'later'] })
+    expect(now()).toEqual({ sent: ['later'], waiting: ['first', 'waits'] })
     await does('reply')
-    expect(now()).toEqual({ sent: ['first', 'later'], waiting: ['waits'] })
+    expect(now()).toEqual({ sent: ['later'], waiting: ['first', 'waits'] })
+    expect(labels()).toEqual(['Not sent', 'Not sent'])
+    await press('Send now')
     await does('reply')
-    expect(labels()).toEqual(['Not sent'])
+    expect(now()).toEqual({ sent: ['later', 'first'], waiting: ['waits'] })
     expect(pane().input?.value).toBe('')
     expect(texts('.ai-chat__user-text').filter((text) => text === 'first')).toEqual(['first'])
   })
@@ -629,14 +722,14 @@ describe('going on with a past chat that can be read without its AI', () => {
     await does('row:b')
     expect(now()).toEqual({ sent: ['first'], waiting: [] })
     await does('tab:0')
-    expect(now()).toEqual({ sent: ['first'], waiting: ['waits'] })
-    expect(labels()).toEqual(['Not sent'])
+    expect(now()).toEqual({ sent: ['first'], waiting: ['first', 'waits'] })
+    expect(labels()).toEqual(['Delivery unconfirmed', 'Not sent'])
     expect(pane().input?.value).toBe('')
     await press('Send now')
     await does('reply')
     expect(world.processes.length).toBe(1)
     expect(agent().session?.id).toBe('past-a')
-    expect(now()).toEqual({ sent: ['first', 'waits'], waiting: [] })
+    expect(now()).toEqual({ sent: ['first', 'waits'], waiting: ['first'] })
     expect(pane().input?.value).toBe('')
   })
 
@@ -701,4 +794,175 @@ describe('going on with a past chat that can be read without its AI', () => {
     expect(now()).toEqual({ sent: ['first'], waiting: [] })
     expect(pane().input?.value).toBe('')
   })
+})
+
+test('a failed right tab write does not stop rendering, retry or teardown', async () => {
+  await world.pass(500)
+  const tabs = pane().view['rightTabs']!
+  const ids = [...tabs.ids]
+  const app = world['app']
+  const save = app.saveLocalStorage.bind(app)
+  let blocked = true
+  const writes = jest.spyOn(app, 'saveLocalStorage').mockImplementation((key, data) => {
+    if (blocked && key === 'taskchute-plus.right-chat-tabs.v1') throw new Error('full')
+    save(key, data)
+  })
+  await does('new')
+  expect(pane().input).toBeDefined()
+  expect(tabs.ids).toEqual(ids)
+  blocked = false
+  await say('fresh')
+  expect(now().sent).toEqual(['fresh'])
+  expect(tabs.ids).not.toEqual(ids)
+  blocked = true
+  await does('new')
+  expect(writes.mock.results.filter(r => r.type === 'throw').length).toBeGreaterThan(1)
+  world.closePane()
+  expect(world.panes).toHaveLength(0)
+})
+
+test('a live uncertain row needs new consent for just that attempt', async () => {
+  await working('next')
+  await stopReply()
+  await finish()
+  const row = () => Array.from(pane().el.querySelectorAll('.ai-chat__queued'))
+    .find(el => el.querySelector('.ai-chat__queued-text')?.textContent === 'one')
+  expect(row()?.querySelector('.ai-chat__queued-label')?.textContent).toBe('Delivery unconfirmed')
+  const resend = () => Array.from(row()!.querySelectorAll('button')).find(b => b.textContent === 'Resend')!
+  const client = agent()
+  Object.defineProperty(client, 'currentSessionId', { get: () => client.session?.id })
+  const old = resend()
+  old.click()
+  await world.pass(500)
+  expect(world.confirm?.textContent).toMatch(/duplicate/i)
+  expect(now().sent).toEqual(['one'])
+  await does('no')
+  expect(now().sent).toEqual(['one'])
+  resend().click()
+  await world.pass(500)
+  Array.from(world.confirm!.querySelectorAll('button')).find(b => b.textContent === 'Resend')!.click()
+  await world.pass(500)
+  old.click()
+  await finish()
+  expect(now()).toEqual({ sent: ['one', 'one'], waiting: ['next'] })
+  expect(world.confirm).toBeFalsy()
+})
+
+test('right stops two identical multiline entries and sends only the selected original once', async () => {
+  const text = 'same\nline'
+  await working(text, text)
+  const chat = world.manager!.getConversation(pane().shown)!
+  const [first, second] = chat.deliveries.filter(d => d.text === text)
+  await stopReply()
+  const rows = Array.from(pane().el.querySelectorAll('.ai-chat__queued'))
+    .filter(el => el.querySelector('.ai-chat__queued-text')?.textContent === text)
+  expect(rows).toHaveLength(2)
+  const send = Array.from(rows[1].querySelectorAll('button')).find(b => b.textContent === 'Send now')!
+  send.click()
+  send.click()
+  await finish()
+  expect(now().sent).toEqual(['one', text])
+  expect(chat.deliveries.find(d => d.id === first.id)).toMatchObject({ attempt: 1, handed: false })
+  expect(chat.deliveries.find(d => d.id === second.id)).toMatchObject({ attempt: 2, handed: true })
+  expect(waiting().filter(t => t === text)).toEqual([text])
+})
+
+test.each([false, true])('closing a resumed project chat reads back the original thread and no other conversation, retry %s', async retry => {
+  await world.pass(500)
+  // The original right view must remain attached to the same app for the retry.
+  world.closePane()
+  const deps = world.manager!['deps']
+  const app = world['app']
+  Object.assign(app.vault, deps.app.vault)
+  Object.assign(deps, { app })
+  world.openPane()
+  await world.pass(500)
+  const disk = world['storage']
+  const save = disk.set.bind(disk)
+  let block = false
+  jest.spyOn(disk, 'set').mockImplementation((key, data) =>
+    block && key === 'taskchute-plus.ai-chat-recovery.v1' ? disk : save(key, data))
+  await does('row:b')
+  await say('first')
+  await say('later')
+  const run = world.manager!.getRuns().find(r => r.status === 'running')!
+  expect(agent().session?.id).toBe('past-b')
+  const input = pane().input!
+  input.value = 'draft'
+  input.dispatchEvent(new Event('input'))
+  block = retry
+  await does('x:0')
+  await does('yes')
+  const manager = world.manager!
+  if (retry) {
+    expect(manager.chatRecovery('old-run')).toBeUndefined()
+    expect(pane().input?.value).toBe('draft')
+    expect(waiting()).toEqual(['first', 'later'])
+    block = false
+    const button = Array.from(pane().el.querySelectorAll('button')).find(b => b.textContent === 'Retry saving')!
+    button.click()
+    await world.pass(500)
+  }
+  expect(manager.chatRecovery(run.id)).toBeUndefined()
+  const copy = manager.chatRecovery('old-run')
+  expect(copy?.owner).toMatchObject({ runId: 'old-run', tabId: 'old-run', sessionId: 'past-b',
+    project: manager.getChatThreads()!.find('claude', 'past-b')!.project })
+  expect(copy?.draft).toBe('draft')
+  const row = pane().find('[data-run="old-run"] .ai-chat__row-self')!
+  expect(row.closest('.is-hidden,[hidden]')).toBeNull()
+  row.click()
+  await world.pass(500)
+  expect(now()).toEqual({ sent: ['first'], waiting: ['first', 'later'] })
+  expect(labels()).toEqual(['Delivery unconfirmed', 'Not sent'])
+  expect(pane().input?.value).toBe('draft')
+  const pressCopy = (label: string) => Array.from(pane().el.querySelectorAll<HTMLButtonElement>('button:enabled'))
+    .find(b => b.textContent === label)!
+  const starts = world.processes.length
+  pressCopy('Resume conversation').click()
+  await world.pass(500)
+  expect(world.processes).toHaveLength(starts + 1)
+  expect(now().sent).toEqual(['first'])
+  const client = agent()
+  expect(client.session?.id).toBe('past-b')
+  Object.defineProperty(client, 'currentSessionId', { get: () => client.session?.id })
+  const next = pressCopy('Send now')
+  expect(next.closest('.ai-chat__queued')?.querySelector('.ai-chat__queued-text')?.textContent).toBe('later')
+  next.click()
+  next.click()
+  await finish()
+  expect(now().sent).toEqual(['first', 'later'])
+  expect(pane().input?.value).toBe('draft')
+})
+
+test('an old duplicate confirmation cannot send after switching chats', async () => {
+  await working('next')
+  await stopReply()
+  await finish()
+  const client = agent()
+  Object.defineProperty(client, 'currentSessionId', { get: () => client.session?.id })
+  await press('Resend')
+  const confirm = Array.from(world.confirm!.querySelectorAll('button')).find(b => b.textContent === 'Resend')!
+  await does('row:b')
+  confirm.click()
+  await finish()
+  expect(now().sent).toEqual(['one'])
+  expect(pane().shown).toBe('claude:past-b')
+  expect(pane().input?.value).toBe('')
+})
+
+test('right after Stop a close and reopen preserves the warning and both equal multiline rows', async () => {
+  const text = 'same\nline'
+  await working(text, text)
+  await stopReply()
+  await finish()
+  const run = pane().shown
+  await does('x:0')
+  await does('yes')
+  const row = pane().find('[data-run="' + run + '"] .ai-chat__row-self')!
+  expect(row.closest('.is-hidden,[hidden]')).toBeNull()
+  row.click()
+  await world.pass(500)
+  expect(now()).toEqual({ sent: ['one'], waiting: ['one', text, text] })
+  expect(labels()).toEqual(['Delivery unconfirmed', 'Not sent', 'Not sent'])
+  expect(pane().input?.value ?? '').toBe('')
 })

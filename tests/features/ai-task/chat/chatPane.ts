@@ -10,7 +10,8 @@ import type { SharedChat, SharedChatStore } from '@/features/ai-task/chat/Shared
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import type { AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
 import { getAiQuotas } from '@/features/ai-task/quota/AiQuotas'
-import type { AiRunRecord } from '@/features/ai-task/types'
+import type { ActiveChat } from '@/features/ai-task/ui/chat/ChatList'
+import type { AiRunRecord, Owner, Recovery } from '@/features/ai-task/types'
 import { ChatView, type ChatViewHost } from '@/features/ai-task/ui/chat/ChatView'
 
 /** Answers that the test gives one by one, by name; one that is not held comes at once. */
@@ -45,15 +46,26 @@ export interface FakeTalk {
   phase: { kind: string }
   /** Messages that wait for the AI. */
   queue: ChatDraft[]
+  readonly deliveries: ChatConversation['deliveries']
   sent: string[]
   /** Its AI runs. */
   isAlive: boolean
 }
 
-function talk(sessionId: string, items: readonly unknown[]): FakeTalk {
+function talk(sessionId: string, items: readonly unknown[], initialText?: string): FakeTalk {
   const changed = new Set<() => void>()
   const made = {
     host: 'claude', sessionId, items: [...items], phase: { kind: 'idle' }, queue: [] as ChatDraft[], options: [], commands: [], needsUser: false,
+    get deliveries(): ChatConversation['deliveries'] {
+      const waiting = made.queue.map(({ text, attachments }, i) => ({
+        id: 'queued-' + i, text, images: attachments.length, message: Symbol(), attempt: 1,
+        handed: false, evidence: 'queued' as const, intent: 'active' as const,
+      }))
+      if (!initialText || !['working', 'signIn'].includes(made.phase.kind)) return waiting
+      const working = made.phase.kind === 'working'
+      return [{ id: 'current', text: initialText, images: 0, message: Symbol(), attempt: 1,
+        handed: working, evidence: working ? 'unknown' : 'authRefused', intent: 'active' }, ...waiting]
+    },
     sent: [] as string[], isAlive: true,
     onChange: (listener: () => void) => (changed.add(listener), () => changed.delete(listener)),
     takeQueue: () => undefined,
@@ -304,7 +316,7 @@ export class ChatPane {
 
   addRun(id: string, text = id, sessionId = `session of ${id}`): FakeTalk {
     this.runs.set(id, { id, host: 'claude', mode: 'chat', status: 'running', taskPath: '', taskName: text, events: [], startedAt: 1 })
-    const made = talk(sessionId, text ? [question(text)] : [])
+    const made = talk(sessionId, text ? [question(text)] : [], text)
     this.talks.set(id, made)
     return made
   }
@@ -362,7 +374,32 @@ export class ChatPane {
       page: ({ only }: { only: ReadonlySet<string> }) =>
         Promise.resolve({ items: Array.from(only, (key) => past(key.slice(key.indexOf(':') + 1))).filter(({ id }) => !this.gone.has(id)) }),
     }
+    const copies = new Map<string, Recovery>()
+    // As the store of the chats: the same object for the same chat.
+    const threads = new Map<string, { id: string; host: string; sessionId: string; name: string; bot?: string }>()
+    const threadOf = (id: string, sessionId: string, bot?: string) => {
+      if (!threads.has(id)) threads.set(id, { id, host: 'claude', sessionId, name: id, bot })
+      return threads.get(id)!
+    }
+    const threadList = () => [
+      ...this.withBot.map((id) => threadOf(id, id, BOT)),
+      ...[...this.runs.values()].flatMap(({ id, origin, sessionId }) => (origin && sessionId ? [threadOf(id, sessionId)] : [])),
+    ]
     const manager = {
+      prepareChatClose: (owner: Owner, draft?: string, draftHadAttachments?: boolean) => {
+        const chat = this.talks.get(owner.runId)
+        const run = this.runs.get(owner.runId)
+        if (!chat || !run?.origin || run.status !== 'running' || chat.sessionId !== owner.sessionId || run.sessionId !== owner.sessionId) return 'unavailable'
+        const rows = chat.deliveries.flatMap(({ id, attempt, text, evidence, images }) =>
+          evidence === 'received' ? [] : [{ id, attempt, text, evidence, hasImage: !!images, intent: 'closed' as const }])
+        if (!rows.length && !draft) return 'unavailable'
+        copies.set(owner.runId, { owner, revision: 1, rows, draft, draftHadAttachments })
+        return 'saved'
+      },
+      checkRecoveryTarget: ({ owner }: Recovery) =>
+        Promise.resolve({ host: owner.host, id: owner.sessionId, path: `/history/${owner.runId}`, cwd: '/vault' }),
+      chatRecovery: (id: string) => copies.get(id),
+      chatRecoveries: () => [...copies.values()],
       getRuns: () => Array.from(this.runs.values()),
       getRun: (id: string) => this.runs.get(id),
       getConversation: (id: string) => this.talks.get(id),
@@ -399,13 +436,10 @@ export class ChatPane {
         await this.waits.of('instructions')
         if (origin) origin.passed = this.passedOf(origin.project)
       },
-      getChatThreads: () =>
-        this.withBot.length === 0
-          ? undefined
-          : {
-              list: () => this.withBot.map((id) => ({ id, host: 'claude', sessionId: id, name: id, bot: BOT })),
-              find: (_host: string, id: string) => (this.withBot.includes(id) ? { id, host: 'claude', sessionId: id, name: id, bot: BOT } : undefined),
-            },
+      getChatThreads: () => ({
+        list: threadList,
+        find: (_host: string, id: string) => threadList().find(({ sessionId }) => sessionId === id),
+      }),
       liveRunOf: (id: string) =>
         [...this.runs.values()].find((run) => ['starting', 'running', 'stopping'].includes(run.status) && this.talks.get(run.id)?.sessionId === id),
       supportsShellSessions: () => this.shells === 'supported',
@@ -456,7 +490,7 @@ const notesChanged = new Set<() => void>()
 /** The entries of the menu that was opened last. */
 const menu = new Map<string, () => void>()
 
-export type ListHost = { openPast(item: AgentSessionListItem): void; openActive(runId: string): void; openElsewhere(id: string): void; close(chat: { runId: string; title: string }): void; createIn(project: string): void }
+export type ListHost = { active(): ActiveChat[]; openPast(item: AgentSessionListItem): void; openActive(runId: string): void; openElsewhere(id: string): void; close(chat: { runId: string; title: string }): void; createIn(project: string): void }
 export const list = (): ListHost => jest.requireMock<{ ChatList: { host: ListHost } }>('@/features/ai-task/ui/chat/ChatList').ChatList.host
 
 /** The list draws beside the tabs, and decides nothing of what is tested here. */

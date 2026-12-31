@@ -1551,13 +1551,14 @@ export class NodeProcessGateway implements ProcessGateway, WorkspaceFileGateway 
     }
   }
 
-  /** Files and folders directly inside `path`; empty when it cannot be read. */
+  /** Files and folders directly inside `path`; empty when it is not there. Fails when it cannot be read. */
   async listEntries(path: string): Promise<Array<{ name: string; isFile: boolean; isDirectory: boolean }>> {
     try {
       const entries = await loadFsModule().promises.readdir(path, { withFileTypes: true })
       return entries.map((entry) => ({ name: entry.name, isFile: entry.isFile(), isDirectory: entry.isDirectory() }))
-    } catch {
-      return []
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code === 'ENOENT') return []
+      throw error
     }
   }
 

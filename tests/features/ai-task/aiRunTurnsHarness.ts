@@ -175,6 +175,8 @@ export class Device {
   app?: App
   /** Keeps terminal AIs over a reload; without it they end with their window. */
   broker?: AiTerminalDispatcher
+  /** What else a window is given when it opens. */
+  more?: () => Partial<AiTaskManagerDeps>
   /** Keeps a run ledger, as createAiTaskManager does (see ledger/). */
   createRunLedger?: (logWriter: AiTaskLogWriter) => RunLedger | undefined
   /** When notes can be written; without it, at once. */
@@ -304,6 +306,7 @@ export class Window {
       createRunLedger: () => device.createRunLedger?.(logWriter),
       whenVaultReady: device.whenVaultReady,
       getRunMode: () => device.mode,
+      ...device.more?.(),
       ...(device.mode === 'chat'
         ? {
             chat: {

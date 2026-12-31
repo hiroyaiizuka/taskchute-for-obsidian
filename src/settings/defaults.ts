@@ -32,6 +32,7 @@ export const DEFAULT_SETTINGS: TaskChuteSettings = {
 
   // The day's comments box (off until the user turns it on)
   dayCommentsEnabled: false,
+  projectCommentsEnabled: false,
 
   // A task's comments (while running and after completion), under its row (off until turned on)
   rowCommentsEnabled: false,

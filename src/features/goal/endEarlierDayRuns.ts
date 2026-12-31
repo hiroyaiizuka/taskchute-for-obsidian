@@ -27,7 +27,7 @@ function lastReplyOf(run: AiRunRecord, manager: AiTaskManager, evenIfUsedToday =
   const phase = chat?.phase.kind
   // One whose agent ended by itself waits as well as an idle one.
   const isWaiting = phase === 'idle' || phase === 'interrupted'
-  if (isWaiting && (chat?.queue.length || (phase === 'interrupted' && chat?.undelivered))) return 'unsent'
+  if (isWaiting && (chat?.queue.some((draft) => !draft.deliveryWarning && !chat.isOwnRequest(draft)) || (phase === 'interrupted' && chat?.undelivered))) return 'unsent'
   if (!evenIfUsedToday && formatDate(new Date(run.usedAt ?? run.startedAt)) >= formatDate(new Date())) return 'open'
   if (chat && !isWaiting) return chat.needsUser ? 'asking' : 'working'
   if (isLive && !chat) return 'open'

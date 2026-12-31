@@ -1,187 +1,253 @@
+import { Device } from '../aiRunTurnsHarness'
 import { ChatLearner } from '@/features/ai-task/chat/ChatLearner'
-import type { ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
-import { fakeConversation, type FakeAcpClient } from './fakeAcpClient'
+import { ChatThreadStore, type ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
+import type { SpawnedProcessHandle } from '@/features/ai-task/services/NodeProcessGateway'
+import { fakeConversation } from './fakeAcpClient'
 
-const THREAD: ChatThread = { id: 'one', host: 'claude', sessionId: 's', name: 'Draft', project: 'Projects/Course.md' }
+const project = 'Projects/Course.md'
+const tick = () => jest.advanceTimersByTimeAsync(500)
+beforeEach(() => { jest.useFakeTimers() })
+afterEach(() => { jest.clearAllTimers(); jest.restoreAllMocks(); jest.useRealTimers() })
 
-const settle = async (): Promise<void> => {
-  for (let i = 0; i < 20; i += 1) await Promise.resolve()
+// Drive the real ACP client. A notification and the result of the prompt are separate inputs.
+function agent(history: string[], delay: boolean) {
+  let write: (line: string) => void = () => undefined
+  let die = () => {}
+  const input = (message: object) => write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
+  const chunk = (role: string, text: string) => input({
+    method: 'session/update', params: { sessionId: 's', update: {
+      sessionUpdate: role + '_message_chunk', content: { type: 'text', text },
+    } },
+  })
+  const prompts: { id: number; text: string }[] = []
+  const handle: SpawnedProcessHandle = {
+    onStdout(cb) { write = cb },
+    onStderr() {},
+    onExit(cb) { die = () => cb(1, null) },
+    kill() {},
+    writeStdin(line) {
+      const { method, id, params } = JSON.parse(line)
+      if (method === 'initialize') {
+        if (!delay) input({ id, result: { protocolVersion: 1, agentCapabilities: {} } })
+      } else if (method === 'session/new') input({ id, result: { sessionId: 's' } })
+      else if (method === 'session/resume') {
+        expect(params.sessionId).toBe('s')
+        for (const text of history) {
+          chunk('user', text)
+          chunk('agent', text === 'Before' ? 'Old reply' : text + ' reply')
+        }
+        input({ id, result: {} })
+      } else if (method === 'session/prompt') {
+        prompts.push({ id, text: params.prompt[0].text })
+      } else if (method !== 'session/cancel') throw Error(method)
+    },
+  }
+  return {
+    handle, prompts, die: () => die(), say: (text: string) => chunk('agent', text),
+    fail: () => input({ id: prompts[prompts.length - 1].id, error: { code: -32603, message: 'Overloaded' } }),
+    finish: (stopReason = 'end_turn', index = prompts.length - 1) =>
+      input({ id: prompts[index].id, result: { stopReason } }),
+  }
 }
 
-async function setUp(over: Partial<ChatThread> = {}, options: Parameters<typeof fakeConversation>[0] = {}) {
-  const { chat, clients } = fakeConversation(options)
+async function setUp(options: {
+  history?: string[]; delay?: boolean; bot?: string; independent?: boolean; learned?: number
+} = {}) {
+  const device = new Device()
+  device.mode = 'chat'
+  const { manager, deps } = device.openWindow()
+  const threads = deps.chatThreads = new ChatThreadStore(device.storage())
   const learn = jest.fn<Promise<boolean>, [ChatThread, string]>(async () => true)
-  const onLearned = jest.fn<void, [ChatThread, number]>()
-  const learner = new ChatLearner(chat, () => ({ ...THREAD, ...over }), learn, onLearned)
-  chat.onChange(() => learner.look())
-  const say = (text: string): void => clients[0].events.onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
-  return { chat, clients, learn, onLearned, say }
+  const onLearned = jest.fn((t: ChatThread, n: number) => threads.learned(t.host, t.sessionId, n))
+  deps.recordChat = (chat, thread) => new ChatLearner(chat, thread, learn, onLearned)
+  const clients: ReturnType<typeof agent>[] = []
+  deps.chat!.createConversation = params => fakeConversation({
+    ...params, createClient: undefined, gateway: {
+      spawnProcess() {
+        const peer = agent(options.history ?? [], !!options.delay && !clients.length)
+        clients.push(peer)
+        return peer.handle
+      },
+    },
+  }).chat
+  const host = 'claude'
+  const cwd = '/vault'
+  if (options.history) {
+    threads.keep({ host, id: 'one', sessionId: 's', name: 'Draft', project, learned: options.learned })
+  }
+  const run = options.history
+    ? await manager.resumeAgentSession({ host, sessionId: 's', name: 'Draft', cwd })
+    : await manager.startAgentSession({
+      host, cwd, name: '', prompt: '', bot: options.bot, project: options.independent ? undefined : project,
+    })
+  const chat = manager.getConversation(run.id)!
+  await tick()
+  const send = async (text: string) => { chat.send({ text, attachments: [] }); await tick() }
+  const close = async () => { manager.stopRun(run.id); await tick() }
+  const saved = () => new ChatThreadStore(device.storage()).find(host, 's')
+  return { chat, clients, learn, onLearned, send, close, saved }
 }
 
-describe('what is learned from', () => {
-  test('a chat that is closed after its reply, once', async () => {
-    const { chat, clients, learn, say } = await setUp()
-    chat.start({ text: 'Draft it', attachments: [] })
-    await settle()
-    say('Done.')
-    clients[0].finish()
-    await settle()
-    expect(learn).not.toHaveBeenCalled()
+test('a chat that is closed after its reply, once', async () => {
+  const x = await setUp()
+  await x.send('Draft it')
+  x.clients[0].say('Done.')
+  expect(x.saved()?.name).toBe('Draft it')
+  x.clients[0].finish()
+  await tick()
+  expect(x.learn).not.toHaveBeenCalled()
+  await x.close()
+  x.chat.end()
+  expect(x.learn).toHaveBeenCalledTimes(1)
+  expect(x.learn).toHaveBeenCalledWith(expect.objectContaining({ project }), 'User: Draft it\n\nAI: Done.')
+  expect(x.saved()).toMatchObject({ name: 'Draft it', learned: 1 })
+})
 
-    chat.end()
-    chat.end()
+const ENDED = ['refusal', 'max_tokens', 'max_turn_requests']
+async function unfinished(kind: string) {
+  const x = await setUp()
+  await x.send('Draft it')
+  const peer = x.clients[0]
+  peer.say('Half of')
+  if (kind === 'cancelled') { x.chat.stopReply(); peer.finish('cancelled') }
+  if (kind === 'died') peer.die()
+  if (ENDED.includes(kind)) peer.finish(kind)
+  await tick()
+  // An agent that ended the turn by itself has read the message, also when it refused it or ran out of room.
+  if (ENDED.includes(kind)) expect(x.chat.deliveries[0].evidence).toBe('received')
+  else expect(x.chat.deliveries[0].evidence).not.toBe('received')
+  await x.close()
+  expect(x.learn).not.toHaveBeenCalled()
+  expect(x.saved()).toMatchObject({ name: 'Draft it', learned: 0 })
+}
 
-    expect(learn).toHaveBeenCalledTimes(1)
-    expect(learn).toHaveBeenCalledWith(expect.objectContaining({ project: 'Projects/Course.md' }), 'User: Draft it\n\nAI: Done.')
-  })
+test('not a chat closed while it answers with only a notification', () => unfinished('closed'))
+test('not a chat whose reply was stopped', () => unfinished('cancelled'))
+test('not a chat whose agent failed', () => unfinished('died'))
+test.each(ENDED)('not a reply that was ended early: %s', unfinished)
 
-  test.each([
-    ['closed while it answers', () => undefined],
-    ['whose reply was stopped', (client: { cancelTurn(): void }) => client.cancelTurn()],
-    ['whose agent failed', (client: { die(): void }) => client.die()],
-  ] as const)('not a chat %s', async (_name, act) => {
-    const { chat, clients, learn, say } = await setUp()
-    chat.start({ text: 'Draft it', attachments: [] })
-    await settle()
-    say('Half of')
-    act(clients[0])
-    await settle()
+test('not a turn that ended with an error, though it got there', async () => {
+  const x = await setUp()
+  await x.send('Draft it')
+  x.clients[0].say('Half of')
+  x.clients[0].fail()
+  await tick()
+  expect(x.chat.deliveries[0].evidence).toBe('received')
+  await x.send('More')
+  x.clients[0].say('Done.')
+  x.clients[0].finish()
+  await tick()
+  await x.close()
+  expect(x.learn.mock.calls.map(([, talk]) => talk)).toEqual(['User: More\n\nAI: Done.'])
+})
 
-    chat.end()
+async function excluded(options: { bot?: string; independent?: boolean }) {
+  const x = await setUp(options)
+  await x.send('Hello')
+  x.clients[0].say('Hi.')
+  x.clients[0].finish()
+  await tick()
+  expect(x.chat.deliveries[0].evidence).toBe('received')
+  await x.close()
+  expect(x.learn).not.toHaveBeenCalled()
+  expect(x.saved()?.finished).toBeUndefined()
+}
 
-    expect(learn).not.toHaveBeenCalled()
-  })
+test('not a chat of no project', () => excluded({ independent: true }))
+test('not a chat with a Bot', () => excluded({ bot: 'Bots/one' }))
 
-  test.each([['of no project', { project: undefined }], ['with a Bot', { bot: 'Bots/one' }]])('not a chat %s', async (_name, over) => {
-    const { chat, clients, learn, say } = await setUp(over)
-    chat.start({ text: 'Hello', attachments: [] })
-    await settle()
-    say('Hi.')
-    clients[0].finish()
-    await settle()
+test('only what was said since a chat was opened again', async () => {
+  const history = ['Before']
+  const looked = await setUp({ history })
+  await looked.close()
+  expect(looked.learn).not.toHaveBeenCalled()
+  const x = await setUp({ history, learned: 1 })
+  await x.send('More')
+  x.clients[0].say('New reply')
+  x.clients[0].finish()
+  await tick()
+  await x.close()
+  expect(x.learn).toHaveBeenCalledWith(expect.anything(), 'User: More\n\nAI: New reply')
+  expect(x.onLearned).toHaveBeenCalledWith(expect.anything(), 2)
+})
 
-    chat.end()
+test('replayed history beyond the old cursor has no corresponding receipt', async () => {
+  const x = await setUp({ learned: 1, history: ['First', 'Second'] })
+  expect(x.chat.items).toEqual(expect.arrayContaining([expect.objectContaining({ text: 'Second reply' })]))
+  await x.close()
+  expect(x.learn).not.toHaveBeenCalled()
+  expect(x.saved()?.learned).toBe(1)
+})
 
-    expect(learn).not.toHaveBeenCalled()
-  })
+test('a confirmed turn survives its agent restarting in between', async () => {
+  const x = await setUp({ history: [] })
+  await x.send('One')
+  x.clients[0].say('First reply')
+  x.clients[0].finish()
+  await tick()
+  x.clients[0].die()
+  await tick()
+  x.chat.goOn('Go on')
+  await tick()
+  expect(x.clients[1].prompts).toEqual([])
+  await x.close()
+  expect(x.learn).toHaveBeenCalledWith(expect.anything(), 'User: One\n\nAI: First reply')
+})
 
-  test('only what was said since a chat was opened again', async () => {
-    const history = [
-      { sessionUpdate: 'user_message_chunk' as const, content: { type: 'text' as const, text: 'Before' } },
-      { sessionUpdate: 'agent_message_chunk' as const, content: { type: 'text' as const, text: 'Old reply' } },
-    ]
-    const looked = await setUp({}, { sessionId: 's', history })
-    looked.chat.start()
-    await settle()
-    looked.chat.end()
-    expect(looked.learn).not.toHaveBeenCalled()
+test('only the newly selected part after stopping during opening and continuing (LEV-763)', async () => {
+  const x = await setUp({ learned: 1, history: ['Before'], delay: true })
+  await x.send('More')
+  x.chat.stopReply()
+  expect(x.chat.phase.kind).toBe('interrupted')
+  x.chat.goOn('Go on')
+  await tick()
+  expect(x.clients[1].prompts).toEqual([])
+  await x.chat.sendNow(x.chat.queue[0].id)
+  await tick()
+  expect(x.clients[1].prompts.map(p => p.text)).toEqual(['More'])
+  x.clients[1].say('New reply')
+  x.clients[1].finish()
+  await tick()
+  await x.close()
+  expect(x.learn.mock.calls.map(([, talk]) => talk)).toEqual(['User: More\n\nAI: New reply'])
+})
 
-    const { chat, clients, learn, onLearned, say } = await setUp({}, { sessionId: 's', history })
-    chat.start()
-    await settle()
-    chat.send({ text: 'More', attachments: [] })
-    await settle()
-    say('New reply')
-    clients[0].finish()
-    await settle()
-    chat.end()
+test('after interruption learn the next confirmed user turn, excluding partial, late and automatic messages', async () => {
+  const x = await setUp({ learned: 1, history: ['Before'] })
+  await x.send('More')
+  x.clients[0].say('Half of')
+  x.clients[0].die()
+  await tick()
+  x.chat.goOn('Go on')
+  await tick()
+  expect(x.clients[1].prompts.map(p => p.text)).toEqual(['Go on'])
+  x.clients[0].finish()
+  expect(x.chat.deliveries[0].evidence).not.toBe('received')
+  x.clients[1].say('The rest')
+  x.clients[1].finish()
+  await tick()
+  expect(x.chat.phase.kind).toBe('idle')
+  expect(x.chat.items).toEqual(expect.arrayContaining([expect.objectContaining({ text: 'The rest' })]))
+  // The generated continuation has no message and attempt of its own.
+  expect(x.chat.deliveries.map(r => r.text)).toEqual(['More'])
+  expect(x.chat.deliveries[0].evidence).not.toBe('received')
+  await x.send('New')
+  x.clients[1].say('Real')
+  x.clients[1].finish()
+  await tick()
+  await x.close()
+  expect(x.learn.mock.calls.map(([, talk]) => talk)).toEqual(['User: New\n\nAI: Real'])
+})
 
-    expect(learn).toHaveBeenCalledWith(expect.anything(), 'User: More\n\nAI: New reply')
-    await settle()
-    expect(onLearned).toHaveBeenCalledWith(expect.anything(), 2)
-  })
-
-  test('also what Obsidian was closed on before it could be learned', async () => {
-    const history = ['First', 'Second'].flatMap((text) => [
-      { sessionUpdate: 'user_message_chunk' as const, content: { type: 'text' as const, text } },
-      { sessionUpdate: 'agent_message_chunk' as const, content: { type: 'text' as const, text: `${text} reply` } },
-    ])
-    const { chat, learn } = await setUp({ learned: 1 }, { sessionId: 's', history })
-    chat.start()
-    await settle()
-
-    chat.end()
-
-    expect(learn).toHaveBeenCalledWith(expect.anything(), 'User: Second\n\nAI: Second reply')
-  })
-
-  test('all of a chat whose agent was started again in between', async () => {
-    const { chat, clients, learn, say } = await setUp({}, { sessionId: 's' })
-    chat.start()
-    await settle()
-    chat.send({ text: 'One', attachments: [] })
-    await settle()
-    say('First reply')
-    clients[0].finish()
-    await settle()
-    clients[0].die()
-    await settle()
-    chat.goOn('Go on')
-    await settle()
-    chat.end()
-
-    expect(learn).toHaveBeenCalledWith(expect.anything(), 'User: One\n\nAI: First reply')
-  })
-
-  describe('a chat that was learned from before and is opened again', () => {
-    const history = [
-      { sessionUpdate: 'user_message_chunk' as const, content: { type: 'text' as const, text: 'Before' } },
-      { sessionUpdate: 'agent_message_chunk' as const, content: { type: 'text' as const, text: 'Old reply' } },
-    ]
-
-    test('only the new part, when it was stopped while it opened and then gone on with (LEV-763)', async () => {
-      let starts = 0
-      const setUpClient = (client: FakeAcpClient): void => {
-        starts += 1
-        if (starts === 1) client.start = () => new Promise(() => undefined)
-      }
-      const { chat, clients, learn } = await setUp({ learned: 1 }, { sessionId: 's', history, setUp: setUpClient })
-      chat.start()
-      chat.send({ text: 'More', attachments: [] })
-      await settle()
-      chat.stopReply()
-      expect(chat.phase.kind).toBe('interrupted')
-      chat.goOn('Go on')
-      await settle()
-      clients[1].say('New reply')
-      clients[1].finish()
-      await settle()
-      chat.end()
-
-      expect(learn.mock.calls.map(([, talk]) => talk)).toEqual(['User: More\n\nAI: New reply'])
-    })
-
-    test('all of the new part, when its agent ended in the middle of a reply and it was gone on with', async () => {
-      const { chat, clients, learn } = await setUp({ learned: 1 }, { sessionId: 's', history })
-      chat.start()
-      await settle()
-      chat.send({ text: 'More', attachments: [] })
-      await settle()
-      clients[0].say('Half of')
-      clients[0].die()
-      await settle()
-      chat.goOn('Go on')
-      await settle()
-      clients[1].say('The rest')
-      clients[1].finish()
-      await settle()
-      chat.end()
-
-      expect(learn.mock.calls.map(([, talk]) => talk)).toEqual(['User: More\n\nAI: Half of\n\nUser: Go on\n\nAI: The rest'])
-    })
-  })
-
-  test('what could not be learned now is not marked as learned', async () => {
-    const { chat, clients, learn, onLearned, say } = await setUp()
-    learn.mockResolvedValue(false)
-    chat.start({ text: 'Draft it', attachments: [] })
-    await settle()
-    say('Done.')
-    clients[0].finish()
-    await settle()
-    chat.end()
-    await settle()
-    expect(learn).toHaveBeenCalled()
-    expect(onLearned).not.toHaveBeenCalled()
-  })
+test('what could not be learned now is not marked as learned', async () => {
+  const x = await setUp()
+  x.learn.mockResolvedValue(false)
+  await x.send('Draft it')
+  x.clients[0].say('Done.')
+  x.clients[0].finish()
+  await tick()
+  await x.close()
+  expect(x.learn).toHaveBeenCalledTimes(1)
+  expect(x.onLearned).not.toHaveBeenCalled()
+  expect(x.saved()?.learned).toBe(0)
 })

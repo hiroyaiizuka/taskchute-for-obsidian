@@ -76,7 +76,7 @@ describe('clearing an estimate', () => {
     const file = Object.assign(new TFile(), { path: 'a.md' })
     const fm: Record<string, unknown> = { ...rest, estimatedMinutes: 30 }
     const app = {
-      vault: { cachedRead: () => Promise.resolve(content) },
+      vault: { cachedRead: () => Promise.resolve(content), getAbstractFileByPath: () => file },
       fileManager: { processFrontMatter: (_file: TFile, write: (fm: Record<string, unknown>) => void) => Promise.resolve(write(fm)) },
     } as unknown as App
     const renderTaskList = jest.fn()

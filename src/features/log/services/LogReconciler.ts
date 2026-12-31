@@ -136,6 +136,8 @@ export class LogReconciler {
    * 同revisionの外部上書きを検知して誤ヒットを防ぐ。
    */
   private noOpCsrCache = new Map<string, NoOpCsrCacheEntry>()
+  /** The log folder of the pass now running. What is read from it is never written to one chosen meanwhile. */
+  private passBase: string | null = null
 
   constructor(private readonly plugin: TaskChutePluginLike, deps?: Partial<LogReconcilerDeps>) {
     this.snapshotWriter = deps?.snapshotWriter ?? new LogSnapshotWriter(plugin)
@@ -159,8 +161,21 @@ export class LogReconciler {
     }
   }
 
+  private logBase(): string {
+    return this.passBase ?? this.plugin.pathManager.getLogDataPath()
+  }
+
   async reconcilePendingDeltas(): Promise<ReconcileStats> {
     await this.backupPruner.pruneIfDue()
+    this.passBase = this.plugin.pathManager.getLogDataPath()
+    try {
+      return await this.reconcilePass()
+    } finally {
+      this.passBase = null
+    }
+  }
+
+  private async reconcilePass(): Promise<ReconcileStats> {
     const sources = await this.collectDeltaSources()
 
     // P2-archived-month対応: アーカイブのみの月も検出
@@ -340,7 +355,7 @@ export class LogReconciler {
   }
 
   private getDeltaInboxPaths(): string[] {
-    const logBase = this.plugin.pathManager.getLogDataPath()
+    const logBase = this.logBase()
     const preferred = normalizePath(`${logBase}/${LOG_INBOX_FOLDER}`)
     const legacy = normalizePath(`${logBase}/${LOG_INBOX_LEGACY_FOLDER}`)
     if (preferred === legacy) {
@@ -1113,7 +1128,7 @@ export class LogReconciler {
   }
 
   private async loadMonthContext(monthKey: string): Promise<MonthContext> {
-    const logBase = this.plugin.pathManager.getLogDataPath()
+    const logBase = this.logBase()
     const logPath = normalizePath(`${logBase}/${monthKey}-tasks.json`)
     const file = this.plugin.app.vault.getAbstractFileByPath(logPath)
     let snapshot: TaskLogSnapshot = createEmptyTaskLogSnapshot()
@@ -1958,6 +1973,7 @@ export class LogReconciler {
       {
         existingFile: context.file,
         previousRaw: context.previousRaw,
+        logBase: this.logBase(),
       }
     )
   }
@@ -1998,6 +2014,7 @@ export class LogReconciler {
         summary: context.snapshot.dailySummary[dateKey],
         canonicalRevision,
         snapshotMeta: meta,
+        logBase: this.logBase(),
       })
     }
   }
@@ -2017,6 +2034,7 @@ export class LogReconciler {
         summary: snapshot.dailySummary[dateKey],
         canonicalRevision,
         snapshotMeta: meta,
+        logBase: this.logBase(),
       })
     }
   }
@@ -2030,7 +2048,7 @@ export class LogReconciler {
     console.warn(`[LogReconciler] Rebuilding snapshot from deltas: ${monthKey}`)
 
     // 破損ファイルをバックアップ
-    const logBase = this.plugin.pathManager.getLogDataPath()
+    const logBase = this.logBase()
     const logPath = normalizePath(`${logBase}/${monthKey}-tasks.json`)
     const adapter = this.plugin.app.vault.adapter as {
       rename?: (from: string, to: string) => Promise<void>
@@ -2108,7 +2126,7 @@ export class LogReconciler {
     }
 
     // 保存（新規ファイルなので競合検出不要）
-    await this.snapshotWriter.write(monthKey, freshSnapshot, { forceBackup: false })
+    await this.snapshotWriter.write(monthKey, freshSnapshot, { forceBackup: false, logBase: this.logBase() })
     this.clearNoOpCacheForMonth(monthKey)
 
     // recordsも更新（再構築後のスナップショットと整合性を取る）
@@ -2238,7 +2256,7 @@ export class LogReconciler {
   ): Promise<void> {
     console.warn(`[LogReconciler] Migrating legacy snapshot: ${monthKey}`)
 
-    const logBase = this.plugin.pathManager.getLogDataPath()
+    const logBase = this.logBase()
     const logPath = normalizePath(`${logBase}/${monthKey}-tasks.json`)
     const adapter = this.plugin.app.vault.adapter as {
       rename?: (from: string, to: string) => Promise<void>
@@ -2417,7 +2435,7 @@ export class LogReconciler {
     }
 
     // 新規ファイルとして書き込み（旧ファイルは削除済みなので競合なし）
-    await this.snapshotWriter.write(monthKey, migratedSnapshot, { forceBackup: true })
+    await this.snapshotWriter.write(monthKey, migratedSnapshot, { forceBackup: true, logBase: this.logBase() })
     this.clearNoOpCacheForMonth(monthKey)
     await this.writeRecordsForSnapshot(migratedSnapshot)
 
@@ -2435,7 +2453,7 @@ export class LogReconciler {
 
     while (retries <= MAX_RETRIES) {
       try {
-        await this.snapshotWriter.writeWithConflictDetection(monthKey, pendingSnapshot, pendingRevision)
+        await this.snapshotWriter.writeWithConflictDetection(monthKey, pendingSnapshot, pendingRevision, { logBase: this.logBase() })
         this.clearNoOpCacheForMonth(monthKey)
         await this.writeRecordsForSnapshot(pendingSnapshot)
         return true

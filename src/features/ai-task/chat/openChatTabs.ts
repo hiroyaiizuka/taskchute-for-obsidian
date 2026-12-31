@@ -75,11 +75,17 @@ export class OpenChatTabs {
   renameRight(oldPath: string, path: string, save: boolean): void {
     const tabs = this.tabs
     if (this.owner !== undefined || !tabs?.blanks) return
+    if (save && JSON.stringify(readTabs(this.app.loadLocalStorage(RIGHT_TABS), true)) !==
+        JSON.stringify(readTabs(tabs, true))) return
+    const next = { ...tabs, blanks: { ...tabs.blanks } }
     let changed = false
-    for (const blank of Object.values(tabs.blanks)) {
+    for (const [id, source] of Object.entries(tabs.blanks)) {
+      const blank = next.blanks[id] = { ...source }
       if (moveOrigin(blank, oldPath, path)) changed = true
     }
-    if (changed && save) this.set(tabs)
+    if (!changed) return
+    if (save) this.set(next)
+    else this.tabs = next
   }
 
   /** The sidebar also has terminals, which are kept separately. */
@@ -90,8 +96,12 @@ export class OpenChatTabs {
   }
 
   private set(tabs: OpenTabs): void {
+    if (this.owner === undefined) {
+      this.app.saveLocalStorage(RIGHT_TABS, tabs)
+      this.tabs = tabs
+      return
+    }
     this.tabs = tabs
-    if (this.owner === undefined) return this.app.saveLocalStorage(RIGHT_TABS, tabs)
     this.app.saveLocalStorage(STORAGE_KEY, { ...this.all(), [this.owner]: tabs })
   }
 

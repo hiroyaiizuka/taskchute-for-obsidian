@@ -12,7 +12,7 @@ import ProjectBoardView from '@/ui/project/ProjectBoardView'
 import * as sessions from '@/features/goal/goalSession'
 import { GoalsView } from '@/features/goal/ui/GoalsView'
 import { pickedTaskConfig } from '@/features/ai-task/config/aiLaunchChoice'
-import { Notice, Platform, TFile, TFolder } from 'obsidian'
+import { Notice, Platform, TFile, TFolder, type WorkspaceLeaf } from 'obsidian'
 import { pickAiLaunch } from '@/features/goal/ui/AiLaunchPicker'
 import { aiRow, effortRows, pickEffort } from '@tests/support/obsidianMenu'
 import { AiModelCatalog } from '@/features/ai-task/models/AiModelCatalog'
@@ -233,7 +233,7 @@ function goalHost() {
       getFileCache: () => ({ frontmatter: {} }),
       on: (_event: string, callback: typeof changed) => { changed = callback },
     },
-    workspace: { onLayoutReady: jest.fn(), on: jest.fn() },
+    workspace: { onLayoutReady: jest.fn(), on: jest.fn(), getLeavesOfType: (): WorkspaceLeaf[] => [] },
   }
   const host = {
     ...plugin, app, settings: { ...settings, goalsFolder: 'Goals', goalFeatureEnabled: true },

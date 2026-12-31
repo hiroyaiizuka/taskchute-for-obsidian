@@ -9,6 +9,7 @@ import { cursorSessions } from '@/features/ai-task/sessions/cursorSessions'
 import { SessionArchiveStore } from '@/features/ai-task/sessions/SessionArchiveStore'
 import type { ChatComposer } from '@/features/ai-task/ui/chat/ChatComposer'
 import type { ChatView } from '@/features/ai-task/ui/chat/ChatView'
+import type { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { jsonl, memorySessionFs } from '@tests/features/ai-task/sessions/memorySessionFs'
 import { Device } from '../aiRunTurnsHarness'
@@ -61,7 +62,7 @@ class RealPane extends ChatPane {
     const { deps, manager } = this.device.openWindow()
     const sources = new Map([['claude', claudeSessions], ['cursor', cursorSessions]] as const)
     deps.sessionHistory = new AgentSessionHistory(this.files.fs, sources, new SessionArchiveStore({}))
-    deps.chatThreads = this.device.stored.has(CHAT_THREADS_STORAGE_KEY) ? new ChatThreadStore(this.device.storage()) : undefined
+    deps.chatThreads = new ChatThreadStore(this.device.storage())
     const read = manager.readPastChat.bind(manager)
     manager.readPastChat = async (session) => {
       await this.waits.of('read')
@@ -152,6 +153,15 @@ class RealPane extends ChatPane {
   get afterStop(): string[] {
     const queued = Array.from(this.view.contentEl.querySelectorAll('.ai-chat__queued-text'), (el) => el.textContent ?? '')
     return [...this.talk, ...this.input.value.split('\n'), ...queued]
+  }
+
+  /** "Send now" beside a message that waits. */
+  async sendNow(text: string): Promise<void> {
+    const row = Array.from(this.view.contentEl.querySelectorAll('.ai-chat__queued')).find((el) => el.querySelector('.ai-chat__queued-text')?.textContent === text)
+    const button = row?.querySelector<HTMLButtonElement>('.ai-chat__queued-send')
+    if (!button) throw new Error(`No "Send now" beside "${text}"`)
+    button.click()
+    await settle(500)
   }
 
   /** What the agents were given, in this order. */
@@ -404,8 +414,7 @@ describe('messages to a past chat are each in one place, in their order, whateve
     for (const agent of pane.agents) agent.finish()
     await settle(400)
     expect(pane.given).toEqual(['asked'])
-    pane.view.contentEl.querySelector<HTMLButtonElement>('.ai-chat__queue-send button')?.click()
-    await settle(400)
+    await pane.sendNow('two')
     expect(pane.given).toEqual(['asked', 'two'])
     expect(pane.agents.filter((agent) => agent.prompts.length).map((agent) => agent.sessions)).toEqual([[chats.A.id]])
   })
@@ -543,10 +552,11 @@ test('two stops from different right panes keep both queues in order in the rema
   await settle(500)
   expect(messages()).toEqual(['earlier', 'later'])
   expect(pane.given).toEqual(['first', 'next', 'resume'])
-  first.contentEl.querySelector<HTMLButtonElement>('.ai-chat__queue-send button')?.click()
-  await settle(500)
-  agent.finish()
-  await settle(500)
+  for (const text of ['earlier', 'later']) {
+    await pane.sendNow(text)
+    agent.finish()
+    await settle(500)
+  }
   expect(pane.given).toEqual(['first', 'next', 'resume', 'earlier', 'later'])
   expect(first.contentEl.querySelector('.ai-chat__queued-text')).toBeNull()
 })
@@ -567,10 +577,8 @@ describe('a chat whose tab is closed is stopped', () => {
     await pane.send('one')
     await pane.send('two')
     await ways[way]()
-    if (way === 'with its tab') {
-      expect(pane.tabs).toEqual(['B'])
-      await pane.openPast('A')
-    }
+    expect(pane.tabs).toEqual(['B'])
+    await pane.openPast('A')
     expect(pane.tabs).toEqual(['B', 'A'])
     expect(jest.mocked(Notice).mock.calls).toEqual([[expect.stringContaining('“A” was not sent. It is still there')]])
     await pane.press('A')
@@ -979,6 +987,34 @@ describe('a new chat is stopped before its AI got a message, so that it cannot b
       const run = await begin(reason, 'one', 'two')
       await ways[way](run)
       await settle(400)
+      // Its AI has given it a number: what was sent is in the copy of that chat, which its tab leads to, and else its row.
+      if (reason === 'nobody is signed in, which it says of a message' || reason === 'its note is read' || (way === 'and the pane is closed and opened' && (reason === 'it is starting' || reason === 'nobody is signed in'))) {
+        const storage = (pane as unknown as { app: Record<string, unknown> }).app
+        const { app } = (pane.manager as unknown as { deps: { app: object } }).deps
+        Object.assign(app, { loadLocalStorage: storage.loadLocalStorage, saveLocalStorage: storage.saveLocalStorage, workspace: storage.workspace })
+        Object.assign((pane.view as unknown as { host: object }).host, { app })
+        const isOpen = way === 'and another tab is opened' || way === 'under another tab'
+        expect(pane.tabs).toHaveLength(isOpen ? 2 : 1)
+        expect(jest.mocked(Notice).mock.calls).toEqual(way.startsWith('and ') ? [] : [[expect.stringContaining('was not sent. It is still there')]])
+        if (isOpen) await pane.press(other())
+        else {
+          const rows = (pane.view as unknown as { activeChats(): { title: string; recover?(): void }[] }).activeChats().filter(({ recover }) => recover)
+          expect(rows.map(({ title }) => title)).toEqual([expect.stringMatching(/^Not sent/)])
+          rows[0].recover!()
+        }
+        await settle(400)
+        expect(pane.words.filter((text) => /one|two/.test(text)).flatMap((text) => text.split('\n').filter((line) => line !== 'Prices.md'))).toEqual(['one', 'two'])
+        expect(pane.tabs).toHaveLength(2)
+        const store = (pane.manager as unknown as { deps: { sessionState: AiRunSessionStateStore } }).deps.sessionState
+        const kept = [...store.readClosed() ?? [], ...store.readBeforeFirst() ?? []].filter((each) => 'owner' in each)
+        expect(kept).toMatchObject([{ owner: { project: PROJECT, surface: 'right' } }])
+        const rows = Array.from(pane.view.contentEl.querySelectorAll('.ai-chat__queued'))
+        expect(rows.length).toBeGreaterThan(0)
+        for (const row of rows) expect(Array.from(row.querySelectorAll('button'), ({ textContent }) => textContent)).toContain('Send now')
+        expect(chatRuns()).toHaveLength(0)
+        expect(pane.given).toEqual([])
+        return
+      }
       expect(pane.tabs).toHaveLength(2)
       expect(chatRuns()).toHaveLength(0)
 
@@ -1206,6 +1242,20 @@ describe('what the user did not write', () => {
     await settle(400)
     expect(pane.words.filter((text) => text === 'automatic')).toEqual([])
     expect(pane.view.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')?.value ?? '').toBe(sent.join())
+  })
+
+  test('only the user copy survives an identical automatic opening', async () => {
+    pane.waits.hold('up')
+    const run = await pane.manager!.startAgentSession({ host: 'claude', cwd: '/vault', name: 'Task', prompt: 'automatic' })
+    await pane.openRun(run.id)
+    await pane.send('automatic')
+    await settle(100)
+    expect(pane.manager!.getConversation(run.id)!.deliveries.map(d => d.text)).toEqual(['automatic', 'automatic'])
+    await ends['its tab is closed, and its AI is stopped'](run.id)
+    await pressRun(run.id, 'button')
+    await settle(400)
+    expect(pane.input.value).toBe('automatic')
+    expect(pane.words.filter((text) => text === 'automatic')).toHaveLength(1)
   })
 
   test('is not in the input either when it asks the AI to go on', async () => {
@@ -1830,6 +1880,14 @@ describe('a waiting message that is handed over in the middle of a reply is in o
   test.each(Object.keys(ends))('when %s', async (end) => {
     await ends[end](await begin())
     await settle(400)
+    if (/tab is closed|closed in the list/.test(end)) {
+      expect(places()).toEqual([])
+      const [copy] = pane.manager!.chatRecoveries()
+      expect(copy.rows.filter(({ text }) => text === 'two').map(({ evidence }) => evidence)).toEqual(['unknown'])
+      await pane.openPast('A')
+      expect([places(), pane.input.value]).toEqual([[], ''])
+      return
+    }
     const run = pane.runOf('A')
     await (run === undefined ? pane.openPast('A') : pane.openRun(run))
     await settle(400)
@@ -1876,10 +1934,14 @@ describe('a waiting message that is handed over in the middle of a reply is in o
     await pane.press('A')
     await settle(400)
     expect([places(), pane.input.value]).toEqual([['two'], ''])
-    expect(pane.view.contentEl.querySelector('.ai-chat__queued-label')?.textContent).toBe('Not sent')
+    const row = Array.from(pane.view.contentEl.querySelectorAll('.ai-chat__queued'))
+      .find(el => el.querySelector('.ai-chat__queued-text')?.textContent === 'two')
+    expect(row?.querySelector('.ai-chat__queued-label')?.textContent).toBe('Delivery unconfirmed')
+    expect(row?.textContent).toMatch(/duplicate/i)
+    expect(pane.agents[0].steered).toHaveLength(1)
   })
 
-  test('when AI is turned off and on: it is in the chat, and in the input once that is gone on with', async () => {
+  test('when AI is turned off and on: it is in the chat, and not in the input once that is gone on with, as it may have arrived', async () => {
     const steer = await begin()
     await pane.turnOff()
     await steer()
@@ -1889,6 +1951,6 @@ describe('a waiting message that is handed over in the middle of a reply is in o
     expect(places()).toEqual(['two'])
     await pane.send('three')
     await settle(400)
-    expect([pane.given, pane.input.value]).toEqual([['one', 'three'], 'two'])
+    expect([pane.given, pane.input.value]).toEqual([['one', 'three'], ''])
   })
 })

@@ -30,6 +30,8 @@ const HOSTS: readonly AiTaskHost[] = ['claude', 'codex']
 let worlds = 0
 
 interface Session {
+  /** Where it works, unless that is the vault. */
+  cwd?: string
   id: string
   host: AiTaskHost
   said: { by: 'user' | 'agent'; text: string }[]
@@ -56,6 +58,7 @@ export class AgentProcess extends FakeAcpClient {
     private readonly world: World,
     readonly host: AiTaskHost,
     options: ConstructorParameters<typeof FakeAcpClient>[0],
+    readonly cwd: string,
   ) {
     super(options)
     this.couldRead = world.canRead
@@ -68,7 +71,7 @@ export class AgentProcess extends FakeAcpClient {
   async newSession(): Promise<string> {
     await super.newSession()
     this.isNew = true
-    this.session = { id: `new-${this.world.processes.length}`, host: this.host, said: [], at: Date.now() }
+    this.session = { id: `new-${this.world.processes.indexOf(this) + 1 || this.world.processes.length}`, host: this.host, said: [], at: Date.now(), cwd: this.cwd }
     this.world.sessions.set(this.session.id, this.session)
     return this.session.id
   }
@@ -100,10 +103,15 @@ export class AgentProcess extends FakeAcpClient {
     this.session?.said.push({ by: 'user', text })
   }
 
-  prompt(blocks: ContentBlock[]): Promise<StopReason> {
+  /** The conversation it has open, as AcpClient tells. */
+  get currentSessionId(): string | null {
+    return this.session?.id ?? null
+  }
+
+  prompt(blocks: ContentBlock[], onEndTurn?: () => void): Promise<StopReason> {
     this.hear(blocks)
     this.isWorking = true
-    return super.prompt(blocks)
+    return super.prompt(blocks, onEndTurn)
   }
 
   reply(): void {
@@ -190,7 +198,16 @@ export interface Wait {
 
 const clone = (value: unknown): unknown => (value === undefined || value === null ? null : JSON.parse(JSON.stringify(value)))
 
+/**
+ * How the window goes away: Obsidian loads it again and tells the panes and the manager, it is closed
+ * (only the runs are saved then, as `quit` and `beforeunload` do), or it is killed and nothing runs any more.
+ */
+export type Leave = 'handled' | 'quit' | 'killed'
+
 export class World {
+  static leave = (process.env['TC_LEAVE'] ?? 'handled') as Leave
+  /** Of a window that is gone nothing is saved. */
+  private window = {}
   readonly broker = new FakeBroker()
   readonly processes: AgentProcess[] = []
   readonly sessions = new Map<string, Session>()
@@ -286,16 +303,26 @@ export class World {
     this.panes.pop()?.close()
   }
 
-  /** Obsidian loads its window again: nothing of the old one goes on, the broker does. */
-  reload(): void {
-    this.manager?.prepareForRendererReload()
+  /** Obsidian loads its window again: nothing of the old one goes on, the broker does. `isOpen`: it stays open, and only the plugin is loaded again. */
+  reload(isOpen = false): void {
     const were = this.panes.map(({ isMiddle }) => isMiddle)
+    if (isOpen || World.leave === 'handled') this.manager?.prepareForRendererReload()
+    else {
+      if (World.leave === 'quit') for (let i = 0; i < 2; i += 1) this.manager?.persistSessionStateForRendererReload()
+      // The panes are closed below only to be forgotten.
+      this.window = {}
+    }
     while (this.panes.length > 0) this.closePane()
+    // That puts the clock back to when the tests began.
+    const at = Date.now()
     jest.clearAllTimers()
+    jest.setSystemTime(at)
     for (const process of this.processes) process.stop()
     this.waits.length = 0
     this.leaving.length = 0
     document.body.empty()
+    // What the plugin holds in memory for as long as Obsidian is open.
+    if (!isOpen) Object.assign(AiTaskManager, { cardOwners: new WeakMap(), copiedNow: new Set(), busyThreads: new Map() })
     this.app = this.newApp()
     // AI that is off stays off.
     if (this.manager) this.manager = this.newManager()
@@ -333,6 +360,7 @@ export class World {
   }
 
   private newApp(): App {
+    const { window } = this
     return {
       vault: { adapter: {} },
       metadataCache: { on: () => ({}) },
@@ -346,7 +374,7 @@ export class World {
         revealLeaf: () => Promise.resolve(),
       },
       loadLocalStorage: (key: string) => clone(this.storage.get(key)),
-      saveLocalStorage: (key: string, value: unknown) => this.storage.set(key, clone(value)),
+      saveLocalStorage: (key: string, value: unknown) => void (window === this.window && this.storage.set(key, clone(value))),
     } as unknown as App
   }
 
@@ -392,15 +420,18 @@ export class World {
   }
 
   private newManager(): AiTaskManager {
+    const { window } = this
     const storage = {
       loadLocalStorage: (key: string) => clone(this.storage.get(key)),
-      saveLocalStorage: (key: string, value: unknown) => void this.storage.set(key, clone(value)),
+      saveLocalStorage: (key: string, value: unknown) => void (window === this.window && this.storage.set(key, clone(value))),
     }
     const unused = { start: () => { throw new Error('Not of this test') } }
     const deps: AiTaskManagerDeps = {
       app: {
         vault: { cachedRead: () => Promise.resolve(''), adapter: { getBasePath: () => VAULT } },
         metadataCache: { getFileCache: () => null },
+        // As in Obsidian, where it is one app: what was being written is read as the manager starts.
+        ...storage,
       },
       dispatchers: { claude: unused, codex: unused, cursor: unused, antigravity: unused },
       binaryLocator: { resolve: (host) => Promise.resolve(`/bin/${host}`) },
@@ -413,10 +444,10 @@ export class World {
           checkSetup: () => Promise.resolve(READY),
           noteUri: (path) => `file://${VAULT}/${path}`,
           readNote: () => Promise.resolve(''),
-          noticeText: () => '',
+          noticeText: (notice) => (typeof notice === 'string' ? notice : ''),
           ...options,
           createClient: (client) => {
-            const process = new AgentProcess(this, options.host, client)
+            const process = new AgentProcess(this, options.host, client, options.cwd)
             this.processes.push(process)
             return process as unknown as AcpClient
           },
@@ -484,7 +515,7 @@ export class World {
           .map(({ id, said, at }) => ({ host, id, path: pathOf(id), size: said.length, mtimeMs: at }))
       },
       lastMessageAt: (_fs, file) => Promise.resolve(file.mtimeMs),
-      summarize: (_fs, { id, path }) => Promise.resolve({ host, id, path, cwd: VAULT, title: this.sessions.get(id)?.said[0]?.text ?? id }),
+      summarize: (_fs, { id, path }) => Promise.resolve({ host, id, path, cwd: this.sessions.get(id)?.cwd ?? VAULT, title: this.sessions.get(id)?.said[0]?.text ?? id }),
       conversationUpdates: (_fs, { id }) => Promise.resolve(this.canRead ? updatesOf(this.sessions.get(id)) : null),
       resumeArgs: () => [],
     }

@@ -161,7 +161,7 @@ class Run {
     }
     const right = at(false)
     if (!right || !isMissing(false)) return
-    const rows = Array.from(right.el.querySelectorAll<HTMLElement>('[data-run], [data-session]'), ({ dataset: { run, session } }) => (run ? `[data-run="${run}"]` : `[data-session="${session ?? ''}"]`))
+    const rows = Array.from(right.el.querySelectorAll<HTMLElement>('[data-run], [data-session]')).filter((row) => !row.closest('.ai-chat__list .is-hidden')).map(({ dataset: { run, session } }) => (run ? `[data-run="${run}"]` : `[data-session="${session ?? ''}"]`))
     for (const row of rows) {
       await open(right, async () => {
         right.find(`${row} .ai-chat__row-self`)?.click()

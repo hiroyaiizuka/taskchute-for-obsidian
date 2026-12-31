@@ -20,6 +20,7 @@
 import type { SessionUpdate } from '@agentclientprotocol/sdk'
 import type { AiTaskHost } from '../types'
 import type { AgentSessionFile, AgentSessionSource, AgentSessionSummary, SessionFileSystem } from './AgentSessionTypes'
+import { isAgentSessionId, joinSessionPath } from './AgentSessionTypes'
 import { SessionArchiveStore, sessionArchiveKey } from './SessionArchiveStore'
 import { searchWords } from './sessionSearch'
 import { snippetAround } from './sessionText'
@@ -76,6 +77,21 @@ export interface AgentSessionPage {
 export const SESSION_PAGE_SIZE = 50
 /** Session files read at once for their last message's time. */
 const MESSAGE_TIME_READS = 8
+
+// Desktop only: asked once a home folder is known.
+declare const process: { env: Record<string, string | undefined> }
+/** What a person sets to have a CLI keep its sessions somewhere else than where they are looked for. */
+const MOVES_SESSIONS: Partial<Record<string, readonly string[]>> = {
+  claude: ['CLAUDE_CONFIG_DIR'],
+  codex: ['CODEX_HOME'],
+  cursor: ['CURSOR_CONFIG_DIR', 'XDG_CONFIG_HOME'],
+  antigravity: ['ANTIGRAVITY_GEMINI_DIR', 'ANTIGRAVITY_APP_DATA_DIR', 'GEMINI_HOME'],
+}
+/** Where a CLI keeps conversations that are not in the list. Cursor has those of the chat pane there. */
+const BESIDE_LIST: Partial<Record<string, readonly string[]>> = {
+  cursor: ['.cursor', 'acp-sessions'],
+  antigravity: ['.gemini', 'antigravity-cli', 'conversations'],
+}
 
 interface ListedSession {
   file: AgentSessionFile
@@ -134,9 +150,11 @@ export class AgentSessionHistory {
   async refresh(): Promise<void> {
     this.generation += 1
     const generation = this.generation
+    // What cannot be read is left out of the list.
+    const fs: SessionFileSystem = { ...this.fs, listEntries: (path) => this.fs.listEntries(path).catch(() => []) }
     const lists = await Promise.all(
       Array.from(this.sources.values()).map((source) =>
-        source.listFiles(this.fs).catch(() => [] as AgentSessionFile[]),
+        source.listFiles(fs).catch(() => [] as AgentSessionFile[]),
       ),
     )
     const files = lists.flat()
@@ -224,6 +242,41 @@ export class AgentSessionHistory {
     const file = await this.fs.stat(session.path)
     const folder = await this.fs.stat(session.cwd)
     return file !== null && !file.isDirectory && folder !== null && folder.isDirectory
+  }
+
+  /**
+   * Whether the agent certainly keeps no session of that id. False as well
+   * when nobody can tell: a folder cannot be read or may be another one, or
+   * something in it has the id and is no session that the list shows.
+   */
+  async isMissing(host: string, id: string): Promise<boolean> {
+    const source = this.sources.get(host as AiTaskHost)
+    const home = this.fs.homeDirectory()
+    if (!source || !home || MOVES_SESSIONS[host]?.some((name) => process.env[name] !== undefined)) return false
+    let isNamed = false
+    const listEntries: SessionFileSystem['listEntries'] = async (path) => {
+      const entries = await this.fs.listEntries(path)
+      isNamed ||= entries.some(({ name }) => name.includes(id))
+      return entries
+    }
+    try {
+      const files = await source.listFiles({ ...this.fs, listEntries })
+      const beside = BESIDE_LIST[host]
+      if (beside) await listEntries(joinSessionPath(home, ...beside))
+      return !isNamed && !files.some((file) => file.id === id)
+    } catch {
+      return false
+    }
+  }
+
+  /** A chat of the pane that its CLI keeps where the list does not look. */
+  async unlisted(host: string, id: string): Promise<AgentSessionListItem | undefined> {
+    const home = this.fs.homeDirectory()
+    if (host !== 'cursor' || !home || !isAgentSessionId(id)) return undefined
+    const path = joinSessionPath(home, '.cursor', 'acp-sessions', id, 'meta.json')
+    const stat = await this.fs.stat(path)
+    const summary = stat && (await this.summarize({ host, id, path, size: stat.size, mtimeMs: stat.mtimeMs }))
+    return summary ? { ...summary, archived: this.archive.has(sessionArchiveKey(host, id)), updatedAt: stat.mtimeMs } : undefined
   }
 
   /** A listed session's whole conversation, as search reads it; null when it cannot be read. */

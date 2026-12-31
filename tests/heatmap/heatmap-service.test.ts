@@ -21,6 +21,7 @@ function createPathManager() {
 
 function createVault(store: Map<string, string>) {
   return {
+    adapter: { exists: async (path: string) => store.has(path) },
     getAbstractFileByPath: jest.fn((path: string) => {
       if (store.has(path)) {
         return createTFile(path)
@@ -80,6 +81,20 @@ describe('HeatmapService', () => {
     const yearlyPath = 'LOGS/heatmap/2025/yearly-heatmap.json'
     const written = JSON.parse(store.get(yearlyPath) ?? '{}')
     expect(written.days?.['2025-09-27']).toBeUndefined()
+  })
+
+  test('generateYearlyData leaves an unreadable year untouched', async () => {
+    const path = 'LOGS/heatmap/2025/yearly-heatmap.json'
+    const content = JSON.stringify({ year: 2025, days: { '2025-01-01': { totalTasks: 2, completedTasks: 1 } } })
+    const store = new Map([[path, content]])
+    const vault = createVault(store)
+    vault.read.mockRejectedValueOnce(new Error('read failed'))
+    const service = new HeatmapService({ app: { vault } as unknown as App, pathManager: createPathManager() })
+
+    await service.generateYearlyData(2025)
+
+    expect(store.get(path)).toBe(content)
+    expect(vault.modify).not.toHaveBeenCalled()
   })
 
   test('loadYearlyData migrates legacy `.heatmap` cache into visible folder', async () => {
