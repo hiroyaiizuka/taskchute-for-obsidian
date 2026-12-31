@@ -257,20 +257,48 @@ describe('a timer started before the upgrade', () => {
     expect(b.timers()).toEqual([expect.objectContaining({ taskPath: moved, taskId: id })])
   })
 
-  test.each(['create after layout', 'later edit', 'later folder change', 'different routine'])(
+  const changedAfterStart = (b: Board, changed: string) => {
+    const { adapter } = b.app.plugin.app.vault
+    const stat = adapter.stat.bind(adapter)
+    jest.spyOn(adapter, 'stat').mockImplementation(async path => {
+      const original = await stat(path)
+      return original && path === changed ? { ...original, mtime: Date.now() } : original
+    })
+  }
+
+  test('editing the running note before upgrading keeps one linked row', async () => {
+    const b = await legacy()
+    b.app.wait(1)
+    b.app.vault.put(PATH, b.text() + 'Meeting notes\n')
+    changedAfterStart(b, PATH)
+    await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+    const view = await b.app.openView()
+    expect(b.rows(view)).toEqual([[expect.any(String), 'running', 'note']])
+    expect(b.timers()[0].taskId).toBe(b.running(view).task.taskId)
+    expect(b.text()).toContain('Meeting notes')
+  })
+
+  test.each([['Current', TASKS], ['TaskChute', '/']])(
+    'replacing the %s folder while closed leaves the timer off the backup note', async (_, parent) => {
+      const b = await legacy()
+      const taskPath = `${TASKS}/Current/Notes/Work.md`
+      b.saveTimer(undefined, { taskPath, instanceId: `${taskPath}_${b.app.today}_base`, isRoutine: false })
+      b.app.wait(1)
+      b.app.vault.put(taskPath, noteText(undefined, 'project: "[[TaskChute/Project/Other]]"'))
+      changedAfterStart(b, parent)
+      await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+      expect(parseFrontmatterFromContent(b.text(taskPath)!)?.taskId).toEqual(expect.any(String))
+      expect(b.timers()[0].taskId).toBeUndefined()
+    })
+
+  test.each(['create after layout', 'later folder change', 'different routine'])(
     'an older replacement is kept separate on evidence of a %s', async when => {
       const b = await legacy()
       b.app.wait(1)
       b.app.vault.files.delete(PATH)
       b.app.vault.put(PATH, noteText(undefined, `isRoutine: ${when === 'different routine'}`))
       if (when === 'create after layout') createEvent(b, true)
-      const adapter = b.app.plugin.app.vault.adapter
-      const stat = adapter.stat.bind(adapter)
-      const changed = when === 'later edit' ? PATH : when === 'later folder change' ? TASKS : undefined
-      jest.spyOn(adapter, 'stat').mockImplementation(async path => {
-        const original = await stat(path)
-        return original && path === changed ? { ...original, mtime: Date.now() } : original
-      })
+      if (when === 'later folder change') changedAfterStart(b, TASKS)
       await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
       expect(b.timers()[0].taskId).toBeUndefined()
       const view = await b.app.openView()
