@@ -176,6 +176,50 @@ describe.each(['day', 'running'])('recover a %s comment edit', (kind) => {
     expect(a.editor()).toBeNull()
   })
 
+  test('a deletion ahead of the edit in the same queue wins even before the other tab redraws', async () => {
+    const a = await tab()
+    const b = await tab()
+    await a.edit()
+    b.store.deleteComment(original.id, day)
+    a.save()
+    await jest.advanceTimersByTimeAsync(100)
+    expect(saved()).toEqual([{ ...original, deletedAt: expect.any(Number), updatedAt: expect.any(Number) }, other])
+    expect(a.project).not.toHaveBeenCalled()
+    expect(a.editor()?.value).toBe(draft)
+  })
+
+  test('an awaited post survives a rejected write and an error after writing without duplicates', async () => {
+    const { store } = await tab()
+    const input = { text: 'post', instanceId: original.instanceId }
+    const modify = vault.app.vault.modify.bind(vault.app.vault)
+    const writes = jest.spyOn(vault.app.vault, 'modify')
+      .mockRejectedValueOnce(new Error('rejected before writing'))
+      .mockImplementationOnce(async (note, data) => {
+        await modify(note, data)
+        throw new Error('rejected after writing')
+      })
+    await expect(store.addCommentAndPersist(input, day)).rejects.toThrow('rejected before writing')
+    expect(saved()).toEqual([original, other])
+    const posted = await store.addCommentAndPersist(input, day)
+    expect(posted?.text).toBe(input.text)
+    expect(posted?.instanceId).toBe(original.instanceId)
+    expect(writes).toHaveBeenCalledTimes(2)
+    expect(await reread()).toEqual([original, other, posted])
+  })
+
+  test('without updateDay neither write falls back to a whole day save', async () => {
+    const a = await tab()
+    await a.edit()
+    plugin.dayStateService.updateDay = undefined
+    const save = jest.spyOn(plugin.dayStateService, 'saveDay')
+    a.save()
+    await expect(a.store.addCommentAndPersist({ text: 'post' }, day)).rejects.toThrow()
+    expect(save).not.toHaveBeenCalled()
+    expect(a.editor()?.value).toBe(draft)
+    expect(a.project).not.toHaveBeenCalled()
+    expect(await reread()).toEqual([original, other])
+  })
+
   test('a normal save changes only its own record', async () => {
     const a = await tab()
     await a.edit()

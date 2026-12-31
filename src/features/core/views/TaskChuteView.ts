@@ -2887,6 +2887,10 @@ export class TaskChuteView
       app: this.app,
       tv: (key, fallback, vars) => this.tv(key, fallback, vars),
       store: this.dayStateManager,
+      beginCommentEdit: (dateKey) => {
+        const folder = this.plugin.pathManager.getLogDataPath()
+        return (original, text) => this.dayStateManager.saveCommentEdit(dateKey, folder, original, text)
+      },
       getDateKey: () => this.getCurrentDateString(),
       isViewingToday: () => {
         const today = new Date()

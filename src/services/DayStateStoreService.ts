@@ -1,6 +1,7 @@
 import { DayComment, DayState, DeletedInstance, HiddenRoutine, DayStateServiceAPI, RecipeProgressEntry } from '../types';
 import { generateCommentId, mergeDayComments, visibleComments } from './dayState/comments';
 import { renamePathsInDayState } from './dayState/pathRename';
+import { ChangedElsewhereError } from '../utils/changedElsewhere';
 import { DayStateUnreadableError } from './dayState/DayStateUnreadableError';
 import { getEffectiveDeletedAt, isDeleted as isDeletedEntry, isHidden as isHiddenEntry, isLegacyDeletionEntry, mergeDeletedInstances } from './dayState/conflictResolver';
 
@@ -12,6 +13,7 @@ export interface DayStateStoreServiceOptions {
   getLogDataPath?: () => string;
 }
 
+type CommentWrite = { folder: string; original?: DayComment };
 type CommentListener = (folder: string, key: string, comments: DayComment[]) => void;
 const commentListeners = new WeakMap<DayStateServiceAPI, Set<CommentListener>>();
 const monthOperationQueues = new WeakMap<DayStateServiceAPI, Map<string, Promise<void>>>();
@@ -212,13 +214,19 @@ export class DayStateStoreService {
     return this.persistChange(dateKey);
   }
 
-  private async persistChange(dateKey?: string, comment?: DayComment): Promise<void> {
+  private async persistChange(dateKey?: string, comment?: DayComment, check?: CommentWrite): Promise<void> {
     const key = dateKey ?? this.options.getCurrentDateString();
     const requestedState = this.unread.has(key) ? await this.ensure(key, false) : this.cache.get(key);
+    if (check && comment) {
+      if (this.isBarrierActive()) throw new Error('Comment save deferred');
+      return this.enqueueMonthOperation(key.slice(0, 7), folder => this.writeCheckedComment(key, folder, comment, check));
+    }
     if (!requestedState) return;
 
     // When barrier is active, defer the write
     if (this.barrierDepth > 0) {
+      // ensure may have reloaded the day while this comment waited for its first read.
+      if (comment) requestedState.comments = mergeDayComments(requestedState.comments, [comment]).merged;
       const monthKey = key.substring(0, 7); // "2026-02-19" → "2026-02"
       this.pendingWriteMonthKeys.add(monthKey);
       this.pendingWriteDateKeys.add(key);
@@ -416,12 +424,74 @@ export class DayStateStoreService {
     return comment;
   }
 
+  async addCommentAndPersist(input: { text: string; instanceId?: string; at?: number }, dateKey: string): Promise<DayComment | null> {
+    const text = input.text.trim();
+    if (!text || this.isBarrierActive()) return null;
+    const now = Date.now();
+    const comment: DayComment = { id: generateCommentId(), at: input.at ?? now, text, updatedAt: now };
+    if (input.instanceId) comment.instanceId = input.instanceId;
+    await this.persistChange(dateKey, comment, { folder: this.options.getLogDataPath?.() ?? '' });
+    return comment;
+  }
+
+  async saveCommentEdit(dateKey: string, folder: string, original: DayComment, text: string): Promise<DayComment | null> {
+    if (!text.trim() || this.isBarrierActive()) return null;
+    const comment = { ...original, text: text.trim(), updatedAt: Math.max(Date.now(), original.updatedAt + 1) };
+    await this.persistChange(dateKey, comment, { folder, original });
+    return comment;
+  }
+
+  private matchesComment(entry: DayComment | undefined, expected: DayComment): boolean {
+    return entry?.id === expected.id && entry.deletedAt === undefined && expected.deletedAt === undefined &&
+      entry.instanceId === expected.instanceId && entry.at === expected.at &&
+      entry.updatedAt === expected.updatedAt && entry.text === expected.text;
+  }
+
+  private async writeCheckedComment(key: string, folder: string, comment: DayComment, check: CommentWrite): Promise<void> {
+    const service = this.options.dayStateService;
+    const { original } = check;
+    const date = this.options.parseDateString(key);
+    const checkTarget = () => {
+      if (folder !== check.folder || folder !== (this.options.getLogDataPath?.() ?? '') ||
+          (original && this.options.getCurrentDateString() !== key)) throw new ChangedElsewhereError();
+      if (this.isBarrierActive()) throw new Error('Comment save deferred');
+    };
+    checkTarget();
+    if (!service.updateDay) throw new Error('Comment update unavailable');
+    let attempted = false;
+    let writeError: Error | undefined;
+    let saved: DayState;
+    try {
+      saved = await service.updateDay(date, day => {
+        checkTarget();
+        const current = day.comments?.find(entry => entry.id === comment.id);
+        if (original ? !this.matchesComment(current, original) : current !== undefined) throw new ChangedElsewhereError();
+        day.comments = mergeDayComments(day.comments, [comment]).merged;
+        attempted = true;
+      });
+    } catch (error) {
+      if (!attempted || !service.clearCacheForDate || folder !== (this.options.getLogDataPath?.() ?? '')) throw error;
+      // writeDay changes the cached month before the vault accepts it.
+      await service.clearCacheForDate(key);
+      saved = await service.loadDay(date);
+      writeError = error instanceof Error ? error : new Error("Comment write failed");
+    }
+    if (!saved.comments?.some(entry => this.matchesComment(entry, comment))) {
+      throw writeError ?? new ChangedElsewhereError();
+    }
+    this.publishComments(folder, key, saved.comments);
+    const live = this.cache.get(key);
+    if (live && folder === (this.options.getLogDataPath?.() ?? '')) {
+      live.comments = mergeDayComments(live.comments, saved.comments).merged;
+    }
+  }
+
   /** Rewrites a comment's text. Blank text deletes it (and returns the deleted comment). */
   updateComment(id: string, text: string, dateKey?: string): DayComment | null {
     const trimmed = text.trim();
     if (!trimmed) return this.deleteComment(id, dateKey);
     return this.changeComment(id, dateKey, (comment, now) =>
-      comment.text === trimmed ? null : { ...comment, text: trimmed, updatedAt: now },
+      comment.deletedAt !== undefined || comment.text === trimmed ? null : { ...comment, text: trimmed, updatedAt: now },
     );
   }
 
