@@ -1498,6 +1498,18 @@ export class ChatView extends ItemView {
     } else this.openNew({ bot: room })
   }
 
+  private unconfirmedPictures(record?: AiRunRecord) {
+    const chat = record?.origin?.bot ? this.manager?.getConversation(record.id) : undefined
+    const rows = chat?.queue.filter(d => d.deliveryWarning && (d.hadImages || attachedTo(d, 'image')))
+    if (!chat || !rows?.length) return
+    return async () => {
+      if (!await this.confirmLoss(rows.map(d => d.text))) return false
+      // A second pane may still be showing the same queue.
+      for (const row of rows) chat.unqueue(row.id)
+      return true
+    }
+  }
+
   private async closeTab(tab: ChatTab): Promise<void> {
     const input = this.paneTabs.find(each => each.id === tab.id)
     if (input?.kind === 'terminal') return this.closePaneTab(tab.id)
@@ -1508,12 +1520,15 @@ export class ChatView extends ItemView {
     const record = this.runOf(tab.id)
     const isAtWork = tab.state === 'working' || tab.state === 'waiting'
     if (record && isAtWork && !(await this.confirmStop(record, tab.title))) return
+    const discard = this.unconfirmedPictures(record)
+    if (discard && !await discard()) return
     const wasShown = this.openTabs?.active === tab.id
     if (wasShown) this.leaveChat()
     this.openTabs?.close(tab.id)
     this.drafts.delete(tab.id)
     if (wasShown && !this.terminal) this.openTab(this.openTabs?.active ?? NEW_CHAT)
     if (record) await this.endRun(record.id)
+    if (discard) for (const view of openViews) if (view.manager === this.manager) view.list?.render()
     this.renderBotTabs()
   }
 
@@ -2950,14 +2965,17 @@ export class ChatView extends ItemView {
     const pendingStart = tab?.resuming
     const isAtWork = pendingStart !== undefined || (record !== undefined && LIVE.has(record.status))
     if (isAtWork && !(await this.confirmStop(record, title))) return
+    const discard = this.unconfirmedPictures(record)
+    const keepPictures = discard && pressed && record?.status === 'interrupted' && !isAtWork
+    if (discard && !keepPictures && !await discard()) return
     const sessionId = original?.sessionId
     if (!isAtWork && tab === this.chatTab) this.releaseDraft()
     // It may have started again meanwhile.
     const last = tab?.resuming ? undefined : run()
     const conversation = last && this.manager?.getConversation(last.id)
     // Its row leads back to what was written, beside the copy of the run before it. Close only its tab.
-    if (tab && resumed && record && record === last && record.status === 'interrupted' &&
-        tab.record === record && tab.id === record.id && tab.saved?.text) {
+    if (tab && record && record === last && record.status === 'interrupted' &&
+        ((!discard && resumed && tab.record === record && tab.id === record.id && tab.saved?.text) || keepPictures)) {
       if (!pressed) this.showList()
       this.dropTab(tab)
       this.closed.add(tab)
@@ -3592,10 +3610,12 @@ export class ChatView extends ItemView {
       const moved = delivery && conversation.transferredFrom(delivery)
       const reserved = moved && delivery && unverifiedTransfers.get(moved)?.has(delivery.message)
       if (draft.deliveryWarning || reserved) {
+        row.addClass('has-warning')
         row.createSpan({ cls: 'ai-chat__queued-label', text: t('aiChat.unsent.unconfirmed', 'Delivery unconfirmed') })
         row.createSpan({ cls: 'ai-chat__queued-text', text: draft.text })
         row.createDiv({ text: reserved ? t('aiChat.unsent.lastUnknown', 'The last attempt could not be verified. Resend is unavailable.') : draft.deliveryWarning })
-        if (!reserved && individual && tab && run && conversation.sessionId && delivery?.evidence === 'unknown') {
+        if (draft.hadImages) row.createDiv({ text: t('aiChat.unsent.imagesLost', 'Images were not saved. Attach them again before sending.') })
+        else if (!reserved && individual && tab && run && conversation.sessionId && delivery?.evidence === 'unknown') {
           const resend = textButton(row, t('aiChat.unsent.resend', 'Resend'), () => void this.resendLive(tab, run, conversation, delivery, resend))
         }
         iconButton(row, 'x', t('aiChat.remove', 'Remove'), () => {
@@ -3643,6 +3663,7 @@ export class ChatView extends ItemView {
       })
       iconButton(row, 'x', t('aiChat.remove', 'Remove'), () => this.forget(conversation, draft) && conversation.unqueue(draft.id))
     }
+    el.toggleClass('has-warning', !!el.querySelector('.ai-chat__queued.has-warning'))
     // After a stop they wait until the user says so.
     if (waits && (!individual || queue.some(draft => !draft.deliveryWarning && !('stopped' in draft && draft.stopped)))) {
       textButton(el.createDiv({ cls: 'ai-chat__queue-send' }), t('aiChat.sendNow', 'Send now'), () => conversation.sendQueued())
