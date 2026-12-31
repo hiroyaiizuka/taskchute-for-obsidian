@@ -412,6 +412,7 @@ async function launchOnce(options: LaunchOptions, opened?: Directories): Promise
         killGroup(child)
         process.removeListener("exit", onExit)
         console.log("After old application exited", child.exitCode, errors)
+        if (child.exitCode !== 0) throw new Error("Old Obsidian did not exit cleanly")
         const target = process.env.TC554_UPGRADE_TARGET
         if (!target) throw new Error("Missing upgrade build")
         for (const name of PLUGIN_FILES) {

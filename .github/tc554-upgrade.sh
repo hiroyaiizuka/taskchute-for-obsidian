@@ -3,7 +3,7 @@ set -euo pipefail
 old=caf848451766a9d91842177575084542eb160657
 case "$VERSION" in
   before) target=af9847b36f3d873338f0fadc34cd9009faada35a ;;
-  after) target=0c3ca2a4081fb92234987360d7f519320d894fd4 ;;
+  after) target=1153fb5a6e2d4b2df76625799ae60f964d91edef ;;
   *) exit 1 ;;
 esac
 node -e 'if (require("os").homedir() !== process.env.HOME || !process.env.HOME.startsWith("/tmp/")) process.exit(1)'
@@ -13,7 +13,6 @@ for sha in "$old" "$target"; do
   mkdir "$HOME/$sha"
   git archive "$sha" | tar -x -C "$HOME/$sha"
   ln -s "$PWD/node_modules" "$HOME/$sha/node_modules"
-  if [[ "$sha" == "$target" && "$VERSION" == after ]]; then node .github/tc554-upgrade-probe.cjs "$HOME/$sha"; fi
   (cd "$HOME/$sha" && npm run build)
   sha256sum "$HOME/$sha/main.js" | tee -a tc554-upgrade/builds.txt
 done
