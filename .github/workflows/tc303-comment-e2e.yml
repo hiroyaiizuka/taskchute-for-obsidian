@@ -1,0 +1,48 @@
+name: TC303 comment recovery in Linux Obsidian
+
+on:
+  push:
+    branches: [hiroyaiizuka/tc303-device-checks]
+
+permissions:
+  contents: read
+
+jobs:
+  comments:
+    if: "startsWith(github.event.head_commit.message, 'tc303-check: ')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [base, candidate]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Run selected checks in a fresh home
+        env:
+          MODE: ${{ matrix.mode }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          subject="$(git log -1 --format=%s)"
+          [[ "$subject" =~ ^tc303-check:\ ([0-9a-f]{40})$ ]]
+          product="${BASH_REMATCH[1]}"
+          sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 update -qq >/dev/null
+          sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 install -y -qq \
+            xvfb xauth fonts-noto-cjk tesseract-ocr libnss3 libnspr4 libasound2t64 >/dev/null
+          home="$(mktemp -d)"
+          env -i PATH="$PATH" HOME="$home" USERPROFILE="$home" LANG=C.UTF-8 SHELL=/bin/bash CI=true \
+            PRODUCT_SHA="$product" TC303_MODE="$MODE" nice -n 15 bash .github/tc303-run-e2e.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tc303-${{ matrix.mode }}
+          path: checked/
+          if-no-files-found: error
+          retention-days: 7
