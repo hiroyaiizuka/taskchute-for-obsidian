@@ -155,6 +155,9 @@ export async function newChat(page: Page, chat = pane(page)): Promise<void> {
 
 // ---- the task ----
 
+/** Half of the runs are with notes that have no number of their own yet, as those a person wrote by hand. */
+export const taskIdLines = (file: string): string[] => (process.env.TC258_NOTE === "without-id" ? [] : [`taskId: tc-task-${file.replace(/\W+/g, "-").toLowerCase()}`])
+
 export async function makeTask(page: Page, options: { prompt?: string; file?: string; project?: string } = {}): Promise<void> {
   const { prompt, file = TASK, project } = options
   await createNotes(page, {
@@ -162,6 +165,7 @@ export async function makeTask(page: Page, options: { prompt?: string; file?: st
       "---",
       "tags: [task]",
       `target_date: "${await todayKey(page)}"`,
+      ...taskIdLines(file),
       "ai_task: true",
       "ai_task_host: claude",
       ...(project ? [`project: "[[${project}]]"`] : []),

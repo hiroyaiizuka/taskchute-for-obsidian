@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 env:
-  # The pane on the right (aaca9c92) with release/3.2.0 (d3e2af48): the same tree as the merge of the two.
-  PRODUCT_SHA: 9b7d1efe23801e2550f39d983b6e205ab2d66944
+  # The pane on the right (aaca9c92) with release/3.2.0 (d3e2af48), and the fixes of both reviews.
+  PRODUCT_SHA: 299ce8f64081a47cd688077c0b03847af6634ee7
   # The development version, before the change.
   DEV_SHA: c07cf2f67eb6898f85c85b2d27870525ed412532
   # release/3.2.0 as it is now, without the change.
@@ -22,11 +22,11 @@ jobs:
   device:
     name: ${{ matrix.kind }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        kind: [compare]
+        kind: [first-with-id, first-without-id, second-with-id, second-without-id, before-with-id, before-without-id, existing, probe]
     steps:
       - uses: actions/checkout@v7
         with:

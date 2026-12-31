@@ -52,7 +52,7 @@ if (mode === "check") {
   // Skipped for a reason only in the version before.
   if (target !== "before" && count("skipped")) fail("A test was skipped")
 
-  if (target !== "existing") {
+  if (target !== "existing" && target !== "probe") {
     // The logs of the AI, read apart from what the tests made of them.
     const logs = fs.readdirSync(path.join(evidence, "ai")).filter((name) => name.endsWith(".jsonl"))
     const raw = logs.map((name) =>

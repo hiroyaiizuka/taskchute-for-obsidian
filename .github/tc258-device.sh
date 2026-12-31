@@ -60,10 +60,15 @@ build() {
   echo "$1 commit=$2 tree=$(git rev-parse "$2^{tree}") main.js=$(sha256sum "$dir/main.js" | cut -d' ' -f1)" | tee -a "$evidence/versions.txt"
 }
 
+# Notes that have a number of their own, and those a person wrote by hand.
+export TC258_NOTE="with-id"
+if [[ "$JOB_KIND" = *-without-id ]]; then export TC258_NOTE="without-id"; fi
+echo "notes $TC258_NOTE" >>"$evidence/versions.txt"
+
 echo "verification commit=$(git rev-parse HEAD)" | tee -a "$evidence/versions.txt"
 build product "$PRODUCT_SHA"
 build dev "$DEV_SHA"
-if [ "$JOB_KIND" = first ]; then
+if [[ "$JOB_KIND" = first* ]]; then
   build old "$OLD_SHA"
   stage="released"
   mkdir -p "$work/built/released"
@@ -91,7 +96,7 @@ run() {
     cd "$tree"
     export TASKCHUTE_E2E_PLUGIN_DIR="$work/built/$built" TC258_TARGET="$target"
     export TC258_OLD_DIR="" TC258_RELEASED_DIR="" TC258_DEV_DIR=""
-    if [ "$JOB_KIND" = first ]; then
+    if [[ "$JOB_KIND" = first* ]]; then
       export TC258_OLD_DIR="$work/built/old" TC258_RELEASED_DIR="$work/built/released" TC258_DEV_DIR="$work/built/dev"
     fi
     export TC258_OBSERVATIONS="$evidence/$name/observations.jsonl" TC258_SHOTS="$evidence/$name/shots"
@@ -107,14 +112,19 @@ run() {
 
 failed=0
 case "$JOB_KIND" in
-  first)
+  first*)
     run after product after specs/tc258/lost.spec.ts || failed=1
     ;;
-  before)
-    run before dev before specs/tc258/ || failed=1
+  before*)
+    run before dev before specs/tc258/lost.spec.ts specs/tc258/use.spec.ts || failed=1
     ;;
-  second)
+  second*)
     run after product after specs/tc258/use.spec.ts || failed=1
+    ;;
+  probe)
+    export TC258_PROBE="$evidence/probe.jsonl"
+    run on-dev dev probe specs/tc258/probe.spec.ts || failed=1
+    run on-product product probe specs/tc258/probe.spec.ts || failed=1
     ;;
   existing)
     run existing product existing specs/ai-pane/keep-waiting-messages.spec.ts specs/ai-pane/leave-stuck-start.spec.ts specs/ai-pane/chat-with-ai.spec.ts specs/bots/talk-with-a-bot.spec.ts || failed=1
