@@ -133,6 +133,23 @@ describe('A renamed note', () => {
   describe.each([['with an ID', 'tc-a'], ['without an ID', undefined]])('%s', (_, id) => {
     const all = (path: string) => ({ hidden: [path], copies: [path], removed: [path], recipes: [`task:${id ?? path}`] })
 
+    test('saves the new path when duplicating a copy selected before reload and rename', async () => {
+      vault.write(`${LOG}/old.md`, '')
+      note(A, id)
+      await open()
+      await copy(A)
+      const { instanceId } = day().duplicatedInstances[0]
+      view.taskList.querySelector<HTMLElement>(`[data-instance-id="${instanceId}"]`)!.click()
+      await done(view.loadTasks())
+      vault.rename(A, B)
+      await pass(3_000)
+      expect(kept().copies).toEqual([B])
+
+      await done(view.duplicateSelectedTask())
+
+      expect(kept().copies).toEqual([B, B])
+    })
+
     test('keeps a copy of a copy when another note takes the old name during the rename', async () => {
       seedRuns(id)
       const completed = {
