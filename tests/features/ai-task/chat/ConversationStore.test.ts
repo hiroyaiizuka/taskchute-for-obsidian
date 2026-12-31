@@ -597,7 +597,7 @@ test('a note-only draft survives reopening, enqueue and take until receipt', () 
   const { first, open, target, data } = device()
   const attachment = { ...note, content: 'private note' }
   const input: ChatDraft = { text: '', attachments: [attachment] }
-  const initial = view(first.reserve('project-1', { ...input, needsImage: false }))
+  const initial = view(first.reserve('project-1', input))
   const { chatId } = initial.target
   attachment.path = 'Changed.md'
   expect(initial.draft).toEqual({ ...draft(''), notes: [note] })
@@ -628,9 +628,76 @@ test('a waiting row keeps its file and folder with the text at take', () => {
     ],
   }
   const initial = view(first.reserve('project-1', draft('before')))
-  const waiting = view(first.enqueue(view(first.edit(initial, { ...row, needsImage: false }))))
+  const waiting = view(first.enqueue(view(first.edit(initial, row))))
   const pending = prepared(first.prepare(waiting, waiting.rows[0].id))
   expect(pending.take()).toMatchObject({ status: 'send', row: { text: row.text, notes: row.notes } })
+})
+
+test('mixed attachments keep only note references and require fresh images after reopen', () => {
+  const { first, open, data } = device()
+  const image = { kind: 'image' as const, name: 'private.jpg', mimeType: 'image/jpeg', data: 'private bytes' }
+  const file = { ...note, content: 'private note' }
+  const input: ChatDraft = { text: 'look', attachments: [image, file] }
+  const expected = { ...draft('look', true), notes: [note] }
+  const initial = view(first.reserve('project-1', input))
+  expect(initial.draft).toEqual(expected)
+  const waiting = view(first.enqueue(initial))
+  first.close()
+  expect([...data.values()].join()).not.toMatch(/private|image\/jpeg|attachments/)
+  const second = open()
+  const reopened = view(second.open(waiting.target.chatId))
+  const rowId = reopened.rows[0].id
+  expect(reopened.rows[0]).toMatchObject(expected)
+  expect(second.prepare(reopened, rowId).status).toBe('needsImage')
+  expect(prepared(second.prepare(reopened, rowId, true)).take()).toMatchObject({ status: 'send', row: expected })
+})
+
+test.each([
+  { text: '', attachments: [note], hadImages: true },
+  { text: '', notes: [note], hasImage: true },
+])('restored image flags still block a note-only send (%j)', input => {
+  const { first } = device()
+  const initial = view(first.reserve('project-1', input))
+  const waiting = view(first.enqueue(initial))
+  expect(waiting.rows[0]).toMatchObject({ notes: [note], needsImage: true })
+  expect(first.prepare(waiting, waiting.rows[0].id).status).toBe('needsImage')
+})
+
+test('changing a displayed note invalidates take and leaves the saved reference alone', () => {
+  const { first } = device()
+  const initial = view(first.reserve('project-1', { text: '', notes: [note] }))
+  const waiting = view(first.enqueue(initial))
+  const pending = prepared(first.prepare(waiting, waiting.rows[0].id))
+  Object.assign(pending.view.rows[0].notes![0], { path: 'other.md' })
+  expect(pending.take().status).toBe('stale')
+  expect(view(first.open(initial.target.chatId)).rows[0].notes).toEqual([note])
+})
+
+test.each([
+  { attachments: null }, { notes: 'bad' }, { attachments: [note, { ...note, path: '' }] },
+  { notes: [{ ...note, name: null }] }, { attachments: [{ ...note, folder: false }] },
+  { notes: [{ kind: 'image' }] }, { attachments: [note], notes: [{ ...note, path: 'other.md' }] },
+])('invalid attachment input cannot replace the draft or queue partial text (%j)', broken => {
+  const { first } = device()
+  const initial = view(first.reserve('project-1', { text: 'before', attachments: [note] }))
+  const input = draft('after')
+  Object.assign(input, broken)
+  expect(first.edit(initial, input).status).toBe('unavailable')
+  expect(first.enqueue(initial).status).toBe('stale')
+  expect(view(first.open(initial.target.chatId))).toEqual(initial)
+})
+
+test.each([
+  { notes: [] }, { notes: [null] }, { notes: [{ ...note, path: ' ' }] },
+  { notes: [{ ...note, folder: false }] }, { notes: [{ ...note, data: 'bytes' }] },
+])('corrupt persisted notes prevent sending the row (%j)', ({ notes }) => {
+  const { first, data } = device()
+  const initial = view(first.reserve('project-1', { text: 'see', attachments: [note] }))
+  const waiting = view(first.enqueue(initial))
+  const [key, raw] = [...data.entries()][0]
+  data.set(key, raw.replace(JSON.stringify([note]), JSON.stringify(notes)))
+  expect(first.prepare(waiting, waiting.rows[0].id).status).toBe('stale')
+  expect(first.open(initial.target.chatId).status).toBe('corrupt')
 })
 
 test('an image-only message needs a new attachment and never stores its bytes', () => {

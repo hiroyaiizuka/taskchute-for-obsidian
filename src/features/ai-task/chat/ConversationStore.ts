@@ -1,6 +1,6 @@
 import {
-  matches, present, sameDestination, validRecord, validTarget,
-  type ConversationDraft, type ConversationRecord, type ConversationRow, type ConversationTarget,
+  draftOf, matches, present, sameDestination, validRecord, validTarget,
+  type ConversationInput, type ConversationRecord, type ConversationRow, type ConversationTarget,
 } from './ConversationRecord'
 
 const key = 'taskchute-plus.conversations.v1'
@@ -59,10 +59,6 @@ function once(action: () => ConversationResult): () => ConversationResult {
     used = true
     return action()
   }
-}
-
-function draftOf({ text, needsImage }: ConversationDraft): ConversationDraft | undefined {
-  if (text !== '' || needsImage) return { text, needsImage }
 }
 
 function address(slot: string): [string, string] | undefined {
@@ -179,7 +175,7 @@ export class ConversationStore {
   }
 
   /** Only "editable" saved this input. Keep the screen text on every other result. */
-  reserve(subjectId: string, input: ConversationDraft, existingChatId?: string): ConversationResult {
+  reserve(subjectId: string, input: ConversationInput, existingChatId?: string): ConversationResult {
     return this.run(all => {
       if (existingChatId === undefined) {
         for (const slot of Object.keys(all)) {
@@ -316,7 +312,7 @@ export class ConversationStore {
     })
   }
 
-  edit(view: ConversationRecord, input: ConversationDraft): ConversationResult {
+  edit(view: ConversationRecord, input: ConversationInput): ConversationResult {
     return this.change(view, next => {
       const draft = draftOf(input)
       if (draft && next.draft?.requiresConfirmation) draft.requiresConfirmation = true
@@ -327,7 +323,7 @@ export class ConversationStore {
   enqueue(view: ConversationRecord): ConversationResult {
     return this.change(view, (next, live) => {
       const draft = next.draft
-      if (!draft || (!present(draft.text) && !draft.needsImage)) return { status: 'empty' }
+      if (!draft || (!present(draft.text) && !draft.needsImage && !draft.notes)) return { status: 'empty' }
       if (!live.sessionId && (next.target.sessionId || next.needsSession)) return { status: 'sessionMissing' }
       next.rows.push({ ...draft, id: crypto.randomUUID(), state: 'waiting', attempt: 0 })
       delete next.draft

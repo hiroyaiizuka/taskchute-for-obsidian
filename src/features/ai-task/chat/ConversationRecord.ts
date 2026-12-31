@@ -1,4 +1,5 @@
-import { AI_TASK_HOSTS, type AiTaskHost } from '../types'
+import { AI_TASK_HOSTS, type AiTaskHost, type Row } from '../types'
+import type { ChatDraft } from './ChatConversation'
 
 export interface ConversationTarget {
   chatId: string
@@ -15,6 +16,7 @@ export interface ConversationTarget {
 export interface ConversationDraft {
   text: string
   needsImage: boolean
+  notes?: Row['notes']
   /** A different row was authorized against newer evidence. */
   requiresConfirmation?: true
 }
@@ -57,15 +59,49 @@ export function matches(saved: ConversationTarget, live: ConversationTarget): bo
   return sameDestination(saved, live) && saved.sessionId === live.sessionId && saved.history === live.history
 }
 
+type Note = NonNullable<Row['notes']>[number]
+
+function validNote(value: unknown): value is Note {
+  return fields(value, ['kind', 'path', 'name', 'folder']) && value.kind === 'note' &&
+    present(value.path) && typeof value.name === 'string' && (value.folder === undefined || value.folder === true)
+}
+
+export type ConversationInput = Pick<Row, 'text' | 'notes' | 'hasImage'> &
+  Partial<Pick<ChatDraft, 'attachments' | 'hadImages'>> & { needsImage?: boolean }
+
+export function draftOf(input: ConversationInput): ConversationDraft | undefined {
+  const { text, attachments, notes, hadImages, hasImage, needsImage } = input
+  if ((attachments !== undefined && notes !== undefined) ||
+      [attachments, notes].some(list => list !== undefined && !Array.isArray(list)) ||
+      [hadImages, hasImage, needsImage].some(flag => flag !== undefined && typeof flag !== 'boolean')) {
+    throw new Error('Invalid attachment metadata')
+  }
+  const saved: Note[] = []
+  let image = !!(needsImage || hadImages || hasImage)
+  for (const item of attachments ?? notes ?? []) {
+    if (item.kind === 'image' && attachments !== undefined) {
+      image = true
+      continue
+    }
+    if (item.kind !== 'note') throw new Error('Invalid attachment kind')
+    const { kind, path, name, folder } = item
+    const note = { kind, path, name, ...(folder === undefined ? {} : { folder }) }
+    if (!validNote(note)) throw new Error('Invalid note')
+    saved.push(note)
+  }
+  if (text !== '' || image || saved.length) return { text, needsImage: image, ...(saved.length ? { notes: saved } : {}) }
+}
+
 function hasContent(value: Record<string, unknown>): boolean {
   return typeof value.text === 'string' && typeof value.needsImage === 'boolean' &&
     (value.requiresConfirmation === undefined || value.requiresConfirmation === true) &&
-    (value.text.length > 0 || value.needsImage)
+    (value.notes === undefined || (Array.isArray(value.notes) && value.notes.length > 0 && value.notes.every(validNote))) &&
+    (value.text.length > 0 || value.needsImage || value.notes !== undefined)
 }
 
 function validRow(row: unknown): row is ConversationRow {
-  return fields(row, ['id', 'text', 'needsImage', 'attempt', 'state', 'requiresConfirmation']) && present(row.id) &&
-    hasContent(row) && (present(row.text) || row.needsImage === true) &&
+  return fields(row, ['id', 'text', 'needsImage', 'notes', 'attempt', 'state', 'requiresConfirmation']) && present(row.id) &&
+    hasContent(row) && (present(row.text) || row.needsImage === true || row.notes !== undefined) &&
     typeof row.attempt === 'number' && Number.isSafeInteger(row.attempt) &&
     (row.state === 'waiting' ? row.attempt === 0 : row.state === 'unconfirmed' && row.attempt > 0)
 }
@@ -75,7 +111,7 @@ export function validRecord(value: unknown, id: string): value is ConversationRe
       (value.needsSession !== undefined && (value.needsSession !== true || value.target.sessionId !== null)) ||
       value.target.chatId !== id || !present(value.revision)) return false
   const { draft, rows } = value
-  return (draft === undefined || (fields(draft, ['text', 'needsImage', 'requiresConfirmation']) && hasContent(draft))) &&
+  return (draft === undefined || (fields(draft, ['text', 'needsImage', 'notes', 'requiresConfirmation']) && hasContent(draft))) &&
     Array.isArray(rows) && (draft !== undefined || rows.length > 0) && rows.every(validRow) &&
     new Set(rows.map(r => r.id)).size === rows.length
 }
