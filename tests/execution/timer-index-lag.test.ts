@@ -1699,18 +1699,30 @@ describe('what a day keeps under the path of a note without an ID', () => {
       expect(kept[`task:${id}::${LIST}`].checkedStepIds).toHaveLength(1)
     })
 
-    test('stay with the note when it is made again with its ID', async () => {
+    test('are held when the note is made again with its ID', async () => {
       const { b, view } = await withRecipe()
       await start(b, view)
+      const id = String(b.timers()[0].noteId)
       await popup(b, view)
       await tick(b, view, 'a')
+      const originalIds = [...saved(b).recipeProgress[`task:${id}::${LIST}`].checkedStepIds]
+      expect(originalIds).toEqual(['step-3t3a'])
       const written = String(b.text())
       b.remove()
       b.app.vault.put(PATH, written)
       await reload(b, view)
+      expect(steps()).toHaveLength(3)
+      jest.mocked(Notice).mockClear()
       await tick(b, view, 'b')
-      expect(shown()).toEqual(['a', 'b'])
-      expect(await again(b, view)).toEqual(['a', 'b', 2])
+      expect(jest.mocked(Notice).mock.calls.map(([message]) => message)).toEqual([
+        expect.stringContaining('original note'),
+      ])
+      expect(Object.keys(saved(b).recipeProgress)).toEqual([`task:${id}::${LIST}`])
+      expect(saved(b).recipeProgress[`task:${id}::${LIST}`].checkedStepIds).toEqual(originalIds)
+      await popup(b, view)
+      expect(document.querySelector('.recipe-run-hold')?.textContent).toContain('original note')
+      expect(shown()).toEqual([])
+      expect(await view['getRecipeProgressSummary'](b.app.row(PATH, view))).toEqual({ total: 3, checked: 0 })
     })
 
     test('are of the day the popover was opened on', async () => {
