@@ -74,6 +74,133 @@ function twoRows() {
   return { ...fixture, both, secondId: both.rows[1].id }
 }
 
+function dispatched() {
+  const fixture = twoRows()
+  const { first, both, rowId } = fixture
+  const pending = prepared(first.prepare(both, rowId))
+  const sent = pending.take()
+  if (sent.status !== 'send') throw new Error(sent.status)
+  return { ...fixture, pending, sent }
+}
+
+test('the new owner can refresh synchronously and continue typing without losing other rows', () => {
+  const { first, open, sent, both, chatId, receipt, target } = dispatched()
+  const other = open()
+  const taken = view(other.takeOver(view(other.open(chatId), 'elsewhere')))
+  const input = draft('  writing\n', true)
+  const typing = view(other.edit(taken, input))
+  const detached = jest.fn()
+  other.onReceipt(detached)()
+  open(() => true, {}).onReceipt(detached)
+  first.onReceipt(() => { throw new Error('window gone') })
+  const refreshed: ConversationResult[] = []
+  const refresh = jest.fn((id: string) => { refreshed.push(other.open(id)) })
+  const off = other.onReceipt(refresh)
+  Object.assign(target, { sessionId: 's1', history: 'h1' })
+  expect(first.recordReceipt(sent.target, receipt).status).toBe('editable')
+  expect(first.recordReceipt(sent.target, receipt).status).toBe('stale')
+  expect(detached).not.toHaveBeenCalled()
+  expect(refresh.mock.calls).toEqual([[chatId]])
+  const latest = view(refreshed[0])
+  expect(latest).toMatchObject({ target, draft: input, rows: [both.rows[1]] })
+  expect(other.edit(typing, draft('obsolete')).status).toBe('stale')
+  const continued = view(other.edit(latest, draft('continued')))
+  expect(continued.rows).toEqual([both.rows[1]])
+  expect(view(first.open(chatId), 'elsewhere').draft).toEqual(draft('continued'))
+  off()
+})
+
+test('a detached sender needs no live screen or resolver and cannot claim ownership', () => {
+  const { first, open, sent, receipt, chatId, live } = dispatched()
+  const next = open()
+  first.close()
+  const mounted = jest.fn(() => false)
+  live.resolve = jest.fn(() => { throw new Error('disposed') })
+  const detached = open(mounted)
+  expect(detached.recordReceipt(sent.target, receipt).status).toBe('editable')
+  expect(mounted).not.toHaveBeenCalled()
+  expect(live.resolve).not.toHaveBeenCalled()
+  expect(first.open(chatId).status).toBe('stale')
+  expect(next.open(chatId).status).toBe('editable')
+})
+
+test('delivery proof must match the entire destination, original session, history, row and attempt', () => {
+  const { first, sent, receipt, chatId, pending, secondId, data } = dispatched()
+  const saved = [...data]
+  const notify = jest.fn()
+  first.onReceipt(notify)
+  for (const field of ['subjectId', 'role', 'host', 'sessionId', 'history'] as const) {
+    const changed = { ...sent.target, [field]: field === 'host' ? 'codex' : 'other' }
+    expect(first.recordReceipt(changed, {
+      ...receipt, sessionId: changed.sessionId ?? receipt.sessionId, previousHistory: changed.history,
+    }).status).toBe('stale')
+  }
+  for (const mismatch of [
+    { chatId: 'other' }, { rowId: secondId }, { attempt: 2 }, { previousHistory: 'other' },
+    { sessionId: '' }, { history: '' }, { history: 'h0' },
+  ]) expect(first.recordReceipt(sent.target, { ...receipt, ...mismatch }).status).toBe('stale')
+  expect([...data]).toEqual(saved)
+  expect(notify).not.toHaveBeenCalled()
+  expect(view(first.open(chatId))).toEqual(pending.view)
+})
+
+test('an established session cannot switch on receipt and clearing its last row notifies once', () => {
+  const { first, target, open } = device()
+  target.sessionId = 's1'
+  const waiting = view(first.enqueue(view(first.reserve('project-1', draft('one'), 'chat'))))
+  const rowId = waiting.rows[0].id
+  const sent = prepared(first.prepare(waiting, rowId)).take()
+  if (sent.status !== 'send') throw new Error(sent.status)
+  const receipt = { chatId: 'chat', rowId, attempt: 1, sessionId: 's1', previousHistory: 'h0', history: 'h1' }
+  first.close()
+  const other = open()
+  const results: string[] = []
+  other.onReceipt(id => results.push(other.open(id).status))
+  expect(first.recordReceipt(sent.target, { ...receipt, sessionId: 's2' }).status).toBe('stale')
+  expect(first.recordReceipt(sent.target, receipt).status).toBe('cleared')
+  expect(first.recordReceipt(sent.target, receipt).status).toBe('stale')
+  expect(results).toEqual(['missing'])
+})
+
+test.each(['discard', 'resend'])('a late receipt after %s cannot erase any new attempt or sibling', action => {
+  const { first, sent, pending, receipt, chatId, rowId, data, storage, open } = dispatched()
+  storage.saveLocalStorage = () => undefined
+  expect(open().recordReceipt(sent.target, receipt).status).toBe('unsaved')
+  if (action === 'discard') {
+    const prompt = first.discard(pending.view, { rowId })
+    if (prompt.status !== 'confirmDiscard') throw new Error(prompt.status)
+    view(prompt.confirm())
+  } else {
+    const retry = prepared(warning(first.prepare(pending.view, rowId)).confirm())
+    expect(retry.take()).toMatchObject({ status: 'send', row: { attempt: 2 } })
+  }
+  const saved = [...data]
+  expect(view(first.open(chatId)).rows.map(row => row.attempt)).toEqual(action === 'discard' ? [0] : [2, 0])
+  expect(first.recordReceipt(sent.target, receipt).status).toBe('stale')
+  expect([...data]).toEqual(saved)
+})
+
+test.each(['read', 'write', 'drop'])('a failed receipt %s preserves the record and retries only in this vault', fault => {
+  const { first, open, sent, receipt, pending, storage, data, chatId, both } = dispatched()
+  first.close()
+  const saved = [...data]
+  const healthy = open()
+  const restarted = open(() => true, {})
+  const notify = jest.fn()
+  healthy.onReceipt(notify)
+  if (fault === 'read') storage.loadLocalStorage = () => { throw new Error('read') }
+  else storage.saveLocalStorage = () => { if (fault === 'write') throw new Error('quota') }
+  const broken = open()
+  expect(broken.recordReceipt(sent.target, receipt).status).toBe('unsaved')
+  expect([...data]).toEqual(saved)
+  expect(notify).not.toHaveBeenCalled()
+  receipt.attempt++
+  sent.target.role = 'changed'
+  expect(view(restarted.open(chatId))).toEqual(pending.view)
+  expect(view(healthy.open(chatId)).rows).toEqual([both.rows[1]])
+  expect(notify.mock.calls).toEqual([[chatId]])
+})
+
 test('a second first send waits for the first receipt across reopen and takeover', () => {
   const { first, both, rowId, secondId, target, open, chatId, receipt } = twoRows()
   const pending = prepared(first.prepare(both, rowId))
