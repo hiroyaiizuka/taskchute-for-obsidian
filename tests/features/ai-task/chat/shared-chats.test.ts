@@ -31,6 +31,7 @@ describe('the chats in the vault', () => {
     const vault = new BotVault()
     const store = storeOf(vault)
     await store.change('one', () => chat())
+    expect(JSON.parse(vault.text(`${FOLDER}/one.json`))).toEqual({ version: 1, ...chat() })
     await store.change('two', () => chat({ id: 'two', updatedAt: 5, status: 'succeeded' }))
 
     const elsewhere = storeOf(vault)
@@ -43,7 +44,7 @@ describe('the chats in the vault', () => {
     const vault = new BotVault()
     await vault.paths.ensureFolderExists(FOLDER)
     vault.add(`${FOLDER}/one.json`, '{"version":')
-    vault.add(`${FOLDER}/two.json`, JSON.stringify({ ...chat({ id: 'two' }), version: 2 }))
+    vault.add(`${FOLDER}/two.json`, JSON.stringify({ ...chat({ id: 'two' }), version: 3 }))
     const store = storeOf(vault)
     await store.reload()
     expect(store.list()).toEqual([])
@@ -52,14 +53,17 @@ describe('the chats in the vault', () => {
     await store.change('two', () => chat({ id: 'two' }))
 
     expect(vault.text(`${FOLDER}/one.json`)).toBe('{"version":')
-    expect(JSON.parse(vault.text(`${FOLDER}/two.json`))).toMatchObject({ version: 2 })
+    expect(JSON.parse(vault.text(`${FOLDER}/two.json`))).toMatchObject({ version: 3 })
   })
 
-  test.each(['future', null, 1])('does not read or replace an unknown role %p', async (role) => {
+  test.each([
+    [1, 'future'], [1, null], [1, 1], [1, 'coordinator'], [1, 'asked'],
+    [2, undefined], [2, 'future'], [2, null], [2, 1], [3, 'asked'],
+  ] as const)('does not read or replace version %i with role %p', async (version, role) => {
     const vault = new BotVault()
     const store = storeOf(vault)
     await store.change('two', () => chat({ id: 'two' }))
-    const original = JSON.stringify({ version: 1, ...chat(), role })
+    const original = JSON.stringify({ version, ...chat(), role })
     vault.add(`${FOLDER}/one.json`, original)
     await store.reload()
     expect(store.list()).toEqual([chat({ id: 'two' })])
@@ -142,12 +146,12 @@ describe('what is written of a chat', () => {
       id: 'one', host: 'claude', name: thread.name, startedAt: 1, updatedAt: expect.any(Number) as number,
       project: thread.project, role, outputs: [],
     }
-    expect(JSON.parse(vault.text(`${FOLDER}/one.json`))).toEqual({ version: 1, ...initial })
+    expect(JSON.parse(vault.text(`${FOLDER}/one.json`))).toEqual({ version: 2, ...initial })
     client.finish()
     await settle()
     await store.rename('Projects', 'Moved')
     const expected = { ...initial, project: 'Moved/Course.md', status: 'succeeded' }
-    expect(JSON.parse(vault.text(`${FOLDER}/one.json`))).toEqual({ version: 1, ...expected })
+    expect(JSON.parse(vault.text(`${FOLDER}/one.json`))).toEqual({ version: 2, ...expected })
     const elsewhere = storeOf(vault)
     await elsewhere.reload()
     expect(elsewhere.list()).toEqual([expected])

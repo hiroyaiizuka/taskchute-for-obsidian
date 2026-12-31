@@ -46,9 +46,13 @@ export interface SharedChat {
   artifacts?: readonly ChatArtifact[]
 }
 
-const VERSION = 1
 const RELOAD_MS = 150
 const STATUSES: readonly SharedChatStatus[] = ['succeeded', 'failed', 'stopped']
+
+/** A v1 reader would drop the role when renaming a note. */
+function versionForRole(role: SharedChat['role']): 1 | 2 {
+  return role === undefined ? 1 : 2
+}
 
 export class SharedChatStore {
   private chats = new Map<string, SharedChat>()
@@ -128,7 +132,7 @@ export class SharedChatStore {
       return
     }
     if (JSON.stringify(next) === JSON.stringify(known)) return
-    const text = `${JSON.stringify({ version: VERSION, ...next }, null, 2)}\n`
+    const text = `${JSON.stringify({ version: versionForRole(next.role), ...next }, null, 2)}\n`
     if (file instanceof TFile) await this.app.vault.modify(file, text)
     else {
       await this.ensureFolder(this.folder())
@@ -199,9 +203,9 @@ function readChat(text: string): SharedChat | null {
   if (typeof value !== 'object' || value === null) return null
   const { version, id, host, name, startedAt, updatedAt, role, project, task, bot, status, outputs, artifacts } = value as Record<string, unknown>
   const knownHost = AI_TASK_HOSTS.find((candidate) => candidate === host)
-  if (version !== VERSION || typeof id !== 'string' || !knownHost || typeof name !== 'string') return null
+  if (!isChatRole(role) || version !== versionForRole(role)) return null
+  if (typeof id !== 'string' || !knownHost || typeof name !== 'string') return null
   if (typeof project !== 'string' && typeof bot !== 'string') return null
-  if (!isChatRole(role)) return null
   if (typeof startedAt !== 'number' || typeof updatedAt !== 'number') return null
   const knownStatus = STATUSES.find((candidate) => candidate === status)
   return {
