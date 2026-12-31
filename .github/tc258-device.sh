@@ -119,6 +119,13 @@ case "$JOB_KIND" in
   existing)
     run existing product existing specs/ai-pane/keep-waiting-messages.spec.ts specs/ai-pane/leave-stuck-start.spec.ts specs/ai-pane/chat-with-ai.spec.ts specs/bots/talk-with-a-bot.spec.ts || failed=1
     ;;
+  compare)
+    # Whether what fails with the change fails without it as well.
+    build release "$RELEASE_SHA"
+    run on-dev dev existing specs/ai-pane/leave-stuck-start.spec.ts || failed=1
+    run on-release release existing specs/ai-pane/leave-stuck-start.spec.ts || failed=1
+    run on-product product existing specs/ai-pane/leave-stuck-start.spec.ts || failed=1
+    ;;
   *)
     exit 64
     ;;
