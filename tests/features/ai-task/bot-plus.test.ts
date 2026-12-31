@@ -4,7 +4,7 @@ import type { BotPlugin } from '@/features/bot/BotService'
 import type { BotStore } from '@/features/bot/BotStore'
 import { chatPrompt } from '@/features/bot/botPrompt'
 import { AgentProcess, BOT, World, type Pane } from './chatTabs/chatTabsWorld'
-import { closeMenu, itemsOfMenu } from './chatTabs/fakeObsidian'
+import { chooseFirst, closeMenu, itemsOfMenu } from './chatTabs/fakeObsidian'
 
 jest.mock('obsidian', () =>
   jest.requireActual<typeof import('./chatTabs/fakeObsidian')>('./chatTabs/fakeObsidian').fakeObsidian(jest.requireActual('obsidian')),
@@ -619,4 +619,193 @@ test('an unconfirmed picture stays out of plus and disappears from both panes on
   await add(bot)
   expect([bot.input!.value, images(bot), pending()]).toEqual(['', [], []])
   expect(world.processes.flatMap(agent => agent.messages)).toEqual(['Check this picture'])
+})
+
+async function switchToClaude(pane: Pane) {
+  pane.find('.ai-chat-model-picker__trigger')!.click()
+  const dialog = document.querySelector('.ai-chat-model-picker')!
+  dialog.querySelector<HTMLButtonElement>('[data-host="claude"]')!.click()
+  dialog.querySelector<HTMLButtonElement>('.mod-cta')!.click()
+  await world.pass(800)
+}
+
+const queued = (pane: Pane) => Array.from(pane.el.querySelectorAll('.ai-chat__queued-text'), el => el.textContent)
+
+describe.each(['first', 'second', 'sidebar'])('while writing in the %s pane', place => {
+  async function both() {
+    const first = await open()
+    const second = await open(place !== 'sidebar')
+    const [writer, picker] = place === 'first' ? [first, second] : [second, first]
+    if (writer.isMiddle) await add(writer)
+    else {
+      writer.openBot()
+      await world.pass(500)
+    }
+    return { writer, picker }
+  }
+
+  test('changing AI in another pane keeps the drafts, pictures and recipients separate', async () => {
+    const { writer, picker } = await both()
+    write(writer, 'First')
+    await picture(writer)
+    const first = writer.shown
+    const agent = world.processes[0]
+    await add(picker, 'Codex')
+    write(picker, 'Second')
+    await world.pass(500)
+    await switchToClaude(picker)
+    const second = picker.shown
+    expect(second).not.toBe(first)
+    expect([writer.input!.value, images(writer)]).toEqual(['First', ['sheet.png']])
+    expect([picker.input!.value, images(picker)]).toEqual(['Second', []])
+    let a = writer
+    let b = picker
+    if (writer.isMiddle) {
+      world.closePane()
+      world.closePane()
+      a = b = await open()
+      expect(a.tabs.filter(t => !t.id.startsWith('new:')).map(t => t.id).sort()).toEqual([first, second].sort())
+      await select(a, first)
+    }
+    expect([a.input!.value, images(a)]).toEqual(['First', ['sheet.png']])
+    a.input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    await world.pass(500)
+    if (a === b) await select(b, second)
+    expect([b.input!.value, images(b)]).toEqual(['Second', []])
+    b.input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    await world.pass(500)
+    expect(agent.messages).toEqual(['First'])
+    expect(agent.prompts.flat().filter(block => block.type === 'image')).toHaveLength(1)
+    const next = world.processes.at(-1)!
+    expect(next.host).toBe('claude')
+    expect(next.currentSessionId).not.toBe(agent.currentSessionId)
+    expect(next.messages).toEqual(['Second'])
+    expect(next.prompts.flat().filter(block => block.type === 'image')).toHaveLength(0)
+    expect(world.processes.flatMap(p => p.messages)).toEqual(['First', 'Second'])
+  })
+
+  test('changing AI in another pane leaves the waiting message in its own conversation', async () => {
+    const { writer, picker } = await both()
+    await send(writer, 'First')
+    await send(writer, 'Wait here')
+    expect(queued(writer)).toEqual(['Wait here'])
+    await add(picker, 'Codex')
+    write(picker, 'Second')
+    await world.pass(500)
+    await switchToClaude(picker)
+    expect(queued(writer)).toEqual(['Wait here'])
+    expect(queued(picker)).toEqual([])
+    expect(picker.input!.value).toBe('Second')
+    await send(picker, 'Second')
+    world.processes[0].reply()
+    await world.pass(800)
+    expect(world.processes[0].messages).toEqual(['First', 'Wait here'])
+    expect(world.processes.at(-1)!.messages).toEqual(['Second'])
+    expect(world.processes.flatMap(p => p.messages)).toEqual(['First', 'Wait here', 'Second'])
+  })
+})
+
+async function closeCursorChat() {
+  const bot = await open()
+  await add(bot, 'Cursor')
+  await send(bot, 'Cursor question')
+  const [agent] = world.processes
+  agent.reply()
+  await world.pass(500)
+  const id = bot.shown
+  bot.tabs.find(tab => tab.id === id)!.close!.click()
+  await world.pass(500)
+  expect(agent.isAlive).toBe(false)
+  const session = agent.session!
+  const found = world.manager!.getSessionHistory()!
+  await found.history.refresh()
+  expect((await found.history.page({ folder: found.folder })).items.some(item => item.id === session.id)).toBe(false)
+  expect(await found.history.unlisted('cursor', session.id)).toMatchObject({
+    path: `/home/person/.cursor/acp-sessions/${session.id}/meta.json`, cwd: found.folder,
+  })
+  return { bot, id, session }
+}
+
+test('a Cursor chat with only ACP metadata reopens from the left and continues the same session once', async () => {
+  const { bot, id, session } = await closeCursorChat()
+  rows(bot).find(row => row.title === 'Cursor question')!.click()
+  await world.pass(800)
+  expect(bot.el.textContent).toContain('Reply 1')
+  expect(bot.shown).toBe(id)
+  expect(world.processes.flatMap(p => p.messages)).toEqual(['Cursor question'])
+  await send(bot, 'Follow up')
+  expect(world.processes.filter(p => p.messages.length).map(p => p.currentSessionId)).toEqual([session.id, session.id])
+  expect(world.processes.flatMap(p => p.messages)).toEqual(['Cursor question', 'Follow up'])
+})
+
+test.each(['another vault', 'another Bot'])('a closed Cursor chat from %s is neither listed nor opened', async other => {
+  const { id, session } = await closeCursorChat()
+  world.closePane()
+  if (other === 'another vault') session.cwd = '/other-vault'
+  else world.bot = { ...world.bot, id: 'second', room: 'Bots/Second' }
+  const next = await open()
+  expect(rows(next).map(row => row.title)).not.toContain('Cursor question')
+  next.view.openBotChat(id)
+  await world.pass(500)
+  expect(next.el.textContent).not.toContain('Reply 1')
+  expect(world.processes).toHaveLength(1)
+})
+
+test('a failed Cursor history read tries again only on the next redraw', async () => {
+  await closeCursorChat()
+  world.closePane()
+  const history = world.manager!.getSessionHistory()!.history
+  const read = jest.spyOn(history, 'cursorChats').mockRejectedValueOnce(new Error('Temporarily unavailable'))
+  const pane = await open()
+  await world.pass(1000)
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(rows(pane).map(row => row.title)).not.toContain('Cursor question')
+  for (const update of world.botUpdates) update()
+  await world.pass(500)
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(rows(pane).map(row => row.title)).toContain('Cursor question')
+  expect(world.processes).toHaveLength(1)
+})
+
+test('See all finds a temporarily missing chat again without starting an AI', async () => {
+  world.canRead = true
+  const session = world.sessions.get('past-bot')!
+  for (let n = 1; n <= 6; n++) {
+    const id = 'older-' + n
+    const startedAt = session.at - n * 1000
+    world.sessions.set(id, { ...session, id, at: startedAt })
+    world.manager!.getChatThreads()!.keep({ id, host: 'claude', sessionId: id, name: id, bot: BOT, startedAt })
+  }
+  const bot = await open()
+  world.sessions.delete(session.id)
+  rows(bot)[0].click()
+  await world.pass(500)
+  expect(rows(bot).map(row => row.title)).not.toContain('past-bot')
+  world.sessions.set(session.id, session)
+  bot.list.querySelector<HTMLButtonElement>('.bot-view__all-chats')!.click()
+  await world.pass(500)
+  expect(rows(bot)[0].title).toBe('past-bot')
+  expect(chooseFirst()).toBe(true)
+  await world.pass(500)
+  expect(bot.el.textContent).toContain('Question of past-bot')
+  expect(world.processes).toHaveLength(0)
+})
+
+test('a temporarily missing chat returns to the left when resumed on the right', async () => {
+  world.canRead = true
+  const bot = await open()
+  const session = world.sessions.get('past-bot')!
+  world.sessions.delete(session.id)
+  rows(bot)[0].click()
+  await world.pass(500)
+  expect(rows(bot)).toHaveLength(0)
+  world.sessions.set(session.id, session)
+  const right = await open(false)
+  right.find('[data-session="past-bot"] .ai-chat__row-self')!.click()
+  await world.pass(500)
+  await send(right, 'Here again')
+  expect(rows(bot)).toHaveLength(1)
+  rows(bot)[0].click()
+  await world.pass(500)
+  expect(bot.el.textContent).toContain('Here again')
 })

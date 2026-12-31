@@ -12,6 +12,7 @@ import type { SharedChat, SharedChatStore } from '@/features/ai-task/chat/Shared
 import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { AiTaskManager, type AiTaskManagerDeps } from '@/features/ai-task/services/AiTaskManager'
 import { AgentSessionHistory } from '@/features/ai-task/sessions/AgentSessionHistory'
+import { cursorSessions } from '@/features/ai-task/sessions/cursorSessions'
 import type { AgentSessionSource, SessionFileSystem } from '@/features/ai-task/sessions/AgentSessionTypes'
 import { SessionArchiveStore } from '@/features/ai-task/sessions/SessionArchiveStore'
 import type { AiTaskHost } from '@/features/ai-task/types'
@@ -72,7 +73,9 @@ export class AgentProcess extends FakeAcpClient {
   async newSession(): Promise<string> {
     await super.newSession()
     this.isNew = true
-    this.session = { id: `new-${this.world.processes.indexOf(this) + 1 || this.world.processes.length}`, host: this.host, said: [], at: Date.now(), cwd: this.cwd }
+    const number = this.world.processes.indexOf(this) + 1 || this.world.processes.length
+    const id = this.host === 'cursor' ? `12345678-1234-4321-8765-${String(number).padStart(12, '0')}` : `new-${number}`
+    this.session = { id, host: this.host, said: [], at: Date.now(), cwd: this.cwd }
     this.world.sessions.set(this.session.id, this.session)
     return this.session.id
   }
@@ -516,8 +519,14 @@ export class World {
       },
     }
     const manager = new AiTaskManager(deps)
+    const start = manager.startAgentSession.bind(manager)
+    // A delayed switch used to wait for the other pane's instructions.
+    // With an independent chat, hold its launch instead.
+    manager.startAgentSession = async (options) => {
+      if (options.bot && this.holding === 'new:codex' && !await this.wait('start')) throw new Error('No agent')
+      return start(options)
+    }
     const resume = manager.resumeAgentSession.bind(manager)
-    // Of a chat with a Bot nothing is waited for before.
     manager.resumeAgentSession = async (options) => {
       if (!(await this.wait('start'))) throw new Error('No agent')
       return resume(options)
@@ -526,21 +535,31 @@ export class World {
   }
 
   private disk(): SessionFileSystem {
+    const meta = (path: string) => {
+      const id = /^\/home\/person\/\.cursor\/acp-sessions\/([^/]+)\/meta\.json$/u.exec(path)?.[1]
+      const session = id && this.sessions.get(id)
+      return session && session.host === 'cursor' ? JSON.stringify({ schemaVersion: 1, cwd: session.cwd }) : ''
+    }
     return {
       homeDirectory: () => '/home/person',
       listEntries: () => Promise.resolve([]),
       stat: async (path) => {
+        if (path.endsWith('/meta.json')) {
+          const size = meta(path).length
+          return size ? { size, mtimeMs: 1, isDirectory: false } : null
+        }
         const isFile = path.endsWith('.jsonl')
         // Asked of a file only right before its chat is opened.
         if (isFile && !(await this.wait('file'))) return null
         const { said = [] } = this.sessions.get(path.slice('/sessions/'.length, -'.jsonl'.length)) ?? {}
         return { size: said.length + 1, mtimeMs: 1, isDirectory: !isFile }
       },
-      readRange: () => Promise.resolve(''),
+      readRange: (path, offset, length) => Promise.resolve(meta(path).slice(offset, offset + length)),
     }
   }
 
   private sourceOf(host: AiTaskHost): AgentSessionSource {
+    if (host === 'cursor') return cursorSessions
     const pathOf = (id: string): string => `/sessions/${id}.jsonl`
     return {
       listFiles: async () => {

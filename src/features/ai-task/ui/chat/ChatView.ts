@@ -10,7 +10,7 @@ import { chatName } from '@/features/ai-task/chat/chatName'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { NEW_CHAT, OpenChatTabs, type BlankChat } from '@/features/ai-task/chat/openChatTabs'
 import { CurrentChatScreen } from '@/features/ai-task/chat/chatScreen'
-import { moveOrigin, threadKey, type ChatOrigin } from '@/features/ai-task/chat/ChatThreadStore'
+import { moveOrigin, threadKey, type ChatOrigin, type ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
 import type { SharedChat, SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
 import { wasCutOff } from '@/features/ai-task/chat/wasCutOff'
 import { splitReply } from '@/features/ai-task/chat/replyBlocks'
@@ -698,6 +698,11 @@ export class ChatView extends ItemView {
     // The agent's own id changes when it starts over after a sign-in: then there are two of the same chat.
     const threads = this.manager?.getChatThreads()?.list().filter((known) => known.id === id) ?? []
     if (threads.length === 0) return undefined
+    if (this.onlyBot && threads.some(thread => thread.host === 'cursor')) {
+      const own = this.botThreads(true).filter(thread => thread.id === id)
+      const [item] = await this.botHistory(own)
+      return item
+    }
     return this.findPast(new Set(threads.map(({ host, sessionId }) => threadKey(host, sessionId))))
   }
 
@@ -1400,6 +1405,7 @@ export class ChatView extends ItemView {
   }
 
   private openTab(id: string): void {
+    this.opening = null
     if (this.paneTabs.some(tab => tab.kind === 'terminal' && tab.id === id)) return this.showTerminal(id)
     this.hideTerminal()
     if (id.startsWith('new:') && this.onlyBot) {
@@ -1533,6 +1539,7 @@ export class ChatView extends ItemView {
   }
 
   private readonly missingChats = new Set<string>()
+  private readonly cursorRows = new Map<string, boolean>()
   private lastRows = ''
 
   private renderBotTabs(): void {
@@ -1544,14 +1551,49 @@ export class ChatView extends ItemView {
     this.onlyBot.chatsChanged()
   }
 
-  private botThreads() {
+  private botThreads(includeMissing = false) {
     const bot = this.onlyBot
     if (!bot || !this.botMatches(bot.room)) return []
     const history = this.manager?.getSessionHistory()?.history
     const since = Date.parse(bot.createdAt ?? '')
-    return (this.manager?.getChatThreads()?.list() ?? []).filter(thread =>
-      !this.missingChats.has(thread.id) && !history?.isArchived?.(thread.host, thread.sessionId) &&
+    for (const id of this.missingChats) if (this.runOf(id)) this.missingChats.delete(id)
+    const threads = (this.manager?.getChatThreads()?.list() ?? []).filter(thread =>
+      (includeMissing || !this.missingChats.has(thread.id)) && !history?.isArchived?.(thread.host, thread.sessionId) &&
       thread.bot === bot.room && !(thread.startedAt !== undefined && thread.startedAt < since))
+    if (includeMissing) return threads
+    // A thread has no working folder. Check closed Cursor chats before showing their titles.
+    const unchecked = threads.filter(t => t.host === 'cursor' && !this.cursorRows.has(t.sessionId) && !this.runOf(t.id))
+    if (unchecked.length) {
+      for (const thread of unchecked) this.cursorRows.set(thread.sessionId, false)
+      void this.botHistory(unchecked).then(() => {
+        if (openViews.has(this)) this.renderBotTabs()
+      }, () => {
+        // Retry on the next redraw, never in a loop while the disk is unavailable.
+        if (this.manager?.getSessionHistory()?.history !== history) return
+        for (const thread of unchecked) this.cursorRows.delete(thread.sessionId)
+      })
+    }
+    return threads.filter(t => t.host !== 'cursor' || this.cursorRows.get(t.sessionId) || this.runOf(t.id))
+  }
+
+  private async botHistory(threads: ChatThread[]): Promise<AgentSessionListItem[]> {
+    const manager = this.manager
+    const found = manager?.getSessionHistory()
+    if (!found || !threads.length) return []
+    const { history, folder } = found
+    await history.refresh()
+    const cursor = threads.filter(t => t.host === 'cursor').map(t => t.sessionId)
+    const only = new Set(threads.filter(t => t.host !== 'cursor').map(t => threadKey(t.host, t.sessionId)))
+    const items = only.size ? (await history.page({ folder, only, limit: Infinity })).items : []
+    if (cursor.length) {
+      const chats = await history.cursorChats(folder, cursor)
+      if (this.manager !== manager || !openViews.has(this)) return []
+      const ids = new Set(chats.map(chat => chat.id))
+      for (const id of cursor) this.cursorRows.set(id, ids.has(id))
+      items.push(...chats)
+      items.sort((a, b) => b.updatedAt - a.updatedAt)
+    }
+    return items
   }
 
   /** Only local threads can be opened here. A resumed thread still has its original tab id. */
@@ -1582,9 +1624,15 @@ export class ChatView extends ItemView {
     const { manager, onlyBot } = this
     const found = manager?.getSessionHistory()
     if (!found || !onlyBot) return
-    const threads = new Map(this.botThreads().map(thread => [threadKey(thread.host, thread.sessionId), thread]))
-    await found.history.refresh()
-    const { items } = await found.history.page({ folder: found.folder, only: new Set(threads.keys()), limit: Infinity })
+    const own = this.botThreads(true)
+    const threads = new Map(own.map(thread => [threadKey(thread.host, thread.sessionId), thread]))
+    const items = await this.botHistory(own)
+    if (manager !== this.manager || !openViews.has(this)) return
+    for (const item of items) {
+      const thread = threads.get(threadKey(item.host, item.id))
+      if (thread) this.missingChats.delete(thread.id)
+    }
+    this.renderBotTabs()
     const choices = items.map((item) => ({ item, title: threads.get(threadKey(item.host, item.id))?.name || item.title, when: dayAndTime(item.updatedAt) }))
     new PastChatsModal(this.host.app, choices, (item) => {
       const id = threads.get(threadKey(item.host, item.id))?.id
@@ -1814,7 +1862,7 @@ export class ChatView extends ItemView {
     const wanted = host ?? ofBot ?? resolveDefaultAiHost(settings)
     // A Bot's other open tabs keep their own inputs, even when picking their AI here.
     const unsent = pick?.newTab || starting?.independent ? [] : this.unsentRuns().filter(({ id }) =>
-      !this.openTabs || id === this.openTabs.active || !this.drafts.has(id))
+      !this.openTabs || id === this.openTabs.active || (!this.drafts.has(id) && !isShownElsewhere(id, this)))
     const waiting = !starting && !from && !pick?.newTab && this.paneTabs.find((tab): tab is PaneChat =>
       tab.kind === 'chat' && !!tab.local?.starting && tab.host === wanted && tab.origin?.project === project && tab.origin?.bot === bot)
     if (waiting && waiting.local) {
@@ -3967,6 +4015,7 @@ export class ChatView extends ItemView {
     this.surface?.dispose()
     this.surface = undefined
     this.noImages.clear()
+    this.cursorRows.clear()
     this.manager = this.host.manager()
     const drafts: DraftPort | undefined = this.manager
     if (!this.onlyBot && drafts?.draftGrant) {

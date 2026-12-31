@@ -86,7 +86,7 @@ const KEPT: readonly (readonly Step[])[] = [
   // The chat that is to come on screen ends before it does: what is being written stays where it is.
   ['new', 'write', '~new:course', 'middle', 'new', 'disk'],
   // Start both right-hand chats with input. The second ends the first while its instructions and the past chat are still pending.
-  ['middle', 'new', 'pane:other', 'bot', 'new:codex', 'write', 'pane:other', 'past', 'past:first', 'tab:1', 'write', '~new:codex', '~send', 'write', '~tab:2', 'pane:other', 'new:course', 'write', 'disk', 'disk'],
+  ['middle', 'new', 'pane:other', 'bot', 'new:codex', 'write', 'pane:other', 'past', 'past:first', 'tab:1', 'write', '~new:codex', '~tab:2', 'pane:other', 'new:course', 'write', 'disk', 'disk'],
 ]
 
 const env = (name: string, otherwise: number): number => Number(process.env[`CHAT_TABS_${name}`] ?? otherwise)

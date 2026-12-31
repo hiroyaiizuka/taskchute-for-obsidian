@@ -205,14 +205,75 @@ test.describe("Add chats and terminals to a Bot", () => {
     expect(agent.received().filter(entry => entry.method === "prompt-mode").map(entry => entry.params.mode)).toEqual(["default"])
   })
 
-  test("two split views keep both new drafts when closed and opened again", async ({ obsidian: { page }, home }) => {
-    const agent = await setup(page, home!)
+  async function split(page: Page) {
     await page.setViewportSize({ width: 3000, height: 900 })
     const header = page.locator(".workspace-tab-header", { hasText: "Command center" })
     await header.first().click({ button: "right" })
     await page.locator(".menu-item", { hasText: "Split right" }).first().click()
     const panes = page.locator(".bot-view:visible .ai-chat")
     await expect(panes).toHaveCount(2)
+    return { panes, header }
+  }
+
+  test("changing AI in one split leaves the other draft in its own conversation", async ({ obsidian: { page }, home }) => {
+    const codex = writeFakeAgent(home!, { host: "codex" })
+    const claude = await setup(page, home!)
+    const { panes } = await split(page)
+    const writer = panes.last()
+    const picker = panes.first()
+    await choose(writer)
+    await input(writer).fill("First course")
+    await expect(writer.locator(".ai-chat__picker", { hasText: "Mode: Auto" })).toBeVisible()
+    const first = await active(writer).getAttribute("data-chat")
+    await choose(picker, "Codex")
+    await input(picker).fill("Second course")
+    await expect.poll(() => codex.received().some(r => r.method === "session/new")).toBe(true)
+    await picker.locator(".ai-chat-model-picker__trigger").click()
+    const dialog = page.getByRole("dialog", { name: "Choose AI model" })
+    await dialog.getByRole("button", { name: "Claude", exact: true }).click()
+    await dialog.getByRole("button", { name: "Apply" }).click()
+    await expect.poll(() => claude.starts().length).toBe(2)
+    await expect(picker.locator(".ai-chat__picker", { hasText: "Mode:" })).toBeVisible()
+    expect(await active(picker).getAttribute("data-chat")).not.toBe(first)
+    await expect(input(writer)).toHaveValue("First course")
+    await expect(input(picker)).toHaveValue("Second course")
+    await capture(page, "split-switch")
+    for (const pane of [writer, picker]) {
+      await input(pane).press("Enter")
+      await expect(pane.locator(".ai-chat__reply")).toHaveText("Done.")
+    }
+    const ids = claude.received().filter(r => r.method === "session/prompt").map(r => r.params.sessionId)
+    expect(new Set(ids).size).toBe(2)
+    expect(claude.messages()).toEqual([expect.stringContaining("First course"), expect.stringContaining("Second course")])
+    expect(codex.messages()).toEqual([])
+  })
+
+  test("a Cursor chat outside the history list reopens from the left and continues once", async ({ obsidian: { page }, home }) => {
+    const cursor = writeFakeAgent(home!, { host: "cursor" })
+    const claude = await setup(page, home!)
+    const pane = center(page)
+    await choose(pane, "Cursor")
+    await submit(pane, "Cursor lesson")
+    const first = cursor.received().find(r => r.method === "session/prompt")!.params.sessionId
+    expect(first).toBeTruthy()
+    await active(pane).hover()
+    await active(pane).locator(".ai-chat__tab-close").click()
+    await expect(pane.locator(".ai-chat__reply")).toHaveCount(0)
+    await botView(page).locator(".bot-view__chat", { hasText: "Cursor lesson" }).click()
+    await expect(pane.locator(".ai-chat__reply")).toHaveText("Done.")
+    expect(cursor.messages()).toHaveLength(1)
+    await input(pane).fill("Continue lesson")
+    await input(pane).press("Enter")
+    await expect(pane.locator(".ai-chat__reply")).toHaveText(["Done.", "Done."])
+    expect(cursor.received().filter(r => r.method === "session/prompt").map(r => r.params.sessionId)).toEqual([first, first])
+    expect(cursor.messages()).toEqual([expect.stringContaining("Cursor lesson"), expect.stringContaining("Continue lesson")])
+    expect(claude.starts()).toEqual([])
+    await capture(page, "cursor-resumed")
+  })
+
+  test("two split views keep both new drafts when closed and opened again", async ({ obsidian: { page }, home }) => {
+    const agent = await setup(page, home!)
+    const { panes, header } = await split(page)
     const drafts = ["Left draft", "Right draft"]
     const ids = []
     for (const [i, draft] of drafts.entries()) {
