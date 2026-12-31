@@ -2418,12 +2418,13 @@ test('folder rename and delete only affect live links under that folder', async 
   const entries = ['Projects/A.md', 'Projects/nested/B.md', 'Projects2/C.md', 'Projects/old.md'].map((path, n) =>
     ({ path, id: String(n), subjectId: String(n), host: 'claude', ...(n === 3 ? { deleted: true } : {}) }))
   app.saveLocalStorage(projectIndex, entries)
+  const byId = () => (app.loadLocalStorage(projectIndex) as typeof entries).sort((a, b) => a.id.localeCompare(b.id))
   moveConversation(plugin.app, 'Projects', 'Moved')
-  expect(app.loadLocalStorage(projectIndex)).toEqual([
+  expect(byId()).toEqual([
     { ...entries[0], path: 'Moved/A.md' }, { ...entries[1], path: 'Moved/nested/B.md' }, entries[2], entries[3],
   ])
   moveConversation(plugin.app, 'Moved')
-  expect(app.loadLocalStorage(projectIndex)).toEqual([
+  expect(byId()).toEqual([
     { ...entries[0], path: 'Moved/A.md', deleted: true }, { ...entries[1], path: 'Moved/nested/B.md', deleted: true }, entries[2], entries[3],
   ])
   await view.onClose()
@@ -2549,4 +2550,26 @@ test('an idle run bound to the former file can continue after an unobserved same
   expect(first.manager.getChatThreads()!.list().map(t => t.id)).toEqual([id])
   await next.view.onClose()
   first.manager.dispose()
+})
+
+test('two empty windows cannot reserve separate records when the first index write fails', async () => {
+  const { app, write, mount, view, open } = await center('claude')
+  const other = await mount()
+  const save = app.saveLocalStorage.getMockImplementation()!
+  app.saveLocalStorage.mockImplementation((key, value) => {
+    if (key === projectIndex) throw new Error('index full')
+    save(key, value)
+  })
+  write('stored first')
+  other.write('copy before closing')
+  expect(other.input().value).toBe('copy before closing')
+  expect(other.input().readOnly).toBe(true)
+  expect(Object.keys(app.loadLocalStorage(records) as object)).toHaveLength(1)
+  app.saveLocalStorage.mockImplementation(save)
+  await view.onClose()
+  await other.view.onClose()
+  const next = await mount()
+  expect(next.input().value).toBe('stored first')
+  expect(open).not.toHaveBeenCalled()
+  await next.view.onClose()
 })
