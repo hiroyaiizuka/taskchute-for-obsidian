@@ -275,6 +275,8 @@ const openingMessages = new WeakMap<ChatConversation, { item: ChatItem; returned
 
 /** Those that are open, to leave alone the empty chat another one shows. */
 const openViews = new Set<ChatView>()
+/** Keep the row identity when the person adds attachments and switches tabs. */
+const pictureDrafts = new WeakMap<ChatDraft, Row>()
 /** By the Bot's id: another Bot can be looked at in between. */
 const draftsOf = new Map<string, Map<string, ChatDraft>>()
 
@@ -682,18 +684,22 @@ export class ChatView extends ItemView {
     if (original?.undelivered && this.chatTab) this.restoreBotInput(chat, record.id)
     // A picture must be attached again. The durable row stays until its replacement is saved.
     const picture = copy.rows.find(r => r.hasImage && r.evidence === 'notDelivered')
-    if (!picture || !this.screen || isWritten(this.screen.composer.draft)) return
+    if (!picture || !this.screen) return
+    const restored = this.pictureInBox.get(chat)?.id === picture.id
+    if (!restored && isWritten(this.screen.composer.draft)) return
     const offered = chat.queue.find(d => bound(chat, d)?.id === picture.id)
     if (!offered) return
     this.pictureInBox.set(chat, picture)
     chat.unqueue(offered.id)
-    this.screen.composer.restore({ text: picture.text, attachments: picture.notes ?? [], hadImages: true })
+    if (!restored) this.screen.composer.restore({ text: picture.text, attachments: picture.notes ?? [], hadImages: true })
     this.draw()
   }
 
   private unchangedPicture(): boolean {
     const picture = this.conversation && this.pictureInBox.get(this.conversation)
-    return !!picture && this.screen?.composer.draft.text === picture.text
+    const draft = this.screen?.composer.draft
+    return !!picture && draft?.text === picture.text &&
+      JSON.stringify(draft.attachments) === JSON.stringify(picture.notes ?? [])
   }
 
   private async showBotHistory(chat: ChatConversation, host: AiTaskHost, sessionId: string): Promise<void> {
@@ -1515,7 +1521,9 @@ export class ChatView extends ItemView {
     if (record && isAtWork && !(await this.confirmStop(record, tab.title))) return
     const wasShown = this.openTabs?.active === tab.id
     const bot = this.currentBot()
-    const draft = (wasShown ? this.screen?.composer.draft : this.drafts.get(tab.id))?.text
+    const input = wasShown ? this.screen?.composer.draft : this.drafts.get(tab.id)
+    const picture = wasShown && this.conversation ? this.pictureInBox.get(this.conversation) : input && pictureDrafts.get(input)
+    const draft = picture && input?.text === picture.text ? undefined : input?.text
     const preview = wasShown && this.conversation && this.botPreviews.get(this.conversation)
     if (preview && draft && draft !== preview.draft && !this.unchangedPicture() && this.shownRecord()?.status === 'stopped' &&
         (!bot || !this.manager?.saveStoppedDraft(bot, preview, draft))) return this.warnDiscard()
@@ -1569,11 +1577,16 @@ export class ChatView extends ItemView {
     else this.drafts.delete(id)
   }
 
-  private bringDraftBack({ sessionId, isBlank }: ChatConversation): void {
+  private bringDraftBack(chat: ChatConversation): void {
+    const { sessionId, isBlank } = chat
     const ids = new Set([this.openTabs?.active ?? NEW_CHAT])
     // What was in a chat that is gone is in the next new one.
     if (sessionId === undefined || isBlank) ids.add(NEW_CHAT)
-    const draft = joinDrafts([...ids].map((id) => this.drafts.get(id)))
+    const stored = [...ids].map(id => this.drafts.get(id))
+    const draft = joinDrafts(stored)
+    const picture = stored.find(d => d && pictureDrafts.has(d))
+    const row = picture && pictureDrafts.get(picture)
+    if (row && chat.queue.some(d => bound(chat, d)?.id === row.id)) this.pictureInBox.set(chat, row)
     for (const id of ids) this.drafts.delete(id)
     if (!draft || !this.screen) return
     this.screen.composer.restore(draft)
@@ -3329,7 +3342,10 @@ export class ChatView extends ItemView {
     const { unsentId } = this.conversation ?? {}
     // Another stop can replace the tab's queue while the first unsent message is still on screen.
     const returned = isGone && this.chatTab?.conversation && this.conversation && !this.botPreviews.has(this.conversation) ? this.takeDraft(this.conversation, keepQueue, goneRun) : null
-    const draft = joinDrafts([returned, this.unchangedPicture() ? undefined : this.screen?.composer.draft])
+    const picture = this.conversation && this.pictureInBox.get(this.conversation)
+    const offered = picture && this.conversation && this.botPreviews.has(this.conversation) && this.unchangedPicture()
+    const draft = joinDrafts([returned, offered ? undefined : this.screen?.composer.draft])
+    if (draft && picture) pictureDrafts.set(draft, picture)
     this.keepDraft(draft)
     if (this.chatTab && draft && (draft.text.trim() !== '' || draft.attachments.length > 0)) this.chatTab.draft = draft
     // The whole pane may be closing, and nothing looks at its tabs after this. A copy may have it, or the record of its run.
@@ -3562,7 +3578,8 @@ export class ChatView extends ItemView {
     const waits = conversation.queue.length > 0 && conversation.phase.kind === 'idle' && this.shown?.kind === 'run'
     // Left alone while it stays the same, so that its buttons can be pressed.
     const { isOver } = this.composerOptions(conversation)
-    const queue = conversation.queue
+    const picture = this.pictureInBox.get(conversation)
+    const queue = picture ? conversation.queue.filter(d => bound(conversation, d)?.id !== picture.id) : conversation.queue
     const openingCopy = this.botPreviews.has(conversation) && !!this.resumingBot
     const state = JSON.stringify([openingCopy, queue.map((draft) => [draft.id, draft.isHeld, !!draft.deliveryWarning, conversation.canSendNow(draft)]), waits, isOver])
     if (state === el.dataset['drawn'] && queue.every((draft, i) => draft === this.shownQueue[i])) return
@@ -3761,9 +3778,11 @@ export class ChatView extends ItemView {
       const picture = this.pictureInBox.get(from)
       const writing = shown() ? this.screen?.composer.draft : this.drafts.get(copy.owner.runId)
       if (!target || target.phase.kind !== 'idle' || !current() || (sessionId && sessionId !== target.sessionId) ||
-          !manager.takeBotCopy(bot, copy, next, from, writing?.text)) return
+          !manager.takeBotCopy(bot, copy, next, from, picture ? undefined : writing?.text)) return
       const started = next
       next = undefined
+      // The caption is still a waiting row until the person submits the box.
+      if (picture && !submitted && isWritten(writing)) this.pictureInBox.set(target, picture)
       if (chatTab.runId && manager.getRun(chatTab.runId)?.status === 'interrupted') manager.releaseRun(chatTab.runId)
       if (shown()) {
         this.openRun(started.id)
@@ -3777,13 +3796,13 @@ export class ChatView extends ItemView {
         !!this.currentBot() && this.manager === manager &&
         manager.getRun(started.id) === started && manager.getConversation(started.id) === target
       if (!owns()) return
-      if (picture && (submitted || isWritten(writing))) {
+      if (picture && submitted) {
         const offered = target.queue.find(d => bound(target, d)?.id === picture.id)
         if (!offered) return
         // Keep a recoverable input until send records its own delivery.
-        if (submitted && draft) started.undelivered = { text: draft.text, attachments: draft.attachments.filter(a => a.kind === 'note'), hadImages: true }
+        if (draft) started.undelivered = { text: draft.text, attachments: draft.attachments.filter(a => a.kind === 'note'), hadImages: true }
         target.unqueue(offered.id)
-        if (submitted) started.undelivered = writing?.text ? { text: writing.text, attachments: [] } : undefined
+        started.undelivered = writing?.text ? { text: writing.text, attachments: [] } : undefined
       }
       if (draft) {
         target.send(draft)
@@ -3821,7 +3840,18 @@ export class ChatView extends ItemView {
       return
     }
     if (shown.kind === 'run' && conversation.phase.kind !== 'ended') {
-      if (submitted && this.currentBot() && tab.record?.origin?.bot) tab.record.undelivered = undefined
+      if (submitted && this.currentBot() && tab.record?.origin?.bot) {
+        const picture = this.pictureInBox.get(conversation)
+        if (picture) {
+          const offered = conversation.queue.find(d => bound(conversation, d)?.id === picture.id)
+          if (!offered) return this.screen?.composer.restore(draft)
+          this.pictureInBox.delete(conversation)
+          // unqueue persists immediately, before submitRight records the new delivery.
+          tab.record.undelivered = { text: draft.text, attachments: draft.attachments.filter(a => a.kind === 'note'), hadImages: true }
+          conversation.unqueue(offered.id)
+        }
+        tab.record.undelivered = undefined
+      }
       this.submitRight(tab, conversation, draft)
       return
     }
