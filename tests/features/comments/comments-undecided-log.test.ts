@@ -184,6 +184,7 @@ function setup({ earlier = [] as string[], other = 'old.md' } = {}) {
         choice(name)!.click()
       })
       await settled()
+      await settle(0)
     },
     controller,
     input,
@@ -452,6 +453,7 @@ function chooseInSettings({ paths, io, settled }: World, name = 'Log'): (saved: 
     end(saved)
     await choosing
     await settled()
+    await settle(0)
   }
 }
 
