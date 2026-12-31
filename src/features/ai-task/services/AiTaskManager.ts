@@ -3225,6 +3225,11 @@ export class AiTaskManager {
   botPreview(copy: BotCopy, host: AiTaskHost, cwd: string, record?: AiRunRecord): ChatConversation | undefined {
     const chat = this.deps.chat?.createConversation({ host, cwd, sessionId: copy.owner.sessionId })
     chat?.showEvents(record?.events ?? [], record?.undelivered, false, copy.rows)
+    // showEvents restores text and notes. Keep the missing-image marker through takeQueue too.
+    if (chat) for (const draft of chat.queue) {
+      const id = bound(chat, draft)?.id
+      if (copy.rows.some(row => row.id === id && row.hasImage)) draft.hadImages = true
+    }
     chat?.end()
     return chat
   }
@@ -3243,7 +3248,7 @@ export class AiTaskManager {
     target.takeQueue(staging)
     const rows = botWaiting(target)
     if (writing) record.undelivered = { text: writing, attachments: [] }
-    if (!copy.rows.every(c => rows.some(r => r.id === c.id && r.text === c.text && r.attempt === c.attempt && r.evidence === c.evidence)) ||
+    if (!copy.rows.every(c => rows.some(r => r.id === c.id && r.text === c.text && r.attempt === c.attempt && r.evidence === c.evidence && !!r.hasImage === !!c.hasImage)) ||
         !this.persistSessionStateNow() || !archive.remove(bot, copy)) {
       // No handoff happened. The copy is still authoritative, so stopping must not create another.
       this.closedRuns.add(record.id)
