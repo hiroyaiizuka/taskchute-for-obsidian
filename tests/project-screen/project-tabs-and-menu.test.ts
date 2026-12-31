@@ -1917,8 +1917,15 @@ test.each(['read', 'write'] as const)('a failed receipt %s keeps the row on scre
   submit('not yet recorded')
   write('keep this')
   if (failure === 'read') app.loadLocalStorage.mockImplementationOnce(() => { throw new Error('offline') })
-  else app.saveLocalStorage.mockImplementationOnce(() => { throw new Error('disk full') })
+  else {
+    const save = app.saveLocalStorage.getMockImplementation()!
+    app.saveLocalStorage.mockImplementation((key, data) => {
+      if (key === 'taskchute-plus.conversations.v1') throw new Error('disk full')
+      save(key, data)
+    })
+  }
   receipts[0]()
+  if (failure === 'write') expect(app.saveLocalStorage.mock.calls.at(-1)?.[0]).toBe('taskchute-plus.conversations.v1')
   expect(root.querySelector('[role=alert]')?.textContent).toContain('Not saved')
   expect(root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('not yet recorded')
   expect(root.querySelector('textarea')?.value).toBe('keep this')
@@ -2063,6 +2070,7 @@ test('a failed first session index write does not swallow the verified receipt',
   const before = app.saveLocalStorage.mock.calls.length
   receipts[0]()
   expect(app.saveLocalStorage.mock.calls[before][0]).toBe('taskchute-plus.project-chat-ids')
+  expect(app.loadLocalStorage('taskchute-plus.project-chat-ids')).toMatchObject([{ sessionId: chat.sessionId }])
   expect(root.querySelectorAll('.ai-chat__end .ai-chat__item')).toHaveLength(1)
   phase({ kind: 'idle' })
   await view.onClose()
@@ -2091,8 +2099,11 @@ test.each(['Allow', 'Do not allow'])('only the project owner can answer a pendin
   expect(card?.textContent).toContain('Edit Brief.md')
   expect(card?.textContent).toContain('beta')
   const other = await mount()
+  expect(other.root.querySelector<HTMLButtonElement>('.ai-chat__permission button')!.disabled).toBe(true)
   other.click('Take over here')
-  first.click('Allow')
+  const oldChoice = card!.querySelector('button')!
+  expect(oldChoice.disabled).toBe(true)
+  oldChoice.dispatchEvent(new MouseEvent('click'))
   expect(answer).not.toHaveBeenCalled()
   other.write('next')
   other.click(label)
@@ -2147,13 +2158,19 @@ test('a stale permission cannot approve a changed request, run or unknown operat
 })
 
 test('reconfirming a restored note binds the chosen file to that row only', async () => {
-  const { app, root, write, view, mount, open, chat } = await center('codex')
+  const { app, root, write, click, view, mount, open, chat } = await center('codex')
   const file = await app.vault.create('Brief.md', 'example')
   Object.assign(app.workspace, { getActiveFile: () => file, getLastOpenFiles: () => [] })
   Object.assign(app.vault, { getRoot: () => file.parent })
   const scroll = HTMLElement.prototype.scrollIntoView
   HTMLElement.prototype.scrollIntoView = jest.fn()
   try {
+    write('first @Brief')
+    root.querySelector<HTMLElement>('.ai-chat__slash-row')!.dispatchEvent(new MouseEvent('mousedown'))
+    open.mockReturnValueOnce(undefined)
+    click('Send')
+    expect(open).toHaveBeenCalledTimes(1)
+    open.mockClear()
     write('read @Brief')
     root.querySelector<HTMLElement>('.ai-chat__slash-row')!.dispatchEvent(new MouseEvent('mousedown'))
   } finally { HTMLElement.prototype.scrollIntoView = scroll }
@@ -2161,27 +2178,34 @@ test('reconfirming a restored note binds the chosen file to that row only', asyn
   const again = await mount()
   const text = again.input().value
   again.click('Send')
-  again.submit('second')
   expect(open).not.toHaveBeenCalled()
-  const attach = () => again.root.querySelector<HTMLButtonElement>('.ai-chat__end .ai-chat__item button')!
+  const attach = () => again.root.querySelectorAll('.ai-chat__end .ai-chat__item')[1].querySelector('button')!
   expect(attach().textContent).toContain('Brief.md')
   const confirm = jest.spyOn(confirmations, 'showConfirmModal').mockResolvedValue(true)
   attach().click()
   await app.vault.create('Brief.md', 'replacement')
   await flushAsync()
-  again.click('Send now')
+  again.click('Send now', 1)
   expect(open).not.toHaveBeenCalled()
   confirm.mockResolvedValueOnce(false)
   attach().click()
   await flushAsync()
-  again.click('Send now')
+  again.click('Send now', 1)
   expect(open).not.toHaveBeenCalled()
   attach().click()
   await flushAsync()
   expect(confirm.mock.calls.at(-1)?.[1].message).toContain('Brief.md')
   expect(confirm.mock.calls.at(-1)?.[1].message).toContain(text)
   expect(open).not.toHaveBeenCalled()
+  await app.vault.create('Brief.md', 'new again')
+  again.click('Send now', 1)
+  expect(open).not.toHaveBeenCalled()
+  expect(attach().textContent).toContain('Brief.md')
+  attach().click()
+  await flushAsync()
   again.click('Send now')
+  expect(open).not.toHaveBeenCalled()
+  again.click('Send now', 1)
   expect(chat.sendCoordinator.mock.calls.map(([draft]) => draft)).toEqual([{
     text, attachments: [{ kind: 'note', path: 'Brief.md', name: 'Brief' }],
   }])
@@ -2226,4 +2250,22 @@ test('a changed creation time follows the same file across receipt and reopening
   other.click('Send')
   expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
   await other.view.onClose()
+})
+
+test('without the original file object a changed creation time cannot adopt a saved conversation', async () => {
+  const first = await center('codex')
+  first.write('previous project')
+  await first.view.onClose()
+  const next = await center('codex')
+  await next.view.onClose()
+  next.app.vault.getFileByPath(alpha)!.stat.ctime = first.app.vault.getFileByPath(alpha)!.stat.ctime + 1
+  for (const key of ['taskchute-plus.project-chat-ids', 'taskchute-plus.conversations.v1']) {
+    next.app.saveLocalStorage(key, first.app.loadLocalStorage(key))
+  }
+  const again = await next.mount()
+  expect(again.input().value).toBe('previous project')
+  expect(again.input().readOnly).toBe(true)
+  again.click('Send')
+  expect(next.open).not.toHaveBeenCalled()
+  await again.view.onClose()
 })

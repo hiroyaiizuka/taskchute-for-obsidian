@@ -2022,6 +2022,7 @@ export const en = {
       imagesNotKept: "Images are not saved. Attach them again before sending.",
       imagesLost: "Images were not saved. Attach them again before sending.",
       attachAgain: "Attach the image again before sending.",
+      confirmNote: "Attach the current {path} to this message?",
       attachmentsUnknown: "Attachments cannot be verified. Review before sending.",
       readFailed: "Could not read saved messages.",
       destinationUnknown: "Could not verify the destination. No message was sent.",

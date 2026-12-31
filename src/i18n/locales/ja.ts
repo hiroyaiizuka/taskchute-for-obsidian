@@ -2015,6 +2015,7 @@ export const ja = {
       imagesNotKept: "画像は保存されません。送る前に、もう一度追加してください。",
       imagesLost: "画像は保存されませんでした。送る前に、もう一度追加してください。",
       attachAgain: "送る前に、画像をもう一度追加してください。",
+      confirmNote: "現在の「{path}」をこの文に付け直しますか？",
       attachmentsUnknown: "添付を確かめられません。送る前に、内容を見直してください。",
       readFailed: "保存したメッセージを読み込めませんでした。",
       destinationUnknown: "送り先を確かめられなかったので、メッセージは送っていません。",
