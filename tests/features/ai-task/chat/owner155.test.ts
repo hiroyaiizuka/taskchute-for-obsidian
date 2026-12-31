@@ -182,7 +182,7 @@ test('failed reservation preserves both owners and deletion removes only the mat
   const next = x.reopen()
   expect(await next.checkRecoveryTarget(x.item)).toBeDefined()
   expect(next.discardChatRecovery(x.id,1)).toBe(true)
-  expect(store.readClosed()).toEqual([{runId:x.id,revision:2},neighbor])
+  expect(store.readClosed()).toEqual([{runId:x.id,sessionId:x.item.owner.sessionId,revision:2},neighbor])
   next.dispose()
 })
 

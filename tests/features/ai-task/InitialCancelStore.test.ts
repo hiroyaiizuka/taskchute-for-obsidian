@@ -104,7 +104,7 @@ it('identifies an exact trial copy and fails closed when an entry is unreadable 
     expect(data.get(storageKey)).toEqual([bad, reserved])
   }
   data.set(storageKey, [ofProject(2), reserved])
-  expect(store.isTrialBeforeFirst(ofProject(2))).toBe(false)
+  expect(store.isTrialBeforeFirst(ofProject(2))).toBe(true)
   expect(store.isTrialBeforeFirst(reserved)).toBe(true)
   bridge.loadLocalStorage.mockImplementationOnce(() => { throw Error('read') })
   expect(store.isTrialBeforeFirst(reserved)).toBe(false)
@@ -122,18 +122,20 @@ it('does not release a persisted reservation on restart or accept a copy as the 
   expect(store.readBeforeFirst()).toEqual([reserved])
 })
 
-it('does not cancel the reservation of a chat of a project even on the same store', () => {
+it('cancels the reservation of a chat of a project only on the store that made it', () => {
   const { store, data } = device()
   const entry = ofProject(1)
   data.set(storageKey, [entry])
   const original = reserve(entry, 'B')
   expect(store.changeBeforeFirst(entry, original)).toBe(true)
-  expect(store.isTrialBeforeFirst(original)).toBe(false)
-  expect(store.changeBeforeFirst(original, cancel(original))).toBe(false)
+  const other = new AiRunSessionStateStore({ loadLocalStorage: (key) => data.get(key), saveLocalStorage: (key, value) => { data.set(key, copy(value)) } })
+  expect(other.changeBeforeFirst(other.readBeforeFirst()![0], cancel(original))).toBe(false)
   expect(data.get(storageKey)).toEqual([original])
+  expect(store.changeBeforeFirst(original, cancel(original))).toBe(true)
+  expect(data.get(storageKey)).toEqual([cancel(original)])
 })
 
-it('keeps issued, task, project, Bot and image rows, none of which can be cancelled', () => {
+it('keeps issued, task, project, Bot and image rows, of which only those of a task or a project, and what is beside an image, can be cancelled', () => {
   const { store, data } = device()
   const entries = [1, 2, 3, 4, 5].map(initial)
   delete entries[0].unissued
@@ -147,7 +149,7 @@ it('keeps issued, task, project, Bot and image rows, none of which can be cancel
   entries[4].rows[1].hasImage = true
   for (const entry of entries) {
     expect(store.saveBeforeFirst(entry)).toBe('saved')
-    expect(store.isTrialBeforeFirst(entry)).toBe(false)
+    expect(store.isTrialBeforeFirst(entry)).toBe([entries[1], entries[2], entries[4]].includes(entry))
   }
   expect(data.get(storageKey)).toEqual(entries)
 })

@@ -196,7 +196,8 @@ test('implicit release, competing write, ownership loss and old input never unlo
     await sending
     await a.send()
     expect(f.prompts).toHaveLength(0)
-    expect(f.store.readBeforeFirst()).toEqual(snapshot)
+    // It ended before anything was handed over, unless another has written the copy.
+    expect(f.store.readBeforeFirst()).toEqual(mode === 'changed' ? snapshot : [{ ...snapshot[0], revision: 3, rows: [{ ...snapshot[0].rows[0], evidence: 'notDelivered', intent: 'cancelled' }, ...snapshot[0].rows.slice(1)] }])
     expect(f.store.readClosed()).toEqual([])
   }
 })
@@ -212,12 +213,16 @@ test('forced reload cannot settle an unlinked reservation or choose B', async ()
   x.manager.prepareForRendererReload()
   await waiting
   const y = f.open()
-  expect(y.value.revision).toBe(2)
-  expect(y.pick(0)).toBeUndefined()
-  expect(y.pick(1)).toBeUndefined()
   expect(a.cancelBeforeHandoff()).toBe('unavailable')
-  expect(f.store.readBeforeFirst()).toEqual(before)
+  await a.send()
+  expect(f.store.readBeforeFirst()).toEqual([{ ...before[0], revision: 3, rows: [{ ...before[0].rows[0], evidence: 'notDelivered', intent: 'cancelled' }, ...before[0].rows.slice(1)] }])
   expect(f.prompts).toHaveLength(0)
+  const again = y.pick(0)!
+  const sending = again.send()
+  await tick()
+  await y.issue()
+  await sending
+  expect(f.prompts.map(({ text }) => text)).toEqual(['A'])
 })
 
 test('a lost tab or competing draft after a failed close cannot reuse the retry', async () => {
@@ -238,7 +243,7 @@ test('a lost tab or competing draft after a failed close cannot reuse the retry'
     expect(a.cancelBeforeHandoff()).toBe('unavailable')
     await x.issue()
     await waiting
-    expect(f.store.readBeforeFirst()).toEqual(snapshot)
+    expect(f.store.readBeforeFirst()).toEqual(swap ? [{ ...snapshot![0], revision: 3, rows: [{ ...snapshot![0].rows[0], evidence: 'notDelivered', intent: 'cancelled' }, ...snapshot![0].rows.slice(1)] }] : snapshot)
     expect(f.prompts).toHaveLength(0)
   }
 })
@@ -267,5 +272,7 @@ test('cleanup failure after handoff preserves the linked reservation', async () 
   expect(f.store.readBeforeFirst()).toEqual([linked])
   await a.send()
   expect(f.prompts).toHaveLength(1)
-  expect(x.manager.chatRecovery(linked.targetRun!)).toBeUndefined()
+  // Its own copy has all of it, and what may have arrived is said to be so.
+  expect(x.manager.chatRecovery(linked.targetRun!)).toMatchObject({ draft: f.initial.draft,
+    rows: [{ ...f.initial.rows[0], attempt: 2, evidence: 'unknown', intent: 'stopped' }, ...f.initial.rows.slice(1)] })
 })

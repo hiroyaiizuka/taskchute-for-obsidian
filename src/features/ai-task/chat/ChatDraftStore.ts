@@ -22,10 +22,20 @@ export function readDraft(app: Storage, id: string): SavedDraft {
   return { id, text: typeof text === 'string' ? text : '' }
 }
 
-/** Puts `next` in the place of `previous`, unless another pane wrote there since. */
+/** `all` without `mine`, which another pane may have written before or after. */
+function without(all: string, mine: string): string {
+  if (all === mine) return ''
+  if (all.endsWith(`\n${mine}`)) return all.slice(0, -mine.length - 1)
+  return all.startsWith(`${mine}\n`) ? all.slice(mine.length + 1) : all
+}
+
+/** Puts `next` in the place of `previous`. What another pane wrote for the same chat stays beside it. */
 export function writeDraft(app: Storage, next: SavedDraft, previous?: SavedDraft): void {
   const drafts = readAll(app)
-  if (previous && drafts[previous.id] === previous.text) delete drafts[previous.id]
-  if (next.text) drafts[next.id] = next.text
+  const of = (id: string) => { const text = drafts[id]; return typeof text === 'string' ? text : '' }
+  const put = (id: string, text: string) => { if (text) drafts[id] = text; else delete drafts[id] }
+  if (previous?.text) put(previous.id, without(of(previous.id), previous.text))
+  // Two panes may have got the same words from one chat.
+  if (next.text && without(of(next.id), next.text) === of(next.id)) put(next.id, [of(next.id), next.text].filter(Boolean).join('\n'))
   app.saveLocalStorage(STORAGE_KEY, Object.keys(drafts).length ? drafts : null)
 }

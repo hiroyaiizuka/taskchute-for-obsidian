@@ -7,7 +7,6 @@
 import { Notice, TFile } from 'obsidian'
 import { AcpAuthRequiredError } from '@/features/ai-task/acp/AcpClient'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
-import type { ChatDraft } from '@/features/ai-task/chat/ChatConversation'
 import { ChatThreadStore } from '@/features/ai-task/chat/ChatThreadStore'
 import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { setObsidianLanguage } from '@tests/utils/locale'
@@ -60,7 +59,9 @@ async function openRight(): Promise<void> {
     const manager = w.manager!
     const session = { prompt: '', cwd: chat.cwd ?? '/vault', resumeSessionId: chat.sessionId }
     const options = { host: chat.host, modelId: '', effort: 'automatic', mode: 'brainstorm', session }
-    return (await manager.startPreparedRun(await manager.prepareSessionRun(note, options as never))).id
+    // The timer of a task that Obsidian cut off kept running, and is taken over.
+    const recoveringTimer = manager.getRuns().some((run) => run.status === 'interrupted' && run.taskPath === note.path && run.host === chat.host && run.sessionId === chat.sessionId)
+    return (await manager.startPreparedRun(await manager.prepareSessionRun(note, options as never), { recoveringTimer })).id
   }) as never
   await w.pass(500)
 }
@@ -696,6 +697,26 @@ describe.each(['a new chat', 'a new chat of a task', 'a past chat of a task', 'a
     const before = sent()
     ends[end]()
     await restart()
+    if (chat.startsWith('a new chat')) {
+      // Nothing of the AI is known to be there to go on with: all of it is in the copy of the chat.
+      expect(copies()).toHaveLength(1)
+      await openRow()
+      await w.pass(60_000)
+      expect(seen()).toEqual({ rows: ['Delivery unconfirmed: sent', 'Not sent: waits'], written: '' })
+      expect(sent()).toEqual(before)
+      const own = w.processes.find(({ messages }) => messages.includes('sent'))!.session!.id
+      await press(button('Resume conversation'), 'Resume conversation')
+      await w.pass(1000)
+      await openRow()
+      expect(sent()).toEqual(before)
+      await press(button('Send now', all('.ai-chat__queued').find((row) => row.textContent?.includes('waits'))), 'Send now')
+      await answer()
+      await w.pass(60_000)
+      expect(sent()).toEqual([...before, 'waits'])
+      expect(w.processes.filter(({ messages }) => messages.includes('waits')).map(({ session }) => session?.id)).toEqual([own])
+      expect(waiting()).toEqual(['Delivery unconfirmed: sent'])
+      return
+    }
     await openCutOff()
     expect(said()).toEqual(['sent', CONFIRM, 'waits', 'Not sent'])
     expect(copies()).toEqual([])
@@ -720,6 +741,16 @@ describe.each(['a new chat', 'a new chat of a task', 'a past chat of a task', 'a
     await say('sent')
     ends[end]()
     await restart()
+    if (chat.startsWith('a new chat')) {
+      expect(copies()).toHaveLength(1)
+      await openRow()
+      expect(seen()).toEqual({ rows: ['Delivery unconfirmed: sent'], written: '' })
+      await press(button('Resume conversation'), 'Resume conversation')
+      await w.pass(60_000)
+      expect(count('sent')).toBe(1)
+      expect(w.pane!.input?.value).toBe('')
+      return
+    }
     await openCutOff()
     expect(said()).toEqual(['sent', CONFIRM])
     await press(button('Continue'), 'Continue')
@@ -754,11 +785,18 @@ describe.each(['a new chat', 'a new chat of a task', 'a past chat of a task', 'a
     await ways['the reply was stopped, and one was sent after it'].go()
     const before = sent()
     await restart()
+    expect(copies()).toHaveLength(1)
     await openCutOff()
-    await press(button('Continue'), 'Continue')
-    ACTIONS.reply(w)
     await w.pass(60_000)
-    expect(sent()).toEqual([...before, 'Continue'])
+    expect(seen()).toEqual({ rows: ['Delivery unconfirmed: sent', 'Delivery unconfirmed: later'], written: '' })
+    await press(button('Resume conversation'), 'Resume conversation')
+    await w.pass(60_000)
+    expect(live()).toBeDefined()
+    expect(sent()).toEqual(before)
+    expect(w.pane!.input?.value ?? '').toBe('')
+    w.pane!.view.openRun(live()!.id)
+    await w.pass(60_000)
+    expect(sent()).toEqual(before)
     expect(w.pane!.input?.value).toBe('')
   })
 
@@ -771,8 +809,10 @@ describe.each(['a new chat', 'a new chat of a task', 'a past chat of a task', 'a
     notes = [note]
     await restart()
     const cutOff = all('[data-run]')[0]
+    const isCopy = copies().includes(cutOff)
     await openCutOff()
-    expect(said()).toContain('waits')
+    if (isCopy) expect(waiting()).toEqual(['Delivery unconfirmed: sent', 'Not sent: waits'])
+    else expect(said()).toContain('waits')
 
     const run = await w.manager!.startRun(note, { mode: 'chat' })
     await w.pass(500)
@@ -810,7 +850,6 @@ describe.each(['a new chat', 'a new chat of a task', 'a past chat of a task', 'a
 })
 
 describe.each(['a new chat', 'a new chat of a task', 'a past chat of a project', 'a past chat of a task'])('Obsidian is closed in the middle of a reply of %s', (chat) => {
-  const CONFIRM = 'Delivery unconfirmed. Resending may create a duplicate.'
   const chatText = () => w.pane!.find('.ai-chat__chat')?.textContent ?? ''
   const count = (text: string) => sent().flatMap((each) => each.split('\n')).filter((each) => each === text).length
   const cutOff = () => all('[data-run]')[0]?.querySelector<HTMLElement>('.ai-chat__row-self')
@@ -901,14 +940,22 @@ describe.each(['a new chat', 'a new chat of a task', 'a past chat of a project',
     await w.pass(500)
     const before = sent()
     await restart()
-    for (const text of ['zero', 'Reply 1', 'one', 'waits', 'Not sent', CONFIRM]) expect(chatText()).toContain(text)
+    expect(copies()).toHaveLength(1)
+    await openRow()
     await w.pass(60_000)
+    expect(seen()).toEqual({ rows: ['Delivery unconfirmed: one', 'Not sent: waits'], written: '' })
     expect(sent()).toEqual(before)
-    await press(button('Continue'), 'Continue')
+    const own = w.processes.find(({ messages }) => messages.includes('one'))!.session!.id
+    await press(button('Resume conversation'), 'Resume conversation')
+    await w.pass(1000)
+    await openRow()
+    expect(sent()).toEqual(before)
+    await press(button('Send now', all('.ai-chat__queued').find((row) => row.textContent?.includes('waits'))), 'Send now')
     await answer()
     await w.pass(60_000)
-    expect(sent()).toEqual([...before, 'Continue'])
-    expect(w.pane!.input!.value).toBe('waits')
+    expect(sent()).toEqual([...before, 'waits'])
+    expect(w.processes.filter(({ messages }) => messages.includes('waits')).map(({ session }) => session?.id)).toEqual([own])
+    expect(waiting()).toEqual(['Delivery unconfirmed: one'])
   })
 
   test('two panes: the words can be sent from one of them only', async () => {
@@ -1759,6 +1806,34 @@ describe('what is attached to a message that waits', () => {
     await restart()
     await restart()
     jest.mocked(Notice).mockClear()
+    if (chat.startsWith('a new chat')) {
+      expect(copies()).toHaveLength(1)
+      await openRow()
+      expect(seen()).toEqual({ rows: ['Delivery unconfirmed: sent', 'Not sent: Look'], written: '' })
+      const look = () => all('.ai-chat__queued').find((row) => row.textContent?.includes('Look'))!
+      // The copy is for reading. The row of the chat itself puts the words in its box, where the picture can be attached again.
+      expect(look().textContent).toContain('Attachments cannot be verified')
+      expect(button('Send now', look())).toBeUndefined()
+      expect(sent()).toEqual(before)
+      const own = w.processes.find(({ messages }) => messages.includes('sent'))!.session!.id
+      // Its words are never in two places to be sent from: the tab of the copy is closed first.
+      await close()
+      await w.pass(1000)
+      const itself = all('.ai-chat__row-self').filter((row) => !row.closest('[data-run]')).find((row) => row.textContent?.startsWith(chat === 'a new chat' ? 'sent' : 'T'))
+      await press(itself, 'the row of the chat')
+      await w.pass(2000)
+      expect(w.pane!.input!.value).toBe('Look')
+      expect(sent()).toEqual(before)
+      ACTIONS.send(w, w.pane!)
+      await w.pass(1000)
+      await answer()
+      await restart()
+      await w.pass(60_000)
+      expect(sent()).toEqual([...before, 'Look'])
+      expect(w.processes.filter(({ messages }) => messages.includes('Look')).map(({ session }) => session?.id)).toEqual([own])
+      expect(JSON.stringify(w['storage'].get('taskchute-plus.ai-chat-recovery.v1') ?? '')).not.toContain('Look')
+      return
+    }
     expect(w.pane!.find('.ai-chat__chat')?.textContent?.split('Look')).toHaveLength(2)
     await press(button('Continue'), 'Continue')
     expect(w.pane!.input!.value).toBe('Look')
@@ -2168,14 +2243,17 @@ describe('what is attached to a message that waits', () => {
           const before = sent()
           if (isTurnedOff) w.manager!.dispose()
           await restart()
-          if (!button('Continue')) await press(all('[data-run] .ai-chat__row-self')[0], 'the row of the run')
-          const ended = said()
-          await press(button('Continue'), 'Continue')
+          const isNew = chat.startsWith('a new chat')
+          if (isNew) await openRow()
+          else if (!button('Continue')) await press(all('[data-run] .ai-chat__row-self')[0], 'the row of the run')
+          const ended = isNew ? waiting() : said()
+          await press(button(isNew ? 'Resume conversation' : 'Continue'), 'Continue')
           await w.pass(60_000)
           looks.push({ ended, box: w.pane!.input!.value, sent: sent().slice(before.length) })
         }
         const CONFIRM = 'Delivery unconfirmed. Resending may create a duplicate.'
-        expect(looks[0]).toEqual({ ended: expect.arrayContaining(['sent', 'waits', CONFIRM, 'next', 'Not sent']) as unknown, box: 'next', sent: ['Continue'] })
+        expect(looks[0]).toEqual(chat.startsWith('a new chat') ? { ended: ['Delivery unconfirmed: sent', 'Delivery unconfirmed: waits', 'Not sent: next'], box: '', sent: [] } :
+          { ended: expect.arrayContaining(['sent', 'waits', CONFIRM, 'next', 'Not sent']) as unknown, box: 'next', sent: ['Continue'] })
         expect(looks[1]).toEqual(looks[0])
       })
     })
@@ -2270,15 +2348,9 @@ describe('what is attached to a message that waits', () => {
         ...blanks.filter(([, , attached]) => attached.some(({ kind }) => kind === 'note'))] as const
       const nothing = [['nothing', '', []], ...blanks.filter(([, , attached]) => !attached.length)] as const
 
-      test.each(written)('closed with %s: it stays open as not saved, with the note', async (_what, words, attached) => {
+      test.each(written)('closed with %s: it is saved at once, with the note', async (_what, words, attached) => {
         await closeWith(words, attached)
-        expect(w.pane!.el.textContent).toContain('Not saved')
-        expect(waiting()).toEqual(['Delivery unconfirmed: first'])
-        const tab = w.pane!.view['paneTabs'].find((each) => each.id === w.pane!.shown) as unknown as { unsaved?: { draft?: ChatDraft } }
-        expect(tab.unsaved?.draft?.attachments).toContainEqual(plan)
-        expect(stored(KEY)).not.toContain('Plan')
-
-        await press(button('Retry saving'), 'Retry saving')
+        expect(button('Retry saving')).toBeUndefined()
         expect(w.pane!.el.textContent).not.toContain('Not saved')
         expect([times('first', stored(KEY)), times(plan.path, stored(KEY)), times('first', stored(FIRST))]).toEqual([1, 1, 0])
         expect(copies()).toHaveLength(1)
@@ -2292,7 +2364,7 @@ describe('what is attached to a message that waits', () => {
         [['first', 'Plan'], ['Plan', 'first']].map((order) => [what, words, isAgain, order] as const))))(
         'saved with %s ("%s", Obsidian was started again: %s): each goes out once for each press (%s)', async (_what, words, isAgain, order) => {
           await closeWith(words, [plan])
-          await press(button('Retry saving'), 'Retry saving')
+          expect(button('Retry saving')).toBeUndefined()
           if (isAgain) await restart()
           const gone = ['first']
           for (const which of order) {
@@ -2325,17 +2397,21 @@ describe('what is attached to a message that waits', () => {
         await close()
         await w.pass(60_000)
         isFull = false
-        for (const go of [() => Promise.resolve(), () => press(button('Retry saving'), 'Retry saving')]) {
-          await go()
-          expect(w.pane!.el.textContent).toContain('Not saved')
-          expect(w.manager!['closedRuns'].has(id)).toBe(false)
-          expect(times('first', stored(FIRST))).toBe(1)
+        expect(times('first', stored(FIRST))).toBe(1)
+        expect(w.pane!.el.textContent.includes('Not saved')).toBe(key === KEY)
+        expect(w.manager!['closedRuns'].has(id)).toBe(key !== KEY)
+        if (key === KEY) {
           expect(stored(KEY)).not.toContain('Plan')
           expect(waiting()).toEqual(['Delivery unconfirmed: first'])
+          await press(button('Retry saving'), 'Retry saving')
+          expect(w.pane!.el.textContent).not.toContain('Not saved')
         }
+        expect([times('first', stored(KEY)), times(plan.path, stored(KEY))]).toEqual([1, 1])
         await restart()
         await w.pass(60_000)
-        expect(times('first', stored(FIRST))).toBe(1)
+        await openRow()
+        expect([copies().length, times('first', stored(FIRST))]).toEqual([1, 0])
+        expect(waiting()).toEqual(['Delivery unconfirmed: first', 'Not sent: Plan'])
         expect(sent()).toEqual(['first'])
       })
 
@@ -2362,14 +2438,14 @@ describe('what is attached to a message that waits', () => {
 
       const UNSURE = 'Attachments cannot be verified. Review before sending.'
 
-      test.each([false, true])('its copy has a draft, and words are written after it (with a picture: %s): Retry saving keeps both, and what is said of attachments stays', async (hasPicture) => {
+      test.each([false, true])('its copy has a draft, and words are written after it (with a picture: %s): both are kept, and what is said of attachments stays', async (hasPicture) => {
         await sendFirst('a new chat', '', 'later')
         inBox('half', ...(hasPicture ? [picture] : []))
         await w.pass(500)
         await close()
         await w.pass(60_000)
         jest.mocked(Notice).mockClear()
-        await press(button('Retry saving'), 'Retry saving')
+        expect(button('Retry saving')).toBeUndefined()
         expect(w.pane!.el.textContent).not.toContain('Not saved')
         const [copy] = w.manager!.chatRecoveries()
         expect(copy.rows.map(({ text, hasImage }) => [text, hasImage])).toEqual([['first', false], ...(hasPicture ? [['half', true]] : [])])
@@ -2431,7 +2507,7 @@ describe('what is attached to a message that waits', () => {
             await w.pass(500)
           }
           await isOver()
-          await press(button('Retry saving'), 'Retry saving')
+          expect(button('Retry saving')).toBeUndefined()
           expect(w.pane!.el.textContent).not.toContain('Not saved')
           await restart()
           await openRow()
@@ -2444,13 +2520,13 @@ describe('what is attached to a message that waits', () => {
         })
 
       test.each([['a note', '', [plan]], ['words and a note', 'half', [plan]], ['words', 'half', []], ['a picture and words', 'half', [picture]]] as const)(
-        '%s was written: Retry saving puts it after the rest, and nothing goes out by itself', async (_what, words, attached) => {
+        '%s was written: it is after the rest, and nothing goes out by itself', async (_what, words, attached) => {
           await sendFirst(chat, 'next', 'later')
           await say('behind')
           inBox(words, ...attached)
           await w.pass(500)
           await isOver()
-          await press(button('Retry saving'), 'Retry saving')
+          expect(button('Retry saving')).toBeUndefined()
           expect(w.pane!.el.textContent).not.toContain('Not saved')
           await restart()
           await openRow()
@@ -2467,7 +2543,7 @@ describe('what is attached to a message that waits', () => {
           await say('behind')
           const { id } = live()!
           await isOver()
-          await press(button('Retry saving'), 'Retry saving')
+          expect(button('Retry saving')).toBeUndefined()
           expect(w.manager!.getConversation(id)?.queue ?? []).toEqual([])
           expect(times('behind', stored(KEY))).toBe(1)
           if (what.startsWith('the plugin')) await offAndOn()
@@ -2499,7 +2575,9 @@ describe('what is attached to a message that waits', () => {
         await isOver()
         isFull = false
         const before = [stored(FIRST), stored(KEY)]
-        expect([times('first', before[0]), times('first', before[1])]).toEqual([1, what === 'the copy' ? 0 : 1])
+        // What is left of the old copy goes once the new one is there, and that of the other chat stays.
+        if (what !== 'the copy') before[0] = JSON.stringify((w['storage'].get(FIRST) as { owner: { runId: string } }[]).filter(({ owner: { runId } }) => runId === 'other'))
+        expect([times('first', stored(FIRST)), times('first', before[1])]).toEqual([1, what === 'the copy' ? 0 : 1])
         await restart()
         const shown: string[][] = []
         for (const { dataset } of copies()) {
@@ -2507,7 +2585,7 @@ describe('what is attached to a message that waits', () => {
           shown.push(waiting())
         }
         // One that has no other copy is itself in the list.
-        expect(shown.sort()).toEqual([...(what === 'the copy' ? [['Delivery unconfirmed: first', 'Not sent: next']] : []), ['Not sent: of another chat']])
+        expect(shown.sort()).toEqual([['Delivery unconfirmed: first', 'Not sent: next'], ['Not sent: of another chat']])
         await w.pass(600_000)
         expect([stored(FIRST), stored(KEY)]).toEqual(before)
         expect(sent()).toEqual(['first'])
@@ -2522,15 +2600,21 @@ describe('what is attached to a message that waits', () => {
         fail((at) => isFull && at === key)
         await isOver()
         isFull = false
-        for (const go of [() => Promise.resolve(), () => press(button('Retry saving'), 'Retry saving')]) {
-          await go()
-          expect(w.pane!.el.textContent).toContain('Not saved')
+        expect(times('first', stored(FIRST))).toBe(1)
+        expect(w.pane!.el.textContent.includes('Not saved')).toBe(what === 'the copy')
+        expect([times(FULL, stored(KEY)), times(FULL, stored(FIRST))]).toEqual([what === 'the copy' ? 0 : 1, 0])
+        if (what === 'the copy') {
           expect(all('.ai-chat__queued-text').map(({ textContent }) => textContent)).toEqual(['first', FULL])
-          expect([times(FULL, stored(KEY)), times(FULL, stored(FIRST))]).toEqual([what === 'the copy' ? 0 : 1, 0])
+          await press(button('Retry saving'), 'Retry saving')
+          expect(w.pane!.el.textContent).not.toContain('Not saved')
         }
         await restart()
         await w.pass(600_000)
-        expect(times(FULL, stored(KEY))).toBe(what === 'the copy' ? 0 : 1)
+        expect(copies()).toHaveLength(1)
+        await openRow()
+        expect(all('.ai-chat__queued-text').map(({ textContent }) => textContent)).toEqual(['first', 'next', FULL])
+        expect(w.pane!.input?.value).toBe('later')
+        expect([times(FULL, stored(KEY)), times('first', stored(FIRST))]).toEqual([1, 0])
         expect(sent()).toEqual(['first'])
       })
     })
@@ -2613,9 +2697,7 @@ describe('what is attached to a message that waits', () => {
         }
         await close()
         await w.pass(60_000)
-        // That of a task asks for Retry saving once, however often it was sent.
-        expect(!!button('Retry saving')).toBe(chat !== 'a new chat')
-        if (chat !== 'a new chat') await press(button('Retry saving'), 'Retry saving')
+        expect(button('Retry saving')).toBeUndefined()
         expect(w.pane!.el.textContent).not.toContain('Not saved')
         await restart()
         await openRow()
@@ -2624,7 +2706,7 @@ describe('what is attached to a message that waits', () => {
         expect([times('first', stored(KEY)), sent().length]).toEqual([1, again + 1])
       })
 
-      test('the first is sent again in the chat, and what is left of the old copy cannot be written: it is on the screen, and not in the list too', async () => {
+      test('the first is sent again in the chat, and what is left of the old copy cannot be written: the new copy has it all', async () => {
         await sendFirst(chat, 'next')
         await stop()
         await sendAgain()
@@ -2634,10 +2716,16 @@ describe('what is attached to a message that waits', () => {
         await close()
         await w.pass(60_000)
         isFull = false
-        expect(w.pane!.el.textContent).toContain('Not saved')
-        expect(waiting()).toEqual(['Delivery unconfirmed: first', 'Not sent: behind'])
-        expect(w.manager!.chatRecoveries()).toEqual([])
-        expect(times('behind', stored(KEY))).toBe(1)
+        expect(w.pane!.el.textContent).not.toContain('Not saved')
+        expect(['first', 'next', 'behind'].map((text) => times(text, stored(KEY)))).toEqual([1, 1, 1])
+        await w.pass(600_000)
+        expect(sent()).toEqual(['first', 'first'])
+        expect(copies()).toHaveLength(1)
+        await restart()
+        await w.pass(600_000)
+        expect([copies().length, times('first', stored(FIRST))]).toEqual([1, 0])
+        await openRow()
+        expect(waiting()).toEqual(['Delivery unconfirmed: first', 'Not sent: next', 'Not sent: behind'])
         await w.pass(600_000)
         expect(sent()).toEqual(['first', 'first'])
       })
@@ -2800,7 +2888,7 @@ describe('what is attached to a message that waits', () => {
       await say('behind')
       await close()
       await w.pass(60_000)
-      await press(button('Retry saving'), 'Retry saving')
+      expect(button('Retry saving')).toBeUndefined()
       await w.manager!.startRun(note, { mode: 'chat' })
       await w.pass(1000)
       await answer()

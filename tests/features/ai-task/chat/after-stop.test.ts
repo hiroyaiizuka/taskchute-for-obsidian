@@ -567,7 +567,7 @@ describe('the chat is left after ■, or after its AI ended by itself', () => {
   test.each<[string, () => Promise<void>]>([
     ['■', stop],
     ['the end of the AI', () => does('agent ends')],
-  ])('%s, then a restart of Obsidian: its tab has it all, nothing goes out by itself, and what waited goes out once when the box is sent', async (_end, end) => {
+  ])('%s, then a restart of Obsidian: its row has it all, nothing goes out by itself, and each that is chosen goes out once', async (_end, end) => {
     await working()
     await end()
     await settle()
@@ -575,16 +575,17 @@ describe('the chat is left after ■, or after its AI ended by itself', () => {
     await restart()
     await openAgain(id)
     expect(sent()).toEqual(['one'])
-    expect(Array.from(pane().el.querySelectorAll('.ai-chat__user-text'), ({ textContent }) => textContent)).toEqual(['one', 'two', 'three'])
-    expect(pane().el.textContent).toContain('Delivery unconfirmed')
-    await press('Continue')
+    expect(waiting()).toEqual(['Delivery unconfirmed: one', 'Not sent: two', 'Not sent: three'])
+    await press('Resume conversation')
     await settle()
-    expect(sent()).toEqual(['one', 'Continue'])
-    expect(pane().input?.value).toBe('two\nthree')
-    await does('send')
+    expect(sent()).toEqual(['one'])
+    await press('Send now', 'two')
     await settle()
-    expect(sent()).toEqual(['one', 'Continue', 'two\nthree'])
-    expect(waiting()).toEqual([])
+    expect(sent()).toEqual(['one', 'two'])
+    await press('Send now', 'three')
+    await settle()
+    expect(sent()).toEqual(['one', 'two', 'three'])
+    expect(unsent()).toEqual([])
     expect(pane().input?.value).toBe('')
   })
 

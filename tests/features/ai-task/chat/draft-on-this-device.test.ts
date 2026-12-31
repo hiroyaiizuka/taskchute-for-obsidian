@@ -234,7 +234,7 @@ test('what is not understood on the device is not replaced', async () => {
   expect(disk().get(KEY)).toEqual(['of another version'])
 })
 
-test('two panes in the same chat: the last one that was written in is kept, no box changes by itself', async () => {
+test('two panes in the same chat: what was written in each is kept, no box changes by itself', async () => {
   await act('row:a')
   await write('left')
   const first = pane()
@@ -243,7 +243,7 @@ test('two panes in the same chat: the last one that was written in is kept, no b
   await act('row:a')
   await write('right')
   expect(first.input?.value).toBe('left')
-  expect(drafts()).toEqual(['right'])
+  expect(drafts()).toEqual(['left\nright'])
   await write('', first)
   expect(pane().input?.value).toBe('right')
   expect(drafts()).toEqual(['right'])

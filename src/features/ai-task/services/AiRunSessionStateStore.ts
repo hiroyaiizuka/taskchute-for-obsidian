@@ -569,18 +569,18 @@ const RECOVERY_KEY = 'taskchute-plus.ai-chat-recovery.v1'
 const INITIAL_KEY = RECOVERY_KEY + '.before'
 
 function plainInitial(e: BeforeFirst): boolean {
-  return e.unissued === true && e.owner.surface === 'right' && !e.owner.project && !e.owner.taskPath &&
-    !e.owner.bot && e.rows.every(r => r.hasImage === false)
+  return e.unissued === true && e.owner.surface === 'right' && !e.owner.bot && e.rows.some(r => r.hasImage === false)
 }
 
 function validTrial(e: BeforeFirst): boolean {
   const reserved = e.rows.filter(r => r.intent === 'unverified').length
   return plainInitial(e) && positive(e.revision) && reserved <= 1 &&
     (e.targetRun === undefined || (present(e.targetRun) && e.targetRun !== e.owner.runId && reserved === 1)) &&
-    e.rows.every(r =>
+    // One with an image is never sent from here, and holds up no other.
+    e.rows.every(r => typeof r.hasImage === 'boolean' && (!r.hasImage || r.intent === 'closed') && (
       (r.evidence === 'notDelivered' && (r.intent === 'closed' ? r.attempt === 1 :
         r.intent === 'cancelled' && r.attempt >= 2)) ||
-      (r.evidence === 'unknown' && r.intent === 'unverified' && r.attempt >= 2))
+      (r.evidence === 'unknown' && r.intent === 'unverified' && r.attempt >= 2)))
 }
 
 function trialStep(previous: BeforeFirst, next?: BeforeFirst): boolean {
@@ -601,7 +601,7 @@ function trialStep(previous: BeforeFirst, next?: BeforeFirst): boolean {
   return JSON.stringify(expected) === JSON.stringify(next)
 }
 
-type Deleted = { runId: string; revision: number }
+type Deleted = { runId: string; sessionId?: string; revision: number }
 type LocalEntry = Recovery | Deleted
 const present = (s: unknown): s is string => typeof s === 'string' && s.trim().length > 0
 const positive = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n > 0
@@ -623,8 +623,10 @@ function exact(value: unknown, names: string[]): value is Record<string, unknown
 }
 
 function validEntry(entry: unknown): entry is LocalEntry {
-  if (exact(entry, ['runId', 'revision'])) return present(entry.runId) && positive(entry.revision) && entry.revision > 1
-  if (!exact(entry, ['owner', 'revision', 'rows', 'draft', 'place', 'draftHadAttachments']) || !positive(entry.revision) ||
+  if (exact(entry, ['runId', 'sessionId', 'revision'])) return present(entry.runId) && positive(entry.revision) && entry.revision > 1 &&
+    (entry.sessionId === undefined || present(entry.sessionId))
+  if (!exact(entry, ['owner', 'revision', 'rows', 'draft', 'place', 'blank', 'draftHadAttachments']) || !positive(entry.revision) ||
+      (entry.blank !== undefined && entry.blank !== true) ||
       (entry.draftHadAttachments !== undefined && (typeof entry.draftHadAttachments !== 'boolean' || !entry.draft)) ||
       (entry.draft !== undefined && typeof entry.draft !== 'string')) return false
   // An incomplete pair may still be read and preserved beside unrelated copies.
@@ -632,7 +634,8 @@ function validEntry(entry: unknown): entry is LocalEntry {
       Object.values(entry.place).some(v => typeof v !== 'string'))) return false
   const {owner, rows} = entry
   return validOwner(owner) && Array.isArray(rows) && rows.every((r: unknown) =>
-    exact(r, ['id','text','attempt','evidence','intent','hasImage','taskPrompt','notes']) &&
+    exact(r, ['id','text','attempt','evidence','intent','hasImage','taskPrompt','notes','unconfirmed']) &&
+    (r.unconfirmed === undefined || r.unconfirmed === true) &&
     (r.taskPrompt === undefined || (!!owner.taskPath && typeof r.taskPrompt === 'boolean')) &&
     (r.hasImage === undefined || typeof r.hasImage === 'boolean') &&
     (r.notes === undefined || (Array.isArray(r.notes) && r.notes.length > 0 && r.notes.every((n: unknown) => exact(n, ['kind','path','name','folder']) &&
@@ -643,8 +646,13 @@ function validEntry(entry: unknown): entry is LocalEntry {
     new Set(rows.map((r: {id:string}) => r.id)).size === rows.length
 }
 
-function entryRun(entry: LocalEntry): string {
-  return 'owner' in entry ? entry.owner.runId : entry.runId
+/** A chat gets a new number from its AI when the person signs in, and what waits in each of the two is of that one only. */
+export function copyKey({ runId, sessionId }: { runId: string; sessionId?: string }): string {
+  return JSON.stringify([runId, sessionId])
+}
+
+function entryKey(entry: LocalEntry): string {
+  return copyKey('owner' in entry ? entry.owner : entry)
 }
 
 /**
@@ -673,7 +681,7 @@ export class AiRunSessionStateStore {
   private recoveryEntries(): LocalEntry[] | undefined {
     const raw = this.storage.loadLocalStorage(RECOVERY_KEY)
     if (raw == null) return []
-    if (!Array.isArray(raw) || !raw.every(validEntry) || new Set(raw.map(entryRun)).size !== raw.length) return
+    if (!Array.isArray(raw) || !raw.every(validEntry) || new Set(raw.map(entryKey)).size !== raw.length) return
     return JSON.parse(JSON.stringify(raw)) as LocalEntry[]
   }
 
@@ -694,7 +702,7 @@ export class AiRunSessionStateStore {
     }
     if (!entries || !validEntry(value) || ('owner' in value && value.place &&
         (!value.owner.sessionId || !present(value.place.folder) || !present(value.place.cwd)))) return 'unavailable'
-    const index = entries.findIndex(e => entryRun(e) === entryRun(value))
+    const index = entries.findIndex(e => entryKey(e) === entryKey(value))
     const prev = entries[index]
     if (prev && value.revision === 1 && JSON.stringify(prev) === JSON.stringify(value)) return 'saved'
     if (prev && (value.revision !== prev.revision + 1 || (!('owner' in prev) && !('owner' in value)) ||

@@ -9,6 +9,7 @@ import { cursorSessions } from '@/features/ai-task/sessions/cursorSessions'
 import { SessionArchiveStore } from '@/features/ai-task/sessions/SessionArchiveStore'
 import type { ChatComposer } from '@/features/ai-task/ui/chat/ChatComposer'
 import type { ChatView } from '@/features/ai-task/ui/chat/ChatView'
+import type { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { jsonl, memorySessionFs } from '@tests/features/ai-task/sessions/memorySessionFs'
 import { Device } from '../aiRunTurnsHarness'
@@ -986,6 +987,34 @@ describe('a new chat is stopped before its AI got a message, so that it cannot b
       const run = await begin(reason, 'one', 'two')
       await ways[way](run)
       await settle(400)
+      // Its AI has given it a number: what was sent is in the copy of that chat, which its tab leads to, and else its row.
+      if (reason === 'nobody is signed in, which it says of a message' || reason === 'its note is read' || (way === 'and the pane is closed and opened' && (reason === 'it is starting' || reason === 'nobody is signed in'))) {
+        const storage = (pane as unknown as { app: Record<string, unknown> }).app
+        const { app } = (pane.manager as unknown as { deps: { app: object } }).deps
+        Object.assign(app, { loadLocalStorage: storage.loadLocalStorage, saveLocalStorage: storage.saveLocalStorage, workspace: storage.workspace })
+        Object.assign((pane.view as unknown as { host: object }).host, { app })
+        const isOpen = way === 'and another tab is opened' || way === 'under another tab'
+        expect(pane.tabs).toHaveLength(isOpen ? 2 : 1)
+        expect(jest.mocked(Notice).mock.calls).toEqual(way.startsWith('and ') ? [] : [[expect.stringContaining('was not sent. It is still there')]])
+        if (isOpen) await pane.press(other())
+        else {
+          const rows = (pane.view as unknown as { activeChats(): { title: string; recover?(): void }[] }).activeChats().filter(({ recover }) => recover)
+          expect(rows.map(({ title }) => title)).toEqual([expect.stringMatching(/^Not sent/)])
+          rows[0].recover!()
+        }
+        await settle(400)
+        expect(pane.words.filter((text) => /one|two/.test(text)).flatMap((text) => text.split('\n').filter((line) => line !== 'Prices.md'))).toEqual(['one', 'two'])
+        expect(pane.tabs).toHaveLength(2)
+        const store = (pane.manager as unknown as { deps: { sessionState: AiRunSessionStateStore } }).deps.sessionState
+        const kept = [...store.readClosed() ?? [], ...store.readBeforeFirst() ?? []].filter((each) => 'owner' in each)
+        expect(kept).toMatchObject([{ owner: { project: PROJECT, surface: 'right' } }])
+        const rows = Array.from(pane.view.contentEl.querySelectorAll('.ai-chat__queued'))
+        expect(rows.length).toBeGreaterThan(0)
+        for (const row of rows) expect(Array.from(row.querySelectorAll('button'), ({ textContent }) => textContent)).toContain('Send now')
+        expect(chatRuns()).toHaveLength(0)
+        expect(pane.given).toEqual([])
+        return
+      }
       expect(pane.tabs).toHaveLength(2)
       expect(chatRuns()).toHaveLength(0)
 

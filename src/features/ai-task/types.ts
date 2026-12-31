@@ -342,11 +342,15 @@ export interface Row {
   text: string
   evidence: 'queued' | 'authRefused' | 'notDelivered' | 'unknown'
   intent: 'stopped' | 'closed' | 'cancelled' | 'unverified'
+  /** Only without a number: it may have reached the AI in the chat it was written in. */
+  unconfirmed?: true
 }
 
 export interface Recovery {
   /** Issued copies only. Never infer these from a later history listing. */
   place?: { folder: string; cwd: string }
+  /** Its AI took no message of the chat, so it may have no conversation of that number. */
+  blank?: true
   draftHadAttachments?: boolean
   owner: Owner
   revision: number

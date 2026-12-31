@@ -174,7 +174,9 @@ test('failed transfer keeps the original and never replays a stale selection', a
     expect(x.store.readBeforeFirst()).toEqual([x.snapshot])
     await x.choice.send()
     expect(x.peer.prompts.length).toBe(1)
-    expect(x.m.chatRecovery(x.snapshot.targetRun!)).toBeUndefined()
+    const copy = x.m.chatRecovery(x.snapshot.targetRun!)
+    expect(copy).toMatchObject({draft:x.draft,rows:[{...x.rows[0],attempt:2,evidence:'unknown',intent:'stopped'},...x.rows.slice(1)]})
+    if (fault === 'write') expect(x.store.readClosed()).toEqual([])
   }
 })
 
@@ -186,8 +188,14 @@ test('closing while awaiting issuance or retiring the renderer gives no stop pro
     x.m.prepareForRendererReload()
     await x.sending
     await x.choice.send()
-    expect(x.store.readBeforeFirst()).toEqual([x.snapshot])
-    expect(x.store.readClosed()).toEqual([])
+    const [a,...rest]=x.snapshot.rows
+    if (delay) {
+      expect(x.store.readBeforeFirst()).toEqual([{...x.snapshot,revision:3,rows:[{...a,evidence:'notDelivered',intent:'cancelled'},...rest]}])
+      expect(x.store.readClosed()).toEqual([])
+    } else {
+      expect(x.store.readBeforeFirst()).toEqual([x.snapshot])
+      expect(x.store.readClosed()).toEqual([])
+    }
     expect(x.peer.prompts.length).toBe(delay?0:1)
   }
 })

@@ -1988,7 +1988,6 @@ export const en = {
       imagesLost: "Images were not saved. Attach them again before sending.",
       attachAgain: "Attach the image again before sending.",
       attachmentsUnknown: "Attachments cannot be verified. Review before sending.",
-      stopping: "Stopping. Checking the saved messages…",
       readFailed: "Could not read saved messages.",
       destinationUnknown: "Could not verify the destination. No message was sent.",
       chatUnknown: "Could not verify this conversation. Your local copy was kept.",

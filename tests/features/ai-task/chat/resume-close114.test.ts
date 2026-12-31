@@ -109,7 +109,7 @@ test('matching receipt before stop removes just the handed message from the orig
 })
 
 test.each([
-  ['a deleted copy', () => [], undefined, ['DRAFT', 3]],
+  ['a deleted copy', () => [], undefined, ['DRAFT', 1]],
   ['an earlier draft', () => [], 'OLD', ['OLD\nDRAFT', 3]],
   ['a reserved message', () => [{ id: 'held', text: 'OLD', attempt: 2, intent: 'unverified', evidence: 'unknown', hasImage: false }], undefined, ['DRAFT', 3]],
 ] as const)('what an earlier close left stays beside what this one leaves: %s', async (what, rows, draft, expected) => {

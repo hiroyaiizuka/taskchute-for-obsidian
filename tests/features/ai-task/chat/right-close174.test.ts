@@ -231,23 +231,20 @@ test.each([2,3])('first snapshot revision %i explains the hold without reusing c
   const prior = single(initial())
   expect(prior.revision).toBe(revision)
   await again()
-  expect(await open(id)).toBe(1)
-  const visibleRows = read(el())
-  const status = {
-    twoRows: visibleRows.length === 2 && visibleRows[0].text === original && visibleRows[1].text === queued,
-    labels: visibleRows.map(row=>row.label),
-    draft: pane().input?.value===draft,
-    held: !button(original) && !button(queued),
-    explained: el().textContent?.includes('Delivery of one message is unconfirmed. Other messages are on hold.'),
-  }
+  const isHanded = revision===3
+  expect(await open(isHanded ? prior.targetRun! : id)).toBe(1)
   confirmed.click()
   await wait()
-  expect(peer.wire.length).toBe(revision===2 ? 0 : 1)
+  expect(peer.wire.length).toBe(isHanded ? 1 : 0)
   expect(peer.received.length).toBe(0)
-  expect(JSON.stringify(single(initial()))===JSON.stringify(prior)).toBe(true)
-  expect(status).toEqual({
-    twoRows:true,labels:['Delivery unconfirmed','Not sent'],draft:true,held:true,explained:true,
-  })
+  expect(read(el()).map(({text,label})=>[text,label])).toEqual([[original,isHanded?'Delivery unconfirmed':'Not sent'],[queued,'Not sent']])
+  expect(pane().input?.value).toBe(draft)
+  // The one that was handed over is not offered without the question.
+  if (isHanded) {
+    expect(single(initial()).rows.map(({text,unconfirmed})=>[text,!!unconfirmed])).toEqual([[original,true],[queued,false]])
+    expect(all(el(),'.ai-chat__queued button').map(({textContent})=>textContent)).toEqual(['Resend','Send now'])
+  }
+  else expect(!!button(original) && !!button(queued) && single(initial()).rows[0].intent==='cancelled').toBe(true)
 })
 
 test('failed local write after stop leaves all rows and draft on the same tab', async () => {

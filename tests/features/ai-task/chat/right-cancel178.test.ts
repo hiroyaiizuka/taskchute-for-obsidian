@@ -213,8 +213,9 @@ test.each(['immediate','at500','redraw','write','read','again'])('explicit first
     await wait()
     const retained=held(id) && read(el()).length===2 && pane().input?.value===draft &&
       !button(queued) && !button(original) && el().textContent?.includes('Not saved')
-    expect(retained && failures===1 && writes===1 && !peer.wire.length).toBe(true)
-    expect(single(initial()).revision).toBe(stage==='write'?2:3)
+    expect(retained && failures===1 && writes===(stage==='write'?2:1) && !peer.wire.length).toBe(true)
+    // Once the start has ended, that nothing was handed over is written too.
+    expect(single(initial()).revision).toBe(3)
     if(stage==='write') cross(id).click()
     else press(el(),'Retry saving')
   }
@@ -301,13 +302,25 @@ test.each(['leave','reload','handed'])('no explicit first cancellation: %s', asy
   await wait()
   peer.release()
   await wait()
-  expect(same(initial(),[prior])).toBe(true)
   expect(peer.wire.length).toBe(handed?1:0)
   expect(peer.received.length).toBe(handed?1:0)
-  expect(await open(id)).toBe(1)
-  expect(!button(original) && !button(queued) && pane().input?.value===draft).toBe(true)
-  await close(id)
-  expect(same(initial(),[prior])).toBe(true)
+  if (!handed) {
+    const [a,...rest]=prior.rows
+    expect(same(initial(),[{...prior,revision:3,rows:[{...a,evidence:'notDelivered',intent:'cancelled'},...rest]}])).toBe(true)
+    expect(await open(id)).toBe(1)
+    expect(!!button(original) && !!button(queued) && pane().input?.value===draft && !w.confirm).toBe(true)
+    await close(id)
+    expect(peer.wire.length).toBe(0)
+    return
+  }
+  // What was handed over is said to be unsure, in the copy of the chat it went to.
+  expect(initial()).toEqual([])
+  expect(await open(id)).toBe(0)
+  expect(await open(prior.targetRun!)).toBe(1)
+  expect(read(el()).map(({text,label})=>[text,label])).toEqual([[original,'Delivery unconfirmed'],[queued,'Not sent']])
+  expect(pane().input?.value===draft).toBe(true)
+  await wait()
+  expect(peer.wire.length).toBe(1)
 })
 
 test.each(['changed','other pane'])('a stale first choice cannot release a reservation: %s', async stage => {
@@ -337,7 +350,9 @@ test.each(['changed','other pane'])('a stale first choice cannot release a reser
   peer.release()
   await wait()
   expect(peer.wire.length+peer.received.length).toBe(0)
-  expect(same(initial(),snapshot)).toBe(true)
+  // The start was given up before anything was handed over, unless another has written the copy.
+  const [a,...rest]=prior.rows
+  expect(same(initial(),stage==='changed' ? snapshot : [{...prior,revision:3,rows:[{...a,evidence:'notDelivered',intent:'cancelled'},...rest]}])).toBe(true)
 })
 
 test('a fresh selection can reserve the cancelled message at the next attempt', async () => {
@@ -431,10 +446,14 @@ test('trial store: cleanup failure after handoff retains the linked reservation'
   await close(target)
   fault.mockRestore()
   expect(failures>0 && active.phase.kind==='ended' && !peer.received.length).toBe(true)
-  expect(held(target) && el().textContent?.includes('Not saved') && !w.manager!.chatRecovery(target)).toBe(true)
-  expect(same(initial(),[link]) && !button(original) && !button(queued)).toBe(true)
+  expect(held(target) || !!el().textContent?.includes('Not saved')).toBe(false)
+  const copy=w.manager!.chatRecovery(target)!
+  expect(copy.draft===draft && copy.rows.map(({text,evidence})=>[text,evidence]).join()===[[original,'unknown'],[queued,'notDelivered']].join()).toBe(true)
   consent.click()
   await wait()
+  expect(peer.wire.length).toBe(1)
+  await again()
+  expect([initial().length,stored().length,await open(target)]).toEqual([0,1,1])
   expect(peer.wire.length).toBe(1)
 })
 

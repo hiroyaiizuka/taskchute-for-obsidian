@@ -2,6 +2,7 @@ import { Notice, TFile } from 'obsidian'
 import { AcpAuthRequiredError } from '@/features/ai-task/acp/AcpClient'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import { FakeAcpClient } from './chat/fakeAcpClient'
+import { AgentSessionHistory } from '@/features/ai-task/sessions/AgentSessionHistory'
 import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { ACTIONS } from './chatTabs/chatTabsActions'
 import { COURSE, World } from './chatTabs/chatTabsWorld'
@@ -53,7 +54,9 @@ async function openRight(): Promise<void> {
     const manager = w.manager!
     const session = { prompt: '', cwd: chat.cwd ?? '/vault', resumeSessionId: chat.sessionId }
     const options = { host: chat.host, modelId: '', effort: 'automatic', mode: 'brainstorm', session }
-    return (await manager.startPreparedRun(await manager.prepareSessionRun(note, options as never))).id
+    // The timer of a task that Obsidian cut off kept running, and is taken over.
+    const recoveringTimer = manager.getRuns().some((run) => run.status === 'interrupted' && run.taskPath === note.path && run.host === chat.host && run.sessionId === chat.sessionId)
+    return (await manager.startPreparedRun(await manager.prepareSessionRun(note, options as never), { recoveringTimer })).id
   }) as never
   await w.pass(500)
 }
@@ -585,6 +588,194 @@ describe('its AI has the first message, and has put nothing of the chat down whe
   })
 })
 
+describe('its AI has the chat, and nothing of that can be read when the copy is pressed', () => {
+  const hides: Record<string, () => void> = {
+    'the list of its chats cannot be read': () => { for (const source of sources()) jest.spyOn(source, 'listFiles').mockRejectedValue(new Error('EACCES')) },
+    'the chat is listed, and what is in it cannot be read': () => {
+      w.manager!['deps'].sessionHistory!['summaries'].clear()
+      for (const source of sources()) jest.spyOn(source, 'summarize').mockResolvedValue(null)
+    },
+    'the folder it ran in is not there': () => {
+      const { stat } = disk()
+      jest.spyOn(disk(), 'stat').mockImplementation((path) => (path.endsWith('.jsonl') ? stat(path) : Promise.resolve(null)))
+    },
+  }
+  const disk = () => w.manager!['deps'].sessionHistory!['fs']
+  const sources = () => [...w.manager!['deps'].sessionHistory!['sources'].values()]
+  const EVERY: Chat[] = [...CHATS, 'a new chat of a project']
+  test.each(Object.keys(hides).flatMap((hide) => EVERY.map((chat) => [hide, chat] as const)))('%s, %s: nothing goes to another chat, and it goes to its own once it can be read', async (hide, chat) => {
+    share()
+    await openRight()
+    await open(chat)
+    await say('first')
+    await say('behind')
+    const id = number()
+    const { said } = agent().session!
+    await close()
+    await w.pass(60_000)
+    expect(said.map(({ by }) => by)).toEqual(['user'])
+    await over()
+    hides[hide]()
+    const found = await find('behind')
+    expect(found?.from).toMatch(/^copy/)
+    await send('behind', found!)
+    await w.pass(60_000)
+    expect([...w.sessions.keys()].filter((each) => each.startsWith('new-'))).toEqual([id])
+    expect(reached('behind').filter((to) => to !== id)).toEqual([])
+    jest.restoreAllMocks()
+    expect(await whatBecomesOf(['behind'], () => id)).toEqual(allSent(['behind']))
+  })
+})
+
+describe('its AI has the chat where the list of chats does not look', () => {
+  const EVERY: Chat[] = [...CHATS, 'a new chat of a project']
+  const LEFT = ['×', 'Obsidian closed'] as const
+  const start = async (chat: Chat, end: (typeof LEFT)[number]) => {
+    share()
+    await openRight()
+    await open(chat)
+    await say('first')
+    await say('behind')
+    const id = number()
+    if (end === '×') { await close(); await w.pass(60_000) }
+    return id
+  }
+  const news = () => [...w.sessions.keys()].filter((each) => each.startsWith('new-'))
+
+  test.each(each(EVERY, LEFT))('%s, %s: its folder is another one, and nothing goes to another chat', async (chat, end) => {
+    const id = await start(chat, end)
+    const kept = process.env['CLAUDE_CONFIG_DIR']
+    process.env['CLAUDE_CONFIG_DIR'] = '/elsewhere'
+    try {
+      await over()
+      for (const source of w.manager!['deps'].sessionHistory!['sources'].values()) jest.spyOn(source, 'listFiles').mockResolvedValue([])
+      const found = await find('behind')
+      expect(found?.from).toMatch(/^copy/)
+      await send('behind', found!)
+      await w.pass(60_000)
+      expect(news()).toEqual([id])
+      expect(reached('behind').filter((to) => to !== id)).toEqual([])
+    } finally {
+      if (kept === undefined) delete process.env['CLAUDE_CONFIG_DIR']
+      else process.env['CLAUDE_CONFIG_DIR'] = kept
+    }
+    jest.restoreAllMocks()
+    expect(await whatBecomesOf(['behind'], () => id)).toEqual(allSent(['behind']))
+  })
+
+  test.each(each(EVERY, LEFT))('%s, %s: it is found by its number, and goes to that chat once', async (chat, end) => {
+    const id = await start(chat, end)
+    const { page } = AgentSessionHistory.prototype
+    // As with Cursor, whose chats of the pane are never in the list.
+    jest.spyOn(AgentSessionHistory.prototype, 'page').mockResolvedValue({ items: [], nextCursor: null })
+    jest.spyOn(AgentSessionHistory.prototype, 'isMissing').mockResolvedValue(false)
+    jest.spyOn(AgentSessionHistory.prototype, 'unlisted').mockImplementation(async function (this: AgentSessionHistory, host, number) {
+      return (await page.call(this, { folder: '', only: new Set([`${host}:${number}`]) })).items[0]
+    })
+    expect(await whatBecomesOf(['behind'], () => id)).toEqual(allSent(['behind']))
+    expect(news()).toEqual([id])
+  })
+})
+
+describe('Continue, beside what waits in the copy of a chat that was cut off', () => {
+  const EVERY: Chat[] = [...CHATS, 'a new chat of a project']
+  const cut = async (chat: Chat, more = 'behind') => {
+    share()
+    await openRight()
+    await open(chat)
+    await say('first')
+    await say(more)
+    const id = number()
+    await over()
+    return id
+  }
+  const openIt = async () => {
+    const found = await find('behind')
+    expect(found?.from).toMatch(/^copy/)
+    return found!
+  }
+  /** Its row, while a tab of the same chat is open. */
+  const openBeside = async () => { for (const row of copies()) await openCopy(keyOf(row)); expect(inQueue('behind')).toBeTruthy() }
+
+  test.each(EVERY)('%s: only Continue goes out, once and to that chat, and what waits stays and can be chosen', async (chat) => {
+    const id = await cut(chat)
+    const before = sent().length
+    const found = await openIt()
+    await press(button('Continue'), 'Continue')
+    await w.pass(60_000)
+    expect(sent().slice(before)).toEqual(['Continue'])
+    expect(reached('Continue')).toEqual([id])
+    expect(w.pane!.input?.value ?? '').toBe('')
+    await answer()
+    await w.pass(60_000)
+    expect(sent().slice(before)).toEqual(['Continue'])
+    await openCopy(found.from.slice(5))
+    await press(button('Send now', inQueue('behind')), 'Send now')
+    await w.pass(60_000)
+    expect(sent().slice(before)).toEqual(['Continue', 'behind'])
+    expect(reached('behind')).toEqual([id])
+  })
+
+  test.each(EVERY)('%s: Obsidian ends again right after it, and what waits is still there', async (chat) => {
+    const id = await cut(chat)
+    await openIt()
+    await press(button('Continue'), 'Continue')
+    await w.pass(1000)
+    expect(await whatBecomesOf(['behind'], () => id)).toEqual(allSent(['behind']))
+    expect(reached('Continue')).toEqual([id])
+  })
+
+  const goings: Record<string, () => Promise<void>> = {
+    'Obsidian ends': () => Promise.resolve(),
+    'what ran the chats goes before the pane does': async () => { w.reload(); await w.pass(1000) },
+    'AI is turned off and on': async () => { w.turnOff(); await w.pass(1000); await w.turnOn(); share(); await w.pass(1000) },
+  }
+  test.each(EVERY.flatMap((chat) => each(['Continue', 'Resume conversation'], Object.keys(goings)).map((rest) => [chat, ...rest] as const)))('%s, %s beside the tab of a stopped run, then %s: what waits in that tab stays', async (chat, how, going) => {
+    const id = await cut(chat)
+    await openIt()
+    await press(button('Resume conversation'), 'Resume conversation')
+    await w.pass(1000)
+    w.pane!.view.openRun(live()!.id)
+    await w.pass(1000)
+    await say('now')
+    await say('behind it')
+    w.manager!.stopRun(live()!.id)
+    await w.pass(2000)
+    expect(inQueue('behind it')).toBeTruthy()
+    await openBeside()
+    await press(button(how), how)
+    await w.pass(1000)
+    expect(live()?.sessionId).toBe(id)
+    const before = [reached('behind').length, reached('behind it').length]
+    await goings[going]()
+    await over()
+    expect([reached('behind').length, reached('behind it').length]).toEqual(before)
+    expect(await whatBecomesOf(['behind', 'behind it'], () => id)).toEqual(allSent(['behind', 'behind it']))
+    expect([reached('behind'), reached('behind it')]).toEqual([[id], [id]])
+  })
+
+  const lists = (files: () => Promise<never[]>) => {
+    for (const source of w.manager!['deps'].sessionHistory!['sources'].values()) jest.spyOn(source, 'listFiles').mockImplementation(files)
+  }
+
+  test.each(EVERY)('%s: it is not there while nobody can tell whether its AI has the chat', async (chat) => {
+    await cut(chat)
+    lists(() => Promise.reject(new Error('EACCES')))
+    await openIt()
+    expect(button('Resume conversation')).toBeTruthy()
+    expect(button('Continue')).toBeFalsy()
+  })
+
+  test.each(EVERY)('%s: it is not there when its AI has nothing of the chat', async (chat) => {
+    await cut(chat)
+    lists(() => Promise.resolve([]))
+    await openIt()
+    expect(button('Send now')).toBeTruthy()
+    expect(button('Resume conversation')).toBeFalsy()
+    expect(button('Continue')).toBeFalsy()
+  })
+})
+
 describe('the task asks something itself, and its AI has put nothing of the chat down when it ends', () => {
   const closings: Record<string, () => Promise<void>> = { ...ends, 'Obsidian is closed': () => Promise.resolve(),
     '■ of the chat': async () => { w.manager!.getConversation(live()!.id)!.stopReply(); await w.pass(2000) } }
@@ -755,6 +946,72 @@ describe('one was put into the reply, and nobody knows whether it arrived, when 
     expect(other).toBeDefined()
     await send('waits', other!)
     expect(reached('waits').length).toBe(1)
+  })
+})
+
+describe('its AI may have nothing of the chat', () => {
+  const EVERY: Chat[] = [...CHATS, 'a new chat of a project']
+  beforeEach(() => {
+    const { resumeSession } = FakeAcpClient.prototype
+    jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockImplementation(async function (this: FakeAcpClient, id: string) {
+      if (!w.sessions.get(id)?.said.length) throw new AcpRequestError(-32002, 'Resource not found')
+      return resumeSession.call(this, id)
+    })
+  })
+  const times = (text: string) => all<HTMLTextAreaElement>('textarea').flatMap(({ value }) => value.split('\n')).concat(all('.ai-chat__queued-text').flatMap((row) => (row.textContent ?? '').split('\n'))).filter((line) => line === text).length
+
+  test('it is closed in one of two panes after more was written, and that stays', async () => {
+    request = '## Prompt\nDo the thing'
+    share()
+    await openRight()
+    await open('a new chat of a task')
+    const { id, said } = agent().session!
+    said.length = 0
+    await over()
+    const run = w.manager!.getRuns().find(({ sessionId }) => sessionId === id)!.id
+    w.pane!.view.openRun(run)
+    await w.pass(1000)
+    await say('behind')
+    expect(inQueue('behind')).toBeTruthy()
+    const { shown } = w.pane!
+    await openRight()
+    w.pane!.view.openRun(live()?.id ?? shown)
+    await w.pass(1000)
+    await close()
+    await w.pass(60_000)
+    expect(await whatBecomesOf(['behind'], () => NONE)).toEqual(allSent(['behind']))
+  })
+
+  test.each(['the pane is left as it is', 'another chat is opened there'])('a past chat is closed in one of two panes, and what waits in it stays: %s', async (then) => {
+    share()
+    await openRight()
+    await goTo('past-a')
+    await say('first')
+    await say('behind')
+    await openRight()
+    w.pane!.view.openRun(live()!.id)
+    await w.pass(1000)
+    await close()
+    await w.pass(60_000)
+    swap()
+    if (then === 'another chat is opened there') await goTo('past-b')
+    const found = await whatBecomesOf(['behind'], () => 'past-a')
+    expect(found).toEqual(allSent(['behind']))
+  })
+
+  test.each(EVERY)('%s asked to sign in and was stopped: opened from the list, each message is there once', async (chat) => {
+    share()
+    await openRight()
+    await open(chat)
+    await say('first')
+    await refuse()
+    await say('behind')
+    const id = number()
+    await ends['■ of the task']()
+    await pastRow(id)
+    await w.pass(1000)
+    expect(['first', 'behind'].filter((text) => times(text) > 1)).toEqual([])
+    expect(await whatBecomesOf(['first', 'behind'], () => id)).toEqual(allSent(['first', 'behind']))
   })
 })
 

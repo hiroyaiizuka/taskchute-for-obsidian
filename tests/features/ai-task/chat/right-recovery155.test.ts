@@ -155,20 +155,34 @@ test.each(['interrupted','absent','new writing'])('a chat that was stopped befor
   await again()
   if(mode==='new writing')await box('keep this')
   x.ready()
-  expect(w.manager!.chatRecoveries()).toEqual([])
-  expect(texts(el(),'.ai-chat__user-text')).toEqual(['first','before','after'])
+  // All of it is in the copy of the chat, from which each goes out once it is chosen.
+  const said=['first','before','after']
+  expect(w.manager!.chatRecoveries().map(({rows})=>rows.map(({text})=>text))).toEqual([said])
   expect(x.wire).toEqual([])
-  await click('Continue')
-  await x.finish()
-  const kept=['first','before','after',...(mode==='new writing'?['keep this']:[])].join('\n')
-  expect(pane().input?.value).toBe(kept)
-  expect(x.wire.map(r=>[r.session,r.text])).toEqual([['right1','Continue']])
-  expect(ACTIONS.send(w,pane())).toEqual({sent:true})
-  await wait()
-  await x.finish()
+  const [{owner:{runId}}]=w.manager!.chatRecoveries()
+  if(mode==='new writing'){
+    // What is being written keeps its box.
+    await open(runId)
+    expect(pane().input?.value).toBe('keep this')
+    await box('')
+  }
+  await open(runId)
+  const at=()=>w.manager!.chatRecoveries()[0]?.owner.runId ?? (w['storage'].get('taskchute-plus.ai-chat-recovery.v1.before') as {owner:{runId:string}}[]|undefined)?.[0]?.owner.runId
+  for(const text of said){
+    expect(x.wire.map(r=>r.text)).toEqual(said.slice(0,said.indexOf(text)))
+    if(all(el(),'button').some(b=>b.textContent==='Resume conversation')){await click('Resume conversation');await open(at())}
+    expect(held().map(([word])=>word)).toEqual(said.slice(said.indexOf(text)))
+    await choose(text)
+    if(w.confirm)await click('Send',w.confirm)
+    await wait()
+    await x.finish()
+    const next=at()
+    if(next)await open(next)
+  }
   await again()
-  expect(x.wire.map(r=>[r.session,r.text])).toEqual([['right1','Continue'],['right1',kept]])
-  expect(pane().input?.value).toBe('')
+  expect(x.wire.map(r=>r.text)).toEqual(said)
+  // Its AI has nothing of the number of a chat that nothing was ever said in: all of it goes to one new chat.
+  expect(x.wire.map(r=>r.session)).toEqual(said.map(()=>mode==='absent'?'right2':'right1'))
   expect(w.manager!.chatRecoveries()).toEqual([])
 })
 

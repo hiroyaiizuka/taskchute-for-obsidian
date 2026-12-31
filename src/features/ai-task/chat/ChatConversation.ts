@@ -233,6 +233,15 @@ export class ChatConversation {
   private firstSessionGeneration?: number
   /** Opened here, and nothing was sent to the agent in it, which keeps no such conversation. */
   isBlank = false
+  /** Its agent does not know it, and it was never answered. */
+  isUnknown = false
+  /** It began here, and its agent may have ended before it put anything of it down. */
+  get mayBeUnknown(): boolean {
+    return this.isBlank || this.isUnknown || (this.deps.sessionId === undefined && !this.isAnswered)
+  }
+  private get isAnswered(): boolean {
+    return this.items.some(({ kind }) => kind === 'reply' || kind === 'tool')
+  }
   /** The instructions have not gone out yet. */
   private owesInstructions = false
   /** What happened beside the chat since the last message. */
@@ -376,7 +385,7 @@ export class ChatConversation {
    * A queued row is eligible only when it was never handed over. Do not import it as history. */
   prepareRestoredResend(row: RestoredRow, owns: () => boolean): Resend | undefined {
     this.restoredChoice = undefined
-    if (!this.deps.sessionId || this.sessionId !== this.deps.sessionId || this.isBlank) return
+    if (!this.sessionId || (this.deps.sessionId ?? this.sessionId) !== this.sessionId || this.isBlank) return
     return this.prepareSavedRow(row, owns)
   }
 
@@ -717,9 +726,17 @@ export class ChatConversation {
     return joinDrafts([this.left, isDone ? null : this.unsent])
   }
 
+  /** The message on screen that its AI never took. */
+  get unsentId(): string | undefined {
+    return this.unsent && this.unreceived ? this.entry(this.unsent)?.view.id : undefined
+  }
+
   /** It is given once. */
   takeUndelivered(keepQueue = false): ChatDraft | undefined {
     const undelivered = keepQueue ? this.unreceived : joinDrafts([this.unreceived, ...this.queue_.filter(draft => !draft.deliveryWarning && !this.isOwnRequest(draft))])
+    const entry = keepQueue && this.unsent && this.unreceived ? this.entry(this.unsent) : undefined
+    // It is in the box from now on. The copy of the chat has only what is still here.
+    if (entry && !this.isTaskPrompt(entry.view.message)) this.messages.delete(entry.view.message)
     this.left = undefined
     this.unsent = null
     if (!keepQueue) this.queue_ = []
@@ -1285,6 +1302,7 @@ export class ChatConversation {
       } else if (error instanceof AcpRequestError && this.client?.isRunning) {
         // The agent works but refused the conversation, such as one it does not know.
         this.addError(error)
+        this.isUnknown = !this.isBlank && !this.isAnswered
         this.leaveClient()
         this.setPhase({ kind: 'interrupted', message: '' })
       } else {
@@ -1653,6 +1671,8 @@ export class ChatConversation {
 
   private askSignIn(error: AcpAuthRequiredError, stillSignedOut: boolean): void {
     this.given = null
+    // Only the first message of the turn is given again.
+    this.holdInjected()
     if (this.modeUnconfirmed && this.unsent) this.signInHold ??= { draft: this.unsent }
     this.setPhase({
       kind: 'signIn',
@@ -1952,11 +1972,15 @@ export class ChatConversation {
     for (const each of [draft, ...this.turn.injected]) this.record(each, { evidence: 'received' })
   }
 
-  private interruptDelivery(): void {
+  private holdInjected(): void {
     for (const draft of this.turn.injected.splice(0).reverse()) {
       if (this.entry(draft)?.view.evidence === 'received') continue
       this.queue_ = [{ ...draft, shown: true, isHeld: true, deliveryWarning: deliveryWarning() }, ...this.queue_]
     }
+  }
+
+  private interruptDelivery(): void {
+    this.holdInjected()
     if (!this.unsent || this.unsent !== this.given) return
     if (this.entry(this.unsent)?.view.evidence === 'received') this.unsent = null
     else {

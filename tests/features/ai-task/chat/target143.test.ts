@@ -161,8 +161,9 @@ test('renderer reload keeps the actual interrupted run and its project bound to 
     const own = new AiTaskManager({...plain.deps, chatThreads: new ChatThreadStore(plain.storage),
       sessionState: new AiRunSessionStateStore(plain.storage)})
     expect(own.getRun(plain.id)).toMatchObject({id: plain.id, status: 'interrupted', cwd: '/vault', sessionId: sid})
-    expect(own.chatRecoveries()).toEqual([])
-    expect(own.getConversation(plain.id)!.items.flatMap(i => i.kind === 'user' ? [i.text] : [])).toEqual(['History', 'Original', 'Other'])
+    // Its AI had not said a word: all of it is in the copy of that chat.
+    expect(own.chatRecoveries()).toMatchObject([{ owner: { runId: plain.id, sessionId: sid, ...(project ? { project } : {}) }, place: { folder: '/vault', cwd: '/vault' },
+      rows: [{ text: 'History', evidence: 'unknown' }, { text: 'Original' }, { text: 'Other' }] }])
     own.dispose()
     const x = await stopped('copied', project)
     const next = new AiTaskManager({...x.deps, chatThreads: new ChatThreadStore(x.storage),

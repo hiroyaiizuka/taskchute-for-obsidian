@@ -252,12 +252,16 @@ test.each(['other','duplicate','switch','write','cleanup','read'])('first target
   const held = pane().tabs.some(t=>t.id===target)
   const unsaved = el().textContent?.includes('Not saved')
   const match = saved?.revision===1 && saved.owner.runId===target && saved.owner.sessionId===peer.wire[0].session &&
-    saved.draft===draft && JSON.stringify(saved.rows)===JSON.stringify([{...link.rows[0],intent:'stopped'},link.rows[1]])
+    saved.draft===draft && JSON.stringify(saved.rows)===JSON.stringify([{...link.rows[0],intent:'closed'},link.rows[1]])
   process.stdout.write('STOP '+JSON.stringify({action,held,unsaved,failed,match:!!match,ended:active.phase.kind==='ended',
     original:initial().length,closed:stored().length,listed:rows(el(),target).length,received:peer.received.length})+'\n')
   expect(active.phase.kind==='ended' && !peer.received.length).toBe(true)
   if (action==='write' || action==='cleanup' || action==='read') {
-    expect(failed>0 && held && unsaved && !saved && JSON.stringify(single(initial()))===JSON.stringify(link)).toBe(true)
+    expect(failed>0 && match).toBe(true)
+    // It is said not to be saved, unless the copy was read again after it was written.
+    expect([held,unsaved]).toEqual(action==='cleanup' ? [false,false] : [true,true])
+    if (action==='write') expect(JSON.stringify(single(initial()))===JSON.stringify(link)).toBe(true)
+    else expect(stored().length).toBe(1)
     expect(!button(original) && !button(queued)).toBe(true)
     consent.click()
     await wait()

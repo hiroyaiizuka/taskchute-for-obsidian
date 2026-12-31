@@ -4,11 +4,15 @@
  * owner's answer of 2026-12-30), and is never kept as something the person wrote.
  */
 import { resumeChatTask } from '@/features/goal/resumeSessionTask'
+import { AgentSessionHistory } from '@/features/ai-task/sessions/AgentSessionHistory'
+import type { AgentSessionSource } from '@/features/ai-task/sessions/AgentSessionTypes'
+import { SessionArchiveStore } from '@/features/ai-task/sessions/SessionArchiveStore'
+import { memorySessionFs } from '../sessions/memorySessionFs'
 import { ChatThreadStore } from '@/features/ai-task/chat/ChatThreadStore'
 import type { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { ChatView, type ChatViewHost } from '@/features/ai-task/ui/chat/ChatView'
 import { VIEW_TYPE_AI_CHAT } from '@/types'
-import { flush, type Window } from '../aiRunTurnsHarness'
+import { flush, type Device, type Window } from '../aiRunTurnsHarness'
 import { EarlierChat, REPORT } from '../earlierChatHarness'
 import { RUN_ID_ENV } from '@/features/ai-task/services/AiRunEnv'
 import type { AiStreamEvent } from '@/features/ai-task/types'
@@ -464,30 +468,99 @@ describe('after a restart of Obsidian', () => {
     expect(sent()).toEqual(['And a chart.', REQUEST])
   })
 
-  test('in the middle of a reply, what the person wrote is neither shown nor sent twice beside the request, and stays unconfirmed', async () => {
-    const id = await stopped()
-    await press('Continue')
-    await write('Add a table.')
-    await write('Keep it short.')
-    expect(sent()).toEqual(['Add a table.'])
-    await restart(id)
-    expect(waiting()).toEqual([`Not sent: ${REQUEST}`])
-    expect(said()).toEqual([REQUEST, 'Add a table.', 'Keep it short.'])
-    const unconfirmed = (): number => (el().textContent ?? '').split('Delivery unconfirmed').length - 1
-    expect(unconfirmed()).toBe(1)
+  describe('in the middle of a reply', () => {
+    /** Its AI has the chat, as Obsidian and the device do. */
+    const know = () => {
+      const { app } = days
+      const { window, device } = app as unknown as { window: Window; device: Device }
+      const file = { host: 'claude' as const, id: 'session-1', path: '/s/session-1.jsonl', size: 1, mtimeMs: 1 }
+      const source: AgentSessionSource = {
+        listFiles: () => Promise.resolve([file]),
+        lastMessageAt: () => Promise.resolve(1),
+        summarize: () => Promise.resolve({ ...file, cwd: '/vault', title: 'Report' }),
+        resumeArgs: () => [],
+      }
+      const more = () => ({
+        listTaskNotes: () => days.app.vault.app.vault.getMarkdownFiles(),
+        chatThreads: new ChatThreadStore(device.storage()),
+        sessionHistory: new AgentSessionHistory(memorySessionFs('/home/me', { [file.path]: { content: 'x' } }, ['/vault']).fs, new Map([['claude', source]]), new SessionArchiveStore({})),
+      })
+      const { chatThreads } = window.deps
+      Object.assign(window.deps, more(), { chatThreads })
+      device.more = more
+      Object.defineProperty(FakeAcpClient.prototype, 'currentSessionId', { configurable: true, get: () => file.id })
+    }
+    afterEach(() => { delete (FakeAcpClient.prototype as { currentSessionId?: string }).currentSessionId })
+    /** Obsidian ends for good: what this module knows of closed tabs goes too. */
+    const again = async () => {
+      await pane.close()
+      pane.view['closed'].clear()
+      await days.reopen(5)
+      await openPane()
+      await drawn()
+    }
+    const openCopy = async () => {
+      const { workspace } = days.app.vault.app
+      const leaves = workspace.getLeavesOfType.bind(workspace)
+      Object.assign(workspace, { getLeavesOfType: (type: string) => type === VIEW_TYPE_AI_CHAT ? (pane.isOpen ? [{ view: pane.view }] : []) : leaves(type) })
+      pane.view['activeChats']().find((row) => row.recover)!.recover!()
+      await drawn()
+    }
 
-    await write('And a chart.')
-    await reply()
-    await reply()
-    expect(sent()).toEqual(['And a chart.'])
-    expect(waiting()).toEqual([`Not sent: ${REQUEST}`])
-    expect(pane.input.value).toBe('Keep it short.')
-    expect(said().filter((text) => text === 'Add a table.').length).toBeLessThan(2)
-    expect(said()).not.toContain('Keep it short.')
-    await write('Keep it short.')
-    await reply()
-    await sendNow(REQUEST)
-    expect(sent()).toEqual(['And a chart.', 'Keep it short.', REQUEST])
+    test('what the person wrote is in the copy of the chat once, without the request, and only what is chosen goes out', async () => {
+      const id = await stopped()
+      know()
+      await press('Continue')
+      await write('Add a table.')
+      await write('Keep it short.')
+      expect(sent()).toEqual(['Add a table.'])
+      await again()
+      const store = (days.app as unknown as { window: Window }).window.deps.sessionState as AiRunSessionStateStore
+      expect(store.readClosed()).toMatchObject([{ owner: { runId: id, sessionId: 'session-1' }, rows: [{ text: REQUEST, taskPrompt: true, evidence: 'notDelivered' },
+        { text: 'Add a table.', evidence: 'unknown' }, { text: 'Keep it short.', evidence: 'queued' }] }])
+      expect([waiting(), sent()]).toEqual([[], []])
+
+      await openCopy()
+      const both = ['Delivery unconfirmed: Add a table.', 'Not sent: Keep it short.']
+      expect(waiting()).toEqual(both)
+      expect(el().textContent).not.toContain(REQUEST)
+      await press('Resume conversation')
+      expect(sent()).toEqual([])
+      // The device has the run on record 0.3 s later.
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      await openCopy()
+      expect(waiting()).toEqual(both)
+      await sendNow('Keep it short.')
+      await reply()
+      expect(sent()).toEqual(['Keep it short.'])
+
+      // The request is in the note of the task: it goes out from there, once, and leaves the copy alone.
+      await stopTask()
+      await playAgain()
+      await reply()
+      expect(sent()).toEqual(['Keep it short.', REQUEST])
+      await openCopy()
+      expect(waiting()).toEqual([both[0]])
+      expect(sent()).toEqual(['Keep it short.', REQUEST])
+    })
+
+    test('Continue in the copy goes on with the timer of the task, and what waits stays there', async () => {
+      heal()
+      await started('Keep it short.')
+      know()
+      expect([sent(), days.timers()]).toEqual([[REQUEST], ['Report 16 09:00']])
+      await again()
+      await openCopy()
+      expect(waiting()).toEqual(['Not sent: Keep it short.'])
+      await press('Continue')
+      expect([sent(), days.timers(), days.logged()]).toEqual([['Continue'], ['Report 16 09:00'], []])
+      await reply()
+      days.app.wait(10)
+      await openCopy()
+      expect(waiting()).toEqual(['Not sent: Keep it short.'])
+      await stopTask()
+      expect([sent(), days.timers(), days.logged()]).toEqual([['Continue'], [], ['Report 16 09:00-09:15']])
+    })
   })
 
   test('that followed the removal of the request, nothing asks it by itself', async () => {

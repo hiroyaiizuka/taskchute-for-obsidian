@@ -347,11 +347,11 @@ test('another pane does not show the draft that is being written, and leaves its
   expect(pane().input?.value).toBe('')
   await type(pane(), 'second pane')
   expect(selected.input?.value).toBe('half')
-  // Of the same chat in two panes the device has what was written last.
-  expect(drafts()).toEqual(['second pane'])
+  // Of the same chat in two panes the device has what was written in each.
+  expect(drafts()).toEqual(['half\nsecond pane'])
   await type(selected, 'first pane')
   expect(pane().input?.value).toBe('second pane')
-  expect(drafts()).toEqual(['first pane'])
+  expect(drafts()[0].split('\n').sort()).toEqual(['first pane', 'second pane'])
   expect(saved().draft).toBe('earlier')
   expect(sent()).toEqual(['first', 'two', 'waits'])
 })
