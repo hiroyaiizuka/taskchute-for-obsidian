@@ -13837,8 +13837,11 @@ button.ai-product:hover {
     max-width: 100%;
   }
 
-  .ai-chat__queue > .ai-chat__queued > .ai-chat__queued-text {
+  .ai-chat__queued-text {
     flex-basis: 100%;
+  }
+
+  .ai-chat__queue > .ai-chat__queued.has-warning > .ai-chat__queued-text {
     max-height: 13vh;
   }
 }
