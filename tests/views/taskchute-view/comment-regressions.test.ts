@@ -4,6 +4,7 @@ import type { TaskChuteView } from '@/features/core/views/TaskChuteView'
 import { ProjectNoteSyncService } from '@/features/project/services/ProjectNoteSyncService'
 import DayStatePersistenceService from '@/services/DayStatePersistenceService'
 import type { MonthlyDayStateFile, TaskChutePluginLike } from '@/types'
+import { changedElsewhereText } from '@/utils/changedElsewhere'
 import { closeView, createPlugin, NoteVault, openView, row, TASKS } from './noteEventsHarness'
 
 jest.mock('@/ui/modals/ConfirmModal', () => ({ showConfirmModal: async () => true }))
@@ -96,15 +97,54 @@ test('the completion recap keeps the draft if another tab deletes the comment', 
   const sync = jest.spyOn(ProjectNoteSyncService.prototype, 'syncRunningTaskComment')
   jest.mocked(Notice).mockClear()
   vault.noteWrites.length = 0
-  const before = editor(root)?.value
+  const input = editor(root)!
+  expect(input.value).toBe(draft)
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    save(root)
+    await jest.advanceTimersByTimeAsync(100)
+    expect(Notice).toHaveBeenCalledTimes(attempt)
+    expect(Notice).toHaveBeenLastCalledWith(changedElsewhereText())
+    view.renderTaskList()
+    expect(editor(root)).toBe(input)
+    expect(input.value).toBe(draft)
+    expect(saved()).toEqual(deleted)
+    expect(await reread()).toEqual(deleted)
+    expect(sync).not.toHaveBeenCalled()
+    expect(projectWrites()).toEqual([])
+  }
+})
+
+test('the completion recap leaves a newer edit in place', async () => {
+  const { root } = await tab(true)
+  const second = await tab(true)
+  await edit(root)
+  await edit(second.root)
+  editor(second.root)!.value = 'newer'
+  save(second.root)
+  await jest.advanceTimersByTimeAsync(100)
+  expect(editor(second.root)).toBeNull()
+  const newer = saved()
+  expect(newer).toEqual([{ ...original, text: 'newer', updatedAt: expect.any(Number) }])
+  vault.noteWrites.length = 0
   save(root)
   await jest.advanceTimersByTimeAsync(100)
-  const after = editor(root)?.value
-  view.renderTaskList()
-  expect({
-    before, after, redrawn: editor(root)?.value, disk: saved(), fresh: await reread(),
-    notices: jest.mocked(Notice).mock.calls.length, updates: sync.mock.calls.length, writes: projectWrites(),
-  }).toEqual({ before: draft, after: draft, redrawn: draft, disk: deleted, fresh: deleted, notices: 1, updates: 0, writes: [] })
+  expect(editor(root)?.value).toBe(draft)
+  expect(saved()).toEqual(newer)
+  expect(await reread()).toEqual(newer)
+  expect(projectWrites()).toEqual([])
+})
+
+test.each([original.text, '  '])('the completion recap accepts an unchanged or blank value: "%s"', async text => {
+  const { root } = await tab(true)
+  await edit(root)
+  editor(root)!.value = text
+  vault.noteWrites.length = 0
+  save(root)
+  await jest.advanceTimersByTimeAsync(100)
+  expect(editor(root)).toBeNull()
+  const deleted = { ...original, deletedAt: expect.any(Number), updatedAt: expect.any(Number) }
+  expect(saved()).toEqual([text.trim() ? original : deleted])
+  expect(projectWrites()).toEqual(text.trim() ? [] : [project])
 })
 
 function gate() {
@@ -130,6 +170,7 @@ test.each(['stay', 'reload', 'next day', 'other row', 'reject'])('running edit d
   await jest.advanceTimersByTimeAsync(50)
   expect(writes.mock.calls[0][0].path).toBe(month)
   expect(saved()).toEqual([original])
+  expect(sync).not.toHaveBeenCalled()
 
   const reading = gate()
   let loading: Promise<void> | undefined

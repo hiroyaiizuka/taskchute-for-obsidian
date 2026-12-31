@@ -67,7 +67,8 @@ export interface CommentsControllerHost {
   /** The setting that lists a task's comments (while running and after completion) under its row (LEV-412, LEV-463); off by default. */
   isRowCommentsEnabled: () => boolean
   /** Notifies when a running task's comment is added, edited, or deleted (LEV-462). */
-  onRunningCommentChanged?: (change: RunningCommentChange) => Promise<void> | void
+  onRunningCommentChanged?: (change: RunningCommentChange, instance?: TaskInstance) => Promise<void> | void
+  getCommentInstance?: (instanceId: string) => TaskInstance | undefined
   /** Opens the completion comment modal for a finished task (LEV-463). */
   editCompletionComment?: (inst: TaskInstance) => void
   registerCleanup: (cleanup: () => void) => void
@@ -678,6 +679,8 @@ export class CommentsController {
 
   private async commitEdit(edit: CommentEdit, save: SaveEdit, text: string): Promise<void> {
     const { dateKey, comment: previous } = edit
+    // A reload can replace the task list while the state file is being written.
+    const instance = previous.instanceId ? this.host.getCommentInstance?.(previous.instanceId) : undefined
     edit.saving = true
     let updated: DayComment | null
     try {
@@ -697,7 +700,7 @@ export class CommentsController {
     }
     edit.comment = updated
     if (previous.instanceId) {
-      this.notifyRunningCommentChanged({ type: 'update', dateKey, previous, comment: updated })
+      this.notifyRunningCommentChanged({ type: 'update', dateKey, previous, comment: updated }, instance)
     }
     if (this.editing === edit && this.drafts.get(this.editKey(previous.id)) === text) this.cancelEdit()
   }
@@ -721,18 +724,29 @@ export class CommentsController {
    * The completion modal's rewrite of one of them: blank text asks to delete
    * it, as anywhere else.
    */
-  updateRunningComment(comment: DayComment, text: string, redraw: () => void): void {
+  updateRunningComment(comment: DayComment, text: string, redraw: () => void): boolean {
+    const dateKey = this.host.getDateKey()
+    const current = this.host.store.getComments({ dateKey, instanceId: comment.instanceId }).find(c => c.id === comment.id)
+    if (!current || current.at !== comment.at || current.updatedAt !== comment.updatedAt || current.text !== comment.text) {
+      noticeChangedElsewhere()
+      return false
+    }
     if (!text.trim()) {
       void this.confirmDelete(comment, redraw)
-      return
+      return true
     }
-    const dateKey = this.host.getDateKey()
+    if (text.trim() === comment.text) return true
     const updated = this.host.store.updateComment(comment.id, text, dateKey)
+    if (!updated) {
+      noticeChangedElsewhere()
+      return false
+    }
     this.host.rerender()
     redraw()
-    if (updated && comment.instanceId) {
+    if (comment.instanceId) {
       this.notifyRunningCommentChanged({ type: 'update', dateKey, previous: comment, comment: updated })
     }
+    return true
   }
 
   /**
@@ -752,11 +766,11 @@ export class CommentsController {
     return removed !== null
   }
 
-  private notifyRunningCommentChanged(change: RunningCommentChange): void {
+  private notifyRunningCommentChanged(change: RunningCommentChange, instance?: TaskInstance): void {
     const handler = this.host.onRunningCommentChanged
     if (!handler) return
     try {
-      const result = handler(change)
+      const result = instance ? handler(change, instance) : handler(change)
       if (result && typeof result.catch === 'function') {
         void result.catch((error) => {
           console.warn('[CommentsController] Failed to sync running comment', error)
