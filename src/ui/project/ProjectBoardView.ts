@@ -9,6 +9,7 @@ import { openProjectScreen } from '@/features/project/ui/openProjectScreen'
 import { EventRef, ItemView, Menu, Notice, TFile, WorkspaceLeaf, setIcon } from 'obsidian'
 
 import type { TaskChutePluginLike } from '@/types'
+import type { PathService } from '@/services/PathService'
 import {
   ProjectBoardItem,
   ProjectBoardStatus,
@@ -85,6 +86,7 @@ export class ProjectBoardView extends ItemView {
   private items: BoardCard[] = []
   private statusDefs: StatusDefinition[] = []
   private loadError: Error | null = null
+  private stopFolderWatch?: () => void
   private dragPath: string | null = null
   private currentDropTarget: HTMLElement | null = null
   private dragElement: HTMLElement | null = null
@@ -145,12 +147,48 @@ export class ProjectBoardView extends ItemView {
   }
 
   async onOpen(): Promise<void> {
+    this.stopFolderWatch?.()
     this.containerEl.empty()
     this.containerEl.addClass('project-board-view')
 
-    this.loadData()
-    this.render()
-    await Promise.resolve()
+    const paths: Partial<PathService> = this.plugin.pathManager
+    let closed = false
+    let loaded = false
+    const established = paths.captureEstablishedRead?.(['project'])
+    const active = () => !closed && (paths.canVerify?.() !== false || established?.() === true)
+    const usingGroup = () => !paths.getChosenProjectFolderPath?.()
+    const redraw = () => {
+      if (!active()) return
+      this.loadData()
+      this.render()
+      loaded = true
+    }
+    const load = async () => {
+      if (!active()) return
+      if (usingGroup() && paths.peekGroupFolderPath?.('project') === null && !paths.hasConflictingFolders?.('project')) {
+        await paths.verifyGroupFolderPath?.('project', () => !closed && usingGroup())
+      }
+      redraw()
+    }
+    const changed = (kind: string) => {
+      if (loaded && kind === 'project' && usingGroup()) redraw()
+    }
+    const verified = paths.onFolderVerified?.(changed)
+    const chosen = paths.onFolderChosen?.(changed)
+    const resume = paths.onWindowRestored?.(() => {
+      if (!loaded) void load()
+    })
+    this.stopFolderWatch = () => {
+      closed = true
+      verified?.()
+      chosen?.()
+      resume?.()
+    }
+    if (this.app.workspace?.layoutReady === false) {
+      this.app.workspace.onLayoutReady(() => { void load() })
+    } else {
+      await load()
+    }
   }
 
   /** The chats about any project. */
@@ -164,6 +202,8 @@ export class ProjectBoardView extends ItemView {
   }
 
   async onClose(): Promise<void> {
+    this.stopFolderWatch?.()
+    this.stopFolderWatch = undefined
     aiPickerWithin(this.containerEl)?.()
     this.cancelCardDrag()
     this.containerEl.empty()

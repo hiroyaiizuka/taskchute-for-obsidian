@@ -1,8 +1,10 @@
+import { forgetRun, rememberRun, type RenameMatch } from '@/services/observedRename'
 import { normalizePath, TFile, TFolder } from 'obsidian'
 ;
 import type { TaskChutePluginLike } from '@/types';
 import type { TaskInstance } from '@/types';
 import { DeviceIdentityService } from '@/services/DeviceIdentityService';
+import type { PathService } from '@/services/PathService';
 import { readEstimateMinutes } from '@/features/estimate/estimateMinutes';
 import { projectLogFields, refreshTaskProject } from '@/features/project/taskProject';
 import {
@@ -15,6 +17,7 @@ import type { TaskLogEntry } from '@/types/ExecutionLog';
 import {
   ExecutionLogDeltaWriter,
   type ExecutionLogDeltaOperation,
+  type StopDestination,
   type ExecutionLogDeltaPayloadEntry,
   type ExecutionLogDeltaRecord,
 } from './ExecutionLogDeltaWriter';
@@ -52,6 +55,7 @@ function summaryTotalsFor(plugin: TaskChutePluginLike): Map<string, number> {
 
 /** One execution of a task as the logs have it. */
 export interface LoggedRun {
+  taskId?: string;
   /** The day of its list, `YYYY-MM-DD`. */
   date: string;
   /** `HH:mm:ss`, or empty when the entry has none. */
@@ -115,14 +119,15 @@ export class ExecutionLogService {
     return 'Untitled task';
   }
 
-  async saveTaskLog(inst: TaskInstance, durationSec: number, options?: { preserveProject?: boolean }): Promise<void> {
+  async saveTaskLog(inst: TaskInstance, durationSec: number, options?: { preserveProject?: boolean; stop?: StopDestination; timeEdit?: (paths: TaskChutePluginLike['pathManager']) => (() => void) | undefined }): Promise<void> {
     if (!inst.startTime || !inst.stopTime) return;
+    const confirmed = options?.timeEdit?.(this.plugin.pathManager)
     const deviceId = await this.deviceIdentity.getOrCreateDeviceId();
     const start = new Date(inst.startTime);
     const monthKey = this.getMonthKey(start);
     const dateKey = this.getDateKey(start);
-    const wasLinked = !!inst.task.projectPath;
-    const verified = !options?.preserveProject &&
+    const wasLinked = !!inst.task.projectPath || !!options?.stop?.unlinked;
+    const verified = options?.stop ? wasLinked : !options?.preserveProject &&
       await refreshTaskProject({ app: this.plugin.app, plugin: this.plugin }, inst.task);
 
     // Editing a finished run keeps the estimate it was finished with.
@@ -142,8 +147,19 @@ export class ExecutionLogService {
       deviceId,
     };
 
-    await this.appendDeltaRecord({ monthKey, dateKey, entry: exec });
+    const appended = await this.appendDeltaRecord({ monthKey, dateKey, entry: exec }, undefined, options?.stop);
+    if (appended && confirmed && this.plugin.app.vault.adapter) confirmed()
+    if (options?.stop && ((this.plugin.pathManager as Partial<PathService>).canVerify?.() === false ||
+        this.plugin.pathManager.peekGroupFolderPath?.('log') !== options.stop.base)) return;
     this.enqueueReconcile();
+    if (!appended && confirmed && exec.instanceId) {
+      // The adapter can reject after writing. Only follow the edit if it reached this run.
+      const saved = await this.loggedEntry(exec.instanceId, start).catch(() => null)
+      if (saved && saved.taskId === exec.taskId && saved.taskPath === exec.taskPath &&
+          saved.startTime === exec.startTime && saved.stopTime === exec.stopTime && saved.durationSec === durationSec) {
+        confirmed()
+      }
+    }
   }
 
   /** A run's record as it is in the log of the day it started; null when there is none to read. */
@@ -220,17 +236,17 @@ export class ExecutionLogService {
     }
   }
 
-  async renameTaskPath(oldPath: string, newPath: string): Promise<void> {
+  async renameTaskPath(oldPath: string, newPath: string, matches?: RenameMatch): Promise<void> {
     const normalizedOld = typeof oldPath === 'string' ? oldPath.trim() : '';
     const normalizedNew = typeof newPath === 'string' ? newPath.trim() : '';
     if (!normalizedOld || !normalizedNew || normalizedOld === normalizedNew) {
       return;
     }
 
-    await MonthSyncCoordinator.withRenameLock(() => this.renameLogEntries(normalizedOld, normalizedNew));
+    await MonthSyncCoordinator.withRenameLock(() => this.renameLogEntries(normalizedOld, normalizedNew, matches));
   }
 
-  private async renameLogEntries(normalizedOld: string, normalizedNew: string): Promise<void> {
+  private async renameLogEntries(normalizedOld: string, normalizedNew: string, matches?: RenameMatch): Promise<void> {
     const snapshotsByMonth = new Map<string, MonthSnapshotSource>();
     const logBase = this.plugin.pathManager.getLogDataPath();
     const files = this.collectLogFiles();
@@ -295,6 +311,8 @@ export class ExecutionLogService {
         normalizedOld,
       );
       for (const target of targets) {
+        const isCurrent = () => !matches || matches(target.entry.taskId, target.dateKey, target.entry.instanceId)
+        if (!isCurrent()) continue;
         const key = this.buildRenameKey(target.dateKey, target.entry);
         if (renamedKeys.has(key)) {
           continue;
@@ -313,7 +331,7 @@ export class ExecutionLogService {
           dateKey: target.dateKey,
           entry: updatedEntry,
           operation: 'upsert',
-        }, 'rename');
+        }, 'rename', matches ? { base: logBase, isCurrent } : undefined);
         renamedKeys.add(key);
         appended += 1;
       }
@@ -358,6 +376,7 @@ export class ExecutionLogService {
         for (const entry of entries) {
           if (!entry || typeof entry !== 'object' || typeof entry.taskPath !== 'string' || !entry.taskPath) continue;
           const run: LoggedRun = {
+            ...(entry.taskId ? { taskId: entry.taskId } : {}),
             date,
             start: typeof entry.startTime === 'string' ? entry.startTime : '',
             stop: typeof entry.stopTime === 'string' ? entry.stopTime : '',
@@ -390,6 +409,13 @@ export class ExecutionLogService {
     if (!Number.isFinite(totalTasks)) {
       return;
     }
+    if (
+      this.plugin.pathManager.peekGroupFolderPath &&
+      (this.plugin.pathManager.peekGroupFolderPath('log') === null ||
+        this.plugin.pathManager.peekGroupFolderPath('task') === null)
+    ) {
+      return;
+    }
 
     const written = summaryTotalsFor(this.plugin);
     if (written.get(dateKey) === totalTasks) {
@@ -408,7 +434,10 @@ export class ExecutionLogService {
   }
 
   private collectLogFiles(): TFile[] {
-    const logBase = this.plugin.pathManager.getLogDataPath();
+    const logBase = this.plugin.pathManager.peekGroupFolderPath
+      ? this.plugin.pathManager.peekGroupFolderPath('log')
+      : this.plugin.pathManager.getLogDataPath();
+    if (!logBase) return [];
     const suffix = '-tasks.json';
     const files = listFilesInFolder(this.plugin.app, logBase, { suffix });
     if (files.length > 0) {
@@ -434,7 +463,10 @@ export class ExecutionLogService {
   }
 
   private async collectDeltaFiles(): Promise<string[]> {
-    const logBase = this.plugin.pathManager.getLogDataPath();
+    const logBase = this.plugin.pathManager.peekGroupFolderPath
+      ? this.plugin.pathManager.peekGroupFolderPath('log')
+      : this.plugin.pathManager.getLogDataPath();
+    if (!logBase) return [];
     const inboxPaths = [
       normalizePath(`${logBase}/${LOG_INBOX_FOLDER}`),
       normalizePath(`${logBase}/${LOG_INBOX_LEGACY_FOLDER}`),
@@ -527,27 +559,39 @@ export class ExecutionLogService {
     dateKey: string;
     entry: ExecutionLogDeltaPayloadEntry;
     operation?: ExecutionLogDeltaOperation;
-  }, source?: 'rename'): Promise<void> {
+  }, source?: 'rename', stop?: StopDestination): Promise<boolean> {
     try {
       await this.deltaWriter.appendEntry({
         monthKey: payload.monthKey,
         dateKey: payload.dateKey,
         entry: payload.entry,
         operation: payload.operation,
-      }, source);
+      }, source, stop);
+      if (stop && 'instanceId' in payload.entry && payload.entry.instanceId) {
+        const { instanceId, taskId } = payload.entry
+        if (taskId) forgetRun(this.plugin.app, payload.dateKey, instanceId)
+        else if (stop.startedFile) rememberRun(this.plugin, stop.startedFile, payload.dateKey, instanceId, stop.base, stop.isCurrent)
+      }
+      return true
     } catch (error) {
       console.warn('[ExecutionLogService] Failed to append delta record', error);
+      return false
     }
   }
 
   private enqueueReconcile(): void {
+    if (this.plugin.app?.workspace?.layoutReady === false) return;
+    const paths: Partial<PathService> = this.plugin.pathManager;
+    const held = paths?.peekGroupFolderPath?.('log') === null;
+    if (held && (paths.hasConflictingFolders?.('log') || typeof paths.verifyGroupFolderPath !== 'function')) return;
     if (this.reconcilePromise) {
       this.reconcilePending = true;
       return;
     }
-    this.reconcilePromise = this.logReconciler
-      .reconcilePendingDeltas()
-      .then(() => { /* return void */ })
+    this.reconcilePromise = (async () => {
+      if (held && (await paths.verifyGroupFolderPath?.('log')) === null) return;
+      await this.logReconciler.reconcilePendingDeltas();
+    })()
       .catch((error) => {
         console.warn('[ExecutionLogService] Failed to reconcile logs', error);
       })

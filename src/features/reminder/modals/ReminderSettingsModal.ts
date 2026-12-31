@@ -17,9 +17,9 @@ export interface ReminderSettingsModalOptions {
   /** Default minutes before scheduled time for initial value */
   defaultMinutesBefore: number;
   /** Callback when user saves a time */
-  onSave: (time: string) => void;
+  onSave: (time: string) => void | Promise<void | 'unconfirmed'>;
   /** Callback when user clears the reminder */
-  onClear: () => void;
+  onClear: () => void | Promise<void | 'unconfirmed'>;
 }
 
 /**
@@ -55,8 +55,8 @@ export class ReminderSettingsModal extends Modal {
   private readonly currentTime: string | undefined;
   private readonly scheduledTime: string | undefined;
   private readonly defaultMinutesBefore: number;
-  private readonly onSaveCallback: (time: string) => void;
-  private readonly onClearCallback: () => void;
+  private readonly onSaveCallback: ReminderSettingsModalOptions['onSave'];
+  private readonly onClearCallback: ReminderSettingsModalOptions['onClear'];
   private inputEl: HTMLInputElement | null = null;
 
   constructor(app: App, options: ReminderSettingsModalOptions) {
@@ -106,6 +106,28 @@ export class ReminderSettingsModal extends Modal {
       });
     }
 
+    const input = this.inputEl;
+    const submitButtons: HTMLButtonElement[] = [];
+    let closeButton: HTMLButtonElement;
+    const submit = async (time: string | null) => {
+      if (this.inputEl !== input || input.readOnly) return;
+      if (time !== null && !/^\d{2}:\d{2}$/.test(time)) return;
+      input.readOnly = true;
+      for (const button of submitButtons) button.disabled = true;
+      closeButton.setText(t('common.close'));
+      const status = form.createEl('p', { attr: { role: 'status' }, text: t('reminder.modal.saving') });
+      let warning: string | undefined;
+      try {
+        const result = time === null ? this.onClearCallback() : this.onSaveCallback(time);
+        if (result && await result === 'unconfirmed') warning = t('taskChuteView.notices.reopenTaskSettings');
+      } catch {
+        warning = t('reminder.modal.saveUnconfirmed');
+      }
+      if (this.inputEl !== input) return;
+      if (!warning) return this.close();
+      status.remove();
+      form.createEl('p', { attr: { role: 'alert' }, text: warning });
+    };
     createModalFooter(contentEl, [
       // Clearing is only on offer once a reminder exists to clear.
       ...(this.currentTime
@@ -113,38 +135,30 @@ export class ReminderSettingsModal extends Modal {
             {
               text: t('reminder.modal.clear', 'Clear'),
               role: 'danger' as const,
-              onClick: () => {
-                this.onClearCallback();
-                this.close();
-              },
+              ref: (button: HTMLButtonElement) => submitButtons.push(button),
+              onClick: () => { void submit(null); },
             },
           ]
         : []),
-      { text: t('common.cancel', 'Cancel'), role: 'cancel', onClick: () => this.close() },
-      { text: t('reminder.modal.save', 'Save'), role: 'primary', onClick: () => this.handleSave() },
+      {
+        text: t('common.cancel', 'Cancel'),
+        role: 'cancel',
+        ref: button => { closeButton = button; },
+        onClick: () => this.close(),
+      },
+      {
+        text: t('reminder.modal.save', 'Save'),
+        role: 'primary',
+        ref: button => submitButtons.push(button),
+        onClick: () => { void submit(input.value); },
+      },
     ]);
 
-    this.inputEl?.focus();
+    input.focus();
   }
 
   onClose(): void {
     this.contentEl.empty();
     this.inputEl = null;
-  }
-
-  private handleSave(): void {
-    if (!this.inputEl) {
-      return;
-    }
-
-    const value = this.inputEl.value;
-
-    // Validate: must be a valid time format
-    if (!value || !/^\d{2}:\d{2}$/.test(value)) {
-      return;
-    }
-
-    this.onSaveCallback(value);
-    this.close();
   }
 }

@@ -12,12 +12,10 @@ import { openCreateProject } from '@/features/project/createProjectFromDialog'
 import { confirmAndDeleteProject } from '@/features/project/deleteProject'
 import { projectDisplayName } from '@/features/project/instructions/openProjectInstructionsEditor'
 import {
-  isProjectPinned,
   listOpenProjects,
-  pruneMissingPinnedProjects,
   syncPinnedProjectsOnDelete,
-  togglePinnedProject,
 } from '@/features/project/openProjects'
+import { bindProjectMove, onProjectPinsChanged, orderedProjects, projectMenu } from '@/features/project/projectMenuActions'
 import { ProjectView, type ProjectShowOptions } from '@/features/project/ui/ProjectView'
 import { createNameModal } from '@/ui/components/NameModal'
 import { createResizeHandle } from '@/ui/components/resizeHandle'
@@ -153,7 +151,12 @@ export class BotView extends ItemView {
     this.drawTop()
     this.rowsEl = this.listEl.createDiv({ cls: 'bot-view__rows' })
 
-    this.unwatch = this.service.store.onChange(() => this.draw())
+    const unwatchStore = this.service.store.onChange(() => this.draw())
+    const unwatchPins = onProjectPinsChanged(this.app, () => this.drawList())
+    this.unwatch = () => {
+      unwatchStore()
+      unwatchPins()
+    }
     const notesChanged = (): void => {
       window.clearTimeout(this.notesTimer)
       this.notesTimer = window.setTimeout(() => {
@@ -162,6 +165,7 @@ export class BotView extends ItemView {
       }, NOTES_SETTLE_MS)
     }
     this.registerEvent(this.app.metadataCache.on('changed', notesChanged))
+    this.registerEvent(this.app.vault.on('create', notesChanged))
     this.registerEvent(this.app.vault.on('delete', notesChanged))
     this.registerEvent(
       this.app.vault.on('rename', (file, oldPath) => {
@@ -225,16 +229,33 @@ export class BotView extends ItemView {
     this.chosen()
   }
 
-  private showProject(path: string, options?: ProjectShowOptions): void {
+  showProject(path: string, options?: ProjectShowOptions): void {
+    if (options && !this.service.store.loaded) {
+      new Notice(t('taskChuteView.notices.projectOpenFailed', 'Failed to open project file'))
+      return
+    }
     const current = this.projectPath === path ? this.project : null
     this.projectPath = path
     if (!current) this.pendingProjectOptions = options
     this.chosen()
-    if (current && options) {
-      void this.projectOpenReady.then(async () => {
-        if (this.project === current) await current.show(path, options)
-      })
-    }
+    if (current && options) this.showWhenReady(current, path, options)
+  }
+
+  private showWhenReady(project: ProjectView, path: string, options?: ProjectShowOptions): void {
+    const file = this.app.vault.getFileByPath(path)
+    void this.projectOpenReady.then(async () => {
+      if (this.project !== project) return
+      if (options && (!file || file.path !== path || this.app.vault.getFileByPath(path) !== file ||
+          !listOpenProjects(this.app, this.plugin.pathManager).includes(file))) {
+        this.projectPath = null
+        this.chosen()
+        return
+      }
+      await project.show(path, options?.tab === 'rules-memory' && !isAiTaskLicensed(this.plugin) ? { tab: 'tasks' } : options)
+    }).catch((error: unknown) => {
+      console.error('[Project] Could not show project', error)
+      new Notice(t('taskChuteView.notices.projectOpenFailed', 'Failed to open project file'))
+    })
   }
 
   private chosen(): void {
@@ -285,12 +306,14 @@ export class BotView extends ItemView {
     this.heading(el, t('taskChuteView.navigation.projects', 'Projects'), t('bot.create.createProject', 'Create a project'), () =>
       openCreateProject(this.plugin, (file) => this.showProject(file.path)),
     )
-    for (const file of listOpenProjects(this.app, this.plugin.pathManager, this.plugin.settings.pinnedProjects)) {
+    const { files, pins } = orderedProjects(this.plugin)
+    for (const file of files) {
       const name = projectDisplayName(this.plugin, file)
       if (!name.toLowerCase().includes(this.query)) continue
-      const pinned = isProjectPinned(this.plugin.settings.pinnedProjects, file.path)
+      const pinned = pins.has(file.path)
       const row = this.row(el, `📁 ${name}`, file.path === this.projectPath, () => this.showProject(file.path))
       row.dataset.project = file.path
+      bindProjectMove(this.plugin, el, row, row.querySelector<HTMLElement>('.bot-view__open')!, file.path, () => !this.query)
       if (pinned) {
         row.dataset.pinned = 'true'
         const pinMark = row.createSpan({
@@ -299,7 +322,7 @@ export class BotView extends ItemView {
         })
         setIcon(pinMark, 'pin')
       }
-      this.menuButton(row, () => this.projectMenu(file, name, pinned))
+      this.menuButton(row, () => this.projectMenu(file, name, row))
     }
     const archived = store.bots.filter((bot) => bot.archived)
     if (archived.length === 0) return
@@ -340,41 +363,21 @@ export class BotView extends ItemView {
     iconButton(row, 'more-horizontal', t('bot.more', 'More'), (button) => openMenuAt(menu(), button)).addClass('bot-view__more')
   }
 
-  private projectMenu(file: TFile, name: string, pinned: boolean): Menu {
-    const menu = new Menu()
-    menu.addItem((item) =>
-      item
-        .setTitle(t('projectScreen.menu.viewDetails', 'View details'))
-        .setIcon(viewIconId('projects'))
-        .onClick(() => this.showProject(file.path, { tab: 'tasks' })),
-    )
-    if (isAiTaskLicensed(this.plugin)) {
-      menu.addItem((item) =>
-        item
-          .setTitle(t('projectScreen.menu.openRules', 'Open rules'))
-          .setIcon('scroll-text')
-          .onClick(() => this.showProject(file.path, { tab: 'rules-memory', section: 'rules' })),
-      )
-      menu.addItem((item) =>
-        item
-          .setTitle(t('projectScreen.menu.openMemory', 'Open memory'))
-          .setIcon('brain')
-          .onClick(() => this.showProject(file.path, { tab: 'rules-memory', section: 'memory' })),
-      )
-    }
-    menu.addSeparator()
-    menu.addItem((item) =>
-      item
-        .setTitle(pinned ? t('projectScreen.menu.unpin', 'Unpin') : t('projectScreen.menu.pin', 'Pin'))
-        .setIcon(pinned ? 'pin-off' : 'pin')
-        .onClick(() => this.toggleProjectPin(file.path)),
-    )
+  private projectMenu(file: TFile, name: string, row: HTMLElement): Menu {
+    const path = row.dataset.project ?? file.path
+    const rows = this.rowsEl
+    const doc = rows.ownerDocument
+    const active = () => this.plugin.aiTaskLifecycleActive !== false && this.rowsEl === rows &&
+      rows.isConnected && rows.ownerDocument === doc && file.path === path
+    const menu = projectMenu(this.plugin, file, (options) => this.showProject(path, options), active)
     menu.addItem((item) =>
       item
         .setTitle(t('bot.delete', 'Delete'))
         .setIcon('trash-2')
         .setWarning(true)
         .onClick(() => {
+          if (!active() || this.app.vault.getFileByPath(path) !== file ||
+              !listOpenProjects(this.app, this.plugin.pathManager).includes(file)) return
           void confirmAndDeleteProject(this.app, this.plugin.pathManager, file, name).then((deleted) => {
             if (!deleted) return
             syncPinnedProjectsOnDelete(this.plugin, file.path)
@@ -388,13 +391,6 @@ export class BotView extends ItemView {
         }),
     )
     return menu
-  }
-
-  private toggleProjectPin(projectPath: string): void {
-    const current = pruneMissingPinnedProjects(this.app, this.plugin.settings.pinnedProjects)
-    this.plugin.settings.pinnedProjects = togglePinnedProject(current, projectPath)
-    this.drawList()
-    this.save(this.plugin.saveSettings())
   }
 
   private botMenu(bot: Bot): Menu {
@@ -633,9 +629,7 @@ export class BotView extends ItemView {
     this.mainEl.appendChild(project.containerEl)
     project.load()
     this.projectOpenReady = project.onOpen()
-    void this.projectOpenReady.then(async () => {
-      if (this.project === project) await project.show(path, options)
-    })
+    this.showWhenReady(project, path, options)
   }
 
   private buildBot(bot: Bot): void {

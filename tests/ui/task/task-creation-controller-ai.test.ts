@@ -13,6 +13,7 @@
  *   - reuse/copy radios and autocomplete selection keep working in AI mode
  */
 import type { AiTaskHost } from '@/features/ai-task/types'
+import { AiTaskEditService } from '@/features/ai-task/services/AiTaskEditService'
 import { Notice, TFile } from 'obsidian'
 import {
   formatAiTaskAmbientDateKey,
@@ -250,10 +251,20 @@ function openModal(host: TaskCreationControllerHost): HTMLElement {
   return modal
 }
 
+function provideTaskNote(host: TaskCreationControllerHost, inst: TaskInstance) {
+  if (host.app.vault) return
+  const file = inst.task.file
+  Object.assign(host.app, { vault: {
+    getAbstractFileByPath: (path: string) => file?.path === path ? file : null,
+    read: async () => `---\n${JSON.stringify(inst.task.frontmatter)}\n---\n`,
+  } })
+}
+
 async function openEditModal(
   host: TaskCreationControllerHost,
   inst: TaskInstance,
 ): Promise<HTMLElement> {
+  provideTaskNote(host, inst)
   const controller = new TaskCreationController(host)
   await controller.showEditAiTaskModal(inst)
   const modal = document.querySelector<HTMLElement>('.modal-container')
@@ -1719,6 +1730,7 @@ describe('human advanced block in AI mode (carried fix)', () => {
 
 describe('changing a task between human and AI (#182)', () => {
   async function openTypeChange(host: TaskCreationControllerHost, inst: TaskInstance) {
+    provideTaskNote(host, inst)
     await new TaskCreationController(host).showChangeTaskTypeModal(inst)
     return document.querySelector<HTMLElement>('.modal-container')
   }
@@ -1728,6 +1740,96 @@ describe('changing a task between human and AI (#182)', () => {
     instanceId: 'human-instance',
     state,
     slotKey: '8:00-12:00',
+  })
+
+  describe.each(['edit AI', 'to AI', 'to human', 'keep AI'])('%s on the selected note', action => {
+    const cases = ['new ID in the same file', 'other edit in the same file', 'new ID at write', 'append at write', 'save failure']
+    if (action !== 'keep AI') {
+      cases.push('original', 'renamed', 'idless', 'removed', 'same ID', 'different ID', 'during read', 'inside process')
+    }
+
+    test.each(cases)('%s', async scenario => {
+      const { host, saveLocalStorage } = createHost()
+      host.showBoardOf = jest.fn()
+      const file = Object.assign(new TFile(), { path: 'TASKS/Work.md' })
+      const row = action === 'to AI' ? humanInstance(file) : createAiTaskInstance(file)
+      const taskId = scenario === 'idless' ? undefined : 'tc-A'
+      row.task.taskId = taskId
+      const note = (id: string | undefined, body: string) => [
+        '---', 'tags: [task]', ...(id ? [`taskId: ${id}`] : []),
+        ...(action === 'to AI' ? [] : ['ai_task: true', 'ai_task_host: codex']),
+        '---', body, '',
+      ].join('\n')
+      const changedId = ['different ID', 'new ID in the same file', 'new ID at write'].includes(scenario)
+      const replacement = note(changedId ? 'tc-B' : taskId, 'Replacement body')
+      let current: TFile | null = file
+      let text = note(taskId, 'Original body')
+      const replace = () => {
+        current = Object.assign(new TFile(), { path: file.path })
+        text = replacement
+      }
+      const beforeWrite = () => {
+        if (scenario === 'inside process') replace()
+        if (scenario === 'new ID at write') text = replacement
+        if (scenario === 'append at write') text += 'Other edit\n'
+        if (scenario === 'save failure') throw new Error('Write failed')
+      }
+      Object.assign(host.app, { vault: {
+        getAbstractFileByPath: (path: string) => current?.path === path ? current : null,
+        cachedRead: async () => text,
+        read: async () => {
+          if (!current) throw new Error('File removed')
+          const original = text
+          if (scenario === 'during read') replace()
+          return original
+        },
+        process: async (_file: TFile, change: (value: string) => string) => {
+          beforeWrite()
+          text = change(text)
+          return text
+        },
+        modify: async (_file: TFile, value: string) => {
+          beforeWrite()
+          text = value
+        },
+      } })
+      host.aiTaskEditService = new AiTaskEditService(host.app)
+      const modal = action === 'edit AI' ? await openEditModal(host, row) : await openTypeChange(host, row)
+      if (!modal) throw new Error('modal did not open')
+      if (action === 'to AI' || action === 'to human') typeButton(modal, action === 'to AI' ? 'ai' : 'human').click()
+      if (action !== 'to human') setPrompt(modal, 'Updated prompt')
+      if (scenario === 'renamed') file.path = 'TASKS/Moved.md'
+      if (scenario === 'removed') current = null
+      if (scenario === 'same ID' || scenario === 'different ID') replace()
+      if (scenario === 'new ID in the same file') text = replacement
+      if (scenario === 'other edit in the same file') text += 'Other edit\n'
+      jest.mocked(Notice).mockClear()
+      saveLocalStorage.mockClear()
+      await submit(modal)
+
+      if (['original', 'renamed', 'idless', 'other edit in the same file', 'append at write'].includes(scenario)) {
+        expect(text).toContain('Original body')
+        if (scenario === 'other edit in the same file' || scenario === 'append at write') expect(text).toContain('Other edit')
+        if (action === 'to human') expect(text).not.toContain('ai_task')
+        else expect(text).toContain('Updated prompt')
+        expect(modal.isConnected).toBe(false)
+      } else {
+        if (scenario === 'save failure') {
+          expect(text).toBe(note(taskId, 'Original body'))
+          expect(Notice).toHaveBeenCalledWith(expect.stringContaining('Could not'))
+        } else {
+          if (scenario !== 'removed') expect(text).toBe(replacement)
+          expect(Notice).toHaveBeenCalledWith(en.taskChuteView.notices.taskNoteChanged)
+        }
+        expect(Notice).toHaveBeenCalledTimes(1)
+        expect(saveLocalStorage).not.toHaveBeenCalled()
+        expect(host.showBoardOf).not.toHaveBeenCalled()
+        expect(host.reloadTasksAndRestore).not.toHaveBeenCalled()
+        expect(modal.isConnected).toBe(true)
+        if (action !== 'to human') expect(modal.querySelector<HTMLTextAreaElement>('.ai-task-prompt-input')?.value).toBe('Updated prompt')
+        expect(modal.querySelector<HTMLButtonElement>('button[type=submit]')?.disabled).toBe(false)
+      }
+    })
   })
 
   test('an AI task opens on AI with the selector shown, and choosing human removes the AI settings', async () => {
@@ -1746,7 +1848,7 @@ describe('changing a task between human and AI (#182)', () => {
     typeButton(modal, 'human').click()
     await submit(modal)
 
-    expect(aiTaskEditService.convertToHuman).toHaveBeenCalledWith(file)
+    expect(aiTaskEditService.convertToHuman).toHaveBeenCalledWith(file, expect.objectContaining({ file }))
     expect(aiTaskEditService.save).not.toHaveBeenCalled()
     expect(host.reloadTasksAndRestore).toHaveBeenCalled()
   })

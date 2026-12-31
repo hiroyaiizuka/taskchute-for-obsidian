@@ -26,7 +26,10 @@ function onRow<T>(page: Page, name: string, op: RowOp): Promise<T> {
     ([rowName, rowOp]) => {
       const root = (window.app as unknown as SettingsWindow).setting.activeTab?.containerEl
       const row = Array.from(root?.querySelectorAll<HTMLElement>(".setting-item") ?? []).find(
-        (el) => el.querySelector(".setting-item-name")?.textContent?.trim() === rowName,
+        // The hidden folder-choice dropdown shares the goal input's label.
+        (el) => el.querySelector(".setting-item-name")?.textContent?.trim() === rowName &&
+          el.getClientRects().length > 0 &&
+          (rowOp.kind === "exists" || rowOp.kind === "toggle" || !!el.querySelector("input")),
       )
       const input = row?.querySelector("input") ?? null
       switch (rowOp.kind) {

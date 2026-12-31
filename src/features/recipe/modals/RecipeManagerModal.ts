@@ -1,6 +1,8 @@
+import { notifyNoteChanged } from '@/services/taskNoteIdentity'
 import { ChangedElsewhereError, noticeChangedElsewhere } from '@/utils/changedElsewhere'
 import { App, Modal, Notice, setIcon } from 'obsidian'
-import type { TaskChutePluginLike } from '@/types'
+import type { TaskChutePluginLike, TaskInstance } from '@/types'
+import { isAmbiguousFolderError, peekTaskFolder } from '@/services/folderNames'
 import { Recipe, RecipeService, normalizeRecipeReference } from '../services/RecipeService'
 import { renderRecipeEmptyState } from '../ui/RecipeEmptyState'
 import { t } from '@/i18n'
@@ -21,7 +23,7 @@ export interface RecipeManagerModalOptions {
    * off that task. Shown only while editing the recipe the dialog opened on.
    */
   unassignFromTask?: {
-    taskPath: string
+    instance: TaskInstance
     onUnassigned: () => Promise<void> | void
   }
 }
@@ -39,7 +41,7 @@ export default class RecipeManagerModal extends Modal {
   /** Set once the discard prompt has been answered, so `close()` lets go. */
   private closeConfirmed = false
 
-  constructor(app: App, plugin: TaskChutePluginLike, private readonly options: RecipeManagerModalOptions = {}) {
+  constructor(app: App, private readonly plugin: TaskChutePluginLike, private readonly options: RecipeManagerModalOptions = {}) {
     super(app)
     recipeManagerModalId += 1
     this.dialogTitleId = `taskchute-recipe-manager-title-${recipeManagerModalId}`
@@ -185,7 +187,7 @@ export default class RecipeManagerModal extends Modal {
   }
 
   private renderRecipeCard(list: HTMLElement, recipe: Recipe): void {
-    const usages = this.service.findUsages(recipe.path)
+    const usages = peekTaskFolder(this.plugin.pathManager) === null ? '—' : this.service.findUsages(recipe.path).length
     const card = list.createDiv( { cls: 'recipe-card' })
     const main = card.createDiv( { cls: 'recipe-card-main' })
     const titleRow = main.createDiv( { cls: 'recipe-card-title-row' })
@@ -209,7 +211,7 @@ export default class RecipeManagerModal extends Modal {
       text: t('recipes.manager.cardMeta', '{steps} steps · {quality} quality checks / used by {usages} tasks', {
         steps: recipe.steps.length,
         quality: recipe.qualityChecks?.length ?? 0,
-        usages: usages.length,
+        usages,
       }),
     })
     const preview = recipe.goal?.trim()
@@ -319,10 +321,11 @@ export default class RecipeManagerModal extends Modal {
     }
     try {
       // The service shows the "removed" notice itself.
-      await this.service.unassignRecipeFromTask(unassign.taskPath)
+      await this.service.unassignRecipeFromTask(unassign.instance)
       this.forceClose()
       await unassign.onUnassigned()
     } catch (error) {
+      if (notifyNoteChanged(error)) return
       console.error('[RecipeManagerModal] Failed to remove recipe from task', error)
       new Notice(t('recipes.select.notices.unassignFailed', 'Failed to remove recipe'))
     }
@@ -430,6 +433,7 @@ export default class RecipeManagerModal extends Modal {
       await this.notifyRecipesChanged()
       await this.reload()
     } catch (error) {
+      if (isAmbiguousFolderError(error)) return
       console.error('[RecipeManagerModal] Failed to delete recipe', error)
       new Notice(t('recipes.manager.notices.deleteFailed', 'Failed to delete recipe'))
     }

@@ -25,7 +25,7 @@ describe('TaskExecutionService', () => {
   const createHost = (overrides: Partial<TaskExecutionHost> = {}): TaskExecutionHost => {
     const plugin = {
       app: {
-        vault: { getAbstractFileByPath: jest.fn(), read: jest.fn() },
+        vault: { getAbstractFileByPath: jest.fn(), read: jest.fn().mockResolvedValue('# Task') },
         fileManager: { processFrontMatter: jest.fn(), trashFile: jest.fn() },
       },
       pathManager: {
@@ -221,7 +221,7 @@ describe('TaskExecutionService', () => {
     const service = new TaskExecutionService(host)
     const instance: TaskInstance = {
       task: {
-        file: null,
+        file: mockFile,
         frontmatter: {},
         path: 'TASKS/past.md',
         name: 'Past Task',
@@ -270,7 +270,7 @@ describe('TaskExecutionService', () => {
     const service = new TaskExecutionService(host)
     const instance: TaskInstance = {
       task: {
-        file: null,
+        file: mockFile,
         frontmatter: {},
         path: 'TASKS/routine.md',
         name: 'Routine Task',
@@ -318,7 +318,7 @@ describe('TaskExecutionService', () => {
     const service = new TaskExecutionService(host)
     const instance: TaskInstance = {
       task: {
-        file: null,
+        file: mockFile,
         frontmatter: {},
         path: 'TASKS/english.md',
         name: 'English Conversation',
@@ -359,7 +359,7 @@ describe('TaskExecutionService', () => {
     const service = new TaskExecutionService(host)
     const instance: TaskInstance = {
       task: {
-        file: null,
+        file: mockFile,
         frontmatter: {},
         path: 'TASKS/routine.md',
         name: 'Routine Task',
@@ -397,7 +397,7 @@ describe('TaskExecutionService', () => {
     const service = new TaskExecutionService(host)
     const instance: TaskInstance = {
       task: {
-        file: null,
+        file: mockFile,
         frontmatter: {},
         path: 'TASKS/routine.md',
         name: 'Routine Task',
@@ -437,7 +437,7 @@ describe('TaskExecutionService', () => {
     const service = new TaskExecutionService(host)
     const instance: TaskInstance = {
       task: {
-        file: null,
+        file: mockFile,
         frontmatter: {},
         path: 'TASKS/routine.md',
         name: 'Routine Task',
@@ -493,7 +493,7 @@ describe('TaskExecutionService', () => {
     const host = createHost({
       plugin: {
         app: {
-          vault: { getAbstractFileByPath: jest.fn(), read: jest.fn() },
+          vault: { getAbstractFileByPath: jest.fn(), read: jest.fn().mockResolvedValue('# Task') },
           fileManager: { processFrontMatter: jest.fn(), trashFile: jest.fn() },
         },
         pathManager: {
@@ -577,6 +577,8 @@ describe('TaskExecutionService', () => {
     it('keeps a cross-day start whose timer is saved when the day state cannot be', async () => {
       const host = crossDayHost({ handleCrossDayStart: jest.fn().mockRejectedValue(new Error('write failed')) })
       const instance = makeIdleInstance()
+      instance.task.file = createMockTFile(instance.task.path)
+      jest.mocked(host.app.vault.getAbstractFileByPath).mockReturnValue(instance.task.file)
       expect(await new TaskExecutionService(host).startInstance(instance)).toBe(true)
       expect(instance).toMatchObject({ state: 'running', date: '2025-01-02' })
       expect(host.removeRunningTaskRecord).not.toHaveBeenCalled()

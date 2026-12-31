@@ -2,6 +2,7 @@ import { isProjectInstructionsFrontmatter } from '@/features/project/instruction
 import { Notice, TFile, TFolder, App, TAbstractFile, EventRef } from 'obsidian'
 ;
 import { t } from '@/i18n';
+import { peekTaskFolder } from '@/services/folderNames';
 import type { TaskNameValidator } from '@/types';
 import type { TaskChuteView } from '@/features/core/views/TaskChuteView';
 
@@ -30,6 +31,7 @@ interface Plugin {
   app: App;
   pathManager: {
     getTaskFolderPath(): string;
+    peekGroupFolderPath?: (kind: 'task') => string | null;
     getProjectFolderPath(): string | null;
   };
 }
@@ -284,7 +286,8 @@ export class TaskNameAutocomplete {
   }
 
   private loadTaskNames(): void {
-    const taskFolderPath = this.plugin.pathManager.getTaskFolderPath();
+    const taskFolderPath = peekTaskFolder(this.plugin.pathManager);
+    if (!taskFolderPath) return;
     const taskFolder = this.plugin.app.vault.getAbstractFileByPath(taskFolderPath);
 
     if (!(taskFolder instanceof TFolder)) return;
@@ -398,11 +401,10 @@ export class TaskNameAutocomplete {
 
   private setupFileEventListeners(): void {
     // Listen for file changes
-    const taskFolderPath = this.plugin.pathManager.getTaskFolderPath();
-    const projectFolderPath = this.plugin.pathManager.getProjectFolderPath();
-    
     const fileCreated = this.plugin.app.vault.on('create', (file: TAbstractFile) => {
-      if (file instanceof TFile && file.path.startsWith(taskFolderPath)) {
+      const taskFolderPath = peekTaskFolder(this.plugin.pathManager);
+      const projectFolderPath = this.plugin.pathManager.getProjectFolderPath();
+      if (taskFolderPath && file instanceof TFile && file.path.startsWith(taskFolderPath)) {
         this.loadTaskNames();
       } else if (projectFolderPath && file instanceof TFile && file.path.startsWith(projectFolderPath)) {
         this.loadProjectNames();
@@ -410,7 +412,9 @@ export class TaskNameAutocomplete {
     });
 
     const fileDeleted = this.plugin.app.vault.on('delete', (file: TAbstractFile) => {
-      if (file instanceof TFile && file.path.startsWith(taskFolderPath)) {
+      const taskFolderPath = peekTaskFolder(this.plugin.pathManager);
+      const projectFolderPath = this.plugin.pathManager.getProjectFolderPath();
+      if (taskFolderPath && file instanceof TFile && file.path.startsWith(taskFolderPath)) {
         this.loadTaskNames();
       } else if (projectFolderPath && file instanceof TFile && file.path.startsWith(projectFolderPath)) {
         this.loadProjectNames();
@@ -418,8 +422,13 @@ export class TaskNameAutocomplete {
     });
 
     const fileRenamed = this.plugin.app.vault.on('rename', (file: TAbstractFile) => {
-      if (file instanceof TFile && 
-          (file.path.startsWith(taskFolderPath) || (projectFolderPath ? file.path.startsWith(projectFolderPath) : false))) {
+      const taskFolderPath = peekTaskFolder(this.plugin.pathManager);
+      const projectFolderPath = this.plugin.pathManager.getProjectFolderPath();
+      if (
+        file instanceof TFile &&
+        ((taskFolderPath ? file.path.startsWith(taskFolderPath) : false) ||
+          (projectFolderPath ? file.path.startsWith(projectFolderPath) : false))
+      ) {
         this.loadTaskNames();
         this.loadProjectNames();
       }

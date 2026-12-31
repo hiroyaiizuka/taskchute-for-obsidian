@@ -25,8 +25,8 @@ export interface TaskCompletionControllerHost {
   getRunningComments?: (inst: TaskInstance) => DayComment[]
   /** Deletes one of them, asking first; `redraw` redraws the list once it is gone. */
   deleteRunningComment?: (inst: TaskInstance, comment: DayComment, redraw: () => void) => void
-  /** Rewrites one of them (blank text asks to delete it); `redraw` redraws the list. */
-  updateRunningComment?: (inst: TaskInstance, comment: DayComment, text: string, redraw: () => void) => void
+  /** Blank text asks to delete. Return false to leave the editor open with its draft. */
+  updateRunningComment?: (inst: TaskInstance, comment: DayComment, text: string, redraw: () => void) => boolean | void
 }
 
 /**
@@ -450,9 +450,9 @@ export default class TaskCompletionController {
             cancelText: this.host.tv('comments.cancel', 'Cancel'),
             onInput: () => {},
             onSave: (text) => {
+              if (this.host.updateRunningComment?.(inst, comment, text, draw) === false) return
               editingId = null
               draw()
-              this.host.updateRunningComment?.(inst, comment, text, draw)
             },
             onCancel: done,
           })
