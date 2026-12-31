@@ -839,3 +839,83 @@ describe('two saves that read the month at the same time', () => {
     expect(store.get(PATH)).toBe(halfWritten())
   })
 })
+
+describe('confirmed month during overlapping saves', () => {
+  const key = '2026-10-02'
+  function setup() {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    return { store, vault, service, view: makeDayStore(service) }
+  }
+
+  it.each(['sync', 'saveDay', 'barrier'])('keeps a post while %s saves another change', async (operation) => {
+    const { store, vault, service, view } = setup()
+    await view.ensure(key)
+    const calls = holdVault(vault)
+    const post = view.addComment(newComment('mine'))!
+    const writing = await letReadsGoUntilWrite(calls)
+    const other = await service.loadDay(october(2))
+    other.duplicatedInstances.push({ instanceId: 'added', originalPath: 'task.md' })
+    if (operation === 'sync') store.set(PATH, JSON.stringify({ days: { ...savedDays(store), [key]: other } }))
+    const next = operation === 'sync' ? service.mergeExternalChange('2026-10')
+      : operation === 'barrier' ? service.mergeAndSaveMonth('2026-10', new Map([[key, other]]))
+        : service.saveDay(october(2), other)
+    await settle()
+    calls.shift()?.go()
+    await settle()
+    writing.go()
+    await letAllGo(calls, 'the earliest call first')
+    await next
+    expect(await view.wasKept(post)).toBe(true)
+    for (const day of [savedDays(store)[key], await service.loadDay(october(2))]) {
+      expect(textsOf(day)).toEqual(['mine'])
+      expect(day.duplicatedInstances.map(d => d.instanceId)).toEqual(['added'])
+    }
+  })
+
+  it.each(['empty', 'missing', 'empty after reload', 'missing after reload'])('restores the other days after a failed write leaves the file %s', async kind => {
+    const { store, vault, service } = setup()
+    vault.modify.mockImplementationOnce(async () => {
+      if (kind.startsWith('empty')) store.set(PATH, '')
+      else store.delete(PATH)
+      throw new Error('disk full')
+    })
+    await expect(service.updateDay(october(2), () => dayWith('failed'))).rejects.toThrow()
+    if (kind.includes('reload')) service.clearCacheForDate(key)
+    await service.saveDay(october(5), dayWith('later'))
+    expectOtherDayKept(store)
+    expect(textsOf(savedDays(store)[key])).toBeUndefined()
+    expect(textsOf(savedDays(store)['2026-10-05'])).toEqual(['later'])
+  })
+
+  it.each(['edit twice', 'post and delete'])('returns to the confirmed comment after two failures: %s', async action => {
+    const { store, vault, view } = setup()
+    await view.ensure(key)
+    const edit = action === 'edit twice'
+    const original = edit ? view.addComment(newComment('A')) : null
+    if (original) expect(await view.wasKept(original)).toBe(true)
+    const refused = new DayStateUnreadableError('2026-10')
+    vault.modify.mockRejectedValueOnce(refused).mockRejectedValueOnce(refused)
+    const first = original ? view.updateComment(original.id, 'B')! : view.addComment(newComment('X'))!
+    const second = edit ? view.updateComment(first.id, 'C')! : view.deleteComment(first.id)!
+    const outcomes = await Promise.all([view.wasKept(first), view.wasKept(second)])
+    view.getStateFor(key).orders = { later: 1 }
+    await view.persist(key)
+    const expected = edit ? ['A'] : []
+    expect({ live: view.getComments().map(c => c.text), disk: textsOf(savedDays(store)[key]) ?? [], outcomes })
+      .toEqual({ live: expected, disk: expected, outcomes: [false, false] })
+  })
+
+  it('does not confirm a post found only in a failed saveDay', async () => {
+    const { store, vault, view } = setup()
+    await view.ensure(key)
+    vault.modify.mockRejectedValue(new Error('disk full'))
+    view.getStateFor(key).orders = { queued: 1 }
+    const saving = view.persist(key)
+    const post = view.addComment(newComment('mine'))!
+    await expect(saving).rejects.toThrow()
+    expect({ kept: await view.wasKept(post), disk: textsOf(savedDays(store)[key]), writes: vault.modify.mock.calls.length })
+      .toEqual({ kept: false, disk: undefined, writes: 2 })
+  })
+})
