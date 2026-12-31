@@ -4991,7 +4991,7 @@ export class AiTaskManager {
 
   /** What still waits goes back to the box when the chat goes on, unless the copy of an earlier run has it. */
   private keepQueued(chat: ChatConversation, record: AiRunRecord): void {
-    if (record.origin?.bot && record.waiting) return
+    if (record.origin?.bot && record.waiting) return chat.finishReply()
     const thread = this.deps.chatThreads?.find(record.host, record.sessionId)
     try {
       const rows = thread && thread.id !== record.id ? this.chatRecovery(thread.id, record.sessionId)?.rows : undefined

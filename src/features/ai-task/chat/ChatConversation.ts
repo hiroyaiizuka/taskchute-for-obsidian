@@ -1974,7 +1974,7 @@ export class ChatConversation {
   }
 
   /** The log has one entry for each piece of text, not for each chunk. */
-  private finishReply(): void {
+  finishReply(): void {
     this.transcript.endText()
     const text = this.replyText
     this.replyText = ''

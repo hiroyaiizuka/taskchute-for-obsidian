@@ -154,6 +154,39 @@ describe('leaving a Bot chat with an unconfirmed picture', () => {
     checkPicture()
   })
 
+  test.each(['right', 'middle'])('%s keeps the partial reply and one unconfirmed picture when AI is turned off', async place => {
+    if (place === 'middle') {
+      w.closePane()
+      w.openPane(true)
+      await wait()
+    }
+    await press('button', 'Continue')
+    const agent = w.processes.at(-1)!
+    // A chunk only. The agent never finishes the turn or saves this in its history.
+    agent.say('Part of the answer')
+    await wait()
+    const check = () => {
+      checkPicture()
+      expect(visible('.ai-chat__reply').map(el => el.textContent).filter(text => text === 'Part of the answer')).toHaveLength(1)
+    }
+    check()
+    w.turnOff()
+    await wait()
+    await w.turnOn()
+    await wait()
+    if (place === 'right') await press('[data-run] .ai-chat__row-self')
+    check()
+    // A new renderer has no module-level cache of closed Bot tabs.
+    const oldView = w.pane!.view
+    w.closePane()
+    w.reload()
+    oldView['closed'].clear()
+    w.openPane(place === 'middle')
+    await wait()
+    if (place === 'right') await press('[data-run] .ai-chat__row-self')
+    check()
+  })
+
   test.each(['before Continue', 'after Continue', 'plugin disabled'])('disposal keeps the row %s', async stage => {
     if (stage === 'after Continue') {
       await press('button', 'Continue')
