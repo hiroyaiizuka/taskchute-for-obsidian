@@ -1600,7 +1600,7 @@ describe('coordinator delivery and recovery', () => {
     await view.onClose()
   })
 
-  test('same file follows a rename, a new file at the same path can only read', async () => {
+  test('a deleted project needs an explicit choice to continue even when timestamps match', async () => {
     const { app, write, mount, view, renameFileInVault, open } = await center('codex')
     write('original')
     await view.onClose()
@@ -1614,11 +1614,20 @@ describe('coordinator delivery and recovery', () => {
     const replacement = await app.vault.create(zeta, '')
     replacement.stat.ctime = file.stat.ctime
     const other = await mount()
-    expect(other.input().value).toBe('after rename')
     expect(other.input().readOnly).toBe(true)
     other.click('Send')
     expect(open).not.toHaveBeenCalled()
+    expect(other.root.textContent).toContain('Continue the previous conversation')
+    other.click('Continue the previous conversation')
+    await flushAsync()
+    expect(other.input().value).toBe('after rename')
+    expect(other.input().readOnly).toBe(false)
+    expect(open).not.toHaveBeenCalled()
     await other.view.onClose()
+    const continued = await mount()
+    expect(continued.input().value).toBe('after rename')
+    expect(continued.root.textContent).not.toContain('Continue the previous conversation')
+    await continued.view.onClose()
   })
 
   test.each(['role', 'host', 'id', 'two'] as const)('conflicting %s prevents sending the saved draft', async conflict => {
@@ -1764,7 +1773,7 @@ async function throughManager(host: 'claude' | 'codex') {
     plugin.aiTaskManager = win.manager
     return { ...await mount(), manager: win.manager, agents: win.agents }
   }
-  return { device, launch, mount }
+  return { device, launch, mount, app }
 }
 
 test.each(['claude', 'codex'] as const)('%s project screen delivers through the manager, then reopens after reload', async host => {
@@ -1913,6 +1922,7 @@ test('a receipt follows a renamed project only while the original note is still 
   await view.onClose()
   renameFileInVault(alpha, zeta)
   threads[0].project = zeta
+  expect(chat.stopReply).not.toHaveBeenCalled()
   receipts[0]()
   const again = await mount()
   expect(again.root.querySelector('[role=log]')?.textContent).toContain('first')
@@ -2255,7 +2265,7 @@ test('the stop button survives reply chunks between press and release', async ()
   await view.onClose()
 })
 
-test('a changed creation time follows the same file across receipt and reopening only', async () => {
+test('a same-path replacement without a delete notification continues without sending automatically', async () => {
   const { app, submit, write, receipts, phase, view, mount, chat } = await center('claude')
   const file = app.vault.getFileByPath(alpha)!
   submit('first')
@@ -2275,13 +2285,14 @@ test('a changed creation time follows the same file across receipt and reopening
   replacement.stat.ctime = file.stat.ctime
   const other = await mount()
   expect(other.input().value).toBe('revised')
-  expect(other.input().readOnly).toBe(true)
-  other.click('Send')
+  expect(other.input().readOnly).toBe(false)
   expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+  other.click('Send')
+  expect(chat.sendCoordinator).toHaveBeenCalledTimes(2)
   await other.view.onClose()
 })
 
-test('without the original file object a changed creation time cannot adopt a saved conversation', async () => {
+test('after restart a changed creation time alone does not block the saved conversation', async () => {
   const first = await center('codex')
   first.write('previous project')
   await first.view.onClose()
@@ -2293,8 +2304,191 @@ test('without the original file object a changed creation time cannot adopt a sa
   }
   const again = await next.mount()
   expect(again.input().value).toBe('previous project')
-  expect(again.input().readOnly).toBe(true)
-  again.click('Send')
+  expect(again.input().readOnly).toBe(false)
   expect(next.open).not.toHaveBeenCalled()
+  again.click('Send')
+  expect(next.chat.sendCoordinator).toHaveBeenCalledTimes(1)
   await again.view.onClose()
+})
+
+const projectIndex = 'taskchute-plus.project-chat-ids'
+const records = 'taskchute-plus.conversations.v1'
+
+test('choosing a fresh conversation in two windows keeps the old draft readable and exactly one live link', async () => {
+  const { write, app, view, mount, open, chat } = await center('claude')
+  write('keep this old text')
+  const old = app.loadLocalStorage(projectIndex) as { id: string; subjectId: string }[]
+  const previous = app.loadLocalStorage(records)
+  await view.onClose()
+  await app.fileManager.trashFile(app.vault.getFileByPath(alpha)!)
+  await app.vault.create(alpha, 'new')
+  const before = app.saveLocalStorage.mock.calls.length
+  const left = await mount()
+  const right = await mount()
+  expect(app.saveLocalStorage.mock.calls.slice(before).filter(([key]) => [projectIndex, records].includes(key))).toEqual([])
+  expect(open).not.toHaveBeenCalled()
+  const stale = Array.from(right.root.querySelectorAll('button')).find(b => b.textContent === 'Continue the previous conversation')!
+  expect(stale).toBeDefined()
+  left.click('Start a new conversation')
+  stale.click()
+  await flushAsync()
+  expect(left.input().value).toBe('')
+  expect(left.root.textContent).toContain('keep this old text')
+  expect(app.loadLocalStorage(records)).toEqual(previous)
+  expect(open).not.toHaveBeenCalled()
+  left.write('new only')
+  expect(right.input().readOnly).toBe(true)
+  expect(right.input().value).toBe('new only')
+  await left.view.onClose()
+  await right.view.onClose()
+  const next = await mount()
+  expect(next.input().value).toBe('new only')
+  expect(next.root.textContent).toContain('keep this old text')
+  expect(next.root.textContent).not.toContain('Continue the previous conversation')
+  next.click('Send')
+  expect(chat.sendCoordinator.mock.calls.map(([draft]) => draft.text)).toEqual(['new only'])
+  const all = app.loadLocalStorage(projectIndex) as { id: string; subjectId: string; deleted?: boolean }[]
+  expect(all.filter(each => !each.deleted)).toHaveLength(1)
+  expect(all.find(each => each.deleted)).toMatchObject(old[0])
+  expect(all.find(each => !each.deleted)?.subjectId).not.toBe(old[0].subjectId)
+  expect(all.find(each => !each.deleted)?.id).not.toBe(old[0].id)
+  await next.view.onClose()
+})
+
+test('moving A onto deleted B prefers the live link and preserves the old records and thread', async () => {
+  const { write, app, view, mount, renameFileInVault, threads, chat, open } = await center('codex')
+  write('old B')
+  await view.onClose()
+  const b = renameFileInVault(alpha, zeta)
+  const [old] = app.loadLocalStorage(projectIndex) as { id: string }[]
+  threads.push({ id: old.id, name: 'old B', sessionId: 'previous', role: 'coordinator', project: zeta, host: 'codex' })
+  await app.fileManager.trashFile(b)
+  await app.vault.create(alpha, 'A')
+  const a = await mount()
+  a.write('from A')
+  await a.view.onClose()
+  renameFileInVault(alpha, zeta)
+  const moved = await mount()
+  expect(moved.input().value).toBe('from A')
+  expect(moved.input().readOnly).toBe(false)
+  moved.click('Send')
+  expect(open.mock.calls[0][0].id).not.toBe(old.id)
+  expect(chat.sendCoordinator.mock.calls[0][0].text).toBe('from A')
+  expect(JSON.stringify(app.loadLocalStorage(records))).toContain('old B')
+  await moved.view.onClose()
+})
+
+test('folder rename and delete only affect live links under that folder', async () => {
+  const { app, view, plugin } = await center('claude')
+  const entries = ['Projects/A.md', 'Projects/nested/B.md', 'Projects2/C.md', 'Projects/old.md'].map((path, n) =>
+    ({ path, id: String(n), subjectId: String(n), host: 'claude', ...(n === 3 ? { deleted: true } : {}) }))
+  app.saveLocalStorage(projectIndex, entries)
+  moveConversation(plugin.app, 'Projects', 'Moved')
+  expect(app.loadLocalStorage(projectIndex)).toEqual([
+    { ...entries[0], path: 'Moved/A.md' }, { ...entries[1], path: 'Moved/nested/B.md' }, entries[2], entries[3],
+  ])
+  moveConversation(plugin.app, 'Moved')
+  expect(app.loadLocalStorage(projectIndex)).toEqual([
+    { ...entries[0], path: 'Moved/A.md', deleted: true }, { ...entries[1], path: 'Moved/nested/B.md', deleted: true }, entries[2], entries[3],
+  ])
+  await view.onClose()
+})
+
+test.each(['missing', 'refused', 'interrupted'])('a %s session offers a fresh conversation without forwarding the previous text', async why => {
+  const { submit, write, receipts, phase, view, mount, threads, open, manager, chat } = await center('claude')
+  submit('first')
+  receipts[0]()
+  phase({ kind: 'idle' })
+  write('for my old session')
+  await view.onClose()
+  const oldId = threads[0].id
+  if (why === 'missing') threads.pop()
+  manager.getConversation = () => undefined
+  const again = await mount()
+  if (why === 'refused') open.mockReturnValueOnce(undefined)
+  if (why === 'interrupted') phase({ kind: 'interrupted' })
+  if (why !== 'missing') again.click('Send')
+  expect(again.root.textContent).toContain('Start a new conversation')
+  again.click('Start a new conversation')
+  await flushAsync()
+  expect(again.input().value).toBe('')
+  expect(again.root.textContent).toContain('for my old session')
+  expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+  phase({ kind: 'idle' })
+  again.submit('fresh')
+  expect(open.mock.calls.at(-1)?.[0].id).not.toBe(oldId)
+  expect(chat.sendCoordinator.mock.calls.map(([draft]) => draft.text)).toEqual(['first', 'fresh'])
+  await again.view.onClose()
+})
+
+test('deleting a working project stops and ends just its own run even after closing the screen', async () => {
+  const { launch, app } = await throughManager('claude')
+  const first = await launch()
+  first.submit('in progress')
+  await flush()
+  const id = first.manager.getChatThreads()!.list()[0].id
+  const chat = first.manager.getConversation(id)!
+  const stop = jest.spyOn(chat, 'stopReply')
+  const end = jest.spyOn(chat, 'end')
+  await first.view.onClose()
+  const unrelated = await app.vault.create(zeta, '')
+  await app.fileManager.trashFile(unrelated)
+  expect(stop).not.toHaveBeenCalled()
+  expect(end).not.toHaveBeenCalled()
+  await app.fileManager.trashFile(app.vault.getFileByPath(alpha)!)
+  expect(stop).toHaveBeenCalledTimes(1)
+  expect(end).toHaveBeenCalledTimes(1)
+  expect(first.agents[0].prompts).toHaveLength(1)
+  first.manager.dispose()
+})
+
+test('after deletion explicit continuation reopens the same session without reusing its ended run', async () => {
+  const { launch, app, mount } = await throughManager('claude')
+  const first = await launch()
+  first.submit('start')
+  await flush()
+  first.agents[0].say('response')
+  first.agents[0].finish()
+  await flush()
+  const id = first.manager.getChatThreads()!.list()[0].id
+  await first.view.onClose()
+  await app.fileManager.trashFile(app.vault.getFileByPath(alpha)!)
+  await app.vault.create(alpha, '')
+  const next = await mount()
+  expect(next.root.textContent).toContain('Continue the previous conversation')
+  next.click('Continue the previous conversation')
+  await flush()
+  expect(first.agents).toHaveLength(1)
+  next.submit('continue')
+  await flush()
+  expect(first.agents).toHaveLength(2)
+  expect(first.agents[1].lastPrompt).toBe('continue')
+  expect(first.manager.getChatThreads()!.list().map(t => t.id)).toEqual([id])
+  await next.view.onClose()
+  first.manager.dispose()
+})
+
+test('reply updates follow the bottom only when the reader is near it', async () => {
+  const { root, submit, phase, view } = await center('codex')
+  submit('question')
+  const messages = root.querySelector<HTMLElement>('.ai-chat__messages')!
+  Object.defineProperties(messages, { clientHeight: { value: 100 }, scrollHeight: { value: 500 } })
+  messages.scrollTop = 15
+  phase({ kind: 'working' })
+  expect(messages.scrollTop).toBe(15)
+  messages.scrollTop = 395
+  phase({ kind: 'working' })
+  expect(messages.scrollTop).toBe(500)
+  await view.onClose()
+})
+
+test('the image picker clears its previous selection before opening again', async () => {
+  const { root, click, view } = await center('claude')
+  const field = root.querySelector<HTMLInputElement>('.ai-chat__toolbar input[type=file]')!
+  Object.defineProperty(field, 'value', { value: 'same.png', writable: true })
+  const values: string[] = []
+  field.addEventListener('click', () => values.push(field.value))
+  click('Add image')
+  expect(values).toEqual([''])
+  await view.onClose()
 })
