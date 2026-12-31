@@ -25,9 +25,11 @@ describe('TaskChuteView calendar and reminder dialogs', () => {
   })
 
   test.each([
-    { moved: false, expected: '2026-12-16' },
-    { moved: true, expected: '2026-12-17' },
-  ])('calendar export follows the date only after a successful move (moved=$moved)', async ({ moved, expected }) => {
+    { moved: false, expected: '2026-12-16', label: 'Today (12/16 Wed)' },
+    { moved: true, expected: '2026-12-17', label: '12/17 Thu' },
+  ])('calendar export follows the date only after a successful move (moved=$moved)', async ({ moved, expected, label }) => {
+    const header = view.containerEl.createDiv()
+    view.taskHeaderController.render(header)
     const open = jest.spyOn(view.googleCalendarService, 'open').mockImplementation(() => {})
     const write = jest.spyOn(vault.app.fileManager, 'processFrontMatter')
     if (!moved) write.mockRejectedValueOnce(new Error('write failed'))
@@ -45,6 +47,7 @@ describe('TaskChuteView calendar and reminder dialogs', () => {
     expect(write).toHaveBeenCalled()
     expect(vault.frontmatter(path).target_date).toBe(expected)
     expect(view.getCurrentDateString()).toBe(expected)
+    expect(header.querySelector('.date-nav-label')?.textContent).toBe(label)
   })
 
   test.each([
