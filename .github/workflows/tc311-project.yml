@@ -1,0 +1,85 @@
+name: TC311 project folder comparison
+on:
+  push:
+    branches: [verify/tc311-project]
+
+permissions:
+  contents: read
+
+jobs:
+  project:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: base
+            source: e772fbf0ceda9176cd53eb2253f626072a3ebcf7
+          - version: head
+            source: 151ec9d155cc29801abb91a55617c693c2b50cab
+    env:
+      SOURCE_SHA: ${{ matrix.source }}
+      CASE: ${{ matrix.version }}
+      SPEC: specs/projects/tc311-project.spec.ts
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.source }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: verification
+          sparse-checkout: tests/e2e/specs/projects
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Build the pinned product and add only the comparison spec
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C verification rev-parse HEAD)" = "$GITHUB_SHA"
+          npm ci --no-audit --no-fund
+          npm run build
+          git diff --exit-code -- src main.ts tests/e2e
+          cp "verification/tests/e2e/$SPEC" "tests/e2e/$SPEC"
+          mkdir evidence
+          printf 'product=%s\nverification=%s\n' "$SOURCE_SHA" "$GITHUB_SHA" > evidence/revisions.txt
+          sha256sum main.js "tests/e2e/$SPEC" >> evidence/revisions.txt
+      - name: Prepare the pinned Linux app before disconnecting the test process
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=2 update -qq
+          sudo apt-get -o Acquire::Retries=2 install -y -qq xvfb xauth libnss3 libasound2t64
+          export HOME="$(mktemp -d)"
+          echo "TEST_HOME=$HOME" >> "$GITHUB_ENV"
+          node_modules/.bin/esbuild tests/e2e/obsidian/install.ts --bundle --platform=node --outfile="$HOME/install.cjs"
+          node -e 'require(process.env.HOME + "/install.cjs").ensureObsidian().then(console.log)'
+      - name: List exactly two cases and run only those on loopback
+        run: |
+          set -euo pipefail
+          test "$TEST_HOME" != "$HOME"
+          sudo unshare --net bash -eu -c '
+            ip link set lo up
+            exec runuser -u "$1" -- env -i PATH="$2" HOME="$3" CI=true LANG=C.UTF-8 \
+              CASE="$4" SPEC="$5" TASKCHUTE_E2E_SKIP_BUILD=1 bash -euo pipefail -s
+          ' -- "$(id -un)" "$PATH" "$TEST_HOME" "$CASE" "$SPEC" <<'OFFLINE'
+          ip -brief link
+          node -e 'if (require("node:os").homedir() !== process.env.HOME) process.exit(1)'
+          node_modules/.bin/tsc -p tests/e2e --noEmit
+          npm run test:e2e -- "$SPEC" --list --reporter=list | tee evidence/list.txt
+          grep -Fx 'Total: 2 tests in 1 file' evidence/list.txt
+          xvfb-run -a -s '-screen 0 1600x1000x24' nice -n 15 npm run test:e2e -- "$SPEC" --workers=1 --reporter=list | tee evidence/result.txt
+          OFFLINE
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tc311-project-${{ matrix.version }}
+          path: |
+            evidence/
+            e2e-results/output/*/*.png
+            e2e-results/output/*/observations.jsonl
+            e2e-results/output/*/error-context.md
+          retention-days: 14
