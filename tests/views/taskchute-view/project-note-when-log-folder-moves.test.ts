@@ -268,9 +268,11 @@ describe("A running task's comment that is refused because the log folder change
       store().beginWriteBarrier()
       add('mine')
       await pass(SETTLE_MS)
-      await store().endWriteBarrier()
+      expect(note()).toBe(NOTE)
+      const saving = store().endWriteBarrier()
       await pass(SETTLE_MS)
-      expect(note()).toBe(NOTE + line)
+      await saving
+      expect([comments(HERE), note()]).toEqual([['original', 'mine'], NOTE + line])
     })
 
     test('when the folder changes while it is being written', async () => {

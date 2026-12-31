@@ -1,5 +1,6 @@
 import { Notice, type App } from 'obsidian'
 import { t, type ScopedTranslator } from '@/i18n'
+import { UnconfirmedDayWrite } from '@/services/DayStatePersistenceService'
 import { isAmbiguousFolderError } from '@/services/folderNames'
 import { ChangedElsewhereError, noticeChangedElsewhere } from '@/utils/changedElsewhere'
 import type { DayComment, TaskInstance } from '@/types'
@@ -316,7 +317,7 @@ export class CommentsController {
       this.putBack(draftKey, text)
       return
     }
-    if (dateKey !== this.host.getDateKey()) {
+    if (dateKey !== this.host.getDateKey() && (await this.host.store.wasKept?.(added) ?? true)) {
       new Notice(
         this.host.tv('comments.savedOnNewDay', 'The date has changed, so the comment was saved for {date}.', {
           date: `${sentOn.getMonth() + 1}/${sentOn.getDate()}`,
@@ -387,9 +388,9 @@ export class CommentsController {
   }
 
   /** The text of an input that is no longer on screen, to copy. It is not posted anywhere. */
-  private offerText(text: string, at = Date.now()): void {
+  private offerText(text: string, at = Date.now(), title?: string): void {
     new CommentModal(this.host.app, {
-      title: this.host.tv('comments.keptText', 'This text is not saved, and the place it was written in is no longer in the list. Copy it if you need it.'),
+      title: title ?? this.host.tv('comments.keptText', 'This text is not saved, and the place it was written in is no longer in the list. Copy it if you need it.'),
       at,
       value: text,
       submitText: this.host.tv('comments.copy', 'Copy'),
@@ -820,18 +821,18 @@ export class CommentsController {
     try {
       updated = await save(previous, text)
     } catch (error) {
-      if (error instanceof ChangedElsewhereError) {
-        noticeChangedElsewhere()
-        return
-      }
-      // The store has told that the log folder changed.
-      if (isAmbiguousFolderError(error)) return
-      updated = null
+      if (error instanceof ChangedElsewhereError) noticeChangedElsewhere()
+      else if (error instanceof UnconfirmedDayWrite && !error.observed) {
+        new Notice(this.host.tv('comments.unknownSave', 'Could not confirm the save. Check the comment before trying again.'))
+      } else if (!isAmbiguousFolderError(error)) new Notice(t('bot.saveFailed', 'Could not save it.'))
+      this.recoverEdit(edit, text)
+      return
     } finally {
       edit.saving = false
     }
     if (!updated) {
       new Notice(t('bot.saveFailed', 'Could not save it.'))
+      this.recoverEdit(edit, text)
       return
     }
     edit.comment = updated
@@ -839,6 +840,11 @@ export class CommentsController {
       this.notifyRunningCommentChanged({ type: 'update', dateKey, previous, comment: updated }, instance)
     }
     if (this.editing === edit && this.drafts.get(this.editKey(previous.id)) === text) this.cancelEdit()
+  }
+
+  private recoverEdit(edit: CommentEdit, text: string): void {
+    if (this.editing === edit && this.drafts.get(this.editKey(edit.comment.id)) === text) return
+    this.offerText(text, edit.comment.at, this.host.tv('comments.copyEdit', 'Copy your edit before closing this window.'))
   }
 
   private cancelEdit(): void {
@@ -895,22 +901,32 @@ export class CommentsController {
     const dateKey = this.host.getDateKey()
     const confirmed = await confirmDeleteComment(this.host.app, comment)
     if (!confirmed || this.needsFolder('change')) return false
+    const current = this.host.store.getComments({ dateKey, instanceId: comment.instanceId }).find(c => c.id === comment.id)
+    if (!current || current.at !== comment.at || current.updatedAt !== comment.updatedAt || current.text !== comment.text) {
+      noticeChangedElsewhere()
+      return false
+    }
     const removed = this.host.store.deleteComment(comment.id, dateKey)
     this.host.rerender()
     redraw?.()
     if (removed && comment.instanceId) {
       this.notifyOnceKept(removed, { type: 'delete', dateKey, comment })
     }
+    if (removed && this.host.store.wasKept && !await this.host.store.wasKept(removed)) {
+      this.host.rerender()
+      redraw?.()
+      return false
+    }
     return removed !== null
   }
 
   /**
    * Tells once the save has ended, and not at all when it was refused. The list
-   * can be read again meanwhile, so the task is taken now; without it, tells at once.
+   * can be read again meanwhile, so the task is taken now.
    */
   private notifyOnceKept(saved: DayComment, change: RunningCommentChange): void {
     const instance = saved.instanceId ? this.host.getCommentInstance?.(saved.instanceId) : undefined
-    if (!instance || !this.host.store.wasKept) {
+    if (!this.host.store.wasKept) {
       this.notifyRunningCommentChanged(change)
       return
     }

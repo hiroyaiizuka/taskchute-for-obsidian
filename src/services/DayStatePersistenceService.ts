@@ -86,6 +86,14 @@ type MonthFileRead =
   | { kind: 'unreadable'; error: unknown }
   | { kind: 'parsed'; month: MonthlyDayStateFile; raw: string };
 
+export class UnconfirmedDayWrite extends Error {
+  constructor(readonly observed?: MonthlyDayStateFile) {
+    super('Could not confirm the day state write');
+  }
+}
+
+type DayChange = { key: string; before?: DayState; next: DayState };
+
 export class DayStatePersistenceService {
   private plugin: TaskChutePluginLike;
   private cache: Map<string, MonthlyDayStateFile> = new Map();
@@ -406,8 +414,8 @@ export class DayStatePersistenceService {
     return !(file instanceof TFile) || await this.plugin.app.vault.read(file) === this.lastSeen.get(monthKey);
   }
 
-  private async readMonthFile(monthKey: string): Promise<MonthFileRead> {
-    const existing = this.plugin.app.vault.getAbstractFileByPath(this.getStatePath(monthKey));
+  private async readMonthFile(monthKey: string, path = this.getStatePath(monthKey)): Promise<MonthFileRead> {
+    const existing = this.plugin.app.vault.getAbstractFileByPath(path);
     if (!existing || !(existing instanceof TFile)) {
       return { kind: 'missing' };
     }
@@ -510,7 +518,7 @@ export class DayStatePersistenceService {
    * text only when its turn comes, so a save started later is never written
    * over by an earlier one that took longer (a backup, for one).
    */
-  private writeMonth(monthKey: string, month: MonthlyDayStateFile): Promise<void> {
+  private writeMonth(monthKey: string, month: MonthlyDayStateFile, change?: DayChange | 'merge'): Promise<void> {
     const previous = this.monthWrites.get(monthKey) ?? Promise.resolve();
     // Another log folder may be chosen before its turn or during the write: the month goes only where it was read.
     const readFrom = this.monthFolders.get(month);
@@ -519,7 +527,7 @@ export class DayStatePersistenceService {
       throw new AmbiguousFolderError('log', ['', this.plugin.pathManager.getLogDataPath()]);
     }
     const folder = readFrom ?? this.plugin.pathManager.getLogDataPath();
-    const write = previous.then(() => this.writeMonthNow(monthKey, month, folder));
+    const write = previous.then(() => this.writeMonthNow(monthKey, month, folder, change));
     const settled = write.then(
       () => undefined,
       () => undefined,
@@ -531,10 +539,18 @@ export class DayStatePersistenceService {
     return write;
   }
 
-  private async writeMonthNow(monthKey: string, month: MonthlyDayStateFile, folder: string): Promise<void> {
+  private async writeMonthNow(monthKey: string, month: MonthlyDayStateFile, folder: string, change?: DayChange | 'merge'): Promise<void> {
     const path = `${folder}/${monthKey}-state.json`;
     const file = this.plugin.app.vault.getAbstractFileByPath(path);
-    const payload = JSON.stringify(month, null, 2);
+    const before = this.lastSeen.get(monthKey);
+    const day = change === 'merge' ? undefined : change;
+    if (day && month.days[day.key] !== day.before) throw new Error('Day changed before save');
+    const draft = day ? {
+      ...month,
+      days: { ...month.days, [day.key]: day.next },
+      metadata: { ...month.metadata, lastUpdated: new Date().toISOString() },
+    } : month;
+    const payload = JSON.stringify(draft, null, 2);
     await this.assertWritable(monthKey);
     if (file && file instanceof TFile) {
       await this.backUpBeforeWrite(monthKey, file, folder);
@@ -549,14 +565,35 @@ export class DayStatePersistenceService {
         await this.plugin.app.vault.create(path, payload);
       }
     } catch (error) {
-      const persistedDespiteError = await this.didPersistPayload(path, payload);
-      if (!persistedDespiteError) {
+      const read = await this.readMonthFile(monthKey, path);
+      if (read.kind !== 'parsed' || read.raw !== payload) {
         this.removeRecordedLocalWrite(path, payload);
+        if (!change) throw error;
+        const here = peekLogFolder(this.plugin.pathManager) === folder;
+        if (read.kind === 'parsed') {
+          if (here && read.raw === before) throw error;
+          if (here) {
+            this.rememberMonth(monthKey, read.month, folder, read.raw);
+          }
+          throw new UnconfirmedDayWrite(read.month);
+        }
+        if (here) this.cache.delete(monthKey);
+        if (read.kind !== 'missing') throw new UnconfirmedDayWrite();
+        throw error;
       }
-      throw error;
+      if (!change) throw error;
+    }
+    if (day) {
+      month.days[day.key] = day.next;
+      month.metadata.lastUpdated = draft.metadata.lastUpdated;
     }
     if (peekLogFolder(this.plugin.pathManager) !== folder) return;
+    this.rememberMonth(monthKey, month, folder, payload);
+  }
+
+  private rememberMonth(monthKey: string, month: MonthlyDayStateFile, folder: string, payload: string): void {
     this.provisionalMonths.delete(monthKey);
+    this.monthFolders.set(month, folder);
     this.lastSeen.set(monthKey, payload);
     this.cache.set(monthKey, month);
   }
@@ -673,6 +710,9 @@ export class DayStatePersistenceService {
     const dateKey = this.getDateKey(date);
     const month = await this.loadMonth(monthKey);
     const existing = month.days[dateKey] ?? createEmptyDayState();
+    if (existing.comments?.length) {
+      state = { ...state, comments: mergeDayComments(existing.comments, state.comments).merged };
+    }
     if (this.areDayStatesEqual(existing, state)) {
       return;
     }
@@ -701,7 +741,9 @@ export class DayStatePersistenceService {
     const working = cloneDayState(current);
     const result = (mutator(working) as DayState) || working;
     if (!this.areDayStatesEqual(current, result)) {
-      await this.writeDay(monthKey, month, dateKey, result);
+      await this.writeMonth(monthKey, month, {
+        key: dateKey, before: month.days[dateKey], next: cloneDayState(result),
+      });
     }
     return cloneDayState(month.days[dateKey]);
   }
@@ -883,6 +925,7 @@ export class DayStatePersistenceService {
       };
     }
     const remoteState = read.month;
+    this.monthFolders.set(remoteState, folder);
     this.lastSeen.set(monthKey, read.raw);
 
     // A month read unreadable may have left the view's day caches built from
@@ -1011,6 +1054,7 @@ export class DayStatePersistenceService {
 
     // Update cache
     mergedMonthly.metadata.lastUpdated = new Date().toISOString();
+    this.monthFolders.set(mergedMonthly, folder);
     this.cache.set(monthKey, mergedMonthly);
 
     // Persist merged state if there were changes
@@ -1157,7 +1201,7 @@ export class DayStatePersistenceService {
     }
 
     mergedMonthly.metadata.lastUpdated = new Date().toISOString();
-    await this.writeMonth(monthKey, mergedMonthly);
+    await this.writeMonth(monthKey, mergedMonthly, 'merge');
   }
 
   /**

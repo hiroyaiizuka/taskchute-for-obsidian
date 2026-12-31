@@ -687,14 +687,15 @@ describe('a background save that fails', () => {
         catch: (onRejected: (error: unknown) => unknown) => (left = Promise.prototype.catch.call(rejected, onRejected)),
       })
     })
-    await dayStore.addCommentTo('2026-10-02', newComment('new comment'))
+    await dayStore.ensure('2026-10-02')
+    dayStore.setHidden([{ path: 'hidden.md', instanceId: null }], '2026-10-02')
     return left!.then(
       () => 'handled',
       (error: unknown) => error,
     )
   }
 
-  it('handles a skipped save, and leaves any other failure rejected as before', async () => {
+  it('handles a skipped hide, and leaves any other hide failure rejected as before', async () => {
     const failure = new Error('disk full')
     expect(await leftBehind(new DayStateUnreadableError('2026-10'))).toBe('handled')
     expect(await leftBehind(failure)).toBe(failure)

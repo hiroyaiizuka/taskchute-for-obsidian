@@ -46,6 +46,8 @@ type CommentsOwner = Pick<CardRun, 'date'> & Partial<Pick<CardRun, 'instanceId'>
 
 /** Adds, deletes and brings back the comments of one run or day. `onChanged` is told of each once it is saved. */
 export class TaskRunComments {
+  private readonly pending = new Map<string, DayComment>()
+
   constructor(
     private readonly plugin: CommentsPlugin,
     private readonly run: CommentsOwner,
@@ -57,42 +59,47 @@ export class TaskRunComments {
     return (await this.load()).getComments({ instanceId, dateKey: date }).reverse()
   }
 
-  async add(text: string): Promise<void> {
+  async add(text: string, pending = this.pending): Promise<void> {
     if (!text.trim()) return
     const { instanceId, date } = this.run
-    const store = await this.load(() => this.plugin.pathManager?.getLogDataPath() ?? '')
-    const comment = await store.addCommentAndPersist({ text, instanceId }, date)
+    const store = await this.load()
+    const comment = await store.addCommentAndPersist({ text, instanceId }, date, pending)
     if (!comment) throw new Error('The comment was not saved')
     await this.onChanged({ type: 'add', dateKey: date, comment })
   }
 
   async update(comment: DayComment, text: string): Promise<void> {
-    const store = await this.load()
-    const updated = store.updateComment(comment.id, text, this.run.date)
-    if (!updated) return
-    await store.persist(this.run.date)
+    if (comment.text === text.trim()) return
+    if (!text.trim()) return this.remove(comment)
+    const updated = await this.change(comment, text)
     await this.onChanged({ type: 'update', dateKey: this.run.date, previous: comment, comment: updated })
   }
 
   async remove(comment: DayComment): Promise<void> {
-    await this.write('delete', (store) => store.deleteComment(comment.id, this.run.date))
+    await this.change(comment, null)
+    await this.onChanged({ type: 'delete', dateKey: this.run.date, comment })
+  }
+
+  private async change(comment: DayComment, text: string | null): Promise<DayComment> {
+    const store = await this.load()
+    const { date, instanceId } = this.run
+    if (comment.instanceId !== instanceId) throw new Error('The comment belongs to another run')
+    const updated = await store.saveCommentEdit(date, store.folderOf(date), comment, text, this.pending)
+    if (!updated) throw new Error('The comment was not saved')
+    return updated
   }
 
   async restore(comment: DayComment): Promise<void> {
-    await this.write('add', (store) => store.restoreComment(comment.id, this.run.date))
-  }
-
-  private async write(type: 'add' | 'delete', change: (store: DayStateStoreService) => DayComment | null): Promise<void> {
     const store = await this.load()
-    const comment = change(store)
-    if (!comment) return
-    await store.persist(this.run.date)
-    await this.onChanged({ type, dateKey: this.run.date, comment })
+    const restored = store.restoreComment(comment.id, this.run.date)
+    if (!restored) return
+    if (!await store.wasKept(restored)) throw new Error('The comment was not saved')
+    await this.onChanged({ type: 'add', dateKey: this.run.date, comment: restored })
   }
 
-  private async load(getLogDataPath?: () => string): Promise<DayStateStoreService> {
+  private async load(): Promise<DayStateStoreService> {
     await readSyncedDays(this.plugin, [this.run.date])
-    const store = openStore(this.plugin, this.run.date, getLogDataPath)
+    const store = openStore(this.plugin, this.run.date, () => this.plugin.pathManager?.getLogDataPath() ?? '')
     await store.ensure(this.run.date)
     return store
   }
