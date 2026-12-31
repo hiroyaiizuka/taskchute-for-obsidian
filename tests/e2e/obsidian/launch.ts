@@ -360,7 +360,7 @@ async function launchOnce(options: LaunchOptions, opened?: Directories): Promise
       errors.push(`[pageerror] ${error.message}`)
     })
 
-    await page.reload()
+    if (!opened) await page.reload()
     await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, {
       timeout: READY_TIMEOUT_MS,
     })
@@ -404,6 +404,11 @@ async function launchOnce(options: LaunchOptions, opened?: Directories): Promise
         await browser?.close().catch(() => undefined)
         killGroup(child)
         process.removeListener("exit", onExit)
+        const target = process.env.TC554_UPGRADE_TARGET
+        if (!target) throw new Error("Missing upgrade build")
+        for (const name of PLUGIN_FILES) {
+          fs.copyFileSync(path.join(target, name), path.join(vaultDir, ".obsidian", "plugins", PLUGIN_ID, name))
+        }
         const next = await launch(options, directories)
         next.errors.unshift(...errors)
         next.consoleLines.unshift(...consoleLines)

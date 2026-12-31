@@ -1,0 +1,38 @@
+name: TC554 upgrade
+on:
+  push:
+    branches: [verify/tc554-upgrade-0101]
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [before, after]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Upgrade in a disposable vault
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          sudo apt-get -qq -o Acquire::Retries=2 update
+          sudo apt-get -qq install -y xvfb xauth libnss3 libnspr4 libasound2t64 ffmpeg
+          mkdir tc554-upgrade
+          env -i HOME="$(mktemp -d)" PATH="$PATH" SHELL=/bin/bash CI=true LANG=C.UTF-8 TZ=Asia/Tokyo VERSION="$VERSION" bash .github/tc554-upgrade.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tc554-upgrade-${{ matrix.version }}
+          path: tc554-upgrade/
+          retention-days: 14
