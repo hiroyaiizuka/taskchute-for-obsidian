@@ -131,7 +131,8 @@ for (const scenario of ["A", "B"]) {
         const inputs = await Promise.all(tabs.map(panel => input(panel).inputValue()))
         const saved = await readJsonFile<{ folderNames?: { log?: string }; locationMode?: string }>(path.join(s.vaultDir, data))
         const config = { log: saved.folderNames?.log, mode: saved.locationMode ?? "vaultRoot" }
-        record("live", { ...meta, ticks, screens, stored, other, previous, inputs, config })
+        const rawState = () => fs.readFileSync(path.join(s.vaultDir, file), "utf8")
+        record("live", { ...meta, ticks, screens, stored, other, previous, inputs, config, raw: rawState() })
         if (location) await closeSettings(p, location.prefs)
         step("reopen")
         await s.reopen()
@@ -139,7 +140,7 @@ for (const scenario of ["A", "B"]) {
         await waitForTaskListSettled(s.page)
         const reopened = await visible(restored)
         const after = await disk(s.vaultDir, file)
-        record("restarted", { ...meta, reopened, after })
+        record("restarted", { ...meta, reopened, after, raw: rawState() })
         expect(ticks.filter(t => t.event === "add").map(t => [t.tab, t.text])).toEqual(
           [first, 3 - first].map(n => [n, drafts[n - 1]]))
         expect(ticks.some(t => t.event === "modify" && t.location === "Log")).toBe(true)

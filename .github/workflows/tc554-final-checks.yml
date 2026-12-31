@@ -1,20 +1,20 @@
-name: TC554 real-Obsidian final checks
+name: TC305 public 3.1.15 two-tab comments
 
 on:
   push:
     branches:
-      - verify/tc554-final-checks
+      - verify/tc305-two-tabs
 
 permissions:
   contents: read
 
 # Single source of truth for the product commit under verification.
 env:
-  PRODUCT_SHA: a007232949d2c3fdf9a4d480d5eed3f4eb8706e0
+  PRODUCT_SHA: 287d10ad461f8a7594d69708426fbdca33ab7050
 
 jobs:
   checks:
-    if: "!contains(github.event.head_commit.message, '[full]') && !contains(github.event.head_commit.message, '[two-tabs]')"
+    if: ${{ false }}
     name: ${{ matrix.group }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -127,9 +127,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Use [full] on the verification branch to run the two native suites alone.
   full:
-    if: contains(github.event.head_commit.message, '[full]')
+    if: ${{ false }}
     name: full-${{ matrix.version }}-${{ matrix.part }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -162,8 +161,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [candidate, development]
-        scene: [A, B]
+        version: [development]
+        scene: [B]
     env:
       TC_GROUP: two-tabs-${{ matrix.version }}
       PART: ${{ matrix.scene }}

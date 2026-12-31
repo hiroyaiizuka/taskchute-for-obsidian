@@ -466,15 +466,34 @@ if [ -n "${TC_GROUP:-}" ]; then
     test "$tree" = "$expected"
   fi
   prepare_and_build "target" "$target" "$work_home/target"
+  if [ "$TC_GROUP" = two-tabs-development ]; then
+    set_stage "public-release-3.1.15"
+    test "$(git rev-parse 'refs/tags/3.1.15^{commit}')" = "$PRODUCT_SHA"
+    (
+      cd "$work_home/target"
+      release=https://github.com/hiroyaiizuka/taskchute-for-obsidian/releases/download/3.1.15
+      for asset in main.js manifest.json styles.css; do
+        curl -fsSL --retry 3 "$release/$asset" -o "$asset"
+      done
+      verify_sha256 main.js 268bf9f169754aa647670d969a04b0c93ac3fc4da1bac60e36065c1e11bd67d4
+      verify_sha256 manifest.json 1231523f9275a8b43143702ab601f29204cf991a256c56bad0b267fc7c208670
+      verify_sha256 styles.css de64b54567a8ddf5cc42a83451a450f24c6f9156e30dae73295a8155e5e4a21c
+      jq -e '.version == "3.1.15" and .id == "taskchute-plus"' manifest.json >/dev/null
+      printf 'release=%s\nreleaseCommit=%s\nharnessCommit=%s\n' "${release#https://}" "$PRODUCT_SHA" "$development" | tee -a "$evidence/versions.txt"
+      jq -c '{id,version}' manifest.json | tee -a "$evidence/versions.txt"
+      sha256sum main.js manifest.json styles.css | tee -a "$evidence/versions.txt"
+    )
+    target="$PRODUCT_SHA"
+  fi
   cp "$evidence/versions.txt" "$root/checked/versions.txt"
   verify() {
     run_suite "$1" "$work_home/target" "$target" "$2" "$3" "$4" "0" "${@:5}"
   }
   case "$TC_GROUP" in
-    two-tabs-candidate|two-tabs-development)
-      [[ "$PART" = A || "$PART" = B ]]
+    two-tabs-development)
+      test "$PART" = B
       export TZ=UTC
-      verify tabs 24 1 strict specs/two-tabs --grep "Two tabs $PART" ;;
+      verify tabs 6 1 strict specs/two-tabs --grep "$PART-[12]-3000-[123]" ;;
     full-merged|full-development)
       set_stage "native-suite"
       bash "$root/.github/tc554/full.sh" "$work_home/target" ;;
