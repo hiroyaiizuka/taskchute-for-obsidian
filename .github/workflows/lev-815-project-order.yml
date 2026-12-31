@@ -320,17 +320,23 @@ jobs:
               await page.screenshot({ path: info.outputPath("dual-before-choice.png") })
 
               // Choose TaskChute/Projects via Settings -> TaskChute Plus -> Project folder dropdown.
-              await page.evaluate((id) => {
-                const app = window.app as unknown as { setting: { open(): void; openTabById(tabId: string): void; close(): void } }
-                app.setting.open()
-                app.setting.openTabById(id)
+              const selectedInSettings = await page.evaluate((id) => {
+                const setting = (window.app as unknown as {
+                  setting: { open(): void; openTabById(tabId: string): void; close(): void; activeTab?: { containerEl: HTMLElement } }
+                }).setting
+                setting.open()
+                setting.openTabById(id)
+                const root = setting.activeTab?.containerEl
+                const row = Array.from(root?.querySelectorAll<HTMLElement>(".setting-item") ?? []).find(
+                  (el) => el.textContent?.includes("TaskChute/Project") && !!el.querySelector("select"),
+                )
+                const select = row?.querySelector("select")
+                if (!select) return false
+                select.value = "Projects"
+                select.dispatchEvent(new Event("change", { bubbles: true }))
+                return true
               }, PLUGIN_ID)
-              const folderDropdown = page
-                .locator(".vertical-tab-content .setting-item")
-                .filter({ hasText: "TaskChute/Project" })
-                .locator("select.dropdown")
-              await expect(folderDropdown).toBeVisible()
-              await folderDropdown.selectOption("Projects")
+              expect(selectedInSettings).toBe(true)
               await expect
                 .poll(() =>
                   page.evaluate(
