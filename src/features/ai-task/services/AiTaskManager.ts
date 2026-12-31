@@ -3804,6 +3804,19 @@ export class AiTaskManager {
     return this.viewed
   }
 
+  /** A Bot preview keeps its queue and never borrows the agent of the right pane. */
+  async readBotHistory(host: AiTaskHost, sessionId: string, cwd: string, found: PastRecord | null) {
+    const reader = this.deps.chat?.createConversation({ host, sessionId, cwd })
+    if (!reader) return
+    try {
+      this.pastChats.open(reader, found)
+      if (reader.phase.kind === 'opening') await new Promise<void>(resolve => {
+        const off = reader.onChange(() => { if (reader.phase.kind !== 'opening') { off(); resolve() } })
+      })
+      if (reader.phase.kind === 'idle') return reader.items
+    } finally { reader.end() }
+  }
+
   /** What viewConversation can show without starting the agent. */
   readPastChat(session: PastSession): Promise<PastRecord | null> {
     return this.pastChats.read(session)

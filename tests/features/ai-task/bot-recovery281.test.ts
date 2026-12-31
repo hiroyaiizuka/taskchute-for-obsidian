@@ -2113,3 +2113,40 @@ test.each(['window', 'kill'] as const)('Bot startup boundary after %s keeps the 
   expect(button(row('p1')!, 'Resend')).toBeUndefined()
   expect(w.manager!.botCopies(coach).flatMap(c => c.rows).find(r => r.text === 'p1')?.hasImage).toBe(true)
 })
+
+describe('281 Past chats without a local transcript', () => {
+  test.each(['draft', 'rows', 'both', 'failure', 'tab', 'bot'])('%s preserves the copy and never sends while reading', async kind => {
+    w.canRead = false
+    await plus()
+    await write('Question')
+    await reply()
+    if (kind !== 'draft') {
+      await write('Working')
+      await write('Keep')
+    }
+    if (kind !== 'rows') await write('Half written', screen(), false)
+    await close()
+    const previous = heard()
+    const release = kind === 'bot' || kind === 'tab' ? slowStart() : undefined
+    if (kind === 'failure') jest.spyOn(FakeAcpClient.prototype, 'start').mockRejectedValueOnce(new Error('offline'))
+    const calls = jest.spyOn(FakeAcpClient.prototype, 'resumeSession')
+    await openSaved()
+    if (release) {
+      if (kind === 'tab') await plus()
+      else board = await mount(await store.create('Other', 'all', { host: 'codex' }))
+      release()
+      await wait()
+      expect(screen().textContent).not.toContain('Reply 1')
+      expect(lines()).not.toContain('Keep')
+      if (kind === 'bot') board = await mount(coach)
+      await openSaved()
+    }
+    expect(inputText()).toBe(kind === 'rows' ? '' : 'Half written')
+    if (kind !== 'draft') expect(lines().filter(t => t === 'Keep')).toHaveLength(1)
+    if (kind !== 'failure') {
+      expect(calls).toHaveBeenCalled()
+      expect(screen().textContent).toContain('Reply 1')
+    }
+    expect(heard()).toEqual(previous)
+  })
+})

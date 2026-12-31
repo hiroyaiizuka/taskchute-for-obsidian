@@ -708,8 +708,11 @@ export class ChatView extends ItemView {
       const item = await this.findPast(new Set([threadKey(host, sessionId)]))
       if (!item || item.host !== host || item.id !== sessionId || !manager) return
       const past = await manager.readPastChat(item)
-      if (past?.items && this.manager === manager && this.conversation === chat &&
-          this.ownsBotOrigin(manager.getChatThreads()?.find(host, sessionId))) chat.showItems(past.items)
+      const current = () => this.manager === manager && this.conversation === chat &&
+        this.ownsBotOrigin(manager.getChatThreads()?.find(host, sessionId))
+      if (!current()) return
+      const items = past?.items ?? await manager.readBotHistory(host, sessionId, item.cwd, past)
+      if (items && current()) chat.showItems(items)
     } catch { /* A local copy remains readable without the agent's history. */ }
   }
 
