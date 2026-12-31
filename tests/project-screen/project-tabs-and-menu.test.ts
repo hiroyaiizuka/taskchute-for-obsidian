@@ -5,7 +5,9 @@ import { projectMenuActions } from '@/features/project/projectMenuActions'
 import * as confirmations from '@/ui/modals/ConfirmModal'
 import { projectConversation, moveConversation } from '@/features/coordinator/projectConversation'
 import type { ChatDraft, ChatPhase } from '@/features/ai-task/chat/ChatConversation'
-import type { ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
+import { Device, flush } from '@tests/features/ai-task/aiRunTurnsHarness'
+import { fakeConversation } from '@tests/features/ai-task/chat/fakeAcpClient'
+import { ChatThreadStore, type ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
 import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { BotView } from '@/features/bot/ui/BotView'
 import * as deleteProjectModule from '@/features/project/deleteProject'
@@ -1479,8 +1481,8 @@ describe('coordinator delivery and recovery', () => {
     await again.view.onClose()
   })
 
-  test.each(['stop', 'close', 'disable', 'replace', 'crash'] as const)('%s keeps incomplete output, the unconfirmed row and draft', async action => {
-    const { view, chat, plugin, phase, mount, items, submit, write, click, receipts } = await center('codex')
+  test.each(['stop', 'close', 'disable', 'replace', 'crash'] as const)('without a receipt, %s keeps incomplete output, the unconfirmed row and draft', async action => {
+    const { view, chat, plugin, phase, mount, items, submit, write, click } = await center('codex')
     submit('before receipt')
     items.push({ id: 1, kind: 'reply', text: 'partial reply' })
     phase({ kind: 'working' })
@@ -1494,7 +1496,6 @@ describe('coordinator delivery and recovery', () => {
     if (action === 'replace' || action === 'crash') Object.assign(plugin, { aiTaskLifecycleGeneration: 2 })
     if (action !== 'crash') await view.onClose()
     phase({ kind: 'idle' })
-    receipts[0]()
     const again = await mount()
     expect(again.input().value).toBe('still composing')
     expect(again.root.querySelector('[role=log]')?.textContent).toContain('partial reply')
@@ -1707,4 +1708,258 @@ test('the last reply is read directly from the session file after restarting, wi
   expect(again.root.querySelector('[role=log]')?.textContent).toBe('from history')
   expect(open).toHaveBeenCalledTimes(1)
   await again.view.onClose()
+})
+
+async function throughManager(host: 'claude' | 'codex') {
+  const { view, mount, plugin, app } = await center(host)
+  await view.onClose()
+  const device = new Device()
+  device.mode = 'chat'
+  device.app = plugin.app
+  Object.assign(app, device.storage())
+  Object.assign(app.vault.adapter, { getBasePath: () => '/vault' })
+  device.more = () => ({ chatThreads: new ChatThreadStore(device.storage()) })
+  async function launch() {
+    const win = device.openWindow()
+    win.deps.chat!.createConversation = options => fakeConversation({
+      ...options,
+      history: [
+        { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'start' } },
+        { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'response' } },
+      ],
+      setUp(client) {
+        Object.defineProperty(client, 'currentSessionId', { get: () => client.sessions.length ? 'session-1' : null })
+        win.agents.push(client)
+      },
+    }).chat
+    plugin.aiTaskManager = win.manager
+    return { ...await mount(), manager: win.manager, agents: win.agents }
+  }
+  return { device, launch, mount }
+}
+
+test.each(['claude', 'codex'] as const)('%s project screen delivers through the manager, then reopens after reload', async host => {
+  const { launch } = await throughManager(host)
+  const first = await launch()
+  first.write('start')
+  await flush()
+  expect(first.agents).toHaveLength(0)
+  first.click('Send')
+  await flush()
+  expect(first.agents).toHaveLength(1)
+  expect(first.agents[0].lastPrompt).toBe('start')
+  first.agents[0].say('response')
+  first.agents[0].finish()
+  await flush()
+  expect(first.root.querySelector('[role=alert]')?.textContent).toBe('')
+  expect(first.root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
+  const id = first.manager.getChatThreads()?.list()[0].id
+  expect(id).toMatch(/^ai-run-/)
+  await first.view.onClose()
+  first.manager.prepareForRendererReload()
+  const next = await launch()
+  expect(next.agents).toHaveLength(0)
+  expect(next.root.querySelector('[role=log]')?.textContent).toContain('response')
+  next.submit('continue')
+  await flush()
+  expect(next.agents).toHaveLength(1)
+  expect(next.agents[0].sessions).toEqual(['session-1'])
+  expect(next.agents[0].lastPrompt).toBe('continue')
+  expect(next.manager.getChatThreads()?.list().map(t => t.id)).toEqual([id])
+  next.agents[0].finish()
+  await flush()
+  expect(next.root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
+  await next.view.onClose()
+  next.manager.dispose()
+})
+
+test.each(['stop', 'close', 'disable', 'reload'] as const)('real manager and project screen keep one local copy after %s', async how => {
+  const { device, launch } = await throughManager('codex')
+  const first = await launch()
+  first.submit('still unconfirmed')
+  await flush()
+  first.agents[0].say('part of an answer')
+  first.write('text in progress')
+  if (how === 'stop') first.click('Stop')
+  if (how === 'close') await first.view.onClose()
+  if (how === 'disable') first.manager.dispose()
+  if (how === 'reload') first.manager.prepareForRendererReload()
+  first.agents[0].finish()
+  await flush()
+  if (how === 'stop' || how === 'close') first.manager.dispose()
+  if (how !== 'close') await first.view.onClose()
+  expect(first.agents[0].prompts).toHaveLength(1)
+  for (const text of ['still unconfirmed', 'text in progress']) {
+    expect([...device.stored].filter(([, value]) => JSON.stringify(value)?.includes(text)).map(([key]) => key))
+      .toEqual([how === 'close' && text === 'still unconfirmed'
+        ? 'taskchute-plus.ai-run-session-state.v1' : 'taskchute-plus.conversations.v1'])
+  }
+  const next = await launch()
+  expect(next.input().value).toBe('text in progress')
+  expect(next.root.querySelector('[role=log]')?.textContent).toContain('part of an answer')
+  const waiting = next.root.querySelector('.ai-chat__end .ai-chat__item')
+  if (how === 'close') {
+    expect(waiting).toBeNull()
+    expect(next.root.querySelector('[role=log]')?.textContent).toContain('still unconfirmed')
+  } else expect(waiting?.textContent).toContain('still unconfirmed')
+  expect(next.agents).toHaveLength(0)
+  await next.view.onClose()
+  next.manager.dispose()
+})
+
+test.each(['close', 'takeover', 'editing'] as const)('a verified receipt after %s updates the current window without disturbing its editor', async scenario => {
+  const { launch, mount } = await throughManager('claude')
+  const first = await launch()
+  first.submit('sent once')
+  await flush()
+  first.submit('still waiting')
+  first.write('a draft')
+  if (scenario === 'close') await first.view.onClose()
+  const other = await mount()
+  if (scenario !== 'close') other.click('Take over here')
+  expect(other.input().readOnly).toBe(false)
+  if (scenario === 'editing') other.write('edited in second window')
+  const input = other.input()
+  const text = input.value
+  input.focus()
+  input.setSelectionRange(1, 4, 'backward')
+  first.agents[0].say('got it')
+  first.agents[0].finish()
+  await flush()
+  const waiting = () => Array.from(other.root.querySelectorAll('.ai-chat__end .ai-chat__user-text'), el => el.textContent)
+  expect(waiting()).toEqual(['still waiting'])
+  expect(document.activeElement).toBe(input)
+  expect([input.value, input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([text, 1, 4, 'backward'])
+  expect(other.input().readOnly).toBe(false)
+  if (scenario !== 'close') expect(first.input().readOnly).toBe(true)
+  other.write(text + '!')
+  expect(other.input().readOnly).toBe(false)
+  await other.view.onClose()
+  if (scenario !== 'close') await first.view.onClose()
+  const again = await mount()
+  expect(again.input().value).toBe(text + '!')
+  expect(again.root.querySelectorAll('.ai-chat__end .ai-chat__item')).toHaveLength(1)
+  expect(again.root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('still waiting')
+  expect(first.agents).toHaveLength(1)
+  expect(first.agents[0].prompts).toHaveLength(1)
+  await again.view.onClose()
+  first.manager.dispose()
+})
+
+test.each(['run', 'session', 'host', 'role', 'file'] as const)('a receipt for a different %s cannot remove the original row', async change => {
+  const { view, submit, chat, manager, receipts, threads, mount, app } = await center('codex')
+  submit('protect this')
+  await view.onClose()
+  if (change === 'run') manager.getConversation = () => ({ ...chat })
+  if (change === 'session') chat.sessionId = threads[0].sessionId = 'different'
+  if (change === 'host') threads[0].host = 'claude'
+  if (change === 'role') threads[0].role = 'asked'
+  if (change === 'file') await app.vault.create(alpha, 'other file')
+  receipts[0]()
+  const again = await mount()
+  expect(again.root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('protect this')
+  expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+  await again.view.onClose()
+})
+
+test('a receipt for a discarded row cannot clear the waiting row', async () => {
+  const { view, submit, chat, receipts, click, mount } = await center('codex')
+  jest.spyOn(confirmations, 'showConfirmModal').mockResolvedValue(true)
+  submit('discarded')
+  submit('waiting')
+  click('Discard')
+  await flushAsync()
+  await view.onClose()
+  receipts[0]()
+  const again = await mount()
+  expect(again.root.querySelectorAll('.ai-chat__end .ai-chat__item')).toHaveLength(1)
+  expect(again.root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('waiting')
+  expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+  await again.view.onClose()
+})
+
+test('a receipt follows a renamed project only while the original note is still present', async () => {
+  const { view, submit, chat, receipts, threads, renameFileInVault, mount } = await center('claude')
+  submit('first')
+  await view.onClose()
+  renameFileInVault(alpha, zeta)
+  threads[0].project = zeta
+  receipts[0]()
+  const again = await mount()
+  expect(again.root.querySelector('[role=log]')?.textContent).toContain('first')
+  expect(again.root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
+  expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+  await again.view.onClose()
+})
+
+test('a receipt does not overwrite an edit that could not be saved', async () => {
+  const { app, submit, write, receipts, input, root, view, mount, chat } = await center('claude')
+  submit('verified')
+  write('last saved')
+  app.saveLocalStorage.mockImplementationOnce(() => { throw new Error('full') })
+  write('copy this first')
+  input().setSelectionRange(1, 5)
+  receipts[0]()
+  expect(input().value).toBe('copy this first')
+  expect([input().selectionStart, input().selectionEnd]).toEqual([1, 5])
+  expect(root.querySelector('[role=alert]')?.textContent).toContain('Not saved')
+  expect(root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
+  await view.onClose()
+  const again = await mount()
+  expect(again.input().value).toBe('last saved')
+  expect(again.root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
+  expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+  await again.view.onClose()
+})
+
+test.each(['read', 'write'] as const)('a failed receipt %s keeps the row on screen and never sends again', async failure => {
+  const { app, submit, write, receipts, root, view, chat } = await center('claude')
+  submit('not yet recorded')
+  write('keep this')
+  if (failure === 'read') app.loadLocalStorage.mockImplementationOnce(() => { throw new Error('offline') })
+  else app.saveLocalStorage.mockImplementationOnce(() => { throw new Error('disk full') })
+  receipts[0]()
+  expect(root.querySelector('[role=alert]')?.textContent).toContain('Not saved')
+  expect(root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('not yet recorded')
+  expect(root.querySelector('textarea')?.value).toBe('keep this')
+  expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+  await view.onClose()
+})
+
+test('a failed receipt write retries the proof on reopen without another delivery', async () => {
+  const { app, submit, write, receipts, root, phase, view, chat, mount } = await center('codex')
+  submit('first')
+  receipts[0]()
+  phase({ kind: 'idle' })
+  submit('second')
+  write('keep this text')
+  app.saveLocalStorage.mockImplementationOnce(() => { throw new Error('full') })
+  receipts[1]()
+  expect(app.saveLocalStorage.mock.calls.at(-1)?.[0]).toBe('taskchute-plus.conversations.v1')
+  expect(root.querySelector('[role=alert]')?.textContent).toContain('Not saved')
+  expect(root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('second')
+  phase({ kind: 'idle' })
+  await view.onClose()
+  const again = await mount()
+  expect(again.root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
+  expect(again.input().value).toBe('keep this text')
+  expect(chat.sendCoordinator.mock.calls.map(([draft]) => draft.text)).toEqual(['first', 'second'])
+  await again.view.onClose()
+})
+
+test('clearing the last row after takeover keeps the old window read-only', async () => {
+  const { submit, chat, receipts, phase, input, view, mount } = await center('codex')
+  submit('the only row')
+  const second = await mount()
+  second.click('Take over here')
+  receipts[0]()
+  phase({ kind: 'idle' })
+  expect(second.root.querySelector('.ai-chat__end .ai-chat__item')).toBeNull()
+  expect(second.input().readOnly).toBe(false)
+  expect(input().readOnly).toBe(true)
+  submit('from the old window')
+  second.submit('from the owner')
+  expect(chat.sendCoordinator.mock.calls.map(([draft]) => draft.text)).toEqual(['the only row', 'from the owner'])
+  await view.onClose()
+  await second.view.onClose()
 })
