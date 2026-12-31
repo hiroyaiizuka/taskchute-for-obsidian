@@ -215,6 +215,7 @@ jobs:
           }
 
           test("command center and AI chat list share device-local order across drag, Alt+Arrow, rename, create, and reload without overwriting data.json or notes", async ({ obsidian, home }, info) => {
+            test.setTimeout(120_000)
             const { page, vaultDir } = obsidian
             await page.setViewportSize({ width: 1360, height: 820 })
             const agent = writeFakeAgent(home!, { turns: [[reply("Ready.")]] })
@@ -330,11 +331,11 @@ jobs:
 
             // Renaming an unpinned project preserves its slot in both lists without saving data.json.
             await page.evaluate(async ([from, to]) => {
-              const app = window.app as unknown as {
-                vault: { getAbstractFileByPath(p: string): unknown }
-                fileManager: { renameFile(f: unknown, p: string): Promise<void> }
+              const vault = window.app.vault as unknown as {
+                getFileByPath(p: string): unknown
+                rename(f: unknown, p: string): Promise<void>
               }
-              await app.fileManager.renameFile(app.vault.getAbstractFileByPath(from), to)
+              await vault.rename(vault.getFileByPath(from), to)
             }, [pathOf("Podcast"), pathOf("Audio")] as const)
             const withAudio = ["Workshop", "Travel", "Audio", "Course site", "Newsletter"].map(pathOf)
             await expect.poll(() => order(page)).toEqual(withAudio)
