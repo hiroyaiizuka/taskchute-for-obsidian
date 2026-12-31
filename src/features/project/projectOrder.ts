@@ -150,6 +150,7 @@ class ProjectOrder {
       extraFresh.push(path)
     }
     if (extraFresh.length > 0) {
+      extraFresh.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
       this.paths = [...this.paths, ...extraFresh]
     }
     for (const path of this.replaced) pins.delete(path)
@@ -222,7 +223,7 @@ class ProjectOrder {
   }
 
   movable(path: string): boolean {
-    return !this.held.has(path) && this.paths.includes(path) && !!this.app.vault.getFileByPath(path)
+    return !this.startupPending && !this.held.has(path) && this.paths.includes(path) && !!this.app.vault.getFileByPath(path)
   }
 
   pinnable(path: string, file: TFile): boolean {

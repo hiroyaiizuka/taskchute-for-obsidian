@@ -1,4 +1,5 @@
 import { type Component, TFile, normalizePath, type App } from 'obsidian'
+import type { PathService } from '@/services/PathService'
 import type { PathManagerLike, TaskChutePluginLike } from '@/types'
 import { isFileInFolder, listFilesInFolder } from '@/utils/vaultFiles'
 import { isProjectInstructionsFrontmatter } from './instructions/ProjectInstructionsConfig'
@@ -10,39 +11,66 @@ export function watchPinnedProjects(
   plugin: TaskChutePluginLike & Pick<Component, 'register' | 'registerEvent'>,
 ): void {
   const { vault, metadataCache } = plugin.app
+  const paths: Partial<PathService> = plugin.pathManager
   const order = projectOrder(plugin.app)
   const rememberPins = (): void => {
     order.rememberStored(normalizePinnedProjects(plugin.settings.pinnedProjects))
   }
   let ready = false
   let active = true
+  let layoutReady = false
+  let metadataResolved = false
   let checkStartup: (() => void) | null = null
+  let stopStartup: (() => void) | null = null
   order.setStartupPending(true)
   rememberPins()
-  plugin.register(() => {
-    active = false
-    checkStartup = null
-    order.setStartupPending(false)
-  })
+  const hasProjectFolder = (): boolean => Boolean(plugin.pathManager.getProjectFolderPath())
   const allProjectFilesReady = (): boolean => {
     if ((metadataCache as { resolved?: boolean }).resolved === false) return false
     const folder = plugin.pathManager.getProjectFolderPath()
-    if (!folder) return true
+    if (!folder) return false
     return listFilesInFolder(plugin.app, folder, { markdownOnly: true }).every((file) =>
       isProjectMetadataReady(plugin.app, file),
     )
   }
+  const finish = (fromAsync: boolean): void => {
+    if (!active || ready) return
+    order.setStartupPending(false)
+    order.arrange(listOpenProjects(plugin.app, plugin.pathManager), new Set(), [])
+    rememberPins()
+    ready = true
+    if (fromAsync) notifyProjectOrderChanged(plugin.app)
+  }
+  const onProjectFolderChanged = (kind: string): void => {
+    if (!active || !layoutReady || kind !== 'project' || !hasProjectFolder()) return
+    if (!ready) {
+      if (metadataResolved || allProjectFilesReady()) {
+        stopStartup?.()
+        finish(true)
+      } else {
+        rememberPins()
+        notifyProjectOrderChanged(plugin.app)
+      }
+      return
+    }
+    order.arrange(listOpenProjects(plugin.app, plugin.pathManager), new Set(), [])
+    rememberPins()
+    notifyProjectOrderChanged(plugin.app)
+  }
+  const unwatchVerified = paths.onFolderVerified?.(onProjectFolderChanged)
+  const unwatchChosen = paths.onFolderChosen?.(onProjectFolderChanged)
+  plugin.register(() => {
+    active = false
+    checkStartup = null
+    stopStartup = null
+    unwatchVerified?.()
+    unwatchChosen?.()
+    order.setStartupPending(false)
+  })
   plugin.app.workspace.onLayoutReady(() => {
     if (!active) return
+    layoutReady = true
     rememberPins()
-    const finish = (fromAsync: boolean): void => {
-      if (!active || ready) return
-      order.setStartupPending(false)
-      order.arrange(listOpenProjects(plugin.app, plugin.pathManager), new Set(), [])
-      rememberPins()
-      ready = true
-      if (fromAsync) notifyProjectOrderChanged(plugin.app)
-    }
     if (allProjectFilesReady()) {
       finish(false)
       return
@@ -50,11 +78,13 @@ export function watchPinnedProjects(
     let stopped = false
     const onResolved = (): void => {
       if (!active || ready || (metadataCache as { resolved?: boolean }).resolved === false) return
+      metadataResolved = true
+      if (!hasProjectFolder()) return
       stop()
       finish(true)
     }
     const check = (): void => {
-      if (!active || ready || !allProjectFilesReady()) return
+      if (!active || ready || !hasProjectFolder() || (!metadataResolved && !allProjectFilesReady())) return
       stop()
       finish(true)
     }
@@ -64,10 +94,12 @@ export function watchPinnedProjects(
       if (stopped) return
       stopped = true
       checkStartup = null
+      stopStartup = null
       metadataCache.offref(resolvedRef)
       metadataCache.offref(changedRef)
     }
     checkStartup = check
+    stopStartup = stop
     plugin.register(stop)
   })
   const inProjectFolder = (file: TFile): boolean =>

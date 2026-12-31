@@ -4,6 +4,7 @@ import { FoldedProjects } from '@/features/ai-task/ui/chat/foldedProjects'
 import { BotView } from '@/features/bot/ui/BotView'
 import { projectMenuActions } from '@/features/project/projectMenuActions'
 import { watchPinnedProjects } from '@/features/project/openProjects'
+import { PathService } from '@/services/PathService'
 import type { TaskChutePluginLike } from '@/types'
 
 jest.mock('obsidian', () => ({
@@ -947,4 +948,335 @@ test('ignores external dataTransfer drops after a detached drag source misses it
   target.dispatchEvent(staleOver)
   expect(staleOver.defaultPrevented).toBe(false)
   await ui.close()
+})
+
+test('conflicting TaskChute/Project and TaskChute/Projects keep saved order untouched while undecided and redraw sorted upon folder choice', async () => {
+  function conflictVault(savedOrder?: string[], withSingularConflict = true, initialPins: string[] = []) {
+    const mkFolder = (p: string, parent?: TFolder): TFolder =>
+      Object.assign(Object.create(TFolder.prototype) as TFolder, { path: p, parent, children: [] as (TFolder | TFile)[] })
+    const group = mkFolder('TaskChute')
+    const singular = mkFolder('TaskChute/Project', group)
+    const plural = mkFolder('TaskChute/Projects', group)
+    group.children.push(...(withSingularConflict ? [singular, plural] : [plural]))
+    const files = new Map<string, TFile>()
+    const created = new Set<(file: TFile) => void>()
+
+    const makeFile = (dir: TFolder, name: string) => {
+      const full = `${dir.path}/${name}.md`
+      const file = Object.assign(Object.create(TFile.prototype) as TFile, {
+        basename: name,
+        name: `${name}.md`,
+        path: full,
+        extension: 'md',
+        parent: dir,
+        stat: { ctime: 1, mtime: 1, size: 10 },
+      })
+      dir.children.push(file)
+      files.set(full, file)
+      for (const cb of created) cb(file)
+      return file
+    }
+
+    const legacy = withSingularConflict ? makeFile(singular, 'Legacy') : null
+    const alpha = makeFile(plural, 'Alpha')
+    const beta = makeFile(plural, 'Beta')
+    const zeta = makeFile(plural, 'Zeta')
+
+    const local = new Map<string, string>()
+    if (savedOrder) local.set(orderKey, JSON.stringify(savedOrder))
+    const localWrites: string[] = []
+    let layoutReady = false
+    const layoutCbs: (() => void)[] = []
+
+    const app = {
+      loadLocalStorage: (k: string) => JSON.parse(local.get(k) ?? 'null') as unknown,
+      saveLocalStorage(k: string, value: unknown) {
+        localWrites.push(k)
+        local.set(k, JSON.stringify(value))
+      },
+      vault: {
+        getFileByPath: (p: string) => files.get(p) ?? null,
+        getAbstractFileByPath: (p: string) => {
+          if (p === group.path) return group
+          if (withSingularConflict && p === singular.path) return singular
+          if (p === plural.path) return plural
+          return files.get(p) ?? null
+        },
+        adapter: {
+          list: async (p: string) => ({
+            files:
+              withSingularConflict && legacy && p === singular.path
+                ? [legacy.path]
+                : p === plural.path
+                  ? [alpha.path, beta.path, zeta.path]
+                  : [],
+            folders: [],
+          }),
+        },
+        on(kind: string, cb: (file: TFile) => void) {
+          if (kind === 'create') {
+            created.add(cb)
+            return { off: () => created.delete(cb) }
+          }
+          return { off: () => undefined }
+        },
+      },
+      metadataCache: {
+        resolved: true,
+        getFileCache: () => ({ frontmatter: { status: 'todo' } }),
+        on: () => ({ off: () => undefined }),
+        offref: () => undefined,
+      },
+      workspace: {
+        get layoutReady() {
+          return layoutReady
+        },
+        onLayoutReady: (fn: () => void) => (layoutReady ? fn() : layoutCbs.push(fn)),
+        requestSaveLayout: jest.fn(),
+        getLeavesOfType: () => [],
+      },
+    }
+
+    const settings: { pinnedProjects: string[]; folderNames?: Record<string, string> } = {
+      pinnedProjects: [...initialPins],
+    }
+    const saveSettings = jest.fn(async () => undefined)
+    const cleanups: (() => void)[] = []
+    const plugin = Object.assign(new Component(), {
+      app,
+      settings,
+      saveSettings,
+      licenseManager: { isActive: () => false },
+      register(cb: () => void) {
+        cleanups.push(cb)
+      },
+      unload() {
+        while (cleanups.length > 0) cleanups.pop()?.()
+      },
+    }) as unknown as TaskChutePluginLike & Component
+    const pathManager = new PathService(plugin as never)
+    let activeVerified = 0
+    let activeChosen = 0
+    const origOnVerified = pathManager.onFolderVerified.bind(pathManager)
+    const origOnChosen = pathManager.onFolderChosen.bind(pathManager)
+    jest.spyOn(pathManager, 'onFolderVerified').mockImplementation((listener) => {
+      activeVerified += 1
+      const off = origOnVerified(listener)
+      return () => {
+        activeVerified -= 1
+        off()
+      }
+    })
+    jest.spyOn(pathManager, 'onFolderChosen').mockImplementation((listener) => {
+      activeChosen += 1
+      const off = origOnChosen(listener)
+      return () => {
+        activeChosen -= 1
+        off()
+      }
+    })
+    plugin.pathManager = pathManager
+
+    watchPinnedProjects(plugin)
+    layoutReady = true
+    layoutCbs.forEach((fn) => fn())
+
+    const service = {
+      store: { loaded: true, bots: [], waiting: () => 0, onChange: () => () => undefined },
+      chats: { canOpen: false },
+    }
+    const view = new BotView({ app } as never, plugin, service as never, jest.fn())
+    document.body.append(view.containerEl)
+
+    const chatEntries: ActiveChat[] = [
+      ...(legacy
+        ? [{ project: legacy.path, runId: '1', startedAt: 10, title: 'Legacy', state: 'idle' as const, host: 'codex' as const, snippet: '', onScreen: true }]
+        : []),
+      { project: zeta.path, runId: '2', startedAt: 30, title: 'Zeta', state: 'idle', host: 'codex', snippet: '', onScreen: true },
+      { project: alpha.path, runId: '3', startedAt: 20, title: 'Alpha', state: 'idle', host: 'codex', snippet: '', onScreen: true },
+    ]
+    const list = new ChatList(document.body.createDiv(), {
+      active: () => chatEntries,
+      projectMenu: projectMenuActions(plugin),
+      folded: new FoldedProjects(plugin.app),
+      projectName: String,
+      goalName: String,
+      history: () => undefined,
+      known: () => new Map(),
+      elsewhere: () => [],
+      selected: () => ({}),
+      screenName: () => undefined,
+      openActive: jest.fn(),
+      openPast: jest.fn(),
+      openElsewhere: jest.fn(),
+      close: jest.fn(),
+      create: jest.fn(),
+      createIn: jest.fn(),
+      createForGoal: jest.fn(),
+      chooseProject: jest.fn(),
+    })
+
+    const centerPaths = () => Array.from(view.contentEl.querySelectorAll<HTMLElement>('[data-project]'), (el) => el.dataset.project!)
+    const rightPaths = () => Array.from(list.el.querySelectorAll<HTMLElement>('[data-note]:not(.is-hidden)'), (el) => el.dataset.note!)
+    const close = async () => {
+      list.destroy()
+      list.el.remove()
+      await view.onClose()
+      view.unload()
+      view.containerEl.remove()
+      plugin.unload()
+      pathManager.dispose()
+    }
+
+    return {
+      app,
+      plugin,
+      settings,
+      saveSettings,
+      pathManager,
+      view,
+      list,
+      plural,
+      makeFile,
+      chatEntries,
+      local,
+      localWrites,
+      centerPaths,
+      rightPaths,
+      listenerCounts: () => ({ verified: activeVerified, chosen: activeChosen }),
+      close,
+    }
+  }
+
+  const v1 = conflictVault()
+  await v1.view.onOpen()
+  v1.list.render()
+  await v1.pathManager.verifyGroupFolderPath('project')
+
+  expect(v1.pathManager.getProjectFolderPath()).toBeNull()
+  expect(v1.centerPaths()).toEqual([])
+  expect(v1.localWrites).toEqual([])
+
+  const zetaHead = v1.list.el.querySelector<HTMLElement>('[data-note="TaskChute/Projects/Zeta.md"] .ai-chat__group-head')!
+  zetaHead.focus()
+  zetaHead.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true }))
+  expect(v1.localWrites).toEqual([])
+  expect(v1.local.has(orderKey)).toBe(false)
+
+  await v1.pathManager.chooseFolderName('project', 'Projects')
+  expect(v1.pathManager.getProjectFolderPath()).toBe('TaskChute/Projects')
+  expect(v1.localWrites).toEqual([])
+  expect(v1.centerPaths()).toEqual([
+    'TaskChute/Projects/Alpha.md',
+    'TaskChute/Projects/Beta.md',
+    'TaskChute/Projects/Zeta.md',
+  ])
+  expect(v1.rightPaths().filter((p) => p.startsWith('TaskChute/Projects/'))).toEqual([
+    'TaskChute/Projects/Alpha.md',
+    'TaskChute/Projects/Zeta.md',
+  ])
+  expect(v1.list.el.querySelector('[data-note="TaskChute/Projects/Alpha.md"] [aria-haspopup="menu"]')).not.toBeNull()
+  expect(v1.list.el.querySelector('[data-note="TaskChute/Project/Legacy.md"] [aria-haspopup="menu"]')).toBeNull()
+
+  const betaBtn = v1.view.contentEl.querySelector<HTMLElement>('[data-project="TaskChute/Projects/Beta.md"] .bot-view__open')!
+  betaBtn.focus()
+  betaBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true }))
+  expect(v1.localWrites).toEqual([orderKey])
+  expect(JSON.parse(v1.local.get(orderKey)!)).toEqual([
+    'TaskChute/Projects/Beta.md',
+    'TaskChute/Projects/Alpha.md',
+    'TaskChute/Projects/Zeta.md',
+  ])
+  await v1.close()
+
+  const initialSaved = ['TaskChute/Project/Legacy.md', 'TaskChute/Projects/Zeta.md', 'TaskChute/Projects/Alpha.md']
+  const initialPins = ['TaskChute/Project/Legacy.md', 'TaskChute/Projects/Alpha.md']
+  const v2 = conflictVault(initialSaved, true, initialPins)
+  expect(v2.listenerCounts()).toEqual({ verified: 1, chosen: 1 })
+  await v2.view.onOpen()
+  v2.list.render()
+  await v2.pathManager.verifyGroupFolderPath('project')
+
+  const alphaHead = v2.list.el.querySelector<HTMLElement>('[data-note="TaskChute/Projects/Alpha.md"] .ai-chat__group-head')!
+  alphaHead.focus()
+  alphaHead.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true }))
+  expect(v2.localWrites).toEqual([])
+  expect(JSON.parse(v2.local.get(orderKey)!)).toEqual(initialSaved)
+  expect(v2.settings.pinnedProjects).toEqual(initialPins)
+
+  await v2.pathManager.chooseFolderName('project', 'Projects')
+  expect(v2.localWrites).toEqual([])
+  expect(v2.settings.pinnedProjects).toEqual(initialPins)
+  expect(v2.centerPaths()).toEqual([
+    'TaskChute/Projects/Alpha.md',
+    'TaskChute/Projects/Zeta.md',
+    'TaskChute/Projects/Beta.md',
+  ])
+  expect(v2.rightPaths()).toEqual([
+    'TaskChute/Projects/Alpha.md',
+    'TaskChute/Projects/Zeta.md',
+    'TaskChute/Project/Legacy.md',
+  ])
+
+  const v2Beta = v2.view.contentEl.querySelector<HTMLElement>('[data-project="TaskChute/Projects/Beta.md"] .bot-view__open')!
+  v2Beta.focus()
+  v2Beta.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true }))
+  expect(JSON.parse(v2.local.get(orderKey)!)).toEqual([
+    'TaskChute/Project/Legacy.md',
+    'TaskChute/Projects/Beta.md',
+    'TaskChute/Projects/Alpha.md',
+    'TaskChute/Projects/Zeta.md',
+  ])
+
+  document.querySelectorAll('.menu').forEach((el) => el.remove())
+  v2.view.contentEl.querySelector<HTMLElement>('[data-project="TaskChute/Projects/Beta.md"] .bot-view__more')!.click()
+  document.querySelector<HTMLElement>('.menu-item[data-icon="pin"]')!.click()
+  await Promise.resolve()
+  expect(v2.settings.pinnedProjects).toEqual([
+    'TaskChute/Project/Legacy.md',
+    'TaskChute/Projects/Alpha.md',
+    'TaskChute/Projects/Beta.md',
+  ])
+
+  v2.makeFile(v2.plural, 'Fresh')
+  expect(v2.centerPaths()).toEqual([
+    'TaskChute/Projects/Beta.md',
+    'TaskChute/Projects/Alpha.md',
+    'TaskChute/Projects/Fresh.md',
+    'TaskChute/Projects/Zeta.md',
+  ])
+  expect(JSON.parse(v2.local.get(orderKey)!)).toContain('TaskChute/Project/Legacy.md')
+  await v2.close()
+  expect(v2.listenerCounts()).toEqual({ verified: 0, chosen: 0 })
+
+  const v3 = conflictVault(
+    ['TaskChute/Projects/Beta.md', 'TaskChute/Projects/Alpha.md'],
+    false,
+    ['TaskChute/Projects/Alpha.md'],
+  )
+  expect(v3.listenerCounts()).toEqual({ verified: 1, chosen: 1 })
+  await v3.view.onOpen()
+  v3.list.render()
+  expect(v3.pathManager.getProjectFolderPath()).toBeNull()
+  expect(v3.centerPaths()).toEqual([])
+
+  await v3.pathManager.verifyGroupFolderPath('project')
+  expect(v3.pathManager.getProjectFolderPath()).toBe('TaskChute/Projects')
+  expect(v3.localWrites).toEqual([])
+  expect(v3.centerPaths()).toEqual([
+    'TaskChute/Projects/Alpha.md',
+    'TaskChute/Projects/Beta.md',
+    'TaskChute/Projects/Zeta.md',
+  ])
+
+  v3.makeFile(v3.plural, 'Fresh')
+  expect(v3.localWrites).toEqual([orderKey])
+  expect(v3.centerPaths()).toEqual([
+    'TaskChute/Projects/Alpha.md',
+    'TaskChute/Projects/Fresh.md',
+    'TaskChute/Projects/Beta.md',
+    'TaskChute/Projects/Zeta.md',
+  ])
+  await v3.close()
+  expect(v3.listenerCounts()).toEqual({ verified: 0, chosen: 0 })
 })

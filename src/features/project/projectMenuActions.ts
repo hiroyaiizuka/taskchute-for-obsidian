@@ -1,4 +1,4 @@
-import { Menu, Notice, type App, type TFile } from 'obsidian'
+import { Menu, Notice, normalizePath, type App, type TFile } from 'obsidian'
 import { isAiTaskLicensed } from '@/features/ai-task/availability'
 import type { BotView } from '@/features/bot/ui/BotView'
 import { t } from '@/i18n'
@@ -15,9 +15,26 @@ export function onProjectPinsChanged(app: App, redraw: () => void): () => void {
   return onProjectOrderChanged(app, redraw)
 }
 
+function isPathInProjectFolder(path: string, folder: string | null): boolean {
+  if (!folder) return false
+  const cleanFolder = normalizePath(folder).replace(/\/+$/u, '')
+  if (!cleanFolder) return false
+  if (cleanFolder === '/') return true
+  return normalizePath(path).startsWith(`${cleanFolder}/`)
+}
+
+function isLiveProjectFile(plugin: TaskChutePluginLike, path: string): boolean {
+  const file = plugin.app.vault.getFileByPath(path)
+  return !!file && isFileInFolder(file, plugin.pathManager.getProjectFolderPath(), { markdownOnly: true })
+}
+
 export function orderedProjects(plugin: TaskChutePluginLike, extra: readonly string[] = []) {
+  const folder = plugin.pathManager.getProjectFolderPath()
+  const inFolder = folder ? extra.filter((path) => isLiveProjectFile(plugin, path)) : []
   return projectOrder(plugin.app).arrange(
-    listOpenProjects(plugin.app, plugin.pathManager), new Set(normalizePinnedProjects(plugin.settings.pinnedProjects)), extra,
+    listOpenProjects(plugin.app, plugin.pathManager),
+    new Set(normalizePinnedProjects(plugin.settings.pinnedProjects)),
+    inFolder,
   )
 }
 
@@ -41,6 +58,7 @@ export function bindProjectMove(
     list.isConnected &&
     plugin.aiTaskLifecycleActive !== false &&
     plugin.app.vault.getFileByPath(path) === file &&
+    isLiveProjectFile(plugin, path) &&
     order.movable(path) &&
     rows().some((el) => el.dataset.orderPath === path)
   const active = () => list.contains(handle) && canDrag()
@@ -49,7 +67,9 @@ export function bindProjectMove(
   function move(sourcePath: string, step?: number): void {
     if (!active()) return
     const { pins } = orderedProjects(plugin)
-    const paths = rows().map((el) => el.dataset.orderPath!).filter((p) => order.movable(p) && pins.has(p) === pins.has(path))
+    const paths = rows()
+      .map((el) => el.dataset.orderPath!)
+      .filter((p) => isLiveProjectFile(plugin, p) && order.movable(p) && pins.has(p) === pins.has(path))
     const from = paths.indexOf(sourcePath)
     const to = step === undefined ? paths.indexOf(path) : from + step
     if (!order.move(paths, from, to)) return
@@ -180,7 +200,17 @@ async function showInCenter(app: App, doc: Document, path: string, options: Proj
 export function projectMenuActions(plugin: TaskChutePluginLike) {
   const { app } = plugin
   return {
-    order: (paths: string[]) => orderedProjects(plugin, paths).compare,
+    order: (paths: string[]) => {
+      const folder = plugin.pathManager.getProjectFolderPath()
+      if (!folder) return () => 0
+      const compare = orderedProjects(plugin, paths).compare
+      return (a: string, b: string) => {
+        const aIn = isPathInProjectFolder(a, folder)
+        const bIn = isPathInProjectFolder(b, folder)
+        if (aIn !== bIn) return aIn ? -1 : 1
+        return aIn ? compare(a, b) : 0
+      }
+    },
     bindMove: (list: HTMLElement, row: HTMLElement, handle: HTMLElement, path: string, enabled: () => boolean) =>
       bindProjectMove(plugin, list, row, handle, path, enabled),
     watch(redraw: () => void, updateHeading: (path: string) => void) {
