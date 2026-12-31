@@ -88,6 +88,16 @@ test('a second first send waits for the first receipt across reopen and takeover
   })
 })
 
+test('a handoff cannot be kept across an asynchronous wait or used to release a different row', async () => {
+  const { first, both, rowId, secondId, chatId } = twoRows()
+  const pending = prepared(first.prepare(both, rowId))
+  await Promise.resolve()
+  expect(pending.take().status).toBe('stale')
+  const restored = view(first.open(chatId))
+  expect(first.prepare(restored, secondId).status).toBe('awaitingReceipt')
+  expect(first.prepare(restored, rowId).status).toBe('warnDuplicate')
+})
+
 test('after history advances the owner can review and accept the new history for the waiting row', () => {
   const { first, both, rowId, secondId, target, open, chatId, receipt } = twoRows()
   const pending = prepared(first.prepare(both, rowId))
@@ -126,6 +136,138 @@ test('an old host reservation blocks reuse until its owner confirms discarding t
   const fresh = view(next.reserve('project-1', draft('different')))
   expect(fresh.target.chatId).not.toBe(old.target.chatId)
   expect(fresh.draft?.text).toBe('different')
+})
+
+function changedHistory() {
+  const fixture = device()
+  const { first, target } = fixture
+  Object.assign(target, { sessionId: 's1', history: 'h1' })
+  const start = view(first.reserve('project-1', draft('picture', true), 'chat'))
+  const queued = view(first.enqueue(start))
+  const id = queued.rows[0].id
+  const pending = prepared(first.prepare(queued, id, true))
+  expect(pending.take().status).toBe('send')
+  const written = view(first.edit(pending.view, draft('keep')))
+  target.history = 'h2'
+  const changed = view(first.open('chat'), 'targetChanged')
+  expect(changed).toEqual(written)
+  return { ...fixture, changed, id }
+}
+
+test('accepting newer history preserves image requirements, duplicate warning and draft', () => {
+  const { first, changed, id } = changedHistory()
+  expect(first.reviewHistory(changed, () => false).status).toBe('stale')
+  const review = first.reviewHistory(changed, () => true)
+  if (review.status !== 'confirmHistory') throw new Error(review.status)
+  expect(first.prepare(changed, id, true).status).toBe('stale')
+  const aligned = view(review.confirm())
+  expect(review.confirm().status).toBe('stale')
+  expect(aligned.draft).toEqual(draft('keep'))
+  expect(aligned.rows).toEqual(changed.rows)
+  expect(first.prepare(aligned, id).status).toBe('needsImage')
+  const retry = warning(first.prepare(aligned, id, true))
+  const next = view(first.edit(aligned, draft('another')))
+  expect(retry.confirm().status).toBe('stale')
+  const fresh = warning(first.prepare(next, id, true))
+  expect(prepared(fresh.confirm()).take()).toMatchObject({
+    status: 'send', row: { id, text: 'picture', attempt: 2 }, target: { history: 'h2' },
+  })
+})
+
+test.each(['history', 'host', 'sessionId', 'role', 'subjectId', 'path', 'deleted', 'proof'])(
+  'a change to %s during history confirmation invalidates consent', field => {
+    const { first, target, changed, live, data } = changedHistory()
+    const before = [...data]
+    let advances = true
+    const review = first.reviewHistory(changed, () => advances)
+    if (review.status !== 'confirmHistory') throw new Error(review.status)
+    if (field === 'deleted') live.deleted = true
+    else if (field === 'proof') advances = false
+    else Object.assign(target, { [field]: field === 'host' ? 'codex' : 'different' })
+    expect(review.confirm().status).toBe('stale')
+    expect([...data]).toEqual(before)
+    expect(first.reviewHistory(changed, () => advances).status).toBe('stale')
+  })
+
+test.each(['host', 'subjectId', 'role', 'sessionId', 'deleted'])(
+  'a changed %s allows copying or confirmed disposal but no transfer', field => {
+    const { first, target, live, id } = changedHistory()
+    if (field === 'deleted') live.deleted = true
+    else Object.assign(target, { [field]: field === 'host' ? 'codex' : 'different' })
+    const original = view(first.open('chat'), 'targetChanged')
+    expect(first.reviewHistory(original, () => true).status).toBe('stale')
+    expect(first.prepare(original, id, true).status).toBe('stale')
+    expect(first.edit(original, draft('overwrite')).status).toBe('stale')
+    const choice = first.discard(original, { rowId: id })
+    if (choice.status !== 'confirmDiscard') throw new Error(choice.status)
+    expect(choice.original.rows[0].text).toBe('picture')
+    expect(choice.selection).toEqual({ rowId: id })
+    const left = view(choice.confirm(), 'targetChanged')
+    expect(left.target).toEqual(original.target)
+    expect(left.rows).toEqual([])
+    expect(left.draft).toEqual(draft('keep'))
+    const all = first.discard(left, 'record')
+    if (all.status !== 'confirmDiscard') throw new Error(all.status)
+    expect(all.confirm().status).toBe('cleared')
+    expect(first.open('chat').status).toBe('missing')
+  })
+
+test('a takeover cancels history and deletion prompts even before another edit', () => {
+  const { first, changed, open } = changedHistory()
+  const align = first.reviewHistory(changed, () => true)
+  const remove = first.discard(changed, 'record')
+  if (align.status !== 'confirmHistory' || remove.status !== 'confirmDiscard') throw new Error('missing prompt')
+  const second = open()
+  const other = view(second.open('chat'), 'elsewhere')
+  expect(second.discard(other, 'record').status).toBe('stale')
+  expect(second.reviewHistory(other, () => true).status).toBe('stale')
+  view(second.takeOver(other), 'targetChanged')
+  expect(align.confirm().status).toBe('stale')
+  expect(remove.confirm().status).toBe('stale')
+  expect(view(second.open('chat'), 'targetChanged')).toEqual(changed)
+})
+
+test('discard rechecks the displayed target and revision and never widens a row selection', () => {
+  const { first, both, rowId, secondId, target, chatId } = twoRows()
+  expect(first.discard(both, { rowId: 'missing' }).status).toBe('stale')
+  const old = first.discard(both, 'record')
+  if (old.status !== 'confirmDiscard') throw new Error(old.status)
+  target.history = 'h1'
+  expect(old.confirm().status).toBe('stale')
+  target.history = 'h0'
+  expect(old.confirm().status).toBe('stale')
+  const prompt = first.discard(both, 'record')
+  if (prompt.status !== 'confirmDiscard') throw new Error(prompt.status)
+  const edited = view(first.edit(both, draft('third')))
+  expect(prompt.confirm().status).toBe('stale')
+  const pending = prepared(first.prepare(edited, rowId))
+  expect(pending.take().status).toBe('send')
+  const selection = { rowId }
+  const row = first.discard(pending.view, selection)
+  if (row.status !== 'confirmDiscard') throw new Error(row.status)
+  selection.rowId = secondId
+  const left = view(row.confirm())
+  expect(left.rows).toEqual([both.rows[1]])
+  expect(left.draft).toEqual(draft('third'))
+  expect(view(first.open(chatId))).toEqual(left)
+})
+
+test('failed discard and history saves leave the original words and evidence intact', () => {
+  const { first, open, changed, storage, id } = changedHistory()
+  first.close()
+  storage.saveLocalStorage = () => undefined
+  const next = open()
+  const current = () => view(next.open('chat'), 'targetChanged')
+  const align = next.reviewHistory(current(), () => true)
+  if (align.status !== 'confirmHistory') throw new Error(align.status)
+  expect(align.confirm().status).toBe('unsaved')
+  expect(current()).toEqual(changed)
+  for (const selection of ['record' as const, { rowId: id }]) {
+    const remove = next.discard(current(), selection)
+    if (remove.status !== 'confirmDiscard') throw new Error(remove.status)
+    expect(remove.confirm().status).toBe('unsaved')
+    expect(current()).toEqual(changed)
+  }
 })
 
 test('two screens reserve one run, keep the first text and require a deliberate takeover', () => {

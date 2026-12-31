@@ -44,10 +44,21 @@ export interface ConversationReceipt {
 export type ConversationResult =
   | { status: 'editable' | 'existing' | 'elsewhere' | 'targetChanged'; view: ConversationRecord }
   | { status: 'missing' | 'corrupt' | 'unavailable' | 'unsaved' | 'stale' | 'needsImage' | 'empty' }
-  | { status: 'cleared' }
+  | { status: 'cleared' | 'awaitingReceipt' }
+  | { status: 'confirmHistory'; target: ConversationTarget; confirm: () => ConversationResult }
+  | { status: 'confirmDiscard'; original: ConversationRecord; selection: 'record' | { rowId: string }; confirm: () => ConversationResult }
   | { status: 'warnDuplicate'; confirm: () => ConversationResult }
   | { status: 'prepared'; view: ConversationRecord; take: () => ConversationResult }
   | { status: 'send'; target: ConversationTarget; row: ConversationRow }
+
+function once(action: () => ConversationResult): () => ConversationResult {
+  let used = false
+  return () => {
+    if (used) return { status: 'stale' }
+    used = true
+    return action()
+  }
+}
 
 function draftOf({ text, needsImage }: ConversationDraft): ConversationDraft | undefined {
   if (text !== '' || needsImage) return { text, needsImage }
@@ -79,7 +90,7 @@ function at(all: Records, slot: string): ConversationRecord | undefined {
 export class ConversationStore {
   private readonly windows: Windows
   private closed = false
-  private seen?: { view: ConversationRecord; owner: Lease; snapshot: string; receiptOnly: boolean }
+  private seen?: { view: ConversationRecord; owner: Lease; snapshot: string; live: ConversationTarget | null }
 
   constructor(
     vault: object,
@@ -146,22 +157,15 @@ export class ConversationStore {
       return { status: 'targetChanged', view: record }
     }
     if (!this.alive()) return { status: 'stale' }
-    if (!validTarget(live) || !sameDestination(record.target, live) ||
-        (record.target.sessionId !== null && record.target.sessionId !== live.sessionId)) {
-      return { status: 'targetChanged', view: record }
-    }
-    const receiptOnly = !matches(record.target, live)
-    if (receiptOnly && (!live.sessionId || !record.rows.some(r => r.state === 'unconfirmed'))) {
-      return { status: 'targetChanged', view: record }
-    }
+    if (live !== undefined && !validTarget(live)) return { status: 'targetChanged', view: record }
     let owner = this.owner(chatId)
     if (!owner || takeOver) {
       owner = { alive: this.alive }
       this.windows.owners.set(chatId, owner)
     }
-    this.seen = { view: record, owner, snapshot: JSON.stringify(record), receiptOnly }
+    this.seen = { view: record, owner, snapshot: JSON.stringify(record), live: live ? { ...live } : null }
     if (!this.mine(owner)) return { status: 'elsewhere', view: record }
-    return { status: receiptOnly ? 'targetChanged' : 'editable', view: record }
+    return { status: live && matches(record.target, live) ? 'editable' : 'targetChanged', view: record }
   }
 
   open(id: string): ConversationResult {
@@ -210,10 +214,13 @@ export class ConversationStore {
     return `ai-run-${Date.now()}-${++this.windows.sequence}-${random.toString(16).padStart(8, '0')}`
   }
 
-  private current(all: Records, view: ConversationRecord, operation: 'edit' | 'takeOver' | 'receipt' = 'edit'): ConversationRecord | undefined {
+  private current(all: Records, view: ConversationRecord,
+    operation: 'edit' | 'takeOver' | 'receipt' | 'review' = 'edit'): ConversationRecord | undefined {
     const seen = this.seen
     if (seen?.view !== view || seen.snapshot !== JSON.stringify(view)) return
-    if (seen.receiptOnly && operation === 'edit') return
+    if (operation === 'edit' && (!seen.live || !matches(view.target, seen.live))) return
+    if (operation === 'receipt' && (!seen.live || !sameDestination(view.target, seen.live) ||
+        (view.target.sessionId !== null && view.target.sessionId !== seen.live.sessionId))) return
     const id = view.target.chatId
     const owner = this.owner(id)
     if (operation === 'takeOver') {
@@ -231,7 +238,13 @@ export class ConversationStore {
     })
   }
 
-  private save(all: Records, next: ConversationRecord): ConversationResult {
+  private stillAt(chatId: string, expected: ConversationTarget | null): boolean {
+    const live = this.resolve(chatId)
+    return expected === null ? live === undefined :
+      validTarget(live) && matches(expected, live) && expected.path === live.path
+  }
+
+  private save(all: Records, next: ConversationRecord, expected: ConversationTarget | null = next.target): ConversationResult {
     const { chatId, subjectId } = next.target
     const slot = JSON.stringify([subjectId, chatId])
     const updated = { ...all }
@@ -243,9 +256,7 @@ export class ConversationStore {
     }
     const written = JSON.stringify(updated)
     if (JSON.stringify(this.load()) !== JSON.stringify(all)) return { status: 'stale' }
-    const live = this.resolve(chatId)
-    if (!this.alive() || !validTarget(live) || !matches(next.target, live) ||
-        live.path !== next.target.path) return { status: 'stale' }
+    if (!this.stillAt(chatId, expected) || !this.alive()) return { status: 'stale' }
     this.seen = undefined
     try {
       this.storage.saveLocalStorage(key, clear && !Object.keys(updated).length ? null : JSON.parse(written))
@@ -258,6 +269,46 @@ export class ConversationStore {
       return { status: 'cleared' }
     }
     return this.show(next)
+  }
+
+  /** History tokens are opaque. The caller verifies that the newer one follows the saved one. */
+  reviewHistory(view: ConversationRecord, advances: (from: string, to: string) => boolean): ConversationResult {
+    return this.run(all => {
+      const record = this.current(all, view, 'review')
+      const live = this.seen?.live
+      if (!record || !live || !sameDestination(record.target, live) || !live.sessionId ||
+          record.target.sessionId !== live.sessionId || record.target.history === live.history ||
+          !this.stillAt(live.chatId, live) || !advances(record.target.history, live.history)) return { status: 'stale' }
+      return {
+        status: 'confirmHistory', target: Object.freeze({ ...live }),
+        confirm: once(() => this.run(latest => {
+          const current = this.current(latest, view, 'review')
+          if (!current || !advances(current.target.history, live.history)) return { status: 'stale' }
+          return this.save(latest, { ...current, target: { ...live }, revision: crypto.randomUUID() })
+        })),
+      }
+    })
+  }
+
+  discard(view: ConversationRecord, selection: 'record' | { rowId: string }): ConversationResult {
+    return this.run(all => {
+      const record = this.current(all, view, 'review')
+      const live = this.seen?.live
+      if (!record || live === undefined || !this.stillAt(record.target.chatId, live)) return { status: 'stale' }
+      const rowId = selection === 'record' ? null : selection.rowId
+      if (selection !== 'record' && !record.rows.some(row => row.id === rowId)) return { status: 'stale' }
+      return {
+        status: 'confirmDiscard', original: view, selection: rowId === null ? 'record' : Object.freeze({ rowId }),
+        confirm: once(() => this.run(latest => {
+          const current = this.current(latest, view, 'review')
+          if (!current) return { status: 'stale' }
+          const revision = crypto.randomUUID()
+          const next = rowId === null ? { target: current.target, revision, rows: [] } :
+            { ...current, revision, rows: current.rows.filter(row => row.id !== rowId) }
+          return this.save(latest, next, live)
+        })),
+      }
+    })
   }
 
   private change(view: ConversationRecord, edit: (next: ConversationRecord) => ConversationResult | void,
@@ -293,9 +344,11 @@ export class ConversationStore {
   }
 
   prepare(view: ConversationRecord, rowId: string, imageReattached = false): ConversationResult {
-    if (this.seen?.view !== view || this.seen.receiptOnly || !this.mine(this.seen.owner)) return { status: 'stale' }
+    if (this.seen?.view !== view || !this.seen.live || !matches(view.target, this.seen.live) ||
+        !this.mine(this.seen.owner)) return { status: 'stale' }
     const row = view.rows.find(r => r.id === rowId)
     if (!row) return { status: 'stale' }
+    if (view.rows.some(r => r.id !== rowId && r.state === 'unconfirmed')) return { status: 'awaitingReceipt' }
     if (row.needsImage && !imageReattached) return { status: 'needsImage' }
     const begin = (): ConversationResult => {
       const saved = this.change(view, next => {
@@ -307,22 +360,22 @@ export class ConversationStore {
       if (saved.status !== 'editable') return saved
       return { status: 'prepared', view: saved.view, take: this.handoff(saved.view, rowId) }
     }
-    return row.state === 'unconfirmed' ? { status: 'warnDuplicate', confirm: begin } : begin()
+    return row.state === 'unconfirmed' ? { status: 'warnDuplicate', confirm: once(begin) } : begin()
   }
 
-  /** Consume synchronously at dispatch, after any wait for authentication or the user. */
+  /** Finish authentication before prepare and consume immediately in the same synchronous turn. */
   private handoff(view: ConversationRecord, rowId: string): () => ConversationResult {
-    let used = false
-    return () => this.run(all => {
-      if (used) return { status: 'stale' }
-      used = true
+    let expired = false
+    window.queueMicrotask(() => { expired = true })
+    return once(() => this.run(all => {
+      if (expired) return { status: 'stale' }
       const record = this.current(all, view)
       const row = record?.rows.find(r => r.id === rowId)
       if (!record || !row) return { status: 'stale' }
       const live = this.resolve(record.target.chatId)
       if (!validTarget(live) || !matches(record.target, live) || !this.alive()) return { status: 'targetChanged', view }
       return { status: 'send', target: { ...live }, row }
-    })
+    }))
   }
 
   received(view: ConversationRecord, receipt: ConversationReceipt): ConversationResult {
