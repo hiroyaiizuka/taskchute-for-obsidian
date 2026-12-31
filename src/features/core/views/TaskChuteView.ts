@@ -5400,6 +5400,7 @@ export class TaskChuteView
         this.currentDate = this.parseDateString(dateKey)
         this.currentDayState = null
         this.currentDayStateKey = null
+        this.taskHeaderController.refreshDateLabel()
         await this.reloadTasksAndRestore({ runBoundaryCheck: true })
       },
     })
