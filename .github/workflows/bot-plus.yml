@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 env:
-  PRODUCT: 780a46bff19040d305e92fc30c0dc7ef83e9d18c
+  PRODUCT: a04edfc01ccc69ebb57df01ed93d572a6bb02914
   BASE: 885760ca549622fcdb2ac0d5d93012bada66daca
 jobs:
   desktop:
