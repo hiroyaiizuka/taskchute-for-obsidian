@@ -2715,7 +2715,13 @@ export class AiTaskManager {
       ({ ...row, hasImage: !!row.hasImage, attempt: 1, evidence: 'notDelivered', intent: 'closed', unconfirmed: row.evidence === 'unknown' || undefined })), ...this.elsewhere(item.place?.cwd) }
     // One is there already when the copy with the number could not be let go of before.
     const earlier = store?.readBeforeFirst?.()?.find(e => !e.targetRun && e.rows.some(({ id }) => item.rows.some(row => row.id === id)))
-    if (earlier && JSON.stringify([earlier.rows, earlier.draft]) !== JSON.stringify([next.rows, next.draft])) return
+    if (earlier && JSON.stringify([earlier.rows, earlier.draft]) !== JSON.stringify([next.rows, next.draft])) {
+      // Another pane had the chat too, and left what waited in it once more: that stays in the first one, and the rest is in this one.
+      const isThere = (row: Recovery['rows'][number]) => earlier.rows.some(each => each.id === row.id && (each.unconfirmed || row.evidence !== 'unknown'))
+      const rest = { ...item, revision: item.revision + 1, rows: item.rows.filter(row => !isThere(row)), draft: item.draft === earlier.draft ? undefined : item.draft }
+      if (rest.rows.length === item.rows.length || store?.writeClosed?.(rest.rows.length || rest.draft ? rest : goneOf(item.owner, rest.revision)) !== 'saved') return
+      return rest.rows.length || rest.draft ? this.copyWithoutNumber(rest, box) : earlier.owner.runId
+    }
     if (!earlier && store?.saveBeforeFirst?.(next) !== 'saved') return
     if (store?.writeClosed?.(goneOf(item.owner, item.revision + 1)) !== 'saved') return
     if (written?.text) writeDraft(app, { ...written, text: '' }, written)
@@ -3292,17 +3298,18 @@ export class AiTaskManager {
     return [...AiTaskManager.busyThreads.get(runId) ?? []].filter(chat => chat.sessionId === sessionId)
   }
 
-  chatRecoveries(): readonly Recovery[] {
-    this.cancelChoice?.()
+  /** `isDrawn`: a screen is drawn again, at any moment. What the person is choosing goes on, and checks the copy itself. */
+  chatRecoveries(isDrawn = false): readonly Recovery[] {
+    if (!isDrawn) this.cancelChoice?.()
     this.retryReceiptCleanup()
     const rows = this.currentRows()
     if (!rows) throw new Error('Cannot read saved chat recoveries')
     return rows
   }
 
-  chatRecovery(runId: string, sessionId?: string): Recovery | undefined {
+  chatRecovery(runId: string, sessionId?: string, isDrawn = false): Recovery | undefined {
     const isIt = ({ owner }: Recovery) => owner.runId === runId && (sessionId === undefined || owner.sessionId === sessionId)
-    const stored = this.chatRecoveries().find(isIt)
+    const stored = this.chatRecoveries(isDrawn).find(isIt)
     const pending = this.pendingClose.get(runId)
     return stored ?? (pending && isIt(pending) && this.original(pending.owner, true) ? JSON.parse(JSON.stringify(pending)) as Recovery : undefined)
   }
