@@ -41,7 +41,7 @@ export function watch(page: Page) {
         msg.location().url.includes("plugin:taskchute-plus") && title.startsWith("C3 ") &&
         phase === "reject-save" && expected.length === 0
       if (injected) expected.push("[error] " + text)
-      else note(role, "console.error", text.split("\n")[0])
+      else note(role, "console.error from " + (msg.location().url.includes("plugin:taskchute-plus") ? "the plugin" : "Obsidian"), text.split("\n")[0])
       // The known Chromium message includes a URL. Preserve its identity and
       // count without exporting a URL or suppressing the runtime failure.
       const chromium = "[error] " + text === CHROMIUM_BLOCKED_BEFOREUNLOAD_ERROR
