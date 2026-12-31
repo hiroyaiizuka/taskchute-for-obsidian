@@ -313,9 +313,12 @@ test("two with pictures wait after ■ of the task: the words of each are in the
 
   const page = await reopen(obsidian, agent)
   await nothingGoesOut(page, agent, 1)
+  // The tab of the chat is there again, and the first of them is in its box. The other one waits in the copy.
+  await expect(box(pane(page))).toBeVisible({ timeout: 20_000 })
+  await expect.poll(() => box(pane(page)).inputValue(), { timeout: 10_000 }).toBe(second)
   await notes.at(page, "as Obsidian opened", { screen: await pane(page).innerText() })
   await openCopy(page)
-  await expect.poll(async () => (await waits(pane(page))).filter((each) => each.startsWith("Not sent"))).toEqual([`Not sent: ${second}`, `Not sent: ${third}`])
+  await expect.poll(async () => (await waits(pane(page))).filter((each) => each.startsWith("Not sent"))).toEqual([`Not sent: ${third}`])
   await notes.at(page, "the row of the copy was opened")
   for (const text of [second, third]) {
     const way = await boxOfPicture(page, own, text)
@@ -326,12 +329,16 @@ test("two with pictures wait after ■ of the task: the words of each are in the
     await page.waitForTimeout(3_000)
     if (text === third) break
     expect(reached(agent, third)).toEqual([])
-    // The next one is put in the box once the chat is opened anew.
-    await pane(page).locator(".ai-chat__open-tab.is-active .ai-chat__open-tab-close").click()
-    await dialog(page).waitFor({ timeout: 3_000 }).catch(() => undefined)
-    if (await dialog(page).isVisible()) await answerDialog(page, "Stop and close")
-    await page.waitForTimeout(1_000)
-    await notes.at(page, "the chat was closed")
+    // The next one is put in the box once the chat is opened anew: every tab is closed.
+    const close = pane(page).locator(".ai-chat__open-tab.is-active .ai-chat__open-tab-close")
+    for (let left = await pane(page).locator(".ai-chat__open-tab").count(); left > 0; left -= 1) {
+      if (!(await close.count())) await pane(page).locator(".ai-chat__open-tab-button").first().click()
+      await close.click()
+      await dialog(page).waitFor({ timeout: 3_000 }).catch(() => undefined)
+      if (await dialog(page).isVisible()) await answerDialog(page, "Stop and close")
+      await page.waitForTimeout(1_000)
+    }
+    await notes.at(page, "every tab was closed")
   }
   expect([reached(agent, second), reached(agent, third)]).toEqual([[own], [own]])
   await notes.at(page, "both were sent")
@@ -366,3 +373,56 @@ test("the chat of a copy is resumed and closed with ×, and the row of the copy 
   await notes.at(page, "it was sent")
   notes.end({ [first]: 1, [second]: 1 })
 })
+
+// Its AI never started, so the chat has no number. What is in the box must not decide whether the rest is kept.
+for (const [what, written] of [["words", "A half-written line."], ["a blank", "  "]] as const) {
+  test(`the AI of a task has not started: ■ of the task with ${what} in the box, then ×, and each is read and goes out alone`, async ({ obsidian, home }, testInfo) => {
+    test.skip(isBefore, "The version before has no copies.")
+    test.setTimeout(240_000)
+    const agent = strictAgent(home!, { startsWith: path.join(home!, "never") })
+    const texts = [second, third, ...(written.trim() ? [written] : [])]
+    const notes = new Notes(`49-no-number-${what.replace(" ", "-")}-${testInfo.repeatEachIndex}`, agent, testInfo, texts)
+    const { page: old } = obsidian
+    await enableAiTasks(old, agent.cli)
+    await makeTask(old)
+    await openTaskChute(old)
+    await play(old)
+    await expect(box(pane(old))).toBeVisible({ timeout: 20_000 })
+    await say(pane(old), second)
+    await say(pane(old), third)
+    await box(pane(old)).fill(written)
+    await old.waitForTimeout(1_000)
+    await notes.at(old, "both were sent, the AI has not started, and something is in the box")
+    await openTaskChute(old)
+    await stopTask(old)
+    await expect.poll(() => timers(obsidian.vaultDir), { timeout: 20_000 }).toEqual([])
+    await old.waitForTimeout(1_000)
+    await notes.at(old, "the task was stopped with ■")
+    await pane(old).locator(".ai-chat__open-tab.is-active .ai-chat__open-tab-close").click()
+    await old.waitForTimeout(1_000)
+    await expect(dialog(old)).toHaveCount(0)
+    await expect(pane(old).getByText("Not saved")).toHaveCount(0)
+    await notes.at(old, "its tab was closed with ×")
+
+    strictAgent(home!, { turns: [[reply("Noted.")]] })
+    const page = await reopen(obsidian, agent)
+    await nothingGoesOut(page, agent, 0)
+    for (const [at, text] of texts.entries()) {
+      await openCopy(page)
+      await expect.poll(async () => (await waits(pane(page))).filter((each) => each.startsWith("Not sent"))).toEqual(texts.slice(at).map((each) => `Not sent: ${each}`))
+      await notes.at(page, "the row of the copy was opened")
+      const now = inRow(pane(page), text, "Send now")
+      if (!(await now.isEnabled())) await pane(page).getByRole("button", { name: "Resume conversation", exact: true }).click()
+      await expect(now).toBeEnabled({ timeout: 30_000 })
+      await now.click()
+      await dialog(page).waitFor({ timeout: 3_000 }).catch(() => undefined)
+      if (await dialog(page).isVisible()) await answerDialog(page, "Send")
+      await expect.poll(() => reached(agent, text).length, { timeout: 30_000 }).toBe(1)
+      await page.waitForTimeout(3_000)
+      expect(deliveries(agent).map((each) => each.text)).toEqual(texts.slice(0, at + 1))
+    }
+    expect(new Set(deliveries(agent).map((each) => each.session)).size, "all of it in one chat").toBe(1)
+    await notes.at(page, "all were sent")
+    notes.end(Object.fromEntries(texts.map((text) => [text, 1])))
+  })
+}
