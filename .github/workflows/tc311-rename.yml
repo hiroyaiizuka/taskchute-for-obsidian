@@ -1,0 +1,74 @@
+name: TC311 duplicate a renamed copy in Linux Obsidian
+on:
+  push:
+    branches: [verify/tc311-rename]
+
+permissions:
+  contents: read
+
+jobs:
+  rename:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BASE_SHA: e772fbf0ceda9176cd53eb2253f626072a3ebcf7
+      PRODUCT_SHA: 151ec9d155cc29801abb91a55617c693c2b50cab
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the pinned product tree and verification files
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git merge-base "$BASE_SHA" "$PRODUCT_SHA")" = "$BASE_SHA"
+          git merge-base --is-ancestor "$PRODUCT_SHA" HEAD
+          mkdir evidence
+          git rev-parse "$BASE_SHA" "$PRODUCT_SHA" HEAD | tee evidence/commits.txt
+          git diff --name-only "$PRODUCT_SHA" HEAD > evidence/changes.txt
+          printf '%s\n' .github/workflows/tc311-rename.yml tests/e2e/specs/today/tc311-rename.spec.ts | diff -u - evidence/changes.txt
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Build and prepare the pinned Linux app
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run build
+          node_modules/.bin/tsc -p tests/e2e/tsconfig.json --noEmit
+          sudo apt-get -o Acquire::Retries=2 update -qq
+          sudo apt-get -o Acquire::Retries=2 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+          export TASKCHUTE_E2E_CACHE="$RUNNER_TEMP/tc311-cache"
+          node_modules/.bin/esbuild tests/e2e/obsidian/locate.ts --bundle --platform=node --outfile="$RUNNER_TEMP/locate.cjs"
+          node -e 'require(process.argv[1]).locateObsidian().then(console.log)' "$RUNNER_TEMP/locate.cjs"
+      - name: List the single case and run with loopback only
+        run: |
+          set -euo pipefail
+          sudo unshare --net bash -ec '
+            ip link set lo up
+            ip -brief link
+            exec runuser -u "$1" -- env -i PATH="$2" HOME="$3" USERPROFILE="$3" LANG=C.UTF-8 CI=true \
+              TASKCHUTE_E2E_CACHE="$4" TASKCHUTE_E2E_SKIP_BUILD=1 bash -se
+          ' bash "$(id -un)" "$PATH" "$(mktemp -d)" "$RUNNER_TEMP/tc311-cache" <<'RUN'
+          set -euo pipefail
+          node -e 'const os = require("node:os"); if (os.homedir() === os.userInfo().homedir) process.exit(1)'
+          spec=specs/today/tc311-rename.spec.ts
+          test -s "tests/e2e/$spec"
+          nice -n 15 npm run test:e2e -- "$spec" --reporter=list --list | tee evidence/list.txt
+          grep -Fx 'Total: 1 test in 1 file' evidence/list.txt
+          nice -n 15 xvfb-run -a -s '-screen 0 1600x1000x24' npm run test:e2e -- "$spec" --reporter=list | tee evidence/result.txt
+          grep -E '1 passed' evidence/result.txt
+          RUN
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tc311-rename
+          path: |
+            evidence/
+            e2e-results/output/*/*.png
+            e2e-results/output/*/observations.json
+            e2e-results/output/*/error-context.md
+            e2e-results/output/*/attachments/*
+          retention-days: 14
