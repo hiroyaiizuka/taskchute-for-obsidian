@@ -202,9 +202,20 @@ function buildTestVault(initialNotes: Record<string, SeedNote>, options: { licen
   const openFileSpy = jest.fn(async () => undefined)
   const openLinkTextSpy = jest.fn(async () => undefined)
 
+  const localStorageData = new Map<string, string>()
+
   const app = {
-    loadLocalStorage: jest.fn(() => null),
-    saveLocalStorage: jest.fn(),
+    loadLocalStorage: jest.fn((storageKey: string): unknown => {
+      const raw = localStorageData.get(storageKey)
+      return raw === undefined ? null : (JSON.parse(raw) as unknown)
+    }),
+    saveLocalStorage: jest.fn((storageKey: string, data: unknown): void => {
+      if (data === null || data === undefined) {
+        localStorageData.delete(storageKey)
+      } else {
+        localStorageData.set(storageKey, JSON.stringify(data))
+      }
+    }),
     vault: {
       getAbstractFileByPath: (target: string) => files.get(target) ?? folders.get(target) ?? null,
       getFileByPath: (target: string) => files.get(target) ?? null,
@@ -307,10 +318,23 @@ function buildTestVault(initialNotes: Record<string, SeedNote>, options: { licen
     const body = contents.get(oldPath) ?? ''
     const fm = frontmatters.get(oldPath)
     files.delete(oldPath)
+    contents.delete(oldPath)
+    frontmatters.delete(oldPath)
     if (file.parent) file.parent.children = file.parent.children.filter((c) => c !== file)
-    const moved = putFile(newPath, { body, frontmatter: fm })
-    emitVault('rename', moved, oldPath)
-    return moved
+    const name = newPath.split('/').pop() ?? newPath
+    const dot = name.lastIndexOf('.')
+    const extension = dot >= 0 ? name.slice(dot + 1) : ''
+    const basename = dot >= 0 ? name.slice(0, dot) : name
+    const parentPath = newPath.includes('/') ? newPath.slice(0, newPath.lastIndexOf('/')) : '/'
+    const parent = ensureFolder(parentPath)
+    Object.assign(file, { path: newPath, name, basename, extension, parent })
+    parent.children = parent.children.filter((child) => child.path !== newPath)
+    parent.children.push(file)
+    files.set(newPath, file)
+    contents.set(newPath, body)
+    frontmatters.set(newPath, fm)
+    emitVault('rename', file, oldPath)
+    return file
   }
 
   return {
@@ -323,6 +347,7 @@ function buildTestVault(initialNotes: Record<string, SeedNote>, options: { licen
     openFileSpy,
     openLinkTextSpy,
     renameFileInVault,
+    emitVault,
     setLicensed: (next: boolean) => {
       licensed = next
     },
@@ -674,6 +699,50 @@ describe('BotView left project list menu, pinning, Pro items, and deletion', () 
     expect(plugin.settings.pinnedProjects).toEqual([])
     expect(projectRows().map((r) => r.dataset.project)).toEqual(['Projects/Alpha.md'])
     expect(root.querySelector('.bot-view__main.is-project')).toBeNull()
+    await view.onClose()
+  })
+
+  test('rejects transferring a pin when a rename event carries a different TFile reference', async () => {
+    const { plugin, files, saveSettings, emitVault } = buildTestVault({
+      'Projects/Alpha.md': { frontmatter: { status: 'todo' } },
+      'Projects/Zeta.md': { frontmatter: { status: 'todo' } },
+    })
+    plugin.settings.pinnedProjects = ['Projects/Zeta.md']
+    watchPinnedProjects(plugin)
+
+    const { view, root } = mountBotView(plugin)
+    await view.onOpen()
+    await flushAsync()
+
+    const projectRows = () => Array.from(root.querySelectorAll<HTMLElement>('.bot-view__row[data-project]'))
+    expect(projectRows()[0].dataset.project).toBe('Projects/Zeta.md')
+    expect(projectRows()[0].dataset.pinned).toBe('true')
+
+    const originalZeta = files.get('Projects/Zeta.md')!
+    const imposter = Object.assign(new TFile(), {
+      path: 'Projects/Zeta Hijacked.md',
+      name: 'Zeta Hijacked.md',
+      basename: 'Zeta Hijacked',
+      extension: 'md',
+      parent: originalZeta.parent,
+      stat: { mtime: Date.now(), ctime: Date.now(), size: 0 },
+    })
+    expect(imposter).not.toBe(originalZeta)
+    files.delete('Projects/Zeta.md')
+    if (originalZeta.parent) {
+      originalZeta.parent.children = originalZeta.parent.children.filter((c) => c !== originalZeta)
+      originalZeta.parent.children.push(imposter)
+    }
+    files.set(imposter.path, imposter)
+    emitVault('rename', imposter, 'Projects/Zeta.md')
+    await new Promise((resolve) => window.setTimeout(resolve, 350))
+
+    expect(plugin.settings.pinnedProjects).toEqual(['Projects/Zeta.md'])
+    expect(saveSettings).not.toHaveBeenCalled()
+    expect(projectRows().map((r) => [r.dataset.project, r.dataset.pinned])).toEqual([
+      ['Projects/Alpha.md', undefined],
+      ['Projects/Zeta Hijacked.md', undefined],
+    ])
     await view.onClose()
   })
 })
