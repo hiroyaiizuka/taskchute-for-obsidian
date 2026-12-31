@@ -1774,6 +1774,27 @@ describe('what another device saved', () => {
     return row
   }
 
+  test('a copy of a detached timer keeps its ID when a saved copy shares its row key', async () => {
+    const b = await board()
+    const view = await b.app.openView()
+    const { instanceId } = await b.app.duplicate(PATH)
+    b.saveTimer('tc-old', { instanceId })
+    await b.reload(view)
+    const timer = b.running(view)
+    expect(isDetachedTimer(timer)).toBe(true)
+    const before = b.timers()
+
+    await view['duplicateInstance'](timer)
+    await settled(view)
+
+    expect(copies(b)).toMatchObject([
+      { instanceId, originalPath: PATH, originalTaskId: 'tc-A' },
+      { originalPath: PATH, originalTaskId: 'tc-old' },
+    ])
+    expect(b.timers()).toEqual(before)
+    expect(b.text()).toBe(noteText('tc-A'))
+  })
+
   describe.each(owners)('about a copy of a note with the ID %s, whose name a note with the ID %s takes', (mine, other) => {
     test.each(['the slot and the time', 'the timer'])('%s stays when the copy is stopped', async (what) => {
       const b = await board({ before: (app) => app.vault.put(PATH, noteText(mine)) })

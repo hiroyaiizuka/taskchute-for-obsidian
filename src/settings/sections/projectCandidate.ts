@@ -107,6 +107,7 @@ export const projectCandidateSection: SectionModule = {
       },
       empty: null,
       kind: "folder",
+      after: (value, { plugin }) => plugin.pathManager.notifyProjectFolderSaved?.(value),
     }),
     projectTemplatePath: vaultPath({
       read: (settings) => settings.projectTemplatePath,
