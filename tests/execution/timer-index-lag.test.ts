@@ -199,16 +199,79 @@ async function board({ twoLogs = false, before, settings = {} }: {
 
 describe('a timer started before the upgrade', () => {
   const legacy = async () => {
-    const b = await board({ before: app => app.vault.put(PATH, noteText(undefined, `project: ${LINK}\nai_task: true\nai_task_host: claude`)) })
+    const b = await board({ before: app => {
+      jest.spyOn(app.plugin.app.vault, 'on')
+      app.vault.put(PATH, noteText(undefined, `project: ${LINK}\nai_task: true\nai_task_host: claude`))
+    } })
     const { adapter } = b.app.plugin.app.vault
     adapter.process = async (path, change) => {
       const next = change(await adapter.read(path))
       await adapter.write(path, next)
       return next
     }
-    b.saveTimer(undefined)
+    b.saveTimer(undefined, { isRoutine: false })
     return b
   }
+
+  const createEvent = (b: Board, ready: boolean) => {
+    const { vault, workspace } = b.app.plugin.app
+    const calls = jest.mocked(vault.on).mock.calls as unknown as [string, (file: TFile) => void][]
+    const create = calls.find(([event]) => event === 'create')![1]
+    Object.assign(workspace, { layoutReady: ready })
+    create(b.app.vault.files.get(PATH)!.file)
+    Object.assign(workspace, { layoutReady: true })
+  }
+
+  test('the vault reports an existing note as created before layout is ready', async () => {
+    const b = await legacy()
+    b.app.wait(1)
+    createEvent(b, false)
+    await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+    const view = await b.app.openView()
+    expect(b.rows(view)).toEqual([[expect.any(String), 'running', 'note']])
+    expect(b.timers()[0].taskId).toBe(b.running(view).task.taskId)
+    expect(await b.stop(view)).toEqual([expect.objectContaining({ project_path: PROJECT })])
+  })
+
+  test('a rename during assignment leaves earlier unnumbered runs with the original note', async () => {
+    const b = await legacy()
+    const day = '2026-12-15'
+    const moved = `${TASKS}/Moved.md`
+    b.app.vault.put('TaskChute/Log/2026-12-tasks.json', JSON.stringify({ taskExecutions: { [day]: [{
+      taskPath: PATH, taskTitle: 'Work', instanceId: 'past', startTime: '07:00:00', stopTime: '07:10:00', durationSec: 600,
+    }] } }))
+    const manager = b.app.plugin.app.fileManager
+    const write = manager.processFrontMatter.bind(manager)
+    jest.spyOn(manager, 'processFrontMatter').mockImplementationOnce(async (file, change) => {
+      await write(file, change)
+      await b.app.vault.rename(PATH, moved)
+    })
+    await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+    const view = await b.app.openView()
+    await view['handleFileRename'](b.app.vault.files.get(moved)!.file, PATH)
+    await settled(view)
+    expect(b.runs(day)).toEqual([expect.objectContaining({ taskPath: moved })])
+  })
+
+  test.each(['create after layout', 'later edit', 'later folder change', 'different routine'])(
+    'an older replacement is kept separate on evidence of a %s', async when => {
+      const b = await legacy()
+      b.app.wait(1)
+      b.app.vault.files.delete(PATH)
+      b.app.vault.put(PATH, noteText(undefined, `isRoutine: ${when === 'different routine'}`))
+      if (when === 'create after layout') createEvent(b, true)
+      const adapter = b.app.plugin.app.vault.adapter
+      const stat = adapter.stat.bind(adapter)
+      const changed = when === 'later edit' ? PATH : when === 'later folder change' ? TASKS : undefined
+      jest.spyOn(adapter, 'stat').mockImplementation(async path => {
+        const original = await stat(path)
+        return original && path === changed ? { ...original, mtime: Date.now() } : original
+      })
+      await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+      expect(b.timers()[0].taskId).toBeUndefined()
+      const view = await b.app.openView()
+      expect(b.running(view).task.file).toBeNull()
+    })
 
   test('the startup ID keeps one running row through a rename and stop', async () => {
     const b = await legacy()
