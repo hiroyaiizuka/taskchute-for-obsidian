@@ -399,7 +399,9 @@ async function launchOnce(options: LaunchOptions, opened?: Directories): Promise
               if (!windowWasClosed(error)) throw error
             }),
           ])
-          await Promise.race([quit, sleep(QUIT_TIMEOUT_MS)])
+          const since = Date.now()
+          const by = await Promise.race([quit.then(() => "itself"), sleep(QUIT_TIMEOUT_MS).then(() => "the test, after waiting")])
+          if (process.env.TC258_PROBE) fs.appendFileSync(process.env.TC258_PROBE, `${JSON.stringify({ name: "exit", by, ms: Date.now() - since })}\n`)
         }
         await browser?.close().catch(() => undefined)
         killGroup(child)
