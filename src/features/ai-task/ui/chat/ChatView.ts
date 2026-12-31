@@ -3725,6 +3725,7 @@ export class ChatView extends ItemView {
       })
       iconButton(row, 'x', t('aiChat.remove', 'Remove'), () => this.forget(conversation, draft) && conversation.unqueue(draft.id))
     }
+    el.toggleClass('has-warning', !!el.querySelector('.ai-chat__queued.has-warning'))
     // After a stop they wait until the user says so.
     if (waits && (!individual || queue.some(draft => !draft.deliveryWarning && !('stopped' in draft && draft.stopped)))) {
       textButton(el.createDiv({ cls: 'ai-chat__queue-send' }), t('aiChat.sendNow', 'Send now'), () => conversation.sendQueued())
