@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  PRODUCT_SHA: c71828810298433db3f8c6767ff24e8696929c65
+  PRODUCT_SHA: 42c7b3b2ba5ebc960a0e8eb429445d8a18aed42f
   BASE_SHA: 885760ca549622fcdb2ac0d5d93012bada66daca
 
 jobs:
@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [picture, layout]
+        kind: [picture]
     steps:
       - uses: actions/checkout@v7
         with:

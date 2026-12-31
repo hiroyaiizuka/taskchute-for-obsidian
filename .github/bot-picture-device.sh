@@ -78,6 +78,7 @@ export PLAYWRIGHT_HTML_OPEN=never
 failed=0
 for build in baseline product; do
   stage="run-$build-$JOB_KIND"
+  if [ "$JOB_KIND" = picture ] && [ "$build" = product ]; then total=4; fi
   dir="$evidence/$build"
   mkdir -p "$dir/shots"
   export TASKCHUTE_E2E_PLUGIN_DIR="$work/built/$build" DEVICE_EVIDENCE="$dir" DEVICE_BUILD="$build"

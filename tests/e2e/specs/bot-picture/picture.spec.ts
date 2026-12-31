@@ -39,11 +39,16 @@ async function restartAI(page: Page): Promise<void> {
   await expect.poll(async () => settings.isClosed() || !await enabled.isVisible().catch(() => false)).toBe(true)
 }
 
-for (const exit of ["reload", "window", "kill"] as const) {
+const cases = ["reload", "window", "kill"] as const
+for (const exit of process.env.DEVICE_BUILD === "product" ? [...cases, "partial"] as const : cases) {
   test("picture in a Bot chat on the right after crash and " + exit, async ({ obsidian, home }) => {
     const op = "e-" + exit
     const page = obsidian.page
-    const agent = await start(page, home!, { turns: [[reply("Ready.")], [{ crash: "forced agent exit" }], [reply("Continued.")]] })
+    const partial = exit === "partial"
+    const answer = partial ? "Part of the answer" : "Continued."
+    const agent = await start(page, home!, {
+      turns: [[reply("Ready.")], [{ crash: "forced agent exit" }], partial ? [reply(answer), "until-stopped"] : [reply(answer)]],
+    })
     await say(middle(page), first)
     const session = await delivered(agent, first)
     await expect(middle(page).locator(".ai-chat__reply")).toHaveText("Ready.")
@@ -66,12 +71,13 @@ for (const exit of ["reload", "window", "kill"] as const) {
     const counts = { [first]: 1, [image]: 1 }
     await expect(chat.locator(".ai-chat__card.is-interrupted:visible")).toBeVisible()
     await observe(op, "crashed", chat, agent, counts)
-    const back = await right(await restart(obsidian, agent, exit))
+    const back = await right(await restart(obsidian, agent, exit === "partial" ? "window" : exit))
     const resume = button(back.locator(".ai-chat__card.is-interrupted:visible"), "Continue")
     await expect(resume).toBeVisible()
     await observe(op, "restored", back, agent, counts)
     await click(resume)
-    await expect(back.locator(".ai-chat__reply:visible").last()).toHaveText("Continued.", { timeout: 20_000 })
+    await expect(back.locator(".ai-chat__reply:visible").last()).toHaveText(answer, { timeout: 20_000 })
+    if (partial) await expect(back.locator('.ai-chat__send[aria-label="Stop"]:visible')).toBeVisible()
     await observe(op, "continued", back, agent, counts)
     if (process.env.DEVICE_BUILD === "baseline") {
       await expect(row(back, image)).toHaveCount(0)
@@ -87,6 +93,16 @@ for (const exit of ["reload", "window", "kill"] as const) {
     const restored = await right(back.page())
     await kept(restored, image, "Delivery unconfirmed")
     await expect(box(restored)).toHaveValue("")
+    if (partial) {
+      await expect(restored.locator(".ai-chat__reply:visible", { hasText: answer })).toHaveText([answer])
+      await observe(op, "ai-restarted", restored, agent, counts)
+      const again = await right(await restart(obsidian, agent, "window"))
+      await expect(again.locator(".ai-chat__reply:visible", { hasText: answer })).toHaveText([answer])
+      await kept(again, image, "Delivery unconfirmed")
+      await expect(box(again)).toHaveValue("")
+      await observe(op, "end", again, agent, counts)
+      return
+    }
     await observe(op, "ai-restarted", restored, agent, counts)
     const list = restored.locator(".ai-chat__list:visible")
     if (!(await list.isVisible())) await click(restored.locator(".ai-chat__back:visible"))
