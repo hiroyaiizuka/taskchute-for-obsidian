@@ -3315,7 +3315,7 @@ export class AiTaskManager {
   }
 
   /** What the AI of a closed chat never got, for the box of that chat. `remove` says whether it is no longer here. */
-  unsentOf(host: AiTaskHost, sessionId: string): (ChatDraft & { remove(): boolean }) | undefined {
+  unsentOf(host: AiTaskHost, sessionId: string): (ChatDraft & { alone: boolean; remove(): boolean }) | undefined {
     const thread = this.deps.chatThreads?.find(host, sessionId)
     const store = this.deps.sessionState
     const id = { runId: thread?.id ?? '', sessionId }
@@ -3324,6 +3324,10 @@ export class AiTaskManager {
     const copy = this.copyOf(id)
     // A copy that cannot be checked is for reading only.
     if (!copy?.place) return
+    // What was left by ■ is sent one at a time: two are not joined, but stay in the copy, whose row leads to them.
+    const waiting = copy.rows.filter(row => row.evidence !== 'unknown' && !row.taskPrompt)
+    const alone = waiting.some(row => row.intent === 'stopped')
+    if (alone && waiting.length + (copy.draft ? 1 : 0) > 1) return
     const goes = new Set(copy.rows.filter(row => row.evidence !== 'unknown' && row.intent !== 'unverified' && row.hasImage !== undefined &&
       (!row.hasImage || row.text || row.notes?.length) &&
       (!copy.owner.taskPath || row.taskPrompt === false) && store.canOfferRetry?.(copy.owner, row) === true))
@@ -3331,7 +3335,7 @@ export class AiTaskManager {
     const text = [...[...goes].map(row => row.text), draft ?? ''].filter(Boolean).join('\n')
     const attachments = [...goes].flatMap(row => row.notes ?? [])
     if (!text && !attachments.length) return
-    return { text, attachments, hadImages: [...goes].some(row => row.hasImage), remove: () => {
+    return { text, attachments, hadImages: [...goes].some(row => row.hasImage), alone, remove: () => {
       const revision = copy.revision + 1
       const rows = copy.rows.filter(row => !goes.has(row))
       const { draft: left, draftHadAttachments, ...rest } = copy

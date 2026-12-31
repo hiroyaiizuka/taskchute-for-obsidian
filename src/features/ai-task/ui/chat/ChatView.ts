@@ -177,7 +177,7 @@ interface ClosePort {
   prepareChatRecoveryResend?(runId: string, revision: number, id: string, attempt: number): ResendChoice | undefined
   discardChatRecovery(runId: string, revision: number, sessionId?: string): boolean
   removeUnconfirmed?(runId: string, id: string): boolean
-  unsentOf?(host: AiTaskHost, sessionId: string): (ChatDraft & { remove(): boolean }) | undefined
+  unsentOf?(host: AiTaskHost, sessionId: string): (ChatDraft & { alone: boolean; remove(): boolean }) | undefined
 }
 const attachedTo = (draft: ChatDraft | undefined, what: 'image' | 'note') => draft?.attachments.filter(({ kind }) => kind === what).length ?? 0
 const hasMoreThanPictures = (draft?: ChatDraft): boolean => !!draft?.text || attachedTo(draft, 'note') > 0
@@ -3046,7 +3046,8 @@ export class ChatView extends ItemView {
         const saved = this.savedDraftOf(tab)
         const own = tab.draft ?? saved
         let draft = own
-        if (unsent) {
+        // What is in the box is not joined with what was left by ■.
+        if (unsent && !(unsent.alone && (own?.text || own?.attachments.length))) {
           const id = this.rememberedId(tab)
           draft = joinDrafts([unsent, own])
           this.keepDraftOf(tab, { id, text: draft?.text ?? '' })
