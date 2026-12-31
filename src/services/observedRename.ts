@@ -32,6 +32,12 @@ export function keepPathSlot(app: Pick<App, 'vault'>, taskId?: string): boolean 
   return !!taskId && competingLogs.has(app?.vault)
 }
 
+/** Whether a day keeps a time slot under the path beside that of the note's ID: it may be another note's. */
+export function separateSlot(app: Pick<App, 'vault'>, day: DayState, path: string, id: string | undefined): boolean {
+  return !!id && keepPathSlot(app, id) && day.slotOverrides[path] !== undefined &&
+    (day.slotOverrides[id] !== undefined || day.slotOverridesMeta?.[id] !== undefined)
+}
+
 function disputesOf(app: Pick<App, 'vault'>, path: string) {
   return disputes.get(app?.vault)?.get(path)
 }
@@ -89,12 +95,30 @@ function rememberHolder(app: Context, path: string, id: string | undefined, file
   files.set(holderKey(path, id), file)
 }
 
+// Since when a file has had its name, as seen here.
+const taken = new WeakMap<object, Map<string, { file: TFile; at: number }>>()
+
+function rememberTaken(app: Pick<App, 'vault'>, file: unknown) {
+  if (!(file instanceof TFile) || file.extension !== 'md') return
+  let names = taken.get(app.vault)
+  if (!names) taken.set(app.vault, names = new Map<string, { file: TFile; at: number }>())
+  names.set(file.path, { file, at: Date.now() })
+}
+
+/** Since when a file has had a name; undefined when that was not seen. */
+export function takenSince(app: Pick<App, 'vault'>, path: string, file: TFile): number | undefined {
+  const seen = taken.get(app.vault)?.get(path)
+  return seen?.file === file ? seen.at : undefined
+}
+
 /** Also while no view is open: a note that leaves its name takes its ID with it. */
 export function watchNoteIds(plugin: Plugin) {
   const { app } = plugin
   plugin.registerEvent(app.metadataCache.on('deleted', (file, cache) =>
     rememberHolder(app, file.path, idOf(cache?.frontmatter), file)))
+  plugin.registerEvent(app.vault.on('create', (file) => rememberTaken(app, file)))
   plugin.registerEvent(app.vault.on('rename', (file, old) => {
+    rememberTaken(app, file)
     if (file instanceof TFile) rememberHolder(app, old, knownId(app, file)?.id, file)
   }))
 }
@@ -395,7 +419,10 @@ export async function trackRename(plugin: TaskChutePluginLike, file: TFile, old:
       if (!current()) return
       const now = await readNote(app, file)
       if (!now || now.id !== id || !current()) return
-      if (!ambiguousSlot(app, to, file)) await moveAssignedSlots(plugin, store, file, old, to)
+      if (!ambiguousSlot(app, old, file) && !vault.getAbstractFileByPath(old)) {
+        const separate = id && separateSlot(app, await plugin.dayStateService.loadDay(new Date()), old, id)
+        await store.renameTaskPath(old, to, separate ? 0 : undefined)
+      } else if (!ambiguousSlot(app, to, file)) await moveAssignedSlots(plugin, store, file, old, to)
       if (!id || !current()) return
       const hits = listFilesInFolder(app, taskRoot, { markdownOnly: true }).filter(f => knownId(app, f)?.id === id)
       if (hits.length !== 1 || hits[0] !== file) return
@@ -415,11 +442,14 @@ export async function trackRename(plugin: TaskChutePluginLike, file: TFile, old:
     } else if (note && disputesOf(app, old)?.get(id) === 'replaced') lift(app, old, id)
   }
   await apply(dest, (saved, date, instance) => {
-    if (pm.canVerify?.() === false || pm.peekGroupFolderPath?.('log') !== base || file.path !== dest) return false
-    if (!saved && !id && vault.getAbstractFileByPath?.(dest) === file && linkedRun(app, dest, date, instance)) return true
+    if (pm.canVerify?.() === false || pm.peekGroupFolderPath?.('log') !== base) return false
+    // Renamed again meanwhile: that rename waits for this one, and takes what this one puts under the free name.
+    const here = vault.getAbstractFileByPath?.(dest) ?? (file.path !== dest && vault.getAbstractFileByPath?.(file.path))
+    if (file.path !== dest && here !== file && !(id && saved === id)) return false
+    if (!saved && !id && here === file && linkedRun(app, file.path, date, instance)) return true
     // Only the log supplies a date. An unlinked timer still needs matching IDs.
     if (date && id && legacyHistory(app, saved) && !protectedPath(app, old) &&
-      vault.getAbstractFileByPath(dest) === file && !vault.getAbstractFileByPath(old)) return true
+      here === file && !vault.getAbstractFileByPath(old)) return true
     if (saved !== id && (saved || id)) {
       // The rename is certain. Whose note it was is not, while it cannot be read or has no ID.
       protect(app, old, saved, note && (id || !saved) ? 'replaced' : { moved: file })

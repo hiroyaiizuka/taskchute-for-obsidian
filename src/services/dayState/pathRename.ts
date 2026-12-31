@@ -31,10 +31,12 @@ const renameRecipeProgressKey = (key: string, oldPath: string, newPath: string):
   return key
 }
 
-export const renamePathsInDayState = (state: DayState, oldPath: string, newPath: string): boolean => {
+/** With `since`, moves only what was put there from then on, and leaves the time slots. */
+export const renamePathsInDayState = (state: DayState, oldPath: string, newPath: string, since?: number): boolean => {
   if (!state || oldPath === newPath) {
     return false
   }
+  const moves = (...times: Array<number | undefined>) => !since || times.some((at) => Number(at) >= since)
 
   let mutated = false
 
@@ -43,11 +45,11 @@ export const renamePathsInDayState = (state: DayState, oldPath: string, newPath:
     const mapped = legacyEntries.map((entry): HiddenRoutine => {
       if (!entry) return entry as unknown as HiddenRoutine
       if (typeof entry === 'string') {
-        const newPath_ = entry === oldPath ? newPath : entry
-        if (entry === oldPath) mutated = true
+        const newPath_ = entry === oldPath && moves() ? newPath : entry
+        if (newPath_ !== entry) mutated = true
         return { path: newPath_ }
       }
-      if (entry.path === oldPath) {
+      if (entry.path === oldPath && moves(entry.hiddenAt, entry.restoredAt)) {
         mutated = true
         return { ...entry, path: newPath }
       }
@@ -59,7 +61,7 @@ export const renamePathsInDayState = (state: DayState, oldPath: string, newPath:
   if (Array.isArray(state.deletedInstances)) {
     state.deletedInstances = state.deletedInstances.map((entry) => {
       if (!entry) return entry
-      if (normalizeString(entry.path) === oldPath) {
+      if (normalizeString(entry.path) === oldPath && moves(entry.deletedAt, entry.restoredAt)) {
         mutated = true
         return { ...entry, path: newPath }
       }
@@ -70,7 +72,7 @@ export const renamePathsInDayState = (state: DayState, oldPath: string, newPath:
   if (Array.isArray(state.duplicatedInstances)) {
     state.duplicatedInstances = state.duplicatedInstances.map((entry) => {
       if (!entry) return entry
-      if (normalizeString(entry.originalPath) === oldPath) {
+      if (normalizeString(entry.originalPath) === oldPath && moves(entry.createdMillis, entry.timestamp)) {
         mutated = true
         return { ...entry, originalPath: newPath }
       }
@@ -78,7 +80,7 @@ export const renamePathsInDayState = (state: DayState, oldPath: string, newPath:
     })
   }
 
-  if (state.slotOverrides && typeof state.slotOverrides === 'object') {
+  if (since === undefined && state.slotOverrides && typeof state.slotOverrides === 'object') {
     const updated: Record<string, string> = {}
     for (const [key, value] of Object.entries(state.slotOverrides)) {
       const newKey = key === oldPath ? newPath : key
@@ -90,7 +92,7 @@ export const renamePathsInDayState = (state: DayState, oldPath: string, newPath:
     state.slotOverrides = updated
   }
 
-  if (state.slotOverridesMeta && typeof state.slotOverridesMeta === 'object') {
+  if (since === undefined && state.slotOverridesMeta && typeof state.slotOverridesMeta === 'object') {
     const updated: Record<string, SlotOverrideEntry> = {}
     for (const key of Object.keys(state.slotOverridesMeta)) {
       const value = state.slotOverridesMeta[key]
@@ -108,7 +110,7 @@ export const renamePathsInDayState = (state: DayState, oldPath: string, newPath:
     const updated: Record<string, number> = {}
     for (const [key, value] of Object.entries(state.orders)) {
       if (!Number.isFinite(value)) continue
-      if (key.startsWith(`${oldPath}::`)) {
+      if (key.startsWith(`${oldPath}::`) && moves(state.ordersMeta?.[key]?.updatedAt)) {
         const slot = key.slice(oldPath.length + 2)
         const newKey = `${newPath}::${slot}`
         updated[newKey] = value
@@ -125,7 +127,7 @@ export const renamePathsInDayState = (state: DayState, oldPath: string, newPath:
     for (const key of Object.keys(state.ordersMeta)) {
       const value = state.ordersMeta[key]
       if (!value) continue
-      if (key.startsWith(`${oldPath}::`)) {
+      if (key.startsWith(`${oldPath}::`) && moves(value.updatedAt)) {
         const slot = key.slice(oldPath.length + 2)
         const newKey = `${newPath}::${slot}`
         updated[newKey] = value
@@ -141,14 +143,14 @@ export const renamePathsInDayState = (state: DayState, oldPath: string, newPath:
     const updated: Record<string, RecipeProgressEntry> = {}
     for (const [key, value] of Object.entries(state.recipeProgress)) {
       if (!value) continue
-      const newKey = renameRecipeProgressKey(key, oldPath, newPath)
+      const newKey = moves(value.updatedAt) ? renameRecipeProgressKey(key, oldPath, newPath) : key
       let newValue = value
 
       if (newKey !== key) {
         mutated = true
       }
 
-      if (normalizeString(value.recipePath) === oldPath) {
+      if (normalizeString(value.recipePath) === oldPath && moves(value.updatedAt)) {
         newValue = { ...value, recipePath: newPath }
         mutated = true
       }
@@ -165,6 +167,7 @@ export const renamePathsInMonthlyState = (
   monthly: MonthlyDayStateFile,
   oldPath: string,
   newPath: string,
+  since?: number,
 ): boolean => {
   if (!monthly || oldPath === newPath) {
     return false
@@ -173,7 +176,7 @@ export const renamePathsInMonthlyState = (
   if (monthly.days && typeof monthly.days === 'object') {
     for (const dayState of Object.values(monthly.days)) {
       if (!dayState) continue
-      mutated = renamePathsInDayState(dayState, oldPath, newPath) || mutated
+      mutated = renamePathsInDayState(dayState, oldPath, newPath, since) || mutated
     }
   }
   if (mutated) {

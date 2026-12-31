@@ -442,7 +442,7 @@ export interface DayStateServiceAPI {
   clearCacheForDate?(dateKey: string): void | Promise<void>
   isCurrent?(monthKey: string): Promise<boolean>
   getDateFromKey(dateKey: string): Date
-  renameTaskPath(oldPath: string, newPath: string): Promise<void>
+  renameTaskPath(oldPath: string, newPath: string, since?: number): Promise<void>
   consumeLocalStateWrite?(path: string, content?: string, maxRecordedAt?: number): boolean
   /** Merge local DayState changes with on-disk data and save atomically per month */
   mergeAndSaveMonth?(monthKey: string, localDayStates: Map<string, DayState>): Promise<void>

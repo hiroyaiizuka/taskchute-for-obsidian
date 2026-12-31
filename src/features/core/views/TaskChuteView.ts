@@ -1,4 +1,4 @@
-import { unverifiedRun, belongs, followLateIds, keepPathSlot, lateKey, ambiguousSlot, moveAssignedSlots, moveSlotOwner, protectedPath, rememberKeys, rememberSlot, trackRename } from '@/services/observedRename'
+import { unverifiedRun, belongs, followLateIds, keepPathSlot, lateKey, ambiguousSlot, moveAssignedSlots, moveSlotOwner, protectedPath, rememberKeys, rememberSlot, separateSlot, takenSince, trackRename } from '@/services/observedRename'
 import { viewIconId } from '@/ui/viewIcons'
 import { EventRef, ItemView, Notice, Platform, TAbstractFile, TFile, WorkspaceLeaf } from 'obsidian'
 import {
@@ -5620,11 +5620,9 @@ export class TaskChuteView
         ])
         if (held && this.plugin.pathManager === paths && paths.canVerify?.()) await logs.ensureReconciled()
       })
-      const day = !held && keepPathSlot(this.app, id) ? this.getCurrentDayState() : undefined
-      const separateSlot = day && id && day.slotOverrides[oldPathNormalized] !== undefined &&
-        (day.slotOverrides[id] !== undefined || day.slotOverridesMeta?.[id] !== undefined)
-      const moveSlots = !held && !separateSlot &&
-        !(protectedPath(this.app, oldPathNormalized) && this.taskMutationService.hasDetachedSibling(oldPathNormalized)) &&
+      const separate = !held && !!id && separateSlot(this.app, this.getCurrentDayState(), oldPathNormalized, id)
+      const detached = protectedPath(this.app, oldPathNormalized) && this.taskMutationService.hasDetachedSibling(oldPathNormalized)
+      const moveSlots = !held && !separate && !detached &&
         paths.canVerify?.() !== false && paths.peekGroupFolderPath?.('log') !== null &&
         !ambiguousSlot(this.app, oldPathNormalized, file) && !ambiguousSlot(this.app, newPathNormalized, file)
       if (moveSlots && this.plugin.settings.slotKeys && this.plugin.settings.slotKeys[oldPathNormalized]) {
@@ -5637,8 +5635,14 @@ export class TaskChuteView
       if (moveSlots) {
         await this.dayStateManager.renameTaskPath(oldPathNormalized, newPathNormalized)
         moveSlotOwner(this.app, oldPathNormalized, newPathNormalized)
-      } else if (!held && paths.canVerify?.() && !ambiguousSlot(this.app, newPathNormalized, file)) {
-        await moveAssignedSlots(this.plugin, this.dayStateManager, file, oldPathNormalized, newPathNormalized)
+      } else if (!held && paths.canVerify?.()) {
+        // Only the time slots are kept apart. The rest of the day goes with the note, from when it had the name.
+        const since = detached || ambiguousSlot(this.app, oldPathNormalized, file)
+          ? takenSince(this.app, oldPathNormalized, file) : 0
+        if (since !== undefined) await this.dayStateManager.renameTaskPath(oldPathNormalized, newPathNormalized, since)
+        if (!ambiguousSlot(this.app, newPathNormalized, file)) {
+          await moveAssignedSlots(this.plugin, this.dayStateManager, file, oldPathNormalized, newPathNormalized)
+        }
       }
 
       if (settingsChanged) {
