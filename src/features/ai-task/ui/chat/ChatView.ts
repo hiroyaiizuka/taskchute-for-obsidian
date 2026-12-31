@@ -3827,6 +3827,8 @@ export class ChatView extends ItemView {
       if (chatTab.runId && manager.getRun(chatTab.runId)?.status === 'interrupted') manager.releaseRun(chatTab.runId)
       if (shown()) {
         this.openRun(started.id)
+        // This tab already owns the draft that travelled with the new run.
+        if (this.chatTab && this.conversation === target && started.undelivered) this.restoredBotInput.set(this.chatTab, started)
         // A previously unnumbered copy and its new live tab have different ids.
         if ((!sessionId || picture) && writing && this.conversation === target) {
           this.drafts.delete(copy.owner.runId)

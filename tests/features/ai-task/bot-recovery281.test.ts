@@ -2150,3 +2150,16 @@ describe('281 Past chats without a local transcript', () => {
     expect(heard()).toEqual(previous)
   })
 })
+
+test('281 draft already on a resumed tab is not restored twice at task stop', async () => {
+  await plus()
+  await write('first')
+  await write('one')
+  await stopTaskRow()
+  await write('draft', screen(), false)
+  await sendOne('one')
+  await stopTaskRow()
+  expect(inputText()).toBe('draft')
+  await hit('.ai-chat__send')
+  expect(heard()).toEqual(['first', 'one', 'draft'])
+})
