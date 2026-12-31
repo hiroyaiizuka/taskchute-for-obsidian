@@ -372,6 +372,16 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
     events: normalizeEvents(source.events, mode === 'chat', source.requestHeld === true),
   }
 
+  const origin = source.origin as Partial<NonNullable<AiRunRecord['origin']>> | undefined
+  if (mode === 'chat' && present(origin?.bot) && origin.bot.length <= 8192) {
+    record.origin = { bot: origin.bot }
+    const owner = origin.botOwner
+    if (owner && present(owner.id) && owner.id.length <= 512 &&
+        typeof owner.createdAt === 'string' && owner.createdAt.length <= 100) {
+      record.origin.botOwner = { id: owner.id, createdAt: owner.createdAt }
+    }
+  }
+
   const assignString = (key: keyof AiRunRecord, maxLength = 8 * 1024): void => {
     const candidate = boundedString(source[key as string], maxLength)
     if (candidate !== undefined) {
@@ -605,6 +615,21 @@ const RECOVERY_KEY = 'taskchute-plus.ai-chat-recovery.v1'
 /** What waited in chats that had no conversation of their AI yet. */
 const INITIAL_KEY = RECOVERY_KEY + '.before'
 
+function botStep(before: BeforeFirst, after: BeforeFirst): boolean {
+  const { rows, revision } = before
+  const next = after.rows
+  if (JSON.stringify({ ...before, revision: revision + 1, rows: next }) !== JSON.stringify(after)) return false
+  let changes = 0
+  for (const [i, row] of rows.entries()) {
+    const changed = next[i]
+    if (JSON.stringify(row) === JSON.stringify(changed)) continue
+    if (!changed || ++changes > 1 || changed.attempt !== row.attempt + 1 ||
+        changed.evidence !== 'unknown' || changed.intent !== 'unverified' ||
+        JSON.stringify({ ...row, attempt: changed.attempt, evidence: changed.evidence, intent: changed.intent }) !== JSON.stringify(changed)) return false
+  }
+  return changes === 1 && rows.length === next.length
+}
+
 function plainInitial(e: BeforeFirst): boolean {
   return e.unissued === true && e.owner.surface === 'right' && !e.owner.bot && e.rows.some(r => r.hasImage === false)
 }
@@ -784,13 +809,17 @@ export class AiRunSessionStateStore {
         (e.unissued === true ? e.owner.sessionId === undefined : e.unissued === undefined && present(e.owner.sessionId)) &&
         (e.owner.bot ? present(e.botId) : e.botId === undefined) &&
         validEntry({ revision:1, owner:{ ...e.owner, tabId:e.owner.runId }, rows:e.rows }) &&
+        (e.owner.surface === 'bot' && e.unissued ?
+          positive(e.revision) && !e.targetRun && (!!e.rows.length || !!e.draft) &&
+          e.rows.every(r => typeof r.hasImage === 'boolean' && (r.evidence === 'unknown' ||
+            (r.evidence === 'notDelivered' && !r.unconfirmed && r.intent !== 'unverified'))) :
         e.rows.length && (plainInitial(e) ? validTrial(e) :
         (e.targetRun === undefined || (e.revision === 3 && present(e.targetRun))) &&
         (e.revision === 1 || (e.unissued && (e.revision === 2 || (e.revision === 3 && e.targetRun)))) &&
         e.rows.filter(r=>r.intent==='unverified').length === (e.revision === 1 ? 0 : 1) &&
         e.rows.every(r => typeof r.hasImage === 'boolean' && (
           (r.evidence === 'notDelivered' && r.intent === 'closed' && r.attempt === 1) ||
-          (!r.hasImage && r.evidence === 'unknown' && r.intent === 'unverified' && r.attempt === 2)))))
+          (!r.hasImage && r.evidence === 'unknown' && r.intent === 'unverified' && r.attempt === 2))))))
   }
 
   readBeforeFirst(): BeforeFirst[] | undefined {
@@ -822,7 +851,7 @@ export class AiRunSessionStateStore {
     const conflict = before.find(e =>
       e.owner.runId === entry.owner.runId || e.owner.tabId === entry.owner.tabId)
     if (conflict) return JSON.stringify(conflict) === JSON.stringify(entry) ? 'saved' : 'unavailable'
-    if (entry.revision !== 1 || entry.rows.some(r => r.intent !== 'closed')) return 'unavailable'
+    if (entry.revision !== 1 || (entry.owner.surface !== 'bot' && entry.rows.some(r => r.intent !== 'closed'))) return 'unavailable'
     return this.writeInitial(before, [...before, entry])
   }
 
@@ -843,6 +872,7 @@ export class AiRunSessionStateStore {
     const index = before.findIndex(e => JSON.stringify(e) === snapshot)
     if (index < 0 || (next && (next.revision !== previous.revision + 1 ||
         JSON.stringify(next.owner) !== JSON.stringify(previous.owner)))) return false
+    if (next && previous.owner.surface === 'bot' && !botStep(previous, next)) return false
     const pending = !previous.targetRun && previous.rows.some(r => r.intent === 'unverified')
     const plain = plainInitial(previous)
     const after = before.slice()

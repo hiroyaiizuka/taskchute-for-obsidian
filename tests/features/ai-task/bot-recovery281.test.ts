@@ -1,0 +1,1460 @@
+import { randomUUID } from 'node:crypto'
+import { FuzzySuggestModal, type WorkspaceLeaf } from 'obsidian'
+import { CHAT_THREADS_STORAGE_KEY, ChatThreadStore } from '@/features/ai-task/chat/ChatThreadStore'
+import { AI_RUN_SESSION_STATE_STORAGE_KEY } from '@/features/ai-task/services/AiRunSessionStateStore'
+import { ChatView } from '@/features/ai-task/ui/chat/ChatView'
+import { BotStore } from '@/features/bot/BotStore'
+import type { Bot } from '@/features/bot/botTypes'
+import { BotView } from '@/features/bot/ui/BotView'
+import { BotVault } from '@tests/features/bot/botVault'
+import { FakeAcpClient } from './chat/fakeAcpClient'
+import { World } from './chatTabs/chatTabsWorld'
+
+jest.mock('obsidian', () => jest.requireActual('./chatTabs/fakeObsidian').fakeObsidian({
+  ...jest.requireActual('obsidian'),
+  stringifyYaml: (value: unknown) => jest.requireActual('yaml').stringify(value),
+}))
+jest.mock('@/features/project/ui/ProjectView', () => ({ ProjectView: class {} }))
+jest.mock('@xterm/xterm', () => ({ Terminal: jest.requireActual('./chatTabs/fakeShells').FakeXterm }))
+jest.mock('@xterm/addon-fit', () => ({ FitAddon: jest.requireActual('./chatTabs/fakeShells').FakeFitAddon }))
+
+let w: World
+let vault: BotVault
+let store: BotStore
+let coach: Bot
+let board: BotView
+const boards = new Set<BotView>()
+const wait = () => w.pass(500)
+const heard = () => w.processes.flatMap(p => p.messages)
+const chat = () => board['chat']!
+const screen = () => chat().contentEl
+const visible = (root: Element, selector: string) => Array.from(root.querySelectorAll<HTMLElement>(selector))
+  .filter(el => !el.closest('.is-hidden,[hidden],[inert],[aria-hidden="true"]'))
+const lines = (el = screen()) => visible(el, '.ai-chat__queued-text').map(row => row.textContent)
+const button = (root: Element, name: string) => visible(root, 'button:enabled').find(b => b.textContent?.trim() === name)
+const row = (text: string) => visible(screen(), '.ai-chat__queued')
+  .find(el => el.querySelector('.ai-chat__queued-text')?.textContent === text)
+const runId = () => chat()['chatTab']!.runId!
+
+// The review199 board harness, with the actual tab bar and the current fake agent's receipt callback.
+async function mount(bot: Bot) {
+  const host = w['host']()
+  const deps = w.manager!['deps']
+  Object.assign(host.app.vault, deps.app.vault)
+  Object.assign(host.app.metadataCache, deps.app.metadataCache)
+  Object.assign(deps, { app: host.app })
+  const bots = host.bots!()!
+  host.bots = () => ({
+    ...bots,
+    host: room => store.bots.find(b => b.room === room)?.host ?? undefined,
+    name: room => store.bots.find(b => b.room === room)?.name,
+  })
+  const leaf = { app: host.app } as unknown as WorkspaceLeaf
+  const view = new BotView(leaf, {} as never, { store, chats: { canOpen: true } } as never, (at, onlyBot) =>
+    Object.assign(new ChatView(at, host, onlyBot), { load: () => undefined }))
+  const mainEl = view.contentEl.createDiv()
+  mainEl.removeClasses = names => mainEl.classList.remove(...names)
+  Object.assign(view, { mainEl, buildSide() {}, showSide() {}, resizeHandle() {}, drawWaiting() {} })
+  boards.add(view)
+  view['botId'] = bot.id
+  view['drawMain']()
+  await wait()
+  return view
+}
+
+function unmountAll() {
+  for (const view of boards) {
+    const drafts = view['chat']?.['drafts']
+    view['leaveMain']()
+    view.unload()
+    // A renderer restart loses the module's in-memory draftsOf, even when the Bot id stays the same.
+    drafts?.clear()
+  }
+  boards.clear()
+}
+
+beforeEach(async () => {
+  jest.useFakeTimers()
+  if (typeof crypto.randomUUID !== 'function') Object.defineProperty(crypto, 'randomUUID', { value: randomUUID, configurable: true })
+  w = new World()
+  w.canRead = true
+  vault = new BotVault()
+  store = new BotStore(vault.app, vault.paths)
+  coach = await store.create('Coach', 'all', { host: 'codex' })
+  vault.app.vault.on('rename', (file, oldPath) => {
+    w.manager!.getChatThreads()!.rename(oldPath, file.path)
+    w.manager!['followRename'](oldPath, file.path)
+  })
+  board = await mount(coach)
+})
+
+afterEach(() => {
+  unmountAll()
+  while (w.pane) w.closePane()
+  w.manager?.dispose()
+  jest.restoreAllMocks()
+  jest.useRealTimers()
+})
+
+type Exit = 'window' | 'kill' | 'reload'
+async function restart(exit: Exit, id = coach.id) {
+  const disk = w['storage']
+  // Window close runs the save-only quit/beforeunload path. Only a renderer
+  // reload gets pagehide/leaveChats. A kill cannot even flush pending saves.
+  if (exit === 'window') w.manager!.persistSessionStateForRendererReload()
+  const frozen = exit !== 'reload' ? JSON.stringify([...disk]) : undefined
+  if (frozen) jest.spyOn(w.manager!, 'prepareForRendererReload').mockImplementation(() => {})
+  const closed = [...boards].map(view => view['chat']?.['closed'])
+  unmountAll()
+  // A new renderer cannot take a second queue from the old module's closed tabs.
+  for (const tabs of closed) tabs?.clear()
+  if (frozen) {
+    disk.clear()
+    for (const [key, value] of JSON.parse(frozen)) disk.set(key, value)
+  }
+  w.reload()
+  store = new BotStore(vault.app, vault.paths)
+  await store.reload()
+  board = await mount(store.bot(id)!)
+}
+
+async function hit(selector: string) {
+  const target = visible(screen(), selector)
+  expect(target).toHaveLength(1)
+  target[0].click()
+  await wait()
+}
+const plus = () => hit('.ai-chat__tab-row > [aria-label="New chat"]')
+const stopReply = () => hit('.ai-chat__send[aria-label="Stop"]')
+async function close() {
+  await hit('.is-active .ai-chat__tab-close')
+  if (w.confirm) button(w.confirm, 'Stop and close')!.click()
+  await wait()
+}
+
+function enter(text: string, root = screen(), send = true) {
+  const box = root.querySelector<HTMLTextAreaElement>('.ai-chat__input')!
+  box.value = text
+  box.dispatchEvent(new Event('input'))
+  if (send) box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+}
+
+async function write(text: string, root = screen(), send = true) {
+  enter(text, root, send)
+  await wait()
+}
+
+async function reply() {
+  w.processes.at(-1)!.reply()
+  await wait()
+}
+
+async function past() {
+  await hit('.ai-chat__tab-row > [aria-label="Past chats"]')
+  const modal = (FuzzySuggestModal as unknown as {
+    last: { getItems(): { title: string }[]; onChooseItem(item: unknown): void }
+  }).last
+  return modal.getItems().map(item => ({
+    title: item.title,
+    open: async () => { modal.onChooseItem(item); await wait() },
+  }))
+}
+
+// A title, a stale DOM node or a draft concatenating several messages is not a recovered row.
+async function findRow(text: string) {
+  if (row(text)) return
+  const choices = await past()
+  for (let i = 0; i < choices.length; i++) {
+    await (await past())[i].open()
+    if (row(text)) return
+  }
+}
+
+async function chooseOnce(text: string) {
+  const resume = button(screen(), 'Resume conversation') ?? button(screen(), 'Continue')
+  if (!button(row(text)!, 'Send now') && resume) {
+    const before = heard()
+    resume.click()
+    await wait()
+    if (w.processes.at(-1)?.isWorking) await reply()
+    expect([before, [...before, 'Continue']]).toContainEqual(heard())
+  }
+  const send = button(row(text)!, 'Send now')
+  expect(send).toBeDefined()
+  send!.click()
+  send!.click()
+  await wait()
+  if (w.confirm) button(w.confirm, 'Send')!.click()
+  await wait()
+}
+
+function stallStartup() {
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(() => pending)
+  return release
+}
+
+async function queue() {
+  await plus()
+  await write('first')
+  await write('waiting A')
+  await write('waiting B')
+  expect(heard()).toEqual(['first'])
+  expect(lines()).toEqual(['waiting A', 'waiting B'])
+}
+
+describe.each<Exit>(['window', 'kill', 'reload'])('%s', exit => {
+  test.each(['task stop', 'two panes close one', 'close before number'])('%s keeps both and sends only B once', async action => {
+    if (action === 'close before number') {
+      stallStartup()
+      await plus()
+      await write('waiting A')
+      await write('waiting B')
+      expect(chat()['conversation']?.sessionId).toBeUndefined()
+      expect(heard()).toEqual([])
+      await close()
+    } else {
+      await queue()
+      if (action === 'task stop') {
+        w.manager!.stopRun(runId())
+      } else {
+        const other = await mount(coach)
+        expect(other['chat']!['conversation']).toBe(chat()['conversation'])
+        await close()
+      }
+    }
+    const before = heard()
+    await restart(exit)
+    await findRow('waiting B')
+    expect(heard()).toEqual(before)
+    expect(lines().filter(t => t?.startsWith('waiting'))).toEqual(['waiting A', 'waiting B'])
+    await chooseOnce('waiting B')
+    await reply()
+    expect(heard().filter(t => t !== 'Continue')).toEqual([...before, 'waiting B'])
+    expect(lines()).toContain('waiting A')
+  })
+
+  test('task stop immediately after handoff keeps an unconfirmed body', async () => {
+    await plus()
+    enter('handed to agent')
+    await w.settle()
+    expect(heard()).toEqual(['handed to agent'])
+    // Session creation is known, but the agent has not saved a transcript or acknowledged delivery.
+    w.processes.at(-1)!.session!.said = []
+    w.manager!.stopRun(runId())
+    await restart(exit)
+    await findRow('handed to agent')
+    expect(heard()).toEqual(['handed to agent'])
+    expect(row('handed to agent')?.textContent ?? '').toContain('Delivery unconfirmed')
+    expect(button(row('handed to agent')!, 'Send now')).toBeUndefined()
+  })
+})
+
+test('live queue drains in order', async () => {
+  await queue()
+  await reply()
+  await reply()
+  await reply()
+  expect(heard()).toEqual(['first', 'waiting A', 'waiting B'])
+})
+
+test('reply stop then fresh text sends only fresh text, double click sends B once', async () => {
+  await queue()
+  await stopReply()
+  await write('fresh')
+  await reply()
+  expect(heard()).toEqual(['first', 'fresh'])
+  await chooseOnce('waiting B')
+  await reply()
+  expect(heard()).toEqual(['first', 'fresh', 'waiting B'])
+  expect(lines()).toContain('waiting A')
+})
+
+test('stopping startup keeps first held through Continue', async () => {
+  const release = stallStartup()
+  await plus()
+  await write('first during startup')
+  await stopReply()
+  release()
+  await wait()
+  button(screen(), 'Continue')!.click()
+  await wait()
+  expect(heard()).toEqual([])
+  expect(lines()).toContain('first during startup')
+  await chooseOnce('first during startup')
+  expect(heard()).toEqual(['first during startup'])
+})
+
+test.each([true, false])('sign-in cancelled=%s holds only the rows waiting at cancellation', async cancelled => {
+  const start = FakeAcpClient.prototype.start
+  jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(async function (this: FakeAcpClient) {
+    this.auth = 'unauthenticated'
+    this.signInMethods = [{ id: 'browser', name: 'Browser' }]
+    await start.call(this)
+  })
+  if (cancelled) jest.spyOn(FakeAcpClient.prototype, 'signIn').mockImplementationOnce(() => new Promise(() => {}))
+  await plus()
+  await write('login A')
+  await write('login B')
+  button(screen(), 'Sign in')!.click()
+  await wait()
+  if (cancelled) {
+    button(screen(), 'Cancel')!.click()
+    await wait()
+    expect(heard()).toEqual([])
+    button(screen(), 'Sign in')!.click()
+    await wait()
+    expect(chat()['conversation']?.phase.kind).toBe('idle')
+    expect(heard()).toEqual([])
+    expect(lines()).toEqual(['login A', 'login B'])
+    await write('fresh')
+    await reply()
+    expect(heard()).toEqual(['fresh'])
+    await chooseOnce('login B')
+    await reply()
+    expect(heard()).toEqual(['fresh', 'login B'])
+    expect(lines()).toEqual(['login A'])
+  } else {
+    await reply()
+    await reply()
+    expect(heard()).toEqual(['login A', 'login B'])
+    expect(lines()).toEqual([])
+  }
+})
+
+test.each(['rename', 'different', 'recreate'])('%s resolves history by Bot identity', async action => {
+  await plus()
+  await write('coach private history')
+  await reply()
+  await close()
+  let target = coach.id
+  if (action === 'rename') await store.rename(coach, 'Mentor')
+  else {
+    if (action === 'recreate') await store.remove(coach)
+    const next = await store.create(action === 'different' ? 'Other' : coach.name, 'all', { host: 'codex' })
+    expect(next.id).not.toBe(coach.id)
+    if (action === 'recreate') expect(next.room).toBe(coach.room)
+    target = next.id
+  }
+  await restart('window', target)
+  const choices = await past()
+  if (action === 'rename') {
+    expect(choices).toHaveLength(1)
+    await choices[0].open()
+    expect(screen().querySelector('.ai-chat__messages')?.textContent).toContain('coach private history')
+  } else {
+    expect(choices).toHaveLength(0)
+    expect(screen().textContent).not.toContain('coach private history')
+  }
+  expect(heard()).toEqual(['coach private history'])
+})
+
+test('renamed Bot recovers both unissued rows and separate draft', async () => {
+  stallStartup()
+  await plus()
+  await write('local A')
+  await write('local B')
+  await write('still typing', screen(), false)
+  await close()
+  await store.rename(coach, 'Mentor')
+  await restart('window')
+  await findRow('local A')
+  expect(heard()).toEqual([])
+  expect(lines()).toEqual(['local A', 'local B'])
+  expect(screen().querySelector('textarea')?.value).toBe('still typing')
+})
+
+test('two Bot views share the lookup through rename and retire it on deletion', async () => {
+  type Binding = { createdAt?: string; currentBot?: () => Bot | undefined }
+  const binding = (view: BotView) => view['chat']!['onlyBot'] as Binding
+  const first = binding(board)
+  expect(first.createdAt).toBe(coach.createdAt)
+  expect(first.currentBot?.()?.id).toBe(coach.id)
+  await store.rename(coach, 'Mentor')
+  const renamed = store.bot(coach.id)!
+  const second = binding(await mount(renamed))
+  expect(second.currentBot).toBe(first.currentBot)
+  expect(first.currentBot?.()?.room).toBe(renamed.room)
+  const original = [...vault.texts]
+  await store.remove(renamed)
+  expect(first.currentBot?.()).toBeUndefined()
+  for (const [path, text] of original) if (!vault.texts.has(path)) vault.add(path, text)
+  await store.reload()
+  expect(store.bot(coach.id)).toBeDefined()
+  expect(first.currentBot?.()).toBeUndefined()
+  expect(binding(await mount(store.bot(coach.id)!)).currentBot?.()?.id).toBe(coach.id)
+})
+
+test('right and Bot each keep their own pending text when the same host is open', async () => {
+  await queue()
+  w.openPane()
+  const right = w.pane!
+  await wait()
+  right.view.openNew({ host: 'codex' })
+  await wait()
+  await write('right first', right.el)
+  await write('right private', right.el)
+  expect(lines(right.el)).toEqual(['right private'])
+  expect(lines()).toEqual(['waiting A', 'waiting B'])
+  const id = right.shown
+  right.tabs.find(t => t.id === id)!.close!.click()
+  await wait()
+  button(w.confirm!, 'Stop and close')!.click()
+  await wait()
+  const opened = visible(right.el, '[data-run]').find(el => el.dataset.run === id)
+  opened!.querySelector<HTMLElement>('.ai-chat__row-self')!.click()
+  await wait()
+  expect(lines(right.el)).toEqual(['right first', 'right private'])
+  button(right.el, 'Resume conversation')!.click()
+  await wait()
+  button(right.el, 'Resend')!.click()
+  await wait()
+  const warning = w.confirm
+  expect(warning?.textContent).toMatch(/duplicate/i)
+  const before = w.manager!['deps'].sessionState!.readClosed!()
+  const menu = await past()
+  expect(menu).toHaveLength(1)
+  expect(menu.map(x => x.title).join()).not.toContain('right')
+  expect(screen().textContent).not.toContain('right private')
+  expect(w.confirm).toBe(warning)
+  expect(lines(right.el)).toEqual(['right first', 'right private'])
+  expect(w.manager!['deps'].sessionState!.readClosed!()).toEqual(before)
+  expect(heard()).toEqual(['first', 'right first'])
+  button(warning!, 'Cancel')!.click()
+  await wait()
+  expect(heard()).toEqual(['first', 'right first'])
+})
+
+test('failed local save keeps the unnumbered tab until a second close succeeds', async () => {
+  stallStartup()
+  await plus()
+  const id = runId()
+  const disk = w['storage']
+  const original = disk.set.bind(disk)
+  const failure = jest.spyOn(disk, 'set').mockImplementation((key, value) => {
+    if (key.startsWith('taskchute-plus.ai-chat-recovery.')) throw new Error('quota')
+    return original(key, value)
+  })
+  await write('retry this')
+  await close()
+  expect(chat()['chatTab']?.runId).toBe(id)
+  failure.mockRestore()
+  await close()
+  await restart('window')
+  await findRow('retry this')
+  expect(lines()).toContain('retry this')
+  expect(heard()).toEqual([])
+})
+
+test('stopped Bot copy stays readable when the new save cannot be verified', async () => {
+  const key = AI_RUN_SESSION_STATE_STORAGE_KEY
+  const legacy = [{
+    owner: { surface: 'bot', bot: coach.room, host: 'codex', runId: randomUUID(), tabId: randomUUID() },
+    botId: coach.id, botCreatedAt: coach.createdAt, revision: 1, unissued: true,
+    rows: [{ id: randomUUID(), text: 'legacy local', attempt: 1, hasImage: false, evidence: 'notDelivered', intent: 'closed' }],
+  }]
+  const disk = w['storage']
+  const copies = [{ runId: randomUUID(), copy: legacy[0] }]
+  disk.set(key, { version: 1, runs: [], copies })
+  const original = disk.set.bind(disk)
+  jest.spyOn(disk, 'set').mockImplementation((k, value) => k.startsWith('taskchute-plus.ai-chat-recovery.') ? disk : original(k, value))
+  await restart('kill')
+  await findRow('legacy local')
+  expect(disk.get(key)).toMatchObject({ copies })
+  expect(heard()).toEqual([])
+  expect(lines()).toContain('legacy local')
+})
+
+test('kill 500ms after task stop still keeps the queue', async () => {
+  await queue()
+  w.manager!.stopRun(runId())
+  await wait()
+  await restart('kill')
+  await findRow('waiting B')
+  expect(heard()).toEqual(['first'])
+  expect(lines().filter(t => t?.startsWith('waiting'))).toEqual(['waiting A', 'waiting B'])
+})
+
+test('kill while waiting before the first number needs no close event', async () => {
+  stallStartup()
+  await plus()
+  enter('in startup')
+  await w.settle()
+  expect(chat()['conversation']?.sessionId).toBeUndefined()
+  await restart('kill')
+  await findRow('in startup')
+  expect(heard()).toEqual([])
+  expect(lines()).toContain('in startup')
+})
+
+test('a restored unconfirmed send requires a new duplicate warning after Cancel', async () => {
+  await queue()
+  w.manager!.stopRun(runId())
+  await restart('window')
+  await findRow('first')
+  expect(row('first')?.textContent ?? '').toContain('Delivery unconfirmed')
+  button(screen(), 'Resume conversation')?.click()
+  await wait()
+  for (const action of ['Cancel', 'Resend']) {
+    button(row('first')!, 'Resend')!.click()
+    await wait()
+    expect(w.confirm?.textContent).toMatch(/duplicate/i)
+    expect(heard()).toEqual(['first'])
+    const confirm = button(w.confirm!, action)!
+    confirm.click()
+    confirm.click()
+    await wait()
+  }
+  await reply()
+  expect(heard()).toEqual(['first', 'first'])
+  expect(lines().filter(t => t?.startsWith('waiting'))).toEqual(['waiting A', 'waiting B'])
+})
+
+test.each(['rename', 'delete'])('%s during resume stops the new process before handoff', async action => {
+  await plus()
+  await write('original')
+  await reply()
+  await close()
+  await restart('window')
+  await (await past())[0].open()
+  const manager = w.manager!
+  const start = manager.resumeAgentSession.bind(manager)
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  jest.spyOn(manager, 'resumeAgentSession').mockImplementationOnce(async options => {
+    const record = await start(options)
+    await pending
+    return record
+  })
+  await write('going on')
+  const backup = [...vault.texts]
+  const process = w.processes.at(-1)!
+  expect(process.isAlive).toBe(true)
+  if (action === 'rename') await store.rename(store.bot(coach.id)!, 'Mentor')
+  else await store.remove(store.bot(coach.id)!)
+  board['drawMain']()
+  release()
+  await wait()
+  expect(heard()).toEqual(['original'])
+  expect(process.isAlive).toBe(false)
+  if (action === 'delete') {
+    // Restoring the same folder brings back the same identity.
+    for (const [path, text] of backup) if (!vault.texts.has(path)) vault.add(path, text)
+    await store.reload()
+    board['drawMain']()
+    await wait()
+  }
+  expect(screen().querySelector('textarea')?.value).toBe('going on')
+})
+
+test.each(['right', 'middle'])('same Bot row pressed first in %s then in the other pane sends once', async first => {
+  await queue()
+  const id = runId()
+  w.openPane()
+  await wait()
+  const right = w.pane!
+  const link = visible(right.el, '[data-run]').find(el => el.dataset.run === id)
+  link!.querySelector<HTMLElement>('.ai-chat__row-self')!.click()
+  await wait()
+  expect(right.view['conversation']).toBe(chat()['conversation'])
+  expect(lines(right.el)).toEqual(['waiting A', 'waiting B'])
+  const session = w.processes.at(-1)!.session
+  await stopReply()
+  const send = (el: HTMLElement) => button(visible(el, '.ai-chat__queued')
+    .find(line => line.textContent?.includes('waiting B'))!, 'Send now')!
+  const buttons = [send(right.el), send(screen())]
+  if (first === 'middle') buttons.reverse()
+  for (const b of buttons) b.click()
+  await wait()
+  await reply()
+  expect(heard()).toEqual(['first', 'waiting B'])
+  expect(w.processes.at(-1)!.session).toBe(session)
+  expect(lines(right.el)).toEqual(lines())
+  expect(lines()).toContain('waiting A')
+  expect(lines()).not.toContain('waiting B')
+})
+
+test.each(['different', 'recreate'])('%s cannot inherit live waiting rows from Coach', async action => {
+  await queue()
+  await write('private draft', screen(), false)
+  if (action === 'recreate') await store.remove(coach)
+  const other = await store.create(action === 'recreate' ? coach.name : 'Other', 'all', { host: 'codex' })
+  expect(other.id).not.toBe(coach.id)
+  board = await mount(other)
+  expect(screen().textContent).not.toMatch(/waiting A|waiting B|first/)
+  expect(screen().querySelector('textarea')?.value ?? '').not.toContain('private draft')
+  expect(await past()).toHaveLength(0)
+  expect(heard()).toEqual(['first'])
+})
+
+test('Continue without stop or restart drains the queue but never repeats the unconfirmed row', async () => {
+  await queue()
+  w.processes.at(-1)!.die()
+  await wait()
+  const go = button(screen(), 'Continue')
+  expect(go).toBeDefined()
+  expect(heard()).toEqual(['first'])
+  go!.click()
+  await wait()
+  await reply()
+  await reply()
+  await reply()
+  expect(heard()).toEqual(['first', 'Continue', 'waiting A', 'waiting B'])
+  expect(lines()).toEqual(['first'])
+  expect(row('first')?.textContent).toContain('Delivery unconfirmed')
+})
+
+test('Continue after a window restart never drains the waiting rows', async () => {
+  await queue()
+  await restart('window')
+  expect(heard()).toEqual(['first'])
+  const go = button(screen(), 'Continue')
+  expect(go).toBeDefined()
+  go!.click()
+  await wait()
+  await reply()
+  expect(heard()).toEqual(['first', 'Continue'])
+  expect(lines().filter(t => t?.startsWith('waiting'))).toEqual(['waiting A', 'waiting B'])
+})
+
+test('a waiting row reaches run storage before a timer or window close', async () => {
+  await plus()
+  await write('first')
+  enter('no timer')
+  await w.settle()
+  const delivery = chat()['conversation']!.deliveries.find(item => item.text === 'no timer')!
+  expect(delivery.handed).toBe(false)
+  const saved = JSON.stringify(w['storage'].get(AI_RUN_SESSION_STATE_STORAGE_KEY) ?? null)
+  expect(saved).toContain(delivery.id)
+  expect(saved).toContain('no timer')
+  expect(heard()).toEqual(['first'])
+})
+
+test('failed promotion on startup leaves Bot rows in the run for a later restart', async () => {
+  await queue()
+  const disk = w['storage']
+  const original = disk.set.bind(disk)
+  const writes = jest.spyOn(disk, 'set').mockImplementation((key, value) =>
+    key.startsWith('taskchute-plus.ai-chat-recovery.') ? disk : original(key, value))
+  await restart('window')
+  const retained = JSON.stringify(disk.get(AI_RUN_SESSION_STATE_STORAGE_KEY) ?? null)
+  expect(retained).toContain('waiting A')
+  expect(retained).toContain('waiting B')
+  expect(w.manager!.chatRecoveries().some(item => item.owner.surface === 'bot')).toBe(false)
+  writes.mockRestore()
+  await restart('kill')
+  await findRow('waiting A')
+  expect(lines().filter(t => t?.startsWith('waiting'))).toEqual(['waiting A', 'waiting B'])
+  expect(heard()).toEqual(['first'])
+})
+
+test('legacy Bot history uses last activity, preserves unknown dates and binds on continuation', async () => {
+  const created = Date.parse(coach.createdAt)
+  const samples = [
+    { id: 'no-start', startedAt: undefined, at: created + 2000 },
+    { id: 'continued', startedAt: created - 1000, at: created + 1000 },
+    { id: 'older-than-bot', startedAt: created - 1000, at: created - 500 },
+    { id: 'unknown', startedAt: undefined, at: 0 },
+  ]
+  for (const { id, startedAt, at } of samples) {
+    w.manager!.getChatThreads()!.keep({
+      id, host: 'codex', sessionId: id, bot: coach.room, name: id, startedAt,
+    })
+    w.sessions.set(id, { id, host: 'codex', said: [{ by: 'user', text: id }], at })
+  }
+  await restart('window')
+  const choices = await past()
+  const threads = w.manager!.getChatThreads()!
+  for (const { id } of samples) expect(threads.find('codex', id)).toBeDefined()
+  expect(choices.map(item => item.title).sort()).toEqual(['continued', 'no-start', 'unknown'])
+  await choices.find(item => item.title === 'continued')!.open()
+  expect(screen().querySelector('.ai-chat__messages')?.textContent).toContain('continued')
+  expect(lines()).toEqual([])
+  expect(heard()).toEqual([])
+  expect(threads.find('codex', 'continued')).not.toHaveProperty('botOwner')
+  await write('follow up')
+  expect(heard()).toEqual(['follow up'])
+  await reply()
+  await restart('window')
+  expect(w.manager!.getChatThreads()!.find('codex', 'continued')).toMatchObject({
+    botOwner: { id: coach.id, createdAt: coach.createdAt },
+  })
+})
+
+test('a Bot with no creation date can send and reopen its own history by id', async () => {
+  const path = coach.room + '/bot.json'
+  const settings = JSON.parse(vault.text(path))
+  delete settings.createdAt
+  vault.write(path, JSON.stringify(settings))
+  await store.reload()
+  board['drawMain']()
+  await wait()
+  expect(store.bot(coach.id)?.createdAt).toBe('')
+  await plus()
+  await write('first with no date')
+  await reply()
+  const session = w.processes.at(-1)!.session!.id
+  await close()
+  await restart('window')
+  expect(w.manager!.getChatThreads()!.find('codex', session)).toMatchObject({
+    botOwner: { id: coach.id, createdAt: '' },
+  })
+  await (await past())[0].open()
+  await write('again')
+  expect(heard()).toEqual(['first with no date', 'again'])
+  expect(w.processes.at(-1)!.session?.id).toBe(session)
+})
+
+test('a Bot queue never becomes a right recovery or input for a new chat after restart', async () => {
+  await queue()
+  await restart('window')
+  w.openPane()
+  await wait()
+  const right = w.pane!
+  expect(w.manager!.chatRecoveries().filter(item => item.owner.bot)).toEqual([])
+  expect(right.el.textContent).not.toMatch(/Not sent|waiting A|waiting B/)
+  right.view.openNew({ host: 'codex' })
+  await wait()
+  expect(right.input?.value).toBe('')
+  expect(lines(right.el)).toEqual([])
+  await write('right only', right.el)
+  expect(heard()).toEqual(['first', 'right only'])
+})
+
+// The previous release recorded the room on the thread and the unsent input
+// on the interrupted run. Neither includes a Bot identity or recovery rows.
+async function oldInterrupted(startedAt: number) {
+  const id = 'old-run-coach'
+  const sessionId = 'old-session-coach'
+  w['storage'].set(CHAT_THREADS_STORAGE_KEY, {
+    version: 1,
+    threads: [{ id, host: 'codex', sessionId, name: 'old question', bot: coach.room }],
+  })
+  w['storage'].set(AI_RUN_SESSION_STATE_STORAGE_KEY, {
+    version: 1,
+    runs: [{
+      record: {
+        id, host: 'codex', sessionId, taskPath: '', taskName: 'old question', cwd: '/vault', startedAt,
+        status: 'interrupted', mode: 'chat', events: [{ kind: 'user-text', text: 'old question' }],
+        undelivered: { text: 'still mine', attachments: [] },
+      },
+      extraArgs: [],
+    }],
+  })
+  await restart('kill')
+  expect(w.manager!.getRun(id)?.status).toBe('interrupted')
+  return id
+}
+
+test.each(['same time', 'empty date', 'unreadable date', 'older'])('old interrupted run with %s retains its original input', async scenario => {
+  const created = Date.parse(coach.createdAt)
+  if (scenario === 'empty date' || scenario === 'unreadable date') {
+    const path = coach.room + '/bot.json'
+    const settings = JSON.parse(vault.text(path))
+    settings.createdAt = scenario === 'empty date' ? '' : 'unknown'
+    vault.write(path, JSON.stringify(settings))
+  }
+  const id = await oldInterrupted(scenario === 'older' ? created - 1 : created)
+  const input = screen().querySelector('textarea')?.value
+  if (scenario === 'older') {
+    expect(chat()['chatTab']?.runId).not.toBe(id)
+    expect(input ?? '').not.toContain('still mine')
+    expect(screen().textContent).not.toContain('old question')
+    expect(w.manager!.getRun(id)?.undelivered?.text).toBe('still mine')
+  } else {
+    expect(chat()['chatTab']?.runId).toBe(id)
+    expect(input).toBe('still mine')
+  }
+  expect(heard()).toEqual([])
+})
+
+test('right starts a Bot chat before the middle opens', async () => {
+  unmountAll()
+  w.openPane()
+  await wait()
+  const right = w.pane!
+  right.view.openNew({ bot: coach.room, host: 'codex' })
+  await wait()
+  await write('from the right', right.el)
+  await write('waiting on the right', right.el)
+  expect(lines(right.el)).toEqual(['waiting on the right'])
+  const id = right.view['chatTab']!.runId!
+  expect(w.manager!.getRun(id)!.origin?.botOwner).toBeUndefined()
+  board = await mount(coach)
+  expect(chat()['chatTab']?.runId).toBe(id)
+  expect(lines()).toEqual(['waiting on the right'])
+  expect(heard()).toEqual(['from the right'])
+})
+
+test('a new view takes over the previous plugin’s live Bot run and queue', async () => {
+  await queue()
+  const id = runId()
+  const manager = w.manager!
+  const session = manager.getConversation(id)!.sessionId
+  unmountAll()
+  // A plugin handoff keeps the actual manager and process, with the old shape.
+  delete manager.getRun(id)!.origin!.botOwner
+  delete manager.getChatThreads()!.find('codex', session)!.botOwner
+  board = await mount(coach)
+  expect(chat()['chatTab']?.runId).toBe(id)
+  expect(lines()).toEqual(['waiting A', 'waiting B'])
+  await reply()
+  expect(heard()).toEqual(['first', 'waiting A'])
+})
+
+test.each(['quota', 'another window'])('continue old Bot history despite %s and retry binding with the next save', async reason => {
+  const threads = w.manager!.getChatThreads()!
+  const id = 'old-history'
+  threads.keep({ id, host: 'codex', sessionId: id, bot: coach.room, name: id })
+  w.sessions.set(id, { id, host: 'codex', said: [{ by: 'user', text: id }], at: Date.now() })
+  await (await past()).find(item => item.title === id)!.open()
+  const storage = threads['storage']
+  const other = new ChatThreadStore(storage)
+  if (reason === 'another window') other.keep({ id: 'other', host: 'codex', sessionId: 'other', name: 'other' })
+  const failure = reason === 'quota' ? jest.spyOn(storage, 'saveLocalStorage').mockImplementation(() => { throw new Error('full') }) : undefined
+  await write('continue this one')
+  expect(heard()).toEqual(['continue this one'])
+  const owner = { id: coach.id, createdAt: coach.createdAt }
+  expect(threads.find('codex', id)?.botOwner).toEqual(owner)
+  expect(new ChatThreadStore(storage).find('codex', id)?.botOwner).toBeUndefined()
+  failure?.mockRestore()
+  threads.keep({ id: 'next', host: 'codex', sessionId: 'next', name: 'next' })
+  const saved = new ChatThreadStore(storage)
+  expect(saved.find('codex', id)?.botOwner).toEqual(owner)
+  if (reason === 'another window') expect(saved.find('codex', 'other')?.name).toBe('other')
+  expect(heard()).toEqual(['continue this one'])
+})
+
+test('recreated Bot opens a new tab beside the old empty run', async () => {
+  await plus()
+  const old = runId()
+  await write('old draft', screen(), false)
+  await store.remove(coach)
+  const replacement = await store.create(coach.name, 'all', { host: 'codex' })
+  expect(replacement.room).toBe(coach.room)
+  expect(w.manager!.getRun(old)?.status).toBe('running')
+  board = await mount(replacement)
+  await plus()
+  expect(screen().querySelector('textarea')?.value).toBe('')
+  expect(runId()).not.toBe(old)
+  await write('new bot only')
+  expect(heard()).toEqual(['new bot only'])
+  expect(w.manager!.getRun(old)?.status).toBe('running')
+})
+
+describe.each<Exit>(['window', 'kill'])('Bot recovery after %s', exit => {
+  const copies = () => {
+    const storage = w.manager!['deps'].sessionState!
+    return [...storage.readClosed!()!, ...storage.readBeforeFirst!()!].flatMap(copy =>
+      'owner' in copy && copy.owner.surface === 'bot' ? [copy] : [])
+  }
+  const kept = () => JSON.stringify(w['storage'].get(AI_RUN_SESSION_STATE_STORAGE_KEY))
+  async function openWaiting() {
+    await findRow('waiting B')
+    expect(lines().filter(text => text?.startsWith('waiting'))).toEqual(['waiting A', 'waiting B'])
+    expect(heard()).toEqual(['first'])
+    expect(w.manager!.chatRecoveries().some(copy => copy.owner.bot)).toBe(false)
+  }
+  async function verifyOnce() {
+    await openWaiting()
+    await chooseOnce('waiting B')
+    await reply()
+    expect(heard().filter(text => text !== 'Continue')).toEqual(['first', 'waiting B'])
+    await restart(exit)
+    await findRow('waiting A')
+    expect(lines().filter(text => text?.startsWith('waiting'))).toEqual(['waiting A'])
+    expect(heard().filter(text => text !== 'Continue')).toEqual(['first', 'waiting B'])
+  }
+
+  test('failed write keeps the source and retries the next time', async () => {
+    await queue()
+    const disk = w['storage']
+    const original = disk.set.bind(disk)
+    const writes = jest.spyOn(disk, 'set').mockImplementation((key, value) =>
+      key.startsWith('taskchute-plus.ai-chat-recovery.') ? disk : original(key, value))
+    await restart(exit)
+    expect(kept()).toContain('waiting A')
+    expect(kept()).toContain('waiting B')
+    expect(copies()).toHaveLength(0)
+    writes.mockRestore()
+    await restart(exit)
+    expect(copies()).toHaveLength(1)
+    await verifyOnce()
+  })
+
+  test('ending between write and source removal keeps each row once', async () => {
+    await queue()
+    w.manager!.stopRun(runId())
+    const disk = w['storage']
+    const original = disk.set.bind(disk)
+    let snapshot: string | undefined
+    const writes = jest.spyOn(disk, 'set').mockImplementation((key, value) => {
+      const saved = original(key, value)
+      if (!snapshot && key.startsWith('taskchute-plus.ai-chat-recovery.') && JSON.stringify(value).includes('waiting B')) {
+        snapshot = JSON.stringify([...disk])
+      }
+      return saved
+    })
+    await restart(exit)
+    writes.mockRestore()
+    expect(snapshot).toBeDefined()
+    disk.clear()
+    for (const [key, value] of JSON.parse(snapshot!)) disk.set(key, value)
+    expect(kept()).toContain('waiting B')
+    await restart('kill')
+    expect(kept()).not.toContain('waiting B')
+    expect(copies().flatMap(copy => copy.rows).filter(row => row.text === 'waiting B')).toHaveLength(1)
+    await verifyOnce()
+  })
+
+  test('Bot unavailable at startup, then two restarts with the same Bot', async () => {
+    await queue()
+    w.manager!.stopRun(runId())
+    const other = await store.create('Another', 'all', { host: 'codex' })
+    const original = [...vault.texts]
+    await store.remove(coach)
+    await restart(exit, other.id)
+    expect(kept()).toContain('waiting B')
+    expect(copies()).toHaveLength(0)
+    expect(screen().textContent).not.toContain('waiting B')
+    expect(await past()).toHaveLength(0)
+    for (const [path, text] of original) if (!vault.texts.has(path)) vault.add(path, text)
+    await restart(exit)
+    await openWaiting()
+    await restart(exit)
+    await verifyOnce()
+  })
+
+  test.each(['rename', 'recreate'])('%s cannot transfer the stopped copy to another Bot', async action => {
+    await queue()
+    w.manager!.stopRun(runId())
+    if (action === 'rename') {
+      await store.rename(coach, 'Mentor')
+      await restart(exit)
+      await verifyOnce()
+    } else {
+      await store.remove(coach)
+      const next = await store.create(coach.name, 'all', { host: 'codex' })
+      await restart(exit, next.id)
+      expect(await past()).toHaveLength(0)
+      expect(screen().textContent).not.toContain('waiting B')
+      expect(kept()).toContain('waiting B')
+      expect(heard()).toEqual(['first'])
+    }
+  })
+
+  test('one handed message survives stop and a second restart as unconfirmed', async () => {
+    await plus()
+    enter('only once')
+    await w.settle()
+    w.processes.at(-1)!.session!.said = []
+    w.manager!.stopRun(runId())
+    await restart(exit)
+    await restart(exit)
+    await findRow('only once')
+    expect(lines()).toEqual(['only once'])
+    expect(row('only once')?.textContent).toContain('Delivery unconfirmed')
+    expect(button(row('only once')!, 'Send now')).toBeUndefined()
+    expect(heard()).toEqual(['only once'])
+  })
+
+  test.each([false, true])('old input with a waiting row=%s appears in exactly one place', async hasRow => {
+    const id = 'input-run'
+    const sessionId = 'input-session'
+    const text = 'one remaining line'
+    w['storage'].set(CHAT_THREADS_STORAGE_KEY, {
+      version: 1, threads: [{ id, host: 'codex', sessionId, name: 'topic', bot: coach.room,
+        botOwner: { id: coach.id, createdAt: coach.createdAt } }],
+    })
+    w['storage'].set(AI_RUN_SESSION_STATE_STORAGE_KEY, {
+      version: 1, runs: [{ extraArgs: [], record: {
+        id, sessionId, host: 'codex', mode: 'chat', status: 'interrupted', taskPath: '', taskName: 'topic',
+        cwd: '/vault', events: [{ kind: 'user-text', text: 'topic' }], startedAt: Date.now(),
+        undelivered: { text, attachments: [] },
+        ...(hasRow ? { waiting: [{ id: randomUUID(), attempt: 1, text, evidence: 'notDelivered', intent: 'stopped' }] } : {}),
+      } }],
+    })
+    await restart('kill')
+    await restart(exit)
+    expect(screen().querySelector('textarea')?.value).toBe(hasRow ? '' : text)
+    expect(lines()).toEqual(hasRow ? [text] : [])
+    expect(heard()).toEqual([])
+  })
+})
+
+test('a malformed Bot copy cannot invalidate a right copy or erase its source', async () => {
+  const right = { owner: { surface: 'right', runId: randomUUID(), tabId: randomUUID(), host: 'codex' },
+    revision: 1, unissued: true, rows: [{ id: 'r', text: 'right', hasImage: false, attempt: 1, intent: 'closed', evidence: 'notDelivered' }] }
+  const bad = { ...right, botId: coach.id, botCreatedAt: coach.createdAt,
+    owner: { ...right.owner, surface: 'bot', bot: coach.room, runId: randomUUID(), tabId: 'invalid' } }
+  const copies = [{ runId: randomUUID(), copy: bad }]
+  w['storage'].set('taskchute-plus.ai-chat-recovery.v1.before', [right])
+  w['storage'].set(AI_RUN_SESSION_STATE_STORAGE_KEY, { version: 1, runs: [], copies })
+  await restart('kill')
+  expect(w.manager!['deps'].sessionState!.readBeforeFirst!()).toEqual([right])
+  expect(w['storage'].get(AI_RUN_SESSION_STATE_STORAGE_KEY)).toMatchObject({ copies })
+  expect(heard()).toEqual([])
+})
+
+test('only a valid Bot origin survives with its waiting rows', async () => {
+  const bot = coach.room
+  const botOwner = { id: coach.id, createdAt: '' }
+  const origins = [{ bot, botOwner }, { bot, botOwner: { id: '', createdAt: '' } }, { bot: 'x'.repeat(8193) }, { project: 'p' }]
+  const waiting = [{ id: 'w', attempt: 1, text: 'waiting', evidence: 'unknown', intent: 'stopped' }]
+  const runs = origins.map((origin, i) => ({ extraArgs: [], record: { id: String(i), origin, waiting, events: [],
+    host: 'codex', mode: 'chat', status: 'interrupted', taskPath: '', taskName: 'test', startedAt: 1 } }))
+  w['storage'].set(AI_RUN_SESSION_STATE_STORAGE_KEY, { version: 1, runs })
+  const records = w.manager!['deps'].sessionState!.load().map(s => s.record)
+  expect(records.map(r => r.origin)).toEqual([{ bot, botOwner }, { bot }, undefined, undefined])
+  expect(records.every(r => r.waiting?.[0]?.text === 'waiting')).toBe(true)
+})
+
+test('a second choice in the resumed Bot sends only that row once', async () => {
+  await queue()
+  w.manager!.stopRun(runId())
+  await restart('kill')
+  await findRow('waiting B')
+  await chooseOnce('waiting B')
+  await reply()
+  await chooseOnce('waiting A')
+  await reply()
+  expect(heard()).toEqual(['first', 'waiting B', 'waiting A'])
+  expect(lines()).toEqual(['first'])
+})
+
+test('a crash while an unnumbered copy moves to a new run leaves one selectable copy', async () => {
+  stallStartup()
+  await plus()
+  await write('waiting A')
+  await write('waiting B')
+  await close()
+  await restart('kill')
+  await findRow('waiting A')
+  const disk = w['storage']
+  const original = disk.set.bind(disk)
+  let snapshot: string | undefined
+  const writes = jest.spyOn(disk, 'set').mockImplementation((key, value) => {
+    const saved = original(key, value)
+    if (!snapshot && key === AI_RUN_SESSION_STATE_STORAGE_KEY && JSON.stringify(value).includes('waiting B')) {
+      snapshot = JSON.stringify([...disk])
+    }
+    return saved
+  })
+  await chooseOnce('waiting B')
+  writes.mockRestore()
+  expect(snapshot).toBeDefined()
+  disk.clear()
+  for (const [key, value] of JSON.parse(snapshot!)) disk.set(key, value)
+  await restart('kill')
+  const copies = w.manager!.botCopies({ ...coach })
+  expect(copies.flatMap(c => c.rows.map(r => r.text))).toEqual(['waiting A', 'waiting B'])
+  await findRow('waiting B')
+  const before = heard()
+  await chooseOnce('waiting B')
+  expect(heard()).toEqual([...before, 'waiting B'])
+})
+
+test('a failed transfer leaves the same Bot copy available to retry without a second send', async () => {
+  await queue()
+  w.manager!.stopRun(runId())
+  await restart('kill')
+  await findRow('waiting A')
+  const disk = w['storage']
+  const original = disk.set.bind(disk)
+  const writes = jest.spyOn(disk, 'set').mockImplementation((key, value) =>
+    key.startsWith('taskchute-plus.ai-chat-recovery.') ? disk : original(key, value))
+  await chooseOnce('waiting A')
+  expect(heard()).toEqual(['first'])
+  expect(lines().filter(t => t?.startsWith('waiting'))).toEqual(['waiting A', 'waiting B'])
+  writes.mockRestore()
+  await chooseOnce('waiting A')
+  expect(heard()).toEqual(['first', 'waiting A'])
+})
+
+test('a Bot renamed while closed keeps the old room out of the new run', async () => {
+  await queue()
+  const disk = w['storage']
+  const snapshot = JSON.stringify([...disk])
+  await store.rename(coach, 'Mentor')
+  disk.clear()
+  for (const [key, value] of JSON.parse(snapshot)) disk.set(key, value)
+  await restart('kill')
+  await findRow('waiting B')
+  expect(lines()).toContain('waiting B')
+  await chooseOnce('waiting B')
+  expect(w.manager!.getRun(runId())?.origin?.bot).toBe(store.bot(coach.id)!.room)
+  expect(heard()).toEqual(['first', 'waiting B'])
+})
+
+test('closing with only an unissued draft restores the box and never resends its contents', async () => {
+  stallStartup()
+  await plus()
+  await write('only a draft', screen(), false)
+  await close()
+  await restart('kill')
+  await (await past())[0].open()
+  expect(screen().querySelector('textarea')?.value).toBe('only a draft')
+  expect(heard()).toEqual([])
+  await write('only a draft')
+  await reply()
+  await restart('window')
+  expect(heard()).toEqual(['only a draft'])
+  expect(screen().querySelector('textarea')?.value).not.toBe('only a draft')
+  expect(lines()).not.toContain('only a draft')
+})
+
+test('before-first Bot changes are one-row, immutable and cannot downgrade uncertainty', () => {
+  const state = w.manager!['deps'].sessionState!
+  const owner = { surface: 'bot' as const, bot: coach.room, runId: randomUUID(), tabId: randomUUID(), host: 'codex' }
+  const rows = ['A', 'B'].map(text => ({ id: text, text, hasImage: false, evidence: 'notDelivered' as const, attempt: 1, intent: 'closed' as const }))
+  const old = { owner, botId: coach.id, botCreatedAt: coach.createdAt, revision: 1, unissued: true as const, draft: 'keep', rows }
+  expect(state.saveBeforeFirst!({ ...old, rows: [], draft: '' })).toBe('unavailable')
+  expect(state.saveBeforeFirst!(old)).toBe('saved')
+  const uncertain = rows.map(r => ({ ...r, attempt: 2, evidence: 'unknown' as const, intent: 'unverified' as const }))
+  const next = { ...old, revision: 2, rows: [rows[0], uncertain[1]] }
+  for (const change of [{ ...next, revision: 3 }, { ...next, draft: '' }, { ...next, botId: randomUUID() },
+    { ...next, rows: uncertain }, { ...next, rows: [rows[0], { ...uncertain[1], text: 'other' }] }]) {
+    expect(state.changeBeforeFirst!(old, change)).toBe(false)
+  }
+  expect(state.changeBeforeFirst!(old, next)).toBe(true)
+  expect(state.changeBeforeFirst!(next, { ...old, revision: 3 })).toBe(false)
+  expect(state.readBeforeFirst!()).toEqual([next])
+})
+
+test('choosing a row after task stop in the same window cannot resurrect it on restart', async () => {
+  await queue()
+  w.manager!.stopRun(runId())
+  await wait()
+  await findRow('waiting B')
+  await chooseOnce('waiting B')
+  await reply()
+  expect(heard()).toEqual(['first', 'waiting B'])
+  await restart('kill')
+  await findRow('waiting A')
+  expect(lines().filter(t => t?.startsWith('waiting'))).toEqual(['waiting A'])
+})
+
+const inputText = () => screen().querySelector<HTMLTextAreaElement>('textarea.ai-chat__input')?.value
+
+function slowStart() {
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  const start = FakeAcpClient.prototype.start
+  jest.spyOn(FakeAcpClient.prototype, 'start').mockImplementationOnce(async function (this: FakeAcpClient) {
+    await pending
+    await start.call(this)
+  })
+  return release
+}
+
+function stoppedSnapshot() {
+  return w['storage'].get(AI_RUN_SESSION_STATE_STORAGE_KEY) as {
+    copies: { runId: string; botStartedAt?: number; copy: { rows: { text: string }[] } }[]
+  }
+}
+
+async function stopFromRight(numbered: boolean) {
+  unmountAll()
+  w.openPane()
+  await wait()
+  const right = w.pane!
+  if (!numbered) stallStartup()
+  right.view.openNew({ bot: coach.room, host: 'codex' })
+  await wait()
+  if (numbered) await write('from the right', right.el)
+  await write('waiting A', right.el)
+  await write('waiting B', right.el)
+  const id = right.view['chatTab']!.runId!
+  const record = w.manager!.getRun(id)!
+  expect(record.origin?.botOwner).toBeUndefined()
+  expect(!!record.sessionId).toBe(numbered)
+  w.manager!.stopRun(id)
+  await wait()
+  const snapshot = stoppedSnapshot()
+  const source = snapshot.copies?.find(e => e.runId === id)
+  expect(source?.copy.rows.map(r => r.text)).toContain('waiting A')
+  return { source: source!, record }
+}
+
+describe.each<Exit>(['window', 'kill'])('Bot follow-up after %s', exit => {
+  test('new text submitted from a copy follows its original session when the tab changes', async () => {
+    await queue()
+    const session = chat()['conversation']!.sessionId
+    w.manager!.stopRun(runId())
+    await restart(exit)
+    await findRow('waiting B')
+    const release = slowStart()
+    enter('fresh words')
+    await w.settle()
+    await plus()
+    const other = runId()
+    release()
+    await wait()
+    expect(runId()).toBe(other)
+    const reached = w.processes.filter(p => p.messages.includes('fresh words'))
+    expect(reached.map(p => p.session?.id)).toEqual([session])
+    expect(lines()).toEqual([])
+    expect(inputText()).toBe('')
+    reached[0].reply()
+    await wait()
+    await restart(exit)
+    await findRow('waiting B')
+    expect(lines().filter(t => t?.startsWith('waiting'))).toEqual(['waiting A', 'waiting B'])
+    expect(heard()).toEqual(['first', 'fresh words'])
+  })
+
+  test('sending two rows separately preserves a draft in the box and on disk', async () => {
+    stallStartup()
+    await plus()
+    await write('local A')
+    await write('local B')
+    await write('still typing', screen(), false)
+    await close()
+    await restart(exit)
+    await findRow('local A')
+    expect(inputText()).toBe('still typing')
+    await chooseOnce('local B')
+    await reply()
+    const afterB = inputText()
+    await chooseOnce('local A')
+    await reply()
+    const afterA = inputText()
+    await restart(exit)
+    expect([afterB, afterA, inputText()]).toEqual(['still typing', 'still typing', 'still typing'])
+    expect(heard()).toEqual(['local B', 'local A'])
+  })
+
+  test.each([true, false])('right-only Bot stop is recoverable with a number=%s', async numbered => {
+    await stopFromRight(numbered)
+    await restart(exit)
+    expect(w.manager!.chatRecoveries().filter(c => c.owner.bot)).toEqual([])
+    await findRow('waiting A')
+    const before = numbered ? ['from the right'] : []
+    expect(heard()).toEqual(before)
+    expect(lines().filter(t => t?.startsWith('waiting'))).toEqual(['waiting A', 'waiting B'])
+    await chooseOnce('waiting B')
+    await reply()
+    await restart(exit)
+    await findRow('waiting A')
+    expect(lines().filter(t => t?.startsWith('waiting'))).toEqual(['waiting A'])
+    expect(heard()).toEqual([...before, 'waiting B'])
+  })
+})
+
+test('opening the right history before the board does not give the right a Bot copy', async () => {
+  unmountAll()
+  w.openPane()
+  await wait()
+  const right = w.pane!
+  right.view.openNew({ bot: coach.room, host: 'codex' })
+  await wait()
+  await write('from the right', right.el)
+  await write('waiting A', right.el)
+  const id = right.view['chatTab']!.runId!
+  const session = w.manager!.getRun(id)!.sessionId
+  w.manager!.stopRun(id)
+  await wait()
+  jest.spyOn(w.manager!, 'prepareForRendererReload').mockImplementation(() => {})
+  w.reload()
+  await wait()
+  const item = w.pane!.find('[data-session="' + session + '"] .ai-chat__row-self')
+  expect(item).toBeDefined()
+  item!.click()
+  await wait()
+  expect(lines(w.pane!.el)).not.toContain('waiting A')
+  expect(w.manager!.chatRecoveries().some(c => c.rows.some(r => r.text === 'waiting A'))).toBe(false)
+  expect(heard()).toEqual(['from the right'])
+  expect(JSON.stringify(w['storage'].get(AI_RUN_SESSION_STATE_STORAGE_KEY))).toContain('waiting A')
+})
+
+test('task stop warns once on a failed write and retries on the next save', async () => {
+  await queue()
+  const disk = w['storage']
+  const set = disk.set.bind(disk)
+  const notice = jest.spyOn(jest.requireMock('obsidian'), 'Notice')
+  const writes = jest.spyOn(disk, 'set').mockImplementation((k, v) => {
+    if (k.startsWith('taskchute-plus.ai-')) throw new Error('quota')
+    return set(k, v)
+  })
+  w.manager!.stopRun(runId())
+  await wait()
+  expect(lines()).toEqual(expect.arrayContaining(['waiting A', 'waiting B']))
+  expect(notice.mock.calls.filter(([text]) => text === 'Not saved. Copy your text before leaving this pane.')).toHaveLength(1)
+  writes.mockRestore()
+  w.manager!.persistSessionStateForRendererReload()
+  await restart('kill')
+  await findRow('waiting A')
+  expect(lines()).toEqual(expect.arrayContaining(['waiting A', 'waiting B']))
+  expect(heard()).toEqual(['first'])
+})
+
+test('closing a stopped tab keeps the draft beside its rows', async () => {
+  await queue()
+  await write('typing', screen(), false)
+  w.manager!.stopRun(runId())
+  await wait()
+  await close()
+  await restart('kill')
+  await findRow('waiting A')
+  expect(lines()).toEqual(expect.arrayContaining(['waiting A', 'waiting B']))
+  expect(inputText()).toBe('typing')
+  expect(heard()).toEqual(['first'])
+})
+
+test('a running manager follows a rename of a stopped right-only chat before its number', async () => {
+  const { record } = await stopFromRight(false)
+  jest.spyOn(w.manager!, 'prepareForRendererReload').mockImplementation(() => {})
+  w.reload()
+  await wait()
+  await store.rename(coach, 'Mentor')
+  await wait()
+  expect(stoppedSnapshot().copies[0].botStartedAt).toBe(record.startedAt)
+  await restart('kill')
+  await findRow('waiting A')
+  expect(lines()).toEqual(['waiting A', 'waiting B'])
+  expect(heard()).toEqual([])
+})
+
+test('an offline rename and replacement cannot claim a right-only stopped chat', async () => {
+  await stopFromRight(false)
+  const disk = w['storage']
+  const frozen = JSON.stringify([...disk])
+  await store.rename(coach, 'Mentor')
+  const other = await store.create('Coach', 'all', { host: 'codex' })
+  disk.clear()
+  for (const [key, value] of JSON.parse(frozen)) disk.set(key, value)
+  await restart('kill', other.id)
+  expect(await past()).toHaveLength(0)
+  expect(JSON.stringify(stoppedSnapshot().copies)).toContain('waiting A')
+  expect(heard()).toEqual([])
+})
+
+test.each(['missing', 'invalid', 'old'])('an unnumbered copy with %s start proof stays untouched', async kind => {
+  const { source } = await stopFromRight(false)
+  if (kind === 'missing') delete source.botStartedAt
+  else source.botStartedAt = kind === 'old' ? Date.parse(coach.createdAt) - 1 : Number.NaN
+  await restart('kill')
+  expect(await past()).toHaveLength(0)
+  expect(JSON.stringify(stoppedSnapshot().copies)).toContain('waiting A')
+  expect(heard()).toEqual([])
+})
+
+test('a numbered legacy copy can use its thread start, retrying when binding fails', async () => {
+  const { source } = await stopFromRight(true)
+  delete source.botStartedAt
+  const disk = w['storage']
+  const set = disk.set.bind(disk)
+  const writes = jest.spyOn(disk, 'set').mockImplementation((key, value) => {
+    if (key === CHAT_THREADS_STORAGE_KEY && JSON.stringify(value).includes('botOwner')) throw new Error('quota')
+    return set(key, value)
+  })
+  await restart('kill')
+  expect(JSON.stringify(stoppedSnapshot().copies)).toContain('waiting B')
+  writes.mockRestore()
+  await restart('kill')
+  await findRow('waiting B')
+  expect(lines()).toEqual(expect.arrayContaining(['waiting A', 'waiting B']))
+  expect(JSON.stringify(stoppedSnapshot())).not.toContain('waiting B')
+  expect(heard()).toEqual(['from the right'])
+})
+
+test('a right-only copy stays in place until its newly identified destination can be saved', async () => {
+  await stopFromRight(false)
+  const disk = w['storage']
+  const set = disk.set.bind(disk)
+  const writes = jest.spyOn(disk, 'set').mockImplementation((key, value) => {
+    if (key !== AI_RUN_SESSION_STATE_STORAGE_KEY && JSON.stringify(value)?.includes('waiting A')) throw new Error('quota')
+    return set(key, value)
+  })
+  await restart('kill')
+  expect(JSON.stringify(stoppedSnapshot().copies)).toContain('waiting A')
+  writes.mockRestore()
+  await restart('kill')
+  await findRow('waiting A')
+  expect(lines()).toEqual(['waiting A', 'waiting B'])
+  expect(JSON.stringify(stoppedSnapshot())).not.toContain('waiting A')
+  expect(heard()).toEqual([])
+})
+
+test('a different message from the chat cannot release or erase a draft after Send now', async () => {
+  stallStartup()
+  await plus()
+  await write('local A')
+  await write('local B')
+  await write('still typing', screen(), false)
+  await close()
+  await restart('kill')
+  await findRow('local A')
+  await chooseOnce('local B')
+  await reply()
+  // A Bot block sends its own text without submitting the input.
+  await chat()['send']({ text: 'another message', attachments: [] })
+  await wait()
+  await reply()
+  await restart('kill')
+  await findRow('local A')
+  expect(inputText()).toBe('still typing')
+  expect(heard()).toEqual(['local B', 'another message'])
+})
+
+test('an edited copy during a background start gives back the new message to its own tab', async () => {
+  await queue()
+  w.manager!.stopRun(runId())
+  await restart('kill')
+  await findRow('waiting A')
+  const release = slowStart()
+  enter('unsent edit')
+  await w.settle()
+  await plus()
+  const state = w.manager!['deps'].sessionState!
+  const copy = w.manager!.botCopies(coach)[0]
+  expect(state.writeClosed!({ ...copy, revision: copy.revision + 1, draft: 'later' })).toBe('saved')
+  release()
+  await wait()
+  expect(inputText()).toBe('')
+  expect(heard()).toEqual(['first'])
+  await findRow('waiting A')
+  expect(inputText()).toContain('unsent edit')
+})
+
+test.each(['rename', 'delete'])('%s during a copy start returns the submission to the original Bot', async action => {
+  await queue()
+  w.manager!.stopRun(runId())
+  await restart('kill')
+  await findRow('waiting A')
+  const backup = [...vault.texts]
+  const release = slowStart()
+  enter('give this back')
+  await w.settle()
+  const process = w.processes.at(-1)!
+  if (action === 'rename') await store.rename(store.bot(coach.id)!, 'Mentor')
+  else await store.remove(store.bot(coach.id)!)
+  board['drawMain']()
+  release()
+  await wait()
+  expect(heard()).toEqual(['first'])
+  expect(process.isAlive).toBe(false)
+  if (action === 'delete') {
+    for (const [path, text] of backup) if (!vault.texts.has(path)) vault.add(path, text)
+    await store.reload()
+    board['drawMain']()
+    await wait()
+  }
+  await findRow('waiting A')
+  expect(inputText()).toBe('give this back')
+})
+
+test('Send now reports an unavailable workspace and keeps the row', async () => {
+  await queue()
+  w.manager!.stopRun(runId())
+  await restart('kill')
+  await findRow('waiting A')
+  const notice = jest.spyOn(jest.requireMock('obsidian'), 'Notice')
+  w.manager!['deps'].isWorkingFolderAllowed = () => false
+  button(row('waiting A')!, 'Send now')!.click()
+  await wait()
+  expect(notice.mock.calls.filter(([text]) => text === 'Resend is unavailable. Your saved messages are still here.')).toHaveLength(1)
+  expect(lines()).toContain('waiting A')
+  expect(heard()).toEqual(['first'])
+})

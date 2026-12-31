@@ -17,6 +17,12 @@ export interface PassedNote {
   path: string
 }
 
+export interface BotOwner {
+  id: string
+  /** Empty for Bots created before their creation date was recorded. */
+  createdAt: string
+}
+
 /** Vault paths of the notes a chat was started from. */
 export interface ChatOrigin {
   project?: string
@@ -25,6 +31,8 @@ export interface ChatOrigin {
   task?: string
   /** The folder of the Bot it is with. */
   bot?: string
+  /** Local identity. A different Bot may later use the same folder. */
+  botOwner?: BotOwner
   /** What was handed over; a goal path from its top. */
   passed?: readonly PassedNote[]
 }
@@ -57,6 +65,7 @@ const PASSED_KINDS: readonly unknown[] = ['goal', 'instructions', 'memory']
 
 export class ChatThreadStore {
   private readonly threads: Map<string, ChatThread>
+  private readonly pendingBotBindings = new Set<ChatThread>()
 
   private previous?: string
   private unreadable = false
@@ -85,6 +94,34 @@ export class ChatThreadStore {
     this.save()
   }
 
+  /** An unavailable disk must not prevent continuing the same chat. */
+  bindBot(thread: ChatThread, owner: BotOwner): boolean {
+    if (!thread.bot || this.find(thread.host, thread.sessionId) !== thread || thread.botOwner) return false
+    thread.botOwner = owner
+    if (!this.save()) this.pendingBotBindings.add(thread)
+    return true
+  }
+
+  botBindingPending(thread: ChatThread): boolean {
+    return this.pendingBotBindings.has(thread)
+  }
+
+  /** Another pane wrote first. Retry only the identity on its latest copy. */
+  private retryBotBindings(): void {
+    if (!this.pendingBotBindings.size) return
+    const latest = new ChatThreadStore(this.storage)
+    let changed = false
+    for (const thread of this.pendingBotBindings) {
+      const { host, sessionId } = thread
+      const stored = latest.find(host, sessionId)
+      if (!stored || stored.id !== thread.id || stored.bot !== thread.bot || stored.botOwner ||
+          this.find(host, sessionId) !== thread || !thread.botOwner) continue
+      stored.botOwner = thread.botOwner
+      changed = true
+    }
+    if (changed && latest.save()) this.pendingBotBindings.clear()
+  }
+
   /** What was handed over in the end. */
   passed(host: string, sessionId: string | undefined, passed: readonly PassedNote[] | undefined): void {
     const thread = this.find(host, sessionId)
@@ -109,6 +146,17 @@ export class ChatThreadStore {
     const before = thread.learned
     thread.learned = count
     if (!this.save()) thread.learned = before
+  }
+
+  alignBot(owner: BotOwner, room: string): void {
+    let changed = false
+    for (const thread of this.threads.values()) {
+      if (thread.bot && thread.bot !== room && thread.botOwner?.id === owner.id && thread.botOwner.createdAt === owner.createdAt) {
+        thread.bot = room
+        changed = true
+      }
+    }
+    if (changed) this.save()
   }
 
   /** A note, or a folder of notes, was renamed or moved. */
@@ -136,11 +184,16 @@ export class ChatThreadStore {
   private save(): boolean {
     try {
       const read = () => JSON.stringify(this.storage.loadLocalStorage?.(CHAT_THREADS_STORAGE_KEY) ?? null)
-      if (this.unreadable || read() !== this.previous) return false
+      if (this.unreadable) return false
+      if (read() !== this.previous) {
+        this.retryBotBindings()
+        return false
+      }
       const value = JSON.stringify({ version: 1, threads: this.list() })
       this.storage.saveLocalStorage?.(CHAT_THREADS_STORAGE_KEY, JSON.parse(value))
       if (read() !== value) return false
       this.previous = value
+      this.pendingBotBindings.clear()
       return true
     } catch { return false }
   }
@@ -196,6 +249,9 @@ function isThread(value: unknown): value is ChatThread {
     ['id', 'host', 'sessionId', 'name'].every((key) => typeof thread[key] === 'string') &&
     ['startedAt', 'learned'].every((key) => ['number', 'undefined'].includes(typeof thread[key])) &&
     ORIGIN_KEYS.every((key) => thread[key] === undefined || typeof thread[key] === 'string') &&
+    (thread.botOwner === undefined || (!!thread.bot && typeof thread.botOwner === 'object' && thread.botOwner !== null &&
+      'id' in thread.botOwner && typeof thread.botOwner.id === 'string' && !!thread.botOwner.id &&
+      'createdAt' in thread.botOwner && typeof thread.botOwner.createdAt === 'string')) &&
     (thread.finished === undefined || (Array.isArray(thread.finished) && thread.finished.every(Array.isArray)))
   )
 }

@@ -41,6 +41,34 @@ import { BotOutputs } from './BotOutputs'
 import { openCreateBot } from './CreateBotModal'
 import { drawBadge } from './botButton'
 
+type BotLookup = NonNullable<OnlyBot['currentBot']>
+const lookups = new WeakMap<BotService['store'], Map<string, BotLookup>>()
+
+// A reload replaces Bot objects. Views of the same Bot share a lookup across
+// renames, but a deleted Bot's old views stay retired even after a restore.
+function lookupFor(store: BotService['store'], { id, createdAt }: Bot): BotLookup {
+  let known = lookups.get(store)
+  if (!known) {
+    const entries = new Map<string, BotLookup>()
+    lookups.set(store, entries)
+    known = entries
+    store.onChange(() => {
+      for (const lookup of entries.values()) lookup()
+    })
+  }
+  const key = JSON.stringify([id, createdAt])
+  const previous = known.get(key)
+  if (previous) return previous
+  const current: BotLookup = () => {
+    if (known.get(key) !== current) return
+    const bot = store.bot(id)
+    if (bot && (!createdAt || bot.createdAt === createdAt)) return bot
+    known.delete(key)
+  }
+  known.set(key, current)
+  return current
+}
+
 const COLLAPSED_STORAGE_KEY = 'taskchute-plus.bot-list-closed.v1'
 const NOTES_SETTLE_MS = 300
 /** "Next today 16:00" goes by the clock. */
@@ -554,7 +582,7 @@ export class BotView extends ItemView {
 
   private drawMain(): void {
     const bot = this.shownBot()
-    const shown = this.projectPath !== null ? `project:${this.projectPath}` : bot ? `bot:${bot.room}:${this.service.chats.canOpen}` : 'none'
+    const shown = this.projectPath !== null ? `project:${this.projectPath}` : bot ? `bot:${JSON.stringify([bot.id, bot.createdAt, bot.room, this.service.chats.canOpen])}` : 'none'
     if (shown !== this.built) {
       const listFocused = this.mainEl.querySelector('.bot-view__open-list:focus')
       this.leaveMain()
@@ -637,14 +665,17 @@ export class BotView extends ItemView {
     this.openListButton(bar)
     const columns = this.mainEl.createDiv({ cls: 'bot-view__columns' })
     if (this.service.chats.canOpen) {
-      const chat = this.createChat(this.leaf, {
+      const owner: OnlyBot = {
         id: bot.id,
         room: bot.room,
+        createdAt: bot.createdAt,
+        currentBot: lookupFor(this.service.store, bot),
         drawEnd: (end) => {
           end.parentElement?.prepend(bar)
           this.drawSideButton(end)
         },
-      })
+      }
+      const chat = this.createChat(this.leaf, owner)
       this.chat = chat
       this.mainEl.addClass('is-bot')
       columns.appendChild(chat.containerEl)

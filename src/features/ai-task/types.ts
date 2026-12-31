@@ -355,6 +355,7 @@ export type Waiting = Row & { shown?: true }
 
 /** What becomes of a chat's words when Obsidian ends before the copy that they belong in was written. */
 export interface KeptCopy {
+  botStartedAt?: number
   runId: string
   copy: Recovery | BeforeFirst
 }
