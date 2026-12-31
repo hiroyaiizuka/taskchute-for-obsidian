@@ -391,7 +391,6 @@ describe('what is being written goes along', () => {
   test('changing AI before typing in a Bot tab leaves its image in just that tab and starts nothing', async () => {
     const bot = new Pane(newBot())
     await settle()
-    await bot.press(TALK)
     await bot.press(PLUS)
     await bot.paste('plan.png')
     await bot.pick('Codex')
