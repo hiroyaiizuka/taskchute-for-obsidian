@@ -969,7 +969,33 @@ describe('confirmed month during overlapping saves', () => {
     store.set(PATH, JSON.stringify({ days: { [key]: dayWith('remote') } }))
     await service.mergeExternalChange('2026-10')
     await service.saveDay(october(5), dayWith('later'))
-    expect(commentsByDay(store)).toEqual({ [key]: ['remote'], '2026-10-05': ['later'] })
+    expectOtherDayKept(store)
+    expect(commentsByDay(store)).toEqual({ '2026-10-01': ['kept comment'], [key]: ['remote'], '2026-10-05': ['later'] })
+  })
+
+  describe.each(['sync', 'reload'])('when another device arrives by %s', route => {
+    it.each(['empty', 'partial', 'missing'])('keeps both devices after an ordinary write leaves the file %s', async kind => {
+      const { store, vault, service } = setup()
+      vault.modify.mockImplementationOnce(async (_, text) => {
+        if (kind === 'missing') store.delete(PATH)
+        else store.set(PATH, kind === 'partial' ? text.slice(0, -8) : '')
+        throw new Error('disk full')
+      })
+      await expect(service.updateDay(october(2), () => dayWith('failed'))).rejects.toThrow()
+      store.set(PATH, JSON.stringify({ days: { [key]: dayWith('remote') } }))
+      if (route === 'sync') await service.mergeExternalChange('2026-10')
+      else service.clearCacheForDate(key)
+
+      const local = textsOf(await service.loadDay(october(1)))
+      const remote = textsOf(await service.loadDay(october(2)))
+      await service.saveDay(october(5), dayWith('later'))
+      expect({ local, remote, disk: commentsByDay(store) }).toEqual({
+        local: ['kept comment'],
+        remote: ['remote'],
+        disk: { '2026-10-01': ['kept comment'], [key]: ['remote'], '2026-10-05': ['later'] },
+      })
+      expectOtherDayKept(store)
+    })
   })
 
   it('keeps the successful first edit when only the second fails', async () => {
