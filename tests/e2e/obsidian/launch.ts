@@ -360,7 +360,12 @@ async function launchOnce(options: LaunchOptions, opened?: Directories): Promise
       errors.push(`[pageerror] ${error.message}`)
     })
 
-    if (!opened) await page.reload()
+    if (!opened) {
+      await page.keyboard.press("Escape")
+      console.log("Initial trust reload, gesture", await page.evaluate(() => navigator.userActivation.hasBeenActive))
+      await page.reload()
+      console.log("After trust reload", errors)
+    }
     await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, {
       timeout: READY_TIMEOUT_MS,
     })

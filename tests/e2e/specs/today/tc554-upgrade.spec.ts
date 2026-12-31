@@ -53,7 +53,9 @@ test("tc554-upgrade keeps a running timer across a real application update", asy
     expect(started.taskId ?? started.noteId ?? id(note)).toBeUndefined()
     await screenshot("old-running")
     console.log("Old version, before exit", started, "note birth time", fs.statSync(disk(note)).birthtimeMs)
+    console.log("Before exit errors", obsidian.errors)
     await obsidian.reopen()
+    console.log("After exit and next launch", obsidian.errors)
     expect(obsidian.vaultDir).toBe(vaultDir)
     await expect.poll(() => id(note)).toBeTruthy()
     await open()
@@ -89,6 +91,7 @@ test("tc554-upgrade keeps a running timer across a real application update", asy
     console.log("After both stops", await logs())
     await screenshot("normal-stopped")
   } finally {
+    console.log("Startup probe", JSON.stringify(await obsidian.page.evaluate(() => (window as Window & { tc554Probe?: Record<string, unknown>[] }).tc554Probe)))
     await screenshot("last")
     fs.writeFileSync(path.join(output, "errors.json"), JSON.stringify(obsidian.errors))
   }
