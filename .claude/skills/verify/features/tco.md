@@ -45,5 +45,6 @@ Preconditions: no spec runs the real `tco`. One writes files the way it does, on
 
 - In the code, the open list does not watch `running-task.json` or `<month>-tasks.json`. An outside start or stop shows only at the next redraw: a task note or the month's state file changes, the day is switched, or the list opens again. The [project screen](./project-screen.md) does watch them.
 - The list redraws about half a second after the last note change, and within 3 seconds while changes keep coming. Poll the row.
+- With files in both `Log` and `Logs` and none chosen yet, a request gets a notice and no answer file. `stop-ai` and `close-ai-tabs` are carried out all the same. Only `tests/features/ai-task/uri/ai-request-folder-names.test.ts` checks this.
 - On macOS a new vault can miss the `TaskChute` folder. Call the helper `reindexVault` before writing notes, as the spec does.
 - Do not open the link through the system in a test. It can reach the Obsidian a person is working in.

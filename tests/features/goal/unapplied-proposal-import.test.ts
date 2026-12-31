@@ -1,10 +1,63 @@
-import { TFile } from 'obsidian'
+import { TFile, TFolder } from 'obsidian'
+import { PathService } from '@/services/PathService'
 import { setObsidianLanguage } from '@tests/utils/locale'
 import { ProjectUpdateConfirmModal } from '@/features/goal/proposal/ProjectUpdateConfirmModal'
 import { path, record, rules, header, tick, modal, save, check, submit, fixture } from './proposalFixture'
 
 beforeEach(() => { jest.useFakeTimers() })
 afterEach(() => { document.body.replaceChildren(); jest.restoreAllMocks(); jest.useRealTimers() })
+
+test.each(['Tasks', 'cancel'])('Review asks which task folder to use before showing a pending task (%s)', async choice => {
+  const s = fixture()
+  const lookup = s.vault.getAbstractFileByPath
+  s.vault.getAbstractFileByPath = p => {
+    if (p !== 'TaskChute/Task' && p !== 'TaskChute/Tasks') return lookup(p)
+    const note = Object.assign(new TFile(), { path: p + '/Other.md', basename: 'Other', extension: 'md' })
+    return Object.assign(Object.create(TFolder.prototype) as TFolder, { path: p, children: [note] })
+  }
+  const paths = new PathService(s.host as unknown as ConstructorParameters<typeof PathService>[0])
+  Object.assign(s.host, { pathManager: paths })
+  const before = [...s.files]
+  await tick()
+  expect(document.querySelector('[data-folder-choice]')).toBeNull()
+  const notice = s.notify.mock.calls[0][0] as DocumentFragment
+  notice.querySelector('button')!.click()
+  await tick()
+  expect(document.body.textContent).toContain('TaskChute/Tasks')
+  expect(modal()).toBeNull()
+  if (choice === 'cancel') {
+    document.querySelector<HTMLElement>('.modal-bg')!.click()
+    await tick()
+    expect(modal()).toBeNull()
+    expect(paths.peekGroupFolderPath('task')).toBeNull()
+  } else {
+    document.querySelector<HTMLButtonElement>('[data-folder-choice="Tasks"]')!.click()
+    await tick()
+    expect(paths.getTaskFolderPath()).toBe('TaskChute/Tasks')
+    expect(check('task-0').disabled).toBe(false)
+    expect(save().disabled).toBe(true)
+  }
+  expect([...s.files]).toEqual(before)
+  expect(s.create).not.toHaveBeenCalled()
+  s.stop()
+})
+
+test('Review shows a read error when the task folders cannot be listed', async () => {
+  const s = fixture()
+  const lookup = s.vault.getAbstractFileByPath
+  const folder = Object.assign(Object.create(TFolder.prototype) as TFolder, { path: 'TaskChute/Task', children: [] })
+  s.vault.getAbstractFileByPath = p => p === folder.path ? folder : lookup(p)
+  Object.assign(s.host, { pathManager: new PathService(s.host as unknown as ConstructorParameters<typeof PathService>[0]) })
+  await tick()
+  s.adapter.list.mockRejectedValue(Object.assign(new Error('Permission denied'), { code: 'EPERM' }))
+  const notice = s.notify.mock.calls[0][0] as DocumentFragment
+  notice.querySelector('button')!.click()
+  await tick()
+  expect(document.body.textContent).toContain('Could not read the proposal, application record, or destination.')
+  expect(s.files.get(path)).toBe(s.text)
+  expect(s.create).not.toHaveBeenCalled()
+  s.stop()
+})
 
 test.each(['cancel', 'close', 'backdrop', 'unload'])('opening and %s write nothing', async action => {
   const s = fixture()

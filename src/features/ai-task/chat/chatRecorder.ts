@@ -59,11 +59,15 @@ export class ChatRecorder {
     const thread = this.thread()
     if (thread?.project === undefined && thread?.bot === undefined) return
     const now = Date.now()
-    const { id, host, name, project, task, bot, startedAt } = thread
+    const { id, host, name, project, task, bot, startedAt, role } = thread
     const about = bot === undefined ? { project, ...(task === undefined ? {} : { task }) } : { bot }
     const files = written.flatMap((product) => (product.kind === 'file' ? [{ path: product.path, at: now }] : []))
     this.store
       .change(id, (known) => {
+        if (known && known.role !== role) {
+          console.warn('[AiTask] Local and shared chat roles disagree')
+          return null
+        }
         // Of a Bot's chats only what they made is asked for.
         if (bot !== undefined && !known && written.length === 0) return null
         const artifacts = written.flatMap((product) => {
@@ -72,7 +76,7 @@ export class ChatRecorder {
           return [{ url, title: titleOf(product, known?.artifacts?.find((each) => each.url === url)?.title), at: now }]
         })
         return {
-          ...(known ?? { id, host, name, startedAt: startedAt ?? now, ...about }),
+          ...(known ?? { id, host, name, startedAt: startedAt ?? now, ...about, ...(role === undefined ? {} : { role }) }),
           ...status,
           updatedAt: now,
           outputs: [...without(known?.outputs, files, ({ path }) => path), ...files],

@@ -13755,6 +13755,7 @@ button.ai-product:hover {
 }
 
 .ai-chat__queue {
+  container: chat-queue / inline-size;
   display: flex;
   flex-direction: column;
   gap: var(--size-2-2);
@@ -13796,6 +13797,16 @@ button.ai-product:hover {
   flex: none;
 }
 
+.ai-chat__queue.has-warning {
+  max-height: 40vh;
+  overflow-y: auto;
+}
+
+.ai-chat__queue.has-warning > * {
+  flex: none;
+}
+
+.ai-chat__queue > .ai-chat__queued.has-warning,
 .ai-chat__bottom > .ai-chat__queued {
   flex-wrap: wrap;
   height: auto;
@@ -13803,6 +13814,7 @@ button.ai-product:hover {
   padding-block: var(--size-2-2);
 }
 
+.ai-chat__queue > .ai-chat__queued.has-warning > .ai-chat__queued-text,
 .ai-chat__bottom > .ai-chat__queued > .ai-chat__queued-text {
   flex-basis: 100%;
   max-height: 30vh;
@@ -13810,6 +13822,28 @@ button.ai-product:hover {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   user-select: text;
+}
+
+/* At the minimum sidebar width even the actions alone can exceed one line. */
+@container chat-queue (max-width: 245px) {
+  .ai-chat__queued {
+    flex-wrap: wrap;
+    height: auto;
+    padding-block: var(--size-2-2);
+    overflow-wrap: anywhere;
+  }
+
+  .ai-chat__queued-label {
+    max-width: 100%;
+  }
+
+  .ai-chat__queued-text {
+    flex-basis: 100%;
+  }
+
+  .ai-chat__queue > .ai-chat__queued.has-warning > .ai-chat__queued-text {
+    max-height: 13vh;
+  }
 }
 
 .ai-chat__queued > button.ai-chat__queued-send {

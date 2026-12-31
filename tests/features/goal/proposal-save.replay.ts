@@ -40,12 +40,24 @@ async function saveLeftovers(disk: Disk) {
   for (let round = 0; round < 5; round++) if (await disk.review()) await approve('list')
 }
 
-async function resend(disk: Disk) {
+async function resend(disk: Disk, next = proposal) {
   const session = disk.open(true)
-  disk.send(proposal)
+  disk.send(next)
   await poll()
   await approve('conversation')
   await session.end()
+}
+
+async function quitAfterOnce(disk: Disk, from: From) {
+  disk.hook.on = step => {
+    if (step.op === 'create' && step.path === 'Tasks/Later.md') return new Promise<void>(() => undefined)
+  }
+  await propose(disk, from)
+  await approve(from)
+  disk.hook.on = undefined
+  await disk.restart()
+  expect(tasks(disk)).toEqual(['Once'])
+  expect(disk.recorded()).toEqual([])
 }
 
 async function clear(disk: Disk) {
@@ -57,10 +69,12 @@ async function clear(disk: Disk) {
 // `noted` is all that was on record until then, even if the record is gone again.
 async function atEveryStep<T>(
   from: From, disturb: (disk: Disk, goOn: () => Promise<void>, noted: Set<string>) => Promise<T>,
+  during: 'first save' | 'resend' = 'first save',
 ): Promise<T[]> {
   const results: T[] = []
   for (;;) {
     const disk = proposalDisk('project')
+    if (during === 'resend') await quitAfterOnce(disk, from)
     let step = 0
     let release: (() => void) | undefined
     const noted = new Set<string>()
@@ -68,8 +82,11 @@ async function atEveryStep<T>(
       disk.recorded().forEach(item => noted.add(item))
       return step++ === results.length ? new Promise<void>(resolve => { release = resolve }) : undefined
     }
-    await propose(disk, from)
-    await approve(from)
+    if (during === 'resend') await resend(disk, from === 'list' ? revised : proposal)
+    else {
+      await propose(disk, from)
+      await approve(from)
+    }
     if (!release) break
     const held = release
     disk.hook.on = undefined
@@ -98,11 +115,10 @@ describe.each(['conversation', 'list'] as const)('a proposal saved from the %s',
     }), { noted: true, tasks: ['Later', 'Once'], body: true })
   })
 
-  test.each([false, true])('is not lost, nor repeated once on record, when Obsidian quits at any step (sent again: %s)', async again => {
+  test.each([false, true])('is not lost and repeats no tasks except unrecorded ones on a resend when Obsidian quits at any step (sent again: %s)', async again => {
     let repeated = 0
     each(await atEveryStep(from, async (disk, _goOn, noted) => {
-      // SKILL.md, "Known gap": what was made and not yet noted may be made a second time.
-      const gap = tasks(disk).filter(name => !noted.has(key(name))).map(name => name + ' 2')
+      const gap = again ? tasks(disk).filter(name => !noted.has(key(name))).map(name => name + ' (1)') : []
       await disk.restart()
       if (again) await resend(disk)
       await disk.watch()
@@ -110,7 +126,21 @@ describe.each(['conversation', 'list'] as const)('a proposal saved from the %s',
       repeated += tasks(disk).filter(name => gap.includes(name)).length
       return { tasks: tasks(disk).filter(name => !gap.includes(name)), body: body(disk) }
     }), { tasks: ['Later', 'Once'], body: 'Draft' })
-    expect(repeated).toBeGreaterThan(0) // 0: the known gap is gone. Ask for each task once, and update SKILL.md.
+    if (again) expect(repeated).toBeGreaterThan(0) // See "Known gap" in SKILL.md.
+  })
+
+  test('creates no third note when Obsidian quits again during a resend', async () => {
+    let unrecordedCopy = false
+    const results = await atEveryStep(from, async (disk, _goOn, noted) => {
+      await disk.restart()
+      if (tasks(disk).includes('Once (1)') && !noted.has(key('Once'))) unrecordedCopy = true
+      await disk.watch()
+      await saveLeftovers(disk)
+      return { tasks: tasks(disk), body: body(disk) }
+    }, 'resend')
+    expect(unrecordedCopy).toBe(true)
+    const expected = from === 'list' ? ['Later', 'New', 'Once', 'Once (1)'] : ['Later', 'Once', 'Once (1)']
+    each(results, { tasks: expected, body: 'Draft' })
   })
 
   test.each([false, true])('is saved once when Obsidian quits outside a save (saved before: %s)', async before => {

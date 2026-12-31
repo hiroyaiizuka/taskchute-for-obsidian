@@ -190,6 +190,9 @@ test.describe("Leave a chat whose AI does not finish starting", () => {
     const agent = await startStuck(obsidian, home!)
     await expect(stop(page)).toBeVisible()
     await openAnotherChat(page)
+    // Its AI starts with the first character, not with the tab.
+    await box(page).fill("C")
+    await box(page).fill("")
     await expect.poll(() => agent.received().filter(({ method }) => method === "initialize").length, { timeout: 30_000 }).toBe(2)
     await expect(page.locator(".ai-chat__send")).toHaveAttribute("aria-label", "Send")
     await expect(stop(page)).toHaveCount(0)

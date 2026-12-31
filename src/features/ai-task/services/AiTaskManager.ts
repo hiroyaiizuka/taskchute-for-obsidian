@@ -3123,7 +3123,7 @@ export class AiTaskManager {
   /** Obsidian can end without a word: what waits is on this device as soon as it is another, or its AI is about to get it. */
   private keepWaiting({ chat, record }: InternalRun): void {
     if (!chat || this.disposed || this.isLeaving) return
-    const now = JSON.stringify([chat.waiting.map(({ id, isUnknown, shown }) => [id, isUnknown, shown]), chat.queue.some(({ isHeld }) => isHeld), chat.mayBeUnknown, chat.sessionId])
+    const now = JSON.stringify([(record.origin?.bot ? chat.waitingForSave(true) : chat.waiting).map(({ id, isUnknown, shown }) => [id, isUnknown, shown]), chat.queue.some(({ isHeld }) => isHeld), chat.mayBeUnknown, chat.sessionId])
     if (now === (this.keptWaiting.get(chat) ?? '[[],false,true]')) return
     this.keptWaiting.set(chat, now)
     if (this.persistSessionStateNow()) this.leaveOldNumber(chat)
@@ -3147,7 +3147,7 @@ export class AiTaskManager {
   /** What waits in it and is in no copy. */
   private waitingOf({ chat, record }: InternalRun): readonly Waiting[] | undefined {
     if (!chat || this.disposed || this.isLeaving) return record.waiting
-    const waiting = this.closedRuns.has(record.id) ? [] : chat.waiting.filter(({ id }) => !this.wasCopied(chat, id))
+    const waiting = this.closedRuns.has(record.id) ? [] : (record.origin?.bot ? chat.waitingForSave(true) : chat.waiting).filter(({ id }) => !this.wasCopied(chat, id))
     const kept = waiting.length ? [...this.deps.sessionState?.readClosed?.() ?? [], ...this.deps.sessionState?.readBeforeFirst?.() ?? []] : []
     const rows = waiting.filter(({ id }) => !kept.some(each => 'owner' in each && (!each.owner.sessionId || each.owner.sessionId === chat.sessionId) && each.rows.some(row => row.id === id))).map((draft): Waiting => ({
       id: draft.id, attempt: draft.attempt, text: draft.text, evidence: draft.isUnknown ? 'unknown' : 'notDelivered', intent: 'stopped',
@@ -4959,6 +4959,14 @@ export class AiTaskManager {
   /** What a stopped chat left is kept now or never, also where another run goes on with that chat. */
   private isLastKeep = false
 
+  private keepBotPictures(): void {
+    for (const run of this.runs.values()) {
+      if (!run.chat || !run.record.origin?.bot) continue
+      const rows = this.waitingOf(run)
+      run.record.waiting = rows?.some(r => r.hasImage && r.evidence === 'unknown') ? rows : undefined
+    }
+  }
+
   private leaveChats(): void {
     // Renderer reload retires the manager before the view. Only a successful
     // ticket write suppresses the ordinary interrupted-run snapshot below.
@@ -4968,6 +4976,7 @@ export class AiTaskManager {
     }
     this.isLastKeep = true
     this.captureStopped(true)
+    this.keepBotPictures()
     this.isLeaving = true
     this.receiptCleanup.clear()
     this.closeViewedConversation()
@@ -4982,6 +4991,7 @@ export class AiTaskManager {
 
   /** What still waits goes back to the box when the chat goes on, unless the copy of an earlier run has it. */
   private keepQueued(chat: ChatConversation, record: AiRunRecord): void {
+    if (record.origin?.bot && record.waiting) return chat.finishReply()
     const thread = this.deps.chatThreads?.find(record.host, record.sessionId)
     try {
       const rows = thread && thread.id !== record.id ? this.chatRecovery(thread.id, record.sessionId)?.rows : undefined
@@ -5000,7 +5010,10 @@ export class AiTaskManager {
     this.captureStopped()
     for (const conversation of [...this.asking]) conversation.end()
     if (this.disposed) return
-    for (const { chat, record } of this.runs.values()) if (chat && !this.closedRuns.has(record.id)) this.keepQueued(chat, record)
+    this.keepBotPictures()
+    for (const { chat, record } of this.runs.values()) {
+      if (chat && !this.closedRuns.has(record.id)) this.keepQueued(chat, record)
+    }
     this.disposed = true
     this.ledger?.switchOff()
     const unstarted = [...this.runs.values()].filter((internal) => internal.relaunching && !internal.exited)
@@ -5016,7 +5029,12 @@ export class AiTaskManager {
     // SIGTERM sweep below, but once disposed they must not overwrite these
     // snapshots with `stopped`; the next manager restores them safely as
     // interrupted and preserves their replay/history in the pane.
-    this.persistSessionStateNow()
+    if (this.persistSessionStateNow()) {
+      // A surviving pane must not transfer the same queue back into its restored run.
+      for (const { chat, record } of this.runs.values()) {
+        if (record.origin?.bot && record.waiting && record.status !== 'stopped') chat?.takeUndelivered()
+      }
+    }
 
     const activeHandles: AiRunProcessHandle[] = []
     for (const internal of this.runs.values()) {
@@ -5946,12 +5964,16 @@ export class AiTaskManager {
           return restored
         }),
       }
-      // The images are gone: such a message goes back to the box, where they can be attached again.
-      const pictured = record.waiting?.filter(({ hasImage }) => hasImage) ?? []
+      // Older snapshots omit origin. The Bot thread still identifies the chat.
+      const bot = record.mode === 'chat' && record.waiting?.some(r => r.hasImage && r.evidence === 'unknown') &&
+        (record.origin?.bot ?? this.deps.chatThreads?.find(record.host, record.sessionId)?.bot)
+      if (bot) record.origin = { ...record.origin, bot }
+      // Only a picture that may already have arrived must stay out of the composer in a Bot chat.
+      const pictured = record.waiting?.filter(r => r.hasImage && !(bot && r.evidence === 'unknown')) ?? []
       if (pictured.length) {
         record.undelivered = joinDrafts([record.undelivered, ...pictured.map(({ text, notes = [] }) => ({ text, attachments: notes, hadImages: true }))])
         record.events.push(...pictured.flatMap(({ shown, text }) => (shown ? [] : [{ kind: 'user-text' as const, text }])))
-        record.waiting = record.waiting?.filter(({ hasImage }) => !hasImage)
+        record.waiting = record.waiting?.filter(r => !pictured.includes(r))
       }
       const wasActive = wasActiveBeforeRestore(record.status)
       const dispatcher = this.deps.terminal?.dispatcher

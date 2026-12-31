@@ -127,7 +127,7 @@ test("closing the tab of an AI task, or of a terminal that runs something, asks 
   await expect(tab(page, "Install tco")).toBeVisible()
   expect(await rowState(taskRow(page, TASK))).toBe("running")
   await close("Stop and close")
-  await expect(page.locator(".ai-chat__open-tab")).toHaveCount(0)
+  await expect(page.locator(".ai-chat__open-tab"), "only an empty chat is left").toHaveText(["New chat"])
   await expect.poll(() => rowState(taskRow(page, TASK))).toBe("done")
   await expect.poll(() => aiRuns(page)).toEqual([])
 })
