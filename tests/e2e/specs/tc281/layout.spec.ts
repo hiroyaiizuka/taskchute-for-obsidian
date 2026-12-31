@@ -25,11 +25,36 @@ for (const pane of ["center", "default", "minimum"]) for (const [form, text] of 
     else {
       const page = await restart(obsidian, agent, "window")
       chat = await right(page)
-      if (pane === "minimum") await page.evaluate(() => {
-        ;(window.app.workspace as unknown as { rightSplit: { setSize(width: number): void } }).rightSplit.setSize(1)
-      })
       await click(button(chat.locator(".ai-chat__card.is-interrupted:visible"), "Continue"))
       await expect(chat.locator(".ai-chat__reply:visible").last()).toHaveText("Ready.")
+    }
+    if (pane === "minimum") {
+      const page = chat.page()
+      const split = page.locator(".workspace-split.mod-right-split:visible")
+      const start = (await split.boundingBox())!
+      const y = start.y + start.height / 2
+      const handle = await page.evaluate(({ x, y }) => {
+        for (let d = 0; d <= 8; d++) for (const edge of [x + d, x - d]) {
+          const el = document.elementFromPoint(edge, y)
+          if (el && (/resize/.test(getComputedStyle(el).cursor) || el.className.toString().includes("resize-handle"))) return edge
+        }
+        return null
+      }, { x: start.x, y })
+      expect(handle).not.toBeNull()
+      await page.mouse.move(handle!, y)
+      await page.mouse.down()
+      const widths = [start.width]
+      for (let x = handle! + 20; x < start.x + start.width; x += 20) {
+        await page.mouse.move(x, y, { steps: 4 })
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+        widths.push((await split.boundingBox())?.width ?? 0)
+        if (widths.length > 3 && widths.at(-1) === widths.at(-2) && widths.at(-2) === widths.at(-3)) break
+      }
+      await page.mouse.up()
+      fs.appendFileSync(path.join(process.env.TC281_EVIDENCE!, "drag.jsonl"), JSON.stringify({ op, widths }) + "\n")
+      await observe(op, "dragged", chat, agent, { [text]: 1, [chosen]: 0, [later]: 0 })
+      expect(widths.at(-1)).toBeLessThan(widths[0])
+      expect(widths.at(-1)).toBe(widths.at(-2))
     }
     await kept(chat, text, "Delivery unconfirmed")
     await kept(chat, later)

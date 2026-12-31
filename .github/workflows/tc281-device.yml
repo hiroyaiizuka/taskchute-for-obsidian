@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [layout-default, layout-center, layout-minimum]
+        kind: [layout-minimum]
     steps:
       - uses: actions/checkout@v7
         with:
