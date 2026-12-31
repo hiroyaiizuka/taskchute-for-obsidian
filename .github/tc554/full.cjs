@@ -32,11 +32,28 @@ function inspect(s) {
 if (require.main === module) {
   const read = name => JSON.parse(fs.readFileSync(path.join(process.env.HOME, name + ".json"), "utf8"))
   const part = Number(process.env.PART)
+  const all = read("all")
+  const parts = [1,2,3,4].map(read)
+  if (process.argv[2] === "--list") {
+    const total = coverage(all, parts, part, parts[part-1])
+    console.log({total, part, selected: ids(parts[part-1]).length})
+    process.exit(0)
+  }
   const actual = read("actual")
-  const rows = specs(actual).map(inspect)
   const dir = process.env.TC_REPORT
+  const rows = specs(actual).map((s, index) => {
+    const row = inspect(s)
+    if (!row.ok) {
+      const shot = s.tests[0].results[0]?.attachments?.find(a => a.name === "screenshot" && a.contentType === "image/png")
+      if (shot?.body) {
+        row.screenshot = `failure-${part}-${index + 1}.png`
+        fs.writeFileSync(path.join(dir, row.screenshot), Buffer.from(shot.body, "base64"))
+      }
+    }
+    return row
+  })
   fs.writeFileSync(path.join(dir, "events.jsonl"), rows.map(r => JSON.stringify(r)).join("\n") + "\n")
-  const total = coverage(read("all"), [1,2,3,4].map(read), part, actual)
+  const total = coverage(all, parts, part, actual)
   const summary = {total, part, count:rows.length, passed:rows.filter(r => r.ok && r.status === "passed").length,
     skipped:rows.filter(r => r.ok && r.status === "skipped").length, failed:rows.filter(r => !r.ok).length}
   fs.writeFileSync(path.join(dir, "results.json"), JSON.stringify(summary))

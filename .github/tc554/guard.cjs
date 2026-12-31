@@ -19,7 +19,7 @@ function inspect(text) {
   const id = rule(text)
   if (id) throw Object.assign(Error(), { rule: id })
 }
-function scan(dir, images) {
+function scan(dir, images, screenshots = false) {
   if (!fs.lstatSync(dir).isDirectory()) throw Error()
   const files = fs.readdirSync(dir)
   if (files.some(n => !images && n === 'dom-check.txt')) throw Error()
@@ -28,7 +28,7 @@ function scan(dir, images) {
     const name = path.join(dir,file)
     const stat = fs.lstatSync(name)
     if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1 || !stat.size || stat.size > 5000000) throw Error()
-    if (pictures.includes(file) && images) {
+    if ((pictures.includes(file) && images) || (screenshots && /^[A-Za-z0-9][A-Za-z0-9_.-]*\.png$/.test(file))) {
       const bytes = fs.readFileSync(name)
       if (bytes.subarray(0,8).toString('hex') !== '89504e470d0a1a0a' ||
           bytes.subarray(-8).toString('hex') !== '49454e44ae426082') throw Error()
@@ -47,7 +47,8 @@ if (require.main === module) {
   try {
     const images = process.env.TC_GROUP === 'comments-linux' &&
       (process.env.RUN_OUTCOME !== 'failure' || fs.existsSync(path.join(process.argv[2], 'dom-check.txt')))
-    scan(process.argv[2], images)
+    const screenshots = /^(full|two-tabs)-(candidate|development)$/.test(process.env.TC_GROUP)
+    scan(process.argv[2], images, screenshots)
     if (images) {
       const dom = fs.readFileSync(path.join(process.argv[2], 'dom-check.txt'), 'utf8')
       if (!dom.includes('Finish the outline before lunch') || !dom.includes('not been added yet')) throw Error()

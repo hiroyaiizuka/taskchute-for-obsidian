@@ -1,50 +1,47 @@
-name: TC554 real-Obsidian final checks
+name: TC305 two-tab comments in Obsidian
 
 on:
   push:
     branches:
-      - verify/tc554-final-checks
+      - hiroyaiizuka/tc305-device-checks
 
 permissions:
   contents: read
 
-# Single source of truth for the product commit under verification.
 env:
-  PRODUCT_SHA: a007232949d2c3fdf9a4d480d5eed3f4eb8706e0
+  PRODUCT_SHA: 17e59c29c163e07c6442e47e63ad6d4c22a56e20
+  DEVELOPMENT_SHA: 95d4866af010f9167103c345e87a83b8cee4bef2
 
+# Reuse development's native suite from run 52763170084. [full] selects native
+# only. [targets], [day], [navigation] or [project] skip the native suite.
 jobs:
-  checks:
-    if: "!contains(github.event.head_commit.message, '[full]') && !contains(github.event.head_commit.message, '[two-tabs]')"
-    name: ${{ matrix.group }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+  full:
+    if: >-
+      ${{ !contains(github.event.head_commit.message, '[targets]') &&
+      !contains(github.event.head_commit.message, '[day]') &&
+      !contains(github.event.head_commit.message, '[navigation]') &&
+      !contains(github.event.head_commit.message, '[project]') }}
+    name: full-${{ matrix.version }}-${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        include: >-
-          ${{ fromJSON(
-            contains(github.event.head_commit.message, '[comments]') &&
-            '[{"group":"comments-linux","os":"ubuntu-24.04"},{"group":"control","os":"ubuntu-24.04"},{"group":"merged-linux","os":"ubuntu-24.04"}]' ||
-            contains(github.event.head_commit.message, '[diagnose]') &&
-            '[{"group":"existing-comparison","os":"ubuntu-24.04"},{"group":"historical-comparison","os":"ubuntu-24.04"},{"group":"typing-candidate","os":"macos-15-intel"},{"group":"typing-development","os":"macos-15-intel"},{"group":"comments-linux","os":"ubuntu-24.04"},{"group":"control","os":"ubuntu-24.04"},{"group":"merged-linux","os":"ubuntu-24.04"}]' ||
-            '[{"group":"existing-linux","os":"ubuntu-24.04"},{"group":"existing-comparison","os":"ubuntu-24.04"},{"group":"historical-comparison","os":"ubuntu-24.04"},{"group":"existing-macos","os":"macos-15-intel"},{"group":"existing-windows","os":"windows-latest"},{"group":"comments-linux","os":"ubuntu-24.04"},{"group":"comments-macos","os":"macos-15-intel"},{"group":"comments-windows","os":"windows-latest"},{"group":"control","os":"ubuntu-24.04"},{"group":"merged-linux","os":"ubuntu-24.04"}]'
-            ) }}
+        version: ${{ fromJSON(contains(github.event.head_commit.message, '[development]') && '["development"]' || '["candidate"]') }}
+        part: [1, 2, 3, 4]
     env:
-      TC_GROUP: ${{ matrix.group }}
-    steps:
-      - &checkout
-        uses: actions/checkout@v7
+      TC_GROUP: full-${{ matrix.version }}
+      PART: ${{ matrix.part }}
+    steps: &checks
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - &node
-        uses: actions/setup-node@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           package-manager-cache: false
-      - &linux
-        name: Isolated Linux
-        if: runner.os == 'Linux'
+      - name: Isolated Linux
         shell: bash
         run: |
           set -euo pipefail
@@ -53,129 +50,46 @@ jobs:
             xvfb xauth fonts-noto-cjk tesseract-ocr libnss3 libnspr4 libasound2t64 >/dev/null
           home="$(mktemp -d)"
           env -i \
-            PATH="$PATH" \
-            HOME="$home" \
-            USERPROFILE="$home" \
-            LANG=C.UTF-8 \
-            SHELL=/bin/bash \
-            CI=true \
-            PRODUCT_SHA="$PRODUCT_SHA" \
-            JOB_KIND=linux TC_GROUP="$TC_GROUP" PART="${PART:-}" \
+            PATH="$PATH" HOME="$home" USERPROFILE="$home" \
+            LANG=C.UTF-8 SHELL=/bin/bash CI=true \
+            PRODUCT_SHA="$PRODUCT_SHA" DEVELOPMENT_SHA="$DEVELOPMENT_SHA" \
+            JOB_KIND=linux TC_GROUP="$TC_GROUP" PART="$PART" \
             nice -n 15 bash .github/tc554-device-checks.sh
-      - name: Isolated macOS
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          home="$(mktemp -d)"
-          env -i \
-            PATH="$PATH" \
-            HOME="$home" \
-            USERPROFILE="$home" \
-            LANG=en_US.UTF-8 \
-            SHELL=/bin/bash \
-            CI=true \
-            PRODUCT_SHA="$PRODUCT_SHA" \
-            JOB_KIND=macos TC_GROUP="$TC_GROUP" \
-            nice -n 15 bash .github/tc554-device-checks.sh
-      - name: Isolated Windows
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p /c/t
-          home_posix="$(mktemp -d /c/t/tc554.XXXXXX 2>/dev/null || mktemp -d)"
-          mkdir -p "$home_posix/AppData/Roaming" "$home_posix/AppData/Local" "$home_posix/Temp"
-          home_win="$(cygpath -w "$home_posix")"
-          pf86="$(printenv 'ProgramFiles(x86)' 2>/dev/null || printf 'C:\\Program Files (x86)')"
-          env -i \
-            PATH="$PATH" \
-            HOME="$home_win" \
-            USERPROFILE="$home_win" \
-            APPDATA="${home_win}\\AppData\\Roaming" \
-            LOCALAPPDATA="${home_win}\\AppData\\Local" \
-            TEMP="${home_win}\\Temp" \
-            TMP="${home_win}\\Temp" \
-            SystemRoot="${SystemRoot:-C:\\Windows}" \
-            WINDIR="${WINDIR:-C:\\Windows}" \
-            SystemDrive="${SystemDrive:-C:}" \
-            COMSPEC="${COMSPEC:-C:\\Windows\\System32\\cmd.exe}" \
-            PATHEXT="${PATHEXT:-.COM;.EXE;.BAT;.CMD;.VBS;.JS;.WS;.MSC}" \
-            OS="${OS:-Windows_NT}" \
-            PROCESSOR_ARCHITECTURE="${PROCESSOR_ARCHITECTURE:-AMD64}" \
-            NUMBER_OF_PROCESSORS="${NUMBER_OF_PROCESSORS:-4}" \
-            ProgramFiles="${ProgramFiles:-C:\\Program Files}" \
-            "ProgramFiles(x86)=$pf86" \
-            CommonProgramFiles="${CommonProgramFiles:-C:\\Program Files\\Common Files}" \
-            ProgramData="${ProgramData:-C:\\ProgramData}" \
-            CI=true \
-            PRODUCT_SHA="$PRODUCT_SHA" \
-            JOB_KIND=windows TC_GROUP="$TC_GROUP" \
-            bash .github/tc554-device-checks.sh
-      - &guard
-        name: Reject sensitive evidence before upload
+      - name: Reject sensitive evidence before upload
         id: guard
         if: always()
         env:
           RUN_OUTCOME: ${{ job.status }}
+          OMP_THREAD_LIMIT: "1"
         run: node .github/tc554/guard.cjs checked
       - uses: actions/upload-artifact@v7
         if: always() && steps.guard.outcome == 'success'
         with:
-          name: tc554-${{ matrix.group }}
-          path: checked/
-          if-no-files-found: error
-          retention-days: 7
-
-  # Use [full] on the verification branch to run the two native suites alone.
-  full:
-    if: contains(github.event.head_commit.message, '[full]')
-    name: full-${{ matrix.version }}-${{ matrix.part }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        version: [merged, development]
-        part: [1, 2, 3, 4]
-    env:
-      TC_GROUP: full-${{ matrix.version }}
-      PART: ${{ matrix.part }}
-    steps:
-      - *checkout
-      - *node
-      - *linux
-      - *guard
-      - uses: actions/upload-artifact@v7
-        if: always() && steps.guard.outcome == 'success'
-        with:
-          name: tc554-full-${{ matrix.version }}-${{ matrix.part }}
+          name: tc305-${{ env.TC_GROUP }}-${{ matrix.part }}
           path: checked/
           if-no-files-found: error
           retention-days: 7
 
   two-tabs:
-    if: contains(github.event.head_commit.message, '[two-tabs]')
-    name: two-tabs-${{ matrix.version }}-${{ matrix.scene }}
+    if: "!contains(github.event.head_commit.message, '[full]')"
+    name: two-tabs-${{ matrix.version }}-${{ matrix.part }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
-        version: [candidate, development]
-        scene: [A, B]
+        version: >-
+          ${{ fromJSON(
+            contains(github.event.head_commit.message, '[candidate]') && '["candidate"]' ||
+            contains(github.event.head_commit.message, '[development]') && '["development"]' ||
+            '["candidate","development"]') }}
+        part: >-
+          ${{ fromJSON(
+            contains(github.event.head_commit.message, '[day]') && '["day"]' ||
+            contains(github.event.head_commit.message, '[navigation]') && '["navigation"]' ||
+            contains(github.event.head_commit.message, '[project]') && '["project"]' ||
+            '["day","navigation","project"]') }}
     env:
       TC_GROUP: two-tabs-${{ matrix.version }}
-      PART: ${{ matrix.scene }}
-    steps:
-      - *checkout
-      - *node
-      - *linux
-      - *guard
-      - uses: actions/upload-artifact@v7
-        if: always() && steps.guard.outcome == 'success'
-        with:
-          name: tc554-two-tabs-${{ matrix.version }}-${{ matrix.scene }}
-          path: checked/
-          if-no-files-found: error
-          retention-days: 7
+      PART: ${{ matrix.part }}
+    steps: *checks

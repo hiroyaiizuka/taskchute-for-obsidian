@@ -102,7 +102,7 @@ exec 2>>"$diag_log"
 # 1. Verify isolation: non-root, dedicated temporary HOME, and zero secret-like env vars.
 set_stage "isolation"
 test "$(id -u)" -ne 0
-node -e '
+node - <<'NODE'
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -126,7 +126,7 @@ if (leaked.length > 0) {
   console.error("Refusing to run with secret-named env vars present:", leaked.join(","));
   process.exit(1);
 }
-'
+NODE
 
 test -n "${PRODUCT_SHA:-}"
 test -n "${JOB_KIND:-}"
@@ -444,7 +444,7 @@ CROSS_OS_SPECS=(
 if [ -n "${TC_GROUP:-}" ]; then
   mkdir -p "$root/checked"
   export TC_REPORT="$(to_native_path "$root/checked")"
-  development=95d4866af010f9167103c345e87a83b8cee4bef2
+  development="${DEVELOPMENT_SHA:?}"
   target="$PRODUCT_SHA"
   if [ "$TC_GROUP" = control ]; then
     target="0f080324a9488ae0783b79dc82ebf66e782fcb7b"
@@ -472,10 +472,14 @@ if [ -n "${TC_GROUP:-}" ]; then
   }
   case "$TC_GROUP" in
     two-tabs-candidate|two-tabs-development)
-      [[ "$PART" = A || "$PART" = B ]]
-      export TZ=UTC
-      verify tabs 24 1 strict specs/two-tabs --grep "Two tabs $PART" ;;
-    full-merged|full-development)
+      export TZ=UTC EVIDENCE_DIR="$TC_REPORT"
+      case "$PART" in
+        day) verify day 4 1 tabs specs/two-tabs/day.spec.ts ;;
+        navigation) verify navigation 2 1 tabs specs/two-tabs/navigation.spec.ts ;;
+        project) verify project 1 1 tabs specs/two-tabs/project.spec.ts ;;
+        *) exit 1 ;;
+      esac ;;
+    full-candidate|full-development)
       set_stage "native-suite"
       bash "$root/.github/tc554/full.sh" "$work_home/target" ;;
     existing-comparison|historical-comparison)

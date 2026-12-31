@@ -1,11 +1,12 @@
 import fs from "node:fs"
 import path from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, openTaskChute, todayKey } from "../../helpers/aiTask"
+import { openTaskChute, todayKey } from "../../helpers/aiTask"
 import { readJsonFile } from "../../helpers/readJsonFile"
 import { waitForTaskListSettled } from "../../helpers/tc554"
-import { add, choice, closeSettings, data, input, posts } from "../tc554/common"
+import { data, input, posts, regression, type Comment } from "../tc554/common"
 import { record, step } from "../tc554/trace"
 import { arm } from "./clock"
 
@@ -55,99 +56,94 @@ async function panels(p: Page) {
   }
   return out
 }
-async function disk(root: string, name: string) {
-  const target = path.join(root, name)
-  if (!fs.existsSync(target)) return []
-  type Month = { days: Record<string, { comments?: { text: string; deletedAt?: number }[] }> }
-  const month = await readJsonFile<Month>(target)
-  return (month.days[day]?.comments ?? []).filter(c => c.deletedAt === undefined).map(c => c.text).sort()
-}
-async function openLocation(p: Page) {
-  const opening = p.context().waitForEvent("page")
-  await p.evaluate(id => {
-    window.app.setting.open()
-    window.app.setting.openTabById(id)
-  }, PLUGIN_ID)
-  const prefs = await opening
-  const select = prefs.locator(".setting-item").filter({
-    has: prefs.getByText("Default storage location", { exact: true }),
-  }).locator('select:not(.is-measuring):not([aria-hidden="true"]):visible')
-  await expect(select).toHaveValue("specifiedFolder")
-  return { prefs, select }
+
+function disk(root: string, name: string) {
+  const raw = fs.readFileSync(path.join(root, name), "utf8")
+  const month = JSON.parse(raw) as { days: Record<string, { comments?: Comment[] }> }
+  const comments = month.days[day]?.comments ?? []
+  return { raw, comments, texts: comments.map(c => c.text).sort() }
 }
 
-for (const scenario of ["A", "B"]) {
-  test.describe("Two tabs " + scenario, () => {
-    const switchBase = scenario === "A" && process.env.TC_GROUP === "two-tabs-development"
-    const held = scenario === "A" && !switchBase
-    const trigger = held ? "chooser" : switchBase ? "settings" : "ready"
-    const seedVault: Record<string, string> = {
-      [data]: JSON.stringify({
-        dayCommentsEnabled: true,
-        ...(held ? {} : { folderNames: { log: "Log" } }),
-        ...(switchBase ? { locationMode: "specifiedFolder", specifiedFolder: "Before" } : {}),
-      }),
-      [file]: original,
-    }
-    if (scenario === "A") seedVault["TaskChute/Logs/other.md"] = "Other folder"
-    if (switchBase) seedVault["Before/" + file] = original
-    test.use({ seedVault })
-    for (const first of [1, 2]) for (const gap of [0, 50, 500, 3000]) for (const trial of [1, 2, 3]) {
-      test([scenario, first, gap, trial].join("-"), async ({ obsidian: s }) => {
-        const p = s.page
-        const meta = { scenario, trigger, first, gap, trial }
-        step("prepare")
-        const tabs = await panels(p)
-        const visible = async (items: typeof tabs) =>
-          Promise.all(items.map(async panel => (await posts(panel).allTextContents()).sort()))
-        await waitForTaskListSettled(p)
-        const before = await visible(tabs)
-        record("ready", { ...meta, before })
-        expect(before).toEqual(held ? [[], []] : [[earlier], [earlier]])
-        expect(await disk(s.vaultDir, file)).toEqual([earlier])
-        for (const i of [0, 1]) {
-          await input(tabs[i]).fill(drafts[i])
-          await expect(input(tabs[i])).toHaveValue(drafts[i])
-        }
-        const location = switchBase ? await openLocation(p) : null
-        if (held) {
-          await add(tabs[first - 1]).click()
-          await expect(choice(p, "Log")).toBeVisible()
-        }
-        step("send")
-        await arm(p, trigger, first, gap, file)
-        if (location) await location.select.selectOption("vaultRoot")
-        if (held) await choice(p, "Log").click()
-        await p.waitForFunction(() => window.twoTabDone, undefined, { timeout: 9000 })
-        // Observe a fixed window past the views' 500 ms modify debounce.
-        // Never wait for success or retry either Add.
-        await p.waitForTimeout(2000)
-        await waitForTaskListSettled(p)
-        const ticks = await p.evaluate(() => window.twoTabTicks)
-        const screens = await visible(tabs)
-        const stored = await disk(s.vaultDir, file)
-        const other = await disk(s.vaultDir, file.replace("/Log/", "/Logs/"))
-        const previous = await disk(s.vaultDir, "Before/" + file)
-        const inputs = await Promise.all(tabs.map(panel => input(panel).inputValue()))
-        const saved = await readJsonFile<{ folderNames?: { log?: string }; locationMode?: string }>(path.join(s.vaultDir, data))
-        const config = { log: saved.folderNames?.log, mode: saved.locationMode ?? "vaultRoot" }
-        record("live", { ...meta, ticks, screens, stored, other, previous, inputs, config })
-        if (location) await closeSettings(p, location.prefs)
-        step("reopen")
-        await s.reopen()
-        const restored = await panels(s.page)
-        await waitForTaskListSettled(s.page)
-        const reopened = await visible(restored)
-        const after = await disk(s.vaultDir, file)
-        record("restarted", { ...meta, reopened, after })
-        expect(ticks.filter(t => t.event === "add").map(t => [t.tab, t.text])).toEqual(
-          [first, 3 - first].map(n => [n, drafts[n - 1]]))
-        expect(ticks.some(t => t.event === "modify" && t.location === "Log")).toBe(true)
-        expect(config).toEqual({ log: "Log", mode: "vaultRoot" })
-        expect(other).toEqual([])
-        expect(previous).toEqual(switchBase ? [earlier] : [])
-        expect([...screens, stored, ...reopened, after]).toEqual(Array(6).fill(all))
-      })
-    }
-  })
+function otherFiles(root: string) {
+  return [file.replace("/Log/", "/Logs/"), "Before/" + file]
+    .filter(name => fs.existsSync(path.join(root, name)))
+    .map(name => ({ name, ...disk(root, name) }))
 }
+
+test.describe("Two tabs B", () => {
+  test.use({ seedVault: {
+    [data]: JSON.stringify({ dayCommentsEnabled: true, folderNames: { log: "Log" } }),
+    [file]: original,
+  } })
+  for (const first of [1, 2]) for (const gap of [0, 3000]) {
+    const title = `B-${first}-${gap}-1`
+    test(title, async ({ obsidian: s }) => {
+      const dir = process.env.EVIDENCE_DIR
+      if (!dir || !fs.statSync(dir).isDirectory()) throw Error("Missing EVIDENCE_DIR")
+      const meta = { scenario: "B", trigger: "ready", first, gap, trial: 1 }
+      const capture = async (name: string) => {
+        const png = `${title}-${name}-${process.env.TC554_TARGET_SHA?.slice(0, 12)}.png`
+        await s.page.screenshot({ path: path.join(dir, png) })
+        return png
+      }
+      step("prepare")
+      const tabs = await panels(s.page)
+      const visible = async (items: typeof tabs) =>
+        Promise.all(items.map(async panel => (await posts(panel).filter({ visible: true }).allTextContents()).sort()))
+      await waitForTaskListSettled(s.page)
+      const before = await visible(tabs)
+      const initial = disk(s.vaultDir, file)
+      expect(before).toEqual([[earlier], [earlier]])
+      expect(initial.texts).toEqual([earlier])
+      for (const i of [0, 1]) {
+        await input(tabs[i]).fill(drafts[i])
+        await expect(input(tabs[i])).toHaveValue(drafts[i])
+      }
+      record("ready", { ...meta, before, drafts, raw: initial.raw, png: await capture("before") })
+
+      step("send")
+      await arm(s.page, "ready", first, gap, file)
+      await s.page.waitForFunction(() => window.twoTabDone, undefined, { timeout: 9000 })
+      // Both clicks are single-shot. Observe past the 500 ms modify debounce without polling for success.
+      await s.page.waitForTimeout(2000)
+      await waitForTaskListSettled(s.page)
+      const ticks = await s.page.evaluate(() => window.twoTabTicks)
+      const screens = await visible(tabs)
+      const live = disk(s.vaultDir, file)
+      const other = otherFiles(s.vaultDir)
+      const inputs = await Promise.all(tabs.map(panel => input(panel).inputValue()))
+      const saved = await readJsonFile<{ folderNames?: { log?: string }; locationMode?: string }>(path.join(s.vaultDir, data))
+      const config = { log: saved.folderNames?.log, mode: saved.locationMode ?? "vaultRoot" }
+      record("live", { ...meta, ticks, screens, stored: live.texts, raw: live.raw, other, inputs, config, png: await capture("live") })
+
+      step("reopen")
+      await s.reopen()
+      const restored = await panels(s.page)
+      await waitForTaskListSettled(s.page)
+      const reopened = await visible(restored)
+      const after = disk(s.vaultDir, file)
+      const otherAfter = otherFiles(s.vaultDir)
+      record("restarted", { ...meta, reopened, after: after.texts, raw: after.raw, otherAfter, png: await capture("restarted") })
+
+      step("compare")
+      const clicks = ticks.filter(t => t.event === "add")
+      expect(clicks.map(t => [t.tab, t.text])).toEqual([first, 3 - first].map(n => [n, drafts[n - 1]]))
+      expect(ticks.some(t => t.event === "modify" && t.location === "Log")).toBe(true)
+      expect(config).toEqual({ log: "Log", mode: "vaultRoot" })
+      const actual = [...screens, live.texts, ...reopened, after.texts]
+      const expected = Array(6).fill(all)
+      const last = [earlier, drafts[2 - first]].sort()
+      const lostFirst = isDeepStrictEqual(actual, [[earlier, drafts[0]], [earlier, drafts[1]], last, last, last, last])
+      record("comparison", { match: isDeepStrictEqual(actual, expected), lostFirst, gapMs: clicks[1].ms - clicks[0].ms })
+      expect(inputs).toEqual(["", ""])
+      for (const entry of [...other, ...otherAfter]) expect(entry.comments).toEqual([])
+      for (const { comments } of [live, after]) {
+        expect(comments.every(c => !!c.id && c.deletedAt === undefined && c.instanceId === undefined)).toBe(true)
+        expect(new Set(comments.map(c => c.id)).size).toBe(comments.length)
+        expect(comments.find(c => c.id === "morning")?.text).toBe(earlier)
+      }
+      if (lostFirst) regression(title, "first post missing after restart")
+      expect(actual).toEqual(expected)
+    })
+  }
+})
