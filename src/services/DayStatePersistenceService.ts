@@ -113,8 +113,8 @@ export class DayStatePersistenceService {
   private provisionalMonths: Map<string, MonthlyDayStateFile> = new Map();
   /** The write of each month now running or waiting, so writes of a month run in order. */
   private monthWrites: Map<string, Promise<void>> = new Map();
-  /** Only previously saved data. A failed sync also needs the local records absent from the next disk read. */
-  private readonly recovery = new Map<string, { month: MonthlyDayStateFile; merge: boolean }>();
+  /** Confirmed records that may be absent from the next disk read after a failed write. */
+  private readonly recovery = new Map<string, MonthlyDayStateFile>();
 
   constructor(plugin: TaskChutePluginLike) {
     this.plugin = plugin;
@@ -431,6 +431,21 @@ export class DayStatePersistenceService {
     }
   }
 
+  private confirmedMonth(path: string, read: MonthFileRead): MonthlyDayStateFile | undefined {
+    const previous = this.recovery.get(path);
+    if (read.kind !== 'parsed') return previous;
+    if (!previous) return read.month;
+    const { merged } = this.combineMonths(previous, read.month);
+    // The write may have landed even though its reply and first readback failed.
+    if (Object.entries(merged.days).every(([key, day]) =>
+      read.month.days[key] && this.areDayStatesEqual(day, read.month.days[key]))) {
+      this.recovery.delete(path);
+      return read.month;
+    }
+    this.recovery.set(path, merged);
+    return merged;
+  }
+
   private async loadMonth(monthKey: string): Promise<MonthlyDayStateFile> {
     const currentFolder = peekLogFolder(this.plugin.pathManager);
     if (!currentFolder) {
@@ -458,8 +473,8 @@ export class DayStatePersistenceService {
     const previous = this.recovery.get(path);
     if (previous && read.kind !== 'parsed') {
       if (read.kind === 'unreadable' && !this.unreadableMonths.has(monthKey)) this.unreadableMonths.set(monthKey, null);
-      this.monthFolders.set(previous.month, currentFolder);
-      return previous.month;
+      this.monthFolders.set(previous, currentFolder);
+      return previous;
     }
     if (read.kind === 'unreadable' || read.kind === 'empty') {
       if (read.kind === 'unreadable') {
@@ -482,19 +497,11 @@ export class DayStatePersistenceService {
     if (this.cache.has(monthKey)) {
       return this.cache.get(monthKey)!;
     }
-    let monthly = read.kind === 'parsed' ? read.month : this.normalizeMonthlyState({});
-    if (read.kind === 'parsed') {
-      this.lastSeen.set(monthKey, read.raw);
-      if (previous?.merge) {
-        monthly = this.combineMonths(previous.month, read.month).merged;
-        previous.month = monthly;
-      } else {
-        this.recovery.delete(path);
-      }
-    }
+    const monthly = this.confirmedMonth(path, read) ?? this.normalizeMonthlyState({});
+    if (read.kind === 'parsed') this.lastSeen.set(monthKey, read.raw);
     this.ensureMetadata(monthly);
-    // Until a failed merge lands, a new read must check what the other device has written since.
-    if (!previous?.merge) this.cache.set(monthKey, monthly);
+    // Until recovery is saved, check each read for further changes from the other device.
+    if (!this.recovery.has(path)) this.cache.set(monthKey, monthly);
     this.monthFolders.set(monthly, currentFolder);
     return monthly;
   }
@@ -562,7 +569,7 @@ export class DayStatePersistenceService {
     const file = this.plugin.app.vault.getAbstractFileByPath(path);
     const before = this.lastSeen.get(monthKey);
     const payload = JSON.stringify(month, null, 2);
-    const merging = mode === 'sync' || this.recovery.get(path)?.merge === true;
+    const merging = mode === 'sync' || this.recovery.has(path);
     await this.assertWritable(monthKey);
     if (file && file instanceof TFile) {
       await this.backUpMonth(monthKey, folder, file);
@@ -584,7 +591,7 @@ export class DayStatePersistenceService {
         if (read.kind === 'parsed') {
           if (previous && (merging || read.raw !== before)) {
             const { merged } = this.combineMonths(previous, read.month);
-            this.recovery.set(path, { month: merged, merge: true });
+            this.recovery.set(path, merged);
             if (here) {
               this.cache.delete(monthKey);
               this.lastSeen.set(monthKey, read.raw);
@@ -597,7 +604,7 @@ export class DayStatePersistenceService {
         }
         if (here) this.cache.delete(monthKey);
         if (previous) {
-          this.recovery.set(path, { month: previous, merge: merging });
+          this.recovery.set(path, previous);
           if (read.kind === 'unreadable' && read.error instanceof SyntaxError) {
             await this.backUpMonth(monthKey, folder, JSON.stringify(previous, null, 2));
           }
@@ -665,11 +672,8 @@ export class DayStatePersistenceService {
     await this.enqueueMonth(monthKey, async () => {
       const path = `${folder}/${monthKey}-state.json`;
       const read = await this.readMonthFile(monthKey, path);
-      const recovery = this.recovery.get(path);
       const cached = this.cachedLogFolder === folder ? this.cache.get(monthKey) : undefined;
-      const previous = read.kind === 'parsed'
-        ? recovery?.merge ? this.combineMonths(recovery.month, read.month).merged : read.month
-        : recovery?.month ?? cached;
+      const previous = this.confirmedMonth(path, read) ?? cached;
       this.unreadableMonths.delete(monthKey);
       await this.writeMonthNow(monthKey, month, folder, previous);
     });
@@ -775,7 +779,7 @@ export class DayStatePersistenceService {
       } else {
         const read = await this.readMonthFile(monthKey, path);
         if (read.kind === 'unreadable') throw new DayStateUnreadableError(monthKey);
-        month = read.kind === 'parsed' ? read.month : this.recovery.get(path)?.month ?? loaded;
+        month = this.confirmedMonth(path, read) ?? loaded;
       }
       const current = month.days[dateKey] ?? createEmptyDayState();
       const working = cloneDayState(current);
@@ -963,7 +967,7 @@ export class DayStatePersistenceService {
   private async mergeIncoming(monthKey: string, folder: string, read: MonthFileRead) {
     if (peekLogFolder(this.plugin.pathManager) !== folder) return { merged: null, affectedDateKeys: [] };
     const previous = this.recovery.get(this.getStatePath(monthKey));
-    const localCached = this.cache.get(monthKey) ?? (previous?.merge ? previous.month : undefined);
+    const localCached = this.cache.get(monthKey) ?? previous;
     if (read.kind === 'missing') {
       return {
         merged: localCached ?? null,
@@ -996,7 +1000,7 @@ export class DayStatePersistenceService {
     }
 
     const { merged, affectedDateKeys } = this.combineMonths(localCached, remoteState);
-    if (affectedDateKeys.length || previous?.merge) {
+    if (affectedDateKeys.length || previous) {
       merged.metadata.lastUpdated = new Date().toISOString();
       try {
         // Both inputs to a sync were saved. Neither contains a draft from the view.
