@@ -251,12 +251,14 @@ function fixture(
   }
   const settle = () => Promise.allSettled(saveSettings.mock.results.map((call) => call.value as Promise<void>))
 
-  function finishStartupResolve() {
+  function finishStartupResolve(skipNames: string[] = []) {
+    const skip = new Set(skipNames)
     for (const name of options.doneNames ?? []) {
+      if (skip.has(name)) continue
       const file = lookup(path(name))
       if (file) cache.set(file, { frontmatter: { status: 'done' } })
     }
-    metadataCache.resolved = true
+    if ('resolved' in metadataCache) metadataCache.resolved = true
     for (const fn of [...metaResolved]) fn()
   }
 
@@ -865,5 +867,84 @@ test('drag survives a mid-drag list redraw and dragover refuses crossing the pin
     pinned: ['P'],
   })
   expect(f.writes).toEqual([localWrite])
+  await ui.close()
+})
+
+test('startup resolved event unblocks reordering despite an uncacheable note and pin menu stays available during startup indexing except for held or replaced files', async () => {
+  const f = fixture({}, [], 'P', [], {
+    omitResolvedProperty: true,
+    unresolvedSeedNames: ['Broken'],
+    seedNames: ['A', 'B', 'Broken', 'P'],
+  })
+  const ui = await open(f)
+
+  const menuTitles = (name: string) => {
+    document.querySelectorAll('.menu').forEach((el) => el.remove())
+    ui.view.contentEl.querySelector<HTMLElement>(`[data-project="${path(name)}"] .bot-view__more`)!.click()
+    return Array.from(document.querySelectorAll('.menu .menu-item-title'), (el) => el.textContent)
+  }
+
+  expect(menuTitles('A')).toContain('Pin')
+
+  f.finishStartupResolve(['Broken'])
+  expect(f.app.metadataCache.getFileCache(f.lookup(path('Broken'))!)).toBeNull()
+
+  ui.drag('center', 'B', 'A')
+  expect(ui.snapshot().center).toEqual(['B', 'A', 'P', 'Broken'])
+  expect(f.writes).toEqual([localWrite])
+  expect(JSON.parse(f.local()[orderKey])).toEqual(['B', 'A', 'P'].map(path))
+  await ui.close()
+
+  const f2 = fixture({ [orderKey]: JSON.stringify(['A', 'P', 'B', 'Z', 'Q', 'R'].map(path)) })
+  const ui2 = await open(f2)
+  const titlesFor = (name: string) => {
+    document.querySelectorAll('.menu').forEach((el) => el.remove())
+    ui2.view.contentEl.querySelector<HTMLElement>(`[data-project="${path(name)}"] .bot-view__more`)!.click()
+    return Array.from(document.querySelectorAll('.menu .menu-item-title'), (el) => el.textContent)
+  }
+  f2.renameP(true)
+  expect(titlesFor('Z')).not.toContain('Pin')
+  await ui2.close()
+
+  const f3 = fixture({}, [], 'P', [path('P')])
+  const ui3 = await open(f3)
+  f3.replaceP()
+  ui3.list.render()
+  document.querySelectorAll('.menu').forEach((el) => el.remove())
+  ui3.view.contentEl.querySelector<HTMLElement>(`[data-project="${path('P')}"] .bot-view__more`)!.click()
+  const replacedTitles = Array.from(document.querySelectorAll('.menu .menu-item-title'), (el) => el.textContent)
+  expect(replacedTitles).not.toContain('Pin')
+  expect(replacedTitles).not.toContain('Unpin')
+  await ui3.close()
+})
+
+test('ignores external dataTransfer drops after a detached drag source misses its row dragend and clears state on document dragend', async () => {
+  const f = fixture()
+  const ui = await open(f)
+  const detached = ui.handle('center', 'B')
+  expect(detached.dispatchEvent(new Event('dragstart', { bubbles: true, cancelable: true }))).toBe(true)
+
+  ui.view.onAiTaskSettingsChanged()
+  expect(detached.isConnected).toBe(false)
+
+  const target = ui.handle('center', 'A')
+  const foreignOver = Object.assign(new Event('dragover', { bubbles: true, cancelable: true }), {
+    dataTransfer: { types: ['Files'] },
+  })
+  target.dispatchEvent(foreignOver)
+  expect(foreignOver.defaultPrevented).toBe(false)
+
+  const foreignDrop = Object.assign(new Event('drop', { bubbles: true, cancelable: true }), {
+    dataTransfer: { types: ['Files'] },
+  })
+  target.dispatchEvent(foreignDrop)
+  expect(foreignDrop.defaultPrevented).toBe(false)
+  expect(ui.snapshot().center).toEqual(['A', 'B', 'P', 'Q'])
+  expect(f.writes).toEqual([])
+
+  document.dispatchEvent(new Event('dragend', { bubbles: true }))
+  const staleOver = new Event('dragover', { bubbles: true, cancelable: true })
+  target.dispatchEvent(staleOver)
+  expect(staleOver.defaultPrevented).toBe(false)
   await ui.close()
 })

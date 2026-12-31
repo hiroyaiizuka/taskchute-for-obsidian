@@ -21,7 +21,10 @@ export function orderedProjects(plugin: TaskChutePluginLike, extra: readonly str
   )
 }
 
-const dragging = new WeakMap<HTMLElement, { path: string; file: TFile; canDrag: () => boolean }>()
+const dragging = new WeakMap<
+  HTMLElement,
+  { path: string; file: TFile; canDrag: () => boolean; clear: () => void }
+>()
 
 export function bindProjectMove(
   plugin: TaskChutePluginLike, list: HTMLElement, row: HTMLElement, handle: HTMLElement, path: string, enabled: () => boolean,
@@ -41,6 +44,8 @@ export function bindProjectMove(
     order.movable(path) &&
     rows().some((el) => el.dataset.orderPath === path)
   const active = () => list.contains(handle) && canDrag()
+  const hasMoveType = (event: DragEvent): boolean =>
+    !event.dataTransfer || Array.from(event.dataTransfer.types).includes('application/x-taskchute-project')
   function move(sourcePath: string, step?: number): void {
     if (!active()) return
     const { pins } = orderedProjects(plugin)
@@ -63,19 +68,29 @@ export function bindProjectMove(
   })
   handle.addEventListener('dragstart', (event) => {
     if (!active()) return event.preventDefault()
-    dragging.set(list, { path, file, canDrag })
+    dragging.get(list)?.clear()
+    const doc = list.ownerDocument
+    const clear = (): void => {
+      doc.removeEventListener('dragend', clear)
+      if (dragging.get(list) === entry) dragging.delete(list)
+    }
+    const entry = { path, file, canDrag, clear }
+    dragging.set(list, entry)
+    doc.addEventListener('dragend', clear, { once: true })
     event.dataTransfer?.setData('application/x-taskchute-project', 'move')
   })
-  handle.addEventListener('dragend', () => dragging.delete(list))
+  handle.addEventListener('dragend', () => dragging.get(list)?.clear())
   handle.addEventListener('dragover', (event) => {
+    if (!hasMoveType(event)) return
     const source = dragging.get(list)
     if (!source?.canDrag() || !active()) return
     const { pins } = orderedProjects(plugin)
     if (pins.has(source.path) === pins.has(path)) event.preventDefault()
   })
   handle.addEventListener('drop', (event) => {
+    if (!hasMoveType(event)) return
     const source = dragging.get(list)
-    dragging.delete(list)
+    source?.clear()
     if (!source?.canDrag()) return
     event.preventDefault()
     event.stopPropagation()
@@ -127,15 +142,16 @@ export function projectMenu(
   active: () => boolean,
 ): Menu {
   const { menu, current, path } = projectNavigationMenu(plugin, file, show, active)
+  const order = projectOrder(plugin.app)
   const pinned = orderedProjects(plugin).pins.has(path)
-  if (!projectOrder(plugin.app).movable(path)) return menu
+  if (!order.pinnable(path, file)) return menu
   menu.addSeparator()
   menu.addItem((item) =>
     item
       .setTitle(pinned ? t('projectScreen.menu.unpin', 'Unpin') : t('projectScreen.menu.pin', 'Pin'))
       .setIcon(pinned ? 'pin-off' : 'pin')
       .onClick(() => {
-        if (current() && projectOrder(plugin.app).movable(path) && orderedProjects(plugin).pins.has(path) === pinned) {
+        if (current() && order.pinnable(path, file) && orderedProjects(plugin).pins.has(path) === pinned) {
           toggleProjectPin(plugin, path, pinned)
         }
       }),

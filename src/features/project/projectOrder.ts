@@ -225,6 +225,10 @@ class ProjectOrder {
     return !this.held.has(path) && this.paths.includes(path) && !!this.app.vault.getFileByPath(path)
   }
 
+  pinnable(path: string, file: TFile): boolean {
+    return !this.held.has(path) && !this.replaced.has(path) && this.app.vault.getFileByPath(path) === file
+  }
+
   move(visible: string[], from: number, to: number): boolean {
     if (from === to || from < 0 || to < 0 || to >= visible.length || from >= visible.length) return false
     const slots = new Set(visible)

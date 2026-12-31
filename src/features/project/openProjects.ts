@@ -48,12 +48,17 @@ export function watchPinnedProjects(
       return
     }
     let stopped = false
+    const onResolved = (): void => {
+      if (!active || ready || (metadataCache as { resolved?: boolean }).resolved === false) return
+      stop()
+      finish(true)
+    }
     const check = (): void => {
       if (!active || ready || !allProjectFilesReady()) return
       stop()
       finish(true)
     }
-    const resolvedRef = metadataCache.on('resolved', check)
+    const resolvedRef = metadataCache.on('resolved', onResolved)
     const changedRef = metadataCache.on('changed', check)
     const stop = (): void => {
       if (stopped) return
