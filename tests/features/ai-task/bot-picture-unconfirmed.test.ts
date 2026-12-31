@@ -145,3 +145,74 @@ test('closing a live Bot tab after Continue warns before losing the unconfirmed 
   await press('button', 'Cancel', w.confirm)
   checkPicture()
 })
+
+describe('leaving a Bot chat with an unconfirmed picture', () => {
+  beforeEach(async () => {
+    World.leave = 'quit'
+    await send('picture', true)
+    await reopen()
+    checkPicture()
+  })
+
+  test.each(['before Continue', 'after Continue', 'plugin disabled'])('disposal keeps the row %s', async stage => {
+    if (stage === 'after Continue') {
+      await press('button', 'Continue')
+      ACTIONS.reply(w)
+      await wait()
+    }
+    w.turnOff()
+    await wait()
+    if (stage === 'plugin disabled') w.closePane()
+    await w.turnOn()
+    if (stage === 'plugin disabled') w.openPane()
+    await wait()
+    await press('[data-run] .ai-chat__row-self')
+    checkPicture()
+    await reopen()
+    checkPicture()
+  })
+
+  test.each(['list without tab', 'list with tab', 'middle tab'])('%s asks before discarding, and respects both answers', async place => {
+    const middle = place === 'middle tab'
+    if (place === 'list without tab') {
+      await press('.ai-chat__open-tab.is-active .ai-chat__open-tab-close')
+      w.reload()
+      await wait()
+    }
+    if (middle) {
+      w.openPane(true)
+      await wait()
+      checkPicture()
+    }
+    const close = middle ? '.ai-chat__tab-close' : '[data-run] [aria-label="Stop and close"]'
+    await press(close)
+    expect(w.confirm?.textContent).toContain('picture')
+    await press('button', 'Cancel', w.confirm)
+    if (!middle) await press('[data-run] .ai-chat__row-self')
+    checkPicture()
+    await press(close)
+    await press('button', 'Close without saving', w.confirm)
+    if (middle) w.closePane()
+    await wait()
+    expect(visible('[data-run]')).toHaveLength(0)
+    expect(visible('.ai-chat__queued')).toHaveLength(0)
+    w.reload()
+    await wait()
+    expect(visible('[data-run]')).toHaveLength(0)
+    await press('[data-session="past-bot"] .ai-chat__row-self')
+    expect(visible('.ai-chat__queued')).toHaveLength(0)
+    expect(w.pane!.input!.value).toBe('')
+    expect(heard()).toEqual(['picture'])
+  })
+})
+
+test('a stopped picture still attached in memory also needs confirmation', async () => {
+  await send('picture', true)
+  await press('.ai-chat__send[aria-label="Stop"]')
+  await press('.ai-chat__open-tab.is-active .ai-chat__open-tab-close')
+  await press('button', 'Stop and close', w.confirm)
+  expect(w.confirm?.textContent).toContain('picture')
+  await press('button', 'Cancel', w.confirm)
+  expect(visible('.ai-chat__queued')[0]?.textContent).toContain('picture')
+  expect(heard()).toEqual(['picture'])
+})

@@ -4959,6 +4959,14 @@ export class AiTaskManager {
   /** What a stopped chat left is kept now or never, also where another run goes on with that chat. */
   private isLastKeep = false
 
+  private keepBotPictures(): void {
+    for (const run of this.runs.values()) {
+      if (!run.chat || !run.record.origin?.bot) continue
+      const rows = this.waitingOf(run)
+      run.record.waiting = rows?.some(r => r.hasImage && r.evidence === 'unknown') ? rows : undefined
+    }
+  }
+
   private leaveChats(): void {
     // Renderer reload retires the manager before the view. Only a successful
     // ticket write suppresses the ordinary interrupted-run snapshot below.
@@ -4968,11 +4976,7 @@ export class AiTaskManager {
     }
     this.isLastKeep = true
     this.captureStopped(true)
-    for (const run of this.runs.values()) {
-      if (!run.chat || !run.record.origin?.bot) continue
-      const rows = this.waitingOf(run)
-      run.record.waiting = rows?.some(r => r.hasImage && r.evidence === 'unknown') ? rows : undefined
-    }
+    this.keepBotPictures()
     this.isLeaving = true
     this.receiptCleanup.clear()
     this.closeViewedConversation()
@@ -4981,12 +4985,13 @@ export class AiTaskManager {
       const { chat, record } = run
       chat?.end()
       // The record of the run leads back to its chat once Obsidian was started again: its words stay there.
-      if (chat && !this.closedRuns.has(record.id) && !(record.origin?.bot && record.waiting)) this.keepQueued(chat, record)
+      if (chat && !this.closedRuns.has(record.id)) this.keepQueued(chat, record)
     }
   }
 
   /** What still waits goes back to the box when the chat goes on, unless the copy of an earlier run has it. */
   private keepQueued(chat: ChatConversation, record: AiRunRecord): void {
+    if (record.origin?.bot && record.waiting) return
     const thread = this.deps.chatThreads?.find(record.host, record.sessionId)
     try {
       const rows = thread && thread.id !== record.id ? this.chatRecovery(thread.id, record.sessionId)?.rows : undefined
@@ -5005,7 +5010,10 @@ export class AiTaskManager {
     this.captureStopped()
     for (const conversation of [...this.asking]) conversation.end()
     if (this.disposed) return
-    for (const { chat, record } of this.runs.values()) if (chat && !this.closedRuns.has(record.id)) this.keepQueued(chat, record)
+    this.keepBotPictures()
+    for (const { chat, record } of this.runs.values()) {
+      if (chat && !this.closedRuns.has(record.id)) this.keepQueued(chat, record)
+    }
     this.disposed = true
     this.ledger?.switchOff()
     const unstarted = [...this.runs.values()].filter((internal) => internal.relaunching && !internal.exited)
@@ -5021,7 +5029,12 @@ export class AiTaskManager {
     // SIGTERM sweep below, but once disposed they must not overwrite these
     // snapshots with `stopped`; the next manager restores them safely as
     // interrupted and preserves their replay/history in the pane.
-    this.persistSessionStateNow()
+    if (this.persistSessionStateNow()) {
+      // A surviving pane must not transfer the same queue back into its restored run.
+      for (const { chat, record } of this.runs.values()) {
+        if (record.origin?.bot && record.waiting && record.status !== 'stopped') chat?.takeUndelivered()
+      }
+    }
 
     const activeHandles: AiRunProcessHandle[] = []
     for (const internal of this.runs.values()) {

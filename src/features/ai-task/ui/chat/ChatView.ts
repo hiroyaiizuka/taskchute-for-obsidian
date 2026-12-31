@@ -1379,16 +1379,31 @@ export class ChatView extends ItemView {
     } else this.openNew({ bot: room })
   }
 
+  private unconfirmedPictures(record?: AiRunRecord) {
+    const chat = record?.origin?.bot ? this.manager?.getConversation(record.id) : undefined
+    const rows = chat?.queue.filter(d => d.deliveryWarning && (d.hadImages || attachedTo(d, 'image')))
+    if (!chat || !rows?.length) return
+    return async () => {
+      if (!await this.confirmLoss(rows.map(d => d.text))) return false
+      // A second pane may still be showing the same queue.
+      for (const row of rows) chat.unqueue(row.id)
+      return true
+    }
+  }
+
   private async closeTab(tab: ChatTab): Promise<void> {
     const record = this.runOf(tab.id)
     const isAtWork = tab.state === 'working' || tab.state === 'waiting'
     if (record && isAtWork && !(await this.confirmStop(record, tab.title))) return
+    const discard = this.unconfirmedPictures(record)
+    if (discard && !await discard()) return
     const wasShown = this.openTabs?.active === tab.id
     if (wasShown) this.leaveChat()
     this.openTabs?.close(tab.id)
     this.drafts.delete(tab.id)
     if (wasShown) this.openTab(this.openTabs?.active ?? NEW_CHAT)
     if (record) await this.endRun(record.id)
+    if (discard) for (const view of openViews) if (view.manager === this.manager) view.list?.render()
     this.tabs?.render()
   }
 
@@ -2776,8 +2791,9 @@ export class ChatView extends ItemView {
     const pendingStart = tab?.resuming
     const isAtWork = pendingStart !== undefined || (record !== undefined && LIVE.has(record.status))
     if (isAtWork && !(await this.confirmStop(record, title))) return
-    const lost = isAtWork && record?.origin?.bot && original?.queue.filter(d => d.deliveryWarning && d.hadImages)
-    if (lost && lost.length && !await this.confirmLoss(lost.map(d => d.text))) return
+    const discard = this.unconfirmedPictures(record)
+    const keepPictures = discard && pressed && record?.status === 'interrupted' && !isAtWork
+    if (discard && !keepPictures && !await discard()) return
     const sessionId = original?.sessionId
     if (!isAtWork && tab === this.chatTab) this.releaseDraft()
     // It may have started again meanwhile.
@@ -2785,8 +2801,7 @@ export class ChatView extends ItemView {
     const conversation = last && this.manager?.getConversation(last.id)
     // Its row leads back to what was written, beside the copy of the run before it. Close only its tab.
     if (tab && record && record === last && record.status === 'interrupted' &&
-        ((resumed && tab.record === record && tab.id === record.id && tab.saved?.text) ||
-          (record.origin?.bot && conversation?.queue.some(d => d.deliveryWarning && d.hadImages)))) {
+        ((!discard && resumed && tab.record === record && tab.id === record.id && tab.saved?.text) || keepPictures)) {
       if (!pressed) this.showList()
       this.dropTab(tab)
       this.closed.add(tab)
