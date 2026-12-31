@@ -92,7 +92,20 @@ export interface AiRunSessionTimer {
   now?(): number
 }
 
+declare function require(moduleId: string): unknown
+
+/** Chromium puts what was saved on the disk only seconds later, and up to a minute when it was saved often. */
+function putOnDisk(): void {
+  try {
+    const { remote } = require('electron') as { remote?: { getCurrentWebContents?(): { session?: { flushStorageData?(): void } } } }
+    remote?.getCurrentWebContents?.().session?.flushStorageData?.()
+  } catch {
+    // There is no Electron on a phone. It is on the disk later then.
+  }
+}
+
 export interface AiRunSessionStateStoreOptions {
+  putOnDisk?(): void
   timer?: AiRunSessionTimer
   saveDelayMs?: number
   log?(level: 'warn' | 'debug', ...args: unknown[]): void
@@ -928,6 +941,8 @@ export class AiRunSessionStateStore {
 
   private unreadable = false
   private lastState?: string
+  private lastKept = ''
+  private diskTimer?: number
   /** Saved with the runs, and read with them. */
   copies: readonly KeptCopy[] = []
   renames: readonly CopyRename[] = []
@@ -1020,6 +1035,9 @@ export class AiRunSessionStateStore {
       this.storage.saveLocalStorage(AI_RUN_SESSION_STATE_STORAGE_KEY, next)
       const written = JSON.stringify(next)
       if (this.lastState !== undefined) this.lastState = written
+      const kept = JSON.stringify([next.copies, next.runs.map(({ record }) => record.waiting)])
+      if (kept !== this.lastKept && /"(id|runId)"/.test(kept + this.lastKept)) this.putOnDiskSoon()
+      this.lastKept = kept
       // What the person wrote is only said to be kept once it was read back.
       return !(next.copies || next.runs.some(({ record }) => record.waiting)) ||
         JSON.stringify(this.storage.loadLocalStorage(AI_RUN_SESSION_STATE_STORAGE_KEY)) === written
@@ -1027,6 +1045,17 @@ export class AiRunSessionStateStore {
       this.options.log?.('warn', '[AiRunSessionStateStore] Failed to save state', error)
       return false
     }
+  }
+
+  /**
+   * Obsidian may be ended by force: a message that its AI got must not come back as one it did not.
+   * What goes from here to a box or a copy is saved there in the same moment, so all of it is put down after that.
+   */
+  private putOnDiskSoon(): void {
+    this.diskTimer ??= this.timer.setTimeout(() => {
+      this.diskTimer = undefined
+      ;(this.options.putOnDisk ?? putOnDisk)()
+    }, 0)
   }
 
   flush(): void {
