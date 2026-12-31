@@ -166,11 +166,18 @@ export class ChatThreadStore {
     }
   }
 
-  private save(): boolean {
+  forgetRefusedCoordinator(thread: ChatThread): boolean {
+    const key = threadKey(thread.host, thread.sessionId)
+    if (thread.role !== 'coordinator' || thread.learned !== 0 || thread.finished?.length ||
+        this.threads.get(key) !== thread || !this.save(thread)) return false
+    return this.threads.delete(key)
+  }
+
+  private save(omit?: ChatThread): boolean {
     try {
       const read = () => JSON.stringify(this.storage.loadLocalStorage?.(CHAT_THREADS_STORAGE_KEY) ?? null)
       if (this.unreadable || read() !== this.previous) return false
-      const threads: StoredThread[] = this.list()
+      const threads: StoredThread[] = omit ? this.list().filter(thread => thread !== omit) : this.list()
       for (const rows of this.reserved.values()) threads.push(...rows)
       const value = JSON.stringify({ version: 1, threads })
       this.storage.saveLocalStorage?.(CHAT_THREADS_STORAGE_KEY, JSON.parse(value))

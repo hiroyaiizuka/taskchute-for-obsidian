@@ -1814,19 +1814,30 @@ export class AiTaskManager {
       ? this.deps.app.vault.getAbstractFileByPath?.(origin.project) : undefined
     const viewed = sessionId === undefined ? {} : this.takeViewed(host, sessionId)
     const logTurns = new ChatOutputTurns()
+    let firstThread: ChatThread | undefined
     let beforeTurn: AiStreamEvent | undefined
     let pendingLog: { draft: ChatDraft | null; event: AiStreamEvent } | undefined
     const conversation: ChatConversation = chat.createConversation({
       host,
-      coordinatorCurrent: origin?.role === 'coordinator' ? () => {
-        const thread = this.deps.chatThreads?.find(host, conversation.sessionId)
-        return !this.disposed && !this.isLeaving && this.runs.get(id) === internal && !internal.exited &&
-          project instanceof TFile && project.path === origin.project &&
-          this.deps.app.vault.getAbstractFileByPath?.(project.path) === project &&
-          conversation.sessionId === internal.record.sessionId &&
-          (thread ? thread.id === id && thread.role === 'coordinator' && thread.project === project.path &&
-            this.deps.sessionState?.matchesThread?.(this.ownerOf(internal), 'coordinator') !== false :
-            !sessionId && conversation.phase.kind === 'idle')
+      coordinatorCurrent: origin?.role === 'coordinator' ? step => {
+        const { chatThreads, sessionState } = this.deps
+        if (this.disposed || this.isLeaving || this.runs.get(id) !== internal || internal.exited ||
+            internal.record.origin !== origin || origin.role !== 'coordinator' || internal.record.host !== host ||
+            !(project instanceof TFile) || project.path !== origin.project ||
+            this.deps.app.vault.getAbstractFileByPath?.(project.path) !== project ||
+            !chatThreads || conversation.sessionId !== internal.record.sessionId) return false
+        const owner = this.ownerOf(internal)
+        let thread = chatThreads.find(host, conversation.sessionId)
+        if (!thread && !sessionId && conversation.isBlank) {
+          if (!step) return conversation.phase.kind === 'idle'
+          if (step !== 'handoff' || !sessionState?.absentThread?.(owner)) return false
+          firstThread = this.keepThread(internal.record, conversation, true)
+          thread = chatThreads.find(host, conversation.sessionId)
+        }
+        if (!thread || (!sessionId && thread !== firstThread) || thread.id !== id || thread.role !== 'coordinator' ||
+            thread.project !== project.path || thread.host !== host || thread.sessionId !== conversation.sessionId ||
+            sessionState?.matchesThread?.(owner, 'coordinator') !== true) return false
+        return step !== 'refused' || (thread === firstThread && chatThreads.forgetRefusedCoordinator(thread))
       } : undefined,
       cwd: internal.cwd ?? this.getVaultBasePath() ?? '',
       // A chat of no task has no run to report back for.
@@ -1883,7 +1894,7 @@ export class AiTaskManager {
     let busy: string | undefined
     conversation.onChange(() => {
       const now = `${conversation.phase.kind} ${conversation.needsUser} ${conversation.sessionId ?? ''}`
-      const created = this.keepThread(internal.record, conversation, sessionId === undefined)
+      const created = origin?.role === 'coordinator' ? undefined : this.keepThread(internal.record, conversation, sessionId === undefined)
       this.rememberPast(internal, created)
       const { kind } = conversation.phase
       if (origin?.role === 'coordinator' && !wasWorking && kind === 'working') beforeTurn = internal.record.events.at(-1)
@@ -6353,8 +6364,12 @@ export class AiTaskManager {
           : undefined,
         pid: undefined,
       }
-      const partial = record.origin?.role === 'coordinator' && internal.chat?.['replyText']
-      if (partial) record.events.push({ kind: 'assistant-text', text: partial })
+      if (record.origin?.role === 'coordinator') {
+        if (internal.chat?.isBlank) record.sessionId = undefined
+        record.events = record.events.filter(event => event.kind !== 'init' || event.sessionId === record.sessionId)
+        const partial = internal.chat?.['replyText']
+        if (partial) record.events.push({ kind: 'assistant-text', text: partial })
+      }
       // A run kept only as a row shows no screen again.
       const terminalReplay = internal.record.viewClosed
         ? undefined

@@ -192,7 +192,7 @@ export interface ChatConversationDeps {
   onEvent?(event: AiStreamEvent): void
   /** What waits is another now, or is just about to be handed over: it is kept before anything else happens. */
   onWaiting?(): void
-  coordinatorCurrent?(): boolean
+  coordinatorCurrent?(step?: 'handoff' | 'refused'): boolean
   /** The user did something in it; not what it does by itself, nor that it is read. */
   onUsed?(): void
   /** What is left of the account's plan, each time the agent says so. */
@@ -1452,7 +1452,7 @@ export class ChatConversation {
     const { host, isReplyOnly, isOnce = false } = this.deps
     const meta = isReplyOnly ? getAcpAgent(host).replyOnly?.meta?.({ isOnce }) : undefined
     // An agent does not keep a conversation in which nothing was said.
-    if (this.sessionId_ === undefined || (this.isBlank && !this.deps.coordinatorCurrent)) {
+    if (this.sessionId_ === undefined || this.isBlank) {
       this.isBlank = true
       const session = await client.newSession(meta)
       if (this.client !== client) return
@@ -1826,7 +1826,8 @@ export class ChatConversation {
       const instructions = retry ? retry.instructions : owed ? await this.deps.instructions?.() : undefined
       if (this.client !== client) return
       if ((client.currentSessionId !== undefined && client.currentSessionId !== this.sessionId) || (retry && !retry.restored && !retry.check()) ||
-          (this.deps.coordinatorCurrent && (this.turn.stopped || !this.deps.coordinatorCurrent()))) {
+          (this.deps.coordinatorCurrent && (this.turn.stopped || this.changingMode || this.modeUnconfirmed ||
+            this.turn.isHeld || !this.deps.coordinatorCurrent('handoff')))) {
         this.record(draft, { evidence: retry?.uncertain ? 'unknown' : 'notDelivered', intent: 'stopped' })
         if (retry?.uncertain) this.signInHold = { draft, delivery: true }
         this.stopRequests()
@@ -1872,7 +1873,8 @@ export class ChatConversation {
           const uncertain = retry?.uncertain || !error.refused
           this.record(draft, { evidence: uncertain ? 'unknown' : 'authRefused' })
           if (uncertain) this.signInHold = { draft, delivery: true }
-          this.isBlank = wasBlank
+          this.isBlank = wasBlank && (!this.deps.coordinatorCurrent || (!uncertain && !this.turn.stopped && !this.isAnswered &&
+            this.given === draft && client.currentSessionId === this.sessionId && this.deps.coordinatorCurrent('refused')))
           this.owesInstructions ||= owed
           if (retry) {
             this.stopRequests()

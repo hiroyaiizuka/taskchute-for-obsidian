@@ -86,6 +86,20 @@ test.each(['signIn', 'interrupted'])('%s at launch never queues or sends a draft
   manager.dispose()
 })
 
+test('opening and stopping before the first handoff leave no saved session number', async () => {
+  const { manager, deps, device } = project()
+  const chat = manager.openCoordinator(input)!
+  await flush()
+  expect(chat.sessionId).toBe(sessionId)
+  deps.sessionState!.flush()
+  expect(JSON.stringify([...device.stored])).not.toContain(sessionId)
+  expect(chat.sendCoordinator(draft, jest.fn())).toBe(true)
+  chat.stopReply()
+  await flush()
+  manager.dispose()
+  expect(JSON.stringify([...device.stored])).not.toContain(sessionId)
+})
+
 test.each(['sign in', 'reload'])('first prompt explicitly refused: %s opens a fresh session without resending', async how => {
   let starts = 0
   const { manager, agents, open, device } = project(client => {
@@ -104,8 +118,10 @@ test.each(['sign in', 'reload'])('first prompt explicitly refused: %s opens a fr
   const received = jest.fn()
   await flush()
   expect(chat.sendCoordinator(draft, received)).toBe(true)
+  expect(manager.getChatThreads()?.list()).toEqual([])
   await flush()
   expect(agents[0].prompts).toHaveLength(1)
+  expect(new ChatThreadStore(device.storage()).list()).toMatchObject([{ ...input, role: 'coordinator', sessionId }])
   agents[0].fail(new AcpAuthRequiredError('expired', []))
   await flush()
   expect(chat.phase.kind).toBe('signIn')
@@ -123,6 +139,7 @@ test.each(['sign in', 'reload'])('first prompt explicitly refused: %s opens a fr
   expect(agent.prompts).toEqual([])
   expect(received).not.toHaveBeenCalled()
   expect(JSON.stringify([...device.stored])).not.toContain(draft.text)
+  expect(next.manager.getRun(input.id)?.id).toBe(input.id)
   expect(next.manager.openCoordinator(input)).toBe(active)
   expect(active.sendCoordinator(draft, received)).toBe(true)
   await flush()
@@ -132,6 +149,48 @@ test.each(['sign in', 'reload'])('first prompt explicitly refused: %s opens a fr
   expect(received).toHaveBeenCalledTimes(1)
   expect(new ChatThreadStore(device.storage()).list()).toMatchObject([{ ...input, role: 'coordinator', sessionId: 'session-2' }])
   next.manager.dispose()
+  expect(JSON.stringify([...device.stored])).not.toContain(sessionId)
+})
+
+test.each(['conflict', 'write error', 'replacement', 'answer', 'history', 'stop', 'role change'])('a refusal after %s leaves the original thread in place', async scenario => {
+  const { manager, agents, device, replace } = project()
+  const chat = manager.openCoordinator(input)!
+  const received = jest.fn()
+  await flush()
+  expect(chat.sendCoordinator(draft, received)).toBe(true)
+  await flush()
+  const original = manager.getChatThreads()!.find(input.host, sessionId)!
+  expect(original.id).toBe(input.id)
+  if (scenario === 'conflict') {
+    new ChatThreadStore(device.storage()).keep({ ...original, id: 'other', sessionId: 'other' })
+  }
+  if (scenario === 'write error') {
+    const save = device.stored.set.bind(device.stored)
+    jest.spyOn(device.stored, 'set').mockImplementation((key, value) => {
+      if (key === CHAT_THREADS_STORAGE_KEY) throw new Error('full')
+      return save(key, value)
+    })
+  }
+  if (scenario === 'replacement') replace()
+  if (scenario === 'role change') manager.getRun(input.id)!.origin!.role = 'asked'
+  if (scenario === 'answer') agents[0].say('part of an answer')
+  if (scenario === 'history') manager.getChatThreads()!.finished(input.host, sessionId, [[1, 'saved']])
+  if (scenario === 'stop') {
+    agents[0].cancelTurn = jest.fn()
+    chat.stopReply()
+  }
+  const before = device.stored.get(CHAT_THREADS_STORAGE_KEY)
+  agents[0].fail(new AcpAuthRequiredError('expired', []))
+  await flush()
+  expect(chat.phase.kind).toBe('signIn')
+  expect(manager.getChatThreads()?.find(input.host, sessionId)).toBe(original)
+  expect(device.stored.get(CHAT_THREADS_STORAGE_KEY)).toEqual(before)
+  await chat.recheckSignIn()
+  await flush()
+  expect(agents[1].sessions).toEqual([sessionId])
+  expect(agents[1].prompts).toEqual([])
+  expect(received).not.toHaveBeenCalled()
+  manager.dispose()
 })
 
 test.each(['unknown', 'received'])('a prior %s delivery keeps its session on sign-in without resending', async prior => {
