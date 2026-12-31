@@ -21,6 +21,7 @@ jobs:
       ${{ !contains(github.event.head_commit.message, '[targets]') &&
       !contains(github.event.head_commit.message, '[day]') &&
       !contains(github.event.head_commit.message, '[navigation]') &&
+      !contains(github.event.head_commit.message, '[moves]') &&
       !contains(github.event.head_commit.message, '[project]') }}
     name: full-${{ matrix.version }}-${{ matrix.part }}
     runs-on: ubuntu-24.04
@@ -72,7 +73,7 @@ jobs:
           retention-days: 7
 
   two-tabs:
-    if: "!contains(github.event.head_commit.message, '[full]')"
+    if: "!contains(github.event.head_commit.message, '[full]') && !contains(github.event.head_commit.message, '[moves]')"
     name: two-tabs-${{ matrix.version }}-${{ matrix.part }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
@@ -92,5 +93,23 @@ jobs:
             '["day","navigation","project"]') }}
     env:
       TC_GROUP: two-tabs-${{ matrix.version }}
+      PART: ${{ matrix.part }}
+    steps: *checks
+
+  comments:
+    if: contains(github.event.head_commit.message, '[targets]') || contains(github.event.head_commit.message, '[moves]')
+    name: ${{ matrix.group }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        group: >-
+          ${{ fromJSON(
+            contains(github.event.head_commit.message, '[moves]') && '["moves-linux"]' ||
+            '["comments-linux","moves-linux"]') }}
+        part: [1]
+    env:
+      TC_GROUP: ${{ matrix.group }}
       PART: ${{ matrix.part }}
     steps: *checks

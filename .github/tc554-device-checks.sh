@@ -492,6 +492,9 @@ if [ -n "${TC_GROUP:-}" ]; then
       verify startup 6 1 strict specs/app/load-plugin.spec.ts
       verify existing 12 4 strict "${CROSS_OS_SPECS[@]}" ;;
     comments-linux|merged-linux) verify comments 8 3 strict specs/tc554 ;;
+    moves-linux)
+      export TZ=UTC
+      verify moves 13 1 strict specs/tc554-moves ;;
     comments-macos|comments-windows) verify comments 2 2 strict specs/tc554 --grep 'C[17] ' ;;
     control) verify control 5 3 control specs/tc554 --grep 'C[1-5] ' ;;
     *) exit 1 ;;

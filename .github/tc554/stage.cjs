@@ -4,6 +4,9 @@ const path = require("node:path")
 const dir = path.resolve(process.argv[2], "tests/e2e")
 if (dir === path.resolve(__dirname, "../../tests/e2e")) throw Error("Need disposable checkout")
 fs.cpSync(path.resolve(__dirname, "../../tests/e2e/specs/tc554"), path.join(dir,"specs/tc554"), {recursive:true})
+if (process.env.TC_GROUP.startsWith("moves-")) {
+  fs.cpSync(path.resolve(__dirname, "../../tests/e2e/specs/tc554-moves"), path.join(dir,"specs/tc554-moves"), {recursive:true})
+}
 if (process.env.TC_GROUP.startsWith("two-tabs-")) {
   const spec = process.env.PART + ".spec.ts"
   fs.cpSync(path.resolve(__dirname, "../../tests/e2e/specs/two-tabs"), path.join(dir,"specs/two-tabs"), {
