@@ -36,7 +36,7 @@ test.describe("Add chats and terminals to a Bot", () => {
   test("five choices add five blank tabs without starting an AI until typing", async ({ obsidian: { page }, home }) => {
     const agent = await setup(page, home!)
     const pane = center(page)
-    await page.setViewportSize({ width: 1900, height: 900 })
+    await page.setViewportSize({ width: 2200, height: 900 })
     await expect(tabs(pane)).toHaveCount(1)
     for (let n = 1; n <= 5; n++) {
       await choose(pane)
@@ -175,6 +175,8 @@ test.describe("Add chats and terminals to a Bot", () => {
     await expect(input(pane)).toHaveValue("Keep the first note")
     await capture(page, "returned")
     await submit(pane, "Second note")
+    // Keep all three tab buttons visible when returning to the second message.
+    await page.setViewportSize({ width: 1900, height: 900 })
     const second = await active(pane).getAttribute("data-chat")
     await choose(pane)
     await expect(input(pane)).toHaveValue("")
