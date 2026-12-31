@@ -17,8 +17,9 @@ export interface PassedNote {
   path: string
 }
 
-/** Vault paths of the notes a chat was started from. */
+/** The role and vault paths a chat was started with. */
 export interface ChatOrigin {
+  role?: 'coordinator' | 'asked'
   project?: string
   /** Only of a goal's own chat, not of its projects'. */
   goal?: string
@@ -55,8 +56,19 @@ export interface ChatThreadStorage {
 const ORIGIN_KEYS = ['project', 'goal', 'task', 'bot'] as const
 const PASSED_KINDS: readonly unknown[] = ['goal', 'instructions', 'memory']
 
+type StoredThread = Omit<ChatThread, 'role'> & { role?: unknown }
+
+export function isChatRole(role: unknown): role is ChatOrigin['role'] {
+  return role === undefined || role === 'coordinator' || role === 'asked'
+}
+
+function hasKnownRole(thread: StoredThread): thread is ChatThread {
+  return isChatRole(thread.role)
+}
+
 export class ChatThreadStore {
   private readonly threads: Map<string, ChatThread>
+  private readonly reserved = new Map<string, StoredThread[]>()
 
   private previous?: string
   private unreadable = false
@@ -76,7 +88,12 @@ export class ChatThreadStore {
   /** Keeps a chat the first time it is seen; what it was started from stays as it was then. */
   keep(thread: ChatThread): void {
     const key = threadKey(thread.host, thread.sessionId)
-    if (this.threads.has(key)) return
+    const known = this.threads.get(key)
+    if (this.reserved.has(key) || !isChatRole(thread.role) || (known && known.role !== thread.role)) {
+      console.warn('[AiTask] Cannot keep a chat with an unknown or conflicting role')
+      return
+    }
+    if (known) return
     this.threads.set(key, thread)
     for (const oldest of this.threads.keys()) {
       if (this.threads.size <= KEPT) break
@@ -124,9 +141,25 @@ export class ChatThreadStore {
       const stored = this.storage.loadLocalStorage?.(CHAT_THREADS_STORAGE_KEY)
       this.previous = JSON.stringify(stored ?? null)
       const items = typeof stored === 'object' && stored !== null && 'threads' in stored ? stored.threads : undefined
-      if (stored != null && (!Array.isArray(items) || !items.every(isThread))) this.unreadable = true
+      if (stored != null && (!Array.isArray(items) || !items.every(isStoredThread))) this.unreadable = true
       if (!Array.isArray(items)) return new Map()
-      return new Map(items.filter(isThread).map(withPassed).map((thread) => [threadKey(thread.host, thread.sessionId), thread]))
+      const byKey = new Map<string, StoredThread[]>()
+      for (const thread of items.filter(isStoredThread)) {
+        const key = threadKey(thread.host, thread.sessionId)
+        const rows = byKey.get(key)
+        if (rows) rows.push(thread)
+        else byKey.set(key, [thread])
+      }
+      const threads = new Map<string, ChatThread>()
+      for (const [key, rows] of byKey) {
+        const thread = rows[rows.length - 1]
+        if (!hasKnownRole(thread) || rows.some((row) => row.role !== thread.role)) {
+          this.reserved.set(key, rows)
+          continue
+        }
+        threads.set(key, withPassed(thread))
+      }
+      return threads
     } catch {
       this.unreadable = true
       return new Map()
@@ -137,7 +170,9 @@ export class ChatThreadStore {
     try {
       const read = () => JSON.stringify(this.storage.loadLocalStorage?.(CHAT_THREADS_STORAGE_KEY) ?? null)
       if (this.unreadable || read() !== this.previous) return false
-      const value = JSON.stringify({ version: 1, threads: this.list() })
+      const threads: StoredThread[] = this.list()
+      for (const rows of this.reserved.values()) threads.push(...rows)
+      const value = JSON.stringify({ version: 1, threads })
       this.storage.saveLocalStorage?.(CHAT_THREADS_STORAGE_KEY, JSON.parse(value))
       if (read() !== value) return false
       this.previous = value
@@ -189,7 +224,7 @@ function isPassedNote(value: unknown): value is PassedNote {
   return PASSED_KINDS.includes(kind) && typeof path === 'string'
 }
 
-function isThread(value: unknown): value is ChatThread {
+function isStoredThread(value: unknown): value is StoredThread {
   if (typeof value !== 'object' || value === null) return false
   const thread = value as Record<string, unknown>
   return (

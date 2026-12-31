@@ -8,6 +8,7 @@
 import { TFile, normalizePath, type App, type TAbstractFile } from 'obsidian'
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import { AI_TASK_HOSTS, type AiTaskHost } from '../types'
+import { isChatRole, type ChatOrigin } from './ChatThreadStore'
 
 export type SharedChatStatus = 'succeeded' | 'failed' | 'stopped'
 
@@ -32,6 +33,7 @@ export interface SharedChat {
   startedAt: number
   /** When something was last said in it. */
   updatedAt: number
+  role?: ChatOrigin['role']
   /** Vault paths of the notes it was started from; one with a Bot has no project. */
   project?: string
   task?: string
@@ -118,8 +120,14 @@ export class SharedChatStore {
     const file = this.app.vault.getAbstractFileByPath(path)
     const known = file instanceof TFile ? readChat(await this.app.vault.read(file)) : undefined
     if (known === null) return
+    const role = known?.role
     const next = change(known)
-    if (!next || JSON.stringify(next) === JSON.stringify(known)) return
+    if (!next) return
+    if (!isChatRole(next.role) || (known && next.role !== role)) {
+      console.warn('[AiTask] Cannot write a shared chat with an unknown or conflicting role')
+      return
+    }
+    if (JSON.stringify(next) === JSON.stringify(known)) return
     const text = `${JSON.stringify({ version: VERSION, ...next }, null, 2)}\n`
     if (file instanceof TFile) await this.app.vault.modify(file, text)
     else {
@@ -189,10 +197,11 @@ function readChat(text: string): SharedChat | null {
     return null
   }
   if (typeof value !== 'object' || value === null) return null
-  const { version, id, host, name, startedAt, updatedAt, project, task, bot, status, outputs, artifacts } = value as Record<string, unknown>
+  const { version, id, host, name, startedAt, updatedAt, role, project, task, bot, status, outputs, artifacts } = value as Record<string, unknown>
   const knownHost = AI_TASK_HOSTS.find((candidate) => candidate === host)
   if (version !== VERSION || typeof id !== 'string' || !knownHost || typeof name !== 'string') return null
   if (typeof project !== 'string' && typeof bot !== 'string') return null
+  if (!isChatRole(role)) return null
   if (typeof startedAt !== 'number' || typeof updatedAt !== 'number') return null
   const knownStatus = STATUSES.find((candidate) => candidate === status)
   return {
@@ -201,6 +210,7 @@ function readChat(text: string): SharedChat | null {
     name,
     startedAt,
     updatedAt,
+    ...(role === undefined ? {} : { role }),
     ...(typeof project === 'string' ? { project } : {}),
     ...(typeof task === 'string' ? { task } : {}),
     ...(typeof bot === 'string' ? { bot } : {}),

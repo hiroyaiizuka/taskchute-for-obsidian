@@ -55,6 +55,32 @@ describe('the chats in the vault', () => {
     expect(JSON.parse(vault.text(`${FOLDER}/two.json`))).toMatchObject({ version: 2 })
   })
 
+  test.each(['future', null, 1])('does not read or replace an unknown role %p', async (role) => {
+    const vault = new BotVault()
+    const store = storeOf(vault)
+    await store.change('two', () => chat({ id: 'two' }))
+    const original = JSON.stringify({ version: 1, ...chat(), role })
+    vault.add(`${FOLDER}/one.json`, original)
+    await store.reload()
+    expect(store.list()).toEqual([chat({ id: 'two' })])
+    await store.change('one', () => chat({ name: 'Replacement' }))
+    expect(vault.text(`${FOLDER}/one.json`)).toBe(original)
+    await store.rename('Projects', 'Moved')
+    expect(vault.text(`${FOLDER}/one.json`)).toBe(original)
+    expect(store.list()).toEqual([chat({ id: 'two', project: 'Moved/Course.md' })])
+  })
+
+  test('change cannot replace, drop or add a role on an existing chat', async () => {
+    const store = storeOf(new BotVault())
+    await store.change('one', () => chat({ role: 'asked' }))
+    await store.change('two', () => chat({ id: 'two' }))
+    await store.change('one', () => chat({ role: 'coordinator' }))
+    await store.change('one', () => chat())
+    await store.change('two', () => chat({ id: 'two', role: 'asked' }))
+    await store.reload()
+    expect(store.list()).toEqual([chat({ role: 'asked' }), chat({ id: 'two' })])
+  })
+
   test('a renamed folder takes its project, task and files along', async () => {
     const vault = new BotVault()
     const store = storeOf(vault)
@@ -89,8 +115,7 @@ test.each([
 describe('what is written of a chat', () => {
   const thread: ChatThread = { id: 'one', host: 'claude', sessionId: 's', name: 'Draft the page', project: 'Projects/Course.md' }
 
-  async function setUp(over: Partial<ChatThread> = {}) {
-    const store = storeOf(new BotVault())
+  async function setUp(over: Partial<ChatThread> = {}, store = storeOf(new BotVault())) {
     const { chat: conversation, clients } = fakeConversation()
     const recorder = new ChatRecorder(store, conversation, () => ({ ...thread, ...over }), (path) =>
       path.startsWith('/vault/') ? path.slice('/vault/'.length) : null,
@@ -110,9 +135,41 @@ describe('what is written of a chat', () => {
     return { store, conversation, client: clients[0], edit }
   }
 
+  test.each(['coordinator', 'asked'] as const)('shares only the %s role in addition to ordinary metadata', async (role) => {
+    const vault = new BotVault()
+    const { store, client } = await setUp({ role, startedAt: 1, passed: [{ kind: 'memory', path: 'private.md' }] }, storeOf(vault))
+    const initial = {
+      id: 'one', host: 'claude', name: thread.name, startedAt: 1, updatedAt: expect.any(Number) as number,
+      project: thread.project, role, outputs: [],
+    }
+    expect(JSON.parse(vault.text(`${FOLDER}/one.json`))).toEqual({ version: 1, ...initial })
+    client.finish()
+    await settle()
+    await store.rename('Projects', 'Moved')
+    const expected = { ...initial, project: 'Moved/Course.md', status: 'succeeded' }
+    expect(JSON.parse(vault.text(`${FOLDER}/one.json`))).toEqual({ version: 1, ...expected })
+    const elsewhere = storeOf(vault)
+    await elsewhere.reload()
+    expect(elsewhere.list()).toEqual([expected])
+  })
+
+  test.each([
+    ['asked', 'coordinator'], [undefined, 'asked'], ['coordinator', undefined],
+  ] as const)('does not mix local role %s into stored role %s', async (local, stored) => {
+    const vault = new BotVault()
+    const store = storeOf(vault)
+    await store.change('one', () => chat({ role: stored }))
+    const original = vault.text(`${FOLDER}/one.json`)
+    const { client } = await setUp({ role: local }, store)
+    client.finish()
+    await settle()
+    expect(vault.text(`${FOLDER}/one.json`)).toBe(original)
+  })
+
   test('its files in the vault that were written, each once, and how the reply ended', async () => {
     const { store, client, edit } = await setUp()
     expect(store.list()[0]).toMatchObject({ id: 'one', project: 'Projects/Course.md', outputs: [] })
+    expect(store.list()[0]).not.toHaveProperty('role')
     expect(store.list()[0].status).toBeUndefined()
 
     edit('1', '/vault/Docs/a.md')
