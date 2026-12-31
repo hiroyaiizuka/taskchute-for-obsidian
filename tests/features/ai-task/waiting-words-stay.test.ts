@@ -3,6 +3,7 @@ import { AcpAuthRequiredError } from '@/features/ai-task/acp/AcpClient'
 import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import { FakeAcpClient } from './chat/fakeAcpClient'
 import { AgentSessionHistory } from '@/features/ai-task/sessions/AgentSessionHistory'
+import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { ACTIONS } from './chatTabs/chatTabsActions'
 import { COURSE, World } from './chatTabs/chatTabsWorld'
@@ -2089,6 +2090,47 @@ describe('a chat is stopped before it has a number, and no copy can be written u
 })
 
 describe('what a copy is of is renamed, and this device cannot be written to just then', () => {
+  test('281 follow-up: a rename that could not be saved survives a runtime handoff', async () => {
+    request = '## Prompt\nDo the thing'
+    share()
+    await openRight()
+    await open('a new chat of a task')
+    await say('first')
+    await say('waits')
+    const id = number()
+    await close()
+    let full = true
+    fail(key => full && /recovery|session/.test(key))
+    rename(TASK, 'Tasks/Renamed.md')
+    const manager = w.manager!
+    expect(manager['deps'].sessionState!.renames).toHaveLength(1)
+    manager.rebindRuntimeDependencies({ ...manager['deps'], sessionState: new AiRunSessionStateStore(w['app']) })
+    full = false
+    await over()
+    expect(reached('waits')).toEqual([])
+    const visible = copies().filter(row => !row.closest('.is-hidden,[hidden],[inert],[aria-hidden="true"]'))
+    expect(visible).toHaveLength(1)
+    await openCopy(keyOf(visible[0]))
+    await press(button('Resume conversation'), 'Resume conversation')
+    await w.pass(2000)
+    expect(live()?.taskPath).toBe('Tasks/Renamed.md')
+    const row = inQueue('waits')
+    expect(row?.closest('.is-hidden,[hidden],[inert],[aria-hidden="true"]')).toBeNull()
+    await press(button('Send now', row), 'Send now')
+    await w.pass(2000)
+    await answer()
+    expect(reached('first')).toEqual([])
+    const first = inQueue('first')
+    expect(first?.closest('.is-hidden,[hidden],[inert],[aria-hidden="true"]')).toBeNull()
+    await press(button('Send now', first), 'first')
+    await w.pass(2000)
+    await answer()
+    await over()
+    expect(reached('waits')).toEqual([id])
+    expect(reached('first')).toEqual([id])
+    expect(copies()).toHaveLength(0)
+  })
+
   const chats = { 'the task': 'a new chat of a task', 'its project': 'a new chat of a task', 'the project': 'a new chat of a project' } as const
   const later: Record<string, () => Promise<void>> = {
     'it can be, before Obsidian is started again': async () => { ACTIONS.new(w, w.pane!); await w.pass(500); expect(copies().length).toBeGreaterThan(0) },
@@ -2588,6 +2630,27 @@ describe('something happens while it is looked up whether the chat of a copy is 
   }
   const resume = async () => { await press(button('Resume conversation'), 'Resume conversation'); await w.pass(2000) }
 
+  test.each(['Elsewhere.md', 'Elsewhere'])('281 follow-up: renaming unrelated %s keeps the selected chat sendable', async from => {
+    await openIt('a new chat of a task')
+    await resume()
+    const id = number()
+    const row = inQueue('second')
+    expect(row).toBeDefined()
+    const send = button('Send now', row)
+    expect(send?.closest('.is-hidden,[hidden],[inert],[aria-hidden="true"]')).toBeNull()
+    rename(from, 'Other')
+    expect(w.pane!.el.contains(send!)).toBe(true)
+    await press(send, 'Send now')
+    await w.pass(2000)
+    await answer()
+    await over()
+    expect(reached('second')).toEqual([id])
+    expect(reached('third')).toEqual([])
+    await openCopy(keyOf(copies()[0]))
+    expect(inQueue('second')).toBeUndefined()
+    expect(inQueue('third')?.closest('.is-hidden,[hidden],[inert],[aria-hidden="true"]')).toBeNull()
+  })
+
   test.each(each(['a new chat', 'a new chat of a task'] as const, [0, 1, 2]))('%s: the screen is drawn in look-up %s of what is sent now, and it goes out once', async (chat, nth) => {
     await openIt(chat)
     await resume()
@@ -2984,6 +3047,58 @@ describe('the task is stopped with ■ of its row, and Obsidian is opened again'
   })
 
   const PLAN = { kind: 'note', path: 'Notes/Plan.md', name: 'Plan' }
+  test('281 follow-up: after ■ before a number, blanks alone do not ask to discard a draft', async () => {
+    jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementationOnce(() => new Promise(() => undefined))
+    share()
+    await openRight()
+    await open('a new chat of a task')
+    await leavings['■ of the task']()
+    await type(' \n ')
+    const { tabs, shown } = w.pane!
+    await press(tabs.find(tab => tab.id === shown)?.close, '×')
+    expect(w.confirm).toBeFalsy()
+    await over()
+    expect(sent()).toEqual([])
+    expect(copies()).toHaveLength(0)
+  })
+
+  test.each(['blank', 'note', 'image'])('281 follow-up: after ■ before a number, whitespace with %s does not prevent ×', async kind => {
+    jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementationOnce(() => new Promise(() => undefined))
+    share()
+    await openRight()
+    await open('a new chat')
+    await say('second')
+    await say('third')
+    await leavings['■ of the task']()
+    const attachments = kind === 'note' ? [PLAN] : kind === 'image' ? [PICTURE] : []
+    w.pane!.view['screen']!.composer.restore({ text: ' \n ', attachments } as never)
+    await w.pass(300)
+    const { tabs, shown } = w.pane!
+    await press(tabs.find(tab => tab.id === shown)?.close, '×')
+    expect(w.confirm).toBeFalsy()
+    await over()
+    expect(sent()).toEqual([])
+    await openThem()
+    const texts = kind === 'note' ? ['second', 'third', 'Plan'] : ['second', 'third']
+    expect(mine()).toEqual(texts.map(text => `Not sent: ${text}`))
+    for (const [i, text] of texts.entries()) {
+      if (i) { await over(); await openThem() }
+      if (button('Resume conversation')) { await press(button('Resume conversation'), 'Resume conversation'); await w.pass(2000) }
+      const row = inQueue(text)
+      expect(row?.closest('.is-hidden,[hidden],[inert],[aria-hidden="true"]')).toBeNull()
+      await press(button('Send now', row), text)
+      if (w.confirm) await press(button('Send', w.confirm), 'the confirmation')
+      await w.pass(2000)
+      await answer()
+      expect(sent()).toEqual(['second', 'third', ''].slice(0, i + 1))
+      expect(JSON.stringify(agent().prompts.at(-1)).includes('Notes/Plan.md')).toBe(text === 'Plan')
+    }
+    await over()
+    expect(sent()).toHaveLength(texts.length)
+    expect(new Set(w.processes.flatMap(({ session, messages }) => messages.map(() => session?.id))).size).toBe(1)
+    expect(copies()).toHaveLength(0)
+  })
+
   const writings: Record<string, [text: string, ...attached: (typeof PLAN)[]]> = { 'words': ['half'], 'a blank': ['  '], 'a note': ['', PLAN], 'words and a note': ['half', PLAN] }
   // Its tab is closed after ■, before the chat ever had a number. What is in the box does not decide whether the rest is kept.
   test.each(each(['a new chat', 'a new chat of a task'] as const, Object.keys(writings)))('%s: ■ before its AI has started, with %s in the box, then ×: each is there again, and goes out alone', async (chat, what) => {

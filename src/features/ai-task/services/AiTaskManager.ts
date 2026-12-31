@@ -77,6 +77,7 @@ import { AiAskError, answerOf, type AiAskOptions } from '../chat/askOnce'
 import { deliveryWarning, joinDrafts, runHandle, type ChatConversation, type ChatConversationDeps, type ChatDraft } from '../chat/ChatConversation'
 import { PastChats, type PastRecord, type PastSession } from '../chat/PastChats'
 import { readDraft, writeDraft } from '../chat/ChatDraftStore'
+import { BotArchive, botWaiting, type BotIdentity, type BotCopy } from './botChatRecovery'
 import { moveOrigin, threadKey, type ChatOrigin, type ChatThread, type PassedNote, type ChatThreadStore } from '../chat/ChatThreadStore'
 import type { ChatRecorder } from '../chat/chatRecorder'
 import { ChatOutputTurns, bound, finishedTurn, identified, learningClaims } from '../chat/ChatLearner'
@@ -612,6 +613,8 @@ export interface AiTaskStartReservation extends TaskRunOwner {
 
 /** A past agent session to resume (see resumeAgentSession). */
 export interface AiSessionResumeOptions {
+  /** An interrupted Bot chat can have a session before its first message creates a thread. */
+  emptyBot?: BotIdentity
   host: AiTaskHost
   sessionId: string
   /** The folder the session ran in; it resumes there. */
@@ -918,7 +921,7 @@ const withNumber = ({ unconfirmed, stopped, ...row }: Recovery['rows'][number]):
 const movedCopy = <T extends Pick<Recovery, 'owner' | 'rows'>>(copy: T, from: string, to: string): T => {
   const moved = (path: string) => (path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path)
   return { ...copy,
-    owner: { ...copy.owner, taskPath: copy.owner.taskPath && moved(copy.owner.taskPath), project: copy.owner.project && moved(copy.owner.project) },
+    owner: { ...copy.owner, bot: copy.owner.bot && moved(copy.owner.bot), taskPath: copy.owner.taskPath && moved(copy.owner.taskPath), project: copy.owner.project && moved(copy.owner.project) },
     rows: copy.rows.map(row => row.notes ? { ...row, notes: row.notes.map(note => ({ ...note, path: moved(note.path) })) } : row) }
 }
 /** What stands for a copy that is gone, so that an older one does not come back in its place. */
@@ -1007,9 +1010,12 @@ export class AiTaskManager {
    * listener has run.
    */
   private followRename(from: string, to: string): void {
-    for (const active of this.selected.values()) active.revoke()
     const moved = (path: string) =>
       path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path
+    for (const active of this.selected.values()) {
+      const { taskPath, project } = active.owner
+      if ([taskPath, project].some(path => path && moved(path) !== path)) active.revoke()
+    }
     for (const owners of [this.pendingStarts, this.preparedStartReservations] as Map<string, TaskRunOwner>[]) {
       for (const [path, owner] of [...owners]) {
         owners.delete(path)
@@ -1034,7 +1040,7 @@ export class AiTaskManager {
     // What is written now is compared with the chat, which may hear of it only after this.
     if (isMoved) this.deps.chatThreads?.rename(from, to)
     for (const [id, copy] of this.pendingClose) this.pendingClose.set(id, movedCopy(copy, from, to))
-    this.unplaced = this.unplaced.map(({ runId, copy }) => ({ runId, copy: movedCopy(copy, from, to) }))
+    this.unplaced = this.unplaced.map(each => ({ ...each, copy: movedCopy(each.copy, from, to) }))
     const store = this.deps.sessionState
     if (!store) return
     const move = <T extends Recovery | BeforeFirst>(copy: T): T => movedCopy(copy, from, to)
@@ -1083,6 +1089,8 @@ export class AiTaskManager {
     }
     // Whoever holds a chat already writes to this one: a second one would not know of it, and would save no more.
     deps.chatThreads = this.deps.chatThreads ?? deps.chatThreads
+    const pending = this.deps.sessionState?.renames
+    if (deps.sessionState && pending?.length) deps.sessionState.renames = pending
     this.deps = deps
     this.persistSessionStateNow()
   }
@@ -1999,7 +2007,7 @@ export class AiTaskManager {
   private readonly registeredScreens = new WeakSet<object>()
   private readonly shownBy = new WeakMap<object, object>()
   private readonly selected = new Map<string, {
-    tab: object; grant: object; generation: object; record: AiRunRecord
+    tab: object; grant: object; generation: object; record: AiRunRecord; owner: Owner
     valid(): boolean; revoke(): void; showing(): boolean
   }>()
   private screenNumber = 0
@@ -2087,7 +2095,7 @@ export class AiTaskManager {
           tab.origin === thread && tab.runId === record.id && tab.host === host && tab.sessionId === sessionId &&
           (current() === obj || (right() && pane.chatTab === obj && pane.paneTabs?.includes(obj) === true))
       }
-      this.selected.set(key, { tab: obj, record, grant, generation, valid, revoke, showing })
+      this.selected.set(key, { tab: obj, record, owner, grant, generation, valid, revoke, showing })
       return grant
     }
     // The view attests to creation and membership. A later tab with the
@@ -3118,16 +3126,259 @@ export class AiTaskManager {
   private drawn?: { copy?: Recovery | BeforeFirst }
   /** Those of an earlier start that could not be written yet. */
   private unplaced: readonly KeptCopy[] = []
+
+  private botArchive(): BotArchive {
+    return new BotArchive(this.deps, this.getVaultBasePath())
+  }
+
+  private boundBot(record: AiRunRecord): boolean {
+    return !!record.origin?.bot && !!(record.origin.botOwner ?? this.deps.chatThreads?.find(record.host, record.sessionId)?.botOwner)
+  }
+
+  /** A task stop has no durable run. Capture even the handed line before stopRequest changes it. */
+  private stopBot(run: InternalRun): void {
+    const { chat, record } = run
+    if (!chat || this.closedRuns.has(record.id)) return
+    const copy = this.botArchive().make(record, botWaiting(chat), undefined, true)
+    if (!copy) return
+    this.unplaced = [...this.unplaced, { runId: record.id, copy, ...(!this.boundBot(record) ? { botStartedAt: record.startedAt } : {}) }]
+    this.closedRuns.add(record.id)
+    if (!this.persistSessionStateNow()) new Notice(t('aiChat.unsent.notSaved', 'Not saved. Copy your text before leaving this pane.'))
+  }
+
+  removeBotRow(bot: BotIdentity, copy: BotCopy, id: string): BotCopy | undefined {
+    const store = this.deps.sessionState
+    const archive = this.botArchive()
+    if (!store || !copy.rows.some(r => r.id === id) ||
+        !this.botCopies(bot).some(c => JSON.stringify(c) === JSON.stringify(copy)) ||
+        !archive.list(bot).some(c => JSON.stringify(c) === JSON.stringify(copy)) ||
+        this.unplaced.some(e => copyKey(e.copy.owner) === copyKey(copy.owner)) ||
+        this.getRuns().some(r => r.waiting?.some(row => row.id === id))) return
+    const without = <T extends BotCopy>(entry: T): T => ({ ...entry, revision: entry.revision + 1, rows: entry.rows.filter(r => r.id !== id) })
+    const next = without(copy)
+    const ok = !next.rows.length && !next.draft ? archive.remove(bot, copy) :
+      'unissued' in copy && 'unissued' in next ? store.changeBeforeFirst?.(copy, next) : store.writeClosed?.(next) === 'saved'
+    if (!ok) return
+    for (const { chat } of this.runs.values()) {
+      if (chat?.host !== copy.owner.host || chat.sessionId !== copy.owner.sessionId) continue
+      const held = chat.queue.find(d => bound(chat, d)?.id === id)
+      if (held) chat.unqueue(held.id)
+    }
+    return next
+  }
+
+  saveStoppedDraft(bot: BotIdentity, copy: BotCopy, draft: string): boolean {
+    const archive = this.botArchive()
+    if (!archive.owns(bot, copy)) return false
+    const source = this.unplaced.find(e => e.copy === copy)
+    if (!source && 'unissued' in copy) {
+      return this.deps.sessionState?.changeBeforeFirst?.(copy, { ...copy, revision: copy.revision + 1, draft }) === true
+    }
+    if (!source) return archive.list(bot).some(e => JSON.stringify(e) === JSON.stringify(copy)) && archive.save(bot, { ...copy, draft })
+    const previous = source.copy
+    source.copy = { ...copy, draft }
+    if (this.persistSessionStateNow()) return true
+    source.copy = previous
+    return false
+  }
+
+  stoppedBot(bot: BotIdentity, runId: string): BotCopy | undefined {
+    const copy = this.unplaced.find(e => e.runId === runId)?.copy
+    if (!copy || !this.botArchive().owns(bot, copy)) return
+    // A second stop follows a retired revision. Show the saved revision that a send will verify.
+    if (copy.owner.sessionId && this.deps.sessionState?.readClosed?.()?.some(e =>
+      copyKey('owner' in e ? e.owner : e) === copyKey(copy.owner))) {
+      const saved = this.botCopies(bot).find(c => copyKey(c.owner) === copyKey(copy.owner))
+      if (saved && !this.unplaced.some(e => e.copy === copy)) return saved
+    }
+    return copy
+  }
+
+  closeBot(bot: BotIdentity, record: AiRunRecord, draft?: string): boolean {
+    const run = this.runs.get(record.id)
+    const archive = this.botArchive()
+    if (!run?.chat || run.record !== record || !archive.identify(bot, record)) return false
+    if (this.closedRuns.has(record.id)) return !draft
+    const copy = archive.make(record, botWaiting(run.chat), draft)
+    if (copy && !archive.save(bot, copy)) return false
+    this.closedRuns.add(record.id)
+    this.persistSessionStateNow()
+    return true
+  }
+
+  /** Called only after BotStore has resolved the board. Unverified sources remain readable for another try. */
+  botCopies(bot: BotIdentity): BotCopy[] {
+    const archive = this.botArchive()
+    this.deps.chatThreads?.alignBot(bot, bot.room)
+    const move = <T extends BotCopy>(copy: T): T => archive.owns(bot, copy) && copy.owner.bot !== bot.room
+      ? { ...copy, owner: { ...copy.owner, bot: bot.room } } : copy
+    if (archive.list(bot).some(copy => copy.owner.bot !== bot.room)) this.deps.sessionState?.moveCopies?.(move)
+    const fallback: BotCopy[] = []
+    const kept = this.unplaced
+    const moved = new Map<AiRunRecord, AiRunRecord['waiting']>()
+    this.unplaced = kept.filter(({ runId, copy, botStartedAt }) => {
+      if (copy.owner.surface !== 'bot') return true
+      const source = this.getRun(runId)
+      if (source && (source.host !== copy.owner.host || source.sessionId !== copy.owner.sessionId || !archive.identify(bot, source))) return true
+      const owned = archive.bindStopped(bot, copy, botStartedAt)
+      if (!owned || !archive.owns(bot, owned)) return true
+      if (archive.save(bot, move(owned))) return false
+      fallback.push(owned)
+      return true
+    })
+    for (const { record } of this.runs.values()) {
+      if (record.mode !== 'chat' || record.status !== 'interrupted' || !archive.identify(bot, record) || !record.waiting?.length) continue
+      const copy = archive.make(record, record.waiting)
+      if (!copy) continue
+      if (!archive.alreadyKept(bot, copy) && !archive.save(bot, copy)) { fallback.push(copy); continue }
+      moved.set(record, record.waiting)
+      record.waiting = undefined
+    }
+    if ((moved.size || this.unplaced.length !== kept.length) && !this.persistSessionStateNow()) {
+      this.unplaced = kept
+      for (const [record, waiting] of moved) record.waiting = waiting
+    } else {
+      // Numbered runs share the same saved rows with the right pane. A resume
+      // must claim that revision before it can send from either pane.
+      for (const [record, waiting] of moved) {
+        if (record.sessionId && this.interruptedBotCopy(record)) continue
+        const chat = this.runs.get(record.id)?.chat
+        if (!chat) continue
+        for (const draft of chat.queue) {
+          const delivery = bound(chat, draft)
+          if (delivery && waiting?.some(row => row.id === delivery.id && row.attempt === delivery.attempt &&
+              row.text === delivery.text)) chat.unqueue(draft.id)
+        }
+      }
+    }
+    const copies = archive.list(bot)
+    return [...copies, ...fallback.filter(c => !copies.some(e => copyKey(e.owner) === copyKey(c.owner)))]
+  }
+
+  removeInterruptedRow(record: AiRunRecord, chat: ChatConversation, id: string): boolean {
+    if (this.runs.get(record.id)?.chat !== chat || record.status !== 'interrupted') return false
+    const saved = this.interruptedBotCopy(record)
+    if (saved) return !!this.removeBotRow(saved.bot, saved.copy, id)
+    const previous = record.waiting
+    if (!previous?.some(r => r.id === id)) return false
+    record.waiting = previous.filter(r => r.id !== id)
+    if (this.persistSessionStateNow()) return true
+    record.waiting = previous
+    return false
+  }
+
+  private interruptedBotCopy(record: AiRunRecord) {
+    const { bot: room, botOwner } = record.origin ?? {}
+    if (!room || !botOwner || record.status !== 'interrupted' || !record.sessionId || record.waiting?.length) return
+    const bot = { ...botOwner, room }
+    const copy = this.botArchive().list(bot).find(c => c.owner.host === record.host && c.owner.sessionId === record.sessionId)
+    if (copy) return { bot, copy }
+  }
+
+  /** The board may already have moved this interrupted run to its own copy. */
+  takeInterruptedBot(record: AiRunRecord, from: ChatConversation, next: string): boolean {
+    const saved = this.interruptedBotCopy(record)
+    if (!saved) return true
+    const target = this.getRun(next)
+    return !!target && target.host === record.host && target.sessionId === record.sessionId &&
+      this.takeBotCopy(saved.bot, saved.copy, target, from, saved.copy.draft)
+  }
+
+  canResumeBot(copy: BotCopy, cwd: string): boolean {
+    const folder = this.getVaultBasePath()
+    if (!folder || !this.isFolderAllowed(cwd)) return false
+    if ('place' in copy && copy.place) return copy.place.folder === folder && copy.place.cwd === cwd
+    return cwd === ('cwd' in copy && copy.cwd ? copy.cwd : folder)
+  }
+
+  private markLostPictures(chat: ChatConversation, rows: BotCopy['rows']): void {
+    // showEvents restores text and notes. Keep the missing-image marker through takeQueue too.
+    for (const draft of chat.queue) {
+      const id = bound(chat, draft)?.id
+      if (rows.some(row => row.id === id && row.hasImage)) draft.hadImages = true
+    }
+  }
+
+  botPreview(copy: BotCopy, host: AiTaskHost, cwd: string, record?: AiRunRecord): ChatConversation | undefined {
+    const chat = this.deps.chat?.createConversation({ host, cwd, sessionId: copy.owner.sessionId })
+    chat?.showEvents(record?.events ?? [], record?.undelivered, false, copy.rows)
+    if (chat) this.markLostPictures(chat, copy.rows)
+    chat?.end()
+    return chat
+  }
+
+  /** Keep a submission with its own chat before any agent starts. */
+  stageBotInput(bot: BotIdentity, copy: BotCopy, draft: ChatDraft, picture?: Row) {
+    const store = this.deps.sessionState
+    const archive = this.botArchive()
+    if (this.disposed || this.isLeaving || !store ||
+        !archive.list(bot).some(e => JSON.stringify(e) === JSON.stringify(copy))) return
+    const row = rowOfWritten({ ...draft, id: picture?.id ?? window.crypto.randomUUID() })
+    if ('unissued' in copy) {
+      const next = { ...copy, revision: copy.revision + 1, rows: [...copy.rows, row] }
+      if (!store.changeBeforeFirst?.(copy, next)) return
+      return { copy: next, row, undo: () => undefined }
+    }
+    if (!copy.owner.sessionId) return
+    if (picture) {
+      if (!copy.rows.some(r => r === picture) || picture.evidence !== 'notDelivered' || !picture.hasImage) return
+      row.hasImage = true
+    }
+    const rows = picture ? copy.rows.map(r => r === picture ? row : r) : [...copy.rows, row]
+    const next = { ...copy, revision: copy.revision + 1, rows, draft: undefined, draftHadAttachments: undefined }
+    if (store.writeClosed?.(next) !== 'saved') return
+    // A later change may have added other rows. Release only the one this start added.
+    const undo = () => {
+      if (this.disposed || this.isLeaving || this.deps.sessionState !== store) return
+      const latest = archive.list(bot).find(c => copyKey(c.owner) === copyKey(copy.owner))
+      if (!latest || 'unissued' in latest || !latest.rows.some(r => JSON.stringify(r) === JSON.stringify(row))) return
+      const restored = { ...latest, revision: latest.revision + 1, rows: latest.rows.filter(r => r.id !== row.id) }
+      if (store.writeClosed?.(restored) === 'saved') return restored
+    }
+    return { copy: next, row, undo }
+  }
+
+  private readonly transferredBot = new WeakSet<ChatConversation>()
+
+  /** The replacement run has all rows on disk before the old copy goes away. */
+  takeBotCopy(bot: BotIdentity, copy: BotCopy, record: AiRunRecord, from: ChatConversation, writing?: string): boolean {
+    const archive = this.botArchive()
+    const target = this.getConversation(record.id)
+    if (!target || !archive.identify(bot, record) || !archive.list(bot).some(e => JSON.stringify(e) === JSON.stringify(copy)) ||
+        this.unplaced.some(e => copyKey(e.copy.owner) === copyKey(copy.owner)) ||
+        this.getRuns().some(r => r.status === 'interrupted' && r.waiting?.some(row => copy.rows.some(c => c.id === row.id)))) return false
+    const staging = this.botPreview(copy, from.host, from['deps'].cwd)
+    if (!staging || target.host !== from.host || target['deps'].cwd !== from['deps'].cwd || target.queue.length) return false
+    target.takeQueue(staging)
+    const rows = botWaiting(target)
+    if (writing) record.undelivered = { text: writing, attachments: [] }
+    if (!copy.rows.every(c => rows.some(r => r.id === c.id && r.text === c.text && r.attempt === c.attempt && r.evidence === c.evidence && !!r.hasImage === !!c.hasImage)) ||
+        !this.persistSessionStateNow() || !archive.remove(bot, copy)) {
+      // No handoff happened. The copy is still authoritative, so stopping must not create another.
+      this.closedRuns.add(record.id)
+      if (!archive.list(bot).some(e => JSON.stringify(e) === JSON.stringify(copy))) {
+        this.unplaced = [...this.unplaced, { runId: copy.owner.runId, copy }]
+      }
+      record.undelivered = undefined
+      return false
+    }
+    this.transferredBot.add(target)
+    for (const draft of from.queue) from.unqueue(draft.id)
+    return true
+  }
+
   private readonly keptWaiting = new WeakMap<ChatConversation, string>()
 
   /** Obsidian can end without a word: what waits is on this device as soon as it is another, or its AI is about to get it. */
   private keepWaiting({ chat, record }: InternalRun): void {
     if (!chat || this.disposed || this.isLeaving) return
-    const now = JSON.stringify([chat.waiting.map(({ id, isUnknown, shown }) => [id, isUnknown, shown]), chat.queue.some(({ isHeld }) => isHeld), chat.mayBeUnknown, chat.sessionId])
+    const now = record.origin?.bot ? JSON.stringify([botWaiting(chat), chat.sessionId]) :
+      JSON.stringify([chat.waiting.map(({ id, isUnknown, shown }) => [id, isUnknown, shown]), chat.queue.some(({ isHeld }) => isHeld), chat.mayBeUnknown, chat.sessionId])
     if (now === (this.keptWaiting.get(chat) ?? '[[],false,true]')) return
     this.keptWaiting.set(chat, now)
-    if (this.persistSessionStateNow()) this.leaveOldNumber(chat)
-    else if (!this.closedRuns.has(record.id) && !this.pendingClose.has(record.id) && chat.queue.some(({ isHeld }) => isHeld)) {
+    if (this.persistSessionStateNow()) {
+      if (!record.origin?.bot) this.leaveOldNumber(chat)
+    } else if (!this.closedRuns.has(record.id) && !this.pendingClose.has(record.id) && chat.queue.some(({ isHeld }) => isHeld)) {
       new Notice(t('aiChat.unsent.notSaved', 'Not saved. Copy your text before leaving this pane.'))
     }
   }
@@ -3147,6 +3398,11 @@ export class AiTaskManager {
   /** What waits in it and is in no copy. */
   private waitingOf({ chat, record }: InternalRun): readonly Waiting[] | undefined {
     if (!chat || this.disposed || this.isLeaving) return record.waiting
+    if (record.origin?.bot) {
+      if (record.status === 'interrupted') return record.waiting
+      const rows = this.closedRuns.has(record.id) ? [] : botWaiting(chat)
+      return rows.length ? rows : undefined
+    }
     const waiting = this.closedRuns.has(record.id) ? [] : chat.waiting.filter(({ id }) => !this.wasCopied(chat, id))
     const kept = waiting.length ? [...this.deps.sessionState?.readClosed?.() ?? [], ...this.deps.sessionState?.readBeforeFirst?.() ?? []] : []
     const rows = waiting.filter(({ id }) => !kept.some(each => 'owner' in each && (!each.owner.sessionId || each.owner.sessionId === chat.sessionId) && each.rows.some(row => row.id === id))).map((draft): Waiting => ({
@@ -3158,6 +3414,7 @@ export class AiTaskManager {
   /** The copy that leaving would write for this chat now, where its record alone could not lead back to its words. */
   private drawCopy(run: InternalRun): KeptCopy[] {
     const { chat, record } = run
+    if (this.boundBot(record)) return []
     const rows = this.waitingOf(run)
     const isStopped = this.stopped.has(run) && record.status === 'stopped'
     // Its AI may have nothing of a chat that it did not answer in, and a stopped run has no record.
@@ -3182,7 +3439,7 @@ export class AiTaskManager {
     }
     // No copy can be made of it yet. Its words are kept all the same.
     const copy = drawn.copy ?? (isStopped && rows ? { owner: this.ownerAtClose(run), revision: 1, rows: rows.map(({ shown: _, ...row }) => row) } : undefined)
-    return copy ? [{ runId: record.id, copy }] : []
+    return copy ? [{ runId: record.id, copy, ...(isStopped && record.origin?.bot ? { botStartedAt: record.startedAt } : {}) }] : []
   }
 
   /** Obsidian ended before these were written. One that is there already is not written again. Returns whether it is there now. */
@@ -3215,6 +3472,7 @@ export class AiTaskManager {
     const kept = this.deps.sessionState?.copies ?? []
     const placed = new Set<string>()
     this.unplaced = kept.filter(each => {
+      if (each.copy.owner.bot) return true
       const cutOff = snapshots.find(({ record }) => record.id === each.runId)?.record
       if (!this.placeCopy(each, !!cutOff, placed.has(copyKey(each.copy.owner)))) return !cutOff
       placed.add(copyKey(each.copy.owner))
@@ -3410,6 +3668,7 @@ export class AiTaskManager {
         before.some(e => e.targetRun === runId || e.rows.some(r => r.id === view.id))) return
     const source = this.sources.get(key)
     const saved = entries.find(e => copyKey('owner' in e ? e.owner : e) === key)
+    if (thread.bot && this.transferredBot.has(target) && (!saved || !('owner' in saved))) return null
     if (saved && !('owner' in saved)) return
     if (source?.chat !== from) {
       // A later continuation may have added its own unsaved messages.
@@ -3579,7 +3838,14 @@ export class AiTaskManager {
         sessionId: internal.record.sessionId,
         onWaiting: () => this.keepWaiting(internal),
       })
-      internal.chat.showEvents(internal.record.events, internal.record.undelivered, internal.record.requestHeld, internal.record.waiting)
+      const rows = internal.record.waiting ?? this.interruptedBotCopy(internal.record)?.copy.rows
+      internal.chat.showEvents(internal.record.events, internal.record.undelivered, internal.record.requestHeld, rows)
+      if (internal.record.origin?.bot && rows) {
+        // A restored conversation has no live process. Mark it ended so the
+        // resumed chat can verify which queue a selected message came from.
+        if (internal.record.sessionId && !internal.chat.isBlank) internal.chat.end()
+        this.markLostPictures(internal.chat, rows)
+      }
       internal.chat.onChange(() => this.keepWaiting(internal))
     }
     return internal.chat
@@ -3602,6 +3868,19 @@ export class AiTaskManager {
     this.viewed = chat.createConversation({ ...options, ...before })
     this.pastChats.open(this.viewed, found)
     return this.viewed
+  }
+
+  /** A Bot preview keeps its queue and never borrows the agent of the right pane. */
+  async readBotHistory(host: AiTaskHost, sessionId: string, cwd: string, found: PastRecord | null) {
+    const reader = this.deps.chat?.createConversation({ host, sessionId, cwd })
+    if (!reader) return
+    try {
+      this.pastChats.open(reader, found)
+      if (reader.phase.kind === 'opening') await new Promise<void>(resolve => {
+        const off = reader.onChange(() => { if (reader.phase.kind !== 'opening') { off(); resolve() } })
+      })
+      if (reader.phase.kind === 'idle') return reader.items
+    } finally { reader.end() }
   }
 
   /** What viewConversation can show without starting the agent. */
@@ -3972,13 +4251,16 @@ export class AiTaskManager {
   async resumeAgentSession(options: AiSessionResumeOptions): Promise<AiRunRecord> {
     this.throwIfDisposed()
     if (this.deps.chat) {
-      const bot = this.deps.chatThreads?.find(options.host, options.sessionId)?.bot
+      const thread = this.deps.chatThreads?.find(options.host, options.sessionId)
+      const { emptyBot } = options
+      const origin = thread?.bot ? { bot: thread.bot } : !thread && emptyBot ?
+        { bot: emptyBot.room, botOwner: { id: emptyBot.id, createdAt: emptyBot.createdAt } } : undefined
       return this.launchChatSession(options, {
         args: [],
         prompt: '',
         sessionId: options.sessionId,
         // A Bot is told how things are now.
-        ...(bot === undefined ? {} : { withInstructions: true, origin: { bot } }),
+        ...(origin && { withInstructions: true, origin }),
       })
     }
     const terminal = this.deps.terminal
@@ -4330,7 +4612,8 @@ export class AiTaskManager {
     const internal = this.runs.get(runId)
     if (!internal || internal.exited || !internal.handle) return
     if (!ACTIVE_STATUSES.has(internal.record.status)) return
-    this.capture(internal)
+    if (this.boundBot(internal.record) || (internal.record.origin?.bot && !internal.record.sessionId)) this.stopBot(internal)
+    else this.capture(internal)
     const isUnsaved = this.pendingClose.has(runId)
     if (isUnsaved) new Notice(t('aiChat.unsent.notSaved', 'Not saved. Copy your text before leaving this pane.'))
     // These are kept once more when the pane or Obsidian closes.
@@ -4968,6 +5251,7 @@ export class AiTaskManager {
     }
     this.isLastKeep = true
     this.captureStopped(true)
+    for (const run of this.runs.values()) if (run.record.origin?.bot) run.record.waiting = this.waitingOf(run)
     this.isLeaving = true
     this.receiptCleanup.clear()
     this.closeViewedConversation()
@@ -4983,6 +5267,16 @@ export class AiTaskManager {
   /** What still waits goes back to the box when the chat goes on, unless the copy of an earlier run has it. */
   private keepQueued(chat: ChatConversation, record: AiRunRecord): void {
     const thread = this.deps.chatThreads?.find(record.host, record.sessionId)
+    if (record.origin?.bot) {
+      if (this.isLeaving || record.status === 'interrupted') return
+      const rows = botWaiting(chat)
+      // Switching off AI without a bound Bot still gives its unsent words back to the old input.
+      if (!record.origin.botOwner && !thread?.botOwner) {
+        record.undelivered = chat.keepQueued()
+        record.waiting = rows.filter(r => r.evidence === 'unknown')
+      } else record.waiting = rows
+      return
+    }
     try {
       const rows = thread && thread.id !== record.id ? this.chatRecovery(thread.id, record.sessionId)?.rows : undefined
       for (const draft of rows ? chat.queue : []) {
@@ -5947,7 +6241,7 @@ export class AiTaskManager {
         }),
       }
       // The images are gone: such a message goes back to the box, where they can be attached again.
-      const pictured = record.waiting?.filter(({ hasImage }) => hasImage) ?? []
+      const pictured = record.origin?.bot ? [] : record.waiting?.filter(({ hasImage }) => hasImage) ?? []
       if (pictured.length) {
         record.undelivered = joinDrafts([record.undelivered, ...pictured.map(({ text, notes = [] }) => ({ text, attachments: notes, hadImages: true }))])
         record.events.push(...pictured.flatMap(({ shown, text }) => (shown ? [] : [{ kind: 'user-text' as const, text }])))

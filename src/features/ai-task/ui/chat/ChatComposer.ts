@@ -22,6 +22,7 @@ export interface ChatComposerOptions extends ChatModelPickerOptions {
   onInput?(): void
   /** The text may be another one, also when nothing was typed. */
   onDraft?(): void
+  stopBotStart?(): void
   onSend(draft: ChatDraft): void
 }
 
@@ -117,7 +118,8 @@ export class ChatComposer {
     iconButton(toolbar, 'plus', t('aiChat.add', 'Add'), (button) => this.openAddMenu(button))
     this.sendButton = toolbar.createEl('button', { cls: 'mod-cta ai-chat__send', attr: { type: 'button' } })
     this.sendButton.addEventListener('click', () => {
-      if (this.stops()) this.options.conversation.stopReply()
+      if (this.isEmpty && this.options.stopBotStart) this.options.stopBotStart()
+      else if (this.stops()) this.options.conversation.stopReply()
       else this.submit()
     })
     const pickers = parent.createDiv({ cls: 'ai-chat__pickers' })
@@ -173,7 +175,7 @@ export class ChatComposer {
 
   /** Whether the button stops the reply instead of sending. */
   private stops(): boolean {
-    return this.isEmpty && this.options.conversation.canStop
+    return this.isEmpty && (!!this.options.stopBotStart || this.options.conversation.canStop)
   }
 
   private submit(): void {
