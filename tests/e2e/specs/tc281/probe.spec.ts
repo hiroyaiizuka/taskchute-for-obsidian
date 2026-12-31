@@ -77,6 +77,12 @@ for (let i = 1; i <= 20; i++) {
     await snapshot(next, op, "after")
     const back = await right(next)
     await observe(op, "restored", back, agent, counts)
+    // An ordinary chat opens the saved copy itself, with no Continue card.
+    if (!isBot) {
+      await expect(row(back, text).locator(".ai-chat__queued-label:visible")).toHaveText("Delivery unconfirmed")
+      await expect(row(back, text).locator(".ai-chat__queued-text:visible")).toContainText(text)
+      return
+    }
     await click(button(back.locator(".ai-chat__card.is-interrupted:visible"), "Continue"))
     await expect(back.locator(".ai-chat__reply:visible").last()).toHaveText("Continued.", { timeout: 20_000 })
     await observe(op, "continued", back, agent, counts)

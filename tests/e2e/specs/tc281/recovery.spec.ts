@@ -1,3 +1,4 @@
+import fs from "node:fs"
 import path from "node:path"
 import type { Locator } from "@playwright/test"
 import { expect, test } from "../../fixtures"
@@ -116,6 +117,8 @@ for (const exit of ["reload", "window", "kill"] as const) {
     await observe(op, "continued", back, agent, counts)
     await expect(box(back)).toHaveValue("")
     await kept(back, image, "Delivery unconfirmed")
+    await expect(row(back, image)).toContainText("Images were not saved. Attach them again before sending.")
+    await expect(button(row(back, image), "Resend")).toHaveCount(0)
     await observe(op, "end", back, agent, counts)
   })
 }
@@ -213,4 +216,29 @@ test("TC281 g the first question after reopening an empty Bot chat", async ({ ob
   await delivered(agent, first)
   await expect(chat.locator(".ai-chat__reply:visible")).toHaveText(answer, { timeout: 20_000 })
   await observe("g", "end", chat, agent, before)
+})
+
+test("TC281 h startup failure leaves a retryable row through a window close", async ({ obsidian, home }) => {
+  const page = obsidian.page
+  const agent = await start(page, home!, { turns: [["until-stopped"]] })
+  const chat = middle(page)
+  await say(chat, first)
+  await stopRun(page, await delivered(agent, first))
+  await kept(chat, first, "Delivery unconfirmed")
+  const file = path.join(home!, ".local", "bin", "claude-agent-acp.js")
+  const source = fs.readFileSync(file, "utf8")
+  const load = 'if (method === "session/new" || method === "session/load")'
+  expect(source).toContain(load)
+  fs.writeFileSync(file, source.replace(load, 'if (method === "session/load") process.exit(1)\n    ' + load))
+  await say(chat, selected)
+  await expect.poll(() => agent.received().filter(e => e.method === "session/load").length).toBe(1)
+  await kept(chat, selected)
+  await expect(button(row(chat, selected), "Send now")).toBeEnabled()
+  await observe("h", "failed", chat, agent, before)
+  writeFakeAgent(home!, { turns: [[reply(answer)]] })
+  const back = await center(await restart(obsidian, agent, "window"))
+  await kept(back, selected)
+  await observe("h", "restored", back, agent, before)
+  await sendOne(back, agent)
+  await observe("h", "end", back, agent, after)
 })

@@ -53,7 +53,7 @@ if (mode === "check") {
   if (rc !== "0" || count("unexpected") || count("flaky")) fail("A test failed")
   if (tests.some(({ results }) => results > 1)) fail("A test was run again")
   if (count("skipped")) fail("A test was skipped")
-  if (!existing && tests.length !== (target === "baseline" ? 6 : 13)) fail("Missing device cases")
+  if (!existing && tests.length !== (target === "baseline" ? 6 : 14)) fail("Missing device cases")
 
   if (existing) {
     const files = fs.readdirSync("tests/e2e/specs/bots").filter(name => name.endsWith(".spec.ts"))
@@ -72,7 +72,7 @@ if (mode === "check") {
     const ends = lines(path.join(evidence, "observations.jsonl")).filter(({ step }) => step === "end")
     if (ends.length !== count("expected")) fail(`${count("expected")} tests passed, and ${ends.length} wrote down how they ended`)
     const required = ["a", "e", ...(target === "baseline" ? [] : ["c"])].flatMap(key => ["reload", "window", "kill"].map(exit => key + "-" + exit))
-    if (target !== "baseline") required.push("b", "d", "f", "g")
+    if (target !== "baseline") required.push("b", "d", "f", "g", "h")
     for (const name of required) if (ends.filter(entry => entry.op === name).length !== 1) fail("Missing or repeated case " + name)
     for (const { op, expected, deliveries } of ends) {
       if (new Set(deliveries.map(({ session }) => session)).size !== (op === "f" ? 3 : 1) || deliveries.some(each => !each.session)) fail(op + " changed conversation")
