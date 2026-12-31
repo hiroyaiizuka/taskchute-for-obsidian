@@ -14524,13 +14524,13 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 }
 
 /* A Bot: the chat with it, and beside it what it does. Each scrolls by itself. */
-.bot-view__main.is-bot {
+.bot-view__main:is(.is-bot, .has-threads) {
   gap: 0;
   overflow: hidden;
   padding: 0;
 }
 
-.bot-view__main.is-bot > .bot-view__columns {
+.bot-view__main:is(.is-bot, .has-threads) > .bot-view__columns {
   position: relative;
   display: flex;
   flex: 1 1 auto;
@@ -14545,7 +14545,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 
 .bot-view__columns > .workspace-leaf-content > .view-header,
 .bot-view__columns > .bot-view__shade,
-.bot-view__main.is-bot:not(.is-side-open) > .bot-view__columns > .bot-view__side,
+.bot-view__main:is(.is-bot, .has-threads):not(.is-side-open) > .bot-view__columns > .bot-view__side,
 .bot-view__main.is-bot:not(.is-wide.is-side-open) > .bot-view__columns > .taskchute-resize-handle {
   display: none;
 }
@@ -14571,8 +14571,41 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   background: var(--background-primary);
 }
 
+.bot-view__main.has-threads .project-conversation {
+  min-width: 0;
+  padding: 16px;
+  overflow-wrap: anywhere;
+}
+
+.bot-view__main.has-threads .bot-view__side {
+  flex: 0 0 min(350px, 48%);
+  min-width: 0;
+  border-inline-start: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+.bot-view__main.has-threads:not(.is-wide) > .bot-view__bar {
+  display: flex;
+  align-items: center;
+  padding: 8px 16px 0;
+}
+
+.bot-view__threads-toggle {
+  margin-inline-start: auto;
+}
+
+.bot-view__main.is-wide .bot-view__threads-toggle {
+  display: none;
+}
+
+.bot-view__main.has-threads .bot-view__close-side {
+  position: absolute;
+  inset-block-start: 12px;
+  inset-inline-end: 12px;
+}
+
 /* No room beside the chat: a drawer over it. */
-.bot-view__main.is-bot:not(.is-wide) .bot-view__side {
+.bot-view__main:is(.is-bot, .has-threads):not(.is-wide) .bot-view__side {
   position: absolute;
   z-index: 4;
   inset-block: 0;
@@ -14581,7 +14614,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   box-shadow: var(--shadow-l);
 }
 
-.bot-view__main.is-bot:not(.is-wide).is-side-open > .bot-view__columns > .bot-view__shade {
+.bot-view__main:is(.is-bot, .has-threads):not(.is-wide).is-side-open > .bot-view__columns > .bot-view__shade {
   position: absolute;
   z-index: 3;
   display: block;
@@ -14589,7 +14622,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   background: var(--background-modifier-cover);
 }
 
-.bot-view__main:not(.is-bot:not(.is-wide)) .bot-view__close-side {
+.bot-view__main:not(:is(.is-bot, .has-threads):not(.is-wide)) .bot-view__close-side {
   display: none;
 }
 
@@ -15370,6 +15403,7 @@ body:not(.is-mobile) .bot-view__side .bot-section__fold {
 
   /* As high as the screen, so that its own button stays at the bottom of it. */
   .bot-view__main.is-project,
+  .bot-view__main.has-threads,
   .bot-view__main.is-bot {
     flex: 0 0 100%;
   }

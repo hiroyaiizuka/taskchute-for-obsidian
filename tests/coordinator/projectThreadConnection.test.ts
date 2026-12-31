@@ -1,0 +1,181 @@
+import { TFile } from 'obsidian'
+import { BotView } from '@/features/bot/ui/BotView'
+import { projectConversation } from '@/features/coordinator/projectConversation'
+import type { TaskChutePluginLike } from '@/types'
+import { World } from '@tests/features/ai-task/chatTabs/chatTabsWorld'
+import { resized } from '@tests/features/ai-task/chatTabs/fakeObsidian'
+import { BotVault } from '@tests/features/bot/botVault'
+
+jest.mock('obsidian', () =>
+  jest.requireActual<typeof import('@tests/features/ai-task/chatTabs/fakeObsidian')>('@tests/features/ai-task/chatTabs/fakeObsidian')
+    .fakeObsidian(jest.requireActual('obsidian')),
+)
+jest.mock('@/features/project/ui/ProjectView', () => ({
+  ProjectView: class {
+    containerEl = createDiv('project-screen-frame')
+    load() {}
+    unload() {}
+    onOpen() { return Promise.resolve() }
+    onClose() { return Promise.resolve() }
+    show() { return Promise.resolve() }
+    onAiTaskSettingsChanged() {}
+  },
+}))
+
+const project = 'Projects/Plan.md'
+const other = 'Projects/Other/Plan.md'
+let world: World
+
+beforeEach(() => {
+  jest.useFakeTimers()
+  world = new World()
+  world.canRead = true
+  Object.assign(Element.prototype, {
+    removeClasses(this: Element, names: string[]) { this.classList.remove(...names) },
+  })
+})
+
+afterEach(() => {
+  world.turnOff()
+  jest.useRealTimers()
+  document.body.empty()
+})
+
+async function openCenter() {
+  const files = new BotVault()
+  const { app } = files
+  const storage = new Map<string, unknown>()
+  files.add(project, '')
+  files.add(other, '')
+  world.manager!.getChatThreads()!.keep({
+    id: 'ai-run-1-1', project, name: 'Check release', startedAt: Date.now(),
+    host: 'claude', sessionId: 'past-a',
+  })
+  Object.assign(app, {
+    workspace: { onLayoutReady: jest.fn(), requestSaveLayout: jest.fn() },
+    metadataCache: { on: jest.fn(), getFileCache: () => ({ frontmatter: {} }) },
+    loadLocalStorage: (key: string) => storage.get(key),
+    saveLocalStorage: (key: string, data: unknown) => storage.set(key, data),
+  })
+  app.vault.getFileByPath = path => {
+    const file = app.vault.getAbstractFileByPath(path)
+    return file instanceof TFile ? file : null
+  }
+  const plugin = {
+    app, aiTaskManager: world.manager, licenseManager: { isActive: () => true },
+    settings: { aiTaskEnabled: true, pinnedProjects: [] },
+    pathManager: { ...files.paths, getProjectFolderPath: () => 'Projects',
+      getAiLogsPath: () => 'AI/Logs', getAiLogsMonthPath: () => 'AI/Logs/month' },
+  } as unknown as TaskChutePluginLike
+  const service = {
+    store: { loaded: true, bots: [], waiting: () => 0, onChange: () => () => undefined },
+    chats: { canOpen: true },
+  }
+  const view = new BotView({ app } as never, plugin, service as never, jest.fn(),
+    selection => projectConversation(plugin, selection, jest.fn()))
+  view.registerInterval = jest.fn()
+  await view.onOpen()
+  const root = view.contentEl
+  const main = root.querySelector<HTMLElement>('.bot-view__main')!
+  const select = async (path: string) => {
+    root.querySelector<HTMLElement>(`[data-project="${path}"] .bot-view__open`)!.click()
+    await world.pass(300)
+  }
+  const on = jest.spyOn(app.vault, 'on')
+  const off = jest.spyOn(app.vault, 'offref')
+  const subscribe = world.manager!.onChange.bind(world.manager!)
+  const stops: jest.Mock[] = []
+  jest.spyOn(world.manager!, 'onChange').mockImplementation(listener => {
+    const stop = jest.fn(subscribe(listener))
+    stops.push(stop)
+    return stop
+  })
+  function checkRelease() {
+    const refs = on.mock.results.map(result => result.value)
+    const stop = stops.at(-1)!
+    expect(refs.length).toBeGreaterThan(0)
+    expect(stop).not.toHaveBeenCalled()
+    on.mockClear()
+    return () => {
+      for (const ref of refs) expect(off).toHaveBeenCalledWith(ref)
+      expect(stop).toHaveBeenCalledTimes(1)
+    }
+  }
+  await select(project)
+  return { app, view, main, select, plugin, checkRelease }
+}
+
+test('opens a local history beside the central draft and returns without starting an agent', async () => {
+  const { view, main } = await openCenter()
+  const input = main.querySelector<HTMLTextAreaElement>('.project-conversation textarea')!
+  input.value = 'Still editing'
+  input.dispatchEvent(new Event('input'))
+  const panel = main.querySelector<HTMLElement>('.tc-threads')!
+  expect(panel).not.toBeNull()
+  expect(panel.querySelectorAll('button')).toHaveLength(1)
+  const row = panel.querySelector('button')!
+  expect(row.textContent).toContain('npm test')
+  row.click()
+  await world.pass(100)
+  expect(panel.querySelector('.tc-threads__detail')?.textContent).toContain('Question of past-a')
+  const buttons = panel.querySelectorAll<HTMLButtonElement>('.tc-threads__detail button')
+  expect(Array.from(buttons, button => button.textContent)).toEqual(['Back to list'])
+  buttons[0].click()
+  expect(document.activeElement).toBe(row)
+  expect(main.querySelector('.project-conversation textarea')).toBe(input)
+  expect(input.value).toBe('Still editing')
+  expect(world.processes).toHaveLength(0)
+  await view.onClose()
+})
+
+test('uses a drawer at narrow widths without replacing the central conversation', async () => {
+  const { view, main } = await openCenter()
+  const center = main.querySelector('.project-conversation')
+  expect(main.classList.contains('is-side-open')).toBe(true)
+  Object.defineProperty(main, 'clientWidth', { value: 400 })
+  resized(main)
+  const toggle = main.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!
+  toggle.click()
+  expect(main.classList.contains('is-side-open')).toBe(true)
+  main.querySelector('.tc-threads')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  expect(main.classList.contains('is-side-open')).toBe(false)
+  expect(document.activeElement).toBe(toggle)
+  expect(main.querySelector('.project-conversation')).toBe(center)
+  await view.onClose()
+})
+
+test('releases each feed on a namesake switch, rename, board, AI disable and close', async () => {
+  const { view, main, select, plugin, app, checkRelease } = await openCenter()
+  const first = main.querySelector('.tc-threads')!
+  const switched = checkRelease()
+  await select(other)
+  expect(first.isConnected).toBe(false)
+  expect(main.querySelector('.tc-threads')?.textContent).toContain('no threads')
+  switched()
+  const renamed = 'Projects/Other/Renamed.md'
+  const moved = checkRelease()
+  await app.fileManager.renameFile(app.vault.getFileByPath(other)!, renamed)
+  await world.pass(400)
+  moved()
+  expect(main.querySelectorAll('.tc-threads')).toHaveLength(1)
+  const board = checkRelease()
+  view.showProject(renamed)
+  await world.settle()
+  expect(main.querySelector('.project-screen-frame')).not.toBeNull()
+  expect(main.querySelector('.tc-threads')).toBeNull()
+  board()
+  await select(project)
+  const disabled = checkRelease()
+  plugin.settings.aiTaskEnabled = false
+  view.onAiTaskSettingsChanged()
+  await world.settle()
+  expect(main.querySelector('.tc-threads')).toBeNull()
+  disabled()
+  plugin.settings.aiTaskEnabled = true
+  view.onAiTaskSettingsChanged()
+  await world.pass(300)
+  const closed = checkRelease()
+  await view.onClose()
+  closed()
+  expect(world.processes).toHaveLength(0)
+})
