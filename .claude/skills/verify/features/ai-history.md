@@ -19,6 +19,8 @@ A person finds every chat with an AI in one list, those going on and the past on
 - Over the list: `New chat`, `Search`, `Archive` and two tabs. The first has the name of the screen beside the list, such as `Today's tasks` or `📁 <project>`, and the second is `All`. There are no tabs without a TaskChute screen, or beside a Bot in the `Command center`.
 - Under the first tab, `New chat` starts one in the project of that screen, if it shows one.
 - Under `All`, `New chat` starts one in no project. The ＋ (`New chat`) beside `Projects` asks for a project, the ＋ beside a project's name starts one there, and the ＋ beside a goal's name asks for `Brainstorm` or `Advance`.
+- The ⋯ (`More`) beside a project's name has `View details`, and with Pro `Open rules` and `Open memory`. They open in the [Command center](./bots.md) of the same window.
+- Projects under `All` stand in the order of the Command center, the pinned ones first. Drag a project's name, or press Alt+↑ or Alt+↓ on it, to change the order in both.
 - On a row: click it to open the chat. A chat going on has `Stop and close`, a past one `Archive` or `Take out of the archive`.
 - A task card on the project screen opens the chats of its task. Past chats with a Bot are also on [its own screen](./bots.md).
 
@@ -37,6 +39,8 @@ Preconditions: each spec has a home folder of its own, puts the synthetic Claude
 - **Order by the last thing said.** Run `npm run test:e2e -- specs/ai-pane/resume-past-session.spec.ts -g "last talked in days ago stays below"`. A session whose file changed minutes ago, but which was last talked in three days ago, is at the bottom with that time. All three are under `Past week`.
 - **Not covered yet: reading and continuing with other agents.** Codex can also show a chat from its file. Cursor and Antigravity start their AI to read it unless the same version is still in memory. The specs only list Codex and Cursor sessions. None lists Antigravity.
 - **Not covered yet: `Past 2 weeks` and `Older`, and more than 50 chats under `Sessions`.** The specs use the `New chat` over the list, the ＋ beside `Projects` and the ＋ beside a goal. The ＋ beside a project is in [Chat with an AI](./ai-chat.md).
+- **Not covered yet: the ⋯ of a project, and the order of the projects.** No spec presses the ⋯ here, drags a name or uses the keys. A pinned project should not move below one that is not, and nothing moves while searching. The order is kept on this device only. Only `tests/project-screen/project-tabs-and-menu.test.ts` and `tests/project-screen/project-order.test.ts` check this.
+- **Not covered yet: a row for text that was not sent.** What it should show is in [Chat with an AI](./ai-chat.md).
 - **Not covered yet: what stays after Obsidian reloads.** No spec looks at the archive or at folded projects after a reload.
 - **Not covered yet: when something is missing.** No spec opens a chat whose file or folder is gone, runs the command without AI, or presses `Cancel` in the dialog of `Stop and close`.
 - **Not covered yet: the heading `Tasks`.** No spec looks under `All` for the chat of a task without a project or goal.

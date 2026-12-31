@@ -43,6 +43,10 @@ async function createNote(page: Page): Promise<void> {
 
 /** A timer of the note left from yesterday, added beside the ones already saved. */
 async function addYesterdayTimer(page: Page, vaultDir: string): Promise<void> {
+  // A moment after ▶ the plugin saves the note's new ID with the timer, and would write over this one.
+  await expect
+    .poll(async () => (await readJsonFile<Array<{ noteId?: string }>>(runningTaskFile(vaultDir))).map((timer) => typeof timer.noteId))
+    .toEqual(["string"])
   const start = new Date(Date.now() - 24 * 60 * 60 * 1000)
   const date = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}-${String(start.getDate()).padStart(2, "0")}`
   const timers = await readJsonFile<unknown[]>(runningTaskFile(vaultDir))

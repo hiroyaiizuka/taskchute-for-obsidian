@@ -118,7 +118,7 @@ record. A pass proves nothing under "Not covered".
 
 ## Which code a step stands for
 
-Synced with `ff5af2b1`. Paths are under `src/features/goal/`.
+Synced with `885760ca`. Paths are under `src/features/goal/`.
 
 | Step | Code |
 | --- | --- |
