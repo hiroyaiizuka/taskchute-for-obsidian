@@ -223,7 +223,7 @@ export class DayStateStoreService {
 
   private async persistChange(dateKey?: string, comment?: DayComment, check?: CommentWrite): Promise<void> {
     const key = dateKey ?? this.options.getCurrentDateString();
-    if (!this.cache.has(key) && !this.unread.has(key)) return;
+    if (!check && !this.cache.has(key) && !this.unread.has(key)) return;
     if (this.options.dayStateService.isFolderHeld?.()) {
       await this.options.dayStateService.requireFolder?.();
     }
