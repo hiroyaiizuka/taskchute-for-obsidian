@@ -22,6 +22,7 @@ jobs:
       !contains(github.event.head_commit.message, '[day]') &&
       !contains(github.event.head_commit.message, '[navigation]') &&
       !contains(github.event.head_commit.message, '[moves]') &&
+      !contains(github.event.head_commit.message, '[renames]') &&
       !contains(github.event.head_commit.message, '[project]') }}
     name: full-${{ matrix.version }}-${{ matrix.part }}
     runs-on: ubuntu-24.04
@@ -73,7 +74,7 @@ jobs:
           retention-days: 7
 
   two-tabs:
-    if: "!contains(github.event.head_commit.message, '[full]') && !contains(github.event.head_commit.message, '[moves]') && !contains(github.event.head_commit.message, '[part1]')"
+    if: "!contains(github.event.head_commit.message, '[full]') && !contains(github.event.head_commit.message, '[moves]') && !contains(github.event.head_commit.message, '[part1]') && !contains(github.event.head_commit.message, '[renames]')"
     name: two-tabs-${{ matrix.version }}-${{ matrix.part }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
@@ -126,5 +127,20 @@ jobs:
         part: [1, 2, 3]
     env:
       TC_GROUP: full-popover-${{ matrix.version }}
+      PART: ${{ matrix.part }}
+    steps: *checks
+
+  renames:
+    if: contains(github.event.head_commit.message, '[renames]')
+    name: renames-${{ matrix.version }}-${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(contains(github.event.head_commit.message, '[candidate]') && '["candidate"]' || '["candidate","development"]') }}
+        part: [1]
+    env:
+      TC_GROUP: full-renames-${{ matrix.version }}
       PART: ${{ matrix.part }}
     steps: *checks

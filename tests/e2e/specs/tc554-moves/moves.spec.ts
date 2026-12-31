@@ -571,12 +571,24 @@ test.describe("a note renamed twice at once", () => {
     return count
   }
 
+  /** This month's log is written anew after the start, and is not there for a moment. */
+  async function settledLog(s: ObsidianSession) {
+    const file = path.join(s.vaultDir, "TaskChute/Log", months[0] + "-tasks.json")
+    let last = 0
+    await expect.poll(() => {
+      const now = fs.existsSync(file) && fs.readFileSync(file, "utf8").includes('"meta"') ? fs.statSync(file).mtimeMs : 0
+      const same = now > 0 && now === last
+      last = now
+      return same
+    }, { intervals: [1000], timeout: 20000 }).toBe(true)
+  }
+
   for (const gap of [5, 30]) {
     test("M11 keeps its past runs, " + gap + " ms apart", async ({ obsidian: s }) => {
       expect(await start(s)).toBe(date)
       const p = s.page
       await expect(copies(p)).toHaveCount(1)
-      await waitForTaskListSettled(p)
+      await settledLog(s)
       expect(await paths(s)).toEqual({ [report]: months.length * PER_MONTH })
       step("rename twice")
       await rename(p, report, [TASK_FOLDER + "/Report draft.md", last], gap)
@@ -623,7 +635,7 @@ test.describe("notes renamed before the log folder is chosen", () => {
     await choice(p, "Logs").click()
     await expect(chooser(p)).toHaveCount(0)
     const shown = async (page: Page) => {
-      await expect(taskRow(page, names.report)).toHaveCount(2)
+      await expect(page.locator('.taskchute-view-root .task-item[data-task-path="' + names.report + '"]')).toHaveCount(2)
       await expect(copies(page)).toHaveCount(0)
       await expect(taskRow(page, names.stretch)).toHaveCount(0)
       await expect(taskRow(page, stretch)).toHaveCount(0)
