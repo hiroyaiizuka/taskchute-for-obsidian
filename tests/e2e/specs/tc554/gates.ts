@@ -7,7 +7,7 @@ declare global { interface Window { tc554Gate: Gate } }
 
 // Hold only the first matching call. All real writes, except the explicitly
 // rejected settings save in C3, still pass through the original methods.
-export async function install(page: Page, mode: "reject" | "switch" | "comment" | "count") {
+export async function install(page: Page, mode: "reject" | "switch" | "comment" | "count" | "runs") {
   await page.evaluate(([id, action]) => {
     const gate: Gate = { writes: [] }
     window.tc554Gate = gate
@@ -27,6 +27,18 @@ export async function install(page: Page, mode: "reject" | "switch" | "comment" 
           if (action === "reject") throw Error("tc554-injected-save-failure")
         }
         return save(data)
+      }
+      return
+    }
+    if (action === "runs") {
+      // A log of an earlier month is read for the rename of its past runs only.
+      type Read = (file: { path: string }) => Promise<string>
+      const vault = window.app.vault as unknown as { read: Read }
+      const read = vault.read.bind(vault)
+      vault.read = async file => {
+        const log = /^TaskChute\/Log\/(\d{4}-\d\d)-tasks\.json$/.exec(file.path)
+        if (armed && log && log[1] < new Date().toISOString().slice(0, 7)) await hold()
+        return read(file)
       }
       return
     }

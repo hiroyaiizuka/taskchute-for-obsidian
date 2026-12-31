@@ -503,7 +503,7 @@ if [ -n "${TC_GROUP:-}" ]; then
     comments-linux|merged-linux) verify comments 8 3 strict specs/tc554 ;;
     moves-linux)
       export TZ=UTC
-      verify moves 18 1 strict specs/tc554-moves ;;
+      verify moves 19 1 strict specs/tc554-moves ;;
     comments-macos|comments-windows) verify comments 2 2 strict specs/tc554 --grep 'C[17] ' ;;
     control) verify control 5 3 control specs/tc554 --grep 'C[1-5] ' ;;
     *) exit 1 ;;

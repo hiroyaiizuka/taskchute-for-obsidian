@@ -657,3 +657,92 @@ test.describe("notes renamed before the log folder is chosen", () => {
     record("the day of the renamed notes", { copies: 1, hidden: 1 })
   })
 })
+
+test.describe("a new note takes the name of one whose past runs are still being renamed", () => {
+  const earlier = [1, 2].map(k => new Date(Date.UTC(Number(date.slice(0, 4)), Number(date.slice(5, 7)) - 1 - k, 1)).toISOString().slice(0, 7))
+  const renamed = TASK_FOLDER + "/Report as sent.md"
+  test.use({ seedVault: {
+    [data]: JSON.stringify({ dayCommentsEnabled: true, folderNames: { log: "Log" } }),
+    [report]: notes[report].replace("\n---\n", "\ntaskId: tc-report\n---\n"),
+    ...Object.fromEntries(earlier.map(key => ["TaskChute/Log/" + key + "-tasks.json", JSON.stringify({
+      taskExecutions: { [key + "-01"]: [{
+        taskTitle: "Write report", taskPath: report, taskId: "tc-report", instanceId: key + "-0", slotKey: "none",
+        startTime: "10:00:00", stopTime: "10:10:00", durationSec: 600, isCompleted: true,
+      }] }, dailySummary: {},
+    })])),
+  } })
+  const runs = async (s: ObsidianSession) => {
+    const found = await Promise.all(earlier.map(async key => {
+      const { taskExecutions } = await readJsonFile<{ taskExecutions: Record<string, { taskPath: string }[]> }>(path.join(s.vaultDir, "TaskChute/Log", key + "-tasks.json"))
+      return Object.values(taskExecutions).flat().map(run => run.taskPath)
+    }))
+    return found.flat()
+  }
+  type Entry = { path?: string; originalPath?: string }
+  const saved = async (s: ObsidianSession) => {
+    const { days } = await readJsonFile<{ days: Record<string, Record<string, Entry[] | undefined>> }>(path.join(s.vaultDir, "TaskChute/Log", month))
+    const names = (key: string) => [...new Set((days[date]?.[key] ?? []).map(entry => entry.originalPath ?? entry.path))]
+    return { copies: names("duplicatedInstances"), hidden: names("hiddenRoutines"), removed: names("deletedInstances") }
+  }
+
+  test("M13 the copy, the removal and the hiding of the new note stay with it", async ({ obsidian: s }) => {
+    expect(await start(s)).toBe(date)
+    const p = s.page
+    await expect(copies(p)).toHaveCount(1)
+    await p.waitForTimeout(3000)
+    await waitForTaskListSettled(p)
+    await install(p, "runs")
+    step("rename")
+    await rename(p, report, [renamed])
+    await held(p)
+    await expect(p.locator('.taskchute-view-root .task-item[data-task-path="' + renamed + '"]')).toHaveCount(1)
+    await expect(copies(p)).toHaveCount(0)
+    step("new note")
+    await p.evaluate(async ([file, text]) => {
+      await (window.app.vault as unknown as { create: (file: string, text: string) => Promise<unknown> }).create(file, text)
+    }, [report, notes[stretch].replace("\n---\n", "\ntaskId: tc-new\n---\n")] as const)
+    await expect(copies(p)).toHaveCount(1)
+    await waitForTaskListSettled(p)
+    const original = await copies(p).getAttribute("data-instance-id")
+    const row = (mine: boolean) => p.locator('.taskchute-view-root .task-item[data-task-path="' + report + '"]' +
+      (mine ? '[data-instance-id="' + original + '"]' : ':not([data-instance-id="' + original + '"])'))
+    const item = async (of: Locator, label: string) => {
+      await of.locator(".settings-task-button").click()
+      await p.locator(".task-settings-tooltip .tooltip-item", { hasText: label }).click()
+    }
+    const remove = async (of: Locator) => {
+      await item(of, "Delete task")
+      await p.locator(".modal-container .mod-warning").click()
+      await expect(of).toHaveCount(0)
+    }
+    await item(row(true), "Duplicate task")
+    await expect(copies(p)).toHaveCount(2)
+    await remove(row(false))
+    await item(row(true), "Duplicate task")
+    await expect(copies(p)).toHaveCount(2)
+    await remove(row(true))
+    expect(await runs(s)).toEqual([report, report])
+    const before = await saved(s)
+    record("saved while the past runs wait", { copies: before.copies.length, hidden: before.hidden.length, removed: before.removed.length })
+    expect(before).toEqual({ copies: [report], hidden: [report], removed: [report] })
+    step("past runs renamed")
+    await release(p)
+    await expect.poll(() => runs(s), { timeout: 20000 }).toEqual([renamed, renamed])
+    await p.waitForTimeout(3000)
+    await waitForTaskListSettled(p)
+    const both = async (page: Page) => ({
+      renamed: await page.locator('.taskchute-view-root .task-item[data-task-path="' + renamed + '"]').count(), next: await copies(page).count(),
+    })
+    const after = await saved(s)
+    record("saved after", { moved: [...after.copies, ...after.hidden, ...after.removed].filter(name => name === renamed).length, ...await both(p) })
+    expect(after).toEqual(before)
+    expect(await both(p)).toEqual({ renamed: 1, next: 1 })
+    step("reopen")
+    await s.reopen()
+    await start(s)
+    await waitForTaskListSettled(s.page)
+    expect(await saved(s)).toEqual(before)
+    expect(await both(s.page)).toEqual({ renamed: 1, next: 1 })
+    record("the day of the new note", { copies: 1, hidden: 1, removed: 1 })
+  })
+})
