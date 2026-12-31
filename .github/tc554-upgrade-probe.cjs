@@ -19,7 +19,7 @@ trace("runningTaskFile", [
   ["if (!folder || !timerFile)", "stage:'files', folder:!!folder, timer:!!timerFile"],
   ["if (!Array.isArray(entries) || !current())", "stage:'records', current:current(), n:entries.length"],
   ["if (!(file instanceof TFile) || file.basename", "stage:'candidate', taskPath, title:row.taskTitle, basename:file?.basename"],
-  ["if (!stat || !(stat.ctime", "stage:'stat', start, ctime:stat?.ctime, mtime:stat?.mtime"],
+  ["if (!stat || !(stat.ctime", "stage:'stat', start, ctime:stat?.ctime, mtime:stat?.mtime, parent:await adapter.stat(file.parent.path)"],
   ["if (!snapshots.size) return", "stage:'snapshots', n:snapshots.size"],
   ["if (current() && sameFile()) assigning.set", "stage:'assign', current:current(), id"],
   ["await adapter.process(path, raw =>", "stage:'process', current:current(), protected:protectedPath(app,taskPath)"],

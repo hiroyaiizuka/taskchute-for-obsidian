@@ -392,6 +392,8 @@ async function launchOnce(options: LaunchOptions, opened?: Directories): Promise
       close,
       async reopen(this: ObsidianSession, { killed = false } = {}) {
         if (!killed) {
+          await this.page.keyboard.press("Escape")
+          console.log("Activation at close", await this.page.evaluate(() => navigator.userActivation.hasBeenActive))
           const quit = new Promise((resolve) => child.once("exit", resolve))
           // Obsidian holds the window open while it saves, and its shell
           // answers that question at once. With nobody listening, Playwright
@@ -400,7 +402,7 @@ async function launchOnce(options: LaunchOptions, opened?: Directories): Promise
           const closed = this.page.waitForEvent("close", { timeout: QUIT_TIMEOUT_MS })
           await Promise.all([
             closed,
-            this.page.evaluate(() => window.close()).catch((error: unknown) => {
+            this.page.close({ runBeforeUnload: true }).catch((error: unknown) => {
               if (!windowWasClosed(error)) throw error
             }),
           ])
@@ -409,12 +411,14 @@ async function launchOnce(options: LaunchOptions, opened?: Directories): Promise
         await browser?.close().catch(() => undefined)
         killGroup(child)
         process.removeListener("exit", onExit)
+        console.log("After old application exited", child.exitCode, errors)
         const target = process.env.TC554_UPGRADE_TARGET
         if (!target) throw new Error("Missing upgrade build")
         for (const name of PLUGIN_FILES) {
           fs.copyFileSync(path.join(target, name), path.join(vaultDir, ".obsidian", "plugins", PLUGIN_ID, name))
         }
         const next = await launch(options, directories)
+        console.log("New application only", next.errors)
         next.errors.unshift(...errors)
         next.consoleLines.unshift(...consoleLines)
         Object.assign(this, next)

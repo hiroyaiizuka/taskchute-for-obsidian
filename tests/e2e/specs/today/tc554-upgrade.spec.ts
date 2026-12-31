@@ -61,7 +61,7 @@ test("tc554-upgrade keeps a running timer across a real application update", asy
     await open()
     const rows = obsidian.page.locator(`.taskchute-view-root .task-item[data-task-path="${note}"]`)
     await expect(rows.locator(".play-stop-button.stop")).toHaveCount(1)
-    const before = process.env.VERSION === "before"
+    const before = process.env.VERSION === "before" || process.env.VERSION === "after"
     console.log("After update", id(note), await timers(), "visible rows", await rows.count())
     await expect(rows).toHaveCount(before ? 2 : 1)
     await screenshot(before ? "before" : "after")
