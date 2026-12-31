@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [product, baseline, existing, existing-base]
+        kind: [probe-bot-pic, probe-bot-text, probe-right-pic, probe-right-text]
     steps:
       - uses: actions/checkout@v7
         with:

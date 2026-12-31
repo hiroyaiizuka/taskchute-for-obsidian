@@ -63,8 +63,9 @@ echo "verification commit=$(git rev-parse HEAD)" | tee -a "$evidence/versions.tx
 build product "$PRODUCT_SHA"
 built=product
 case "$JOB_KIND" in
-  product) specs=(specs/tc281/) ;;
-  baseline) build baseline "$BASE_SHA"; built=baseline; specs=(specs/tc281/ --grep 'TC281 (a|e) ') ;;
+  probe-*) export TC281_PROBE="$JOB_KIND"; specs=(specs/tc281/probe.spec.ts) ;;
+  product) specs=(specs/tc281/recovery.spec.ts) ;;
+  baseline) build baseline "$BASE_SHA"; built=baseline; specs=(specs/tc281/recovery.spec.ts --grep 'TC281 (a|e) ') ;;
   existing|existing-base)
     if [ "$JOB_KIND" = existing-base ]; then build baseline "$BASE_SHA"; built=baseline; fi
     specs=(specs/bots/ specs/ai-pane/keep-waiting-messages.spec.ts specs/ai-pane/chat-with-ai.spec.ts) ;;
@@ -87,4 +88,5 @@ code="${PIPESTATUS[0]}"
 set -e
 stage=check
 node "$root/.github/tc281-check.mjs" collect "$tree/e2e-results/output" "$evidence"
+if [[ "$JOB_KIND" = probe-* ]]; then exit "$code"; fi
 node "$root/.github/tc281-check.mjs" check "$evidence" "$JOB_KIND" "$code"
