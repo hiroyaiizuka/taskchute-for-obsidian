@@ -1,8 +1,9 @@
 import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
+import { PLUGIN_ID, enableAiTasks, openTaskChute, processAlive } from "../../helpers/aiTask"
 import { PROJECT, botView, makeBot } from "../../helpers/bots"
 import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
+import { createNotes } from "../../helpers/vault"
 
 test.use({ isolatedHome: true, language: "ja" })
 
@@ -111,4 +112,39 @@ test("the central project conversation continues after viewing details", async (
   const sessions = agent.received().filter(entry => entry.method === "session/prompt").map(entry => entry.params.sessionId)
   expect(sessions[0]).toBeTruthy()
   expect(sessions[1]).toBe(sessions[0])
+})
+
+test("count live fake AI processes after replies in three projects", async ({ obsidian: { page }, home }) => {
+  const projects = [
+    { name: "講座サイト", prompt: "公開前の確認事項は？", response: "受講期限の記載を確認しましょう。" },
+    { name: "会報", prompt: "次号の特集は？", response: "受講者の体験談を掲載しましょう。" },
+    { name: "体験会", prompt: "当日配るものは？", response: "演習用のワークシートを用意しましょう。" },
+  ]
+  const agent = writeFakeAgent(home!, { answersTo: Object.fromEntries(projects.map(p => [p.prompt, p.response])) })
+  await enableAiTasks(page, agent.cli)
+  await createNotes(page, Object.fromEntries(projects.map(p => [`TaskChute/Projects/${p.name}.md`, "---\nstatus: todo\n---\n"])))
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await openTaskChute(page)
+  await page.locator('.taskchute-view-root [data-screen="bots"]').click()
+  const view = botView(page)
+  const chat = view.locator(".project-conversation")
+  for (const { name, prompt, response } of projects) {
+    await view.locator(`[data-project="TaskChute/Projects/${name}.md"] .bot-view__open`).click()
+    await expect(chat.locator("strong")).toHaveText(name)
+    await expect(chat.getByRole("log")).toBeEmpty()
+    await chat.getByRole("textbox").fill(prompt)
+    await chat.getByRole("button", { name: "送信", exact: true }).click()
+    await expect(chat.getByRole("log").locator(".ai-chat__item")).toHaveText([prompt, response])
+    await expect(chat.getByRole("button", { name: "停止", exact: true })).toBeHidden()
+  }
+  const events = agent.received()
+  const pids = new Set(events.filter(e => e.method === "started").map(e => Number(e.params.pid)))
+  expect(pids.size).toBeGreaterThan(0)
+  expect([...pids].every(pid => Number.isSafeInteger(pid) && pid > 0)).toBe(true)
+  const alive = [...pids].filter(processAlive).length
+  expect(agent.messages()).toEqual(projects.map(p => expect.stringContaining(p.prompt)))
+  const sessions = events.filter(e => e.method === "session/prompt").map(e => e.params.sessionId)
+  expect(sessions.every(id => typeof id === "string" && id.length > 0)).toBe(true)
+  expect(new Set(sessions).size).toBe(3)
+  console.log(alive)
 })
