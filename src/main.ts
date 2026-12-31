@@ -30,12 +30,15 @@ import {
 import { VIEW_TYPE_TASKCHUTE } from "./types"
 import { openSettingsModal } from "./ui/modals/PathSettingsModal"
 import { bootstrapPlugin, prepareSettings } from "./app/bootstrap"
+import { SettingsFile } from "./services/SettingsFile"
+import { initializeLocaleManager, t } from "./i18n"
 import type { PluginContext } from "./app/context/PluginContext"
 import { setGoalTitlePrefix } from '@/features/goal/GoalConfig'
 import { watchSessionTaskEnds } from '@/features/goal/sessionTaskEnd'
 
 export default class TaskChutePlusPlugin extends Plugin {
   settings!: TaskChuteSettings
+  private readonly settingsFile = new SettingsFile(this, () => super.loadData(), (settings) => super.saveData(settings))
   pathManager!: PathService
   routineAliasService!: RoutineAliasService
   dayStateService!: DayStatePersistenceService
@@ -94,9 +97,9 @@ export default class TaskChutePlusPlugin extends Plugin {
   async onload(): Promise<void> {
     this.aiTaskLifecycleGeneration += 1
     this.aiTaskLifecycleActive = true
+    const generation = this.aiTaskLifecycleGeneration
     // Before anything decides whether AI tasks may run (LEV-391).
     if (previousReleaseAiTaskRuntimeRemains(this.app) && !isRendererReloadRequested(this.app)) {
-      const generation = this.aiTaskLifecycleGeneration
       // Switched off and on while Obsidian reads main.js, this plugin is loaded twice and the first instance is
       // never unloaded. The two share no module, so the window tells which one started last.
       const root = window as { __taskchutePlusLatestStartV1__?: object }
@@ -108,10 +111,19 @@ export default class TaskChutePlusPlugin extends Plugin {
     }
     retirePreviousReleaseAiTaskRuntime(this.app)
 
-    this.settings = await prepareSettings(this)
+    const settings = await prepareSettings(this.settingsFile)
+    // Turned off during the wait.
+    if (this.settingsFile.readAgain && this.aiTaskLifecycleGeneration !== generation) return
+    const { loadedFrom } = this.settingsFile
+    if (loadedFrom === 'neither') return this.offerDefaults()
+    this.settings = settings
+    if (loadedFrom === 'copy') {
+      this.saveSettings().catch((error) => this._log('warn', '[TaskChute] Could not write the restored settings', error))
+    }
     setGoalTitlePrefix(this.settings.goalTitlePrefix)
 
     const context: PluginContext = await bootstrapPlugin(this)
+    if (loadedFrom === 'copy') this._notify(t('settings.file.restored'), 0)
     this.viewController = context.viewController
     this.reminderManager = context.reminderManager
     registerAiTaskAppShutdownCleanup(this)
@@ -224,8 +236,29 @@ export default class TaskChutePlusPlugin extends Plugin {
     })
   }
 
-  async saveSettings(): Promise<void> {
-    await this.saveData(this.settings)
+  /** Nothing is registered at this point: until the button is pressed, nothing can be opened and nothing is written. */
+  private offerDefaults(): void {
+    initializeLocaleManager()
+    const fragment = createFragment()
+    fragment.createDiv({ cls: 'taskchute-proposal-notice', text: t('settings.file.unreadable') })
+    const button = fragment.createEl('button', { cls: 'taskchute-proposal-review', text: t('settings.file.useDefaults') })
+    const notice = new Notice(fragment, 0)
+    this.register(() => notice.hide())
+    button.addEventListener('click', () => {
+      this.settingsFile.setAside()
+        .catch((error) => this._log('error', '[TaskChute] Could not rename data.json', error))
+        .then(() => (this.aiTaskLifecycleActive ? this.onload() : undefined))
+        .catch((error) => this._log('error', '[TaskChute] Could not start', error))
+    }, { once: true })
+  }
+
+  /** In turn with the saves: nobody reads what a save under way is about to replace. */
+  loadData(): Promise<unknown> {
+    return this.settingsFile.read()
+  }
+
+  saveSettings(): Promise<void> {
+    return this.settingsFile.save(() => this.settings)
   }
 
   showSettingsModal(): void {

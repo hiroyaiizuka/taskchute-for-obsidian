@@ -18,6 +18,11 @@ export const ja = {
     version: {
       name: "バージョン",
     },
+    file: {
+      restored: "TaskChute の設定ファイル（data.json）が壊れていたので、残しておいた控えから設定を戻しました。",
+      unreadable: "TaskChute を始めていません。設定ファイル（data.json）が壊れていて、戻せる控えもありません。\n\n同期の途中なら、少し待ってから Obsidian を開き直してください。下のボタンを押すと、TaskChute の設定がすべて初期値に戻ります（同期しているほかの端末も）。",
+      useDefaults: "初期値で始める",
+    },
     storage: {
       baseLocationName: "デフォルトの場所",
       baseLocationDesc: "選択したベース配下に Task/Log/Review を保存します。",

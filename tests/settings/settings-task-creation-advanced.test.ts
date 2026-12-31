@@ -84,7 +84,7 @@ describe('TaskChute task creation advanced setting', () => {
     ['a time to end by was set before the setting was there', { desiredEndTimes: ['', '18:00'] }, true],
     ['they were turned off', { desiredEndTimes: ['', '18:00'], estimateEnabled: false }, false],
   ])('estimates, when %s', async (_name, stored, expected) => {
-    const settings = await prepareSettings({ loadData: async () => stored } as never)
+    const settings = await prepareSettings({ loadData: async () => stored })
     expect(settings.estimateEnabled).toBe(expected)
   })
 
