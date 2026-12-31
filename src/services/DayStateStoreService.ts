@@ -52,6 +52,7 @@ export class DayStateStoreService {
   /** The log folder each cached day was read from, and each day waiting for the barrier. */
   private readonly readFrom = new Map<string, string | null>();
   private readonly pendingFrom = new Map<string, string | null>();
+  private readonly unconfirmed = new WeakMap<DayComment, DayComment | undefined>();
   private readonly commentSaves = new WeakMap<DayComment, Promise<boolean>>();
   private readonly heldSaves = new Map<string, Array<(error?: Error) => void>>();
   private readonly uncertain = new Map<string, DayComment>();
@@ -372,7 +373,12 @@ export class DayStateStoreService {
         return;
       }
       const state = this.cache.get(key) ?? requestedState;
-      await service.saveDay(date, state);
+      if (!comment && state.comments?.some(entry => this.unconfirmed.has(entry))) {
+        const comments = state.comments.flatMap(entry => this.confirmedVersion(entry) ?? []);
+        await service.saveDay(date, { ...state, comments });
+      } else {
+        await service.saveDay(date, state);
+      }
       if (pending && pending === this.pendingWriteSnapshots.get(key) && !this.heldSaves.has(key)) {
         this.clearPendingForDateKey(key);
       }
@@ -779,12 +785,22 @@ export class DayStateStoreService {
     pending.delete(retry);
   }
 
+  private confirmedVersion(entry: DayComment): DayComment | undefined {
+    let version: DayComment | undefined = entry;
+    while (version && this.unconfirmed.has(version)) version = this.unconfirmed.get(version);
+    return version;
+  }
+
   private saveComment(key: string, comment: DayComment, previous?: DayComment): void {
-    const saving = this.saveAttempt(key, comment, { previous }).then(() => true, (error: unknown) => {
+    this.unconfirmed.set(comment, previous);
+    const saving = this.saveAttempt(key, comment, { previous }).then(() => {
+      this.unconfirmed.delete(comment);
+      return true;
+    }, (error: unknown) => {
       for (const day of [this.cache.get(key), this.pendingWriteSnapshots.get(key)]) {
         if (!day?.comments) continue;
         day.comments = day.comments.flatMap(entry =>
-          this.matchesComment(entry, comment) ? previous ?? [] : entry);
+          this.matchesComment(entry, comment) ? this.confirmedVersion(comment) ?? [] : entry);
       }
       if (error instanceof UnconfirmedDayWrite && !error.observed) {
         new Notice(t('taskChuteView.comments.unknownSave', 'Could not confirm the save. Check the comment before trying again.'));
