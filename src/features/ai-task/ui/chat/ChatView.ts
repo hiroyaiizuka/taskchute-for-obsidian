@@ -3546,7 +3546,8 @@ export class ChatView extends ItemView {
     // Left alone while it stays the same, so that its buttons can be pressed.
     const { isOver } = this.composerOptions(conversation)
     const queue = conversation.queue
-    const state = JSON.stringify([queue.map((draft) => [draft.id, draft.isHeld, !!draft.deliveryWarning, conversation.canSendNow(draft)]), waits, isOver])
+    const openingCopy = this.botPreviews.has(conversation) && !!this.resumingBot
+    const state = JSON.stringify([openingCopy, queue.map((draft) => [draft.id, draft.isHeld, !!draft.deliveryWarning, conversation.canSendNow(draft)]), waits, isOver])
     if (state === el.dataset['drawn'] && queue.every((draft, i) => draft === this.shownQueue[i])) return
     this.shownQueue = queue
     el.dataset['drawn'] = state
@@ -3568,7 +3569,7 @@ export class ChatView extends ItemView {
         row.createSpan({ cls: 'ai-chat__queued-text', text: draft.text || draft.attachments.map(n => n.name).join(', ') })
         if (unknown) row.createDiv({ text: deliveryWarning() })
         if (!saved.hasImage) textButton(row, unknown ? t('aiChat.unsent.resend', 'Resend') : t('aiChat.sendNow', 'Send now'),
-          () => void this.resumeBot(conversation, preview, saved), 'ai-chat__queued-send')
+          () => void this.resumeBot(conversation, preview, saved), 'ai-chat__queued-send').disabled = openingCopy
         continue
       }
       const moved = delivery && conversation.transferredFrom(delivery)
@@ -3714,10 +3715,8 @@ export class ChatView extends ItemView {
       return
     }
     this.resumingBot = {}
-    if (draft) {
-      chatTab.resuming = { draft, manager }
-      this.draw()
-    }
+    if (draft) chatTab.resuming = { draft, manager }
+    this.draw()
     const cwd = this.shownRecord()?.cwd ?? manager.getSessionHistory()?.folder
     let next: AiRunRecord | undefined
     try {
@@ -3924,7 +3923,10 @@ export class ChatView extends ItemView {
     if (closedHere.has(record)) return
     const identity = this.currentBot()
     if (identity && this.chatTab?.runId === record.id && this.closedRun !== record.id) {
-      const copy = this.manager?.stoppedBot?.(identity, record.id)
+      // Another board may already have saved this run when its tab was closed.
+      const id = this.chatIdOf(record, this.chatTab)
+      const copy = this.manager?.stoppedBot?.(identity, record.id) ?? this.botCopies().find(c =>
+        c.owner.runId === id && c.owner.host === record.host && c.owner.sessionId === record.sessionId)
       if (copy) return this.showBotCopy(copy, record)
     }
     const views = [...openViews]
