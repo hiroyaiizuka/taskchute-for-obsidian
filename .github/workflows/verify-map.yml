@@ -1,0 +1,156 @@
+name: Verify map on Linux Obsidian
+# Lists what each day shows with a timer that has no ID. Lives on ci/verify-map-0101-upgrade-old only.
+on:
+  push:
+    branches: [ci/verify-map-0101-upgrade-old]
+    paths: [.github/workflows/verify-map.yml]
+permissions:
+  contents: read
+concurrency:
+  group: verify-map-0101-upgrade-old
+  cancel-in-progress: true
+jobs:
+  probe:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: upgrade-old, spec: specs/today/history-probe.spec.ts, title: ".", times: "2" }
+    env:
+      BASE: caf848451766a9d91842177575084542eb160657
+      SPEC: ${{ matrix.spec }}
+      TITLE: ${{ matrix.title }}
+      TIMES: ${{ matrix.times }}
+      FAULT: ${{ matrix.fault }}
+      TZ: Asia/Tokyo
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run one test several times
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code --stat "$BASE" HEAD -- src package.json package-lock.json esbuild.config.mjs styles.css manifest.json
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          if [ "$FAULT" = yes ]; then
+            # CLAUDE.md is never written: the test has to run out of time on it.
+            sed -i 's/\[ROOM_CLAUDE_FILE, ROOM_CLAUDE_CONTENT\], //' src/features/project/instructions/ProjectInstructionsStore.ts
+            test "$(git diff --numstat -- src | cut -f1,2)" = "$(printf '1\t1')"
+          fi
+          cat > tests/e2e/specs/today/history-probe.spec.ts <<'PROBE'
+          import fs from "node:fs"
+          import path from "node:path"
+          import type { Page } from "@playwright/test"
+          import { test } from "../../fixtures"
+          import { PLUGIN_ID, TASK_FOLDER, openTaskChute } from "../../helpers/aiTask"
+          import { createNotes } from "../../helpers/vault"
+          
+          const NOTE = `${TASK_FOLDER}/Write plan.md`
+          const keyOf = (at: Date) => `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")}`
+          
+          async function reload(page: Page): Promise<void> {
+            await page.reload()
+            await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
+            await page.waitForFunction((id) => !!window.app.plugins.plugins[id], PLUGIN_ID, { timeout: 60_000 })
+            await openTaskChute(page)
+            await page.waitForTimeout(4000)
+          }
+          
+          const listed = (page: Page) => page.locator(".taskchute-view-root .task-item").evaluateAll((els) =>
+            els.map((el) => `${(el as HTMLElement).dataset.instanceId} ${el.textContent?.replace(/\s+/g, " ").slice(0, 70)}`))
+          
+          for (const timer of ["without an ID", "with the ID"] as const) {
+            test(`a timer ${timer} started today before the update`, async ({ obsidian }) => {
+              test.setTimeout(180_000)
+              const { page, vaultDir } = obsidian
+              const logs = path.join(vaultDir, "TaskChute", "Logs")
+              const start = new Date(Date.now() - 5 * 60_000)
+              const yesterday = new Date(Date.now() - 24 * 60 * 60_000)
+              const id = timer === "with the ID" ? "tc-task-1" : ""
+              const projects = await page.evaluate((plugin) =>
+                (window.app.plugins.plugins[plugin] as unknown as { pathManager: { getProjectFolderPath(): string } }).pathManager.getProjectFolderPath(), PLUGIN_ID)
+              // The note as a person makes it by hand: it has no ID until Obsidian starts again.
+              await createNotes(page, {
+                [`${projects}/Course site.md`]: "---\nstatus: todo\n---\n",
+                [NOTE]: `---\ntags:\n  - task\ntarget_date: "${keyOf(start)}"\nproject: "[[Course site]]"\n${id ? `taskId: ${id}\n` : ""}---\n`,
+              })
+              fs.mkdirSync(logs, { recursive: true })
+              const run = { instanceId: "old-run", taskPath: NOTE, taskTitle: "Write plan", startTime: "09:00:00", stopTime: "10:00:00", durationSec: 3600, slotKey: "8:00-12:00", isCompleted: true }
+              fs.writeFileSync(path.join(logs, `${keyOf(yesterday).slice(0, 7)}-tasks.json`), JSON.stringify({ taskExecutions: { [keyOf(yesterday)]: [run] }, dailySummary: {}, meta: { revision: 1, processedCursor: {} } }))
+              fs.writeFileSync(path.join(logs, "running-task.json"), JSON.stringify([{
+                date: keyOf(start), taskTitle: "Write plan", taskPath: NOTE, startTime: start.toISOString(), slotKey: "none", isRoutine: false,
+                instanceId: `${NOTE}_${keyOf(start)}_base`, ...(id ? { taskId: id } : {}),
+              }]))
+              const arrows = page.locator(".taskchute-view-root .date-nav-arrow")
+              const say = async (what: string) => {
+                const today = await listed(page)
+                await arrows.first().click()
+                await page.waitForTimeout(2500)
+                const before = await listed(page)
+                await arrows.last().click()
+                await page.waitForTimeout(2500)
+                console.log(`DIAG [${timer}] ${what} ${JSON.stringify({ today, "1 day ago": before })}`)
+              }
+              await reload(page)
+              await say("1 first start after the update")
+              await reload(page)
+              await say("2 started once more, the timer still runs")
+              await page.locator('.taskchute-view-root .task-item .play-stop-button.stop').first().click()
+              await page.waitForTimeout(4000)
+              await say("3 stopped")
+              await reload(page)
+              await say("4 started again after the stop")
+              const note = fs.readFileSync(path.join(vaultDir, NOTE), "utf8").replace(/\n/g, "|")
+              const log = JSON.parse(fs.readFileSync(path.join(logs, `${keyOf(start).slice(0, 7)}-tasks.json`), "utf8")) as { taskExecutions: Record<string, Array<Record<string, unknown>>> }
+              console.log(`DIAG [${timer}] 5 ${note} ${JSON.stringify((log.taskExecutions[keyOf(start)] ?? []).map((r) => [r.instanceId, r.taskId]))} ${fs.readFileSync(path.join(logs, "running-task.json"), "utf8")}`)
+            })
+          }
+          PROBE
+          npm run build
+          export TASKCHUTE_E2E_SKIP_BUILD=1
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          git diff --stat
+          mkdir -p proof
+          export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/result.json"
+          status=0
+          xvfb-run -a npm run test:e2e -- "$SPEC" -g "$TITLE" --repeat-each="$TIMES" --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/result.log || status=1
+          node -e '
+            const { stats } = JSON.parse(require("node:fs").readFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_NAME, "utf8"))
+            const ran = stats.expected + stats.unexpected + stats.flaky
+            console.log(`COUNT passed=${stats.expected} failed=${stats.unexpected + stats.flaky} of ${process.env.TIMES}`)
+            if (!ran || ran % Number(process.env.TIMES)) { console.log("not every repetition ran"); process.exit(1) }' | tee proof/count.txt
+          cp -R e2e-results/output proof/output || true
+          find proof/output -type d \( -name run -o -name home \) -prune -exec rm -rf {} + || true
+          if [ "$FAULT" = yes ]; then
+            grep -F "passed=0 failed=$TIMES of" proof/count.txt
+            grep -E '^ *> .*fs.existsSync\(claude\)' proof/result.log
+            grep -F 'Received: null' proof/result.log
+            exit 0
+          fi
+          exit "$status"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: probe-${{ matrix.name }}
+          path: proof/
+          retention-days: 14
+          if-no-files-found: error
