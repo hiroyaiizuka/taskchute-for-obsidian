@@ -3099,7 +3099,8 @@ export class ChatView extends ItemView {
     const record = run ?? tab.record
     // What was left by ■ is sent one at a time.
     const isStopped = record?.status === 'stopped' && !!chat && !tab.resuming && !this.isCopied(chat)
-    const each = isStopped ? [...chat.undeliveredEach, this.boxOf(tab)].filter((one): one is ChatDraft => isWritten(one)) : [draft]
+    const box = this.boxOf(tab)
+    const each = isStopped ? [...chat.undeliveredEach, hasMoreThanPictures(box) ? box : undefined].filter((one): one is ChatDraft => isWritten(one)) : [draft]
     const outcome = this.manager?.keepWithoutNumber?.({ runId: tab.runId, host: tab.host, project: tab.origin?.project, taskPath: record?.taskPath || undefined, taskId: record?.taskId, cwd: record?.cwd, isStopped }, ...each) ?? 'unavailable'
     if (outcome === 'saved') this.forgetWritten(tab)
     return outcome
@@ -3111,7 +3112,8 @@ export class ChatView extends ItemView {
   }
 
   private boxOf(tab: PaneChat): ChatDraft | undefined {
-    return (tab === this.chatTab ? this.screen?.composer.draft : tab.draft) ?? this.savedDraftOf(tab)
+    const draft = (tab === this.chatTab ? this.screen?.composer.draft : tab.draft) ?? this.savedDraftOf(tab)
+    return draft && !draft.text.trim() ? { ...draft, text: '' } : draft
   }
 
   private forgetWritten(tab: PaneChat): void {

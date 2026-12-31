@@ -2968,6 +2968,58 @@ describe('the task is stopped with ■ of its row, and Obsidian is opened again'
   })
 
   const PLAN = { kind: 'note', path: 'Notes/Plan.md', name: 'Plan' }
+  test('281 follow-up: after ■ before a number, blanks alone do not ask to discard a draft', async () => {
+    jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementationOnce(() => new Promise(() => undefined))
+    share()
+    await openRight()
+    await open('a new chat of a task')
+    await leavings['■ of the task']()
+    await type(' \n ')
+    const { tabs, shown } = w.pane!
+    await press(tabs.find(tab => tab.id === shown)?.close, '×')
+    expect(w.confirm).toBeFalsy()
+    await over()
+    expect(sent()).toEqual([])
+    expect(copies()).toHaveLength(0)
+  })
+
+  test.each(['blank', 'note', 'image'])('281 follow-up: after ■ before a number, whitespace with %s does not prevent ×', async kind => {
+    jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementationOnce(() => new Promise(() => undefined))
+    share()
+    await openRight()
+    await open('a new chat')
+    await say('second')
+    await say('third')
+    await leavings['■ of the task']()
+    const attachments = kind === 'note' ? [PLAN] : kind === 'image' ? [PICTURE] : []
+    w.pane!.view['screen']!.composer.restore({ text: ' \n ', attachments } as never)
+    await w.pass(300)
+    const { tabs, shown } = w.pane!
+    await press(tabs.find(tab => tab.id === shown)?.close, '×')
+    expect(w.confirm).toBeFalsy()
+    await over()
+    expect(sent()).toEqual([])
+    await openThem()
+    const texts = kind === 'note' ? ['second', 'third', 'Plan'] : ['second', 'third']
+    expect(mine()).toEqual(texts.map(text => `Not sent: ${text}`))
+    for (const [i, text] of texts.entries()) {
+      if (i) { await over(); await openThem() }
+      if (button('Resume conversation')) { await press(button('Resume conversation'), 'Resume conversation'); await w.pass(2000) }
+      const row = inQueue(text)
+      expect(row?.closest('.is-hidden,[hidden],[inert],[aria-hidden="true"]')).toBeNull()
+      await press(button('Send now', row), text)
+      if (w.confirm) await press(button('Send', w.confirm), 'the confirmation')
+      await w.pass(2000)
+      await answer()
+      expect(sent()).toEqual(['second', 'third', ''].slice(0, i + 1))
+      expect(JSON.stringify(agent().prompts.at(-1)).includes('Notes/Plan.md')).toBe(text === 'Plan')
+    }
+    await over()
+    expect(sent()).toHaveLength(texts.length)
+    expect(new Set(w.processes.flatMap(({ session, messages }) => messages.map(() => session?.id))).size).toBe(1)
+    expect(copies()).toHaveLength(0)
+  })
+
   const writings: Record<string, [text: string, ...attached: (typeof PLAN)[]]> = { 'words': ['half'], 'a blank': ['  '], 'a note': ['', PLAN], 'words and a note': ['half', PLAN] }
   // Its tab is closed after ■, before the chat ever had a number. What is in the box does not decide whether the rest is kept.
   test.each(each(['a new chat', 'a new chat of a task'] as const, Object.keys(writings)))('%s: ■ before its AI has started, with %s in the box, then ×: each is there again, and goes out alone', async (chat, what) => {
