@@ -2479,3 +2479,104 @@ test('281 Past chats restores a draft only once after resuming a saved row and r
   expect(inputText()).toBe('draft')
   expect(heard()).toEqual(['m0', 'm1'])
 })
+
+describe('281 one Bot queue across both panes', () => {
+  async function shared(rename = false) {
+    await queue()
+    if (rename) await store.rename(coach, 'Mentor')
+    await restart('window')
+    await findRow('waiting A')
+    w.openPane()
+    await wait()
+    const right = w.pane!.el
+    shown(right, '[data-run] .ai-chat__row-self').click()
+    await wait()
+    expect(lines(right)).toContain('waiting A')
+    return right
+  }
+
+  function action(root: HTMLElement, name = 'Send now') {
+    const line = visible(root, '.ai-chat__queued').find(r => r.textContent?.includes('waiting A'))!
+    return name === 'Remove' ? shown(line, '[aria-label="Remove"]') : button(line, name)!
+  }
+
+  test.each(['middle', 'right', 'busy', 'rename', 'opening'])('a single selection, %s first', async kind => {
+    const right = await shared(kind === 'rename')
+    const first = kind === 'right' ? right : screen()
+    const other = first === right ? screen() : right
+    const release = kind === 'opening' ? slowStart() : undefined
+    action(first).click()
+    await wait()
+    if (release) {
+      expect(lines(other)).not.toContain('waiting A')
+      release()
+      await wait()
+    }
+    if (kind !== 'busy') await reply()
+    expect(lines(other)).not.toContain('waiting A')
+    await write('new', other)
+    for (let i = 0; i < 2; i++) await reply()
+    expect(heard()).toEqual(['first', 'waiting A', 'new'])
+    for (const pane of [screen(), right]) {
+      expect(lines(pane)).toEqual(['first', 'waiting B'])
+    }
+  })
+
+  test.each([true, false])('right removes one while middle starting=%s', async opening => {
+    const right = await shared()
+    const release = opening ? slowStart() : undefined
+    if (opening) await write('new')
+    action(right, 'Remove').click()
+    await wait()
+    if (!opening) await write('new')
+    release?.()
+    await wait()
+    await reply()
+    expect(heard()).toEqual(['first', 'new'])
+    expect(lines()).toEqual(['first', 'waiting B'])
+    expect(lines(right)).toEqual(lines())
+  })
+
+  test('typing on the right while starting in the middle never replaces the offered picture', async () => {
+    await plus()
+    await write('working')
+    await write('chosen')
+    chat()['screen']!.composer.restore({ text: 'picture', attachments: [imageAttachment] })
+    await hit('.ai-chat__send')
+    await restart('window')
+    expect(inputText()).toBe('picture')
+    w.openPane()
+    await wait()
+    const right = w.pane!.el
+    shown(right, '[data-run] .ai-chat__row-self').click()
+    await wait()
+    const release = slowStart()
+    await sendOne('chosen')
+    await write('from right', right)
+    release()
+    await wait()
+    await reply()
+    await reply()
+    expect(heard()).toEqual(['working', 'chosen', 'from right'])
+    await restart('kill')
+    expect([...lines(), inputText()].filter(text => text === 'picture')).toHaveLength(1)
+  })
+
+  test('right removes a pending picture offered in the middle', async () => {
+    await plus()
+    await write('working')
+    chat()['screen']!.composer.restore({ text: 'waiting A', attachments: [imageAttachment] })
+    await hit('.ai-chat__send')
+    await restart('window')
+    expect(inputText()).toBe('waiting A')
+    w.openPane()
+    await wait()
+    const right = w.pane!.el
+    shown(right, '[data-run] .ai-chat__row-self').click()
+    await wait()
+    action(right, 'Remove').click()
+    await wait()
+    expect(inputText()).toBe('')
+    expect(heard()).toEqual(['working'])
+  })
+})
