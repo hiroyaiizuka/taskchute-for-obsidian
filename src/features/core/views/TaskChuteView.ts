@@ -821,8 +821,9 @@ export class TaskChuteView
       getCurrentDateString: () => this.getCurrentDateString(),
       parseDateString: (key: string) => this.parseDateString(key),
       logFolderSaving: () => this.plugin.pathManager.folderChoiceSaving?.("log") ?? null,
-      onFolderMoved: (_dateKey, _unsaved, stale) => {
+      onFolderMoved: (dateKey, unsaved, stale) => {
         if (stale) void this.reloadTasksAndRestore({ runBoundaryCheck: true, clearDayStateCache: "all" })
+        this.commentsController?.takeBack(dateKey, unsaved)
       },
     })
     this.taskOrderManager = new TaskOrderManager({

@@ -353,13 +353,18 @@ export class CommentsController {
     }
     const notice = new Notice(this.folderMessage(action, failure), 15_000)
     this.folderNotice = notice
+    await this.showKept(waiting, day, notice)
+  }
+
+  /** Once the list is read, says where a text is whose input is not in it. */
+  private async showKept(waiting: WaitingInput | undefined, day: string, notice?: Notice): Promise<void> {
     await this.host.settled?.()
     if (this.choosingFolder) return
     this.keptOpenId = null
     if (!waiting || !this.drafts.get(waiting.draftKey)?.trim() || this.hasInput(waiting)) return
-    notice.hide()
+    notice?.hide()
     if (waiting.comment || !waiting.draftKey.startsWith(`${DAY}:`)) {
-      this.offerText(waiting)
+      this.offerText(this.drafts.get(waiting.draftKey) ?? '', waiting.comment?.at)
       if (waiting.comment && waiting.comment.id === this.editing?.comment.id) this.cancelEdit()
       return
     }
@@ -378,11 +383,11 @@ export class CommentsController {
   }
 
   /** The text of an input that is no longer on screen, to copy. It is not posted anywhere. */
-  private offerText({ draftKey, comment }: WaitingInput): void {
+  private offerText(text: string, at = Date.now()): void {
     new CommentModal(this.host.app, {
       title: this.host.tv('comments.keptText', 'This text is not saved, and the place it was written in is no longer in the list. Copy it if you need it.'),
-      at: comment?.at ?? Date.now(),
-      value: this.drafts.get(draftKey),
+      at,
+      value: text,
       submitText: this.host.tv('comments.copy', 'Copy'),
       cancelText: this.host.tv('comments.close', 'Close'),
       onSubmit: (text) => {
@@ -409,12 +414,21 @@ export class CommentsController {
       : this.host.tv('comments.notSaved', 'The comment was not saved. Your text is still in the input. Please add the comment again.')
   }
 
+  /** Comments in no file because the log folder changed: back to their inputs, or offered to copy when those are gone. */
+  takeBack(dateKey: string, unsaved: Array<{ comment: DayComment; rewritten: boolean }>): void {
+    for (const { comment, rewritten } of [...unsaved].reverse()) {
+      const draftKey = comment.instanceId ?? `${DAY}:${dateKey}`
+      if (rewritten) this.offerText(comment.text, comment.at)
+      else if (!this.putBack(draftKey, comment.text)) void this.showKept({ draftKey }, dateKey)
+    }
+  }
+
   /** The folder's choice was undone while a comment was being added: back to its input, before what was typed since. */
-  private putBack(draftKey: string, text: string): void {
+  private putBack(draftKey: string, text: string): boolean {
     const typed = this.drafts.get(draftKey)
     this.drafts.set(draftKey, !typed ? text : typed.startsWith(text) ? typed : `${text}\n${typed}`)
     this.host.rerender()
-    this.needsFolder('add', { draftKey })
+    return this.needsFolder('add', { draftKey })
   }
 
   // --- a running task's panel -------------------------------------------------
@@ -806,6 +820,8 @@ export class CommentsController {
         noticeChangedElsewhere()
         return
       }
+      // The store has told that the log folder changed.
+      if (isAmbiguousFolderError(error)) return
       updated = null
     } finally {
       edit.saving = false
