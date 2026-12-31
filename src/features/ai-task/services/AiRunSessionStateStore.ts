@@ -385,6 +385,11 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
     }
   }
 
+  const origin = source.origin
+  if (mode === 'chat' && !taskPath && origin && typeof origin === 'object' &&
+      'role' in origin && origin.role === 'coordinator' && 'project' in origin && typeof origin.project === 'string') {
+    record.origin = { role: 'coordinator', project: origin.project }
+  }
   const turns = mode === 'headless' ? normalizeTurns(source.turns) : undefined
   if (turns) record.turns = turns
   record.undelivered = normalizeUndelivered(source.undelivered)
@@ -889,10 +894,10 @@ export class AiRunSessionStateStore {
       saved.taskId === record.taskId && saved.startedAt === record.startedAt && !saved.viewClosed
   }
 
-  matchesThread(owner: Owner): boolean {
+  matchesThread(owner: Owner, role?: 'coordinator'): boolean {
     if (!owner.sessionId) return false
     const t = new ChatThreadStore(this.storage).find(owner.host, owner.sessionId)
-    return !!t && t.id === owner.runId && t.task === owner.taskPath &&
+    return !!t && (!role || t.role === role) && t.id === owner.runId && t.task === owner.taskPath &&
       t.project === owner.project && t.bot === owner.bot
   }
 

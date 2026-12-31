@@ -192,6 +192,7 @@ export interface ChatConversationDeps {
   onEvent?(event: AiStreamEvent): void
   /** What waits is another now, or is just about to be handed over: it is kept before anything else happens. */
   onWaiting?(): void
+  coordinatorCurrent?(): boolean
   /** The user did something in it; not what it does by itself, nor that it is read. */
   onUsed?(): void
   /** What is left of the account's plan, each time the agent says so. */
@@ -253,7 +254,7 @@ export class ChatConversation {
   /** What happened beside the chat since the last message. */
   private mentions: string[] = []
   /** What was handed over in the middle of this turn: after a stop nobody knows whether the agent read it. */
-  private turn: { injected: QueuedDraft[]; stopped?: true; failed?: true; isHeld?: true; noContinuation?: true } = { injected: [] }
+  private turn: { injected: QueuedDraft[]; stopped?: true; failed?: true; isHeld?: true; noContinuation?: true; received?: () => void } = { injected: [] }
   private commands_: readonly AvailableCommand[] | null = null
   private options_: readonly SessionConfigOption[] = []
   private restoringMode?: Promise<void>
@@ -370,6 +371,12 @@ export class ChatConversation {
     if (!entry || entry.view.evidence === 'received') return
     entry.view = Object.freeze({ ...entry.view, ...change })
     entry.choice = undefined
+    if (this.turn.received && draft === this.given && change.evidence === 'received' && entry.view.intent === 'active') {
+      const received = this.turn.received
+      delete this.turn.received
+      this.deps.onEvent?.({ kind: 'user-text', text: draft.text })
+      received()
+    }
   }
 
   private stopMessages(intent: Delivery['intent']): void {
@@ -558,7 +565,7 @@ export class ChatConversation {
   get canStop(): boolean {
     if (this.phase_.kind === 'opening') {
       // Continue starts a new connection even when every message still needs an individual choice.
-      return this.reopeningGeneration === this.generation || this.unsent !== null || this.queue_.some(({ isHeld }) => !isHeld)
+      return !!this.deps.coordinatorCurrent || this.reopeningGeneration === this.generation || this.unsent !== null || this.queue_.some(({ isHeld }) => !isHeld)
     }
     return this.phase_.kind === 'working'
   }
@@ -606,7 +613,11 @@ export class ChatConversation {
   }
 
   /** Starts the agent and opens the conversation; `draft` is its first message, which the user did not write. */
-  start(draft?: ChatDraft, queueFirst = false): void {
+  start(draft?: ChatDraft, queueFirst = false, previous?: readonly AiStreamEvent[]): void {
+    if (previous?.length && !this.items.length) {
+      addEvents(this.transcript, previous)
+      this.isOutdated = true
+    }
     this.queueFirst = queueFirst
     if (draft) {
       const accepted = this.accept(draft)
@@ -620,6 +631,7 @@ export class ChatConversation {
 
   /** Sends a message, or keeps it until the agent is free. */
   send(draft: ChatDraft): void {
+    if (this.deps.coordinatorCurrent) return
     if (this.ended || (draft.text.trim().length === 0 && draft.attachments.length === 0)) return
     draft = this.accept(draft)
     this.deps.onUsed?.()
@@ -643,6 +655,22 @@ export class ChatConversation {
     this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++, isHeld: false }]
     this.changingMode?.recheck?.()
     this.changed()
+  }
+
+  /** ConversationStore owns waiting lines. Only a receipt puts one in the run history. */
+  sendCoordinator(draft: ChatDraft, received: () => void): boolean {
+    if (this.ended || this.phase_.kind !== 'idle' || !this.client?.isRunning || !this.sessionId ||
+        this.client.currentSessionId !== this.sessionId || this.changingMode || this.changingModel ||
+        this.modeUnconfirmed || this.recoveryModel === null || !this.deps.coordinatorCurrent?.() ||
+        (!draft.text.trim() && !draft.attachments.length) ||
+        (!this.client.promptCapabilities.image && draft.attachments.some(a => a.kind === 'image'))) return false
+    const message = this.accept(draft)
+    this.deps.onUsed?.()
+    void this.run(message, () => {
+      this.turn.received = received
+      this.place(message)
+    })
+    return true
   }
 
   /** Tells the agent, with the next message, what the user does not see in it. */
@@ -691,6 +719,7 @@ export class ChatConversation {
     this.unsent = null
     const hold = this.signInHold
     this.signInHold = undefined
+    if (this.deps.coordinatorCurrent) return
     if (isHeld && draft === this.continuation) return
     const entry = this.entry(draft)
     // What may have reached the AI of the task's own request is told in the chat, outside the user's waiting messages.
@@ -1290,7 +1319,7 @@ export class ChatConversation {
     const resume = this.wasCutOff
     this.wasCutOff = false
     this.turn = { injected: [] }
-    if (resume && !this.unsent && (!this.modeUnconfirmed || this.awaitingRestriction())) {
+    if (resume && !this.deps.coordinatorCurrent && !this.unsent && (!this.modeUnconfirmed || this.awaitingRestriction())) {
       this.unsent = this.automatic = this.continuation = { text, attachments: [] }
       this.show(this.unsent)
     }
@@ -1423,7 +1452,7 @@ export class ChatConversation {
     const { host, isReplyOnly, isOnce = false } = this.deps
     const meta = isReplyOnly ? getAcpAgent(host).replyOnly?.meta?.({ isOnce }) : undefined
     // An agent does not keep a conversation in which nothing was said.
-    if (this.sessionId_ === undefined || this.isBlank) {
+    if (this.sessionId_ === undefined || (this.isBlank && !this.deps.coordinatorCurrent)) {
       this.isBlank = true
       const session = await client.newSession(meta)
       if (this.client !== client) return
@@ -1444,7 +1473,7 @@ export class ChatConversation {
       const keepManualMode = this.deps.settings?.mode === undefined && this.options_.includes(MANUAL_MODE_OPTION)
       const { replayed } = await client.resumeSession(this.sessionId_, meta, keepManualMode)
       if (this.client !== client) return
-      if (replay) {
+      if (replay && (!this.deps.coordinatorCurrent || replay.items.length)) {
         this.transcript = replay
         this.isOutdated = false
       }
@@ -1713,6 +1742,7 @@ export class ChatConversation {
 
   private askSignIn(error: AcpAuthRequiredError, stillSignedOut: boolean): void {
     this.given = null
+    if (this.deps.coordinatorCurrent) this.unsent = null
     // Only the first message of the turn is given again.
     this.holdInjected()
     if (this.modeUnconfirmed && this.unsent) this.signInHold ??= { draft: this.unsent }
@@ -1795,7 +1825,8 @@ export class ChatConversation {
       const prompt = retry ? retry.prompt : await this.toPrompt(draft, client)
       const instructions = retry ? retry.instructions : owed ? await this.deps.instructions?.() : undefined
       if (this.client !== client) return
-      if ((client.currentSessionId !== undefined && client.currentSessionId !== this.sessionId) || (retry && !retry.restored && !retry.check())) {
+      if ((client.currentSessionId !== undefined && client.currentSessionId !== this.sessionId) || (retry && !retry.restored && !retry.check()) ||
+          (this.deps.coordinatorCurrent && (this.turn.stopped || !this.deps.coordinatorCurrent()))) {
         this.record(draft, { evidence: retry?.uncertain ? 'unknown' : 'notDelivered', intent: 'stopped' })
         if (retry?.uncertain) this.signInHold = { draft, delivery: true }
         this.stopRequests()

@@ -489,7 +489,7 @@ export type ChatSetupCheck = (
 /** What a conversation is made from; the rest of its deps are the same for all. */
 export type ChatConversationOptions = Pick<
   ChatConversationDeps,
-  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'isOnce' | 'instructions' | 'sessionId' | 'shown' | 'recheckShown' | 'onEvent' | 'onUsed' | 'onWaiting'
+  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'isOnce' | 'instructions' | 'sessionId' | 'shown' | 'recheckShown' | 'onEvent' | 'onUsed' | 'onWaiting' | 'coordinatorCurrent'
 >
 
 /**
@@ -1809,11 +1809,25 @@ export class AiTaskManager {
     const { chat } = this.deps
     if (!chat) throw new Error('Chats are not available')
     const { host, args, prompt, sessionId, withInstructions } = options
+    const { origin, id } = internal.record
+    const project = origin?.role === 'coordinator' && origin.project
+      ? this.deps.app.vault.getAbstractFileByPath?.(origin.project) : undefined
     const viewed = sessionId === undefined ? {} : this.takeViewed(host, sessionId)
     const logTurns = new ChatOutputTurns()
+    let beforeTurn: AiStreamEvent | undefined
     let pendingLog: { draft: ChatDraft | null; event: AiStreamEvent } | undefined
     const conversation: ChatConversation = chat.createConversation({
       host,
+      coordinatorCurrent: origin?.role === 'coordinator' ? () => {
+        const thread = this.deps.chatThreads?.find(host, conversation.sessionId)
+        return !this.disposed && !this.isLeaving && this.runs.get(id) === internal && !internal.exited &&
+          project instanceof TFile && project.path === origin.project &&
+          this.deps.app.vault.getAbstractFileByPath?.(project.path) === project &&
+          conversation.sessionId === internal.record.sessionId &&
+          (thread ? thread.id === id && thread.role === 'coordinator' && thread.project === project.path &&
+            this.deps.sessionState?.matchesThread?.(this.ownerOf(internal), 'coordinator') !== false :
+            !sessionId && conversation.phase.kind === 'idle')
+      } : undefined,
       cwd: internal.cwd ?? this.getVaultBasePath() ?? '',
       // A chat of no task has no run to report back for.
       env: internal.record.taskPath === '' ? {} : buildAiRunEnv(internal.record),
@@ -1829,6 +1843,13 @@ export class AiTaskManager {
       sessionId,
       ...viewed,
       onEvent: (event) => {
+        if (origin?.role === 'coordinator' && event.kind === 'user-text') {
+          const { events } = internal.record
+          this.appendEvent(internal.record, event)
+          const index = beforeTurn && events.indexOf(beforeTurn)
+          if (index !== undefined && index >= 0) events.splice(index + 1, 0, ...events.splice(-1))
+          return this.notifyChange(internal.record)
+        }
         if (event.kind === 'user-text' && !conversation['given']) pendingLog = { draft: conversation['unsent'], event }
         this.handleEvent(internal, event)
       },
@@ -1865,6 +1886,7 @@ export class AiTaskManager {
       const created = this.keepThread(internal.record, conversation, sessionId === undefined)
       this.rememberPast(internal, created)
       const { kind } = conversation.phase
+      if (origin?.role === 'coordinator' && !wasWorking && kind === 'working') beforeTurn = internal.record.events.at(-1)
       if (busy && (kind === 'ended' || kind === 'idle')) {
         const active = AiTaskManager.busyThreads.get(busy)
         active?.delete(conversation)
@@ -1896,6 +1918,7 @@ export class AiTaskManager {
       if (wasWorking && kind !== 'working') this.deps.chatThreads?.finished(host, conversation.sessionId, finishedTurn(conversation))
       recorder?.look()
       this.keepWaiting(internal)
+      if (origin?.role === 'coordinator' && conversation['replyText']) this.scheduleSessionStatePersist()
       // Kept at once: Obsidian may end before anything else is saved.
       if (!!internal.record.requestHeld !== conversation.holdsRequest) {
         internal.record.requestHeld = conversation.holdsRequest || undefined
@@ -1909,7 +1932,8 @@ export class AiTaskManager {
       this.notifyChange(internal.record)
     })
     const queueFirst = !!internal.record.taskPath && viewed.shown === undefined
-    conversation.start(prompt.trim().length > 0 ? { text: prompt, attachments: [] } : undefined, queueFirst)
+    if (origin?.role === 'coordinator') conversation.start(undefined, false, internal.record.events)
+    else conversation.start(prompt.trim().length > 0 ? { text: prompt, attachments: [] } : undefined, queueFirst)
   }
 
   /** What a chat hands over of its project now; its origin says from which notes. */
@@ -3123,7 +3147,7 @@ export class AiTaskManager {
 
   /** Obsidian can end without a word: what waits is on this device as soon as it is another, or its AI is about to get it. */
   private keepWaiting({ chat, record }: InternalRun): void {
-    if (!chat || this.disposed || this.isLeaving) return
+    if (record.origin?.role === 'coordinator' || !chat || this.disposed || this.isLeaving) return
     const now = JSON.stringify([(record.origin?.bot ? chat.waitingForSave(true) : chat.waiting).map(({ id, isUnknown, shown }) => [id, isUnknown, shown]), chat.queue.some(({ isHeld }) => isHeld), chat.mayBeUnknown, chat.sessionId])
     if (now === (this.keptWaiting.get(chat) ?? '[[],false,true]')) return
     this.keptWaiting.set(chat, now)
@@ -3147,6 +3171,7 @@ export class AiTaskManager {
 
   /** What waits in it and is in no copy. */
   private waitingOf({ chat, record }: InternalRun): readonly Waiting[] | undefined {
+    if (record.origin?.role === 'coordinator') return
     if (!chat || this.disposed || this.isLeaving) return record.waiting
     const waiting = this.closedRuns.has(record.id) ? [] : (record.origin?.bot ? chat.waitingForSave(true) : chat.waiting).filter(({ id }) => !this.wasCopied(chat, id))
     const kept = waiting.length ? [...this.deps.sessionState?.readClosed?.() ?? [], ...this.deps.sessionState?.readBeforeFirst?.() ?? []] : []
@@ -3159,6 +3184,7 @@ export class AiTaskManager {
   /** The copy that leaving would write for this chat now, where its record alone could not lead back to its words. */
   private drawCopy(run: InternalRun): KeptCopy[] {
     const { chat, record } = run
+    if (record.origin?.role === 'coordinator') return []
     const rows = this.waitingOf(run)
     const isStopped = this.stopped.has(run) && record.status === 'stopped'
     // Its AI may have nothing of a chat that it did not answer in, and a stopped run has no record.
@@ -3232,6 +3258,7 @@ export class AiTaskManager {
   /** Obsidian is closed: the row of a copy stands for its chat then, so all that waits there has to be in it. */
   private keepWithCopy(run: InternalRun): void {
     const { record, chat } = run
+    if (record.origin?.role === 'coordinator') return
     // The record of the run would show it as said, with no way to send it again.
     const isUncertain = !!(this.drawn ? chat?.waiting.some(({ isUnknown }) => isUnknown) : chat?.queue.some(({ deliveryWarning }) => deliveryWarning))
     if (!chat || run.exited || (run.resumedChat && !chat.isUnknown && !isUncertain) || this.closedRuns.has(record.id)) return
@@ -4052,13 +4079,40 @@ export class AiTaskManager {
     return this.launchAgentSession(options, [...(options.extraArgs ?? [])], options.prompt, options.current)
   }
 
+  openCoordinator(input: { id: string; project: string; host: 'claude' | 'codex'; sessionId?: string }): ChatConversation | undefined {
+    const { id, project, host, sessionId } = input
+    const cwd = this.getVaultBasePath()
+    const threads = this.deps.chatThreads
+    if (this.disposed || this.isLeaving || !this.deps.chat || !threads || !cwd || !id.trim() ||
+        (host !== 'claude' && host !== 'codex') || !project.endsWith('.md') ||
+        !(this.deps.app.vault.getAbstractFileByPath?.(project) instanceof TFile)) return
+    const thread = threads.find(host, sessionId)
+    if (sessionId !== undefined && (!thread || thread.id !== id || thread.role !== 'coordinator' ||
+        thread.project !== project || thread.bot || thread.task || thread.goal)) return
+    if (threads.list().some(other => other.id === id && other !== thread)) return
+    const run = this.runs.get(id)
+    if (run) {
+      const { record, chat } = run
+      if (record.origin?.role !== 'coordinator' || record.origin.project !== project || record.host !== host ||
+          record.cwd !== cwd || (sessionId && record.sessionId !== sessionId)) return
+      if (!run.exited && chat && chat.phase.kind !== 'ended' && chat.phase.kind !== 'interrupted') return chat
+      chat?.end()
+    }
+    this.launchChatSession({ host, cwd, name: project }, {
+      args: defaultChatSessionArgs(host), prompt: '', sessionId, withInstructions: !sessionId,
+      origin: { role: 'coordinator', project },
+    }, id)
+    return this.runs.get(id)?.chat
+  }
+
   /** A conversation tied to no task: no log note, no timer. */
   private launchChatSession(
     options: { host: AiTaskHost; cwd: string; name: string },
     { origin, ...chat }: { args: readonly string[]; prompt: string; sessionId?: string; withInstructions?: boolean; origin?: ChatOrigin },
+    coordinatorId?: string,
   ): AiRunRecord {
     const record: AiRunRecord = {
-      id: this.createRunId(),
+      id: coordinatorId ?? this.createRunId(),
       taskPath: '',
       ...(origin ? { origin } : {}),
       taskName: options.name,
@@ -4067,7 +4121,7 @@ export class AiTaskManager {
       status: 'starting',
       mode: 'chat',
       startedAt: Date.now(),
-      events: [],
+      events: coordinatorId ? this.runs.get(coordinatorId)?.record.events.slice() ?? [] : [],
     }
     const internal = finishedRun(record, chat.args)
     internal.exited = false
@@ -4332,6 +4386,15 @@ export class AiTaskManager {
     const internal = this.runs.get(runId)
     if (!internal || internal.exited || !internal.handle) return
     if (!ACTIVE_STATUSES.has(internal.record.status)) return
+    if (internal.record.origin?.role === 'coordinator') {
+      internal.chat?.end()
+      internal.exited = true
+      internal.record.status = 'interrupted'
+      internal.record.endedAt = Date.now()
+      this.persistSessionStateNow()
+      this.notifyChange(internal.record)
+      return
+    }
     this.capture(internal)
     const isUnsaved = this.pendingClose.has(runId)
     if (isUnsaved) new Notice(t('aiChat.unsent.notSaved', 'Not saved. Copy your text before leaving this pane.'))
@@ -4993,6 +5056,7 @@ export class AiTaskManager {
 
   /** What still waits goes back to the box when the chat goes on, unless the copy of an earlier run has it. */
   private keepQueued(chat: ChatConversation, record: AiRunRecord): void {
+    if (record.origin?.role === 'coordinator') return chat.end()
     if (record.origin?.bot && record.waiting) return chat.finishReply()
     const thread = this.deps.chatThreads?.find(record.host, record.sessionId)
     try {
@@ -6289,6 +6353,8 @@ export class AiTaskManager {
           : undefined,
         pid: undefined,
       }
+      const partial = record.origin?.role === 'coordinator' && internal.chat?.['replyText']
+      if (partial) record.events.push({ kind: 'assistant-text', text: partial })
       // A run kept only as a row shows no screen again.
       const terminalReplay = internal.record.viewClosed
         ? undefined
