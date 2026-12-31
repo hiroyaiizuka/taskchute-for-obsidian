@@ -1295,7 +1295,7 @@ describe.each(['a new chat of a task', 'a past chat of a task'])('Obsidian is st
       await press(row?.querySelector<HTMLElement>('.ai-chat__row-self'), 'the row')
       expect(waiting()).toEqual(['送信未確認: sent', '未送信: waits', '未送信: next'])
       expect(all('.ai-chat__bottom button').map((each) => each.textContent || each.getAttribute('aria-label'))).toEqual([
-        '会話を再開する', '再送する', '外す', '今すぐ送る', '今すぐ送る', 'この端末に残した文を破棄する',
+        '会話を再開する', '続けて', '再送する', '外す', '今すぐ送る', '今すぐ送る', 'この端末に残した文を破棄する',
       ])
       await press(button('この端末に残した文を破棄する'), 'to discard')
       // Without what the person wrote, the AI and the places of the notes.
