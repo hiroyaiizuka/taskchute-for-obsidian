@@ -12,7 +12,8 @@ import { TaskChuteView } from "../features/core/views/TaskChuteView"
 import { TaskChuteSettingTab } from "../settings"
 import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, VIEW_TYPE_PROJECT, VIEW_TYPE_AI_CHAT, VIEW_TYPE_BOT, type TaskChutePlugin } from "../types"
 import { BotService } from "@/features/bot/BotService"
-import { projectConversation, moveConversation } from "@/features/coordinator/projectConversation"
+import { projectConversation } from "@/features/coordinator/projectConversation"
+import { moveConversation } from "@/features/coordinator/projectLinks"
 import { BotView } from "@/features/bot/ui/BotView"
 import { GoalTreeView } from "@/features/goal/ui/GoalTreeView"
 import { GoalsView } from "@/features/goal/ui/GoalsView"
@@ -342,7 +343,7 @@ export async function bootstrapPlugin(
   // Before the views that Obsidian brings back.
   const bots = new BotService(plugin)
   plugin.bots = bots
-  plugin.registerEvent(plugin.app.vault.on("delete", file => moveConversation(plugin.app, file.path)))
+  plugin.registerEvent(plugin.app.vault.on("delete", file => moveConversation(plugin.app, file.path, undefined, plugin.aiTaskManager)))
   plugin.registerView(VIEW_TYPE_BOT, (leaf) => new BotView(leaf, plugin, bots,
     (chatLeaf, bot) => new ChatView(chatLeaf, chatHost, bot),
     selection => projectConversation(plugin, selection, () => chatHost.openSettings())))

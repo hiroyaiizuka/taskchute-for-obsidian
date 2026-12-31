@@ -3,7 +3,8 @@ import { ChatList, type ActiveChat } from '@/features/ai-task/ui/chat/ChatList'
 import { FoldedProjects } from '@/features/ai-task/ui/chat/foldedProjects'
 import { projectMenuActions } from '@/features/project/projectMenuActions'
 import * as confirmations from '@/ui/modals/ConfirmModal'
-import { projectConversation, moveConversation } from '@/features/coordinator/projectConversation'
+import { projectConversation } from '@/features/coordinator/projectConversation'
+import { moveConversation } from '@/features/coordinator/projectLinks'
 import type { ChatDraft, ChatPhase } from '@/features/ai-task/chat/ChatConversation'
 import { Device, flush } from '@tests/features/ai-task/aiRunTurnsHarness'
 import { fakeConversation } from '@tests/features/ai-task/chat/fakeAcpClient'
@@ -1408,7 +1409,7 @@ async function center(host: 'claude' | 'codex') {
   const vault = buildTestVault({ [alpha]: {} })
   const { plugin } = vault
   plugin.app.vault.on('rename', (file, from) => moveConversation(plugin.app, from, file.path))
-  plugin.app.vault.on('delete', file => moveConversation(plugin.app, file.path))
+  plugin.app.vault.on('delete', file => moveConversation(plugin.app, file.path, undefined, plugin.aiTaskManager))
   plugin.settings.aiTaskEnabledHosts = [host]
   Object.assign(plugin.pathManager, { getAiLogsPath: () => 'AI/Logs', getAiLogsMonthPath: () => 'AI/Logs/month' })
   const listeners = new Set<() => void>()
