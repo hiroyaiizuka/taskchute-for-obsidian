@@ -2174,6 +2174,7 @@ test('281 reattached picture submitted during opening survives the next submissi
   release()
   await wait()
   expect(inputText()).toBe('new')
+  expect(row('picture')!.textContent).not.toContain('Images were not saved')
   await hit('.ai-chat__send')
   await reply()
   await reply()

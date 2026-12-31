@@ -3914,7 +3914,10 @@ export class ChatView extends ItemView {
         if (!delivery || !follow || queued.deliveryWarning) continue
         queued.isHeld = false
         queued.attachments = follow.attachments
-        if (attachedTo(follow, 'image')) rememberBotPicture(target, delivery.id)
+        if (attachedTo(follow, 'image')) {
+          queued.hadImages = false
+          rememberBotPicture(target, delivery.id)
+        }
       }
       const input = staged?.row ?? picture
       if (input && submitted) {
