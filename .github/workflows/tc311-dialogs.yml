@@ -1,7 +1,7 @@
-name: TC311 calendar and reminder dialogs
+name: TC312 calendar move header
 on:
   push:
-    branches: [verify/tc311-dialogs]
+    branches: [verify/tc312-header]
 permissions:
   contents: read
 
@@ -9,16 +9,6 @@ jobs:
   dialogs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - version: base
-            source: e772fbf0ceda9176cd53eb2253f626072a3ebcf7
-          - version: head
-            source: b307cfb3c33d885175312e8b5ebd83d14dba781c
-          - version: existing
-            source: b307cfb3c33d885175312e8b5ebd83d14dba781c
     steps:
       - uses: actions/checkout@v7
         with:
@@ -26,7 +16,7 @@ jobs:
           path: verification
       - uses: actions/checkout@v7
         with:
-          ref: ${{ matrix.source }}
+          ref: aba1de7f88f0b9da4e7dde8fe4b36418cbb8a8db
           persist-credentials: false
           path: product
       - uses: actions/setup-node@v7
@@ -35,7 +25,7 @@ jobs:
       - name: Build the pinned source and cache Obsidian before network isolation
         working-directory: product
         env:
-          SOURCE: ${{ matrix.source }}
+          SOURCE: aba1de7f88f0b9da4e7dde8fe4b36418cbb8a8db
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE"
@@ -51,25 +41,18 @@ jobs:
       - name: List the selected cases and run with loopback only
         working-directory: product
         env:
-          VERSION: ${{ matrix.version }}
+          VERSION: head
         run: |
           set -euo pipefail
-          case "$VERSION" in
-            base|head)
-              spec=specs/today/tc311-dialogs.spec.ts
-              count=6
-              cp "../verification/tests/e2e/$spec" "tests/e2e/$spec" ;;
-            existing)
-              spec=specs/today/reminders.spec.ts
-              count=4 ;;
-            *) exit 1 ;;
-          esac
+          spec=specs/today/tc311-dialogs.spec.ts
+          count=1
+          cp "../verification/tests/e2e/$spec" "tests/e2e/$spec"
           test -s "tests/e2e/$spec"
           export HOME="$(mktemp -d)"
           unset HISTFILE ZDOTDIR
           node -e 'const os = require("os"); if (os.homedir() !== process.env.HOME || os.homedir() === os.userInfo().homedir) process.exit(1)'
-          npm run test:e2e -- "$spec" --reporter=list --list | tee evidence/list.txt
-          grep -F "Total: $count tests in 1 file" evidence/list.txt
+          env -i HOME="$HOME" PATH="$PATH" LANG=C.UTF-8 CI=true nice -n 15 npm run test:e2e -- "$spec" --grep "calendar-success$" --reporter=list --list | tee evidence/list.txt
+          grep -F "Total: 1 test in 1 file" evidence/list.txt
           # Keep the real clock away from midnight and the example reminder times.
           case "$(date -u +%H)" in
             0[0-9]) zone=Asia/Tokyo ;;
@@ -80,12 +63,13 @@ jobs:
           sudo unshare --net bash -ec 'ip link set lo up; exec runuser -u runner -- "$@"' _ \
             env -i HOME="$HOME" PATH="$PATH" LANG=C.UTF-8 TZ="$zone" CI=true TC311_VERSION="$VERSION" \
             TASKCHUTE_E2E_SKIP_BUILD=1 TASKCHUTE_E2E_CACHE="$RUNNER_TEMP/cache" \
-            xvfb-run -a -s '-screen 0 1600x1000x24' nice -n 15 npm run test:e2e -- "$spec" --reporter=list | tee evidence/results.txt
+            xvfb-run -a -s '-screen 0 1600x1000x24' nice -n 15 npm run test:e2e -- "$spec" --grep "calendar-success$" --reporter=list | tee evidence/results.txt
           grep -F "$count passed" evidence/results.txt
+          jq -e '.headerMatchesList and .rowVisible and .nextDayRowVisible and .list == .entry and .after.date == .list and .windowOpenMockCalls == 1' evidence/calendar-success.json
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: tc311-dialogs-${{ matrix.version }}
+          name: tc312-header
           path: |
             product/evidence/
             product/e2e-results/output/*/*.png
