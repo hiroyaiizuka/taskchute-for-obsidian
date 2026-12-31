@@ -22,6 +22,7 @@ import { stopTaskOfRun, type SessionTaskEndPlugin } from '@/features/goal/sessio
 import { readTaskCards } from '@/features/project/board/readTaskCards'
 import { createRecipeProgressKeyForInstance } from '@/features/recipe/services/RecipeService'
 import * as chooser from '@/ui/modals/ChooseFolderModal'
+import { createFakeLicenseManager } from '@tests/features/license/fakeLicenseManager'
 import { Obsidian, TASKS } from '@tests/features/ai-task/renamedNoteHarness'
 import { flush } from '@tests/features/ai-task/aiRunTurnsHarness'
 
@@ -2601,6 +2602,165 @@ describe('note identity across row edits and deletion', () => {
         expect(fields?.[key]).toBe(value)
         if (change === 'renamed') expect(b.text()).toBe(noteText('tc-B'))
       })
+    })
+  })
+
+  describe('a completed numbered row replaced with the same taskId', () => {
+    const recipe = 'TaskChute/Recipes/Steps.md'
+    const goal = 'Goals/Trip.md'
+    const moved = `${TASKS}/Renamed.md`
+    const refusal = 'Could not confirm that this note belongs to the task. The original record was kept.'
+    const actions = [
+      ['estimate', 'estimatedMinutes', 35],
+      ['goal', 'goal', '[[Goals/Trip]]'],
+      ['recipe', 'recipe', `[[${recipe}]]`],
+      ['remove recipe', 'recipe', undefined],
+      ['schedule', 'scheduled_time', '12:34'],
+      ['move', 'target_date', '2026-12-20'],
+      ['project', 'project', '[[TaskChute/Project/Other]]'],
+      ['routine', 'isRoutine', true],
+      ['change type', 'ai_task', true],
+    ] as const
+
+    const locale = getCurrentLocale()
+    beforeEach(() => setObsidianLanguage('en'))
+    afterEach(() => {
+      setObsidianLanguage(locale)
+      document.body.replaceChildren()
+    })
+
+    const prepareCompleted = async (action: (typeof actions)[number][0], change: 'replaced' | 'original' | 'renamed') => {
+      const more = action === 'remove recipe'
+        ? `recipe: "[[${recipe}]]"`
+        : `project: ${LINK}`
+      const b = await board({
+        settings: { recipeFeatureEnabled: true },
+        before: app => app.vault.put(PATH, noteText('tc-A', more)),
+      })
+      const app = b.app.plugin.app
+      const recipeFile = b.app.vault.put(recipe, '# Steps')
+      b.app.vault.put(goal, '# Trip')
+      if (action === 'change type') {
+        Object.assign(b.app.plugin, { licenseManager: createFakeLicenseManager(true) })
+        app.vault.process = async (file: TFile, update: (data: string) => string) => {
+          const entry = b.app.vault.files.get(file.path)
+          if (!entry) throw new Error('ENOENT')
+          entry.text = update(entry.text)
+          return entry.text
+        }
+      }
+      const view = await b.start()
+      const originalFile = b.app.vault.files.get(PATH)!.file
+      await b.stop(view)
+      const replacementText = noteText('tc-A', more).replace('## Prompt\n', '## Prompt\nReplacement body\n')
+      let targetPath = PATH
+      if (change === 'replaced') {
+        b.remove()
+        const replacementFile = b.app.vault.put(PATH, replacementText)
+        expect(replacementFile).not.toBe(originalFile)
+      } else if (change === 'renamed') {
+        targetPath = moved
+        await b.app.vault.rename(PATH, moved)
+      }
+      await b.reload(view)
+      const row = view.taskInstances.find(inst => inst.state === 'done' && inst.task.path === targetPath)!
+      expect(row).toBeDefined()
+      expect(row.task.taskId).toBe('tc-A')
+      if (change === 'replaced') expect(row.task.file).not.toBe(originalFile)
+      else expect(row.task.file).toBe(originalFile)
+
+      if (action === 'schedule') view['showScheduledTimeEditModal'](row)
+      if (action === 'goal') {
+        Object.assign(b.app.plugin.settings, { goalFeatureEnabled: true, goalsFolder: 'Goals' })
+        jest.spyOn(goalLinks, 'waitForIndexed').mockResolvedValue()
+        jest.spyOn(GoalPickerModal.prototype, 'open').mockImplementation(() => undefined)
+        view['taskGoalController'].showPicker(row)
+      }
+      if (action === 'change type') {
+        await view.taskCreationController.showChangeTaskTypeModal(row)
+      }
+
+      const write = async () => {
+        switch (action) {
+          case 'estimate':
+            await view['dayForecastController']['save'](row, 35, Promise.resolve())
+            break
+          case 'goal': {
+            const picker = jest.mocked(GoalPickerModal.prototype.open).mock.contexts[0] as GoalPickerModal
+            await picker['options'].onSubmit(goal)
+            break
+          }
+          case 'recipe':
+          case 'remove recipe': {
+            const modal = new RecipeSelectModal(app, { instance: row, service: view.recipeService, onAssigned: jest.fn() })
+            if (action === 'recipe') {
+              await modal['assign']({
+                path: recipe, file: recipeFile, title: 'Steps', schemaVersion: 2, goal: '', steps: [], qualityChecks: [], constraints: [],
+              })
+            } else {
+              await modal['unassign']()
+            }
+            break
+          }
+          case 'schedule': {
+            const form = document.querySelector<HTMLFormElement>('.scheduled-time-form')!
+            form.querySelector('input')!.value = '12:34'
+            form.dispatchEvent(new Event('submit', { cancelable: true }))
+            break
+          }
+          case 'move':
+            await view['taskScheduleController'].moveTaskToDate(row, '2026-12-20')
+            break
+          case 'project': {
+            Object.assign(view, { registerDomEvent: undefined })
+            const item = document.body.createDiv()
+            view.taskListRenderer['actions'].renderProject(item, row)
+            item.querySelector<HTMLElement>('.taskchute-project-button')!.click()
+            await flush()
+            const choices = document.querySelectorAll<HTMLElement>('.taskchute-project-picker .suggestion-item')
+            Array.from(choices).find(choice => choice.textContent === 'Other')!.click()
+            break
+          }
+          case 'routine':
+            await view.routineController.setRoutineTaskWithDetails(row.task, document.createElement('button'), '08:00', 'daily', {}, undefined, row)
+            break
+          case 'change type': {
+            const modal = document.querySelector<HTMLElement>('.modal-container')!
+            modal.querySelector<HTMLButtonElement>('.task-type-option[data-task-type="ai"]')!.click()
+            const prompt = modal.querySelector<HTMLTextAreaElement>('.ai-task-prompt-input')!
+            prompt.value = 'Updated prompt'
+            prompt.dispatchEvent(new Event('input', { bubbles: true }))
+            modal.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+            break
+          }
+        }
+        await settled(view)
+      }
+      return { b, targetPath, replacementText, write }
+    }
+
+    test.each(actions)('refuses %s on the replacement note without modifying it', async (action) => {
+      const { b, targetPath, replacementText, write } = await prepareCompleted(action, 'replaced')
+      ;(Notice as unknown as jest.Mock).mockClear()
+      await write()
+      expect(b.text(targetPath)).toBe(replacementText)
+      expect(Notice).toHaveBeenCalledWith(refusal)
+    })
+
+    test.each(actions)('allows %s on the original note', async (action, key, value) => {
+      const { b, targetPath, write } = await prepareCompleted(action, 'original')
+      ;(Notice as unknown as jest.Mock).mockClear()
+      await write()
+      const fields = parseFrontmatterFromContent(b.text(targetPath)!)
+      expect(fields?.[key]).toBe(value)
+    })
+
+    test.each(actions)('allows %s on the renamed original note', async (action, key, value) => {
+      const { b, targetPath, write } = await prepareCompleted(action, 'renamed')
+      ;(Notice as unknown as jest.Mock).mockClear()
+      await write()
+      const fields = parseFrontmatterFromContent(b.text(targetPath)!)
+      expect(fields?.[key]).toBe(value)
     })
   })
 
