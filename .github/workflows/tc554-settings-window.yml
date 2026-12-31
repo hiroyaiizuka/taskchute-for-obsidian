@@ -11,8 +11,8 @@ permissions:
 # Single source of truth for the #554 candidate commit and expected merged tree
 # (git merge-tree --write-tree c07cf2f67eb6898f85c85b2d27870525ed412532 $CANDIDATE_554_SHA).
 env:
-  CANDIDATE_554_SHA: c25d9861c59898cc71370b0621d22a1c019298d9
-  MERGED_554_TREE: ec670ce35faaf8cb281225c1f8c501909bd0bec3
+  CANDIDATE_554_SHA: 6724a1d9ffec2cf54178193ad12971ca38896b34
+  MERGED_554_TREE: 970ddafd05ba081df89a3789d6c88a975ec5fc71
 
 jobs:
   settings-window:
