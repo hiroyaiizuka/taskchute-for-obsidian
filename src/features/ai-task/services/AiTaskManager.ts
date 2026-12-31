@@ -3150,6 +3150,9 @@ export class AiTaskManager {
     const archive = this.botArchive()
     if (!archive.owns(bot, copy)) return false
     const source = this.unplaced.find(e => e.copy === copy)
+    if (!source && 'unissued' in copy) {
+      return this.deps.sessionState?.changeBeforeFirst?.(copy, { ...copy, revision: copy.revision + 1, draft }) === true
+    }
     if (!source) return archive.list(bot).some(e => JSON.stringify(e) === JSON.stringify(copy)) && archive.save(bot, { ...copy, draft })
     const previous = source.copy
     source.copy = { ...copy, draft }

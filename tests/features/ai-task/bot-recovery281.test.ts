@@ -2283,3 +2283,17 @@ test('281 before first close during startup stops the selected submission', asyn
   await openSaved()
   expect(lines()).toEqual(['held', 'next'])
 })
+
+test('281 before first stopped copy permits a draft when closed after migration', async () => {
+  slowStart()
+  await plus()
+  await write('held')
+  await stopTaskRow()
+  await past()
+  await write('draft', screen(), false)
+  await close()
+  expect(visible(screen(), '.ai-chat__start')).toHaveLength(1)
+  await restart('kill')
+  await openSaved()
+  expect(visibleMessages()).toEqual({ heard: [], rows: ['held'], box: 'draft' })
+})

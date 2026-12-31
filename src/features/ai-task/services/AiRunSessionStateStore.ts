@@ -618,6 +618,7 @@ const INITIAL_KEY = RECOVERY_KEY + '.before'
 function botStep(before: BeforeFirst, after: BeforeFirst): boolean {
   const { rows, revision } = before
   const next = after.rows
+  if (before.draft !== after.draft) return JSON.stringify({ ...before, revision: revision + 1, draft: after.draft }) === JSON.stringify(after)
   if (JSON.stringify({ ...before, revision: revision + 1, rows: next }) !== JSON.stringify(after)) return false
   // One more submission while a Bot is opening. Earlier rows cannot be rewritten.
   const added = next[rows.length]

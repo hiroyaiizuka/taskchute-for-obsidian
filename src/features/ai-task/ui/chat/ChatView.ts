@@ -1539,7 +1539,8 @@ export class ChatView extends ItemView {
     const picture = wasShown && this.conversation ? this.pictureInBox.get(this.conversation) : input && pictureDrafts.get(input)
     const draft = picture && input?.text === picture.text ? undefined : input?.text
     const preview = wasShown && this.conversation && this.botPreviews.get(this.conversation)
-    if (preview && draft && draft !== preview.draft && !this.unchangedPicture() && this.shownRecord()?.status === 'stopped' &&
+    if (preview && draft && draft !== preview.draft && !this.unchangedPicture() &&
+        (this.shownRecord()?.status === 'stopped' || 'unissued' in preview) &&
         (!bot || !this.manager?.saveStoppedDraft(bot, preview, draft))) return this.warnDiscard()
     if (record && this.onlyBot?.currentBot && record.status !== 'interrupted' &&
         (!bot || !this.manager?.closeBot(bot, record, draft))) return this.warnDiscard()
