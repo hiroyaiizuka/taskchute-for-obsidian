@@ -12,6 +12,7 @@ import { TaskChuteView } from "../features/core/views/TaskChuteView"
 import { TaskChuteSettingTab } from "../settings"
 import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, VIEW_TYPE_PROJECT, VIEW_TYPE_AI_CHAT, VIEW_TYPE_BOT, type TaskChutePlugin } from "../types"
 import { BotService } from "@/features/bot/BotService"
+import { projectConversation, moveConversation } from "@/features/coordinator/projectConversation"
 import { BotView } from "@/features/bot/ui/BotView"
 import { GoalTreeView } from "@/features/goal/ui/GoalTreeView"
 import { GoalsView } from "@/features/goal/ui/GoalsView"
@@ -331,6 +332,7 @@ export async function bootstrapPlugin(
       // Also while AI is off: the chats are there again once it is on.
       const threads = plugin.aiTaskManager?.getChatThreads() ?? chatThreadStoreOf(plugin.app)
       threads.rename(oldPath, file.path)
+      moveConversation(plugin.app, oldPath, file.path)
       ChatView.renameRightTabs(plugin.app, oldPath, file.path)
       sharedChats.rename(oldPath, file.path).catch((error: unknown) => console.error("[AiTask] Could not follow a rename in the chats", error))
       chatScreenChanged(plugin.app)
@@ -340,7 +342,10 @@ export async function bootstrapPlugin(
   // Before the views that Obsidian brings back.
   const bots = new BotService(plugin)
   plugin.bots = bots
-  plugin.registerView(VIEW_TYPE_BOT, (leaf) => new BotView(leaf, plugin, bots, (chatLeaf, bot) => new ChatView(chatLeaf, chatHost, bot)))
+  plugin.registerEvent(plugin.app.vault.on("delete", file => moveConversation(plugin.app, file.path)))
+  plugin.registerView(VIEW_TYPE_BOT, (leaf) => new BotView(leaf, plugin, bots,
+    (chatLeaf, bot) => new ChatView(chatLeaf, chatHost, bot),
+    selection => projectConversation(plugin, selection, () => chatHost.openSettings())))
   plugin.app.workspace.onLayoutReady(() => {
     if (!unloaded) plugin.register(bots.start())
   })

@@ -1897,6 +1897,8 @@ export const ja = {
     week: "週",
   },
   aiChat: {
+    takeOver: "この画面で引き取る",
+    historyChanged: "会話の履歴が変わりました。この文を今の会話に送りますか？",
     past: "前の会話",
     noPast: "前の会話はまだありません。",
     openChats: "開いている会話",

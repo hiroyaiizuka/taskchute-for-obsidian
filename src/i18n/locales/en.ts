@@ -1904,6 +1904,8 @@ export const en = {
     week: "Week",
   },
   aiChat: {
+    takeOver: "Take over here",
+    historyChanged: "The conversation has changed. Send this message here?",
     past: "Past chats",
     noPast: "No past chats yet.",
     openChats: "Open chats",

@@ -2,6 +2,11 @@ import { Component, Notice, TFile, TFolder } from 'obsidian'
 import { ChatList, type ActiveChat } from '@/features/ai-task/ui/chat/ChatList'
 import { FoldedProjects } from '@/features/ai-task/ui/chat/foldedProjects'
 import { projectMenuActions } from '@/features/project/projectMenuActions'
+import * as confirmations from '@/ui/modals/ConfirmModal'
+import { projectConversation, moveConversation } from '@/features/coordinator/projectConversation'
+import type { ChatDraft, ChatPhase } from '@/features/ai-task/chat/ChatConversation'
+import type { ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
+import type { ChatItem } from '@/features/ai-task/chat/ChatTranscript'
 import { BotView } from '@/features/bot/ui/BotView'
 import * as deleteProjectModule from '@/features/project/deleteProject'
 import * as instructionsEditorModule from '@/features/project/instructions/openProjectInstructionsEditor'
@@ -371,7 +376,7 @@ function mountProjectView(plugin: TaskChutePluginLike): { view: ProjectView; roo
   return { view, root: view.containerEl }
 }
 
-function mountBotView(plugin: TaskChutePluginLike): { view: BotView; root: HTMLElement } {
+function mountBotView(plugin: TaskChutePluginLike, prepare?: ConstructorParameters<typeof BotView>[4]) {
   const leaf = {
     app: plugin.app,
     detach: jest.fn(),
@@ -389,9 +394,9 @@ function mountBotView(plugin: TaskChutePluginLike): { view: BotView; root: HTMLE
   }
   const view = new BotView(leaf as never, plugin, service as never, () => {
     throw new Error('chat should not open')
-  })
+  }, prepare)
   document.body.appendChild(view.containerEl)
-  return { view, root: view.contentEl }
+  return { view, root: view.contentEl, chats: service.chats }
 }
 
 describe('pinned project helpers and ordering', () => {
@@ -750,6 +755,168 @@ describe('BotView left project list menu, pinning, Pro items, and deletion', () 
 const alpha = 'Projects/Alpha.md'
 const zeta = 'Projects/Zeta.md'
 const goal = 'Goals/Goal.md'
+
+describe('Command center project selection', () => {
+  const other = 'Projects/Another/Alpha.md'
+
+  async function openCenter(wait?: Promise<void>, withConversation = true) {
+    const vault = buildTestVault({ [alpha]: {}, [other]: {} })
+    Object.assign(vault.plugin, { aiTaskManager: {} })
+    Object.assign(vault.plugin.pathManager, { getAiLogsPath: () => 'AI/Logs', getAiLogsMonthPath: () => 'AI/Logs/month' })
+    const prepared: { file: TFile; signal: AbortSignal; dispose: jest.Mock }[] = []
+    const { view, root, chats } = mountBotView(vault.plugin, withConversation ? async ({ path, file, signal }) => {
+      const containerEl = document.createElement('article')
+      containerEl.textContent = path
+      const dispose = jest.fn()
+      prepared.push({ file, signal, dispose })
+      if (prepared.length === 1) await wait
+      return { containerEl, dispose }
+    } : undefined)
+    chats.canOpen = true
+    await view.onOpen()
+    const select = (path = alpha) => root.querySelector<HTMLElement>(`[data-project="${path}"] .bot-view__open`)!.click()
+    const conversations = () => Array.from(root.querySelectorAll('.bot-view__main article'), el => el.textContent)
+    return { ...vault, view, root, chats, select, conversations, prepared }
+  }
+
+  test('keeps the project board and its tabs without a conversation provider', async () => {
+    const { view, root, select } = await openCenter(undefined, false)
+    select()
+    await flushAsync()
+    expect(root.querySelector('[data-tab="tasks"].is-active')).not.toBeNull()
+    root.querySelector<HTMLElement>('[data-tab="materials"]')!.click()
+    select()
+    await flushAsync()
+    expect(root.querySelector('[data-tab="materials"].is-active')).not.toBeNull()
+    await view.onClose()
+  })
+
+  test('returns to the board on failure and retries only on another row click', async () => {
+    let fail!: () => void
+    const { view, root, select, prepared, conversations } = await openCenter(new Promise((_, reject) => {
+      fail = () => reject(new Error('Unavailable'))
+    }))
+    const error = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    select()
+    fail()
+    await flushAsync()
+    expect(error).toHaveBeenCalled()
+    expect(root.querySelector('[data-tab="tasks"].is-active')).not.toBeNull()
+    view.onAiTaskSettingsChanged()
+    expect(prepared).toHaveLength(1)
+    select()
+    await flushAsync()
+    expect(conversations()).toEqual([alpha])
+    await view.onClose()
+  })
+
+  test('switches between one conversation, details and memory on the same row', async () => {
+    const { view, root, select, conversations, prepared, createSpy } = await openCenter()
+    select()
+    await flushAsync()
+    expect(conversations()).toEqual([alpha])
+    expect(root.querySelector('.project-screen, .bot-view__side')).toBeNull()
+    select()
+    view.onAiTaskSettingsChanged()
+    expect(prepared).toHaveLength(1)
+    view.showProject(alpha, { tab: 'tasks' })
+    await flushAsync()
+    expect(conversations()).toEqual([])
+    expect(prepared[0].dispose).toHaveBeenCalledTimes(1)
+    expect(root.querySelector('[data-tab="tasks"].is-active')).not.toBeNull()
+    view.showProject(alpha, { tab: 'rules-memory', section: 'memory' })
+    await flushAsync()
+    expect(root.querySelector('[data-section="memory"].is-targeted')).not.toBeNull()
+    select()
+    await flushAsync()
+    expect(conversations()).toEqual([alpha])
+    expect(createSpy).not.toHaveBeenCalled()
+    await view.onClose()
+    expect(prepared[1].dispose).toHaveBeenCalledTimes(1)
+  })
+
+  test.each(['license', 'setting', 'unavailable', 'unsupported host'])('shows the board while blocked by %s', async reason => {
+    const { view, root, select, chats, setLicensed, plugin, prepared, conversations } = await openCenter()
+    select()
+    await flushAsync()
+    expect(conversations()).toEqual([alpha])
+    if (reason === 'license') setLicensed(false)
+    if (reason === 'setting') plugin.settings.aiTaskEnabled = false
+    if (reason === 'unavailable') chats.canOpen = false
+    if (reason === 'unsupported host') plugin.settings.aiTaskEnabledHosts = ['cursor']
+    view.onAiTaskSettingsChanged()
+    await flushAsync()
+    expect(prepared[0].dispose).toHaveBeenCalledTimes(1)
+    expect(root.querySelector('[data-tab="tasks"].is-active')).not.toBeNull()
+    select()
+    expect(prepared).toHaveLength(1)
+    setLicensed(true)
+    plugin.settings.aiTaskEnabled = true
+    plugin.settings.aiTaskEnabledHosts = ['codex']
+    chats.canOpen = true
+    view.onAiTaskSettingsChanged()
+    await flushAsync()
+    expect(conversations()).toEqual([alpha])
+    await view.onClose()
+  })
+
+  test('discards a late result after switching to a namesake and back', async () => {
+    let finish!: () => void
+    const { view, select, prepared, conversations, files } = await openCenter(new Promise(resolve => { finish = resolve }))
+    select()
+    select(other)
+    await flushAsync()
+    expect(conversations()).toEqual([other])
+    expect(prepared[1].file).toBe(files.get(other))
+    expect(prepared[0].signal.aborted).toBe(true)
+    select()
+    finish()
+    await flushAsync()
+    expect(conversations()).toEqual([alpha])
+    expect(prepared[0].dispose).toHaveBeenCalledTimes(1)
+    expect(prepared[1].dispose).toHaveBeenCalledTimes(1)
+    expect(prepared[2].dispose).not.toHaveBeenCalled()
+    await view.onClose()
+  })
+
+  test('follows the selected file on rename and drops it on deletion even if its path is reused', async () => {
+    const { view, select, prepared, conversations, renameFileInVault, app } = await openCenter()
+    select()
+    await flushAsync()
+    const renamed = renameFileInVault(alpha, zeta)
+    view.onAiTaskSettingsChanged()
+    await flushAsync()
+    expect(conversations()).toEqual([zeta])
+    expect(prepared[0].dispose).toHaveBeenCalledTimes(1)
+    expect(prepared[1].file).toBe(renamed)
+    await app.fileManager.trashFile(renamed)
+    await app.vault.create(zeta, '')
+    view.onAiTaskSettingsChanged()
+    await flushAsync()
+    expect(conversations()).toEqual([])
+    expect(view.getState().project).toBeUndefined()
+    expect(prepared[1].dispose).toHaveBeenCalledTimes(1)
+    await view.onClose()
+  })
+
+  test.each(['replace', 'close', 'revoke'])('checks a pending selection again after %s', async reason => {
+    let finish!: () => void
+    const { view, select, prepared, conversations, app, setLicensed } = await openCenter(new Promise(resolve => { finish = resolve }))
+    select()
+    if (reason === 'replace') await app.vault.create(alpha, '')
+    if (reason === 'close') await view.onClose()
+    if (reason === 'revoke') setLicensed(false)
+    finish()
+    await flushAsync()
+    expect(conversations()).toEqual([])
+    expect(prepared[0].dispose).toHaveBeenCalledTimes(1)
+    if (reason !== 'close') {
+      view.onAiTaskSettingsChanged()
+      expect(prepared).toHaveLength(1)
+      await view.onClose()
+    }
+  })
+})
 
 function rightList(plugin: TaskChutePluginLike, project = zeta) {
   const createIn = jest.fn()
@@ -1204,4 +1371,340 @@ describe('project menus beside the chats and in the command center', () => {
     expect(root.querySelector('[data-section="memory"].is-targeted')).toBeNull()
     await view.onClose()
   })
+})
+
+async function center(host: 'claude' | 'codex') {
+  const vault = buildTestVault({ [alpha]: {} })
+  const { plugin } = vault
+  plugin.app.vault.on('rename', (file, from) => moveConversation(plugin.app, from, file.path))
+  plugin.app.vault.on('delete', file => moveConversation(plugin.app, file.path))
+  plugin.settings.aiTaskEnabledHosts = [host]
+  Object.assign(plugin.pathManager, { getAiLogsPath: () => 'AI/Logs', getAiLogsMonthPath: () => 'AI/Logs/month' })
+  const listeners = new Set<() => void>()
+  const threads: ChatThread[] = []
+  const receipts: (() => void)[] = []
+  const items: ChatItem[] = []
+  const chat = {
+    host, items, sessionId: 'session',
+    phase: { kind: 'idle' } as ChatPhase,
+    onChange: (cb: () => void) => { listeners.add(cb); return () => listeners.delete(cb) },
+    sendCoordinator: jest.fn(({ text, attachments }: ChatDraft, received: () => void) => {
+      receipts.push(received)
+      items.push({ id: items.length, kind: 'user', text, attachments })
+      const { project, id } = open.mock.calls[0][0]
+      if (!threads.length) threads.push({ role: 'coordinator', id, project, name: 'Alpha', host, sessionId: chat.sessionId })
+      phase({ kind: 'working' })
+      return true
+    }),
+    stopReply: jest.fn(() => phase({ kind: 'idle' })),
+  }
+  function phase(next: ChatPhase) {
+    chat.phase = next
+    listeners.forEach(fn => fn())
+  }
+  const open = jest.fn<typeof chat | undefined, [{ project: string; id: string; host: string; sessionId?: string }]>(() => chat)
+  const manager = {
+    openCoordinator: open, getChatThreads: () => ({ list: () => threads }),
+    getRun: () => undefined, getConversation: () => open.mock.calls.length ? chat : undefined,
+    getSessionHistory: () => undefined,
+  }
+  Object.assign(plugin, { aiTaskManager: manager })
+  async function mount() {
+    const { view, root, chats } = mountBotView(plugin, selection => projectConversation(plugin, selection, jest.fn()))
+    chats.canOpen = true
+    await view.onOpen()
+    const select = async () => {
+      root.querySelector<HTMLElement>('[data-project] .bot-view__open')!.click()
+      await flushAsync()
+    }
+    await select()
+    const input = () => root.querySelector<HTMLTextAreaElement>('.project-conversation textarea')!
+    function write(text: string) {
+      input().value = text
+      input().dispatchEvent(new Event('input'))
+    }
+    function submit(text: string) {
+      write(text)
+      root.querySelector<HTMLButtonElement>('.project-conversation .mod-cta')!.click()
+    }
+    const click = (label: string, index = 0) => Array.from(root.querySelectorAll<HTMLButtonElement>('.project-conversation button'))
+      .filter(b => b.textContent === label)[index].click()
+    return { root, view, input, write, submit, select, click }
+  }
+  return { ...vault, ...await mount(), open, mount, manager, chat, phase, receipts, threads, items }
+}
+
+test.each(['claude', 'codex'] as const)('project conversation with %s opens, talks and continues', async host => {
+  const { root, view, input, write, submit, select, open, chat, receipts, phase, items } = await center(host)
+  expect(root.querySelectorAll('.project-conversation')).toHaveLength(1)
+  expect(root.querySelector('.ai-chat__list')).toBeNull()
+  write('次の準備を相談したい')
+  expect(open).not.toHaveBeenCalled()
+  submit('最初に何を決めよう？')
+  expect(open).toHaveBeenCalledTimes(1)
+  const { id } = open.mock.calls[0][0]
+  expect(open.mock.calls[0][0]).toEqual({ host, project: alpha, id })
+  expect(id).toMatch(/^ai-run-/)
+  items.push({ kind: 'reply', id: 1, text: 'まず日程を決めましょう。' })
+  receipts[0]()
+  phase({ kind: 'idle' })
+  expect(input().value).toBe('')
+  expect(root.querySelector('[role=alert]')?.textContent).toBe('')
+  view.showProject(alpha, { tab: 'tasks' })
+  await flushAsync()
+  expect(root.querySelector('[data-tab="tasks"].is-active')).not.toBeNull()
+  await select()
+  expect(root.querySelector('[role=log]')?.textContent).toContain('まず日程を決めましょう。')
+  expect(open).toHaveBeenCalledTimes(1)
+  submit('来週の金曜日はどうかな？')
+  expect(open.mock.calls[1][0]).toEqual({ id, host, project: alpha, sessionId: 'session' })
+  expect(chat.sendCoordinator.mock.calls.map(([draft]) => draft.text)).toEqual(['最初に何を決めよう？', '来週の金曜日はどうかな？'])
+  await view.onClose()
+})
+
+describe('coordinator delivery and recovery', () => {
+  test.each(['signIn', 'interrupted', 'unavailable', 'throw'] as const)('holds the first request after %s', async reason => {
+    const { phase, chat, submit, open, view, mount } = await center('claude')
+    if (reason === 'signIn') phase({ kind: 'signIn', state: 'choosing', methods: [] })
+    if (reason === 'interrupted') phase({ kind: 'interrupted' })
+    if (reason === 'unavailable') open.mockReturnValueOnce(undefined)
+    if (reason === 'throw') open.mockImplementationOnce(() => { throw new Error('offline') })
+    submit('first draft')
+    phase({ kind: 'idle' })
+    await view.onClose()
+    const again = await mount()
+    expect(again.root.textContent).toContain('first draft')
+    expect(chat.sendCoordinator).not.toHaveBeenCalled()
+    expect(open).toHaveBeenCalledTimes(1)
+    await again.view.onClose()
+  })
+
+  test.each(['stop', 'close', 'disable', 'replace', 'crash'] as const)('%s keeps incomplete output, the unconfirmed row and draft', async action => {
+    const { view, chat, plugin, phase, mount, items, submit, write, click, receipts } = await center('codex')
+    submit('before receipt')
+    items.push({ id: 1, kind: 'reply', text: 'partial reply' })
+    phase({ kind: 'working' })
+    write('still composing')
+    if (action === 'stop') click('Stop')
+    if (action === 'disable') {
+      plugin.settings.aiTaskEnabled = false
+      view.onAiTaskSettingsChanged()
+      plugin.settings.aiTaskEnabled = true
+    }
+    if (action === 'replace' || action === 'crash') Object.assign(plugin, { aiTaskLifecycleGeneration: 2 })
+    if (action !== 'crash') await view.onClose()
+    phase({ kind: 'idle' })
+    receipts[0]()
+    const again = await mount()
+    expect(again.input().value).toBe('still composing')
+    expect(again.root.querySelector('[role=log]')?.textContent).toContain('partial reply')
+    expect(again.root.querySelector('.ai-chat__end .ai-chat__item')?.textContent).toContain('before receipt')
+    expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+    await again.view.onClose()
+    if (action === 'crash') await view.onClose()
+  })
+
+  test('discard A during opening does not send B when ready', async () => {
+    const { submit, click, phase, chat, root, view } = await center('claude')
+    jest.spyOn(confirmations, 'showConfirmModal').mockResolvedValue(true)
+    phase({ kind: 'opening' })
+    submit('A')
+    submit('B')
+    click('Discard')
+    await flushAsync()
+    phase({ kind: 'idle' })
+    expect(chat.sendCoordinator).not.toHaveBeenCalled()
+    expect(root.querySelectorAll('.ai-chat__end .ai-chat__item')).toHaveLength(1)
+    click('Send now')
+    expect(chat.sendCoordinator.mock.calls.map(([d]) => d.text)).toEqual(['B'])
+    await view.onClose()
+  })
+
+  test('the old window cannot send after takeover, even while waiting for the initial connection', async () => {
+    const { submit, write, mount, chat, phase, view } = await center('codex')
+    phase({ kind: 'opening' })
+    submit('A')
+    write('B')
+    const other = await mount()
+    expect(other.input().readOnly).toBe(true)
+    expect(other.input().value).toBe('B')
+    other.click('Take over here')
+    other.write('B edited')
+    phase({ kind: 'idle' })
+    submit('old')
+    expect(chat.sendCoordinator).not.toHaveBeenCalled()
+    other.click('Send now')
+    expect(chat.sendCoordinator.mock.calls.map(([d]) => d.text)).toEqual(['A'])
+    expect(other.input().value).toBe('B edited')
+    await view.onClose()
+    await other.view.onClose()
+  })
+
+  test('resending needs fresh duplicate consent and a late receipt cannot clear another attempt', async () => {
+    const { submit, phase, chat, receipts, click, root, view } = await center('claude')
+    submit('pending')
+    phase({ kind: 'idle' })
+    const confirm = jest.spyOn(confirmations, 'showConfirmModal').mockImplementation(async (_app, opts) => !opts.title.includes('duplicate'))
+    click('Resend')
+    await flushAsync()
+    expect(confirm.mock.calls.at(-1)?.[1].title).toContain('duplicate')
+    expect(chat.sendCoordinator).toHaveBeenCalledTimes(1)
+    confirm.mockResolvedValue(true)
+    click('Resend')
+    await flushAsync()
+    expect(chat.sendCoordinator).toHaveBeenCalledTimes(2)
+    receipts[0]()
+    expect(root.textContent).toContain('Delivery unconfirmed')
+    receipts[1]()
+    expect(root.textContent).not.toContain('Delivery unconfirmed')
+    await view.onClose()
+  })
+
+  test('failed save preserves the input on screen and blocks submission', async () => {
+    const { app, submit, input, root, open, view } = await center('claude')
+    app.saveLocalStorage.mockImplementationOnce(() => { throw new Error('full') })
+    submit('cannot lose this')
+    expect(input().value).toBe('cannot lose this')
+    expect(root.querySelector('[role=alert]')?.textContent).toContain('Not saved')
+    expect(open).not.toHaveBeenCalled()
+    await view.onClose()
+  })
+
+  test('same file follows a rename, a new file at the same path can only read', async () => {
+    const { app, write, mount, view, renameFileInVault, open } = await center('codex')
+    write('original')
+    await view.onClose()
+    const file = renameFileInVault(alpha, zeta)
+    const renamed = await mount()
+    expect(renamed.input().value).toBe('original')
+    expect(renamed.input().readOnly).toBe(false)
+    renamed.write('after rename')
+    await renamed.view.onClose()
+    await app.fileManager.trashFile(file)
+    const replacement = await app.vault.create(zeta, '')
+    replacement.stat.ctime = file.stat.ctime
+    const other = await mount()
+    expect(other.input().value).toBe('after rename')
+    expect(other.input().readOnly).toBe(true)
+    other.click('Send')
+    expect(open).not.toHaveBeenCalled()
+    await other.view.onClose()
+  })
+
+  test.each(['role', 'host', 'id', 'two'] as const)('conflicting %s prevents sending the saved draft', async conflict => {
+    const { submit, write, receipts, phase, mount, threads, view, open } = await center('claude')
+    submit('first')
+    receipts[0]()
+    phase({ kind: 'idle' })
+    write('preserved')
+    await view.onClose()
+    if (conflict === 'role') threads[0].role = 'asked'
+    if (conflict === 'host') threads[0].host = 'codex'
+    if (conflict === 'id') threads[0].id = 'different'
+    if (conflict === 'two') threads.push({ ...threads[0], sessionId: 'another' })
+    const again = await mount()
+    expect(again.input().value).toBe('preserved')
+    expect(again.input().readOnly).toBe(true)
+    again.click('Send')
+    expect(open).toHaveBeenCalledTimes(1)
+    await again.view.onClose()
+  })
+})
+
+async function attachImage(root: HTMLElement, name: string, row?: number) {
+  const field = row === undefined ? '.ai-chat__toolbar' : '.ai-chat__end .ai-chat__item'
+  const picker = root.querySelectorAll(field)[row ?? 0].querySelector<HTMLInputElement>('input[type=file]')!
+  Object.defineProperty(picker, 'files', { value: [new File([name], name, { type: 'image/png' })], configurable: true })
+  const done = new Promise<void>(resolve => {
+    const observer = new MutationObserver(() => {
+      if (root.textContent?.includes(name)) { observer.disconnect(); resolve() }
+    })
+    observer.observe(root, { subtree: true, childList: true })
+  })
+  picker.dispatchEvent(new Event('change'))
+  await done
+}
+
+test('an edited image marker survives reload, only the row with its own new image can send', async () => {
+  const { view, root, write, mount, app, open, chat } = await center('claude')
+  write('first')
+  await attachImage(root, 'private.png')
+  write('first edited')
+  expect(JSON.stringify(app.saveLocalStorage.mock.calls)).not.toContain('private.png')
+  expect(JSON.stringify(app.saveLocalStorage.mock.calls)).not.toContain(btoa('private.png'))
+  await view.onClose()
+  const again = await mount()
+  expect(again.input().value).toBe('first edited')
+  expect(again.root.textContent).toContain('Attach the image again')
+  again.submit('edited again')
+  expect(open).not.toHaveBeenCalled()
+  again.write('second')
+  await attachImage(again.root, 'second.png')
+  again.click('Send')
+  await again.view.onClose()
+  const both = await mount()
+  await attachImage(both.root, 'only-second.png', 1)
+  both.click('Send now', 0)
+  expect(open).not.toHaveBeenCalled()
+  both.click('Send now', 1)
+  expect(chat.sendCoordinator.mock.calls.map(([draft]) => draft)).toEqual([{
+    text: 'second', attachments: [{ kind: 'image', name: 'only-second.png', mimeType: 'image/png', data: btoa('only-second.png') }],
+  }])
+  await both.view.onClose()
+})
+
+test.each([false, true])('checks the selected note again when the connection is ready, replaced=%s', async replaced => {
+  const { view, root, input, write, click, phase, app, chat } = await center('codex')
+  const file = await app.vault.create('Brief.md', 'example')
+  Object.assign(app.workspace, { getActiveFile: () => file, getLastOpenFiles: () => [] })
+  Object.assign(app.vault, { getRoot: () => file.parent })
+  const scroll = HTMLElement.prototype.scrollIntoView
+  HTMLElement.prototype.scrollIntoView = jest.fn()
+  try {
+    write('read @Brief')
+    root.querySelector<HTMLElement>('.ai-chat__slash-row')!.dispatchEvent(new MouseEvent('mousedown'))
+    expect(input().value).toContain('Brief')
+    phase({ kind: 'opening' })
+    click('Send')
+    if (replaced) await app.vault.create('Brief.md', 'replacement')
+    phase({ kind: 'idle' })
+    if (replaced) {
+      expect(chat.sendCoordinator).not.toHaveBeenCalled()
+      expect(root.textContent).toContain('Attachments cannot be verified')
+    } else expect(chat.sendCoordinator.mock.calls[0][0].attachments).toEqual([{ kind: 'note', path: 'Brief.md', name: 'Brief' }])
+  } finally {
+    HTMLElement.prototype.scrollIntoView = scroll
+    await view.onClose()
+  }
+})
+
+test('a session that disappeared after a confirmed turn cannot become a new chat', async () => {
+  const { submit, receipts, phase, manager, threads, view, mount, open } = await center('claude')
+  submit('confirmed')
+  receipts[0]()
+  phase({ kind: 'idle' })
+  await view.onClose()
+  threads.pop()
+  manager.getConversation = () => undefined
+  const again = await mount()
+  again.submit('must stay here')
+  expect(open).toHaveBeenCalledTimes(1)
+  await again.view.onClose()
+})
+
+test('the last reply is read directly from the session file after restarting, without an AI launch', async () => {
+  const { submit, receipts, phase, manager, view, mount, open } = await center('claude')
+  submit('before restart')
+  receipts[0]()
+  phase({ kind: 'idle' })
+  await view.onClose()
+  Object.assign(manager, {
+    getConversation: () => undefined,
+    getSessionHistory: () => ({ history: { refresh: jest.fn(), page: () => ({ items: [{ host: 'claude', id: 'session' }] }) } }),
+    readPastChat: () => ({ items: [{ kind: 'reply', id: 1, text: 'from history' }] }),
+  })
+  const again = await mount()
+  expect(again.root.querySelector('[role=log]')?.textContent).toBe('from history')
+  expect(open).toHaveBeenCalledTimes(1)
+  await again.view.onClose()
 })
