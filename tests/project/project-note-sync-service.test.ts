@@ -584,6 +584,8 @@ describe('ProjectNoteSyncService', () => {
       } as unknown as Partial<TaskInstance>)
       const instances = [linkedInst, unlinkedInst]
       const pendingSyncs: Array<Promise<unknown>> = []
+      let lastNotification!: () => void
+      const notified = new Promise<void>(resolve => { lastNotification = resolve })
 
       const root = document.createElement('div')
       document.body.appendChild(root)
@@ -618,6 +620,7 @@ describe('ProjectNoteSyncService', () => {
         isDayCommentsEnabled: () => false,
         isRowCommentsEnabled: () => false,
         onRunningCommentChanged: (change) => {
+          if (change.comment.instanceId === unlinkedInst.instanceId) lastNotification()
           const target = instances.find((i) => i.instanceId === change.comment.instanceId)
           if (!target) return
           const path = service.getProjectNotePath(target)
@@ -667,9 +670,8 @@ describe('ProjectNoteSyncService', () => {
         getComposer().value = 'プロジェクトなしメモ'
         getComposer().dispatchEvent(new Event('input'))
         getComposer().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))
-        await Promise.resolve()
-        await Promise.resolve()
-
+        await notified
+        expect(pendingSyncs).toHaveLength(4)
         await Promise.all(pendingSyncs)
         const modifiesBeforeCompletion = vault.process.mock.calls.length
 
