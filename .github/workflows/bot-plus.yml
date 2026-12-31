@@ -6,8 +6,8 @@ on:
 permissions:
   contents: read
 env:
-  PRODUCT: a04edfc01ccc69ebb57df01ed93d572a6bb02914
-  BASE: 885760ca549622fcdb2ac0d5d93012bada66daca
+  PRODUCT: c2e296be772e5ef45cce056e124360f73dd03fc4
+  BASE: af9847b36f3d873338f0fadc34cd9009faada35a
 jobs:
   desktop:
     runs-on: ubuntu-24.04
