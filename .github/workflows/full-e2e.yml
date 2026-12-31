@@ -1,0 +1,76 @@
+name: Full desktop suite on Linux Obsidian
+# Runs every spec of tests/e2e once against the commit named below. Lives on verify/320-full only.
+on:
+  push:
+    branches: [verify/320-full]
+permissions:
+  contents: read
+concurrency:
+  group: verify-320-full
+  cancel-in-progress: false
+env:
+  # The commit under test. Only this workflow may differ from it.
+  PRODUCT_SHA: af9847b36f3d873338f0fadc34cd9009faada35a
+jobs:
+  full:
+    name: full-${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    env:
+      PART: ${{ matrix.part }}
+      TZ: Asia/Tokyo
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libnspr4 libasound2t64
+      - name: Run this part of the suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$PRODUCT_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git diff --exit-code --stat "$PRODUCT_SHA" HEAD -- . ':(exclude).github/workflows/full-e2e.yml'
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          npm run build
+          export TASKCHUTE_E2E_SKIP_BUILD=1
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          mkdir -p proof
+          npm run test:e2e -- --list > proof/all.txt
+          npm run test:e2e -- --list --shard="$PART/6" > proof/list.txt
+          tail -n 1 proof/all.txt
+          tail -n 1 proof/list.txt
+          grep -Eq '^Total: [1-9][0-9]* tests? in ' proof/list.txt
+          export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/results.json"
+          code=0
+          xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e -- --shard="$PART/6" --workers=1 --retries=0 --max-failures=0 --reporter=list,json 2>&1 | tee proof/run.txt || code=$?
+          if [ "$code" != 0 ]; then
+            mkdir -p proof/failed
+            cp -R e2e-results/output proof/failed/ || true
+            find proof/failed -type d \( -name run -o -name home \) -prune -exec rm -rf {} +
+          fi
+          exit "$code"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: full-${{ matrix.part }}
+          path: proof/
+          retention-days: 14
+          if-no-files-found: error
