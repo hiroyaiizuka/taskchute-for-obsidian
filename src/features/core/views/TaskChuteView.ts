@@ -1,4 +1,4 @@
-import { unverifiedRun, belongs, followLateIds, keepPathSlot, lateKey, ambiguousSlot, moveAssignedSlots, moveSlotOwner, protectedPath, rememberKeys, rememberSlot, separateSlot, takenSince, trackRename, usedAgain } from '@/services/observedRename'
+import { unverifiedRun, belongs, keepPathSlot, lateKey, ambiguousSlot, moveAssignedSlots, moveSlotOwner, protectedPath, rememberKeys, separateSlot, takenSince, trackRename, usedAgain } from '@/services/observedRename'
 import { viewIconId } from '@/ui/viewIcons'
 import { EventRef, ItemView, Notice, Platform, TAbstractFile, TFile, WorkspaceLeaf } from 'obsidian'
 import {
@@ -88,11 +88,11 @@ import { showDisambiguateStopTimeDateModal } from "@/ui/modals/DisambiguateStopT
 import TaskViewLayout from "@/ui/layout/TaskViewLayout"
 import { ReminderSettingsModal } from "@/features/reminder/modals/ReminderSettingsModal"
 import { isDeleted as isDeletedEntry, isLegacyDeletionEntry, getEffectiveDeletedAt } from "@/services/dayState/conflictResolver"
-import { peekTaskFolder } from "@/services/folderNames"
+import { peekLogFolder, peekTaskFolder } from "@/services/folderNames"
 import type { PathService } from "@/services/PathService"
 import { SectionConfigService } from "@/services/SectionConfigService"
 import { normalizeReminderTime } from "@/features/reminder/services/ReminderFrontmatterService"
-import { RecipeService, createRecipeProgressKeyForInstance } from "@/features/recipe/services/RecipeService"
+import { RecipeService } from "@/features/recipe/services/RecipeService"
 import { TaskRecipeAssignmentService } from "@/features/recipe/services/TaskRecipeAssignmentService"
 import { RecipeRunPopover } from "@/features/recipe/ui/RecipeRunPopover"
 import { RecipeSelectModal } from "@/features/recipe/modals/RecipeSelectModal"
@@ -277,6 +277,7 @@ export class TaskChuteView
   public readonly recipeService: RecipeService
   private readonly recipeRunPopover: RecipeRunPopover
   private recipeNote?: TFile | null
+  private recipeLogFolder?: string
   public sectionConfig: SectionConfigService
 
   // Date Navigation
@@ -437,10 +438,26 @@ export class TaskChuteView
     this.recipeRunPopover = new RecipeRunPopover({
       service: this.recipeService,
       getDateKey: () => this.getCurrentDateString(),
+      progressTarget: (inst, date, recipe) => {
+        const logFolder = peekLogFolder(this.plugin.pathManager)
+        if (!this.recipeLogFolder || !logFolder || this.dayStateManager.isFolderHeld() ||
+          this.recipeLogFolder !== logFolder) {
+          return { key: '', hold: 'folder' }
+        }
+        // A reload can leave the open popover holding the pre-rename instance.
+        const { file, path, taskId, recipePath } = inst.task
+        const renamed = file && file.path !== path && taskId && !inst.isDuplicate && date === this.getCurrentDateString()
+          ? this.taskInstances.find(row =>
+            row.instanceId === inst.instanceId && row.state === 'running' && !row.isDuplicate && !isDetachedTimer(row) &&
+            row.task.file === file && row.task.taskId === taskId && row.task.recipePath === recipePath)
+          : undefined
+        return this.recipeService.progressTarget(renamed ?? inst, date, recipe, this.dayStateManager.getRecipeProgress(date))
+      },
       getProgress: (key, dateKey) => this.recipeProgressOf(this.recipeNote, key, dateKey),
       setProgress: (key, progress, dateKey) => {
-        if (this.recipeNote) rememberSlot(this.app, key, this.recipeNote)
-        this.dayStateManager.setRecipeProgress(lateKey(this.app, key, this.recipeNote), progress, dateKey)
+        const file = this.recipeNote
+        this.recipeService.progressWriter.set(this.dayStateManager, dateKey, file, key, progress,
+          () => this.recipeRunPopover.unconfirmed(file, dateKey, progress.recipePath))
       },
       openRecipeEditor: (path) => {
         if (!this.isRecipeFeatureEnabled()) return
@@ -2614,11 +2631,7 @@ export class TaskChuteView
 
     // Not before: a save within the barrier only looks done.
     const day = this.getCurrentDateString()
-    void followLateIds(this.app, this.getCurrentDayState(), async (move) => {
-      // What another device saved meanwhile is taken in first, and the list is read again after that.
-      if (await this.plugin.dayStateService.isCurrent?.(day.slice(0, 7)) === false) throw new Error('The day was changed elsewhere')
-      await this.dayStateManager.mutateSnapshot(day, move)
-    })
+    void this.recipeService.progressWriter.follow(this.dayStateManager, day)
 
     // Process any external changes that arrived during the barrier
     await this.processBarrierPendingExternalChanges()
@@ -4678,12 +4691,18 @@ export class TaskChuteView
   private showRecipeRunPopover(inst: TaskInstance, anchor: HTMLElement): void {
     if (!this.isRecipeFeatureEnabled()) return
     this.recipeNote = inst.task.file
+    const logFolder = peekLogFolder(this.plugin.pathManager)
+    this.recipeLogFolder = !logFolder || this.dayStateManager.isFolderHeld() ? undefined : logFolder
     void this.recipeRunPopover.show(inst, anchor)
   }
 
   private recipeProgressOf(file: TFile | null | undefined, key: string, dateKey: string) {
     const kept = this.dayStateManager.getRecipeProgress(dateKey)
-    return kept[lateKey(this.app, key, file)] ?? kept[key]
+    const pending = file && this.recipeService.progressWriter.pending(dateKey, file, key)
+    const saved = pending ?? kept[lateKey(this.app, key, file)] ?? kept[key]
+    if (saved || !file) return saved
+    const pathKey = `task:${file.path}${key.slice(key.indexOf('::'))}`
+    return lateKey(this.app, pathKey, file) === key ? kept[pathKey] : undefined
   }
 
   private async getRecipeProgressSummary(inst: TaskInstance): Promise<{ total: number; checked: number } | null> {
@@ -4691,8 +4710,9 @@ export class TaskChuteView
     const recipePath = inst.task.recipePath
     if (!recipePath) return null
     const recipe = await this.recipeService.loadRecipe(recipePath)
-    const key = createRecipeProgressKeyForInstance(inst, recipe.path)
-    const progress = this.recipeProgressOf(inst.task.file, key, this.getCurrentDateString())
+    const date = this.getCurrentDateString()
+    const target = this.recipeService.progressTarget(inst, date, recipe.path, this.dayStateManager.getRecipeProgress(date))
+    const progress = target.hold ? undefined : this.recipeProgressOf(inst.task.file, target.key, date)
     const validStepIds = new Set(recipe.steps.map((step) => step.id))
     const checked = (progress?.checkedStepIds ?? []).filter((stepId) => validStepIds.has(stepId)).length
     return {
