@@ -13796,6 +13796,16 @@ button.ai-product:hover {
   flex: none;
 }
 
+.ai-chat__queue:has(> .ai-chat__queued.has-warning) {
+  max-height: 40vh;
+  overflow-y: auto;
+}
+
+.ai-chat__queue:has(> .ai-chat__queued.has-warning) > * {
+  flex: none;
+}
+
+.ai-chat__queue > .ai-chat__queued.has-warning,
 .ai-chat__bottom > .ai-chat__queued {
   flex-wrap: wrap;
   height: auto;
@@ -13803,6 +13813,7 @@ button.ai-product:hover {
   padding-block: var(--size-2-2);
 }
 
+.ai-chat__queue > .ai-chat__queued.has-warning > .ai-chat__queued-text,
 .ai-chat__bottom > .ai-chat__queued > .ai-chat__queued-text {
   flex-basis: 100%;
   max-height: 30vh;

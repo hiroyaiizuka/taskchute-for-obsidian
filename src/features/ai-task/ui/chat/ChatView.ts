@@ -3633,7 +3633,10 @@ export class ChatView extends ItemView {
         const unknown = saved.evidence === 'unknown'
         row.createSpan({ cls: 'ai-chat__queued-label', text: unknown ? t('aiChat.unsent.unconfirmed', 'Delivery unconfirmed') : t('aiChat.held', 'Not sent') })
         row.createSpan({ cls: 'ai-chat__queued-text', text: draft.text || draft.attachments.map(n => n.name).join(', ') })
-        if (unknown) row.createDiv({ text: deliveryWarning() })
+        if (unknown) {
+          row.addClass('has-warning')
+          row.createDiv({ text: deliveryWarning() })
+        }
         if (!saved.hasImage) textButton(row, unknown ? t('aiChat.unsent.resend', 'Resend') : t('aiChat.sendNow', 'Send now'),
           () => void this.resumeBot(conversation, preview, saved), 'ai-chat__queued-send').disabled = openingCopy
         continue
@@ -3641,6 +3644,7 @@ export class ChatView extends ItemView {
       const moved = delivery && conversation.transferredFrom(delivery)
       const reserved = moved && delivery && unverifiedTransfers.get(moved)?.has(delivery.message)
       if (draft.deliveryWarning || reserved) {
+        row.addClass('has-warning')
         row.createSpan({ cls: 'ai-chat__queued-label', text: t('aiChat.unsent.unconfirmed', 'Delivery unconfirmed') })
         row.createSpan({ cls: 'ai-chat__queued-text', text: draft.text })
         row.createDiv({ text: reserved ? t('aiChat.unsent.lastUnknown', 'The last attempt could not be verified. Resend is unavailable.') : draft.deliveryWarning })

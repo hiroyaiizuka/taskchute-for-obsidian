@@ -2327,3 +2327,13 @@ test('281 a submission in the right Bot before agent startup survives a renderer
   await findRow('before ready')
   expect(heard()).toEqual([])
 })
+
+test('281 both forms of an unconfirmed row allow the caption to wrap', async () => {
+  await queue()
+  await stopTaskRow()
+  expect(row('first')!.hasClass('has-warning')).toBe(true)
+  await sendOne('waiting B')
+  await reply()
+  expect(row('first')!.hasClass('has-warning')).toBe(true)
+  expect(row('waiting A')!.hasClass('has-warning')).toBe(false)
+})
