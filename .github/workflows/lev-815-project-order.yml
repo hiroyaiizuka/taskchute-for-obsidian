@@ -1,78 +1,371 @@
-name: LEV-815 combined project and chat list check
+name: LEV-815 Project order Linux Obsidian E2E
 on:
   push:
     branches: [verify/lev-815-project-order]
 permissions:
   contents: read
+
 jobs:
-  obsidian:
+  before:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 2e41f3887b4f2072d9d01c61d513500c355c4522
-          fetch-depth: 0
+          ref: c07cf2f67eb6898f85c85b2d27870525ed412532
           persist-credentials: false
-      - name: Check both revisions and assemble only on this runner
-        run: |
-          head=2e41f3887b4f2072d9d01c61d513500c355c4522
-          release=57664809c466b38cc222f052d57f26c9586d4d61
-          test "$(git rev-parse HEAD)" = "$head"
-          test "$(git rev-parse "$release^{commit}")" = "$release"
-          test "$(git merge-base "$release" "$head")" = "5b4cbebff9ef32ae7df50e613bd31f65f943b010"
-          tree=$(git merge-tree --write-tree "$release" "$head")
-          echo "release=$release head=$head tree=$tree"
-          git restore --source="$tree" --staged --worktree -- .
-          test "$(git write-tree)" = "$tree"
-          git diff --stat --cached "$release"
-          test "$(git rev-parse "$release^1")" = "5923dbe0ea9adee265919909488dea045ddb1951"
-          test "$(git rev-parse "$release^2")" = "009bd35c475761187e304c53392a042efd31a745"
-          for file in src/i18n/locales/ja.ts src/i18n/locales/en.ts styles.css; do
-            git diff -U0 "5b4cbebff9ef32ae7df50e613bd31f65f943b010" "$head" -- "$file" | grep '^+[^+]' > "$RUNNER_TEMP/order-expected"
-            git diff -U0 "$release" "$tree" -- "$file" | grep '^+[^+]' > "$RUNNER_TEMP/order-actual"
-            diff -u "$RUNNER_TEMP/order-expected" "$RUNNER_TEMP/order-actual"
-            git diff -U0 "$release^1" "$release" -- "$file" | grep '^+[^+]' > "$RUNNER_TEMP/card-expected"
-            git diff -U0 "$head" "$tree" -- "$file" | grep '^+[^+]' > "$RUNNER_TEMP/card-actual"
-            grep -Fxvf "$RUNNER_TEMP/card-actual" "$RUNNER_TEMP/card-expected" > "$RUNNER_TEMP/missing" || test "$?" = 1
-            test ! -s "$RUNNER_TEMP/missing"
-            echo "$file: both sets of additions preserved"
-          done
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
-      - run: npm ci --no-audit --no-fund
-      - run: npm run build
-      - name: Check the command center labels and CSS
-        run: |
-          node_modules/.bin/esbuild src/i18n/locales/en.ts src/i18n/locales/ja.ts --bundle --platform=node --outdir="$RUNNER_TEMP/locales"
-          node <<'NODE'
-          const assert = require('node:assert/strict')
-          for (const language of ['ja', 'en']) {
-            const labels = require(process.env.RUNNER_TEMP + '/locales/' + language + '.js')[language]
-            for (const key of ['reorder', 'orderSaveFailed']) assert.ok(labels.projectScreen[key].trim())
-            for (const key of ['back', 'botReply', 'done', 'history', 'needsYou', 'placeholder', 'send', 'you']) assert.ok(labels.bot.item[key].trim())
-            console.log(language, labels.projectScreen.reorder, labels.bot.item.send, 'all ten keys OK')
-          }
-          NODE
-          spec=tests/guardrails/obsidian-review-patterns.test.ts
-          test -s "$spec"
-          grep -F "test('styles " "$spec"
-          env -u ZDOTDIR -u HISTFILE HOME="$(mktemp -d)" nice -n 15 sh -c 'node -e "const os=require(\"os\"); if(os.homedir()===os.userInfo().homedir) process.exit(1)" && npm run test:unit -- --runInBand --runTestsByPath "$1" -t "styles (avoid|do not repeat|keep)"' jest "$spec"
       - run: |
-          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 update -qq
+          test "$(git rev-parse HEAD)" = "c07cf2f67eb6898f85c85b2d27870525ed412532"
+          npm ci --no-audit --no-fund
+          npm run build
+      - run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 update -qq
           sudo apt-get -o Acquire::Retries=2 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
-      - name: Run the same assertions without capturing media again
+      - name: Capture base release/3.2.0 screenshot on real Linux Obsidian
         env:
           TASKCHUTE_E2E_SKIP_BUILD: "1"
         run: |
-          specs=(specs/projects/order-projects.spec.ts specs/bots/reply-on-item-card.spec.ts)
+          mkdir -p tests/e2e/specs/projects
+          cat <<'SPEC' > tests/e2e/specs/projects/lev815-before.spec.ts
+          import type { Page } from "@playwright/test"
+          import { expect, test } from "../../fixtures"
+          import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, taskRow, todayKey } from "../../helpers/aiTask"
+          import { botView } from "../../helpers/bots"
+          import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
+          import { createNotes } from "../../helpers/vault"
+
+          test.use({ isolatedHome: true })
+
+          const names = ["Workshop", "Course site", "Newsletter", "Podcast"]
+          const pathOf = (name: string) => `Projects/${name}.md`
+          const rows = (page: Page) => botView(page).locator(".bot-view__row[data-project]")
+          const order = (page: Page) => rows(page).evaluateAll((els) => els.map((el) => el.getAttribute("data-project")))
+          const openNote = "---\nstatus: todo\n---\n"
+          const doneNote = "---\nstatus: done\n---\n"
+
+          test("base release/3.2.0 sorts right chat headings by recency instead of command center order", async ({ obsidian, home }, info) => {
+            const { page } = obsidian
+            await page.setViewportSize({ width: 1360, height: 820 })
+            const agent = writeFakeAgent(home!, { turns: [[reply("Ready.")]] })
+            await enableAiTasks(page, agent.cli)
+            await page.evaluate(async ([id, pin, cli]) => {
+              const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown>; saveSettings(): Promise<void> }
+              Object.assign(plugin.settings, {
+                projectsFolder: "Projects",
+                projectTitlePrefix: "",
+                pinnedProjects: [pin],
+                aiTaskEnabled: true,
+                aiTaskClaudePath: cli,
+              })
+              await plugin.saveSettings()
+            }, [PLUGIN_ID, pathOf("Workshop"), agent.cli] as const)
+
+            const day = await todayKey(page)
+            const talked = ["Archive", "Course site", "Podcast"]
+            const tasks = talked.map<[string, string]>((name) => [
+              `${TASK_FOLDER}/Plan ${name}.md`,
+              `---\ntags: [task]\nai_task: true\nproject: "[[${name}]]"\ntarget_date: "${day}"\n---\n## Prompt\n\nOutline ${name}.\n`,
+            ])
+            await createNotes(page, {
+              ...Object.fromEntries(names.map<[string, string]>((name) => [pathOf(name), openNote])),
+              [pathOf("Archive")]: doneNote,
+              ...Object.fromEntries(tasks),
+            })
+
+            await page.reload()
+            await page.waitForFunction((id) => window.app.workspace.layoutReady && !!window.app.plugins.plugins[id], PLUGIN_ID)
+            await enableAiTasks(page, agent.cli)
+            await openTaskChute(page)
+
+            const pane = page.locator(".mod-right-split .ai-chat")
+            for (const [task] of tasks) {
+              await taskRow(page, task).locator(".play-stop-button").click()
+              await expect(pane.locator(".ai-chat__reply:visible")).toHaveText("Ready.", { timeout: 20_000 })
+              await pane.locator(".ai-chat__back:visible").click()
+            }
+
+            await page.locator('.taskchute-view-root [data-screen="bots"]').click()
+            await expect.poll(() => order(page)).toEqual(names.map(pathOf))
+            await pane.locator(".ai-chat__list-tabs button", { hasText: "All" }).click()
+            const groups = pane.locator(".ai-chat__group-name:visible")
+            await expect(groups).toHaveText(["📁 Podcast", "📁 Course site", "📁 Archive"])
+            await page.screenshot({ path: info.outputPath("before.png") })
+          })
+          SPEC
+          npx tsc -p tests/e2e/tsconfig.json --noEmit
+          npm run test:e2e -- specs/projects/lev815-before.spec.ts --reporter=list --list | tee "$RUNNER_TEMP/before-list"
+          grep -E 'Total: 1 test in 1 file' "$RUNNER_TEMP/before-list"
+          xvfb-run -a -s '-screen 0 1600x1000x24' npm run test:e2e -- specs/projects/lev815-before.spec.ts --reporter=list
+      - if: always()
+        run: |
+          mkdir -p shots-before
+          if [[ -d e2e-results/output ]]; then
+            find e2e-results/output -maxdepth 3 -type f \( -name 'before.png' -o -name 'error-context.md' -o -name '*.png' \) -exec cp {} shots-before/ \;
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: before
+          path: shots-before/
+          retention-days: 5
+
+  after:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ea26982e550b551aa665a4f6a5eb8735e53816d4
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact PR head SHA, merge-base, and 7-file contract boundary
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "ea26982e550b551aa665a4f6a5eb8735e53816d4"
+          test "$(git merge-base c07cf2f67eb6898f85c85b2d27870525ed412532 HEAD)" = "c07cf2f67eb6898f85c85b2d27870525ed412532"
+          git diff --name-only c07cf2f67eb6898f85c85b2d27870525ed412532...HEAD > "$RUNNER_TEMP/changed"
+          cat <<'EXPECTED' > "$RUNNER_TEMP/expected"
+          src/features/ai-task/ui/chat/ChatList.ts
+          src/features/bot/ui/BotView.ts
+          src/features/project/openProjects.ts
+          src/features/project/projectMenuActions.ts
+          src/features/project/projectOrder.ts
+          tests/project-screen/project-order.test.ts
+          tests/project-screen/project-tabs-and-menu.test.ts
+          EXPECTED
+          sed -i 's/^          //' "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/changed"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+      - run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=2 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64 imagemagick
+      - name: Run untouched existing E2E specs on real Linux Obsidian
+        env:
+          TASKCHUTE_E2E_SKIP_BUILD: "1"
+        run: |
+          set -euo pipefail
+          test -z "$(git status --porcelain)"
+          specs=(
+            specs/app/load-plugin.spec.ts
+            specs/ai-pane/list-chats-by-project.spec.ts
+            specs/bots/look-after-bots.spec.ts
+          )
           for spec in "${specs[@]}"; do
             test -s "tests/e2e/$spec"
-            sed -i -e '/^  await page\.screenshot(/d' -e 's/^  const frame = .*page\.screenshot(.*$/  const frame = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)))/' "tests/e2e/$spec"
-            git diff -- "tests/e2e/$spec"
             npm run test:e2e -- "$spec" --reporter=list --list | tee "$RUNNER_TEMP/tests-list"
             grep -E 'Total: [1-9][0-9]* tests? in 1 file' "$RUNNER_TEMP/tests-list"
           done
           xvfb-run -a -s '-screen 0 1600x1000x24' npm run test:e2e -- "${specs[@]}" --reporter=list
+      - name: Run real Linux Obsidian project-order E2E and capture screenshots and GIF
+        env:
+          TASKCHUTE_E2E_SKIP_BUILD: "1"
+        run: |
+          set -euo pipefail
+          mkdir -p tests/e2e/specs/projects
+          cat <<'SPEC' > tests/e2e/specs/projects/lev815-after.spec.ts
+          import fs from "node:fs"
+          import path from "node:path"
+          import type { Page } from "@playwright/test"
+          import { expect, test } from "../../fixtures"
+          import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, taskRow, todayKey } from "../../helpers/aiTask"
+          import { botView } from "../../helpers/bots"
+          import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
+          import { createNotes } from "../../helpers/vault"
+
+          test.use({ isolatedHome: true })
+
+          const ORDER_KEY = "taskchute-plus.project-order.v1"
+          const names = ["Workshop", "Course site", "Newsletter", "Podcast"]
+          const pathOf = (name: string) => `Projects/${name}.md`
+          const rows = (page: Page) => botView(page).locator(".bot-view__row[data-project]")
+          const rowBtn = (page: Page, name: string) =>
+            botView(page).locator(`.bot-view__row[data-project="${pathOf(name)}"] .bot-view__open`)
+          const order = (page: Page) => rows(page).evaluateAll((els) => els.map((el) => el.getAttribute("data-project")))
+          const openNote = "---\nstatus: todo\n---\nProject body\n"
+          const doneNote = "---\nstatus: done\n---\nCompleted body\n"
+
+          function readDiskSettings(vaultDir: string): Record<string, unknown> {
+            return JSON.parse(
+              fs.readFileSync(path.join(vaultDir, ".obsidian", "plugins", PLUGIN_ID, "data.json"), "utf8"),
+            ) as Record<string, unknown>
+          }
+
+          function writeDiskReminder(vaultDir: string, minutes: number): void {
+            const p = path.join(vaultDir, ".obsidian", "plugins", PLUGIN_ID, "data.json")
+            const current = JSON.parse(fs.readFileSync(p, "utf8")) as Record<string, unknown>
+            current.defaultReminderMinutes = minutes
+            fs.writeFileSync(p, JSON.stringify(current, null, 2))
+          }
+
+          function readLocalOrder(page: Page): Promise<unknown> {
+            return page.evaluate(
+              (k) => (window.app as unknown as { loadLocalStorage(key: string): unknown }).loadLocalStorage(k),
+              ORDER_KEY,
+            )
+          }
+
+          test("command center and AI chat list share device-local order across drag, Alt+Arrow, rename, create, and reload without overwriting data.json or notes", async ({ obsidian, home }, info) => {
+            const { page, vaultDir } = obsidian
+            await page.setViewportSize({ width: 1360, height: 820 })
+            const agent = writeFakeAgent(home!, { turns: [[reply("Ready.")]] })
+            await enableAiTasks(page, agent.cli)
+            await page.evaluate(async ([id, pin, cli]) => {
+              const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown>; saveSettings(): Promise<void> }
+              Object.assign(plugin.settings, {
+                projectsFolder: "Projects",
+                projectTitlePrefix: "",
+                pinnedProjects: [pin],
+                aiTaskEnabled: true,
+                aiTaskClaudePath: cli,
+                defaultReminderMinutes: 5,
+              })
+              await plugin.saveSettings()
+            }, [PLUGIN_ID, pathOf("Workshop"), agent.cli] as const)
+
+            const day = await todayKey(page)
+            const talked = ["Archive", "Course site", "Podcast"]
+            const tasks = talked.map<[string, string]>((name) => [
+              `${TASK_FOLDER}/Plan ${name}.md`,
+              `---\ntags: [task]\nai_task: true\nproject: "[[${name}]]"\ntarget_date: "${day}"\n---\n## Prompt\n\nOutline ${name}.\n`,
+            ])
+            await createNotes(page, {
+              ...Object.fromEntries(names.map<[string, string]>((name) => [pathOf(name), openNote])),
+              [pathOf("Archive")]: doneNote,
+              ...Object.fromEntries(tasks),
+            })
+
+            // Clear post-boot create order and test real cold startup enumeration with existing open + done notes.
+            await page.evaluate(
+              (k) => (window.app as unknown as { saveLocalStorage(key: string, value: unknown): void }).saveLocalStorage(k, null),
+              ORDER_KEY,
+            )
+            await page.reload()
+            await page.waitForFunction((id) => window.app.workspace.layoutReady && !!window.app.plugins.plugins[id], PLUGIN_ID)
+            await enableAiTasks(page, agent.cli)
+            writeDiskReminder(vaultDir, 20)
+
+            await openTaskChute(page)
+            const pane = page.locator(".mod-right-split .ai-chat")
+            for (const [task] of tasks) {
+              await taskRow(page, task).locator(".play-stop-button").click()
+              await expect(pane.locator(".ai-chat__reply:visible")).toHaveText("Ready.", { timeout: 20_000 })
+              await pane.locator(".ai-chat__back:visible").click()
+            }
+
+            await page.locator('.taskchute-view-root [data-screen="bots"]').click()
+            await expect.poll(() => order(page)).toEqual(names.map(pathOf))
+            expect(await readLocalOrder(page)).toBeNull()
+
+            await pane.locator(".ai-chat__list-tabs button", { hasText: "All" }).click()
+            const groups = pane.locator(".ai-chat__group-name:visible")
+            await expect(groups).toHaveText(["📁 Course site", "📁 Podcast", "📁 Archive"])
+            await page.screenshot({ path: info.outputPath("move-0.png") })
+
+            // Drag Podcast onto Course site in Command center: updates both lists and saves only to localStorage.
+            await rowBtn(page, "Podcast").hover()
+            await page.screenshot({ path: info.outputPath("move-1.png") })
+            await rowBtn(page, "Podcast").dragTo(rowBtn(page, "Course site"))
+            const dragged = ["Workshop", "Podcast", "Course site", "Newsletter"].map(pathOf)
+            await expect.poll(() => order(page)).toEqual(dragged)
+            await expect(groups).toHaveText(["📁 Podcast", "📁 Course site", "📁 Archive"])
+            await page.screenshot({ path: info.outputPath("after.png") })
+            await page.screenshot({ path: info.outputPath("move-2.png") })
+
+            // Alt+ArrowUp and Alt+ArrowDown from right AI chat list heading also update both lists and keep focus.
+            const rightCourseHead = pane.locator(`[data-note="${pathOf("Course site")}"] .ai-chat__group-head`)
+            await rightCourseHead.focus()
+            await page.keyboard.press("Alt+ArrowUp")
+            await expect.poll(() => order(page)).toEqual(names.map(pathOf))
+            await expect(groups).toHaveText(["📁 Course site", "📁 Podcast", "📁 Archive"])
+            await expect(rightCourseHead).toBeFocused()
+            await page.screenshot({ path: info.outputPath("move-3.png") })
+
+            await page.keyboard.press("Alt+ArrowDown")
+            await expect.poll(() => order(page)).toEqual(dragged)
+            await expect(groups).toHaveText(["📁 Podcast", "📁 Course site", "📁 Archive"])
+            await page.screenshot({ path: info.outputPath("move-4.png") })
+
+            // Search locks reordering.
+            const search = botView(page).locator(".bot-view__search input")
+            await search.fill("Pod")
+            await expect(rows(page)).toHaveCount(1)
+            await rowBtn(page, "Podcast").focus()
+            await page.keyboard.press("Alt+ArrowUp")
+            await search.fill("")
+            await expect.poll(() => order(page)).toEqual(dragged)
+
+            // Neither data.json nor project note files were rewritten by moves.
+            expect(readDiskSettings(vaultDir).defaultReminderMinutes).toBe(20)
+            expect(readDiskSettings(vaultDir).projectOrder).toBeUndefined()
+            for (const name of names) {
+              expect(fs.readFileSync(path.join(vaultDir, pathOf(name)), "utf8")).toBe(openNote)
+            }
+            expect(fs.readFileSync(path.join(vaultDir, pathOf("Archive")), "utf8")).toBe(doneNote)
+
+            // Completed project created post-startup does not enter top unpinned slots or localStorage.
+            await createNotes(page, { [pathOf("DoneNew")]: doneNote })
+            await expect.poll(() => order(page)).toEqual(dragged)
+            expect((await readLocalOrder(page)) as string[]).not.toContain(pathOf("DoneNew"))
+
+            // Creating a new open project from Command center places it right below pinned Workshop.
+            await botView(page).getByRole("button", { name: "Create a project", exact: true }).click()
+            const modal = page.locator(".modal.project-edit-modal")
+            await modal.locator("input").first().fill("Travel")
+            await modal.locator("button.mod-cta, .form-button.create").first().click()
+            const withTravel = ["Workshop", "Travel", "Podcast", "Course site", "Newsletter"].map(pathOf)
+            await expect.poll(() => order(page)).toEqual(withTravel)
+            await page.screenshot({ path: info.outputPath("move-5.png") })
+            expect(readDiskSettings(vaultDir).defaultReminderMinutes).toBe(20)
+
+            // Renaming an unpinned project preserves its slot in both lists without saving data.json.
+            await page.evaluate(async ([from, to]) => {
+              const app = window.app as unknown as {
+                vault: { getAbstractFileByPath(p: string): unknown }
+                fileManager: { renameFile(f: unknown, p: string): Promise<void> }
+              }
+              await app.fileManager.renameFile(app.vault.getAbstractFileByPath(from), to)
+            }, [pathOf("Podcast"), pathOf("Audio")] as const)
+            const withAudio = ["Workshop", "Travel", "Audio", "Course site", "Newsletter"].map(pathOf)
+            await expect.poll(() => order(page)).toEqual(withAudio)
+            await expect(groups).toHaveText(["📁 Audio", "📁 Course site", "📁 Archive"])
+            expect(readDiskSettings(vaultDir).defaultReminderMinutes).toBe(20)
+
+            // Cold window reload restores the saved order from device localStorage.
+            await page.reload()
+            await page.waitForFunction((id) => window.app.workspace.layoutReady && !!window.app.plugins.plugins[id], PLUGIN_ID)
+            await enableAiTasks(page, agent.cli)
+            await openTaskChute(page)
+            await page.locator('.taskchute-view-root [data-screen="bots"]').click()
+            await expect.poll(() => order(page)).toEqual(withAudio)
+          })
+          SPEC
+          npx tsc -p tests/e2e/tsconfig.json --noEmit
+          npm run test:e2e -- specs/projects/lev815-after.spec.ts --reporter=list --list | tee "$RUNNER_TEMP/after-list"
+          grep -E 'Total: 1 test in 1 file' "$RUNNER_TEMP/after-list"
+          xvfb-run -a -s '-screen 0 1600x1000x24' npm run test:e2e -- specs/projects/lev815-after.spec.ts --reporter=list
+      - if: always()
+        run: |
+          mkdir -p shots-after
+          if [[ -d e2e-results/output ]]; then
+            find e2e-results/output -maxdepth 3 -type f \( -name 'after.png' -o -name 'move-*.png' -o -name 'error-context.md' \) -exec cp {} shots-after/ \;
+          fi
+          if [[ -s shots-after/move-5.png ]]; then
+            cd shots-after
+            convert -delay 120 move-0.png -delay 90 move-1.png -delay 140 move-2.png -delay 120 move-3.png -delay 120 move-4.png -delay 160 move-5.png -loop 0 -layers Optimize move.gif
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: after
+          path: shots-after/
+          retention-days: 5
