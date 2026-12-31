@@ -223,6 +223,42 @@ function post(root: HTMLElement, text: string) {
   root.querySelector<HTMLButtonElement>('.taskchute-comment-composer__add')!.click()
 }
 
+test('deleting an unconfirmed post lets the same text be posted with a new id', async () => {
+  const { root, view } = await wideTab()
+  const files = vault.app.vault
+  const modify = files.modify.bind(files)
+  const reads = jest.spyOn(files, 'read')
+  jest.spyOn(files, 'modify').mockImplementationOnce(async (file, data) => {
+    await modify(file, data)
+    reads.mockRejectedValueOnce(new Error('cannot verify'))
+    throw new Error('lost reply')
+  })
+  post(root, draft)
+  await jest.advanceTimersByTimeAsync(100)
+  expect(composer(root).value).toBe(draft)
+  const first = saved()!.find(c => c.text === draft)!
+
+  view.dayStateManager.clear(day)
+  await view.dayStateManager.ensure(day)
+  view.renderTaskList()
+  const items = Array.from(root.querySelectorAll('.taskchute-comment-text'))
+  const item = items.find(el => el.textContent === draft)!.closest('li')!
+  item.querySelector<HTMLButtonElement>('.taskchute-comment-delete')!.click()
+  await jest.advanceTimersByTimeAsync(100)
+  const deleted = saved()!.find(c => c.id === first.id)!
+  expect(deleted.deletedAt).toBeDefined()
+
+  post(root, draft)
+  await jest.advanceTimersByTimeAsync(100)
+  const comments = await reread()
+  expect(comments).toEqual([
+    original, deleted,
+    { ...original, id: expect.any(String), at: expect.any(Number), updatedAt: expect.any(Number), text: draft },
+  ])
+  expect(comments![2].id).not.toBe(first.id)
+  expect(composer(root).value).toBe('')
+})
+
 describe.each(['post', 'edit', 'delete'])('saving a running comment: %s', action => {
   test.each(['before', 'after', 'remote', 'unknown'])('write fails %s', async failure => {
     const { view, root } = await wideTab()
