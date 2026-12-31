@@ -4800,6 +4800,7 @@ export class TaskChuteView
       if (notifyNoteChanged(error)) return 'unconfirmed'
       console.error('[TaskChute] Failed to update reminder:', error)
       new Notice(this.tv('errors.reminderUpdateFailed', 'Failed to update reminder'))
+      throw error
     }
   }
 
@@ -5394,8 +5395,8 @@ export class TaskChuteView
       getDisplayTitle: (instance) => this.getInstanceDisplayTitle(instance),
       isRoutine: inst.task.isRoutine === true,
       onMoveNonRoutineDate: async (dateKey) => {
-        // Move task to target date, then jump view to that date
-        await this.taskScheduleController.moveTaskToDate(inst, dateKey)
+        const moved = await this.taskScheduleController.moveTaskToDate(inst, dateKey)
+        if (!moved) return
         this.currentDate = this.parseDateString(dateKey)
         this.currentDayState = null
         this.currentDayStateKey = null
