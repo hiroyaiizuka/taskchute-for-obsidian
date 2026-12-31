@@ -1,5 +1,7 @@
 import { ConversationStore, type ConversationResult } from '@/features/ai-task/chat/ConversationStore'
 import type { ConversationTarget } from '@/features/ai-task/chat/ConversationRecord'
+import type { ChatDraft } from '@/features/ai-task/chat/ChatConversation'
+import type { Row } from '@/features/ai-task/types'
 
 function draft(text: string, needsImage = false) {
   return { text, needsImage }
@@ -587,6 +589,48 @@ test('returning from an older version keeps both sets of words apart and detects
   expect(progress(second.prepare(waiting, waiting.rows[0].id)).reason).toBe('historyChanged')
   expect(data.get(right)).toBe('[]')
   expect(data.get(oldDraft)).toBe(JSON.stringify({ 'existing-run': 'right only' }))
+})
+
+const note = { kind: 'note' as const, path: 'Plans/A.md', name: 'A' }
+
+test('a note-only draft survives reopening, enqueue and take until receipt', () => {
+  const { first, open, target, data } = device()
+  const attachment = { ...note, content: 'private note' }
+  const input: ChatDraft = { text: '', attachments: [attachment] }
+  const initial = view(first.reserve('project-1', { ...input, needsImage: false }))
+  const { chatId } = initial.target
+  attachment.path = 'Changed.md'
+  expect(initial.draft).toEqual({ ...draft(''), notes: [note] })
+  first.close()
+  const second = open()
+  const reopened = view(second.open(chatId))
+  expect(reopened.draft).toEqual(initial.draft)
+  const waiting = view(second.enqueue(reopened))
+  expect(waiting.draft).toBeUndefined()
+  const rowId = waiting.rows[0].id
+  const pending = prepared(second.prepare(waiting, rowId))
+  expect(pending.take()).toMatchObject({ status: 'send', row: { text: '', notes: [note] } })
+  expect([...data.values()].join().split(note.path)).toHaveLength(2)
+  Object.assign(target, { sessionId: 's1', history: 'h1' })
+  expect(second.received(pending.view, {
+    chatId, rowId, attempt: 1, sessionId: 's1', previousHistory: 'h0', history: 'h1',
+  }).status).toBe('cleared')
+  expect(data.size).toBe(0)
+})
+
+test('a waiting row keeps its file and folder with the text at take', () => {
+  const { first } = device()
+  const row: Row = {
+    text: 'see both', id: 'source', attempt: 1, evidence: 'queued', intent: 'closed',
+    notes: [
+      { kind: 'note', path: 'doc.pdf', name: 'doc.pdf' },
+      { kind: 'note', path: 'Plans', name: 'Plans', folder: true },
+    ],
+  }
+  const initial = view(first.reserve('project-1', draft('before')))
+  const waiting = view(first.enqueue(view(first.edit(initial, { ...row, needsImage: false }))))
+  const pending = prepared(first.prepare(waiting, waiting.rows[0].id))
+  expect(pending.take()).toMatchObject({ status: 'send', row: { text: row.text, notes: row.notes } })
 })
 
 test('an image-only message needs a new attachment and never stores its bytes', () => {
