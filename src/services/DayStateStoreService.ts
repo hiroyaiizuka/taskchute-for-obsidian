@@ -789,6 +789,10 @@ export class DayStateStoreService {
       this.acceptComments(folder, key, saved);
     }
     pending.delete(retry);
+    if (comment.deletedAt !== undefined) {
+      const post = this.retryKey(key, comment.instanceId, comment.text, undefined, folder);
+      if (pending.get(post)?.id === comment.id) pending.delete(post);
+    }
   }
 
   private confirmedVersion(entry: DayComment): DayComment | undefined {
