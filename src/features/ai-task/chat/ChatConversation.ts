@@ -590,10 +590,10 @@ export class ChatConversation {
     if (last?.kind === 'user-text' && last !== request && !waiting.some(({ shown, text }) => shown && text === last.text)) this.transcript.add({ kind: 'notice', tone: 'error', text: deliveryWarning() })
     addEvents(this.transcript, said.slice(sent))
     if (sent < said.length) this.transcript.add({ kind: 'notice', tone: 'info', text: t('aiChat.held', 'Not sent') })
-    for (const { id, attempt, text, notes = [], evidence, shown } of waiting) {
+    for (const { id, attempt, text, notes = [], evidence, shown, hasImage } of waiting) {
       const draft = this.accept({ text, attachments: notes })
       this.record(draft, { id, attempt, evidence, handed: evidence === 'unknown', intent: 'stopped' })
-      this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++, isHeld: true, stopped: true, shown, isLeft: true, ...(evidence === 'unknown' ? { deliveryWarning: deliveryWarning() } : {}) }]
+      this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++, isHeld: true, stopped: true, shown, isLeft: true, ...(hasImage ? { hadImages: true } : {}), ...(evidence === 'unknown' ? { deliveryWarning: deliveryWarning() } : {}) }]
     }
     this.phase_ = { kind: 'ended' }
     this.changed()
@@ -733,12 +733,19 @@ export class ChatConversation {
 
   /** What a reader of the chat's lines would not know of: what its AI did not get, and what it may not have. */
   get waiting(): readonly (ChatDraft & { id: string; attempt: number; isUnknown: boolean; shown?: true })[] {
+    return this.waitingForSave(false)
+  }
+
+  waitingForSave(keepPictures: boolean) {
     const isSaid = (draft: ChatDraft) => this.said.has(this.entry(draft)?.view.message ?? Symbol())
+    // A transcript alone cannot preserve the warning or the fact that an image was attached.
+    const covered = (draft: ChatDraft) => isSaid(draft) && !(keepPictures &&
+      this.entry(draft)?.view.evidence === 'unknown' && draft.attachments.some(a => a.kind === 'image'))
     const { unsent } = this
     // Handed over, its line says that it may have arrived.
-    const first = !unsent || unsent === this.automatic || (unsent === this.given && isSaid(unsent)) ? [] : [{ draft: unsent, isUnknown: unsent === this.given }]
+    const first = !unsent || unsent === this.automatic || (unsent === this.given && covered(unsent)) ? [] : [{ draft: unsent, isUnknown: unsent === this.given }]
     const queued = this.queue_.map(draft => ({ draft, isUnknown: !!draft.deliveryWarning || this.handing.get(draft.id) === 'pending' }))
-      .filter(({ draft, isUnknown }) => draft.deliveryWarning || !isUnknown || !isSaid(draft))
+      .filter(({ draft, isUnknown }) => draft.deliveryWarning || !isUnknown || !covered(draft))
     return [...first, ...queued].flatMap(({ draft, isUnknown }) => {
       const view = this.entry(draft)?.view
       const { copyId, shown }: Partial<QueuedDraft> = draft
@@ -1967,7 +1974,7 @@ export class ChatConversation {
   }
 
   /** The log has one entry for each piece of text, not for each chunk. */
-  private finishReply(): void {
+  finishReply(): void {
     this.transcript.endText()
     const text = this.replyText
     this.replyText = ''
