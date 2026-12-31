@@ -224,6 +224,10 @@ export class AgentSessionHistory {
     return { items, nextCursor: null }
   }
 
+  isArchived(host: AiTaskHost, id: string): boolean {
+    return this.archive.has(sessionArchiveKey(host, id))
+  }
+
   archiveSession(host: AiTaskHost, id: string): void {
     this.archive.archive(sessionArchiveKey(host, id))
   }

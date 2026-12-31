@@ -3,7 +3,7 @@ import { BotChats } from '@/features/bot/BotChats'
 import type { BotPlugin } from '@/features/bot/BotService'
 import type { BotStore } from '@/features/bot/BotStore'
 import { chatPrompt } from '@/features/bot/botPrompt'
-import { BOT, World, type Pane } from './chatTabs/chatTabsWorld'
+import { AgentProcess, BOT, World, type Pane } from './chatTabs/chatTabsWorld'
 import { closeMenu, itemsOfMenu } from './chatTabs/fakeObsidian'
 
 jest.mock('obsidian', () =>
@@ -81,10 +81,14 @@ test.each(['Claude', 'Codex', 'Antigravity', 'Cursor'])('%s receives Bot instruc
 test('two panes adding to the same Bot preserve both tabs and texts on reopen', async () => {
   const x = await open()
   const y = await open()
-  const a = await add(x)
+  await add(x)
   write(x, 'from x')
-  const b = await add(y)
+  await world.pass(500)
+  const a = x.shown
+  await add(y)
   write(y, 'from y')
+  await world.pass(500)
+  const b = y.shown
   expect(a).not.toBe(b)
   world.closePane()
   world.closePane()
@@ -100,9 +104,13 @@ test('renaming a Bot and reusing its former room never sends the draft to the ne
   const first = await open()
   await add(first)
   write(first, 'my draft')
+  await world.pass(500)
+  const started = first.shown
   world.bot = { ...world.bot, room: 'Bots/New name' }
+  world.rename({ path: world.bot.room }, BOT)
   world.closePane()
   const next = await open()
+  expect(next.shown).toBe(started)
   expect(next.input!.value).toBe('my draft')
   await send(next, 'my draft')
   expect(world.manager!.getRuns().map(r => r.origin?.bot)).toEqual(['Bots/New name'])
@@ -280,10 +288,16 @@ test('only the latest five are shown with times, a toggle and search, updated on
 
 test('two inputs send to their own AI once, even while the first is preparing, then stop only the selected chat', async () => {
   const bot = await open()
-  const a = await add(bot)
+  await add(bot)
+  world.holding = 'send'
   write(bot, 'first')
-  const b = await add(bot, 'Codex')
+  await world.pass(500)
+  const a = bot.shown
+  world.holding = null
+  await add(bot, 'Codex')
   write(bot, 'second')
+  await world.pass(500)
+  const b = bot.shown
   await select(bot, a)
   expect(bot.input!.value).toBe('first')
   world.holding = 'send'
@@ -350,14 +364,18 @@ test.each(['close neighbor', 'reload then hold instructions'])('the selected bla
     expect(pane.shown).toBe(blank)
     world.holding = 'send'
   }
+  const at = pane.tabs.findIndex(t => t.id === blank)
   write(pane, 'Only on this tab')
+  await world.pass(500)
+  const active = pane.tabs[at].id
+  expect(world.manager!.getRun(active)?.host).toBe('codex')
   if (action === 'close neighbor') {
     pane.tabs[0].close!.click()
     await world.pass(500)
   }
-  expect(pane.shown).toBe(blank)
+  expect(pane.shown).toBe(active)
   expect(pane.input!.value).toBe('Only on this tab')
-  const index = pane.tabs.findIndex(t => t.id === blank)
+  const index = pane.tabs.findIndex(t => t.id === active)
   await send(pane, 'Only on this tab')
   const id = pane.tabs[index].id
   expect(pane.shown).toBe(id)
@@ -409,4 +427,144 @@ test('an empty Bot has no history controls and cannot show the first Bot’s con
   expect(bot.list.querySelector('button')).toBeNull()
   await add(bot)
   expect(bot.list.querySelector('button')).toBeNull()
+})
+
+async function picture(pane: Pane) {
+  const file = { name: 'sheet.png', type: 'image/png', size: 3, arrayBuffer: () => Promise.resolve(new Uint8Array([1, 2, 3]).buffer) }
+  pane.input!.dispatchEvent(Object.assign(new Event('paste'), { clipboardData: { files: [file] } }))
+  await world.pass(500)
+}
+
+const images = (pane: Pane) => Array.from(pane.el.querySelectorAll('.ai-chat__attachment.is-image img'), el => el.getAttribute('alt'))
+
+test('the next plus returns a signed-out message and image once, never into the second conversation', async () => {
+  const pane = await open()
+  await add(pane)
+  const auth = jest.spyOn(AgentProcess.prototype, 'authState').mockResolvedValueOnce('unauthenticated')
+  await picture(pane)
+  await send(pane, 'Not delivered')
+  auth.mockRestore()
+  expect(pane.find('.is-sign-in')).toBeDefined()
+  expect(world.processes.flatMap(agent => agent.sent)).toEqual([])
+  pane.tabs.find(tab => tab.id === pane.shown)!.close!.click()
+  await world.pass(500)
+  Array.from(world.confirm!.querySelectorAll('button')).find(button => button.textContent === 'Stop and close')!.click()
+  await world.pass(500)
+  expect(pane.tabs).toHaveLength(1)
+  await add(pane)
+  const recovered = [pane.input!.value, images(pane)]
+  const start = AgentProcess.prototype.newSession
+  let release!: () => void
+  const delayed = jest.spyOn(AgentProcess.prototype, 'newSession').mockImplementationOnce(async function (this: AgentProcess) {
+    await new Promise<void>(resolve => { release = resolve })
+    return start.call(this)
+  })
+  await send(pane, 'Second message')
+  const second = pane.shown
+  await add(pane)
+  expect([pane.input!.value, images(pane)]).toEqual(['', []])
+  await select(pane, second)
+  const returned = [pane.input!.value, images(pane)]
+  release()
+  delayed.mockRestore()
+  await world.pass(800)
+  expect([recovered, returned]).toEqual([['Not delivered', ['sheet.png']], ['', []]])
+  expect(world.processes.flatMap(agent => agent.messages)).toEqual(['Second message'])
+})
+
+test.each([true, false])('the Talk to the bot draft after AI is turned off and on (starting=%s)', async starting => {
+  const start = jest.spyOn(AgentProcess.prototype, 'newSession')
+  if (starting) start.mockImplementationOnce(() => new Promise(() => undefined))
+  const bot = await open()
+  bot.find('.ai-chat__start-button')!.click()
+  await world.pass(500)
+  write(bot, 'Keep this note')
+  await picture(bot)
+  world.turnOff()
+  await world.turnOn()
+  await world.pass(800)
+  start.mockRestore()
+  const restored = bot.shown
+  expect([bot.input!.value, images(bot)]).toEqual(['Keep this note', ['sheet.png']])
+  await add(bot)
+  expect([bot.input!.value, images(bot)]).toEqual(['', []])
+  await select(bot, restored)
+  expect([bot.input!.value, images(bot)]).toEqual(['Keep this note', ['sheet.png']])
+  expect(world.processes.flatMap(agent => agent.sent)).toEqual([])
+})
+
+test('typing starts the Bot without changing the input, selection or picture and closing stops it', async () => {
+  const pane = await open()
+  await add(pane)
+  await picture(pane)
+  const field = pane.input!
+  field.focus()
+  write(pane, 'draft one')
+  field.setSelectionRange(2, 4)
+  await world.pass(800)
+  expect(pane.input).toBe(field)
+  expect(field.ownerDocument.activeElement).toBe(field)
+  expect([field.value, field.selectionStart, field.selectionEnd, images(pane)]).toEqual(['draft one', 2, 4, ['sheet.png']])
+  expect(world.processes.map(p => p.isAlive)).toEqual([true])
+  const first = pane.shown
+  await add(pane)
+  write(pane, 'draft two')
+  await world.pass(800)
+  const second = pane.shown
+  await select(pane, first)
+  expect([pane.input!.value, images(pane)]).toEqual(['draft one', ['sheet.png']])
+  pane.tabs.find(tab => tab.id === first)!.close!.click()
+  await world.pass(800)
+  await select(pane, second)
+  expect([pane.input!.value, images(pane)]).toEqual(['draft two', []])
+  expect(world.processes.map(p => p.isAlive)).toEqual([false, true])
+})
+
+test.each([true, false])('an existing thread can continue after an unannounced rename unless its old room is occupied (%s)', async occupied => {
+  world.canRead = true
+  world.bot = { ...world.bot, room: 'Bots/Renamed' }
+  world.oldRoomOccupied = occupied
+  world.reopenBotThread()
+  const bot = await open()
+  expect(bot.shown).toBe('bot-run')
+  await send(bot, 'Continue')
+  expect(world.processes.flatMap(p => p.messages)).toEqual(occupied ? [] : ['Continue'])
+  expect(bot.input!.value).toBe(occupied ? 'Continue' : '')
+})
+
+test('the left rows omit chats archived on the right while both panes are open', async () => {
+  const pane = await open()
+  const right = await open(false)
+  expect(rows(pane)).toHaveLength(1)
+  right.find('[data-session="past-bot"] [aria-label="Archive"]')!.click()
+  await world.pass(500)
+  expect(rows(pane)).toHaveLength(0)
+})
+
+test('the left rows omit a record found missing on open', async () => {
+  const next = await open()
+  expect(rows(next)).toHaveLength(1)
+  world.sessions.delete('past-bot')
+  rows(next)[0].click()
+  await world.pass(500)
+  expect(rows(next)).toHaveLength(0)
+})
+
+test('a draft started by typing stays with its Bot across another Bot and another pane', async () => {
+  const bot = await open()
+  await add(bot)
+  write(bot, 'Only the original')
+  await picture(bot)
+  const id = bot.shown
+  const original = world.bot
+  world.closePane()
+  world.bot = { ...original, id: 'second', room: 'Bots/Second' }
+  const other = await open()
+  await add(other)
+  expect([other.input!.value, images(other)]).toEqual(['', []])
+  world.bot = original
+  const back = await open()
+  expect(back.shown).toBe(id)
+  expect([back.input!.value, images(back)]).toEqual(['Only the original', ['sheet.png']])
+  expect(world.processes.flatMap(p => p.sent)).toEqual([])
 })

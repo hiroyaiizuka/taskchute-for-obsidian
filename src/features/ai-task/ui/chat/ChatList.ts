@@ -46,6 +46,7 @@ export type KnownChats = ReadonlyMap<string, ChatPlace & { name: string }>
 
 export interface ChatListHost {
   active(): readonly ActiveChat[]
+  archiveChanged?(): void
   history(): { history: AgentSessionHistory; folder: string } | undefined
   /** The past chats whose origin is known, by `threadKey`, with the name they were given. */
   known(): KnownChats
@@ -651,6 +652,7 @@ export class ChatList {
       const history = this.host.history()?.history
       if (item.archived) history?.restoreSession(item.host, item.id)
       else history?.archiveSession(item.host, item.id)
+      this.host.archiveChanged?.()
       row.el.remove()
       this.drawn = ''
       this.render()

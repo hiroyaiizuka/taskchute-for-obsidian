@@ -237,6 +237,11 @@ export class World {
   isNarrow = false
   /** What was said in the past chats can be read from the agents' files. */
   canRead = false
+  oldRoomOccupied = true
+  rename!: (file: { path: string }, old: string) => void
+  reopenBotThread(): void {
+    this.storage.set('taskchute-plus.bot-chat-tabs.v1', { [this.bot.id]: { ids: ['bot-run'], active: 'bot-run' } })
+  }
   /** The action whose waits are kept until they are answered. */
   holding: string | null = null
   private readonly storage = new Map<string, unknown>()
@@ -424,7 +429,7 @@ export class World {
           this.botUpdates.add(listener)
           return () => this.botUpdates.delete(listener)
         },
-        host: () => undefined, name: (room) => (room === BOT ? 'Coach' : undefined), lastRun: () => '', drawBlock: () => undefined }),
+        host: () => undefined, name: (room) => (room === BOT && this.oldRoomOccupied ? 'Coach' : undefined), lastRun: () => '', drawBlock: () => undefined }),
       sharedChats: () => ({ list: () => [this.far], onChange: () => () => undefined }) as unknown as SharedChatStore,
     }
   }
@@ -452,7 +457,14 @@ export class World {
     const unused = { start: () => { throw new Error('Not of this test') } }
     const deps: AiTaskManagerDeps = {
       app: {
-        vault: { cachedRead: () => Promise.resolve(''), adapter: { getBasePath: () => VAULT } },
+        vault: {
+          cachedRead: () => Promise.resolve(''), adapter: { getBasePath: () => VAULT },
+          on: (_event, callback) => {
+            this.rename = callback as typeof this.rename
+            return {}
+          },
+          offref: () => undefined,
+        },
         metadataCache: { getFileCache: () => null },
         // As in Obsidian, where it is one app: what was being written is read as the manager starts.
         ...storage,

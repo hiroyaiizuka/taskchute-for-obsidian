@@ -14283,7 +14283,8 @@ body:not(.is-mobile) .ai-chat__composer {
   justify-content: space-between;
   width: 100%;
   height: 26px;
-  padding: 0 8px 0 32px;
+  padding-block: 0;
+  padding-inline: 32px 8px;
   background: none;
   box-shadow: none;
   color: var(--text-muted);

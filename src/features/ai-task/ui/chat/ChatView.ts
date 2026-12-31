@@ -489,6 +489,9 @@ export class ChatView extends ItemView {
     this.list = new ChatList(this.contentEl, {
       active: () => this.activeChats(),
       history: () => this.manager?.getSessionHistory(),
+      archiveChanged: () => {
+        for (const view of openViews) if (view.onlyBot && view.manager === this.manager) view.renderBotTabs()
+      },
       known: () => this.knownChats(),
       elsewhere: () => this.elsewhereChats(),
       projectName: (path) => this.host.projectName(path) ?? '',
@@ -1423,18 +1426,20 @@ export class ChatView extends ItemView {
     else if (this.manager?.getChatThreads()?.list().some((thread) => thread.id === id)) notifyGone()
     // Its file is gone, or nothing was ever sent in it. Without AI there is nothing to say about it.
     if (!isWanted() || !this.manager) return
+    this.missingChats.add(id)
     this.openTabs?.close(id)
     this.giveBack({ kind: 'chat', id, host: resolveDefaultAiHost(this.host.settings()), title: t('aiChat.newChat', 'New chat') }, this.drafts.get(id))
     this.drafts.delete(id)
     this.openTab(this.openTabs?.active ?? NEW_CHAT)
   }
 
-  private botMatches(room?: string): boolean {
+  private botMatches(room?: string, continuing = false): boolean {
     const bot = this.onlyBot
     if (!bot?.currentBot) return true
     const current = bot.currentBot()
     return !!current && current.id === bot.id && current.createdAt === bot.createdAt &&
-      current.room === bot.room && room === bot.room
+      current.room === bot.room && (room === bot.room ||
+        (continuing && !!room && this.host.bots?.()?.name(room) === undefined))
   }
 
   private showBotInput(id: string, host: AiTaskHost, selection?: ChatModelSelection): void {
@@ -1463,6 +1468,7 @@ export class ChatView extends ItemView {
       const usual = this.host.bots?.()?.host(this.onlyBot.room) ?? resolveDefaultAiHost(this.host.settings())
       tabs.replace(NEW_CHAT, `new:${usual}:${window.crypto.randomUUID()}`)
     }
+    if (!replace) this.moveReturnedDraft(id)
     this.showBotInput(id, host, selection)
   }
 
@@ -1473,11 +1479,20 @@ export class ChatView extends ItemView {
     this.drafts.delete(before)
   }
 
+  /** Only an explicit new chat may take a message from a session the AI never kept. */
+  private moveReturnedDraft(id: string): void {
+    const draft = this.drafts.get(NEW_CHAT)
+    if (!draft) return
+    this.drafts.set(id, joinDrafts([draft, this.drafts.get(id)]) ?? draft)
+    this.drafts.delete(NEW_CHAT)
+  }
+
   private createTab(): void {
     const room = this.onlyBot?.room
     if (room === undefined) return
     const unsent = this.unsentRuns().find(({ origin }) => origin?.bot === room)
     if (unsent) {
+      this.moveReturnedDraft(unsent.id)
       this.openRun(unsent.id)
       this.screen?.composer.focus()
     } else this.openNew({ bot: room })
@@ -1502,6 +1517,7 @@ export class ChatView extends ItemView {
     this.renderBotTabs()
   }
 
+  private readonly missingChats = new Set<string>()
   private lastRows = ''
 
   private renderBotTabs(): void {
@@ -1516,8 +1532,10 @@ export class ChatView extends ItemView {
   private botThreads() {
     const bot = this.onlyBot
     if (!bot || !this.botMatches(bot.room)) return []
+    const history = this.manager?.getSessionHistory()?.history
     const since = Date.parse(bot.createdAt ?? '')
     return (this.manager?.getChatThreads()?.list() ?? []).filter(thread =>
+      !this.missingChats.has(thread.id) && !history?.isArchived?.(thread.host, thread.sessionId) &&
       thread.bot === bot.room && !(thread.startedAt !== undefined && thread.startedAt < since))
   }
 
@@ -1567,12 +1585,10 @@ export class ChatView extends ItemView {
     else this.drafts.delete(id)
   }
 
-  private bringDraftBack({ sessionId, isBlank }: ChatConversation): void {
-    const ids = new Set([this.openTabs?.active ?? NEW_CHAT])
-    // What was in a chat that is gone is in the next new one.
-    if (!this.chatTab?.local && (sessionId === undefined || isBlank)) ids.add(NEW_CHAT)
-    const draft = joinDrafts([...ids].map((id) => this.drafts.get(id)))
-    for (const id of ids) this.drafts.delete(id)
+  private bringDraftBack(): void {
+    const id = this.openTabs?.active ?? NEW_CHAT
+    const draft = this.drafts.get(id)
+    this.drafts.delete(id)
     if (!draft || !this.screen) return
     this.screen.composer.restore(draft)
     if (!this.isFollowing) this.screen.composer.focus()
@@ -1711,7 +1727,7 @@ export class ChatView extends ItemView {
 
   private startInput(tab: PaneChat, draft?: ChatDraft): void {
     const local = tab.local
-    if (!local || this.chatTab !== tab) return
+    if (!local || this.chatTab !== tab || !this.botMatches(tab.origin?.bot)) return
     if (!local.starting && !getEnabledAiHosts(this.host.settings()).includes(tab.host)) {
       // Submit already cleared the composer. Keep the draft here until the person chooses an AI.
       if (draft) this.screen?.composer.restore(draft)
@@ -1781,7 +1797,9 @@ export class ChatView extends ItemView {
     const settings = this.host.settings()
     const ofBot = bot === undefined ? undefined : this.host.bots?.()?.host(bot)
     const wanted = host ?? ofBot ?? resolveDefaultAiHost(settings)
-    const unsent = pick?.newTab || starting?.independent ? [] : this.unsentRuns()
+    // A Bot's other open tabs keep their own inputs, even when picking their AI here.
+    const unsent = pick?.newTab || starting?.independent ? [] : this.unsentRuns().filter(({ id }) =>
+      !this.openTabs || id === this.openTabs.active || !this.drafts.has(id))
     const waiting = !starting && !from && !pick?.newTab && this.paneTabs.find((tab): tab is PaneChat =>
       tab.kind === 'chat' && !!tab.local?.starting && tab.host === wanted && tab.origin?.project === project && tab.origin?.bot === bot)
     if (waiting && waiting.local) {
@@ -1806,6 +1824,7 @@ export class ChatView extends ItemView {
       const selection = pick?.settings ?? (!same ? chatModelDefaults(settings, wanted, manager.getModelCatalog?.()) : undefined)
       if (selection) manager.getConversation(runId)?.setWantedSettings(selection)
       const occupied = !this.onlyBot && !!pick && !!this.chatTabOf(runId)?.draft
+      if (this.onlyBot && !pick && !from) this.moveReturnedDraft(runId)
       this.openRun(runId)
       // It may have ended meanwhile: what was written stays where it is.
       if (this.shown?.kind !== 'run' || this.shown.runId !== runId) return false
@@ -3221,7 +3240,7 @@ export class ChatView extends ItemView {
       this.shown = shown
       this.openTabs?.show(shown.kind === 'new' ? tab.id : this.chatIdOf(this.shownRecord(), conversation))
       this.buildChat(conversation)
-      if (this.openTabs) this.bringDraftBack(conversation)
+      if (this.openTabs) this.bringDraftBack()
       else {
         const saved = this.savedDraftOf(tab)
         const own = tab.draft ?? saved
@@ -3454,7 +3473,7 @@ export class ChatView extends ItemView {
       settings: this.host.settings(),
       catalog: this.manager?.getModelCatalog?.(),
       ...(bot ? { placeholder: t('aiChat.messageBot', 'Talk to the bot') } : {}),
-      onInput: !this.onlyBot && this.shown?.kind === 'new' ? () => {
+      onInput: this.shown?.kind === 'new' ? () => {
         if (this.chatTab?.local === conversation) this.startInput(this.chatTab)
       } : undefined,
       onDraft: () => {
@@ -3701,7 +3720,7 @@ export class ChatView extends ItemView {
   private async send(draft: ChatDraft): Promise<void> {
     const { conversation, shown, manager, chatTab: tab } = this
     if (!conversation || !shown || !manager || !tab) return
-    if (!this.botMatches(this.shownOrigin().bot)) {
+    if (!this.botMatches(this.shownOrigin().bot, !conversation.isBlank && !!conversation.sessionId)) {
       this.screen?.composer.restore(draft)
       notifyGone()
       return
@@ -3748,7 +3767,7 @@ export class ChatView extends ItemView {
       const ofTask = this.shownOrigin().bot === undefined ? await this.host.resumeTask(chat) : undefined
       next = ofTask === undefined && isOn() ? await this.resumeAlone(chat) : ofTask
       const started = next && !tab.isEnded && isOn() ? manager.getConversation(next) : undefined
-      if (next && started && started.phase.kind !== 'ended' && this.botMatches(this.originOf(manager.getRun(next), started).bot)) {
+      if (next && started && started.phase.kind !== 'ended' && this.botMatches(this.originOf(manager.getRun(next), started).bot, true)) {
         tab.resuming = undefined
         started.takeQueue(tab.conversation ?? conversation)
         const before = !this.onlyBot && sessionId !== undefined && started.phase.kind === 'opening' ? started.items.length : undefined

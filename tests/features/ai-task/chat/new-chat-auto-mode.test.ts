@@ -489,25 +489,23 @@ async function openChat(host: AiTaskHost, surface = 'right sidebar + menu', conf
   if (bot) {
     view.contentEl.querySelector<HTMLElement>('[data-focus="new"]')!.click()
     mockMenu.get(chatAgentName(host))!()
-    await typeBeforeSending(view)
+    await settle(100)
     expect(peers).toHaveLength(0)
     expect(manager.getRuns()).toHaveLength(0)
-    view.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
   } else if (surface === 'project + chat') {
     list().createIn('Projects/Alpha.md')
   } else {
     view.contentEl.querySelector<HTMLElement>('.ai-chat__new')!.click()
     mockMenu.get(chatAgentName(host))!()
   }
-  if (bot) await settle(100)
-  else await typeBeforeSending(view)
+  await typeBeforeSending(view)
   expect(peers).toHaveLength(1)
   expect(peers[0].host).toBe(host)
   const [run] = manager.getRuns()
   expect(run.origin?.bot).toBe(bot?.room)
   expect(run.origin?.project).toBe(surface === 'project + chat' ? 'Projects/Alpha.md' : undefined)
   const chat = manager.getConversation(run.id)!
-  expect(chat.items.filter((item) => item.kind === 'user').map(item => item.text)).toEqual(bot ? ['Draft'] : [])
+  expect(chat.items.filter((item) => item.kind === 'user').map(item => item.text)).toEqual([])
   if (!config.noAuto) expect(noticeTexts(chat)).toEqual([])
   return { chat, view, peer: peers[0], peers, manager }
 }
@@ -651,6 +649,17 @@ function pickMode(view: ChatView, value: string): void {
   openModePicker(view)
   mockMenu.get(value)!()
 }
+
+test('a Bot starts the first prompt in Manual selected before sending', async () => {
+  const { view, peer } = await openChat('claude', 'bot + chat')
+  expect(peer.prompts).toHaveLength(0)
+  pickMode(view, 'Manual')
+  await settle(100)
+  expect(pickerLabels(view)).toContain('Mode: Manual')
+  view.contentEl.querySelector<HTMLTextAreaElement>('.ai-chat__input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+  await settle(100)
+  expect(peer.prompts).toEqual([expect.objectContaining({ mode: 'default' })])
+})
 
 async function drawPickers(view: ChatView): Promise<void> {
   await settle()

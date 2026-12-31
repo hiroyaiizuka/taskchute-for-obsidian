@@ -116,6 +116,7 @@ if (process.argv.includes("login")) {
     send({ id, method, params })
   })
   const turn = async (sessionId, prompt) => {
+    record({ method: "prompt-mode", params: { mode: config.find(item => item.id === "mode").currentValue } })
     const stopped = new Promise((resolve) => { stopTurn = () => resolve("cancelled") })
     const steered = new Promise((resolve) => { steerTurn = resolve })
     const said = history(sessionId).filter((item) => item.sessionUpdate === "user_message_chunk").length
