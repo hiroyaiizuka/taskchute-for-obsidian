@@ -407,7 +407,19 @@ export type PathManagerLike = Pick<
   | "validatePath"
 > & {
   getRecipeFolderPath?: () => string
+  getChosenProjectFolderPath?: () => string | null
   getGroupFolderPath?: PathService["getGroupFolderPath"]
+  peekGroupFolderPath?: PathService["peekGroupFolderPath"]
+  verifyGroupFolderPath?: PathService["verifyGroupFolderPath"]
+  resolveGroupFolderPath?: PathService["resolveGroupFolderPath"]
+  requireGroupFolderPath?: PathService["requireGroupFolderPath"]
+  chooseFolderName?: PathService["chooseFolderName"]
+  folderChoiceSaving?: PathService["folderChoiceSaving"]
+  noteFolderNamesSaved?: PathService["noteFolderNamesSaved"]
+  noteFolderNamesSaving?: PathService["noteFolderNamesSaving"]
+  onFolderChosen?: PathService["onFolderChosen"]
+  hasConflictingFolders?: PathService["hasConflictingFolders"]
+  getCandidateFolderPaths?: PathService["getCandidateFolderPaths"]
   // Optional so lightweight test stubs keep compiling; the real PathService
   // implements both and createAiTaskManager checks for them at runtime.
   getAiLogsPath?: () => string
@@ -419,6 +431,8 @@ export type PathManagerLike = Pick<
 export interface DayStateServiceAPI {
   loadDay(date: Date): Promise<DayState>
   saveDay(date: Date, state: DayState): Promise<void>
+  isFolderHeld?: () => boolean
+  requireFolder?: () => Promise<void>
   updateDay?(
     date: Date,
     mutator: (state: DayState) => DayState | void,
@@ -426,8 +440,9 @@ export interface DayStateServiceAPI {
   mergeDayState(date: Date, partial: Partial<DayState>): Promise<void>
   clearCache(): void | Promise<void>
   clearCacheForDate?(dateKey: string): void | Promise<void>
+  isCurrent?(monthKey: string): Promise<boolean>
   getDateFromKey(dateKey: string): Date
-  renameTaskPath(oldPath: string, newPath: string): Promise<void>
+  renameTaskPath(oldPath: string, newPath: string, since?: number, until?: number): Promise<void>
   consumeLocalStateWrite?(path: string, content?: string, maxRecordedAt?: number): boolean
   /** Merge local DayState changes with on-disk data and save atomically per month */
   mergeAndSaveMonth?(monthKey: string, localDayStates: Map<string, DayState>): Promise<void>

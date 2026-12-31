@@ -19,8 +19,12 @@ const DUE = new Date('2026-03-10T09:00:00').getTime()
 const START = -30
 
 type Row = TaskInstance
+// A stop first makes sure that the log folder and the note are the ones it began with.
+const LOGS = 'TaskChute/Log'
+const logFolder = {}
+const noteFile = {}
 const row = (instanceId: string, name: string, more: Partial<Row> = {}): Row => ({
-  task: { path: NOTE, name, file: {}, isRoutine: true, scheduledTime: '09:05', reminder_time: '09:00' },
+  task: { path: NOTE, name, file: noteFile, isRoutine: true, scheduledTime: '09:05', reminder_time: '09:00' },
   instanceId, state: 'idle', slotKey: 'none', ...more,
 } as unknown as Row)
 
@@ -60,8 +64,12 @@ class World {
   newView(): ViewParts {
     const dayState = { duplicatedInstances: [], hiddenRoutines: [], deletedInstances: [], slotOverrides: {}, orders: {} }
     const view = Object.assign(Object.create(TaskChuteView.prototype) as object, {
-      plugin: { reminderManager: this.manager, aiTaskManager: {} },
-      app: { vault: { getAbstractFileByPath: () => null }, fileManager: { processFrontMatter: async () => undefined } },
+      plugin: {
+        reminderManager: this.manager,
+        aiTaskManager: {},
+        pathManager: { requireGroupFolderPath: async () => LOGS, peekGroupFolderPath: () => LOGS },
+      },
+      app: { vault: { getAbstractFileByPath: (path: string) => path === LOGS ? logFolder : noteFile }, fileManager: { processFrontMatter: async () => undefined } },
       currentDate: new Date(DUE),
       taskInstances: [] as Row[],
       tasks: [],

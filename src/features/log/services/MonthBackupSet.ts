@@ -14,6 +14,12 @@ export const STATE_BACKUP_SUFFIX = '.state.json'
 
 type BackupPlugin = Pick<TaskChutePluginLike, 'app' | 'pathManager' | 'settings'>
 
+/** The plugin with a month's own log folder: its backup belongs there, whichever folder is in use by now. */
+export function withLogFolder(plugin: BackupPlugin, folder: string): BackupPlugin {
+  const pathManager = Object.create(plugin.pathManager, { getLogDataPath: { value: () => folder } }) as BackupPlugin['pathManager']
+  return { app: plugin.app, settings: plugin.settings, pathManager }
+}
+
 export function backupTimestamp(date: Date = new Date()): string {
   return date.toISOString().replace(/[:.]/g, '-')
 }

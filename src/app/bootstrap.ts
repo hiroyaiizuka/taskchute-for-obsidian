@@ -1,4 +1,6 @@
 import { registerViewIcons } from "@/ui/viewIcons"
+import { watchNoteIds } from "@/services/observedRename"
+import { peekLogFolder } from "@/services/folderNames"
 import { goalName } from "@/features/goal/GoalConfig"
 import { startGoalSession } from "@/features/goal/goalSession"
 import { registerGoalCommands } from "@/features/goal/registerGoalCommands"
@@ -172,14 +174,16 @@ export async function prepareSettings(
 export async function bootstrapPlugin(
   plugin: TaskChutePlugin,
 ): Promise<PluginContext> {
+  const initializeProjectComments = createProjectCommentsInitializer(plugin)
   const { pathManager, dayStateService, routineAliasService } =
     await initializeServices(plugin)
-  const initializeProjectComments = createProjectCommentsInitializer(plugin, () => pathManager.getProjectFolderForCommentCheck())
 
   // A window that is about to reload (an update from before LEV-391) gets no
   // settings writes: one cut short leaves data.json half-written.
   pathManager.canSaveSettingsNow = () => !isRendererReloadRequested(plugin.app)
   plugin.register(() => pathManager.dispose())
+
+  watchNoteIds(plugin)
 
   // Not during load: Obsidian lists the vault's folders only later, and
   // deciding Task or Tasks before that would make an empty Tasks (LEV-458).
@@ -197,10 +201,10 @@ export async function bootstrapPlugin(
   plugin.app.workspace.onLayoutReady(() => {
     if (unloaded) return
     void (async () => {
-      await ensureRequiredFolders(pathManager)
+      const foldersSaved = await ensureRequiredFolders(pathManager)
       if (unloaded) return
       try {
-        if (await initializeProjectComments(() => !unloaded && pathManager.canSaveSettingsNow())) {
+        if (foldersSaved && await initializeProjectComments(() => !unloaded && pathManager.canSaveSettingsNow())) {
           ProjectCommentsWindow.settingsChanged(plugin.app)
         }
       } catch (error) {
@@ -274,7 +278,7 @@ export async function bootstrapPlugin(
 
   const chatHost: ChatViewHost = {
     app: plugin.app,
-    recordsFolder: () => plugin.pathManager.getLogDataPath(),
+    recordsFolder: () => peekLogFolder(plugin.pathManager) ?? '',
     manager: () => plugin.aiTaskManager,
     settings: () => plugin.settings,
     resumeTask: (chat) => resumeChatTask(plugin, chat),

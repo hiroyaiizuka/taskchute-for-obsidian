@@ -110,6 +110,9 @@ export default class NavigationSectionController {
       return
     }
     if (section === 'projects') {
+      if (!this.host.plugin.pathManager?.getChosenProjectFolderPath?.() && this.host.plugin.pathManager?.resolveGroupFolderPath) {
+        await this.host.plugin.pathManager.resolveGroupFolderPath('project')
+      }
       if (await this.openProjectBase()) {
         this.callbacks.closeNavigation()
         return
@@ -119,6 +122,10 @@ export default class NavigationSectionController {
       return
     }
     if (section === 'log') {
+      if (this.host.plugin.pathManager?.resolveGroupFolderPath) {
+        const folder = await this.host.plugin.pathManager.resolveGroupFolderPath('log')
+        if (!folder) return
+      }
       this.logController.openLogModal()
       this.callbacks.closeNavigation()
       return
@@ -129,6 +136,10 @@ export default class NavigationSectionController {
       return
     }
     if (section === 'routine') {
+      if (this.host.plugin.pathManager?.resolveGroupFolderPath) {
+        const folder = await this.host.plugin.pathManager.resolveGroupFolderPath('task')
+        if (!folder) return
+      }
       try {
         new RoutineManagerModal(this.host.app, this.host.plugin).open()
       } catch (error) {
@@ -172,6 +183,9 @@ export default class NavigationSectionController {
   private async openProjectBase(): Promise<boolean> {
     const { plugin, app } = this.host
     if (plugin.settings.projectBoardView !== 'bases' || !isBasesKanbanSupported()) return false
+    if (!plugin.pathManager.getChosenProjectFolderPath?.() && plugin.pathManager.resolveGroupFolderPath) {
+      await plugin.pathManager.resolveGroupFolderPath('project')
+    }
     const folder = plugin.pathManager.getProjectFolderPath()
     if (!folder) return false
     try {

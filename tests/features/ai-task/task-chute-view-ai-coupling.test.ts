@@ -185,6 +185,7 @@ function createPluginStub(): TaskChutePluginLike {
 interface ExecutionStub {
   startInstance: jest.Mock<Promise<boolean>, [TaskInstance]>
   stopInstance: jest.Mock<Promise<boolean>, [TaskInstance, Date?]>
+  isStopping: jest.Mock<boolean, [TaskInstance]>
 }
 
 interface MutationStub {
@@ -215,6 +216,7 @@ function createView(plugin: TaskChutePluginLike): {
       inst.state = 'running'
       return true
     }),
+    isStopping: jest.fn<boolean, [TaskInstance]>(() => false),
     stopInstance: jest.fn(async (inst: TaskInstance) => {
       if (inst.state !== 'running') return false
       inst.state = 'done'
@@ -1430,7 +1432,7 @@ describe('TaskChuteView stop button coupling', () => {
     const later = new Date(2026, 11, 22, 9, 30)
 
     function setUpRefusedStop(savedStart: Date | 'none' | 'unreadable') {
-      const { view, execution } = setUp()
+      const { view, execution, manager } = setUp()
       const inst = { ...makeRunningInstance(), startTime: start }
       view.taskInstances = [inst]
       execution.stopInstance.mockResolvedValue(false)
@@ -1439,19 +1441,18 @@ describe('TaskChuteView stop button coupling', () => {
           startTime: savedStart.toISOString(), instanceId: inst.instanceId }]
         : []
       const { runningTasksService } = view
-      jest.spyOn(runningTasksService, 'findByInstanceOrPathStrict').mockImplementation(async () => {
+      const find = jest.spyOn(runningTasksService, 'findByInstanceOrPathStrict').mockImplementation(async () => {
         if (savedStart === 'unreadable') throw new Error('unreadable')
         return records[0]
       })
-      const load = jest.spyOn(runningTasksService, 'loadForDate').mockResolvedValue(records)
       const reload = jest.spyOn(view, 'reloadTasksAndRestore').mockResolvedValue()
-      return { view, inst, load, reload }
+      return { view, inst, execution, manager, find, reload }
     }
 
     test.each([
       ['another view stopped the timer', 'none', 1],
       ['another view started it again', later, 1],
-      ['the timer is still saved', start, 0],
+      ['the timer is still saved', start, 1],
       ['the timer file cannot be read', 'unreadable', 0],
     ] as const)('when %s', async (_, savedStart, reloads) => {
       const { view, inst, reload } = setUpRefusedStop(savedStart)
@@ -1459,12 +1460,27 @@ describe('TaskChuteView stop button coupling', () => {
       expect(reload).toHaveBeenCalledTimes(reloads)
     })
 
+    test('leaves the AI of a timer that goes on at work', async () => {
+      const { view, inst, manager } = setUpRefusedStop(start)
+      manager.getActiveRunForTask.mockReturnValue(makeRecord())
+      await view.stopInstance(inst)
+      expect(manager.stopRun).not.toHaveBeenCalled()
+      expect(manager.requestStopForTask).not.toHaveBeenCalled()
+    })
+
     test('does not reload for a second click while the first stop is finishing', async () => {
-      const { view, inst, load, reload } = setUpRefusedStop('none')
-      load.mockImplementation(async () => {
+      const { view, inst, find, reload } = setUpRefusedStop('none')
+      find.mockImplementation(async () => {
         inst.state = 'done'
-        return []
+        return undefined
       })
+      await view.stopInstance(inst)
+      expect(reload).not.toHaveBeenCalled()
+    })
+
+    test('does not reload for a second click while the first stop is at work', async () => {
+      const { view, inst, execution, reload } = setUpRefusedStop(start)
+      execution.isStopping.mockReturnValue(true)
       await view.stopInstance(inst)
       expect(reload).not.toHaveBeenCalled()
     })

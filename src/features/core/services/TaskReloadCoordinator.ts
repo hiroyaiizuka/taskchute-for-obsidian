@@ -1,11 +1,12 @@
 import 'obsidian'
 import { calculateNextBoundary } from '@/utils/time'
-import type { TaskInstance } from '@/types'
+import type { TaskChutePluginLike, TaskInstance } from '@/types'
 import type { SectionConfigService } from '@/services/SectionConfigService'
 
 export type DayStateCacheClearMode = 'none' | 'current' | 'all'
 
 interface TaskReloadCoordinatorHost {
+  plugin?: Pick<TaskChutePluginLike, 'dayStateService'>
   boundaryCheckTimeout: ReturnType<Window['setTimeout']> | null
   boundaryCheckWindow: Window | null
   currentDate: Date
@@ -31,7 +32,10 @@ export class TaskReloadCoordinator {
   private reloadPromise: Promise<void> | null = null
   private pendingOptions: ReloadOptions | null = null
 
-  constructor(private readonly view: TaskReloadCoordinatorHost) {}
+  constructor(
+    private readonly view: TaskReloadCoordinatorHost,
+    private readonly active = () => true,
+  ) {}
 
   async reloadTasksAndRestore(options: ReloadOptions = {}): Promise<void> {
     if (this.reloadPromise) {
@@ -120,6 +124,7 @@ export class TaskReloadCoordinator {
       view.boundaryCheckWindow = null
       timeoutWindow.clearTimeout(timeout)
     }
+    if (!this.active()) return
     const now = new Date()
     const boundaries = this.view.getSectionConfig().getTimeBoundaries()
 
@@ -139,6 +144,9 @@ export class TaskReloadCoordinator {
   async checkBoundaryTasks(): Promise<void> {
     const { view } = this
     try {
+      // A reload can outlive the view or plugin. The next open recalculates
+      // the move from the saved slots and orders.
+      if (!this.active() || view.plugin?.dayStateService?.isFolderHeld?.()) return
       const todayKey = this.formatDateKey(new Date())
       const viewDateKey = view.getCurrentDateString
         ? view.getCurrentDateString()
