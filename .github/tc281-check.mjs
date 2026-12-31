@@ -39,6 +39,7 @@ if (mode === "collect") {
 
 if (mode === "check") {
   const [evidence, target, rc] = args
+  const existing = target === "existing" || target === "existing-base"
   const report = JSON.parse(fs.readFileSync(path.join(evidence, "playwright.json"), "utf8"))
   const tests = []
   const walk = (suite) => {
@@ -52,9 +53,9 @@ if (mode === "check") {
   if (rc !== "0" || count("unexpected") || count("flaky")) fail("A test failed")
   if (tests.some(({ results }) => results > 1)) fail("A test was run again")
   if (count("skipped")) fail("A test was skipped")
-  if (target !== "existing" && tests.length !== (target === "baseline" ? 6 : 13)) fail("Missing device cases")
+  if (!existing && tests.length !== (target === "baseline" ? 6 : 13)) fail("Missing device cases")
 
-  if (target === "existing") {
+  if (existing) {
     const files = fs.readdirSync("tests/e2e/specs/bots").filter(name => name.endsWith(".spec.ts"))
     files.push("keep-waiting-messages.spec.ts", "chat-with-ai.spec.ts")
     for (const file of files) {

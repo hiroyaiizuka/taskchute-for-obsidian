@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [product, baseline, existing]
+        kind: [product, baseline, existing, existing-base]
     steps:
       - uses: actions/checkout@v7
         with:

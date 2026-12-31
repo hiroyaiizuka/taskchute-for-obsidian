@@ -65,7 +65,9 @@ built=product
 case "$JOB_KIND" in
   product) specs=(specs/tc281/) ;;
   baseline) build baseline "$BASE_SHA"; built=baseline; specs=(specs/tc281/ --grep 'TC281 (a|e) ') ;;
-  existing) specs=(specs/bots/ specs/ai-pane/keep-waiting-messages.spec.ts specs/ai-pane/chat-with-ai.spec.ts) ;;
+  existing|existing-base)
+    if [ "$JOB_KIND" = existing-base ]; then build baseline "$BASE_SHA"; built=baseline; fi
+    specs=(specs/bots/ specs/ai-pane/keep-waiting-messages.spec.ts specs/ai-pane/chat-with-ai.spec.ts) ;;
   *) exit 2 ;;
 esac
 stage=overlay

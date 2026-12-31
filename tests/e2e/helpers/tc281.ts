@@ -118,8 +118,12 @@ export async function observe(op: string, step: string, chat: Locator, agent: Fa
   await chat.page().screenshot({ path: path.join(dir, "shots", op + "-" + step + ".png") })
   const sent = deliveries(agent)
   const rows = await chat.locator(".ai-chat__queued:visible").allInnerTexts()
+  // innerText alone cannot tell a readable caption from one shrunk to zero.
+  const widths = await chat.locator(".ai-chat__queued:visible").evaluateAll(items => items.map(item =>
+    [item, ...Array.from(item.children)].map(node => ({ width: node.clientWidth, height: node.clientHeight, scrollWidth: node.scrollWidth, scrollHeight: node.scrollHeight })),
+  ))
   const inputs = await box(chat).evaluateAll(nodes => nodes.map(node => (node as HTMLTextAreaElement).value))
-  fs.appendFileSync(path.join(dir, "observations.jsonl"), JSON.stringify({ op, step, expected, deliveries: sent, rows, inputs }) + "\n")
+  fs.appendFileSync(path.join(dir, "observations.jsonl"), JSON.stringify({ op, step, expected, deliveries: sent, rows, widths, inputs }) + "\n")
   expect(new Set(sent.map(each => each.session)).size).toBe(op === "f" ? { original: 1, other: 2, end: 3 }[step] : 1)
   for (const [token, count] of Object.entries(expected)) {
     expect(sent.reduce((n, each) => n + each.text.split(token).length - 1, 0), token).toBe(count)
