@@ -56,6 +56,8 @@ export class DayStateStoreService {
   /** How the save of each changed comment ended, and those each day still holds for the barrier. */
   private readonly commentSaves = new WeakMap<DayComment, Promise<boolean>>();
   private readonly heldSaves = new Map<string, Array<(kept: boolean) => void>>();
+  /** The comments whose own save was put off to the end of the barrier. */
+  private readonly putOff = new WeakSet<DayComment>();
   private movedToldAt = 0;
   /** From a choice of the log folder to the end of the read it starts. */
   private folderJustChosen = false;
@@ -332,6 +334,7 @@ export class DayStateStoreService {
     this.pendingWriteSnapshots.set(key, this.cloneState(day));
     this.pendingFrom.set(key, from);
     if (this.barrierDepth === 0) await this.flushPendingWrites();
+    else if (comment) this.putOff.add(comment);
   }
 
   private async persistChange(dateKey?: string, comment?: DayComment, check?: CommentWrite): Promise<void> {
@@ -354,6 +357,7 @@ export class DayStateStoreService {
       if (pendingComments?.length) requestedState.comments = mergeDayComments(pendingComments, requestedState.comments).merged;
       // ensure may have reloaded the day while this comment waited for its first read.
       if (comment) requestedState.comments = mergeDayComments(requestedState.comments, [comment]).merged;
+      if (comment) this.putOff.add(comment);
       const monthKey = key.substring(0, 7); // "2026-02-19" → "2026-02"
       this.pendingWriteMonthKeys.add(monthKey);
       this.pendingWriteDateKeys.add(key);
@@ -737,7 +741,7 @@ export class DayStateStoreService {
     if (comment) {
       this.commentSaves.set(comment, new Promise((end) => {
         void saving.then(() => {
-          if (this.pendingWriteDateKeys.has(key)) this.heldSaves.set(key, [...(this.heldSaves.get(key) ?? []), end]);
+          if (this.putOff.has(comment) && this.pendingWriteDateKeys.has(key)) this.heldSaves.set(key, [...(this.heldSaves.get(key) ?? []), end]);
           else end(true);
         }, (error: unknown) => end(!isAmbiguousFolderError(error)));
       }));

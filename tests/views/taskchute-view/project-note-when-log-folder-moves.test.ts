@@ -254,5 +254,42 @@ describe("A running task's comment that is refused because the log folder change
       expect(note()).toBe(NOTE + line)
       quiet.forEach((spy) => spy.mockRestore())
     })
+
+    test('at once, also with another change of the day still waiting after a failed save, and once when it is rewritten', async () => {
+      const quiet = (['error', 'warn'] as const).map((name) => jest.spyOn(console, name).mockImplementation(() => undefined))
+      const { modify } = vault.app.vault
+      vault.app.vault.modify = async () => { throw new Error('locked') }
+      store().beginWriteBarrier()
+      store().setHidden([{ path: 'b.md', instanceId: null }], TODAY)
+      await pass(1)
+      await store().endWriteBarrier().catch(() => undefined)
+      await pass(SETTLE_MS)
+      vault.app.vault.modify = modify
+
+      add('mine')
+      await pass(SETTLE_MS)
+      expect([comments(HERE), note()]).toEqual([['original', 'mine'], NOTE + line])
+
+      const mine = store().getComments({ dateKey: TODAY, instanceId: run }).find(({ text }) => text === 'mine')!
+      controller().updateRunningComment(mine, 'rewritten', () => undefined)
+      await pass(SETTLE_MS)
+      store().beginWriteBarrier()
+      void store().endWriteBarrier()
+      await pass(SETTLE_MS)
+      expect([comments(HERE), note()]).toEqual([['original', 'rewritten'], NOTE + line.replace('mine', 'rewritten')])
+      quiet.forEach((spy) => spy.mockRestore())
+    })
+
+    test('and not at all when it is deleted while the list is read, before the save that added it has ended', async () => {
+      add('mine')
+      await pass(1)
+      store().beginWriteBarrier()
+      const mine = store().getComments({ dateKey: TODAY, instanceId: run }).find(({ text }) => text === 'mine')!
+      remove(mine)
+      await pass(SETTLE_MS)
+      void store().endWriteBarrier()
+      await pass(SETTLE_MS)
+      expect([comments(HERE), note()]).toEqual([['original'], NOTE])
+    })
   })
 })
