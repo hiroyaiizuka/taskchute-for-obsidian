@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  PRODUCT_SHA: a70c86ac2cd7209c9a610f35a9e615da59b32fa3
+  PRODUCT_SHA: 16e32a87bf07f88cf2b57672f8985e340bc5030f
   BASE_SHA: 885760ca549622fcdb2ac0d5d93012bada66daca
 
 jobs:
@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [layout-minimum]
+        kind: [product, baseline, existing, existing-base, layout-default, layout-center, layout-minimum, probe-bot-pic, probe-bot-text, probe-right-pic, probe-right-text]
     steps:
       - uses: actions/checkout@v7
         with:
