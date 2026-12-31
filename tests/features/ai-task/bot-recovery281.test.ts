@@ -2416,3 +2416,43 @@ test('281 removing a pending message on the right also updates the interrupted B
     expect(heard()).toEqual(['first'])
   }
 })
+
+test('281 selecting a shared Bot row on the right consumes only that row once', async () => {
+  await rightWithBot()
+  for (const text of ['first', 'chosen', 'keep']) await write(text, w.pane!.el)
+  await restart('reload')
+  await findRow('chosen')
+  const right = w.pane!.el
+  shown(right, '[data-run] .ai-chat__row-self').click()
+  await wait()
+  const line = visible(right, '.ai-chat__queued').find(r => r.textContent?.includes('chosen'))!
+  button(line, 'Send now')!.click()
+  await wait()
+  await reply()
+  expect(heard()).toEqual(['first', 'chosen'])
+  expect(lines(right)).toEqual(['first', 'keep'])
+  await restart('kill')
+  await findRow('keep')
+  expect(lines()).not.toContain('chosen')
+})
+
+test('281 a text warning in the right Bot still asks before resending after Continue', async () => {
+  await rightWithBot()
+  await write('plain', w.pane!.el)
+  w.processes.at(-1)!.die()
+  await wait()
+  w.reload()
+  await wait()
+  const right = w.pane!.el
+  shown(right, '[data-run] .ai-chat__row-self').click()
+  await wait()
+  button(right, 'Continue')!.click()
+  await wait()
+  await reply()
+  button(right, 'Resend')!.click()
+  await wait()
+  expect(w.confirm?.textContent).toMatch(/duplicate/i)
+  button(w.confirm!, 'Cancel')!.click()
+  await wait()
+  expect(heard()).toEqual(['plain', 'Continue'])
+})

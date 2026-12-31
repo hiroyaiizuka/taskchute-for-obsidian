@@ -3695,6 +3695,7 @@ export class ChatView extends ItemView {
             if (this.conversation !== conversation || tab?.resuming || !conversation.queue.includes(draft)) return
             // It is with the tab before it leaves the chat: it is never in neither.
             const id = bound(conversation, draft)?.id
+            if (run?.origin?.bot && id) return void this.send({ text: draft.text, attachments: draft.attachments }, false, id)
             void this.send({ text: draft.text, attachments: draft.attachments })
             // A run of the chat that is there already took all that waits along, and this one with it.
             const { conversation: now } = this
@@ -3962,7 +3963,7 @@ export class ChatView extends ItemView {
     }
   }
 
-  private async send(draft: ChatDraft, submitted = false): Promise<void> {
+  private async send(draft: ChatDraft, submitted = false, selectedBotRow?: string): Promise<void> {
     const { conversation, shown, manager, chatTab: tab } = this
     if (!conversation || !shown || !manager || !tab) return
     const pending = this.resumingBot
@@ -4054,11 +4055,17 @@ export class ChatView extends ItemView {
       }
       if (next && started && started.phase.kind !== 'ended') {
         if (!this.onlyBot && record?.origin?.bot && !manager.takeInterruptedBot(record, conversation, next)) {
+          tab.resuming = undefined
           manager.stopRun(next)
           return this.warnDiscard()
         }
         tab.resuming = undefined
         started.takeQueue(tab.conversation ?? conversation)
+        if (selectedBotRow) {
+          const selected = started.queue.find(d => bound(started, d)?.id === selectedBotRow)
+          if (!selected || selected.deliveryWarning || selected.hadImages) return
+          started.unqueue(selected.id)
+        }
         const before = !this.onlyBot && sessionId !== undefined && started.phase.kind === 'opening' ? started.items.length : undefined
         started.send(draft)
         const added = before === undefined ? undefined : started.items[before]
@@ -4093,7 +4100,10 @@ export class ChatView extends ItemView {
       notifyFailure(error)
     }
     const pane = this.paneOf(tab)
-    if (tab.resuming === resuming) pane.giveBack(tab, draft)
+    if (tab.resuming === resuming) {
+      if (selectedBotRow) tab.resuming = undefined
+      else pane.giveBack(tab, draft)
+    }
     pane.draw()
     pane.drawTabs()
     if (tab.isEnded && isOn()) for (const id of [next, record?.id]) if (id) await this.endRun(id)

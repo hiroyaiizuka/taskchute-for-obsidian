@@ -3840,7 +3840,12 @@ export class AiTaskManager {
       })
       const rows = internal.record.waiting ?? this.interruptedBotCopy(internal.record)?.copy.rows
       internal.chat.showEvents(internal.record.events, internal.record.undelivered, internal.record.requestHeld, rows)
-      if (internal.record.origin?.bot && rows) this.markLostPictures(internal.chat, rows)
+      if (internal.record.origin?.bot && rows) {
+        // A restored conversation has no live process. Mark it ended so the
+        // resumed chat can verify which queue a selected message came from.
+        if (internal.record.sessionId && !internal.chat.isBlank) internal.chat.end()
+        this.markLostPictures(internal.chat, rows)
+      }
       internal.chat.onChange(() => this.keepWaiting(internal))
     }
     return internal.chat
