@@ -1,0 +1,58 @@
+name: TC296 recipe rename real-Obsidian checks
+
+on:
+  push:
+    branches:
+      - hiroyaiizuka/tc296-device-checks
+
+permissions:
+  contents: read
+
+env:
+  PRODUCT_SHA: e688506fd56a8a186d5a98f4c41e9c037ab0c325
+  DEVELOPMENT_SHA: 2311b2e2c29244905cabfbddf1c6090aecd2e6d4
+
+jobs:
+  recipe-obsidian:
+    name: recipe-${{ matrix.mode }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [candidate, development]
+    env:
+      TC296_MODE: ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Run isolated Linux Obsidian recipe checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 update -qq >/dev/null
+          sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 install -y -qq \
+            xvfb xauth fonts-noto-cjk tesseract-ocr libnss3 libnspr4 libasound2t64 >/dev/null
+          home="$(mktemp -d)"
+          env -i \
+            PATH="$PATH" HOME="$home" USERPROFILE="$home" \
+            LANG=C.UTF-8 SHELL=/bin/bash CI=true \
+            PRODUCT_SHA="$PRODUCT_SHA" DEVELOPMENT_SHA="$DEVELOPMENT_SHA" \
+            TC296_MODE="$TC296_MODE" \
+            nice -n 15 bash .github/tc296-run-e2e.sh
+      - name: Guard evidence before upload
+        id: guard
+        run: node .github/tc296-guard.cjs checked
+      - uses: actions/upload-artifact@v7
+        if: steps.guard.outcome == 'success'
+        with:
+          name: tc296-${{ matrix.mode }}
+          path: checked/
+          if-no-files-found: error
+          retention-days: 7
