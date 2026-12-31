@@ -339,3 +339,33 @@ test.each(['close neighbor', 'reload then hold instructions'])('the selected bla
   expect(world.manager!.getConversation(id)?.sessionId).toBe(world.processes[0].session!.id)
   expect(pane.el.textContent).toContain('Only on this tab')
 })
+
+test.each(['handled', 'quit', 'killed'] as const)('the order of Bot chats, their replies and blank inputs survive %s', async leave => {
+  world.canRead = true
+  const bot = await open()
+  rows(bot)[0].click()
+  await world.pass(500)
+  const a = await add(bot)
+  const b = await add(bot, 'Codex')
+  await select(bot, a)
+  expect(bot.tabs.map(tab => tab.id)).toEqual(['bot-run', a, b])
+  World.leave = leave
+  world.reload()
+  await world.pass(1200)
+  const reopened = world.pane!
+  expect(reopened.tabs.map(tab => tab.id)).toEqual(['bot-run', a, b])
+  expect(reopened.shown).toBe(a)
+  await select(reopened, b)
+  expect(reopened.input!.value).toBe('')
+  await select(reopened, 'bot-run')
+  expect(reopened.el.textContent).toContain('Question of past-bot')
+  expect(world.processes).toHaveLength(0)
+})
+
+test('an empty Bot has no history controls and cannot show the first Bot’s conversation', async () => {
+  world.bot = { ...world.bot, id: 'other', room: 'Bots/Other' }
+  const bot = await open()
+  expect(bot.list.querySelector('button')).toBeNull()
+  await add(bot)
+  expect(bot.list.querySelector('button')).toBeNull()
+})

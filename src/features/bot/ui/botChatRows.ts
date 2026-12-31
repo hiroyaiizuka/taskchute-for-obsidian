@@ -6,6 +6,7 @@ import type { ChatView } from '@/features/ai-task/ui/chat/ChatView'
 export function drawBotChats(row: HTMLElement, chat: Pick<ChatView, 'botChats' | 'openBotChat' | 'choosePast'>, folded: boolean, toggle: () => void): void {
   const chats = chat.botChats()
   if (!chats.length) return
+  row.addClass('has-chats')
   const label = folded ? t('common.expand', 'Expand') : t('common.collapse', 'Collapse')
   const button = iconButton(row, folded ? 'chevron-right' : 'chevron-down', label, toggle)
   button.setAttribute('aria-expanded', String(!folded))

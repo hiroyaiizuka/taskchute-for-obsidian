@@ -14273,7 +14273,7 @@ body:not(.is-mobile) .ai-chat__composer {
   padding: 2px;
 }
 
-.bot-view__row:has(.bot-view__fold) > .bot-view__open {
+.bot-view__row.has-chats > .bot-view__open {
   padding-inline-start: 0;
 }
 

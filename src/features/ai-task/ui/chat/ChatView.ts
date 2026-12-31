@@ -1231,7 +1231,7 @@ export class ChatView extends ItemView {
 
   private blockedBotWindow(): boolean {
     if (!this.onlyBot) return false
-    const main = this.host.app.workspace.rootSplit?.doc ?? document
+    const main = this.host.app.workspace.rootSplit?.doc ?? this.contentEl.ownerDocument
     if (this.terminalsEl.ownerDocument === main && (this.leaf?.getContainer?.().doc ?? main) === main) return false
     new Notice(t('aiChat.mainTerminal', 'Open this terminal in the main window.'))
     return true
