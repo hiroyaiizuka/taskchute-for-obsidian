@@ -325,3 +325,56 @@ test('a refused post held for reload stays out of later saves and the project no
     text: draft, disk: [original], writes: [],
   })
 })
+
+test('reload held post with lost reply and remote append stays single', async () => {
+  const { root, view } = await wideTab()
+  const store = view.dayStateManager
+  const files = vault.app.vault
+  const modify = files.modify.bind(files)
+  jest.spyOn(files, 'modify').mockImplementationOnce(async (file, data) => {
+    await modify(file, data)
+    const changed = JSON.parse(data) as MonthlyDayStateFile
+    changed.days[day].comments!.push({ ...original, id: 'remote', text: 'remote' })
+    vault.files.get(month)!.text = JSON.stringify(changed)
+    throw new Error('reply lost')
+  })
+  store.beginWriteBarrier()
+  post(root, draft)
+  await jest.advanceTimersByTimeAsync(1)
+  vault.noteWrites.length = 0
+  await store.endWriteBarrier().catch(() => undefined)
+  await jest.advanceTimersByTimeAsync(100)
+  const text = composer(root).value
+  if (text) post(root, text)
+  await jest.advanceTimersByTimeAsync(100)
+  expect({ text, disk: saved()?.map(c => c.text).sort(), writes: projectWrites().length }).toEqual({
+    text: '', disk: ['original', 'remote', draft].sort(), writes: 1,
+  })
+})
+
+test('a readback confirming only one held post leaves the other day unsaved', async () => {
+  const { root, view } = await wideTab()
+  const store = view.dayStateManager
+  const files = vault.app.vault
+  const modify = files.modify.bind(files)
+  jest.spyOn(files, 'modify').mockImplementationOnce(async (file, data) => {
+    const changed = JSON.parse(data) as MonthlyDayStateFile
+    changed.days[tomorrow].comments = [other]
+    await modify(file, JSON.stringify(changed))
+    throw new Error('reply lost')
+  })
+  store.beginWriteBarrier()
+  post(root, draft)
+  const next = await store.addCommentTo(tomorrow, { text: 'not saved' })
+  await jest.advanceTimersByTimeAsync(1)
+  vault.noteWrites.length = 0
+  await store.endWriteBarrier().catch(() => undefined)
+  await jest.advanceTimersByTimeAsync(100)
+  expect(await store.wasKept(next!)).toBe(false)
+  expect(composer(root).value).toBe('')
+  expect(projectWrites()).toEqual([project])
+  store.beginWriteBarrier()
+  await store.endWriteBarrier()
+  expect(saved()?.map(c => c.text)).toEqual(['original', draft])
+  expect(saved(tomorrow)).toEqual([other])
+})
