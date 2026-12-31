@@ -1892,6 +1892,7 @@ export const en = {
     },
   },
   dayState: {
+    syncSaveFailed: 'Could not save the combined records for {month}.',
     folderMovedSkipWrite:
       "The log folder has changed, so this change was not saved. Check the list and make it again.",
     unreadableSkipWrite:

@@ -326,12 +326,21 @@ export class DayStateStoreService {
     if (this.logFolder() !== from) throw this.folderMoved(from);
     if (this.cache.get(key) === day) return this.persistChange(key, comment);
     // The choice made the list forget the day, with this change in it.
-    day.comments = mergeDayComments(this.pendingWriteSnapshots.get(key)?.comments, day.comments).merged;
     this.pendingWriteDateKeys.add(key);
-    this.pendingWriteSnapshots.set(key, this.cloneState(day));
+    this.setPendingDay(key, day, comment);
     this.pendingFrom.set(key, from);
     if (this.barrierDepth === 0) await this.flushPendingWrites();
     else if (comment) await this.holdComment(key);
+  }
+
+  private setPendingDay(key: string, day: DayState, comment?: DayComment): void {
+    // A separate write still in flight must not be retried by this flush.
+    const pending = this.pendingWriteSnapshots.get(key)?.comments;
+    const confirmed = day.comments?.flatMap(entry => this.confirmedVersion(entry) ?? []);
+    const held = mergeDayComments(pending, comment ? [comment] : undefined).merged;
+    if (held.length) day.comments = mergeDayComments(day.comments, held).merged;
+    const comments = day.comments ? mergeDayComments(confirmed, held).merged : undefined;
+    this.pendingWriteSnapshots.set(key, this.cloneState({ ...day, comments }));
   }
 
   private async persistChange(dateKey?: string, comment?: DayComment, check?: CommentWrite): Promise<void> {
@@ -352,15 +361,10 @@ export class DayStateStoreService {
 
     // When barrier is active, defer the write
     if (this.barrierDepth > 0) {
-      // A reload can leave earlier unsaved comments only in the pending snapshot.
-      const pendingComments = this.pendingWriteSnapshots.get(key)?.comments;
-      if (pendingComments?.length) requestedState.comments = mergeDayComments(pendingComments, requestedState.comments).merged;
-      // ensure may have reloaded the day while this comment waited for its first read.
-      if (comment) requestedState.comments = mergeDayComments(requestedState.comments, [comment]).merged;
       const monthKey = key.substring(0, 7); // "2026-02-19" → "2026-02"
       this.pendingWriteMonthKeys.add(monthKey);
       this.pendingWriteDateKeys.add(key);
-      this.pendingWriteSnapshots.set(key, this.cloneState(requestedState));
+      this.setPendingDay(key, requestedState, comment);
       if (comment) await this.holdComment(key);
       return;
     }

@@ -1885,6 +1885,7 @@ export const ja = {
     },
   },
   dayState: {
+    syncSaveFailed: '{month} の同期した記録をまとめて保存できませんでした。',
     folderMovedSkipWrite:
       "ログのフォルダーが変わったため、この変更は保存していません。一覧を確かめて、もう一度操作してください。",
     unreadableSkipWrite:
