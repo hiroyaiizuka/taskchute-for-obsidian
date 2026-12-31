@@ -241,6 +241,39 @@ export async function settingsAtRest(vaultDir: string): Promise<string[]> {
   return first
 }
 
+/**
+ * Looks at Obsidian's own settings all the time while it starts. The test tool loads its
+ * page once more as soon as it is there: `reloadedAt` tells whether a file that was cut
+ * short was so when that happened.
+ */
+export function watchSettings(vaultDir: string): { end(page: Page): Promise<object> } {
+  const dir = path.join(vaultDir, ".obsidian")
+  const seen: { at: number; name: string; length: number; isWhole: boolean }[] = []
+  const last = new Map<string, string>()
+  let isOn = true
+  const look = () => {
+    if (!isOn) return
+    for (const name of ["app.json", "appearance.json", "core-plugins.json", "community-plugins.json"]) {
+      let text: string
+      try { text = fs.readFileSync(path.join(dir, name), "utf8") } catch { continue }
+      if (last.get(name) === text) continue
+      last.set(name, text)
+      let isWhole = true
+      try { JSON.parse(text) } catch { isWhole = false }
+      seen.push({ at: Date.now(), name, length: text.length, isWhole })
+    }
+    setImmediate(look)
+  }
+  look()
+  return {
+    async end(page) {
+      isOn = false
+      const reloadedAt = Math.round(await page.evaluate(() => performance.timeOrigin))
+      return { reloadedAt, seen: seen.map(({ at, ...rest }) => ({ ms: at - reloadedAt, ...rest })) }
+    },
+  }
+}
+
 /** Obsidian is closed and started again on the same vault and home. */
 export async function reopen(obsidian: ObsidianSession, agent: FakeAgent, how?: { killed?: boolean }): Promise<Page> {
   await obsidian.reopen(how)

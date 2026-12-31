@@ -339,39 +339,43 @@ for (const leave of ["×", "■ of the task"] as const) {
   })
 }
 
-test("something is half-written in the chat when the row of its copy is pressed: it stays, and once it is gone the copy opens", async ({ obsidian, home }, testInfo) => {
+test("something is half-written in the chat when the row of its copy is pressed: it stays, and what waits is read and sent beside it", async ({ obsidian, home }, testInfo) => {
   test.skip(isBefore, "The version before has no copies.")
   test.setTimeout(240_000)
   const agent = strictAgent(home!, { turns: BUSY })
   const half = "A half-written line."
-  const notes = new Notes("19-half-written", agent, testInfo, [second, half])
+  const notes = new Notes("19-half-written", agent, testInfo, [second, third, half])
   const own = await openBusyTask(obsidian, agent)
   await say(pane(obsidian.page), second)
-  await expect(queued(pane(obsidian.page))).toHaveCount(1)
-  await closeForGood(obsidian.page, obsidian.vaultDir)
+  await say(pane(obsidian.page), third)
+  await expect(queued(pane(obsidian.page))).toHaveCount(2)
+  await openTaskChute(obsidian.page)
+  await stopTask(obsidian.page)
+  await expect.poll(() => timers(obsidian.vaultDir), { timeout: 20_000 }).toEqual([])
+  await obsidian.page.waitForTimeout(1_000)
 
   const page = await reopen(obsidian, agent)
-  // The screen of the copy is only read: it is written in the chat itself, which has a row until it runs again.
-  await openList(page)
-  await pane(page).locator(`.ai-chat__list .ai-chat__row[data-session="${own}"]`).locator(".ai-chat__row-self").click()
+  // After ■ the tab of the chat is there again, and that is where a person goes on writing.
   await expect(box(pane(page))).toBeVisible({ timeout: 20_000 })
+  expect(await box(pane(page)).inputValue(), "the box of the chat").toBe("")
   await box(pane(page)).fill(half)
   await page.waitForTimeout(1_500)
-  await openList(page)
-  await copies(pane(page)).filter({ hasText: /Not sent|Delivery unconfirmed/ }).first().locator(".ai-chat__row-self").click()
-  await page.waitForTimeout(1_500)
-  await notes.at(page, "the row was pressed")
-  await expect.poll(() => onDevice(page, half)).not.toEqual([])
-  await expect.poll(() => onDevice(page, second)).not.toEqual([])
-  const boxes = await pane(page).locator("textarea").evaluateAll((all) => all.map((each) => (each as HTMLTextAreaElement).value))
-  expect(boxes).toContain(half)
-  await box(pane(page)).fill("")
-  await page.waitForTimeout(1_500)
-  await openCopyOf(page, second)
-  await expect.poll(() => unsent(page)).toEqual([`Not sent: ${second}`])
-  await nothingGoesOut(page, agent, 1)
-  await notes.at(page, "the box is empty, and the copy opened")
-  notes.end({ [first]: 1, [second]: 0 })
+  const texts = () => waits(pane(page)).then((rows) => rows.filter((row) => row.startsWith("Not sent")))
+  for (const [text, stays] of [[second, [third]], [third, []]] as const) {
+    await openCopyOf(page, text)
+    await expect.poll(texts).toEqual([text, ...stays].map((each) => `Not sent: ${each}`))
+    await notes.at(page, "the row was pressed", { screen: await pane(page).innerText() })
+    expect(await onDevice(page, half)).not.toEqual([])
+    await sendShown(page, text, "waits: Not sent")
+    await expect.poll(() => reached(agent, text), { timeout: 30_000 }).toEqual([own])
+    await page.waitForTimeout(3_000)
+    for (const left of stays) expect(reached(agent, left)).toEqual([])
+  }
+  const left = await everywhere(page, half)
+  await notes.at(page, "both were sent", { left })
+  expect(left.filter(({ how }) => how === "in the box").length, "the written line is in a box").toBeGreaterThan(0)
+  expect(deliveries(agent).slice(1)).toEqual([second, third].map((text) => ({ session: own, text })))
+  notes.end({ [first]: 1, [second]: 1, [third]: 1, [half]: 0 })
 })
 
 test("messages wait in the chat with a Bot and in one on the right, and neither shows up in the other", async ({ obsidian, home }, testInfo) => {
@@ -503,7 +507,8 @@ for (const leave of ["×", "■ of the task", "Obsidian is closed"] as const) {
     await page.waitForTimeout(3_000)
     expect(reached(agent, second)).toEqual([own])
     expect(cursor.messages(), "what the AI of the note got").toEqual([])
-    await expect(measured(page)).toHaveCount(1)
+    // From the box of the chat it is only written on in that chat: the timer that ■ ended stays so, in the version before too (quick.spec.ts, 45).
+    await expect(measured(page)).toHaveCount(how === "in the box" ? 0 : 1)
     expect((await everywhere(page, second)).filter(isUnsent), "offered once more").toEqual([])
     await notes.at(page, "it was sent to the chat it is of")
     notes.end({ [second]: 1 })

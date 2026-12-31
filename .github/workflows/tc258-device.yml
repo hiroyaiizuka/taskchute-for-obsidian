@@ -31,7 +31,20 @@ jobs:
       fail-fast: false
       matrix:
         kind:
-          - trace-e
+          - first-with-id
+          - first-without-id
+          - second-with-id
+          - second-without-id
+          - before-with-id
+          - before-without-id
+          - quit-with-id
+          - quit-without-id
+          - thrice-with-id
+          - thrice-without-id
+          - quick-with-id
+          - quick-without-id
+          - existing
+          - settings-without-id
     steps:
       - uses: actions/checkout@v7
         with:

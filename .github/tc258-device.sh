@@ -71,7 +71,7 @@ echo "verification commit=$(git rev-parse HEAD)" | tee -a "$evidence/versions.tx
 if [ "$JOB_KIND" = trace-a ]; then PRODUCT_SHA="$TRACE_BEFORE_SHA"; elif [[ "$JOB_KIND" = trace-* ]]; then PRODUCT_SHA="$TRACE_SHA"; fi
 build product "$PRODUCT_SHA"
 build dev "$DEV_SHA"
-if [[ "$JOB_KIND" = first* ]]; then
+if [[ "$JOB_KIND" = first* || "$JOB_KIND" = settings* ]]; then
   build old "$OLD_SHA"
   stage="released"
   mkdir -p "$work/built/released"
@@ -99,7 +99,7 @@ run() {
     cd "$tree"
     export TASKCHUTE_E2E_PLUGIN_DIR="$work/built/$built" TC258_TARGET="$target"
     export TC258_OLD_DIR="" TC258_RELEASED_DIR="" TC258_DEV_DIR=""
-    if [[ "$JOB_KIND" = first* ]]; then
+    if [[ "$JOB_KIND" = first* || "$JOB_KIND" = settings* ]]; then
       export TC258_OLD_DIR="$work/built/old" TC258_RELEASED_DIR="$work/built/released" TC258_DEV_DIR="$work/built/dev"
     fi
     export TC258_OBSERVATIONS="$evidence/$name/observations.jsonl" TC258_SHOTS="$evidence/$name/shots"
@@ -145,6 +145,10 @@ case "$JOB_KIND" in
   thrice*)
     run after product after specs/tc258/use.spec.ts specs/tc258/lost.spec.ts --repeat-each=3 \
       -g "two chats have a copy each|note of a task is renamed after|while the AI of another chat goes on writing|half-written in the chat|AI of the note is changed after|another AI than its note says|while the AI starts, and Continue|the task is started anew|Continue in the chat that was cut off" || failed=1
+    ;;
+  # Whether Obsidian's own settings are cut short while it starts, and when.
+  settings*)
+    run after product after specs/tc258/lost.spec.ts --repeat-each=10 -g "the chats are still in the list" || failed=1
     ;;
   # Obsidian is closed right behind ×, in the version before and in this one.
   quick*)

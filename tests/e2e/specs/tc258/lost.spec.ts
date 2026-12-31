@@ -7,7 +7,7 @@ import { PLUGIN_ID, enableAiTasks, openTaskChute, rowState, taskRow } from "../.
 import { reply, type FakeAgent } from "../../helpers/fakeAgent"
 import {
   Notes, TASK, TEXTS, answerDialog, box, closeChat, copies, deliveries, dialog, everywhere, inRow, isBefore, makeTask, measured, newChat, nothingGoesOut,
-  isUnsent, onDevice, openCopy, openList, openWaiting, pane, play, queued, reached, readable, reopen, running, say, sendShown, settingsAtRest, show, stopTask, strictAgent,
+  isUnsent, onDevice, openCopy, openList, openWaiting, pane, play, queued, reached, readable, reopen, running, say, sendShown, settingsAtRest, watchSettings, show, stopTask, strictAgent,
   survey, timers, waits,
 } from "../../helpers/tc258"
 
@@ -523,11 +523,15 @@ for (const [from, dir] of [["the released 2.2.16", process.env.TC258_RELEASED_DI
 
       update(obsidian.vaultDir)
       const settings = await settingsAtRest(obsidian.vaultDir)
+      const watched = watchSettings(obsidian.vaultDir)
+      const [errorsBefore, saidBefore] = [obsidian.errors.length, obsidian.consoleLines.length]
       const page = await reopen(obsidian, agent)
+      // Which of the two starts said it, and what was in Obsidian's own files while it started.
+      const starts = { ...(await watched.end(page)), inTheFirst: obsidian.errors.slice(0, errorsBefore), inTheSecond: obsidian.errors.slice(errorsBefore), linesInTheFirst: saidBefore }
       await openList(page)
       await expect(pane(page).locator(`.ai-chat__row[data-session="${PAST}"]`)).toContainText("Move house", { timeout: 20_000 })
       await expect(copies(pane(page))).toHaveCount(0)
-      await notes.at(page, "the list after the update", { from: old, settings })
+      await notes.at(page, "the list after the update", { from: old, settings, starts })
       expect(deliveries(agent)).toEqual([])
       // Obsidian's own question as it closes, blocked because nobody clicked in it yet. It comes without the plugin as well.
       const asked = obsidian.errors.findIndex((line) => line.startsWith("[error] Blocked attempt to show a 'beforeunload' confirmation panel for a frame that never had a user gesture since its load."))
