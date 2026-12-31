@@ -7,26 +7,82 @@ import { viewIconId } from '@/ui/viewIcons'
 import { showLeaf } from '@/utils/showLeaf'
 import { isFileInFolder } from '@/utils/vaultFiles'
 import { isProjectInstructionsFrontmatter } from './instructions/ProjectInstructionsConfig'
-import { isProjectPinned, listOpenProjects, normalizePinnedProjects, pruneMissingPinnedProjects, togglePinnedProject } from './openProjects'
+import { listOpenProjects, normalizePinnedProjects, pruneMissingPinnedProjects, togglePinnedProject } from './openProjects'
 import type { ProjectShowOptions } from './ui/ProjectView'
-
-const pinListeners = new WeakMap<App, Set<() => void>>()
+import { notifyProjectOrderChanged, onProjectOrderChanged, projectOrder } from './projectOrder'
 
 export function onProjectPinsChanged(app: App, redraw: () => void): () => void {
-  const listeners = pinListeners.get(app) ?? new Set<() => void>()
-  pinListeners.set(app, listeners)
-  listeners.add(redraw)
-  return () => listeners.delete(redraw)
+  return onProjectOrderChanged(app, redraw)
 }
 
-function toggleProjectPin(plugin: TaskChutePluginLike, path: string): void {
+export function orderedProjects(plugin: TaskChutePluginLike, extra: readonly string[] = []) {
+  return projectOrder(plugin.app).arrange(
+    listOpenProjects(plugin.app, plugin.pathManager), new Set(normalizePinnedProjects(plugin.settings.pinnedProjects)), extra,
+  )
+}
+
+const dragging = new WeakMap<HTMLElement, { row: HTMLElement; active: () => boolean }>()
+
+export function bindProjectMove(
+  plugin: TaskChutePluginLike, list: HTMLElement, row: HTMLElement, handle: HTMLElement, path: string, enabled: () => boolean,
+): void {
+  const order = projectOrder(plugin.app)
+  const file = plugin.app.vault.getFileByPath(path)
+  if (!file) return
+  row.dataset.orderPath = path
+  handle.draggable = true
+  handle.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown')
+  const active = () => enabled() && list.isConnected && list.contains(handle) && plugin.aiTaskLifecycleActive !== false &&
+    plugin.app.vault.getFileByPath(path) === file && order.movable(path)
+  const rows = () => Array.from(list.querySelectorAll<HTMLElement>('[data-order-path]:not(.is-hidden)'))
+  function move(source: HTMLElement, step?: number): void {
+    if (!active()) return
+    const { pins } = orderedProjects(plugin)
+    const paths = rows().map(el => el.dataset.orderPath!).filter(p => order.movable(p) && pins.has(p) === pins.has(path))
+    const from = paths.indexOf(source.dataset.orderPath!)
+    const to = step === undefined ? paths.indexOf(path) : from + step
+    if (!order.move(paths, from, to)) return
+    notifyProjectOrderChanged(plugin.app)
+    if (step !== undefined) {
+      const moved = rows().find(el => el.dataset.orderPath === path)
+      moved?.querySelector<HTMLElement>('[aria-keyshortcuts]')?.focus()
+    }
+  }
+  handle.addEventListener('keydown', event => {
+    if (event.target !== handle || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+      !['ArrowUp', 'ArrowDown'].includes(event.key) || !active()) return
+    event.preventDefault()
+    event.stopPropagation()
+    move(row, event.key === 'ArrowUp' ? -1 : 1)
+  })
+  handle.addEventListener('dragstart', event => {
+    if (!active()) return event.preventDefault()
+    dragging.set(list, { row, active })
+    event.dataTransfer?.setData('application/x-taskchute-project', 'move')
+  })
+  handle.addEventListener('dragend', () => dragging.delete(list))
+  handle.addEventListener('dragover', event => {
+    if (dragging.has(list) && active()) event.preventDefault()
+  })
+  handle.addEventListener('drop', event => {
+    const source = dragging.get(list)
+    dragging.delete(list)
+    if (!source?.active()) return
+    event.preventDefault()
+    event.stopPropagation()
+    move(source.row)
+  })
+}
+
+function toggleProjectPin(plugin: TaskChutePluginLike, path: string, pinned: boolean): void {
   const current = pruneMissingPinnedProjects(plugin.app, plugin.settings.pinnedProjects)
-  plugin.settings.pinnedProjects = togglePinnedProject(current, path)
+  projectOrder(plugin.app).confirmPin(path)
+  plugin.settings.pinnedProjects = togglePinnedProject(pinned ? current : current.filter(p => p !== path), path)
   void plugin.saveSettings().catch((error: unknown) => {
     console.error('[Project] Could not save pin', error)
     new Notice(t('bot.saveFailed', 'Could not save it.'))
   })
-  pinListeners.get(plugin.app)?.forEach((redraw) => redraw())
+  notifyProjectOrderChanged(plugin.app)
 }
 
 type ShowProject = (options: ProjectShowOptions, allowed: () => boolean) => void
@@ -62,14 +118,17 @@ export function projectMenu(
   active: () => boolean,
 ): Menu {
   const { menu, current, path } = projectNavigationMenu(plugin, file, show, active)
+  const pinned = orderedProjects(plugin).pins.has(path)
+  if (!projectOrder(plugin.app).movable(path)) return menu
   menu.addSeparator()
-  const pinned = isProjectPinned(plugin.settings.pinnedProjects, path)
   menu.addItem((item) =>
     item
       .setTitle(pinned ? t('projectScreen.menu.unpin', 'Unpin') : t('projectScreen.menu.pin', 'Pin'))
       .setIcon(pinned ? 'pin-off' : 'pin')
       .onClick(() => {
-        if (current() && isProjectPinned(plugin.settings.pinnedProjects, path) === pinned) toggleProjectPin(plugin, path)
+        if (current() && projectOrder(plugin.app).movable(path) && orderedProjects(plugin).pins.has(path) === pinned) {
+          toggleProjectPin(plugin, path, pinned)
+        }
       }),
   )
   return menu
@@ -96,7 +155,9 @@ async function showInCenter(app: App, doc: Document, path: string, options: Proj
 export function projectMenuActions(plugin: TaskChutePluginLike) {
   const { app } = plugin
   return {
-    pinned: () => new Set(normalizePinnedProjects(plugin.settings.pinnedProjects)),
+    order: (paths: string[]) => orderedProjects(plugin, paths).compare,
+    bindMove: (list: HTMLElement, row: HTMLElement, handle: HTMLElement, path: string, enabled: () => boolean) =>
+      bindProjectMove(plugin, list, row, handle, path, enabled),
     watch(redraw: () => void, updateHeading: (path: string) => void) {
       const unwatch = onProjectPinsChanged(app, redraw)
       const ref = app.metadataCache.on('changed', file => updateHeading(file.path))

@@ -1,14 +1,84 @@
 import { type Component, TFile, normalizePath, type App } from 'obsidian'
 import type { PathManagerLike, TaskChutePluginLike } from '@/types'
-import { listFilesInFolder } from '@/utils/vaultFiles'
+import { isFileInFolder, listFilesInFolder } from '@/utils/vaultFiles'
 import { isProjectInstructionsFrontmatter } from './instructions/ProjectInstructionsConfig'
+import { notifyProjectOrderChanged, projectOrder } from './projectOrder'
 
 type PinnedPlugin = Pick<TaskChutePluginLike, 'settings' | 'saveSettings'>
 
-export function watchPinnedProjects(plugin: TaskChutePluginLike & Pick<Component, 'registerEvent'>): void {
-  const { vault } = plugin.app
-  plugin.registerEvent(vault.on('rename', (file, oldPath) => syncPinnedProjectsOnRename(plugin, oldPath, file.path)))
-  plugin.registerEvent(vault.on('delete', (file) => syncPinnedProjectsOnDelete(plugin, file.path)))
+export function watchPinnedProjects(
+  plugin: TaskChutePluginLike & Pick<Component, 'register' | 'registerEvent'>,
+): void {
+  const { vault, metadataCache } = plugin.app
+  const order = projectOrder(plugin.app)
+  let ready = false
+  let active = true
+  plugin.register(() => {
+    active = false
+  })
+  plugin.app.workspace.onLayoutReady(() => {
+    if (!active) return
+    const finish = (fromResolved: boolean): void => {
+      if (!active || ready) return
+      order.arrange(listOpenProjects(plugin.app, plugin.pathManager), new Set(), [])
+      order.rememberStored(normalizePinnedProjects(plugin.settings.pinnedProjects))
+      ready = true
+      if (fromResolved) notifyProjectOrderChanged(plugin.app)
+    }
+    const cache = metadataCache as unknown as { resolved?: boolean }
+    if (cache.resolved === false) {
+      const ref = metadataCache.on('resolved', () => {
+        metadataCache.offref(ref)
+        finish(true)
+      })
+      plugin.register(() => metadataCache.offref(ref))
+    } else {
+      finish(false)
+    }
+  })
+  const inProjectFolder = (file: TFile): boolean =>
+    isFileInFolder(file, plugin.pathManager.getProjectFolderPath(), { markdownOnly: true })
+  plugin.registerEvent(
+    vault.on('create', (file) => {
+      if (!ready || !(file instanceof TFile) || !inProjectFolder(file)) return
+      if (metadataCache.getFileCache(file) != null || file.stat?.size === 0) {
+        if (listOpenProjects(plugin.app, plugin.pathManager).includes(file)) {
+          order.created(file)
+          notifyProjectOrderChanged(plugin.app)
+        } else {
+          order.rememberFile(file)
+        }
+        return
+      }
+      order.deferCreate(file)
+    }),
+  )
+  plugin.registerEvent(
+    metadataCache.on('changed', (changedFile) => {
+      if (!order.takePending(changedFile)) return
+      if (inProjectFolder(changedFile) && listOpenProjects(plugin.app, plugin.pathManager).includes(changedFile)) {
+        order.created(changedFile)
+        notifyProjectOrderChanged(plugin.app)
+      } else if (vault.getFileByPath(changedFile.path) === changedFile) {
+        order.rememberFile(changedFile)
+      }
+    }),
+  )
+  plugin.registerEvent(
+    vault.on('rename', (file, oldPath) => {
+      if (file instanceof TFile) {
+        if (!order.rename(oldPath, file)) return
+      } else order.changePath(oldPath, file.path)
+      syncPinnedProjectsOnRename(plugin, oldPath, file.path)
+    }),
+  )
+  plugin.registerEvent(
+    vault.on('delete', (file) => {
+      if (file instanceof TFile) order.dropPending(file)
+      order.changePath(file.path)
+      syncPinnedProjectsOnDelete(plugin, file.path)
+    }),
+  )
 }
 
 /** Deduplicated, normalized vault paths from stored pinned-project settings. */
