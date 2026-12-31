@@ -653,6 +653,11 @@ export class PathService {
     return normalizePath(raw);
   }
 
+  notifyProjectFolderSaved(value: string | null): void {
+    if (!value || value !== this.plugin.settings.projectsFolder) return;
+    this.announce('project', normalizePath(value));
+  }
+
   getLogDataPath(): string {
     return this.getGroupFolderPath('log');
   }

@@ -5,6 +5,8 @@ import { BotView } from '@/features/bot/ui/BotView'
 import { projectMenuActions } from '@/features/project/projectMenuActions'
 import { watchPinnedProjects } from '@/features/project/openProjects'
 import { PathService } from '@/services/PathService'
+import { projectCandidateSection } from '@/settings/sections/projectCandidate'
+import type { SectionContext } from '@/settings/types'
 import type { TaskChutePluginLike } from '@/types'
 
 jest.mock('obsidian', () => ({
@@ -950,13 +952,14 @@ test('ignores external dataTransfer drops after a detached drag source misses it
   await ui.close()
 })
 
-test('conflicting TaskChute/Project and TaskChute/Projects keep saved order untouched while undecided and redraw sorted upon folder choice', async () => {
-  function conflictVault(savedOrder?: string[], withSingularConflict = true, initialPins: string[] = []) {
+const conflictVault =
+  (savedOrder?: string[], withSingularConflict = true, initialPins: string[] = []) => {
     const mkFolder = (p: string, parent?: TFolder): TFolder =>
       Object.assign(Object.create(TFolder.prototype) as TFolder, { path: p, parent, children: [] as (TFolder | TFile)[] })
     const group = mkFolder('TaskChute')
     const singular = mkFolder('TaskChute/Project', group)
     const plural = mkFolder('TaskChute/Projects', group)
+    const work = mkFolder('Work')
     group.children.push(...(withSingularConflict ? [singular, plural] : [plural]))
     const files = new Map<string, TFile>()
     const created = new Set<(file: TFile) => void>()
@@ -1000,6 +1003,7 @@ test('conflicting TaskChute/Project and TaskChute/Projects keep saved order unto
           if (p === group.path) return group
           if (withSingularConflict && p === singular.path) return singular
           if (p === plural.path) return plural
+          if (p === work.path) return work
           return files.get(p) ?? null
         },
         adapter: {
@@ -1053,8 +1057,8 @@ test('conflicting TaskChute/Project and TaskChute/Projects keep saved order unto
       unload() {
         while (cleanups.length > 0) cleanups.pop()?.()
       },
-    }) as unknown as TaskChutePluginLike & Component
-    const pathManager = new PathService(plugin as never)
+    }) as unknown as TaskChutePluginLike & SectionContext['plugin']
+    const pathManager = new PathService(plugin)
     let activeVerified = 0
     let activeChosen = 0
     const origOnVerified = pathManager.onFolderVerified.bind(pathManager)
@@ -1137,6 +1141,7 @@ test('conflicting TaskChute/Project and TaskChute/Projects keep saved order unto
       view,
       list,
       plural,
+      work,
       makeFile,
       chatEntries,
       local,
@@ -1148,6 +1153,40 @@ test('conflicting TaskChute/Project and TaskChute/Projects keep saved order unto
     }
   }
 
+test('Project files location enables reordering without a note change during a folder conflict', async () => {
+  const legacy = 'TaskChute/Project/Legacy.md'
+  const other = 'TaskChute/Projects/Zeta.md'
+  const saved = [legacy, 'Work/B.md', other, 'Work/A.md']
+  const v = conflictVault(saved, true, [legacy])
+  v.makeFile(v.work, 'A')
+  v.makeFile(v.work, 'B')
+  await v.view.onOpen()
+  v.list.render()
+  expect(v.pathManager.getProjectFolderPath()).toBeNull()
+  expect(v.centerPaths()).toEqual([])
+
+  await projectCandidateSection.handlers!.projectsFolder.write('Work', {
+    app: v.plugin.app,
+    plugin: v.plugin,
+    update: jest.fn(),
+    refreshDomState: jest.fn(),
+  })
+  expect(v.pathManager.getProjectFolderPath()).toBe('Work')
+  expect(v.localWrites).toEqual([])
+  expect(v.centerPaths()).toEqual(['Work/B.md', 'Work/A.md'])
+
+  const button = v.view.contentEl.querySelector<HTMLElement>('[data-project="Work/A.md"] .bot-view__open')!
+  button.focus()
+  button.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true }))
+  expect(v.centerPaths()).toEqual(['Work/A.md', 'Work/B.md'])
+  expect(v.localWrites).toEqual([orderKey])
+  expect(JSON.parse(v.local.get(orderKey)!)).toEqual([legacy, 'Work/A.md', other, 'Work/B.md'])
+  expect(v.settings.pinnedProjects).toEqual([legacy])
+  expect(v.saveSettings).toHaveBeenCalledTimes(1)
+  await v.close()
+})
+
+test('conflicting TaskChute/Project and TaskChute/Projects keep saved order untouched while undecided and redraw sorted upon folder choice', async () => {
   const v1 = conflictVault()
   await v1.view.onOpen()
   v1.list.render()
