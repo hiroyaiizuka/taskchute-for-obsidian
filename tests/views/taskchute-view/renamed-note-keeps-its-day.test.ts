@@ -18,6 +18,7 @@ const A = `${TASKS}/A.md`
 const B = `${TASKS}/B.md`
 const C = `${TASKS}/C.md`
 const RECIPE = 'Recipes/Steps.md'
+const OTHER_RECIPE = 'Recipes/Other.md'
 const LOG = 'TaskChute/Logs'
 const OTHER_LOG = 'TaskChute/Log'
 const NOON = '12:00-16:00'
@@ -79,6 +80,11 @@ describe('A renamed note', () => {
     inst.slotKey = EVENING
     void (view as unknown as Inner).taskMutationService.persistSlotAssignment(inst)
     await pass(1_000)
+  }
+  function setOrder(path: string, order: number, slot = 'none') {
+    const state = view.getCurrentDayState()
+    state.orders = { ...state.orders, [`${path}::${slot}`]: order }
+    state.ordersMeta = { ...state.ordersMeta, [`${path}::${slot}`]: { order, updatedAt: Date.now() } }
   }
   const copy = (path: string) => done((view as unknown as Inner).duplicateInstance(row(view, path)))
   /** Makes two copies of the row, removes one, checks a recipe step and hides the row itself for today. */
@@ -232,5 +238,108 @@ describe('A renamed note', () => {
 
     expect(kept()).toEqual({ hidden: [A, B], copies: [A, A, B], removed: [A, B], recipes: [`task:${B}`] })
     expect(day().slotOverrides).toEqual({ [A]: EVENING })
+  })
+
+  describe.each([
+    ['with an ID', 'tc-a', false],
+    ['with an ID, and a time slot under its name beside that under the ID', 'tc-a', true],
+    ['without an ID', undefined, false],
+    ['without an ID, which had the name after another note', undefined, true],
+  ])('%s', (_, id, slotsStay) => {
+    test('leaves the day of a new note that takes its name while its past runs are being renamed', async () => {
+      if (slotsStay) vault.write(`${OTHER_LOG}/old.md`, '')
+      if (id && slotsStay) seedDay({ slotOverrides: { [A]: NOON, 'tc-a': EVENING } })
+      if (!id && slotsStay) note(A)
+      else note(A, id)
+      seedRuns(id)
+      await open(slotsStay ? { task: 'Task', project: 'Project', log: 'Logs' } : undefined)
+      if (!id && slotsStay) {
+        await moveToSlot(A)
+        vault.remove(A)
+        await pass(2_000)
+        note(A)
+        await pass(3_000)
+      }
+      await changeDay(A, id)
+      setOrder(A, 100)
+
+      vault.rename(A, B)
+      await pass(10)
+      expect(runs()).toContain(A)
+      const next = id && 'tc-new'
+      note(A, next)
+      const { deletedInstances, duplicatedInstances } = view.getCurrentDayState()
+      deletedInstances.push({ path: A, instanceId: 'new-removed', deletionType: 'temporary', deletedAt: Date.now() })
+      duplicatedInstances.push({ instanceId: 'new-copy', originalPath: A, slotKey: 'none', timestamp: Date.now(), createdMillis: Date.now() })
+      setOrder(A, 200, NOON)
+      view.dayStateManager.setRecipeProgress(`task:${next ?? A}::${OTHER_RECIPE}`, { recipePath: OTHER_RECIPE, checkedStepIds: ['2'], updatedAt: Date.now() }, TODAY)
+      view.dayStateManager.setHidden([...view.dayStateManager.getHidden(TODAY), { path: A, instanceId: null, hiddenAt: Date.now() }], TODAY)
+      await pass(20_000)
+
+      expect(kept()).toEqual({ hidden: [B, A], copies: [B, A], removed: [B, A], recipes: [`task:${id ?? B}`, `task:${next ?? A}`] })
+      expect(day().orders).toMatchObject({ [`${B}::none`]: 100, [`${A}::${NOON}`]: 200 })
+    })
+  })
+
+  describe('when another note took its name before the log folder was chosen', () => {
+    const P = A
+    const X = `${TASKS}/X.md`
+
+    async function undecided() {
+      await closeView(view)
+      paths.dispose()
+      vault.write(`${OTHER_LOG}/old.md`, '')
+      await open({ task: 'Task', project: 'Project' })
+      expect(paths.peekGroupFolderPath('log')).toBeNull()
+    }
+
+    test('takes its own day along, and the other note takes its own', async () => {
+      note(P, 'tc-p')
+      note(B, 'tc-q')
+      await open()
+      await changeDay(P, 'tc-p')
+      await copy(B)
+      await undecided()
+
+      vault.rename(P, X)
+      await pass(50)
+      vault.rename(B, A)
+      await pass(3_000)
+      await done(paths.chooseFolderName('log', 'Logs'), 3_000)
+
+      expect(kept()).toEqual({ hidden: [X], copies: [X, A], removed: [X], recipes: ['task:tc-p'] })
+    })
+
+    test('the other note does not take the place of what was left there', async () => {
+      seedDay({
+        slotOverrides: { [A]: NOON, [B]: EVENING },
+        slotOverridesMeta: { [A]: { slotKey: NOON, updatedAt: 1 }, [B]: { slotKey: EVENING, updatedAt: 2 } },
+        orders: { [`${A}::none`]: 100, [`${B}::none`]: 200 },
+        ordersMeta: { [`${A}::none`]: { order: 100, updatedAt: 1 }, [`${B}::none`]: { order: 200, updatedAt: 2 } },
+        recipeProgress: {
+          [`task:${A}::${RECIPE}`]: { recipePath: RECIPE, checkedStepIds: ['1'], updatedAt: 1 },
+          [`task:${B}::${RECIPE}`]: { recipePath: RECIPE, checkedStepIds: ['2'], updatedAt: 2 },
+        },
+        hiddenRoutines: [{ path: B, instanceId: null, hiddenAt: 3 }],
+      })
+      // Without an ID, and not moved to a slot since the start: its rename is not taken up later.
+      note(P)
+      note(B, 'tc-q')
+      await open()
+      await undecided()
+      const before = day()
+
+      vault.rename(P, X)
+      await pass(50)
+      vault.rename(B, A)
+      await pass(3_000)
+      await done(paths.chooseFolderName('log', 'Logs'), 3_000)
+
+      expect(day()).toMatchObject({
+        slotOverrides: before.slotOverrides, slotOverridesMeta: before.slotOverridesMeta,
+        orders: before.orders, ordersMeta: before.ordersMeta, recipeProgress: before.recipeProgress,
+      })
+      expect(kept().hidden).toEqual([A])
+    })
   })
 })

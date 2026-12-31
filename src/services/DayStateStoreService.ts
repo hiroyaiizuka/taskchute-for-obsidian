@@ -378,8 +378,8 @@ export class DayStateStoreService {
     });
   }
 
-  /** With `since`, moves only what was put there from then on, and leaves the time slots. */
-  async renameTaskPath(oldPath: string, newPath: string, since?: number): Promise<void> {
+  /** For `since` and `until`, see renamePathsInDayState. */
+  async renameTaskPath(oldPath: string, newPath: string, ...when: [since?: number, until?: number]): Promise<void> {
     const normalizedOld = typeof oldPath === 'string' ? oldPath.trim() : '';
     const normalizedNew = typeof newPath === 'string' ? newPath.trim() : '';
     if (!normalizedOld || !normalizedNew || normalizedOld === normalizedNew) {
@@ -388,14 +388,14 @@ export class DayStateStoreService {
 
     for (const state of [...this.cache.values(), ...this.unread.values()]) {
       if (!state) continue;
-      renamePathsInDayState(state, normalizedOld, normalizedNew, since);
+      renamePathsInDayState(state, normalizedOld, normalizedNew, ...when);
     }
 
     if (this.currentState) {
-      renamePathsInDayState(this.currentState, normalizedOld, normalizedNew, since);
+      renamePathsInDayState(this.currentState, normalizedOld, normalizedNew, ...when);
     }
 
-    await this.options.dayStateService.renameTaskPath(normalizedOld, normalizedNew, ...(since === undefined ? [] : [since]));
+    await this.options.dayStateService.renameTaskPath(normalizedOld, normalizedNew, ...when);
   }
 
   getHidden(dateKey?: string): HiddenRoutine[] {

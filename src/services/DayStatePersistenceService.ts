@@ -789,7 +789,7 @@ export class DayStatePersistenceService {
     });
   }
 
-  async renameTaskPath(oldPath: string, newPath: string, since?: number): Promise<void> {
+  async renameTaskPath(oldPath: string, newPath: string, ...when: [since?: number, until?: number]): Promise<void> {
     const normalizedOld = typeof oldPath === 'string' ? oldPath.trim() : '';
     const normalizedNew = typeof newPath === 'string' ? newPath.trim() : '';
     if (!normalizedOld || !normalizedNew || normalizedOld === normalizedNew) {
@@ -803,7 +803,7 @@ export class DayStatePersistenceService {
         const raw = await this.plugin.app.vault.read(file);
         const parsed: unknown = raw ? JSON.parse(raw) : {};
         const monthly = this.normalizeMonthlyState(parsed);
-        const mutated = renamePathsInMonthlyState(monthly, normalizedOld, normalizedNew, since);
+        const mutated = renamePathsInMonthlyState(monthly, normalizedOld, normalizedNew, ...when);
         if (!mutated) {
           continue;
         }
@@ -830,7 +830,7 @@ export class DayStatePersistenceService {
 
     for (const [monthKey, cached] of this.cache.entries()) {
       if (!cached) continue;
-      if (renamePathsInMonthlyState(cached, normalizedOld, normalizedNew, since)) {
+      if (renamePathsInMonthlyState(cached, normalizedOld, normalizedNew, ...when)) {
         this.cache.set(monthKey, cached);
       }
     }

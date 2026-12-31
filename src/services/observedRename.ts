@@ -111,6 +111,12 @@ export function takenSince(app: Pick<App, 'vault'>, path: string, file: TFile): 
   return seen?.file === file ? seen.at : undefined
 }
 
+/** Whether another file has, or had, a name since this one left it. */
+export function usedAgain(app: Pick<App, 'vault'>, path: string, file: TFile): boolean {
+  const last = taken.get(app.vault)?.get(path)?.file ?? app.vault.getAbstractFileByPath(path)
+  return !!last && last !== file
+}
+
 /** Also while no view is open: a note that leaves its name takes its ID with it. */
 export function watchNoteIds(plugin: Plugin) {
   const { app } = plugin
@@ -391,6 +397,7 @@ export async function trackRename(plugin: TaskChutePluginLike, file: TFile, old:
   const pm = plugin.pathManager as PathService
   const app = plugin.app
   const vault = app.vault
+  const leftAt = Date.now()
   if (pm.canVerify?.() === false) return
   const note = await readNote(app, file)
   const id = note ? note.id : cachedId
@@ -419,10 +426,12 @@ export async function trackRename(plugin: TaskChutePluginLike, file: TFile, old:
       if (!current()) return
       const now = await readNote(app, file)
       if (!now || now.id !== id || !current()) return
-      if (!ambiguousSlot(app, old, file) && !vault.getAbstractFileByPath(old)) {
-        const separate = id && separateSlot(app, await plugin.dayStateService.loadDay(new Date()), old, id)
-        await store.renameTaskPath(old, to, separate ? 0 : undefined)
-      } else if (!ambiguousSlot(app, to, file)) await moveAssignedSlots(plugin, store, file, old, to)
+      const again = usedAgain(app, old, file)
+      const shared = ambiguousSlot(app, to, file) // Another note's day may still be under the name it got.
+      if (!ambiguousSlot(app, old, file) && !(again && shared)) {
+        const separate = shared || (id && separateSlot(app, await plugin.dayStateService.loadDay(new Date()), old, id))
+        await store.renameTaskPath(old, to, separate ? 0 : undefined, ...(again ? [leftAt] : []))
+      } else if (!shared) await moveAssignedSlots(plugin, store, file, old, to)
       if (!id || !current()) return
       const hits = listFilesInFolder(app, taskRoot, { markdownOnly: true }).filter(f => knownId(app, f)?.id === id)
       if (hits.length !== 1 || hits[0] !== file) return
