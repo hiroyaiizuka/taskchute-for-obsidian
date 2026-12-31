@@ -3,6 +3,7 @@ import { Modal, Notice, TFile, type App } from 'obsidian'
 import { t } from '@/i18n'
 import { createModalFooter } from '@/ui/components/modalFooter'
 import { processFrontMatterAndWaitForCache } from '@/utils/metadataSync'
+import { notifyNoteChanged, TaskNoteChanged } from '@/services/taskNoteIdentity'
 import type { AiTaskAvailability } from '@/features/ai-task/availability'
 import { applyTaskActionsToFrontmatter, readTaskActions, type TaskAction } from '../TaskActionsConfig'
 import {
@@ -13,6 +14,7 @@ import {
 export interface TaskActionsModalOptions {
   app: App
   file: TFile
+  checkNote: (fields: Record<string, unknown>) => void
   taskTitle: string
   aiAvailability: AiTaskAvailability
   taskFolderPath?: string
@@ -52,6 +54,7 @@ export class TaskActionsModal extends Modal {
       proUpgrade: this.options.proUpgrade ?? null,
     })
     this.shown = { onNote: readTaskActions(frontmatter), onScreen: this.fields.getValue() }
+    let saveButton: HTMLButtonElement
     createModalFooter(this.contentEl, [
       {
         text: t('taskActions.cancel', 'Cancel'),
@@ -61,8 +64,9 @@ export class TaskActionsModal extends Modal {
       {
         text: t('taskActions.save', 'Save'),
         role: 'primary',
+        ref: button => { saveButton = button },
         onClick: () => {
-          void this.save()
+          void this.save(saveButton, form)
         },
       },
     ])
@@ -82,7 +86,7 @@ export class TaskActionsModal extends Modal {
     this.contentEl.empty()
   }
 
-  private async save(): Promise<void> {
+  private async save(button: HTMLButtonElement, form: HTMLElement): Promise<void> {
     const fields = this.fields
     if (!fields) return
     const error = fields.validate()
@@ -91,19 +95,26 @@ export class TaskActionsModal extends Modal {
       return
     }
     const actions = fields.getValue()
+    button.disabled = true
     try {
+      const { app, file, checkNote } = this.options
+      if (app.vault.getAbstractFileByPath(file.path) !== file) throw new TaskNoteChanged()
       // onSaved reloads the list: let Obsidian read the note again first.
-      await processFrontMatterAndWaitForCache(
-        this.options.app,
-        this.options.file,
-        (frontmatter) => applyTaskActionsToFrontmatter(frontmatter, settleEdit({
+      await processFrontMatterAndWaitForCache(app, file, (frontmatter) => {
+        checkNote(frontmatter)
+        applyTaskActionsToFrontmatter(frontmatter, settleEdit({
           shown: this.shown.onNote,
           entered: actions,
           now: readTaskActions(frontmatter),
           edited: JSON.stringify(actions) !== JSON.stringify(this.shown.onScreen),
-        })),
-      )
+        }))
+      })
     } catch (saveError) {
+      if (notifyNoteChanged(saveError)) {
+        form.createEl('p', { attr: { role: 'alert' }, text: t('taskChuteView.notices.reopenTaskSettings') })
+        return
+      }
+      button.disabled = false
       if (saveError instanceof ChangedElsewhereError) {
         noticeChangedElsewhere()
         return

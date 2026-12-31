@@ -13,6 +13,7 @@ import {
   VIEW_TYPE_TASKCHUTE,
 } from "@/types"
 import { TimerService } from "@/services/TimerService"
+import { notifyNoteChanged, requireTaskNote, TaskNoteChanged } from "@/services/taskNoteIdentity"
 import { loadTasksRefactored } from "../helpers"
 import {
   InvalidRunningTasksDataError,
@@ -22,6 +23,7 @@ import {
   timersOfNotes,
   RunningTasksService,
   taskFromRunningRecord,
+  timerNoteReplaced,
   timerSelector,
   type RunningTaskDeletion,
 } from "@/features/core/services/RunningTasksService"
@@ -902,10 +904,10 @@ export class TaskChuteView
         view.taskCompletionController.showTaskCompletionModal(inst),
       hasCommentData: (inst) =>
         view.taskCompletionController.hasCommentData(inst),
-      showRoutineEditModal: (task, element) =>
-        view.showRoutineEditModal(task, element),
-      toggleRoutine: (task, element) => {
-        void view.toggleRoutine(task, element)
+      showRoutineEditModal: (row, element) =>
+        view.showRoutineEditModal(row.task, element, row),
+      toggleRoutine: (row, element) => {
+        void view.toggleRoutine(row, element)
       },
       showTaskSettingsTooltip: (inst, element) =>
         view.taskSettingsTooltipController.show(inst, element),
@@ -3845,15 +3847,15 @@ export class TaskChuteView
   // this is a pass-through, and the navigation hosts hand it routine shapes
   // whose `file` may be absent. TaskData still satisfies RoutineTaskShape, so
   // the task-list callers are unaffected.
-  public showRoutineEditModal(task: RoutineTaskShape, button?: HTMLElement): void {
-    this.routineController.showRoutineEditModal(task, button)
+  public showRoutineEditModal(task: RoutineTaskShape, button?: HTMLElement, row?: TaskInstance): void {
+    this.routineController.showRoutineEditModal(task, button, row)
   }
 
   private async toggleRoutine(
-    task: TaskData,
+    row: TaskInstance,
     button?: HTMLElement,
   ): Promise<void> {
-    await this.routineController.toggleRoutine(task, button)
+    await this.routineController.toggleRoutine(row.task, button, row)
   }
 
   // ===========================================
@@ -4112,11 +4114,18 @@ export class TaskChuteView
 
   /** The task menu's "⚡ Actions" dialog (LEV-338). */
   private showTaskActionsModal(inst: TaskInstance): void {
-    const file = inst.task.file ?? this.app.vault.getAbstractFileByPath(inst.task.path)
-    if (!(file instanceof TFile)) return
+    const file = inst.task.file
+    if (!file || this.app.vault.getAbstractFileByPath(file.path) !== file) {
+      new Notice(this.tv('notices.taskFileMissing', 'Task file not found'))
+      return
+    }
     new TaskActionsModal({
       app: this.app,
       file,
+      checkNote: fields => {
+        if (timerNoteReplaced(inst, this.plugin.pathManager, 'settings')) throw new TaskNoteChanged()
+        requireTaskNote(this.app, inst.task, fields, inst, file)
+      },
       taskTitle: inst.task.displayTitle ?? inst.task.name,
       aiAvailability: evaluateAiTaskAvailability(this.plugin),
       taskFolderPath: peekTaskFolder(this.plugin.pathManager) ?? undefined,
@@ -4643,6 +4652,7 @@ export class TaskChuteView
   }
 
   private showReminderSettingsDialog(inst: TaskInstance): void {
+    const file = inst.task.file
     const currentTime = normalizeReminderTime(inst.task.reminder_time)
     const scheduledTime = inst.task.scheduledTime
     const defaultMinutesBefore = this.plugin.settings.defaultReminderMinutes ?? 5
@@ -4651,12 +4661,8 @@ export class TaskChuteView
       currentTime: currentTime || undefined,
       scheduledTime: scheduledTime || undefined,
       defaultMinutesBefore,
-      onSave: (time: string) => {
-        void this.updateTaskReminderTime(inst, time)
-      },
-      onClear: () => {
-        void this.updateTaskReminderTime(inst, null)
-      },
+      onSave: time => this.updateTaskReminderTime(inst, time, file),
+      onClear: () => this.updateTaskReminderTime(inst, null, file),
     })
     modal.open()
   }
@@ -4671,7 +4677,7 @@ export class TaskChuteView
       new RecipeManagerModal(this.app, this.plugin, {
         initialRecipePath: recipePath,
         onRecipesChanged: reload,
-        unassignFromTask: { taskPath: inst.task.path, onUnassigned: reload },
+        unassignFromTask: { instance: inst, onUnassigned: reload },
       }).open()
       return
     }
@@ -4734,7 +4740,7 @@ export class TaskChuteView
     return true
   }
 
-  private async updateTaskReminderTime(inst: TaskInstance, time: string | null): Promise<void> {
+  private async updateTaskReminderTime(inst: TaskInstance, time: string | null, file = inst.task.file): Promise<void | 'unconfirmed'> {
     try {
       await this.ensureDayStateForCurrentDate()
       const dateKey = this.getCurrentDateString()
@@ -4747,13 +4753,15 @@ export class TaskChuteView
         duplicateEntry.changedAt = { ...duplicateEntry.changedAt, reminderTime: Date.now() }
         await this.persistDayState(dateKey)
       } else {
-        const file = inst.task.file
         if (!file) {
           new Notice(this.tv('notices.taskFileMissing', 'Task file not found'))
           return
         }
 
+        if (this.app.vault.getAbstractFileByPath(file.path) !== file) throw new TaskNoteChanged()
         await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+          if (timerNoteReplaced(inst, this.plugin.pathManager, 'settings')) throw new TaskNoteChanged()
+          requireTaskNote(this.app, inst.task, frontmatter, inst, file)
           if (time === null) {
             delete frontmatter.reminder_time
           } else {
@@ -4789,6 +4797,7 @@ export class TaskChuteView
         : this.tv('messages.reminderSet', 'Reminder set for {time}', { time })
       new Notice(message)
     } catch (error) {
+      if (notifyNoteChanged(error)) return 'unconfirmed'
       console.error('[TaskChute] Failed to update reminder:', error)
       new Notice(this.tv('errors.reminderUpdateFailed', 'Failed to update reminder'))
     }

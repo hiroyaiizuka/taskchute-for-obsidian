@@ -2,6 +2,7 @@ import { ambiguousSlot, belongs, lateKey, pendingRecipeKey, recipeMoveFailed, re
 import { isDetachedTimer } from '@/features/core/services/RunningTasksService'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { RecipeProgressWriter } from './RecipeProgressWriter'
+import { requireTaskNote, TaskNoteChanged } from '@/services/taskNoteIdentity'
 import { mergeEdit } from '@/utils/changedElsewhere'
 import { Notice, TFile, normalizePath } from 'obsidian'
 import type { RecipeProgressEntry, TaskChutePluginLike, TaskInstance } from '@/types'
@@ -361,29 +362,27 @@ export class RecipeService {
       }, [])
   }
 
-  async assignRecipeToTask(taskPath: string, recipePath: string): Promise<void> {
-    const file = this.plugin.app.vault.getAbstractFileByPath(taskPath)
-    if (!(file instanceof TFile)) {
-      throw new Error(`Task not found: ${taskPath}`)
-    }
+  async assignRecipeToTask(inst: TaskInstance, recipePath: string): Promise<void> {
+    const file = inst.task.file
+    if (!(file instanceof TFile)) throw new TaskNoteChanged()
     const { path: normalizedRecipePath } = resolveExistingRecipeReference(
       recipePath,
       this.getRecipeFolderPath(),
       this.plugin.app.vault,
     )
     await this.plugin.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+      requireTaskNote(this.plugin.app, inst.task, frontmatter, inst, file)
       frontmatter.recipe = createRecipeReferenceLink(normalizedRecipePath)
       return frontmatter
     })
     new Notice(t('recipes.select.notices.assigned', 'Recipe set'))
   }
 
-  async unassignRecipeFromTask(taskPath: string): Promise<void> {
-    const file = this.plugin.app.vault.getAbstractFileByPath(taskPath)
-    if (!(file instanceof TFile)) {
-      throw new Error(`Task not found: ${taskPath}`)
-    }
+  async unassignRecipeFromTask(inst: TaskInstance): Promise<void> {
+    const file = inst.task.file
+    if (!(file instanceof TFile)) throw new TaskNoteChanged()
     await this.plugin.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+      requireTaskNote(this.plugin.app, inst.task, frontmatter, inst, file)
       delete frontmatter.recipe
     })
     new Notice(t('recipes.select.notices.unassigned', 'Recipe removed'))

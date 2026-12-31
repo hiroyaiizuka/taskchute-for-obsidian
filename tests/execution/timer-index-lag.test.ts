@@ -1,6 +1,13 @@
 import { Notice, TFile, TFolder } from 'obsidian'
+import * as goalLinks from '@/features/goal/GoalLinks'
+import { GoalPickerModal } from '@/features/goal/ui/GoalPickerModal'
+import RecipeManagerModal from '@/features/recipe/modals/RecipeManagerModal'
+import { RecipeSelectModal } from '@/features/recipe/modals/RecipeSelectModal'
 import { ensureRequiredFolders, initializeServices } from '@/app/serviceFactory'
-import { watchNoteIds } from '@/services/observedRename'
+import * as notes from '@/services/observedRename'
+import NavigationRoutineController from '@/ui/navigation/NavigationRoutineController'
+import { getCurrentLocale } from '@/i18n'
+import { setObsidianLanguage } from '@tests/utils/locale'
 import type { DayStatePersistenceService } from '@/services/DayStatePersistenceService'
 import type { PathService } from '@/services/PathService'
 import { TaskIdManager } from '@/services/TaskIdManager'
@@ -15,6 +22,7 @@ import { stopTaskOfRun, type SessionTaskEndPlugin } from '@/features/goal/sessio
 import { readTaskCards } from '@/features/project/board/readTaskCards'
 import { createRecipeProgressKeyForInstance } from '@/features/recipe/services/RecipeService'
 import * as chooser from '@/ui/modals/ChooseFolderModal'
+import { createFakeLicenseManager } from '@tests/features/license/fakeLicenseManager'
 import { Obsidian, TASKS } from '@tests/features/ai-task/renamedNoteHarness'
 import { flush } from '@tests/features/ai-task/aiRunTurnsHarness'
 
@@ -119,7 +127,7 @@ async function board({ twoLogs = false, before, settings = {} }: {
     if (name === 'deleted') forgotten.push(listener)
     return {}
   }) as unknown as typeof metadataCache.on
-  watchNoteIds(Object.assign(app.plugin, { registerEvent: () => undefined }) as unknown as Parameters<typeof watchNoteIds>[0])
+  notes.watchNoteIds(Object.assign(app.plugin, { registerEvent: () => undefined }) as unknown as Parameters<typeof notes.watchNoteIds>[0])
 
   Object.assign(app.plugin.app.workspace, { layoutReady: true })
   const services = await initializeServices(app.plugin as Parameters<typeof initializeServices>[0])
@@ -163,11 +171,11 @@ async function board({ twoLogs = false, before, settings = {} }: {
   }
   const text = (path = PATH) => app.vault.files.get(path)?.text
   /** As Obsidian does it: the index says what the note was, if it still knows. */
-  const remove = (known = true) => {
-    const entry = app.vault.files.get(PATH)
+  const remove = (known = true, path = PATH) => {
+    const entry = app.vault.files.get(path)
     if (!entry) throw new Error('No note')
     const cache = metadataCache.getFileCache(entry.file)
-    app.vault.files.delete(PATH)
+    app.vault.files.delete(path)
     for (const listener of forgotten) listener(entry.file, known ? cache : null)
   }
   return {
@@ -278,9 +286,10 @@ const usable = async (b: Board, view: TaskChuteView, id?: string) => {
   await settled(view)
   await b.reload(view)
   expect(own()).toEqual([expect.objectContaining({ state: 'running', instanceId })])
+  const noteId = id ?? b.timers().find(timer => timer.instanceId === instanceId)?.noteId
   const runs = await b.stop(view)
   expect(runs).toContainEqual(expect.objectContaining({ instanceId, durationSec: 600 }))
-  expect(runs.find((run: { instanceId: string }) => run.instanceId === instanceId).taskId).toBe(id)
+  expect(runs.find((run: { instanceId: string }) => run.instanceId === instanceId).taskId).toBe(noteId)
   await b.reload(view)
   expect(own()).toEqual([expect.objectContaining({ state: 'done', instanceId })])
   expect(b.text()).toContain('tags: [task]')
@@ -681,10 +690,11 @@ describe.each(([
   const finished = async () => {
     const b = await open()
     const view = await b.start()
+    const id = mine ?? b.timers()[0].noteId
     await b.stop(view)
     b.remove()
     await b.reload(view)
-    expect(b.rows(view)).toEqual([[mine, 'done', 'no note']])
+    expect(b.rows(view)).toEqual([[id, 'done', 'no note']])
     return { b, view }
   }
 
@@ -798,7 +808,7 @@ describe('while nothing tells whose note without an ID it is', () => {
       expect(timers()).toEqual(mine)
       const [own] = runs().filter((run) => run.instanceId !== id)
       expect(own).toMatchObject({ durationSec: 600 })
-      expect(own.taskId).toBeUndefined()
+      expect(own.taskId).toEqual(given)
       expect(runs()).toHaveLength(state === 'done' ? 2 : 1)
       await reload(view)
       expect(rows(view)).toEqual(expect.arrayContaining([[given, 'done', 'note'], ['tc-A', state, 'no note']]))
@@ -885,11 +895,15 @@ describe('a timer whose note got its ID after the start', () => {
 
   test('stops at the first try before the list is read again', async () => {
     const { app, id, view, stop, timers, reload, rows } = await startIdless()
-    app.vault.put(PATH, noteText('tc-A'))
-    expect(await stop(view)).toEqual([expect.objectContaining({ instanceId: id, durationSec: 600 })])
+    const original = timers()[0].noteId
+    expect(original).toBeDefined()
+    expect(app.vault.put(PATH, noteText('tc-A'))).toBe(app.row(PATH).task.file)
+    const runs = await stop(view)
+    expect(runs).toEqual([expect.objectContaining({ instanceId: id, durationSec: 600 })])
     expect(timers()).toEqual([])
     await reload(view)
     expect(rows(view)).toEqual([['tc-A', 'done', 'note']])
+    expect(runs[0].taskId).toBe('tc-A')
   })
 
   test.each(from)('stops at the first try the day after by %s', async (by) => {
@@ -2265,6 +2279,1562 @@ describe('what another device saved', () => {
       expect((await dialog(again, b.id)).value).toBe('Split it')
       expect((await dialog(again, next.instanceId)).value).toBe('Of the other note')
       expect(comments(b)).toEqual(both)
+    })
+  })
+})
+
+describe('note identity across row edits and deletion', () => {
+  test.each(ids)('a completed same-day replacement can be deleted after the first ID was %s', async how => {
+    if (how === 'refused') refuseIds()
+    const b = await board({ before: app => app.vault.put(PATH, noteText(undefined)) })
+    const view = await b.start()
+    const first = b.timers()[0]
+    expect(first.noteId).toEqual(how === 'given' ? expect.any(String) : undefined)
+    await b.stop(view)
+    await b.reload(view)
+    await deleteDone(view)
+    expect(b.text()).toBeUndefined()
+    expect(b.runs()).toEqual([])
+
+    b.make('tc-new')
+    const [deletion] = view.getCurrentDayState().deletedInstances
+    expect(await view.restoreDeletedTask(deletion)).toBe(true)
+    await b.reload(view)
+    expect(b.rows(view)).toEqual([['tc-new', 'idle', 'note']])
+    await view.startInstance(b.app.row(PATH))
+    await settled(view)
+    expect(b.running(view).instanceId).toBe(first.instanceId)
+    await b.stop(view)
+    await b.reload(view)
+    expect(b.rows(view)).toEqual([['tc-new', 'done', 'note']])
+    await deleteDone(view)
+    expect({ note: b.text(), runs: b.runs() }).toEqual({ note: undefined, runs: [] })
+  })
+
+  describe('the clicked completed row and its refusal notice', () => {
+    const refusal = '記録とノートの対応が確認できないため、元の記録を保持しています。'
+    const locale = getCurrentLocale()
+    afterEach(() => {
+      setObsidianLanguage(locale)
+      document.body.replaceChildren()
+    })
+
+    test.each(['en', 'ja'] as const)('a refused estimate explains the mismatch in %s', async language => {
+      const b = await board()
+      const view = await b.app.openView()
+      const row = b.app.row(PATH)
+      b.replace('tc-B')
+      const before = b.text()
+      setObsidianLanguage(language)
+      expect(getCurrentLocale()).toBe(language)
+      ;(Notice as unknown as jest.Mock).mockClear()
+      await view['dayForecastController']['save'](row, 35, Promise.resolve())
+      expect(b.text()).toBe(before)
+      expect(Notice).toHaveBeenCalledWith(language === 'ja' ? refusal :
+        'Could not confirm that this note belongs to the task. The original record was kept.')
+    })
+
+    const completedPair = async (routine: boolean, replace: boolean) => {
+      refuseIds()
+      const fields = routine ? 'isRoutine: true\nroutine_type: daily\nroutine_enabled: true' : 'isRoutine: false'
+      const b = await board({ before: app => app.vault.put(PATH, noteText(undefined, fields)) })
+      // The first run predates this session. Only the second has local evidence of its file.
+      const day = b.app.today
+      b.app.vault.put(`TaskChute/Log/${day.slice(0, 7)}-tasks.json`, JSON.stringify({ taskExecutions: { [day]: [{
+        taskPath: PATH, taskTitle: 'Work', instanceId: b.id, startTime: '07:00:00', stopTime: '07:10:00', durationSec: 600,
+      }] } }))
+      const view = await b.app.openView()
+      const original = b.app.row(PATH)
+      expect(original.state).toBe('done')
+      const file = original.task.file
+      expect(file).toBeInstanceOf(TFile)
+      const copy = await view['duplicateInstance'](original, true)
+      if (!copy) throw new Error('No duplicate')
+      await view.startInstance(copy)
+      await flush()
+      await b.stop(view)
+      expect(b.runs().map(run => [run.instanceId, run.taskId])).toEqual([[b.id, undefined], [copy.instanceId, undefined]])
+      if (replace) {
+        b.remove()
+        b.app.vault.put(PATH, noteText('tc-B', fields))
+      }
+      await b.reload(view)
+      const rows = view.taskInstances.filter(row => row.state === 'done' && row.task.path === PATH)
+      expect(rows.map(row => row.instanceId)).toEqual([b.id, copy.instanceId])
+      const [first, second] = rows
+      expect(notes.startedNote(b.app.plugin.app, day, first.instanceId)).toBeUndefined()
+      expect(notes.startedNote(b.app.plugin.app, day, second.instanceId)).toBe(file)
+      if (replace) {
+        expect(second.task).toBe(first.task)
+        expect(second.task.taskId).toBe('tc-B')
+        expect(second.task.file).not.toBe(file)
+      }
+      return { b, view, second }
+    }
+
+    test('the estimate on the second row protects the replacement even when both rows share their task', async () => {
+      const { b, view, second } = await completedPair(false, true)
+      const before = b.text()
+      await view['dayForecastController']['save'](second, 35, Promise.resolve())
+      expect(b.text()).toBe(before)
+    })
+
+    test.each([
+      ['set', true], ['remove', true], ['set', false], ['remove', false],
+    ] as const)('%s routine from the second row (file replaced: %s)', async (operation, replace) => {
+      setObsidianLanguage('ja')
+      const { b, view, second } = await completedPair(operation === 'remove', replace)
+      const before = b.text()
+      const runs = b.runs()
+      const item = document.body.createDiv()
+      // ItemView's mock only records listeners. Use the view's DOM fallback for a real click.
+      Object.assign(view, { registerDomEvent: undefined })
+      const checked = jest.spyOn(notes, 'startedNote')
+      view.taskListRenderer['actions'].renderRoutineButton(item, second)
+      item.querySelector<HTMLButtonElement>('.routine-button')!.click()
+      // The routine button defers opening an existing routine by 50ms on a tap.
+      if (operation === 'remove') await new Promise(resolve => setTimeout(resolve, 60))
+      const form = document.querySelector<HTMLFormElement>('.routine-edit-modal form')!
+      expect(form).not.toBeNull()
+      ;(Notice as unknown as jest.Mock).mockClear()
+      if (operation === 'remove') form.querySelector<HTMLButtonElement>('.mod-secondary')!.click()
+      else {
+        form.querySelector<HTMLInputElement>('input[type="time"]')!.value = '08:00'
+        form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      }
+      await settled(view)
+      expect(b.runs()).toEqual(runs)
+      if (replace) {
+        expect({ note: b.text(), checkedRow: checked.mock.calls[0]?.[2] }).toEqual({
+          note: before, checkedRow: second.instanceId,
+        })
+        expect(Notice).toHaveBeenCalledWith(refusal)
+      } else {
+        expect(parseFrontmatterFromContent(b.text()!)?.isRoutine).toBe(operation === 'set')
+      }
+    })
+  })
+
+  describe('editing the note from a row', () => {
+    const recipe = 'TaskChute/Recipes/Steps.md'
+    const goal = 'Goals/Trip.md'
+    const moved = `${TASKS}/Renamed.md`
+    const actions = [
+      ['schedule', 'scheduled_time', '12:34'],
+      ['estimate', 'estimatedMinutes', 35],
+      ['goal', 'goal', '[[Goals/Trip]]'],
+      ['recipe', 'recipe', `[[${recipe}]]`],
+      ['remove recipe', 'recipe', undefined],
+      ['move', 'target_date', '2026-12-20'],
+      ['start today', 'target_date', '2026-12-17'],
+      ['routine', 'isRoutine', true],
+      ['detach', 'isRoutine', false],
+    ] as const
+
+    const locale = getCurrentLocale()
+    beforeEach(() => setObsidianLanguage('ja'))
+    afterEach(() => {
+      setObsidianLanguage(locale)
+      document.body.replaceChildren()
+    })
+
+    test('navigation can edit an unnumbered routine without a task list row', async () => {
+      const b = await board({ before: app => app.vault.put(PATH, noteText(undefined, 'isRoutine: true\nroutine_type: daily')) })
+      const view = await b.app.openView()
+      const navigationContent = document.body.createDiv()
+      const navigation = new NavigationRoutineController({
+        app: b.app.plugin.app, plugin: { pathManager: b.pm }, navigationContent,
+        getWeekdayNames: () => [], tv: (_key, fallback) => fallback,
+        showRoutineEditModal: view.showRoutineEditModal.bind(view),
+      })
+      navigation.renderRoutineList()
+      navigationContent.querySelector<HTMLButtonElement>('.routine-edit-btn')!.click()
+      const form = document.querySelector<HTMLFormElement>('.routine-edit-modal form')!
+      form.querySelector<HTMLInputElement>('input[type="time"]')!.value = '08:00'
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await settled(view)
+      expect(parseFrontmatterFromContent(b.text()!)?.scheduled_time).toBe('08:00')
+    })
+
+    test('Remove recipe in the task settings keeps a replacement linked', async () => {
+      const link = `recipe: "[[${recipe}]]"`
+      const b = await board({
+        settings: { recipeFeatureEnabled: true },
+        before: app => {
+          app.vault.put(recipe, '# Steps')
+          app.vault.put(PATH, noteText('tc-A', link))
+        },
+      })
+      const view = await b.app.openView()
+      const open = jest.spyOn(RecipeManagerModal.prototype, 'open').mockImplementation(() => undefined)
+      view['showRecipeSelectModal'](b.app.row(PATH))
+      const modal = open.mock.contexts[0] as RecipeManagerModal
+      b.remove()
+      b.app.vault.put(PATH, noteText('tc-B', link))
+      ;(Notice as unknown as jest.Mock).mockClear()
+      await modal['unassignFromTask']()
+      expect(b.text()).toBe(noteText('tc-B', link))
+      expect(Notice).toHaveBeenCalledWith('記録とノートの対応が確認できないため、元の記録を保持しています。')
+    })
+
+    test.each(['start today', 'routine', 'estimate', 'project'])('a completed row still protects a replacement after ID assignment failed (%s)', async action => {
+      refuseIds()
+      const b = await board({ before: app => app.vault.put(PATH, noteText(undefined)) })
+      const view = await b.start()
+      await b.stop(view)
+      b.replace('tc-B')
+      await b.reload(view)
+      expect(b.rows(view)).toEqual([['tc-B', 'done', 'note']])
+      const row = b.app.row(PATH)
+      const before = b.text()
+      const runs = b.runs()
+      ;(Notice as unknown as jest.Mock).mockClear()
+      if (action === 'start today') {
+        b.app.wait(1440)
+        await view.startInstance(row)
+      } else if (action === 'routine') {
+        await view.routineController.setRoutineTaskWithDetails(row.task, document.createElement('button'), '08:00', 'daily', {}, undefined, row)
+      } else if (action === 'project') {
+        Object.assign(view, { registerDomEvent: undefined })
+        const item = document.body.createDiv()
+        view.taskListRenderer['actions'].renderProject(item, row)
+        item.querySelector<HTMLElement>('.taskchute-project-button')!.click()
+        await flush()
+        const choices = document.querySelectorAll<HTMLElement>('.taskchute-project-picker .suggestion-item')
+        Array.from(choices).find(choice => choice.textContent === 'Other')!.click()
+      } else await view['dayForecastController']['save'](row, 35, Promise.resolve())
+      await settled(view)
+      expect(b.text()).toBe(before)
+      expect(b.timers()).toEqual([])
+      expect(b.runs('2026-12-16')).toEqual(runs)
+      expect(Notice).toHaveBeenCalledWith('記録とノートの対応が確認できないため、元の記録を保持しています。')
+    })
+
+    test('a refused move leaves a running timer and its day unchanged', async () => {
+      const b = await board()
+      const view = await b.start()
+      const row = b.running(view)
+      b.replace('tc-B')
+      const timers = b.timers()
+      const state = JSON.stringify(view.getCurrentDayState())
+      const before = b.text()
+      expect(await view['taskScheduleController'].moveTaskToDate(row, '2026-12-20')).toBe(false)
+      await settled(view)
+      expect(b.text()).toBe(before)
+      expect(b.timers()).toEqual(timers)
+      expect(JSON.stringify(view.getCurrentDayState())).toBe(state)
+      expect(row.date).toBe(b.app.today)
+    })
+
+    describe.each(actions)('%s', (action, key, value) => {
+      const prepare = async (id?: string) => {
+        const more = action === 'remove recipe' ? `recipe: "[[${recipe}]]"` : action === 'detach' ? 'isRoutine: true' : ''
+        const b = await board({ before: app => app.vault.put(PATH, noteText(id, more)) })
+        const view = await b.app.openView()
+        const row = b.app.row(PATH)
+        const app = b.app.plugin.app
+        const file = b.app.vault.put(recipe, '# Steps')
+        b.app.vault.put(goal, '# Trip')
+        if (action === 'start today') b.app.wait(1440)
+        if (action === 'schedule') view['showScheduledTimeEditModal'](row)
+        if (action === 'goal') {
+          Object.assign(b.app.plugin.settings, { goalFeatureEnabled: true, goalsFolder: 'Goals' })
+          jest.spyOn(goalLinks, 'waitForIndexed').mockResolvedValue()
+          jest.spyOn(GoalPickerModal.prototype, 'open').mockImplementation(() => undefined)
+          view['taskGoalController'].showPicker(row)
+        }
+        const write = async () => {
+          switch (action) {
+            case 'schedule': {
+              const form = document.querySelector<HTMLFormElement>('.scheduled-time-form')!
+              form.querySelector('input')!.value = '12:34'
+              form.dispatchEvent(new Event('submit', { cancelable: true }))
+              break
+            }
+            case 'estimate': await view['dayForecastController']['save'](row, 35, Promise.resolve()); break
+            case 'goal': {
+              const picker = jest.mocked(GoalPickerModal.prototype.open).mock.contexts[0] as GoalPickerModal
+              await picker['options'].onSubmit(goal)
+              break
+            }
+            case 'recipe':
+            case 'remove recipe': {
+              const modal = new RecipeSelectModal(app, { instance: row, service: view.recipeService, onAssigned: jest.fn() })
+              if (action === 'recipe') await modal['assign']({
+                path: recipe, file, title: 'Steps', schemaVersion: 2, goal: '', steps: [], qualityChecks: [], constraints: [],
+              })
+              else await modal['unassign']()
+              break
+            }
+            case 'move': await view['taskScheduleController'].moveTaskToDate(row, '2026-12-20'); break
+            case 'start today': await view.startInstance(row); break
+            case 'routine': await view.routineController.setRoutineTaskWithDetails(row.task, document.createElement('button'), '08:00', 'daily', {}, undefined, row); break
+            case 'detach': await view.routineController.toggleRoutine(row.task, undefined, row); break
+          }
+          await settled(view)
+        }
+        return { b, row, view, write, more }
+      }
+
+      test.each(['replaced', 'missing reference', 'changed ID', 'replaced during write', 'both unnumbered'])('refuses to write (%s) without changing the day or timer', async change => {
+        const { b, row, view, write, more } = await prepare(change === 'both unnumbered' ? undefined : 'tc-A')
+        if (change === 'replaced during write') {
+          const manager = b.app.plugin.app.fileManager
+          const process = manager.processFrontMatter.bind(manager)
+          jest.spyOn(manager, 'processFrontMatter').mockImplementationOnce(async (file, update) => {
+            b.remove()
+            b.app.vault.put(PATH, noteText('tc-A', more))
+            await process(file, update)
+          })
+        } else if (change !== 'changed ID') b.remove()
+        if (change === 'missing reference') row.task.file = null
+        const id = change === 'both unnumbered' ? undefined : change.startsWith('replaced') ? 'tc-A' : 'tc-B'
+        b.app.vault.put(PATH, noteText(id, more))
+        const snapshot = () => JSON.stringify([
+          b.text(), b.timers(), b.runs('2026-12-16'), view.getCurrentDayState(),
+          row.state, row.date, row.task.frontmatter, row.task.isRoutine, row.slotKey,
+        ])
+        const before = snapshot()
+        ;(Notice as unknown as jest.Mock).mockClear()
+        await write()
+        expect(snapshot()).toBe(before)
+        expect(Notice).toHaveBeenCalledWith('記録とノートの対応が確認できないため、元の記録を保持しています。')
+      })
+
+      test.each([['original', undefined], ['renamed', undefined], ['renamed', 'tc-A']] as const)('writes to the %s note (ID %s)', async (change, id) => {
+        const { b, write } = await prepare(id)
+        if (change === 'renamed') {
+          b.app.vault.silence()
+          await b.app.vault.rename(PATH, moved)
+          b.app.vault.put(PATH, noteText('tc-B'))
+        }
+        await write()
+        if (action === 'start today') expect(b.timers()[0]?.taskPath).toBe(change === 'renamed' ? moved : PATH)
+        const fields = parseFrontmatterFromContent(b.text(change === 'renamed' ? moved : PATH)!)
+        expect(fields?.[key]).toBe(value)
+        if (change === 'renamed') expect(b.text()).toBe(noteText('tc-B'))
+      })
+    })
+  })
+
+  describe('a completed numbered row replaced with the same taskId', () => {
+    const recipe = 'TaskChute/Recipes/Steps.md'
+    const goal = 'Goals/Trip.md'
+    const moved = `${TASKS}/Renamed.md`
+    const refusal = 'Could not confirm that this note belongs to the task. The original record was kept.'
+    const actions = [
+      ['estimate', 'estimatedMinutes', 35],
+      ['goal', 'goal', '[[Goals/Trip]]'],
+      ['recipe', 'recipe', `[[${recipe}]]`],
+      ['remove recipe', 'recipe', undefined],
+      ['schedule', 'scheduled_time', '12:34'],
+      ['move', 'target_date', '2026-12-20'],
+      ['project', 'project', '[[TaskChute/Project/Other]]'],
+      ['routine', 'isRoutine', true],
+      ['change type', 'ai_task', true],
+    ] as const
+
+    const locale = getCurrentLocale()
+    beforeEach(() => setObsidianLanguage('en'))
+    afterEach(() => {
+      setObsidianLanguage(locale)
+      document.body.replaceChildren()
+    })
+
+    const prepareCompleted = async (action: (typeof actions)[number][0], change: 'replaced' | 'original' | 'renamed') => {
+      const more = action === 'remove recipe'
+        ? `recipe: "[[${recipe}]]"`
+        : `project: ${LINK}`
+      const b = await board({
+        settings: { recipeFeatureEnabled: true },
+        before: app => app.vault.put(PATH, noteText('tc-A', more)),
+      })
+      const app = b.app.plugin.app
+      const recipeFile = b.app.vault.put(recipe, '# Steps')
+      b.app.vault.put(goal, '# Trip')
+      if (action === 'change type') {
+        Object.assign(b.app.plugin, { licenseManager: createFakeLicenseManager(true) })
+        app.vault.process = async (file: TFile, update: (data: string) => string) => {
+          const entry = b.app.vault.files.get(file.path)
+          if (!entry) throw new Error('ENOENT')
+          entry.text = update(entry.text)
+          return entry.text
+        }
+      }
+      const view = await b.start()
+      const originalFile = b.app.vault.files.get(PATH)!.file
+      await b.stop(view)
+      const replacementText = noteText('tc-A', more).replace('## Prompt\n', '## Prompt\nReplacement body\n')
+      let targetPath = PATH
+      if (change === 'replaced') {
+        b.remove()
+        const replacementFile = b.app.vault.put(PATH, replacementText)
+        expect(replacementFile).not.toBe(originalFile)
+      } else if (change === 'renamed') {
+        targetPath = moved
+        await b.app.vault.rename(PATH, moved)
+      }
+      await b.reload(view)
+      const row = view.taskInstances.find(inst => inst.state === 'done' && inst.task.path === targetPath)!
+      expect(row).toBeDefined()
+      expect(row.task.taskId).toBe('tc-A')
+      if (change === 'replaced') expect(row.task.file).not.toBe(originalFile)
+      else expect(row.task.file).toBe(originalFile)
+
+      if (action === 'schedule') view['showScheduledTimeEditModal'](row)
+      if (action === 'goal') {
+        Object.assign(b.app.plugin.settings, { goalFeatureEnabled: true, goalsFolder: 'Goals' })
+        jest.spyOn(goalLinks, 'waitForIndexed').mockResolvedValue()
+        jest.spyOn(GoalPickerModal.prototype, 'open').mockImplementation(() => undefined)
+        view['taskGoalController'].showPicker(row)
+      }
+      if (action === 'change type') {
+        await view.taskCreationController.showChangeTaskTypeModal(row)
+      }
+
+      const write = async () => {
+        switch (action) {
+          case 'estimate':
+            await view['dayForecastController']['save'](row, 35, Promise.resolve())
+            break
+          case 'goal': {
+            const picker = jest.mocked(GoalPickerModal.prototype.open).mock.contexts[0] as GoalPickerModal
+            await picker['options'].onSubmit(goal)
+            break
+          }
+          case 'recipe':
+          case 'remove recipe': {
+            const modal = new RecipeSelectModal(app, { instance: row, service: view.recipeService, onAssigned: jest.fn() })
+            if (action === 'recipe') {
+              await modal['assign']({
+                path: recipe, file: recipeFile, title: 'Steps', schemaVersion: 2, goal: '', steps: [], qualityChecks: [], constraints: [],
+              })
+            } else {
+              await modal['unassign']()
+            }
+            break
+          }
+          case 'schedule': {
+            const form = document.querySelector<HTMLFormElement>('.scheduled-time-form')!
+            form.querySelector('input')!.value = '12:34'
+            form.dispatchEvent(new Event('submit', { cancelable: true }))
+            break
+          }
+          case 'move':
+            await view['taskScheduleController'].moveTaskToDate(row, '2026-12-20')
+            break
+          case 'project': {
+            Object.assign(view, { registerDomEvent: undefined })
+            const item = document.body.createDiv()
+            view.taskListRenderer['actions'].renderProject(item, row)
+            item.querySelector<HTMLElement>('.taskchute-project-button')!.click()
+            await flush()
+            const choices = document.querySelectorAll<HTMLElement>('.taskchute-project-picker .suggestion-item')
+            Array.from(choices).find(choice => choice.textContent === 'Other')!.click()
+            break
+          }
+          case 'routine':
+            await view.routineController.setRoutineTaskWithDetails(row.task, document.createElement('button'), '08:00', 'daily', {}, undefined, row)
+            break
+          case 'change type': {
+            const modal = document.querySelector<HTMLElement>('.modal-container')!
+            modal.querySelector<HTMLButtonElement>('.task-type-option[data-task-type="ai"]')!.click()
+            const prompt = modal.querySelector<HTMLTextAreaElement>('.ai-task-prompt-input')!
+            prompt.value = 'Updated prompt'
+            prompt.dispatchEvent(new Event('input', { bubbles: true }))
+            modal.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+            break
+          }
+        }
+        await settled(view)
+      }
+      return { b, targetPath, replacementText, write }
+    }
+
+    test.each(actions)('refuses %s on the replacement note without modifying it', async (action) => {
+      const { b, targetPath, replacementText, write } = await prepareCompleted(action, 'replaced')
+      ;(Notice as unknown as jest.Mock).mockClear()
+      await write()
+      expect(b.text(targetPath)).toBe(replacementText)
+      expect(Notice).toHaveBeenCalledWith(refusal)
+    })
+
+    test.each(actions)('allows %s on the original note', async (action, key, value) => {
+      const { b, targetPath, write } = await prepareCompleted(action, 'original')
+      ;(Notice as unknown as jest.Mock).mockClear()
+      await write()
+      const fields = parseFrontmatterFromContent(b.text(targetPath)!)
+      expect(fields?.[key]).toBe(value)
+    })
+
+    test.each(actions)('allows %s on the renamed original note', async (action, key, value) => {
+      const { b, targetPath, write } = await prepareCompleted(action, 'renamed')
+      ;(Notice as unknown as jest.Mock).mockClear()
+      await write()
+      const fields = parseFrontmatterFromContent(b.text(targetPath)!)
+      expect(fields?.[key]).toBe(value)
+    })
+  })
+
+  /** Hold the ID write, or the ownership check after the note got its ID. */
+  const held = async (minutes = 0, afterNote = false) => {
+    const b = await board({ before: app => app.vault.put(PATH, noteText(undefined)) })
+    if (minutes) b.app.wait(minutes)
+    let release = () => undefined as void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    if (afterNote) {
+      const settle = notes.settleOwner
+      jest.spyOn(notes, 'settleOwner').mockImplementation(async (...args) => {
+        if (args[1] === PATH && args[2]) await gate
+        return settle(...args)
+      })
+    } else {
+      const { fileManager } = b.app.plugin.app
+      const write = fileManager.processFrontMatter.bind(fileManager)
+      fileManager.processFrontMatter = async (...args) => {
+        await gate
+        await write(...args)
+      }
+    }
+    const view = await b.start()
+    expect(b.running(view).task.path).toBe(PATH)
+    expect(b.timers()).toEqual([expect.objectContaining({ instanceId: b.id })])
+    expect(b.timers()[0].noteId).toBeUndefined()
+    return { b, view, release: async () => { release(); await settled(view) } }
+  }
+
+  describe('deleting from the reloaded timer row', () => {
+    const locale = getCurrentLocale()
+    const timerPath = 'TaskChute/Log/running-task.json'
+    const dayPath = 'TaskChute/Log/2026-12-state.json'
+    const refusal = 'Could not confirm that this note belongs to the task. The original record was kept.'
+
+    beforeEach(() => setObsidianLanguage('en'))
+    afterEach(() => {
+      setObsidianLanguage(locale)
+      document.body.replaceChildren()
+    })
+
+    async function clickDelete(view: TaskChuteView, row: ReturnType<Board['running']>, permanent = false, rendered?: HTMLElement) {
+      // ItemView's mock does not attach listeners. Use the view's native DOM fallback.
+      Object.assign(view, { registerDomEvent: undefined })
+      const item = rendered ?? document.body.createDiv()
+      if (!rendered) view.taskListRenderer['actions'].renderSettingsButton(item, row)
+      item.querySelector<HTMLButtonElement>('.settings-task-button')!.click()
+      document.querySelector<HTMLElement>('.task-settings-tooltip .delete-item')!.click()
+      const modal = document.querySelector<HTMLElement>('.taskchute-confirm-modal')!
+      if (row.task.file) expect(modal.textContent).toContain(permanent ? 'cannot be restored' : 'goes to the trash')
+      jest.mocked(Notice).mockClear()
+      modal.querySelector<HTMLButtonElement>('.mod-warning')!.click()
+      await settled(view)
+    }
+
+    const editStart = async (b: Board, view: TaskChuteView) => {
+      const row = b.running(view)
+      const earlier = new Date(row.startTime!.getTime() - 600_000)
+      const value = [earlier.getHours(), earlier.getMinutes()].map(n => String(n).padStart(2, '0')).join(':')
+      await view.taskTimeController['updateRunningInstanceStartTime'](row, value)
+      return earlier.toISOString()
+    }
+
+    async function checkDeletion(b: Board, view: TaskChuteView, path: string, replaced: boolean, done = false) {
+      const row = view.taskInstances.find(r => r.state === (done ? 'done' : 'running'))!
+      const file = b.app.vault.files.get(path)!.file
+      expect(row.task.file).toBe(file)
+      const saved = () => [b.text(path), b.text(timerPath), b.text(dayPath), b.text('TaskChute/Log/2026-12-tasks.json')]
+      const before = saved()
+      const trash = jest.spyOn(b.app.plugin.app.fileManager, 'trashFile')
+      await clickDelete(view, row)
+      const immediate = saved()
+      await b.reload(view)
+      if (replaced) {
+        expect([immediate, saved()]).toEqual([before, before])
+        expect(trash).not.toHaveBeenCalled()
+        expect(Notice).toHaveBeenCalledWith(refusal)
+        expect(view.taskInstances).toContainEqual(expect.objectContaining({ state: row.state, instanceId: row.instanceId }))
+      } else {
+        expect(trash).toHaveBeenCalledWith(file)
+        expect(b.text(path)).toBeUndefined()
+        expect(b.timers()).toEqual([])
+        expect(view.getCurrentDayState().deletedInstances).toMatchObject([{ path }])
+      }
+    }
+
+    test.each(['replacement', 'original', 'renamed'])('delete after a normal stop and reload: %s', async which => {
+      const b = await board()
+      const view = await b.start()
+      const file = b.running(view).task.file!
+      await b.stop(view)
+      expect(b.runs()).toMatchObject([{ taskId: 'tc-A', durationSec: 600 }])
+      const path = which === 'renamed' ? `${TASKS}/Moved.md` : PATH
+      if (which === 'replacement') {
+        const text = b.text()!
+        b.remove()
+        expect(b.app.vault.put(PATH, text + 'Replacement body\n')).not.toBe(file)
+      } else if (which === 'renamed') await b.app.vault.rename(PATH, path)
+      await b.reload(view)
+      await checkDeletion(b, view, path, which === 'replacement', true)
+      if (which !== 'replacement') {
+        expect(b.app.plugin.app.fileManager.trashFile).toHaveBeenCalledTimes(1)
+        expect(b.app.plugin.app.fileManager.trashFile).toHaveBeenCalledWith(file)
+        expect(b.runs()).toEqual([])
+      }
+    })
+
+    describe('overlapping timer writes', () => {
+      test.each([
+        ['replacement', true, false, false],
+        ['rename then replacement', true, true, false],
+        ['original', false, false, false],
+        ['renamed original', false, true, false],
+        ['replacement and failed edit', true, false, true],
+      ] as const)('%s', async (_, replaced, rename, fail) => {
+        const { b, view, release } = await held(60, true)
+        const row = b.running(view)
+        const file = row.task.file!
+        const id = notes.lateIds.get(file)
+        expect(id).toBeTruthy()
+        const [first] = b.timers()
+        const path = rename ? `${TASKS}/Moved.md` : PATH
+        const replace = () => {
+          const text = b.text(path)!
+          b.remove(true, path)
+          expect(b.app.vault.put(path, text + 'Replacement body\n')).not.toBe(file)
+        }
+        const { adapter } = b.app.plugin.app.vault
+        const write = adapter.write.bind(adapter)
+        let resume = () => undefined as void
+        const gate = new Promise<void>(resolve => { resume = resolve })
+        let pending = false
+        const spy = jest.spyOn(adapter, 'write').mockImplementation(async (target, data, options) => {
+          if (target === timerPath && !pending) {
+            pending = true
+            await gate
+            if (fail) throw new Error('write failed')
+          }
+          await write(target, data, options)
+        })
+        Object.assign(view, { registerDomEvent: undefined })
+        const item = document.body.createDiv()
+        view.taskListRenderer['rowController'].renderTimeRangeDisplay(item, row)
+        item.querySelector<HTMLElement>('.task-time-start')!.click()
+        const earlier = new Date(Date.parse(first.startTime) - 600_000)
+        const input = document.querySelector<HTMLInputElement>('.taskchute-time-popup-input')!
+        input.value = [earlier.getHours(), earlier.getMinutes()].map(n => String(n).padStart(2, '0')).join(':')
+        document.querySelector<HTMLButtonElement>('.taskchute-time-popup-btn-save')!.click()
+        await flush()
+        expect(pending).toBe(true)
+        expect(b.timers()).toEqual([first])
+        const renamed = rename ? b.app.vault.rename(PATH, path) : undefined
+        if (rename) expect(file.path).toBe(path)
+        else if (replaced) replace()
+        resume()
+        await flush()
+        await release()
+        await renamed
+        spy.mockRestore()
+        expect(b.timers()).toMatchObject([{
+          instanceId: first.instanceId, date: first.date, noteId: id, taskPath: path,
+          startTime: fail ? first.startTime : earlier.toISOString(),
+        }])
+        if (rename && replaced) replace()
+        await b.reload(view)
+        await checkDeletion(b, view, path, replaced)
+      })
+    })
+
+    describe.each(['original', 'renamed', 'replacement'])('completed deletion guard (%s)', which => {
+      test.each(['moved', 'pending'])('delete after %s stop', async action => {
+        const b = await board()
+        const view = await b.start()
+        Object.assign(view, { registerDomEvent: undefined })
+        const original = b.running(view).task.file
+        const date = b.app.today
+        const path = which === 'renamed' ? `${TASKS}/Moved.md` : PATH
+        const header = document.body.createDiv()
+        if (action === 'moved') {
+          view.taskHeaderController['renderDateNavigation'](header)
+          const item = document.body.createDiv()
+          view.taskListRenderer['actions'].renderSettingsButton(item, b.running(view))
+          item.querySelector<HTMLButtonElement>('.settings-task-button')!.click()
+          document.querySelector<HTMLElement>('.tooltip-item[title="Move the task to another date"]')!.click()
+          document.querySelector<HTMLButtonElement>('.taskchute-move-calendar__day[data-date="2026-12-17"]')!.click()
+          await flush()
+          expect(b.timers()[0].date).toBe('2026-12-17')
+          // Tomorrow's stop button is disabled until that day arrives.
+          b.app.wait(24 * 60)
+          header.querySelectorAll<HTMLButtonElement>('.date-nav-arrow')[1].click()
+          await flush()
+          expect(view.getCurrentDateString()).toBe(b.app.today)
+        }
+        const replaced = which === 'replacement'
+        if (replaced) {
+          const text = b.text()!
+          b.remove()
+          expect(b.app.vault.put(PATH, text + 'Replacement body\n')).not.toBe(original)
+        } else if (path !== PATH) await b.app.vault.rename(PATH, path)
+        await b.reload(view)
+        const row = b.running(view)
+        expect(row.task.file).toBe(b.app.vault.files.get(path)!.file)
+        if (replaced) {
+          await clickDelete(view, row)
+          expect(Notice).toHaveBeenCalledWith(refusal)
+        }
+        b.app.wait(10)
+        const item = document.body.createDiv()
+        view.taskListRenderer['rowController'].renderPlayStopButton(item, row, view.getCurrentDateString() > b.app.today)
+        view.taskListRenderer['actions'].renderSettingsButton(item, row)
+        let release = () => undefined as void
+        let waiting = false
+        if (action === 'pending') {
+          const gate = new Promise<void>(resolve => { release = resolve })
+          const writer = view.executionLogService['deltaWriter']
+          const append = writer.appendEntry.bind(writer)
+          jest.spyOn(writer, 'appendEntry').mockImplementationOnce(async (...args) => {
+            waiting = true
+            await gate
+            await append(...args)
+          })
+        }
+        const trash = jest.spyOn(b.app.plugin.app.fileManager, 'trashFile')
+        const text = b.text(path)
+        jest.mocked(view.renderTaskList).mockClear()
+        item.querySelector<HTMLButtonElement>('.play-stop-button.stop')!.click()
+        await flush()
+        expect(row.state).toBe('done')
+        expect(b.timers()).toEqual([])
+        if (action === 'pending') {
+          expect(waiting).toBe(true)
+          expect(b.runs()).toEqual([])
+          expect(view.renderTaskList).not.toHaveBeenCalled()
+          expect(view.taskInstances).toContain(row)
+          expect(item.isConnected).toBe(true)
+          item.querySelector<HTMLButtonElement>('.settings-task-button')!.click()
+          document.querySelector<HTMLElement>('.task-settings-tooltip .delete-item')!.click()
+          jest.mocked(Notice).mockClear()
+          document.querySelector<HTMLButtonElement>('.taskchute-confirm-modal .mod-warning')!.click()
+          await flush()
+          release()
+          await settled(view)
+        } else {
+          await settled(view)
+          expect(b.runs(date)).toHaveLength(1)
+          header.querySelector<HTMLButtonElement>('.date-nav-arrow')!.click()
+          await flush()
+          expect(view.getCurrentDateString()).toBe(date)
+          const done = view.taskInstances.find(r => r.state === 'done')!
+          expect(done.task.file).toBe(row.task.file)
+          await clickDelete(view, done)
+        }
+        const immediate = b.text(path)
+        await b.reload(view)
+        if (replaced) {
+          expect([immediate, b.text(path)]).toEqual([text, text])
+          expect(trash).not.toHaveBeenCalled()
+          expect(Notice).toHaveBeenCalledWith(refusal)
+          expect(b.runs(date)).toMatchObject([{ taskId: 'tc-A', durationSec: action === 'pending' ? 600 : 87000 }])
+          expect(view.getCurrentDayState().deletedInstances).toEqual([])
+          expect(view.taskInstances.some(r => r.state === 'done')).toBe(true)
+        } else {
+          expect(trash).toHaveBeenCalledWith(original)
+          expect(b.text(path)).toBeUndefined()
+          expect(b.runs(date)).toHaveLength(0)
+        }
+      })
+    })
+
+    describe.each(['actions', 'reminder'])('menu edit on a task row: %s', kind => {
+      const openSettings = async (view: TaskChuteView, row: TaskChuteView['taskInstances'][number]) => {
+        Object.assign(view, { registerDomEvent: undefined })
+        const item = document.body.createDiv()
+        view.taskListRenderer['actions'].renderSettingsButton(item, row)
+        jest.mocked(Notice).mockClear()
+        item.querySelector<HTMLButtonElement>('.settings-task-button')!.click()
+        const menu = Array.from(document.querySelectorAll<HTMLElement>('.task-settings-tooltip .tooltip-item'))
+        menu.find(el => el.textContent?.includes(kind === 'actions' ? 'Actions' : '⏰'))!.click()
+        await flush()
+        return document.querySelector<HTMLElement>(kind === 'actions' ? '.task-actions-modal' : '.taskchute-reminder-settings-modal')
+      }
+
+      test.each([
+        'save', 'clear', 'original', 'renamed', 'later timer',
+        'edit then replace', 'replace then edit', 'late ID replacement', 'late ID original',
+        'late ID edit replacement', 'late ID edit original',
+        'late ID failed replacement', 'late ID failed original',
+        'late ID lost response replacement', 'late ID lost response original', 'late ID lost response renamed',
+        'edit original', 'edit then rename', 'edit then restart',
+      ])('reselected completed row: %s', async which => {
+        const late = which.startsWith('late ID')
+        const body = noteText(late ? undefined : 'tc-A', 'reminder_time: "08:30"\ntask_actions: [{"type":"open_url","url":"https://example.invalid/old"}]')
+        const b = await board({ before: app => app.vault.put(PATH, body) })
+        Object.assign(b.app.plugin.app.metadataCache, { offref: () => undefined })
+        const reminder = jest.fn()
+        Object.assign(b.app.plugin, {
+          reminderManager: { buildTodaySchedules: jest.fn(), onTaskComplete: jest.fn(), onTaskReminderTimeChanged: reminder },
+        })
+        const lostResponse = which.startsWith('late ID lost response')
+        if (lostResponse) {
+          const manager = b.app.plugin.app.fileManager
+          const write = manager.processFrontMatter.bind(manager)
+          jest.spyOn(manager, 'processFrontMatter').mockImplementationOnce(async (...args) => {
+            await write(...args)
+            throw new Error('Lost response after saving the note ID')
+          })
+        }
+        const failed = which.startsWith('late ID failed')
+        let failedWrite = false
+        if (failed) {
+          const adapter = b.app.vault.adapter
+          const write = adapter.write.bind(adapter)
+          jest.spyOn(adapter, 'write').mockImplementation(async (path, data) => {
+            if (path === timerPath && data.includes('"noteId"')) {
+              failedWrite = true
+              throw new Error('Timer ID write failed')
+            }
+            await write(path, data)
+          })
+        }
+        jest.mocked(Notice).mockClear()
+        const view = await b.start()
+        const id = late ? parseFrontmatterFromContent(b.text()!)?.taskId : 'tc-A'
+        if (late) {
+          expect(failedWrite).toBe(failed)
+          expect(b.timers()[0].taskId).toBeUndefined()
+          expect(b.timers()[0].noteId).toBe(failed || lostResponse ? undefined : id)
+          if (lostResponse) expect(notes.lateIds.get(b.running(view).task.file!)).toBeUndefined()
+        }
+        expect(id).toBeTruthy()
+        await b.stop(view)
+        expect(Notice).toHaveBeenCalledWith(expect.stringContaining('Completed Work'))
+        expect(b.runs()).toMatchObject([{ taskId: id, durationSec: 600 }])
+        const replace = () => {
+          const original = b.text()!
+          b.remove()
+          b.app.vault.put(PATH, original + 'Replacement body\n')
+        }
+        if (which === 'replace then edit') replace()
+        if (which.includes('edit')) {
+          if (late) expect(view.taskInstances.find(r => r.state === 'done')!.task.taskId).toBeUndefined()
+          else await b.reload(view)
+          Object.assign(view, { registerDomEvent: undefined })
+          view.taskList = document.body.createDiv()
+          view.taskListRenderer.render()
+          await settled(view)
+          jest.mocked(Notice).mockClear()
+          view.taskList.querySelector<HTMLElement>('.task-item.completed .task-time-stop')!.click()
+          document.querySelector<HTMLInputElement>('.taskchute-time-popup-input')!.value = '09:09'
+          document.querySelector<HTMLButtonElement>('.taskchute-time-popup-btn-save')!.click()
+          await settled(view)
+          expect(b.runs()).toMatchObject([{ taskId: id, durationSec: 540 }])
+          expect(Notice).toHaveBeenCalledWith(expect.stringContaining('Updated times'))
+        }
+        const renamed = which.endsWith('renamed') || which === 'edit then rename'
+        const path = renamed ? `${TASKS}/Moved.md` : PATH
+        const later = which === 'later timer' || which === 'edit then restart'
+        if (later) {
+          await view.taskTimeController.resetTaskToIdle(view.taskInstances.find(row => row.state === 'done')!)
+          await settled(view)
+        }
+        const refused = which === 'save' || which === 'clear' || which.includes('replace')
+        if (later || (refused && which !== 'replace then edit')) replace()
+        if (renamed) await b.app.vault.rename(PATH, path)
+        await b.reload(view)
+        if (later) {
+          await view.startInstance(b.app.row(PATH))
+          await flush()
+          await b.stop(view)
+          await b.reload(view)
+        }
+        const row = view.taskInstances.find(r => r.state === 'done')!
+        expect(row.instanceId).toBe(b.id)
+        expect(row.task.file).toBe(b.app.vault.files.get(path)?.file)
+        const before = b.text(path)
+        const runs = b.runs()
+        reminder.mockClear()
+        const dialog = await openSettings(view, row)
+        const input = dialog!.querySelector<HTMLInputElement>('input')!
+        const value = kind === 'actions' ? 'https://example.invalid/new' : '12:34'
+        if (which !== 'clear') {
+          input.value = value
+          input.dispatchEvent(new Event('input'))
+        } else if (kind === 'actions') {
+          dialog!.querySelector<HTMLButtonElement>('.taskchute-remove-row')!.click()
+        }
+        const clearTime = which === 'clear' && kind === 'reminder'
+        dialog!.querySelector<HTMLButtonElement>(clearTime ? '.form-button.danger' : '.form-button.create')!.click()
+        await settled(view)
+        await b.reload(view)
+        expect(b.runs()).toEqual(runs)
+        if (refused) {
+          expect(b.text(path)).toBe(before)
+          expect(Notice).toHaveBeenCalledWith(expect.stringMatching(/could not confirm/i))
+          expect(reminder).not.toHaveBeenCalled()
+          if (lostResponse) {
+            expect(dialog!.isConnected).toBe(true)
+            expect(dialog!.textContent).toMatch(/original note/i)
+            expect(input.value).toBe(value)
+          }
+        } else {
+          expect(b.text(path)).toContain(value)
+          expect(reminder).toHaveBeenCalledTimes(kind === 'reminder' ? 1 : 0)
+        }
+      })
+
+      test.each(['original', 'renamed', 'idless', 'startup ID', 'removed', 'replacement', 'same ID', 'no file'])('%s', async which => {
+        const b = await board()
+        if (['idless', 'startup ID', 'no file'].includes(which)) b.app.vault.put(PATH, noteText(undefined))
+        if (which === 'no file') b.saveTimer('tc-A')
+        Object.assign(b.app.plugin.app.metadataCache, { offref: () => undefined })
+        const view = await b.app.openView()
+        const row = view.taskInstances.find(r => r.task.path === PATH)!
+        expect(!!row.task.file).toBe(which !== 'no file')
+        const dialog = await openSettings(view, row)
+        if (which !== 'no file') expect(dialog).toBeTruthy()
+        const value = kind === 'actions' ? 'https://example.invalid/task' : '12:34'
+        if (dialog) {
+          const input = dialog.querySelector<HTMLInputElement>('input')!
+          input.value = value
+          input.dispatchEvent(new Event('input'))
+        }
+        const path = which === 'renamed' ? `${TASKS}/Moved.md` : PATH
+        if (which === 'startup ID') {
+          await new TaskIdManager(b.app.plugin).ensureAllTaskIds()
+          expect(b.text()).toContain('taskId:')
+        }
+        if (which === 'renamed') await b.app.vault.rename(PATH, path)
+        if (which === 'removed' || which === 'replacement' || which === 'same ID') {
+          b.remove()
+          if (which !== 'removed') b.app.vault.put(PATH, noteText(which === 'same ID' ? 'tc-A' : 'tc-B') + 'Replacement body\n')
+        }
+        const before = b.text(path)
+        dialog?.querySelector<HTMLButtonElement>('.form-button.create')!.click()
+        await settled(view)
+        await b.reload(view)
+        if (['original', 'renamed', 'idless'].includes(which)) {
+          expect(b.text(path)).toContain(value)
+        } else {
+          expect(b.text(path)).toBe(before)
+          expect(Notice).toHaveBeenCalledWith(expect.stringMatching(/could not confirm|file not found/i))
+          expect(Notice).not.toHaveBeenCalledWith(expect.stringContaining('Reminder set'))
+          if (which === 'startup ID') {
+            expect(dialog!.isConnected).toBe(true)
+            expect(dialog!.querySelector('input')?.value).toBe(value)
+            expect(dialog!.textContent).toMatch(/note down.*list.*check.*reopen.*again/i)
+            expect(dialog!.textContent).toMatch(/original note.*only.*do not retry/i)
+            expect(dialog!.querySelector<HTMLButtonElement>('.form-button.create')!.disabled).toBe(true)
+          }
+        }
+      })
+    })
+
+    describe.each(['editor', 'second view'])('editing a stopped timer before deletion from %s', source => {
+      const cases = ['original', 'renamed', 'replacement', 'replacement with failed write', 'replacement with error after write']
+      if (source === 'second view') cases.push('replacement delayed', 'replacement reedited', 'replacement moved')
+      test.each(cases)('%s', async which => {
+        const b = await board()
+        const view = await b.start()
+        Object.assign(view, { registerDomEvent: undefined })
+        const original = b.running(view).task.file
+        const replaced = which.startsWith('replacement')
+        let path = which === 'renamed' ? `${TASKS}/Moved.md` : PATH
+        if (replaced) {
+          b.remove()
+          expect(b.app.vault.put(PATH, noteText('tc-A') + 'Replacement body\n')).not.toBe(original)
+        } else if (path !== PATH) await b.app.vault.rename(PATH, path)
+        await b.reload(view)
+        const row = b.running(view)
+        if (replaced) {
+          await clickDelete(view, row)
+          expect(Notice).toHaveBeenCalledWith(refusal)
+        }
+        const item = document.body.createDiv()
+        view.taskListRenderer['rowController'].renderPlayStopButton(item, row, false)
+        b.app.wait(10)
+        item.querySelector<HTMLButtonElement>('.play-stop-button.stop')!.click()
+        await settled(view)
+        expect(b.runs()).toMatchObject([{ taskId: 'tc-A', durationSec: 600 }])
+
+        const other = `${TASKS}/Other.md`
+        b.app.vault.put(other, noteText('tc-C'))
+        await b.reload(view)
+        await view.startInstance(b.app.row(other))
+        await b.stop(view)
+        const separateRun = b.runs().find(r => r.taskId === 'tc-C')
+        expect(separateRun).toBeDefined()
+        const done = view.taskInstances.find(r => r.instanceId === row.instanceId && r.state === 'done')!
+        const second = await b.app.openView()
+        const stale = second.taskInstances.find(r => r.instanceId === done.instanceId && r.state === 'done')!
+        expect(stale).not.toBe(done)
+        expect(stale.task.file).toBe(done.task.file)
+        const selector = `.task-item.completed[data-instance-id="${done.instanceId}"]`
+        for (const pane of [view, second]) {
+          Object.assign(pane, { registerDomEvent: undefined })
+          pane.taskList = document.body.createDiv()
+          pane.renderTaskList = () => pane.taskListRenderer.render()
+          pane.renderTaskList()
+          await settled(pane)
+        }
+        const oldStop = done.stopTime!.getTime()
+        const failed = which.endsWith('failed write')
+        if (failed) jest.spyOn(view.executionLogService['deltaWriter'], 'appendEntry').mockRejectedValueOnce(new Error('write failed'))
+        const lostAck = which.endsWith('error after write')
+        const delayed = which === 'replacement delayed'
+        const reedited = which === 'replacement reedited'
+        const moved = which === 'replacement moved'
+        if (lostAck || delayed || reedited || moved) {
+          const adapter = b.app.vault.adapter
+          const write = adapter.write.bind(adapter)
+          jest.spyOn(adapter, 'write').mockImplementationOnce(async (name, data) => {
+            await write(name, data)
+            throw new Error('write succeeded but acknowledgement failed')
+          })
+        }
+        const vault = b.app.plugin.app.vault
+        const modify = vault.modify.bind(vault)
+        const month = 'TaskChute/Log/2026-12-tasks.json'
+        const previous = b.text(month)
+        let blocked = delayed
+        if (delayed) jest.spyOn(vault, 'modify').mockImplementation(async (file, data, options) => {
+          if (blocked && file.path === month) throw new Error('month unavailable')
+          return modify(file, data, options)
+        })
+        let release = () => undefined as void
+        const gate = new Promise<void>(resolve => { release = resolve })
+        const service = view.executionLogService
+        const read = service.loggedEntry.bind(service)
+        let waiting = false
+        if (reedited || moved) jest.spyOn(service, 'loggedEntry').mockImplementationOnce(async (...args) => {
+          waiting = true
+          await gate
+          return read(...args)
+        })
+        const edit = async (time: string) => {
+          view.taskList.querySelector<HTMLElement>(selector + ' .task-time-stop')!.click()
+          document.querySelector<HTMLInputElement>('.taskchute-time-popup-input')!.value = time
+          document.querySelector<HTMLButtonElement>('.taskchute-time-popup-btn-save')!.click()
+          await settled(view)
+        }
+        jest.mocked(Notice).mockClear()
+        await edit('09:09')
+        if (delayed) {
+          expect(b.text(month)).toBe(previous)
+          expect(Notice).toHaveBeenCalledWith('Failed to save.')
+          expect(Notice).not.toHaveBeenCalledWith(expect.stringContaining('Updated times'))
+          blocked = false
+          await settled(view)
+        }
+        if (reedited || moved) {
+          expect(waiting).toBe(true)
+          if (reedited) await edit('09:08')
+          if (moved) {
+            path = TASKS + '/Changed.md'
+            await b.app.vault.rename(PATH, path)
+          }
+          release()
+          await settled(view)
+        }
+        expect(b.runs().filter(r => r.taskId === 'tc-A')).toMatchObject([{ durationSec: failed ? 600 : reedited ? 480 : 540 }])
+        const saved = () => [b.text(path), b.text(dayPath), b.text(timerPath), b.text('TaskChute/Log/2026-12-tasks.json')]
+        if (failed) expect(Notice).toHaveBeenCalledWith('Failed to save.')
+        const editNotices = jest.mocked(Notice).mock.calls.slice()
+        const before = saved()
+        if (!moved) expect(second.taskInstances).toContain(stale)
+        expect(stale.stopTime!.getTime()).toBe(oldStop)
+        const target = source === 'editor' ? view : second
+        const targetRow = target.taskList.querySelector<HTMLElement>(selector)!
+        expect(targetRow).toBeTruthy()
+        await clickDelete(target, source === 'editor' ? done : stale, false, targetRow)
+        const immediate = saved()
+        await b.reload(target)
+        expect(b.text(other)).toBe(noteText('tc-C'))
+        expect(b.runs()).toContainEqual(separateRun)
+        if (replaced) {
+          expect([immediate, saved()]).toEqual([before, before])
+          expect(Notice).toHaveBeenCalledWith(refusal)
+          const restored = target.taskInstances.find(r => r.instanceId === row.instanceId && r.state === 'done')!
+          await clickDelete(target, restored)
+          await b.reload(target)
+          expect(saved()).toEqual(before)
+          expect(Notice).toHaveBeenCalledWith(refusal)
+          if (lostAck) expect(editNotices).toContainEqual(['Updated times for "Work"'])
+        } else {
+          expect(b.text(path)).toBeUndefined()
+          expect(b.runs()).toEqual([separateRun])
+        }
+      })
+    })
+
+    describe('after a refused deletion', () => {
+      test.each(['replacement', 'replacement after reload', 'original', 'renamed original', 'later timer'])('stop and delete the %s', async which => {
+        const b = await board()
+        const view = await b.start()
+        const original = b.running(view).task.file
+        const replaced = which.startsWith('replacement')
+        const path = which === 'renamed original' ? `${TASKS}/Moved.md` : PATH
+        if (replaced || which === 'later timer') {
+          b.remove()
+          expect(b.app.vault.put(PATH, noteText('tc-A') + 'Replacement body\n')).not.toBe(original)
+          await b.reload(view)
+          const before = [b.text(), b.text(timerPath), b.text(dayPath)]
+          await clickDelete(view, b.running(view))
+          expect(Notice).toHaveBeenCalledWith(refusal)
+          expect([b.text(), b.text(timerPath), b.text(dayPath)]).toEqual(before)
+          if (which === 'later timer') {
+            b.app.wait(1)
+            b.saveTimer('tc-A')
+            await b.reload(view)
+          }
+        } else if (path !== PATH) await b.app.vault.rename(PATH, path)
+        b.app.wait(10)
+        Object.assign(view, { registerDomEvent: undefined })
+        const item = document.body.createDiv()
+        view.taskListRenderer['rowController'].renderPlayStopButton(item, b.running(view), false)
+        item.querySelector<HTMLButtonElement>('.play-stop-button.stop')!.click()
+        await settled(view)
+        expect(b.timers()).toEqual([])
+        expect(b.runs()).toMatchObject([{ taskId: 'tc-A', durationSec: 600 }])
+        if (which !== 'replacement') await b.reload(view)
+        await checkDeletion(b, view, path, replaced, true)
+      })
+    })
+
+    describe.each(['original', 'replacement'])('while the timer awaits its note ID (%s)', which => {
+      test.each(['edit', 'rename then edit', 'edit after note write'])('%s', async action => {
+        const afterNote = action === 'edit after note write'
+        const { b, view, release } = await held(60, afterNote)
+        const file = b.running(view).task.file!
+        const [first] = b.timers()
+        expect(first.taskId).toBeUndefined()
+        expect(!!notes.lateIds.get(file)).toBe(afterNote)
+        const rename = action === 'rename then edit'
+        const path = rename ? `${TASKS}/Moved.md` : PATH
+        if (rename) await b.app.vault.rename(PATH, path)
+        else await editStart(b, view)
+        expect(b.timers()[0].noteId).toBeUndefined()
+        await release()
+        const id = parseFrontmatterFromContent(b.text(path)!)?.taskId
+        expect(id).toBeTruthy()
+        expect(b.timers()[0].noteId).toBe(id)
+        if (rename) await editStart(b, view)
+        expect(b.timers()).toMatchObject([{
+          date: first.date, instanceId: first.instanceId, noteId: id, taskPath: path,
+          startTime: new Date(Date.parse(first.startTime) - 600_000).toISOString(),
+        }])
+        expect(b.app.vault.files.get(path)?.file).toBe(file)
+        if (which === 'replacement') {
+          const text = b.text(path)!
+          b.remove(true, path)
+          expect(b.app.vault.put(path, text + 'Replacement body\n')).not.toBe(file)
+        }
+        await b.reload(view)
+        const row = b.running(view)
+        expect(row.task.file).toBe(b.app.vault.files.get(path)?.file)
+        const saved = () => [b.text(path), b.text(timerPath), b.text(dayPath), b.runs()]
+        const before = saved()
+        const trash = jest.spyOn(b.app.plugin.app.fileManager, 'trashFile')
+        await clickDelete(view, row)
+        const immediate = saved()
+        await b.reload(view)
+        if (which === 'replacement') {
+          expect([immediate, saved()]).toEqual([before, before])
+          expect(trash).not.toHaveBeenCalled()
+          expect(Notice).toHaveBeenCalledWith(refusal)
+          expect(b.running(view).instanceId).toBe(first.instanceId)
+        } else {
+          expect(trash).toHaveBeenCalledWith(file)
+          expect(b.text(path)).toBeUndefined()
+          expect(b.timers()).toEqual([])
+          expect(view.getCurrentDayState().deletedInstances).toMatchObject([{ path }])
+        }
+      })
+    })
+
+    describe.each(['existing', 'assigned on start'])('ID %s', how => {
+      const start = async (minutes = 0) => {
+        const b = await board({ before: app => app.vault.put(PATH, noteText(how === 'existing' ? 'tc-A' : undefined)) })
+        if (minutes) b.app.wait(minutes)
+        const view = await b.start()
+        const [timer] = b.timers()
+        const id = how === 'existing' ? timer.taskId : timer.noteId
+        expect(id).toBeTruthy()
+        expect(parseFrontmatterFromContent(b.text()!)?.taskId).toBe(id)
+        return { b, view, id }
+      }
+
+      describe.each(['original', 'replacement'])('deleting the %s', which => {
+        test.each(['edit before reload', 'edit after reload', 'move day', 'rename after reload'])('after %s', async action => {
+          const { b, view } = await start(60)
+          const original = b.running(view)
+          const date = '2026-12-17'
+          let path = PATH
+          if (action === 'edit before reload') {
+            const edited = await editStart(b, view)
+            expect(b.timers()[0].startTime).toBe(edited)
+          }
+          if (action === 'move day') {
+            expect(await view['taskScheduleController'].moveTaskToDate(original, date)).toBe(true)
+            expect(b.timers()[0].date).toBe(date)
+            view['adjustCurrentDate'](1)
+          }
+          if (which === 'replacement') {
+            const text = b.text()!
+            b.remove()
+            b.app.vault.put(PATH, text + 'Replacement body\n')
+          }
+          await b.reload(view)
+          const row = b.running(view)
+          expect(row.task.file === original.task.file).toBe(which === 'original')
+          if (action === 'edit after reload') {
+            const edited = await editStart(b, view)
+            expect(b.timers()[0].startTime).toBe(edited)
+          }
+          if (action === 'rename after reload') {
+            path = `${TASKS}/Moved.md`
+            await b.app.vault.rename(PATH, path)
+            expect(b.timers()[0].taskPath).toBe(path)
+          }
+          const current = b.running(view)
+          expect(current.task.file).toBe(b.app.vault.files.get(path)?.file)
+          expect(current.task.file).toBeDefined()
+          const saved = () => [b.text(path), b.text(timerPath), b.text(dayPath), b.runs(), b.runs(date)]
+          const before = saved()
+          const trash = jest.spyOn(b.app.plugin.app.fileManager, 'trashFile')
+          await clickDelete(view, current)
+          const immediate = saved()
+          await b.reload(view)
+          if (which === 'replacement') {
+            expect([immediate, saved()]).toEqual([before, before])
+            expect(trash).not.toHaveBeenCalled()
+            expect(Notice).toHaveBeenCalledWith(refusal)
+            expect(b.running(view).instanceId).toBe(original.instanceId)
+          } else {
+            expect(b.text(path)).toBeUndefined()
+            expect(b.timers()).toEqual([])
+            expect(view.getCurrentDayState().deletedInstances).toMatchObject([{ path }])
+          }
+        })
+      })
+
+      test.each(['time edit', 'day move', 'rename'])('a failed %s keeps the evidence at the saved start', async change => {
+        const { b, view, id } = await start(60)
+        const before = b.text(timerPath)
+        const { adapter } = b.app.plugin.app.vault
+        const write = adapter.write.bind(adapter)
+        const spy = jest.spyOn(adapter, 'write').mockImplementation(async (path, data, options) => {
+          if (path === timerPath) throw new Error('write failed')
+          await write(path, data, options)
+        })
+        if (change === 'time edit') await editStart(b, view)
+        if (change === 'day move') {
+          expect(await view['taskScheduleController'].moveTaskToDate(b.running(view), '2026-12-17')).toBe(false)
+        }
+        if (change === 'rename') {
+          b.replace(id)
+          await b.reload(view)
+          await b.app.vault.rename(PATH, `${TASKS}/Moved.md`)
+        }
+        expect(spy.mock.calls.some(([path]) => path === timerPath)).toBe(true)
+        spy.mockRestore()
+        expect(b.text(timerPath)).toBe(before)
+        if (change === 'rename') b.app.vault.put(PATH, noteText(id))
+        else b.replace(id)
+        await b.reload(view)
+        await clickDelete(view, b.running(view))
+        await b.reload(view)
+        expect(Notice).toHaveBeenCalledWith(refusal)
+        expect(b.text()).toBe(noteText(id))
+        expect(b.text(timerPath)).toBe(before)
+      })
+
+      test('an external path change without a local rename is not evidence of a replacement', async () => {
+        const { b, view, id } = await start()
+        const path = `${TASKS}/Elsewhere.md`
+        b.remove()
+        b.app.vault.put(path, noteText(id))
+        b.saveTimer(id, { ...b.timers()[0], taskPath: path })
+        await b.reload(view)
+        await clickDelete(view, b.running(view))
+        expect(b.text(path)).toBeUndefined()
+        expect(b.timers()).toEqual([])
+      })
+
+      test.each(['time', 'date', 'path'])('matching an old %s after editing a different timer does not revive stale evidence', async field => {
+        const { b, view, id } = await start(60)
+        const first = b.timers()[0]
+        b.remove()
+        const path = field === 'path' ? `${TASKS}/Other.md` : PATH
+        const date = field === 'date' ? '2026-12-17' : first.date
+        b.app.vault.put(path, noteText(id).replace(first.date, date))
+        const startTime = field === 'time' ? new Date(Date.parse(first.startTime) + 600_000).toISOString() : first.startTime
+        b.saveTimer(id, { date, taskPath: path, startTime })
+        if (field === 'date') view['adjustCurrentDate'](1)
+        await b.reload(view)
+        expect(b.timers()[0].instanceId).toBe(first.instanceId)
+        if (field === 'time') {
+          expect(b.timers()[0].startTime).not.toBe(first.startTime)
+          await editStart(b, view)
+        } else if (field === 'date') {
+          expect(await view['taskScheduleController'].moveTaskToDate(b.running(view), first.date)).toBe(true)
+          view['adjustCurrentDate'](-1)
+        } else await b.app.vault.rename(path, PATH)
+        expect(b.timers()[0]).toMatchObject({ startTime: first.startTime, taskPath: PATH, date: first.date })
+        await b.reload(view)
+        await clickDelete(view, b.running(view))
+        expect(b.text()).toBeUndefined()
+        expect(b.timers()).toEqual([])
+      })
+
+      test.each([[false, false], [false, true], [true, false], [true, true]])(
+        'keeps the same-ID replacement (permanent: %s, old row refused first: %s)', async (permanent, retry) => {
+          const { b, view, id } = await start()
+          if (permanent) Object.assign(b.app.plugin.app.vault, { getConfig: (key: string) => key === 'trashOption' ? 'none' : undefined })
+          const trash = jest.spyOn(b.app.plugin.app.fileManager, 'trashFile')
+          const old = b.running(view)
+          b.remove()
+          const text = noteText(id, 'title: Replacement') + 'Keep this body\n'
+          const replacement = b.app.vault.put(PATH, text)
+          expect(replacement).not.toBe(old.task.file)
+          const saved = () => [b.text(), b.text(timerPath), b.text(dayPath), b.runs(), view.getCurrentDayState().deletedInstances.slice()]
+          const before = saved()
+          if (retry) {
+            await clickDelete(view, old, permanent)
+            expect(Notice).toHaveBeenCalledWith(refusal)
+            expect(saved()).toEqual(before)
+          }
+          await b.reload(view)
+          const current = b.running(view)
+          expect(current).not.toBe(old)
+          expect(current.task.file).toBe(replacement)
+          expect(current.task.taskId).toBe(id)
+          await clickDelete(view, current, permanent)
+          expect(saved()).toEqual(before)
+          expect(trash).not.toHaveBeenCalled()
+          expect(Notice).toHaveBeenCalledWith(refusal)
+          await b.reload(view)
+          expect(saved()).toEqual(before)
+          expect(b.running(view).instanceId).toBe(old.instanceId)
+        },
+      )
+
+      test.each(['original', 'renamed', 'later start'])('allows deletion of the %s', async change => {
+        const { b, view, id } = await start()
+        const path = change === 'renamed' ? `${TASKS}/Moved.md` : PATH
+        if (change === 'renamed') await b.app.vault.rename(PATH, path)
+        if (change === 'later start') {
+          b.replace(id)
+          b.app.wait(10)
+          b.saveTimer(id)
+        }
+        await b.reload(view)
+        const row = b.running(view)
+        expect(row.task.file).toBe(b.app.vault.files.get(path)?.file)
+        await clickDelete(view, row)
+        expect(b.text(path)).toBeUndefined()
+        expect(b.timers()).toEqual([])
+        await b.reload(view)
+        expect(view.getCurrentDayState().deletedInstances).toMatchObject([{ path }])
+      })
+    })
+
+    test('a different ID keeps its own idle row and the original timer separate', async () => {
+      const b = await board()
+      const view = await b.start()
+      b.replace('tc-B')
+      await b.reload(view)
+      const timer = b.timers()
+      expect(isDetachedTimer(b.running(view))).toBe(true)
+      await clickDelete(view, b.running(view))
+      expect(Notice).toHaveBeenCalledWith(refusal)
+      await b.reload(view)
+      expect(b.text()).toBe(noteText('tc-B'))
+      expect(b.timers()).toEqual(timer)
+      expect(b.rows(view)).toContainEqual(['tc-B', 'idle', 'note'])
+    })
+
+    test('the same timer key in a different log folder can delete its own note', async () => {
+      const b = await board({ twoLogs: true, settings: { folderNames: { log: 'Logs' } } })
+      const view = await b.start()
+      const first = b.timers()
+      b.replace('tc-A')
+      b.app.vault.put(timerPath, JSON.stringify(first))
+      await b.pm.chooseFolderName('log', 'Log')
+      await b.reload(view)
+      expect(b.pm.getLogDataPath()).toBe('TaskChute/Log')
+      await clickDelete(view, b.running(view))
+      expect(b.text()).toBeUndefined()
+      expect(JSON.parse(b.text(timerPath)!)).toEqual([])
+      expect(b.timers()).toEqual(first)
+    })
+  })
+
+  describe('deleting a row after the note changed', () => {
+    const refusal = 'Could not confirm that this note belongs to the task. The original record was kept.'
+    beforeEach(() => { (Notice as unknown as jest.Mock).mockClear() })
+
+    test.each(['tc-B', 'tc-A', undefined])('the old row cannot trash a replacement with ID %s', async (id) => {
+      const b = await board()
+      const view = await b.app.openView()
+      const row = b.app.row(PATH)
+      b.remove()
+      const other = noteText(id, 'title: A different task')
+      const file = b.app.vault.put(PATH, other)
+      expect(file).not.toBe(row.task.file)
+      await view['deleteTask'](row)
+      await settled(view)
+      expect(b.text()).toBe(other)
+      expect(view.getCurrentDayState().deletedInstances).toHaveLength(0)
+      expect(Notice).toHaveBeenCalledWith(refusal)
+    })
+
+    test('a running row keeps its timer if the note is replaced before deletion', async () => {
+      const b = await board()
+      const view = await b.start()
+      const timer = b.timers()
+      b.replace('tc-B')
+      const other = b.text()
+      await view['deleteTask'](b.running(view))
+      await settled(view)
+      expect(b.text()).toBe(other)
+      expect(b.timers()).toEqual(timer)
+      expect(Notice).toHaveBeenCalledWith(refusal)
+    })
+
+    test.each(['nothing', 'a newer start', 'an unrelated timer'])('a replacement during timer removal spares the note and timer (another device wrote %s)', async change => {
+      const b = await board()
+      const view = await b.start()
+      const timer = b.timers()
+      const incoming = change === 'an unrelated timer'
+        ? { ...timer[0], instanceId: 'else', taskPath: `${TASKS}/Else.md`, taskId: 'tc-E', taskTitle: 'Else' }
+        : { ...timer[0], startTime: '2026-12-16T00:10:00.000Z' }
+      const { adapter } = b.app.plugin.app.vault
+      const write = adapter.write.bind(adapter)
+      jest.spyOn(adapter, 'write').mockImplementation(async (path, data, options) => {
+        await write(path, data, options)
+        if (path === 'TaskChute/Log/running-task.json' && data.trim() === '[]') {
+          b.replace('tc-B')
+          if (change !== 'nothing') b.app.vault.put(path, JSON.stringify([incoming]))
+        }
+      })
+      await view['deleteTask'](b.running(view))
+      await settled(view)
+      expect(b.text()).toBe(noteText('tc-B'))
+      expect(b.timers()).toEqual(change === 'nothing' ? timer : change === 'a newer start' ? [incoming] : [incoming, ...timer])
+      expect(view.getCurrentDayState().deletedInstances).toEqual([])
+      expect(Notice).toHaveBeenCalledWith(refusal)
+    })
+
+    test.each(['tc-A', undefined])('a running row still deletes its own note (initial ID %s)', async id => {
+      const b = await board({ before: app => app.vault.put(PATH, noteText(id)) })
+      const view = await b.start()
+      await view['deleteTask'](b.running(view))
+      await settled(view)
+      expect(b.text()).toBeUndefined()
+      expect(b.timers()).toEqual([])
+    })
+
+    test.each([false, true])('a replacement during the day save survives and is not hidden on disk (reload: %s)', async reload => {
+      const b = await board()
+      const view = await b.app.openView()
+      const persist = view.persistDayState.bind(view)
+      jest.spyOn(view, 'persistDayState').mockImplementationOnce(async day => {
+        await persist(day)
+        b.replace('tc-B')
+        if (reload) await b.reload(view)
+      })
+      await view['deleteTask'](b.app.row(PATH))
+      await settled(view)
+      const saved = JSON.parse(b.text('TaskChute/Log/2026-12-state.json') ?? '{}')
+      expect({ text: b.text(), deleted: saved.days[b.app.today].deletedInstances })
+        .toEqual({ text: noteText('tc-B'), deleted: [] })
+      expect(Notice).toHaveBeenCalledWith(refusal)
+      await b.reload(view)
+      expect(b.rows(view)).toEqual([['tc-B', 'idle', 'note']])
+    })
+
+    test('an unreadable note is left as it is', async () => {
+      const b = await board()
+      const view = await b.app.openView()
+      b.failing.add(PATH)
+      await view['deleteTask'](b.app.row(PATH))
+      await settled(view)
+      expect(b.text()).toBe(noteText('tc-A'))
+      expect(Notice).toHaveBeenCalledWith(refusal)
+    })
+
+    test('the same file can have a different task in it before the index catches up', async () => {
+      const b = await board()
+      const view = await b.app.openView()
+      const row = b.app.row(PATH)
+      const other = noteText('tc-B')
+      expect(b.app.vault.put(PATH, other)).toBe(row.task.file)
+      b.lagging.set(PATH, 'tc-A')
+      await view['deleteTask'](row)
+      await settled(view)
+      expect(b.text()).toBe(other)
+    })
+
+    test('deleting a finished row spares the note that took its name after stop', async () => {
+      const b = await board({ before: app => app.vault.put(PATH, noteText(undefined)) })
+      const view = await b.start()
+      const id = b.timers()[0].noteId
+      expect(id).toBeTruthy()
+      await b.stop(view)
+      const logged = b.runs()[0].taskId
+      b.replace('tc-B')
+      const other = b.text()
+      await b.reload(view)
+      const rows = b.rows(view)
+      await deleteDone(view)
+      expect({ text: b.text(), rows, logged }).toEqual({
+        text: other, rows: [[id, 'done', 'no note'], ['tc-B', 'idle', 'note']], logged: id,
+      })
+    })
+
+    test.each([['before', undefined], ['after', undefined], ['after', 'tc-B']] as const)(
+      'when assigning an ID fails, a replacement %s stop still survives (ID %s)', async (when, replacementId) => {
+        refuseIds()
+        const b = await board({ before: app => app.vault.put(PATH, noteText(undefined)) })
+        const view = await b.start()
+        if (when === 'before') {
+          b.replace(undefined)
+          await b.reload(view)
+        }
+        await b.stop(view)
+        if (when === 'after') b.replace(replacementId)
+        const other = b.text()
+        await b.reload(view)
+        if (replacementId) expect(b.rows(view)).toEqual([[replacementId, 'done', 'note']])
+        await deleteDone(view)
+        expect(b.text()).toBe(other)
+        expect(Notice).toHaveBeenCalledWith(refusal)
+      },
+    )
+
+    test('a finished row still deletes its own note when assigning an ID failed', async () => {
+      refuseIds()
+      const b = await board({ before: app => app.vault.put(PATH, noteText(undefined)) })
+      const view = await b.start()
+      await b.stop(view)
+      await b.reload(view)
+      await deleteDone(view)
+      expect(b.text()).toBeUndefined()
+    })
+
+    test.each(['tc-A', undefined])('the original note with ID %s can still be deleted just after rename', async (id) => {
+      const b = await board({ before: app => app.vault.put(PATH, noteText(id)) })
+      const view = await b.app.openView()
+      const row = b.app.row(PATH)
+      const renamed = `${TASKS}/Renamed.md`
+      // The file moved before the view received its rename event.
+      b.app.vault.silence()
+      await b.app.vault.rename(PATH, renamed)
+      b.app.vault.put(PATH, noteText('tc-B'))
+      expect(b.app.vault.files.get(renamed)?.file).toBe(row.task.file)
+      await view['deleteTask'](row)
+      await settled(view)
+      expect(b.text(renamed)).toBeUndefined()
+      expect(b.text()).toBe(noteText('tc-B'))
+      expect(view.getCurrentDayState().deletedInstances).toMatchObject([{ path: renamed }])
     })
   })
 })

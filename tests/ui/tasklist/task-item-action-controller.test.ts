@@ -240,13 +240,14 @@ describe('TaskItemActionController', () => {
     routineButton?.click()
     // The click handler has a 50ms delay for mobile touch event handling
     jest.advanceTimersByTime(50)
-    expect(host.showRoutineEditModal).toHaveBeenCalledWith(routineInstance.task, routineButton)
+    expect(host.showRoutineEditModal).toHaveBeenCalledWith(routineInstance, routineButton)
 
     const nonRoutineContainer = document.createElement('div')
-    controller.renderRoutineButton(nonRoutineContainer, createInstance({ task: { path: 'TASKS/nr.md', isRoutine: false } }))
+    const nonRoutineInstance = createInstance({ task: { path: 'TASKS/nr.md', isRoutine: false } })
+    controller.renderRoutineButton(nonRoutineContainer, nonRoutineInstance)
     const nonRoutineButton = nonRoutineContainer.querySelector('.routine-button') as HTMLButtonElement
     nonRoutineButton?.click()
-    expect(host.toggleRoutine).toHaveBeenCalled()
+    expect(host.toggleRoutine).toHaveBeenCalledWith(nonRoutineInstance, nonRoutineButton)
     jest.useRealTimers()
   })
 

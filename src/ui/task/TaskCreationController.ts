@@ -5,6 +5,7 @@ import { goalFolderForUi, setNoteGoal } from "@/features/goal/GoalLinks"
 import { ProjectInstructionsProvider } from "@/features/project/instructions/ProjectInstructionsProvider"
 import { App, Notice, TFile } from 'obsidian'
 import { isAmbiguousFolderError, peekLogFolder } from "@/services/folderNames"
+import { notifyNoteChanged, readRowNote, requireTaskNote } from "@/services/taskNoteIdentity"
 import { getCurrentLocale, t, type ScopedKey, type ScopedTranslator } from "@/i18n"
 import {
   TaskNameAutocomplete,
@@ -226,7 +227,7 @@ export default class TaskCreationController {
         inst.task.displayTitle ?? inst.task.name,
       )
       if (!target) throw new Error("The selected note is not an AI task")
-      this.showTaskModal(target)
+      this.showTaskModal({ target, row: inst })
     } catch (error) {
       console.error("[TaskCreationController] Failed to load AI task", error)
       new Notice(
@@ -265,7 +266,7 @@ export default class TaskCreationController {
         frontmatter,
         inst.task.displayTitle ?? inst.task.name,
       )
-      this.showTaskModal(target, {
+      this.showTaskModal({ target, row: inst }, {
         currentType: frontmatter["ai_task"] === true ? "ai" : "human",
       })
     } catch (error) {
@@ -354,7 +355,8 @@ export default class TaskCreationController {
     }
   }
 
-  private showTaskModal(editTarget?: AiTaskEditValue, typeChange?: TypeChangeOptions): void {
+  private showTaskModal(edit?: { target: AiTaskEditValue; row: TaskInstance }, typeChange?: TypeChangeOptions): void {
+    const editTarget = edit?.target
     const context = this.host.getDocumentContext?.()
     const doc = context?.doc ?? activeDocument
     const win = context?.win ?? window
@@ -641,9 +643,10 @@ export default class TaskCreationController {
       }
     })
 
-    const opened = editTarget && aiControls
+    const opened = edit && aiControls
       ? {
-          shown: editTarget,
+          shown: edit.target,
+          selection: { file: edit.target.file, taskId: edit.row.task.taskId, row: edit.row },
           scheduledTime: aiControls.getScheduledTime(),
           aiTask: aiControls.getAiTaskOptions(),
         }
@@ -667,8 +670,8 @@ export default class TaskCreationController {
           return
         }
 
-        if (editTarget) {
-          if (!aiControls) {
+        if (edit) {
+          if (!aiControls || !opened) {
             new Notice(
               this.host.tv(
                 "aiTask.notices.editFailed",
@@ -677,39 +680,42 @@ export default class TaskCreationController {
             )
             return
           }
+          const { selection } = opened
+          const { file } = selection
+          const { app } = this.host
+          const checkNote = async () => requireTaskNote(app, selection, await readRowNote(app, file), edit.row)
           saveButton.disabled = true
           if (typeChange && !aiControls.isAiMode()) {
             try {
               if (typeChange.currentType === "ai") {
-                await this.host.aiTaskEditService.convertToHuman(editTarget.file)
+                await checkNote()
+                await this.host.aiTaskEditService.convertToHuman(file, selection)
                 await this.host.reloadTasksAndRestore({ runBoundaryCheck: true })
-                this.host.showBoardOf?.(editTarget.file.path)
+                this.host.showBoardOf?.(file.path)
                 new Notice(
                   this.host.tv("changeType.toHuman", "Changed to a human task"),
                 )
               }
               close()
             } catch (error) {
-              console.error("[TaskCreationController] Failed to change the task type", error)
               saveButton.disabled = false
+              if (notifyNoteChanged(error)) return
+              console.error("[TaskCreationController] Failed to change the task type", error)
               new Notice(this.host.tv("changeType.failed", "Could not change the task type."))
             }
             return
           }
           try {
-            await this.host.aiTaskEditService.save(
-              editTarget.file,
-              aiControls.getScheduledTime(),
-              aiControls.getAiTaskOptions(),
-              undefined,
-              opened,
-            )
+            const scheduledTime = aiControls.getScheduledTime()
+            const options = aiControls.getAiTaskOptions()
+            await checkNote()
+            await this.host.aiTaskEditService.save(file, scheduledTime, options, undefined, opened)
             aiControls.commit()
             if (typeChange?.currentType === "human") {
-              this.skipAmbientRunToday(editTarget.file)
+              this.skipAmbientRunToday(file)
             }
             await this.host.reloadTasksAndRestore({ runBoundaryCheck: true })
-            if (typeChange) this.host.showBoardOf?.(editTarget.file.path)
+            if (typeChange) this.host.showBoardOf?.(file.path)
             new Notice(
               typeChange?.currentType === "human"
                 ? this.host.tv("changeType.toAi", "Changed to an AI task")
@@ -718,6 +724,7 @@ export default class TaskCreationController {
             close()
           } catch (error) {
             saveButton.disabled = false
+            if (notifyNoteChanged(error)) return
             if (error instanceof ChangedElsewhereError) {
               noticeChangedElsewhere()
               return

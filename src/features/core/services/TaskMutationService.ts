@@ -14,9 +14,10 @@ import type DayStateStoreService from '@/services/DayStateStoreService'
 import { isAmbiguousFolderError } from '@/services/folderNames'
 import { isHidden as isHiddenEntry } from '@/services/dayState/conflictResolver'
 import type { SectionConfigService } from '@/services/SectionConfigService'
-import { detachCopy, isDetachedTimer, timerSelector, type RunningTaskDeletion, type RunningTasksService } from './RunningTasksService'
+import { detachCopy, isDetachedTimer, timerNoteReplaced, timerSelector, type RunningTaskDeletion, type RunningTasksService } from './RunningTasksService'
 import type { ScopedTranslator } from '@/i18n'
 import { getToday } from '@/utils/date'
+import { readRowNote, requireTaskNote, TaskNoteChanged } from '@/services/taskNoteIdentity'
 
 type HiddenRoutineEntry = HiddenRoutine | string
 
@@ -422,7 +423,7 @@ export default class TaskMutationService {
       }
       if (isDetachedTimer(inst) || (inst.task.path && protectedPath(this.host.app, inst.task.path) &&
           (!inst.task.file || inst.task.file !== this.host.app.vault.getAbstractFileByPath(inst.task.path)))) {
-        new Notice('記録とノートの対応が確認できないため、元の記録を保持しています。')
+        this.notifyTaskNoteChanged()
         return false
       }
       return inst.task.isRoutine
@@ -459,9 +460,12 @@ export default class TaskMutationService {
           !this.hasDetachedSibling(inst.task.path) || !inst.task.taskId || !inst.task.file ||
           inst.task.file !== this.host.app.vault.getAbstractFileByPath(inst.task.path) ||
           !belongs(this.host.app, inst.task.path, inst.task.taskId))) {
-        new Notice('記録とノートの対応が確認できないため、元の記録を保持しています。')
+        this.notifyTaskNoteChanged()
         return false
       }
+      const note = this.deletionTrashesNote(inst) ? inst.task.file : null
+      if (note && timerNoteReplaced(inst, this.host.plugin.pathManager)) throw new TaskNoteChanged()
+      if (note) requireTaskNote(this.host.app, inst.task, await readRowNote(this.host.app, note), inst)
       const displayTitle = this.host.getInstanceDisplayTitle(inst)
       const taskId = inst.task.taskId
       const hadSiblingWithSamePath = this.host.taskInstances.some(
@@ -518,7 +522,7 @@ export default class TaskMutationService {
         // with its log entry alone.
         if (hasValidPath && !lost) {
           deletedEntries.push({
-            path: inst.task.path,
+            path: note?.path ?? inst.task.path,
             deletionType: 'permanent',
             timestamp,
             deletedAt: timestamp,
@@ -549,13 +553,17 @@ export default class TaskMutationService {
       await this.host.persistDayState(dateKey)
 
       if (!listOnly && typeof this.host.removeRunningTaskRecord === 'function') {
+        if (note && wasRunning) {
+          requireTaskNote(this.host.app, inst.task, await readRowNote(this.host.app, note))
+          selector.deleteNote = () => this.handleTaskFileDeletion(inst, note)
+        }
         const removed = await this.host.removeRunningTaskRecord({ ...selector, rejectChanged: true })
         if (wasRunning && removed === 0) throw new Error('Timer missing before row deletion')
       }
 
       if (!inst.task.isRoutine) {
         if (!wasDuplicate) {
-          void this.handleTaskFileDeletion(inst)
+          if (!selector.deleteNote) await this.handleTaskFileDeletion(inst, note)
         } else {
           new Notice(
             this.host.tv('notices.taskRemovedFromToday', 'Removed task from the list.'),
@@ -608,6 +616,10 @@ export default class TaskMutationService {
         }
       }
       this.safeRenderTaskList()
+      if (error instanceof TaskNoteChanged) {
+        this.notifyTaskNoteChanged()
+        return false
+      }
       if (isAmbiguousFolderError(error)) return false
       console.error('[TaskMutationService] deleteInstance failed', error)
       new Notice(this.host.tv('notices.taskDeleteFailed', 'Failed to delete task'))
@@ -799,7 +811,7 @@ export default class TaskMutationService {
       const path = inst.task.path
       if (!inst.task.taskId && this.host.getCurrentDayState().slotOverrides[path] !== undefined &&
         !this.hasSeparateSlot(inst) && !slotPathForDay(this.host.app, pathManager, this.host.getCurrentDateString(), path)) {
-        new Notice('記録とノートの対応が確認できないため、元の記録を保持しています。')
+        this.notifyTaskNoteChanged()
         return
       }
       const targetSlot = newSlot || 'none'
@@ -956,7 +968,7 @@ export default class TaskMutationService {
     }
   }
 
-  private async handleTaskFileDeletion(inst: TaskInstance): Promise<void> {
+  private async handleTaskFileDeletion(inst: TaskInstance, file: TFile | null): Promise<void> {
     if (!inst.task.path) return
     const remaining = this.host.taskInstances.filter((candidate) => candidate.task.path === inst.task.path)
     if (remaining.length > 0) {
@@ -964,8 +976,8 @@ export default class TaskMutationService {
       return
     }
 
-    this.host.tasks = this.host.tasks.filter((task) => task.path !== inst.task.path)
-    const file = inst.task.file
+    if (file) requireTaskNote(this.host.app, { file, taskId: inst.task.taskId }, await readRowNote(this.host.app, file), inst)
+    this.host.tasks = this.host.tasks.filter((task) => task !== inst.task && (!file || task.file !== file))
     if (file instanceof TFile) {
       try {
         await this.host.app.fileManager.trashFile(file)
@@ -981,6 +993,15 @@ export default class TaskMutationService {
   private getScheduledTime(task: TaskData): string | undefined {
     const candidate = (task as TaskData & { scheduledTime?: unknown }).scheduledTime
     return typeof candidate === 'string' ? candidate : undefined
+  }
+
+  private notifyTaskNoteChanged(): void {
+    new Notice(
+      this.host.tv(
+        'notices.taskNoteChanged',
+        'Could not confirm that this note belongs to the task. The original record was kept.',
+      ),
+    )
   }
 
   private safeRenderTaskList(): void {
