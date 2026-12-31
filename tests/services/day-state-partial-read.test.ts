@@ -1071,6 +1071,19 @@ describe('recovering confirmed days after a failed write', () => {
     expect(textsOf(savedDays(store)['2026-10-03'])).toBeUndefined()
   })
 
+  it('checks the file again if it becomes incomplete after showing both devices', async () => {
+    const { store, vault, service } = setup()
+    await service.saveDay(october(2), dayWith('local'))
+    store.set(PATH, remote)
+    vault.modify.mockRejectedValueOnce(new Error('interrupted'))
+    await service.mergeExternalChange(month)
+    const shown = textsOf(await service.loadDay(october(2)))
+    store.set(PATH, halfWritten())
+    const refused = await service.saveDay(october(4), dayWith('later')).then(() => false, () => true)
+    expect({ refused, untouched: store.get(PATH) === halfWritten(), shown })
+      .toEqual({ refused: true, untouched: true, shown: ['local', 'remote'] })
+  })
+
   it('does not flush an in-flight failed post with a different change during reload', async () => {
     const { store, vault, view } = setup()
     await view.ensure(key)
