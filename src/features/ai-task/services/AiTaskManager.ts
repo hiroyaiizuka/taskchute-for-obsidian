@@ -52,6 +52,7 @@ import type {
 } from '../types'
 import { waitForIndexed } from '@/features/goal/GoalLinks'
 import { TaskIdManager, extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
+import { lateIds } from '@/services/observedRename'
 import type { RunLedger } from '../ledger/RunLedger'
 import type { RunState } from '../ledger/runLedgerFormat'
 import { chatActivity } from '../chat/chatActivity'
@@ -1346,6 +1347,8 @@ export class AiTaskManager {
     if (known || !isThere()) return known
     try {
       const id = await new TaskIdManager({ app } as ConstructorParameters<typeof TaskIdManager>[0]).ensureTaskIdForFile(file)
+      // The rows read before this do not have it, and are still of this note.
+      if (id && isThere()) lateIds.set(file, id)
       if (id && isThere() && this.readTaskId(file) !== id) await waitForIndexed(app, file.path, 3000, () => this.readTaskId(file) === id)
       // Another note may be at its path by now.
       return isThere() ? id ?? undefined : undefined
