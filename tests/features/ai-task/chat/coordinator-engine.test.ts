@@ -1,4 +1,5 @@
 import { AcpAuthRequiredError } from '@/features/ai-task/acp/AcpClient'
+import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import { CHAT_THREADS_STORAGE_KEY, ChatThreadStore } from '@/features/ai-task/chat/ChatThreadStore'
 import { Device, flush, taskFile } from '../aiRunTurnsHarness'
 import { fakeConversation, type FakeAcpClient } from './fakeAcpClient'
@@ -20,7 +21,7 @@ function project(setUp?: (client: FakeAcpClient) => void) {
       ...options,
       history: [{ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'previous reply' } }],
       setUp(client) {
-        Object.defineProperty(client, 'currentSessionId', { get: () => client.sessions.length ? sessionId : null })
+        Object.defineProperty(client, 'currentSessionId', { configurable: true, get: () => client.sessions.length ? sessionId : null })
         win.agents.push(client)
         setUp?.(client)
       },
@@ -85,23 +86,80 @@ test.each(['signIn', 'interrupted'])('%s at launch never queues or sends a draft
   manager.dispose()
 })
 
-test('a refusal during a turn never resends on sign-in', async () => {
+test.each(['sign in', 'reload'])('first prompt explicitly refused: %s opens a fresh session without resending', async how => {
+  let starts = 0
+  const { manager, agents, open, device } = project(client => {
+    if (++starts === 1) return
+    client.resumeSession = async id => {
+      client.sessions.push(id)
+      throw new AcpRequestError(-32602, 'Empty sessions are not saved')
+    }
+    client.newSession = async () => {
+      client.sessions.push('new')
+      return 'session-2'
+    }
+    Object.defineProperty(client, 'currentSessionId', { get: () => client.sessions.length ? 'session-2' : null })
+  })
+  const chat = manager.openCoordinator(input)!
+  const received = jest.fn()
+  await flush()
+  expect(chat.sendCoordinator(draft, received)).toBe(true)
+  await flush()
+  expect(agents[0].prompts).toHaveLength(1)
+  agents[0].fail(new AcpAuthRequiredError('expired', []))
+  await flush()
+  expect(chat.phase.kind).toBe('signIn')
+  expect(chat.deliveries[0].evidence).toBe('authRefused')
+  if (how === 'reload') manager.prepareForRendererReload()
+  const next = how === 'reload' ? open() : { manager, agents }
+  if (how === 'sign in') await chat.recheckSignIn()
+  const known = next.manager.getChatThreads()?.list()[0]
+  const active = how === 'reload' ? next.manager.openCoordinator({ ...input, sessionId: known?.sessionId })! : chat
+  await flush()
+  const agent = next.agents.at(-1)!
+  expect({ phase: active.phase.kind, sessions: agent.sessions, known: known?.sessionId }).toEqual({
+    phase: 'idle', sessions: ['new'], known: undefined,
+  })
+  expect(agent.prompts).toEqual([])
+  expect(received).not.toHaveBeenCalled()
+  expect(JSON.stringify([...device.stored])).not.toContain(draft.text)
+  expect(next.manager.openCoordinator(input)).toBe(active)
+  expect(active.sendCoordinator(draft, received)).toBe(true)
+  await flush()
+  expect(agent.prompts).toHaveLength(1)
+  agent.finish()
+  await flush()
+  expect(received).toHaveBeenCalledTimes(1)
+  expect(new ChatThreadStore(device.storage()).list()).toMatchObject([{ ...input, role: 'coordinator', sessionId: 'session-2' }])
+  next.manager.dispose()
+})
+
+test.each(['unknown', 'received'])('a prior %s delivery keeps its session on sign-in without resending', async prior => {
   const { manager, agents, device } = project()
   const chat = manager.openCoordinator(input)!
   const received = jest.fn()
   await flush()
   chat.sendCoordinator(draft, received)
   await flush()
-  agents[0].fail(new AcpAuthRequiredError('expired', []))
+  if (prior === 'received') {
+    agents[0].finish()
+    await flush()
+    expect(received).toHaveBeenCalledTimes(1)
+    received.mockClear()
+    expect(chat.sendCoordinator({ ...draft, text: 'second' }, received)).toBe(true)
+    await flush()
+  }
+  agents[0].fail(new AcpAuthRequiredError('expired', [], prior === 'received'))
   await flush()
   expect(chat.phase.kind).toBe('signIn')
   await chat.recheckSignIn()
   await flush()
   expect(agents[1].prompts).toEqual([])
   expect(agents[1].sessions).toEqual([sessionId])
+  expect(manager.getChatThreads()?.list()).toMatchObject([{ ...input, sessionId }])
   expect(received).not.toHaveBeenCalled()
   manager.dispose()
-  expect(JSON.stringify([...device.stored])).not.toContain(draft.text)
+  expect(JSON.stringify([...device.stored])).not.toContain(prior === 'received' ? 'second' : draft.text)
 })
 
 test.each(['stop', 'close', 'off', 'reload'])('%s keeps a partial reply without saving or retrying the unconfirmed line', async how => {
