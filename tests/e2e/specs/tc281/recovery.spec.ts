@@ -242,3 +242,37 @@ test("TC281 h startup failure leaves a retryable row through a window close", as
   await sendOne(back, agent)
   await observe("h", "end", back, agent, after)
 })
+
+for (const source of ["middle", "right"]) {
+  test("TC281 i shared queue from " + source, async ({ obsidian, home }) => {
+    const op = "i-" + source
+    const agent = await start(obsidian.page, home!, { turns: [["until-stopped"], [reply(answer)]] })
+    const chat = middle(obsidian.page)
+    await say(chat, first)
+    const session = await delivered(agent, first)
+    await say(chat, selected)
+    await say(chat, held)
+    await expect(row(chat, selected)).toBeVisible()
+    await expect(row(chat, held)).toBeVisible()
+
+    const page = await restart(obsidian, agent, "window")
+    const board = await center(page)
+    const sidebar = await right(page)
+    const [sender, other] = source === "middle" ? [board, sidebar] : [sidebar, board]
+    for (const pane of [sender, other]) {
+      await kept(pane, selected)
+      await kept(pane, held)
+    }
+    await observe(op, "both", other, agent, before)
+    await click(button(row(sender, selected), "Send now"))
+    await expect(row(other, selected)).toHaveCount(0)
+    expect(await delivered(agent, selected)).toBe(session)
+    for (const pane of [sender, other]) {
+      await expect(pane.locator(".ai-chat__reply:visible").last()).toHaveText(answer, { timeout: 20_000 })
+      await expect(row(pane, selected)).toHaveCount(0)
+      await kept(pane, held)
+      await expect(box(pane)).toHaveValue("")
+    }
+    await observe(op, "end", other, agent, after)
+  })
+}
