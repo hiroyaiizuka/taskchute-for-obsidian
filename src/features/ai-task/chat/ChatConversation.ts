@@ -724,7 +724,11 @@ export class ChatConversation {
 
   /** What the user wrote and the agent never got, and so does not know of when the chat is gone on with. */
   get undelivered(): ChatDraft | undefined {
-    return joinDrafts([this.unreceived, ...this.queue_.filter(draft => !draft.deliveryWarning && !this.isOwnRequest(draft))])
+    return joinDrafts(this.undeliveredEach)
+  }
+
+  get undeliveredEach(): (ChatDraft | undefined)[] {
+    return [this.unreceived, ...this.queue_.filter(draft => !draft.deliveryWarning && !this.isOwnRequest(draft))]
   }
 
   /** What a reader of the chat's lines would not know of: what its AI did not get, and what it may not have. */

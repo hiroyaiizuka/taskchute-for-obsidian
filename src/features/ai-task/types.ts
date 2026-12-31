@@ -346,6 +346,8 @@ export interface Row {
   intent: 'stopped' | 'closed' | 'cancelled' | 'unverified'
   /** Only without a number: it may have reached the AI in the chat it was written in. */
   unconfirmed?: true
+  /** Only without a number: it was left by ■. */
+  stopped?: true
 }
 
 /** `shown`: a line of the chat says it already. */

@@ -608,7 +608,7 @@ describe('the chat is left after ■, or after its AI ended by itself', () => {
     expect(sent()).toEqual(['new'])
   })
 
-  test('while a past chat starts again, then ×: what was written before and after ■ is all in its box, and was not sent', async () => {
+  test('while a past chat starts again, then ×: what was written before and after ■ is all in its copy, each by itself, and was not sent', async () => {
     world.canRead = true
     const open = holdOpening('resumeSession')
     await does('row:a')
@@ -622,6 +622,11 @@ describe('the chat is left after ■, or after its AI ended by itself', () => {
     await world.pass(500)
     await settle()
     expect(sent()).toEqual([])
-    expect(pane().input?.value).toBe('one\ntwo\nnew')
+    expect(pane().input?.value).toBe('')
+    const copy = Array.from(pane().el.querySelectorAll<HTMLElement>('.ai-chat__row')).find(({ textContent }) => textContent?.includes('Not sent'))
+    copy?.querySelector<HTMLElement>('.ai-chat__row-self')?.click()
+    await world.pass(500)
+    expect(Array.from(pane().el.querySelectorAll('.ai-chat__queued-text')).map(({ textContent }) => textContent)).toEqual(['one', 'two', 'new'])
+    expect(sent()).toEqual([])
   })
 })

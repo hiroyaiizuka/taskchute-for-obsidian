@@ -1553,9 +1553,9 @@ describe('the note of the task says another AI or folder than the chat was start
     if (leave !== 'only Obsidian is closed') go()
     await w.pass(1000)
     // Its AI is asked to go on in the chat of the note, and that says that it is of none.
-    // What ■ kept as one text for the box is one message each when Obsidian ends without a word: the second is asked for in that chat.
+    // What ■ left is one message each. The first starts a new chat, and the second is asked for in that chat, which its note is not for.
     const isRead = name === NO_AI && leave !== '■ of the task'
-    expect(await whatBecomesOf(['one', 'two'], () => NONE)).toEqual({ one: isRead && leave !== '×' ? READ : SENT, two: isRead || (name === NO_AI && World.leave !== 'handled') ? READ : SENT })
+    expect(await whatBecomesOf(['one', 'two'], () => NONE)).toEqual({ one: isRead && leave !== '×' ? READ : SENT, two: isRead || (name === NO_AI && (leave === '■ of the task' || World.leave !== 'handled')) ? READ : SENT })
     expect(agent().host).toBe(host)
     expect(places()).toEqual(where)
   })
@@ -2608,6 +2608,99 @@ describe('something happens while it is looked up whether the chat of a copy is 
     expect(reached('second')).toHaveLength(1)
   })
 
+  test.each(each(['a new chat', 'a new chat of a task'] as const, ['nothing else happens', 'the screen is drawn']))('%s: its AI takes a while to open the chat, %s, and it is sent with the first press that can be made', async (chat, what) => {
+    await openIt(chat)
+    const { resumeSession } = FakeAcpClient.prototype
+    jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockImplementation(async function (this: FakeAcpClient, id: string) {
+      await new Promise((resolve) => setTimeout(resolve, 3000))
+      return resumeSession.call(this, id)
+    })
+    await press(button('Resume conversation'), 'Resume conversation')
+    let at = 0
+    for (; at < 60 && button('Send now', inQueue('second'))?.disabled !== false; at += 1) {
+      if (what === 'the screen is drawn' && at % 3 === 0) draw()
+      await w.pass(100)
+    }
+    expect(at).toBeGreaterThan(20)
+    await press(button('Send now', inQueue('second')), 'Send now')
+    await w.pass(2000)
+    expect(notices()).toBe('')
+    expect(reached('second')).toHaveLength(1)
+  })
+
+  test.each(['a new chat', 'a new chat of a task'] as const)('%s: its AI has opened the chat, × is pressed on the copy, and the row of the copy leads to Send now again', async (chat) => {
+    await openIt(chat)
+    const key = keyOf(copies()[0])
+    await press(button('Resume conversation'), 'Resume conversation')
+    await w.pass(2000)
+    expect(button('Send now', inQueue('second'))?.disabled).toBe(false)
+    await close()
+    await w.pass(2000)
+    expect(reached('second')).toEqual([])
+    await openCopy(key)
+    expect(notices()).toBe('')
+    if (button('Resume conversation')) { await press(button('Resume conversation'), 'Resume conversation'); await w.pass(2000) }
+    await press(button('Send now', inQueue('second')), 'Send now')
+    await w.pass(3000)
+    expect(reached('second')).toHaveLength(1)
+    expect(reached('third')).toEqual([])
+    expect(isStored('third')).toBe(true)
+  })
+
+  const failures: Record<string, () => Promise<void>> = {
+    'cannot open it': () => Promise.resolve(),
+    'ends': async () => { endOpening(new Error('ended')); agent().die(); await w.pass(2000) },
+    'asks to sign in, and that is left': async () => { await refuseOpening(); await w.pass(2000) },
+    'does not answer, and ■ of the task is pressed': async () => { w.manager!.stopRun(live()!.id); await w.pass(2000) },
+    'takes a while, and × is pressed before that': async () => {
+      await close()
+      await w.pass(500)
+      await openCopy(keyOf(copies()[0]))
+      expect(button('Send now', inQueue('second'))).toBeUndefined()
+      comeThrough()
+    },
+    'does not answer, × is pressed, and then Obsidian is closed': async () => { await close(); await w.pass(2000); await over() },
+    'does not answer, and Obsidian is closed': () => over(),
+  }
+  let refuseOpening: () => Promise<void>
+  let endOpening: (error: Error) => void
+  let comeThrough: () => void
+  test.each(each(['a new chat', 'a new chat of a task'] as const, Object.keys(failures)))('%s: its AI %s while the chat is opened: the words stay, and it can be tried again', async (chat, what) => {
+    await openIt(chat)
+    const key = keyOf(copies()[0])
+    const { resumeSession } = FakeAcpClient.prototype
+    const opening = jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockImplementationOnce(function (this: FakeAcpClient, id: string) { return new Promise((resolve, reject) => {
+      endOpening = reject
+      comeThrough = () => resolve(resumeSession.call(this, id))
+      if (what === 'cannot open it') setTimeout(() => reject(new Error('busy')), 1000)
+      refuseOpening = async () => { agent().auth = 'unauthenticated'; reject(new AcpAuthRequiredError('', [])); await w.pass(500) }
+    }) })
+    await press(button('Resume conversation'), 'Resume conversation')
+    expect(button('Send now', inQueue('second'))).toBeUndefined()
+    await failures[what]()
+    await w.pass(5000)
+    expect(opening).toHaveBeenCalledTimes(1)
+    expect(reached('second')).toEqual([])
+    expect([isStored('second'), isStored('third')]).toEqual([true, true])
+    if (what.includes('sign in')) agent().auth = 'authenticated'
+    if (!inQueue('second')) await openCopy(copies().map(keyOf).find((each) => each === key) ?? keyOf(copies()[0]))
+    const before = button('Send now', inQueue('second')) ? 'Send now' : button('Resume conversation') ? 'Resume conversation' : undefined
+    expect(before).toBeDefined()
+    if (before === 'Send now') { await press(button('Send now', inQueue('second')), 'Send now'); await w.pass(3000) }
+    if (!reached('second').length) {
+      // What it was opened for is over. It is opened once more by hand.
+      if (live()) { w.manager!.stopRun(live()!.id); await w.pass(2000) }
+      if (!button('Resume conversation')) await openCopy(keyOf(copies()[0]))
+      await press(button('Resume conversation'), 'Resume conversation')
+      await w.pass(3000)
+      await press(button('Send now', inQueue('second')), 'Send now')
+      await w.pass(3000)
+    }
+    expect(reached('second')).toHaveLength(1)
+    expect(reached('third')).toEqual([])
+    expect(isStored('third')).toBe(true)
+  })
+
   test.each(each(['a new chat', 'a new chat of a task'] as const, ['nothing else happens', 'the screen is drawn']))('%s: it is pressed again, %s, and it goes out once', async (chat, what) => {
     await openIt(chat)
     await resume()
@@ -2622,7 +2715,7 @@ describe('something happens while it is looked up whether the chat of a copy is 
   })
 })
 
-test('Obsidian is closed on a new chat of a task before its AI has started, and Continue leaves what waits in the one tab of the chat', async () => {
+test.each(['nothing', 'something'])('Obsidian is closed on a new chat of a task before its AI has started, and Continue leaves what waits in the one tab of the chat, with %s written in the other', async (written) => {
   request = '## Prompt\nREQ'
   jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementationOnce(() => new Promise(() => undefined))
   share()
@@ -2633,11 +2726,255 @@ test('Obsidian is closed on a new chat of a task before its AI has started, and 
   // Beside the list of tasks, the chat of a task that starts is brought up in the pane.
   const { host } = w.pane!.view as unknown as { host: { resumeTask(chat: unknown): Promise<string> } }
   const { resumeTask } = host
-  host.resumeTask = async (chat) => { const id = await resumeTask(chat); w.pane!.view.openRun(id); return id }
+  host.resumeTask = async (chat) => { const id = await resumeTask(chat); w.pane!.view.openRun(id); if (written === 'something') await type('half'); return id }
   await press(button('Continue'), 'Continue')
   await w.pass(5000)
   expect(reached('second')).toEqual([])
   expect(w.pane!.tabs).toHaveLength(1)
   await press(w.pane!.tabs[0].button, 'its tab')
   expect((await find('second'))?.label).toMatch(/^(in the box|Not sent)$/)
+  if (written === 'something') expect((await find('half'))?.label).toBe('in the box')
+  const found = await find('second')
+  await send('second', found!)
+  expect(reached('second')).toHaveLength(1)
+})
+
+describe('the task is stopped with ■ of its row, and Obsidian is opened again', () => {
+  const labels = () => all('.ai-chat__queued').map((row) => `${row.querySelector('.ai-chat__queued-label')?.textContent}: ${row.querySelector('.ai-chat__queued-text')?.textContent}`)
+  const mine = () => labels().filter((each) => each.startsWith('Not sent'))
+  const box = () => w.pane!.input?.value ?? ''
+  const stopWith = async (chat: Chat, texts: readonly string[], written = '', more?: () => Promise<void>) => {
+    share()
+    await openRight()
+    await open(chat)
+    await say('first')
+    for (const text of texts) await say(text)
+    if (written) await type(written)
+    await more?.()
+    await leavings['■ of the task']()
+  }
+  const openThem = async () => { await openCopy(keyOf(copies()[0])) }
+  const sendNow = async (text: string) => {
+    if (button('Resume conversation')) { await press(button('Resume conversation'), 'Resume conversation'); await w.pass(2000) }
+    await press(button('Send now', inQueue(text)), 'Send now')
+    await w.pass(2000)
+    await answer()
+  }
+
+  /** No two of them were ever in one message or in one box. */
+  const neverJoined = (texts: readonly string[]) => {
+    const both = (value: string) => texts.filter((text) => value.split('\n').includes(text)).length > 1
+    return { look: () => { expect(both(box())).toBe(false) }, end: () => { expect(sent().filter(both)).toEqual([]) } }
+  }
+  const visitAll = async (id: string | undefined, look: () => void) => {
+    look()
+    if (id && w.pane!.find(`[data-session="${id}"] .ai-chat__row-self`)) { await goTo(id); look() }
+    for (const { button: tab } of w.pane!.tabs) { tab?.click(); await w.pass(500); look() }
+  }
+
+  const PICTURE = { kind: 'image', name: 'p.png', mimeType: 'image/png', data: 'AAAA' }
+  /** A picture is not kept, so the text of its message goes out from the box alone. */
+  const stopWithPictures = async (chat: Chat, waiting: readonly (readonly [text: string, hasPicture: boolean])[]) => {
+    await stopWith(chat, [], '', async () => {
+      for (const [text, hasPicture] of waiting) {
+        w.pane!.view['screen']!.composer.restore({ text, attachments: hasPicture ? [PICTURE] : [] } as never)
+        await w.pass(300)
+        await press(w.pane!.find('.ai-chat__send'), 'Send')
+      }
+    })
+  }
+  const sendFromBox = async (text: string) => {
+    expect(box()).toBe(text)
+    await press(w.pane!.find('.ai-chat__send'), 'Send')
+    await w.pass(2000)
+    await answer()
+  }
+  /** How often the device holds the words. */
+  const timesStored = (text: string) => [...(w['storage'])].filter(([key]) => /recovery|drafts|session/.test(key))
+    .reduce((times, [, value]) => times + JSON.stringify(value ?? null).split(text).length - 1, 0)
+
+  test.each(each(['a new chat', 'a new chat of a task'] as const, [[true, true], [true, false], [false, true]]))('%s: two wait, with pictures: %s, and each goes out alone', async (chat, [isFirst, isSecond]) => {
+    await stopWithPictures(chat, [['second', isFirst], ['third', isSecond]])
+    const id = number()
+    await over()
+    for (const [text, hasPicture] of ([['second', isFirst], ['third', isSecond]] as const).slice().sort((a, b) => Number(a[1]) - Number(b[1]))) {
+      if (hasPicture) { await goTo(id); await sendFromBox(text) } else { await openThem(); await sendNow(text) }
+      expect(reached(text)).toEqual([id])
+      await over()
+    }
+    expect(sent().slice(1).sort()).toEqual(['second', 'third'])
+    expect([timesStored('second'), timesStored('third')].every((times) => times <= 1)).toBe(true)
+  })
+
+  const leaves: Record<string, () => Promise<void>> = {
+    '×': async () => { await close(); await w.pass(2000) },
+    '■ of the task': async () => { await openThem(); await press(button('Resume conversation'), 'Resume conversation'); await w.pass(2000); await leavings['■ of the task']() },
+    'the pane is closed': async () => { while (w.panes.length) w.closePane(); await w.pass(2000); await openRight() },
+    'only Obsidian is closed': () => Promise.resolve(),
+  }
+  test.each(each(['a new chat', 'a new chat of a task'] as const, Object.keys(leaves)))('%s: two with pictures wait, the first was put in the box and not sent, then %s: both are read, apart and once each', async (chat, how) => {
+    await stopWithPictures(chat, [['second', true], ['third', true]])
+    const id = number()
+    const apart = neverJoined(['second', 'third'])
+    await over()
+    await goTo(id)
+    expect(box()).toBe('second')
+    await leaves[how]()
+    apart.look()
+    await over()
+    expect([timesStored('second'), timesStored('third')]).toEqual([1, 1])
+    await visitAll(id, apart.look)
+    expect(await find('third')).toBeDefined()
+    apart.look()
+    expect(await find('second')).toBeDefined()
+    expect(sent()).toEqual(['first'])
+    await over()
+    await goTo(id)
+    await sendFromBox('second')
+    await over()
+    await goTo(id)
+    await sendFromBox('third')
+    expect([reached('second'), reached('third')]).toEqual([[id], [id]])
+    apart.end()
+  })
+
+  test.each(['a new chat', 'a new chat of a task'] as const)('%s: two wait, each in a row of its own, and each goes out alone', async (chat) => {
+    await stopWith(chat, ['second', 'third'])
+    const id = number()
+    await over()
+    await goTo(id)
+    expect(box()).toBe('')
+    await openThem()
+    expect(mine()).toEqual(['Not sent: second', 'Not sent: third'])
+    await sendNow('second')
+    expect([reached('second'), reached('third')]).toEqual([[id], []])
+    await over()
+    await openThem()
+    expect(mine()).toEqual(['Not sent: third'])
+    await sendNow('third')
+    expect([reached('second'), reached('third')]).toEqual([[id], [id]])
+    expect(sent().filter((text) => text.includes('second') && text.includes('third'))).toEqual([])
+  })
+
+  test.each((['a new chat', 'a new chat of a task'] as const).flatMap((chat) => ['before it is stopped', 'after it was stopped'].flatMap((when) => [['half', 'second'], ['second', 'half']].map((order) => [chat, when, order] as const))))('%s: one waits and something was written in the box %s: they are not joined, and each goes out alone: %s', async (chat, when, order) => {
+    await stopWith(chat, ['second'], when === 'before it is stopped' ? 'half' : '')
+    if (when === 'after it was stopped') await type('half')
+    const id = number()
+    await over()
+    const values = new Set<string>()
+    const seen = async (go: () => Promise<unknown>) => { await go(); values.add(box()) }
+    await seen(() => goTo(id))
+    for (const key of copies().map(keyOf)) await seen(() => openCopy(key))
+    expect([...values].filter((value) => value.includes('second') && value.includes('half'))).toEqual([])
+    for (const text of order) {
+      const found = await find(text)
+      expect(found).toBeDefined()
+      await send(text, found!)
+      await answer()
+      await over()
+    }
+    expect([reached('half'), reached('second')]).toEqual([[id], [id]])
+    expect(sent().filter((text) => text.includes('second') && text.includes('half'))).toEqual([])
+  })
+
+  test.each(['a new chat', 'a new chat of a task'] as const)('%s: two wait, and what is written anew in the chat goes out alone', async (chat) => {
+    await stopWith(chat, ['second', 'third'])
+    const id = number()
+    await over()
+    await goTo(id)
+    await say('new')
+    await answer()
+    expect([reached('new'), reached('second'), reached('third')]).toEqual([[id], [], []])
+    expect(sent().at(-1)).toBe('new')
+    await over()
+    await openThem()
+    expect(mine()).toEqual(['Not sent: second', 'Not sent: third'])
+  })
+
+  test.each((['a new chat', 'a new chat of a task'] as const).flatMap((chat) => ['its AI is at work', 'its AI answered'].flatMap((state) => ['nothing', 'something'].flatMap((what) => ['the copy', 'the box'].map((where) => [chat, state, what, where] as const)))))(
+    '%s: three wait, one goes out, and Obsidian is closed while %s and %s is being written in %s: each is still sent once', async (chat, state, what, where) => {
+    await stopWith(chat, ['second', 'third', 'fourth'])
+    const id = number()
+    await over()
+    if (where === 'the copy') {
+      await openThem()
+      await press(button('Resume conversation'), 'Resume conversation')
+      await w.pass(2000)
+      await press(button('Send now', inQueue('second')), 'Send now')
+      await w.pass(2000)
+    } else { await goTo(id); await say('new') }
+    if (state === 'its AI answered') await answer()
+    if (what === 'something') { w.pane!.view.openRun(live()!.id); await w.pass(500); await type('behind') }
+    const texts = [...(where === 'the box' ? ['second'] : []), 'third', 'fourth', ...(what === 'something' ? ['behind'] : [])]
+    expect(await whatBecomesOf(texts, () => id)).toEqual(allSent(texts))
+  })
+
+  test.each(['a new chat', 'a new chat of a task'] as const)('%s: one waits, and it is in the box in full and goes out once', async (chat) => {
+    await stopWith(chat, ['second\nand its end'])
+    const id = number()
+    await over()
+    await goTo(id)
+    expect(box()).toBe('second\nand its end')
+    await openThem()
+    expect(mine()).toEqual([])
+    await goTo(id)
+    await press(w.pane!.find('.ai-chat__send'), 'Send')
+    await w.pass(2000)
+    await answer()
+    expect(reached('second')).toEqual([id])
+    await over()
+    // It is in the chat that has it, and nowhere to be sent.
+    expect((await find('second'))?.label).toBe('in the chat that was cut off')
+  })
+
+  test.each(each(['a new chat', 'a new chat of a task'] as const, ['×', 'Obsidian again', '× twice']))('%s: two wait, the chat is opened and left with %s, and they are still apart', async (chat, how) => {
+    await stopWith(chat, ['second', 'third'])
+    const id = number()
+    const apart = neverJoined(['second', 'third'])
+    for (let turn = 0; turn < (how === '× twice' ? 2 : 1); turn += 1) {
+      await over()
+      await visitAll(id, apart.look)
+      await goTo(id)
+      if (how !== 'Obsidian again') await close()
+      await w.pass(2000)
+    }
+    await over()
+    await visitAll(id, apart.look)
+    expect(await whatBecomesOf(['second', 'third'], () => id)).toEqual(allSent(['second', 'third']))
+    apart.end()
+  })
+
+  // Before its AI has a number for the chat, or has put anything of it down, the copy is one without a number.
+  test.each((['a new chat', 'a new chat of a task'] as const).flatMap((chat) => ['its AI has not started', 'its AI has nothing of it'].flatMap((when) => ['×', '■ of the task', 'Obsidian again'].map((then) => [chat, when, then] as const))))('%s, %s: three wait, one goes out from the copy, then %s, and the two left are still apart', async (chat, when, then) => {
+    if (when === 'its AI has not started') jest.spyOn(FakeAcpClient.prototype, 'newSession').mockImplementationOnce(() => new Promise(() => undefined))
+    share()
+    await openRight()
+    await open(chat)
+    const texts = ['second', 'third', 'fourth']
+    if (when === 'its AI has nothing of it') await say('first')
+    for (const text of texts) await say(text)
+    await leavings['■ of the task']()
+    if (when === 'its AI has nothing of it') agent().session!.said.length = 0
+    const apart = neverJoined(texts)
+    await over()
+    await visitAll(undefined, apart.look)
+    const found = await find('second')
+    await send('second', found!)
+    expect(reached('second')).toHaveLength(1)
+    const [id] = reached('second')
+    await answer()
+    if (then !== 'Obsidian again') { w.pane!.view.openRun(live()!.id); await w.pass(500); await leavings[then]() }
+    await over()
+    await visitAll(id, apart.look)
+    expect(await whatBecomesOf(['third', 'fourth'], () => id!)).toEqual(allSent(['third', 'fourth']))
+    apart.end()
+  })
+
+  test.each((['a new chat', 'a new chat of a task'] as const).flatMap((chat) => ['', ' ', '\n'].map((blank) => [chat, blank] as const)))('%s: one waits and the box has nothing but blanks, and it is in the box as before: %j', async (chat, blank) => {
+    await stopWith(chat, ['second'], blank)
+    const id = number()
+    await over()
+    await goTo(id)
+    expect(box().trim()).toBe('second')
+  })
 })
