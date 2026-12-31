@@ -8,6 +8,12 @@ export type BotIdentity = BotOwner & { room: string }
 export type BotCopy = KeptCopy['copy']
 const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
+// A restored queue knows only the notes. Its first submitted row can have an image attached again.
+const submittedPicture = new WeakMap<ChatConversation, string>()
+export function rememberBotPicture(chat: ChatConversation, id: string): void {
+  submittedPicture.set(chat, id)
+}
+
 export function botWaiting(chat: ChatConversation): Waiting[] {
   const rows = chat.waiting.map((d): Waiting => {
     const notes = d.attachments.flatMap(n => n.kind === 'note' ? [n] : [])
@@ -18,7 +24,7 @@ export function botWaiting(chat: ChatConversation): Waiting[] {
   // A transcript line is not evidence that the AI received the message.
   const handed = chat.deliveries.flatMap((d): Waiting[] => d.handed && d.evidence === 'unknown' &&
     !rows.some(row => row.id === d.id) && !chat.isTaskPrompt(d.message)
-    ? [{ id: d.id, attempt: d.attempt, text: d.text, evidence: 'unknown', intent: 'stopped', ...(d.images ? { hasImage: true } : {}) }] : [])
+    ? [{ id: d.id, attempt: d.attempt, text: d.text, evidence: 'unknown', intent: 'stopped', ...(d.images || submittedPicture.get(chat) === d.id ? { hasImage: true } : {}) }] : [])
   return [...handed, ...rows]
 }
 

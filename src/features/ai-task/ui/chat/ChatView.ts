@@ -3,7 +3,7 @@ import { t } from '@/i18n'
 import { VIEW_TYPE_AI_CHAT, type TaskChuteSettings } from '@/types'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import { chatActivity } from '@/features/ai-task/chat/chatActivity'
-import type { BotIdentity, BotCopy } from '@/features/ai-task/services/botChatRecovery'
+import { rememberBotPicture, type BotIdentity, type BotCopy } from '@/features/ai-task/services/botChatRecovery'
 import { deliveryWarning, joinDrafts, type ChatConversation, type ChatDraft } from '@/features/ai-task/chat/ChatConversation'
 import { readDraft, writeDraft, type SavedDraft } from '@/features/ai-task/chat/ChatDraftStore'
 import { bound } from '@/features/ai-task/chat/ChatLearner'
@@ -243,7 +243,7 @@ interface PaneChat {
   /** Its text as this tab last read or wrote it on the device; absent until then. */
   saved?: SavedDraft
   /** The message a past chat is being started again with, and by whom. */
-  resuming?: { draft: ChatDraft; manager: AiTaskManager }
+  resuming?: { draft: ChatDraft; manager: AiTaskManager; saved?: boolean }
   /** × was pressed meanwhile: it is ended once it has started, as its timer is that run's by then. */
   isEnded?: boolean
 }
@@ -684,7 +684,7 @@ export class ChatView extends ItemView {
     if (original?.undelivered && this.chatTab) this.restoreBotInput(chat, record.id)
     // A picture must be attached again. The durable row stays until its replacement is saved.
     const picture = copy.rows.find(r => r.hasImage && r.evidence === 'notDelivered')
-    if (!picture || !this.screen) return
+    if (!picture || !this.screen || (this.resumingBot?.saved && this.resumingBot.copy.owner.runId === runId)) return
     const restored = this.pictureInBox.get(chat)?.id === picture.id
     if (!restored && isWritten(this.screen.composer.draft)) return
     const offered = chat.queue.find(d => bound(chat, d)?.id === picture.id)
@@ -1473,6 +1473,11 @@ export class ChatView extends ItemView {
   }
 
   private openTab(id: string): void {
+    const start = this.resumingBot
+    if (start?.saved && start.copy.owner.runId === id) {
+      if (this.chatTab !== start.tab) this.showBotCopy(start.copy)
+      return
+    }
     const run = this.runOf(id)
     const copy = !run && this.botCopies().find(c => c.owner.runId === id)
     if (copy) this.showBotCopy(copy)
@@ -3229,7 +3234,9 @@ export class ChatView extends ItemView {
       const held = shown.kind === 'past' && tab.conversation?.queue.length ? tab.conversation : undefined
       const unsent = shown.kind === 'past' && !held ? this.unsentOf(conversation) : undefined
       if (!held) {
-        if (tab.conversation && !this.botPreviews.has(conversation)) conversation.takeQueue(tab.conversation)
+        // The archived rows are transferred by takeBotCopy. A reopened preview is not a second queue.
+        const staged = tab.resuming?.saved || (this.resumingBot?.saved && this.resumingBot.tab === tab)
+        if (tab.conversation && !staged && !this.botPreviews.has(conversation)) conversation.takeQueue(tab.conversation)
         tab.conversation = conversation
       }
       this.unwatchConversation = conversation.onChange(changed)
@@ -3487,6 +3494,14 @@ export class ChatView extends ItemView {
       onDraft: () => {
         if (this.chatTab && this.screen) this.saveDraft(this.chatTab)
       },
+      ...(this.onlyBot && this.resumingBot?.saved && this.resumingBot.tab === this.chatTab ? {
+        stopBotStart: () => {
+          const pending = this.resumingBot
+          if (!pending || pending.tab !== this.chatTab || this.conversation !== conversation) return
+          pending.stopped = true
+          if (pending.runId) this.manager?.stopRun(pending.runId)
+        },
+      } : {}),
       onSend: (draft) => {
         if (conversation === this.conversation) void this.send(draft, true)
       },
@@ -3738,22 +3753,25 @@ export class ChatView extends ItemView {
     } catch (error) { notifyFailure(error) } finally { cancel() }
   }
 
-  private resumingBot?: { runId?: string }
+  private resumingBot?: { runId?: string; tab: PaneChat; copy: BotCopy; saved?: boolean; stopped?: boolean }
 
   private async resumeBot(from: ChatConversation, copy: BotCopy, row?: Row, draft?: ChatDraft, submitted = false): Promise<void> {
     const { manager, chatTab } = this
     const bot = this.currentBot()
     const { host, sessionId } = from
-    const shown = () => this.conversation === from && chatTab === this.chatTab
+    if (!chatTab) return
+    const pending: NonNullable<ChatView['resumingBot']> = { copy, tab: chatTab }
+    const shown = () => chatTab === this.chatTab && (this.conversation === from || !!pending.saved)
     const current = () => manager === this.host.manager() && (shown() ||
-      (draft && chatTab?.resuming?.draft === draft && !chatTab.isEnded &&
+      (draft && chatTab.resuming?.draft === draft && !chatTab.isEnded &&
         (this.paneTabs.includes(chatTab) || this.closed.has(chatTab)))) &&
-      !!this.currentBot() && this.botCopies().some(e => JSON.stringify(e) === JSON.stringify(copy))
-    if (!manager || !bot || !chatTab || this.resumingBot || !current()) {
+      !pending.stopped && !!this.currentBot() && this.botCopies().some(e => JSON.stringify(e) === JSON.stringify(pending.copy))
+    if (!manager || !bot || this.resumingBot || !current()) {
       if (draft && this.conversation === from) this.screen?.composer.restore(draft)
       return
     }
-    this.resumingBot = {}
+    this.resumingBot = pending
+    let staged: ReturnType<AiTaskManager['stageBotInput']>
     if (draft) chatTab.resuming = { draft, manager }
     this.draw()
     const cwd = this.shownRecord()?.cwd ?? manager.getSessionHistory()?.folder
@@ -3768,9 +3786,18 @@ export class ChatView extends ItemView {
         new Notice(t('aiChat.unsent.resendUnavailable', 'Resend is unavailable. Your saved messages are still here.'))
         return
       }
+      if (sessionId && submitted && draft) {
+        staged = manager.stageBotInput(bot, copy, draft, this.pictureInBox.get(from))
+        if (!staged) return this.warnDiscard()
+        pending.copy = staged.copy
+        pending.saved = true
+        chatTab.resuming = { draft, manager, saved: true }
+        this.draw()
+      }
       next = sessionId ? await manager.resumeAgentSession({ host, sessionId, cwd, name: '' }) :
         await manager.startAgentSession({ host, cwd, name: '', prompt: '', bot: bot.room, extraArgs: defaultChatSessionArgs(host) })
-      this.resumingBot.runId = next.id
+      pending.runId = next.id
+      if (pending.stopped) return
       const target = manager.getConversation(next.id)
       if (target?.phase.kind === 'opening') await new Promise<void>(resolve => {
         const off = target.onChange(() => { if (target.phase.kind !== 'opening') { off(); resolve() } })
@@ -3778,7 +3805,7 @@ export class ChatView extends ItemView {
       const picture = this.pictureInBox.get(from)
       const writing = shown() ? this.screen?.composer.draft : this.drafts.get(copy.owner.runId)
       if (!target || target.phase.kind !== 'idle' || !current() || (sessionId && sessionId !== target.sessionId) ||
-          !manager.takeBotCopy(bot, copy, next, from, picture ? undefined : writing?.text)) return
+          !manager.takeBotCopy(bot, pending.copy, next, from, picture && !submitted ? undefined : writing?.text)) return
       const started = next
       next = undefined
       // The caption is still a waiting row until the person submits the box.
@@ -3796,9 +3823,17 @@ export class ChatView extends ItemView {
         !!this.currentBot() && this.manager === manager &&
         manager.getRun(started.id) === started && manager.getConversation(started.id) === target
       if (!owns()) return
-      if (picture && submitted) {
-        const offered = target.queue.find(d => bound(target, d)?.id === picture.id)
+      const input = staged?.row ?? picture
+      if (input && submitted) {
+        const offered = target.queue.find(d => bound(target, d)?.id === input.id)
         if (!offered) return
+        if (staged && draft) {
+          if (attachedTo(draft, 'image')) rememberBotPicture(target, input.id)
+          offered.attachments = draft.attachments
+          chatTab.resuming = undefined
+          await target.sendNow(offered.id)
+          return
+        }
         // Keep a recoverable input until send records its own delivery.
         if (draft) started.undelivered = { text: draft.text, attachments: draft.attachments.filter(a => a.kind === 'note'), hadImages: true }
         target.unqueue(offered.id)
@@ -3816,12 +3851,24 @@ export class ChatView extends ItemView {
         else await choice?.send?.()
       }
     } catch (error) { notifyFailure(error) } finally {
+      this.resumingBot = undefined
       if (next) {
+        if (next.status === 'stopping' || next.status === 'stopped') pending.stopped = true
         closedHere.add(next)
         manager.stopRun(next.id)
       }
-      this.resumingBot = undefined
-      if (draft && chatTab.resuming?.draft === draft) this.paneOf(chatTab).giveBack(chatTab, draft)
+      if (draft && chatTab.resuming?.draft === draft) {
+        const pane = this.paneOf(chatTab)
+        const writing = pane.chatTab === chatTab ? pane.screen?.composer.draft : this.drafts.get(copy.owner.runId)
+        const restored = staged && !pending.stopped && !isWritten(writing) && staged.undo()
+        if (!staged || restored) {
+          if (restored) this.botPreviews.set(from, restored)
+          pane.giveBack(chatTab, draft)
+        } else {
+          chatTab.resuming = undefined
+          if (shown() && this.currentBot()) this.showBotCopy(pending.copy)
+        }
+      }
       this.draw()
       this.drawTabs()
     }
@@ -3830,6 +3877,21 @@ export class ChatView extends ItemView {
   private async send(draft: ChatDraft, submitted = false): Promise<void> {
     const { conversation, shown, manager, chatTab: tab } = this
     if (!conversation || !shown || !manager || !tab) return
+    const pending = this.resumingBot
+    if (submitted && pending?.copy.owner.sessionId && pending.tab === tab) {
+      const bot = this.currentBot()
+      const picture = !pending.saved ? this.pictureInBox.get(conversation) : undefined
+      const added = bot && manager.stageBotInput(bot, pending.copy, draft, picture)
+      if (added) {
+        pending.copy = added.copy
+        pending.saved = true
+        this.showBotCopy(added.copy)
+      } else {
+        this.screen?.composer.restore(draft)
+        this.warnDiscard()
+      }
+      return
+    }
     const preview = this.botPreviews.get(conversation)
     if (preview) return this.resumeBot(conversation, preview, undefined, draft, submitted)
     if (shown.kind === 'new') return this.startInput(tab, draft)
@@ -4106,7 +4168,10 @@ export class ChatView extends ItemView {
       })
     }
     // AI was turned off: what was on its way is not sent any more.
-    for (const tab of this.closed) if (tab.resuming && tab.resuming.manager !== this.manager) this.giveBack(tab, tab.resuming.draft)
+    for (const tab of this.closed) if (tab.resuming && tab.resuming.manager !== this.manager) {
+      if (tab.resuming.saved) tab.resuming = undefined
+      else this.giveBack(tab, tab.resuming.draft)
+    }
     // No list has a chat that was stopped before its AI kept it: only its tab leads to what was written.
     for (const tab of this.manager ? this.closed : []) {
       if (tab.sessionId !== undefined || this.manager?.getRun(tab.runId ?? '')) continue
@@ -4124,6 +4189,7 @@ export class ChatView extends ItemView {
           const owner = this.ownerAtStart(record)
           if (owner) origin.botOwner = owner
         }
+        if (this.resumingBot?.runId === record.id && record.status === 'stopping') this.resumingBot.stopped = true
         const tab = this.chatTabOf(record.id)
         if (tab?.recovery && !tab.beforeFirst) this.refreshCopy(tab)
         // The chats from before a restart are read after the screen is there.

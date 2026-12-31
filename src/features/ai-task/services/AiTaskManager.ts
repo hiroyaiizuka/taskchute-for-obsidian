@@ -3248,6 +3248,31 @@ export class AiTaskManager {
     return chat
   }
 
+  /** Keep a numbered submission with its own chat before any agent starts. */
+  stageBotInput(bot: BotIdentity, copy: BotCopy, draft: ChatDraft, picture?: Row) {
+    const store = this.deps.sessionState
+    const archive = this.botArchive()
+    if (this.disposed || this.isLeaving || !store || !copy.owner.sessionId || 'unissued' in copy ||
+        !archive.list(bot).some(e => JSON.stringify(e) === JSON.stringify(copy))) return
+    const row = rowOfWritten({ ...draft, id: picture?.id ?? window.crypto.randomUUID() })
+    if (picture) {
+      if (!copy.rows.some(r => r === picture) || picture.evidence !== 'notDelivered' || !picture.hasImage) return
+      row.hasImage = true
+    }
+    const rows = picture ? copy.rows.map(r => r === picture ? row : r) : [...copy.rows, row]
+    const next = { ...copy, revision: copy.revision + 1, rows, draft: undefined, draftHadAttachments: undefined }
+    if (store.writeClosed?.(next) !== 'saved') return
+    // A later change may have added other rows. Release only the one this start added.
+    const undo = () => {
+      if (this.disposed || this.isLeaving || this.deps.sessionState !== store) return
+      const latest = archive.list(bot).find(c => copyKey(c.owner) === copyKey(copy.owner))
+      if (!latest || 'unissued' in latest || !latest.rows.some(r => JSON.stringify(r) === JSON.stringify(row))) return
+      const restored = { ...latest, revision: latest.revision + 1, rows: latest.rows.filter(r => r.id !== row.id) }
+      if (store.writeClosed?.(restored) === 'saved') return restored
+    }
+    return { copy: next, row, undo }
+  }
+
   private readonly transferredBot = new WeakSet<ChatConversation>()
 
   /** The replacement run has all rows on disk before the old copy goes away. */

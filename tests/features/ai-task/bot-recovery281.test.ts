@@ -1865,3 +1865,204 @@ describe.each(['window', 'kill'] as const)('right Bot image after %s', exit => {
       expect(heard().filter(t => t === 'm4' || t === 'm5')).toEqual(['m4'])
     })
 })
+
+describe.each(['stop', 'interruption'])('submitting from a Bot copy after %s', before => {
+  async function prepare() {
+    await plus()
+    await write('m0')
+    if (before === 'stop') await stopTaskRow()
+    else await restart('window')
+    expect(row('m0')?.textContent).toContain('Delivery unconfirmed')
+  }
+
+  const endings = ['window', 'kill', 'close', 'stop reply', 'stop run'] as const
+  test.each(endings.flatMap(end => [true, false].map(image => ({ end, image }))))(
+    'keeps one submission through $end during startup, image=$image', async ({ end, image }) => {
+      await prepare()
+      const release = slowStart()
+      if (image) chat()['screen']!.composer.restore({ text: '', attachments: [imageAttachment] })
+      await write('m1')
+      expect(heard()).toEqual(['m0'])
+      if (end === 'close') await close()
+      if (end === 'stop reply') await stopReply()
+      if (end === 'stop run') {
+        const run = w.manager!.getRuns().find(r => r.status === 'running')!
+        w.manager!.stopRun(run.id)
+        await wait()
+      }
+      if (end === 'stop reply') {
+        release()
+        await wait()
+      } else await restart(end === 'kill' ? 'kill' : 'window')
+      await openSaved()
+      expect(visibleMessages()).toEqual({ heard: ['m0'], box: image ? 'm1' : '', rows: image ? ['m0'] : ['m0', 'm1'] })
+      if (image) {
+        expect(chat()['screen']!.composer.draft.attachments).toEqual([])
+        chat()['screen']!.composer.restore({ text: '', attachments: [imageAttachment] })
+        await hit('.ai-chat__send')
+      } else {
+        expect(row('m1')?.textContent).toContain('Not sent')
+        await sendOne('m1')
+      }
+      await reply()
+      await restart('kill')
+      await openSaved()
+      expect(visibleMessages()).toEqual({ heard: ['m0', 'm1'], box: '', rows: ['m0'] })
+    })
+
+  test('a later draft stays separate when the start is stopped', async () => {
+    await prepare()
+    const release = slowStart()
+    await write('m1')
+    await write('later', screen(), false)
+    w.manager!.stopRun(w.manager!.getRuns().find(r => r.status === 'running')!.id)
+    release()
+    await wait()
+    await openSaved()
+    expect(visibleMessages()).toEqual({ heard: ['m0'], box: 'later', rows: ['m0', 'm1'] })
+  })
+
+  test('the copy holds the submission before launch and retires it after delivery', async () => {
+    await prepare()
+    const snapshots: string[][] = []
+    const manager = w.manager!
+    const resume = manager.resumeAgentSession.bind(manager)
+    jest.spyOn(manager, 'resumeAgentSession').mockImplementationOnce(options => {
+      snapshots.push(manager.botCopies(coach).flatMap(c => c.rows.map(r => r.text)))
+      return resume(options)
+    })
+    await write('m1')
+    expect(snapshots).toEqual([['m0', 'm1']])
+    await reply()
+    await restart('window')
+    await openSaved()
+    expect(visibleMessages()).toEqual({ heard: ['m0', 'm1'], box: '', rows: ['m0'] })
+  })
+
+  test('failed saving before a start leaves the submission available for retry', async () => {
+    await prepare()
+    const writes = jest.spyOn(w.manager!['deps'].sessionState!, 'writeClosed').mockReturnValue('unsaved')
+    await write('m1')
+    expect(visibleMessages()).toEqual({ heard: ['m0'], box: 'm1', rows: ['m0'] })
+    writes.mockRestore()
+    await hit('.ai-chat__send')
+    await reply()
+    expect(heard()).toEqual(['m0', 'm1'])
+  })
+})
+
+test.each(['window', 'kill'] as const)('Bot startup boundary after %s: handed messages always require confirmation', async exit => {
+  await plus()
+  await write('m0')
+  await stopTaskRow()
+  const release = slowStart()
+  await write('m1')
+  const saved = w.manager!.botCopies(coach).flatMap(c => c.rows).find(r => r.text === 'm1')
+  expect(saved?.evidence).toBe('notDelivered')
+  release()
+  await wait()
+  expect(heard()).toEqual(['m0', 'm1'])
+  await restart(exit)
+  await openSaved()
+  expect(row('m1')?.textContent).toContain('Delivery unconfirmed')
+  expect(button(row('m1')!, 'Send now')).toBeUndefined()
+  expect(inputText()).toBe('')
+  expect(heard()).toEqual(['m0', 'm1'])
+})
+
+test('Bot startup boundary after a failed connection returns only the input and removes the temporary row', async () => {
+  await plus()
+  await write('m0')
+  await stopTaskRow()
+  jest.spyOn(FakeAcpClient.prototype, 'resumeSession').mockRejectedValueOnce(new Error('unavailable'))
+  await write('m1')
+  expect(visibleMessages()).toEqual({ heard: ['m0'], box: 'm1', rows: ['m0'] })
+  expect(w.manager!.botCopies(coach).flatMap(c => c.rows.map(r => r.text))).toEqual(['m0'])
+  await hit('.ai-chat__send')
+  await reply()
+  expect(heard()).toEqual(['m0', 'm1'])
+})
+
+test('Bot startup boundary after reload keeps both submissions separate across another restart', async () => {
+  await plus()
+  await write('m0')
+  await restart('window')
+  slowStart()
+  await write('m1')
+  await write('m2')
+  await restart('reload')
+  await restart('kill')
+  await openSaved()
+  expect(visibleMessages()).toEqual({ heard: ['m0'], box: '', rows: ['m0', 'm1', 'm2'] })
+  await sendOne('m2')
+  await reply()
+  expect(visibleMessages()).toEqual({ heard: ['m0', 'm2'], box: '', rows: ['m0', 'm1'] })
+})
+
+test.each([true, false])('Bot startup boundary after two submissions sends only the first once, image=%s', async image => {
+  await plus()
+  await write('m0')
+  await stopTaskRow()
+  const release = slowStart()
+  if (image) chat()['screen']!.composer.restore({ text: '', attachments: [imageAttachment] })
+  await write('m1')
+  await write('m2')
+  release()
+  await wait()
+  expect(visibleMessages()).toEqual({ heard: ['m0', 'm1'], box: '', rows: ['m0', 'm2'] })
+  await reply()
+  await restart('kill')
+  await openSaved()
+  expect(visibleMessages()).toEqual({ heard: ['m0', 'm1'], box: '', rows: ['m0', 'm2'] })
+  await sendOne('m2')
+  await reply()
+  expect(heard()).toEqual(['m0', 'm1', 'm2'])
+})
+
+test('Bot startup boundary after a Send now selection protects subsequent input as its own row', async () => {
+  await plus()
+  await write('m0')
+  await write('m1')
+  await stopTaskRow()
+  slowStart()
+  await sendOne('m1')
+  await write('m2')
+  await restart('kill')
+  await openSaved()
+  expect(visibleMessages()).toEqual({ heard: ['m0'], box: '', rows: ['m0', 'm1', 'm2'] })
+})
+
+test('Bot startup boundary after a board switch and a task stop keeps the submitted row', async () => {
+  const other = await store.create('Other', 'all', { host: 'codex' })
+  await plus()
+  await write('m0')
+  await restart('kill')
+  const release = slowStart()
+  await write('m1')
+  for (const id of [other.id, coach.id]) {
+    board['botId'] = id
+    board['drawMain']()
+    await wait()
+  }
+  w.manager!.stopRun(w.manager!.getRuns().find(r => r.status === 'running')!.id)
+  release()
+  await wait()
+  await restart('kill')
+  await openSaved()
+  expect(visibleMessages()).toEqual({ heard: ['m0'], box: '', rows: ['m0', 'm1'] })
+})
+
+test.each(['window', 'kill'] as const)('Bot startup boundary after %s keeps the image marker after handoff', async exit => {
+  await plus()
+  await write('m0')
+  await stopTaskRow()
+  chat()['screen']!.composer.restore({ text: 'p1', attachments: [imageAttachment] })
+  await hit('.ai-chat__send')
+  expect(heard()).toEqual(['m0', 'p1'])
+  await restart(exit)
+  await openSaved()
+  expect(visibleMessages()).toEqual({ heard: ['m0', 'p1'], box: '', rows: expect.arrayContaining(['m0', 'p1']) })
+  expect(row('p1')?.textContent).toContain('Delivery unconfirmed')
+  expect(button(row('p1')!, 'Resend')).toBeUndefined()
+  expect(w.manager!.botCopies(coach).flatMap(c => c.rows).find(r => r.text === 'p1')?.hasImage).toBe(true)
+})
