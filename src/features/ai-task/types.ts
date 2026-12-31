@@ -251,6 +251,8 @@ export interface AiRunRecord {
   events: AiStreamEvent[]
   /** Chats only: what was sent, but its agent never got before AI went away. */
   undelivered?: ChatDraft
+  /** Chats only: the messages that wait in it, each by itself. Written as soon as that changes: Obsidian may end without a word. */
+  waiting?: readonly Waiting[]
   /** Number of events dropped from the middle of the buffer */
   omittedEventCount?: number
   /** Child process exit code (null when terminated by signal) */
@@ -346,6 +348,22 @@ export interface Row {
   unconfirmed?: true
 }
 
+/** `shown`: a line of the chat says it already. */
+export type Waiting = Row & { shown?: true }
+
+/** What becomes of a chat's words when Obsidian ends before the copy that they belong in was written. */
+export interface KeptCopy {
+  runId: string
+  copy: Recovery | BeforeFirst
+}
+
+/** A rename that the copies of these runs could not be written with yet. */
+export interface CopyRename {
+  from: string
+  to: string
+  runIds: readonly string[]
+}
+
 export interface Recovery {
   /** Issued copies only. Never infer these from a later history listing. */
   place?: { folder: string; cwd: string }
@@ -366,6 +384,8 @@ export interface BeforeFirst {
   unissued?: true
   draft?: string
   targetRun?: string
+  /** The folder it was to work in, unless that is the vault. */
+  cwd?: string
   revision: number
   rows: readonly (Row & { hasImage: boolean })[]
 }

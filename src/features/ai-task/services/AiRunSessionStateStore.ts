@@ -13,6 +13,9 @@ import {
   type Recovery,
   type Owner,
   type BeforeFirst,
+  type CopyRename,
+  type KeptCopy,
+  type Waiting,
   type AiRunRecord,
   type AiRunStatus,
   type AiRunTurns,
@@ -72,6 +75,9 @@ export interface AiRunSessionSnapshot {
 interface AiRunSessionState {
   version: typeof AI_RUN_SESSION_STATE_VERSION
   runs: AiRunSessionSnapshot[]
+  /** Beside the runs: those of a chat that was stopped are of no run any more. */
+  copies?: readonly KeptCopy[]
+  renames?: readonly CopyRename[]
 }
 
 export interface AiRunSessionStorageBridge {
@@ -309,6 +315,17 @@ function normalizeUndelivered(value: unknown): ChatDraft | undefined {
   return typeof text === 'string' && (text || notes.length > 0) ? { text, attachments: notes, hadImages: hadImages === true || listed.some((each) => each?.kind === 'image') || undefined } : undefined
 }
 
+function normalizeWaiting(value: unknown): Waiting[] | undefined {
+  const rows = (Array.isArray(value) ? value : []).flatMap((row: Partial<Waiting> | null): Waiting[] => {
+    const draft = normalizeUndelivered({ text: row?.text, attachments: row?.notes })
+    if (!row || (!draft && row.hasImage !== true) || !present(row.id) || !positive(row.attempt)) return []
+    const notes = draft?.attachments as Waiting['notes']
+    return [{ id: row.id, attempt: row.attempt, text: draft?.text ?? '', evidence: row.evidence === 'unknown' ? 'unknown' : 'notDelivered', intent: 'stopped',
+      ...(row.hasImage === true ? { hasImage: true } : {}), ...(notes?.length ? { notes } : {}), ...(row.shown === true ? { shown: true } : {}) }]
+  })
+  return rows.length ? rows : undefined
+}
+
 function normalizeRecord(value: unknown): AiRunRecord | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const source = value as Record<string, unknown>
@@ -358,6 +375,7 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
   const turns = mode === 'headless' ? normalizeTurns(source.turns) : undefined
   if (turns) record.turns = turns
   record.undelivered = normalizeUndelivered(source.undelivered)
+  record.waiting = normalizeWaiting(source.waiting)
   assignString('taskId')
   assignString('cwd')
   assignString('recipePath')
@@ -451,7 +469,7 @@ function normalizeSnapshot(value: unknown): AiRunSessionSnapshot | null {
 }
 
 function isCriticalSnapshot(snapshot: AiRunSessionSnapshot): boolean {
-  return ACTIVE_STATUSES.has(snapshot.record.status)
+  return ACTIVE_STATUSES.has(snapshot.record.status) || !!snapshot.record.waiting
 }
 
 function normalizeSnapshots(value: unknown): AiRunSessionSnapshot[] {
@@ -477,17 +495,21 @@ function normalizeSnapshots(value: unknown): AiRunSessionSnapshot[] {
 
 function fitStateToSerializedLimit(
   snapshots: AiRunSessionSnapshot[],
+  copies: readonly KeptCopy[],
+  renames: readonly CopyRename[],
 ): AiRunSessionState {
   const state: AiRunSessionState = {
     version: AI_RUN_SESSION_STATE_VERSION,
     runs: normalizeSnapshots(snapshots),
+    ...(copies.length ? { copies } : {}),
+    ...(renames.length ? { renames } : {}),
   }
   // Capacity pressure evicts disposable finished history first. Active
   // records are never shifted out: a restart would lose their chats. Each
   // snapshot is serialized once and evictions adjust a running total, so
   // shedding N snapshots no longer re-stringifies the whole state N times.
   const wrapperLength = JSON.stringify({
-    version: state.version,
+    ...state,
     runs: [],
   }).length
   const snapshotLengths = state.runs.map(
@@ -547,6 +569,8 @@ function fitStateToSerializedLimit(
         mode: record.mode,
         startedAt: record.startedAt,
         ...(record.instanceId ? { instanceId: record.instanceId } : {}),
+        ...(record.undelivered ? { undelivered: record.undelivered } : {}),
+        ...(record.waiting ? { waiting: record.waiting } : {}),
         ...(record.linkedInstanceId ? { linkedInstanceId: record.linkedInstanceId } : {}),
         ...(record.turns
           ? {
@@ -723,19 +747,22 @@ export class AiRunSessionStateStore {
   }
 
   /** A note was renamed: what is kept of its chats goes with it. */
-  moveCopies(move: <T extends Recovery | BeforeFirst>(copy: T) => T): void {
+  moveCopies(move: <T extends Recovery | BeforeFirst>(copy: T) => T): false | void {
     const closed = this.readClosed() ?? []
     const first = this.readBeforeFirst() ?? []
     const next = closed.map(e => 'owner' in e ? move(e) : e)
+    let isMoved = true
     try {
       if (JSON.stringify(next) !== JSON.stringify(closed)) this.storage.saveLocalStorage(RECOVERY_KEY, next)
-    } catch { /* It is not found until the note is back. */ }
-    if (JSON.stringify(first.map(move)) !== JSON.stringify(first)) this.writeInitial(first, first.map(move))
+    } catch { isMoved = false }
+    if (JSON.stringify(first.map(move)) !== JSON.stringify(first) && this.writeInitial(first, first.map(move)) !== 'saved') isMoved = false
+    return isMoved ? undefined : false
   }
 
   private validInitial(raw: unknown): raw is BeforeFirst[] {
       return Array.isArray(raw) && raw.every((e: BeforeFirst) =>
-        exact(e, ['owner','revision','rows','botId','botCreatedAt','draft','unissued','targetRun']) &&
+        exact(e, ['owner','revision','rows','botId','botCreatedAt','draft','unissued','targetRun','cwd']) &&
+        (e.cwd === undefined || present(e.cwd)) &&
         (e.draft === undefined || typeof e.draft === 'string') &&
         (e.botCreatedAt === undefined || (!!e.owner?.bot && present(e.botCreatedAt))) &&
         exact(e.owner,['runId','tabId','host','surface','project','bot','sessionId','taskPath','taskId']) &&
@@ -901,6 +928,9 @@ export class AiRunSessionStateStore {
 
   private unreadable = false
   private lastState?: string
+  /** Saved with the runs, and read with them. */
+  copies: readonly KeptCopy[] = []
+  renames: readonly CopyRename[] = []
 
   load(): AiRunSessionSnapshot[] {
     try {
@@ -908,9 +938,13 @@ export class AiRunSessionStateStore {
       this.unreadable = value != null
       this.lastState = JSON.stringify(value ?? null)
       if (!value || typeof value !== 'object' || Array.isArray(value)) return []
-      const state = value as { version?: unknown; runs?: unknown }
+      const state = value as { version?: unknown; runs?: unknown; copies?: unknown; renames?: unknown }
       if (state.version !== AI_RUN_SESSION_STATE_VERSION || !Array.isArray(state.runs)) return []
       const runs = normalizeSnapshots(state.runs)
+      this.copies = (Array.isArray(state.copies) ? state.copies as KeptCopy[] : []).filter(each =>
+        present(each?.runId) && !!each.copy?.owner && Array.isArray(each.copy.rows))
+      this.renames = (Array.isArray(state.renames) ? state.renames as CopyRename[] : []).filter(each =>
+        present(each?.from) && present(each.to) && Array.isArray(each.runIds))
       this.unreadable = false
       return runs
     } catch (error) {
@@ -959,7 +993,8 @@ export class AiRunSessionStateStore {
     }
   }
 
-  saveNow(snapshots: AiRunSessionSnapshot[]): void {
+  /** Whether it is on this device now. */
+  saveNow(snapshots: AiRunSessionSnapshot[]): boolean {
     if (this.pendingTimer !== null) {
       try {
         this.timer.clearTimeout(this.pendingTimer)
@@ -972,20 +1007,25 @@ export class AiRunSessionStateStore {
     try {
       if (this.unreadable) {
         this.options.log?.('warn', '[AiRunSessionStateStore] Write skipped after a failed read')
-        return
+        return false
       }
       if (this.lastState !== undefined) {
         const current = this.storage.loadLocalStorage(AI_RUN_SESSION_STATE_STORAGE_KEY)
         if (JSON.stringify(current ?? null) !== this.lastState) {
           this.options.log?.('warn', '[AiRunSessionStateStore] Write skipped after another writer changed the state')
-          return
+          return false
         }
       }
-      const next = fitStateToSerializedLimit(snapshots)
+      const next = fitStateToSerializedLimit(snapshots, this.copies, this.renames)
       this.storage.saveLocalStorage(AI_RUN_SESSION_STATE_STORAGE_KEY, next)
-      if (this.lastState !== undefined) this.lastState = JSON.stringify(next)
+      const written = JSON.stringify(next)
+      if (this.lastState !== undefined) this.lastState = written
+      // What the person wrote is only said to be kept once it was read back.
+      return !(next.copies || next.runs.some(({ record }) => record.waiting)) ||
+        JSON.stringify(this.storage.loadLocalStorage(AI_RUN_SESSION_STATE_STORAGE_KEY)) === written
     } catch (error) {
       this.options.log?.('warn', '[AiRunSessionStateStore] Failed to save state', error)
+      return false
     }
   }
 

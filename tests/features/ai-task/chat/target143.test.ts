@@ -178,7 +178,7 @@ test('renderer reload keeps the actual interrupted run and its project bound to 
   }
 })
 
-test('a failed history lookup after the reservation cannot send and leaves only the selected row unverified', async () => {
+test('a failed history lookup after the reservation cannot send, and every row is as it was', async () => {
   const x = await stopped()
   const { peer, choose } = await x.resume()
   jest.spyOn(x.history, 'canResume').mockResolvedValueOnce(true).mockRejectedValueOnce(Error('missing'))
@@ -186,7 +186,6 @@ test('a failed history lookup after the reservation cannot send and leaves only 
   await tick()
   expect(peer.prompts).toHaveLength(0)
   const saved = x.manager.chatRecovery(x.id)!
-  expect(saved.revision).toBe(x.item.revision + 1)
-  expect(saved.rows).toEqual(x.item.rows.map(r => r.text === 'Original'
-    ? {...r, attempt: r.attempt + 1, evidence: 'unknown', intent: 'unverified'} : r))
+  expect(saved.revision).toBe(x.item.revision + 2)
+  expect(saved.rows).toEqual(x.item.rows)
 })

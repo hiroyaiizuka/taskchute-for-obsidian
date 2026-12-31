@@ -67,7 +67,7 @@ async function openRight(): Promise<void> {
 }
 /** Obsidian starts anew: of what was in memory nothing is left. */
 async function restart(): Promise<void> {
-  while (w.panes.length) w.closePane()
+  if (World.leave === 'handled') while (w.panes.length) w.closePane()
   w.reload()
   while (w.panes.length) w.closePane()
   share()
@@ -118,6 +118,16 @@ async function close(): Promise<void> {
   const { tabs, shown } = w.pane!
   await press(tabs.find(({ id }) => id === shown)?.close, '×')
   if (w.confirm) await press(button('Stop and close', w.confirm), 'the confirmation')
+}
+/** × of what could not be saved: it stays, unless the person lets it go. */
+async function closeAndKeep(): Promise<void> {
+  const { tabs, shown } = w.pane!
+  const x = tabs.find(({ id }) => id === shown)?.close
+  x?.click()
+  await press(x, '×')
+  expect(document.querySelectorAll('.taskchute-confirm-modal')).toHaveLength(1)
+  expect(button('Close without saving', w.confirm)).toBeDefined()
+  await press(button('Cancel', w.confirm), 'Cancel')
 }
 /** The rows that lead back to words that were not sent. */
 const copies = () => all('[data-run]').filter((row) => /Delivery unconfirmed|Not sent|Draft|Not saved/.test(row.textContent ?? ''))
@@ -541,7 +551,7 @@ describe('what could not be kept when the chat was closed', () => {
 
     await press(button('Retry saving'), 'Retry saving')
     shows()
-    await close()
+    await closeAndKeep()
     shows()
     await pastRow('past-bot')
     expect(seen()).toEqual({ rows: [], written: '' })
@@ -1319,16 +1329,6 @@ describe.each(['a new chat of a task', 'a past chat of a task'])('Obsidian is st
       meta = { ...meta, taskId: '00000000-0000-4000-8000-000000000002' }
       return () => { meta = was }
     },
-    'the note is for another AI': () => {
-      const was = meta
-      meta = { ...meta, ai_task_host: 'codex' }
-      return () => { meta = was }
-    },
-    'the note is for another working folder': () => {
-      const was = meta
-      meta = { ...meta, ai_task_cwd: '/elsewhere' }
-      return () => { meta = was }
-    },
     'the chat was put down as another': () => {
       const { id } = thread()
       thread().id = 'someone-else'
@@ -1344,6 +1344,17 @@ describe.each(['a new chat of a task', 'a past chat of a task'])('Obsidian is st
       return () => { notes.pop() }
     },
   }
+  // The AI and the folder are those that the chat was started with.
+  test.each([['another AI', { ai_task_host: 'codex' }], ['another working folder', { ai_task_cwd: '/elsewhere' }]] as const)('the note is for %s now: the words are shown, and not sent by themselves', async (_name, now) => {
+    await closed('half')
+    const before = sent()
+    meta = { ...meta, ...now }
+    await restart()
+    await open()
+    expect(seen()).toEqual({ rows, written: 'half' })
+    await w.pass(60_000)
+    expect(sent()).toEqual(before)
+  })
   test.each(Object.keys(others))('%s: the words are not shown and not sent, and come back once that is over', async (other) => {
     await closed('half')
     const before = sent()
@@ -2564,7 +2575,7 @@ describe('what is attached to a message that waits', () => {
           expect(sent()).toEqual(what.startsWith('only') ? ['first', 'first'] : ['first'])
         })
 
-      test.each([['the copy', KEY], ['what is left of the old copy', FIRST]])('%s cannot be written, and Obsidian is started again: the copy of another chat is in the list, and nothing is changed or sent', async (what, key) => {
+      test.each([['the copy', KEY], ['what is left of the old copy', FIRST]])('%s cannot be written, and Obsidian is started again: the copy of another chat is in the list, and nothing is sent', async (what, key) => {
         await sendFirst(chat, 'next', 'later')
         const first = w['storage'].get(FIRST) as { owner: Record<string, unknown> }[]
         const [{ owner }] = first
@@ -2587,7 +2598,11 @@ describe('what is attached to a message that waits', () => {
         // One that has no other copy is itself in the list.
         expect(shown.sort()).toEqual([['Delivery unconfirmed: first', 'Not sent: next'], ['Not sent: of another chat']])
         await w.pass(600_000)
-        expect([stored(FIRST), stored(KEY)]).toEqual(before)
+        if (what === 'the copy') {
+          // It goes on with its chat, whole and in one place. That of the other chat stays.
+          expect([times('first', stored(FIRST)), times('next', stored(FIRST)), times('of another chat', stored(FIRST))]).toEqual([0, 0, 1])
+          expect([times('first', stored(KEY)), times('next', stored(KEY)), times('of another chat', stored(KEY))]).toEqual([1, 1, 0])
+        } else expect([stored(FIRST), stored(KEY)]).toEqual(before)
         expect(sent()).toEqual(['first'])
       })
 
@@ -3109,7 +3124,7 @@ describe('what is attached to a message that waits', () => {
         for (let i = 0; i < 3; i++) {
           button('Retry saving')?.click()
           button('Retry saving')?.click()
-          await close()
+          await closeAndKeep()
           expect(w.pane!.el.textContent).toContain('Not saved')
         }
         isFull = false

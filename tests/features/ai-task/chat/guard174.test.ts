@@ -143,7 +143,7 @@ test('stopped ticket retries only frozen inputs after quota failure and never wr
   expect(x.sent).toEqual([])
 })
 
-test('retiring a replaced selection, ticket, message, or projection saves nothing',async()=>{
+test('retiring a replaced selection, ticket, message, or projection saves nothing through it: what waits is kept once, from the chat itself',async()=>{
   for (const cause of ['different tab','released','ticket','id','duplicate','copy','missing','ambiguous input']) {
     const x=await stopped()
     if(cause==='different tab') x.v.show({...x.tab})
@@ -155,7 +155,15 @@ test('retiring a replaced selection, ticket, message, or projection saves nothin
     if(cause==='missing') x.tabs.length=0
     if(cause==='ambiguous input') Object.assign(x.projection,{draft:undefined})
     x.v.m.prepareForRendererReload()
-    expect(x.store.readBeforeFirst()).toEqual([])
+    const [kept,...more]=x.store.readBeforeFirst()!
+    expect(more).toEqual([])
+    // Not the copy of the tab: that has its run, and what is being written.
+    expect([x.run.id,x.tab.id]).not.toContain(kept.owner.runId)
+    expect(kept.owner).toMatchObject({host,surface:'right'})
+    expect(kept.draft).toBeUndefined()
+    expect(kept.rows.map(({text,evidence})=>[text,evidence])).toEqual(['equal','equal','extra'].map(text=>[text,'notDelivered']))
+    x.v.m.prepareForRendererReload()
+    expect(x.store.readBeforeFirst()).toEqual([kept])
     expect(x.sent).toEqual([])
   }
 })

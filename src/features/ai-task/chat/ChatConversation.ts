@@ -26,7 +26,7 @@ import { AcpRequestError } from '../acp/AcpConnection'
 import { isAcpReady, type AcpSetupItem } from '../acp/acpSetup'
 import { getAcpAgent, MANUAL_MODE_OPTION, type AcpLaunch } from '../acp/acpAgents'
 import { getAvailableReasoningModes } from '../config/AiTaskAdvancedOptions'
-import type { AiStreamEvent, AiTaskHost } from '../types'
+import type { AiStreamEvent, AiTaskHost, Waiting } from '../types'
 import { RUN_ID_ENV } from '../services/AiRunEnv'
 import type { AiRunExitOutcome, AiRunProcessHandle } from '../services/dispatchers/Dispatcher'
 import { ChatTranscript, addEvents, type ChatAttachment, type ChatItem } from './ChatTranscript'
@@ -89,6 +89,8 @@ export interface QueuedDraft extends ChatDraft {
   transferred?: true
   /** What the previous run called it, where its record stayed there. */
   copyId?: string
+  /** Obsidian ended while it waited. */
+  isLeft?: true
 }
 
 /** A settings hold can be lifted as a group. A stopped request needs its own action. */
@@ -188,6 +190,8 @@ export interface ChatConversationDeps {
   recheckShown?(): Promise<readonly ChatItem[] | null | undefined>
   /** What was said, for the log. */
   onEvent?(event: AiStreamEvent): void
+  /** What waits is another now, or is just about to be handed over: it is kept before anything else happens. */
+  onWaiting?(): void
   /** The user did something in it; not what it does by itself, nor that it is read. */
   onUsed?(): void
   /** What is left of the account's plan, each time the agent says so. */
@@ -212,6 +216,8 @@ export class ChatConversation {
   private phase_: ChatPhase = { kind: 'idle' }
   private queue_: readonly PendingDraft[] = []
   private readonly messages = new Map<symbol, Entry>()
+  /** Those that a line of the chat says. */
+  private readonly said = new Set<symbol>()
   private restoredChoice?: symbol
   /** Those of the queue that are being handed over in the middle of a reply. */
   private readonly handing = new Map<number, 'preparing' | 'pending'>()
@@ -563,7 +569,7 @@ export class ChatConversation {
   }
 
   /** Shows what a run whose process is gone left behind. */
-  showEvents(events: readonly AiStreamEvent[], left?: ChatDraft, holdsRequest = false): void {
+  showEvents(events: readonly AiStreamEvent[], left?: ChatDraft, holdsRequest = false, waiting: readonly Waiting[] = []): void {
     this.left = left
     // What the AI did not get comes last, one event for each message of `left`.
     const said = events.filter(({ kind }) => kind !== 'init')
@@ -580,9 +586,15 @@ export class ChatConversation {
       if (request) this.queue_ = [{ ...draft, id: this.nextDraftId++, isHeld: true, stopped: true, shown: true }]
     }
     // A turn that ended left a result behind its message.
-    if (said[sent - 1]?.kind === 'user-text' && said[sent - 1] !== request) this.transcript.add({ kind: 'notice', tone: 'error', text: deliveryWarning() })
+    const last = said[sent - 1]
+    if (last?.kind === 'user-text' && last !== request && !waiting.some(({ shown, text }) => shown && text === last.text)) this.transcript.add({ kind: 'notice', tone: 'error', text: deliveryWarning() })
     addEvents(this.transcript, said.slice(sent))
     if (sent < said.length) this.transcript.add({ kind: 'notice', tone: 'info', text: t('aiChat.held', 'Not sent') })
+    for (const { id, attempt, text, notes = [], evidence, shown } of waiting) {
+      const draft = this.accept({ text, attachments: notes })
+      this.record(draft, { id, attempt, evidence, handed: evidence === 'unknown', intent: 'stopped' })
+      this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++, isHeld: true, stopped: true, shown, isLeft: true, ...(evidence === 'unknown' ? { deliveryWarning: deliveryWarning() } : {}) }]
+    }
     this.phase_ = { kind: 'ended' }
     this.changed()
   }
@@ -715,6 +727,23 @@ export class ChatConversation {
     return joinDrafts([this.unreceived, ...this.queue_.filter(draft => !draft.deliveryWarning && !this.isOwnRequest(draft))])
   }
 
+  /** What a reader of the chat's lines would not know of: what its AI did not get, and what it may not have. */
+  get waiting(): readonly (ChatDraft & { id: string; attempt: number; isUnknown: boolean; shown?: true })[] {
+    const isSaid = (draft: ChatDraft) => this.said.has(this.entry(draft)?.view.message ?? Symbol())
+    const { unsent } = this
+    // Handed over, its line says that it may have arrived.
+    const first = !unsent || unsent === this.automatic || (unsent === this.given && isSaid(unsent)) ? [] : [{ draft: unsent, isUnknown: unsent === this.given }]
+    const queued = this.queue_.map(draft => ({ draft, isUnknown: !!draft.deliveryWarning || this.handing.get(draft.id) === 'pending' }))
+      .filter(({ draft, isUnknown }) => draft.deliveryWarning || !isUnknown || !isSaid(draft))
+    return [...first, ...queued].flatMap(({ draft, isUnknown }) => {
+      const view = this.entry(draft)?.view
+      const { copyId, shown }: Partial<QueuedDraft> = draft
+      if (this.isOwnRequest(draft)) return []
+      return [{ text: draft.text, attachments: draft.attachments, hadImages: draft.hadImages, isUnknown, id: view?.id ?? copyId ?? window.crypto.randomUUID(), attempt: view?.attempt ?? 1,
+        ...(shown || isSaid(draft) ? { shown: true as const } : {}) }]
+    })
+  }
+
   /** The task's own request waits only to be chosen here: a task that starts again asks it by itself. */
   isOwnRequest(draft: ChatDraft): boolean {
     const entry = this.entry(draft)
@@ -740,6 +769,7 @@ export class ChatConversation {
     this.left = undefined
     this.unsent = null
     if (!keepQueue) this.queue_ = []
+    this.deps.onWaiting?.()
     return undelivered
   }
 
@@ -834,6 +864,7 @@ export class ChatConversation {
         evidence: 'unknown', handed: true, intent: 'active',
         attempt: entry.view.attempt + (entry.view.evidence === 'queued' ? 0 : 1),
       })
+      this.deps.onWaiting?.()
       taken = await client.steer(prompt, () => {
         if (this.client !== client || turn !== this.turn || turn.stopped) return
         this.finishReply()
@@ -1779,6 +1810,7 @@ export class ChatConversation {
       this.replyText = ''
       this.given = draft
       this.record(draft, { evidence: 'unknown', handed: true })
+      this.deps.onWaiting?.()
       const turn = this.turn
       const attempt = this.entry(draft)?.view
       reason = await client.prompt(prompt, () => {
@@ -2058,6 +2090,8 @@ export class ChatConversation {
   }
 
   private show(draft: ChatDraft): void {
+    const entry = this.entry(draft)
+    if (entry) this.said.add(entry.view.message)
     this.place(draft)
     this.deps.onEvent?.({ kind: 'user-text', text: draft.text, ...(this.isOwnRequest(draft) ? { request: true } : {}) })
     this.changed()

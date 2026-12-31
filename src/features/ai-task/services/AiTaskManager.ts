@@ -30,7 +30,8 @@
 import { defaultChatSessionArgs } from '../acp/acpAgents'
 import { getEnabledAiHosts } from '../config/enabledAgents'
 import { advanceCodexModes, codexReplayPrefix, requestCodexRedraw } from './CodexTerminalReplay'
-import { TFile, type App, type EventRef, type Vault } from 'obsidian'
+import { Notice, TFile, type App, type EventRef, type Vault } from 'obsidian'
+import { t } from '@/i18n'
 import { allowPlayWithPastChats } from '../ui/chat/showAiChat'
 import { VIEW_TYPE_AI_CHAT } from '@/types'
 import { stableTimeoutSource } from '@/utils/stableTimer'
@@ -38,7 +39,9 @@ import { joinVaultPath } from '@/utils/vaultPath'
 import type {
   Owner,
   BeforeFirst,
+  KeptCopy,
   Recovery,
+  Waiting,
   Row,
   AiResultEvent,
   AiRunMode,
@@ -47,7 +50,8 @@ import type {
   AiTaskHost,
   AiTurnCliReport,
 } from '../types'
-import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
+import { waitForIndexed } from '@/features/goal/GoalLinks'
+import { TaskIdManager, extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import type { RunLedger } from '../ledger/RunLedger'
 import type { RunState } from '../ledger/runLedgerFormat'
 import { chatActivity } from '../chat/chatActivity'
@@ -69,7 +73,7 @@ import {
 import type { AcpSetupItem } from '../acp/acpSetup'
 import { getAcpAgent } from '../acp/acpAgents'
 import { AiAskError, answerOf, type AiAskOptions } from '../chat/askOnce'
-import { deliveryWarning, runHandle, type ChatConversation, type ChatConversationDeps, type ChatDraft } from '../chat/ChatConversation'
+import { deliveryWarning, joinDrafts, runHandle, type ChatConversation, type ChatConversationDeps, type ChatDraft } from '../chat/ChatConversation'
 import { PastChats, type PastRecord, type PastSession } from '../chat/PastChats'
 import { readDraft, writeDraft } from '../chat/ChatDraftStore'
 import { moveOrigin, threadKey, type ChatOrigin, type ChatThread, type PassedNote, type ChatThreadStore } from '../chat/ChatThreadStore'
@@ -415,7 +419,7 @@ export interface AiTaskManagerDeps {
   sessionState?: Pick<
     AiRunSessionStateStore,
     'load' | 'scheduleSave' | 'saveNow' | 'flush'
-  > & Partial<Pick<AiRunSessionStateStore, 'readClosed' | 'writeClosed' | 'moveCopies' | 'matchesThread' | 'absentThread' | 'readBeforeFirst' | 'saveBeforeFirst' | 'changeBeforeFirst' | 'isTrialBeforeFirst' | 'matchesRun' | 'claimOutput' | 'canOfferRetry'>>
+  > & Partial<Pick<AiRunSessionStateStore, 'copies' | 'renames' | 'readClosed' | 'writeClosed' | 'moveCopies' | 'matchesThread' | 'absentThread' | 'readBeforeFirst' | 'saveBeforeFirst' | 'changeBeforeFirst' | 'isTrialBeforeFirst' | 'matchesRun' | 'claimOutput' | 'canOfferRetry'>>
   /**
    * The AI instructions of the task's project (LEV-419), or null when the
    * task has no project or the project has none. `notePath` is vault-relative.
@@ -484,7 +488,7 @@ export type ChatSetupCheck = (
 /** What a conversation is made from; the rest of its deps are the same for all. */
 export type ChatConversationOptions = Pick<
   ChatConversationDeps,
-  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'isOnce' | 'instructions' | 'sessionId' | 'shown' | 'recheckShown' | 'onEvent' | 'onUsed'
+  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'isOnce' | 'instructions' | 'sessionId' | 'shown' | 'recheckShown' | 'onEvent' | 'onUsed' | 'onWaiting'
 >
 
 /**
@@ -909,6 +913,13 @@ function notesOf(draft?: ChatDraft): Pick<Row, 'notes'> {
 }
 /** In a copy without a number a message that may have arrived is told by `unconfirmed`: nothing there was handed over yet. */
 const withNumber = ({ unconfirmed, ...row }: Recovery['rows'][number]): Recovery['rows'][number] => unconfirmed ? { ...row, evidence: 'unknown' } : row
+/** A copy as it is once what it is of was renamed. */
+const movedCopy = <T extends Pick<Recovery, 'owner' | 'rows'>>(copy: T, from: string, to: string): T => {
+  const moved = (path: string) => (path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path)
+  return { ...copy,
+    owner: { ...copy.owner, taskPath: copy.owner.taskPath && moved(copy.owner.taskPath), project: copy.owner.project && moved(copy.owner.project) },
+    rows: copy.rows.map(row => row.notes ? { ...row, notes: row.notes.map(note => ({ ...note, path: moved(note.path) })) } : row) }
+}
 /** What stands for a copy that is gone, so that an older one does not come back in its place. */
 const goneOf = ({ runId, sessionId }: { runId: string; sessionId?: string }, revision: number) => ({ runId, sessionId, revision })
 const rowOfWritten = (draft: ChatDraft & { id: string }, taskPath?: string): Row & { hasImage: boolean } => ({ id: draft.id, attempt: 1, evidence: 'notDelivered', intent: 'closed',
@@ -1009,21 +1020,31 @@ export class AiTaskManager {
       this.stopRequestedDuringStart.delete(path)
       this.stopRequestedDuringStart.add(moved(path))
     }
-    for (const internal of this.runs.values()) {
+    // The owner of a copy that is saved with the runs may have come from the list of chats.
+    let isMoved = !!this.deps.sessionState?.copies?.length
+    for (const internal of new Set([...this.runs.values(), ...this.stopped])) {
       const { record } = internal
-      if (record.origin) moveOrigin(record.origin, from, to)
+      if (record.origin && moveOrigin(record.origin, from, to)) isMoved = true
       const path = moved(internal.movedTo ?? record.taskPath)
+      if (path !== (internal.movedTo ?? record.taskPath)) isMoved = true
       if (!ACTIVE_STATUSES.has(record.status) && record.status !== 'interrupted') internal.movedTo = path
-      else if (path !== record.taskPath) {
-        record.taskPath = path
-        this.persistSessionStateNow()
-      }
+      else record.taskPath = path
     }
-    const move = <T extends Pick<Recovery, 'owner' | 'rows'>>(copy: T): T => ({ ...copy,
-      owner: { ...copy.owner, taskPath: copy.owner.taskPath && moved(copy.owner.taskPath), project: copy.owner.project && moved(copy.owner.project) },
-      rows: copy.rows.map(row => row.notes ? { ...row, notes: row.notes.map(note => ({ ...note, path: moved(note.path) })) } : row) })
-    this.deps.sessionState?.moveCopies?.(move)
-    for (const [id, copy] of this.pendingClose) this.pendingClose.set(id, move(copy))
+    // What is written now is compared with the chat, which may hear of it only after this.
+    if (isMoved) this.deps.chatThreads?.rename(from, to)
+    for (const [id, copy] of this.pendingClose) this.pendingClose.set(id, movedCopy(copy, from, to))
+    this.unplaced = this.unplaced.map(({ runId, copy }) => ({ runId, copy: movedCopy(copy, from, to) }))
+    const store = this.deps.sessionState
+    if (!store) return
+    const move = <T extends Recovery | BeforeFirst>(copy: T): T => movedCopy(copy, from, to)
+    if (!store.renames?.length && store.moveCopies?.(move) !== false) {
+      if (isMoved) this.persistSessionStateNow()
+      return
+    }
+    const copies = [...store.readClosed?.() ?? [], ...store.readBeforeFirst?.() ?? []]
+    store.renames = [...store.renames ?? [], { from, to, runIds: copies.flatMap(copy => ('owner' in copy ? [copy.owner.runId] : [])) }]
+    this.finishRenames()
+    this.persistSessionStateNow()
   }
 
   /** Whether this id is the one of an AI whose note, wherever it is now, is not at this path. */
@@ -1111,8 +1132,8 @@ export class AiTaskManager {
 
   /**
    * Resolve prompt, recipe snapshot, binary, cwd, and arguments before the
-   * caller mutates TaskChute timer state. This method has no process or vault
-   * write side effects.
+   * caller mutates TaskChute timer state. This method has no process side
+   * effects, and writes nothing but the id of a note that has none.
    */
   async prepareRun(
     file: TFile,
@@ -1314,6 +1335,27 @@ export class AiTaskManager {
   }
 
   /**
+   * What a person writes in the chat of a task is kept for the id of its note,
+   * so one written by hand gets it before its chat starts. A chat starts
+   * without one when the note cannot be written to.
+   */
+  private async giveTaskId(file: TFile): Promise<string | undefined> {
+    const app = this.deps.app as App
+    const isThere = () => app.vault.getAbstractFileByPath?.(file.path) === file
+    const known = this.readTaskId(file)
+    if (known || !isThere()) return known
+    try {
+      const id = await new TaskIdManager({ app } as ConstructorParameters<typeof TaskIdManager>[0]).ensureTaskIdForFile(file)
+      if (id && isThere() && this.readTaskId(file) !== id) await waitForIndexed(app, file.path, 3000, () => this.readTaskId(file) === id)
+      // Another note may be at its path by now.
+      return isThere() ? id ?? undefined : undefined
+    } catch (error) {
+      this.deps.log?.('warn', '[AiTaskManager] Failed to give the note of a task an id', error)
+      return undefined
+    }
+  }
+
+  /**
    * The taskId an owner was made with, or, when its note had none then, the
    * one that note has now: TaskIdManager may add it after the start.
    */
@@ -1399,6 +1441,9 @@ export class AiTaskManager {
     await this.ensureTerminalSupportSettled(requestedMode)
     this.throwIfDisposed()
     const mode = this.resolveRunMode(requestedMode)
+    // Another AI can only be picked for a note that has its id, and that note must stay as it is.
+    const taskId = mode === 'chat' && !choice ? await this.giveTaskId(file) : extractTaskIdFromFrontmatter(cache?.frontmatter)
+    this.throwIfDisposed()
     const extractedPrompt = extractPromptSection(content, cache?.headings)
     const recipeSnapshot = this.deps.recipeContextProvider
       ? await this.deps.recipeContextProvider.getSnapshot(cache?.frontmatter)
@@ -1476,7 +1521,7 @@ export class AiTaskManager {
     const prepared: PreparedAiRun = Object.freeze({
       // The note may be renamed before the run starts.
       get taskPath() { return file.path },
-      taskId: extractTaskIdFromFrontmatter(cache?.frontmatter),
+      taskId,
       taskName: file.basename,
       host: config.host,
       mode,
@@ -1507,7 +1552,7 @@ export class AiTaskManager {
         passed: passedNotes(goalPath?.entries ?? [], projectInstructions, projectMemory),
       },
     })
-    if (mode === 'chat' && !choice && prepared.taskId) this.preparedFiles.set(prepared, file)
+    if (mode === 'chat' && prepared.taskId) this.preparedFiles.set(prepared, file)
     return prepared
   }
 
@@ -1524,18 +1569,23 @@ export class AiTaskManager {
     return this.deps.listTaskNotes?.().every(note => note === file || this.readTaskId(note) !== taskId) === true
   }
 
+  /** The folder of a chat for its copy without a number, unless it is the vault. */
+  private elsewhere(cwd?: string): Pick<BeforeFirst, 'cwd'> {
+    return cwd === undefined || cwd === this.getVaultBasePath() ? {} : { cwd }
+  }
+
+  private isFolderAllowed(cwd: string): boolean {
+    return this.deps.isWorkingFolderAllowed?.({ cwd, cwdIsVault: cwd === this.getVaultBasePath(), trust: false }) !== false
+  }
+
   private cardFile(owner: Owner, original?: TFile): TFile | undefined {
     const {taskPath, taskId, host, tabId} = owner
     const base = this.getVaultBasePath()
     if (!base || !taskPath || !taskId || owner.bot || owner.sessionId || owner.surface !== 'right') return
-    const { vault, metadataCache } = this.deps.app
-    const file = vault.getAbstractFileByPath?.(taskPath)
+    const file = this.deps.app.vault.getAbstractFileByPath?.(taskPath)
     if (!(file instanceof TFile) || (original && original !== file) || file.path !== taskPath) return
-    const meta = metadataCache.getFileCache(file)?.frontmatter
-    const config = readAiTaskConfig(meta)
-    if (!config || config.host !== host || this.resolveCwd(config.cwd) !== base ||
-        this.deps.isWorkingFolderAllowed?.({cwd:base,cwdIsVault:true,trust:false}) === false ||
-        this.readTaskId(file) !== taskId ||
+    // Its AI and folder are those of the chat, whatever the note says now.
+    if (this.readTaskId(file) !== taskId ||
         this.isHeldByAnotherNote({taskPath, taskId})) return
     if (!this.isOnlyTaskNote(file, taskId)) return
     // Without its path and project, which a rename changes: the file itself is the key.
@@ -1779,6 +1829,7 @@ export class AiTaskManager {
         this.handleEvent(internal, event)
       },
       onUsed: () => (internal.record.usedAt = Date.now()),
+      onWaiting: () => this.keepWaiting(internal),
     })
     if (sessionId !== undefined) internal.record.sessionId = sessionId
     internal.chat = conversation
@@ -1840,6 +1891,7 @@ export class AiTaskManager {
       })
       if (wasWorking && kind !== 'working') this.deps.chatThreads?.finished(host, conversation.sessionId, finishedTurn(conversation))
       recorder?.look()
+      this.keepWaiting(internal)
       // Kept at once: Obsidian may end before anything else is saved.
       if (!!internal.record.requestHeld !== conversation.holdsRequest) {
         internal.record.requestHeld = conversation.holdsRequest || undefined
@@ -2008,6 +2060,8 @@ export class AiTaskManager {
             record.status === 'running' && live === record && chat.phase.kind !== 'ended') &&
           this.deps.sessionState?.matchesRun?.(record) === true
       }
+      // A run that has only just started may not be saved yet.
+      if (this.deps.sessionState.matchesRun(record) !== true) this.persistSessionStateNow()
       if (!valid()) return
       const generation = {}
       release()
@@ -2184,7 +2238,7 @@ export class AiTaskManager {
           if (first) rows.unshift({id:first.id, attempt:1, evidence:'notDelivered', intent:'closed', text:first.text, hasImage:false, taskPrompt:true})
           if (written) rows.push(rowOfWritten(written, owner.taskPath))
           const status = store.saveBeforeFirst({ owner,
-            unissued: unissued ? true : undefined, revision:1, rows, draft })
+            unissued: unissued ? true : undefined, revision:1, rows, draft, ...this.elsewhere(record.cwd) })
           if (status === 'saved') {
             this.closedRuns.add(record.id)
             this.retryInitial.delete(record.id)
@@ -2295,8 +2349,9 @@ export class AiTaskManager {
       const {owner} = value
       const enabled = () => view.host?.settings && getEnabledAiHosts(view.host.settings()).find(h=>h===owner.host)
       const host = enabled()
-      const folder = this.getSessionHistory()?.folder ?? this.getVaultBasePath()
-      if (!host || !folder || (owner.taskPath && folder !== this.getVaultBasePath())) return
+      const folderNow = () => value.cwd ?? this.getSessionHistory()?.folder ?? this.getVaultBasePath()
+      const folder = folderNow()
+      if (!host || !folder || (owner.taskPath && ((!value.cwd && folder !== this.getVaultBasePath()) || !this.isFolderAllowed(folder)))) return
       let expected = value
       let active = true
       let used = false
@@ -2307,7 +2362,7 @@ export class AiTaskManager {
       const cancelBeforeHandoff = (): CloseResult => closeOpening?.() ?? 'unavailable'
       const selectedHere = () => picked === selection && choices.get(owner.tabId) === selection.generation &&
         this.deps.sessionState === store && attached() && enabled() === host &&
-        (this.getSessionHistory()?.folder ?? this.getVaultBasePath()) === folder &&
+        folderNow() === folder &&
         current() === obj && tab.recovery === value && tab.host === host && tab.id === owner.runId &&
         tab.kind === 'chat' && tab.runId === owner.runId && selection.snapshot === JSON.stringify(value) &&
         value.rows.includes(row) && !this.isLeaving
@@ -2518,6 +2573,8 @@ export class AiTaskManager {
   // The runs that ended, for a tab that still has the chat of one and asks again to keep its words.
   private readonly endedRuns = new WeakMap<ChatConversation, InternalRun>()
   private readonly stoppedPast = new Set<InternalRun>()
+  /** Every chat that ■ of its run ended: what waits in one is on screen, and Obsidian may end before it is in a copy. */
+  private readonly stopped = new Set<InternalRun>()
   private goesBack?: string
   private readonly sources = new Map<string, { chat: ChatConversation; thread?: ChatThread; earlier?: Set<string> }>()
   private readonly proofs = new WeakMap<AiStreamEvent, Receipt>()
@@ -2566,11 +2623,9 @@ export class AiTaskManager {
       if (deferred || closed) {
         const card = deferred ?? this.deps.chatThreads?.find(owner.host, owner.sessionId)
         if (!card) return false
+        // The AI and the folder are those of the chat, whatever the note says now.
         const place = this.recoveryFolders.get(card)
-        const config = readAiTaskConfig(meta)
         if (!place || place.folder !== this.getVaultBasePath() || file.path !== owner.taskPath ||
-            config?.host !== owner.host || this.resolveCwd(config.cwd) !== place.cwd ||
-            this.deps.isWorkingFolderAllowed?.({cwd:place.cwd,cwdIsVault:place.cwd === place.folder,trust:false}) === false ||
             this.isHeldByAnotherNote({taskPath:owner.taskPath,taskId:owner.taskId})) return false
         if (!this.isOnlyTaskNote(file, owner.taskId) ||
             !this.isCardOf(file, copyKey(owner), this.issuedCardKey(owner, card, place))) return false
@@ -2594,6 +2649,7 @@ export class AiTaskManager {
 
   /** Only the tab of a past chat that was stopped keeps what waits, and it goes with Obsidian. */
   private captureStopped(isWindowGone = false): void {
+    this.retryReceiptCleanup()
     for (const { view } of (this.deps.app as App).workspace?.getLeavesOfType?.(VIEW_TYPE_AI_CHAT) ?? []) {
       try { (view as Partial<Pick<import('../ui/chat/ChatView').ChatView, 'keepUnnumbered'>>).keepUnnumbered?.(true) } catch { /* Each stays where it was. */ }
     }
@@ -2604,19 +2660,25 @@ export class AiTaskManager {
       const { chat, record } = run
       // While the pane stays, what is on screen of it goes back to its box, and to that alone.
       this.goesBack = isWindowGone ? undefined : chat?.unsentId
-      if (chat?.queue.length || (isWindowGone && chat?.undelivered)) this.prepareChatClose({ ...this.ownerAtClose(run), runId: record.id }, undefined, 'stopped', chat)
+      try {
+        if (chat?.queue.length || this.pendingClose.has(record.id) || (isWindowGone && chat?.undelivered)) this.prepareChatClose({ ...this.ownerAtClose(run), runId: record.id }, undefined, 'stopped', chat)
+      } catch { /* Each stays where it was. */ }
       this.goesBack = undefined
     }
   }
 
-  /** Its pane closes: nothing looks at the tab after this. */
-  keepStopped(chat: ChatConversation): void {
+  /** Its pane closes: nothing looks at the tab after this. `onlyUnsaved`: what ■ could not keep, and nothing else. */
+  keepStopped(chat: ChatConversation, onlyUnsaved = false): 'saved' | 'unsaved' | 'unavailable' | undefined {
     const run = [...this.stoppedPast].find((each) => each.chat === chat)
-    if (run && chat.queue.length) this.prepareChatClose({ ...this.ownerAtClose(run), runId: run.record.id }, undefined, 'stopped', chat)
+    if (!run || !(this.pendingClose.has(run.record.id) || (!onlyUnsaved && chat.queue.length))) return
+    return this.prepareChatClose({ ...this.ownerAtClose(run), runId: run.record.id }, undefined, 'stopped', chat)
   }
 
   /** ■ kept what waited. What was written after it goes to the same copy. */
-  private addToCopy(input: Owner, text = '', hadAttachments?: boolean, written?: ChatDraft & { id: string }): 'saved' | 'unsaved' | 'unavailable' {
+  private addToCopy(asked: Owner, text = '', hadAttachments?: boolean, written?: ChatDraft & { id: string }): 'saved' | 'unsaved' | 'unavailable' {
+    // The copy of a past chat has the number of that, not of the run or the tab that went on with it.
+    const { id = asked.runId } = this.deps.chatThreads?.find(asked.host, asked.sessionId) ?? {}
+    const input = { ...asked, runId: id, tabId: id }
     const copy = this.disposed || this.isLeaving ? undefined : this.copyOf(input)
     if (!copy || (Object.keys({ ...copy.owner, ...input }) as (keyof Owner)[]).some(key => copy.owner[key] !== input[key] &&
       (input.taskPath || !key.startsWith('task')))) return 'unavailable'
@@ -2647,7 +2709,7 @@ export class AiTaskManager {
     const app = this.deps.app as App
     const written = box === undefined ? undefined : readDraft(app, box)
     const next: BeforeFirst = { owner, unissued: true, revision: 1, draft: [item.draft, written?.text].filter(Boolean).join('\n') || undefined, rows: item.rows.map(row =>
-      ({ ...row, hasImage: !!row.hasImage, attempt: 1, evidence: 'notDelivered', intent: 'closed', unconfirmed: row.evidence === 'unknown' || undefined })) }
+      ({ ...row, hasImage: !!row.hasImage, attempt: 1, evidence: 'notDelivered', intent: 'closed', unconfirmed: row.evidence === 'unknown' || undefined })), ...this.elsewhere(item.place?.cwd) }
     // One is there already when the copy with the number could not be let go of before.
     const earlier = store?.readBeforeFirst?.()?.find(e => !e.targetRun && e.rows.some(({ id }) => item.rows.some(row => row.id === id)))
     if (earlier && JSON.stringify([earlier.rows, earlier.draft]) !== JSON.stringify([next.rows, next.draft])) return
@@ -2675,12 +2737,14 @@ export class AiTaskManager {
   }
 
   /** The AI of the chat was stopped before it had a number: what was written in it is kept without one, or in the copy that its run left. */
-  keepWithoutNumber({ runId, host, project, taskPath, taskId }: Pick<Owner, 'runId' | 'host' | 'project' | 'taskPath' | 'taskId'>, draft: ChatDraft): 'saved' | 'unsaved' | 'unavailable' {
+  keepWithoutNumber({ runId, host, project, taskPath, taskId, cwd }: Pick<Owner, 'runId' | 'host' | 'project' | 'taskPath' | 'taskId'> & { cwd?: string }, draft: ChatDraft): 'saved' | 'unsaved' | 'unavailable' {
     const copy = this.closedRuns.has(runId) && this.deps.sessionState?.readClosed?.()?.find((e): e is Recovery => 'owner' in e && e.owner.runId === runId)
     if (copy) return this.addToCopy(copy.owner, '', undefined, { ...draft, id: window.crypto.randomUUID() })
     const owner: Owner = { runId: window.crypto.randomUUID(), tabId: window.crypto.randomUUID(), host, surface: 'right', project, taskPath, taskId }
-    return this.deps.sessionState?.saveBeforeFirst?.({ owner, unissued: true, revision: 1,
-      rows: [rowOfWritten({ ...draft, id: window.crypto.randomUUID() }, taskPath)] }) ?? 'unavailable'
+    const outcome = this.deps.sessionState?.saveBeforeFirst?.({ owner, unissued: true, revision: 1,
+      rows: [rowOfWritten({ ...draft, id: window.crypto.randomUUID() }, taskPath)], ...this.elsewhere(cwd) }) ?? 'unavailable'
+    if (outcome === 'saved') this.closedRuns.add(runId)
+    return outcome
   }
 
   /** The copy with a number that this one was made from, while it is still there. */
@@ -2699,8 +2763,9 @@ export class AiTaskManager {
     const store = this.deps.sessionState
     if (this.disposed || !store?.writeClosed || !run || !chat) return 'unavailable'
     // Before issuance only the original ticket may hold the queue and draft.
-    if (!run.record.sessionId || chat.sessionId !== run.record.sessionId) return 'unavailable'
     const pending = this.pendingClose.get(runId)
+    // One that nobody knows to have arrived gives up its number when it ends. What ■ could not keep was of that number.
+    if (!run.record.sessionId || (chat.sessionId !== run.record.sessionId && !(pending && run.exited && !chat.sessionId))) return 'unavailable'
     const past = this.resumedOrigins.get(chat)
     let owner = this.ownerAtClose(run)
     const asRun = JSON.stringify(owner)
@@ -2729,17 +2794,32 @@ export class AiTaskManager {
     if (prior && ((saved && !this.original(saved.owner, true)) || (Object.keys({ ...owner, ...prior.owner }) as (keyof Owner)[])
       .some(key => prior.owner[key] !== owner[key]))) return 'unavailable'
     const earlier = new Set(prior?.rows.map(({ id }) => id).filter(id => !identified(chat)?.some(row => row.id === id)))
-    if (written) earlier.add(written.id)
+    const boxId = written?.id ?? (pending && this.boxRows.get(pending))
+    if (boxId) earlier.add(boxId)
     const source = { chat, thread, earlier }
     if (prior?.draft) {
       draftHadAttachments = prior.draftHadAttachments || draftHadAttachments ? true : prior.draftHadAttachments
       draft = !draft || draft === prior.draft ? prior.draft : prior.draft + '\n' + draft
     }
     if (pending && run.exited && run.record.status === 'stopped') {
-      if (draft !== pending.draft || draftHadAttachments !== pending.draftHadAttachments || !this.original(owner, true) ||
+      // The chat may have gone on, and left a copy of its own by now.
+      const isBehind = !!entry && entry.revision >= pending.revision
+      if ((!isBehind && (draft !== pending.draft || draftHadAttachments !== pending.draftHadAttachments)) || !this.original(owner, true) ||
           chat.host !== owner.host || (past && !this.isLastKeep && this.liveRunOf(owner.runId, owner.sessionId)) ||
           JSON.stringify(pending.owner) !== JSON.stringify(prior?.owner ?? owner)) return 'unavailable'
-      const result = store.writeClosed(pending)
+      // The person may have removed some of it meanwhile, or taken it back to the box.
+      const now = identified(chat)
+      if (now) pending.rows = pending.rows.filter(({ id }) => earlier.has(id) || now.some(row => row.id === id))
+      if (!pending.rows.length && !pending.draft) {
+        this.pendingClose.delete(runId)
+        return 'unavailable'
+      }
+      const value: Recovery = !isBehind ? pending : { ...pending, revision: entry.revision + 1,
+        rows: [...pending.rows.filter(({ id }) => !saved?.rows.some(row => row.id === id)), ...saved?.rows ?? []],
+        draft: [...new Set([pending.draft, saved?.draft])].filter(Boolean).join('\n') || undefined,
+        draftHadAttachments: pending.draftHadAttachments || saved?.draftHadAttachments }
+      if (this.drawn) { this.drawn.copy = value; return 'unsaved' }
+      const result = store.writeClosed(value)
       if (result === 'saved') {
         this.closedRuns.add(runId)
         this.pendingClose.delete(runId)
@@ -2769,7 +2849,8 @@ export class AiTaskManager {
         ? 'unknown' as const : r.evidence
       // The first conversation owns the symbol even after a queue transfer.
       const source = chat['messages'].get(r.message)?.origin ? chat.transferredFrom(r) : chat
-      const mark = owner.taskPath && source ? {taskPrompt: source.isTaskPrompt(r.message)} : {}
+      // The task's own request is never put down as one that waits.
+      const mark = owner.taskPath && (source || chat.queue.some(draft => draft.isLeft && bound(chat, draft) === r)) ? {taskPrompt: source?.isTaskPrompt(r.message) ?? false} : {}
       return [{ id: r.id, attempt: r.attempt, text: r.text, hasImage: r.images > 0, ...notesOf(chat['messages'].get(r.message)?.draft), ...mark, evidence, intent: r.intent === 'active' ? intent : r.intent }]
     })
     if (written) rows.push(rowOfWritten(written, owner.taskPath))
@@ -2785,7 +2866,9 @@ export class AiTaskManager {
       // Whether it is is looked at when the copy is opened.
       blank: chat.mayBeUnknown || undefined }
     if (pending && JSON.stringify(pending) !== JSON.stringify(value)) return 'unavailable'
+    if (this.drawn) { this.drawn.copy = value; return 'unsaved' }
     this.pendingClose.set(runId, value)
+    if (written) this.boxRows.set(value, written.id)
     const result = store.writeClosed(value)
     if (result === 'saved') {
       this.closedRuns.add(runId)
@@ -2848,6 +2931,11 @@ export class AiTaskManager {
   private creationPlace(owner: Owner, run: InternalRun, file = this.cardFiles.get(run.record)): Recovery['place'] {
     const past = run.chat && this.resumedOrigins.get(run.chat)
     if (past) file = past.file
+    else if (!file && owner.taskPath) {
+      // One that goes on after Obsidian was closed on it was not started from its note here.
+      const now = this.deps.app.vault.getAbstractFileByPath?.(owner.taskPath)
+      if (now instanceof TFile) file = now
+    }
     const thread = this.deps.chatThreads?.find(owner.host, owner.sessionId)
     const origin = thread && this.recoveryFolders.get(thread)
     if (!origin || origin.id !== owner.runId || origin.host !== owner.host || origin.session !== owner.sessionId ||
@@ -2856,10 +2944,10 @@ export class AiTaskManager {
     // Another note came to its place while Obsidian was open: the words are not that one's.
     if (file && owner.taskPath && this.deps.app.vault.getAbstractFileByPath?.(owner.taskPath) !== file) return
     if (file && owner.taskPath && owner.taskId && file.path === owner.taskPath &&
-        (past || thread?.startedAt === run.record.startedAt)) {
+        !this.drawn && (past || thread?.startedAt === run.record.startedAt)) {
       this.isCardOf(file, copyKey(owner), this.issuedCardKey(owner, thread, origin), true)
     }
-    AiTaskManager.copiedNow.add(copyKey(owner))
+    if (!this.drawn) AiTaskManager.copiedNow.add(copyKey(owner))
     return { folder: origin.folder, cwd: origin.cwd }
   }
 
@@ -2873,9 +2961,27 @@ export class AiTaskManager {
       !snapshot.receiptOwner && !record.viewClosed && !record.origin && record.taskPath === '' && !record.taskId &&
       record.host === owner.host && record.sessionId === owner.sessionId && record.startedAt === thread.startedAt &&
       init[init.length - 1]?.sessionId === owner.sessionId && !!place && record.cwd === place.cwd &&
-      place.cwd === place.folder && !!owner.taskPath && !!owner.taskId && owner.tabId === record.id &&
+      !!owner.taskPath && !!owner.taskId && owner.tabId === record.id &&
       owner.surface === 'right' && !owner.bot && owner.taskPath === thread.task && owner.project === thread.project &&
       rows.filter(row => row.taskPrompt === true).length <= 1 && this.deps.sessionState?.matchesThread?.(owner) === true
+  }
+
+  // Obsidian went away with the first message of a copy with its AI, and nothing
+  // could be written then: what is left of that copy goes on with the chat.
+  private moveSentCopies(): void {
+    const store = this.deps.sessionState
+    const folder = this.getVaultBasePath()
+    for (const left of store?.readBeforeFirst?.() ?? []) {
+      const { host, taskPath, taskId } = left.owner
+      const thread = left.targetRun && this.deps.chatThreads?.list().find(({ id }) => id === left.targetRun)
+      if (!thread || !folder || left.botId || thread.bot || thread.host !== host || thread.task !== taskPath ||
+          store?.readClosed?.()?.some(e => ('owner' in e ? e.owner.runId : e.runId) === thread.id) !== false) continue
+      const { id, project, sessionId } = thread
+      const value: Recovery = { owner: { runId: id, tabId: id, host, surface: 'right', project, taskPath, taskId, sessionId }, revision: 1,
+        rows: left.rows.map(row => row.intent === 'unverified' ? { ...row, evidence: 'unknown', intent: 'closed' } : withNumber(row)),
+        draft: left.draft, place: { folder, cwd: left.cwd ?? folder }, blank: true }
+      if (store?.writeClosed?.(value) === 'saved') store.changeBeforeFirst?.(left)
+    }
   }
 
   // Only at startup, bind a stopped owner's saved evidence to the actual thread.
@@ -2942,6 +3048,9 @@ export class AiTaskManager {
       if ('owner' in entry) continue
       this.sources.delete(copyKey(entry))
       if (entry.sessionId && (this.runs.get(entry.runId)?.record.sessionId ?? entry.sessionId) !== entry.sessionId) continue
+      // All of its copy was sent, and it goes on: what waits in it later is kept as well.
+      const run = this.runs.get(entry.runId)
+      if (run && !run.exited) continue
       this.pendingClose.delete(entry.runId)
       this.closedRuns.add(entry.runId)
     }
@@ -2956,12 +3065,29 @@ export class AiTaskManager {
   private readonly receiptCleanup = new Map<string, () => false | void>()
 
   private cleanReceipt(runId: string, clean: () => false | void): void {
-    if (clean() === false) this.receiptCleanup.set(runId, clean)
-    else this.receiptCleanup.delete(runId)
+    let isDone = false
+    try { isDone = clean() !== false } catch { /* It is tried again, and stops no other. */ }
+    if (isDone) this.receiptCleanup.delete(runId)
+    else this.receiptCleanup.set(runId, clean)
+  }
+
+  /** A copy that could not be written to when its note or project was renamed goes there now, and no copy goes anywhere else. */
+  private finishRenames(): boolean {
+    const store = this.deps.sessionState
+    if (!store?.renames?.length) return false
+    let left = store.renames
+    for (; left.length; left = left.slice(1)) {
+      const [{ from, to, runIds }] = left
+      if (store.moveCopies?.(copy => runIds.includes(copy.owner.runId) ? movedCopy(copy, from, to) : copy) === false) break
+    }
+    if (left.length === store.renames.length) return false
+    store.renames = left
+    return true
   }
 
   private retryReceiptCleanup(): void {
     if (this.disposed || this.isLeaving) return
+    if (this.finishRenames()) this.persistSessionStateNow()
     for (const [id, clean] of this.receiptCleanup) this.cleanReceipt(id, clean)
     // After restart the receipt is gone: a copy whose words are all in the one of the chat is let go of then.
     const store = this.deps.sessionState
@@ -2974,12 +3100,129 @@ export class AiTaskManager {
     return left?.length === 1 ? left[0] : undefined
   }
 
+  /** The row of a copy that could not be written which came from the box: the chat does not know it. */
+  private readonly boxRows = new WeakMap<Recovery, string>()
+  /** Set while a copy is only drawn, not written. */
+  private drawn?: { copy?: Recovery | BeforeFirst }
+  /** Those of an earlier start that could not be written yet. */
+  private unplaced: readonly KeptCopy[] = []
+  private readonly keptWaiting = new WeakMap<ChatConversation, string>()
+
+  /** Obsidian can end without a word: what waits is on this device as soon as it is another, or its AI is about to get it. */
+  private keepWaiting({ chat, record }: InternalRun): void {
+    if (!chat || this.disposed || this.isLeaving) return
+    const now = JSON.stringify([chat.waiting.map(({ id, isUnknown, shown }) => [id, isUnknown, shown]), chat.queue.some(({ isHeld }) => isHeld), chat.mayBeUnknown, chat.sessionId])
+    if (now === (this.keptWaiting.get(chat) ?? '[[],false,true]')) return
+    this.keptWaiting.set(chat, now)
+    if (this.persistSessionStateNow()) this.leaveOldNumber(chat)
+    else if (!this.closedRuns.has(record.id) && !this.pendingClose.has(record.id) && chat.queue.some(({ isHeld }) => isHeld)) {
+      new Notice(t('aiChat.unsent.notSaved', 'Not saved. Copy your text before leaving this pane.'))
+    }
+  }
+
+  /** A chat that its AI had nothing of goes on under another number. What it took along is saved with that, and is in no copy of the one before. */
+  private leaveOldNumber({ host, sessionId, waiting }: ChatConversation): void {
+    if (!sessionId || !waiting.length) return
+    const ids = new Set(waiting.map(({ id }) => id))
+    for (const copy of this.deps.sessionState?.readClosed?.() ?? []) {
+      if (!('owner' in copy) || copy.owner.host !== host || copy.owner.sessionId === sessionId || !copy.rows.some(({ id }) => ids.has(id))) continue
+      const rows = copy.rows.filter(({ id }) => !ids.has(id))
+      const revision = copy.revision + 1
+      this.deps.sessionState?.writeClosed?.(rows.length || copy.draft ? { ...copy, rows, revision } : goneOf(copy.owner, revision))
+    }
+  }
+
+  /** What waits in it and is in no copy. */
+  private waitingOf({ chat, record }: InternalRun): readonly Waiting[] | undefined {
+    if (!chat || this.disposed || this.isLeaving) return record.waiting
+    const waiting = this.closedRuns.has(record.id) ? [] : chat.waiting.filter(({ id }) => !this.wasCopied(chat, id))
+    const kept = waiting.length ? [...this.deps.sessionState?.readClosed?.() ?? [], ...this.deps.sessionState?.readBeforeFirst?.() ?? []] : []
+    const rows = waiting.filter(({ id }) => !kept.some(each => 'owner' in each && (!each.owner.sessionId || each.owner.sessionId === chat.sessionId) && each.rows.some(row => row.id === id))).map((draft): Waiting => ({
+      id: draft.id, attempt: draft.attempt, text: draft.text, evidence: draft.isUnknown ? 'unknown' : 'notDelivered', intent: 'stopped',
+      ...(draft.hadImages || draft.attachments.some(({ kind }) => kind === 'image') ? { hasImage: true } : {}), ...notesOf(draft), ...(draft.shown ? { shown: true } : {}) }))
+    return rows.length ? rows : undefined
+  }
+
+  /** The copy that leaving would write for this chat now, where its record alone could not lead back to its words. */
+  private drawCopy(run: InternalRun): KeptCopy[] {
+    const { chat, record } = run
+    const rows = this.waitingOf(run)
+    const isStopped = this.stopped.has(run) && record.status === 'stopped'
+    // Its AI may have nothing of a chat that it did not answer in, and a stopped run has no record.
+    if (!chat || this.disposed || this.isLeaving || this.closedRuns.has(record.id) ||
+        (isStopped && !rows && !this.pendingClose.has(record.id) && !chat.mayBeUnknown)) return []
+    const drawn: { copy?: Recovery | BeforeFirst } = this.drawn = {}
+    const isLast = this.isLastKeep
+    try {
+      if (!isStopped) this.keepWithCopy(run)
+      else if (record.sessionId) {
+        this.isLastKeep = true
+        this.prepareChatClose({ ...this.ownerAtClose(run), runId: record.id }, undefined, 'stopped', chat)
+      } else {
+        const { taskPath: was, taskId, ...rest } = this.ownerOf(run)
+        const taskPath = run.movedTo || was
+        drawn.copy = { owner: { ...rest, runId: window.crypto.randomUUID(), tabId: window.crypto.randomUUID(), taskPath, taskId }, unissued: true, revision: 1,
+          rows: (rows ?? []).map(row => ({ ...rowOfWritten({ text: row.text, attachments: row.notes ?? [], id: row.id }, taskPath), hasImage: !!row.hasImage })), ...this.elsewhere(record.cwd) }
+      }
+    } catch { /* It stays as it was. */ } finally {
+      this.drawn = undefined
+      this.isLastKeep = isLast
+    }
+    // No copy can be made of it yet. Its words are kept all the same.
+    const copy = drawn.copy ?? (isStopped && rows ? { owner: this.ownerAtClose(run), revision: 1, rows: rows.map(({ shown: _, ...row }) => row) } : undefined)
+    return copy ? [{ runId: record.id, copy }] : []
+  }
+
+  /** Obsidian ended before these were written. One that is there already is not written again. Returns whether it is there now. */
+  private placeCopy({ copy }: KeptCopy, isCutOff: boolean, isPlacedNow: boolean): boolean {
+    const store = this.deps.sessionState
+    const closed = store?.readClosed?.()
+    const first = store?.readBeforeFirst?.()
+    if (!closed || !first || copy.owner.bot) return false
+    const { runId } = copy.owner
+    const rows = copy.rows.filter(({ id }) => ![...closed, ...first].some(e => 'owner' in e && !('targetRun' in e && e.targetRun === runId) && e.rows.some(row => row.id === id)))
+    if (!rows.length && !copy.draft) return true
+    if ('unissued' in copy) return store?.saveBeforeFirst?.({ ...copy, rows: copy.rows.filter(row => rows.includes(row)) }) === 'saved'
+    const { sessionId, host } = copy.owner
+    if (!('place' in copy) || !copy.place || !sessionId) return false
+    const entry = closed.find(e => copyKey('owner' in e ? e.owner : e) === copyKey(copy.owner))
+    const isOlder = !!entry && entry.revision >= copy.revision
+    if (isOlder && !('owner' in entry)) return true
+    const app = this.deps.app as App
+    // Nobody could go on with that chat: what was being written in it goes along.
+    const box = isCutOff && copy.blank ? readDraft(app, threadKey(host, sessionId)) : undefined
+    const drafts = [entry && 'owner' in entry && isOlder ? entry.draft : undefined, copy.draft, box?.text]
+    // Another run of the same chat may have left one too. Nobody knows what became of these since: they are not said to be unsent.
+    const all = isOlder && 'owner' in entry ? { ...entry, revision: entry.revision + 1, rows: [...entry.rows, ...rows.map(row => ({ ...row, evidence: isPlacedNow ? row.evidence : 'unknown' as const }))] } : copy
+    if (store?.writeClosed?.({ ...all, draft: [...new Set(drafts)].filter(Boolean).join('\n') || undefined }) !== 'saved') return false
+    if (box?.text) writeDraft(app, { ...box, text: '' }, box)
+    return true
+  }
+
+  private placeCopies(snapshots: AiRunSessionSnapshot[]): boolean {
+    const kept = this.deps.sessionState?.copies ?? []
+    const placed = new Set<string>()
+    this.unplaced = kept.filter(each => {
+      const cutOff = snapshots.find(({ record }) => record.id === each.runId)?.record
+      if (!this.placeCopy(each, !!cutOff, placed.has(copyKey(each.copy.owner)))) return !cutOff
+      placed.add(copyKey(each.copy.owner))
+      if (cutOff) {
+        cutOff.waiting = undefined
+        // As when it is closed: the copy has what its AI may not have.
+        cutOff.events = messagesOf(cutOff.events).flatMap(list => (list[0]?.kind === 'user-text' && !(list[0] as LocalUser).receipt ? list.filter(({ kind }) => kind === 'init') : list))
+      }
+      return false
+    })
+    return kept.length > 0
+  }
+
   /** Obsidian is closed: the row of a copy stands for its chat then, so all that waits there has to be in it. */
   private keepWithCopy(run: InternalRun): void {
     const { record, chat } = run
     // The record of the run would show it as said, with no way to send it again.
-    const isUncertain = !!chat?.queue.some(({ deliveryWarning }) => deliveryWarning)
+    const isUncertain = !!(this.drawn ? chat?.waiting.some(({ isUnknown }) => isUnknown) : chat?.queue.some(({ deliveryWarning }) => deliveryWarning))
     if (!chat || run.exited || (run.resumedChat && !chat.isUnknown && !isUncertain) || this.closedRuns.has(record.id)) return
+    if (this.keepUnstarted(run)) return
     const isWaiting = identified(chat)?.some(({ handed, evidence }) => !handed || evidence !== 'received')
     // Nobody could go on with the chat of a number that its AI has nothing of.
     // The task asks its own request again by itself.
@@ -2987,8 +3230,21 @@ export class AiTaskManager {
       identified(chat)?.some(({ evidence, message }) => evidence !== 'received' && !chat.isTaskPrompt(message)) === true
     if (!this.leftOf(record.id) && !(isWaiting && (isRefused || isUncertain || this.copyOf(this.ownerOf(run))))) return
     const app = this.deps.app as App
-    const box = isRefused && chat.sessionId ? readDraft(app, threadKey(record.host, chat.sessionId)) : undefined
+    const box = isRefused && chat.sessionId && !this.drawn ? readDraft(app, threadKey(record.host, chat.sessionId)) : undefined
     if (this.prepareChatClose({ ...this.ownerAtClose(run), runId: record.id }, box?.text) === 'saved' && box?.text) writeDraft(app, { ...box, text: '' }, box)
+  }
+
+  /** Without a number nothing goes on with the chat, and its AI got none of it: the copy starts one. A task asks again by itself. */
+  private keepUnstarted({ record, chat }: InternalRun): boolean {
+    if (!chat?.queue.length || record.sessionId || record.taskPath || record.origin?.bot || this.leftOf(record.id) || chat.deliveries.some(({ handed }) => handed)) return false
+    const owner: Owner = { runId: window.crypto.randomUUID(), tabId: window.crypto.randomUUID(), host: record.host, surface: 'right', project: record.origin?.project }
+    const rows = chat.queue.map(draft => rowOfWritten({ ...draft, id: bound(chat, draft)?.id ?? window.crypto.randomUUID() }))
+    const copy: BeforeFirst = { owner, unissued: true, revision: 1, rows, ...this.elsewhere(record.cwd) }
+    if (this.drawn) { this.drawn.copy = copy; return true }
+    if (this.deps.sessionState?.saveBeforeFirst?.(copy) !== 'saved') return false
+    this.closedRuns.add(record.id)
+    chat.takeUndelivered()
+    return true
   }
 
   /** The first message of a copy arrived: the chat keeps what is left of that copy as its own. */
@@ -2996,8 +3252,12 @@ export class AiTaskManager {
     const { record } = run
     const left = this.leftOf(record.id)
     const store = this.deps.sessionState
-    // A chat that was closed took it along.
-    if (!left || this.closedRuns.has(record.id) || this.pendingClose.has(record.id)) return this.letGoOfFirst(record)
+    if (!left && !store?.readBeforeFirst?.()) return false
+    // A chat that was closed took it along. That copy is let go of with the rest, and never from here: this is one of them.
+    if (!left || this.closedRuns.has(record.id) || this.pendingClose.has(record.id)) {
+      this.holdingInitial.delete(record)
+      return
+    }
     const owner = { ...this.ownerOf(run), taskPath: left.owner.taskPath, taskId: left.owner.taskId }
     const rows = left.rows.filter(({ id }) => id !== received).map(withNumber)
     if ((rows.length || left.draft) && !this.isMoved(left)) {
@@ -3247,7 +3507,21 @@ export class AiTaskManager {
         { rows: recovery.rows.map(r => r.id === id ? reservation : r) }) }
       if (this.deps.sessionState?.writeClosed?.(reserved) !== 'saved') { cancel(); return }
       expected = reserved
-      if (!owns() || (viaHistory && (!await this.checkRecoveryTarget(expected) || !owns()))) { cancel(); return }
+      // Nothing was handed over yet: the message is as it was before it was pressed.
+      const giveBack = () => {
+        cancel()
+        this.cleanReceipt(key, () => {
+          const entries = this.deps.sessionState?.readClosed?.()
+          if (!entries) return false
+          const now = entries.find((e): e is Recovery => 'owner' in e && copyKey(e.owner) === key)
+          if (!now?.rows.some(r => JSON.stringify(r) === JSON.stringify(reservation))) return
+          const back: Recovery = { ...now, revision: now.revision + 1, ...(edit ?
+            { draft: recovery.draft, draftHadAttachments: recovery.draftHadAttachments, rows: now.rows.filter(r => r.id !== id) } :
+            { rows: now.rows.map(r => r.id === id ? stored : r) }) }
+          if (this.deps.sessionState?.writeClosed?.(back) !== 'saved') return false
+        })
+      }
+      if (!owns() || (viaHistory && (!await this.checkRecoveryTarget(expected) || !owns()))) { giveBack(); return }
       const off = target.onChange(() => {
         if (this.disposed || target.phase.kind === 'ended') { off(); return }
         const next = identified(target)?.find(r => r.id === id && r.attempt === attempt + 1)
@@ -3268,7 +3542,9 @@ export class AiTaskManager {
         })
       })
       await (choice.confirmDuplicate ?? choice.send)?.()
-      if (!identified(target)?.some(r => r.id === id && r.attempt === attempt + 1)) off()
+      if (identified(target)?.some(r => r.id === id && r.attempt === attempt + 1)) return
+      off()
+      giveBack()
     }
     return choice.confirmDuplicate ? { cancel, warning: choice.warning, confirmDuplicate: once } : { cancel, send: once }
   }
@@ -3283,8 +3559,10 @@ export class AiTaskManager {
         host: internal.record.host,
         cwd: internal.cwd ?? '',
         sessionId: internal.record.sessionId,
+        onWaiting: () => this.keepWaiting(internal),
       })
-      internal.chat.showEvents(internal.record.events, internal.record.undelivered, internal.record.requestHeld)
+      internal.chat.showEvents(internal.record.events, internal.record.undelivered, internal.record.requestHeld, internal.record.waiting)
+      internal.chat.onChange(() => this.keepWaiting(internal))
     }
     return internal.chat
   }
@@ -4035,7 +4313,11 @@ export class AiTaskManager {
     if (!internal || internal.exited || !internal.handle) return
     if (!ACTIVE_STATUSES.has(internal.record.status)) return
     this.capture(internal)
-    if (internal.resumedChat) this.stoppedPast.add(internal)
+    const isUnsaved = this.pendingClose.has(runId)
+    if (isUnsaved) new Notice(t('aiChat.unsent.notSaved', 'Not saved. Copy your text before leaving this pane.'))
+    // These are kept once more when the pane or Obsidian closes.
+    if (internal.resumedChat || isUnsaved) this.stoppedPast.add(internal)
+    if (internal.chat) this.stopped.add(internal)
     internal.chat?.stopRequest()
     internal.record.status = 'stopping'
     this.notifyChange(internal.record)
@@ -4691,6 +4973,7 @@ export class AiTaskManager {
       }
     } catch { /* Unreadable: rather twice than not at all. */ }
     record.undelivered = chat.keepQueued()
+    record.waiting = undefined
   }
 
   /** Stop every active run. Idempotent; see disposeAndWait for app quit. */
@@ -5612,17 +5895,24 @@ export class AiTaskManager {
   private restoreSessionState(): void {
     const state = this.deps.sessionState
     let snapshots: AiRunSessionSnapshot[] = []
+    let isPlaced = false
     try {
       snapshots = state?.load() ?? []
+      const isMoved = this.finishRenames()
+      isPlaced = this.placeCopies(snapshots) || isMoved
+      this.moveSentCopies()
       this.restoreClosedPlaces(snapshots)
     } catch (error) {
       this.deps.log?.('warn', '[AiTaskManager] Failed to restore run state', error)
     }
     // Before the loop below says that what was cut off was interrupted, now.
     this.ledger?.begin(snapshots.map(({ record }) => ledgerStateOf(record)))
-    if (snapshots.length === 0) return
+    if (snapshots.length === 0) {
+      if (isPlaced) this.persistSessionStateNow()
+      return
+    }
 
-    let normalizedActiveState = false
+    let normalizedActiveState = isPlaced
     for (const snapshot of snapshots) {
       const record: AiRunRecord = {
         ...snapshot.record,
@@ -5637,6 +5927,13 @@ export class AiTaskManager {
           }
           return restored
         }),
+      }
+      // The images are gone: such a message goes back to the box, where they can be attached again.
+      const pictured = record.waiting?.filter(({ hasImage }) => hasImage) ?? []
+      if (pictured.length) {
+        record.undelivered = joinDrafts([record.undelivered, ...pictured.map(({ text, notes = [] }) => ({ text, attachments: notes, hadImages: true }))])
+        record.events.push(...pictured.flatMap(({ shown, text }) => (shown ? [] : [{ kind: 'user-text' as const, text }])))
+        record.waiting = record.waiting?.filter(({ hasImage }) => !hasImage)
       }
       const wasActive = wasActiveBeforeRestore(record.status)
       const dispatcher = this.deps.terminal?.dispatcher
@@ -5919,6 +6216,7 @@ export class AiTaskManager {
 
   private createSessionSnapshots(): AiRunSessionSnapshot[] {
     const snapshots: AiRunSessionSnapshot[] = []
+    if (this.deps.sessionState) this.deps.sessionState.copies = [...this.unplaced, ...[...new Set([...this.runs.values(), ...this.stopped])].flatMap(run => this.drawCopy(run))]
     for (const internal of this.runs.values()) {
       // Stopped records auto-close once their log persist finishes and should
       // not reappear if the app reloads inside that short window. One kept
@@ -5933,6 +6231,7 @@ export class AiTaskManager {
         typeof internal.record.terminalSessionId === 'string'
       const record: AiRunRecord = {
         ...internal.record,
+        waiting: this.waitingOf(internal),
         events: internal.record.mode !== 'chat' ? internal.record.events.map((event) => ({ ...event }))
           : messagesOf(internal.record.events).flatMap((list) => {
             const [first] = list
@@ -5980,11 +6279,12 @@ export class AiTaskManager {
     }
   }
 
-  private persistSessionStateNow(): void {
+  private persistSessionStateNow(): boolean {
     try {
-      this.deps.sessionState?.saveNow(this.createSessionSnapshots())
+      return this.deps.sessionState?.saveNow(this.createSessionSnapshots()) !== false
     } catch (error) {
       this.deps.log?.('warn', '[AiTaskManager] Failed to save run state', error)
+      return false
     }
   }
 
