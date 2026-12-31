@@ -164,7 +164,16 @@ function exerciseEvent(c: Scenario, seed: Seed, check: Check) {
     check('no empty record', 0, store.list()?.length)
     const next = store.reserve(subjectId, words('next'), c.current || c.saved ? id : undefined)
     check('first input', 'editable', next.status)
-    if ('view' in next) checkWords(check, 'first input reread', store.open(next.view.target.chatId), 'none', 'next')
+    if ('view' in next) {
+      const fresh = next.view.target.chatId
+      const reread = store.open(fresh)
+      checkWords(check, 'first input reread', reread, 'none', 'next')
+      const observer = disk.screen()
+      const copy = observer.open(fresh)
+      check('first input ownership', 'elsewhere', copy.status)
+      blocked(observer, read(copy), rowId, check)
+      check('removed row stays absent', 'stale', store.prepare(read(reread), rowId).status)
+    }
   } else if ('view' in after) {
     const original = after.view
     const edited = store.edit(original, words('edited'))
@@ -172,6 +181,10 @@ function exerciseEvent(c: Scenario, seed: Seed, check: Check) {
     checkWords(check, 'edit reread', store.open(id), row, 'edited')
     check('stale revision', 'stale', store.edit(original, words('obsolete')).status)
     const saved = read(store.open(id))
+    const observer = disk.screen()
+    const copy = observer.open(id)
+    check('ownership after event', 'elsewhere', copy.status)
+    blocked(observer, read(copy), rowId, check)
     const received = c.event === 'receipt' && (c.row === 'sent' || c.row === 'uncertain') && row === 'none'
     check('edit retains evidence', [id, subjectId, received ? 's1' : c.saved, received ? 'h1' : 'h0'],
       [saved.target.chatId, saved.target.subjectId, saved.target.sessionId, saved.target.history])
@@ -184,6 +197,22 @@ function exerciseEvent(c: Scenario, seed: Seed, check: Check) {
       check('event destination', [id, subjectId, rowId, 'row', c.current, c.history],
         [attempt.target.chatId, attempt.target.subjectId, attempt.row.id, attempt.row.text,
           attempt.target.sessionId, attempt.target.history])
+    } else if (row !== 'none') {
+      let manual: ConversationResult = attempt
+      if (manual.status === 'confirmHistory') {
+        check('confirmation after event', rowId, manual.rowId)
+        manual = manual.confirm()
+      }
+      if (row !== 'waiting' && !(c.saved && !c.current)) check('retry after event', 'warnDuplicate', manual.status)
+      if (manual.status === 'warnDuplicate') manual = manual.confirm()
+      const delivery = manual.status === 'prepared' ? manual.take() : manual
+      check('explicit delivery after event', c.saved && !c.current ? 'sessionMissing' : 'send', delivery.status)
+      if (manual.status === 'prepared') check('explicit event ticket reused', 'stale', manual.take().status)
+      if (delivery.status === 'send') {
+        check('explicit event destination', [id, subjectId, rowId, c.current, c.history, row === 'waiting' ? 1 : 2],
+          [delivery.target.chatId, delivery.target.subjectId, delivery.row.id,
+            delivery.target.sessionId, delivery.target.history, delivery.row.attempt])
+      }
     }
   }
 }
@@ -209,26 +238,24 @@ function send(c: Scenario, seed: Seed, manual: boolean, check: Check) {
   const text = c.row === 'none' ? 'draft' : 'row'
   let result: ConversationResult = opened
   let reviewed = false
-  if (manual && !same) {
-    result = store.reviewHistory(view, (from, to) => from === 'h0' && to === 'h1')
-    if (result.status === 'confirmHistory') {
-      const shown = result.target
-      check('current progress shown', target, {
-        chatId: shown.chatId, subjectId: shown.subjectId, sessionId: shown.sessionId, history: shown.history,
-      })
-      reviewed = true
-      const accepted = result.confirm()
-      check('history consent reused', 'stale', result.confirm().status)
-      result = accepted
-      if ('view' in accepted) view = accepted.view
-    }
-  }
   if (manual && c.row === 'none') {
     result = store.enqueue(view)
     if ('view' in result) view = result.view
   }
   const chosen = view.rows[0]?.id ?? seed.rowId
   if (c.row !== 'none' || !manual || view.rows.length) result = store.prepare(view, chosen)
+  if (manual && result.status === 'confirmHistory') {
+    const shown = result.target
+    check('selected for confirmation', chosen, result.rowId)
+    check('current progress shown', target, {
+      chatId: shown.chatId, subjectId: shown.subjectId, sessionId: shown.sessionId, history: shown.history,
+    })
+    reviewed = true
+    const accepted = result.confirm()
+    check('history consent reused', 'stale', result.confirm().status)
+    result = accepted
+  }
+  if (manual && !allowed) check('missing session', 'sessionMissing', result.status)
   if (manual && allowed && !same) check('progress consent', true, reviewed)
   if (manual && uncertain && allowed) check('duplicate warning', 'warnDuplicate', result.status)
   if (manual && result.status === 'warnDuplicate') {
@@ -250,8 +277,9 @@ function send(c: Scenario, seed: Seed, manual: boolean, check: Check) {
   if (allowed) check(mode + ' dispatch', 'send', result.status)
   else check(mode + ' must wait', false, result.status === 'send')
   if (!manual && !same && c.row !== 'none') {
-    check('reason for holding', true, opened.status === 'targetChanged' ||
-      result.status === 'targetChanged' || result.status === 'warnDuplicate')
+    const reason = c.saved && !c.current ? 'sessionMissing' : c.saved !== c.current ? 'sessionChanged' :
+      c.history ? 'historyChanged' : 'historyUnknown'
+    check('reason for holding', reason, result.status === 'confirmHistory' ? result.reason : result.status)
   }
   if (result.status === 'send') {
     const { chatId, subjectId, sessionId, history } = result.target
@@ -268,12 +296,29 @@ function sibling(c: Scenario, seed: Seed, check: Check) {
   disk.live.sessionId = c.current
   disk.live.history = c.history
   const changed = read(store.open(seed.id))
-  // Try the existing confirmation route for the first row, then probe the other row without consent.
-  const review = store.reviewHistory(changed, (from, to) => from === 'h0' && to === 'h1')
-  if (review.status === 'confirmHistory') review.confirm()
+  const review = store.prepare(changed, seed.rowId)
+  if (review.status === 'confirmHistory') {
+    const ticket = review.confirm()
+    check('selected row prepared', 'prepared', ticket.status)
+    if (ticket.status === 'prepared') {
+      check('selected row sent', 'send', ticket.take().status)
+      check('sibling before receipt', 'awaitingReceipt', store.prepare(ticket.view, second.id).status)
+      const sessionId = c.current ?? 'issued'
+      Object.assign(disk.live, { sessionId, history: 'h2' })
+      const accepted = store.received(ticket.view, {
+        chatId: seed.id, rowId: seed.rowId, attempt: 1, sessionId, previousHistory: c.history, history: 'h2',
+      })
+      if (c.history) check('selected receipt', 'editable', accepted.status)
+      else {
+        check('unproven receipt', 'stale', accepted.status)
+        remove(store, read(store.open(seed.id)), seed.rowId, check)
+      }
+    }
+  } else check('unavailable destination', 'sessionMissing', review.status)
   const auto = store.prepare(read(store.open(seed.id)), second.id)
   const actual = auto.status === 'prepared' ? auto.take().status : auto.status
   check('unselected row after confirmation', 'held', actual === 'send' ? actual : 'held')
+  check('sibling remains usable', c.saved && !c.current ? 'sessionMissing' : 'confirmHistory', actual)
 }
 
 function wrongDestination(c: Scenario, seed: Seed, field: 'chatId' | 'subjectId' | 'role' | 'host', check: Check) {
