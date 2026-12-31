@@ -15,7 +15,7 @@ type Copy = { instanceId: string; originalPath: string; originalTaskId: string }
 
 test.use({ language: "ja", isolatedHome: true })
 
-test("a copy duplicated after rename and its new copy both open the renamed note after restart", async ({ obsidian }, info) => {
+test("a copy and its copy both open the renamed note after restart when another note takes the old name", async ({ obsidian }, info) => {
   test.setTimeout(120_000)
   const { page, vaultDir } = obsidian
   const day = await todayKey(page)
@@ -62,6 +62,18 @@ test("a copy duplicated after rename and its new copy both open the renamed note
   expect(first).toMatchObject({ originalPath: oldPath, originalTaskId: taskId })
   expect(first.instanceId).not.toBe(original)
   await expect(row(first.instanceId)).toHaveAttribute("data-task-path", oldPath)
+  await shot("first-copy")
+
+  await duplicate(first.instanceId, "duplicate-copy")
+  await expect(rows(oldPath).locator(".task-name")).toHaveText([oldName, oldName, oldName])
+  await expect.poll(savedCopies).toHaveLength(2)
+  const beforeRename = await savedCopies()
+  const ids = beforeRename.map((copy) => copy.instanceId)
+  expect(ids).toContain(first.instanceId)
+  expect(new Set([original, ...ids]).size).toBe(3)
+  for (const id of ids) await expect(row(id)).toHaveAttribute("data-task-path", oldPath)
+  const copiesAt = (originalPath: string) => ids.map((instanceId) => ({ instanceId, originalPath, originalTaskId: taskId }))
+  expect(beforeRename).toEqual(copiesAt(oldPath))
   await shot("before-rename")
 
   await page.evaluate(async ({ from, to, content }) => {
@@ -72,31 +84,18 @@ test("a copy duplicated after rename and its new copy both open the renamed note
     await app.fileManager.renameFile(app.vault.getFileByPath(from), to)
     await app.vault.create(from, content)
   }, { from: oldPath, to: newPath, content: replacement })
-  await expect(row(first.instanceId)).toHaveAttribute("data-task-path", newPath)
-  await expect(rows(newPath).locator(".task-name")).toHaveText([newName, newName])
-  await expect(rows(oldPath)).toHaveCount(1)
-  expect(oldFile()).toBe(replacement)
-  await shot("after-rename")
-
-  await duplicate(first.instanceId, "duplicate-copy")
-  await expect(rows(newPath)).toHaveCount(3)
-  await expect.poll(savedCopies).toHaveLength(2)
-  const ids = (await savedCopies()).map((copy) => copy.instanceId)
-  expect(ids).toContain(first.instanceId)
-  expect(new Set([original, ...ids]).size).toBe(3)
-  const expected = ids.map((instanceId) => ({ instanceId, originalPath: newPath, originalTaskId: taskId }))
 
   async function checkCopies() {
     await expect(rows(newPath).locator(".task-name")).toHaveText([newName, newName, newName])
     await expect(rows(oldPath).locator(".task-name")).toHaveText([oldName])
     for (const id of ids) await expect(row(id)).toHaveAttribute("data-task-path", newPath)
-    await expect.poll(savedCopies).toEqual(expected)
+    await expect.poll(savedCopies).toEqual(copiesAt(newPath))
     expect(oldFile()).toBe(replacement)
     return { copies: await savedCopies(), oldNote: oldFile() }
   }
 
   const beforeRestart = await checkCopies()
-  await shot("both-copies")
+  await shot("after-rename")
   await obsidian.reopen()
   await obsidian.page.setViewportSize(size)
   await openTaskChute(obsidian.page)
@@ -118,7 +117,7 @@ test("a copy duplicated after rename and its new copy both open the renamed note
   }
   expect(oldFile()).toBe(replacement)
   fs.writeFileSync(info.outputPath("observations.json"), JSON.stringify({
-    day, original, first, replacement, beforeRestart, afterRestart, opened, finalOldNote: oldFile(),
+    day, original, first, beforeRename, replacement, beforeRestart, afterRestart, opened, finalOldNote: oldFile(),
   }, null, 2))
 })
 
