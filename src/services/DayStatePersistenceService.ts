@@ -423,13 +423,26 @@ export class DayStatePersistenceService {
     const existing = this.plugin.app.vault.getAbstractFileByPath(path);
     const recovery = this.recovery.get(path);
     if (!existing || !(existing instanceof TFile)) {
-      if (recovery) delete recovery.partial;
+      if (recovery) {
+        delete recovery.partial;
+        delete recovery.attempted;
+      }
       return { kind: 'missing' };
     }
     let raw: string | undefined;
     try {
       raw = await this.plugin.app.vault.read(existing);
       if (recovery?.partial && raw !== recovery.partial) delete recovery.partial;
+      if (recovery?.attempted && raw !== recovery.attempted) {
+        // After a missed readback a shared prefix alone is not evidence. Require all
+        // the attempted days, including the change, before the trailing metadata.
+        const endOfDays = raw.indexOf('\n  "metadata":');
+        if (endOfDays > 0 && recovery.attempted.startsWith(raw)
+          && !JSON.stringify(recovery.month, null, 2).startsWith(raw.slice(0, endOfDays))) {
+          recovery.partial = raw;
+        }
+        delete recovery.attempted;
+      }
       if (!raw.trim()) {
         return { kind: 'empty' };
       }
@@ -484,12 +497,16 @@ export class DayStatePersistenceService {
     }
     const path = this.getStatePath(monthKey);
     const previous = this.recovery.get(path);
-    if (previous && read.kind !== 'parsed') {
-      if (read.kind === 'unreadable' && !previous.partial && !this.unreadableMonths.has(monthKey)) {
+    if (previous) {
+      if (read.kind === 'parsed' || (read.kind === 'unreadable' && read.raw && read.raw === previous.partial)) {
+        this.unreadableMonths.delete(monthKey);
+      } else if (read.kind === 'unreadable' && !this.unreadableMonths.has(monthKey)) {
         this.unreadableMonths.set(monthKey, null);
       }
-      this.monthFolders.set(previous.month, currentFolder);
-      return previous.month;
+      if (read.kind !== 'parsed') {
+        this.monthFolders.set(previous.month, currentFolder);
+        return previous.month;
+      }
     }
     if (read.kind === 'unreadable' || read.kind === 'empty') {
       if (read.kind === 'unreadable') {
@@ -592,12 +609,14 @@ export class DayStatePersistenceService {
       await this.backUpMonth(monthKey, folder, file);
     }
 
+    let attemptedWrite = !partial;
     this.recordLocalWrite(path, payload);
     try {
       if (file instanceof TFile && partial) {
         // A sync can replace even a matching prefix between the last load and this write.
         const replace = (raw: string) => {
           if (recovery.partial !== partial || raw !== partial) throw new DayStateUnreadableError(monthKey);
+          attemptedWrite = true;
           return payload;
         };
         const vault = this.plugin.app.vault;
@@ -636,10 +655,12 @@ export class DayStatePersistenceService {
         }
         if (here) this.cache.delete(monthKey);
         if (previous) {
+          // A failed lock or read before replace ran cannot have produced a new fragment.
+          const observed = read.kind === 'unreadable' ? read.raw : undefined;
           this.recovery.set(path, {
             month: previous,
-            partial: read.kind === 'unreadable' && read.raw && payload.startsWith(read.raw) ? read.raw : undefined,
-            attempted: read.kind === 'unreadable' && read.raw === undefined ? payload : undefined,
+            partial: attemptedWrite && observed && payload.startsWith(observed) ? observed : recovery?.partial,
+            attempted: attemptedWrite && read.kind === 'unreadable' && observed === undefined ? payload : undefined,
           });
           if (read.kind === 'unreadable' && read.error instanceof SyntaxError) {
             await this.backUpMonth(monthKey, folder, JSON.stringify(previous, null, 2));
@@ -749,6 +770,7 @@ export class DayStatePersistenceService {
   /** The log folder each month was read from; null when its file there could not be read. */
   private readonly monthFolders = new WeakMap<MonthlyDayStateFile, string | null | undefined>();
   private readonly heldDays = new WeakSet<DayState>();
+  private readonly readsDuringWrite = new WeakMap<DayState, { dateKey: string; original: DayState }>();
 
   isFolderHeld(): boolean {
     return Boolean(this.plugin.pathManager.peekGroupFolderPath && this.plugin.pathManager.peekGroupFolderPath('log') === null);
@@ -765,7 +787,9 @@ export class DayStatePersistenceService {
     const monthKey = this.getMonthKey(date);
     const dateKey = this.getDateKey(date);
     const month = await this.loadMonth(monthKey);
-    const day = cloneDayState(month.days[dateKey] ?? createEmptyDayState());
+    const original = month.days[dateKey] ?? createEmptyDayState();
+    const day = cloneDayState(original);
+    if (this.monthWrites.has(monthKey)) this.readsDuringWrite.set(day, { dateKey, original });
     if (held) this.heldDays.add(day);
     return day;
   }
@@ -775,7 +799,9 @@ export class DayStatePersistenceService {
       return;
     }
     const comments = state.comments;
-    await this.changeDay(date, (current, before) => {
+    const read = this.readsDuringWrite.get(state);
+    await this.changeDay(date, (current, queued) => {
+      const before = read?.dateKey === this.getDateKey(date) ? read.original : queued;
       const next = { ...state };
       // A task added while a check is being saved must not revert that check.
       if (before) {
@@ -784,10 +810,18 @@ export class DayStatePersistenceService {
             Object.assign(next, { [key]: current[key] });
           }
         }
+        const prior = before.duplicatedInstances;
+        const requested = state.duplicatedInstances;
+        if (requested.length > prior.length && JSON.stringify(requested.slice(0, prior.length)) === JSON.stringify(prior)) {
+          const existing = new Set(current.duplicatedInstances.map(item => item.instanceId));
+          const additions = requested.slice(prior.length).filter(item => !existing.has(item.instanceId));
+          next.duplicatedInstances = [...current.duplicatedInstances, ...additions];
+        }
       }
       next.comments = current.comments?.length ? mergeDayComments(current.comments, comments).merged : comments;
       return next;
     }, false);
+    this.readsDuringWrite.delete(state);
   }
 
   updateDay(
@@ -959,6 +993,9 @@ export class DayStatePersistenceService {
       if (renamePathsInMonthlyState(cached, normalizedOld, normalizedNew, ...when)) {
         this.cache.set(monthKey, cached);
       }
+    }
+    for (const [path, recovery] of this.recovery) {
+      if (this.extractMonthKeyFromPath(path)) renamePathsInMonthlyState(recovery.month, normalizedOld, normalizedNew, ...when);
     }
   }
 
