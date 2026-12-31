@@ -4,7 +4,7 @@ import { expect, test } from "../../fixtures"
 import { reply } from "../../helpers/fakeAgent"
 import { box, button, click, delivered, kept, middle, observe, restart, right, row, say, start, stopRun } from "../../helpers/tc281"
 
-test.use({ isolatedHome: true })
+test.use({ isolatedHome: true, actionTimeout: 12_000 })
 test.setTimeout(120_000)
 const forms = { short: "Check this", long: "Please review this point. ".repeat(10).trim(), word: "LongWord".repeat(30) }
 const later = "Leave this waiting"
@@ -46,6 +46,7 @@ for (const pane of ["center", "default", "minimum"]) for (const [form, text] of 
       return { panel: rect(parent), row: rect(el), parts: Array.from(el.children, rect), box: rect(parent.querySelector("textarea.ai-chat__input")!) }
     })
     const send = button(row(chat, chosen), "Send now")
+    await expect(send).toBeVisible()
     const position = await send.boundingBox()
     fs.appendFileSync(path.join(process.env.TC281_EVIDENCE!, "sizes.jsonl"), JSON.stringify({ op, ...metrics, position }) + "\n")
     const { panel, parts, box: input } = metrics
