@@ -241,6 +241,8 @@ export interface AiRunRecord {
    * this identifies the live PTY wrapper rather than an AI provider thread.
    */
   terminalSessionId?: string
+  /** Bot whose + opened this shell, also visible in the sidebar. */
+  terminalBotId?: string
   /**
    * Vault path of the persisted run log note. A conversation's notes are in
    * `turns.lastNote`: a release before LEV-562 would add follow-ups to the

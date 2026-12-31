@@ -54,6 +54,16 @@ export class BotChats implements ChatBots {
     return this.plugin.aiTaskManager !== undefined && hasBots(this.plugin)
   }
 
+  hasTerminalTabs(botId: string): boolean {
+    if (!this.store.loaded) return true
+    const bot = this.store.bot(botId)
+    return !!bot && !bot.archived
+  }
+
+  onBotsChanged(update: () => void): () => void {
+    return this.store.onChange(update)
+  }
+
   name(room: string): string | undefined {
     return this.inRoom(room)?.name
   }

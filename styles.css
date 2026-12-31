@@ -13755,6 +13755,7 @@ button.ai-product:hover {
 }
 
 .ai-chat__queue {
+  container: chat-queue / inline-size;
   display: flex;
   flex-direction: column;
   gap: var(--size-2-2);
@@ -13796,6 +13797,16 @@ button.ai-product:hover {
   flex: none;
 }
 
+.ai-chat__queue.has-warning {
+  max-height: 40vh;
+  overflow-y: auto;
+}
+
+.ai-chat__queue.has-warning > * {
+  flex: none;
+}
+
+.ai-chat__queue > .ai-chat__queued.has-warning,
 .ai-chat__bottom > .ai-chat__queued {
   flex-wrap: wrap;
   height: auto;
@@ -13803,6 +13814,7 @@ button.ai-product:hover {
   padding-block: var(--size-2-2);
 }
 
+.ai-chat__queue > .ai-chat__queued.has-warning > .ai-chat__queued-text,
 .ai-chat__bottom > .ai-chat__queued > .ai-chat__queued-text {
   flex-basis: 100%;
   max-height: 30vh;
@@ -13810,6 +13822,28 @@ button.ai-product:hover {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   user-select: text;
+}
+
+/* At the minimum sidebar width even the actions alone can exceed one line. */
+@container chat-queue (max-width: 245px) {
+  .ai-chat__queued {
+    flex-wrap: wrap;
+    height: auto;
+    padding-block: var(--size-2-2);
+    overflow-wrap: anywhere;
+  }
+
+  .ai-chat__queued-label {
+    max-width: 100%;
+  }
+
+  .ai-chat__queued-text {
+    flex-basis: 100%;
+  }
+
+  .ai-chat__queue > .ai-chat__queued.has-warning > .ai-chat__queued-text {
+    max-height: 13vh;
+  }
 }
 
 .ai-chat__queued > button.ai-chat__queued-send {
@@ -14263,6 +14297,47 @@ body:not(.is-mobile) .ai-chat__composer {
 
 .bot-view__heading:first-child {
   margin-top: 0;
+}
+
+.bot-view__row > button.bot-view__fold {
+  order: -1;
+  flex: none;
+  width: 22px;
+  height: 24px;
+  padding: 2px;
+}
+
+.bot-view__row.has-chats > .bot-view__open {
+  padding-inline-start: 0;
+}
+
+.bot-view__chats > button {
+  display: flex;
+  gap: var(--size-4-1);
+  justify-content: space-between;
+  width: 100%;
+  height: 26px;
+  padding-block: 0;
+  padding-inline: 32px 8px;
+  background: none;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.bot-view__chats > button:hover {
+  background: var(--background-modifier-hover);
+}
+
+.bot-view__chats > button[aria-current] {
+  background: var(--background-modifier-active-hover);
+  color: var(--text-normal);
+}
+
+.bot-view__time {
+  flex: none;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
 }
 
 .bot-view__row {

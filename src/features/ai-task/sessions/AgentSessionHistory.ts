@@ -224,6 +224,10 @@ export class AgentSessionHistory {
     return { items, nextCursor: null }
   }
 
+  isArchived(host: AiTaskHost, id: string): boolean {
+    return this.archive.has(sessionArchiveKey(host, id))
+  }
+
   archiveSession(host: AiTaskHost, id: string): void {
     this.archive.archive(sessionArchiveKey(host, id))
   }
@@ -277,6 +281,16 @@ export class AgentSessionHistory {
     const stat = await this.fs.stat(path)
     const summary = stat && (await this.summarize({ host, id, path, size: stat.size, mtimeMs: stat.mtimeMs }))
     return summary ? { ...summary, archived: this.archive.has(sessionArchiveKey(host, id)), updatedAt: stat.mtimeMs } : undefined
+  }
+
+  /** Cursor keeps chats started over ACP outside its ordinary list. Only look up this Bot's ids. */
+  async cursorChats(folder: string, ids: string[]): Promise<AgentSessionListItem[]> {
+    const only = new Set(ids.map(id => sessionArchiveKey('cursor', id)))
+    const { items } = await this.page({ folder, only, limit: Infinity })
+    const listed = new Map(items.map(item => [item.id, item]))
+    const chats = await mapLimited(ids, MESSAGE_TIME_READS, async id =>
+      listed.get(id) ?? await this.unlisted('cursor', id))
+    return chats.filter((item): item is AgentSessionListItem => !!item && !item.archived && item.cwd === folder)
   }
 
   /** A listed session's whole conversation, as search reads it; null when it cannot be read. */

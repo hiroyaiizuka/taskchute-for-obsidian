@@ -3,6 +3,8 @@ import type { ReplyBlock } from '@/features/ai-task/chat/replyBlocks'
 
 /** The Bots, as far as a chat with one of them shows. A Bot is named by its folder. */
 export interface ChatBots {
+  hasTerminalTabs?(botId: string): boolean
+  onBotsChanged?(update: () => void): () => void
   /** The AI it talks with; undefined for the default one. */
   host(room: string): AiTaskHost | undefined
   /** Undefined when it is gone. */

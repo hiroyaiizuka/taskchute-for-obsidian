@@ -389,6 +389,9 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
   if (turns) record.turns = turns
   record.undelivered = normalizeUndelivered(source.undelivered)
   record.waiting = normalizeWaiting(source.waiting)
+  const bot = (source.origin as { bot?: unknown } | undefined)?.bot
+  if (mode === 'chat' && record.waiting?.some(r => r.hasImage && r.evidence === 'unknown') &&
+      present(bot) && bot.length <= 8192) record.origin = { bot }
   assignString('taskId')
   assignString('cwd')
   assignString('recipePath')
@@ -417,6 +420,15 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
     /^[A-Za-z0-9._:-]{1,256}$/u.test(terminalSessionId)
   ) {
     record.terminalSessionId = terminalSessionId
+    const bot = source.terminalBotId
+    // Never clip or trim an identifier into a match with another Bot.
+    if (
+      host === 'shell' && mode === 'terminal' && ACTIVE_STATUSES.has(status) &&
+      source.terminalSessionId === id &&
+      typeof bot === 'string' && bot.length > 0 && bot.length <= 256 && bot.trim() === bot
+    ) {
+      record.terminalBotId = bot
+    }
   }
   assignString('logNotePath')
   assignString('errorMessage', 8 * 1024)

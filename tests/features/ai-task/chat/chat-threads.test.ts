@@ -1,4 +1,4 @@
-import { ChatThreadStore, type ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
+import { CHAT_THREADS_STORAGE_KEY, ChatThreadStore, type ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
 import { chatName } from '@/features/ai-task/chat/chatName'
 import { ChatTranscript } from '@/features/ai-task/chat/ChatTranscript'
 import { unseen } from '@/features/ai-task/chat/unseen'
@@ -24,8 +24,62 @@ describe('what a chat was started from', () => {
     store.keep(thread({ project: 'Projects/Course.md' }))
     store.keep(thread({ project: 'Projects/Other.md' }))
     expect(new ChatThreadStore(device).find('claude', 's')?.project).toBe('Projects/Course.md')
+    expect(new ChatThreadStore(device).find('claude', 's')).not.toHaveProperty('role')
     expect(store.find('codex', 's')).toBeUndefined()
     expect(store.find('claude', undefined)).toBeUndefined()
+  })
+
+  test.each(['coordinator', 'asked'] as const)('keeps the %s role apart from note paths', (role) => {
+    const device = storage()
+    new ChatThreadStore(device).keep(thread({ role, project: 'Projects/A.md' }))
+    const store = new ChatThreadStore(device)
+    store.rename(role, 'other')
+    store.rename('Projects', 'Moved')
+    store.learned('claude', 's', 2)
+    expect(new ChatThreadStore(device).list()).toEqual([thread({ role, project: 'Moved/A.md', learned: 2 })])
+  })
+
+  test.each(['future', null, 1])('reserves an unknown role %p across keep and other writes', (role) => {
+    const device = storage()
+    const unknown = { ...thread({ project: 'Projects/A.md' }), role, extra: 1 }
+    const ordinary = thread({ sessionId: 'other', project: 'Projects/B.md' })
+    device.saveLocalStorage(CHAT_THREADS_STORAGE_KEY, { version: 1, threads: [unknown, ordinary] })
+    const store = new ChatThreadStore(device)
+    expect(store.find('claude', 's')).toBeUndefined()
+    store.keep(thread())
+    store.keep(thread({ role: 'asked' }))
+    store.rename('Projects', 'Moved')
+    const moved = { ...ordinary, project: 'Moved/B.md' }
+    expect(store.list()).toEqual([moved])
+    expect(new ChatThreadStore(device).list()).toEqual([moved])
+    expect(device.loadLocalStorage(CHAT_THREADS_STORAGE_KEY)).toEqual({ version: 1, threads: [moved, unknown] })
+  })
+
+  test.each(['future', 'asked'])('keeps both rows when the same key also has role %s', (role) => {
+    const device = storage()
+    const rows = [{ ...thread(), role }, thread()]
+    device.saveLocalStorage(CHAT_THREADS_STORAGE_KEY, { version: 1, threads: rows })
+    const store = new ChatThreadStore(device)
+    const other = thread({ host: 'codex' })
+    store.keep(thread())
+    store.keep(other)
+    expect(new ChatThreadStore(device).list()).toEqual([other])
+    expect(device.loadLocalStorage(CHAT_THREADS_STORAGE_KEY)).toEqual({ version: 1, threads: [other, ...rows] })
+  })
+
+  test('a conflicting keep reports the mismatch and leaves the first role alone', () => {
+    const device = storage()
+    const store = new ChatThreadStore(device)
+    store.keep(thread({ role: 'asked' }))
+    const warn = jest.spyOn(console, 'warn')
+    try {
+      store.keep(thread({ role: 'coordinator' }))
+      store.keep(thread())
+      expect(warn).toHaveBeenCalledTimes(2)
+    } finally {
+      warn.mockRestore()
+    }
+    expect(new ChatThreadStore(device).list()).toEqual([thread({ role: 'asked' })])
   })
 
   test('follows its notes when they, or their folder, are renamed', () => {

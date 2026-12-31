@@ -1908,6 +1908,8 @@ export const ja = {
     screenDay: "{date} の一覧",
     open: "新しい会話やターミナルを開く",
     terminal: "ターミナル",
+    seeAllChats: "すべて見る",
+    mainTerminal: "本体ウィンドウでターミナルを開いてください。",
     newTerminal: "新しいターミナル",
     toTerminal: "ターミナルに入れる",
     toTerminalHint: "ターミナルに入れます。動かすのは Enter です",

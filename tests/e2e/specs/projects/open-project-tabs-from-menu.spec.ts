@@ -31,11 +31,12 @@ async function seedProjectsAndGoal(page: Page): Promise<void> {
   await createNotes(page, {
     "Goals/Open the school.md":
       "---\nstatus: in-progress\n---\n## Purpose\nTeach practical skills\n\n## Success line\n100 students enrolled\n",
+    // A new project goes to the top of the list, so the one made first is below.
+    [`${PROJECTS}/Newsletter.md`]: "---\nstatus: todo\n---\n",
     [`${PROJECTS}/Course site.md`]:
       `---\nstatus: todo\ngoal: "[[Goals/Open the school]]"\nai_instructions: "[[${ROOM_COURSE}/AGENTS]]"\n---\n`,
     [`${ROOM_COURSE}/AGENTS.md`]: "---\ntitle: Rules\n---\nWrite in clear plain sentences.\n",
     [`${ROOM_COURSE}/MEMORY.md`]: "---\ntitle: Memory\n---\n## Added by AI\n- Short examples work best.\n",
-    [`${PROJECTS}/Newsletter.md`]: "---\nstatus: todo\n---\n",
     [`${TASK_FOLDER}/Draft welcome post.md`]: '---\ntags:\n  - task\nproject: "[[Course site]]"\n---\n[[Welcome outline]]\n',
     "Notes/Welcome outline.md": "---\ntitle: Welcome outline\n---\nCourse introduction.\n",
   })

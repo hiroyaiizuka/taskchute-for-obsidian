@@ -455,6 +455,15 @@ describe('AgentSessionHistory order: the session talked in last comes first', ()
     const database = `${HOME}/.gemini/antigravity-cli/conversation_summaries.db`
     const transcript = `${HOME}/.gemini/antigravity-cli/brain/${agyId}/.system_generated/logs/transcript.jsonl`
 
+    test('the conversations database alone or a transcript without a workspace is not listed', async () => {
+      for (const path of [`${HOME}/.gemini/antigravity-cli/conversations/${agyId}.db`, transcript]) {
+        const { history } = setup({ [path]: { content: '{}' } })
+        await history.refresh()
+        expect((await history.page({ folder: VAULT })).items).toEqual([])
+        expect(await history.unlisted('antigravity', agyId)).toBeUndefined()
+      }
+    })
+
     function withAntigravity(columns: Record<string, string>, more: Record<string, { content: string; mtimeMs?: number }> = {}) {
       const memory = setup({
         [database]: { content: 'sqlite', mtimeMs: NOW - DAY },

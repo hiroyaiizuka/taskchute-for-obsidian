@@ -66,8 +66,8 @@ const KEPT: readonly (readonly Step[])[] = [
   // A new chat in one pane leaves the one that is being written in the other.
   ['new', 'write', 'row:a', 'pane:2', 'new:codex', 'pane:other', 'tab:0', 'send'],
   ['new', 'write', 'row:a', 'middle', 'new', 'write', 'pane:other', 'tab:0', 'send', 'reply', 'pane:other', 'send'],
-  ['middle', 'new', 'write', 'past', 'past:first', 'pane:other', 'new', 'pane:other', 'tab:0', 'send'],
-  ['middle', 'new', 'write', 'send', 'reply', 'new', 'write', 'tab:0', 'write', 'tab:1', 'send', 'x:0', 'x:0', 'yes'],
+  ['middle', 'new', 'write', 'past', 'past:first', 'pane:other', 'new', 'pane:other', 'tab:1', 'send'],
+  ['middle', 'new', 'write', 'send', 'reply', 'new', 'write', 'tab:1', 'write', 'tab:2', 'send', 'x:1', 'x:1', 'yes'],
   ['middle', 'past', 'past:first', 'write', 'new', 'write', 'tab:0', 'send', 'reply', 'tab:1', 'new:codex', 'send'],
   ['row:a', 'write', 'middle', 'past', 'past:first', 'write', 'put', 'pane:other', 'enter', 'tab:0', 'send', 'reply'],
   ['middle', 'past', 'past:first', 'put', 'reload', 'close', 'middle', 'write', 'send'],
@@ -86,7 +86,7 @@ const KEPT: readonly (readonly Step[])[] = [
   // The chat that is to come on screen ends before it does: what is being written stays where it is.
   ['new', 'write', '~new:course', 'middle', 'new', 'disk'],
   // Start both right-hand chats with input. The second ends the first while its instructions and the past chat are still pending.
-  ['middle', 'new', 'pane:other', 'bot', 'new:codex', 'write', 'pane:other', 'past', 'past:first', 'tab:0', 'write', '~new:codex', '~tab:1', 'pane:other', 'new:course', 'write', 'disk', 'disk'],
+  ['middle', 'new', 'pane:other', 'bot', 'new:codex', 'write', 'pane:other', 'past', 'past:first', 'tab:1', 'write', '~new:codex', '~tab:2', 'pane:other', 'new:course', 'write', 'disk', 'disk'],
 ]
 
 const env = (name: string, otherwise: number): number => Number(process.env[`CHAT_TABS_${name}`] ?? otherwise)
