@@ -133,6 +133,35 @@ describe('A renamed note', () => {
   describe.each([['with an ID', 'tc-a'], ['without an ID', undefined]])('%s', (_, id) => {
     const all = (path: string) => ({ hidden: [path], copies: [path], removed: [path], recipes: [`task:${id ?? path}`] })
 
+    test('keeps a copy of a copy when another note takes the old name during the rename', async () => {
+      seedRuns(id)
+      const completed = {
+        taskPath: C, taskTitle: 'C', taskId: 'tc-c', instanceId: 'done-c', slotKey: 'none',
+        startTime: '09:00:00', stopTime: '09:10:00', durationSec: 600, isCompleted: true,
+      }
+      vault.write(`${LOG}/2026-06-tasks.json`, JSON.stringify({ taskExecutions: { '2026-06-01': [completed] }, dailySummary: {} }))
+      note(A, id)
+      await open()
+      await copy(A)
+      vault.rename(A, B)
+      await pass(10)
+      expect(runs()).toContain(A)
+      vault.note(A, { tags: ['task'], target_date: TODAY, taskId: 'tc-new' }, 'Another note')
+      const replacement = vault.files.get(A)!.text
+      const first = view.taskInstances.find((inst) => inst.isDuplicate && inst.task.path === B)!
+      await done((view as unknown as Inner).duplicateInstance(first), 20_000)
+
+      expect(day().duplicatedInstances.map((entry) => [entry.originalPath, entry.originalTaskId]))
+        .toEqual([[B, id], [B, id]])
+      await done(view.loadTasks())
+      const copies = view.taskInstances.filter((inst) => inst.isDuplicate)
+      expect(copies).toHaveLength(2)
+      for (const inst of copies) expect(inst.task.file).toBe(vault.files.get(B)!.file)
+      expect(vault.files.get(A)!.text).toBe(replacement)
+      expect(runs()).toEqual(Array(12).fill(B))
+      expect(read('2026-06-tasks.json')).toMatchObject({ taskExecutions: { '2026-06-01': [completed] } })
+    })
+
     test.each([10, 30])('takes its past runs to the last name when it is renamed again after %i ms', async (gap) => {
       seedRuns(id)
       note(A, id)
