@@ -1,0 +1,336 @@
+import {
+  matches, present, sameDestination, validRecord, validTarget,
+  type ConversationDraft, type ConversationRecord, type ConversationRow, type ConversationTarget,
+} from './ConversationRecord'
+
+const key = 'taskchute-plus.conversations.v1'
+const registry = Symbol.for(key)
+
+interface Storage {
+  loadLocalStorage(key: string): unknown
+  saveLocalStorage(key: string, value: unknown): void
+}
+
+interface Lease {
+  alive(): boolean
+}
+
+interface Windows {
+  busy: boolean
+  owners: Map<string, Lease>
+  sequence: number
+}
+
+function shared(vault: object): Windows {
+  const scope: { [registry]?: Windows } = vault
+  if (!scope[registry]) Object.defineProperty(scope, registry, {
+    value: { busy: false, owners: new Map<string, Lease>(), sequence: 0 },
+  })
+  return scope[registry]!
+}
+
+type Records = Record<string, unknown>
+
+/** The caller verifies the history transition belongs to this exact delivery attempt. */
+export interface ConversationReceipt {
+  chatId: string
+  rowId: string
+  attempt: number
+  previousHistory: string
+  sessionId: string
+  history: string
+}
+
+export type ConversationResult =
+  | { status: 'editable' | 'existing' | 'elsewhere' | 'targetChanged'; view: ConversationRecord }
+  | { status: 'missing' | 'corrupt' | 'unavailable' | 'unsaved' | 'stale' | 'needsImage' | 'empty' }
+  | { status: 'cleared' }
+  | { status: 'warnDuplicate'; confirm: () => ConversationResult }
+  | { status: 'prepared'; view: ConversationRecord; take: () => ConversationResult }
+  | { status: 'send'; target: ConversationTarget; row: ConversationRow }
+
+function draftOf({ text, needsImage }: ConversationDraft): ConversationDraft | undefined {
+  if (text !== '' || needsImage) return { text, needsImage }
+}
+
+function address(slot: string): [string, string] | undefined {
+  try {
+    const pair: unknown = JSON.parse(slot)
+    if (Array.isArray(pair) && pair.length === 2 && present(pair[0]) && present(pair[1]) &&
+        JSON.stringify(pair) === slot) return [pair[0], pair[1]]
+  } catch {
+    return undefined
+  }
+}
+
+function locate(all: Records, id: string): string | undefined {
+  const slots = Object.keys(all).filter(k => address(k)?.[1] === id)
+  if (slots.length > 1) throw new Error('Ambiguous conversation')
+  return slots[0]
+}
+
+function at(all: Records, slot: string): ConversationRecord | undefined {
+  const pair = address(slot)
+  const record = all[slot]
+  if (pair && validRecord(record, pair[1]) && record.target.subjectId === pair[0]) return record
+}
+
+/** One instance per open screen. All windows must pass the same vault object and synchronous vault storage. */
+export class ConversationStore {
+  private readonly windows: Windows
+  private closed = false
+  private seen?: { view: ConversationRecord; owner: Lease; snapshot: string; receiptOnly: boolean }
+
+  constructor(
+    vault: object,
+    private readonly storage: Storage,
+    private readonly resolve: (chatId: string) => ConversationTarget | undefined,
+    private readonly isOpen: () => boolean,
+  ) {
+    this.windows = shared(vault)
+  }
+
+  private run(action: (all: Records) => ConversationResult): ConversationResult {
+    if (this.windows.busy || this.closed) return { status: 'stale' }
+    this.windows.busy = true
+    try {
+      if (!this.isOpen()) return { status: 'stale' }
+      return action(this.load())
+    } catch {
+      this.seen = undefined
+      return { status: 'unavailable' }
+    } finally {
+      this.windows.busy = false
+    }
+  }
+
+  private load(): Records {
+    const raw = this.storage.loadLocalStorage(key)
+    if (raw == null) return {}
+    if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Unreadable conversations')
+    return JSON.parse(JSON.stringify(raw)) as Records
+  }
+
+  list(): string[] | undefined {
+    try {
+      return Object.keys(this.load()).flatMap(k => address(k)?.slice(1) ?? [])
+    } catch {
+      return undefined
+    }
+  }
+
+  private owner(id: string): Lease | undefined {
+    const owner = this.windows.owners.get(id)
+    if (owner && !owner.alive()) this.windows.owners.delete(id)
+    return this.windows.owners.get(id)
+  }
+
+  close(): void {
+    this.closed = true
+    for (const [id, owner] of this.windows.owners) if (this.mine(owner)) this.windows.owners.delete(id)
+    this.seen = undefined
+  }
+
+  private readonly alive = () => !this.closed && this.isOpen()
+  private mine(owner: Lease): boolean {
+    return owner.alive === this.alive
+  }
+
+  private show(record: ConversationRecord, takeOver = false): ConversationResult {
+    const { chatId } = record.target
+    this.seen = undefined
+    let live: ConversationTarget | undefined
+    try {
+      live = this.resolve(chatId)
+    } catch {
+      return { status: 'targetChanged', view: record }
+    }
+    if (!this.alive()) return { status: 'stale' }
+    if (!validTarget(live) || !sameDestination(record.target, live) ||
+        (record.target.sessionId !== null && record.target.sessionId !== live.sessionId)) {
+      return { status: 'targetChanged', view: record }
+    }
+    const receiptOnly = !matches(record.target, live)
+    if (receiptOnly && (!live.sessionId || !record.rows.some(r => r.state === 'unconfirmed'))) {
+      return { status: 'targetChanged', view: record }
+    }
+    let owner = this.owner(chatId)
+    if (!owner || takeOver) {
+      owner = { alive: this.alive }
+      this.windows.owners.set(chatId, owner)
+    }
+    this.seen = { view: record, owner, snapshot: JSON.stringify(record), receiptOnly }
+    if (!this.mine(owner)) return { status: 'elsewhere', view: record }
+    return { status: receiptOnly ? 'targetChanged' : 'editable', view: record }
+  }
+
+  open(id: string): ConversationResult {
+    return this.run(all => {
+      const slot = locate(all, id)
+      if (!slot) return { status: 'missing' }
+      const record = at(all, slot)
+      return record ? this.show(record) : { status: 'corrupt' }
+    })
+  }
+
+  /** Only "editable" saved this input. Keep the screen text on every other result. */
+  reserve(subjectId: string, input: ConversationDraft, existingChatId?: string): ConversationResult {
+    return this.run(all => {
+      if (existingChatId === undefined) {
+        for (const slot of Object.keys(all)) {
+          if (address(slot)?.[0] !== subjectId) continue
+          const record = at(all, slot)
+          if (!record) return { status: 'corrupt' }
+          if (record.target.sessionId === null) return this.existing(record)
+        }
+      }
+      const id = existingChatId ?? this.runId()
+      const slot = locate(all, id)
+      if (slot) {
+        const record = at(all, slot)
+        if (!existingChatId || !record || record.target.subjectId !== subjectId) return { status: 'corrupt' }
+        return this.existing(record)
+      }
+      const target = this.resolve(id)
+      if (!validTarget(target) || target.chatId !== id || target.subjectId !== subjectId ||
+          (existingChatId === undefined) !== (target.sessionId === null)) return { status: 'stale' }
+      const draft = draftOf(input)
+      if (!draft) return { status: 'empty' }
+      return this.save(all, { target: { ...target }, draft, revision: crypto.randomUUID(), rows: [] })
+    })
+  }
+
+  private existing(record: ConversationRecord): ConversationResult {
+    const result = this.show(record)
+    return result.status === 'editable' ? { status: 'existing', view: result.view } : result
+  }
+
+  private runId(): string {
+    const [random] = crypto.getRandomValues(new Uint32Array(1))
+    return `ai-run-${Date.now()}-${++this.windows.sequence}-${random.toString(16).padStart(8, '0')}`
+  }
+
+  private current(all: Records, view: ConversationRecord, operation: 'edit' | 'takeOver' | 'receipt' = 'edit'): ConversationRecord | undefined {
+    const seen = this.seen
+    if (seen?.view !== view || seen.snapshot !== JSON.stringify(view)) return
+    if (seen.receiptOnly && operation === 'edit') return
+    const id = view.target.chatId
+    const owner = this.owner(id)
+    if (operation === 'takeOver') {
+      if (this.mine(seen.owner) || (owner && owner !== seen.owner)) return
+    } else if (owner !== seen.owner || !this.mine(seen.owner)) return
+    const slot = locate(all, id)
+    const record = slot && at(all, slot)
+    if (record && JSON.stringify(record) === seen.snapshot) return record
+  }
+
+  takeOver(view: ConversationRecord): ConversationResult {
+    return this.run(all => {
+      const record = this.current(all, view, 'takeOver')
+      return record ? this.show(record, true) : { status: 'stale' }
+    })
+  }
+
+  private save(all: Records, next: ConversationRecord): ConversationResult {
+    const { chatId, subjectId } = next.target
+    const slot = JSON.stringify([subjectId, chatId])
+    const updated = { ...all }
+    const clear = !next.draft && !next.rows.length
+    if (clear) delete updated[slot]
+    else {
+      if (!validRecord(next, chatId)) return { status: 'unsaved' }
+      updated[slot] = next
+    }
+    const written = JSON.stringify(updated)
+    if (JSON.stringify(this.load()) !== JSON.stringify(all)) return { status: 'stale' }
+    const live = this.resolve(chatId)
+    if (!this.alive() || !validTarget(live) || !matches(next.target, live) ||
+        live.path !== next.target.path) return { status: 'stale' }
+    this.seen = undefined
+    try {
+      this.storage.saveLocalStorage(key, clear && !Object.keys(updated).length ? null : JSON.parse(written))
+      if (JSON.stringify(this.load()) !== written) return { status: 'unsaved' }
+    } catch {
+      return { status: 'unsaved' }
+    }
+    if (clear) {
+      this.windows.owners.delete(chatId)
+      return { status: 'cleared' }
+    }
+    return this.show(next)
+  }
+
+  private change(view: ConversationRecord, edit: (next: ConversationRecord) => ConversationResult | void,
+    receipt?: ConversationReceipt): ConversationResult {
+    return this.run(all => {
+      const record = this.current(all, view, receipt ? 'receipt' : 'edit')
+      if (!record) return { status: 'stale' }
+      const live = this.resolve(record.target.chatId)
+      if (!validTarget(live) || !sameDestination(record.target, live)) return { status: 'targetChanged', view }
+      if (receipt) {
+        if (!present(receipt.sessionId) || receipt.chatId !== live.chatId || receipt.previousHistory !== record.target.history ||
+            receipt.history !== live.history || receipt.sessionId !== live.sessionId ||
+            (record.target.sessionId !== null && record.target.sessionId !== live.sessionId)) return { status: 'stale' }
+      } else if (!matches(record.target, live)) return { status: 'targetChanged', view }
+      const next = { ...record, target: { ...live }, revision: crypto.randomUUID(), rows: record.rows.map(r => ({ ...r })) }
+      return edit(next) ?? this.save(all, next)
+    })
+  }
+
+  edit(view: ConversationRecord, input: ConversationDraft): ConversationResult {
+    return this.change(view, next => {
+      next.draft = draftOf(input)
+    })
+  }
+
+  enqueue(view: ConversationRecord): ConversationResult {
+    return this.change(view, next => {
+      const draft = next.draft
+      if (!draft || (!present(draft.text) && !draft.needsImage)) return { status: 'empty' }
+      next.rows.push({ ...draft, id: crypto.randomUUID(), state: 'waiting', attempt: 0 })
+      delete next.draft
+    })
+  }
+
+  prepare(view: ConversationRecord, rowId: string, imageReattached = false): ConversationResult {
+    if (this.seen?.view !== view || this.seen.receiptOnly || !this.mine(this.seen.owner)) return { status: 'stale' }
+    const row = view.rows.find(r => r.id === rowId)
+    if (!row) return { status: 'stale' }
+    if (row.needsImage && !imageReattached) return { status: 'needsImage' }
+    const begin = (): ConversationResult => {
+      const saved = this.change(view, next => {
+        const selected = next.rows.find(r => r.id === rowId)
+        if (!selected) return { status: 'stale' }
+        selected.state = 'unconfirmed'
+        selected.attempt++
+      })
+      if (saved.status !== 'editable') return saved
+      return { status: 'prepared', view: saved.view, take: this.handoff(saved.view, rowId) }
+    }
+    return row.state === 'unconfirmed' ? { status: 'warnDuplicate', confirm: begin } : begin()
+  }
+
+  /** Consume synchronously at dispatch, after any wait for authentication or the user. */
+  private handoff(view: ConversationRecord, rowId: string): () => ConversationResult {
+    let used = false
+    return () => this.run(all => {
+      if (used) return { status: 'stale' }
+      used = true
+      const record = this.current(all, view)
+      const row = record?.rows.find(r => r.id === rowId)
+      if (!record || !row) return { status: 'stale' }
+      const live = this.resolve(record.target.chatId)
+      if (!validTarget(live) || !matches(record.target, live) || !this.alive()) return { status: 'targetChanged', view }
+      return { status: 'send', target: { ...live }, row }
+    })
+  }
+
+  received(view: ConversationRecord, receipt: ConversationReceipt): ConversationResult {
+    return this.change(view, next => {
+      const index = next.rows.findIndex(r => r.id === receipt.rowId &&
+        r.attempt === receipt.attempt && r.state === 'unconfirmed')
+      if (index < 0) return { status: 'stale' }
+      next.rows.splice(index, 1)
+    }, receipt)
+  }
+}
