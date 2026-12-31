@@ -59,6 +59,75 @@ function queued() {
   return { ...fixture, waiting, rowId, chatId, receipt }
 }
 
+function twoRows() {
+  const fixture = queued()
+  const { first, waiting } = fixture
+  const both = view(first.enqueue(view(first.edit(waiting, draft('two')))))
+  return { ...fixture, both, secondId: both.rows[1].id }
+}
+
+test('a second first send waits for the first receipt across reopen and takeover', () => {
+  const { first, both, rowId, secondId, target, open, chatId, receipt } = twoRows()
+  const pending = prepared(first.prepare(both, rowId))
+  expect(pending.take().status).toBe('send')
+  const second = first.prepare(pending.view, secondId)
+  expect(second.status === 'prepared' ? second.take().status : second.status).toBe('awaitingReceipt')
+  first.close()
+  const other = open()
+  const reopened = view(other.open(chatId))
+  expect(other.prepare(reopened, secondId).status).toBe('awaitingReceipt')
+  const retry = warning(other.prepare(reopened, rowId))
+  const last = open()
+  const taken = view(last.takeOver(view(last.open(chatId), 'elsewhere')))
+  expect(retry.confirm().status).toBe('stale')
+  expect(last.prepare(taken, secondId).status).toBe('awaitingReceipt')
+  Object.assign(target, { sessionId: 's1', history: 'h1' })
+  const accepted = view(last.received(taken, receipt))
+  expect(prepared(last.prepare(accepted, secondId)).take()).toMatchObject({
+    status: 'send', target: { sessionId: 's1', chatId }, row: { text: 'two' },
+  })
+})
+
+test('after history advances the owner can review and accept the new history for the waiting row', () => {
+  const { first, both, rowId, secondId, target, open, chatId, receipt } = twoRows()
+  const pending = prepared(first.prepare(both, rowId))
+  expect(pending.take().status).toBe('send')
+  Object.assign(target, { sessionId: 's1', history: 'h1' })
+  const accepted = view(first.received(pending.view, receipt))
+  first.close()
+  target.history = 'h2'
+  const next = open()
+  const changed = view(next.open(chatId), 'targetChanged')
+  expect(changed).toEqual(accepted)
+  expect(next.prepare(changed, secondId).status).toBe('stale')
+  expect(open().open(chatId).status).toBe('elsewhere')
+  const review = next.reviewHistory(changed, (from, to) => from === 'h1' && to === 'h2')
+  if (review.status !== 'confirmHistory') throw new Error(review.status)
+  expect(review.target).toEqual({ ...target, chatId })
+  const aligned = view(review.confirm())
+  expect(aligned.target.history).toBe('h2')
+  expect(aligned.rows).toEqual(accepted.rows)
+  expect(view(next.edit(aligned, draft('new'))).draft).toEqual(draft('new'))
+})
+
+test('an old host reservation blocks reuse until its owner confirms discarding the original record', () => {
+  const { first, target, open } = device()
+  const old = view(first.reserve('project-1', draft('private')))
+  first.close()
+  target.host = 'codex'
+  const next = open()
+  const changed = view(next.reserve('project-1', draft('different')), 'targetChanged')
+  expect(changed).toEqual(old)
+  expect(open().open(old.target.chatId).status).toBe('elsewhere')
+  const discard = next.discard(changed, 'record')
+  if (discard.status !== 'confirmDiscard') throw new Error(discard.status)
+  expect(discard.original).toEqual(old)
+  expect(discard.confirm().status).toBe('cleared')
+  const fresh = view(next.reserve('project-1', draft('different')))
+  expect(fresh.target.chatId).not.toBe(old.target.chatId)
+  expect(fresh.draft?.text).toBe('different')
+})
+
 test('two screens reserve one run, keep the first text and require a deliberate takeover', () => {
   const { first, open, data } = device()
   const second = open()
