@@ -79,6 +79,25 @@ describe('comments in two TaskChute tabs', () => {
     expect(b.input().selectionStart).toBe(2)
   })
 
+  test('an incoming post keeps an unfinished rewrite and its focus', async () => {
+    const a = await tab('one')
+    const b = await tab('')
+    const root = views[1].containerEl
+    root.querySelector<HTMLButtonElement>('.taskchute-comment-edit')!.click()
+    await jest.advanceTimersByTimeAsync(50)
+    const editor = () => root.querySelector<HTMLTextAreaElement>('.taskchute-comment-editor__input')!
+    editor().value = 'in progress'
+    editor().dispatchEvent(new Event('input'))
+    editor().setSelectionRange(4, 4)
+    a.send()
+    await jest.advanceTimersByTimeAsync(1000)
+    expect(b.shown()).toEqual(['one'])
+    expect(editor().value).toBe('in progress')
+    expect(document.activeElement).toBe(editor())
+    expect(editor().selectionStart).toBe(4)
+    expect(texts(saved())).toEqual(['Morning note', 'one'])
+  })
+
   test('a post cannot undo an edit or deletion, or replace other records', async () => {
     const a = await tab('')
     const b = await tab('two')

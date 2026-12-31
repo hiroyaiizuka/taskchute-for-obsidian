@@ -1,5 +1,5 @@
 import { DayComment, DayState, DeletedInstance, HiddenRoutine, DayStateServiceAPI, RecipeProgressEntry } from '../types';
-import { generateCommentId, visibleComments } from './dayState/comments';
+import { generateCommentId, mergeDayComments, visibleComments } from './dayState/comments';
 import { renamePathsInDayState } from './dayState/pathRename';
 import { DayStateUnreadableError } from './dayState/DayStateUnreadableError';
 import { getEffectiveDeletedAt, isDeleted as isDeletedEntry, isHidden as isHiddenEntry, isLegacyDeletionEntry, mergeDeletedInstances } from './dayState/conflictResolver';
@@ -9,7 +9,12 @@ export interface DayStateStoreServiceOptions {
   getCurrentDateString: () => string;
   parseDateString: (dateKey: string) => Date;
   cache?: Map<string, DayState>;
+  getLogDataPath?: () => string;
 }
+
+type CommentListener = (folder: string, key: string, comments: DayComment[]) => void;
+const commentListeners = new WeakMap<DayStateServiceAPI, Set<CommentListener>>();
+const monthOperationQueues = new WeakMap<DayStateServiceAPI, Map<string, Promise<void>>>();
 
 export class DayStateStoreService {
   private cache: Map<string, DayState>;
@@ -18,8 +23,6 @@ export class DayStateStoreService {
   private currentKey: string | null = null;
   private currentState: DayState | null = null;
   private cacheGeneration = 0;
-  /** Serializes every write targeting the same monthly persistence file. */
-  private monthOperationQueues = new Map<string, Promise<void>>();
 
   /** Reference-counted write barrier depth. persist/persistAsync are suppressed while > 0. */
   private barrierDepth = 0;
@@ -36,23 +39,28 @@ export class DayStateStoreService {
 
   private async enqueueMonthOperation<T>(
     monthKey: string,
-    operation: () => Promise<T>,
+    operation: (folder: string) => Promise<T>,
   ): Promise<T> {
-    const previous = this.monthOperationQueues.get(monthKey) ?? Promise.resolve();
+    const service = this.options.dayStateService;
+    const folder = this.options.getLogDataPath?.() ?? '';
+    const file = `${folder}/${monthKey}-state.json`;
+    const queues = monthOperationQueues.get(service) ?? new Map<string, Promise<void>>();
+    monthOperationQueues.set(service, queues);
+    const previous = queues.get(file) ?? Promise.resolve();
     const current = previous
       .catch(() => undefined)
-      .then(operation);
+      .then(() => operation(folder));
     const queueTail = current.then(
       () => undefined,
       () => undefined,
     );
-    this.monthOperationQueues.set(monthKey, queueTail);
+    queues.set(file, queueTail);
 
     try {
       return await current;
     } finally {
-      if (this.monthOperationQueues.get(monthKey) === queueTail) {
-        this.monthOperationQueues.delete(monthKey);
+      if (queues.get(file) === queueTail) {
+        queues.delete(file);
       }
     }
   }
@@ -200,7 +208,11 @@ export class DayStateStoreService {
     return this.currentKey;
   }
 
-  async persist(dateKey?: string): Promise<void> {
+  persist(dateKey?: string): Promise<void> {
+    return this.persistChange(dateKey);
+  }
+
+  private async persistChange(dateKey?: string, comment?: DayComment): Promise<void> {
     const key = dateKey ?? this.options.getCurrentDateString();
     const requestedState = this.unread.has(key) ? await this.ensure(key, false) : this.cache.get(key);
     if (!requestedState) return;
@@ -215,12 +227,18 @@ export class DayStateStoreService {
     }
 
     const monthKey = key.substring(0, 7);
-    await this.enqueueMonthOperation(monthKey, async () => {
+    await this.enqueueMonthOperation(monthKey, async (folder) => {
+      const service = this.options.dayStateService;
+      const date = this.options.parseDateString(key);
+      if (comment && service.updateDay) {
+        const saved = await service.updateDay(date, (day) => {
+          day.comments = mergeDayComments(day.comments, [comment]).merged;
+        });
+        this.publishComments(folder, key, saved.comments);
+        return;
+      }
       const state = this.cache.get(key) ?? requestedState;
-      await this.options.dayStateService.saveDay(
-        this.options.parseDateString(key),
-        state,
-      );
+      await service.saveDay(date, state);
       this.clearPendingForDateKey(key);
     });
   }
@@ -338,6 +356,34 @@ export class DayStateStoreService {
     this.persistAsync(dateKey);
   }
 
+  watchComments(redraw: (dateKey: string) => void): () => void {
+    const service = this.options.dayStateService;
+    const listeners = commentListeners.get(service) ?? new Set<CommentListener>();
+    const receive: CommentListener = (folder, key, comments) => {
+      if (folder !== (this.options.getLogDataPath?.() ?? '')) return;
+      const day = this.cache.get(key);
+      if (!day) return;
+      const { merged } = mergeDayComments(day.comments, comments);
+      if (!merged.some((comment, i) => comment !== day.comments?.[i])) return;
+      day.comments = merged;
+      redraw(key);
+    };
+    listeners.add(receive);
+    commentListeners.set(service, listeners);
+    return () => listeners.delete(receive);
+  }
+
+  private publishComments(folder: string, key: string, comments?: DayComment[]): void {
+    if (!comments?.length) return;
+    for (const listener of commentListeners.get(this.options.dayStateService) ?? []) {
+      try {
+        listener(folder, key, comments);
+      } catch (error) {
+        console.warn('[DayStateStoreService] Failed to refresh comments:', key, error);
+      }
+    }
+  }
+
   /**
    * The day's comments (no `instanceId`) or one instance's, newest first,
    * without deleted ones. Reads only a day already loaded: it never caches an
@@ -366,7 +412,7 @@ export class DayStateStoreService {
     if (input.instanceId) comment.instanceId = input.instanceId;
     const state = this.getStateFor(dateKey);
     state.comments = [...(state.comments ?? []), comment];
-    this.persistAsync(dateKey);
+    this.persistAsync(dateKey, comment);
     return comment;
   }
 
@@ -410,7 +456,7 @@ export class DayStateStoreService {
     const next = change(comments[index], now);
     if (!next) return null;
     state.comments = comments.map((comment, i) => (i === index ? next : comment));
-    this.persistAsync(dateKey);
+    this.persistAsync(dateKey, next);
     return next;
   }
 
@@ -453,8 +499,8 @@ export class DayStateStoreService {
     return state;
   }
 
-  private persistAsync(dateKey?: string): void {
-    void this.persist(dateKey).catch((error: unknown) => {
+  private persistAsync(dateKey?: string, comment?: DayComment): void {
+    void this.persistChange(dateKey, comment).catch((error: unknown) => {
       // The persistence layer has already reported the skipped write.
       if (!(error instanceof DayStateUnreadableError)) throw error;
     });
@@ -596,7 +642,7 @@ export class DayStateStoreService {
       const monthDateKeys = dateKeysByMonth.get(monthKey) ?? [];
       if (monthDateKeys.length === 0) continue;
 
-      await this.enqueueMonthOperation(monthKey, async () => {
+      await this.enqueueMonthOperation(monthKey, async (folder) => {
         const localDayStates = new Map<string, DayState>();
         for (const dateKey of monthDateKeys) {
           const state = this.pendingWriteSnapshots.get(dateKey) ?? this.cache.get(dateKey);
@@ -614,6 +660,7 @@ export class DayStateStoreService {
             await svc.mergeAndSaveMonth(monthKey, localDayStates);
             await this.syncCacheFromService(Array.from(localDayStates.keys()));
             for (const dateKey of localDayStates.keys()) {
+              this.publishComments(folder, dateKey, this.cache.get(dateKey)?.comments);
               succeededDateKeys.add(dateKey);
             }
           } catch (error) {
